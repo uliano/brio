@@ -40,9 +40,11 @@ pattern ([../ch32vx03/nvm.md](../ch32vx03/nvm.md)).
   the host/device controller's, are free). The USB console runs on it
   ([../ch32vx03/usb.md](../ch32vx03/usb.md)).
 - **LED and KEY**: a blue LED on PB2, driven active high, every app's
-  LED; a KEY button on PA0 (the vendor's page; the pad carries no
-  external resistor, so a press is what would prove it). PB2 is BOOT1
-  as well.
+  LED; a KEY button on PA0 that ties the pad to 3.3 V when pressed, with
+  no external resistor, so a program reads it with the pad's pull-down
+  (measured: PA0 under its pull-down read high through every press and
+  low between them, and under its pull-up never moved). PB2 is BOOT1 as
+  well.
 
 ## The wires to the WeAct CH32V303CBT6 board
 
