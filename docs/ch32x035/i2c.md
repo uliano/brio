@@ -109,6 +109,10 @@ What decides correctness even there:
   three bytes or more waits inside the event vector for its last byte, a bound of
   100 000 polls no correct program spends, then reports `i2c_ok` whatever DATAR
   holds ("Not covered yet").
+- `release()`, in main context, waits on `start()`'s first bound too, timed the
+  same way, for the last tenure's STOP ("A tenure completes before its STOP is on
+  the wire", below); when it runs out the block is disabled anyway and that STOP
+  never goes out.
 - Under `dma` a read of three bytes or more takes one byte more off the
   target, the reply exact and `i2c_ok`, when a DMA block that outranks the
   receive channel starts while the read's second-last byte is on the wire and
@@ -229,6 +233,23 @@ all) against a CH32V006F8U6 on WeAct's core board running its `twi_peer`.
   cleared on its own a millisecond later and the next tenure ran
   (measured). The host keeps the F1 lineage's rule all the same, no CTLR1
   write while STOP stands, and the wait costs that bit.
+- **A tenure completes before its STOP is on the wire**: the host reports a
+  tenure complete once it has requested the STOP and, except for a write
+  whose end on the transmit engine finds BTF up, does not wait for the STOP
+  to leave (read from the code; the bullet above times the STOP standing). A
+  block reset or pads given back in between let both lines rise together,
+  which is no STOP. Measured on the CH32V006's host, of the same lineage:
+  when its program, right after writing six bytes, initialized the instance
+  as a target without calling `release()`, this part's target reported no
+  STOP behind the bytes in 14 runs of 20, its BUSY left standing
+  ([../ch32v00x/i2c.md](../ch32v00x/i2c.md)). This part's host, its program
+  doing the same, lost no STOP in 20 such runs; why the two hosts differ is
+  not established, and by reading a reset under this host's STOP loses it
+  the same way. So `release()` waits for the STOP bit first, bounded by
+  `stop_drain_us` as `start()` is. The host's `init()` and `recover()` reset
+  the block without the wait: a program that turns the instance from a host
+  into a target, or initializes its host again, calls the host's `release()`
+  first.
 - **The client half raises STOPF on a STOP it was not addressed in**,
   ACK clear or set (measured: a START and a STOP by hand, no address
   byte, STAR1 0x10), against 15.9.6's "after an acknowledge (if ACK=1)":
@@ -318,7 +339,8 @@ write-then-read's repeated START; with BTF already up the completion's entry tak
   `unstick()` clocks a stuck client free by hand - a line pulled low as a
   push-pull output over a clear bit and released as a floating input, never
   driven high - and `recover()` puts the peripheral back (SWRST, the timing
-  rewritten). `release()` stops the engines, clears PE and closes the gate with
+  rewritten). `release()` waits, bounded by `stop_drain_us`, for the last
+  tenure's STOP to reach the wire, then stops the engines, clears PE and closes the gate with
   no reset, and `init()` starts from the peripheral's reset line
   ([../design/dma.md](../design/dma.md)'s release contract). `busy()` is the
   host's phase, for a sleep site.
@@ -411,7 +433,7 @@ column 0 (SCL PC2, SDA PC1), the bus pulled up by a 1.5 kOhm resistor from each 
 board's PB3, which the suite drives high from its boot. The suite is two images, `test_x035_i2c-1` (the
 single-host wire letters) and `-2` (the kernel, the two hosts, the dead
 channel, the stuck BUSY, the vectors' client, the cost, the bounds, the live
-tenure): `z` is 67 and 65 verdicts.
+tenure): `z` is 67 and 66 verdicts.
 
 - **The lot probe** answered present: FREQ, CKCFGR and OADDR1 hold what
   they are given, PE sets, and a START on the idle bus raises SB with MSL
@@ -476,7 +498,12 @@ tenure): `z` is 67 and 65 verdicts.
   still fails. Over 18 runs 11 of 65 rounds missed and were repeated. **As the peer's client**,
   polled,
   this board answered its own address in a write tenure and took six bytes
-  byte-exact, ending on the STOP; read twice six bytes back to back by the
+  byte-exact, with no STOP event among them and exactly one behind them in
+  90 runs of 90, the far program releasing its host before it initializes
+  its target; the START and STOP this board makes by hand before the
+  tenure, which open and close the window the peer's controller starts in,
+  raised one STOP event of their own ahead of the address match in every
+  run. Read twice six bytes back to back by the
   peer's controller (twi_link's `host_read`), it served each run
   byte-exact as a transmitter, one byte standing in DATAR at each closing
   NACK, and `flush()` dropped both - the second read opened on its own
@@ -1074,6 +1101,11 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **`release()` under a target that holds SCL past `stop_drain_us`.** Measured only
+  with targets that let the STOP out at once; with SCL held past the bound the code
+  disables the block anyway and the STOP never goes out (read from the code). A letter
+  that calls `release()` while the bench peer holds SCL, as letter t's 45 ms hold does,
+  would measure it.
 - A write's completion that finds BTF up with a client holding SCL past the bound of
   `wait_until()` (`i2c_dma_fault`), and with its write-then-read's last written byte refused (the
   repeated START's path from SB, as on time): letter y stages neither, a row with the

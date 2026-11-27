@@ -2578,10 +2578,25 @@ void tj_two_hosts() {
     Host::release();
     bool up = Client::init(clock, {.own = twilink::dut_addr}, {.no_stretch = false, .interrupts = false});
     hold_bus_busy(400);
+    // THE STOP EVENTS ARE COUNTED BY WHEN THEY COME. Before the address
+    // match: the STOP hold_bus_busy() makes by hand, which raises STOPF on
+    // this target though nobody addressed it (a START condition, no clock,
+    // a STOP). Between the match and the last byte: none should come.
+    // Behind the last byte: the tenure's own, which ends the wait; the
+    // client is then polled 2 ms more - two hundred bit periods at 100 kHz -
+    // so that a second event for the same tenure is counted too. Every
+    // count stops at 255 rather than wrap.
+    const auto bump = [](uint8_t& v) {
+        if (v != 0xFFu) {
+            ++v;
+        }
+    };
     uint8_t got[16];
     uint8_t n_got = 0;
     uint8_t hits = 0;
-    uint8_t stops = 0;
+    uint8_t stops_before = 0;
+    uint8_t stops_mid = 0;
+    uint8_t stops_after = 0;
     bool wrote_to_us = false;
     uint16_t late_s1 = 0;
     bool late_seen = false;
@@ -2600,14 +2615,18 @@ void tj_two_hosts() {
             if (n_got < sizeof got) {
                 got[n_got] = v;
             }
-            ++n_got;
+            bump(n_got);
         } else if (Client::addressed()) {
-            ++hits;
+            bump(hits);
             wrote_to_us = !Client::answer_address();
         } else if (Client::stop_seen()) {
             Client::clear_stop();
-            ++stops;
-            if (n_got >= c.count) {
+            if (hits == 0u) {
+                bump(stops_before);
+            } else if (n_got < c.count) {
+                bump(stops_mid);
+            } else {
+                bump(stops_after);
                 return true;
             }
         } else if ((H::status1() & i2c_errors) != 0u) {
@@ -2615,6 +2634,21 @@ void tj_two_hosts() {
         }
         return false;
     }, 900'000);
+    // The two milliseconds behind the first STOP event; the wait is the
+    // span itself, so its answer is not judged.
+    if (stops_after != 0u) {
+        (void)brio::wait_until<Ruler>([&] {
+            if (Client::stop_seen()) {
+                Client::clear_stop();
+                bump(stops_after);
+            }
+            return false;
+        }, 2'000);
+    }
+    // BUSY at the end, printed and not judged. The detection that raises
+    // STOPF also clears BUSY, so with a STOP event behind the bytes BUSY was
+    // down when it came; standing here, a line went low after it.
+    const bool busy_left = (H::status2() & i2c_busy) != 0u;
     uint8_t mism = 0;
     for (uint8_t i = 0; i < n_got && i < c.count; ++i) {
         if (got[i] != twilink::pattern_value(twilink::pattern_counting, c.seed, i)) {
@@ -2622,17 +2656,30 @@ void tj_two_hosts() {
         }
     }
     print(serial, "  as a CLIENT, written to: init=", up ? 1 : 0, " address matches=", hits, " bytes=", n_got,
-          " mism=", mism, " stops=", stops, "; STAR1 two ms after the first byte was left in DATAR: ",
+          " mism=", mism, " STOP events: ", stops_before, " before the match, ", stops_mid,
+          " among the bytes, ", stops_after, " behind them; BUSY ", busy_left ? "STANDING" : "down",
+          stops_after != 0u ? " 2 ms after it" : " at the window's end",
+          "; STAR1 two ms after the first byte was left in DATAR: ",
           hex(late_s1),
           (late_s1 & (i2c_rxne | i2c_btf)) == (i2c_rxne | i2c_btf)
               ? " (RxNE AND BTF: the next byte is in the shifter, SCL held)"
               : "",
           crlf);
+    // The far host reports its tenure complete when it requests the STOP,
+    // before the STOP is on the wire, and the peer's program then turns the
+    // instance into a target, whose init() resets the block: without the
+    // host's release() first, which waits for the STOP, a reset under it
+    // can leave no STOP here at all (docs/ch32v00x/i2c.md, "A tenure completes
+    // before its STOP is on the wire").
     bench.verdict("the client answered its own address to a REAL controller on another board, in a write "
-                  "tenure",
-                  up && hits >= 1u && wrote_to_us);
-    bench.verdict("... and took every byte the peer's controller wrote, byte-exact, ending on its STOP",
-                  n_got >= c.count && mism == 0u && stops >= 1u);
+                  "tenure, once",
+                  up && hits == 1u && wrote_to_us);
+    bench.verdict("... and took exactly the bytes the peer's controller wrote, byte-exact, with no STOP "
+                  "event among them and exactly one behind them",
+                  n_got == c.count && mism == 0u && stops_mid == 0u && stops_after == 1u);
+    bench.verdict("the START and STOP made by hand before the tenure, with no clock between them, raised "
+                  "exactly one STOP event of their own before the match",
+                  stops_before == 1u);
     bench.verdict("THE STRETCH ONE BYTE LATE: a byte left in DATAR lets the NEXT one into the shifter, and "
                   "only then is SCL held (RxNE and BTF both up)",
                   late_seen && (late_s1 & (i2c_rxne | i2c_btf)) == (i2c_rxne | i2c_btf));

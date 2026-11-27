@@ -1493,9 +1493,9 @@ public:
     /// off, the block disabled and its bus clock gated, the pads released to
     /// the wire's resistors. Main context. It first waits, bounded by
     /// stop_drain_us as start() is, for the STOP the last tenure requested
-    /// to reach the wire: a tenure is reported complete before its STOP is
-    /// out, and pads given back in those microseconds let SDA and SCL rise
-    /// together, which is no STOP condition (docs/ch32vx03/i2c.md, "A tenure
+    /// to reach the wire: most tenures are reported complete before their
+    /// STOP is out, and pads given back in those microseconds let SDA and SCL
+    /// rise together, which is no STOP condition (docs/ch32vx03/i2c.md, "A tenure
     /// completes before its STOP is on the wire"). When the bound runs out -
     /// a target holding SCL low that long - the block is disabled anyway and
     /// that STOP never goes out; nothing reports it.
@@ -2075,7 +2075,8 @@ enum class I2cClientEvent : uint8_t {
     addressed,       ///< ADDR: a tenure opened on one of the own addresses
     byte_received,   ///< RxNE: take() it
     byte_wanted,     ///< TxE: give() the next
-    stop,            ///< STOPF: the tenure ended
+    stop,            ///< STOPF: a STOP after a write to this target - or after a START
+                     ///< and a STOP with no clock between them, no tenure open
     nacked,          ///< AF: the host refused a byte this client gave - the end of a read
     error,           ///< BERR, ARLO or OVR
 };

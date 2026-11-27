@@ -1501,8 +1501,9 @@ Implemented, not bench-verified (each with what would measure it):
 
 - **`release()` under a target that holds SCL past `stop_drain_us`.** Measured only
   where the STOP goes out within microseconds; with SCL held past the bound the code
-  disables the block anyway and the STOP never goes out (read from the code). A row
-  releasing the host under the bench peer's 45 ms hold would measure it.
+  disables the block anyway and the STOP never goes out (read from the code). A letter
+  that calls `release()` while the bench peer holds SCL, as letter t's 45 ms hold does,
+  would measure it.
 - **`I2cClient` on a bus with another target.** A STOP behind an address nobody
   acknowledged raises no `stop` event here, and a START followed by a STOP with no
   clock between them raises one (the bench findings); whether the STOP of a tenure

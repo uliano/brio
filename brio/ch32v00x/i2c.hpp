@@ -94,7 +94,9 @@
  * the one before it (receive_step(), up to 100 000 polls of RxNE), and if
  * that bound runs out DATAR is read regardless and the tenure reports
  * i2c_ok. unstick(), recover() and release() are for main or the
- * arbiter, with no tenure in flight.
+ * arbiter, with no tenure in flight; release() waits, bounded by
+ * stop_drain_us, for the last tenure's STOP to leave CTLR1 before it
+ * disables the block.
  *
  * The machine this chapter prescribes is a set of software sequences,
  * each stretching SCL low until it completes (15.3's notes): EVT5 (SB
@@ -1167,9 +1169,17 @@ public:
     }
 
     /// Hand the instance back: the engines' channels stopped, both vectors
-    /// off, PE cleared, the gate closed, the pads floating. Main context;
-    /// waits for nothing.
+    /// off, PE cleared, the gate closed, the pads floating. Main context.
+    /// It first waits, bounded by stop_drain_us as start() is, for the STOP
+    /// the last tenure requested to reach the wire: most tenures are
+    /// reported complete before their STOP is out, and pads given back in those
+    /// microseconds let SDA and SCL rise together, which is no STOP
+    /// condition (docs/ch32v00x/i2c.md, "A tenure completes before its STOP
+    /// is on the wire"). When the bound runs out - a target holding SCL low
+    /// that long - the block is disabled anyway and that STOP never goes
+    /// out; nothing reports it.
     static void release() {
+        (void)wait_for_us([] { return !S::stopping(); }, stop_drain_us);
         if constexpr (has_dma) {
             TxEngine::stop();
             RxEngine::stop();
@@ -1566,8 +1576,8 @@ private:
         S::enable();
     }
 
-    /// How long start() waits for the last tenure's STOP to leave the
-    /// wire. A STOP takes a bit period; what can hold it longer is a
+    /// How long start() and release() wait for the last tenure's STOP to
+    /// leave the wire. A STOP takes a bit period; what can hold it longer is a
     /// slow client stretching the clock after the last acknowledge while
     /// it digests a write, and five milliseconds, a fifth of SMBus's 25 ms
     /// clock-low limit, is the bound. What start() spends here is the
@@ -1718,7 +1728,8 @@ enum class I2cClientEvent : uint8_t {
     addressed,       ///< ADDR: a tenure opened on one of the own addresses
     byte_received,   ///< RxNE: take() it
     byte_wanted,     ///< TxE: give() the next
-    stop,            ///< STOPF: the tenure ended
+    stop,            ///< STOPF: a STOP after a write to this target - or after a START
+                     ///< and a STOP with no clock between them, no tenure open
     nacked,          ///< AF: the host refused a byte this client gave - the end of a read
     error,           ///< BERR, ARLO or OVR
 };

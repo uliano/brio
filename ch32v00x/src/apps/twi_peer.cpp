@@ -599,6 +599,7 @@ twilink::Report run_host(const twilink::Params& a, bool read) {
     }
     if (!stop_seen) {
         r.flags |= twilink::report_timed_out;
+        Host::release();
         host_live = false;
         (void)go_command();
         return r;
@@ -679,6 +680,13 @@ twilink::Report run_host(const twilink::Params& a, bool read) {
             r.sum = static_cast<uint16_t>(r.sum + burst[i]);
         }
     }
+    // THE HOST IS RELEASED BEFORE THE TARGET COMES BACK. The tenure was
+    // reported complete when its STOP was requested, some microseconds
+    // before the STOP is on the wire. The target's init() pulses the
+    // block's reset, and a reset in those microseconds lets both lines rise
+    // together: no STOP, and the DUT's target never sees the tenure end.
+    // release() waits for the STOP first.
+    Host::release();
     host_live = false;
     (void)go_command();
     return r;

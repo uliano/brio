@@ -104,7 +104,8 @@ arbitration, a bus error).
 `start()`, which the arbiter calls in its own dispatch, waits there, so the
 ticker's `init()` belongs before the first request: a bound of 5 ms for the last
 tenure's STOP to leave the control register, then a bound of 100 us for the bus
-to free. Both are timed on the system counter and each ends a few microseconds
+to free. `release()` waits on the first of those bounds too, timed the same way
+("A tenure completes before its STOP is on the wire", below). Both are timed on the system counter and each ends a few microseconds
 past its name, later if a handler holds the core; with the counter stopped each
 is a count of polls, some 26 ms and 800 us at 48 MHz ("The two bounds of
 `start()`", below). `start()` itself answers a client holding the clock past the first bound, and
@@ -215,6 +216,26 @@ own key).
   nothing in flight, and with ITEVTEN up it re-enters the event vector
   without end until its sequence (a STAR1 read, then a CTLR1 write,
   15.10.6) clears it.
+- **A tenure completes before its STOP is on the wire.** The controller
+  raises no flag when its own STOP has gone out: STOPF belongs to the
+  client half. The host reports a tenure complete once it has requested
+  the STOP and, except for a write whose end on the transmit engine finds
+  BTF up, does not wait for the STOP to leave (read from the code). The
+  STOP then goes out after the last bit and the STOP's own timing, later
+  while a target stretches the clock after the last acknowledge (the
+  bus's timing; not measured on this part). `start()` waits for it before
+  it writes CTLR1. A block reset or pads given back in between let both
+  lines rise together, which is no STOP. Measured: when the program on
+  this part, right after writing six bytes as the host, initialized the
+  same instance as a target without calling `release()` - the target's
+  `init()` pulsing the block's reset under the STOP - the CH32X035's
+  target reported no STOP behind the bytes in 14 runs of 20 and read its
+  BUSY still standing. So `release()` waits for the STOP bit first,
+  bounded by `stop_drain_us` as `start()` is; with that wait the same
+  target saw the STOP behind the bytes in 90 runs of 90. The host's
+  `init()` and `recover()` reset the block without the wait: a program
+  that turns the instance from a host into a target, or initializes its
+  host again, calls the host's `release()` first.
 - **BTF stands until the STOP or the repeated START is on the wire**
   (15.10.6: the hardware clears it "after initiating a start or stop
   event"). Measured raw, with the interrupt lines down, each requested at
@@ -344,7 +365,9 @@ a write-then-read's repeated START; with BTF already up the completion's entry t
 
   `unstick()` clocks a stuck client free by hand and clears the STOPF its
   own STOP leaves, and `recover()` puts the peripheral back (SWRST, the
-  timing rewritten). `release()` stops the engines, clears PE and closes the
+  timing rewritten). `release()` waits, bounded by `stop_drain_us`, for the last
+  tenure's STOP to reach the wire ("A tenure completes before its STOP is on the
+  wire", above), then stops the engines, clears PE and closes the
   gate with no reset, and `init()` starts from the peripheral's reset line,
   the vendor's DeInit, as [../design/dma.md](../design/dma.md)'s release
   contract asks.
@@ -449,7 +472,7 @@ dead-channel, the n, the u, the t or the y letters ("Not covered yet").
 - **The reset values are table 15-1's**, and both speeds resolve exactly
   at 48 MHz (CCR 240 and 40).
 - **Against the CH32X035** the whole suite holds: 53 verdicts in the
-  first image, 39 in the second, 22 in the third and 19 in the fourth, the four receive
+  first image, 40 in the second, 22 in the third and 19 in the fourth, the four receive
   procedures, the vocabulary, the repeated START acknowledged and
   refused (by a device's NACK), the engines, the kernel letter, the two
   hosts and the raw sequences, each on the first `z` after its flash. Letter `d` there: a write to 0x7A and one to
@@ -506,10 +529,19 @@ dead-channel, the n, the u, the t or the y letters ("Not covered yet").
   `i2c_nack_addr` and the peer's tenure undisturbed. A tenure that outlasts the
   wait is judged in "A BUSY left standing" below.
 - **This board as the client of another chip's controller**, polled:
-  written six bytes by the CH32X035's host it answered its own address and
-  took them byte-exact, ending on the STOP, its stretch one byte late (two
+  written six bytes by the CH32X035's host, it answered its own address
+  and took them byte-exact, with no STOP event among them and exactly one
+  behind them, in 88 runs of 90 - the far program releasing its host
+  before it initializes its target. In each of the other two this target
+  took two bytes and then raised STOPF 65 times in the letter's 900 ms
+  window, BUSY standing at its end; whether the far host stopped writing
+  or this target stopped taking bytes is not established.
+  The START and STOP this board makes by hand before the tenure, which
+  open and close the window the peer's controller starts in, raised one
+  STOP event of their own ahead of the address match in every run. Its
+  stretch is one byte late (two
   milliseconds after the first byte was left in DATAR, RxNE and BTF both
-  up: the next byte in the shifter, SCL held); read twice six bytes back
+  up: the next byte in the shifter, SCL held). Read twice six bytes back
   to back, it served each run byte-exact as a transmitter, one byte
   standing in DATAR at each closing NACK, and `flush()` dropped both -
   the second read opened on its own first byte.
@@ -1069,6 +1101,11 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **`release()` under a target that holds SCL past `stop_drain_us`.** Measured only
+  with targets that let the STOP out at once; with SCL held past the bound the code
+  disables the block anyway and the STOP never goes out (read from the code). A letter
+  that calls `release()` while the bench peer holds SCL, as letter t's 45 ms hold does,
+  would measure it.
 - A write's completion that finds BTF up with a client holding SCL past the bound of
   `wait_until()` (`i2c_dma_fault`), and with its write-then-read's last written byte refused (the
   repeated START's path from SB, as on time): letter y stages neither, a row with the
