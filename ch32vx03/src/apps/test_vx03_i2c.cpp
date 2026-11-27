@@ -2299,32 +2299,79 @@ void ti_arbitration() {
                                  {.no_stretch = false, .interrupts = false});
     hold_bus_busy(400);
 
+    // THE STOP EVENTS ARE COUNTED BY WHEN THEY COME. Before the address
+    // match: the STOP hold_bus_busy() makes by hand, which raises STOPF on
+    // this target though nobody addressed it (a START condition, no clock,
+    // a STOP). Between the match and the last byte: none should come.
+    // Behind the last byte: the tenure's own, and the polling goes on for
+    // two more ticks - a millisecond at least, a hundred bit periods at
+    // 100 kHz - so that a second event for the same tenure is counted too.
+    // Every count stops at 255 rather than wrap, so a flag that never
+    // clears cannot read as one.
+    const auto bump = [](uint8_t& v) {
+        if (v != 0xFFu) {
+            ++v;
+        }
+    };
     uint8_t got[16];
     uint8_t n_got = 0;
     uint8_t hits = 0;
-    uint8_t stops = 0;
+    uint8_t stops_before = 0;
+    uint8_t stops_mid = 0;
+    uint8_t stops_after = 0;
+    uint32_t closed_at = 0;
     bool wrote_to_us = false;
+    // The two pads from the moment the last byte is taken, one sample a
+    // loop turn and the span timed as a whole: at 96 MHz a turn is about
+    // 0.36 to 0.38 us (the figure is printed), so 96 turns cover some
+    // 35 us, past the 10 us the far STOP takes at 100 kHz.
+    static constexpr uint8_t n_samples = 96;
+    uint8_t samples[n_samples];
+    uint32_t sample_cycles = 0;
+    bool sampled = false;
     const uint32_t t0 = Ticker::millis();
     while (Ticker::millis() - t0 < 900u) {
+        if (stops_after != 0u && Ticker::millis() - closed_at >= 2u) {
+            break;
+        }
         const I2cClientEvent e = Client::service();
         if (e == I2cClientEvent::addressed) {
-            ++hits;
+            bump(hits);
             wrote_to_us = !Client::host_reads();
         } else if (e == I2cClientEvent::byte_received) {
             const uint8_t v = Client::take();
             if (n_got < sizeof got) {
                 got[n_got] = v;
             }
-            ++n_got;
+            bump(n_got);
+            if (n_got == c.count && !sampled) {
+                sampled = true;
+                const uint32_t s0 = Ticker::cycles();
+                for (uint8_t k = 0; k < n_samples; ++k) {
+                    samples[k] = static_cast<uint8_t>((SclPin::read() ? 1u : 0u) |
+                                                      (SdaPin::read() ? 2u : 0u));
+                }
+                sample_cycles = Ticker::cycles() - s0;
+            }
         } else if (e == I2cClientEvent::stop) {
-            ++stops;
-            if (n_got >= c.count) {
-                break;
+            if (hits == 0u) {
+                bump(stops_before);
+            } else if (n_got < c.count) {
+                bump(stops_mid);
+            } else {
+                if (stops_after == 0u) {
+                    closed_at = Ticker::millis();
+                }
+                bump(stops_after);
             }
         } else if (Client::host_nacked()) {
             Client::clear_nack();
         }
     }
+    const uint32_t waited_ms = Ticker::millis() - t0;
+    // BUSY follows the wire and comes down when a STOP condition is
+    // detected (19.12.7): down here, the far STOP was on the wire.
+    const bool busy_left = (H::status2() & i2c_busy) != 0u;
     uint8_t mism = 0;
     for (uint8_t i = 0; i < n_got && i < c.count; ++i) {
         if (got[i] != twilink::pattern_value(twilink::pattern_counting, c.seed, i)) {
@@ -2332,28 +2379,139 @@ void ti_arbitration() {
         }
     }
     print(serial, "  as a CLIENT: init=", up ? 1 : 0, " address matches=", hits, " bytes=",
-          n_got, " mism=", mism, " stops=", stops, "; first=",
+          n_got, " mism=", mism, " STOP events: ", stops_before, " before the match, ",
+          stops_mid, " between it and the last byte, ", stops_after, " behind the last byte, in ",
+          waited_ms, " ms; BUSY ", busy_left ? "STANDING" : "down", "; first=",
           n_got != 0u ? hex(got[0]) : hex(uint8_t{0}), crlf);
+    if (sampled) {
+        // PRINTED, not judged: a tick's handler running inside the span
+        // stretches the samples around it, and the STOP's verdicts are the
+        // event count and BUSY.
+        const uint32_t sample_ns = cycles_to_ns(sample_cycles) / n_samples;
+        uint8_t scl_at = n_samples;
+        uint8_t sda_at = n_samples;
+        for (uint8_t k = 0; k < n_samples; ++k) {
+            if (scl_at == n_samples && (samples[k] & 1u) != 0u) {
+                scl_at = k;
+            }
+            if (sda_at == n_samples && (samples[k] & 2u) != 0u) {
+                sda_at = k;
+            }
+        }
+        print(serial, "  the far host's STOP on the pads, from the last byte taken (a sample "
+              "every ", sample_ns, " ns, ", n_samples, " of them): SCL=", samples[0] & 1u,
+              " SDA=", (samples[0] >> 1) & 1u, " at first; SCL high ");
+        if (scl_at < n_samples) {
+            print(serial, "after ", scl_at * sample_ns, " ns");
+        } else {
+            print(serial, "never");
+        }
+        print(serial, ", SDA high ");
+        if (sda_at < n_samples) {
+            print(serial, "after ", sda_at * sample_ns, " ns", crlf);
+        } else {
+            print(serial, "never", crlf);
+        }
+    }
     // The peer's controller writes ONE tenure of c.count bytes (twi_link's
-    // `arb` writes once), so the match and the bytes are exact: one match,
-    // c.count bytes. The STOPs are judged at least one and printed: the
-    // client reported two for the one tenure in 2 runs of 33 on the
-    // CH32V303CBT6 and 1 of 13 on the CH32V203C8T6, bytes and match
-    // exact, and nothing written says whether the
-    // second is the hand-made STOP of hold_bus_busy() or one STOP reported
-    // twice (docs/ch32vx03/i2c.md, "The target half answers a real
-    // controller").
+    // `arb` writes once), so every count is exact: one match, c.count bytes,
+    // no STOP event among them and one behind them. The far host reports
+    // its tenure complete when it requests the STOP, before the STOP is on
+    // the wire, and the peer releases that host at once: the STOP event
+    // here and BUSY down are its release() letting the STOP out before the
+    // block goes (ch32vx03/i2c.hpp; docs/ch32vx03/i2c.md, "A tenure
+    // completes before its STOP is on the wire").
     bench.verdict("the client answered its own address to a REAL controller on another "
                   "board, in a write tenure, once",
                   up && hits == 1u && wrote_to_us);
     bench.verdict("... and took exactly the bytes the peer's controller wrote, byte-exact, "
-                  "ending on a STOP",
-                  n_got == c.count && mism == 0u && stops >= 1u);
+                  "with no STOP event among them and exactly one behind them",
+                  n_got == c.count && mism == 0u && stops_mid == 0u && stops_after == 1u);
+    bench.verdict("... and this target's BUSY is down after it: the far STOP was on the wire, "
+                  "the far host released only once it had gone out",
+                  !busy_left);
+    bench.verdict("the START and STOP made by hand before the tenure, with no clock between "
+                  "them, raised exactly one STOP event of their own before the match",
+                  stops_before == 1u);
     Client::release();
     client_live = false;
     settle_ms(300);
     host_ready();
     bench.verdict("the command channel is back after the role swap", command(Op::ping));
+
+    // ---- A TENURE THAT ADDRESSES NOBODY HERE, this board's target up ----
+    // The same rendezvous, the peer's controller aiming at an address
+    // nothing on this wire answers: a START, an address, its NACK and a
+    // STOP pass this target by, and what it reports of them is counted.
+    twilink::Params f{};
+    f.ms = 800;
+    f.addr = twilink::dut_addr;
+    f.target = nobody_addr;
+    f.count = 6;
+    f.seed = 0xB0;
+    f.aux16 = 400;
+    if (!peer_act(Op::arb, f)) {
+        bench.verdict("the peer accepted the host command that addresses nobody", false);
+        return;
+    }
+    Host::release();
+    client_live = true;
+    const bool f_up = Client::init(clock, {.own = twilink::dut_addr},
+                                   {.no_stretch = false, .interrupts = false});
+    hold_bus_busy(400);
+    uint8_t f_hits = 0;
+    uint8_t f_bytes = 0;
+    uint8_t f_stops_hand = 0;
+    uint8_t f_stops_tenure = 0;
+    // Four ticks, three milliseconds at least: the far tenure is a START,
+    // nine clocks and a STOP, some 110 us at 100 kHz, right behind the
+    // hand-made STOP. THE TWO STOPS ARE TOLD APART BY TIME: the hand-made
+    // STOP's flag stands when hold_bus_busy() returns and the first poll
+    // takes it about a microsecond later, and the tenure's STOP cannot come
+    // before its START and nine clocks, 90 us; the split at 50 us falls
+    // between the two.
+    const uint32_t f_c0 = Ticker::cycles();
+    const uint32_t f0 = Ticker::millis();
+    while (Ticker::millis() - f0 < 4u) {
+        const I2cClientEvent e = Client::service();
+        if (e == I2cClientEvent::addressed) {
+            bump(f_hits);
+        } else if (e == I2cClientEvent::byte_received) {
+            (void)Client::take();
+            bump(f_bytes);
+        } else if (e == I2cClientEvent::stop) {
+            if (Ticker::cycles() - f_c0 < SysClock::hz / 20'000u) {
+                bump(f_stops_hand);
+            } else {
+                bump(f_stops_tenure);
+            }
+        } else if (Client::host_nacked()) {
+            Client::clear_nack();
+        }
+    }
+    // BUSY down: the far tenure's STOP was on the wire, so no STOP event
+    // means a STOP this target saw and did not flag.
+    const bool f_busy_left = (H::status2() & i2c_busy) != 0u;
+    Client::release();
+    client_live = false;
+    settle_ms(300);
+    host_ready();
+    twilink::Report fr{};
+    const bool f_rep = peer_report(fr);
+    print(serial, "  a tenure for 0x23, where nobody is, past this target: init=", f_up ? 1 : 0,
+          " address matches=", f_hits, " bytes=", f_bytes, " STOP events: ", f_stops_hand,
+          " for the hand-made STOP, ", f_stops_tenure, " for the tenure's; BUSY ",
+          f_busy_left ? "STANDING" : "down", "; peer: flags=", hex(fr.flags), " mstatus=",
+          fr.mstatus, crlf);
+    bench.verdict("the far controller ran that tenure and met nobody (i2c_nack_addr)",
+                  f_rep && (fr.flags & twilink::report_host_ran) != 0u &&
+                      fr.mstatus == i2c_nack_addr);
+    bench.verdict("this target, up at its own address, reported no match and no byte of it",
+                  f_up && f_hits == 0u && f_bytes == 0u);
+    bench.verdict("... and no STOP event for that tenure's STOP, which was on the wire (BUSY "
+                  "down) behind an address nobody acknowledged - while the START and STOP made "
+                  "by hand, no clock between them, raised their one",
+                  f_stops_hand == 1u && f_stops_tenure == 0u && !f_busy_left);
 
     // The collision case (twi_link's `coll`, two clients on ONE address
     // with a third party reading) has no third party on this bench: an

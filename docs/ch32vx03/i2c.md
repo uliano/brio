@@ -107,11 +107,12 @@ What decides correctness even there:
   `init()` refuses is a claimed PB1 outside 19.12.2's 4..60 MHz window
   ("The bus clock has a ceiling" below), never a hardware rate that
   differs from the claim.
-- **The ticker running.** `start()`'s two bounded waits and
-  `unstick()`'s half bits are timed on the STK
+- **The ticker running.** `start()`'s two bounded waits, `release()`'s
+  one and `unstick()`'s half bits are timed on the STK
   (`brio::Ticker::init(clock)`, [platform.md](platform.md)). Before the
-  ticker runs, `start()`'s bounds are counts of polls, longer than named
-  (measured, "The two bounds of `start()`" below), and `unstick()`
+  ticker runs, the bounds of `start()` and `release()` are counts of polls,
+  longer than named (measured for `start()`, "The two bounds of `start()`"
+  below; `release()` polls the same way, read from the code), and `unstick()`
   clocks its pulses with no half bit between them, `delay_us` refusing
   with the counter stopped (derived from the code, not measured).
 - **The two vectors bound by the program**, under the crt's names and
@@ -164,7 +165,7 @@ What decides correctness even there:
   answers a request naming `I2cEngine::dma` `i2c_rejected`, nothing on
   the wire; `Bus::has_dma` says at compile time which a host is.
 
-What the host waits for, and where - four places, each bounded:
+What the host waits for, and where - five places, each bounded:
 
 - **`start()`, in the arbiter's dispatch**, for the last tenure's STOP
   to leave CTLR1 (a bound of 5 ms), then for BUSY to clear (a bound of 100 us),
@@ -176,6 +177,10 @@ What the host waits for, and where - four places, each bounded:
   low, "BUSY is the wire" below) and sets the START either way. A START so set into
   another controller's tenure mostly stays held past its end, and only the per-bus
   timeout answers it, nothing with no such timeout (read from the code).
+- **`release()`, in main context**, for the last tenure's STOP to leave CTLR1, the
+  same 5 ms bound as `start()`'s first ("A tenure completes before its STOP is on
+  the wire", below). When it runs out the block is disabled anyway and that STOP never
+  goes out; `release()` returns nothing to say so.
 - **The event vector's entry that clears ADDR**, for TxE: up to two
   polls of at most sixteen STAR1 reads each, before it leaves a byte, or
   the repeated START, to the buffer interrupt.
@@ -384,6 +389,37 @@ chapter's reset, rewrites the timing and the interrupt enables, and issues the S
 A tenure another controller is clocking does not pass (measured, "A request into
 another controller's tenure" below), and a foreign clock whose high phase is longer
 than the bound is taken for an idle wire.
+
+### A tenure completes before its STOP is on the wire
+
+The controller raises no flag when its own STOP has gone out: STOPF belongs
+to the target half. So the host reports a tenure complete before its STOP is
+on the wire. A write on the event vector, a probe and a tenure refused at an
+address or a byte complete the moment the driver sets the STOP bit in CTLR1;
+a read sets that bit during its last byte and completes when the byte
+arrives, its NACK and its STOP still to come (read from the code). Only a
+write on the transmit engine waits for the STOP to go out before it
+completes. The STOP bit stays set until the condition is out: a target
+holding SCL low after a write's last acknowledge keeps it standing for as
+long as it holds ("The answer to a STOP held past its bound", below).
+
+Measured on a write of six bytes at 100 kHz, by the target on the other
+chip sampling both lines from the moment it took the last byte: SCL rose
+about 5 us later and SDA about 5 us after SCL - that rise of SDA while SCL
+is high is the STOP.
+
+Anything that resets the block or gives its pads back in those
+microseconds lets both lines rise together, and that is no STOP. Measured
+with the controller's block reset there (a target's `init()` on the same
+instance pulses the reset): the far target read both lines high within
+about a microsecond of its last byte, SDA rising with SCL or one sample
+before it, and it reported a STOP behind the bytes in 4 runs of 100 on
+the CH32V203C8T6. `release()`, which disables the block and gives the pads
+back, would do the same (read from the code), so it waits first: for the
+STOP bit to clear, bounded by `stop_drain_us` as `start()`'s first wait
+is. The host's `init()` and `recover()` reset the block without that wait.
+A program that turns an instance from a host into a target, or
+initializes its host again, calls the host's `release()` first.
 
 ### A START on a busy bus waits for a tick, a START on a free bus leaves at once, a START under a clock mostly stays
 
@@ -617,7 +653,10 @@ channels'; `status()` carries the outcome.
 `unstick()` is the wire's remedy (nine clocks and a STOP by hand,
 counting the pulses a stuck target took to let go), `recover()` the
 peripheral's, and `unwedges()` counts how often the stuck-BUSY case
-above was reset out of the way.
+above was reset out of the way. `release()` gives the instance back: it
+waits, bounded by `stop_drain_us`, for a STOP the last tenure requested
+to reach the wire, then stops the engines, turns the two vectors off,
+disables the block, gates its clock and releases the pads.
 
 ### The client
 
@@ -630,7 +669,12 @@ the host reads), `data_ready()`/`take()`, `data_wanted()`/`give()`,
 `flush()`, the PE cycle that throws away a byte the controller never
 clocked. `service()` and `error_service()` are the two ISR bodies, each
 reporting one `I2cClientEvent`, and a polled client calls `service()`
-from its loop instead (the polled target below).
+from its loop instead (the polled target below). A `stop` event can come
+when no tenure for this target is in progress: a START condition followed
+by a STOP with no clock between them raises one on a target nobody
+addressed (the bench findings). A program that treats `stop` as the end of
+its own write therefore notes `addressed` and acts on `stop` only after
+it, as the example below does.
 
 ## How to use it
 
@@ -692,17 +736,24 @@ if (!Peer::init(clock, {.own = 0x2C, .second = 0x39, .general_call = true},
                 {.no_stretch = false, .interrupts = false})) {
     // no timing at this PB1, or a column the part refuses: no target
 }
+bool ours = false;   // a tenure for this target is in progress
 for (;;) {
     switch (Peer::service()) {
-        case brio::I2cClientEvent::addressed:     /* Peer::host_reads() */ break;
+        case brio::I2cClientEvent::addressed:     ours = true; /* Peer::host_reads() */ break;
         case brio::I2cClientEvent::byte_received: take(Peer::take()); break;
         case brio::I2cClientEvent::byte_wanted:   Peer::give(next()); break;
-        case brio::I2cClientEvent::stop:          end_of_tenure(); break;
+        case brio::I2cClientEvent::stop:          // also raised with no tenure of ours
+            if (ours) {
+                end_of_write();
+                ours = false;
+            }
+            break;
         default: break;
     }
-    if (Peer::host_nacked()) {
+    if (Peer::host_nacked()) {   // a read's end
         Peer::clear_nack();
         (void)Peer::flush();   // its answer only says whether a byte stood there
+        ours = false;
     }
 }
 ```
@@ -722,11 +773,11 @@ against the other running `twi_peer` (the peer's PLL on its 8 MHz crystal): I2C1
 to I2C1 on PB6/PB7, a 2.2 kOhm pull-up on each line to the CH32V203C8T6 board's
 3.3 V, a shared ground
 ([../boards/weact-ch32v203c8.md](../boards/weact-ch32v203c8.md)). Every
-letter on the CH32V203C8T6's four images (53, 26, 26 and 10 verdicts) against
-the CH32V303CBT6's twi_peer, ten runs of `z` on each with no failure; the other
-direction, and the CH32V303VCT6's one image (120 verdicts, letter `g`'s write
-across 64 KB among them, a rule only the CH32V303 has), were not run with
-today's suite. TIM4's channel 1 is the second instrument: PB6 is I2C1's clock line
+letter on the CH32V203C8T6's four images (53, 31, 26 and 10 verdicts) against
+the CH32V303CBT6's twi_peer, and the other direction, the CH32V303CBT6's one
+image against the CH32V203C8T6's twi_peer, five runs of `z` on each with no
+failure; the CH32V303VCT6's one image (letter `g`'s write across 64 KB among
+its letters, a rule only the CH32V303 has) was not run with today's suite. TIM4's channel 1 is the second instrument: PB6 is I2C1's clock line
 and TIM4_CH1 on its default column at once, so SCL is measured on the pad
 that carries it, with no scope and no wire. The figures below are the
 CH32V203C8T6's where one is given, the CH32V303VCT6's beside it where
@@ -915,11 +966,26 @@ they differ. In this section a letter with no suite named is `test_vx03_i2c`'s.
   and `I2cClient<1>` at its own address, the far controller wrote six
   bytes into it: one address match, six bytes byte-exact, the tenure
   closed on its STOP - and the command channel came back after the role
-  swap. `service()` reported two STOP events for that one tenure in 2
-  runs of 33 on the CH32V303CBT6 and 1 of 13 on the CH32V203C8T6, bytes
-  and match exact; whether the second is the STOP this board makes by
-  hand to open the window, which an unaddressed target should not flag,
-  or one STOP reported twice is not established. The same target with a second address armed took the far
+  swap. `service()` reported exactly one STOP event after the address
+  match - the letter polls on for two ticks past it, so that a second
+  would be counted - in 140 runs of 140 on each part as the target; in
+  the last 20 on each part the letter also told the bytes' span from what
+  follows it (no STOP event among the bytes, one behind them) and read
+  this target's BUSY down afterwards. That STOP is the far chip's: its
+  program releases its host the moment the tenure completes, and
+  `release()` lets the STOP out first ("A tenure completes before its
+  STOP is on the wire"). This target's pads, sampled from the moment it
+  took the last byte, read SCL high 4.8 to 5.2 us later and SDA high 4.8
+  to 5.3 us after SCL, in 200 runs (the letter prints them). The START
+  and STOP this board makes by hand before the tenure, to open and close
+  the window, raised one STOP event of their own ahead of the address
+  match in every run: a START condition and a STOP with no clock between
+  them raise STOPF on a target nobody addressed. A tenure the far
+  controller aimed at an address nobody answers, with this target up,
+  raised no match, no byte and no STOP event in 120 runs of 120 on each
+  part, and in the last 20 on each part this target's BUSY read down
+  behind it: the STOP behind an address nobody acknowledged is on the
+  wire and not flagged. The same target with a second address armed took the far
   controller's two-byte write there, DUALF naming the match; a general
   call commanded of the far controller was refused there (its report
   `i2c_rejected`) and this target, the general call armed, matched
@@ -1040,7 +1106,8 @@ With STE cleared by hand, timed on TIM3 at 1 us a count: `bus_free_us` ends afte
 program that calls `start()` before `Ticker::init()` has bounds that long.
 
 **Why 5 ms and 100 us.** `stop_drain_us` holds the dispatch of every active object
-under the arbiter's kernel and is there for a client digesting a write: 5 ms is a
+under the arbiter's kernel, and `release()` waits on the same bound. It is there for
+a client digesting a write: 5 ms is a
 fifth of SMBus's 25 ms clock-low limit and stands under a 20 ms per-bus timeout with
 room for the tenure behind it. `bus_free_us` is there for this host's own STOP, a bit
 at 100 kHz, and is the watch's window (below): twice SMBus's 50 us ceiling on a clock's
@@ -1432,6 +1499,15 @@ Driver gaps:
 
 Implemented, not bench-verified (each with what would measure it):
 
+- **`release()` under a target that holds SCL past `stop_drain_us`.** Measured only
+  where the STOP goes out within microseconds; with SCL held past the bound the code
+  disables the block anyway and the STOP never goes out (read from the code). A row
+  releasing the host under the bench peer's 45 ms hold would measure it.
+- **`I2cClient` on a bus with another target.** A STOP behind an address nobody
+  acknowledged raises no `stop` event here, and a START followed by a STOP with no
+  clock between them raises one (the bench findings); whether the STOP of a tenure
+  another target acknowledged raises one is not measured, the bench having two chips.
+  A third chip on the wire would measure it.
 - A write's completion that finds BTF up with a client holding SCL past the bound of
   `wait_until()` (`i2c_dma_fault`), and with its write-then-read's last written byte refused (the
   repeated START's path from SB, as on time): letter y stages neither, a row with the

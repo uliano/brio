@@ -85,10 +85,13 @@
  * recover() are setup and recovery verbs, main context: init() once in
  * main(), after the clock task's init() (the timing is solved from the
  * PB1 rate the clock type claims, not from the hardware); start() and
- * unstick() time their waits on the STK and want the ticker running by
- * then (without it each wait is a count of polls), init() does not. The
- * arbiter calls recover() from its own dispatch on a timed-out tenure.
- * init() waits for nothing beyond the RCC's reset pulse. start() is
+ * release() time their bounded waits on the STK and unstick() its half
+ * bits, so they want the ticker running by then (without it each bound is
+ * a count of polls, longer than named), init() does not. The arbiter calls
+ * recover() from its own dispatch on a timed-out tenure. init() waits for
+ * nothing beyond the RCC's reset pulse; release() waits, bounded by
+ * stop_drain_us, for the last tenure's STOP to leave CTLR1 before it
+ * disables the block. start() is
  * called by the arbiter from its dispatch, main context, and waits
  * there, bounded, for the last tenure's STOP to leave CTLR1
  * (stop_drain_us, 5 ms) and then for BUSY to clear (bus_free_us,
@@ -1486,7 +1489,18 @@ public:
         return true;
     }
 
+    /// Give the instance back: the engines stopped, the two interrupt lines
+    /// off, the block disabled and its bus clock gated, the pads released to
+    /// the wire's resistors. Main context. It first waits, bounded by
+    /// stop_drain_us as start() is, for the STOP the last tenure requested
+    /// to reach the wire: a tenure is reported complete before its STOP is
+    /// out, and pads given back in those microseconds let SDA and SCL rise
+    /// together, which is no STOP condition (docs/ch32vx03/i2c.md, "A tenure
+    /// completes before its STOP is on the wire"). When the bound runs out -
+    /// a target holding SCL low that long - the block is disabled anyway and
+    /// that STOP never goes out; nothing reports it.
     static void release() {
+        (void)wait_for_us([] { return !S::stopping(); }, stop_drain_us);
         if constexpr (has_engines) {
             TxEngine::stop();
             RxEngine::stop();
