@@ -229,10 +229,10 @@ own key).
   this part, right after writing six bytes as the host, initialized the
   same instance as a target without calling `release()` - the target's
   `init()` pulsing the block's reset under the STOP - the CH32X035's
-  target reported no STOP behind the bytes in 14 runs of 20 and read its
+  target reported no STOP behind the bytes in 7 runs of 20 and read its
   BUSY still standing. So `release()` waits for the STOP bit first,
   bounded by `stop_drain_us` as `start()` is; with that wait the same
-  target saw the STOP behind the bytes in 90 runs of 90. The host's
+  target saw the STOP behind the bytes in 20 runs of 20. The host's
   `init()` and `recover()` reset the block without the wait: a program
   that turns the instance from a host into a target, or initializes its
   host again, calls the host's `release()` first.
@@ -531,11 +531,8 @@ dead-channel, the n, the u, the t or the y letters ("Not covered yet").
 - **This board as the client of another chip's controller**, polled:
   written six bytes by the CH32X035's host, it answered its own address
   and took them byte-exact, with no STOP event among them and exactly one
-  behind them, in 88 runs of 90 - the far program releasing its host
-  before it initializes its target. In each of the other two this target
-  took two bytes and then raised STOPF 65 times in the letter's 900 ms
-  window, BUSY standing at its end; whether the far host stopped writing
-  or this target stopped taking bytes is not established.
+  behind them, in 20 runs of 20 - the far program releasing its host
+  before it initializes its target.
   The START and STOP this board makes by hand before the tenure, which
   open and close the window the peer's controller starts in, raised one
   STOP event of their own ahead of the address match in every run. Its

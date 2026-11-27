@@ -32,7 +32,9 @@ the flash capacity register.
   suite's crystal letters are not registered on this board type
   ([../ch32v00x/clock.md](../ch32v00x/clock.md)).
 - **Supply**: 3.3 V from the probe's 3V3 on the board's VCC pin. The
-  USB-C connector carries power alone and stays unplugged on the bench.
+  USB-C connector stays unplugged on the bench: its D+ reaches PD3, the
+  serial link's receive pad, and its D- reaches PD4 and, through
+  1.5 kOhm, PD5 (below).
 - **Debug**: PD1 = SWDIO, the one-wire SDI, with GND, on a WCH-LinkE
   ([../probes/wch-link.md](../probes/wch-link.md)).
 - **Console**: USART1 on PD5 (TX) / PD6 (RX), the default alternate

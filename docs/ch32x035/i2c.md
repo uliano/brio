@@ -241,7 +241,7 @@ all) against a CH32V006F8U6 on WeAct's core board running its `twi_peer`.
   which is no STOP. Measured on the CH32V006's host, of the same lineage:
   when its program, right after writing six bytes, initialized the instance
   as a target without calling `release()`, this part's target reported no
-  STOP behind the bytes in 14 runs of 20, its BUSY left standing
+  STOP behind the bytes in 7 runs of 20, its BUSY left standing
   ([../ch32v00x/i2c.md](../ch32v00x/i2c.md)). This part's host, its program
   doing the same, lost no STOP in 20 such runs; why the two hosts differ is
   not established, and by reading a reset under this host's STOP loses it
@@ -499,7 +499,7 @@ tenure): `z` is 67 and 66 verdicts.
   polled,
   this board answered its own address in a write tenure and took six bytes
   byte-exact, with no STOP event among them and exactly one behind them in
-  90 runs of 90, the far program releasing its host before it initializes
+  20 runs of 20, the far program releasing its host before it initializes
   its target; the START and STOP this board makes by hand before the
   tenure, which open and close the window the peer's controller starts in,
   raised one STOP event of their own ahead of the address match in every

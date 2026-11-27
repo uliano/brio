@@ -77,6 +77,13 @@ pull-up on PC17 to a live rail holds it high at every power-up, exactly
 as the DOWNLOAD key does, and the chip starts WCH's loader instead of
 the program; hung from PB3, the pull-ups are live only once an I2C
 image runs. With PB3 floating at power-up, PC16 and PC17 read low.
+Plugged into a computer, the connector puts the computer's USB port on
+the two I2C lines: once an I2C image drives PB3, the pull-ups look to
+the port like a low-speed device being attached, and its repeated
+attempts to enumerate it drive both lines low and send packets on
+them - START and STOP conditions neither board sent. Both boards' I2C
+suites fail on them: the bus-unstick letter failed in 68 runs of 72
+with the cable plugged in and in none of 66 with it out.
 
 **Neither board has a crystal.** The far chip's `usart_peer` times this
 board's frames against its own HSI, so every timed leg across the
