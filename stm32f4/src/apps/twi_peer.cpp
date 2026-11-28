@@ -16,10 +16,19 @@
 //    for its bounded moment and back. During a host action this board's
 //    target is simply absent, which the choreography already tolerates
 //    (the DUT waits out the action's deadline either way).
-//  - THE ROLE SWITCH NEEDS NO RELEASE, and that matters on this board:
-//    every init of either face begins with that same reset, so the pads
-//    can stay in their alternate function from boot to boot of a role -
-//    and they are the wire's only pull-ups (below).
+//  - THE ROLE SWITCH RELEASES THE HOST FIRST. Every init of either face
+//    begins with that same reset, and a reset takes with it a STOP still
+//    on its way out: the host reports its tenure complete when the STOP
+//    is REQUESTED, the condition reaching the wire about a bit period
+//    later (STOP stands in CR1 until then, 27.6.1). Measured from the far
+//    end with the target's init straight after the completion: a tenure to
+//    an address nobody answered, then no STOP on the wire, SCL and SDA left
+//    high with every other controller's bus monitor still BUSY. `Host::release()` waits for the
+//    STOP, bounded, before it disables the block. It also gives the pads
+//    back, their pull-ups with them, for the few microseconds until the
+//    target's init claims them again and the pulls go back on - the bus
+//    idle by then, held up by its resistors or, on a link with none, by
+//    its own capacitance alone for that moment.
 //  - THE TARGET STRETCHES BY CONSTRUCTION, ONE BYTE LATE. ADDR holds SCL
 //    until the SR1-then-SR2 read, and a receiver holds it at BTF - which
 //    is one byte deeper than it sounds: this block takes the NEXT byte
@@ -91,9 +100,10 @@
 //    says the pull-ups are external), so every init here is followed by
 //    `Pin::pull()` on both pads, and the two actions that take the pads
 //    away from the peripheral - `hold_sda` and `quiet` - park them as
-//    INPUTS WITH THEIR PULL-UPS rather than releasing them, because a
-//    release would take the bus's only pull-ups with it and the DUT would
-//    measure a dead wire instead of an absent client.
+//    INPUTS WITH THEIR PULL-UPS rather than releasing them, because on a
+//    link with no resistors a release would take the bus's only pull-ups
+//    with it and the DUT would measure a dead wire instead of an absent
+//    client.
 //
 // COEXISTENCE is the protocol header's own argument: the command channel
 // is ONE exact target address (0x6B) - no mask, no general call, no
@@ -107,8 +117,9 @@
 // Arduino header -
 //   PB8  SCL
 //   PB9  SDA
-// pulled up by the port alone (see above), on a two-wire node with a
-// dedicated GND. The kernel clock is APB1 (45 MHz at 180 MHz of SYSCLK).
+// pulled up by the bus's own resistors where it has them (the bench pair
+// fits 2.2 kOhm) and by the port's pull-ups in any case (see above), on a
+// two-wire node with a dedicated GND. The kernel clock is APB1 (45 MHz at 180 MHz of SYSCLK).
 //
 // Console: USART2 PA2/PA3 at 115200 on the ST-LINK's virtual COM port,
 // observability only.
@@ -602,6 +613,7 @@ twilink::Report run_arb(const twilink::Params& a) {
     if (!within_ms(a.ms, [] { return Raw::busy(); })) {
         r.flags |= twilink::report_timed_out;
         host_live = false;
+        Host::release();
         (void)go_command();
         return r;
     }
@@ -633,6 +645,9 @@ twilink::Report run_arb(const twilink::Params& a) {
         (void)within_ms(spent < a.ms ? a.ms - spent : 0u, [] { return host_done; });
     }
     if (!host_done) {
+        // recover() resets the block: a completion landing between the test
+        // above and this call would lose its STOP. The deadline is the
+        // action's, hundreds of milliseconds past any tenure's end.
         r.flags |= twilink::report_timed_out;
         (void)Host::recover();
     } else {
@@ -642,18 +657,10 @@ twilink::Report run_arb(const twilink::Params& a) {
         if (host_status == i2c_bus_error) r.flags |= twilink::report_buserr;
         r.aux1 = n;
     }
-    // THE STOP LEAVES BEFORE THE ROLE SWITCH. The completion comes when
-    // the STOP is REQUESTED and the condition reaches the wire about a bit
-    // period later (STOP stands in CR1 until then, 27.6.1); go_command()'s
-    // init pulses the block's RCC reset, which took the request with it -
-    // measured from the far end: an address NACKed here and then NO STOP
-    // on the wire, SCL and SDA left high with every other controller's bus
-    // monitor still BUSY. Waited for, bounded by two ticks of the
-    // millisecond clock (a bit period at 100 kHz is ten microseconds); a
-    // STOP still standing after them is dropped: go_command() resets the
-    // block either way, and the DUT's own deadline judges the wire.
-    (void)within_ms(2u, [] { return !Raw::stopping(); });
+    // THE STOP LEAVES BEFORE THE ROLE SWITCH: release() waits for it
+    // (the header), and only then does go_command()'s init reset the block.
     host_live = false;
+    Host::release();
     (void)go_command();
     return r;
 }
@@ -833,7 +840,7 @@ int main() {
 
     print(console, crlf, "twi_peer - I2C instrument target (STM32F446RE board ", label8,
           ", xtal=none (the PLL runs off an 8 MHz bypass), fw ", hex(firmware_version), ")", crlf);
-    print(console, "target I2C1 AF4: SCL PB8, SDA PB9, both pulled up by the PORT alone; "
+    print(console, "target I2C1 AF4: SCL PB8, SDA PB9, the port's pull-ups on both; "
                    "command address ", hex(twilink::command_addr),
           " exactly - no general call, no mask, no second address; FREQ carries APB1 at 45 MHz",
           crlf);

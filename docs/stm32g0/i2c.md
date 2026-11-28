@@ -407,7 +407,7 @@ name (a glitch source, the target's PEC check, the SMBus ALERT, the Stop on the 
 ES0548 2.10.1's wrong sampling: no pad or wire here gives them), the cost sections
 `bench_stm32`'s on the same link. The ones under "The peer bus" are a
 second chip's, the STM32F446RE running `twi_peer` on the same two nodes:
-the second all-key `w`, letters `n`..`t`, **35 verdicts**.
+the second all-key `w`, letters `n`..`t` and `E`, **38 verdicts**.
 
 **The driver refuses the four PE-gated fields with PE set; what the silicon
 does with such a write is printed, not judged.** 32.9.1 and 32.9.5 make
@@ -1109,18 +1109,20 @@ raise ADDR at the client within 28 us (a START and nine periods at the
 slowest rate letter `d` reads at this speed): over 400 us, no address match,
 no entry on either vector, no BUSY.
 
-### The peer bus (letters n..t)
+### The peer bus (letters n..t and E)
 
 The same two nodes carry a peer board running `twi_peer`, the suites' scriptable
 target - an STM32F446RE, its I2C1 on PB8/PB9 (`ident` fw 0x0400) - beside I2C2's
 taps, so this bench carries the self-link and the peer at once and the
 suite runs both. Letters b..l, u, v, B, x and y (fourteen of them in `z`, `x` and
-`y` run by name) skip only when the boot probe finds no self-link. The peer
+`y` run by name) skip only when the boot probe finds no self-link, and so do the
+peer letters `t` and `E`, whose client is I2C2. The peer
 letters, under their own all-key `w`, fail when nobody answers, so `z` runs with
 the far board on its dark console, a program that stays off the bus. The two do
 not disturb each other: the peer's command client answers 0x6B
 alone, which no self-link letter sends, and I2C2 is released while a
-peer letter runs.
+peer letter runs, but for `t` and `E`, which arm it as the client the peer
+writes to (0x42).
 
 **The wire format is one command protocol shared by every architecture's
 peer.** Here **one command is two tenures of the host
@@ -1235,6 +1237,22 @@ completing `i2c_ok` - the client stretched SCL through the wake. The
 three conditions of 32.4.16 (HSI16 kernel, DNF 0, stretching on) are
 the ones `wake_from_stop()` grants on, and HSIDIV is 0 at the fast rung
 (ES0548 2.2.4).
+
+**The far controller's STOP, one event behind the bytes** (letter `E`, five
+rounds a run). The peer's `arb` writes six bytes at 100 kHz to I2C2 behind
+this board's rendezvous tenure, and its program then initializes the same
+instance as a target again; I2C2's vector logs each STOP event with the
+address matches and the bytes taken when it came. The rendezvous, aimed at
+an address nobody answers, raises none on I2C2 - a target's STOPF wants the
+target addressed in the transfer (32.9.7) - and the peer's tenure raises
+exactly one, behind the sixth byte, in 230 rounds of 230 (forty runs of
+the letter and six of `w`), and in the 115 where it was counted BUSY was
+down at both instances 2 ms later every time. What the letter judges is the
+far host: with the peer's program initializing its target straight after
+the completion, no STOP event came in 25 rounds of 25, BUSY standing at
+I2C2 in all 25 and at I2C1 in 17
+([../stm32f4/i2c.md](../stm32f4/i2c.md), "A tenure completes before its
+STOP is on the wire").
 
 **Two things a target of this family does that its tally must know**,
 both measured from the peer's side and both a property of the target

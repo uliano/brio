@@ -64,7 +64,9 @@
  * cycle counter, which init() turns on: stop_drain_us (5 ms) for the last
  * tenure's STOP to leave the wire and bus_free_us (100 us) for BUSY to
  * fall; a STOP still standing past the first bound is answered there,
- * i2c_timeout with no START, whatever the arbiter's per-bus timeout. A probe
+ * i2c_timeout with no START, whatever the arbiter's per-bus timeout.
+ * release() waits the same way, bounded by stop_drain_us, for that STOP
+ * before it disables the block. A probe
  * that stopped the counter makes each wait some two and a half times as long
  * (poll_for_us()). isr(), error_isr() and dma_isr() are the bodies the
  * program's handlers for the event vector, the error vector and the two
@@ -1393,7 +1395,20 @@ public:
         return true;
     }
 
+    /// Give the instance back: the streams stopped, the two interrupt lines
+    /// off, the block disabled and its bus clock gated, the pads released
+    /// (analog, no pull). Main context. It first waits, bounded by
+    /// stop_drain_us as start() is, for the STOP the last tenure requested to
+    /// reach the wire: a tenure is reported complete with its STOP still to
+    /// go, and a clock gated or pads given back before the condition is out
+    /// leave the far end no STOP (docs/stm32f4/i2c.md, "A tenure completes
+    /// before its STOP is on the wire"). When the bound runs out - a client
+    /// holding SCL low that long - the block is disabled anyway, against
+    /// 27.6.1's two notes (no CR1 write while STOP stands, PE not cleared
+    /// before a controller's communication ends), and that STOP never goes
+    /// out; nothing reports it.
     static void release() {
+        (void)wait_for_us([] { return !S::stopping(); }, stop_drain_us);
         if constexpr (has_engines) {
             TxEngine::stop();
             RxEngine::stop();

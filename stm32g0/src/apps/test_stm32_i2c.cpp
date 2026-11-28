@@ -160,6 +160,10 @@
 //   t  THE WAKE FROM STOP by the peer's address: I2C2 the client in Sleep
 //      and then in Stop 1, woken by a write from the other chip, the
 //      sleep timed by the RTC against the peer's lead-in
+//   E  THE PEER'S STOP: the peer's controller writes six bytes to I2C2,
+//      five rounds; the bytes judged, and the STOP events counted by when
+//      they come - exactly one behind the bytes, none before the match or
+//      among them - with BUSY at both instances printed
 //
 // NOTHING WRITES FLASH, no option byte is touched, and the RTC domain is
 // never reset (letter t claims the LSE only when the domain runs on it
@@ -167,7 +171,7 @@
 // of the I2C self-link plus the console's two.
 //
 // build: boards = g0b1re,g071rb,g031k8
-// build: groups = abcdefghijklmuxy,nopqrst,vBCD
+// build: groups = abcdefghijklmuxy,nopqrstE,vBCD
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -393,6 +397,13 @@ volatile uint16_t peer_tx_n = 0;
 uint8_t peer_filler = 0xA5;
 volatile uint16_t peer_addr_hits = 0;
 volatile uint16_t peer_stops = 0;
+/// The first STOP events since the client was armed, each with the address
+/// matches and the bytes taken when it came: what tells a STOP before the
+/// match, among the bytes and behind them apart (letter E).
+constexpr uint8_t peer_stop_log_cap = 4;
+volatile uint8_t peer_stop_log_n = 0;
+volatile uint16_t peer_stop_log_hits[peer_stop_log_cap];
+volatile uint16_t peer_stop_log_bytes[peer_stop_log_cap];
 volatile uint16_t peer_nacks = 0;
 volatile uint8_t peer_last_code = 0;
 volatile bool peer_last_dir_read = false;
@@ -512,6 +523,12 @@ void peer_service() {
     if ((f & I2cFlag::stop) != 0u) {
         Peer::clear_stop();
         peer_stops = static_cast<uint16_t>(peer_stops + 1u);
+        const uint8_t k = peer_stop_log_n;
+        if (k < peer_stop_log_cap) {
+            peer_stop_log_hits[k] = peer_addr_hits;
+            peer_stop_log_bytes[k] = peer_rx_n;
+            peer_stop_log_n = static_cast<uint8_t>(k + 1u);
+        }
         return;
     }
     // Every error flag is a LEVEL: record it and clear it, or the
@@ -547,6 +564,7 @@ bool peer_arm(const uint8_t* answers, uint16_t n, I2cSpeed speed = I2cSpeed::fas
     peer_tx_n = 0;
     peer_addr_hits = 0;
     peer_stops = 0;
+    peer_stop_log_n = 0;
     peer_nacks = 0;
     peer_errors_seen = 0;
     peer_overruns = 0;
@@ -5032,6 +5050,156 @@ void tt_peer_wake() {
     bench.verdict("the command channel is back after the Stop", command(Op::ping));
 }
 
+// ===========================================================================
+// E - THE PEER'S CONTROLLER WRITES TO I2C2, and its STOP is counted
+// ===========================================================================
+//
+// The far board's controller reports a tenure complete when it requests
+// its STOP, before the condition is on the wire, and the peer's program
+// then turns the instance into a target again, whose init resets the
+// block: only a host that waits for the STOP before it lets go leaves one
+// on the wire (docs/stm32f4/i2c.md, "A tenure completes before its STOP is
+// on the wire"). The client that judges it is I2C2 on the self-link's
+// pads. `arb` makes the peer a controller that writes six bytes to I2C2's
+// address after a lead-in; the rendezvous is a tenure of I2C1's that
+// nobody answers, whose STOP raises no STOPF on I2C2 - a target sees a
+// STOP only when it was addressed in the transfer (32.9.7) -; and the
+// client's vector logs every STOP event with the address matches and the
+// bytes taken when it came. Behind the bytes the client is watched 2 ms
+// more - two hundred bit periods at 100 kHz - so that a second event for
+// the same tenure is counted too.
+
+struct StopRound {
+    bool armed = false;      ///< the peer took the command
+    uint16_t hits = 0;       ///< address matches on I2C2
+    uint16_t got = 0;        ///< bytes I2C2 took
+    uint8_t mism = 0;        ///< of them, off the peer's pattern
+    uint8_t before = 0;      ///< STOP events before the match
+    uint8_t among = 0;       ///< ... among the bytes
+    uint8_t behind = 0;      ///< ... behind them
+    bool log_full = false;   ///< more events than the log holds
+    bool busy1 = false;      ///< BUSY standing at the end, I2C1
+    bool busy2 = false;      ///< ... and I2C2
+    uint8_t peer_status = 0xEE;
+};
+
+StopRound stop_round(uint8_t n, uint8_t seed) {
+    StopRound w{};
+    link_ready();
+    uint8_t none[1] = {0};
+    if (!peer_arm(none, 0, I2cSpeed::standard_100k)) {
+        peer_stop();
+        return w;
+    }
+    twilink::Params a{};
+    a.ms = 600;
+    a.addr = twilink::dut_addr;
+    a.target = peer_addr;
+    a.count = n;
+    a.seed = seed;
+    a.aux16 = 300;   // lead-in after BUSY, microseconds
+    // A command that needed a retry went through link_ready(), which takes
+    // the client down: the round is then not armed.
+    if (!peer_act(Op::arb, a) || !peer_live) {
+        peer_stop();
+        return w;
+    }
+    w.armed = true;
+    settle_ms(20);   // the peer's role switch, as in letter s
+    Nvic::disable(C::irq());
+    peer_rx_n = 0;
+    peer_addr_hits = 0;
+    peer_stops = 0;
+    peer_stop_log_n = 0;
+    Nvic::enable(C::irq());
+    (void)host_tenure(twilink::deaf_addr, nullptr, 0, nullptr, 0, link_speed);
+    // The bytes and a STOP behind them, or 50 ms - the lead-in, six bytes
+    // at 100 kHz and the peer's start() are under 2 ms; what it took is
+    // judged below, so the wait's own answer is not.
+    (void)brio::wait_ticks<P>([n] { return peer_rx_n >= n && peer_stops != 0u; }, 50);
+    brio::spin_us<Ruler>(2000);
+    w.busy1 = (H::flags() & I2cFlag::busy) != 0u;
+    w.busy2 = (C::flags() & I2cFlag::busy) != 0u;
+    Nvic::disable(C::irq());
+    w.hits = peer_addr_hits;
+    w.got = peer_rx_n;
+    const uint8_t logged = peer_stop_log_n;
+    w.log_full = peer_stops > logged;
+    for (uint8_t k = 0; k < logged; ++k) {
+        if (peer_stop_log_hits[k] == 0u) {
+            ++w.before;
+        } else if (peer_stop_log_bytes[k] < n) {
+            ++w.among;
+        } else {
+            ++w.behind;
+        }
+    }
+    Nvic::enable(C::irq());
+    for (uint8_t i = 0; i < n && i < w.got && i < peer_cap; ++i) {
+        if (peer_rx[i] != twilink::pattern_value(twilink::pattern_counting, seed, i)) {
+            ++w.mism;
+        }
+    }
+    settle_ms(650);   // past the peer's deadline: back in command mode
+    peer_stop();
+    twilink::Report r{};
+    if (peer_report(r) && (r.flags & twilink::report_host_ran) != 0u) {
+        w.peer_status = r.mstatus;
+    }
+    return w;
+}
+
+void tE_peer_stop() {
+    if (!need_peer()) {
+        return;
+    }
+    if (!self_link) {
+        bench.skip("the client the peer writes to is this board's I2C2 on the self-link's pads, "
+                   "and the probe says they are not on the desk");
+        return;
+    }
+    constexpr uint8_t n = 6;
+    constexpr uint8_t rounds = 5;
+    uint8_t armed = 0;
+    uint8_t whole = 0;
+    uint8_t one_behind = 0;
+    uint8_t none_before_among = 0;
+    uint8_t peer_ok = 0;
+    uint8_t idle_both = 0;
+    for (uint8_t k = 0; k < rounds; ++k) {
+        const StopRound w = stop_round(n, static_cast<uint8_t>(0xB0u + 8u * k));
+        const bool exact = w.armed && w.hits == 1u && w.got == n && w.mism == 0u;
+        const bool stops_ok = w.before == 0u && w.among == 0u && !w.log_full;
+        armed = static_cast<uint8_t>(armed + (w.armed ? 1u : 0u));
+        whole = static_cast<uint8_t>(whole + (exact ? 1u : 0u));
+        one_behind = static_cast<uint8_t>(one_behind + (w.behind == 1u && !w.log_full ? 1u : 0u));
+        none_before_among = static_cast<uint8_t>(none_before_among + (stops_ok ? 1u : 0u));
+        peer_ok = static_cast<uint8_t>(peer_ok + (w.peer_status == i2c_ok ? 1u : 0u));
+        idle_both = static_cast<uint8_t>(idle_both + (!w.busy1 && !w.busy2 ? 1u : 0u));
+        if (k == 0u || !exact || !stops_ok || w.behind != 1u || w.peer_status != i2c_ok ||
+            w.busy1 || w.busy2) {
+            print(serial, "  round ", k, ": armed=", w.armed ? 1 : 0, " matches=", w.hits,
+                  " bytes=", w.got, " mism=", w.mism, " STOP events: ", w.before,
+                  " before the match, ", w.among, " among the bytes, ", w.behind,
+                  " behind them", w.log_full ? " (and more than the log holds)" : "",
+                  "; BUSY 2 ms after: I2C1 ", w.busy1 ? "STANDING" : "down", ", I2C2 ",
+                  w.busy2 ? "STANDING" : "down", "; peer status ", w.peer_status, crlf);
+        }
+    }
+    print(serial, "  ", rounds, " rounds: armed ", armed, ", the bytes whole ", whole,
+          ", exactly one STOP behind them ", one_behind, ", none before the match or among "
+          "the bytes ", none_before_among, ", the peer's tenure i2c_ok ", peer_ok,
+          ", BUSY down at both instances 2 ms after ", idle_both, crlf);
+    bench.verdict("the peer's controller wrote to I2C2 and I2C2 took exactly its bytes, "
+                  "byte-exact, on one address match, every round",
+                  armed == rounds && whole == rounds);
+    bench.verdict("... with exactly one STOP event behind the bytes and none before the "
+                  "match or among them: the far host's STOP reached the wire before its "
+                  "program turned the instance into a target",
+                  one_behind == rounds && none_before_among == rounds);
+    bench.verdict("the peer reported its tenure i2c_ok every round", peer_ok == rounds);
+}
+
 // ---------------------------------------------------------------------------
 // the banner
 // ---------------------------------------------------------------------------
@@ -6455,6 +6623,8 @@ int main() {
                  ts_two_controllers);
     bench.second_letter('t', "the wake from Stop by ANOTHER CHIP's address, Sleep first",
                  tt_peer_wake);
+    bench.second_letter('E', "THE PEER'S STOP: its controller writes to I2C2, the STOP "
+                        "events counted by when they come", tE_peer_stop);
     bench.letter('x', "a POLLED trace of one tenure, both ends by hand", tx_trace,
                  false);
     bench.letter('y', "the same tenure with the vectors LIVE, bounded and counted",

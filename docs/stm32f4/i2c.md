@@ -367,6 +367,23 @@ drain on the Nucleo-F446RE:
   declined: a deferred START needs an event the chapter has not got, and
   a timer of the bus's own would cost a timer and an interrupt a tenure
   to free about ten microseconds at 100 kHz and two at 400.
+- *A tenure completes before its STOP is on the wire.* Every completion of
+  the host but a lost arbitration, which leaves the bus to the other
+  controller, requests the STOP in the interrupt that completes it, or
+  earlier: a read of one byte at ADDR's clear, a write refused before its
+  repeated START behind the void write that closes it. At the completion the
+  STOP is still to go (read from the code). The condition reaches the wire
+  about a bit period later, and the STOP bit stays set in CR1 until it has
+  ("cleared by hardware when a Stop condition is detected", 27.6.1), longer
+  when a client stretches after the last acknowledge. A block reset, a
+  gated clock or pads given back in that interval leave the far end no STOP -
+  a target's `init()` on the same instance pulses the RCC reset - and the
+  other controllers' BUSY standing, so that each holds its next START until
+  some STOP comes (27.3.3; the bench findings). `release()` therefore waits
+  first, for the STOP bit to clear, bounded by the same 5 ms as `start()`;
+  the host's `init()` and `recover()` reset the block without that wait. A
+  program that turns an instance from a host into a target, or initializes
+  its host again, calls the host's `release()` first.
 - *The three receive procedures* (one byte, two with POS, N with the BTF
   pair). Used. The faster EV7_1 path - RxNE to the end, the NACK and the
   STOP programmed on the second-to-last RxNE - declined: it must complete
@@ -467,7 +484,9 @@ counter. `start` begins a tenure and answers false whenever the wire
 moves; `status` is the completion code; `isr` and `error_isr` are the
 two vectors' bodies and `dma_isr` the streams'. `unstick` clocks a
 stuck client off SDA and `recover` puts the peripheral back where
-`start` is legal; `release` stops the streams, disables the peripheral, gates
+`start` is legal; `release` waits, bounded by the same 5 ms as `start`, for
+the last tenure's STOP to leave the wire ("A tenure completes before its STOP
+is on the wire" below), then stops the streams, disables the peripheral, gates
 its clock with no reset pulse and gives the pads back - `init` starts from
 the peripheral's RCC reset, which withdraws a request a tenure left raised (the
 release contract, docs/design/dma.md) - and `claim_smba_pad` hands over the alert pad a
@@ -754,6 +773,21 @@ in band over the bus under test: letter `n`, 13 verdicts, green in every run of
   partner stretches 40 ms at its address is answered `i2c_timeout` by
   `I2cBus` at its 20 ms limit (20 ms on the tick), and the
   same host carries the command channel again after `recover()`.
+- **The STOP behind a completion, counted by the partner** (the partner's
+  `test_stm32_i2c`, letter `E`, [../stm32g0/i2c.md](../stm32g0/i2c.md)). This
+  board's I2C1 as the controller, in a program that initializes the same
+  instance as a target once a tenure completes, writes six bytes at 100 kHz
+  to the STM32G0B1RE's I2C2, which logs each STOP event with the matches and
+  the bytes taken when it came. With the host's `release()` between the
+  completion and the target's `init()`: exactly one STOP event behind the
+  bytes and none before the match or among them in 230 rounds of 230, and
+  in the 115 of them where it was counted, BUSY down at both of the
+  partner's instances 2 ms later every time. With the target's `init()`
+  straight after the completion: no STOP event in 25 rounds of 25, the
+  bytes whole and the tenure `i2c_ok` at this end; BUSY stood at the
+  partner's I2C2 in all 25 and at its I2C1 in 17. The two instances watch
+  the same wire through different filters and kernel clocks; why I2C1's
+  BUSY fell in the other 8 was not established - the lines were not sampled.
 
 - **`start()`'s two bounds are what they say** (letter `q`, ten stages a case, fifteen
   runs). The far pads of the self-link, driven low from here, hold a STOP standing and
@@ -1219,6 +1253,16 @@ Driver gaps, each with its reason:
   target object.
 
 Implemented, not bench-verified (each with what would measure it):
+- `release()` under a client that holds SCL past its 5 ms. Measured only where the STOP
+  goes out within microseconds; with SCL held past the bound the code disables the block
+  anyway, against 27.6.1's notes on PE and on CR1 writes while STOP stands, and the STOP
+  never goes out (read from the code). Letter `s`'s staging, the far SCL pad pulled low
+  from the completion's entry, with a `release()` called inside the hold, would measure
+  what the wire does then.
+- `release()` behind the other completions: measured behind a write of six bytes at
+  100 kHz on the event vector alone. A read, a refusal, a tenure on the streams and
+  400 kHz wait on the same STOP bit (read from the code); the partner's letter `E` with
+  its far tenure taught those shapes would measure them.
 - `start()`'s budget at another core rate: measured at 180 MHz alone. The poll's length
   in cycles moves with the APB1 ratio, the bound in time does not; letter `q` under
   letter `m`'s DynamicClock would measure it.
