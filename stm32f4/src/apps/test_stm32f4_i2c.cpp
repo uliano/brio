@@ -314,10 +314,10 @@ using Serial = Uart<console_instance, console_pins>;
 constexpr Serial serial;
 
 // TWO SETS on the Nucleo-F446RE: `z` the board's own letters, runnable
-// with the desk partner on its dark console, and `t` the letters whose
-// instrument is the partner's `twi_peer` on the same wire (they FAIL
-// without it). The scan of letter d would meet the peer's command
-// address, so the far board is dark for `z`.
+// with the desk partner on its dark console or on `twi_peer` (letter d's
+// scan judges whoever answers, the partner's command address among them),
+// and `t` the letters whose instrument is the partner's `twi_peer` on the
+// same wire (they FAIL without it).
 TwoKeyTestBench<Serial, 't'> bench;
 
 using S = I2c<bus_instance>;
@@ -326,7 +326,7 @@ using DmaHost = I2cHost<bus_instance, bus_pins, TxEngine, RxEngine>;
 
 /// An address nobody on any of the three boards' buses answers - neither
 /// touch controller (0x41, 0x38), nor the F446's self-link peer (0x2C),
-/// nor the partner's twi_peer (dark for `z`) - and one every host may
+/// nor the partner's twi_peer (0x6B) - and one every host may
 /// name (0x08..0x77): the arbiter letter's probe of nobody.
 constexpr uint8_t nobody_addr = 0x5D;
 
@@ -1855,8 +1855,9 @@ void tl_finger() {
 //
 // The partner's I2C1 (PB8/PB9 on its side) taps the same two nodes as this
 // board's I2C1 and FMPI2C1. Its command client answers 0x6B alone, which
-// no letter of `z` sends but letter d's scan, so the partner is dark for
-// `z` and runs `twi_peer` for this set. What the peer can do that the
+// no letter of `z` sends but letter d's scan, which judges whoever answers:
+// the partner may be dark or on `twi_peer` for `z`, and runs `twi_peer` for
+// this set. What the peer can do that the
 // self-link's register file cannot: stretch the clock on command, hold SDA
 // low from its own GPIO until a number of SCL edges, and go deaf.
 

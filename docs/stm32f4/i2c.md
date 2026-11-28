@@ -713,16 +713,17 @@ same letter shows the mechanism each Request names on the streams
 chip's own FMPI2C1 on PC6/PC7 - two wires and a 2.2 kOhm pull-up on each
 line - served from its own vectors as a register file (an identity at
 0x00, a reset command at 0x03, a scratch register at 0x04, a pointer the
-first written byte sets), at 0x2C. `z` is 77 verdicts: every letter of
-the DISC1's runs against it, and four more - with a partner board, an
-STM32G0 on the same two nodes, on its dark console (a program that stays off
-the bus), since letter d's
-scan would otherwise meet the partner's command address. A second set,
-`t`, is the partner running `twi_peer`, the suites' scriptable target, commanded
-in band over the bus under test: letter `n`, 13 verdicts, green in every run of
-`t` (below).
+first written byte sets), at 0x2C. `z` is 88 verdicts: every letter of
+the DISC1's runs against it, and five more (`m`, `o`, `p`, `q` and `s`). A
+partner board, an STM32G0 on the same two nodes, may run a program that stays
+off the bus or `twi_peer`, the suites' scriptable target: letter d's scan
+judges whoever answers, and finds the partner's command address, 0x6B, beside
+0x2C when `twi_peer` runs. `z` is green in three runs each way. A second set,
+`t`, is the partner running `twi_peer`, commanded in band over the bus under
+test: letter `n`, 13 verdicts, green in every run of `t` (below).
 
-- **The scan finds 0x2C alone** of the 112 addresses; the three receive
+- **The scan finds 0x2C**, and 0x6B beside it when the partner runs
+  `twi_peer`, every other of the 112 addresses NACKed; the three receive
   procedures agree byte for byte, the scratch register is written and
   read back and the target's reset command restores it, the kernel's
   arbiter and the DMA engines (DMA1 streams 6 and 0 on channel 1, RM0390
