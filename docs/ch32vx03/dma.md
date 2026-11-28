@@ -1062,9 +1062,11 @@ named.
 - **THE SLEEP, MEASURED IN BRIO'S OWN CODE** (letter c). Four kilobytes
   that take 172 us awake moved 13 bytes across one `idle()` and 131
   across ten on the CH32V203C8T6, 13 a wake at the 1 kHz tick, ten runs
-  of ten, and 18 and 145 on the CH32V303VCT6's DMA1, 14 a wake, three
-  runs; then each block finished, byte for byte, the moment the core
-  stayed awake.
+  of ten on each of two chips of different lots, the figures the same to
+  the byte (the two boards in
+  [../boards/weact-ch32v203c8.md](../boards/weact-ch32v203c8.md)), and
+  18 and 145 on the CH32V303VCT6's DMA1, 14 a wake, three runs; then each
+  block finished, byte for byte, the moment the core stayed awake.
   The vendor's own library, in a rig no suite here reproduces, moved nine
   to twelve bytes at the entry and eleven a wake on the CH32V203. Both
   say the same: the clocks run and the bus matrix serves the core alone.

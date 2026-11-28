@@ -199,9 +199,11 @@ PORRSTF both standing at the boot.
 This is the chapter's governing fact on this family, and it is not in
 the chapter: measured on the silicon of the CH32V203C8T6 and the
 CH32V303VCT6 and recorded in [README.md](README.md), in a sleep no bus
-master but the core gets a cycle. The CH32V303CBT6 moves a DMA block's
-pipeline across one sleep as the others do and the whole block across
-ten, which is not yet explained ([dma.md](dma.md)); a program cannot
+master but the core gets a cycle, and two CH32V203C8T6 chips of
+different lots move exactly the same bytes of a DMA block across it
+([dma.md](dma.md)). The CH32V303CBT6 moves a DMA block's pipeline across
+one sleep as the others do and the whole block across ten, which is not
+yet explained ([dma.md](dma.md)); a program cannot
 read which kind of die it runs on, so the mechanism below holds on every
 die. A memory-to-memory DMA started just before the sleep moves the
 handful of items already in its pipeline and then nothing until the core

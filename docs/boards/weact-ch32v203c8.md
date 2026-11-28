@@ -19,9 +19,10 @@ board's own facts below are the vendor's page and what the suites
 measured on it. Two boards of this model were measured, every suite
 giving the same totals on both. The silicon's identity: the chip
 identifier at 0x1FFFF704 reads `0x20310500` on both, and the unique
-identifier's two factory words are `0x865DABCD` `0xEF0CBCE2` on one and
-`0xABE2ABCD` `0x1678BEC9` on the other; on the former the third reads the
-array's erased pattern ([../ch32vx03/nvm.md](../ch32vx03/nvm.md)).
+identifier's two factory words are `0x865DABCD` `0xEF0CBCE2` on one, a
+chip marked with the lot 31171TE11, and `0xABE2ABCD` `0x1678BEC9` on the
+other, marked 31171TG07; on the former the third reads the array's erased
+pattern ([../ch32vx03/nvm.md](../ch32vx03/nvm.md)).
 
 ## The board
 
