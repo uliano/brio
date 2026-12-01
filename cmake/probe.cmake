@@ -51,6 +51,7 @@
 #    avrxt                          atmelice pickit4 pickit5 snap nedbg serialupdi
 #    samc21                         atmelice cmsis-dap jlink bmp
 #    stm32g0, stm32f4               stlink cmsis-dap atmelice jlink bmp
+#    stm32h5                        cmsis-dap stlink jlink bmp
 #    rp2040                         debugprobe cmsis-dap atmelice bmp
 #    rp2350                         debugprobe cmsis-dap
 #    ch32v00x, ch32vx03, ch32x035   wchlink
@@ -61,10 +62,12 @@
 #  through `brio flash` (cli/bench/flash.py, the comment above UPDI_CLOCK)
 #  and was run through an <app>-upload target on an AVR128DB48, from an
 #  application outside the tree: named by kind alone and with its serial,
-#  the image written and read back. Every other kind - pickit5, snap,
-#  nedbg, serialupdi, cmsis-dap, atmelice on an STM32 or an RP2040, jlink,
-#  bmp - and a serial for wchlink through the <app>-upload target is
-#  configured, not run: its command was read in a build directory's
+#  the image written and read back. The STM32H5's own kind, cmsis-dap (a
+#  WeAct MiniDebug, docs/probes/weact-minidebug.md), was run through its
+#  <app>-upload target with a serial. Every other kind - pickit5, snap,
+#  nedbg, serialupdi, cmsis-dap on any other family, atmelice on an STM32
+#  or an RP2040, jlink, bmp - and a serial for wchlink through the
+#  <app>-upload target is configured, not run: its command was read in a build directory's
 #  build.ninja and never run on a board.
 # ============================================================================
 
@@ -82,7 +85,8 @@ set(BRIO_PROBE_BAUD   "" CACHE STRING "serialupdi's rate; empty: 230400")
 # So any of these names that is set and not empty stops the configure,
 # and the message names the variable that is read.
 foreach(_brio_probe_name AVR_PROBE_SERIAL SAMC21_PROBE_SERIAL STM32G0_PROBE_SERIAL
-                         STM32F4_PROBE_SERIAL RP2040_PROBE_SERIAL RP2350_PROBE_SERIAL)
+                         STM32F4_PROBE_SERIAL STM32H5_PROBE_SERIAL RP2040_PROBE_SERIAL
+                         RP2350_PROBE_SERIAL)
     if(DEFINED ${_brio_probe_name} AND NOT "${${_brio_probe_name}}" STREQUAL "")
         message(FATAL_ERROR "brio: ${_brio_probe_name}=${${_brio_probe_name}} is read by nothing: "
                             "the probe's serial is BRIO_PROBE_SERIAL "

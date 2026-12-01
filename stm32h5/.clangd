@@ -1,0 +1,7 @@
+# clangd config for the STM32H5 project: stm32h5/ is its OWN CMake project
+# (stm32h5/CMakeLists.txt) with its own compile_commands.json emitted at
+# ../build-cmake/stm32h562rg-release - point clangd straight at it. clang
+# parses -mcpu=cortex-m33 -mfpu=fpv5-sp-d16 natively and the device is a
+# plain -D define (STM32H562xx), so no macro-delta machinery.
+CompileFlags:
+  CompilationDatabase: ../build-cmake/stm32h562rg-release

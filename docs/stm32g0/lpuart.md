@@ -8,7 +8,11 @@ is the USART's own task ([usart.md](usart.md)) named over it, so
 everything that document says about the task (its rings, its options,
 `print`, the serial stack above it) holds here, and this page carries
 only what chapter 34 changes: the baud generator, the modes the block
-lacks, its clocks and its wake.
+lacks, its clocks and its wake. The block is ST's LPUART design, written
+once with the USART in the IP stratum `st_usart/`
+([../st_usart/README.md](../st_usart/README.md)): the generator's
+arithmetic and the resource's verbs are that page's, and this one keeps
+the G0's instances, clocks, lines and measurements.
 
 The smallest use, a port on the crystal at 9600 baud:
 
@@ -49,9 +53,11 @@ its tables 198 and 199, the low-power management 34.4.14, the registers
 RCC_CCIPR) and the EXTI's table 65 (lines 28 and 35). Errata ES0548
 Rev 3: no item names the LPUART; 2.2.4 reaches it in the same way it
 reaches the USART, because both are clock-request peripherals (see
-"Bench findings"). Driver: `stm32g0/lpuart.hpp` (`Lpuart<n>` resource +
-`LpUart<n, pins, ...>`, which is `stm32g0/usart.hpp`'s own `UartTask`
-named over this resource). The base, presence, bus clock, clock-select
+"Bench findings"). Driver: `st_usart/lpuart.hpp` (the IP's
+`StLpuart`) and `stm32g0/lpuart.hpp` (`Lpuart<n>`, a class deriving from
+`StLpuart<Stm32g0Usart, n>`, and `LpUart<n, pins, ...>`, the IP's own
+`UartTask` named over it); this family's facts are the USART's traits
+type, `Stm32g0Usart` in `stm32g0/usart.hpp`. The base, presence, bus clock, clock-select
 position, vector and EXTI line come from
 `stm32g0/device_tables.hpp` (the reserve: the table of what each part has, read off the device header). Bench suite:
 `test_stm32_serial` letters n (in `z`) and v (host-assisted, outside
@@ -61,39 +67,17 @@ position, vector and EXTI line come from
 
 ## What the silicon does
 
-**Chapter 34 is chapter 33 with three differences, and only one of them
-is small.**
-
-1. **The baud generator is another arithmetic altogether** (34.4.7):
-   `baud = 256 x lpuart_ker_ck_pres / LPUARTDIV`, LPUARTDIV a TWENTY-bit
-   number in `LPUART_BRR`, values below 0x300 forbidden, and fck between
-   3 x and 4096 x the baud rate. Those two constraints are ONE
-   constraint: 256 x 3 is 0x300 and 256 x 4096 is one past the field, so
-   `lpuart_brr()` returning nothing IS both rules. It is not "the
-   USART's divisor with a factor": it is fixed point with a legal window,
-   and 256 x fck overflows 32 bits above 16.7 MHz (the arithmetic is done
-   in 64 bits, once, at compile time for a static clock).
-2. **The feature set is the `LP` column of table 184**: no synchronous
-   mode, no smartcard, no IrDA, no LIN, no auto-baud, no receiver
-   time-out, no Modbus - and NO OVER8, because with 256 sub-steps there
-   is nothing for it to do. What IS there, and is the point of the
-   peripheral: the FIFOs, the prescaler, all four kernel clocks and the
-   wake from Stop 0/1 on LSE or HSI16.
-3. **Every LPUART has a kernel-clock multiplexer**, where among the
-   USARTs only the FULL ones do.
-
-**Everything else is the USART's, and is REUSED and not copied.** The
-device header gives both peripherals a `USART_TypeDef`; the enable rule
-(a field 34.7.x calls "can only be written when the LPUART is disabled"
-is written with UE clear or not at all), the flags in both register
-views, the ICR twins, the ORE storm, the FIFO's per-entry error flags,
-single-wire half-duplex, mute mode, character match, driver enable and
-flow control are one implementation. `LpUart<n, ...>` IS
-`UartTask<Lpuart<n>, ...>` - the same task `Uart<n, ...>` names over a
-`Usart<n>` - and what differs the RESOURCE answers: `brr_for()`, the
-capability flags, where the kernel-clock field sits, which vector,
-which EXTI line. A second copy of that file would be a second place to
-get the ORE storm wrong.
+**Chapter 34 is chapter 33 with three differences** - the twenty-bit
+fixed-point generator with its 3x..4096x window (34.4.7), the `LP`
+column of table 184 (no synchronous mode, smartcard, IrDA, LIN,
+auto-baud, receiver time-out, Modbus or OVER8; the FIFOs, the prescaler,
+all four kernel clocks and the wake from Stop 0/1 on LSE or HSI16), and
+a kernel-clock multiplexer on every instance - and everything else is
+the USART's, one implementation: [../st_usart/README.md](../st_usart/README.md)
+and `st_usart/lpuart.hpp`'s opening comment have the whole of it. On
+this family `lpuart_brr()` returning nothing IS both of 34.4.7's rules,
+and the arithmetic is done in 64 bits, once, at compile time for a
+static clock.
 
 **BOTH LPUARTs sit on APBENR1** (LPUART1 at bit 20, LPUART2 at bit 7) -
 the header is the authority, and it is not what the USARTs' APB2/APB1
@@ -119,8 +103,8 @@ SECOND register group, which only the G0B1 class has and which
 
 ## Types and verbs
 
-- `Lpuart<n>` - the same surface `Usart<n>` offers, minus what the LP
-  column has not got: `regs()`, `irq()`, `bus_clock`, `kernel_clock`
+- `Lpuart<n>` - the IP's `StLpuart` over this family's traits: the same
+  surface `Usart<n>` offers, minus what the LP column has not got: `regs()`, `irq()`, `bus_clock`, `kernel_clock`
   (every instance has one), `configure(UartFormat, brr)` with a
   TWENTY-BIT divisor, `enable`/`enabled`, `brr()`/`set_brr()` (both
   wider than the USART's), `fifo`, `fifo_thresholds`, `prescaler`,

@@ -44,9 +44,9 @@
  * declares no DWT at all, so this file is refused on the M0 and the M0+
  * by the static_assert below. The registers are named by CMSIS-Core 5's
  * core headers for both the M4 and the M33 (DEMCR is the DCB's on
- * ARMv8-M, and CMSIS 5 keeps the CoreDebug name for it); the one family
- * that includes this file is the STM32F4's, and what ARMv8-M adds around
- * the counter - counting in Secure state under the authentication
+ * ARMv8-M, and CMSIS 5 keeps the CoreDebug name for it); the families
+ * that include this file are the STM32F4's and the STM32H5's (a
+ * Cortex-M33), and what ARMv8-M adds around the counter - counting in Secure state under the authentication
  * interface - is not addressed here.
  *
  * Include-order contract: the family's device header first (it brings
@@ -59,7 +59,7 @@
 #include <stdint.h>
 
 #if !defined(__CM0PLUS_REV) && !defined(__CM0_REV) && !defined(__CM4_REV) && !defined(__CM33_REV)
-#error "cortexm/dwt.hpp: include the family's device header first (stm32f4/dwt.hpp does) - the CMSIS core header it brings is what this file is written against"
+#error "cortexm/dwt.hpp: include the family's device header first (stm32f4/dwt.hpp and stm32h5/dwt.hpp do) - the CMSIS core header it brings is what this file is written against"
 #endif
 
 static_assert(__CORTEX_M >= 3u,

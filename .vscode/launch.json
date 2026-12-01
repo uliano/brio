@@ -279,6 +279,34 @@
             "runToEntryPoint": "main"
         },
         {
+            // The STM32H5 boards (the WeAct 64- and 100-pin core boards, an
+            // STM32H562 each): cortex-debug over the OpenOCD build that knows
+            // the STM32H5 (no other OpenOCD on this machine does), ST's
+            // target/st/stm32h5x.cfg, a CMSIS-DAP probe (the WeAct
+            // MiniDebug, which OpenOCD's automatic backend reaches over
+            // USB bulk) and the STM32H562's SVD. CMake Tools'
+            // Active Folder must be stm32h5/, its configure preset the
+            // part's -debug one, its launch target the app. NAME THE PROBE
+            // when two are attached: add "adapter serial <s>" to
+            // openOCDPreConfigLaunchCommands. What a session does and what
+            // it leaves behind: docs/stm32h5/README.md.
+            "type": "cortex-debug",
+            "request": "launch",
+            "name": "Debug STM32H562 (OpenOCD, WeAct core board, MiniDebug)",
+            "cwd": "${workspaceFolder}",
+            "executable": "${command:cmake.launchTargetPath}",
+            "servertype": "openocd",
+            "serverpath": "/sw/openocd-h5-0967bbd-nocache/bin/openocd",
+            "gdbPath": "/sw/arm-none-eabi/bin/arm-none-eabi-gdb",
+            "objdumpPath": "/sw/arm-none-eabi/bin/arm-none-eabi-objdump",
+            "configFiles": [
+                "interface/cmsis-dap.cfg",
+                "target/st/stm32h5x.cfg"
+            ],
+            "svdPath": "${workspaceFolder}/stm32h5/svd/STM32H562.svd",
+            "runToEntryPoint": "main"
+        },
+        {
             // The CH32V006 module over a WCH-Link: RISC-V, so cppdbg over a
             // gdb server, the AVR entry's shape - WCH's OpenOCD fork
             // (/sw/wch-openocd, the only one that speaks the probe's SDI

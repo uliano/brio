@@ -88,6 +88,7 @@ takes.
 | samc21 | 4 | lock-free at every size this framework declares (a 32-bit index is one access) |
 | stm32g0 | 4 | the same |
 | stm32f4 | 4 | the same |
+| stm32h5 | 4 | the same on the Cortex-M33 (`stm32h5/platform.hpp`), whose guard is PRIMASK |
 | ch32v00x | 4 | the same; a 32-bit index is one access on this core too |
 | ch32vx03 | 4 | the same on the bigger QingKe cores, the V4B and the V4F alike (`ch32vx03/platform.hpp`), whose guard is a `csrrci` on mstatus.MIE |
 | ch32x035 | 4 | the same on the QingKe V4C (`ch32x035/platform.hpp`), whose guard is a `csrrci` on mstatus.MIE |

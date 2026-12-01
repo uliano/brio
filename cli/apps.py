@@ -11,7 +11,7 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PROJECTS = ("avrxt", "samc21", "stm32g0", "ch32v00x", "ch32vx03", "ch32x035", "rp2040", "rp2350", "stm32f4", "host")
+PROJECTS = ("avrxt", "samc21", "stm32g0", "ch32v00x", "ch32vx03", "ch32x035", "rp2040", "rp2350", "stm32f4", "stm32h5", "host")
 
 
 def head_line(path):

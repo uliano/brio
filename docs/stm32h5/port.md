@@ -1,0 +1,206 @@
+# GPIO - the ports and pins (STM32H5)
+
+This document is for a programmer who needs a pin on an STM32H5: an LED,
+a button, a pad handed to a peripheral. `Pin<'B', 2>` names pin PB2 as a
+type (the letter and the number are template arguments, fixed when the
+program is compiled), and its functions configure the pin and drive or
+read it; `Port<'B'>` works on a whole port at once, and `PinRef` is a
+small run-time handle for a pin that must travel by value inside a
+request.
+
+The smallest use, the WeAct boards' LED, key and console pad (their
+board file names the first two as `board::Led` and `board::Key`):
+
+```cpp
+using Led = brio::Pin<'B', 2>;               // the blue LED, lit high
+Led::output(false);                          // push-pull, low speed, starting dark
+Led::toggle();
+using Key = brio::Pin<'C', 13>;              // the user key, pressed = high
+Key::input(brio::PinPull::down);             // nothing holds it low when released
+using Tx = brio::Pin<'A', 9>;                // USART1_TX
+Tx::function(brio::PinFunction::af7);        // DS14258 table 15
+```
+
+`Led` is a name for PB2's type, and naming it configures nothing;
+`output(false)` opens port B's clock, writes the level and then makes
+the pad a push-pull output at the default options (`PinConfig{}`: no
+pull, push-pull, the `low` slew class); `toggle()` flips it. `Key` is
+PC13 as an input with the pad's pull-down: the board ties the pad to
+3.3 V when the key is pressed and leaves it floating otherwise. `Tx` is
+PA9 handed to USART1 with alternate function 7, the number the data
+sheet gives that signal on that pad.
+
+What decides correctness even there. **A port has a clock, off at
+reset**, and with it off its registers are not accessible (RM0481
+11.4.16): every configuring function (`output`, `input`, `analog`,
+`function`, `release`, `Port<L>::configure_mask`) opens the port's
+clock first; `pull()` rewrites one field and opens nothing, and the
+value functions (`set`, `clear`, `toggle`, `read`) rely on a configured
+port. **The package decides which pads exist**: the STM32H562's header
+declares ports A to I for every package, the LQFP64 bonds 49 pads of
+them and the LQFP100 80, and a `Pin` on a pad the build's package has
+not got is a compile error - a write to an unbonded pad succeeds and
+drives nothing (DS14258 table 14, note 2: such a pad is an output tied
+to ground). The configuring functions are read-modify-write sequences on
+registers the whole port shares: call them from setup or from an active
+object's handler (an active object is a component of a brio program
+with its own event queue, served one event at a time by the kernel,
+[../learn/introduction.md](../learn/introduction.md)), never from two
+contexts at once; `set`, `clear` and `toggle` are single stores, usable
+from any context. The alternate-function number is the data sheet's and
+nothing can check it: the bench is the check.
+
+## Documents of record
+
+RM0481 Rev 6 ch. 13 (GPIO: 13.3 the functional description, 13.3.18 the
+compensation cell, 13.4 the registers), 14.3.4 (SBS, the compensation
+cell's control), 11.8.27 (RCC_AHB2ENR, the port clocks), 10.11.10
+(PWR_UCPDR, the dead-battery pull-downs), 67.3 (the package register);
+DS14258 Rev 6 4.1 (the pinouts, figures 5 and 8), table 14 (the pin
+definitions and their notes), tables 15 and 16 (the alternate
+functions), table 63 (the output timing per speed). ES0565 Rev 9 2.2.1
+(the LSE disturbed by a toggling PC13 on the LQFP packages) and 2.3.1
+(PA1's input hysteresis, revision A only). Driver: `stm32h5/pin.hpp`
+(`Port<L>`, `Pin<L, n>`, `PinRef`, `PinSet`, `PinMode`, `PinPull`,
+`PinSpeed`, `PinFunction`, `PinConfig`, `PinSel`,
+`ucpd_dead_battery_release`), over the reserve's `gpio_port_present`,
+`gpio_port_base`, `gpio_port_enable_bit`, `package`,
+`package_port_pads` and `pad_bonded` (`stm32h5/device_tables.hpp`). The
+family fixture is `test/family_stm32h5/pin.cpp`, with the negatives that
+refuse PB11 on both packages read, port E on the LQFP64 and port E on
+the H503, whose header has none.
+
+## What the silicon does
+
+**The STM32G0's register block**: MODER, OTYPER, OSPEEDR, PUPDR, IDR,
+ODR, BSRR (set in the low half, reset in the high half), LCKR, AFRL and
+AFRH, BRR (reset alone), plus HSLVR and SECCFGR. A pin is driven with
+one BSRR or BRR store and read with one IDR load; the configuration
+fields are written for a mask of pins at once, the alternate-function
+nibble first and the mode last, so a pad never spends a cycle on the
+wrong function.
+
+**The reset state is analog**, the input buffer off, except the debug
+port's pads, which come up in their alternate function: PA13 (SWDIO),
+PA14 (SWCLK), PA15 (JTDI), PB3 (JTDO/SWO), PB4 (NJTRST) (13.4.1's reset
+values 0xABFFFFFF for port A and 0xFFFFFEBF for port B). `release()`
+returns a pad to analog, which is the state it came up in.
+
+**The ports a part has** are the header's: A to D and H on every H5, E to
+G from the H523 class, I on the H56x/H57x and above. **The pads a
+package bonds** are the data sheet's, stated in the reserve for the two
+packages read: the LQFP64 has ports A and C whole, port B without PB9
+and PB11, PD2 alone, PH0 and PH1 (49 pads, the data sheet's own count);
+the LQFP100 has ports A, C, D and E whole but PE1, port B without PB11,
+PH0 and PH1 (80 pads). The build names its package
+(`BRIO_STM32H5_PACKAGE_PINS`, from the part number); a build that names
+none (the compile fixtures over every header) is checked at the port
+level only.
+
+**PC13, PC14 and PC15** are supplied through the backup domain's power
+switch and sink little: as outputs they run at 2 MHz at most into 30 pF
+and must never source current (DS14258 table 14, note 3). PC14 and PC15
+carry the LSE crystal on the WeAct boards, and on these packages a
+toggling PC13 may disturb the LSE (ES0565 2.2.1).
+
+**The dead-battery pull-downs.** After a reset the USB Type-C
+"dead battery" behaviour is enabled and may pull PB13 (UCPD1_CC1) and
+PB14 (UCPD1_CC2) down, harder than the pads' own 30..50 kOhm pulls
+(RM0481 10.11.10, DS14258 table 14). The option bit USBPD_DIS stops it
+on CC1 alone (both bench chips read it 1); `ucpd_dead_battery_release()`
+sets PWR_UCPDR.UCPD_DBDIS and releases both. A program that uses PB13 or
+PB14 as plain GPIOs calls it at boot.
+
+The silicon's offer, each item used or declined:
+
+| feature | | why |
+|---|---|---|
+| BSRR and BRR | used | `set`, `clear`, `toggle` and `PinRef` are single stores, atomic against a handler on other pins |
+| the four modes, open drain, the pulls, the four speeds | used | `PinConfig` |
+| the alternate functions | used | `function(PinFunction)`; the number is the data sheet's |
+| the I/O compensation cell (SBS, RM0481 14.3.4) | declined | it trims the output stage against process, voltage and temperature to lower supply noise, and needs the CSI running; DS14258 table 63 states every speed's maximum frequency without it, while the peripheral timing tables that assume it (SPI, OCTOSPI, SDMMC, FMC) make it the business of the first such peripheral's driver |
+| HSLVR, the high-speed low-voltage mode | declined | for a supply below 2.7 V; the boards run at 3.3 V |
+| LCKR, the configuration lock | declined | born with its first user |
+| SECCFGR | declined | TrustZone is out of this stratum |
+| the EXTI's pin interrupts | not here | the EXTI is the next phase's chapter |
+| UCPD's dead-battery release | used, as one verb | above; it moves to the UCPD driver when one exists |
+
+## Types and verbs
+
+- `Pin<L, n>` - `set`, `clear`, `toggle`, `read`, `read_out`,
+  `is_output`, `output(cfg)`, `output(level, cfg)`, `input(pull)`,
+  `analog`, `function(fn, cfg)`, `release`, `has_function`,
+  `pull(pull)`, `ref()`, and the PwmChannel role `max` (1) and
+  `duty(v)`. Refused at compile time: a port the header has not got, a
+  sixteenth pin, a pad the build's package does not bond.
+- `Port<L>` - `regs()`, `clock(on)`, `clock()`, `in()`, `out()`,
+  `out_set(mask)`, `out_clear(mask)`, `out_toggle(mask)`,
+  `write_field2`, `configure_mask(pins, mode, cfg, fn)`, `bonded` (the
+  package's pads of the port).
+- `PinConfig{pull, open_drain, speed}`; `PinMode`, `PinPull`,
+  `PinSpeed::low | medium | high | very_high`, `PinFunction::af0 ..
+  af15`; `PinSel{port, pin, function}` with `valid()` (false on a pad
+  the package does not bond); `PinRef{port, mask}` with `set`, `clear`,
+  `valid`; `PinSet<Pins...>::configure(mode, cfg)`.
+- `ucpd_dead_battery_release()`; `port_exists(letter)`.
+
+## How to use it
+
+An LED that starts dark, whatever its polarity (the board file states
+it):
+
+```cpp
+board::Led::output(!board::led_active_high);
+```
+
+A key read with the pull the board needs, then polled from a handler:
+
+```cpp
+board::Key::input(board::key_pull);
+const bool pressed = board::Key::read() == board::key_pressed_high;
+```
+
+A pin that travels in a request:
+
+```cpp
+brio::PinRef cs = brio::Pin<'A', 4>::ref();
+cs.clear();      // select
+cs.set();        // deselect
+```
+
+(excerpts: the board file is the WeAct boards'; `Pin<'A', 4>` is an
+illustration, bonded in both packages read).
+
+## Bench findings
+
+On both boards (the STM32H562RGT6 and the STM32H562VGT6), under the
+`blink`, `console` and `family_probe` images:
+
+- **The LED** on PB2 follows `toggle()` (GPIOB_ODR read over SWD as
+  0x00000004 and 0x00000000 a blink apart, PLL1 at 250 MHz) and the
+  console's `LED ON` and `LED OFF`.
+- **USART1's pads**, PA9 and PA10 at AF7, carry the console both ways at
+  115200 ([usart.md](usart.md)).
+- **The package register** reads 0 on the STM32H562RGT6 and 2 on the
+  STM32H562VGT6, the codes of the LQFP64 and the LQFP100 (RM0481 67.3),
+  each equal to the package the build names (`family_probe`).
+
+## Not covered yet
+
+Driver gaps:
+
+- **The pads of the packages not read** (the LQFP144, the UFBGA169, the
+  LQFP176 and the other classes' packages): a build for one of them is
+  checked at the port level only; their pinouts are read when a board
+  carries one.
+- **The I/O compensation cell, HSLVR and LCKR**: declined above, each
+  with its reason.
+
+Implemented but not bench-verified:
+
+- **The key's input with its pull-down**: the bench has no hand to press
+  it; a suite with a wire from another pad to PC13 would measure it.
+- **The pulls, open drain, the four speeds, `ucpd_dead_battery_release`
+  and every pad but PB2, PA9 and PA10**: compiled over every header,
+  not driven on these boards; the drive-one-end, read-the-other check
+  of a pin suite with a jumper between two pads would measure them.

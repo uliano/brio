@@ -43,6 +43,8 @@ architectural layer, and a target's stratum is its family's driver set
 | ST Nucleo-F446RE | STM32F446RE | `f446re` | [nucleo-f446re.md](nucleo-f446re.md) |
 | a WeAct STM32F411CE black pill | STM32F411CE | `f411ce` | [blackpill-f411ce.md](blackpill-f411ce.md) |
 | ST 32F469IDISCOVERY | STM32F469NIH6 | `f469ni` | [stm32f469i-discovery.md](stm32f469i-discovery.md) |
+| a WeAct STM32H5 64-pin core board V1.1 | STM32H562RGT6 | `h562rg` | [weact-h562rg.md](weact-h562rg.md) |
+| a WeAct STM32H5 100-pin core board V1.1 | STM32H562VGT6 | `h562vg` | [weact-h562vg.md](weact-h562vg.md) |
 
 ## How a board joins the bench
 
@@ -180,9 +182,10 @@ board file is the same assembly's facts written for the compiler. It is
 one C++ header, `boards/<type>/board.hpp` at the repository's root
 beside `brio/`, one directory per board type that has a board: today
 the CH32V00x project's `v006k8`, `v006f8` and `v003f4`, the AVR
-project's `db48`, `da48` and `ea48`, and the RP2350 project's
-`weact2350a` and `weact2350b` - one directory for each of these boards,
-which its two architectures' types share (`weact2350a-rv` reads
+project's `db48`, `da48` and `ea48`, the STM32H5 project's `h562rg` and
+`h562vg`, and the RP2350 project's `weact2350a` and `weact2350b` - one
+directory for each of these last two boards, which its two
+architectures' types share (`weact2350a-rv` reads
 `boards/weact2350a/`), the configure choosing it by the package it
 builds for. The AVR types with no board, `db28` and `db32`, whose
 presets exist to link the family's guard, have no directory.
@@ -223,8 +226,10 @@ bonds, its instances, its errata - stay in the target stratum under
 only states that the part the build names is the one fitted, with a
 `static_assert` on the stratum's part identity (`brio::device::part`
 and `brio::device::package` on the CH32V00x, `brio::avr_die` and
-`brio::package_pins` on the AVR, `brio::package` on the RP2350), so a
-board file compiled for another part is a compile error. Nor does the
+`brio::package_pins` on the AVR, `brio::package` on the RP2350 and on
+the STM32H5, whose board files also refuse any device header but the
+STM32H562's), so a board file compiled for another part is a compile
+error. Nor does the
 wiring between two boards go in: the plan of a pair (which pads of each
 end carry the SPI, I2C and serial links) belongs to the pair, and stays
 in a header beside the apps that use it

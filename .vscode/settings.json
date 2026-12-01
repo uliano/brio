@@ -19,7 +19,7 @@
 
     // --- CMake Tools: eight independent CMake projects share this workspace
     //     folder - avrxt/ (avr-g++), test/ (host g++), samc21/, stm32g0/,
-    //     rp2040/ and stm32f4/ (arm-none-eabi-g++), ch32v00x/ (riscv32-wch-elf-g++),
+    //     rp2040/, stm32f4/ and stm32h5/ (arm-none-eabi-g++), ch32v00x/ (riscv32-wch-elf-g++),
     //     each with its own toolchain since
     //     one CMake configure has exactly one compiler. The REPO ROOT is
     //     deliberately NOT a CMake project: it was the Active Folder's
@@ -40,7 +40,8 @@
         "${workspaceFolder}/rp2350",
         "${workspaceFolder}/ch32vx03",
         "${workspaceFolder}/rp2040",
-        "${workspaceFolder}/stm32f4"
+        "${workspaceFolder}/stm32f4",
+        "${workspaceFolder}/stm32h5"
     ],
 
     // CMake Tools 1.23+ defaults cmake.options.statusBarVisibility to

@@ -1,0 +1,694 @@
+# IP stratum: ST's USART and LPUART (`st_usart/`)
+
+This page is for a programmer who uses a serial port on the STM32G0 (and,
+as its family arrives, the STM32H5) and wants to know what the driver
+under it does, for whoever reads or changes that driver, and for whoever
+brings up another ST chip that carries the same block. It is both the
+stratum's operational page and the document of its two headers,
+`brio/st_usart/usart.hpp` and `brio/st_usart/lpuart.hpp`. A stratum is a
+directory of `brio/` that is one architectural layer; this one is an IP
+stratum, named for a peripheral design that a vendor puts in several of
+its chips (an "IP block") rather than for a chip, and written once for
+every family that carries it.
+
+An application never names this stratum. It writes the family's names,
+kept in the family's own `usart.hpp` and `lpuart.hpp`, and the family
+supplies the chip's facts through a traits type - a struct of types,
+constants and static functions the templates read, so that they know the
+chip without including any of its headers:
+
+| Who | Traits type | Where | The public names |
+|-----|-------------|-------|------------------|
+| the STM32G0 | `Stm32g0Usart` | `brio/stm32g0/usart.hpp`, `brio/stm32g0/lpuart.hpp` | `Usart<n>` and `Lpuart<n>`, classes deriving from `StUsart<Stm32g0Usart, n>` and `StLpuart<Stm32g0Usart, n>`; `Uart<n, pins, ...>`, `Rs485<...>` and `LpUart<n, pins, ...>`, aliases of `UartTask<...>`; `SyncHost`, `IrdaLink`, `AutoBaud`, `Smartcard`, aliases of the `St...` personalities; `UartOptions`, a struct of the family's own with the members of `StUartOptions` |
+| the host suite | `SimStUsart` | `brio/host/sim_st_usart.hpp` | none: the suite names the templates itself |
+
+The smallest use, the console on the STM32G0's Nucleo boards as that
+family's own page spells it (an excerpt of
+[../stm32g0/usart.md](../stm32g0/usart.md), which writes out the setup
+it assumes - the clock task, the vector's name on each part):
+
+```cpp
+constexpr brio::UartPins console_pins{
+    .tx = {'A', 2, brio::PinFunction::af1},   // USART2_TX, DS13560 table 13
+    .rx = {'A', 3, brio::PinFunction::af1},   // USART2_RX
+};
+using Serial = brio::Uart<2, console_pins>;
+constexpr Serial serial;
+
+extern "C" void USART2_LPUART2_IRQHandler() { (void)Serial::isr(); }
+
+Serial::init(clock, 115200);                      // after SysClock::init()
+brio::print(serial, "hello", brio::crlf);
+```
+
+`console_pins` names the two pads with the alternate function the
+datasheet gives them (the family's pin table, which nothing in the code
+can check); `Serial` is the family's `Uart` on instance 2 with every
+other argument at its default - the ring sizes, no DMA engines, the
+default options, the handler bodies in flash - which is `UartTask` over
+the family's `Usart<2>`; `serial` is an empty tag object, the argument
+`print` takes; the handler, under the family's name for the vector,
+calls the task's interrupt body; `init()` takes the clock task's tag and
+the baud rate.
+
+What decides correctness even there: `init()` after the clock task's,
+since the divisor is computed from the rate the clock type claims for
+the kernel clock and not read from the hardware; the vector bound to
+`isr()` by the program, since nothing else serves the rings; and the
+rings' one producer and one consumer, so `write_byte`, `write_bulk` and
+`print` over them belong to `main` or an active object's handler (a
+component with its own event queue, served one event at a time by the
+kernel), never to an interrupt handler. `print` waits until the transmit
+ring has taken every byte ([design/serial.md](../design/serial.md)).
+
+The page goes on with what the stratum is, the documents of record and
+the comparison the factoring rests on, what lives here, what a family
+owes (the traits type member by member), the include contract, what
+stays per family, what the silicon does, the types and verbs, the engine
+slots, the host suite that proves the files know no chip, what it costs,
+and what is not covered.
+
+## What the stratum is
+
+A directory under `brio/` named for a peripheral design instead of for a
+silicon: ST's USART, with its low-power sibling the LPUART, a block ST
+puts in its STM32 lines register for register. It sits exactly where a
+core stratum sits - above `util/`, below the families
+([../design/overview.md](../design/overview.md), "A core stratum sits
+between util/ and the families that share a core") - and holds the whole
+of the chapter that is the block's: the resources over its programmer's
+model, the interrupt-driven byte transport above them with its two
+optional DMA engine slots and its ISR bodies, and the four polled
+protocol shapes.
+
+It was factored at the second family whose register description is
+identical, with every release image of the first - the STM32G0's -
+byte-identical before and after (`brio gate` over the three G0 release
+presets). What makes the block worth a stratum of its own is that its
+register description is not similar between the two families but the
+same: `USART_TypeDef` has the same twelve words at the same offsets in
+both device headers, and every bit definition of CR1, CR2, CR3, BRR,
+GTPR, RTOR, RQR, ISR, ICR, RDR, TDR and PRESC sits at the same position
+(the STM32H562's header adds identification registers - HWCFGR1/2, VERR,
+IPIDR, SIDR - that this driver does not read, and spells the FIFO-off
+names of two bits on their own).
+
+## Documents of record
+
+| Document | Revision | Chapters used |
+|----------|----------|---------------|
+| RM0444, STM32G0x1 reference manual | Rev 6 | ch. 33 USART (33.4 tables 183/184 the implementation, 33.5 the functional description, 33.8 the registers), ch. 34 LPUART (34.3 tables 194/195, 34.4, 34.7) |
+| RM0481, STM32H52x/53x/56x/57x reference manual | Rev 6 | ch. 56 USART (56.4 tables 624/625, 56.5, 56.8), ch. 57 LPUART (57.3, 57.4, 57.7) |
+| ES0548, STM32G0B1 errata | Rev 3 | 2.11.1 (a glitch in the stop bit), 2.11.2 (the prescaler split's documentation), 2.2.4 (no wake on a divided HSI16) |
+| ES0418, STM32G071 errata | Rev 5 | 2.12.4 (clearing ABREN during a reception) |
+| ES0565, STM32H562/563/573 errata | Rev 9, silicon revision X | 2.16.1 to 2.16.5 (USART), 2.17.1 and 2.17.2 (LPUART) |
+
+The PDFs and their extracts are each family's (`docs/stm32g0/vendor/`,
+`docs/stm32h5/vendor/`). Where the headers cite a bare section it is
+RM0444's. RM0481 carries the same text with one subsection more in each
+functional description - "USART clocks" (56.5.3) and "LPUART clocks"
+(57.4.3), which RM0444 folds into its block diagram's page - and one
+register page more, the FIFO-off view of CR3 (56.8.5, 57.7.5): so
+33.5.n is 56.5.(n+1) from 33.5.3 on, 33.8.n is 56.8.(n+1) from 33.8.5 on,
+and the LPUART's sections map to ch. 57 the same way.
+
+### The comparison the factoring rests on
+
+The two chapters were compared text against text, the register pages
+word by word with the page furniture stripped, and the device headers'
+bit definitions macro by macro. What differs, and what each difference
+became:
+
+- **The register pages: editorial.** Every bit, field and code is the
+  same, including the twelve PRESC codes and a Reserved one forced to
+  divide-by-256, the threshold codes 000..101 (101 "TXFIFO becomes
+  empty"), WUS's codes, SCARCNT's escape to zero with UE set, and the
+  LPUART's twenty-bit BRR with its 0x300 floor and its 3x..4096x window.
+  RM0481 states the UE clause on CR3's RXFTCFG and TXFTCFG, which RM0444
+  leaves unsaid; the driver writes them with UE clear on both. RM0444
+  lets CR2.ADD be written with only the receiver off, RM0481 only with
+  UE clear; the driver writes it with UE clear. TXFT is "the TXFIFO
+  contains TXFTCFG empty locations" in one and "the number of empty
+  locations is greater than the threshold" in the other, over the same
+  code list.
+- **The functional description: editorial, plus two notes.** RM0481
+  adds "The DMAT bit must not be cleared before the DMA end of transfer"
+  and the same of DMAR. The transmit engine never clears DMAT before a
+  release; the receive engine's kick (StUsart's `rx_request_restart()`,
+  the STM32G0's cure for its FIFO wedge) does drop DMAR on a circular
+  channel - a slot the STM32H5 leaves empty for now (below).
+- **The implementation table: a traits fact, and the one that shaped
+  the contract.** Both manuals name three classes - full, basic,
+  low-power - and give them DIFFERENT rows. RM0444 table 184: a basic
+  USART has no FIFO, no prescaler, no kernel-clock multiplexer, no wake
+  from Stop, no smartcard, IrDA, LIN, receiver time-out, Modbus or
+  auto-baud, but has synchronous mode. RM0481 table 625: a basic UART
+  has the FIFO, IrDA, LIN, the receiver time-out, Modbus, auto-baud, the
+  dual clock domain and the wake from Stop, and lacks only synchronous
+  mode and smartcard; the table has no prescaler row at all. So the
+  family states every row per instance (`StUsartFeatures`), and every
+  verb refuses on the row it needs, never on the class.
+- **The instances: a traits fact.** USART1..6 and LPUART1..2 on the
+  STM32G0 by part; USART1, 2, 3, 6, 10, 11, UART4, 5, 7, 8, 9, 12 and
+  LPUART1 on the STM32H56x, fewer on the other H5 lines (RM0481 table
+  624).
+- **The kernel clock: a traits fact.** RCC_CCIPR's two-bit fields on the
+  STM32G0 (PCLK, SYSCLK, HSI16, LSE); RCC_CCIPR1..3's three-bit fields on
+  the STM32H5 (the instance's PCLK, PLL2Q, PLL3Q, HSI, CSI, LSE; RM0481
+  11.8.40 to 11.8.42), which give every instance a multiplexer.
+- **The wake lines, the resets and gates, the vectors, the DMA
+  requests, the pads: traits facts.** The EXTI lines are direct on both
+  (RM0444 table 65; RM0481 table 157, lines 25 to 37).
+- **The errata: both families carry the stop-bit glitch** (ES0548
+  2.11.1, ES0565 2.16.1) **and the ABREN clear** (ES0418 2.12.4, ES0565
+  2.16.4), which the driver answers structurally (`auto_baud_off()`
+  refuses with UE set). The STM32H5 adds: DMAT cleared and set again
+  stops the requests (2.16.2, 2.17.1: the driver sets DMAT once a
+  bring-up), 0.5 stop bits in smartcard reception (2.16.3, revision A
+  only), NE set by noise on the start bit with ONEBIT set (2.16.5, not
+  fixed: the one-bit sampling does not silence NE there), and the
+  LPUART transmitter's jitter at a kernel clock three to four times the
+  rate (2.17.2: 9600 baud on the 32.768 kHz LSE is a ratio of 3.41).
+
+No difference is a bit that behaves differently on the two chips; had
+there been one, there would be no stratum.
+
+## What lives here, and what does not
+
+- Here: the register bits as constants of the IP (`UsartBits`, named
+  after the manual's fields), the frame vocabulary (`UartBits`,
+  `UartParity`, `UartFormat`, `UartStop`), the prescaler and the baud
+  arithmetic of both generators as pure functions, the chapter's mode
+  vocabulary (`UartFifoThreshold`, `UsartWakeSource`, `UsartRequest`,
+  `AutoBaudMode`, `MuteConfig`, `DriverEnableConfig`, `LinConfig`,
+  `SyncConfig`, `SmartcardConfig`, `IrdaConfig`), the flag surfaces
+  (`UsartFlag`, `UsartClear`, `UsartInterrupt`), the contract
+  (`StUsartChip`, `StUsartFeatures`, `StUsartOptions`, the engine
+  concepts), the resources `StUsart<Chip, n>` and `StLpuart<Chip, n>`,
+  the task `UartTask` with its rings, its counters (each saturating at
+  its top), its two engine slots and its two ISR bodies, the ready-made
+  options `StUartOptions<Chip>`, and the four personalities.
+- Not here, by design: which instances a part has and which rows each
+  carries, the reset and the clock gate, the kernel-clock multiplexer
+  and what its codes are worth, the interrupt line and its controller,
+  the wake line's EXTI mask, the pads and their alternate functions, the
+  DMA controller and its request numbers. Those are the contract, and
+  each family answers them in its own header - where the public names
+  also live, so an application never spells a chip-traits type.
+
+## What a family owes: the `StUsartChip` concept
+
+One traits type, stated in the family's own `usart.hpp` and checked
+there with a `static_assert` (`Stm32g0Usart`; the host's `SimStUsart`
+is checked the same way in its own header). It serves both of the IP's
+designs: every per-instance answer is a template on the instance's kind
+(`StUsartKind::usart` or `StUsartKind::lpuart`) and number, so the
+answer is a compile-time constant. Every member is here because a line
+of the driver needs it.
+
+The types:
+
+| Member | Why it exists |
+|--------|---------------|
+| `Regs` | the register block of one instance, with the manual's member names (`CR1` ... `PRESC`); the bit layout inside is the IP's (`UsartBits`) |
+| `Irq`, `Interrupts` | what the family's interrupt controller calls a line, and the controller with `enable` / `disable` |
+| `Guard` | the RAII critical section the interrupt-enable verbs take around a read-modify-write the handler shares |
+| `Platform` | the brio Platform the byte rings are built on |
+| `Wake` | the EXTI's mask for a wake line: `interrupt(line, on)` and `interrupt(line)` |
+| `Pins`, `PinSel`, `PinSpeed` | the family's pin set (members `tx` and `rx`), one pad's selection, and the output driver's slew class |
+| `KernelClock` | the multiplexer's codes, one of them named `pclk` (the instance's bus clock, the reset value on both families) |
+| `DmaRequest`, `DmaPriority`, `NoEngine` | what the family's DMA calls a request and a level, and its empty engine slot (`present = false`) |
+| `Options` | the task's options type: `StUartOptions<Chip>`, or a struct of the family's own with the same members (`StUsartOptions` checks them) |
+
+The constants:
+
+| Member | Why it exists |
+|--------|---------------|
+| `default_tx_speed` | the TX pad's slew class unless the options say otherwise |
+| `rx_dma_priority`, `tx_dma_priority` | the receive engine's level by default (the family's highest: a starved receive overruns) and the transmit engine's (a starved transmit idles the line and loses nothing) - docs/design/dma.md |
+| `fifo_depth` | the FIFOs' depth, eight on both families (RM0444 table 184, RM0481 table 625) |
+| `copy_crossover` | the run length from which `write_bulk()` copies with the runtime's `memcpy` rather than its byte loop: a fact of the core and the memory, measured per family (24 bytes on the STM32G0) |
+
+The per-instance answers, each `C::template name<kind, n>()`:
+
+| Member | Why it exists |
+|--------|---------------|
+| `present` | does the part have the instance; the resource's `static_assert` |
+| `regs`, `irq` | where its block sits, and its line |
+| `features` | its row of the implementation table (`StUsartFeatures`: `full`, `fifo`, `prescaler`, `clock_select`, `synchronous`, `smartcard`, `irda`, `lin`, `receiver_timeout`, `auto_baud`, `exti_line`) |
+| `header_has<kind, n, fact>` | the family's device header's own run-time answer (its instance macros), the second opinion the `has_*()` verbs return |
+| `bus_clock(on)`, `reset()` | the clock gate and the reset pulse |
+| `select_kernel_clock(code)`, `kernel_clock()` | the multiplexer, written and read - asked only where `features.clock_select` |
+| `dma_rx_request`, `dma_tx_request` | the two request numbers the task's engines are armed with |
+
+The clock, the pads and the engines:
+
+| Member | Why it exists |
+|--------|---------------|
+| `follows_core(code)`, `core_divisor(code)` | whether a kernel clock follows the program's clock (a clock change moves it, and `rebase()` rewrites BRR), and by which constant divisor of the clock tag's rate; the default arrangement asks a divisor of 1 of `pclk` |
+| `fixed_kernel_hz(code)` | the rate of one that does not follow |
+| `survives_stop(code)` | whether it runs in Stop, which a wake from Stop needs |
+| `kernel_clock_hz<Clock>(code)` | its rate for a clock type, checked apart (`StUsartChipClock`) where a clock is in hand |
+| `pins_valid(pins)`, `pins_valid_single(pins)`, `pad_valid(sel)` | the family's pin table as constexpr predicates the task's `static_assert`s call |
+| `Pad<sel>` | the pad as a type: the family's own pin type, whose `function(code[, setup])`, `input(pull)` and `release()` the task calls directly - a wrapper of the family's in between would move the order in which the compiler emits the pin's out-of-line functions, which the gate measured |
+| `pad_function(sel)`, `pad_output(speed)`, `pad_pulled()`, `pad_single_wire(open_drain, speed)`, `pad_open_drain_pulled()`, `pad_hold(high)` | the alternate-function code a selection carries, and the five setups a pad is handed over in, returned as values so the call folds |
+| `engines_distinct<Tx, Rx>()`, `engine_claimed<Engine, Owner>()` | two engines of one transport must name two channels, and an engine's channel is claimed for its request (`util/dma_owner.hpp`); what a channel is, is the family's DMA's |
+
+### What an STM32H5 traits type states
+
+For the family arriving next, member by member (RM0481 Rev 6): `Regs` =
+`USART_TypeDef` (`stm32h562xx.h`, the same twelve words); `Irq` =
+`IRQn_Type`, `Interrupts` and `Guard` the Cortex-M33's (cortexm/);
+`Wake` the family's EXTI (lines in IMR1/IMR2); `Pins`/`PinSel`/`PinSpeed`
+the family's pin table; `KernelClock` the CCIPR codes - 0 the instance's
+PCLK (PCLK2 for USART1, PCLK1 for the USARTs and UARTs of APB1, PCLK3
+for LPUART1), 1 PLL2Q, 2 PLL3Q (reserved on the H543/553), 3 HSI, 4 CSI,
+5 LSE (11.8.40 to 11.8.42); `follows_core` true for PCLK alone unless the
+clock task pins the PLLs to the core, `core_divisor` the APB prescaler the
+clock task pins, `fixed_kernel_hz` HSI's and CSI's and LSE's rates,
+`survives_stop` HSI, CSI and LSE (RM0481 57.7.1's UESM no longer
+names HSI or LSE as RM0444 34.7.1's does; the bench settles which run in
+Stop); `DmaRequest`/`DmaPriority`/`NoEngine` the family's empty
+engine slot for now (the GPDMA engine comes later; `rx_dma_priority` and
+`tx_dma_priority` any two values of `DmaPriority`, since no engine reads
+them yet); `Options` = `StUartOptions<Stm32h5Usart>` (a new family keeps
+no older name); `fifo_depth` 8; `copy_crossover` measured on the M33;
+per instance: `present` from the device header's base addresses,
+`regs`, `irq` (USART1_IRQn, ..., LPUART1_IRQn), `features` from table
+625 (full: every row; basic: every row but `synchronous` and `smartcard`;
+LPUART1: `fifo`, `prescaler`, `clock_select`; `clock_select` true
+everywhere; `exti_line` 25 to 37 by table 157), `header_has` over the
+header's IS_*_INSTANCE macros, `bus_clock` and `reset` over RCC_APB1LENR
+/ APB1LRSTR (USART2, 3, 6, 10, 11, UART4, 5, 7, 8), APB1HENR / APB1HRSTR
+(UART9, UART12), APB2ENR / APB2RSTR (USART1) and APB3ENR / APB3RSTR
+(LPUART1), `select_kernel_clock`/`kernel_clock` over the CCIPR fields,
+`dma_rx_request`/`dma_tx_request` the GPDMA's request numbers (unread
+until an engine exists). The prescaler row is absent from table 625: the
+traits state `prescaler` true where the register is implemented, and the
+bench writes PRESC on every instance and reads back what sticks, as the
+STM32G0's does.
+
+## The include contract
+
+`st_usart/usart.hpp` includes `kernel/platform.hpp`, `util/clock.hpp`,
+`util/dma_owner.hpp`, `util/placement.hpp`, `util/ring.hpp` and
+`util/stream.hpp`; `st_usart/lpuart.hpp` includes `st_usart/usart.hpp`.
+Nothing else: no vendor header, no family header. A family's
+`usart.hpp` includes it beside its own headers; apps and family drivers
+keep including the family's header, never this one. The files compile
+on the host, which is what makes the host suite below possible.
+
+## What stays per family
+
+The instances and their rows; the pin table and the alternate
+functions; the reset, the clock gate and the multiplexer; the interrupt
+lines - shared between instances on the STM32G0, so one handler calls
+several `isr()` bodies - and the vector names an app binds; the EXTI
+lines; the DMA controller, its engines and its request numbers; the
+copy crossover; whether the family places `.fast_text` (the task's last
+template parameter, `util/placement.hpp`'s tag, runs `isr()` and
+`dma_isr()` through `Hot<P>`); the public names; and every measurement
+- each family's page is where its bench findings live
+([../stm32g0/usart.md](../stm32g0/usart.md) and
+[../stm32g0/lpuart.md](../stm32g0/lpuart.md) are the first).
+
+A public name is a class of the family's own where an application
+already names it: the STM32G0's `Usart<n>` and `Lpuart<n>` derive from
+the IP's resources and its `UartOptions` is its own struct, because a
+type's name is part of every task's symbol and the linker orders the
+long-branch veneers to an SRAM-placed handler by symbol - aliases moved
+the two `bench_stm32_ram` images on two parts, the code unchanged.
+
+## What the silicon does
+
+**Configuration is written with UE clear.** BRR, CR1's frame fields,
+CR2, CR3, GTPR and PRESC are all "can only be written when the USART is
+disabled". Every resource verb that touches such a field returns false
+and stores nothing while UE stands rather than trusting the silicon to
+ignore it - on the STM32G0's LPTIM a forbidden write lands anyway
+([../stm32g0/lptim.md](../stm32g0/lptim.md)), so the refusal is the
+driver's. RM0481 adds the clause to CR3's two FIFO threshold fields,
+which the driver already writes with UE clear.
+
+**The baud generator has two encodings and OVER8's is not a divisor**
+(33.5.7). With OVER8 = 0, BRR = USARTDIV = usart_ker_ck_pres / baud.
+With OVER8 = 1, USARTDIV = 2 x that and then BRR[15:4] = USARTDIV[15:4],
+BRR[2:0] = USARTDIV[3:0] >> 1, BRR[3] = 0 - the low bit of the fraction
+is DROPPED and bit 3 must be clear. USARTDIV >= 16 either way, which
+puts the ceiling at kernel/16 and kernel/8. **OVER8 buys range and no
+resolution**: with USARTDIV's last bit dropped, the rate is
+2 x kernel / (an EVEN USARTDIV) - kernel / n for a whole n, as at
+OVER16 - so the two encodings make the same lattice of rates, OVER8
+alone reaching n = 8..15 (33.5.7's first example writes 1667 and the
+generator divides by 1666). A rate between two rungs of kernel / n is
+not reachable by choosing the oversampling: at a 64 MHz kernel clock,
+7.5 Mbaud is n = 8.53, 5 % from either neighbour. And what the divisor divides
+is `usart_ker_ck_pres`: the KERNEL clock the CCIPR multiplexer chose,
+AFTER the PRESC prescaler - never PCLK by assumption. Which clocks the
+multiplexer offers, and which of them follow the program's clock, is
+the family's (StUsartChip's `KernelClock`, `follows_core`,
+`core_divisor`, `fixed_kernel_hz`).
+
+**TXE is a condition and ORE is a storm.** TXE reads 1 whenever the data
+register is empty, so its interrupt is armed only while the ring holds
+something and disarmed from the handler when it runs dry. ORE raises the
+interrupt whenever RXNEIE is set (33.8.9) and is cleared only through
+ICR.ORECF: a handler that reads RDR and leaves ORE standing re-enters
+for ever. **WUF is the same shape one flag along**: with UESM and WUFIE
+set, a WUF nobody clears makes the vector re-enter until the watchdog
+reboots the board (measured on the STM32G0: IPSR 44 with ISR bit 20
+standing). Every error flag
+has its ICR twin and every handler here clears what it can see.
+
+**RDR holds the last GOOD byte when ORE is set**; FE/NE/PE belong to the
+byte in RDR, so a framed or parity-failed byte is dropped precisely and
+a noisy one is kept and counted. **In FIFO mode 33.5.4 stores those
+three flags WITH EACH ENTRY**, so a draining handler must read ISR
+BEFORE every RDR or the attribution slides by one and a good byte
+inherits its neighbour's framing error. **And the flags are cleared
+BEFORE the RDR read that pops their entry**: a flag the next entry
+carries too is the same ISR bit, still standing, and a clear after the
+pop takes the next entry's with it - measured on the STM32G0 from a
+foreign sender, six frames of the wrong parity drained from the RXFIFO
+read three PE with the clear after the read and six with it before
+(`test_stm32_serial` letter `4`); the task clears first.
+
+**The FIFOs are the transport's default, where the instance has them.**
+An instance whose row has the FIFO (on the STM32G0 a full USART and
+every LPUART; on the STM32H5 every instance) carries an 8-deep transmit
+FIFO and an 8-deep receive FIFO behind CR1.FIFOEN (33.5.4), and three
+conditions pace the transmit side instead of one: TXFNF (not full), TXFE
+(empty) and TXFT, the threshold TXFTCFG names - code 101 being "TXFIFO
+becomes empty" (33.8.4), which rises as the shift register takes the
+last entry, so a handler refilling all eight places has a whole frame
+before the wire would idle. All three are conditions, like TXE, so the
+interrupt is still armed only while the ring holds something. TC changes
+meaning with them: it waits for the TXFIFO AND the shift register
+(33.5.5, step 8), up to nine frames after the last byte left the ring
+where the one-register transmitter left two. Two exclusions come with
+the bit: 33.8.1's note forbids it in LIN and IrDA mode, and 33.5.21 makes
+a wake from Stop on an ADDRESS MATCH need mute mode once the FIFO is on.
+
+**The receiver has a level, a time-out and an idle line, and no flag
+needs RDR to clear it.** RXFT rises when the RXFIFO holds the RXFTCFG
+level (33.8.10); RTOF when the line has been silent for RTOR.RTO bit
+times past the last stop bit (33.5.16, where the instance's row has
+it), within two
+samples of it; IDLE after a whole idle frame, once a burst - 33.8.10's
+note keeps it from rising again until a character has. Every one of
+them, and FE, NE, PE and ORE, is cleared by its ICR bit (33.8.11): on
+this block no clear is a read sequence, so a receive channel is never
+robbed of a byte by an error being cleared. Under DMAR, EIE raises the
+vector on FE, NE and ORE and PEIE on PE, and with CR3.DDRE clear the
+character an error belongs to is NOT transferred and the next good one
+is (33.8.4).
+
+**TE sends an idle frame first** (33.5.5), which is why the pads are
+handed to the peripheral BEFORE UE/TE are raised - and why the RX pad
+gets a pull-up, so an unconnected line reads idle instead of noise.
+
+**Single-wire half duplex is this IP's loop-back.** There is no
+LBME here; CR3.HDSEL connects TX and RX internally, drops the RX pin and
+RELEASES the TX pin whenever nothing is transmitted, so the pad is
+alternate-function OPEN DRAIN with a pull-up - 33.5.15 asks for an
+external one and on the STM32G0 the internal 40 k serves - and the
+instance hears every byte it sends. The STM32G0's whole bench suite is
+built on it. Where the line has
+no other driver - the loop of a port that hears itself, or a link whose
+far end only listens - the option `single_wire_push_pull` drives the pad
+push-pull while a frame goes out, the pull-up holding it between frames:
+the open drain rises on the pull-up alone, an RC a link wire's load
+slows further ([../stm32g0/usart.md](../stm32g0/usart.md), "The baud
+generator").
+
+**One pad, two or three jobs.** On the STM32G0 `USARTn_RTS_DE_CK` is the
+flow-control RTS, the RS-485 driver enable AND the synchronous clock
+(DS13560's tables; ch. 33 never says so); RM0481's own pin table (56.5.2)
+shares DE with RTS and keeps CK apart. RTS and DE are one driver either
+way: an instance does one of them, never both - which is a compile-time
+refusal in the task.
+
+## Types and verbs
+
+- `StUsart<Chip, n>` (a family's `Usart<n>`) - the instance. `regs()`,
+  `irq()`, `bus_clock(on)`, `features` (the instance's StUsartFeatures),
+  the capability constants read off it (`is_full`, `has_prescaler`,
+  `has_fifo_mode`, `has_synchronous_mode`, `has_lin_mode`,
+  `has_receiver_timeout`, `has_smartcard_mode`, `has_irda_mode`,
+  `has_auto_baud_mode`, `fifo_depth`, `exti_line`, `has_clock_select`)
+  and the family's device header's own
+  run-time twins (`has_fifo()`, `has_autobaud()`, `has_lin()`,
+  `has_irda()`, `has_smartcard()`, `has_half_duplex()`,
+  `has_flow_control()`, `has_driver_enable()`, `has_wake_from_stop()`,
+  `has_synchronous()`).
+- The configuration verbs, every one enable-protected:
+  `kernel_clock(Chip::KernelClock)`, `configure(UartFormat, brr)`,
+  `stop_bits(UartStop)` (the 0.5/1.5 codes `UartFormat` cannot name),
+  `oversampling(over8)`, `prescaler(UsartPrescaler)` (the twelve codes;
+  a Reserved one is REFUSED, because 33.8.14's note says the silicon
+  turns it into divide-by-256), `fifo(bool)` (turning it on REFUSED in
+  LIN or IrDA mode, and `lin()` / `irda()` refusing with it on - 33.8.1),
+  `fifo_thresholds(rx, tx)`, `swap`, `invert(tx, rx, data)`,
+  `msb_first`, `half_duplex`, `one_bit_sampling`, `overrun_disable`,
+  `flow_control(rts, cts)`, `driver_enable(DriverEnableConfig)`,
+  `mute_mode(MuteConfig)`, `character_match(ch)`,
+  `receiver_timeout_enable` + `receiver_timeout(bits)` (the ENABLE is
+  enable-protected and the VALUE is not - 33.8.7 lets RTOR move on the
+  fly, so they are two verbs), `block_length(blen)`,
+  `lin(LinConfig)`, `synchronous(SyncConfig)`,
+  `smartcard(SmartcardConfig)`, `irda(IrdaConfig)`,
+  `auto_baud(AutoBaudMode)`, `wake_from_stop(UsartWakeSource)` +
+  `wake_line(on)`, `guard_time(gt)`, and an `*_off()` for each mode.
+  Each of the five modes REFUSES the company its own section forbids
+  rather than writing a combination the silicon does not define.
+- Live verbs: `enable`, `request(UsartRequest)` (RQR's five write-only
+  strobes), `send_break()`, `auto_baud_restart()`, `status()`,
+  `flag(mask)`, `clear_flags(icr_mask)`, `read_data`/`read_word`,
+  `write_data`/`write_word`, `stop_retries()` (33.8.4's one documented
+  escape from the enable rule), the interrupt enables under the guard,
+  `dma_transmit`/`dma_receive` (legal with UE set: 33.8.4 gives DMAT and
+  DMAR no "only when UE = 0" clause), `rx_request_restart()` (DMAR
+  dropped and raised again, the receive engine's kick below),
+  `dma_rx_request()`/`dma_tx_request()` (the family's request numbers,
+  published by the peripheral that owns them), `reset()`. Each verb
+  for a mode refuses where the instance's row has not got it.
+- `StLpuart<Chip, n>` (a family's `Lpuart<n>`, `st_usart/lpuart.hpp`) -
+  the same surface with the LPUART's answers: the twenty-bit divisor,
+  the low-power column, the verbs for what that column lacks accepting
+  only "off".
+- `UsartFlag` / `UsartClear` / `UsartInterrupt` - every ISR bit by BOTH
+  names the register description gives it (`rxne` and `rxfne`, `txe` and
+  `txfnf`), every ICR twin, every CR1 enable.
+- The options - the constexpr struct that is the task's options template
+  argument, after the two engine slots: `StUartOptions<Chip>`, or a
+  struct of the family's own with the same members (the STM32G0's
+  `UartOptions`; `StUsartOptions<O, Chip>` checks them): `kernel_clock`, `prescaler`, `over8`, `fifo` +
+  `rx_threshold`/`tx_threshold`, `swap`, `invert_tx`/`invert_rx`/
+  `invert_data`, `msb_first`, `half_duplex`, `tx_speed` (the TX pad's
+  slew class, low by default), `single_wire_push_pull` (the half-duplex
+  pad driven while a frame goes out, refused at compile time without
+  `half_duplex`), `one_bit`,
+  `overrun_disable`, `driver_enable` + `de_pin`/`de_assertion`/
+  `de_deassertion`/`de_active_low`, `rts`/`cts` + their pads,
+  `wake_from_stop`, and `rx_priority` - the receive engine's level in
+  the family's DMA arbitration, the family's highest by default and
+  refused on a port with no receive engine (docs/design/dma.md). A
+  family adds the makers (the STM32G0's `uart_half_duplex()`,
+  `uart_with_driver_enable()`). `fifo` is a `UartFifo`, THREE states a
+  bool converts to: stated on (`.fifo = true`, refused at compile time
+  on an instance with no FIFO), stated off (`.fifo = false`), and
+  unstated - the default - in which the task decides. `tx_threshold`
+  defaults to `full_or_empty` (the transmitter refills an EMPTY FIFO),
+  and `none` makes it ride TXFNF; `rx_threshold` defaults to `half` -
+  the receiver paced by RXFT, its tail by the receiver time-out where
+  the instance has one and by IDLE where it has not (an LPUART) - and
+  `none` keeps RXFNE, a character an entry; under a receive engine the
+  receive threshold is the task's (seven eighths, the FIFO wedge's watch)
+  and a stated `rx_threshold` is refused; `rx_timeout` is RTOR.RTO in
+  bit times, 10 by default.
+- `UartTask<Res, pins, rx_size = 64, tx_size = 256, TxEngine, RxEngine,
+  opts, Placement = InFlash>` (a family's `Uart<n, pins, ...>` and
+  `LpUart<n, pins, ...>`) - `Placement` is where the two interrupt
+  bodies run from (util/placement.hpp; the STM32G0's measurement is
+  [../stm32g0/usart.md](../stm32g0/usart.md), "Where the hot paths run
+  from"), and `init(clock, baud, format)`,
+  `isr()`, `dma_isr()`, `harvest()`, `write_byte`/`write_bulk`,
+  `read_byte`/`read_bulk`, `read_span`/`consume` (the receive run in
+  place; with a receive engine `consume()` answers whether the run was
+  intact), `rx_skips` (the gaps in the stream the receive ring hands
+  out, never cleared - util/line_reader.hpp's epoch: without an engine
+  the SkipRing's skips, one at the consumer's look after `isr()` reported
+  a byte refused by a full ring, dropped for FE or PE, or an overrun -
+  the look discarding what the ring held, so where in the entry's drain
+  the loss fell does not matter; with one the ring's skips plus an ORE,
+  an FE or a PE the channel never took, and a restart after a transfer
+  error),
+  `rx_pending`, `tx_idle` (the wire's: nothing queued, no block in
+  flight, TC set), `rebase(hz)`,
+  `set_baud(hz, baud)`, `actual_baud`, `can_baud`, `min_hz_for`,
+  `kernel_hz<Clock>()`, the counters (`rx_overruns`, `hw_overruns`,
+  `frame_errors`, `parity_errors`, `noise_errors`, `dma_faults`,
+  `wakes`, `rx_kicks` - eight bits each, SATURATING at 255: a storm of
+  errors never reads back as a few), `rx_parks` (the receive engine's watch taken down, since
+  `init()`), `clear_errors`, `release()`, and `fifo_mode` - the FIFO
+  decision as the instantiation resolved it: the option where it is
+  stated, otherwise ON where the instance has the FIFO
+  (`has_fifo_mode`) unless `wake_from_stop`
+  is an address match, and `rx_paced` and `rx_tail` - the receiver's
+  pace and the flag that ends a burst, as the instantiation resolved
+  them. The public surface is
+  IDENTICAL to avrxt's and samc21's, which is what lets
+  `util/line_reader.hpp` and `print()` compile here untouched.
+- `tx_room()` is the bytes `write_bulk()` would take now, the transmit
+  ring's free count (util/stream.hpp's `RoomSink`,
+  [design/serial.md](../design/serial.md)): it grows as the handler moves
+  the ring into TDR, a byte an entry or with the FIFO on as much as TXFNF
+  lets through, and a block at a time under a transmit engine, whose
+  block holds its run in the ring until its completion. `tx_drained()` is
+  the transmit edge (`EdgeSink`), true once each time the ring ran dry:
+  raised by `isr()` on the transmit entry that finds the ring empty and
+  disarms, or by `dma_isr()` on the transmit completion that leaves the
+  ring empty, and read by the program's glue right after that body, in
+  the same vector (the instance's, or the transmit channel's). Both are
+  the LPUART's task's too.
+- A family's `Rs485<...>` - the same task with the driver enable filled
+  in. **`OneWire` is NOT a task here**: 33.5.15 is a bit, so single-wire
+  is the task with `half_duplex` in its options, where the AVR stratum
+  spells a task.
+- `StSyncHost<Chip, n, pins, ck>`, `StIrdaLink<Chip, n, pins>`,
+  `StAutoBaud<Chip, n>`, `StSmartcard<Chip, n, pad, ck>` (a family's
+  `SyncHost`, `IrdaLink`, `AutoBaud`, `Smartcard`) - polled tasks over the resource, with no ring
+  and no interrupt of their own: they are protocol shapes used a few
+  characters at a time, not byte transports. A ring-fed version of any
+  of them is a `Uart` with that shape's own `configure()` call.
+- `usart_brr(hz, baud)` / `usart_brr_over8(hz, baud)` (SIBLING VERBS,
+  not one verb with a bool - the measured reason is
+  [../stm32g0/usart.md](../stm32g0/usart.md)'s "What the default buys,
+  and what an option costs"), `usart_actual_baud` /
+  `usart_actual_baud_over8`, `usart_min_hz` / `usart_min_hz_over8`,
+  `usart_kernel_hz(ker, presc)`, and the LPUART's `lpuart_brr`,
+  `lpuart_actual_baud`, `lpuart_min_hz`, `lpuart_max_hz` - constexpr,
+  and the host suite pins the chapter's own examples.
+
+## The engine slots
+
+The task's two optional slots take a family's DMA engines; with the
+family's empty slot (`present = false`, the default) every engine branch
+compiles to nothing. What a present engine must offer is
+`StUsartTxEngine` and `StUsartRxEngine`, checked where a task names it:
+
+- a transmit engine: `arm(data, request, level)` once at `init()`;
+  `claim()` / `unclaim()` (the claim alone is taken under the guard),
+  `launch(run)` over the transmit ring's contiguous run, `busy()`,
+  `service()` returning its flags with `flag_complete` and `flag_error`,
+  `complete()` returning the run's length, `abandon()` and `stop()`;
+- a receive engine: `arm(data, request, storage, level)` over the whole
+  receive ring's storage, circular, its count the ring's producer index
+  (`util/ring.hpp`'s HardwareRing); `start()`, `idle()` (a ring never
+  stops on its own, so an idle channel was stopped by a transfer error),
+  `service()` with the same two flags, `complete()`, `abandon()`,
+  `stop()`.
+
+Today the STM32G0 alone fills them (`stm32g0/dma.hpp`'s `DmaTxEngine` and
+`DmaRxEngine`); everything the task's comments say of the engines - the
+FIFO wedge and its kick, the watch, the receive ring's laps - was
+measured there ([../stm32g0/usart.md](../stm32g0/usart.md), "The two
+optional DMA engine parameters" and "The receive FIFO under a starved
+channel"), and cites RM0444's DMA chapter.
+
+## The proof that it knows no chip
+
+`brio/host/sim_st_usart.hpp` is a second realization with no silicon
+under it: four register blocks in RAM at the IP's offsets - USART1 full,
+USART2 basic as the STM32G0 has it (no FIFO), USART3 basic as the
+STM32H5 has it (the FIFO, no synchronous mode, no smartcard), LPUART1 -
+with the FIFOs modelled as deep as FIFOEN makes them, ISR's conditions
+computed from the entries at every read, the error flags carried with
+each entry and shown when it reaches the head, the sticky flags cleared
+only through ICR, the line raised by every enabled cause, and a witness
+that counts every write of a UE-protected field while UE stands. Its
+bus clock runs at half the core, so the divisor path the STM32G0 never
+takes is taken. The host suite `test_st_usart` judges over it: the baud
+arithmetic of both generators against the manuals' worked examples; the
+refusals by row on both basic shapes; the enable rule (no protected
+write in any case); the words a bring-up leaves and the pads claimed
+before UE rises; the FIFO transmitter refilling eight places an entry,
+the one-register one a byte an entry, the wire in order, the edge told
+once; the paced receiver drained by RXFT and its tail by the time-out;
+the errors counted and the dropped bytes told to the ring; the ORE storm
+cleared and ended on both receivers; `set_baud` and `rebase`; the
+LPUART's divisor, its idle tail and a clock that does not follow; the
+half-duplex wire, the wake from Stop and the release; and the
+smartcard, synchronous and IrDA personalities' words. What it does not
+model is time: the receiver time-out, the idle line and the wake are
+raised by hand, and the engines are not simulated.
+
+## What it costs
+
+The figures are the families' and live on their pages; the ones that
+are the IP's shape, measured on the STM32G0B1RE at 64 MHz and two flash
+wait states ([../stm32g0/usart.md](../stm32g0/usart.md), "What the
+default buys, and what an option costs" and "Where the hot paths run
+from"):
+
+- the FIFO transmitter's per-character loop is eight instructions in the
+  release image (a load of ISR, a test, a branch, a byte load, a step, a
+  store of TDR, a compare, a branch), the ring read as a run and
+  released once an entry;
+- a print of 4096 bytes takes 515 entries of 295 cycles in the default
+  (TXFT at "empty", 37.1 cycles a character), 4098 of 109 without the
+  FIFO and 4096 of 183 riding TXFNF - the trap the default avoids;
+- under `InRam` both bodies come out shorter from SRAM on that core,
+  the veneer counted.
+
+## Bench findings
+
+The bench findings are each family's. The STM32G0's are
+[../stm32g0/usart.md](../stm32g0/usart.md) and
+[../stm32g0/lpuart.md](../stm32g0/lpuart.md), the chapter exercised
+by `test_stm32_serial` and the engines by `test_stm32_dma`;
+two of them belong to the block and are the reason for code here: the
+error flags cleared before the RDR read that pops their entry (six
+parity errors read as three otherwise), and WUF's re-entry when nobody
+clears it. The STM32H5 has run none of it yet.
+
+## Not covered yet
+
+Driver gaps, each with its reason (every field of both chapters is
+implemented):
+
+- **The synchronous slave** (CR2.SLVEN, DIS_NSS, the underrun flag UDR):
+  the register verbs exist on the resource, no task does - born with a
+  first program that is clocked by a far master.
+- **A synchronous link's data path**: the master's CK, polarity, phase
+  and LBCL are built and measured on the pad; a link needs a second node
+  on CK, TX and RX, which no bench pair carries.
+- **The LIN protocol layer** (identifiers, checksums, a second node):
+  the break is sent, detected and timed; the layer above is an
+  application's.
+- **A gap in a run the epoch did not move for**, under a receive engine:
+  an overrun is counted when it is seen and the FIFO's characters ahead
+  of it are still to come, so a consumer that looks in between sees
+  `rx_skips()` move at that look and not at the run that holds the gap;
+  moving the epoch again at each look until the channel has passed the
+  FIFO's nine characters takes off most and not all, and why it leaves
+  those is not known (the STM32G0's letter `6`).
+- **Smartcard block mode's end-of-block flag**: BLEN + 4 characters did
+  not raise EOBF on a loop, because the block counter is reset while
+  the USART transmits (33.8.7) and a loop's transmitter is its own
+  sender; a real card would settle it.
+- **The engine slots on the STM32H5**: its GPDMA engine is not written,
+  and RM0481's note that DMAR must not be cleared before the end of a
+  transfer meets the receive engine's kick, which drops DMAR on a
+  circular channel - to be answered from the GPDMA's chapter when that
+  engine is born.
+
+Implemented, not bench-verified:
+
+- **Every verb on the STM32H5's silicon**: the factoring was judged by
+  the STM32G0's images and the host suite; the STM32H5's own suite will
+  measure the rows of its table (the prescaler's above all, which table
+  625 does not state), its wake lines and its kernel clocks.
+- **A kernel clock that follows the core through a divisor other than
+  1** (`core_divisor`): taken by the host suite alone; no family has one
+  yet.

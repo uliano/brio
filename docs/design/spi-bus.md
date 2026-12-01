@@ -100,6 +100,7 @@ holds the one fact that decides a reader's choice.
 | samc21 | `SpiHost<n, pads, generator, TxEngine, RxEngine, Placement>` (`samc21/spi.hpp`) | engines optional, the pair or the transmit engine alone, inside the DMA controller's budget of two channels an image; the rate is a divisor |
 | stm32g0 | `SpiHost<n, pins, TxEngine, RxEngine, Placement>` (`stm32g0/spi.hpp`) | 4- to 16-bit frames, FIFOs, engines optional |
 | stm32f4 | `SpiHost<n, pins, TxEngine, RxEngine>` (`stm32f4/spi.hpp`) | one-deep receive register, the rate off the instance's own APB clock, the SCK pad's class under an erratum |
+| stm32h5 | none yet | the SPI is one of this stratum's next chapters, after the GPDMA |
 | ch32v00x | `SpiHost<1, pins, TxEngine, RxEngine, Placement>` (`ch32v00x/spi.hpp`) | one-deep receive register, the channels fixed |
 | ch32vx03 | `SpiHost<n, pins, TxEngine, RxEngine>` (`ch32vx03/spi.hpp`) | one-deep receive register, the rate off the instance's own bus, the channels fixed per instance |
 | ch32x035 | `SpiHost<1, pins, TxEngine, RxEngine, Placement>` (`ch32x035/spi.hpp`) | one-deep receive register, the channels fixed, one pad class |

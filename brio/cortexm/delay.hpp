@@ -18,8 +18,8 @@
  * an analog settle, a protocol gap.
  *
  * WHY SYSTICK AND NOT A COUNTED LOOP. The Cortex-M0+ has no cycle counter
- * (DWT arrives with the M3, and the M4 families keep this path for the
- * one code), and a counted loop is not
+ * (DWT arrives with the M3, and the M4 and M33 families keep this path
+ * for the one code), and a counted loop is not
  * cycle-deterministic through flash wait states, prefetch and code
  * placement - a calibrated app-local spin is an honest workaround, not a
  * foundation. SysTick IS a cycle counter in all but name:
@@ -60,8 +60,8 @@
  * request is refused at 65536 us, and above that the product would
  * still have to clear `period` - which is at most 2^24 cycles, RELOAD
  * being a 24-bit field - so the largest product this file can compute
- * is 65535 x cycles_per_us, and cycles_per_us is 64 at the faster
- * family's ceiling.
+ * is 65535 x cycles_per_us, and cycles_per_us is 250 at the fastest
+ * family's ceiling (the STM32H5's 250 MHz): 16383750, far below 2^32.
  *
  * WHAT THIS FILE DOES NOT SERVE, stated: a program with SysTick not
  * running (neither a BasicTicker nor a SysTickCounter started it) gets
@@ -82,8 +82,8 @@
 
 #include <array>
 
-#if !defined(__CM0PLUS_REV) && !defined(__CM0_REV) && !defined(__CM4_REV)
-#error "cortexm/delay.hpp: include the family's device header first (samc21/delay.hpp, stm32g0/delay.hpp, rp2040/delay.hpp and stm32f4/delay.hpp do)"
+#if !defined(__CM0PLUS_REV) && !defined(__CM0_REV) && !defined(__CM4_REV) && !defined(__CM33_REV)
+#error "cortexm/delay.hpp: include the family's device header first (samc21/delay.hpp, stm32g0/delay.hpp, rp2040/delay.hpp, stm32f4/delay.hpp and stm32h5/delay.hpp do)"
 #endif
 
 #include "util/clock.hpp"

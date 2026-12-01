@@ -19,10 +19,10 @@
 #
 #  A board's NAME here is what brio commands take (`brio flash adb blink`):
 #  <family><board>[.<n>], all lower case. The family is one letter - a
-#  AVR, s SAM, g STM32G0, f STM32F4, w WCH QingKe, r Raspberry Pi - and
-#  the board the chip's short mark: the series for an AVR (adb, ada,
-#  aea, am0 for the megaAVR 0-series), the number elsewhere (sc21, gb1,
-#  f446, w203, r2350). A number after a dot tells IDENTICAL boards apart
+#  AVR, s SAM, g STM32G0, f STM32F4, h STM32H5, w WCH QingKe, r Raspberry
+#  Pi - and the board the chip's short mark: the series for an AVR (adb,
+#  ada, aea, am0 for the megaAVR 0-series), the number elsewhere (sc21,
+#  gb1, f446, h562r, w203, r2350). A number after a dot tells IDENTICAL boards apart
 #  (adb.1, adb.2) and appears only when the desk holds more than one;
 #  the bare name of such a board is refused with the list. The name
 #  follows the board: moving it to another USB socket means editing its
@@ -49,6 +49,10 @@
 #                       Raspberry Pi Debug Probe
 #      f429zi f446re f411ce   STM32F4 boards, written by OpenOCD over SWD
 #                       through an ST-LINK (a board's own, or a standalone V3)
+#      h562rg h562vg    STM32H562 core boards (WeAct, 64 and 100 pins),
+#                       written by the OpenOCD build that knows the STM32H5
+#                       (the entry's "openocd") over SWD through a CMSIS-DAP
+#                       probe
 #      v203c8 v303cb v303vc   CH32V203C8 / CH32V303CB / CH32V303VC,
 #                       written by WCH's OpenOCD fork through a WCH-Link
 #                       over this family's two-wire debug port
@@ -182,6 +186,20 @@ BOARDS = {
         "views": {
             "rv": {"board": "weact2350b-rv"},
         },
+    },
+    "h562r": {
+        # WeAct's STM32H5 64-pin core board (an STM32H562RGT6) on a WeAct
+        # MiniDebug: a DAPLink CMSIS-DAP v2 probe, so the usb_bulk backend,
+        # whose own CDC port is wired to the board's USART1 (PA9/PA10) and
+        # is the console (at the speed the app's "// build: monitor_speed"
+        # line names, 115200 on this family). The STM32H5's flash is known
+        # only to the H5 build of OpenOCD, which the entry names.
+        "board": "h562rg",
+        "id": None,
+        "console": "/dev/serial/by-id/usb-Arm_DAPLink_CMSIS-DAP_000000000000000000000000000000000000000000000000-if00",
+        "programmer": {"type": "openocd_cmsisdap", "backend": "usb_bulk",
+                       "serial": "000000000000000000000000000000000000000000000000",
+                       "openocd": "/sw/openocd-h5-0967bbd-nocache/bin/openocd"},
     },
     "w006": {
         # A CH32V006K8 board on a WCH-Link: the probe's serial pins wired

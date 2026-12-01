@@ -98,8 +98,8 @@ of the file that belong to the target; the kernel is started after the
 clock and the timebase are set up. The list given to `Tenuto` is the
 application's active objects in priority order; the compiler generates
 the scheduling code from it. `blink` builds unchanged, bar those few
-target lines, for the AVR, SAM C21, STM32G0, STM32F4 and CH32V00x
-projects.
+target lines, for the AVR, SAM C21, STM32G0, STM32F4, STM32H5 and
+CH32V00x projects.
 [The first program, read in stages](docs/learn/first-program.md) walks
 through this file.
 
@@ -154,8 +154,8 @@ and no target include leaves the target strata.
 | `devices/` | what sits off the chip over a link the chip provides: display controllers and their panel driver | `kernel/`, `util/`, `gfx/` |
 | `cortexm/` | what every Cortex-M shares: the interrupt controller and its guard, the SysTick timebase, the microsecond delay | `util/` and the family's device header |
 | `qingke/` | what every WCH QingKe core shares: the interrupt controller and its guard, the vector bindings, the STK timebase, the microsecond delay, the platform, the preemptive kernel's request | `kernel/`, `util/` and the family's device header |
-| `pl011/`, `pl022/`, `dw_apb_i2c/` | peripheral blocks licensed to more than one vendor (ARM's UART and SSP, Synopsys's I2C), written once over a traits type each family supplies | `kernel/`, `util/` |
-| `avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `ch32v00x/`, `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/` | one stratum per family: the platform type, the clock, the pins and every peripheral driver of that family | `kernel/`, `util/`, and `cortexm/` or `qingke/` or an IP stratum where the family carries the block |
+| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/` | peripheral blocks carried by more than one family (ARM's UART and SSP and Synopsys's I2C, licensed to several vendors; ST's USART, the same block on two ST families), written once over a traits type each family supplies | `kernel/`, `util/` |
+| `avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `ch32v00x/`, `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/` | one stratum per family: the platform type, the clock, the pins and every peripheral driver of that family | `kernel/`, `util/`, and `cortexm/` or `qingke/` or an IP stratum where the family carries the block |
 | `host/` | the native target: the host platform, simulated chips and devices, the graphics reference renderer | `kernel/`, `util/`, `gfx/`, `devices/` |
 
 What each stratum holds in detail is its own page under
@@ -179,6 +179,7 @@ chapters, which boards, which gaps) is in its guide.
 | SAM C21 (`samc21/`) | ATSAMC21J18A (self-built board) | supported | [docs/samc21/](docs/samc21/README.md) |
 | STM32G0 (`stm32g0/`) | Nucleo-G0B1RE, Nucleo-G071RB, Nucleo-G031K8 | supported; the learning route's family | [docs/stm32g0/](docs/stm32g0/README.md) |
 | STM32F4 (`stm32f4/`) | STM32F429I-DISC1, Nucleo-F446RE, STM32F411CE black pill, 32F469IDISCOVERY | supported | [docs/stm32f4/](docs/stm32f4/README.md) |
+| STM32H5 (`stm32h5/`) | WeAct STM32H562RGT6 and STM32H562VGT6 core boards | in bring-up: platform, clock with the instruction cache, pins and the console (USART) | [docs/stm32h5/](docs/stm32h5/README.md) |
 | CH32V00x (`ch32v00x/`) | CH32V006K8U6 module, CH32V003F4P6 board | supported; the smallest parts brio runs on (16 KB flash, 2 KB RAM on the CH32V003) | [docs/ch32v00x/](docs/ch32v00x/README.md) |
 | CH32V203 and CH32V303 (`ch32vx03/`) | WeAct CH32V203C8T6, WCH CH32V303 evaluation board | CH32V203 supported; CH32V303 in bring-up; CAN not implemented | [docs/ch32vx03/](docs/ch32vx03/README.md) |
 | CH32X035 (`ch32x035/`) | WCH CH32X035F8U6 evaluation board | in bring-up: platform (both kernels), clock, pins, USARTs, I2C, SPI, timers and DMA | [docs/ch32x035/](docs/ch32x035/README.md) |

@@ -21,7 +21,8 @@
 #  WHAT AN APPLICATION SETS, before the include or from a preset:
 #    BRIO_MCU    the part, as the family's own presets spell it:
 #                avr128db48, samc21j18a, stm32g0b1re, stm32f446re,
-#                ch32v006k8, ch32v203c8, ch32x035f8, rp2040, rp2350a.
+#                stm32h562rg, ch32v006k8, ch32v203c8, ch32x035f8, rp2040,
+#                rp2350a.
 #                Required. One build directory per part.
 #    BRIO_BOARD  optional: one of brio's board types (boards/<type>/),
 #                whose board file the application then reads with
@@ -66,6 +67,10 @@ elseif(_brio_mcu MATCHES "^stm32f4")
     set(BRIO_FAMILY stm32f4)
     set(_brio_toolchain toolchain-arm.cmake)
     set(STM32F4_MCU "${_brio_mcu}")
+elseif(_brio_mcu MATCHES "^stm32h5")
+    set(BRIO_FAMILY stm32h5)
+    set(_brio_toolchain toolchain-arm.cmake)
+    set(STM32H5_MCU "${_brio_mcu}")
 elseif(_brio_mcu MATCHES "^ch32v00")
     set(BRIO_FAMILY ch32v00x)
     set(_brio_toolchain toolchain-riscv.cmake)
@@ -94,7 +99,7 @@ elseif(_brio_mcu MATCHES "^rp2350([ab])$")
     endif()
 else()
     message(FATAL_ERROR "brio: no family builds for BRIO_MCU='${BRIO_MCU}' (the families: avr*, samc21*, "
-                        "stm32g0*, stm32f4*, ch32v00*, ch32v203*/ch32v303*, ch32x03*, rp2040, rp2350a/rp2350b)")
+                        "stm32g0*, stm32f4*, stm32h5*, ch32v00*, ch32v203*/ch32v303*, ch32x03*, rp2040, rp2350a/rp2350b)")
 endif()
 
 set(_brio_recipe "${BRIO_ROOT}/${BRIO_FAMILY}/cmake/family.cmake")

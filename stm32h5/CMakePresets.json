@@ -1,0 +1,51 @@
+{
+    "version": 6,
+    "configurePresets": [
+        {
+            "name": "stm32h562rg-release",
+            "displayName": "STM32H562RG (release, -Os)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/stm32h562rg-release",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "STM32H5_MCU": "stm32h562rg"
+            }
+        },
+        {
+            "name": "stm32h562rg-debug",
+            "displayName": "STM32H562RG (debug, -Og)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/stm32h562rg-debug",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "STM32H5_MCU": "stm32h562rg"
+            }
+        },
+        {
+            "name": "stm32h562vg-release",
+            "displayName": "STM32H562VG (release, -Os)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/stm32h562vg-release",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "STM32H5_MCU": "stm32h562vg"
+            }
+        },
+        {
+            "name": "stm32h562vg-debug",
+            "displayName": "STM32H562VG (debug, -Og)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/stm32h562vg-debug",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "STM32H5_MCU": "stm32h562vg"
+            }
+        }
+    ],
+    "buildPresets": [
+        { "name": "stm32h562rg-release", "configurePreset": "stm32h562rg-release" },
+        { "name": "stm32h562rg-debug", "configurePreset": "stm32h562rg-debug" },
+        { "name": "stm32h562vg-release", "configurePreset": "stm32h562vg-release" },
+        { "name": "stm32h562vg-debug", "configurePreset": "stm32h562vg-debug" }
+    ]
+}

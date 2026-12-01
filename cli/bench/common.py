@@ -80,6 +80,17 @@ BOARD_TYPES = {
     "f469ni": {"project": "stm32f4", "preset": "stm32f469ni-release",
                "mcu": "stm32f469ni", "flash": "openocd",
                "target_cfg": "target/stm32f4x.cfg"},
+    # The STM32H5 boards: WeAct's 64-pin and 100-pin core boards, an
+    # STM32H562 each, behind a CMSIS-DAP probe (a WeAct MiniDebug). ST's
+    # target/st/stm32h5x.cfg, which only the H5 build of OpenOCD knows
+    # (the manifest entry names that binary); flash.py connects under
+    # reset and takes the debug-in-low-power bits back down after.
+    "h562rg": {"project": "stm32h5", "preset": "stm32h562rg-release",
+               "mcu": "stm32h562rg", "flash": "openocd",
+               "target_cfg": "target/st/stm32h5x.cfg"},
+    "h562vg": {"project": "stm32h5", "preset": "stm32h562vg-release",
+               "mcu": "stm32h562vg", "flash": "openocd",
+               "target_cfg": "target/st/stm32h5x.cfg"},
     # The CH32V006K8 (QingKe V2C, RV32EC): the RISC-V target, written by
     # WCH's OpenOCD fork through a WCH-Link - a different program from
     # the SWD paths' OpenOCD, hence its own mechanism (flash.py's
@@ -199,7 +210,7 @@ def die(msg):
 # ---------------------------------------------------------------------------
 
 # A board's NAME is <family><board>[.<n>]: a family letter (a AVR, s SAM,
-# g STM32G0, f STM32F4, w WCH QingKe, r Raspberry Pi), the chip's short
+# g STM32G0, f STM32F4, h STM32H5, w WCH QingKe, r Raspberry Pi), the chip's short
 # mark (db for the AVR DB series, c21, 446, 203, 2350...), and a number
 # after a dot only when the desk holds more than one identical board
 # (adb.1, adb.2). A VIEW of a board follows after a further dot: the same

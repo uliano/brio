@@ -77,7 +77,7 @@ the few peripherals that may run off something other than their bus
 and FDCAN - RCC_CCIPR2, a SECOND register the smaller headers do not
 even declare as a struct member).
 Three of those multiplexers are DRIVEN: the USART's, by
-`stm32g0/usart.hpp`, BOTH LPTIMs', by `stm32g0/lptim.hpp`, and the
+`stm32g0/usart.hpp` (its traits type, which `st_usart/usart.hpp` asks), BOTH LPTIMs', by `stm32g0/lptim.hpp`, and the
 FDCAN's, by `stm32g0/fdcan.hpp` - which is where a peripheral's own
 multiplexer belongs, since the block that counts the clock is the one
 that knows what it is worth. The LPTIM's four codes (PCLK, LSI, HSI16, LSE) are

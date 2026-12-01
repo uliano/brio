@@ -28,12 +28,13 @@ example by the route you prefer.
 
 The reference mirrors the strata of `brio/`: `design/` is the
 target-independent framework; one folder per target (`avrxt/`,
-`samc21/`, `stm32g0/`, `stm32f4/`, `ch32v00x/`, `ch32vx03/`,
+`samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `ch32v00x/`, `ch32vx03/`,
 `ch32x035/`, `rp2040/`, `rp2350/`, `host/`) holds that target's
 operational page (`README.md`), one document per peripheral driver and
 its vendor documents; and one folder per stratum that is not a target
 (the core strata `cortexm/` and `qingke/`, the IP strata `pl011/`,
-`pl022/`, `dw_apb_i2c/`, and `devices/` for what sits off the chip). Within each,
+`pl022/`, `dw_apb_i2c/`, `st_usart/`, and `devices/` for what sits off
+the chip). Within each,
 the kernel's ideas are settled enough to build on, the services and
 drivers are here to stay but will change as targets are added, and
 the bench is disposable.
@@ -80,10 +81,12 @@ documents), and the strata that sit between `util/` and the families:
 | RP2040 (`brio/rp2040/`) | [rp2040/README.md](rp2040/README.md) - the vendored device description, the boot stage, the Debug Probe and which OpenOCD the flash chip demands, two cores with a kernel each |
 | RP2350 (`brio/rp2350/`) | [rp2350/README.md](rp2350/README.md) - two processor architectures over one set of peripherals: the two toolchains, the four presets, the image block that decides which pair runs, the one OpenOCD that examines all four cores |
 | STM32F4 (`brio/stm32f4/`) | [stm32f4/README.md](stm32f4/README.md) - the hard-float ABI, the four boards, ST-LINK upload, the family coverage over twenty-three headers |
+| STM32H5 (`brio/stm32h5/`) | [stm32h5/README.md](stm32h5/README.md) - the Cortex-M33 with TrustZone off, the two WeAct boards and their package axis, the WeAct MiniDebug and the OpenOCD build the chip needs, the family coverage over twelve headers |
 | the Cortex-M core stratum (`brio/cortexm/`) | [cortexm/README.md](cortexm/README.md) - what the Cortex-M families share whatever the vendor, and what stays per family |
 | the QingKe core stratum (`brio/qingke/`) | [qingke/README.md](qingke/README.md) - what the three QingKe families share, the platform type's body among it, and the facts each family gives it |
 | the PL011 IP stratum (`brio/pl011/`) | [pl011/README.md](pl011/README.md) - ARM's PrimeCell UART written once: what is ARM's, what a family owes it, and the rule that births an IP stratum |
 | the PL022 IP stratum (`brio/pl022/`) | [pl022/README.md](pl022/README.md) - ARM's PrimeCell SSP the same way: the SPI host engine, the client, the framings |
+| the ST USART IP stratum (`brio/st_usart/`) | [st_usart/README.md](st_usart/README.md) - ST's USART and LPUART written once over the STM32G0 and the STM32H5: what is the IP's, what each family owes it |
 | the DesignWare I2C IP stratum (`brio/dw_apb_i2c/`) | [dw_apb_i2c/README.md](dw_apb_i2c/README.md) - Synopsys's DW_apb_i2c the same way: the command FIFO, the host engine, the client |
 | the off-chip devices (`brio/devices/`) | [devices/README.md](devices/README.md) - what sits off the chip over a link the chip provides: the DCS vocabulary, a traits type per display controller, a driver judged against a simulator and against the bench |
 | host (`brio/host/`) | [host/README.md](host/README.md) - the native test target: HostPlatform, the doctest suites, what a simulation is allowed; and [host/simulator.md](host/simulator.md), the contract between a host program and a viewer watching it |

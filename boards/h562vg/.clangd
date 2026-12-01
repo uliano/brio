@@ -1,0 +1,6 @@
+# clangd config for this board file: it parses with the stm32h5 project's
+# command line for the board's own part (the database the release
+# configure of that part emits), so the target headers it includes
+# resolve as in the build.
+CompileFlags:
+  CompilationDatabase: ../../build-cmake/stm32h562vg-release

@@ -1298,7 +1298,8 @@ private:
  * STOPPING A CIRCULAR CHANNEL HAS AN ORDER, and it is the owner's:
  * 10.4.5 asks for the peripheral's requests to be stopped FIRST and the
  * channel disabled after, a channel that never ends having no idle moment
- * of its own (stm32g0/usart.hpp's release() disables the USART first).
+ * of its own (the USART task's release(), st_usart/usart.hpp, disables the
+ * USART first).
  *
  * The two moments and the beat are DmaTxEngine's: arm() once, a start the
  * five stores of DmaChannel::restart(), the width from the element type

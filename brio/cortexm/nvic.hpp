@@ -5,10 +5,11 @@
  * disable / pend one peripheral line, and its priority) plus the single
  * global mask every brio critical section rides on, PRIMASK. Nothing in
  * this file knows a vendor: it is the part of a Cortex-M target that ARM
- * designed, the same programmer's model on ARMv6-M (the M0/M0+) and on
- * ARMv7-M (the M4). Each family's own nvic.hpp - `samc21/nvic.hpp`,
- * `stm32g0/nvic.hpp`, `rp2040/nvic.hpp`, `stm32f4/nvic.hpp` - is the
- * include that selects the device, and then this file.
+ * designed, the same programmer's model on ARMv6-M (the M0/M0+), on
+ * ARMv7-M (the M4) and on ARMv8-M Mainline (the M33). Each family's own
+ * nvic.hpp - `samc21/nvic.hpp`, `stm32g0/nvic.hpp`, `rp2040/nvic.hpp`,
+ * `stm32f4/nvic.hpp`, `stm32h5/nvic.hpp` - is the include that selects
+ * the device, and then this file.
  *
  * WHAT A FAMILY OWES BEFORE INCLUDING THIS: its device header. The
  * CMSIS core header this file relies on (core_cm0plus.h: the PRIMASK
@@ -43,14 +44,15 @@
 #include <stdint.h>
 
 #if !defined(__CM0PLUS_REV) && !defined(__CM0_REV) && !defined(__CM4_REV) && !defined(__CM33_REV)
-#error "cortexm/nvic.hpp: include the family's device header first (samc21/nvic.hpp, stm32g0/nvic.hpp, rp2040/nvic.hpp, stm32f4/nvic.hpp and rp2350/core_m33.hpp do) - the CMSIS core header it brings is what this file is written against"
+#error "cortexm/nvic.hpp: include the family's device header first (samc21/nvic.hpp, stm32g0/nvic.hpp, rp2040/nvic.hpp, stm32f4/nvic.hpp, stm32h5/nvic.hpp and rp2350/core_m33.hpp do) - the CMSIS core header it brings is what this file is written against"
 #endif
 
 namespace brio {
 
 /// Number of distinct NVIC priority levels: the core implements
 /// __NVIC_PRIO_BITS high bits of an 8-bit field (2 on the M0+ families
-/// -> four levels, 4 on the M4 -> sixteen; 0 the most urgent). The
+/// -> four levels, 4 on the M4 and the STM32H5's M33 -> sixteen; 0 the
+/// most urgent). The
 /// device header is the authority.
 inline constexpr uint8_t irq_priority_levels = 1u << __NVIC_PRIO_BITS;
 

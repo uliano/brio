@@ -1,0 +1,8 @@
+# The stm32h5 stratum parses against the STM32H5 project's database:
+# headers here include "stm32h5xx.h" and need the arm-none-eabi driver,
+# the STM32H562xx device select and the package the build names. Overrides
+# the framework default (brio/.clangd, host flags) - the same routing every
+# target stratum's fragment does for its architecture. Path relative to
+# this file.
+CompileFlags:
+  CompilationDatabase: ../../build-cmake/stm32h562rg-release

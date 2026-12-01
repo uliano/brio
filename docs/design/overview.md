@@ -189,8 +189,8 @@ from its includes.
 | `devices/` | `kernel/`, `util/`, `gfx/` | what sits off the chip and is reached over a link the chip provides: the DCS vocabulary, a traits type per display controller, the panel driver over a link concept ([gfx.md](gfx.md), "The command tier") |
 | `cortexm/` | `util/`, and the CMSIS-Core symbols a family's device header brings (the family includes that header first) | what every Cortex-M family shares whatever the vendor: the interrupt controller and its guard, the SysTick ticker, the microsecond delay, the cycle counter |
 | `qingke/` | `kernel/`, `util/`, and the names a QingKe family's device header and its facts define (the family includes them first) | what the three QingKe families share: the interrupt controller and its guard, the vector bindings, the STK ticker, the microsecond delay, the platform over the family's chip traits, the V4's scheduling request ([../qingke/README.md](../qingke/README.md)) |
-| `pl011/`, `pl022/`, `dw_apb_i2c/` | `kernel/`, `util/` | peripheral blocks licensed to more than one vendor (ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C), written once over a traits type each family supplies |
-| `avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `ch32v00x/`, `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/` | `kernel/`, `util/`, and `cortexm/` or `qingke/` or an IP stratum where the family carries the block | one stratum per family: everything that knows the family's device header, the platform type, the clock, the pins and every peripheral driver |
+| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/` | `kernel/`, `util/` | peripheral blocks licensed to more than one vendor (ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C) or carried unchanged across one vendor's families (ST's USART and LPUART), written once over a traits type each family supplies |
+| `avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `ch32v00x/`, `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/` | `kernel/`, `util/`, and `cortexm/` or `qingke/` or an IP stratum where the family carries the block | one stratum per family: everything that knows the family's device header, the platform type, the clock, the pins and every peripheral driver |
 | `host/` | `kernel/`, `util/`, `gfx/`, `devices/` | the native target: the host platform, the chips made of RAM, the shared-memory display, the graphics reference renderer |
 
 Two targets never meet in one binary, so every target stratum is a
@@ -371,12 +371,20 @@ layers above, not what the peripheral is.
   sleep entry), and the vector bindings' alignment, measured on all
   three, given to every vector ([../qingke/README.md](../qingke/README.md)).
 - **An IP stratum sits in the same place, for a peripheral.** A block
-  licensed by more than one vendor and dropped into their chips
-  register for register earns a directory of its own, named for the
-  design and not for a silicon (`pl011/`, `pl022/`, `dw_apb_i2c/`),
+  dropped register for register into more than one family - licensed
+  by more than one vendor, or one vendor's own design carried across
+  its lines - earns a directory of its own, named for the design and
+  not for a silicon (`pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`),
   above `util/` and below the families, under exactly the core
   stratum's rule: born at the second family that carries it, with both
-  copies in hand, gated by the images. What earns one is a register
+  copies in hand, gated by the images. `st_usart/` was factored at the
+  STM32H5, the second family whose USART and LPUART are the STM32G0's
+  word for word (the same twelve registers at the same offsets, every
+  bit at the same position), with every STM32G0 release image
+  byte-identical across the fold; where the two reference manuals give
+  an instance class different features, the family states each
+  feature per instance in its traits type
+  ([../st_usart/README.md](../st_usart/README.md)). What earns one is a register
   description that is not merely similar between the chips but
   identical, the same names, offsets and bits, so there is nothing to
   reconcile and nothing to gain by writing it twice. A peripheral that
@@ -558,8 +566,8 @@ target, is the claim; the realizations tables are where it is checked.
 Every design page whose contract has more than one realization
 carries a `### Realizations` section right after the contract it
 documents: one sentence saying what is common, then one row per
-stratum in a fixed order (avrxt, samc21, stm32g0, stm32f4, ch32v00x,
-ch32vx03, ch32x035, rp2040, rp2350, host) with the realization, header
+stratum in a fixed order (avrxt, samc21, stm32g0, stm32f4, stm32h5,
+ch32v00x, ch32vx03, ch32x035, rp2040, rp2350, host) with the realization, header
 and type, and only what lies beyond the contract there (`-` for
 nothing; an absent realization is a row too, with its reason). The
 names in those rows are strata, never boards. A difference that is a
@@ -574,8 +582,8 @@ stratum's.
 | the timebase | [kernel.md, "Time"](kernel.md#9-time-kerneltimehpp-kerneltime_eventhpp) | the AVR's tick runs through every sleep; SysTick stops in standby and in a Stop; the LPTIM one counts through and is tickless; the RP2350's is SysTick or a platform timer by architecture, under one surface and one vector name |
 | panic, reset, watchdog | [kernel.md, "Failures: overflow and panic"](kernel.md#10-failures-overflow-and-panic-kernelpanichpp) | the record's survival (EEPROM, RWWEE journal, bank 2); the fault body as the panic path on the ARM strata; the watchdog kick under three names and as many contracts |
 | the ring | [ring.md](ring.md) | the atomic width alone |
-| the clock | [clock.md](clock.md) | prescalers (AVR), no dynamic clock by position (SAM), a pack of rate tuples with a regime (STM32G0), one divider under one root (CH32V00x; the CH32X035 with no bus prescaler either), a generator per clock domain and no bus prescaler at all (the RP families); `delay_us` capped on the 32-bit strata, and on a timer that is neither core's on the RP2350 |
-| the UART | [serial.md](serial.md) | seventeen functions in common; four ways to name pins, one or three vectors, DMA slots on most strata and bulk functions on some; on the two RP families the driver itself is shared, being the PL011's IP stratum |
+| the clock | [clock.md](clock.md) | prescalers (AVR), no dynamic clock by position (SAM), a pack of rate tuples with a regime (STM32G0), one divider under one root (CH32V00x; the CH32X035 with no bus prescaler either), every bus at the core's rate (STM32H5), a generator per clock domain and no bus prescaler at all (the RP families); `delay_us` capped on the 32-bit strata, and on a timer that is neither core's on the RP2350 |
+| the UART | [serial.md](serial.md) | seventeen functions in common; four ways to name pins, one or three vectors, DMA slots on most strata and bulk functions on some; on the two RP families the driver itself is shared, being the PL011's IP stratum, and on the STM32G0 and the STM32H5, being ST's USART's |
 | the SPI bus | [spi-bus.md](spi-bus.md) | the rate's unit (an enum or a divisor), a frame size on the STM32G0 and the CH32V00x, the client a surface per position with one published integer in common, and the PL022's driver shared by the two RP families |
 | the I2C bus | [i2c-bus.md](i2c-bus.md) | the rate arithmetic's shape; `actual_scl_hz`/`scl_hz` and `bus_state`/`idle` are not one function under two names; the DesignWare block's driver shared by the two RP families |
 | CAN | [can.md](can.md) | the frame's reach (classic against the FD superset), the timing's units and the search's rule, the error state as three flags or as one observable |
@@ -598,7 +606,7 @@ here.
 carries its pull in a register of its own; the QingKe families put the
 pull in the output register and have neither. A `PinConfig` carries
 whatever else a pad can be told, as a `configure(...)` function on the
-AVR, the SAM and the two ST families, and as an argument to every
+AVR, the SAM and the three ST families, and as an argument to every
 configuring function on the two RP families (the RP2040 and the RP2350), where the pad register is
 written whole. What differs is what a pad can be told to do, and how
 it is handed to a peripheral.
@@ -609,6 +617,7 @@ it is handed to a peripheral.
 | samc21 | `Pin` in `samc21/pin.hpp` | `function(PinFunction)` hands the pad to a peripheral function letter and `release()` takes PMUXEN off, the pin back to PORT as it was; `input_enable(bool)` (INEN, the same buffer with no sense beside it); `strong_drive()`; the WRCONFIG multi-pin engine (`configure_mask`); no `PinSet` |
 | stm32g0 | `Pin` in `stm32g0/pin.hpp` | `function(PinFunction)` with the AF number, and `release()` = `analog()`, the reset state: the same name as the SAM's with a different landing; `output(level)` before the mode (the port-clock rule); `analog()` is a mode, not the input buffer alone; `read_out()`; speed and open drain in `PinConfig`; `PinSet` |
 | stm32f4 | `Pin` in `stm32f4/pin.hpp` | the STM32G0's block register for register, with three differences a caller can see: no BRR, so `clear()` is a store into the upper half of BSRR, still one store; the port clock is on AHB1 and every configuring function opens it; and the reset state is input floating, so `release()` = `analog()` parks a pad in a state that is not the one it was born in, said in the header, because the G0's equation of the two does not hold here either; `function(PinFunction)` with the AF number, whose meaning on a pad is the datasheet's table and not a header symbol; `output(level)`, `read_out()`, `pull(PinPull)`, `is_output`, `has_function`; speed and open drain in `PinConfig`; `PinSet` |
+| stm32h5 | `Pin` in `stm32h5/pin.hpp` | the STM32G0's block and surface (BSRR and BRR, `function(PinFunction)` with the AF number, `output(level)`, `read_out()`, `pull(PinPull)`, `is_output`, `has_function`, speed and open drain in `PinConfig`, `PinSet`), and the G0's equation holds again: every pad but the debug port's comes out of reset analog, so `release()` = `analog()` is the reset state; the port clock is on AHB2 and every configuring function opens it; the PACKAGE is an axis of the build, finer than the port, so a `Pin` on a pad the build's package does not bond is a compile error and a `PinSel` on one answers `valid()` false; `ucpd_dead_battery_release()` takes the Type-C dead-battery pull-downs off PB13 and PB14, a pad's business while no UCPD driver owns it |
 | ch32v00x | `Pin` in `ch32v00x/pin.hpp` | `function(PinDrive)` takes no selector: a pad has one default alternate function on this family and the remaps that move it are AFIO's (`ch32v00x/afio.hpp`, a function of the resource that owns the pad); `release()` is the reset state, a floating input, and `analog()` a separate landing, so the G0's equation of the two does not hold here; `input(PinPull)` pulls through the output register (the one-bit mode of this family); no `pull()`, `is_output` or `PinConfig` |
 | ch32vx03 | `Pin` in `ch32vx03/pin.hpp` | `function(PinDrive, PinSpeed)` takes no selector, as on the CH32V00x: which peripheral a pad carries is the remap register's (`ch32vx03/afio.hpp`); the MODE field is the speed, so every output function takes one (50 MHz by default); `input(PinPull)` pulls through the output register; `release()` is the reset state, a floating input, and `analog()` a separate landing; `nibble()` reads a pin's four bits back; the whole-port `out_write` and `configure_pins(mask, nibble)`; the configuration lock no other stratum has (`lock<Mask>()` / `lock(mask)` / `locked()` / `locked_pins()`, one way until a reset); `PinRef` with `read`/`write`/`toggle` beside `set`/`clear`; no `pull()`, `is_output` or `PinConfig` |
 | ch32x035 | `Pin` in `ch32x035/pin.hpp` | `function()` takes no argument: MODE carries no speed on this series and there is no open-drain output, so neither the CH32V203's drive nor its speed exists, and which peripheral a pad carries is the remap register's (`ch32x035/afio.hpp`); `input(PinPull)` pulls through the output register and answers, false for a pull-down on a pad that has none (all but PA0..PA15, PC16, PC17), `input<PinPull>()` refusing it at compile time; `output()` and `function()` refused at compile time on a pad sharing its package pin with another (the datasheet's notes 4 to 7); `release()` the floating input and `analog()` a separate landing; `nibble()`, the whole-port `out_write` and `configure_pins(mask, nibble)`, the one-way lock; ports of up to twenty-four pins, so `out_set` is two stores across the halves (BSHR and BSXR), and CFGHR is written only from a RAM copy and never read to configure (`Port::cfghr_copy()`) |
@@ -627,6 +636,7 @@ timer, and an application picks one in its board file:
 | samc21 | `TcPwm`, `TcPwm8`, `TccPwm` (a caller-chosen max), `TccPairPwm` (the complementary pair with dead time) | - |
 | stm32g0 | `TimPwm`, `TimPairPwm` (the complementary pair, on the timers with a break and dead-time unit), `LptimPwm` (on a timer that keeps counting in Stop) | the timers refuse a dynamic clock: their periods are PCLK cycles and no rebase can keep them |
 | stm32f4 | `TimPwm<Tim, ch, top>`, `TimPairPwm<Tim, ch, top>` (the complementary pair with dead time, on TIM1 and TIM8 alone) (`stm32f4/tim.hpp`) | the G0's two names on this family's timers; the dead time is counted in tDTS, the timer clock divided by CR1.CKD and not by the counter's prescaler, so a pair holds the same absolute dead time at every PWM frequency; the timers take a static clock alone, as on the G0, and what they count is HCLK or twice their APB clock (RCC_DCKCFGR's TIMPRE), never the bus rate |
+| stm32h5 | none yet | the timers are one of this stratum's next chapters; until they are written `Pin` is the one-step channel |
 | ch32v00x | `TimPwm<Tim, ch, top>`, `TimPairPwm<Tim, ch, top>` (the complementary pair: under TIM1's break unit as OCx/OCxN, or on TIM2 as channel ch with channel ch + 2 under DTCR, the dead time in each block's own unit) (`ch32v00x/tim.hpp`) | the G0's two names on the F1's timers; a TIM2 pair costs two channels where a TIM1 pair costs one; the timers take a static clock alone, as on the G0 |
 | ch32vx03 | `TimPwm<Tim, ch, top>`, `TimPairPwm<Tim, ch, top>` (the complementary pair with dead time, on the advanced timers alone: TIM1 everywhere, TIM8, TIM9 and TIM10 on the CH32V303RC and VC; the general-purpose and basic timers of this family have no break unit and no complementary output) (`ch32vx03/tim.hpp`) | the G0's two names on the F1's timers; the dead time is counted in tDTS, TIMxCLK divided by CTLR1.CKD and not by the counter's prescaler, so a pair holds the same absolute dead band at every PWM frequency; the timers take a static clock alone, as on the G0, and what they count is HCLK at every rate this stratum makes |
 | ch32x035 | none | the timers are not written in this stratum; `Pin` is the one-step channel |

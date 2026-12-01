@@ -115,7 +115,7 @@ def openocd_args(prog, elffile, target_cfg):
         # Multidrop SWD at a rate the Debug Probe sustains; the 0.12.0
         # target script sets none.
         argv += ["-c", "adapter speed 5000"]
-    if "stm32g0" in target_cfg:
+    if "stm32g0" in target_cfg or "stm32h5" in target_cfg:
         # CONNECT UNDER RESET. This verb leaves a G0 as a power-on would
         # (DBGMCU_CR clear, below), so a program that then enters a Stop
         # or a Standby is a board the probe cannot attach to any more:
@@ -149,6 +149,23 @@ def openocd_args(prog, elffile, target_cfg):
                  "-c", "mmw 0x4002103C 0x08000000 0",
                  "-c", "mww 0x40015804 0x00000000",
                  "-c", "mmw 0x4002103C 0 0x08000000",
+                 "-c", "resume"]
+    elif "stm32h5" in target_cfg:
+        # THE STM32H5 THE SAME WAY, FROM ITS OWN FACTS. ST's
+        # target/st/stm32h5x.cfg sets, in its examine-end hook,
+        # DBGMCU_CR.DBG_STOP | DBG_STANDBY and the IWDG/WWDG freeze bits of
+        # DBGMCU_APB1LFZR, through the access port it calls ap0 at
+        # 0xE0044004 and 0xE0044008 - registers reset only by a power-on
+        # (RM0481 66.12.4) - and the target is re-examined after every
+        # reset OpenOCD issues. So, as on the G0, the core is reset and
+        # HALTED at its reset vector, both registers are cleared through
+        # ap0 (the DBGMCU needs no clock gate on this chip: read back 0
+        # after the write, measured on both bench boards), and only then
+        # does the core run. NRST is wired on both WeAct boards, hence
+        # the connection under reset above.
+        argv += ["-c", "reset halt",
+                 "-c", "stm32h5x.ap0 mww 0xE0044004 0",
+                 "-c", "stm32h5x.ap0 mww 0xE0044008 0",
                  "-c", "resume"]
     else:
         argv += ["-c", "reset run"]

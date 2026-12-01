@@ -62,6 +62,7 @@ def project_of(preset, tree=ROOT):
                              ("samc21", ("samc21",)),
                              ("stm32g0", ("stm32g0",)),
                              ("stm32f4", ("stm32f4",)),
+                             ("stm32h5", ("stm32h5",)),
                              ("ch32v203", ("ch32vx03", "ch32v203")), ("ch32v303", ("ch32vx03", "ch32v203")),
                              ("ch32x035", ("ch32x035",)),
                              ("ch32v0", ("ch32v00x",)),

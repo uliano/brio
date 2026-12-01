@@ -11,9 +11,9 @@ files; nothing in them knows a vendor, and a program never includes them
 directly.
 
 The cores it covers are the M0/M0+ of three families (the SAM C21, the
-STM32G0 and the RP2040), the M4 of the STM32F4 and the M33 half of the
-RP2350: one programmer's model over the ARMv6-M, ARMv7-M and ARMv8-M
-architectures.
+STM32G0 and the RP2040), the M4 of the STM32F4, the M33 of the STM32H5
+and the M33 half of the RP2350: one programmer's model over the
+ARMv6-M, ARMv7-M and ARMv8-M architectures.
 
 ## The five files
 
@@ -176,9 +176,9 @@ DWT's cycle counter is what the M3, the M4, the M7 and the M33 share,
 one unit and one programmer's model in ARMv7-M and ARMv8-M main alike,
 so it is a file of the core family that two of its profiles carry and
 the third refuses at compile time, not a thing one architecture adds.
-The STM32F4 takes it through `stm32f4/dwt.hpp`, which states the
-family's facts (the counter runs on HCLK, a Stop stops it); no M33
-family includes it yet.
+The STM32F4 takes it through `stm32f4/dwt.hpp` and the STM32H5 through
+`stm32h5/dwt.hpp`, each stating its family's facts (the counter runs on
+HCLK, a Stop stops it).
 
 The RP2350's Arm half (Cortex-M33, ARMv8-M) reaches two of the files
 under a condition worth stating, because that chip is the one target
@@ -194,9 +194,17 @@ so its ruler is a timer neither core owns. The M33's own extensions (the
 MPU, the SAU and TrustZone, MSPLIM, the coprocessor ports, BASEPRI) are
 untouched there for the reason BASEPRI is untouched on the M4.
 
-The guards of `nvic.hpp` and `ticker.hpp` accept the M0, M0+, M4 and
-M33 core headers; `delay.hpp`'s accepts the first three, which are its
-users.
+The STM32H5 stratum (Cortex-M33, ARMv8-M Mainline) includes four of the
+five files unchanged, through `stm32h5/nvic.hpp`, `ticker.hpp`, `delay.hpp`
+and `dwt.hpp`, the ARMv8-M core reading the same SysTick, NVIC and
+PRIMASK as the others (PM0264 4.2, 4.4). Of the M33's extensions it uses
+one: an MPU region its instruction cache needs, programmed in
+`stm32h5/icache.hpp` because the requirement is ST's flash's, not the
+core's; TrustZone is disabled on its parts and untouched.
+
+The guards of `nvic.hpp`, `ticker.hpp`, `delay.hpp` and `schedule.hpp` accept the M0,
+M0+, M4 and M33 core headers; `dwt.hpp`'s accepts them too and refuses
+the M0 and the M0+ by `static_assert`, the counter being absent there.
 
 ## The include-order contract
 

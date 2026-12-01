@@ -1,4 +1,4 @@
-"""brio check [avrxt|samc21|stm32g0|ch32v00x|ch32vx03|ch32x035|rp2040|rp2350|stm32f4|all]
+"""brio check [avrxt|samc21|stm32g0|ch32v00x|ch32vx03|ch32x035|rp2040|rp2350|stm32f4|stm32h5|all]
 [filter] - the family compile fixtures: every smoke TU under
 test/family*/ compiles for every package or variant of the stratum, and
 every negative TU is REFUSED. The fixtures are the shell scripts under
@@ -56,6 +56,7 @@ SCRIPTS = {
     "rp2040": "check_rp2040.sh",
     "rp2350": "check_rp2350.sh",
     "stm32f4": "check_stm32f4.sh",
+    "stm32h5": "check_stm32h5.sh",
 }
 
 

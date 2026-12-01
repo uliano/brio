@@ -172,6 +172,7 @@ block.
 | samc21 | the DMAC's channel 0 or 1, `DmaSlotId<0, ch>` | any trigger on any channel, within the image's budget of two |
 | stm32g0 | a channel of DMA1 or DMA2 (DMA2 on the STM32G0B1 class alone), `DmaSlotId<c, ch>`; the request id the DMAMUX routes is not part of the key | any request on any channel |
 | stm32f4 | a stream of DMA1 or DMA2, `DmaSlotId<c, stream>`, never the cell | the cell: each request on one or two (stream, cell) pairs, three for a few on the STM32F411 |
+| stm32h5 | none yet | the GPDMA is one of this stratum's next chapters; until it is written every engine slot is `NoDmaEngine` (`stm32h5/dma_engine.hpp`) |
 | ch32v00x | a channel of DMA1, `DmaSlotId<1, ch>` | the instance: each request wired to one channel, several ORed onto it |
 | ch32vx03 | a channel of DMA1 or DMA2 (DMA2 on the CH32V303 alone), `DmaSlotId<c, ch>` | the instance, as on the CH32V00x |
 | ch32x035 | a channel of DMA1, `DmaSlotId<1, ch>` | the instance, as on the CH32V00x |
@@ -385,6 +386,7 @@ modes).
 | samc21 | `DmaTxEngine<ch>` at level 2 and `DmaRxEngine<ch>` at level 3 of four (CHCTRLB.LVL), CTRL.LVLEN enabling those (`samc21/dmac.hpp`) | the Uart takes the transmit engine or the pair, the SPI host the pair or the transmit engine alone, the I2C host the transmit engine alone |
 | stm32g0 | `DmaPriority` (`stm32g0/dma_engine.hpp`); receive and ping-pong source very_high, transmit and player high, copy low (`stm32g0/dma.hpp`) | the UART's ring at `rx_priority`, its transmit high; the SPI host's receive very_high, transmit high; the I2C host's two high |
 | stm32f4 | `DmaPriority` (`stm32f4/dma_engine.hpp`); receive (both shapes) very_high, transmit high, copy low (`stm32f4/dma.hpp`) | as the STM32G0; the FMPI2C host's two high |
+| stm32h5 | none yet: `DmaPriority` (`stm32h5/dma_engine.hpp`) names GPDMA_CxCR.PRIO's four codes ahead of the GPDMA driver, and the USART's traits state receive `high` and transmit `low_weight_high`; no engine arms them | |
 | ch32v00x | `DmaPriority` (`ch32v00x/dma_engine.hpp`); receive very_high, transmit high, copy low (`ch32v00x/dma.hpp`) | as the STM32G0 |
 | ch32vx03 | `DmaPriority` (`ch32vx03/dma_engine.hpp`); receive and block source very_high, transmit and player high, copy low (`ch32vx03/dma.hpp`) | as the STM32G0; the converter's stream very_high, the DAC's high |
 | ch32x035 | `DmaPriority` (`ch32x035/dma_engine.hpp`); receive very_high, transmit high, copy low (`ch32x035/dma.hpp`) | as the STM32G0 |
@@ -392,6 +394,7 @@ modes).
 and the STOP's entry settling a receive channel still counting); no level option on the UART |
 | rp2350 | the RP2040's arrangement (`rp2350/dma.hpp`) | as the RP2040 |
 | pl011, pl022, dw_apb_i2c | the IP strata's engine parameters, each level named at the call as the family's one bit | as the RP2040; the PL022 host's receive binds once, `arm_rx_engine()` |
+| st_usart | the family's two levels as members of its traits type (`rx_dma_priority`, `tx_dma_priority`), the options' `rx_priority` ranking the receive engine | the UART's ring at `rx_priority`, its transmit at the family's transmit level |
 | host | none: no DMA controller is simulated | |
 
 What a family adds beyond the contract and the sections above:

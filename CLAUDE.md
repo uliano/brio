@@ -43,10 +43,10 @@ Only ASCII <= 127 in every file of the repo (code, docs, this file).
   is the strata diagram. Each page says in its first paragraph what it
   decides.
 - `docs/<target>/` - one folder per target, mirroring `brio/<target>/`
-  (`avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `ch32v00x/`, `ch32vx03/`,
-  `ch32x035/`, `rp2040/`, `rp2350/`, `host/`), plus one per stratum that
-  is not a target (`cortexm/`, `qingke/`, `pl011/`, `pl022/`,
-  `dw_apb_i2c/`, `devices/`). `README.md` is the operational page (toolchain, board,
+  (`avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `ch32v00x/`,
+  `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/`, `host/`), plus one per
+  stratum that is not a target (`cortexm/`, `qingke/`, `pl011/`, `pl022/`,
+  `dw_apb_i2c/`, `st_usart/`, `devices/`). `README.md` is the operational page (toolchain, board,
   probe, debugger and their quirks) and carries the DOCUMENT MAP - the
   state of the driver work is read there; beside it ONE document per
   peripheral in the shape docs/README.md prescribes (the reader's
@@ -116,11 +116,12 @@ its headers' business (their comments) and its documents' (the map in
 | `devices/` | what sits OFF the chip over a link the chip provides: the DCS vocabulary, a traits type per display controller, the serial DCS link over any family's SpiHost, the panel driver; includes kernel/, util/ and gfx/, never a family |
 | `cortexm/` | the CORE stratum every Cortex-M family includes after its device header: NVIC + PRIMASK guard, the SysTick ticker, delay_us, the DWT cycle counter |
 | `qingke/` | the CORE stratum every QingKe family (ch32v00x, ch32vx03, ch32x035) includes after its device header and its facts: the PFIC, the mstatus.MIE guard and the vector bindings, the STK ticker and delay_us, the platform over the family's chip traits, the V4's scheduling request |
-| `pl011/`, `pl022/`, `dw_apb_i2c/` | the IP STRATA: ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C - a peripheral DESIGN written once over a traits type the family supplies (register block, reset, interrupt line, guard, pads, clock, DMA requests), the family keeping the public names; born at the SECOND family whose register description is IDENTICAL |
+| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/` | the IP STRATA: ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C, ST's USART and LPUART (the STM32G0's and the STM32H5's) - a peripheral DESIGN written once over a traits type the family supplies (register block, reset, interrupt line, guard, pads, clock, DMA requests), the family keeping the public names; born at the SECOND family whose register description is IDENTICAL |
 | `avrxt/` | everything that knows `avr/io.h`: the AVR DA, DB and EA over the AVRxt core they share; bench chips AVR128DB48, AVR128DA48 and AVR64EA48 |
 | `samc21/` | everything that knows `sam.h`: SAM C21, Cortex-M0+; bench chip ATSAMC21J18A |
 | `stm32g0/` | everything that knows `stm32g0xx.h`: STM32G0, Cortex-M0+; bench chip STM32G0B1RE; compiles on all twelve G0 headers with the reserve deriving every vector from peripheral presence, the x0 value line pending a board |
 | `stm32f4/` | everything that knows `stm32f4xx.h`: STM32F4, Cortex-M4F with the hard-float ABI; bench chips STM32F429ZI, STM32F446RE, STM32F411CE, STM32F469NI |
+| `stm32h5/` | everything that knows `stm32h5xx.h`: STM32H5, Cortex-M33 with the single-precision FPU and the hard-float ABI, built for the Non-secure aliases (TrustZone off); bench chips STM32H562RGT6 and STM32H562VGT6; compiles on all twelve H5 headers, the package a build axis, the ladder refused by name on the H503 and the H5Ex/H5Fx |
 | `ch32v00x/` | the CH32V006 and the CH32V003, QingKe V2, RV32EC, NO vendor header (the map is the stratum's `device.hpp`), WCH's gcc with the `xw` extension and the hardware prologue |
 | `ch32vx03/` | the CH32V203 and the CH32V303, QingKe V4B and V4F, two ISAs and ABIs, the STM32F1's peripheral generation under WCH's names, three device classes in one part reserve |
 | `ch32x035/` | the CH32X035 and the CH32X033, QingKe V4C: one die in seven packages, a peripheral generation of WCH's own |
@@ -420,6 +421,16 @@ horizon itself, one entry each.
   the 32F469IDISCOVERY's audio side and card socket (SAI, I2S receive,
   SDIO: no driver, stated on the board's page). Tenuto only; Rubato and
   BASEPRI are another type and another day.
+- **The STM32H5 stratum**: `in bring-up` on two WeAct core boards (the
+  STM32H562RGT6 and the STM32H562VGT6, revision X, TrustZone off): the
+  project, the platform (Tenuto), the clock with the instruction cache,
+  the pins and the console on the `st_usart/` IP stratum, born at its
+  second family, with their suite green (docs/stm32h5/README.md). Next,
+  by the user's order: EXTI, the timers, LPTIM, RTC/TAMP, the
+  watchdogs, CRC, RNG and the power modes; then the GPDMA, SPI and I2C
+  (not the G0's: the H5's CR1 adds ADDRACLR, STOPFACLR and FMP), the
+  ADC, DAC, VREFBUF and the USB device. The chapters ruled out and the
+  ones born with a first user are the README's lists.
 - **The RP2040 stratum**: `supported` on two boards, every chapter;
   THE SECOND CORE RUNS A KERNEL OF ITS OWN (design/kernel.md section
   12, docs/rp2040/multicore.md); the USB device stack was born here.
@@ -528,6 +539,9 @@ brio check ch32x035 [name]      # same for the ch32x035 stratum (the seven parts
 brio check rp2040 [name]        # same for the rp2040 stratum (one chip: every header's verbs, util_all.cpp)
 brio check stm32f4 [name]       # same for the stm32f4 stratum (ALL TWENTY-THREE F4 headers; the ladder
                                 # refused by name where no manual was read)
+brio check stm32h5 [name]       # same for the stm32h5 stratum (ALL TWELVE H5 headers, the H562/H563
+                                # once more per package read, LQFP64 and LQFP100; the ladder refused
+                                # by name on the H503 and the H5Ex/H5Fx)
 brio check rp2350 [name]        # same for the rp2350 stratum - the one fixture that crosses TWO
                                 # COMPILERS: every TU built four times (Cortex-M33 and Hazard3, each
                                 # for the QFN-80 and the QFN-60), util_all.cpp through both
@@ -573,6 +587,8 @@ brio gate --tokens [--strings] FILE...   # a source token-identical to REF? (--s
 (cd rp2040 && cmake --build --preset rp2040-release --target <app>-upload)       # flash via OpenOCD (the Debug Probe, CMSIS-DAP)
 (cd stm32f4 && cmake --build --preset stm32f429zi-release --target <app>)        # STM32F4 release build (hard-float)
 (cd stm32f4 && cmake --build --preset stm32f429zi-release --target <app>-upload) # flash via OpenOCD (the board's ST-LINK)
+(cd stm32h5 && cmake --build --preset stm32h562rg-release --target <app>)        # STM32H5 release build (Cortex-M33, hard-float)
+(cd stm32h5 && cmake --build --preset stm32h562rg-release --target <app>-upload) # flash via the H5 OpenOCD build (a CMSIS-DAP probe), connect under reset
 (cd rp2350 && cmake --preset rp2350-arm-release)                                 # configure (once, or after adding an app)
 (cd rp2350 && cmake --build --preset rp2350-arm-release --target <app>)          # RP2350 release build, Cortex-M33
 (cd rp2350 && cmake --build --preset rp2350-riscv-release --target <app>)        # the SAME source, Hazard3 RISC-V
@@ -645,6 +661,12 @@ brio fuses adb.1 bootsize=128  # read/write fuses over UPDI (fuses are
   release does not know that chip at all and the git build cannot debug
   Hazard3, its RISC-V target driver taking no DAP, so the fork is the
   one build that examines all four cores and flashes from either side.
+  A FOURTH, `/sw/openocd-h5-0967bbd-nocache/bin/openocd` (the
+  STM32H5 project's `STM32H5_OPENOCD` and the H5 boards' manifest
+  entries), is the STM32H5's: no other build on the machine knows that
+  chip's flash, and this one keeps the debug port's accesses
+  non-cacheable, without which a debug read of the flash's read-only
+  area fails while the chip's instruction cache is on.
   The RP2350's Hazard3 half is built by a self-built upstream
   riscv32-unknown-elf-gcc 16.2 at `/sw/riscv32-unknown-elf`
   (`/sw/src/build-riscv-elf.sh`, `rp2350/cmake/toolchain-riscv.cmake`),
@@ -704,11 +726,12 @@ part, the AVR64EA48) and
 | path | what it holds |
 |---|---|
 | `brio/` | the framework, one directory per stratum (the roster above); the headers' comments are the reference, `docs/<stratum>/README.md` the map. `brio/.clangd` routes each stratum to its own compile database; a fragment in each stratum and each project beside it |
-| `boards/` | the board files, one directory per board type that has a board (`boards/<type>/board.hpp`): the assembly's facts - LEDs, crystals, the console's route, jumpers, nets - as constants in namespace `board`, with `board::type` and a `static_assert` that the build's part is the one fitted; above the target strata, beside the apps, never included from `brio/`; a project adds the configured type's directory to every app's include path when it exists (avrxt, ch32v00x and rp2350 today), and an application outside the tree names its type with `BRIO_BOARD`; a `.clangd` in each directory routes the file to its preset's compile database |
+| `boards/` | the board files, one directory per board type that has a board (`boards/<type>/board.hpp`): the assembly's facts - LEDs, crystals, the console's route, jumpers, nets - as constants in namespace `board`, with `board::type` and a `static_assert` that the build's part is the one fitted; above the target strata, beside the apps, never included from `brio/`; a project adds the configured type's directory to every app's include path when it exists (avrxt, ch32v00x, stm32h5 and rp2350 today), and an application outside the tree names its type with `BRIO_BOARD`; a `.clangd` in each directory routes the file to its preset's compile database |
 | `cmake/` | `brio.cmake`, the entry point of an application kept OUTSIDE the tree: from `BRIO_MCU` it finds the family, names the family's toolchain file before `project()` and has `project()` load the family's `cmake/family.cmake`; `BRIO_BOARD` names one of `boards/` (docs/learn/own-application.md); `probe.cmake`, which every family's recipe includes, the probe an `-upload` target programs through (`BRIO_PROBE` its kind, `BRIO_PROBE_SERIAL` one of several; docs/probes/README.md) |
 | `avrxt/` | the AVR project: `cmake/avr-mcus.cmake` (package -> mcu), `cmake/avr-refused-libc.rsp` (the linker's --wrap list refusing avr-libc's heap and stdio), `src/glue/ivsel_boot.cpp` in every image (vectors at BOOT start), the FLMAPLOCK and build-id defsyms; presets for the AVR128DB's three packages, the AVR128DA48 and the AVR64EA48; the GROUP axis on the AVR64EA48, every image there held after its link to the SPLIT TIER, the ATmega4809's 48 KB and 6 KB (`cmake/avr-tier-guard.cmake`) |
 | `samc21/`, `stm32g0/` | the SAM C21 and STM32G0 projects in the shared shape; the G0's presets for the G0B1RE, G071RB and G031K8 with one ld and crt per part; the GROUP axis on the G031K8 (and per board type) and the SAM's one part |
 | `stm32f4/` | a PART TABLE (`cmake/stm32f4-parts.cmake`: part -> ST's device define, crt stem, board type), presets for the F429ZI, F446RE, F411CE and F469NI, the hard-float flags |
+| `stm32h5/` | the F4 project's shape for the Cortex-M33: a part table of the STM32H562RG and VG (`cmake/stm32h5-parts.cmake`: the device define, the crt stem, the board type, the PACKAGE from the part number's pin-count letter, handed to the compiler), one crt per device header, ld scripts that use the three SRAMs as one region with `.noinit` at the bottom of SRAM1 and `.ram_text` (the voltage-scale switch) in `.data`, the H5 OpenOCD build and a connection under reset |
 | `ch32v00x/` | WCH's gcc at /sw/wch-riscv; `CH32V00X_MCU` names the part and derives its definition, ISA and ld; `src/glue/startup_ch32v00x.S` (the table whose first word is an instruction, two entries shorter on the CH32V003); the GROUP axis on the CH32V003 (and per board type); the crt paints the free RAM |
 | `ch32vx03/` | the same compiler with the full register file; a PART TABLE of the thirteen parts with their memories, board type, ISA and ABI (`cmake/ch32vx03-parts.cmake`); one ld per part, each stopping 4 KB short of the zero-wait window; a crt with a vector tail per device class and the FPU enabled under F; the GROUP axis on the four 32 KB parts (and per board type); the C6 preset as the 32K tier's link guard |
 | `ch32x035/` | the shape of the two sibling WCH projects: a part table of the seven packages, two ld per image - the part's memories, giving the image the whole 62 KB at the alias, and the series' one section layout (`ld/sections.ld`), which includes the placement fragment the app's `// build: scheduler = ram|flash` line selects (ram by default: the preemptive kernel's scheduler path and a copy of the vector table in SRAM) -, a 55-word crt; the GROUP axis on every part (all seven are the smallest chip, 62 KB each); no svd |
