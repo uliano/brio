@@ -126,8 +126,9 @@
  *    RTC) and 19 (TAMP) direct lines with no pending bit, and EXTI_IMR1
  *    comes out of reset at 0xFFFE0000 with both unmasked (18.7.27). So an
  *    RTC interrupt reaches the NVIC with no EXTI write, and what a wake
- *    from Stop needs on top is the Stop entry itself (no Stop site in this
- *    stratum yet, docs/stm32h5/rtc.md).
+ *    from Stop needs on top is the Stop entry itself (stm32h5/pwr.hpp,
+ *    stm32h5/sleep.hpp; the RTC wakes a Stop at every regulator scale,
+ *    docs/stm32h5/pwr.md).
  *
  * Errata, ES0565 Rev 9, revision X the bench chips':
  *  - 2.2.17 (the LSE's lowest drive does not work): LseDrive has no such
@@ -165,7 +166,9 @@
  * TAMP_SECCFGR, TAMP_PRIVCFGR, the backup register zones, the boot hardware
  * key: TrustZone is off on the bench parts and every access is the
  * non-secure privileged core's), the 12-hour format, the ultra-low-power
- * calibration's measurement, the wake from Stop and Standby.
+ * calibration's measurement. The wake from Stop and Standby is this
+ * peripheral's interrupt and stm32h5/pwr.hpp's entry, measured in
+ * docs/stm32h5/pwr.md.
  */
 
 #pragma once

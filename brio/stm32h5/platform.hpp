@@ -35,9 +35,11 @@
  * provides the kernel's optional idle_until() hook (kernel/platform.hpp):
  * the loop hands it the nearest armed deadline, the timebase places its
  * wake there, and one WFI covers the whole wait. SysTick keeps running
- * interrupt-less as cortexm/delay.hpp's cycle counter. This stratum arms
- * no Stop yet (the power chapter's), so the WFI is Sleep on either
- * timebase. The preemptive kernel's platform (Rubato) is not here
+ * interrupt-less as cortexm/delay.hpp's cycle counter. The WFI is Sleep
+ * unless a sleep site of stm32h5/sleep.hpp has armed a Stop, which this
+ * platform's idle path lets stand on either timebase; on the SysTick one
+ * a Stop freezes kernel time, which that header's timed site repairs.
+ * The preemptive kernel's platform (Rubato) is not here
  * (docs/stm32h5/platform.md, "Not covered yet").
  *
  * CriticalSection is stm32h5/nvic.hpp's InterruptGuard: save PRIMASK,
@@ -50,8 +52,9 @@
  *
  * The idle hook writes neither SCB->SCR.SLEEPDEEP nor PWR's low-power
  * selection (RM0481 10.8.3), so its WFI takes whatever somebody else
- * armed; out of reset that is Sleep, and nothing in this stratum arms
- * anything deeper. This header provides the storage the panic record
+ * armed; out of reset that is Sleep, and the only thing in this stratum
+ * that arms deeper is a sleep site of stm32h5/sleep.hpp (through
+ * stm32h5/pwr.hpp, the one writer of SLEEPDEEP). This header provides the storage the panic record
  * lives in, and the linker script the .noinit section it needs, placed
  * where a reset does not clear it (stm32h5/ld/stm32h562rg.ld says where
  * and on which option bits that rests). The image's linker scripts carry
@@ -111,7 +114,8 @@ struct Stm32h5Platform {
     ///
     /// Whatever is armed: out of reset SLEEPDEEP is 0, so a WFI here is
     /// Sleep - the CPU clock stops, HCLK, SysTick and every peripheral keep
-    /// running (RM0481 10.8.4).
+    /// running (RM0481 10.8.4); with a sleep site's Stop armed it is that
+    /// Stop (stm32h5/sleep.hpp).
     ///
     /// The DSB is the ARM recommendation for WFI: it retires the posted
     /// writes before the core stops.

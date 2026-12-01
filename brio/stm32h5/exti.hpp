@@ -110,7 +110,7 @@
  * What this file declines: the security and privilege registers
  * (SECCFGR, PRIVCFGR, LOCKR - TrustZone is off on these parts and out of
  * this stratum), and the CPU event path's use (WFE): EMR is written by
- * event(), and a WFE site is the power chapter's.
+ * event(), and a WFE is stm32h5/pwr.hpp's (Pwr::enter() takes one).
  *
  * Errata, ES0565 Rev 9, revision X: nothing in the sheet touches the EXTI
  * itself; 2.2.32 is acted on where its subject lives (above).

@@ -167,10 +167,11 @@ The silicon's offer, each item used or declined:
 | PRIMASK | used | the critical section |
 | BASEPRI and the sixteen priority levels | declined | the kernel promise: no handler runs inside another |
 | WFI, Sleep | used | the idle hook |
-| WFE, SLEEPONEXIT, the deeper modes | declined | Stop and Standby belong to a power chapter the stratum has not got; the idle hook arms nothing |
+| Stop and Standby | used through a site | the idle hook arms nothing and takes what is armed: a sleep site of `stm32h5/sleep.hpp` arms a Stop, Standby is a one-shot off the kernel's ladder ([pwr.md](pwr.md)) |
+| WFE, SLEEPONEXIT | declined for the idle | the kernel's loop is what sleeps, on a WFI; `stm32h5/pwr.hpp` offers both ([pwr.md](pwr.md)) |
 | SysTick on HCLK | used | the kernel timebase |
 | SysTick on its external clock (LSE) | used by the suite only | the clock letter's ruler |
-| a timebase that counts through Stop (an LPTIM) | used when chosen | `Stm32h5Platform<LptimTicker<>>`: `idle_until()` places each deadline in the LPTIM's compare; verified in Sleep, no Stop site exists yet ([lptim.md](lptim.md)) |
+| a timebase that counts through Stop (an LPTIM) | used when chosen | `Stm32h5Platform<LptimTicker<>>`: `idle_until()` places each deadline in the LPTIM's compare; verified in Sleep and through Stop, with the plain sleep site ([lptim.md](lptim.md), [pwr.md](pwr.md)) |
 | the DWT cycle counter | used | the suite's ruler |
 | the MPU | used for one region | the instruction cache's requirement ([clock.md](clock.md)); the rest of the map is the architecture's default |
 | the SRAMs at their C-bus alias, 0x0A00_0000, cached | declined | `.data` (with `.fast_text` and `.ram_text` in it) is linked at the system-bus address; running code from the alias needs a second link address for those sections, and buys a hot path nothing over the cached flash it already runs from at zero wait states (68 cycles for the 64-add loop, [clock.md](clock.md)); the voltage-scale switch, the one code that must run in SRAM, runs once per rate change with interrupts masked, where its speed does not matter. ES0565 2.2.4 (the cache's refill from SRAM after a bus error) would apply there, and it is the first option to measure for a hot path that misses the cache |
@@ -254,12 +255,6 @@ Driver gaps:
 - **The preemptive kernel's platform** (Rubato, `kernel/rubato.hpp`):
   Tenuto only on this family; the Rubato platform type, PendSV and SVC
   over `cortexm/schedule.hpp`, is born with its first program.
-- **A Stop under the tickless timebase**: `LptimTicker` and
-  `idle_until()` exist and run in Sleep ([lptim.md](lptim.md)); the Stop
-  site that would make the wait a Stop is the power modes' chapter.
-- **The reset cause, the software reset and the fault record** (RCC_RSR,
-  the configurable fault vectors): not in this page's headers; they
-  belong with the watchdogs, whose chapter brings them.
 - **A part provisioned otherwise than the bench chips**: nothing reads
   the option bytes at boot, so a part with TrustZone enabled (TZEN not
   0xC3, the core booting Secure) or with SRAM1_3_RST at 0 (the panic
@@ -270,9 +265,10 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **`Ticker::pause()`, `resume()` and `rebase(hz)`**: compiled, run by no
-  letter; a letter that pauses the tick across a measured span, and one
-  that rebases it under a second clock, would measure them.
+- **`Ticker::rebase(hz)`**: compiled, run by no letter (no clock task
+  here changes rate at run time); a letter that rebases the tick under a
+  second clock would measure it. `pause()`, `resume()` and `advance()`
+  are run across every Stop of the power suite ([pwr.md](pwr.md)).
 - **A driver's hot path in SRAM** (`InRam`, `.fast_text`): the section is
   linked and the voltage-scale switch runs from `.ram_text` (letter m),
   but no `.fast_text` path is placed or timed; letter s's transmit

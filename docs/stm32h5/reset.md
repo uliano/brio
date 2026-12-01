@@ -104,7 +104,8 @@ taken from inside HardFault that would be a lockup.
   `start()`, `running()` (ONF), `force_reset()`, `status()`, `busy()`,
   `sync()` (bounded: `sync_spin_limit` turns), the readbacks,
   `configure(cfg)` and `configure<cfg>()` (no start), `arm(cfg)` (start,
-  configure, and the closing refresh only when the window is off),
+  configure, and - only when the window is off - the closing refresh,
+  after waiting out the refreshes the configuration's own writes started),
   `flag()`, `acknowledge()`, `isr()`, `debug_freeze()`.
 - `Stm32h5Wwdg` and `Wwdg` - the IP's resource; `WwdgConfig`,
   `WwdgPrescaler`, `wwdg_timeout_us()` are the IP's.
@@ -176,7 +177,9 @@ crystal, the suite `test_stm32h5_reset`: `z` 12 runs of 12 (17
 verdicts), letter `i` (eight resets, 28 verdicts) 28 runs, of which 27
 judged every verdict passing - seven of them with the console's capture
 cut after the closing tally's arrow, the board answering afterwards -
-and one lost its token (the last finding).
+and one lost its token (the last finding); after `arm()`'s change below,
+`z` 3 runs and `i` 3 runs on each board, the STM32H562RGT6 included,
+every verdict passing.
 
 - **The flags are table 118's, each alone with PINRSTF**: a software
   reset `SFT PIN`, an IWDG time-out and `Iwdg::force_reset()` `IWDG
@@ -194,16 +197,35 @@ and one lost its token (the last finding).
   bound, 1.80 million cycles (7.2 ms). The order that works is `arm()`'s,
   start first; the STM32G0's IWDG crosses nothing before the start.
 - **The early interrupt and the time-out are the counter's**: at /4,
-  RL 0x7FF, EWIT 0x400, EWIF came 128300..128334 us after the reload,
-  against 128140..128168 us for 0x400 periods of the LSI weighed a
-  moment before - one to two periods late, the reload's crossing.
+  RL 0x7FF, EWIT 0x400, EWIF came 128211..128225 us (VG, LSI 31982 Hz)
+  and 126734..126743 us (RG, LSI 32355 Hz) after `arm()` returned,
+  against 128064..128076 and 126591..126599 us for 0x400 periods of the
+  LSI weighed a moment before - one period late, the closing refresh's
+  crossing.
 - **The acknowledgement needs no key, and it does not refresh.** EWIC
   written without 0x5555 lowers EWIF (as the vendor's library
-  acknowledges); the reset then came 128127..128158 us after it, the
+  acknowledges); the reset then came 128056..128068 us (VG) and 126582..126586 us (RG) after it, the
   remaining 0x400 periods, with no second EWIF. 49.6's "writing into the
   IWDG_EWCR register also triggers a refresh" did not happen for that
   store. `acknowledge()` is the keyless store, so a handler that logs
   leaves the time-out intact.
+- **A refresh sent too soon after the configuration is lost.** With the
+  prescaler changed to /8 and an early interrupt asked for (RL 1200, EWIT
+  600), a closing refresh sent at once after `configure()` came back left
+  the counter running from the RESET reload, 0xFFF, under the new
+  prescaler: the early flag 864.5 ms after the arm instead of 150 (the
+  power suite's Standby letter, leg 5, on both boards). The EWCR and WINR
+  writes start refreshes of their own, and a refresh sent while one is
+  still crossing is ignored (49.4.4's note to figure 680; table 546:
+  TDRefresh up to 2 Tk + Tp). `arm()` now waits out 2 Tk + Tp at the
+  LSI's floor before its refresh (336 us at /8); the early flag then came
+  148.7 ms (RG) and 150.5 ms (VG) after the arm, every run, against
+  601 periods of each board's LSI. This suite's own legs never changed
+  the prescaler from its reset value and never saw it.
+- **The IWDG through Stop**: with the bench option bytes' IWDG_STOP 1 the
+  counter runs through a Stop (EWIF standing at the wake), the early
+  interrupt does not end the Stop (ES0565 2.12.1), and the reset does
+  ([pwr.md](pwr.md)).
 - **The WWDG counts what 50.4.5 says, and the refresh restarts its
   prescaler**: 32 steps at /1 in 131065..131071 cycles (131072 nominal),
   EWIF 2064390..2064402 cycles after a refresh to 0x7F at /8 (63 steps,
@@ -244,8 +266,6 @@ Driver gaps, each with its reason:
   nRST_STDBY) and the BOR level: option bytes, read-only by this
   stratum's rule; ES0565 2.2.15/2.2.16 advise against the hardware
   modes.
-- **The IWDG through Stop**: no Stop site in this stratum yet; when one
-  comes, ES0565 2.12.1 says the early interrupt will not wake it.
 - **SecureFault and the stack limit registers**: TrustZone is off; the
   stack limits belong to the platform.
 
@@ -257,9 +277,11 @@ Implemented, not bench-verified, each with what would measure it:
 - **49.6's refresh on a keyed EWCR write**: `configure()` writes EWCR
   keyed and then WINR, whose own reload makes the question moot there;
   a leg acknowledging after the unlock key would measure it.
+- **`arm()` with a window** (WIN below RL): no closing refresh, the WINR
+  write's own reload; legs with the window off only, since the change
+  above.
 - **`Faults::enable()` taking a fault at its own vector** (MemManage,
   BusFault, UsageFault): a leg that faults with each enabled.
-- **The STM32H562RGT6**: the same suite on the 64-pin board.
 - **The other classes' parts** (H503, H523/533, H543/553, H5Ex/H5Fx):
   compiled from their headers by `brio check stm32h5`, with RM0481's
   rules; the H503's and the H5Ex/H5Fx's manuals were not read.

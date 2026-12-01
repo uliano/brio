@@ -591,6 +591,28 @@ struct Rcc {
     static bool hsi48_ready() { return (RCC->CR & RCC_CR_HSI48RDY) != 0u; }
     static bool hsi48_wait_ready() { return wait(RCC->CR, RCC_CR_HSI48RDY, true); }
 
+    // ---- the clocks of a Stop (11.4.9, tables 119 and 120) ----------------------------
+    /// RCC_CFGR1.STOPWUCK: the system clock a wake from Stop starts on - the
+    /// HSI at the rate HSIDIV gave it before the Stop (clear, the reset
+    /// value) or the CSI at 4 MHz (set), which 10.8.5 says wakes sooner.
+    /// 11.8.5's caution - not to be changed while the HSE's clock security
+    /// system is on with the HSE the system clock - concerns nothing brio
+    /// arms (the CSS is not built, docs/stm32h5/clock.md).
+    static void stop_wake_on_csi(bool on) { bit(RCC->CFGR1, RCC_CFGR1_STOPWUCK, on); }
+    static bool stop_wake_on_csi() { return (RCC->CFGR1 & RCC_CFGR1_STOPWUCK) != 0u; }
+    /// RCC_CFGR1.STOPKERWUCK: the kernel clock a wake from Stop starts, the
+    /// HSI (clear, the reset value) or the CSI (set); table 119: where it
+    /// differs from STOPWUCK both oscillators start at the wake.
+    static void stop_kernel_wake_on_csi(bool on) { bit(RCC->CFGR1, RCC_CFGR1_STOPKERWUCK, on); }
+    static bool stop_kernel_wake_on_csi() { return (RCC->CFGR1 & RCC_CFGR1_STOPKERWUCK) != 0u; }
+    /// RCC_CR.HSIKERON / CSIKERON: the oscillator kept running, its output
+    /// gated, through a Stop - available at once at the wake or to a
+    /// peripheral's kernel-clock request, at its running current (table 120).
+    static void hsi_on_in_stop(bool on) { bit(RCC->CR, RCC_CR_HSIKERON, on); }
+    static bool hsi_on_in_stop() { return (RCC->CR & RCC_CR_HSIKERON) != 0u; }
+    static void csi_on_in_stop(bool on) { bit(RCC->CR, RCC_CR_CSIKERON, on); }
+    static bool csi_on_in_stop() { return (RCC->CR & RCC_CR_CSIKERON) != 0u; }
+
     /// SysTick's external clock (SYSTICKSEL). 11.8.43's note: HCLK at least
     /// four times the LSE or LSI, which every rate of this task is.
     static void systick_clock(SysTickClock c) {

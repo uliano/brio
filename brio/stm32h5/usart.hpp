@@ -95,8 +95,9 @@
  * What this family does not give the IP, each with its reason in
  * docs/stm32h5/usart.md: the DMA engines (the GPDMA has no driver in this
  * stratum, so every slot is NoDmaEngine), the wake from Stop (no instance
- * states its wake line: it is born with the first Stop site, which the
- * power modes' chapter brings), and the PLL2/PLL3 kernel clocks.
+ * states its wake line: born with its first user, a program that wakes a
+ * Stop on a received byte - the Stop itself is stm32h5/pwr.hpp's), and the
+ * PLL2/PLL3 kernel clocks.
  */
 #pragma once
 
@@ -173,7 +174,7 @@ constexpr uint32_t usart_kernel_clock_hz(UsartClock c) {
 
 /// The EXTI's mask verbs for a wake line, which the IP asks of an
 /// instance whose features name one. No instance names one on this
-/// family (the wake from Stop is born with the first Stop site), so both
+/// family (the wake from Stop is born with its first user), so both
 /// verbs refuse.
 struct Stm32h5NoWake {
     Stm32h5NoWake() = delete;

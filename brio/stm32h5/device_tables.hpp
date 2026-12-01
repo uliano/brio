@@ -1571,4 +1571,123 @@ inline constexpr uint32_t rtc_out2_remap_bit = RTC_OR_OUT2_RMP;
 inline constexpr uint32_t rtc_out2_remap_bit = 0u;
 #endif
 
+// ---- PWR: the low-power modes and the wake-up pins (RM0481 ch. 10) ----------------------
+
+/// The wake-up pins the header declares: PWR_WUCR's WUPENx run to 8 on
+/// every class but the H503's 5 (its header stops at WUPEN5).
+#if defined(PWR_WUCR_WUPEN8)
+inline constexpr uint8_t pwr_wakeup_pin_count = 8;
+#elif defined(PWR_WUCR_WUPEN5)
+inline constexpr uint8_t pwr_wakeup_pin_count = 5;
+#else
+inline constexpr uint8_t pwr_wakeup_pin_count = 0;
+#endif
+
+/// A wake-up pin's pad. `letter` 0 where the pad is not known: the mapping
+/// of WKUPn to pads is a data sheet's, and only DS14258's (the STM32H562
+/// and H563) was read - its pinout tables give WKUP1 PA0, WKUP2 PA2,
+/// WKUP3 PI8, WKUP4 PC13, WKUP5 PB7, WKUP6 PC1, WKUP7 PD2, WKUP8 PD3, the
+/// eight pads RM0481 table 108's footnote 7 names.
+struct PwrWakeupPad {
+    char letter = 0;
+    uint8_t pin = 0;
+};
+
+constexpr PwrWakeupPad pwr_wakeup_pad(uint8_t n) {
+#if defined(STM32H562xx) || defined(STM32H563xx)
+    switch (n) {
+        case 1: return {'A', 0};
+        case 2: return {'A', 2};
+        case 3: return {'I', 8};
+        case 4: return {'C', 13};
+        case 5: return {'B', 7};
+        case 6: return {'C', 1};
+        case 7: return {'D', 2};
+        case 8: return {'D', 3};
+        default: return {};
+    }
+#else
+    (void)n;
+    return {};
+#endif
+}
+
+/// Whether wake-up pin n exists and, where its pad is known, is bonded in
+/// the build's package (PI8, WKUP3, is on neither the LQFP64 nor the
+/// LQFP100; PD3, WKUP8, is not on the LQFP64).
+constexpr bool pwr_wakeup_pin_present(uint8_t n) {
+    if (n < 1u || n > pwr_wakeup_pin_count) {
+        return false;
+    }
+    const PwrWakeupPad p = pwr_wakeup_pad(n);
+    if (p.letter == 0) {
+        return true;
+    }
+    return gpio_port_present(p.letter) && pad_bonded(p.letter, p.pin);
+}
+
+/// PWR_PMCR's SRAM shut-off bits in Stop (10.11.1 to 10.11.3, table 110):
+/// which blocks a class has is its header's, every bit 0 where the header
+/// declares none. The ETHERNET SRAM's bit exists on the H562 too, which has
+/// no Ethernet controller.
+#if defined(PWR_PMCR_SRAM1SO)
+inline constexpr uint32_t pwr_pmcr_sram1_off = PWR_PMCR_SRAM1SO;
+#else
+inline constexpr uint32_t pwr_pmcr_sram1_off = 0u;
+#endif
+constexpr uint32_t pwr_pmcr_sram2_off_mask() {
+    uint32_t m = 0u;
+#if defined(PWR_PMCR_SRAM2SO)
+    m |= PWR_PMCR_SRAM2SO;
+#endif
+#if defined(PWR_PMCR_SRAM2_48SO)
+    m |= PWR_PMCR_SRAM2_48SO;
+#endif
+#if defined(PWR_PMCR_SRAM2_16SO)
+    m |= PWR_PMCR_SRAM2_16SO;
+#endif
+#if defined(PWR_PMCR_SRAM2_16HSO)
+    m |= PWR_PMCR_SRAM2_16HSO;
+#endif
+#if defined(PWR_PMCR_SRAM2_16LSO)
+    m |= PWR_PMCR_SRAM2_16LSO;
+#endif
+#if defined(PWR_PMCR_SRAM2_48HSO)
+    m |= PWR_PMCR_SRAM2_48HSO;
+#endif
+#if defined(PWR_PMCR_SRAM2_48LSO)
+    m |= PWR_PMCR_SRAM2_48LSO;
+#endif
+    return m;
+}
+inline constexpr uint32_t pwr_pmcr_sram2_off = pwr_pmcr_sram2_off_mask();
+#if defined(PWR_PMCR_SRAM3SO)
+inline constexpr uint32_t pwr_pmcr_sram3_off = PWR_PMCR_SRAM3SO;
+#else
+inline constexpr uint32_t pwr_pmcr_sram3_off = 0u;
+#endif
+#if defined(PWR_PMCR_ETHERNETSO)
+inline constexpr uint32_t pwr_pmcr_ethernet_off = PWR_PMCR_ETHERNETSO;
+#else
+inline constexpr uint32_t pwr_pmcr_ethernet_off = 0u;
+#endif
+
+/// The address window of SRAM2 and SRAM3 at the Non-secure alias the image
+/// links at: what a shut-off is checked against (stm32h5/pwr.hpp). Size 0
+/// where the header declares no such SRAM (the H503 has no SRAM3).
+#if defined(SRAM2_BASE_NS) && defined(SRAM2_SIZE)
+inline constexpr uint32_t sram2_base = SRAM2_BASE_NS;
+inline constexpr uint32_t sram2_bytes = SRAM2_SIZE;
+#else
+inline constexpr uint32_t sram2_base = 0u;
+inline constexpr uint32_t sram2_bytes = 0u;
+#endif
+#if defined(SRAM3_BASE_NS) && defined(SRAM3_SIZE)
+inline constexpr uint32_t sram3_base = SRAM3_BASE_NS;
+inline constexpr uint32_t sram3_bytes = SRAM3_SIZE;
+#else
+inline constexpr uint32_t sram3_base = 0u;
+inline constexpr uint32_t sram3_bytes = 0u;
+#endif
+
 } // namespace brio

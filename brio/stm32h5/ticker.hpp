@@ -37,8 +37,9 @@
  * The caveat that outlives this file: Stop freezes this timebase (RM0481
  * 10.8.5: the core domain's clocks stop), so kernel time stands still
  * across a Stop; Sleep (WFI with SLEEPDEEP clear, what
- * Stm32h5Platform::idle() does) keeps HCLK and SysTick running. This
- * stratum has no Stop site yet (docs/stm32h5/README.md).
+ * Stm32h5Platform::idle() does) keeps HCLK and SysTick running.
+ * stm32h5/sleep.hpp's sites pause this ticker across a Stop, and its timed
+ * site hands the frozen span back through advance() (docs/stm32h5/pwr.md).
  *
  * ## Usage
  * ```cpp

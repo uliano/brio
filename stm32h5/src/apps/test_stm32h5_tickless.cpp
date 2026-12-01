@@ -2,9 +2,8 @@
 // kernel time on LPTIM1 clocked from the LSE crystal
 // (stm32h5/lptim_ticker.hpp), the platform's idle_until() placing every
 // deadline in the compare register, and NO periodic interrupt anywhere
-// (SysTick runs interrupt-less as delay_us's cycle counter). In Sleep:
-// the Stop modes are the power chapter's, which this stratum has not got
-// yet.
+// (SysTick runs interrupt-less as delay_us's cycle counter), in Sleep and
+// through Stop (stm32h5/sleep.hpp's plain site arming it).
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
 // the console, judged by brio's "ALL: N pass, M fail" grammar
@@ -14,8 +13,12 @@
 //
 // This whole image runs on Stm32h5Platform<LptimTicker<>>: the timebase
 // is a template argument, so a tickless program is a whole program. The
-// instrument is the DWT cycle counter at 250 MHz, which runs in Sleep.
-// Nothing to wire.
+// instrument is the DWT cycle counter at 250 MHz, which runs in Sleep; in
+// Stop it stops with the core, and the letters there judge by the LPTIM's
+// own count, which is the subject and the crystal's. Nothing to wire.
+// Letters d and f leave Run: the precondition is a board no debug session
+// has touched since its flash (stm32h5/pwr.hpp, fact 8), and the way back
+// from a Stop nothing wakes is `brio flash`.
 //
 //   a  THE TIMEBASE: SysTick counting with its interrupt off (the bound
 //      handler never runs), 1024 ticks a second against HCLK, millis(),
@@ -32,6 +35,15 @@
 //      through process()/step()/idle_if_empty() for three seconds, every
 //      firing on time and never early, and the SysTick handler never run
 //   g  delay_us on the interrupt-less SysTick: never early
+//   d  idle_until() THROUGH STOP, by hand: the plain site's standby rung
+//      (SVOS3) and deep rung (SVOS3, the flash in low-power mode) armed,
+//      naps of 3, 10, 100 and 1000 ticks, each woken by one LPTIM compare
+//      in its deadline's tick, never before; STOPF set; the store that
+//      must land before a Stop counted (lptim_ticker.hpp's rule 3)
+//   f  A REAL KERNEL THROUGH STOP: the three periodic events of e for three
+//      seconds with the deep rung armed, every firing on time and never
+//      early; then one round of the power manager, the clock put back by
+//      its disarm
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -52,7 +64,10 @@
 #include "stm32h5/lptim_ticker.hpp"
 #include "stm32h5/nvic.hpp"
 #include "stm32h5/platform.hpp"
+#include "stm32h5/pwr.hpp"
+#include "stm32h5/sleep.hpp"
 #include "stm32h5/usart.hpp"
+#include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
@@ -64,6 +79,8 @@ using Tb = brio::LptimTicker<>;
 using P = brio::Stm32h5Platform<Tb>;
 static_assert(brio::Platform<P>);
 static_assert(brio::Tickless<Tb>);
+using Site = brio::Stm32h5SleepSite<SysClock, Tb>;
+static_assert(brio::SleepSite<Site>);
 
 namespace {
 
@@ -410,9 +427,182 @@ void tg_delay() {
     bench.verdict("delay_us never early on the interrupt-less SysTick", never_early);
 }
 
+// =============================================================================
+// d - idle_until() through Stop, by hand
+// =============================================================================
+struct StopNap {
+    uint32_t asked = 0;          ///< the deadline tick
+    uint32_t start_count = 0;    ///< the 32-bit count at the start
+    uint32_t woke_count = 0;     ///< the count when the loop saw the deadline
+    uint32_t cc1 = 0;
+    uint32_t entries = 0;
+    bool stopf = false;
+    SysclkSource sws = SysclkSource::pll1;
+};
+
+/// A nap by hand with a deep rung armed: idle_until() masked, again until
+/// the deadline's tick, as the kernel's loop does; the clock read before
+/// the site's disarm() puts it back.
+StopNap stop_nap(SleepDepth depth, uint32_t n_ticks) {
+    StopNap r;
+    console_drain();
+    const uint32_t t = Tb::ticks();
+    while (Tb::ticks() == t) {
+    }
+    (void)Site::arm(depth);
+    Pwr::clear_mode_flags();
+    const uint32_t e0 = lptim_entries, k0 = lptim_cc1;
+    r.start_count = Tb::count();
+    r.asked = (r.start_count >> 5) + n_ticks;
+    do {
+        __disable_irq();
+        P::idle_until(r.asked);
+    } while (static_cast<int32_t>(Tb::ticks() - r.asked) < 0);
+    r.woke_count = Tb::count();
+    r.sws = Rcc::sysclk_status();
+    r.stopf = Pwr::stop_flag();
+    r.entries = lptim_entries - e0;
+    r.cc1 = lptim_cc1 - k0;
+    Site::disarm();
+    return r;
+}
+
+void td_stop_naps() {
+    bench.verdict("THE PRECONDITION: DBG_STOP and DBG_STANDBY clear", !Pwr::debug_in_stop() && !Pwr::debug_in_standby());
+    constexpr uint32_t asks[4] = {3u, 10u, 100u, 1000u};
+    for (SleepDepth d : {SleepDepth::standby, SleepDepth::deep}) {
+        const char* rung = d == SleepDepth::standby ? "standby (SVOS3)" : "deep (SVOS3, flash low-power)";
+        bool never_early = true, one_wake = true, stopped = true, on_hsi = true, tight = true;
+        const uint32_t waits0 = Tb::stop_waits();
+        for (uint32_t n : asks) {
+            const StopNap r = stop_nap(d, n);
+            const int32_t early = static_cast<int32_t>((r.woke_count >> 5) - r.asked);
+            // The deadline's first count is n x 32 counts after the tick edge
+            // the nap starts on; the excess is the wake (a Stop's latency, 4
+            // to 9 us at SVOS3 on the HSI, a fraction of a count) and the
+            // loop's last turn at 32 MHz: at most one count past it.
+            const uint32_t target = (r.asked << 5);
+            const uint32_t excess = r.woke_count - target;
+            print(serial, "  ", rung, ", ", n, " ticks: woke in tick ", early >= 0 ? "+" : "", early, ", ", excess,
+                  " count(s) past the deadline's first; compare ", r.cc1, ", LPTIM entries ", r.entries, "; STOPF ",
+                  r.stopf, ", woke on ", r.sws == SysclkSource::hsi ? "the HSI" : "?", crlf);
+            never_early = never_early && early >= 0;
+            one_wake = one_wake && r.cc1 == 1u && r.entries <= 2u;
+            stopped = stopped && r.stopf;
+            on_hsi = on_hsi && r.sws == SysclkSource::hsi;
+            tight = tight && excess <= 1u;
+        }
+        const uint32_t waits = Tb::stop_waits() - waits0;
+        bench.verdict(rung, ": every nap woke in its deadline's tick or after, never before", never_early);
+        bench.verdict(rung, ": each nap's wake was one LPTIM compare interrupt", one_wake);
+        bench.verdict(rung, ": each nap was a Stop (STOPF), and woke on the HSI (RM0481 10.8.5)", stopped && on_hsi);
+        bench.verdict(rung, ": each woke within one count of its deadline's first count", tight);
+        // Every nap stores a new compare with SLEEPDEEP set: rule 3 declines
+        // the turn that stores it, once per nap.
+        bench.verdict(rung, ": the store before each Stop was let land first (rule 3, once a nap)", waits == 4u);
+    }
+    bench.verdict("the site's disarm put PLL1 back", Rcc::sysclk_status() == SysclkSource::pll1);
+}
+
+// =============================================================================
+// f - a real kernel through Stop
+// =============================================================================
+struct Done {};
+
+struct Sleeper : Fsm<Sleeper, SleepVote, PrepareSleep, WakeReport, Done> {
+    static inline EventQueue<Event, 6, P> queue;
+    static inline uint16_t votes = 0;
+    static inline uint16_t wakes = 0;
+    static inline bool last_ok = false;
+    static inline SleepDepth last_report = SleepDepth::none;
+    static void init() { start(&only); }
+    static Status only(const Event& e);
+};
+
+using Pm = PowerManager<P, Site, PowerConfig{}, Sleeper>;
+using KS = Tenuto<P, Probe, Sleeper, Pm>;
+
+Sleeper::Status Sleeper::only(const Event& e) {
+    return match(e,
+        [](Entry) { return handled(); },
+        [](SleepVote v) {
+            ++votes;
+            last_ok = v.ok;
+            return handled();
+        },
+        [](const PrepareSleep& p) {
+            p.reply.send(SleepVote{true});
+            return handled();
+        },
+        [](WakeReport w) {
+            ++wakes;
+            last_report = w.was;
+            return handled();
+        },
+        [](Done) {
+            // The wake path's convention: awake, no new request.
+            post<Pm>(SleepRequested{SleepDepth::none, reply_to<Sleeper, SleepVote>()});
+            return handled();
+        },
+        [](auto) { return unhandled(); });
+}
+
+void tf_kernel_stop() {
+    KS::init_all();
+    Sleeper::votes = 0;
+    Sleeper::wakes = 0;
+    Sleeper::last_ok = false;
+    Sleeper::last_report = SleepDepth::none;
+    console_drain();
+    // The deep rung armed through the manager, then three seconds of the
+    // three periodic events with the loop idling into Stop between them.
+    post<Pm>(SleepRequested{SleepDepth::deep, reply_to<Sleeper, SleepVote>()});
+    while (KS::step()) {
+    }
+    const bool armed = Site::armed() == SleepDepth::deep;
+    Pwr::clear_mode_flags();
+    Probe::begin();
+    const uint32_t e0 = lptim_entries;
+    const uint32_t t0 = Tb::ticks();
+    while (Tb::ticks() - t0 < 3u * 1024u) {
+        TimeEvents<P>::process();
+        if (!KS::step()) {
+            KS::idle_if_empty();
+        }
+    }
+    Probe::end();
+    const bool stopf = Pwr::stop_flag();
+    const SysclkSource during = Rcc::sysclk_status();
+    // The wake path's convention closes the round: the manager disarms and
+    // the clock comes back.
+    post<Sleeper>(Done{});
+    while (KS::step()) {
+    }
+    const uint32_t entries = lptim_entries - e0;
+    auto count = [](uint32_t m) { return 3072u / m; };
+    const uint32_t distinct = count(7) + count(30) + count(250) - count(210) - count(1750) - count(750) + count(5250);
+    print(serial, "  3 s through Stop: ", Probe::fires[0], " / ", Probe::fires[1], " / ", Probe::fires[2],
+          " firings, ", Probe::early, " early, the latest ", Probe::late_max, " tick(s) late; ", entries,
+          " LPTIM interrupts for ", distinct, " distinct deadlines; the round: ", Sleeper::votes, " reply(ies), ",
+          Sleeper::wakes, " wake report(s) at depth ", static_cast<uint32_t>(Sleeper::last_report), crlf);
+    bench.verdict("the manager armed the deep rung", armed && Sleeper::last_ok);
+    bench.verdict("the loop's idles were Stops (STOPF) on the wake clock (the HSI until the disarm)",
+                  stopf && during == SysclkSource::hsi);
+    bench.verdict("every event fired its count (438 / 102 / 12, one either way at the window's end)",
+                  Probe::fires[0] >= 438u && Probe::fires[0] <= 439u && Probe::fires[1] >= 102u &&
+                      Probe::fires[1] <= 103u && Probe::fires[2] >= 12u && Probe::fires[2] <= 13u);
+    bench.verdict("no firing early, none later than its own tick", Probe::early == 0u && Probe::late_max == 0u);
+    bench.verdict("about one LPTIM interrupt per distinct deadline (distinct .. distinct + 8)",
+                  entries >= distinct && entries <= distinct + 8u);
+    bench.verdict("SleepRequested{none} closed the round: WakeReport deep, nothing armed, PLL1 back",
+                  Sleeper::wakes == 1u && Sleeper::last_report == SleepDepth::deep &&
+                      Site::armed() == SleepDepth::none && Rcc::sysclk_status() == SysclkSource::pll1);
+    bench.verdict("the SysTick handler never ran", systick_entries == 0u);
+}
+
 void banner() {
     print(serial, crlf, "test_stm32h5_tickless - kernel time on LPTIM1 and the LSE, idle_until(), no periodic "
-          "interrupt (Sleep)", crlf);
+          "interrupt, in Sleep and through Stop", crlf);
     bench.menu();
 }
 
@@ -441,6 +631,8 @@ int main() {
     bench.letter('c', "idle_until() by hand: N ticks, due, the floor", tc_idle_until);
     bench.letter('e', "a real kernel: three periodic events for three seconds", te_kernel);
     bench.letter('g', "delay_us on the interrupt-less SysTick", tg_delay);
+    bench.letter('d', "idle_until() through Stop by hand: both deep rungs, N ticks", td_stop_naps);
+    bench.letter('f', "a real kernel through Stop, and one round of the manager", tf_kernel_stop);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", " timebase=",

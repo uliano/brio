@@ -189,6 +189,7 @@ The silicon's offer, each item used or declined:
 | the LSE | used by the suite's ruler | `Rcc::lse_enable(LseDrive)`, never the lowest drive (ES0565 2.2.17); the RTC's clock is the RTC chapter's |
 | SysTick's external clock (HCLK/8, LSI, LSE) | used by the suite's ruler only | `LseRuler`; the kernel's SysTick counts HCLK |
 | the DCACHE | declined | it caches the external memory interfaces alone (FMC, OCTOSPI) |
+| the clocks of a Stop: STOPWUCK, STOPKERWUCK, HSIKERON, CSIKERON (11.4.9, tables 119 and 120) | offered | `Rcc::stop_wake_on_csi()`, `stop_kernel_wake_on_csi()`, `hsi_on_in_stop()`, `csi_on_in_stop()`; a Stop clears PLL1ON and HSEON and wakes on the HSI at VOS3, and the sleep sites put the board clock back by re-running `init()` from that state, 0.4 ms on the boards; the wake latencies on each are [pwr.md](pwr.md)'s |
 
 Errata, each with what the code does about it: 2.2.3 (the HSE does not
 oscillate with a crystal, revision A only: `init()` answers false at the
@@ -361,8 +362,6 @@ Driver gaps:
   fall back to the HSI) no program here has needed.
 - **MCO1 and MCO2**: declined, the LSE ruler measures what a scope on
   MCO would.
-- **The rate a Stop wakes on** (STOPWUCK, STOPKERWUCK) and the PLLs'
-  loss in Stop: the power chapter's, with no Stop site yet.
 
 Implemented but not bench-verified:
 

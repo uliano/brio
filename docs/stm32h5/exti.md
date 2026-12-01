@@ -91,8 +91,10 @@ The inventory, each feature used or declined:
   Configurable lines only: EXTI_EMR2 implements only EM46, 49, 50, 53, 58
   and 59 (18.7.30) - the STM32H562 header's `EXTI_EMR2_EM_Msk`
   (0x03FFFFFF) says otherwise, and the register description is followed.
-- **Wake from Stop**: offered by the masks and stated here; a Stop site is
-  the power chapter's, which this stratum has not got.
+- **Wake from Stop**: used - a GPIO line in interrupt mode with its NVIC
+  line enabled ends a Stop at every regulator scale (measured on line 4,
+  a pad's edge made by LPTIM1's PWM: [pwr.md](pwr.md)); the Stop is
+  `stm32h5/pwr.hpp`'s.
 - **The third register group** (RTSR3 .. EMR3, lines 64..66 of the
   H543/H553 and H5Ex/H5Fx): used where the header declares it, through
   the reserve's pointer, null elsewhere.
@@ -212,8 +214,6 @@ Driver gaps:
 - The lines above 15 by name - each peripheral driver publishes its own
   (`Lptim<n>::exti_line` today); the RTC, TAMP, PVD, serial and I2C
   wake-ups are born with their drivers.
-- A Stop or Standby woken by a line: the power chapter's, not yet written
-  in this stratum.
 - Security and privilege (declined, TrustZone is off).
 
 Implemented, not bench-verified:

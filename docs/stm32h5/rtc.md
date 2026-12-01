@@ -226,7 +226,7 @@ its AF0 with RTC_OR.OUT2_RMP).
 | the secure and privileged protection (RTC_SECCFGR, RTC_PRIVCFGR, TAMP_SECCFGR, TAMP_PRIVCFGR, the backup register zones, the boot hardware key) | declined | TrustZone is off on the bench parts' option bytes and every access is the non-secure privileged core's; a secure image is not this stratum's |
 | the 12-hour format (FMT) | declined | a representation the 24-hour reading converts to; `set_calendar()` pins FMT = 0 |
 | the DMA and timer triggers from the alarms and the wake-up timer | declined for now | the GPDMA chapter and the timers' trigger inputs are other chapters' (ES0565 2.2.2 below) |
-| the wake from Stop and Standby | declined for now | the stratum has no Stop or Standby site yet; the RTC's side needs nothing more than its interrupt enable and the EXTI line, already unmasked |
+| the wake from Stop and Standby | used | the RTC's side is its interrupt enable and EXTI line 17, unmasked at reset; the wake-up timer and the binary alarm end a Stop at every regulator scale and a Standby, and the binary counter is the timed sleep site's witness ([pwr.md](pwr.md)) |
 
 ES0565, each with what it means here. **2.2.17** (the LSE's lowest drive
 does not work): `LseDrive` has no member for LSEDRV = 00, a negative
@@ -556,9 +556,6 @@ Driver gaps:
   RTC_SMISR, TAMP_SECCFGR, TAMP_PRIVCFGR, TAMP_SMISR, the backup register
   zones, BHKLOCK): declined - TrustZone is off on the bench parts and
   every access is the non-secure privileged core's.
-- **The wake from Stop and Standby**: born with the stratum's Stop and
-  Standby sites; the RTC's interrupt and its EXTI line (unmasked at
-  reset) are all the RTC's side needs.
 - **The DMA and timer triggers** of the alarms and the wake-up timer:
   born with the GPDMA chapter and the timers' trigger inputs, which carry
   ES0565 2.2.2.
@@ -584,7 +581,11 @@ Implemented, not bench-verified:
   user key and ES0565 2.2.1's pin; the switch to VBAT needs the supply
   removed. ES0565 2.13.3 rides on the pad's falling edge with it.
 - **TAMPALRM** and **RTC_OUT1**: PC13 again; TAMPALRM on RTC_OUT2 at PB2
-  would be measurable the way CALIB is.
+  would be measurable the way CALIB is. One trial on PC13 (OSEL set to
+  the wake-up flag, WUTF standing, the pad's GPIO an input) read the pad
+  0: whether the output drove it, or the pad's input path does not see
+  what the RTC drives there, was not established. Table 558 also makes
+  PC13 a wake-up pin only while the RTC and TAMP drive nothing on it.
 - **LPCAL's effect, the 16- and 32-second windows**: the 32-second window
   outlasts the DWT's 17 s at 250 MHz; a count against the kernel tick
   would measure it.

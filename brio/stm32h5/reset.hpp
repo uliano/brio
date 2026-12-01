@@ -101,8 +101,9 @@
  *
  * Errata (ES0565 Rev 9, read on revision X): 2.12.1, the IWDG's early
  * wake-up interrupt does not wake the system from Stop - no workaround;
- * a program that relies on it to leave Stop does not leave it (this
- * stratum has no Stop site; the power chapter's notes carry it). 2.2.15
+ * a program that relies on it to leave Stop does not leave it -
+ * reproduced, with the counter running through the Stop and its reset
+ * ending one (docs/stm32h5/pwr.md, docs/stm32h5/reset.md). 2.2.15
  * and 2.2.16 concern clearing the IWDG_SW and WWDG_SW option bits, which
  * nothing here does.
  *
@@ -448,9 +449,33 @@ struct Iwdg {
             return false;
         }
         if (cfg.window >= cfg.reload) {
+            // The EWCR and WINR writes each start a refresh of their own
+            // (49.6, 49.4.4), and a refresh sent while the previous one is
+            // still crossing is IGNORED (49.4.4's note to figure 680; table
+            // 546: TDRefresh up to 2 Tk + Tp, TDRefAuto up to Tp after WVU
+            // falls). Measured: with the prescaler changed and an early
+            // interrupt asked for, the closing refresh sent at once was lost
+            // and the counter ran from the reset RL, 0xFFF, under the new
+            // prescaler - the early flag after 4096 - EWIT periods instead
+            // of RL - EWIT + 1 (docs/stm32h5/reset.md). So the closing
+            // refresh waits out 2 Tk + Tp first.
+            settle_refresh(cfg.prescaler);
             refresh();
         }
         return true;
+    }
+
+    /// Spin for at least 2 Tk + Tp (table 546's TDRefresh) at the LSI's
+    /// floor, 29.76 kHz (DS14258 table 47): (2 + divider) LSI periods.
+    /// Counted in loop turns of at least 3 cycles at the family's 250 MHz
+    /// ceiling, so a slower core waits longer, never shorter: 336 us at /8,
+    /// 34.5 ms at /1024 (at 250 MHz). Main context; masks nothing.
+    static void settle_refresh(IwdgPrescaler p) {
+        const uint32_t us = ((2u + iwdg_divider(p)) * 1'000'000u) / 29'760u + 1u;
+        const uint32_t turns = us * (250u / 3u);
+        for (uint32_t i = 0; i < turns; ++i) {
+            __NOP();
+        }
     }
 
     // ---- the early interrupt (49.6) ----------------------------------------

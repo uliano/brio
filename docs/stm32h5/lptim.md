@@ -133,8 +133,14 @@ exceed one second. SysTick keeps running with its interrupt off, so
 
 The platform gains `idle_until(deadline)`: the kernel's loop hands it
 the nearest deadline, the ticker places the compare, one WFI covers the
-wait. This stratum arms no Stop yet, so the WFI is Sleep; the ticker's
-Stop rules are written and not exercised.
+wait - a Sleep, or a Stop when the plain sleep site of
+`stm32h5/sleep.hpp` has armed one ([pwr.md](pwr.md)). A compare stored
+with SLEEPDEEP set is let land before the WFI (the ticker's rule 3): the
+turn that stores it declines the sleep, the next one sleeps. Through
+Stop the deadline's wake lands at its first count, as in Sleep (the
+tickless suite's letter d), and LPTIM1 on the LSE wakes a Stop at SVOS4
+and SVOS5 too, which RM0481 table 108 does not promise and the site
+therefore does not use ([pwr.md](pwr.md)).
 
 ## Types and verbs
 
@@ -227,9 +233,6 @@ fail`. `test_stm32h5_tickless` letters a b c e g: the last item.
 Driver gaps:
 
 - The DMA requests: the GPDMA chapter, the next phase of this stratum.
-- The ticker through Stop, and the platform's Stop sites: the power
-  chapter, which follows; the ticker's Stop rule (a store landed before
-  the Stop) is written and not exercised.
 - PLL3R as a kernel clock: born with a clock task that runs PLL3.
 
 Implemented, not bench-verified:

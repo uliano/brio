@@ -143,7 +143,7 @@ and their clears - are used as the IP's page says):
 | the HSI, CSI and LSE kernel clocks | offered (`UartOptions::kernel_clock`) | a port whose rate does not follow a change between two clocks: the CSI and the LSE never move, the HSI stays at 32 MHz under every clock but an `hsi` one; the LSE for a low-power LPUART link |
 | PLL2 and PLL3 kernel clocks | refused, by every task and by the resource | the clock task does not run them |
 | the DMA requests (GPDMA) | declined | the GPDMA has no driver in this stratum; every engine slot is `NoDmaEngine` |
-| the wake from Stop | declined | it needs a Stop to wake from, and the stratum has no Stop site; the EXTI's wake lines for the instances (25 to 37, RM0481 table 157) are stated by no instance until then |
+| the wake from Stop | declined for now | born with its first user, a program that wakes a Stop on a received byte; the EXTI's wake lines for the instances (25 to 37, RM0481 table 157) are stated by no instance until then, and RM0481 10.8.5 ties such a wake to SVOS3 ([pwr.md](pwr.md)) |
 | the autonomous mode | absent | the STM32H562's USART has no AUTOCR |
 | the identification registers (HWCFGR1/2, VERR, IPIDR, SIDR) | not read | they describe the block's synthesis, which the traits state from the manual |
 
@@ -267,8 +267,8 @@ Driver gaps:
   note that DMAT and DMAR must not be cleared before the DMA's end of
   transfer meets the IP's receive-engine restart, and is that driver's
   to answer.
-- **The wake from Stop**: it needs a Stop site, which the stratum has
-  not got; born with the power modes' chapter.
+- **The wake from Stop**: born with its first user, a program that
+  wakes a Stop on a received byte (the Stop is [pwr.md](pwr.md)'s).
 - **PLL2 and PLL3 as kernel clocks**: the clock task does not run them;
   born with the first peripheral that needs them.
 
