@@ -53,6 +53,63 @@ using Sync = SyncHost<1, u1, PinSel{'A', 8, PinFunction::af7}>;
 using Ir = IrdaLink<2, u2>;
 using Baud = AutoBaud<1>;
 
+// The HSI kernel clock follows HSIDIV (RM0481 11.8.1), which the clock
+// task sets: under an `hsi` clock the divisor divides the clock's own
+// rate, under every other clock 32 MHz - and init(), the clock-tag forms
+// of the baud verbs and kernel_hz<Clock>() give one answer per clock
+// type. The divisor's input is pinned by the rate at which BRR reaches
+// its floor of 16 (OVER8 = 0: kernel / 16 is reachable, kernel / 8 is
+// not), and by the LPUART's 0x300 floor (kernel / 3). Only the reset
+// state compiles on a class whose manual was not read, so the other
+// three rates are checked where the ladder is known.
+using Hsi32 = Clock<ClockSource::hsi, 32'000'000>;
+using LowOnHsi = LpUart<1, u2, 64, 256, NoDmaEngine, NoDmaEngine, UartOptions{.kernel_clock = UsartClock::hsi}>;
+
+template <typename C>
+constexpr bool hsi_divisor_follows() {
+    constexpr uint32_t ker = C::hz;   // an `hsi` clock: the kernel clock is the system's rate
+    return Link::kernel_hz<C>() == ker && usart_kernel_clock_hz<C>(UsartClock::hsi) == ker &&
+           Link::can_baud(C{}, ker / 16u) && !Link::can_baud(C{}, ker / 8u) &&
+           Link::can_baud(C{}, 115200u) == usart_brr(ker, 115200u).has_value() &&
+           LowOnHsi::kernel_hz<C>() == ker && LowOnHsi::can_baud(C{}, ker / 3u) &&
+           !LowOnHsi::can_baud(C{}, ker / 2u);
+}
+static_assert(hsi_divisor_follows<Hsi32>());
+
+// A clock type that depends on `known`, so that the branch below is not
+// instantiated (and its clocks not refused) where the ladder is unknown.
+template <bool known, ClockSource src, uint32_t hz>
+using ClockIfKnown = Clock<known ? src : ClockSource::hsi, known ? hz : hsi_reset_hz>;
+
+template <bool known>
+void hsi_divisor_at_every_rate() {
+    if constexpr (known) {
+        using Hsi64 = ClockIfKnown<known, ClockSource::hsi, 64'000'000>;
+        using Hsi16 = ClockIfKnown<known, ClockSource::hsi, 16'000'000>;
+        using Hsi8 = ClockIfKnown<known, ClockSource::hsi, 8'000'000>;
+        static_assert(hsi_divisor_follows<Hsi64>());
+        static_assert(hsi_divisor_follows<Hsi16>());
+        static_assert(hsi_divisor_follows<Hsi8>());
+        // 4 Mbaud is BRR 16 at 64 MHz, and out of reach at 32 MHz, the
+        // HSI's kernel rate under every clock but an `hsi` one.
+        static_assert(Link::can_baud(Hsi64{}, 4'000'000u));
+        // Under a clock that is not an `hsi` one, HSIDIV stays at its
+        // reset /2: the HSI kernel clock is 32 MHz whatever the system's
+        // rate.
+        using Pll = ClockIfKnown<known, ClockSource::pll_hsi, 200'000'000>;
+        static_assert(Link::kernel_hz<Pll>() == 32'000'000u);
+        static_assert(Link::can_baud(Pll{}, 2'000'000u) && !Link::can_baud(Pll{}, 4'000'000u));
+        constexpr Hsi64 hsi64;
+        constexpr Hsi8 hsi8;
+        (void)Link::init(hsi64, 115200);
+        (void)Link::init(hsi8, 115200);
+        (void)Link::set_baud(hsi64, 9600);
+        (void)Link::actual_baud(hsi8);
+        (void)LowOnHsi::init(hsi8, 9600);
+    }
+}
+template void hsi_divisor_at_every_rate<rm0481_class>();
+
 void usart_verbs() {
     constexpr SysClock clock;
     (void)Console::init(clock, 115200);
@@ -70,6 +127,10 @@ void usart_verbs() {
     (void)Console::write_bulk(buf);
     (void)Console::tx_idle();
     (void)Console::actual_baud(SysClock::pclk2_hz);
+    (void)Console::actual_baud(clock);
+    (void)Console::set_baud(clock, 57600);
+    (void)Link::set_baud(clock, 19200);
+    (void)Link::actual_baud(clock);
     Console::release();
     (void)Sync::init(clock, 1'000'000, SyncConfig{});
     (void)Ir::init(clock, 9600, IrdaConfig{});

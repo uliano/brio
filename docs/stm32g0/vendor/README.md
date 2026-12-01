@@ -98,8 +98,9 @@ Encoded in code or stated where the code cannot enforce it:
   measured and not explained.
 - **2.11.1 Data corruption due to noisy receive line** (no
   workaround): a sub-half-bit glitch inside the second half of a stop
-  bit corrupts the byte; the noise flag NE is counted separately by
-  the Uart task for exactly that reason (usart.hpp). **STAGED AND
+  bit corrupts the byte, and nothing in the driver can see it (the
+  noise flag NE, which the Uart task counts apart, did not rise on the
+  bench, below). **STAGED AND
   REPRODUCED, WITH ITS CONTROL**: a quarter-bit glitch to zero placed by
   software in the second half of a stop bit at 2400 baud spoiled 8 of 8
   frames - 0x96 read back as 0xCB with NO error flag at all - while the

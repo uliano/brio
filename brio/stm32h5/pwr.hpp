@@ -54,9 +54,13 @@ enum class VoltageScale : uint8_t { vos3 = 0, vos2 = 1, vos1 = 2, vos0 = 3 };
 struct Pwr {
     Pwr() = delete;
 
-    /// Bounded wait on the supply: the regulator settles in microseconds;
-    /// a million polls is milliseconds at any rate - a hardware fault, not
-    /// a slow supply.
+    /// Bounded wait on the supply: the regulator settles in microseconds
+    /// (35 us measured, docs/stm32h5/clock.md). A poll is about ten
+    /// instructions around a peripheral load, some 10 to 20 cycles, so a
+    /// million polls bound a hardware fault, not a slow supply - and that
+    /// bound is long, since the wait runs with interrupts masked: about
+    /// 0.15 to 0.3 s at 64 MHz, 1.25 to 2.5 s at the 8 MHz the slowest
+    /// `hsi` rate runs the change at.
     static constexpr uint32_t ready_spins = 1'000'000u;
 
     /// The scale requested (PWR_VOSCR).

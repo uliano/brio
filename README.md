@@ -154,7 +154,7 @@ and no target include leaves the target strata.
 | `devices/` | what sits off the chip over a link the chip provides: display controllers and their panel driver | `kernel/`, `util/`, `gfx/` |
 | `cortexm/` | what every Cortex-M shares: the interrupt controller and its guard, the SysTick timebase, the microsecond delay | `util/` and the family's device header |
 | `qingke/` | what every WCH QingKe core shares: the interrupt controller and its guard, the vector bindings, the STK timebase, the microsecond delay, the platform, the preemptive kernel's request | `kernel/`, `util/` and the family's device header |
-| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/` | peripheral blocks carried by more than one family (ARM's UART and SSP and Synopsys's I2C, licensed to several vendors; ST's USART, the same block on two ST families), written once over a traits type each family supplies | `kernel/`, `util/` |
+| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/` | peripheral blocks carried by more than one family (ARM's UART and SSP and Synopsys's I2C, licensed to several vendors; ST's USART and window watchdog, the same blocks on two ST families), written once over a traits type each family supplies | `kernel/`, `util/` |
 | `avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `ch32v00x/`, `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/` | one stratum per family: the platform type, the clock, the pins and every peripheral driver of that family | `kernel/`, `util/`, and `cortexm/` or `qingke/` or an IP stratum where the family carries the block |
 | `host/` | the native target: the host platform, simulated chips and devices, the graphics reference renderer | `kernel/`, `util/`, `gfx/`, `devices/` |
 

@@ -17,17 +17,20 @@
  *                  PwmChannel (max 1) and a PinRef factory.
  *
  *   using Led = brio::Pin<'B', 2>;          // the WeAct boards' blue LED
- *   Led::output();
+ *   Led::output(false);                     // push-pull, starting dark
  *   Led::toggle();
  *   Key::input(brio::PinPull::down);        // PC13, pressed = high
  *   Tx::function(brio::PinFunction::af7);   // USART1_TX on PA9
  *
- * Which context may call what. The value functions (set, clear, toggle,
- * read) are single BSRR/BRR stores or IDR loads, atomic by the silicon,
- * and are safe from any context: an interrupt handler may toggle a pin
- * while the main loop drives another of the same port. The configuring
- * functions (output, input, analog, function, release, pull,
- * configure_mask) are read-modify-write sequences on MODER, OTYPER,
+ * Which context may call what. set and clear are single BSRR/BRR stores
+ * and read a single IDR load, atomic by the silicon and safe from any
+ * context; toggle is an ODR load and a BSRR store that writes only its
+ * own pin, so it is atomic against a handler that drives another pin of
+ * the port, but two contexts toggling the SAME pin can lose one toggle.
+ * An interrupt handler may therefore toggle a pin while the main loop
+ * drives another of the same port. The configuring functions (output,
+ * input, analog, function, release, pull, configure_mask) are
+ * read-modify-write sequences on MODER, OTYPER,
  * OSPEEDR, PUPDR and AFR, registers with no set/clear twins, so two of
  * them racing on one port from two contexts can lose a field: call them
  * from setup and from an active object's handler (an active object is a
@@ -43,11 +46,13 @@
  * 1. The port has a clock, and it is off at reset. RCC_AHB2ENR's GPIOxEN
  *    gates the whole block (11.8.27), and "when the peripheral clock is
  *    not active, read or write accesses to the peripheral registers are
- *    not supported" (11.4.16). So every configuring function here switches
- *    the port's clock on first (an idempotent read-modify-write of one RCC
- *    bit plus the readback that covers 11.4.16's two cycles); the value
- *    functions do not, because a pin one has configured has a clocked port
- *    by construction. Nothing here turns a port clock off - a second pin of
+ *    not supported" (11.4.16). So every configuring function here but
+ *    pull() switches the port's clock on first (an idempotent
+ *    read-modify-write of one RCC bit plus the readback that covers
+ *    11.4.16's two cycles); pull() rewrites the pin's PUPDR field alone
+ *    and, like the value functions, opens nothing, because a pin one has
+ *    configured has a clocked port by construction - on a port nothing has
+ *    opened yet it writes into a register that is not there. Nothing here turns a port clock off - a second pin of
  *    the same port would lose its block (Port<L>::clock(false) exists for a
  *    program-wide decision).
  * 2. Out of reset every pad is analog (input buffer off, the lowest-power
@@ -56,8 +61,8 @@
  *    function (13.4.1's reset values 0xABFFFFFF and 0xFFFFFEBF). The input
  *    buffer is on in input, output and alternate modes, so read() reads
  *    the pad whenever the pin is not analog.
- * 3. There is no pin interrupt in GPIO: edges are the EXTI's (a later
- *    chapter of this stratum). Alternate functions are a per-pin 4-bit
+ * 3. There is no pin interrupt in GPIO: edges are the EXTI's, a chapter
+ *    of its own (RM0481 ch. 18). Alternate functions are a per-pin 4-bit
  *    number (AFRL/AFRH), and which peripheral signal AFn means on a given
  *    pad is a table of the data sheet (DS14258 tables 15 and 16), not of
  *    the reference manual and not of the device header: a peripheral
@@ -358,8 +363,9 @@ struct PinSet {
  * that can come out of a reset with a Type-C sink's pull-down on them,
  * stronger than the port's own pull of 30..50 kOhm (DS14258 table 58's
  * RPU and RPD) - its value is the UCPD chapter's. The option bit USBPD_DIS
- * (FLASH_OPTSR2, RM0481 7.11.24) stops the behaviour on CC1 alone; the
- * bench chips read it 1. This verb releases both.
+ * (FLASH_OPTSR2, programmed through 7.11.24 and read back in 7.11.23)
+ * stops the behaviour on CC1 alone; the bench chips read it 1. This verb
+ * releases both.
  *
  * It lives here because its SUBJECT is a pad and this stratum has no UCPD
  * driver to own it; the day one is built, this verb moves there (the

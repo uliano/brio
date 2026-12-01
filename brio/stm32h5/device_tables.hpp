@@ -170,9 +170,9 @@ inline constexpr Package package = Package::unknown;
 /// Whether the build named a package at all.
 inline constexpr bool package_known = package != Package::unknown;
 
-/// The value DBGMCU's package register (PKG[4:0] at 0x08FFF80E, RM0481
-/// 67.3) reads for a package: what family_probe compares with the build.
-/// 0xFF where there is nothing to compare.
+/// The value the device signature's package data register (PKG[5:0] at
+/// 0x08FFF80E, RM0481 67.3) reads for a package: what a suite compares
+/// with the build's package. 0xFF where there is nothing to compare.
 constexpr uint8_t package_code(Package p) {
     switch (p) {
         case Package::lqfp64: return 0x00u;
@@ -557,5 +557,1018 @@ constexpr UsartClockSelect lpuart_clock_select(uint8_t n) {
     return UsartClockSelect{};
 #endif
 }
+
+
+// ---- EXTI (RM0481 ch. 18) ---------------------------------------------------------------
+//
+// WHAT DIFFERS ACROSS THE FAMILY is which lines exist above the sixteen
+// GPIO lines, which of them are configurable, and whether the third
+// register group exists - and the device header states all three, so
+// nothing below is a copied table:
+//  - EXTI_IMR1_IM_Msk, EXTI_IMR2_IM_Msk and (from the H543 class up)
+//    EXTI_IMR3_IM_Msk are per-class masks, the authority on which lines
+//    the part implements at all (table 157's footnotes, folded in by ST);
+//  - a CONFIGURABLE line is one with a rising-trigger bit, so the RTSR
+//    bit masks say which lines those are; a DIRECT line has no
+//    RTSR/FTSR/SWIER/RPR/FPR bit and is enabled in its own peripheral;
+//  - the third group (RTSR3..FPR3, IMR3, EMR3) is a STRUCT MEMBER
+//    question - members on the H543/H553 and H5Ex/H5Fx headers only -
+//    exported as pointers, null where the register does not exist.
+// The GPIO half is uniform: EXTICR is four registers of four 8-bit
+// fields on every part, so there are always sixteen GPIO lines, lines
+// 0..15, and on this family each has a vector of its own.
+
+/// Sixteen, read off the header's EXTICR array: four registers, four
+/// port-selection fields each (18.7.22 .. 18.7.25).
+constexpr uint8_t exti_gpio_lines =
+    static_cast<uint8_t>(sizeof(EXTI_TypeDef::EXTICR) / sizeof(uint32_t) * 4u);
+
+/// Which of lines 0..31, 32..63 and 64..95 the part implements (bit 0 of
+/// the second and third masks is line 32 and 64).
+constexpr uint32_t exti_implemented_mask1 = EXTI_IMR1_IM_Msk;
+constexpr uint32_t exti_implemented_mask2 =
+#if defined(EXTI_IMR2_IM_Msk)
+    EXTI_IMR2_IM_Msk;
+#else
+    0u;
+#endif
+constexpr uint32_t exti_implemented_mask3 =
+#if defined(EXTI_IMR3_IM_Msk)
+    EXTI_IMR3_IM_Msk;
+#else
+    0u;
+#endif
+
+/// Which lines are CONFIGURABLE (they have a rising-trigger bit), per
+/// group, bit 0 of the second and third masks being line 32 and 64.
+constexpr uint32_t exti_configurable_mask1 = 0u
+#if defined(EXTI_RTSR1_RT0_Msk)
+    | EXTI_RTSR1_RT0_Msk
+#endif
+#if defined(EXTI_RTSR1_RT1_Msk)
+    | EXTI_RTSR1_RT1_Msk
+#endif
+#if defined(EXTI_RTSR1_RT2_Msk)
+    | EXTI_RTSR1_RT2_Msk
+#endif
+#if defined(EXTI_RTSR1_RT3_Msk)
+    | EXTI_RTSR1_RT3_Msk
+#endif
+#if defined(EXTI_RTSR1_RT4_Msk)
+    | EXTI_RTSR1_RT4_Msk
+#endif
+#if defined(EXTI_RTSR1_RT5_Msk)
+    | EXTI_RTSR1_RT5_Msk
+#endif
+#if defined(EXTI_RTSR1_RT6_Msk)
+    | EXTI_RTSR1_RT6_Msk
+#endif
+#if defined(EXTI_RTSR1_RT7_Msk)
+    | EXTI_RTSR1_RT7_Msk
+#endif
+#if defined(EXTI_RTSR1_RT8_Msk)
+    | EXTI_RTSR1_RT8_Msk
+#endif
+#if defined(EXTI_RTSR1_RT9_Msk)
+    | EXTI_RTSR1_RT9_Msk
+#endif
+#if defined(EXTI_RTSR1_RT10_Msk)
+    | EXTI_RTSR1_RT10_Msk
+#endif
+#if defined(EXTI_RTSR1_RT11_Msk)
+    | EXTI_RTSR1_RT11_Msk
+#endif
+#if defined(EXTI_RTSR1_RT12_Msk)
+    | EXTI_RTSR1_RT12_Msk
+#endif
+#if defined(EXTI_RTSR1_RT13_Msk)
+    | EXTI_RTSR1_RT13_Msk
+#endif
+#if defined(EXTI_RTSR1_RT14_Msk)
+    | EXTI_RTSR1_RT14_Msk
+#endif
+#if defined(EXTI_RTSR1_RT15_Msk)
+    | EXTI_RTSR1_RT15_Msk
+#endif
+#if defined(EXTI_RTSR1_RT16_Msk)
+    | EXTI_RTSR1_RT16_Msk
+#endif
+#if defined(EXTI_RTSR1_RT17_Msk)
+    | EXTI_RTSR1_RT17_Msk
+#endif
+#if defined(EXTI_RTSR1_RT18_Msk)
+    | EXTI_RTSR1_RT18_Msk
+#endif
+#if defined(EXTI_RTSR1_RT19_Msk)
+    | EXTI_RTSR1_RT19_Msk
+#endif
+#if defined(EXTI_RTSR1_RT20_Msk)
+    | EXTI_RTSR1_RT20_Msk
+#endif
+#if defined(EXTI_RTSR1_RT21_Msk)
+    | EXTI_RTSR1_RT21_Msk
+#endif
+#if defined(EXTI_RTSR1_RT22_Msk)
+    | EXTI_RTSR1_RT22_Msk
+#endif
+#if defined(EXTI_RTSR1_RT23_Msk)
+    | EXTI_RTSR1_RT23_Msk
+#endif
+#if defined(EXTI_RTSR1_RT24_Msk)
+    | EXTI_RTSR1_RT24_Msk
+#endif
+#if defined(EXTI_RTSR1_RT25_Msk)
+    | EXTI_RTSR1_RT25_Msk
+#endif
+#if defined(EXTI_RTSR1_RT26_Msk)
+    | EXTI_RTSR1_RT26_Msk
+#endif
+#if defined(EXTI_RTSR1_RT27_Msk)
+    | EXTI_RTSR1_RT27_Msk
+#endif
+#if defined(EXTI_RTSR1_RT28_Msk)
+    | EXTI_RTSR1_RT28_Msk
+#endif
+#if defined(EXTI_RTSR1_RT29_Msk)
+    | EXTI_RTSR1_RT29_Msk
+#endif
+#if defined(EXTI_RTSR1_RT30_Msk)
+    | EXTI_RTSR1_RT30_Msk
+#endif
+#if defined(EXTI_RTSR1_RT31_Msk)
+    | EXTI_RTSR1_RT31_Msk
+#endif
+    ;
+constexpr uint32_t exti_configurable_mask2 = 0u
+#if defined(EXTI_RTSR2_RT32_Msk)
+    | EXTI_RTSR2_RT32_Msk
+#endif
+#if defined(EXTI_RTSR2_RT33_Msk)
+    | EXTI_RTSR2_RT33_Msk
+#endif
+#if defined(EXTI_RTSR2_RT34_Msk)
+    | EXTI_RTSR2_RT34_Msk
+#endif
+#if defined(EXTI_RTSR2_RT35_Msk)
+    | EXTI_RTSR2_RT35_Msk
+#endif
+#if defined(EXTI_RTSR2_RT36_Msk)
+    | EXTI_RTSR2_RT36_Msk
+#endif
+#if defined(EXTI_RTSR2_RT37_Msk)
+    | EXTI_RTSR2_RT37_Msk
+#endif
+#if defined(EXTI_RTSR2_RT38_Msk)
+    | EXTI_RTSR2_RT38_Msk
+#endif
+#if defined(EXTI_RTSR2_RT39_Msk)
+    | EXTI_RTSR2_RT39_Msk
+#endif
+#if defined(EXTI_RTSR2_RT40_Msk)
+    | EXTI_RTSR2_RT40_Msk
+#endif
+#if defined(EXTI_RTSR2_RT41_Msk)
+    | EXTI_RTSR2_RT41_Msk
+#endif
+#if defined(EXTI_RTSR2_RT42_Msk)
+    | EXTI_RTSR2_RT42_Msk
+#endif
+#if defined(EXTI_RTSR2_RT43_Msk)
+    | EXTI_RTSR2_RT43_Msk
+#endif
+#if defined(EXTI_RTSR2_RT44_Msk)
+    | EXTI_RTSR2_RT44_Msk
+#endif
+#if defined(EXTI_RTSR2_RT45_Msk)
+    | EXTI_RTSR2_RT45_Msk
+#endif
+#if defined(EXTI_RTSR2_RT46_Msk)
+    | EXTI_RTSR2_RT46_Msk
+#endif
+#if defined(EXTI_RTSR2_RT47_Msk)
+    | EXTI_RTSR2_RT47_Msk
+#endif
+#if defined(EXTI_RTSR2_RT48_Msk)
+    | EXTI_RTSR2_RT48_Msk
+#endif
+#if defined(EXTI_RTSR2_RT49_Msk)
+    | EXTI_RTSR2_RT49_Msk
+#endif
+#if defined(EXTI_RTSR2_RT50_Msk)
+    | EXTI_RTSR2_RT50_Msk
+#endif
+#if defined(EXTI_RTSR2_RT51_Msk)
+    | EXTI_RTSR2_RT51_Msk
+#endif
+#if defined(EXTI_RTSR2_RT52_Msk)
+    | EXTI_RTSR2_RT52_Msk
+#endif
+#if defined(EXTI_RTSR2_RT53_Msk)
+    | EXTI_RTSR2_RT53_Msk
+#endif
+#if defined(EXTI_RTSR2_RT54_Msk)
+    | EXTI_RTSR2_RT54_Msk
+#endif
+#if defined(EXTI_RTSR2_RT55_Msk)
+    | EXTI_RTSR2_RT55_Msk
+#endif
+#if defined(EXTI_RTSR2_RT56_Msk)
+    | EXTI_RTSR2_RT56_Msk
+#endif
+#if defined(EXTI_RTSR2_RT57_Msk)
+    | EXTI_RTSR2_RT57_Msk
+#endif
+#if defined(EXTI_RTSR2_RT58_Msk)
+    | EXTI_RTSR2_RT58_Msk
+#endif
+#if defined(EXTI_RTSR2_RT59_Msk)
+    | EXTI_RTSR2_RT59_Msk
+#endif
+#if defined(EXTI_RTSR2_RT60_Msk)
+    | EXTI_RTSR2_RT60_Msk
+#endif
+#if defined(EXTI_RTSR2_RT61_Msk)
+    | EXTI_RTSR2_RT61_Msk
+#endif
+#if defined(EXTI_RTSR2_RT62_Msk)
+    | EXTI_RTSR2_RT62_Msk
+#endif
+#if defined(EXTI_RTSR2_RT63_Msk)
+    | EXTI_RTSR2_RT63_Msk
+#endif
+    ;
+constexpr uint32_t exti_configurable_mask3 = 0u
+#if defined(EXTI_RTSR3_RT64_Msk)
+    | EXTI_RTSR3_RT64_Msk
+#endif
+#if defined(EXTI_RTSR3_RT65_Msk)
+    | EXTI_RTSR3_RT65_Msk
+#endif
+#if defined(EXTI_RTSR3_RT66_Msk)
+    | EXTI_RTSR3_RT66_Msk
+#endif
+#if defined(EXTI_RTSR3_RT67_Msk)
+    | EXTI_RTSR3_RT67_Msk
+#endif
+#if defined(EXTI_RTSR3_RT68_Msk)
+    | EXTI_RTSR3_RT68_Msk
+#endif
+#if defined(EXTI_RTSR3_RT69_Msk)
+    | EXTI_RTSR3_RT69_Msk
+#endif
+#if defined(EXTI_RTSR3_RT70_Msk)
+    | EXTI_RTSR3_RT70_Msk
+#endif
+#if defined(EXTI_RTSR3_RT71_Msk)
+    | EXTI_RTSR3_RT71_Msk
+#endif
+#if defined(EXTI_RTSR3_RT72_Msk)
+    | EXTI_RTSR3_RT72_Msk
+#endif
+#if defined(EXTI_RTSR3_RT73_Msk)
+    | EXTI_RTSR3_RT73_Msk
+#endif
+#if defined(EXTI_RTSR3_RT74_Msk)
+    | EXTI_RTSR3_RT74_Msk
+#endif
+#if defined(EXTI_RTSR3_RT75_Msk)
+    | EXTI_RTSR3_RT75_Msk
+#endif
+#if defined(EXTI_RTSR3_RT76_Msk)
+    | EXTI_RTSR3_RT76_Msk
+#endif
+#if defined(EXTI_RTSR3_RT77_Msk)
+    | EXTI_RTSR3_RT77_Msk
+#endif
+#if defined(EXTI_RTSR3_RT78_Msk)
+    | EXTI_RTSR3_RT78_Msk
+#endif
+#if defined(EXTI_RTSR3_RT79_Msk)
+    | EXTI_RTSR3_RT79_Msk
+#endif
+#if defined(EXTI_RTSR3_RT80_Msk)
+    | EXTI_RTSR3_RT80_Msk
+#endif
+#if defined(EXTI_RTSR3_RT81_Msk)
+    | EXTI_RTSR3_RT81_Msk
+#endif
+#if defined(EXTI_RTSR3_RT82_Msk)
+    | EXTI_RTSR3_RT82_Msk
+#endif
+#if defined(EXTI_RTSR3_RT83_Msk)
+    | EXTI_RTSR3_RT83_Msk
+#endif
+#if defined(EXTI_RTSR3_RT84_Msk)
+    | EXTI_RTSR3_RT84_Msk
+#endif
+#if defined(EXTI_RTSR3_RT85_Msk)
+    | EXTI_RTSR3_RT85_Msk
+#endif
+#if defined(EXTI_RTSR3_RT86_Msk)
+    | EXTI_RTSR3_RT86_Msk
+#endif
+#if defined(EXTI_RTSR3_RT87_Msk)
+    | EXTI_RTSR3_RT87_Msk
+#endif
+#if defined(EXTI_RTSR3_RT88_Msk)
+    | EXTI_RTSR3_RT88_Msk
+#endif
+#if defined(EXTI_RTSR3_RT89_Msk)
+    | EXTI_RTSR3_RT89_Msk
+#endif
+#if defined(EXTI_RTSR3_RT90_Msk)
+    | EXTI_RTSR3_RT90_Msk
+#endif
+#if defined(EXTI_RTSR3_RT91_Msk)
+    | EXTI_RTSR3_RT91_Msk
+#endif
+#if defined(EXTI_RTSR3_RT92_Msk)
+    | EXTI_RTSR3_RT92_Msk
+#endif
+#if defined(EXTI_RTSR3_RT93_Msk)
+    | EXTI_RTSR3_RT93_Msk
+#endif
+#if defined(EXTI_RTSR3_RT94_Msk)
+    | EXTI_RTSR3_RT94_Msk
+#endif
+#if defined(EXTI_RTSR3_RT95_Msk)
+    | EXTI_RTSR3_RT95_Msk
+#endif
+    ;
+
+constexpr bool exti_line_implemented(uint8_t line) {
+    if (line < 32u) {
+        return (exti_implemented_mask1 & (1u << line)) != 0u;
+    }
+    if (line < 64u) {
+        return (exti_implemented_mask2 & (1u << (line - 32u))) != 0u;
+    }
+    return line < 96u && (exti_implemented_mask3 & (1u << (line - 64u))) != 0u;
+}
+
+constexpr bool exti_line_configurable(uint8_t line) {
+    if (line < 32u) {
+        return (exti_configurable_mask1 & (1u << line)) != 0u;
+    }
+    if (line < 64u) {
+        return (exti_configurable_mask2 & (1u << (line - 32u))) != 0u;
+    }
+    return line < 96u && (exti_configurable_mask3 & (1u << (line - 64u))) != 0u;
+}
+
+/// EXTICR's code for a GPIO port (18.7.22: 0x00 port A .. 0x08 port I),
+/// 0xFF for a port the device header does not declare.
+constexpr uint8_t exti_port_code(char letter) {
+    return gpio_port_present(letter) ? static_cast<uint8_t>(letter - 'A') : uint8_t{0xFFu};
+}
+
+/// The vector of GPIO line `line`: one per line on every part of the
+/// family, EXTI0_IRQn .. EXTI15_IRQn; NonMaskableInt_IRQn past 15.
+constexpr IRQn_Type exti_gpio_irq(uint8_t line) {
+    switch (line) {
+        case 0: return EXTI0_IRQn;
+        case 1: return EXTI1_IRQn;
+        case 2: return EXTI2_IRQn;
+        case 3: return EXTI3_IRQn;
+        case 4: return EXTI4_IRQn;
+        case 5: return EXTI5_IRQn;
+        case 6: return EXTI6_IRQn;
+        case 7: return EXTI7_IRQn;
+        case 8: return EXTI8_IRQn;
+        case 9: return EXTI9_IRQn;
+        case 10: return EXTI10_IRQn;
+        case 11: return EXTI11_IRQn;
+        case 12: return EXTI12_IRQn;
+        case 13: return EXTI13_IRQn;
+        case 14: return EXTI14_IRQn;
+        case 15: return EXTI15_IRQn;
+        default: return NonMaskableInt_IRQn;
+    }
+}
+
+/// The third register group, a struct-member question (above): null on
+/// every class whose header has no IMR3.
+inline volatile uint32_t* exti_group3(uint8_t offset_words) {
+#if defined(EXTI_IMR3_IM_Msk)
+    return reinterpret_cast<volatile uint32_t*>(EXTI_BASE) + offset_words;
+#else
+    (void)offset_words;
+    return nullptr;
+#endif
+}
+
+// ---- the timers (RM0481 ch. 43 .. 47) ----------------------------------------------------
+//
+// PRESENCE is the header's (TIMn_BASE); WHAT EACH INSTANCE IS - counter
+// width, channels, complementary outputs, slave controller, master mode,
+// break inputs, repetition counter, centre-aligned counting, encoder and
+// index, ETR, DMA, the asymmetric dead time - is the reference manual's,
+// one chapter per kind of timer, and the header's one TIM_TypeDef says
+// none of it (`TIM13->SMCR` compiles and writes a hole). Those facts are
+// RM0481's, known on the classes it covers and REFUSED BY NAME on the
+// H503 (RM0492) and the H5Ex/H5Fx, whose manuals were not read: on those
+// `tim_known` is false and stm32h5/tim.hpp does not compile a Tim<n>.
+
+/// Whether this stratum has read the timer chapters of this part's
+/// manual: the RM0481 classes only.
+inline constexpr bool tim_known = rm0481_class;
+
+/// Whether the device header declares TIMn.
+constexpr bool tim_present(uint8_t n) {
+    switch (n) {
+#if defined(TIM1_BASE)
+        case 1: return true;
+#endif
+#if defined(TIM2_BASE)
+        case 2: return true;
+#endif
+#if defined(TIM3_BASE)
+        case 3: return true;
+#endif
+#if defined(TIM4_BASE)
+        case 4: return true;
+#endif
+#if defined(TIM5_BASE)
+        case 5: return true;
+#endif
+#if defined(TIM6_BASE)
+        case 6: return true;
+#endif
+#if defined(TIM7_BASE)
+        case 7: return true;
+#endif
+#if defined(TIM8_BASE)
+        case 8: return true;
+#endif
+#if defined(TIM12_BASE)
+        case 12: return true;
+#endif
+#if defined(TIM13_BASE)
+        case 13: return true;
+#endif
+#if defined(TIM14_BASE)
+        case 14: return true;
+#endif
+#if defined(TIM15_BASE)
+        case 15: return true;
+#endif
+#if defined(TIM16_BASE)
+        case 16: return true;
+#endif
+#if defined(TIM17_BASE)
+        case 17: return true;
+#endif
+        default: return false;
+    }
+}
+
+constexpr uintptr_t tim_base(uint8_t n) {
+    switch (n) {
+#if defined(TIM1_BASE)
+        case 1: return TIM1_BASE;
+#endif
+#if defined(TIM2_BASE)
+        case 2: return TIM2_BASE;
+#endif
+#if defined(TIM3_BASE)
+        case 3: return TIM3_BASE;
+#endif
+#if defined(TIM4_BASE)
+        case 4: return TIM4_BASE;
+#endif
+#if defined(TIM5_BASE)
+        case 5: return TIM5_BASE;
+#endif
+#if defined(TIM6_BASE)
+        case 6: return TIM6_BASE;
+#endif
+#if defined(TIM7_BASE)
+        case 7: return TIM7_BASE;
+#endif
+#if defined(TIM8_BASE)
+        case 8: return TIM8_BASE;
+#endif
+#if defined(TIM12_BASE)
+        case 12: return TIM12_BASE;
+#endif
+#if defined(TIM13_BASE)
+        case 13: return TIM13_BASE;
+#endif
+#if defined(TIM14_BASE)
+        case 14: return TIM14_BASE;
+#endif
+#if defined(TIM15_BASE)
+        case 15: return TIM15_BASE;
+#endif
+#if defined(TIM16_BASE)
+        case 16: return TIM16_BASE;
+#endif
+#if defined(TIM17_BASE)
+        case 17: return TIM17_BASE;
+#endif
+        default: return 0u;
+    }
+}
+
+/// The timer's bus gate and reset bit: TIM1, TIM8 and TIM15..17 on APB2,
+/// the rest on APB1's low register (RM0481 11.8.29, 11.8.31).
+struct TimBusClock {
+    bool apb2 = false;
+    uint32_t enable_mask = 0;
+    uint32_t reset_mask = 0;
+};
+
+constexpr TimBusClock tim_bus_clock(uint8_t n) {
+    switch (n) {
+#if defined(TIM1_BASE)
+        case 1: return {true, RCC_APB2ENR_TIM1EN, RCC_APB2RSTR_TIM1RST};
+#endif
+#if defined(TIM2_BASE)
+        case 2: return {false, RCC_APB1LENR_TIM2EN, RCC_APB1LRSTR_TIM2RST};
+#endif
+#if defined(TIM3_BASE)
+        case 3: return {false, RCC_APB1LENR_TIM3EN, RCC_APB1LRSTR_TIM3RST};
+#endif
+#if defined(TIM4_BASE)
+        case 4: return {false, RCC_APB1LENR_TIM4EN, RCC_APB1LRSTR_TIM4RST};
+#endif
+#if defined(TIM5_BASE)
+        case 5: return {false, RCC_APB1LENR_TIM5EN, RCC_APB1LRSTR_TIM5RST};
+#endif
+#if defined(TIM6_BASE)
+        case 6: return {false, RCC_APB1LENR_TIM6EN, RCC_APB1LRSTR_TIM6RST};
+#endif
+#if defined(TIM7_BASE)
+        case 7: return {false, RCC_APB1LENR_TIM7EN, RCC_APB1LRSTR_TIM7RST};
+#endif
+#if defined(TIM8_BASE)
+        case 8: return {true, RCC_APB2ENR_TIM8EN, RCC_APB2RSTR_TIM8RST};
+#endif
+#if defined(TIM12_BASE)
+        case 12: return {false, RCC_APB1LENR_TIM12EN, RCC_APB1LRSTR_TIM12RST};
+#endif
+#if defined(TIM13_BASE)
+        case 13: return {false, RCC_APB1LENR_TIM13EN, RCC_APB1LRSTR_TIM13RST};
+#endif
+#if defined(TIM14_BASE)
+        case 14: return {false, RCC_APB1LENR_TIM14EN, RCC_APB1LRSTR_TIM14RST};
+#endif
+#if defined(TIM15_BASE)
+        case 15: return {true, RCC_APB2ENR_TIM15EN, RCC_APB2RSTR_TIM15RST};
+#endif
+#if defined(TIM16_BASE)
+        case 16: return {true, RCC_APB2ENR_TIM16EN, RCC_APB2RSTR_TIM16RST};
+#endif
+#if defined(TIM17_BASE)
+        case 17: return {true, RCC_APB2ENR_TIM17EN, RCC_APB2RSTR_TIM17RST};
+#endif
+        default: return {};
+    }
+}
+
+/// The timer's vector: its global one, or the update vector of TIM1 and
+/// TIM8, which have four (break, update, trigger and commutation,
+/// capture/compare - table 154). NonMaskableInt_IRQn for an absent one.
+constexpr IRQn_Type tim_irq(uint8_t n) {
+    switch (n) {
+#if defined(TIM1_BASE)
+        case 1: return TIM1_UP_IRQn;
+#endif
+#if defined(TIM2_BASE)
+        case 2: return TIM2_IRQn;
+#endif
+#if defined(TIM3_BASE)
+        case 3: return TIM3_IRQn;
+#endif
+#if defined(TIM4_BASE)
+        case 4: return TIM4_IRQn;
+#endif
+#if defined(TIM5_BASE)
+        case 5: return TIM5_IRQn;
+#endif
+#if defined(TIM6_BASE)
+        case 6: return TIM6_IRQn;
+#endif
+#if defined(TIM7_BASE)
+        case 7: return TIM7_IRQn;
+#endif
+#if defined(TIM8_BASE)
+        case 8: return TIM8_UP_IRQn;
+#endif
+#if defined(TIM12_BASE)
+        case 12: return TIM12_IRQn;
+#endif
+#if defined(TIM13_BASE)
+        case 13: return TIM13_IRQn;
+#endif
+#if defined(TIM14_BASE)
+        case 14: return TIM14_IRQn;
+#endif
+#if defined(TIM15_BASE)
+        case 15: return TIM15_IRQn;
+#endif
+#if defined(TIM16_BASE)
+        case 16: return TIM16_IRQn;
+#endif
+#if defined(TIM17_BASE)
+        case 17: return TIM17_IRQn;
+#endif
+        default: return NonMaskableInt_IRQn;
+    }
+}
+
+/// The four vectors of TIM1 and TIM8; every other timer answers its one
+/// vector for all four.
+enum class TimVector : uint8_t { brk, up, trg_com, cc };
+
+constexpr IRQn_Type tim_vector_irq(uint8_t n, TimVector v) {
+#if defined(TIM1_BASE)
+    if (n == 1u) {
+        return v == TimVector::brk ? TIM1_BRK_IRQn : v == TimVector::up ? TIM1_UP_IRQn
+             : v == TimVector::trg_com ? TIM1_TRG_COM_IRQn : TIM1_CC_IRQn;
+    }
+#endif
+#if defined(TIM8_BASE)
+    if (n == 8u) {
+        return v == TimVector::brk ? TIM8_BRK_IRQn : v == TimVector::up ? TIM8_UP_IRQn
+             : v == TimVector::trg_com ? TIM8_TRG_COM_IRQn : TIM8_CC_IRQn;
+    }
+#endif
+    (void)v;
+    return tim_irq(n);
+}
+
+/// The instance's kind, by chapter: 43 advanced (TIM1, TIM8), 44 general
+/// four-channel (TIM2..TIM5), 45 basic (TIM6, TIM7), 46 general one- and
+/// two-channel (TIM12, TIM13, TIM14), 47 general with a break unit
+/// (TIM15, TIM16, TIM17).
+constexpr bool tim_is_advanced(uint8_t n) { return n == 1u || n == 8u; }
+constexpr bool tim_is_general4(uint8_t n) { return n >= 2u && n <= 5u; }
+
+/// 44.3 table 473: TIM2 and TIM5 count 32 bits, every other timer 16.
+constexpr uint8_t tim_counter_bits(uint8_t n) { return (n == 2u || n == 5u) ? 32u : 16u; }
+constexpr uint32_t tim_max_period(uint8_t n) {
+    return tim_counter_bits(n) == 32u ? 0xFFFFFFFFu : 0xFFFFu;
+}
+
+/// Compare channels (43.2, 44.2, 45.2, 46.2/46.3, 47.2/47.3): six on the
+/// advanced timers - channels 5 and 6 internal and output only -, four on
+/// TIM2..5, two on TIM12 and TIM15, one on TIM13/14/16/17, none on the
+/// basic timers.
+constexpr uint8_t tim_channels(uint8_t n) {
+    if (tim_is_advanced(n)) return 6u;
+    if (tim_is_general4(n)) return 4u;
+    if (n == 12u || n == 15u) return 2u;
+    if (n == 13u || n == 14u || n == 16u || n == 17u) return 1u;
+    return 0u;
+}
+/// The channels that can capture: every channel but the advanced timers'
+/// 5 and 6.
+constexpr uint8_t tim_capture_channels(uint8_t n) {
+    return tim_is_advanced(n) ? uint8_t{4u} : tim_channels(n);
+}
+/// Complementary outputs: CH1N..CH4N on the advanced timers (TIMx_CCER's
+/// CC4NE, 43.6.11), CH1N on TIM15/16/17.
+constexpr uint8_t tim_complementary_channels(uint8_t n) {
+    if (tim_is_advanced(n)) return 4u;
+    if (n == 15u || n == 16u || n == 17u) return 1u;
+    return 0u;
+}
+/// The slave controller (SMCR): every timer but the basic ones and the
+/// one-channel TIM13/14/16/17.
+constexpr bool tim_has_slave_mode(uint8_t n) {
+    return tim_is_advanced(n) || tim_is_general4(n) || n == 12u || n == 15u;
+}
+/// TRGO (CR2.MMS): the slave-capable timers and the basic ones; the
+/// one-channel timers reach the others' ITR inputs with their OC1 alone.
+constexpr bool tim_has_master_mode(uint8_t n) {
+    return tim_has_slave_mode(n) || n == 6u || n == 7u;
+}
+/// TRGO2 (CR2.MMS2): the advanced timers.
+constexpr bool tim_has_trgo2(uint8_t n) { return tim_is_advanced(n); }
+/// The break and dead-time unit (BDTR): the advanced timers (two break
+/// inputs) and TIM15/16/17 (one).
+constexpr bool tim_has_break(uint8_t n) { return tim_complementary_channels(n) != 0u; }
+constexpr bool tim_has_break2(uint8_t n) { return tim_is_advanced(n); }
+/// The asymmetric dead time (TIMx_DTR2): every timer with a dead-time
+/// generator (43.6.24, 47.7.17, 47.8.15).
+constexpr bool tim_has_dtr2(uint8_t n) { return tim_has_break(n); }
+/// RCR's width: 16 bits on the advanced timers (43.6.15), 8 on TIM15/16/17.
+constexpr uint8_t tim_repetition_bits(uint8_t n) {
+    return tim_is_advanced(n) ? uint8_t{16u} : tim_has_break(n) ? uint8_t{8u} : uint8_t{0u};
+}
+/// Up/down and centre-aligned counting: the advanced timers and TIM2..5.
+constexpr bool tim_has_direction(uint8_t n) { return tim_is_advanced(n) || tim_is_general4(n); }
+/// The encoder interface with its index (SMS 0001..0011 and 1010..1111,
+/// TIMx_ECR) and the pulse-on-compare generator: the same timers.
+constexpr bool tim_has_encoder(uint8_t n) { return tim_has_direction(n); }
+/// The external trigger input (ETR, AF1.ETRSEL): the same timers.
+constexpr bool tim_has_external_trigger(uint8_t n) { return tim_has_direction(n); }
+/// TISEL: every timer with a channel.
+constexpr bool tim_has_tisel(uint8_t n) { return tim_channels(n) != 0u; }
+/// DMA requests: every timer but TIM12/13/14, whose chapter lists
+/// interrupts only (46.2, 46.3); the burst engine (DCR/DMAR) on those and
+/// not on the basic timers, whose register map has no DCR (45.4).
+constexpr bool tim_has_dma(uint8_t n) { return !(n == 12u || n == 13u || n == 14u); }
+constexpr bool tim_has_dma_burst(uint8_t n) { return tim_has_dma(n) && n != 6u && n != 7u; }
+
+/// The timer behind ITRk of slave `n` (tables 456, 480, 502, 514): one
+/// list for every slave-capable timer - TIM1, 2, 3, 4, 5, 8, 12, 13, 14,
+/// 15, 16, 17 on ITR0..ITR11 - with the slave's own entry reserved, and
+/// ITR12 the USB start of frame on TIM2 and TIM5 alone. 0 where there is
+/// no link (or the source timer is absent on this part); 0xFE for the USB
+/// SOF.
+inline constexpr uint8_t tim_usb_sof_source = 0xFEu;
+constexpr uint8_t tim_internal_trigger(uint8_t n, uint8_t itr) {
+    constexpr uint8_t sources[12] = {1u, 2u, 3u, 4u, 5u, 8u, 12u, 13u, 14u, 15u, 16u, 17u};
+    if (!tim_has_slave_mode(n)) {
+        return 0u;
+    }
+    if (itr < 12u) {
+        const uint8_t s = sources[itr];
+        return (s == n || !tim_present(s)) ? uint8_t{0u} : s;
+    }
+    if (itr == 12u && (n == 2u || n == 5u)) {
+#if defined(STM32H562xx) || defined(STM32H563xx) || defined(STM32H573xx)
+        return tim_usb_sof_source;   // table 480's footnote: the H562/H563/H573 only
+#endif
+    }
+    return 0u;
+}
+
+/// The comparator and PLAY sources of the break inputs (tables 458, 459,
+/// 515: tim_brk_cmp1..3, tim_brk2_cmp1..3): present on the H543/H553
+/// only, so every AF1/AF2 comparator enable is refused elsewhere.
+#if defined(STM32H543xx) || defined(STM32H553xx)
+inline constexpr uint8_t tim_break_comparator_inputs = 3u;
+#else
+inline constexpr uint8_t tim_break_comparator_inputs = 0u;
+#endif
+
+// ---- LPTIM (RM0481 ch. 48) ----------------------------------------------------------------
+//
+// Presence is the header's (LPTIMn_BASE: LPTIM1 and LPTIM2 everywhere,
+// LPTIM3..6 on the H56x/H57x and the H5Ex/H5Fx); what an instance is -
+// table 527: LPTIM4 has no channel, no capture and no encoder - is the
+// manual's, refused on the classes whose manual was not read as the
+// timers are.
+
+inline constexpr bool lptim_known = rm0481_class;
+
+constexpr bool lptim_present(uint8_t n) {
+    switch (n) {
+#if defined(LPTIM1_BASE)
+        case 1: return true;
+#endif
+#if defined(LPTIM2_BASE)
+        case 2: return true;
+#endif
+#if defined(LPTIM3_BASE)
+        case 3: return true;
+#endif
+#if defined(LPTIM4_BASE)
+        case 4: return true;
+#endif
+#if defined(LPTIM5_BASE)
+        case 5: return true;
+#endif
+#if defined(LPTIM6_BASE)
+        case 6: return true;
+#endif
+        default: return false;
+    }
+}
+constexpr uintptr_t lptim_base(uint8_t n) {
+    switch (n) {
+#if defined(LPTIM1_BASE)
+        case 1: return LPTIM1_BASE;
+#endif
+#if defined(LPTIM2_BASE)
+        case 2: return LPTIM2_BASE;
+#endif
+#if defined(LPTIM3_BASE)
+        case 3: return LPTIM3_BASE;
+#endif
+#if defined(LPTIM4_BASE)
+        case 4: return LPTIM4_BASE;
+#endif
+#if defined(LPTIM5_BASE)
+        case 5: return LPTIM5_BASE;
+#endif
+#if defined(LPTIM6_BASE)
+        case 6: return LPTIM6_BASE;
+#endif
+        default: return 0u;
+    }
+}
+constexpr IRQn_Type lptim_irq(uint8_t n) {
+    switch (n) {
+#if defined(LPTIM1_BASE)
+        case 1: return LPTIM1_IRQn;
+#endif
+#if defined(LPTIM2_BASE)
+        case 2: return LPTIM2_IRQn;
+#endif
+#if defined(LPTIM3_BASE)
+        case 3: return LPTIM3_IRQn;
+#endif
+#if defined(LPTIM4_BASE)
+        case 4: return LPTIM4_IRQn;
+#endif
+#if defined(LPTIM5_BASE)
+        case 5: return LPTIM5_IRQn;
+#endif
+#if defined(LPTIM6_BASE)
+        case 6: return LPTIM6_IRQn;
+#endif
+        default: return NonMaskableInt_IRQn;
+    }
+}
+/// LPTIM2 on APB1's high register, the others on APB3 (11.8.30, 11.8.32);
+/// the reset bit is the enable bit's twin in the matching RSTR.
+constexpr UsartBusClock lptim_bus_clock(uint8_t n) {
+    switch (n) {
+#if defined(LPTIM1_BASE)
+        case 1: return {UsartBus::apb3, RCC_APB3ENR_LPTIM1EN};
+#endif
+#if defined(LPTIM2_BASE)
+        case 2: return {UsartBus::apb1h, RCC_APB1HENR_LPTIM2EN};
+#endif
+#if defined(LPTIM3_BASE)
+        case 3: return {UsartBus::apb3, RCC_APB3ENR_LPTIM3EN};
+#endif
+#if defined(LPTIM4_BASE)
+        case 4: return {UsartBus::apb3, RCC_APB3ENR_LPTIM4EN};
+#endif
+#if defined(LPTIM5_BASE)
+        case 5: return {UsartBus::apb3, RCC_APB3ENR_LPTIM5EN};
+#endif
+#if defined(LPTIM6_BASE)
+        case 6: return {UsartBus::apb3, RCC_APB3ENR_LPTIM6EN};
+#endif
+        default: return {};
+    }
+}
+/// LPTIMnSEL's position in RCC_CCIPR2 (11.8.41), three bits wide.
+constexpr uint8_t lptim_clock_select_pos(uint8_t n) {
+    switch (n) {
+#if defined(LPTIM1_BASE)
+        case 1: return RCC_CCIPR2_LPTIM1SEL_Pos;
+#endif
+#if defined(LPTIM2_BASE)
+        case 2: return RCC_CCIPR2_LPTIM2SEL_Pos;
+#endif
+#if defined(LPTIM3_BASE)
+        case 3: return RCC_CCIPR2_LPTIM3SEL_Pos;
+#endif
+#if defined(LPTIM4_BASE)
+        case 4: return RCC_CCIPR2_LPTIM4SEL_Pos;
+#endif
+#if defined(LPTIM5_BASE)
+        case 5: return RCC_CCIPR2_LPTIM5SEL_Pos;
+#endif
+#if defined(LPTIM6_BASE)
+        case 6: return RCC_CCIPR2_LPTIM6SEL_Pos;
+#endif
+        default: return 0u;
+    }
+}
+/// Table 527: two channels (capture and PWM) and the encoder on every
+/// instance but LPTIM4, which has neither (one compare, one output).
+constexpr uint8_t lptim_channels(uint8_t n) { return n == 4u ? uint8_t{0u} : uint8_t{2u}; }
+constexpr bool lptim_has_encoder(uint8_t n) { return n != 4u; }
+/// The EXTI line of each instance's wake (table 157: 38, 39, then 54..57
+/// for LPTIM3..6), a direct line.
+constexpr uint8_t lptim_exti_line(uint8_t n) {
+    return n == 1u ? uint8_t{38u} : n == 2u ? uint8_t{39u}
+         : (n >= 3u && n <= 6u) ? static_cast<uint8_t>(51u + n) : uint8_t{0xFFu};
+}
+
+// ---- CRC (RM0481 19) and RNG (RM0481 36, 37) ------------------------------------------
+
+/// Whether the CRC's CR carries RTYPE_IN/RTYPE_OUT and a two-bit REV_OUT
+/// (19.3: "only present for STM32H543/553xx devices"; the device header
+/// says so by defining the bits - the H5Ex/H5Fx headers define them too).
+#if defined(CRC_CR_RTYPE_IN)
+inline constexpr bool crc_has_reverse_type = true;
+#else
+inline constexpr bool crc_has_reverse_type = false;
+#endif
+
+/// Which RNG chapter describes this part's generator: 36 for the
+/// H523/533, H562/563 and H573 (36's own first line), 37 for the H543/553,
+/// whose header carries 37's health-test status registers (RNG_HTSR0).
+/// Zero where the manual was not read (the H503, the H5Ex/H5Fx): the RNG
+/// is refused there (stm32h5/rng.hpp).
+#if defined(RNG_HTSR0_RPERRX)
+inline constexpr uint8_t rng_chapter = rm0481_class ? 37u : 0u;
+#else
+inline constexpr uint8_t rng_chapter = rm0481_class ? 36u : 0u;
+#endif
+
+/// The vendor's NIST configuration for this class as the device header
+/// carries it (RNG_CR_NIST_VALUE, RNG_HTCR_NIST_VALUE and, where the class
+/// has one, RNG_NSCR_NIST_VALUE; the noise-source register's reset value
+/// 0x0003FFFF otherwise, 36.7.4) - the values RM0481 table 360 sends the
+/// reader to AN4230 for.
+#if defined(RNG_CR_NIST_VALUE)
+inline constexpr uint32_t rng_nist_cr = RNG_CR_NIST_VALUE;
+#else
+inline constexpr uint32_t rng_nist_cr = 0u;
+#endif
+#if defined(RNG_HTCR_NIST_VALUE)
+inline constexpr uint32_t rng_nist_htcr = RNG_HTCR_NIST_VALUE;
+#else
+inline constexpr uint32_t rng_nist_htcr = 0u;
+#endif
+#if defined(RNG_NSCR_NIST_VALUE)
+inline constexpr uint32_t rng_nist_nscr = RNG_NSCR_NIST_VALUE;
+#else
+inline constexpr uint32_t rng_nist_nscr = 0x0003FFFFu;
+#endif
+
+// ---- RTC, TAMP and the backup SRAM (RM0481 51, 52, 6.3.1) -------------------------------
+
+/// How many backup registers TAMP has: read off the header's own
+/// TAMP_TypeDef, from BKP0R to the end of the struct (52.7.19: 32 on every
+/// STM32H5 header).
+constexpr uint8_t tamp_backup_registers() {
+    return static_cast<uint8_t>((sizeof(TAMP_TypeDef) - __builtin_offsetof(TAMP_TypeDef, BKP0R)) /
+                                sizeof(uint32_t));
+}
+
+/// The backup SRAM's size in bytes (BKPSRAM_SIZE: 4 Kbytes on the
+/// H562/H563/H573 and H5Ex/H5Fx headers, 2 Kbytes on the H503, H523/H533 and
+/// H543/H553 ones); zero where the header declares none.
+#if defined(BKPSRAM_SIZE)
+inline constexpr uint32_t bkpsram_bytes = BKPSRAM_SIZE;
+#else
+inline constexpr uint32_t bkpsram_bytes = 0u;
+#endif
+
+/// The internal tampers the header declares, as TAMP_CR1's ITAMPyE mask
+/// (bit 15 + y): ITAMP1..9, 11, 12, 13 and 15 on every STM32H5 header
+/// (52.7.1; table 569 names their sources).
+constexpr uint32_t tamp_internal_tampers() {
+    uint32_t m = 0u;
+#if defined(TAMP_CR1_ITAMP1E)
+    m |= TAMP_CR1_ITAMP1E;
+#endif
+#if defined(TAMP_CR1_ITAMP2E)
+    m |= TAMP_CR1_ITAMP2E;
+#endif
+#if defined(TAMP_CR1_ITAMP3E)
+    m |= TAMP_CR1_ITAMP3E;
+#endif
+#if defined(TAMP_CR1_ITAMP4E)
+    m |= TAMP_CR1_ITAMP4E;
+#endif
+#if defined(TAMP_CR1_ITAMP5E)
+    m |= TAMP_CR1_ITAMP5E;
+#endif
+#if defined(TAMP_CR1_ITAMP6E)
+    m |= TAMP_CR1_ITAMP6E;
+#endif
+#if defined(TAMP_CR1_ITAMP7E)
+    m |= TAMP_CR1_ITAMP7E;
+#endif
+#if defined(TAMP_CR1_ITAMP8E)
+    m |= TAMP_CR1_ITAMP8E;
+#endif
+#if defined(TAMP_CR1_ITAMP9E)
+    m |= TAMP_CR1_ITAMP9E;
+#endif
+#if defined(TAMP_CR1_ITAMP10E)
+    m |= TAMP_CR1_ITAMP10E;
+#endif
+#if defined(TAMP_CR1_ITAMP11E)
+    m |= TAMP_CR1_ITAMP11E;
+#endif
+#if defined(TAMP_CR1_ITAMP12E)
+    m |= TAMP_CR1_ITAMP12E;
+#endif
+#if defined(TAMP_CR1_ITAMP13E)
+    m |= TAMP_CR1_ITAMP13E;
+#endif
+#if defined(TAMP_CR1_ITAMP14E)
+    m |= TAMP_CR1_ITAMP14E;
+#endif
+#if defined(TAMP_CR1_ITAMP15E)
+    m |= TAMP_CR1_ITAMP15E;
+#endif
+#if defined(TAMP_CR1_ITAMP16E)
+    m |= TAMP_CR1_ITAMP16E;
+#endif
+    return m;
+}
+
+/// RTC_OR.OUT2_RMP, the bit that puts RTC_OUT2 on PB2 rather than PI8
+/// (51.6.24); zero where the header declares none (the H503's, whose RTC_OR
+/// has no field).
+#if defined(RTC_OR_OUT2_RMP)
+inline constexpr uint32_t rtc_out2_remap_bit = RTC_OR_OUT2_RMP;
+#else
+inline constexpr uint32_t rtc_out2_remap_bit = 0u;
+#endif
 
 } // namespace brio

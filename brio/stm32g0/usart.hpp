@@ -40,7 +40,7 @@
  *   extern "C" void USART2_LPUART2_IRQHandler() {
  *       if (Serial::isr()) { brio::post<SerialLines>(brio::RxActivity{}); }
  *   }
- *   Serial::init(clock, 115200);   // after the clock task, before interrupts
+ *   if (!Serial::init(clock, 115200)) { for (;;) {} }   // after the clock task, before interrupts
  *
  * Who calls what, from which context, what waits and what masks is the
  * IP's (st_usart/usart.hpp's opening comment): init() and release() from
@@ -356,14 +356,16 @@ struct Stm32g0Usart {
         }
     }
 
-    /// RCC_CCIPR's USARTnSEL / LPUARTnSEL field, written and read.
+    /// RCC_CCIPR's USARTnSEL / LPUARTnSEL field, written and read; every
+    /// code of the four is offered, so the write always answers true.
     template <StUsartKind k, uint8_t n>
-    [[gnu::always_inline]] static void select_kernel_clock(UsartClock c) {
+    [[gnu::always_inline]] static bool select_kernel_clock(UsartClock c) {
         if constexpr (k == StUsartKind::usart) {
             Rcc::kernel_clock(usart_clock_select_pos(n), static_cast<uint8_t>(c));
         } else {
             Rcc::kernel_clock(lpuart_clock_select_pos(n), static_cast<uint8_t>(c));
         }
+        return true;
     }
     template <StUsartKind k, uint8_t n>
     [[gnu::always_inline]] static UsartClock kernel_clock() {

@@ -37,7 +37,7 @@ constexpr Serial serial;
 
 extern "C" void USART2_LPUART2_IRQHandler() { (void)Serial::isr(); }
 
-Serial::init(clock, 115200);                      // after SysClock::init()
+if (!Serial::init(clock, 115200)) { for (;;) {} }  // after SysClock::init(); false: the rate is out of reach
 brio::print(serial, "hello", brio::crlf);
 ```
 
@@ -221,7 +221,7 @@ extern "C" void USART2_LPUART2_IRQHandler() {     // the SHARED line's name
     if (Serial::isr()) { brio::post<SerialLines>(brio::RxActivity{}); }
 }
 
-Serial::init(clock, 115200);                      // after SysClock::init()
+if (!Serial::init(clock, 115200)) { for (;;) {} }  // after SysClock::init(); false: the rate is out of reach
 brio::print(serial, "hello", brio::crlf);
 ```
 

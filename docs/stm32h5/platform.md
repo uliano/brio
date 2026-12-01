@@ -11,8 +11,12 @@ the next interrupt without losing one that arrives at the wrong moment,
 a source of time, a breakpoint for a panic, and a record a panic leaves
 for the next boot. `Stm32h5Platform<TB>` is this family's answer, and
 `TB` is its timebase: the SysTick `Ticker`, a 1000 Hz interrupt from the
-core's own timer. The Cortex-M33 has BASEPRI and sixteen priority
-levels, and the platform uses neither: every interrupt line stays at one
+core's own timer, by default; or `LptimTicker`, kernel time on LPTIM1 and
+the LSE crystal with no periodic interrupt at all, which turns on the
+kernel's `idle_until()` ([lptim.md](lptim.md), "The tickless
+timebase"). The Cortex-M33 has BASEPRI, and ST builds it with four
+priority bits, sixteen levels (the device header's `__NVIC_PRIO_BITS`);
+the platform uses neither: every interrupt line stays at one
 priority, so no handler runs inside another, which is what the kernel is
 written against ([design/kernel.md, "The model in one page"](../design/kernel.md#1-the-model-in-one-page)).
 
@@ -47,8 +51,10 @@ board's clock task and `clock` its tag, which the drivers take to read
 the rate; the `extern "C"` function is the SysTick handler under the
 name ST's startup gives the vector, its body the ticker's; `main()`
 brings the clock up, programs SysTick from the clock's rate, enables
-interrupts and hands the core to the kernel. `Tenuto` takes the platform
-first and the program's active objects after it, from the highest
+interrupts and hands the core to the kernel. `Tenuto` is brio's
+cooperative kernel (`kernel/tenuto.hpp`: every active object's handler
+runs to completion before the next starts, in priority order); it takes
+the platform first and the program's active objects after it, from the highest
 priority to the lowest (an active object is a component of a brio
 program with its own event queue, served one event at a time by the
 kernel, [../learn/introduction.md](../learn/introduction.md)); `run()`
@@ -69,10 +75,12 @@ between events and the tick is what brings it back.
 PM0264 Rev 8 (the Cortex-M33 as ST integrates it: 2.4.2 the exception
 types, 2.7 the sleep modes and 2.7.2.1 the wake from WFI under PRIMASK,
 4.2 the NVIC, 4.3.1 the coprocessor access, 4.4 SysTick, 4.5.9 to
-4.5.19 the MPU, 4.6 the FPU); RM0481 Rev 6 2.3 and 6.3 (the SRAMs), 7.11.24
-(the option bits that decide whether a reset clears them), 10.8.4 (Sleep
-mode), 66.6 (the DWT); ES0565 Rev 9 2.2.14 (SRAM2 erased by a
-backup-domain reset). Drivers: `stm32h5/platform.hpp`
+4.5.19 the MPU, 4.6 the FPU); RM0481 Rev 6 2.1 (the buses: 2.1.1 the
+fast C-bus, 2.1.3 the S-bus), 2.3.3 and 6.3 (the SRAMs and their two
+aliases), 7.11.23 and 7.11.24 (the option bits that decide whether a
+reset clears them, as read and as programmed), 10.8.4 (Sleep mode),
+66.6 (the DWT); ES0565 Rev 9 2.2.14 (SRAM2 erased by a backup-domain
+reset) and 2.2.4 (the cache's refill from SRAM after a bus error). Drivers: `stm32h5/platform.hpp`
 (`Stm32h5Platform<TB>`), `stm32h5/nvic.hpp`, `stm32h5/ticker.hpp`,
 `stm32h5/delay.hpp`, `stm32h5/dwt.hpp` - each the device header and the
 `cortexm/` core stratum's file ([../cortexm/README.md](../cortexm/README.md))
@@ -125,21 +133,32 @@ a millisecond or more (a time event's job).
 **The DWT's cycle counter** (RM0481 66.6) counts HCLK, 4 ns a count at
 250 MHz; the suite times everything with it.
 
-**The panic record** lives in `.noinit`, which the crt neither loads nor
+**The panic record** - the breadcrumb a `panic()` leaves for the next
+boot to read - lives in `.noinit`, which the crt neither loads nor
 zeroes, and which the linker scripts place first in RAM: at the bottom
-of SRAM1, the one SRAM with no ECC and that neither a tamper event nor a
-backup-domain reset clears (SRAM2 is, ES0565 2.2.14). Whether a system
-reset clears SRAM1 is the option bit SRAM1_3_RST (RM0481 7.11.24); both
-bench chips read 1 (not cleared, FLASH_OPTSR2 0xC300017C), and on a part
-provisioned otherwise the record does not survive a reset.
+of SRAM1. Three facts choose SRAM1: it has no ECC at all (RM0481 2.3.3:
+SRAM2 has ECC and SRAM3 optional ECC), a tamper event erases SRAM2 and
+not SRAM1 (table 43), and on these parts a backup-domain reset erases
+SRAM2 as well (ES0565 2.2.14). Whether a system reset clears SRAM1 is
+the option bit SRAM1_3_RST (programmed through RM0481 7.11.24, read back
+in 7.11.23 as SRAM13_RST); both bench chips read 1 (not cleared,
+FLASH_OPTSR2_CUR 0xC300017C), and on a part provisioned otherwise the
+record does not survive a reset - nothing checks the bit ("Not covered
+yet").
 
 **Code in SRAM.** The linker scripts carry `.fast_text` (code a driver
 may place in SRAM for speed, `util/placement.hpp`'s `InRam`) and
 `.ram_text` (code that must run there: the clock's voltage-scale switch)
-in `.data`, so the platform says `places_fast_text`. On this family the
-case for placing a hot path in SRAM is weak: the SRAMs sit on the system
-bus, not the code bus, and the instruction cache already serves a loop
-from flash at zero wait states ([clock.md](clock.md)).
+in `.data`, so the platform says `places_fast_text`. The SRAMs answer at
+two addresses (RM0481 2.3.3): at 0x2000_0000 over the core's system bus
+(2.1.3), and at 0x0A00_0000 over the fast C-bus (2.1.1), the code bus
+the instruction cache sits on. The image links all of RAM, `.data` and
+with it the code in SRAM, at 0x2000_0000, which the cache does not see
+(it caches the code region below 0x2000_0000 alone, 8.4.6): code in
+SRAM runs uncached over the system bus. So the case for `InRam` on this
+family is weak - the cache already serves a loop from flash at zero wait
+states ([clock.md](clock.md)) - and the C-bus alias, which would let the
+cache serve code in SRAM, is declined (below).
 
 The silicon's offer, each item used or declined:
 
@@ -148,24 +167,26 @@ The silicon's offer, each item used or declined:
 | PRIMASK | used | the critical section |
 | BASEPRI and the sixteen priority levels | declined | the kernel promise: no handler runs inside another |
 | WFI, Sleep | used | the idle hook |
-| WFE, SLEEPONEXIT, the deeper modes | declined | Stop and Standby are the power chapter's (the next phase); the idle hook arms nothing |
+| WFE, SLEEPONEXIT, the deeper modes | declined | Stop and Standby belong to a power chapter the stratum has not got; the idle hook arms nothing |
 | SysTick on HCLK | used | the kernel timebase |
 | SysTick on its external clock (LSE) | used by the suite only | the clock letter's ruler |
-| a timebase that counts through Stop (an LPTIM) | not yet | the LPTIM chapter is the next phase; no `idle_until()` without it |
+| a timebase that counts through Stop (an LPTIM) | used when chosen | `Stm32h5Platform<LptimTicker<>>`: `idle_until()` places each deadline in the LPTIM's compare; verified in Sleep, no Stop site exists yet ([lptim.md](lptim.md)) |
 | the DWT cycle counter | used | the suite's ruler |
 | the MPU | used for one region | the instruction cache's requirement ([clock.md](clock.md)); the rest of the map is the architecture's default |
+| the SRAMs at their C-bus alias, 0x0A00_0000, cached | declined | `.data` (with `.fast_text` and `.ram_text` in it) is linked at the system-bus address; running code from the alias needs a second link address for those sections, and buys a hot path nothing over the cached flash it already runs from at zero wait states (68 cycles for the 64-add loop, [clock.md](clock.md)); the voltage-scale switch, the one code that must run in SRAM, runs once per rate change with interrupts masked, where its speed does not matter. ES0565 2.2.4 (the cache's refill from SRAM after a bus error) would apply there, and it is the first option to measure for a hot path that misses the cache |
 | the SAU, the Secure state, TrustZone | declined | TrustZone is disabled on these parts and no brio program needs it |
 | PendSV and SVC for a preemptive kernel | not yet | Tenuto only; the Rubato platform type is a stated gap |
 
 ## Types and verbs
 
 - `Stm32h5Platform<TB = Ticker>` - `CriticalSection` (= `InterruptGuard`),
-  `Timebase`, `idle()`, `interrupts_enabled()`, `in_handler()`,
+  `Timebase`, `idle()`, `idle_until(deadline)` (only on a `Tickless`
+  timebase, the concept beside the platform), `interrupts_enabled()`, `in_handler()`,
   `break_here()`, `now()`, `ticks_per_second`, `atomic_width` (4),
   `places_fast_text` (true), `panic_record()`.
 - `Ticker` (= `BasicTicker<1000>`, cortexm/ticker.hpp) - `init(clock)`,
   `tick()`, `ticks()`, `millis()`, `secs()`, `now(TimeStamp&)`,
-  `cycles()`, `advance(n)`, `rebase(hz)`.
+  `cycles()`, `advance(n)`, `pause()`, `resume()`, `rebase(hz)`.
 - `delay_us(clock, us)`, `delay_rate(hz)` (cortexm/delay.hpp).
 - `CycleCounter` - `init()`, `now()` (cortexm/dwt.hpp).
 - `InterruptGuard`, `enable_interrupts()`, `disable_interrupts()`,
@@ -173,8 +194,10 @@ The silicon's offer, each item used or declined:
 
 ## How to use it
 
-The block above is the whole of it. A short wait inside a handler is
-`delay_us()`, whose answer says whether it waited:
+The block above is the whole of it. A short wait inside an active
+object's handler or a driver's setup (never an interrupt handler's
+business: it spins) is `delay_us()`, whose answer says whether it
+waited:
 
 ```cpp
 if (!brio::delay_us(clock, 20)) {
@@ -186,9 +209,12 @@ if (!brio::delay_us(clock, 20)) {
 
 ## Bench findings
 
-`test_stm32h5_platform`, letters a, b, c, d, g, m and t, on both boards
-(the STM32H562RGT6 and the STM32H562VGT6, revision X), PLL1 at 250 MHz
-with the instruction cache on, the whole suite run fifteen times on each board, every run green:
+`test_stm32h5_platform`, letters a, b, c, d, g, m and t (a suite is a
+test program driven over the console, each of its tests named by a
+letter, [README.md](README.md), "Build"), on both boards (the
+STM32H562RGT6 and the STM32H562VGT6, revision X), PLL1 at 250 MHz with
+the instruction cache on, the whole suite run fifteen times on each
+board, every run green:
 
 - **The identity** (letter a): DEV_ID 0x484, REV_ID 0x1007, 1024 KB
   in the flash size register, the package code equal to the build's (0
@@ -216,8 +242,10 @@ with the instruction cache on, the whole suite run fifteen times on each board, 
   the tick's handler included.
 - **The breadcrumb** (letter g) sits at 0x20000000, the bottom of SRAM1,
   and is taken once.
-- **The runtime's seven functions** (letter t) pass rt/selftest.hpp's
-  cases against the symbols the image links.
+- **The runtime's six testable functions** (letter t) - `memcpy`,
+  `memmove`, `memset`, `memcmp`, `strlen` and `memchr`, `abort` being
+  the seventh - pass rt/selftest.hpp's cases against the symbols the
+  image links.
 
 ## Not covered yet
 
@@ -226,9 +254,31 @@ Driver gaps:
 - **The preemptive kernel's platform** (Rubato, `kernel/rubato.hpp`):
   Tenuto only on this family; the Rubato platform type, PendSV and SVC
   over `cortexm/schedule.hpp`, is born with its first program.
-- **A timebase that counts through Stop**, and with it the kernel's
-  `idle_until()`: the LPTIM and the power modes are the stratum's next
-  phase.
-- **The reset cause, the software reset and the fault record** (a
-  `reset.hpp`, RCC_RSR, the configurable fault vectors): the watchdogs'
-  chapter, the next phase.
+- **A Stop under the tickless timebase**: `LptimTicker` and
+  `idle_until()` exist and run in Sleep ([lptim.md](lptim.md)); the Stop
+  site that would make the wait a Stop is the power modes' chapter.
+- **The reset cause, the software reset and the fault record** (RCC_RSR,
+  the configurable fault vectors): not in this page's headers; they
+  belong with the watchdogs, whose chapter brings them.
+- **A part provisioned otherwise than the bench chips**: nothing reads
+  the option bytes at boot, so a part with TrustZone enabled (TZEN not
+  0xC3, the core booting Secure) or with SRAM1_3_RST at 0 (the panic
+  record erased by every system reset) is not refused, and what an image
+  does there has not been seen; a check of FLASH_OPTSR2_CUR (which
+  holds both, RM0481 7.11.23) at boot, turned into a panic, would make
+  each a refusal.
+
+Implemented but not bench-verified:
+
+- **`Ticker::pause()`, `resume()` and `rebase(hz)`**: compiled, run by no
+  letter; a letter that pauses the tick across a measured span, and one
+  that rebases it under a second clock, would measure them.
+- **A driver's hot path in SRAM** (`InRam`, `.fast_text`): the section is
+  linked and the voltage-scale switch runs from `.ram_text` (letter m),
+  but no `.fast_text` path is placed or timed; letter s's transmit
+  interrupt timed under `InRam` would measure what the uncached system
+  bus costs against the cached flash.
+- **A `panic()` with no debugger attached**: its BKPT is to end in the
+  crt's HardFault spin once the upload has cleared DHCSR, and no letter
+  provokes a panic to watch it; a letter that panics on request, read
+  over the debug port after, would measure it.

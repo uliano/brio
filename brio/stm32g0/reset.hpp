@@ -106,7 +106,10 @@
  *    before it configures; configure() on a stopped watchdog is bounded
  *    and answers false rather than hanging.
  *
- * 5. The WWDG is the opposite peripheral in every way. It counts PCLK
+ * 5. The WWDG is the opposite peripheral in every way - and ST's own
+ *    block, the STM32H5's too, so its driver is written once in the IP
+ *    stratum (brio/st_wwdg/wwdg.hpp, docs/st_wwdg/README.md) and this
+ *    file supplies the G0's traits and the name `Wwdg`. It counts PCLK
  *    through a fixed /4096 and a programmable /2^WDGTB, it has a bus
  *    clock enable that is clear at reset (a peripheral with no clock
  *    does not answer register reads), and its activation bit WDGA is
@@ -158,6 +161,7 @@
 
 #include "kernel/panic.hpp"
 #include "kernel/platform.hpp"
+#include "st_wwdg/wwdg.hpp"
 #include "stm32g0/clock.hpp"
 
 namespace brio {
@@ -548,223 +552,34 @@ struct Iwdg {
 };
 
 // =============================================================================
-// WWDG (RM0444 ch. 29)
+// WWDG (RM0444 ch. 29): ST's block, written once in brio/st_wwdg/wwdg.hpp
 // =============================================================================
 
-/// WWDG_CFR.WDGTB: a second divider after the fixed PCLK/4096.
-enum class WwdgPrescaler : uint8_t {
-    div1 = 0,
-    div2 = 1,
-    div4 = 2,
-    div8 = 3,
-    div16 = 4,
-    div32 = 5,
-    div64 = 6,
-    div128 = 7,
-};
-
-/// PCLK cycles per decrement of the 7-bit counter: 4096 x 2^WDGTB.
-constexpr uint32_t wwdg_step_cycles(WwdgPrescaler p) {
-    return 4096UL << static_cast<uint8_t>(p);
-}
-
 /**
- * Microseconds from a counter value `t` down to the reset, at `pclk_hz`
- * - 29.3.4's formula with T[5:0] + 1 spelled as t - 0x3F, which is what
- * it means for the T6-set values (0x40..0x7F) the register may hold.
- *
- * Kept in 32 bits and it need not cost anything: the whole cycle count
- * is formed first and divided by the megahertz last, and the widest it
- * can be is 4096 x 128 x 64 = 33554432 cycles, which fits. A 64-bit
- * intermediate would be a libcall on this core; the only inexactness
- * left is the truncation of the final divide (RM0444 29.3.4's own
- * worked example, 48 MHz at WDGTB 3, comes out 43690 us against its
- * printed 43.69 ms), and a rate that is not a whole number of megahertz
- * is refused with a zero rather than answered wrongly.
+ * What the STM32G0 owes the IP stratum's watchdog (st_wwdg/wwdg.hpp,
+ * docs/st_wwdg/README.md): the register block, the bus clock gate
+ * RCC_APBENR1.WWDGEN (clear at reset, 5.2.17: a peripheral without its
+ * clock does not answer register reads), the interrupt line - NOT shared
+ * on this family, position 0 of the vector table is the WWDG's alone
+ * (RM0444 table 61) - and DBG_APB_FZ1.DBG_WWDG_STOP (29.3.5), which
+ * answers a store only with RCC_APBENR1.DBGEN set and survives a system
+ * reset (40.10.3), as the IWDG's twin bit above says.
  */
-constexpr uint32_t wwdg_timeout_us(uint32_t pclk_hz, WwdgPrescaler p, uint8_t t) {
-    const uint32_t mhz = pclk_hz / 1'000'000UL;
-    if (mhz == 0u || t <= 0x3Fu) {
-        return 0;
+struct Stm32g0Wwdg {
+    Stm32g0Wwdg() = delete;
+
+    using Regs = WWDG_TypeDef;
+    using Irq = IRQn_Type;
+
+    [[gnu::always_inline]] static WWDG_TypeDef& regs() {
+        return *reinterpret_cast<WWDG_TypeDef*>(WWDG_BASE);
     }
-    return wwdg_step_cycles(p) * (static_cast<uint32_t>(t) - 0x3FUL) / mhz;
-}
+    static constexpr IRQn_Type irq() { return WWDG_IRQn; }
 
-/// A whole WWDG setting: the CFR fields. The counter itself is not here
-/// - it is written by start() and refresh(), which is the register the
-/// application touches at run time.
-struct WwdgConfig {
-    WwdgPrescaler prescaler = WwdgPrescaler::div1;
-    /// WWDG_CFR.W: the high limit of the refresh window. 0x7F (the
-    /// reset value) means "refresh whenever you like".
-    uint8_t window = 0x7Fu;
-    /// WWDG_CFR.EWI: interrupt when the counter reaches 0x40, one step
-    /// before the reset. One-way like WDGA - "cleared by hardware after
-    /// a reset" (29.5.2).
-    bool early_wakeup = false;
-};
-
-/// Seven-bit field, and a window below 0x40 can never be served: a
-/// refresh is legal only while the counter is at or below W AND above
-/// 0x3F (29.3.3), so W < 0x40 leaves no legal instant at all.
-/// Wwdg::force_reset() is how a caller asks for a reset deliberately.
-constexpr bool wwdg_config_valid(const WwdgConfig& c) {
-    return c.window <= 0x7Fu && c.window >= 0x40u;
-}
-
-/**
- * The system window watchdog: a 7-bit down-counter on PCLK, an
- * activation bit that only a reset clears, and an interrupt one step
- * before the end.
- *
- * What makes it measurable without risk: the counter free-runs whether
- * or not WDGA is set, and EWIF is raised at 0x40 whether or not the
- * interrupt is enabled (fact 5). So configure(), refresh(), counter()
- * and the flag are all usable on a DISARMED block - the whole timing
- * path, with no reset anywhere - and start() is the separate, one-way
- * verb that puts the reset behind it.
- */
-struct Wwdg {
-    Wwdg() = delete;
-
-    /// RCC_APBENR1.WWDGEN, and it is clear at reset: until this is on,
-    /// the registers below read as nothing (5.2.17). The hardware
-    /// option WWDG_SW = 0 sets the same bit in hardware, which is how a
-    /// hardware watchdog runs before any software has said anything.
     /// A read-modify-write of a register the clock task shares: setup's.
     static void bus_clock(bool on) { Rcc::apb1_clock(RCC_APBENR1_WWDGEN, on); }
     static bool bus_clock() { return (RCC->APBENR1 & RCC_APBENR1_WWDGEN) != 0u; }
 
-    /// The early-wakeup interrupt's line. It is NOT shared on this
-    /// family: position 0 of the vector table is the WWDG's alone
-    /// (RM0444 table 61).
-    static constexpr IRQn_Type irq() { return WWDG_IRQn; }
-
-    // ---- state -------------------------------------------------------------
-
-    static uint32_t cr() { return WWDG->CR; }
-    static uint32_t cfr() { return WWDG->CFR; }
-
-    /// WDGA. Set by software, cleared only by a reset (29.5.1).
-    static bool enabled() { return (WWDG->CR & WWDG_CR_WDGA) != 0u; }
-    /// T[6:0] as it stands - a live read of a free-running counter.
-    static uint8_t counter() {
-        return static_cast<uint8_t>(WWDG->CR & WWDG_CR_T_Msk);
-    }
-    static WwdgPrescaler prescaler() {
-        return static_cast<WwdgPrescaler>((WWDG->CFR & WWDG_CFR_WDGTB_Msk) >>
-                                          WWDG_CFR_WDGTB_Pos);
-    }
-    static uint8_t window() {
-        return static_cast<uint8_t>((WWDG->CFR & WWDG_CFR_W_Msk) >> WWDG_CFR_W_Pos);
-    }
-    static bool early_wakeup_enabled() { return (WWDG->CFR & WWDG_CFR_EWI) != 0u; }
-
-    // ---- configuration -----------------------------------------------------
-
-    /**
-     * Write CFR: prescaler, window, and the early-wakeup enable.
-     *
-     * Legal at any time, a single store that waits for nothing - CFR is
-     * not enable-protected and this chapter has no synchronization at
-     * all, both registers being on PCLK. EWI
-     * is a set-only bit, so a configuration that clears it does not
-     * disarm an interrupt already enabled; that is 29.5.2's silicon and
-     * not this driver's choice, and it is why `early_wakeup` reads back
-     * as a promise only in the direction that can be kept.
-     */
-    static bool configure(const WwdgConfig& cfg) {
-        if (!wwdg_config_valid(cfg)) {
-            return false;
-        }
-        WWDG->CFR = (static_cast<uint32_t>(cfg.prescaler) << WWDG_CFR_WDGTB_Pos) |
-                    (static_cast<uint32_t>(cfg.window) << WWDG_CFR_W_Pos) |
-                    (cfg.early_wakeup ? WWDG_CFR_EWI : 0u);
-        return true;
-    }
-
-    /// Compile-time twin.
-    template <WwdgConfig cfg>
-    static bool configure() {
-        static_assert(wwdg_config_valid(cfg),
-                      "WwdgConfig: W is a seven-bit field, and a window below 0x40 "
-                      "can never be served - a refresh is legal only while the "
-                      "counter is at or below W and above 0x3F (RM0444 29.3.3). "
-                      "Wwdg::force_reset() is how to ask for a reset deliberately");
-        return configure(cfg);
-    }
-
-    /**
-     * Reload the counter. T6 is forced set, which is 29.3.3's Warning
-     * ("always write 1 in the T6 bit to avoid generating an immediate
-     * reset") made structural: a value below 0x40 cannot be reached
-     * through this verb.
-     *
-     * WDGA is a set-only bit, so this write cannot disarm a running
-     * watchdog and does not need to read CR first: one store, from any
-     * context.
-     *
-     * A refresh made while the counter is above the window is a reset,
-     * which is the whole point of the peripheral: the caller times it.
-     */
-    [[gnu::always_inline]] static void refresh(uint8_t counter_value = 0x7Fu) {
-        WWDG->CR = static_cast<uint32_t>(counter_value) | WWDG_CR_T_6;
-    }
-
-    /**
-     * Start the watchdog with the counter at `counter_value`. One way:
-     * 29.3.2, "it cannot be disabled again, except by a reset". One
-     * store; the refresh that must follow is the caller's, inside the
-     * window it configured.
-     */
-    static void start(uint8_t counter_value = 0x7Fu) {
-        WWDG->CR = WWDG_CR_WDGA | static_cast<uint32_t>(counter_value) | WWDG_CR_T_6;
-    }
-
-    /**
-     * Reset the device now, by activating the watchdog with T6 CLEAR -
-     * 29.3.3's own note ("the T6 bit can be used to generate a software
-     * reset"). Distinct from Reset::software() in what the next boot is
-     * told: this one raises WWDGRSTF, so two intentions can cross a
-     * reset with no surviving RAM at all.
-     *
-     * Not [[noreturn]]: whether the CPU retires another instruction
-     * first is the silicon's business, not this driver's promise.
-     */
-    static void force_reset() { WWDG->CR = WWDG_CR_WDGA; }
-
-    // ---- the early-wakeup interrupt ----------------------------------------
-
-    /// EWIF. Raised at 0x40 whether or not the interrupt is enabled
-    /// (29.5.3), which is what lets a disarmed block be timed.
-    static bool flag() { return (WWDG->SR & WWDG_SR_EWIF) != 0u; }
-
-    /// rc_w0: the flag is cleared by writing ZERO to it, and writing
-    /// one has no effect - the opposite discipline to every
-    /// write-one-to-clear register in the other two strata.
-    static void clear_flag() { WWDG->SR = 0u; }
-
-    /// The ISR body: the app binds WWDG_IRQHandler and calls this.
-    /// Returns true when the early warning was what fired, so a handler
-    /// can tell that from a shared line (this line is not shared here,
-    /// but the shape is the stratum's).
-    ///
-    /// It does not refresh. Whether the warning is a "recover and carry
-    /// on" or a "log and let it reset" is 29.4's own alternative, and
-    /// therefore the application's policy.
-    [[gnu::always_inline]] static bool isr() {
-        if (!flag()) {
-            return false;
-        }
-        clear_flag();
-        return true;
-    }
-
-    // ---- debug -------------------------------------------------------------
-
-    /// DBG_APB_FZ1.DBG_WWDG_STOP (29.3.5), the IWDG's twin bit - and
-    /// with the same two conditions on it: RCC_APBENR1.DBGEN must be
-    /// on, and 40.10.3's register survives a system reset.
     static bool debug_freeze() {
         return (DBG->APBFZ1 & DBG_APB_FZ1_DBG_WWDG_STOP) != 0u;
     }
@@ -773,6 +588,11 @@ struct Wwdg {
                          : (DBG->APBFZ1 & ~DBG_APB_FZ1_DBG_WWDG_STOP);
     }
 };
+
+/// The STM32G0's window watchdog: the IP's resource over the G0's facts.
+/// WwdgConfig, WwdgPrescaler, wwdg_config_valid(), wwdg_step_cycles() and
+/// wwdg_timeout_us() are the IP's vocabulary, under the same names.
+using Wwdg = StWwdg<Stm32g0Wwdg>;
 
 // =============================================================================
 // Faults, and the breadcrumb across a reset

@@ -67,13 +67,18 @@ a port initialized while the chip still runs at its 32 MHz reset rate
 speaks at an eighth of the rate asked; the pads' alternate-function
 numbers; the vector bound to `isr()`. `print()` waits while the
 transmit ring is full, so a program that prints into a port whose
-`init()` failed never returns - the example checks.
+`init()` failed hangs once the 256-byte transmit ring has filled - the
+example checks. A port moved off the default kernel clock adds one
+condition: its oscillator must run, which for the CSI and the LSE is the
+program's business (below).
 
 ## Documents of record
 
 RM0481 Rev 6 ch. 56 (USART/UART: 56.4 the instance implementation,
 tables 624 and 625) and ch. 57 (LPUART), 11.8.29 to 11.8.32 (the clock
-gates), 11.8.40 to 11.8.42 (the kernel-clock selectors); DS14258 Rev 6
+gates), 11.8.40 to 11.8.42 (the kernel-clock selectors), 11.8.1 (HSIDIV,
+which divides the HSI's kernel clock too), 11.4.3 and 11.4.9 (the CSI,
+and which oscillators run in Stop); DS14258 Rev 6
 tables 15 and 16 (the alternate functions); ES0565 Rev 9 2.16.1 to
 2.16.5 and 2.17.1 to 2.17.2 (below). The section-by-section comparison
 with the STM32G0's chapters that the factoring rests on is
@@ -105,10 +110,24 @@ with the same six codes (11.8.40 to 11.8.42): the instance's bus clock
 reset value and this task's default), PLL2's and PLL3's Q outputs, the
 HSI's and the CSI's kernel clocks and the LSE. Under the clock task
 every bus runs at HCLK, so the default kernel clock is the system's rate
-and follows a rate change; the HSI's kernel clock is the HSI after its
-divider (32 MHz for every clock but an `hsi` one), the CSI 4 MHz, the
-LSE 32768 Hz. **PLL2 and PLL3 are refused** (`Uart` and `LpUart` do not
-compile with them): the clock task does not run them.
+and follows a rate change. **The HSI's kernel clock is the HSI after its
+divider** (RM0481 11.8.1), and the clock task sets that divider: the
+system's own rate under an `hsi` clock (8, 16, 32 or 64 MHz), 32 MHz
+under every other. Its rate is therefore the clock type's, and the task
+asks the type for it: `init(clock, baud)` and the clock-tag forms
+`set_baud(clock, baud)`, `can_baud(clock, baud)` and `actual_baud(clock)`
+compute the divisor from it, while the forms that take a rate alone
+(`set_baud(hz, baud)` and its two siblings) do not compile for a port on
+the HSI. The CSI's kernel clock is 4 MHz and the LSE 32768 Hz under
+every clock, but neither oscillator is the task's: the clock task
+switches the CSI off unless it is the system's root, and starts the LSE
+never (`Rcc::lse_enable()` does), so a port on either needs the program
+to keep it running. **PLL2 and PLL3 are refused**: the clock task does
+not run them, so `Uart`, `Rs485` and `LpUart` do not compile with them,
+a task spelled over the IP's `UartTask` directly fails to compile at its
+`init()`, and the resource's `kernel_clock()` verb answers false and
+writes nothing. The polled personalities (`SyncHost`, `IrdaLink`,
+`Smartcard`) always run on the bus clock, and `AutoBaud` selects none.
 
 **The clock gates**: USART1 on APB2, LPUART1 on APB3, UART9 and UART12
 on APB1's high register (RCC_APB1HENR), the other nine on its low one.
@@ -121,17 +140,20 @@ and their clears - are used as the IP's page says):
 |---|---|---|
 | the FIFOs and their thresholds | used | the task refills the transmit FIFO from its threshold and drains the receive one with the time-out; measured below |
 | the bus clock as kernel clock | used, the default | it follows the clock task's rate |
-| the HSI, CSI and LSE kernel clocks | offered (`UartOptions::kernel_clock`) | fixed rates for a port that must not move with the system clock; the LSE for a low-power LPUART link |
-| PLL2 and PLL3 kernel clocks | refused | the clock task does not run them |
-| the DMA requests (GPDMA) | declined for now | the GPDMA chapter is this stratum's next phase; every engine slot is `NoDmaEngine` |
-| the wake from Stop | declined for now | the EXTI lines (25 to 37, RM0481 table 157) and the power modes are the next phase; no instance states its wake line |
+| the HSI, CSI and LSE kernel clocks | offered (`UartOptions::kernel_clock`) | a port whose rate does not follow a change between two clocks: the CSI and the LSE never move, the HSI stays at 32 MHz under every clock but an `hsi` one; the LSE for a low-power LPUART link |
+| PLL2 and PLL3 kernel clocks | refused, by every task and by the resource | the clock task does not run them |
+| the DMA requests (GPDMA) | declined | the GPDMA has no driver in this stratum; every engine slot is `NoDmaEngine` |
+| the wake from Stop | declined | it needs a Stop to wake from, and the stratum has no Stop site; the EXTI's wake lines for the instances (25 to 37, RM0481 table 157) are stated by no instance until then |
 | the autonomous mode | absent | the STM32H562's USART has no AUTOCR |
 | the identification registers (HWCFGR1/2, VERR, IPIDR, SIDR) | not read | they describe the block's synthesis, which the traits state from the manual |
 
 ES0565, each with what it means here: 2.16.1 (revisions Z, X and W) - a
-glitch inside a stop bit may corrupt a received byte, with no
-workaround; the noise flag is what such a line shows, and the task
-counts it. 2.16.2 and 2.17.1 - a USART or LPUART does not raise its DMA
+glitch to zero shorter than half a bit inside the second half of a stop
+bit may corrupt the received byte; the workaround is a noiseless line or
+a filter, the board's business, and the erratum does not say which
+flag, if any, the corrupted byte carries (on the STM32G0, whose sheet
+has the same item, it carried none, [../stm32g0/usart.md](../stm32g0/usart.md)).
+2.16.2 and 2.17.1 - a USART or LPUART does not raise its DMA
 requests after DMAT is cleared and set again; no engine runs here yet,
 and the IP sets DMAT once. 2.16.4 - clearing ABREN may corrupt a byte
 being received: `AutoBaud`'s off verb refuses while the instance is
@@ -149,7 +171,8 @@ The verbs are the IP's ([../st_usart/README.md](../st_usart/README.md),
 - `UartPins{tx, rx}` (two `PinSel`s), `uart_pins_valid`,
   `uart_pins_valid_single`.
 - `UsartClock::pclk | pll2_q | pll3_q | hsi | csi | lse` (the selector
-  codes), `usart_kernel_clock_hz<Clock>(code)`.
+  codes), `usart_kernel_clock_offered(code)` (false for PLL2's and
+  PLL3's), `usart_kernel_clock_hz<Clock>(code)`.
 - `Stm32h5Usart`, the traits type: the instances, their lines and gates,
   the per-row feature table, the kernel clocks, the pads as
   `stm32h5/pin.hpp`'s `Pin`, `fifo_depth` 8, `copy_crossover` 8 (the
@@ -165,10 +188,13 @@ The verbs are the IP's ([../st_usart/README.md](../st_usart/README.md),
 ## How to use it
 
 The console, above. A line-oriented console is `util/line_reader.hpp`
-over the same task, posted from the vector when `isr()` reports bytes:
+over the same task: the vector posts the line reader an `RxActivity`
+event when `isr()` reports bytes, the reader, an active object of its
+own, drains the receive ring and assembles lines, and posts each line to
+the program's consumer:
 
 ```cpp
-using SerialLines = brio::LineReader<Serial, P, Console, 80>;   // P the platform, Console the consumer
+using SerialLines = brio::LineReader<Serial, P, Console, 80>;   // P the platform, Console the consumer, 80 the longest line
 extern "C" void USART1_IRQHandler() {
     if (Serial::isr()) {
         brio::post<SerialLines>(brio::RxActivity{});
@@ -176,28 +202,37 @@ extern "C" void USART1_IRQHandler() {
 }
 ```
 
-(an excerpt of the project's console app, `stm32h5/src/apps/console.cpp`,
-whose Console active object consumes the lines). A port on a fixed
-kernel clock, so that a later change of the system's rate does not move
-its baud rate:
+(an excerpt: `Serial` is the task above, `P` the platform
+([platform.md](platform.md)), `Console` the program's active object
+that receives the lines, `util/line_reader.hpp` the reader's contract
+and the event it posts). A port on the HSI's kernel clock, whose rate
+stays 32 MHz under every clock but an `hsi` one:
 
 ```cpp
 constexpr brio::UartOptions on_hsi{.kernel_clock = brio::UsartClock::hsi};
 using Link = brio::Uart<2, link_pins, 64, 256, brio::NoDmaEngine, brio::NoDmaEngine, on_hsi>;
+
+if (!Link::init(clock, 9600)) { for (;;) {} }        // the divisor from the clock type's HSI rate
+const uint32_t baud = Link::actual_baud(clock);      // the clock tag, not a rate: the HSI's is the type's
 ```
 
-(an illustration: `link_pins` are the program's pads; compiled in the
-family fixture, not run on the bench).
+(an excerpt: `link_pins` are the program's pads, `clock` the clock
+task's tag; compiled in the family fixture under `hsi` clocks at 64,
+32, 16 and 8 MHz and under PLL1 from the HSI, not run on the bench).
 
 ## Bench findings
 
-`test_stm32h5_platform` (its console is this task) and the console app,
-on both boards at 115200 baud from PLL1 at 250 MHz, the platform suite run fifteen times on each board:
+`test_stm32h5_platform` (its console is this task; a suite is a test
+program driven over the console, each of its tests named by a letter,
+[README.md](README.md), "Build"), run fifteen times on each board (the STM32H562RGT6 and the STM32H562VGT6) at 115200 baud
+from PLL1 at 250 MHz, every run green; and a line-oriented console
+program over the excerpt above, on the STM32H562RGT6:
 
-- **The console works both ways** under the console app: `HELP`,
-  `UPTIME`, `LED ON`/`OFF` and `ERR` answered, every error counter 0,
-  the actual rate 115207 baud (BRR 2170 at 250 MHz, 60 ppm above
-  115200).
+- **The console works both ways**: the console program answered its
+  commands (a help text, the uptime, the LED on and off, the error
+  counters), every error counter 0, the actual rate 115207 baud (BRR
+  2170 at 250 MHz, 64 ppm above 115200); the suite's console carries
+  its letters on both boards.
 - **The cost of the transport** (letter s), the same on all thirty runs:
   256 bytes written through the task take **34 interrupts** - one per
   eight bytes, the transmit FIFO refilled whole each time it empties
@@ -205,33 +240,54 @@ on both boards at 115200 baud from PLL1 at 250 MHz, the platform suite run fifte
   interrupt body: **20 cycles a byte, 154 an entry**. At 115200 baud a
   byte is 86.8 us on the wire, 21700 cycles at 250 MHz, so the
   transmitter costs the core under 0.1 % at its full rate.
-- **The wire time** is the divisor's: 256 frames at BRR 2170 are 5555217
-  cycles; the span from the first write to the drain's answer measured
-  5555358..5555382, 141..165 cycles (under 0.7 us) more - the drain's
-  own poll.
-- **The copy crossover** (letter s): a byte loop costs 8 cycles a byte
-  (43 for 4 bytes, 523 for 64), the runtime's `memcpy` 42 for 4, 47 for
-  8, 63 for 32, 90 for 64, so the traits' `copy_crossover` is 8 - the
-  first length at which `memcpy` is clearly ahead.
+- **The wire time** is the divisor's: 256 frames of ten bits at BRR
+  2170 are 5 555 200 cycles; the span from the first write to the
+  drain's answer measured 5555358..5555382, 158..182 cycles (about
+  0.7 us) more - the drain's own poll.
+- **The copy crossover** (letter s), in cycles, identical on all thirty
+  runs:
+
+  | bytes | 4 | 8 | 32 | 64 |
+  |---|---|---|---|---|
+  | byte loop | 43 | 75 | 267 | 523 |
+  | `memcpy` | 42 | 47 | 63 | 90 |
+
+  The byte loop costs 8 cycles a byte. At 4 bytes the two tie, which
+  the suite's rule (the first length at which `memcpy` is no slower)
+  prints as the crossover; the traits' `copy_crossover` is 8, the first
+  length at which `memcpy` leads by a clear margin (28 cycles) - a
+  judgment, not the rule's output.
 
 ## Not covered yet
 
 Driver gaps:
 
-- **DMA engines**: the GPDMA chapter is the stratum's next phase; until
-  it lands every engine slot is `NoDmaEngine`. RM0481 56.5's note that
-  DMAT and DMAR must not be cleared before the DMA's end of transfer
-  meets the IP's receive-engine restart, and is that chapter's to
-  answer.
-- **The wake from Stop**: the EXTI and the power modes are the next
-  phase.
-- **PLL2 and PLL3 as kernel clocks**: the clock task does not run them.
+- **DMA engines**: the GPDMA has no driver in this stratum, so every
+  engine slot is `NoDmaEngine`; born with that driver. RM0481 56.5's
+  note that DMAT and DMAR must not be cleared before the DMA's end of
+  transfer meets the IP's receive-engine restart, and is that driver's
+  to answer.
+- **The wake from Stop**: it needs a Stop site, which the stratum has
+  not got; born with the power modes' chapter.
+- **PLL2 and PLL3 as kernel clocks**: the clock task does not run them;
+  born with the first peripheral that needs them.
 
 Implemented but not bench-verified:
 
-- **Every instance but USART1, LPUART1 included, and every personality
-  but the asynchronous task** (RS-485, the synchronous master, IrDA,
-  auto-baud, smartcard, the half-duplex wire, the fixed kernel clocks):
-  compiled in the family fixtures over every H5 header, not run on these
-  boards; a suite with a second board (or a loop between two instances)
-  would measure them, as the STM32G0's serial suite does there.
+- **Every instance but USART1, and every personality but the
+  asynchronous task**: the other eleven USART/UART instances and
+  LPUART1; RS-485, the synchronous master, IrDA, auto-baud, smartcard,
+  the half-duplex wire. Compiled in the family fixtures over every H5
+  header, not run on these boards; a suite with a second board (or a
+  loop between two instances) would measure them, as the STM32G0's
+  serial suite does there.
+- **The HSI, CSI and LSE kernel clocks**: the HSI's divisor under every
+  `hsi` rate is proven in the family fixture, not on a wire; the CSI
+  under a clock whose root it is not, which the clock task switches
+  off, is not established either way - whether a USART's request for
+  its kernel clock starts the CSI in Run mode is not stated in RM0481
+  11.4.3 - and a suite letter driving a port on the CSI under PLL1, its
+  wire timed, would settle it.
+- **The resource's refusal of PLL2 and PLL3** (`kernel_clock()`
+  answering false): compiled, not run; a suite letter calling it would
+  measure it.

@@ -29,9 +29,10 @@
  * uses the LSE one as its independent ruler for the clock
  * (stm32h5/clock.hpp's LseRuler).
  *
- * The reload fits: SysTick's RELOAD is 24 bits, and at 1000 Hz the reload
- * is HCLK / 1000, 250000 at this family's 250 MHz ceiling - well inside
- * 16.7 million.
+ * The reload fits: SysTick's RELOAD is 24 bits, and at 1000 Hz the
+ * period is HCLK / 1000 cycles, 250000 at this family's 250 MHz ceiling
+ * (the register holds the period less one, 249999) - well inside 16.7
+ * million.
  *
  * The caveat that outlives this file: Stop freezes this timebase (RM0481
  * 10.8.5: the core domain's clocks stop), so kernel time stands still
@@ -41,13 +42,17 @@
  *
  * ## Usage
  * ```cpp
+ * #include "stm32h5/clock.hpp"
  * #include "stm32h5/ticker.hpp"
+ *
+ * using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, 8'000'000>;
+ * constexpr SysClock clock;
  *
  * extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
  *
  * int main() {
- *     SysClock::init();                     // brio::Clock<...>, stm32h5/clock.hpp
- *     brio::Ticker::init(clock);            // reload from the clock's rate
+ *     if (!SysClock::init()) { for (;;) {} }         // the rate the reload assumes
+ *     if (!brio::Ticker::init(clock)) { for (;;) {} } // false: the reload does not fit 24 bits
  *     brio::enable_interrupts();
  * }
  * ```

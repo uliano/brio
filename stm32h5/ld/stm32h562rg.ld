@@ -15,7 +15,8 @@
  * 0x2004_0000) and SRAM3 (320 Kbyte at 0x2005_0000) are contiguous
  * (RM0481 2.3.2, 6.3.1 table 42), and the image uses them as ONE region of
  * 640 Kbyte. The three differ in what the option bytes can make of them
- * (RM0481 6.3.1 table 43, 7.11.24): SRAM2 and SRAM3 may carry ECC, each
+ * (RM0481 6.3.1 table 43; 7.11.24 programs the bits, 7.11.23 reads them
+ * back): SRAM2 and SRAM3 may carry ECC, each
  * SRAM may be erased at a system reset, SRAM2 is erased on a tamper event
  * and - ES0565 2.2.14 - on a backup-domain reset. None of it splits the
  * region: ECC changes the cost of a byte write and nothing a program sees,

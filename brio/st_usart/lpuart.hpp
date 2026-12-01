@@ -190,9 +190,10 @@ struct StLpuart {
     /// at bit 7). A setup verb: dead registers without it.
     static void bus_clock(bool on) { C::template bus_clock<StUsartKind::lpuart, n>(on); }
 
+    /// The multiplexer's code written; false, and nothing written, for a
+    /// code the family does not offer.
     static bool kernel_clock(typename C::KernelClock c) {
-        C::template select_kernel_clock<StUsartKind::lpuart, n>(c);
-        return true;
+        return C::template select_kernel_clock<StUsartKind::lpuart, n>(c);
     }
     static typename C::KernelClock kernel_clock() {
         return C::template kernel_clock<StUsartKind::lpuart, n>();

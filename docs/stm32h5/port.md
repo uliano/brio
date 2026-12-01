@@ -46,8 +46,11 @@ registers the whole port shares: call them from setup or from an active
 object's handler (an active object is a component of a brio program
 with its own event queue, served one event at a time by the kernel,
 [../learn/introduction.md](../learn/introduction.md)), never from two
-contexts at once; `set`, `clear` and `toggle` are single stores, usable
-from any context. The alternate-function number is the data sheet's and
+contexts at once. `set` and `clear` are single stores and `read` a
+single load, usable from any context; `toggle` is a load of the output
+register and a store that writes its own pin alone, so it is safe
+against a handler driving another pin of the port, but two contexts
+toggling the same pin can lose a toggle. The alternate-function number is the data sheet's and
 nothing can check it: the bench is the check.
 
 ## Documents of record
@@ -66,9 +69,11 @@ functions), table 63 (the output timing per speed). ES0565 Rev 9 2.2.1
 `ucpd_dead_battery_release`), over the reserve's `gpio_port_present`,
 `gpio_port_base`, `gpio_port_enable_bit`, `package`,
 `package_port_pads` and `pad_bonded` (`stm32h5/device_tables.hpp`). The
-family fixture is `test/family_stm32h5/pin.cpp`, with the negatives that
-refuse PB11 on both packages read, port E on the LQFP64 and port E on
-the H503, whose header has none.
+family fixture, a file compiled for every H5 device header with no
+hardware, is `test/family_stm32h5/pin.cpp`, with the negatives - files
+that must fail to compile, run by the same check - that refuse PB11 on
+both packages read, port E on the LQFP64 and port E on the H503, whose
+header has none.
 
 ## What the silicon does
 
@@ -105,24 +110,26 @@ toggling PC13 may disturb the LSE (ES0565 2.2.1).
 
 **The dead-battery pull-downs.** After a reset the USB Type-C
 "dead battery" behaviour is enabled and may pull PB13 (UCPD1_CC1) and
-PB14 (UCPD1_CC2) down, harder than the pads' own 30..50 kOhm pulls
-(RM0481 10.11.10, DS14258 table 14). The option bit USBPD_DIS stops it
-on CC1 alone (both bench chips read it 1); `ucpd_dead_battery_release()`
-sets PWR_UCPDR.UCPD_DBDIS and releases both. A program that uses PB13 or
+PB14 (UCPD1_CC2) down (RM0481 10.11.10, DS14258 table 14), harder than
+the pads' own 30..50 kOhm pulls (DS14258 table 58). The option bit
+USBPD_DIS, set to 1, removes it from CC1 alone (RM0481 7.11.23); both
+bench chips read it 1, so on them only PB14 still carries it.
+`ucpd_dead_battery_release()` sets PWR_UCPDR.UCPD_DBDIS, which releases
+both. A program that uses PB13 or
 PB14 as plain GPIOs calls it at boot.
 
 The silicon's offer, each item used or declined:
 
 | feature | | why |
 |---|---|---|
-| BSRR and BRR | used | `set`, `clear`, `toggle` and `PinRef` are single stores, atomic against a handler on other pins |
+| BSRR and BRR | used | `set`, `clear` and `PinRef`'s two verbs are single stores; `toggle` reads ODR and stores to BSRR; each atomic against a handler on other pins |
 | the four modes, open drain, the pulls, the four speeds | used | `PinConfig` |
 | the alternate functions | used | `function(PinFunction)`; the number is the data sheet's |
 | the I/O compensation cell (SBS, RM0481 14.3.4) | declined | it trims the output stage against process, voltage and temperature to lower supply noise, and needs the CSI running; DS14258 table 63 states every speed's maximum frequency without it, while the peripheral timing tables that assume it (SPI, OCTOSPI, SDMMC, FMC) make it the business of the first such peripheral's driver |
 | HSLVR, the high-speed low-voltage mode | declined | for a supply below 2.7 V; the boards run at 3.3 V |
 | LCKR, the configuration lock | declined | born with its first user |
 | SECCFGR | declined | TrustZone is out of this stratum |
-| the EXTI's pin interrupts | not here | the EXTI is the next phase's chapter |
+| the EXTI's pin interrupts | not here | the EXTI is a chapter of its own (RM0481 ch. 18) |
 | UCPD's dead-battery release | used, as one verb | above; it moves to the UCPD driver when one exists |
 
 ## Types and verbs
@@ -130,9 +137,11 @@ The silicon's offer, each item used or declined:
 - `Pin<L, n>` - `set`, `clear`, `toggle`, `read`, `read_out`,
   `is_output`, `output(cfg)`, `output(level, cfg)`, `input(pull)`,
   `analog`, `function(fn, cfg)`, `release`, `has_function`,
-  `pull(pull)`, `ref()`, and the PwmChannel role `max` (1) and
-  `duty(v)`. Refused at compile time: a port the header has not got, a
-  sixteenth pin, a pad the build's package does not bond.
+  `pull(pull)`, `ref()`, and `max` (1) and `duty(v)` (high for any v
+  but 0), the two members that let a pin stand where a driver asks for
+  a PWM channel (`util/pwm_channel.hpp`'s `PwmChannel`). Refused at
+  compile time: a port the header has not got, a sixteenth pin, a pad
+  the build's package does not bond.
 - `Port<L>` - `regs()`, `clock(on)`, `clock()`, `in()`, `out()`,
   `out_set(mask)`, `out_clear(mask)`, `out_toggle(mask)`,
   `write_field2`, `configure_mask(pins, mode, cfg, fn)`, `bonded` (the
@@ -160,9 +169,11 @@ board::Key::input(board::key_pull);
 const bool pressed = board::Key::read() == board::key_pressed_high;
 ```
 
-A pin that travels in a request:
+A pin that travels in a request, configured first (the handle drives a
+pin, it configures nothing):
 
 ```cpp
+brio::Pin<'A', 4>::output(true);                // push-pull, deselected
 brio::PinRef cs = brio::Pin<'A', 4>::ref();
 cs.clear();      // select
 cs.set();        // deselect
@@ -173,17 +184,18 @@ illustration, bonded in both packages read).
 
 ## Bench findings
 
-On both boards (the STM32H562RGT6 and the STM32H562VGT6), under the
-`blink`, `console` and `family_probe` images:
+On the two boards (the STM32H562RGT6 and the STM32H562VGT6), PLL1 at
+250 MHz:
 
-- **The LED** on PB2 follows `toggle()` (GPIOB_ODR read over SWD as
-  0x00000004 and 0x00000000 a blink apart, PLL1 at 250 MHz) and the
-  console's `LED ON` and `LED OFF`.
-- **USART1's pads**, PA9 and PA10 at AF7, carry the console both ways at
-  115200 ([usart.md](usart.md)).
+- **The LED** on PB2 lit and went dark on the commands of the console
+  program of [usart.md](usart.md), on the STM32H562RGT6; on both boards
+  GPIOB_ODR read 0 over SWD with the LED dark at the end of the runs.
+- **USART1's pads**, PA9 and PA10 at AF7, carry the platform suite's
+  console both ways at 115200 on both boards ([usart.md](usart.md)).
 - **The package register** reads 0 on the STM32H562RGT6 and 2 on the
   STM32H562VGT6, the codes of the LQFP64 and the LQFP100 (RM0481 67.3),
-  each equal to the package the build names (`family_probe`).
+  each equal to the package the build names (the platform suite's
+  letter a).
 
 ## Not covered yet
 

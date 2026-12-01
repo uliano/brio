@@ -55,20 +55,23 @@ voltage scales), 7.3.4 and 7.11.1 (the flash's read latency, table 48,
 and the prefetch), 7.3.3 and 7.3.9 (the read-only and OTP areas, which
 must not be cached), ch. 8 (the instruction cache); DS14258 Rev 6
 tables 20 (the four scales' ceilings), 42 (the HSE), 45 and 46 (the HSI
-and the CSI), 48 and 49 (PLL1's windows); ES0565 Rev 9 2.2.3, 2.2.17,
-2.2.18, 2.2.25 and 2.2.27 (below); PM0264 Rev 8 4.5.9 to 4.5.19 (the MPU
+and the CSI), 48 and 49 (PLL1's windows); ES0565 Rev 9 2.2.1, 2.2.3,
+2.2.17, 2.2.18, 2.2.25 and 2.2.27 (below); PM0264 Rev 8 4.5.9 to 4.5.19 (the MPU
 the cache's region needs). Drivers: `stm32h5/clock.hpp` (`Rcc`,
 `Clock<source, hz, hse_hz, hse_mode>`, `apb_hz`, `LseRuler`),
 `stm32h5/pwr.hpp` (`Pwr`, `VoltageScale`), `stm32h5/flash.hpp`
 (`FlashLatency` and the device signature: `DeviceUid`,
 `flash_size_kbytes`, `package_register`, `DeviceIdcode`),
 `stm32h5/icache.hpp` (`Icache`, `IcacheMode`). The family fixtures are
-`test/family_stm32h5/clock.cpp` with the negatives that refuse a rate
+`test/family_stm32h5/clock.cpp` (compiled for every H5 device header,
+no hardware) with the negatives - files that must fail to compile - that
+refuse a rate
 above the ceiling, a rate on a class whose manual was not read, an
 unreachable PLL1 ratio, an HSE root without its rate or outside its
 window and an HSI rate the divider cannot make. The reference suite is
 `test_stm32h5_platform`, letters e (the tree as the registers hold it),
-f (every root's rate against the LSE crystal) and i (the cache).
+f (every root's rate against the LSE crystal), i (the cache) and m (the
+cost of a change of voltage scale).
 
 ## What the silicon does
 
@@ -99,12 +102,16 @@ because PLL1 cannot be stopped while it is SYSCLK and HSIDIV is ignored
 while the HSI feeds a running PLL; PLL1 off; HSIDIV; the voltage scale;
 the HSE or the CSI; PLL1 configured while off and started; the
 prescalers at 1 and the switch, SWS read back; the latency lowered to
-the target's band; the unused roots off; the instruction cache. Since
-every switch passes through the HSI, every change is a fall to at most
-64 MHz followed by a rise, and the one order needed is the rising one.
+the target's band; the unused roots off; the instruction cache. Every
+change parks the system on the HSI first, at 64 MHz at most and with the
+wait states at their maximum, a state both scales and every latency
+allow: so the scale may move either way there, and the one order the
+rest needs is the rising rate's - the root, PLL1 and the switch after
+the scale, the wait states lowered last.
 
 **Two voltage scales of four.** The regulator has four Run scales, VOS3
-(reset, up to 100 MHz) to VOS0 (up to 250 MHz). ES0565 2.2.18: on
+(reset, up to 100 MHz), VOS2 (150 MHz), VOS1 (200 MHz) and VOS0 (250
+MHz), DS14258 table 20. ES0565 2.2.18: on
 silicon revisions A and Z a flash read at VOS1 or VOS2 may fail with an
 ECC double error and an NMI, and the change from VOS3 to VOS0 is to run
 from SRAM. The bench chips are revision X, which the erratum does not
@@ -128,8 +135,10 @@ The prefetch is on wherever there is a wait state, the one condition
 
 **PLL1's ratio** is searched at compile time: the reference (the root
 over M, 1..63) in 2..16 MHz for the wide VCO (128..560 MHz), tried
-first with the smallest M, or in 1..2 MHz for the medium VCO (150..420
-MHz, an output of 210 MHz at most); DIVN 4..512; DIVP even, 2..128 (the
+first with the smallest M, or, only where the wide range has no ratio,
+in 1..2 MHz for the medium VCO (150..420 MHz, an output of 210 MHz at
+most at VOS0 and 88 MHz at VOS3, table 49 - the search checks the
+ceiling of the scale the rate will run at); DIVN 4..512; DIVP even, 2..128 (the
 register's "odd values" are even divisions); PLL1RGE from the
 reference. 250 MHz from 8 MHz is M = 2, N = 125, P = 2 - a 4 MHz
 reference, a 500 MHz VCO; from the HSI at 32 MHz, M = 8 and the same N.
@@ -148,7 +157,9 @@ fault (CFSR 0x8200), escalated to a HardFault. So `Icache::enable()`
 first gives that 4-Kbyte window an MPU region of its own (Normal,
 non-cacheable, never executed; the MPU's last region and attribute
 index 7) and switches the MPU on with the default memory map behind it,
-then enables the cache once BUSYF reads 0. The chapter's other step,
+then enables the cache once BUSYF reads 0. A program that programs the
+MPU itself keeps region 7 and attribute index 7 as `Icache::enable()`
+left them, or the next cached read of the window faults. The chapter's other step,
 "invalidate before enabling", is unnecessary and in fact inert: the
 cache invalidates itself at reset and whenever EN is cleared, so a
 disabled cache is empty, and CACHEINV written while EN is 0 starts
@@ -166,7 +177,7 @@ The silicon's offer, each item used or declined:
 | PLL1's Q and R outputs, PLL2, PLL3 | declined | kernel clocks of peripherals not in this stratum yet (USB, SDMMC, OCTOSPI, SAI); born with their first user |
 | the HSI48 and the CRS | declined | the USB and the RNG's clock, born with them |
 | the AHB and APB prescalers | declined (kept at 1) | every bus is rated for 250 MHz; a divided bus would only slow a peripheral |
-| the TIMPRE timer-clock doubling | declined | the timers are the next phase's chapter |
+| the TIMPRE timer-clock doubling | declined (left at its reset value, 0) | with TIMPRE clear and every APB prescaler at 1 the timers' kernel clock is HCLK (RCC_CFGR1, 11.8.5); a timer clock above the bus clock is a timer driver's question, not the system clock's |
 | the four voltage scales | VOS3 and VOS0 used, VOS1 and VOS2 declined | ES0565 2.2.18 on revisions A and Z, above |
 | the flash prefetch | used | on from one wait state, 7.3.4's rule; its effect is measured below |
 | the instruction cache | used, on by default | measured below; `IcacheMode::off` leaves it off |
@@ -203,7 +214,7 @@ letter is run with the boards' key untouched).
 - `pll1_config_for(in_hz, out_hz)` and `Pll1Config{m, n, p, rge,
   medium}`; `regime_for(hz)` and `RateRegime{known, scale,
   wait_states}`; `hsidiv_code_for(hz)`; the window constants.
-- `Rcc` (monostate) - the HSI (`hsi_enable`, `hsi_ready`,
+- `Rcc` (a monostate: an all-static type with no instances) - the HSI (`hsi_enable`, `hsi_ready`,
   `hsi_divider(code)`, `hsi_divider_code`, `hsi_hz`), the CSI, the HSE
   (`hse_enable(HseMode)`, `hse_disable`, `hse_ready`, `hse_bypassed`),
   PLL1 (`pll1_configure`, refused while it runs; `pll1_config`,
@@ -229,19 +240,30 @@ letter is run with the boards' key untouched).
 
 ## How to use it
 
-The board file's line, then `init()` first thing in `main()`:
+The board file's line, then `init()` first thing in `main()`. One of
+three alternatives, each a line of its own (a program names one):
 
 ```cpp
 // PLL1 from the WeAct boards' 8 MHz crystal, the ceiling.
 using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, 8'000'000>;
+```
+
+```cpp
 // No crystal: PLL1 from the HSI (the HSI's tolerance, about 1.6 %).
 using SysClock = brio::Clock<brio::ClockSource::pll_hsi, 200'000'000>;
+```
+
+```cpp
 // The internal oscillator undivided, nothing else running.
 using SysClock = brio::Clock<brio::ClockSource::hsi, 64'000'000>;
+```
 
+then, in `main()`:
+
+```cpp
 constexpr SysClock clock;
-const bool clock_ok = SysClock::init();                       // the cache on
-// const bool clock_ok = SysClock::init(brio::IcacheMode::off); // the cache left off
+if (!SysClock::init()) { for (;;) {} }                          // the cache on
+// if (!SysClock::init(brio::IcacheMode::off)) { for (;;) {} }  // the cache left off
 ```
 
 A second `Clock` type's `init()` later moves the chip to that rate from
@@ -250,8 +272,11 @@ first one; that is a dynamic clock's job ("Not covered yet").
 
 ## Bench findings
 
-`test_stm32h5_platform` letters e, f and i, on both boards (the
-STM32H562RGT6 and the STM32H562VGT6, revision X), the whole suite run fifteen times on each board, every run green:
+`test_stm32h5_platform` letters e, f, i and m (a suite is a test program
+driven over the console, each of its tests named by a letter,
+[README.md](README.md), "Build"), on both boards (the
+STM32H562RGT6 and the STM32H562VGT6, revision X), the whole suite run
+fifteen times on each board, every run green:
 
 - **250 MHz, as the registers hold it** (letter e): RCC_CR 0x0303002B
   (the HSI, the HSE and PLL1 on and ready), RCC_CFGR1 0x1B (SW and SWS
@@ -282,15 +307,20 @@ STM32H562RGT6 and the STM32H562VGT6, revision X), the whole suite run fifteen ti
   commodity crystals' 50 ppm each plus the count's two polled ends, the
   HSI and the CSI by DS14258 tables 45 and 46 (1.6 % and 5.6 % over
   temperature and supply). On each board the three crystal roots agree
-  to a ppm or two: the HSE and the LSE crystals differ by about 65 ppm,
-  which of the two is off no instrument here can say. The HSI and the
-  CSI sit within a few tenths of a percent, the HSI at 32 MHz where the
-  reset state leaves it. One sequence taken before these runs, the first
-  after the boards' factory image, read the crystal roots at -3.5, -16
-  and -190 ppm in turn within two seconds, a drift none of the thirty
-  runs since has shown; it stays unexplained.
+  within about 6 ppm (the STM32H562VGT6's undivided crystal spreads
+  +60..+66, the rest within 2 ppm): the HSE and the LSE crystals differ
+  by about 65 ppm, which of the two is off no instrument here can say.
+  The HSI and the CSI sit within a few tenths of a percent, the HSI at
+  32 MHz where the reset state leaves it.
+- **A drift not explained**: one sequence, the first the suite ran after
+  a board's factory image, read the crystal roots at -3.5, -16 and -190
+  ppm in turn within two seconds, and none of the thirty runs whose
+  figures are above showed anything like it. A third crystal as an
+  independent reference, or the sequence repeated from a freshly
+  restored factory image, would tell the board's crystals from the
+  instrument.
 - **The change of voltage scale** (letter m), VOS3 to VOS0 and back at
-  64 MHz on the HSI: 2228 to 2300 cycles each way, 34 to 35 us, with
+  64 MHz on the HSI: 2228 to 2300 cycles each way, 35 to 36 us, with
   interrupts masked throughout - the one window the clock masks.
 - **The instruction cache** (letter i), a loop of 64 single-cycle 32-bit
   adds (256 bytes, sixteen 128-bit flash words) from flash at 250 MHz,
@@ -333,3 +363,26 @@ Driver gaps:
   MCO would.
 - **The rate a Stop wakes on** (STOPWUCK, STOPKERWUCK) and the PLLs'
   loss in Stop: the power chapter's, with no Stop site yet.
+
+Implemented but not bench-verified:
+
+- **The HSE bypasses** (`HseMode::bypass`, `bypass_digital`): both
+  boards carry a crystal; a board with a clock driven into OSC_IN, its
+  rate counted by letter f, would measure them.
+- **An HSE at another rate than 8 MHz**: the window and the ratio search
+  are compiled for 4..50 MHz, run at 8 alone.
+- **The medium VCO**: no rate the suite sets selects it (the wide range
+  answers first for every one); a rate with no wide-range ratio, set
+  and counted by letter f, would run it.
+- **The `hsi` root at 16 MHz**: letter f runs 64, 32 and 8 MHz; a fourth
+  row would measure it.
+- **The direct-mapped cache** (`Icache::two_way(false)`): letter i
+  switches the two-way cache off and on (`Icache::disable()`,
+  `enable()`) and never clears WAYSEL; a row with it clear would measure
+  the mode's hit rate.
+- **The LSE drives `medium_low` and `high`**: the ruler starts the LSE at
+  `medium_high` alone; a letter starting it at each drive would measure
+  them.
+- **`Rcc::kernel_clock()` against a running peripheral**: written and
+  read back by the USART's `init()`, no kernel clock but the bus clock
+  run on a wire ([usart.md](usart.md)).

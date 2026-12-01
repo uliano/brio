@@ -103,8 +103,12 @@ provided to the IWDG" - so the logic that performs the update has no
 clock until the start key. That is why every sequence in 28.3.2 begins
 with 0xCCCC, and why `arm()` starts before it configures.
 
-**The WWDG is the opposite peripheral in every way.** It counts PCLK
-through a fixed /4096 and a programmable /2^WDGTB, its bus clock enable
+**The WWDG is ST's block, the STM32H5's too**, so its engine is written
+once in the IP stratum `st_wwdg/` ([../st_wwdg/README.md](../st_wwdg/README.md):
+the comparison of the two chapters and what each family owes) and
+`stm32g0/reset.hpp` supplies the G0's traits, `Stm32g0Wwdg`, and the
+name `Wwdg`. **The WWDG is the opposite peripheral in every way.** It
+counts PCLK through a fixed /4096 and a programmable /2^WDGTB, its bus clock enable
 is CLEAR AT RESET (and a peripheral with no clock does not answer a read
 or take a store, 5.2.17), and WDGA is "set by software and only cleared
 by hardware after a reset" (29.5.1). Its down-counter is FREE-RUNNING
@@ -160,7 +164,8 @@ so it holds whatever touched it last, across every warm boot.
 - `WwdgConfig {prescaler, window, early_wakeup}` +
   `wwdg_config_valid` - seven-bit window, and anything below 0x40
   refused.
-- `Wwdg` - `bus_clock(on)` / `bus_clock()`, `irq()` (position 0, not
+- `Wwdg` (the IP's `StWwdg<Stm32g0Wwdg>`) - `bus_clock(on)` /
+  `bus_clock()`, `irq()` (position 0, not
   shared on this family), `cr()` / `cfr()` / `enabled()` /
   `counter()` / `prescaler()` / `window()` /
   `early_wakeup_enabled()`, `configure(cfg)` and `configure<cfg>()`,

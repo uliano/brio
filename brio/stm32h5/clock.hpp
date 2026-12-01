@@ -100,7 +100,9 @@
  * tables 48 and 49: the reference (the root over M, M in 1..63) in 2..16
  * MHz for the wide VCO (128..560 MHz) - tried first, smallest M first, so
  * the largest reference the window allows - or in 1..2 MHz for the medium
- * VCO (150..420 MHz, an output of 210 MHz at most); DIVN in 4..512; DIVP
+ * VCO (150..420 MHz, an output of 210 MHz at most at VOS0 and 88 MHz at
+ * VOS3, DS14258 table 49), tried only where the wide range has no ratio;
+ * DIVN in 4..512; DIVP
  * even, 2..128 ("for PLL1, DIVP can only take odd values" of the
  * register: an even division); an exact ratio or a compile error naming
  * the rule. 250 MHz from an 8 MHz crystal is M = 2, N = 125, P = 2: a
@@ -112,8 +114,8 @@
  * output from either root, the HSI at 32 MHz). PLL2 and PLL3, PLL1's Q and
  * R outputs, the fractional mode, the HSI48, the AHB prescaler and the
  * MCO outputs are not this task's (docs/stm32h5/clock.md says why for
- * each); the AHB prescaler is declared and refused: a `hsi` rate the
- * divider cannot make does not compile.
+ * each). The AHB prescaler is not built, so an `hsi` rate HSIDIV alone
+ * cannot make (anything but 64, 32, 16 or 8 MHz) does not compile.
  *
  * Facts that shape the code (RM0481 11.4, 11.8; ES0565 Rev 9):
  *  - out of reset the system runs on the HSI with HSIDIV = /2, 32 MHz, at
@@ -215,7 +217,12 @@ inline constexpr uint32_t pll_medium_ref_min_hz = 1'000'000u;
 inline constexpr uint32_t pll_medium_ref_max_hz = 2'000'000u;
 inline constexpr uint32_t pll_medium_vco_min_hz = 150'000'000u;
 inline constexpr uint32_t pll_medium_vco_max_hz = 420'000'000u;
+/// The medium VCO's output ceiling by scale (DS14258 table 49): 210 MHz
+/// at VOS0, 88 MHz at VOS3 - the two scales the clock task uses, VOS3 for
+/// every rate up to 100 MHz (stm32h5/pwr.hpp).
 inline constexpr uint32_t pll_medium_out_max_hz = 210'000'000u;
+inline constexpr uint32_t pll_medium_out_max_vos3_hz = 88'000'000u;
+inline constexpr uint32_t pll_vos3_max_hz = 100'000'000u;
 
 /// PLL1RGE for a reference (11.8.7): 00 1..2 MHz, 01 2..4, 10 4..8, 11
 /// 8..16 - a reference on a boundary takes the range above it.
@@ -228,7 +235,8 @@ constexpr uint8_t pll_rge_for(uint32_t ref_hz) {
 constexpr Pll1Config pll1_config_for(uint32_t in_hz, uint32_t out_hz) {
     for (uint8_t pass = 0; pass < 2; ++pass) {
         const bool medium = pass == 1;
-        if (medium && out_hz > pll_medium_out_max_hz) {
+        if (medium && out_hz > (out_hz <= pll_vos3_max_hz ? pll_medium_out_max_vos3_hz
+                                                            : pll_medium_out_max_hz)) {
             break;
         }
         const uint32_t ref_min = medium ? pll_medium_ref_min_hz : pll_wide_ref_min_hz;
@@ -298,6 +306,13 @@ enum class ApbBus : uint8_t { apb1, apb2, apb3 };
 /// 2.2.17 forbids it.
 enum class LseDrive : uint8_t { medium_low = 1, medium_high = 2, high = 3 };
 
+/// How the LSE pins are used (RCC_BDCR.LSEBYP and LSEEXT, 11.4.6): a
+/// crystal between OSC32_IN and OSC32_OUT, or a digital clock into
+/// OSC32_IN. The analog (low-swing) bypass is missing on purpose: ES0565
+/// 2.2.25 says it may not work and names the digital bypass as the
+/// workaround.
+enum class LseMode : uint8_t { crystal, bypass_digital };
+
 /// SysTick's external clock (RCC_CCIPR4.SYSTICKSEL, 11.8.43). The kernel
 /// ticker counts the processor clock instead and never reads this.
 enum class SysTickClock : uint8_t { hclk_div8 = 0, lsi = 1, lse = 2 };
@@ -310,9 +325,11 @@ struct Rcc {
 
     /// Bounded waits on a ready flag: the HSI and the CSI are ready in
     /// microseconds, a crystal in about 2 ms (DS14258 table 42's tSU(HSE)),
-    /// PLL1 in 100 us at most (table 48's tLOCK); a million polls is tens
-    /// of milliseconds at the slowest rate this task leaves the core on
-    /// during a wait - a hardware fault, not a slow start.
+    /// PLL1 in 100 us at most (table 48's tLOCK). A poll is about ten
+    /// instructions around a peripheral load, some 10 to 20 cycles, so a
+    /// million polls is a fault's bound, not a start's: about 0.3 to 0.6 s
+    /// on the HSI at 32 MHz, where most of init()'s waits run, and 1 to
+    /// 2.5 s at the 8 MHz the slowest `hsi` target leaves it at.
     static constexpr uint32_t ready_spins = 1'000'000u;
 
     // ---- HSI and its divider (11.4.2, 11.8.1) ------------------------------------
@@ -454,6 +471,7 @@ struct Rcc {
     static void apb1h_clock(uint32_t bits, bool on) { gate(RCC->APB1HENR, bits, on); }
     static void apb2_clock(uint32_t bits, bool on) { gate(RCC->APB2ENR, bits, on); }
     static void apb3_clock(uint32_t bits, bool on) { gate(RCC->APB3ENR, bits, on); }
+    static bool ahb1_clock(uint32_t bits) { return (RCC->AHB1ENR & bits) == bits; }
     static bool ahb2_clock(uint32_t bits) { return (RCC->AHB2ENR & bits) == bits; }
     static bool apb1l_clock(uint32_t bits) { return (RCC->APB1LENR & bits) == bits; }
     static bool apb1h_clock(uint32_t bits) { return (RCC->APB1HENR & bits) == bits; }
@@ -461,6 +479,8 @@ struct Rcc {
     static bool apb3_clock(uint32_t bits) { return (RCC->APB3ENR & bits) == bits; }
 
     /// A peripheral's reset pulse: set, then clear, in its RSTR register.
+    static void ahb1_reset(uint32_t bits) { pulse(RCC->AHB1RSTR, bits); }
+    static void ahb2_reset(uint32_t bits) { pulse(RCC->AHB2RSTR, bits); }
     static void apb1l_reset(uint32_t bits) { pulse(RCC->APB1LRSTR, bits); }
     static void apb1h_reset(uint32_t bits) { pulse(RCC->APB1HRSTR, bits); }
     static void apb2_reset(uint32_t bits) { pulse(RCC->APB2RSTR, bits); }
@@ -490,22 +510,86 @@ struct Rcc {
     /// RM0481 10.11.8), the drive written while the oscillator is off,
     /// then LSEON. It does not wait - a crystal takes about 2 s to start
     /// (DS14258's tSU(LSE)) - so the caller polls lse_ready() under its
-    /// own time-out. False when the LSE already runs at another drive (the
-    /// drive is written only while it is off); true at once when it runs
-    /// at this one.
+    /// own time-out. False when the LSE already runs at another drive or
+    /// bypassed (the drive and the mode are written only while it is off),
+    /// and for a drive code outside 1..3 cast into the enum (ES0565
+    /// 2.2.17's 00 among them); true at once when it runs at this one.
     static bool lse_enable(LseDrive drive) {
+        if (static_cast<uint8_t>(drive) < 1u || static_cast<uint8_t>(drive) > 3u) {
+            return false;
+        }
         PWR->DBPCR |= PWR_DBPCR_DBP;
         const uint32_t readback = PWR->DBPCR;   // the write in force before the BDCR access
         (void)readback;
         const uint32_t drv = static_cast<uint32_t>(drive) << RCC_BDCR_LSEDRV_Pos;
         if ((RCC->BDCR & (RCC_BDCR_LSEON | RCC_BDCR_LSERDY)) != 0u) {
-            return (RCC->BDCR & RCC_BDCR_LSEDRV_Msk) == drv;
+            return (RCC->BDCR & (RCC_BDCR_LSEDRV_Msk | RCC_BDCR_LSEBYP)) == drv;
         }
-        RCC->BDCR = (RCC->BDCR & ~(RCC_BDCR_LSEDRV_Msk | RCC_BDCR_LSEBYP)) | drv;
+        RCC->BDCR = (RCC->BDCR & ~(RCC_BDCR_LSEDRV_Msk | RCC_BDCR_LSEBYP | RCC_BDCR_LSEEXT)) | drv;
         RCC->BDCR |= RCC_BDCR_LSEON;
         return true;
     }
     static bool lse_ready() { return (RCC->BDCR & RCC_BDCR_LSERDY) != 0u; }
+
+    /// Start the LSE from a digital clock driven into OSC32_IN (11.4.6:
+    /// LSEBYP and LSEEXT written while the oscillator is off, then LSEON;
+    /// the drive does not apply). The analog bypass is not offered (LseMode
+    /// says why). Like lse_enable() it sets DBP and does not wait. False
+    /// when the LSE already runs as a crystal; true at once when it runs
+    /// bypassed.
+    static bool lse_enable_bypass() {
+        PWR->DBPCR |= PWR_DBPCR_DBP;
+        const uint32_t readback = PWR->DBPCR;
+        (void)readback;
+        constexpr uint32_t want = RCC_BDCR_LSEBYP | RCC_BDCR_LSEEXT;
+        if ((RCC->BDCR & (RCC_BDCR_LSEON | RCC_BDCR_LSERDY)) != 0u) {
+            return (RCC->BDCR & want) == want;
+        }
+        RCC->BDCR = RCC->BDCR | want;
+        RCC->BDCR |= RCC_BDCR_LSEON;
+        return true;
+    }
+    /// Stop the LSE (LSEON clear; LSERDY falls six LSE cycles later,
+    /// 11.8.45). Needs DBP, which lse_enable() leaves set.
+    static void lse_disable() { RCC->BDCR &= ~RCC_BDCR_LSEON; }
+    static bool lse_enabled() { return (RCC->BDCR & RCC_BDCR_LSEON) != 0u; }
+    static LseMode lse_mode() {
+        return (RCC->BDCR & RCC_BDCR_LSEBYP) != 0u ? LseMode::bypass_digital : LseMode::crystal;
+    }
+    /// LSEDRV as the register holds it, 0..3 (0, the forbidden lowest drive,
+    /// is the backup-domain reset value).
+    static uint8_t lse_drive_code() {
+        return static_cast<uint8_t>((RCC->BDCR & RCC_BDCR_LSEDRV_Msk) >> RCC_BDCR_LSEDRV_Pos);
+    }
+
+    /// RCC_CFGR1.RTCPRE: the HSE divided by `div`, 2..63, is the RTC's
+    /// clock when RTCSEL selects the HSE (11.8.5: written before RTCSEL,
+    /// and the result kept under 1 MHz - the caller's, who knows the HSE's
+    /// rate; stm32h5/rtc.hpp's rtc_hse_divider_for() computes one). False,
+    /// nothing written, outside 2..63 (0 and 1 are "no clock").
+    static bool rtc_hse_divider(uint8_t div) {
+        if (div < 2u || div > 63u) {
+            return false;
+        }
+        RCC->CFGR1 = (RCC->CFGR1 & ~RCC_CFGR1_RTCPRE_Msk) | (static_cast<uint32_t>(div) << RCC_CFGR1_RTCPRE_Pos);
+        return true;
+    }
+    static uint8_t rtc_hse_divider() {
+        return static_cast<uint8_t>((RCC->CFGR1 & RCC_CFGR1_RTCPRE_Msk) >> RCC_CFGR1_RTCPRE_Pos);
+    }
+
+    // ---- the LSI (11.4.7, RCC_BDCR) and the HSI48 (11.4.4, RCC_CR) -----------------------
+    /// The LSI, the IWDG's clock (the IWDG's start key turns it on by
+    /// itself and holds it on while the watchdog runs) and a kernel clock
+    /// of the RTC, the RNG and SysTick. It does not wait: the caller polls
+    /// lsi_ready() under its own time-out (DS14258's tSU(LSI)).
+    static void lsi_enable(bool on) { bit(RCC->BDCR, RCC_BDCR_LSION, on); }
+    static bool lsi_ready() { return (RCC->BDCR & RCC_BDCR_LSIRDY) != 0u; }
+    /// The HSI48, the RNG's kernel clock at reset (RCC_CCIPR5.RNGSEL = 00)
+    /// and the USB's. Bounded wait for its ready flag.
+    static void hsi48_enable(bool on) { bit(RCC->CR, RCC_CR_HSI48ON, on); }
+    static bool hsi48_ready() { return (RCC->CR & RCC_CR_HSI48RDY) != 0u; }
+    static bool hsi48_wait_ready() { return wait(RCC->CR, RCC_CR_HSI48RDY, true); }
 
     /// SysTick's external clock (SYSTICKSEL). 11.8.43's note: HCLK at least
     /// four times the LSE or LSI, which every rate of this task is.
@@ -560,7 +644,7 @@ private:
  *
  *   using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, 8'000'000>;
  *   constexpr SysClock clock;
- *   SysClock::init();                 // false: a root did not come up
+ *   if (!SysClock::init()) { for (;;) {} }   // false: a root did not come up
  *
  * `hz` is SYSCLK = HCLK = every PCLK. All constexpr, so every divisor
  * built from it folds.
@@ -726,8 +810,9 @@ constexpr uint32_t apb_hz(C, ApbBus) {
  * edge that starts the count and the one `periods` later. Interrupts are
  * MASKED throughout - the kernel tick with them, so the kernel's time
  * stands still for the span and the caller repairs it (Ticker::advance())
- * - and SysTick's LOAD, CTRL and clock select are put back after, VAL
- * restarted from zero. Each end of the count is found by a polling loop,
+ * - and SysTick's LOAD and CTRL are put back after, VAL restarted from
+ * zero and the external clock's select written back to HCLK / 8, its
+ * reset value (not read first: nothing else in brio selects another). Each end of the count is found by a polling loop,
  * so each end is late by up to one turn of that loop (a few cycles, the
  * suite's bound states its figure). Returns 0 when the LSE does not tick
  * (not started, not ready, or stopped): each edge is awaited for at most
@@ -736,7 +821,11 @@ constexpr uint32_t apb_hz(C, ApbBus) {
 struct LseRuler {
     LseRuler() = delete;
 
-    static uint32_t cycles_over(uint32_t periods) {
+    /// `source` names the external clock counted: the LSE (the default,
+    /// and the ruler's purpose) or the LSI, which a watchdog suite weighs
+    /// the same way - the LSI is an RC, so a count against it measures the
+    /// LSI, not the core.
+    static uint32_t cycles_over(uint32_t periods, SysTickClock source = SysTickClock::lse) {
         if (periods == 0u || periods > 0x00FFFFFFu) {
             return 0u;
         }
@@ -744,7 +833,7 @@ struct LseRuler {
         const uint32_t ctrl = SysTick->CTRL;
         const uint32_t load = SysTick->LOAD;
         SysTick->CTRL = 0u;
-        Rcc::systick_clock(SysTickClock::lse);
+        Rcc::systick_clock(source);
         SysTick->LOAD = 0x00FFFFFFu;
         SysTick->VAL = 0u;
         SysTick->CTRL = SysTick_CTRL_ENABLE_Msk;        // CLKSOURCE = 0: the external clock

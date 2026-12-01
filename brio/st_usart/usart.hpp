@@ -53,6 +53,9 @@
  *            pins, ...>, Rs485, SyncHost, IrdaLink, AutoBaud, Smartcard,
  *            UartOptions; Lpuart<n> and LpUart<n, pins, ...> in
  *            brio/stm32g0/lpuart.hpp
+ *   STM32H5  Stm32h5Usart in brio/stm32h5/usart.hpp: the same names, all
+ *            in that one header, UartOptions an alias of
+ *            StUartOptions<Stm32h5Usart>
  *   host     SimStUsart in brio/host/sim_st_usart.hpp: four blocks made of
  *            RAM, for the host suite test_st_usart, which names the
  *            templates
@@ -65,10 +68,11 @@
  *       .rx = {'A', 3, brio::PinFunction::af1},
  *   };
  *   using Serial = brio::Uart<2, console_pins>;
+ *   using SerialLines = brio::LineReader<Serial, P, Console, 80>;   // util/line_reader.hpp
  *   extern "C" void USART2_LPUART2_IRQHandler() {
  *       if (Serial::isr()) { brio::post<SerialLines>(brio::RxActivity{}); }
  *   }
- *   Serial::init(clock, 115200);   // after the clock, before interrupts
+ *   if (!Serial::init(clock, 115200)) { for (;;) {} }   // after the clock, before interrupts
  *
  * Who calls what, and from where. init() and release() are setup verbs:
  * main(), after the clock task and before interrupts are enabled
@@ -137,7 +141,8 @@
  *    view's two, of which the task rides TXFT by default: an instance
  *    with the 8-deep FIFOs runs the task in FIFO mode unless the program
  *    says otherwise, one interrupt refilling the whole transmit FIFO and
- *    the receiver nine characters deep;
+ *    the receiver nine characters deep (the eight entries and the shift
+ *    register);
  *  - ORE raises the interrupt whenever RXNEIE is set (33.8.9), and it is
  *    cleared only through ICR.ORECF - a handler that reads RDR and
  *    leaves ORE standing re-enters for ever (the ORE storm, as the
@@ -159,9 +164,12 @@
  *  - both families' errata carry the same receiver item (ES0548 2.11.1 on
  *    the STM32G0B1, ES0565 2.16.1 on the STM32H562): a glitch to zero
  *    shorter than half a bit inside the second half of a stop bit
- *    corrupts the received byte, no workaround - the noise flag NE is
- *    what such a line shows first, and the task counts it separately for
- *    that reason.
+ *    corrupts the received byte. The H5's sheet gives the workaround, a
+ *    noiseless line or a filter (the board's business); the STM32G0's
+ *    bench reproduced the item and the corrupted byte carried no error
+ *    flag at all (docs/stm32g0/usart.md), so nothing in the task can see
+ *    it. NE, which the task counts apart from the dropped-byte errors,
+ *    reports noise the receiver's sampling did detect.
  *
  * Scope: the chapter, whole, bar what is declined with a reason in
  * docs/st_usart/README.md: every frame format, both oversamplings, the
@@ -709,8 +717,8 @@ enum class StUsartHeaderFact : uint8_t {
 /**
  * The contract: what a family's chip-traits type states so that this
  * file can drive the block without knowing which silicon carries it
- * (Stm32g0Usart and the host's SimStUsart satisfy it, each checked by a
- * static_assert beside its definition). Every member is here because
+ * (Stm32g0Usart, Stm32h5Usart and the host's SimStUsart satisfy it, each
+ * checked by a static_assert beside its definition). Every member is here because
  * some line below needs it. Per-instance answers are templates on the
  * instance's kind and number, so each is a compile-time constant - a
  * register address, a line, a request; a template on the clock type is
@@ -783,10 +791,12 @@ concept StUsartChip =
         /// Its bus clock gate, its reset pulse (every register back to
         /// its reset value), and its kernel-clock multiplexer, written
         /// and read - asked only of an instance whose features say
-        /// clock_select.
+        /// clock_select. The write answers false, and writes nothing, for
+        /// a code the family does not offer (a clock its clock task never
+        /// runs).
         C::template bus_clock<StUsartKind::usart, 1>(on);
         C::template reset<StUsartKind::usart, 1>();
-        C::template select_kernel_clock<StUsartKind::usart, 1>(clock);
+        { C::template select_kernel_clock<StUsartKind::usart, 1>(clock) } -> std::same_as<bool>;
         { C::template kernel_clock<StUsartKind::usart, 1>() }
             -> std::same_as<typename C::KernelClock>;
         /// The two request numbers its engines are armed with.
@@ -798,7 +808,11 @@ concept StUsartChip =
         /// program's clock (a clock change moves it, and rebase() follows)
         /// and then by which constant divisor of the clock tag's rate, the
         /// fixed rate of one that does not, and whether it keeps running
-        /// in Stop.
+        /// in Stop. A fixed rate of 0 says the rate is not one constant:
+        /// the clock type decides it (the STM32H5's HSI, after the
+        /// divider its clock task sets), or the clock does not run at all
+        /// - kernel_clock_hz<Clock>() then answers, and the task's verbs
+        /// that take a rate rather than the clock tag do not compile.
         { C::follows_core(clock) } -> std::same_as<bool>;
         { C::core_divisor(clock) } -> std::same_as<uint32_t>;
         { C::fixed_kernel_hz(clock) } -> std::same_as<uint32_t>;
@@ -996,10 +1010,10 @@ struct StUsart {
     /// the instance has the multiplexer; an instance without one runs on
     /// its bus clock and this verb answers whether the request is that
     /// one thing.
+    /// False, and nothing written, for a code the family does not offer.
     static bool kernel_clock(typename C::KernelClock c) {
         if constexpr (has_clock_select) {
-            C::template select_kernel_clock<StUsartKind::usart, n>(c);
-            return true;
+            return C::template select_kernel_clock<StUsartKind::usart, n>(c);
         } else {
             return c == C::KernelClock::pclk;
         }
@@ -2354,11 +2368,13 @@ public:
 
         // clock_hz(clock) is SYSCLK = PCLK (the clock task pins the
         // prescalers): a constant for a static clock, the rate in force
-        // for a dynamic one; baud_clock() turns it into what the divisor
-        // divides through the options' kernel clock and prescaler.
+        // for a dynamic one; baud_clock_for() turns it into what the
+        // divisor divides through the options' kernel clock and prescaler
+        // - asking the clock type itself for a kernel clock whose rate it
+        // decides.
         const uint32_t sys_hz = clock_hz(clock);
         const Divisor reg = plain ? Divisor{usart_brr(sys_hz, baud)}
-                                  : divisor_for(baud_clock(sys_hz), baud);
+                                  : divisor_for(baud_clock_for<Clock>(sys_hz), baud);
         if (!reg) {
             return false;
         }
@@ -2727,9 +2743,41 @@ public:
     ///
     /// Main context only, and the caller owns the agreement with whatever
     /// is on the other end: a receiver still at the old rate reads noise.
+    ///
+    /// A kernel clock whose rate the clock type decides (the traits'
+    /// fixed_kernel_hz is 0 for it: the STM32H5's HSI) has no answer
+    /// from a rate alone, so this form does not compile for it; the
+    /// form below, which takes the clock tag, does.
     static bool set_baud(uint32_t hz, uint32_t baud) {
         const Divisor reg = plain ? Divisor{usart_brr(hz, baud)}
                                   : divisor_for(baud_clock(hz), baud);
+        if (!reg) {
+            return false;
+        }
+        constexpr uint32_t ring_drain_spins = 8'000'000u;
+        uint32_t spins = ring_drain_spins;
+        while (!m_tx.empty() && spins-- != 0u) {
+        }
+        spins = tail_spins;
+        while ((S::status() & UsartFlag::tc) == 0u && spins-- != 0u) {
+        }
+        S::enable(false);
+        S::regs().BRR = *reg;
+        S::enable(true);
+        m_baud = baud;
+        return true;
+    }
+
+    /// set_baud() with the program's clock tag in place of its rate: the
+    /// same drain, the same write, the same answer, and the form that
+    /// serves every kernel clock - the divisor's input comes from the
+    /// clock type exactly as init()'s does.
+    template <typename Clock>
+        requires requires { Clock::is_static; }
+    static bool set_baud(Clock clock, uint32_t baud) {
+        const uint32_t hz = clock_hz(clock);
+        const Divisor reg = plain ? Divisor{usart_brr(hz, baud)}
+                                  : divisor_for(baud_clock_for<Clock>(hz), baud);
         if (!reg) {
             return false;
         }
@@ -2775,6 +2823,31 @@ public:
             return S::baud_for_over8(baud_clock(hz), S::brr());
         } else {
             return S::baud_for(baud_clock(hz), S::brr());
+        }
+    }
+
+    /// can_baud() and actual_baud() with the clock tag in place of its
+    /// rate - the forms that answer for every kernel clock, as init()
+    /// and set_baud(clock, baud) compute; the forms above do not compile
+    /// for a kernel clock whose rate the clock type decides.
+    template <typename Clock>
+        requires requires { Clock::is_static; }
+    static constexpr bool can_baud(Clock clock, uint32_t baud) {
+        if constexpr (plain) {
+            return usart_brr(clock_hz(clock), baud).has_value();
+        } else {
+            return divisor_for(baud_clock_for<Clock>(clock_hz(clock)), baud).has_value();
+        }
+    }
+    template <typename Clock>
+        requires requires { Clock::is_static; }
+    static uint32_t actual_baud(Clock clock) {
+        if constexpr (plain) {
+            return usart_actual_baud(clock_hz(clock), S::brr());
+        } else if constexpr (opts.over8) {
+            return S::baud_for_over8(baud_clock_for<Clock>(clock_hz(clock)), S::brr());
+        } else {
+            return S::baud_for(baud_clock_for<Clock>(clock_hz(clock)), S::brr());
         }
     }
 
@@ -3385,7 +3458,36 @@ private:
         } else {
             (void)hz;
             constexpr uint32_t fixed_hz = Chip::fixed_kernel_hz(opts.kernel_clock);
+            static_assert(fixed_hz != 0u,
+                          "brio Uart: this kernel clock's rate is the clock type's to say "
+                          "(the traits' fixed_kernel_hz is 0 for it) - call the verb with "
+                          "the clock tag, set_baud(clock, baud), can_baud(clock, baud), "
+                          "actual_baud(clock), rather than with a rate");
             return usart_kernel_hz(fixed_hz, opts.prescaler);
+        }
+    }
+
+    /// baud_clock() for a caller that has the clock type in hand (init()
+    /// and the clock-tag forms of the baud verbs). It IS baud_clock() for
+    /// a kernel clock that follows the core or has a fixed rate - the
+    /// same expression, so those images do not move - and for one whose
+    /// fixed rate is 0 it asks the clock type (kernel_clock_hz<Clock>),
+    /// refusing at compile time a clock that does not run under it.
+    template <typename Clock>
+    static constexpr uint32_t baud_clock_for(uint32_t hz) {
+        if constexpr (follows_sysclk || Chip::fixed_kernel_hz(opts.kernel_clock) != 0u) {
+            return baud_clock(hz);
+        } else {
+            (void)hz;
+            static_assert(StUsartChipClock<Chip, Clock>,
+                          "brio Uart: the family's traits do not say what its kernel clocks "
+                          "are worth for this clock type");
+            constexpr uint32_t ker_hz = Chip::template kernel_clock_hz<Clock>(opts.kernel_clock);
+            static_assert(ker_hz != 0u,
+                          "brio Uart: this kernel clock does not run under the program's "
+                          "clock type (the family's clock task never starts it) - the port "
+                          "would be dead");
+            return usart_kernel_hz(ker_hz, opts.prescaler);
         }
     }
 

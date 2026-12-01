@@ -8,8 +8,8 @@
 //
 // THE SOURCE: WeAct's schematic of the V1.1 (the
 // WeActStudio.STM32H5_64Pin_CoreBoard repository on GitHub), checked
-// against the board at the bench where the bench can see it (the LED, the
-// key, the console's route through the probe).
+// against the board where the bench can see it (the crystals' rates, the
+// LED, the console's route through the probe).
 //
 // Constants and type aliases only: nothing here forms code, and nothing
 // under brio/ includes it.

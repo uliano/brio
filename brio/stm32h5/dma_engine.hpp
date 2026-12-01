@@ -8,10 +8,10 @@
  * `NoDmaEngine` only where it spells a task's engine slots out; nothing
  * here runs, everything is compile-time vocabulary.
  *
- * The GPDMA (RM0481 ch. 16) is this stratum's next phase: until it is
- * written, every task here runs on its interrupt engine and every slot is
- * `NoDmaEngine`, and a program that names any other engine has nothing to
- * name. What the GPDMA's channels will be is its chapter's; the two facts
+ * The GPDMA (RM0481 ch. 16) has no driver in this stratum yet: every
+ * task here runs on its interrupt engine and every slot is
+ * `NoDmaEngine`, and a program that names any other engine is refused
+ * at compile time (the claim below). What the GPDMA's channels will be is its chapter's; the two facts
  * that the drivers need already are here:
  *  - a level per channel, GPDMA_CxCR.PRIO (16.8.9): low priority with a
  *    low, middle or high weight, or high priority - four codes, the

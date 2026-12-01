@@ -6,10 +6,11 @@
 // app writes `#include "board.hpp"`; what a board file is and what goes
 // in it is docs/boards/README.md's, "The board file".
 //
-// THE SOURCE: WeAct's schematic of the V1.1 (the
-// WeActStudio.STM32H5_100Pin_CoreBoard repository on GitHub), checked
-// against the board at the bench where the bench can see it (the LED, the
-// key, the console's route through the probe).
+// THE SOURCE: WeAct's schematic of the V1.0 (the
+// WeActStudio.STM32H5_100Pin_CoreBoard repository on GitHub, which holds
+// no drawing of the V1.1 the bench carries), checked against the board
+// where the bench can see it (the crystals' rates, the LED, the console's
+// route through the probe).
 //
 // Constants and type aliases only: nothing here forms code, and nothing
 // under brio/ includes it.

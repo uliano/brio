@@ -33,7 +33,7 @@ target-independent framework; one folder per target (`avrxt/`,
 operational page (`README.md`), one document per peripheral driver and
 its vendor documents; and one folder per stratum that is not a target
 (the core strata `cortexm/` and `qingke/`, the IP strata `pl011/`,
-`pl022/`, `dw_apb_i2c/`, `st_usart/`, and `devices/` for what sits off
+`pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/`, and `devices/` for what sits off
 the chip). Within each,
 the kernel's ideas are settled enough to build on, the services and
 drivers are here to stay but will change as targets are added, and
@@ -87,6 +87,7 @@ documents), and the strata that sit between `util/` and the families:
 | the PL011 IP stratum (`brio/pl011/`) | [pl011/README.md](pl011/README.md) - ARM's PrimeCell UART written once: what is ARM's, what a family owes it, and the rule that births an IP stratum |
 | the PL022 IP stratum (`brio/pl022/`) | [pl022/README.md](pl022/README.md) - ARM's PrimeCell SSP the same way: the SPI host engine, the client, the framings |
 | the ST USART IP stratum (`brio/st_usart/`) | [st_usart/README.md](st_usart/README.md) - ST's USART and LPUART written once over the STM32G0 and the STM32H5: what is the IP's, what each family owes it |
+| the ST WWDG IP stratum (`brio/st_wwdg/`) | [st_wwdg/README.md](st_wwdg/README.md) - ST's system window watchdog written once over the STM32G0 and the STM32H5: the comparison the factoring rests on, what each family owes it |
 | the DesignWare I2C IP stratum (`brio/dw_apb_i2c/`) | [dw_apb_i2c/README.md](dw_apb_i2c/README.md) - Synopsys's DW_apb_i2c the same way: the command FIFO, the host engine, the client |
 | the off-chip devices (`brio/devices/`) | [devices/README.md](devices/README.md) - what sits off the chip over a link the chip provides: the DCS vocabulary, a traits type per display controller, a driver judged against a simulator and against the bench |
 | host (`brio/host/`) | [host/README.md](host/README.md) - the native test target: HostPlatform, the doctest suites, what a simulation is allowed; and [host/simulator.md](host/simulator.md), the contract between a host program and a viewer watching it |

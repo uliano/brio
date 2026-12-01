@@ -354,8 +354,9 @@ struct SimStUsart {
     template <StUsartKind k, uint8_t n>
     static void reset() { reset_block(index_of(k, n)); }
     template <StUsartKind k, uint8_t n>
-    static void select_kernel_clock(KernelClock c) {
+    static bool select_kernel_clock(KernelClock c) {
         SimStUsartBench::kernel_clock[index_of(k, n)] = static_cast<uint8_t>(c);
+        return true;
     }
     template <StUsartKind k, uint8_t n>
     static KernelClock kernel_clock() {

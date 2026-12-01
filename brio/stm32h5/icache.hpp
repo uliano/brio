@@ -24,7 +24,8 @@
  *    in it; the SRAMs at 0x2000_0000 are not (they are reached on the
  *    system bus), so code copied to SRAM (.fast_text, .ram_text) runs
  *    uncached and needs no cache;
- *  - two ways, 16-byte lines, 512 sets: 8 Kbyte (8.3, table 91); a
+ *  - two ways of 256 lines of 16 bytes: 8 Kbyte (table 91; table 92's
+ *    256 lines a way, 512 in the direct-mapped mode of table 93); a
  *    direct-mapped mode (WAYSEL = 0) trades hit rate for power (8.4.4,
  *    8.5) and is a verb here, legal only while the cache is off;
  *  - THE ENABLE SEQUENCE (8.4.5, 8.4.11): the cache invalidates itself
@@ -94,9 +95,11 @@ enum class IcacheMode : uint8_t { on, off };
 struct Icache {
     Icache() = delete;
 
-    /// Bounded wait on an invalidation: 512 sets take microseconds; a
-    /// million polls is milliseconds at any rate - a fault, not a slow
-    /// cache.
+    /// Bounded wait on an invalidation: 512 lines take microseconds. A
+    /// poll is about ten instructions around a peripheral load, some 10 to
+    /// 20 cycles, so a million polls bound a fault, not a slow cache: about
+    /// 0.05 to 0.1 s at 250 MHz, 2.5 to 5 s at the CSI's 4 MHz, the slowest
+    /// rate enable() can run at.
     static constexpr uint32_t ready_spins = 1'000'000u;
 
     static bool enabled() { return (ICACHE->CR & ICACHE_CR_EN) != 0u; }

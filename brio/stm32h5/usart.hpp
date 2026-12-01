@@ -24,6 +24,8 @@
  * The smallest use, the console of the WeAct boards (their board file
  * names the pads, USART1 on PA9/PA10 at AF7):
  *
+ *   using SysClock = board::Clock;                    // PLL1 from the 8 MHz crystal to 250 MHz
+ *   constexpr SysClock clock;
  *   constexpr brio::UartPins console_pins{
  *       .tx = {'A', 9, brio::PinFunction::af7},
  *       .rx = {'A', 10, brio::PinFunction::af7},
@@ -31,11 +33,13 @@
  *   using Serial = brio::Uart<1, console_pins>;
  *   constexpr Serial serial;                          // the tag print() takes
  *
- *   extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
+ *   extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }   // only a line reader needs the answer
  *
  *   int main() {
- *       (void)SysClock::init();                       // the clock first
- *       if (Serial::init(clock, 115200)) { brio::print(serial, "hello", brio::crlf); }
+ *       if (!SysClock::init()) { for (;;) {} }        // the rate the divisor assumes, or nothing
+ *       if (!Serial::init(clock, 115200)) { for (;;) {} }
+ *       brio::enable_interrupts();
+ *       brio::print(serial, "hello", brio::crlf);
  *   }
  *
  * Who calls what, and from where, is the IP's contract and is stated
@@ -62,25 +66,37 @@
  *    (the reset value), PLL2's and PLL3's Q outputs, the HSI's and the
  *    CSI's kernel clocks, the LSE. The bus clock is this task's default,
  *    HCLK at every rate of the clock task (stm32h5/clock.hpp), and it
- *    follows a rate change; HSI and CSI are fixed rates, the HSI at the
- *    divider the clock task set (32 MHz for every clock but an `hsi` one);
- *    PLL2 and PLL3 are not offered - the clock task does not run them;
+ *    follows a rate change. The HSI's kernel clock is the HSI after the
+ *    divider the clock task sets (RM0481 11.8.1): the system's own rate
+ *    under an `hsi` clock (8, 16, 32 or 64 MHz), 32 MHz under every other,
+ *    so its rate is the clock type's and the IP asks the type for it - in
+ *    init() and in the clock-tag forms of set_baud(), can_baud() and
+ *    actual_baud(); the forms that take a rate alone do not compile for
+ *    it. The CSI (4 MHz) and the LSE are fixed rates, and their oscillators
+ *    are the program's to keep running: the clock task switches the CSI
+ *    off unless it is the system's root, and never starts the LSE
+ *    (Rcc::lse_enable() does). PLL2 and PLL3 are not offered - the clock task does
+ *    not run them: every task alias refuses them at compile time, the IP
+ *    refuses them at init() for a task spelled over it directly, and the
+ *    resource's kernel_clock() verb answers false;
  *  - the clock gates: USART1 on APB2, LPUART1 on APB3, UART9 and UART12 on
  *    APB1's high register, the rest on its low one;
- *  - ES0565 2.16.1 (revisions Z, X and W): noise on the receive line
- *    during a stop bit may corrupt a byte - the noise flag NE is what the
- *    task counts it as; 2.16.2 and 2.17.1 concern the DMA requests (no
- *    engine runs here yet); 2.16.4 (clearing ABREN may corrupt a byte:
+ *  - ES0565 2.16.1 (revisions Z, X and W): a glitch on the receive line
+ *    inside the second half of a stop bit may corrupt the byte; the
+ *    workaround is a noiseless line or a filter, the board's business, and
+ *    the erratum does not say which flag, if any, the byte carries;
+ *    2.16.2 and 2.17.1 concern the DMA requests (no engine runs here);
+ *    2.16.4 (clearing ABREN may corrupt a byte:
  *    AutoBaud's), 2.16.5 (NE set with ONEBIT: a noise count with one-bit
  *    sampling may overstate), 2.17.2 (the LPUART's transmitter at a low
  *    BRR: a low divisor is LpUart's to avoid) are listed in
  *    docs/stm32h5/usart.md with what each means for a program.
  *
- * What this family does not give the IP yet, each stated in
- * docs/stm32h5/usart.md: the DMA engines (the GPDMA is the next phase,
- * every slot is NoDmaEngine), the wake from Stop (the EXTI and the power
- * modes are the next phase: no instance states its wake line), and the
- * PLL2/PLL3 kernel clocks.
+ * What this family does not give the IP, each with its reason in
+ * docs/stm32h5/usart.md: the DMA engines (the GPDMA has no driver in this
+ * stratum, so every slot is NoDmaEngine), the wake from Stop (no instance
+ * states its wake line: it is born with the first Stop site, which the
+ * power modes' chapter brings), and the PLL2/PLL3 kernel clocks.
  */
 #pragma once
 
@@ -126,11 +142,22 @@ constexpr bool uart_pins_valid_single(const UartPins& p) { return p.tx.valid(); 
 /// instance's own bus clock (rcc_pclk1, 2 or 3), the reset value.
 enum class UsartClock : uint8_t { pclk = 0, pll2_q = 1, pll3_q = 2, hsi = 3, csi = 4, lse = 5 };
 
+/// Whether this family offers a kernel-clock code: every code but PLL2's
+/// and PLL3's Q outputs, which the clock task never starts (and the two
+/// reserved codes, 6 and 7). Every task alias below requires it, and the
+/// resource's kernel_clock() verb refuses the rest at run time.
+constexpr bool usart_kernel_clock_offered(UsartClock c) {
+    return c == UsartClock::pclk || c == UsartClock::hsi || c == UsartClock::csi ||
+           c == UsartClock::lse;
+}
+
 /// The rate a kernel-clock code is worth for a clock type: the bus clock
 /// is the clock's (every bus at HCLK under the clock task); the HSI's
-/// kernel clock is the HSI after HSIDIV; PLL2 and PLL3 do not run under
-/// the clock task, so they are worth 0 (and refused where a task names
-/// them, below).
+/// kernel clock is the HSI after HSIDIV (RM0481 11.8.1: "hsi_ck,
+/// hsi_ker_ck = 32 MHz" at the reset divider), so the clock type decides
+/// it - 8, 16, 32 or 64 MHz under an `hsi` clock, 32 MHz under every
+/// other; PLL2 and PLL3 do not run under the clock task, so they are
+/// worth 0 (and refused where a task names them, below).
 template <typename Clock>
 constexpr uint32_t usart_kernel_clock_hz(UsartClock c) {
     switch (c) {
@@ -145,8 +172,9 @@ constexpr uint32_t usart_kernel_clock_hz(UsartClock c) {
 // ---- the family's facts --------------------------------------------------------------
 
 /// The EXTI's mask verbs for a wake line, which the IP asks of an
-/// instance whose features name one. No instance does on this family
-/// yet (the EXTI chapter is the next phase), so both verbs refuse.
+/// instance whose features name one. No instance names one on this
+/// family (the wake from Stop is born with the first Stop site), so both
+/// verbs refuse.
 struct Stm32h5NoWake {
     Stm32h5NoWake() = delete;
     static bool interrupt(uint8_t, bool) { return false; }
@@ -192,9 +220,11 @@ struct Stm32h5Usart {
     static constexpr uint8_t fifo_depth = 8;
     /// write_bulk()'s crossover to the runtime's memcpy: measured on the
     /// Cortex-M33 at 250 MHz from the instruction cache (the platform
-    /// suite's letter s, docs/stm32h5/usart.md), a byte loop costs 8
-    /// cycles a byte and memcpy about 42 for 4 bytes and 47 for 8 - even
-    /// at 4, clearly ahead from 8.
+    /// suite's letter s, docs/stm32h5/usart.md), a byte loop takes 43
+    /// cycles for 4 bytes and 75 for 8, memcpy 42 and 47 - a tie at 4,
+    /// which the suite's rule (the first length where memcpy is no slower)
+    /// prints as the crossover, and a lead of 28 cycles at 8, the length
+    /// chosen.
     static constexpr uint32_t copy_crossover = 8;
 
     template <StUsartKind k, uint8_t n>
@@ -310,11 +340,17 @@ struct Stm32h5Usart {
         }
     }
 
-    /// The kernel-clock selector field, written and read.
+    /// The kernel-clock selector field, written and read; a code the
+    /// family does not offer (usart_kernel_clock_offered) is refused and
+    /// nothing is written.
     template <StUsartKind k, uint8_t n>
-    [[gnu::always_inline]] static void select_kernel_clock(UsartClock c) {
+    [[gnu::always_inline]] static bool select_kernel_clock(UsartClock c) {
+        if (!usart_kernel_clock_offered(c)) {
+            return false;
+        }
         constexpr UsartClockSelect sel = k == StUsartKind::usart ? usart_clock_select(n) : lpuart_clock_select(n);
         (void)Rcc::kernel_clock(sel.reg, sel.pos, 3u, static_cast<uint32_t>(c));
+        return true;
     }
     template <StUsartKind k, uint8_t n>
     [[gnu::always_inline]] static UsartClock kernel_clock() {
@@ -331,13 +367,18 @@ struct Stm32h5Usart {
     static constexpr uint8_t dma_tx_request() { return 0xFFu; }
 
     /// The kernel clocks: the bus clock follows the clock task's rate; the
-    /// HSI, the CSI and the LSE are fixed rates, and those three keep
-    /// running in Stop when the peripheral asks for them (RM0481 11.4.12,
-    /// the kernel clock requests); PLL2 and PLL3 stop in Stop (11.4.5).
+    /// CSI and the LSE are fixed rates; the HSI's rate is the clock
+    /// type's (the divider its clock task sets), so its fixed rate is 0
+    /// and the IP asks kernel_clock_hz<Clock>() for it - which is also
+    /// what refuses PLL2 and PLL3, worth 0 under every clock. The HSI,
+    /// the CSI and the LSE keep running in Stop when the peripheral asks
+    /// for them, and PLL2 and PLL3 stop (RM0481 11.4.9); nothing reads
+    /// survives_stop on this family yet, the wake from Stop being
+    /// declined (Stm32h5NoWake).
     static constexpr bool follows_core(UsartClock c) { return c == UsartClock::pclk; }
     static constexpr uint32_t core_divisor(UsartClock) { return 1u; }
     static constexpr uint32_t fixed_kernel_hz(UsartClock c) {
-        return c == UsartClock::csi ? csi_hz : (c == UsartClock::lse ? 32'768u : hsi_reset_hz);
+        return c == UsartClock::csi ? csi_hz : (c == UsartClock::lse ? 32'768u : 0u);
     }
     static constexpr bool survives_stop(UsartClock c) {
         return c == UsartClock::hsi || c == UsartClock::csi || c == UsartClock::lse;
@@ -408,18 +449,21 @@ constexpr UartOptions uart_half_duplex(UartOptions base = {}) {
 }
 
 /// The task over a USART/UART instance: the name every application knows.
-/// PLL2's and PLL3's kernel clocks are refused: the clock task does not
-/// run them.
+/// PLL2's and PLL3's kernel clocks are refused here and in every alias
+/// below (usart_kernel_clock_offered): the clock task does not run them.
+/// A task spelled as UartTask<Usart<n>, ...> directly is refused the same
+/// clocks by the IP at init(), where the clock type says they are worth 0.
 template <uint8_t n, UartPins pins, uint32_t rx_size = 64, uint32_t tx_size = 256,
           typename TxEngine = NoDmaEngine, typename RxEngine = NoDmaEngine,
           UartOptions opts = UartOptions{}, typename Placement = InFlash>
-    requires(opts.kernel_clock != UsartClock::pll2_q && opts.kernel_clock != UsartClock::pll3_q)
+    requires(usart_kernel_clock_offered(opts.kernel_clock))
 using Uart = UartTask<Usart<n>, pins, rx_size, tx_size, TxEngine, RxEngine, opts, Placement>;
 
 /// RS-485: a Uart with the driver enable on the RTS pad.
 template <uint8_t n, UartPins pins, PinSel de_pin, uint8_t assertion = 0, uint8_t deassertion = 0,
           uint32_t rx_size = 64, uint32_t tx_size = 256, UartOptions base = UartOptions{},
           typename Placement = InFlash>
+    requires(usart_kernel_clock_offered(base.kernel_clock))
 using Rs485 = UartTask<Usart<n>, pins, rx_size, tx_size, NoDmaEngine, NoDmaEngine,
                        uart_with_driver_enable(base, de_pin, assertion, deassertion), Placement>;
 
@@ -441,7 +485,7 @@ struct Lpuart : StLpuart<Stm32h5Usart, n> {};
 template <uint8_t n, UartPins pins, uint32_t rx_size = 64, uint32_t tx_size = 256,
           typename TxEngine = NoDmaEngine, typename RxEngine = NoDmaEngine,
           UartOptions opts = UartOptions{}, typename Placement = InFlash>
-    requires(opts.kernel_clock != UsartClock::pll2_q && opts.kernel_clock != UsartClock::pll3_q)
+    requires(usart_kernel_clock_offered(opts.kernel_clock))
 using LpUart = UartTask<Lpuart<n>, pins, rx_size, tx_size, TxEngine, RxEngine, opts, Placement>;
 
 } // namespace brio

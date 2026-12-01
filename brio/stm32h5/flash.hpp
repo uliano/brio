@@ -5,8 +5,9 @@
  * a read of the flash takes at the system clock's rate, and the prefetch.
  * A program does not call these: the clock task (stm32h5/clock.hpp) sets
  * both whenever it changes the rate, and a suite reads them back. The
- * programming and erasing side - the NV stack's medium - is not here
- * (docs/stm32h5/README.md: LATER, after the NV stack review).
+ * programming and erasing side - the NV stack's medium - is not here: it
+ * waits for the review of the NV stack as a whole
+ * (docs/stm32h5/README.md).
  *
  * Who calls what. set() and prefetch(bool) are setup verbs of the main
  * context, called by the clock task between the steps 7.3.4 orders; they

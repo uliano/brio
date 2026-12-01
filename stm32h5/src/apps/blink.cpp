@@ -117,7 +117,10 @@ int main()
     // acted on: with a root down the LED blinks at the wrong pace (or not
     // at all), which is this program's only output anyway.
     (void)SysClock::init();
-    brio::Ticker::init(clock);    // SysTick timebase (runs through WFI sleep)
+    // SysTick timebase (runs through WFI sleep). False only for a reload
+    // past SysTick's 24 bits, which no rate of this family makes (250 MHz /
+    // 1000 is 250000).
+    (void)brio::Ticker::init(clock);
     brio::enable_interrupts();
 
     brio::Tenuto<P, Blinker, Supervisor>::run();  // never returns

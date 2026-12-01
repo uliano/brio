@@ -53,7 +53,7 @@
 //   m  THE PLATFORM'S OWN COSTS: a critical section's open and close, one
 //      kernel tick's handler, an idle() a pending line returns at once
 //   g  the panic breadcrumb WITHOUT a reset: written, taken once, gone
-//   t  the runtime's seven functions (rt/rt.cpp) over every alignment,
+//   t  the runtime's six testable functions (rt/rt.cpp; abort is the seventh) over every alignment,
 //      length and overlap: rt/selftest.hpp's cases, against the symbols
 //      this image links
 //
@@ -574,9 +574,11 @@ void ts_console() {
     // frames less one bit (the first start bit may begin a bit after the
     // first stamp), no longer than one frame more (the drain's own poll
     // and the stop bit's last sample).
+    // BRR is the cycles a bit takes: OVER8 = 0, the kernel clock PCLK2 =
+    // HCLK, no prescaler - the integer baud rate would truncate it.
     const uint32_t baud = Serial::actual_baud(SysClock::pclk2_hz);
-    const uint32_t frames_cycles = static_cast<uint32_t>(static_cast<uint64_t>(n) * 10u * SysClock::hz / baud);
-    const uint32_t bit_cycles = SysClock::hz / baud;
+    const uint32_t bit_cycles = Serial::Resource::brr();
+    const uint32_t frames_cycles = n * 10u * bit_cycles;
     const uint32_t span = t1 - t0;
     print(serial, "  actual baud ", baud, ": the frames are ", frames_cycles, " cycles, the span ", span, crlf);
     bench.verdict("the block drained", drained);
@@ -669,7 +671,7 @@ void tg_breadcrumb() {
     bench.verdict("and taken only once", !take_panic_record<P>());
 }
 
-/// t: the runtime's seven functions (rt/rt.cpp) over every alignment,
+/// t: the runtime's six testable functions (rt/rt.cpp; abort is the seventh) over every alignment,
 /// length and overlap - rt/selftest.hpp's cases against the symbols this
 /// image really links.
 void tt_runtime() {
@@ -727,7 +729,7 @@ int main() {
     bench.letter('s', "the console transport's cost: interrupts and cycles per byte", ts_console);
     bench.letter('m', "the platform's own costs: the critical section, the tick, idle()", tm_costs);
     bench.letter('g', "the panic breadcrumb, no reset", tg_breadcrumb);
-    bench.letter('t', "the runtime's seven functions at every alignment (rt/rt.cpp)", tt_runtime);
+    bench.letter('t', "the runtime's six testable functions at every alignment (rt/rt.cpp)", tt_runtime);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", " tick=",

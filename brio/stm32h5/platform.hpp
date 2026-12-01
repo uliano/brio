@@ -19,17 +19,25 @@
  * ticks_per_second may be read from any context; CriticalSection may be
  * opened from any context and nests; break_here() is the panic path's and
  * panic_record() the panic path's and the next boot's. A program binds the
- * timebase's interrupt vector itself (SysTick_Handler to Ticker::tick());
- * the kernel binds no vector, and the crt's SysTick_Handler is a weak
- * alias of its Default_Handler spin, so a program that forgets the binding
- * stops at its first tick.
+ * timebase's interrupt vector itself (SysTick_Handler to Ticker::tick(),
+ * or the LPTIM's vector to LptimTicker::isr()); the kernel binds no
+ * vector, and the crt's handlers are weak aliases of its Default_Handler
+ * spin, so a program that forgets the binding stops at its first tick.
+ * idle_until(), where offered, is the kernel loop's like idle().
  *
- * One class, its timebase a parameter. The template parameter is the
- * kernel timebase, and the default is the SysTick BasicTicker of
- * stm32h5/ticker.hpp (`Ticker`, 1000 Hz). SysTick rides HCLK, which stops
- * in Stop mode; this stratum has no Stop site and no timebase that counts
- * through one, so the kernel's optional idle_until() hook is not offered.
- * The preemptive kernel's platform (Rubato) is not here either
+ * One class, two timebases. The template parameter is the kernel
+ * timebase, and the default is the SysTick BasicTicker of
+ * stm32h5/ticker.hpp (`Ticker`, 1000 Hz), which rides HCLK and stops in
+ * Stop mode. The other argument is stm32h5/lptim_ticker.hpp's
+ * `LptimTicker`: kernel time counted on a low-power timer clocked from the
+ * LSE crystal, which keeps counting through Stop. That timebase is
+ * tickless - no periodic interrupt at all - and this platform then
+ * provides the kernel's optional idle_until() hook (kernel/platform.hpp):
+ * the loop hands it the nearest armed deadline, the timebase places its
+ * wake there, and one WFI covers the whole wait. SysTick keeps running
+ * interrupt-less as cortexm/delay.hpp's cycle counter. This stratum arms
+ * no Stop yet (the power chapter's), so the WFI is Sleep on either
+ * timebase. The preemptive kernel's platform (Rubato) is not here
  * (docs/stm32h5/platform.md, "Not covered yet").
  *
  * CriticalSection is stm32h5/nvic.hpp's InterruptGuard: save PRIMASK,
@@ -54,6 +62,9 @@
 
 #include <stdint.h>
 
+#include <concepts>
+#include <optional>
+
 #include "stm32h5xx.h"
 
 #include "kernel/platform.hpp"
@@ -61,6 +72,21 @@
 #include "stm32h5/ticker.hpp"
 
 namespace brio {
+
+/// A timebase that can place a wake of its own: what turns on the
+/// kernel's idle_until(). `arm_wake(now, deadline)` is called with
+/// interrupts masked, `now` the timebase's own reading a moment earlier and
+/// `deadline` strictly ahead of it; true means "the wake is in place,
+/// sleep", false "do not sleep this turn". `park()` is the same call with
+/// no deadline. The SysTick BasicTicker is not one: it has no wake to place
+/// and stops with the core in Stop.
+template <class TB>
+concept Tickless = requires(uint32_t now, uint32_t deadline) {
+    { TB::ticks() } -> std::same_as<uint32_t>;
+    requires TB::ticks_per_second > 0u;
+    { TB::arm_wake(now, deadline) } -> std::same_as<bool>;
+    { TB::park() } -> std::same_as<bool>;
+};
 
 template <class TB = Ticker>
 struct Stm32h5Platform {
@@ -95,6 +121,31 @@ struct Stm32h5Platform {
         __enable_irq();
     }
 
+    /// The kernel's optional hook (kernel/platform.hpp), present only on a
+    /// Tickless timebase: sleep until `deadline` - the absolute tick of the
+    /// nearest armed time event - or any other interrupt, whichever comes
+    /// first; with no deadline, until any interrupt. Entered masked like
+    /// idle(). A deadline already due, or one the timebase could not place
+    /// this turn, means no sleep: interrupts back on and return, and the
+    /// loop's next turn fires what is due or places what was declined.
+    /// Never past the deadline: the wake is the same counter the deadline
+    /// was written in, and its contract is "at or after".
+    static void idle_until(std::optional<uint32_t> deadline)
+        requires Tickless<TB>
+    {
+        if (deadline.has_value()) {
+            const uint32_t now = TB::ticks();
+            if (static_cast<int32_t>(*deadline - now) <= 0 || !TB::arm_wake(now, *deadline)) {
+                __enable_irq();
+                return;
+            }
+        } else if (!TB::park()) {
+            __enable_irq();
+            return;
+        }
+        idle();
+    }
+
     /// PRIMASK readback: the one bit CriticalSection saves and restores.
     static bool interrupts_enabled() { return brio::interrupts_enabled(); }
 
@@ -115,7 +166,8 @@ struct Stm32h5Platform {
 
     static uint32_t now() { return TB::ticks(); }
 
-    /// Tick rate of the timebase: 1000 Hz on SysTick (stm32h5/ticker.hpp).
+    /// Tick rate of the timebase: 1000 Hz on SysTick (stm32h5/ticker.hpp),
+    /// 1024 Hz on the default LptimTicker (stm32h5/lptim_ticker.hpp).
     static constexpr uint32_t ticks_per_second = TB::ticks_per_second;
 
     /// 32-bit core: an aligned word moves in one uninterruptible access,

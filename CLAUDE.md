@@ -46,7 +46,7 @@ Only ASCII <= 127 in every file of the repo (code, docs, this file).
   (`avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `ch32v00x/`,
   `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/`, `host/`), plus one per
   stratum that is not a target (`cortexm/`, `qingke/`, `pl011/`, `pl022/`,
-  `dw_apb_i2c/`, `st_usart/`, `devices/`). `README.md` is the operational page (toolchain, board,
+  `dw_apb_i2c/`, `st_usart/`, `st_wwdg/`, `devices/`). `README.md` is the operational page (toolchain, board,
   probe, debugger and their quirks) and carries the DOCUMENT MAP - the
   state of the driver work is read there; beside it ONE document per
   peripheral in the shape docs/README.md prescribes (the reader's
@@ -116,7 +116,7 @@ its headers' business (their comments) and its documents' (the map in
 | `devices/` | what sits OFF the chip over a link the chip provides: the DCS vocabulary, a traits type per display controller, the serial DCS link over any family's SpiHost, the panel driver; includes kernel/, util/ and gfx/, never a family |
 | `cortexm/` | the CORE stratum every Cortex-M family includes after its device header: NVIC + PRIMASK guard, the SysTick ticker, delay_us, the DWT cycle counter |
 | `qingke/` | the CORE stratum every QingKe family (ch32v00x, ch32vx03, ch32x035) includes after its device header and its facts: the PFIC, the mstatus.MIE guard and the vector bindings, the STK ticker and delay_us, the platform over the family's chip traits, the V4's scheduling request |
-| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/` | the IP STRATA: ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C, ST's USART and LPUART (the STM32G0's and the STM32H5's) - a peripheral DESIGN written once over a traits type the family supplies (register block, reset, interrupt line, guard, pads, clock, DMA requests), the family keeping the public names; born at the SECOND family whose register description is IDENTICAL |
+| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/` | the IP STRATA: ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C, ST's USART and LPUART and ST's window watchdog (the STM32G0's and the STM32H5's) - a peripheral DESIGN written once over a traits type the family supplies (register block, reset, interrupt line, guard, pads, clock, DMA requests), the family keeping the public names; born at the SECOND family whose register description is IDENTICAL |
 | `avrxt/` | everything that knows `avr/io.h`: the AVR DA, DB and EA over the AVRxt core they share; bench chips AVR128DB48, AVR128DA48 and AVR64EA48 |
 | `samc21/` | everything that knows `sam.h`: SAM C21, Cortex-M0+; bench chip ATSAMC21J18A |
 | `stm32g0/` | everything that knows `stm32g0xx.h`: STM32G0, Cortex-M0+; bench chip STM32G0B1RE; compiles on all twelve G0 headers with the reserve deriving every vector from peripheral presence, the x0 value line pending a board |
@@ -127,7 +127,7 @@ its headers' business (their comments) and its documents' (the map in
 | `ch32x035/` | the CH32X035 and the CH32X033, QingKe V4C: one die in seven packages, a peripheral generation of WCH's own |
 | `rp2040/` | the RP2040, dual Cortex-M0+, a kernel per core; the pico-sdk's device description vendored, never its runtime |
 | `rp2350/` | the RP2350: a Cortex-M33 pair OR a Hazard3 pair over one set of peripherals, chosen by the image the bootrom finds, so the ARCHITECTURE is an axis of the build and every suite is written once and run twice; `core.hpp` the one file that asks `__riscv` |
-| `host/` | the native target: the host platform, the chips made of RAM (a PL011, a PL022, a DW_apb_i2c, a flash, a USB controller, a SPI host at the request level, a DCS panel), the shared-memory display and panel, the gfx reference renderer |
+| `host/` | the native target: the host platform, the chips made of RAM (a PL011, a PL022, a DW_apb_i2c, an ST USART, an ST WWDG, a flash, a USB controller, a SPI host at the request level, a DCS panel), the shared-memory display and panel, the gfx reference renderer |
 
 Names are claims: a stratum is named for exactly the family it has
 been proven on and widens only when a real chip proves it shares the
@@ -425,9 +425,11 @@ horizon itself, one entry each.
   STM32H562RGT6 and the STM32H562VGT6, revision X, TrustZone off): the
   project, the platform (Tenuto), the clock with the instruction cache,
   the pins and the console on the `st_usart/` IP stratum, born at its
-  second family, with their suite green (docs/stm32h5/README.md). Next,
-  by the user's order: EXTI, the timers, LPTIM, RTC/TAMP, the
-  watchdogs, CRC, RNG and the power modes; then the GPDMA, SPI and I2C
+  second family; EXTI, the fourteen timers, the six LPTIMs and the
+  tickless timebase (in Sleep), CRC, RNG, the reset cause and the
+  watchdogs (the WWDG on the `st_wwdg/` IP stratum, born the same way),
+  RTC and TAMP - each with its suite green (docs/stm32h5/README.md).
+  Next, by the user's order: the power modes; then the GPDMA, SPI and I2C
   (not the G0's: the H5's CR1 adds ADDRACLR, STOPFACLR and FMP), the
   ADC, DAC, VREFBUF and the USB device. The chapters ruled out and the
   ones born with a first user are the README's lists.

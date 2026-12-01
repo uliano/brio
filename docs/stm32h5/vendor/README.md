@@ -19,11 +19,11 @@ shared with the H563 and H573), in two packages.
 
 | Document | Number / revision of record | File name here | Notes |
 |----------|-----------------------------|----------------|-------|
-| STM32H523/533, H543/553, H562, H563/573 reference manual | **RM0481 Rev 6** | `rm0481.pdf` | one manual for every H5 class but the H503 (RM0492); 67.3 is the package data register (PKG[5:0]: 00000 LQFP64 and WLCSP63, 00010 LQFP100) |
+| STM32H523/533, H543/553, H562, H563/573 reference manual | **RM0481 Rev 6** | `rm0481.pdf` | one manual for every H5 class but the H503 (RM0492); 67.3 is the package data register (PKG[5:0]: 000000 LQFP64 and WLCSP63, 000010 LQFP100) |
 | STM32H562xx/H563xx datasheet | **DS14258 Rev 6** | `ds14258.pdf` | one datasheet for the H562 and H563: pinout, alternate-function tables, electrical characteristics |
-| STM32H562xx/563xx/573xx device errata | **ES0565 Rev 9** | `es0565.pdf` | table 2: REV_ID 0x1000 = A, 0x1001 = Z, 0x1007 = X, 0x100F = W and 4; 2.2.22 (1 MB parts configured as 2 MB before date code week 35/2023, told apart by the byte at 0x0BF9FAFE: 0xE4 affected, 0xE5 correct) |
+| STM32H562xx/563xx/573xx device errata | **ES0565 Rev 9** | `es0565.pdf` | table 2: REV_ID 0x1000 = A, 0x1001 = Z, 0x1007 = X, 0x100F = W and 4; 2.2.22 (1 MB parts configured as 2 MB before date code week 35/2023, told apart by the byte at 0x0BF9FAFE: 0xE4 affected, 0xE5 correct; what it means for an upload is [../README.md](../README.md)'s, "Upload") |
 | STM32 Cortex-M33 MCUs and MPUs programming manual | **PM0264 Rev 8** | `pm0264.pdf` | the core as ST integrates it: the NVIC, SysTick, the MPU, the SAU, the FPU |
-| Arm Cortex-M33 Processor Technical Reference Manual | Arm 100230, revision r1p0, issue 08 | `arm_cortex_m33_trm_100230_08_en.pdf` | the bench parts report r0p4 in CPUID: a timing or feature statement taken from this issue is checked against the r0p4 it runs on |
+| Arm Cortex-M33 Processor Technical Reference Manual | Arm 100230, revision r1p0, issue 08 | `arm_cortex_m33_trm_100230_08_en.pdf` | the bench parts report r0p4 in CPUID (OpenOCD prints it at every attach, on both boards): a timing or feature statement taken from this r1p0 issue is checked against the r0p4 it runs on |
 | Getting started with STM32H5 MCU hardware development | **AN5711 Rev 5** | `an5711.pdf` | supplies, reset, clocks, boot configuration, debug connector |
 
 Canonical URLs (redirect to the current revision):

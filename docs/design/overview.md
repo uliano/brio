@@ -189,7 +189,7 @@ from its includes.
 | `devices/` | `kernel/`, `util/`, `gfx/` | what sits off the chip and is reached over a link the chip provides: the DCS vocabulary, a traits type per display controller, the panel driver over a link concept ([gfx.md](gfx.md), "The command tier") |
 | `cortexm/` | `util/`, and the CMSIS-Core symbols a family's device header brings (the family includes that header first) | what every Cortex-M family shares whatever the vendor: the interrupt controller and its guard, the SysTick ticker, the microsecond delay, the cycle counter |
 | `qingke/` | `kernel/`, `util/`, and the names a QingKe family's device header and its facts define (the family includes them first) | what the three QingKe families share: the interrupt controller and its guard, the vector bindings, the STK ticker, the microsecond delay, the platform over the family's chip traits, the V4's scheduling request ([../qingke/README.md](../qingke/README.md)) |
-| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/` | `kernel/`, `util/` | peripheral blocks licensed to more than one vendor (ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C) or carried unchanged across one vendor's families (ST's USART and LPUART), written once over a traits type each family supplies |
+| `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/` | `kernel/`, `util/` | peripheral blocks licensed to more than one vendor (ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C) or carried unchanged across one vendor's families (ST's USART and LPUART, ST's window watchdog), written once over a traits type each family supplies |
 | `avrxt/`, `samc21/`, `stm32g0/`, `stm32f4/`, `stm32h5/`, `ch32v00x/`, `ch32vx03/`, `ch32x035/`, `rp2040/`, `rp2350/` | `kernel/`, `util/`, and `cortexm/` or `qingke/` or an IP stratum where the family carries the block | one stratum per family: everything that knows the family's device header, the platform type, the clock, the pins and every peripheral driver |
 | `host/` | `kernel/`, `util/`, `gfx/`, `devices/` | the native target: the host platform, the chips made of RAM, the shared-memory display, the graphics reference renderer |
 
@@ -374,7 +374,8 @@ layers above, not what the peripheral is.
   dropped register for register into more than one family - licensed
   by more than one vendor, or one vendor's own design carried across
   its lines - earns a directory of its own, named for the design and
-  not for a silicon (`pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`),
+  not for a silicon (`pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`,
+  `st_wwdg/`),
   above `util/` and below the families, under exactly the core
   stratum's rule: born at the second family that carries it, with both
   copies in hand, gated by the images. `st_usart/` was factored at the
@@ -384,7 +385,10 @@ layers above, not what the peripheral is.
   byte-identical across the fold; where the two reference manuals give
   an instance class different features, the family states each
   feature per instance in its traits type
-  ([../st_usart/README.md](../st_usart/README.md)). What earns one is a register
+  ([../st_usart/README.md](../st_usart/README.md)); `st_wwdg/` at the
+  same family for the window watchdog, three registers and twelve bits
+  the same in both headers and both chapters, the G0's images again
+  unmoved ([../st_wwdg/README.md](../st_wwdg/README.md)). What earns one is a register
   description that is not merely similar between the chips but
   identical, the same names, offsets and bits, so there is nothing to
   reconcile and nothing to gain by writing it twice. A peripheral that

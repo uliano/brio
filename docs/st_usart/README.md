@@ -1,8 +1,7 @@
 # IP stratum: ST's USART and LPUART (`st_usart/`)
 
-This page is for a programmer who uses a serial port on the STM32G0 (and,
-as its family arrives, the STM32H5) and wants to know what the driver
-under it does, for whoever reads or changes that driver, and for whoever
+This page is for a programmer who uses a serial port on the STM32G0 or
+the STM32H5 and wants to know what the driver under it does, for whoever reads or changes that driver, and for whoever
 brings up another ST chip that carries the same block. It is both the
 stratum's operational page and the document of its two headers,
 `brio/st_usart/usart.hpp` and `brio/st_usart/lpuart.hpp`. A stratum is a
@@ -20,12 +19,15 @@ chip without including any of its headers:
 | Who | Traits type | Where | The public names |
 |-----|-------------|-------|------------------|
 | the STM32G0 | `Stm32g0Usart` | `brio/stm32g0/usart.hpp`, `brio/stm32g0/lpuart.hpp` | `Usart<n>` and `Lpuart<n>`, classes deriving from `StUsart<Stm32g0Usart, n>` and `StLpuart<Stm32g0Usart, n>`; `Uart<n, pins, ...>`, `Rs485<...>` and `LpUart<n, pins, ...>`, aliases of `UartTask<...>`; `SyncHost`, `IrdaLink`, `AutoBaud`, `Smartcard`, aliases of the `St...` personalities; `UartOptions`, a struct of the family's own with the members of `StUartOptions` |
+| the STM32H5 | `Stm32h5Usart` | `brio/stm32h5/usart.hpp` | the same names, all in that one header: `Usart<n>` and `Lpuart<n>`, classes deriving from the IP's resources; `Uart`, `Rs485`, `LpUart` and the four personalities, aliases; `UartOptions`, an alias of `StUartOptions<Stm32h5Usart>` |
 | the host suite | `SimStUsart` | `brio/host/sim_st_usart.hpp` | none: the suite names the templates itself |
 
 The smallest use, the console on the STM32G0's Nucleo boards as that
 family's own page spells it (an excerpt of
 [../stm32g0/usart.md](../stm32g0/usart.md), which writes out the setup
-it assumes - the clock task, the vector's name on each part):
+it assumes - the clock task, the vector's name on each part; the
+STM32H5's console, a complete program, is
+[../stm32h5/usart.md](../stm32h5/usart.md)'s):
 
 ```cpp
 constexpr brio::UartPins console_pins{
@@ -37,7 +39,7 @@ constexpr Serial serial;
 
 extern "C" void USART2_LPUART2_IRQHandler() { (void)Serial::isr(); }
 
-Serial::init(clock, 115200);                      // after SysClock::init()
+if (!Serial::init(clock, 115200)) { for (;;) {} }  // after SysClock::init(); false: the rate is out of reach
 brio::print(serial, "hello", brio::crlf);
 ```
 
@@ -82,9 +84,8 @@ optional DMA engine slots and its ISR bodies, and the four polled
 protocol shapes.
 
 It was factored at the second family whose register description is
-identical, with every release image of the first - the STM32G0's -
-byte-identical before and after (`brio gate` over the three G0 release
-presets). What makes the block worth a stratum of its own is that its
+identical, with every release image of the first - the STM32G0's, on
+each of its three parts - byte-identical before and after. What makes the block worth a stratum of its own is that its
 register description is not similar between the two families but the
 same: `USART_TypeDef` has the same twelve words at the same offsets in
 both device headers, and every bit definition of CR1, CR2, CR3, BRR,
@@ -136,7 +137,7 @@ became:
   and the same of DMAR. The transmit engine never clears DMAT before a
   release; the receive engine's kick (StUsart's `rx_request_restart()`,
   the STM32G0's cure for its FIFO wedge) does drop DMAR on a circular
-  channel - a slot the STM32H5 leaves empty for now (below).
+  channel - a slot the STM32H5 leaves empty (below).
 - **The implementation table: a traits fact, and the one that shaped
   the contract.** Both manuals name three classes - full, basic,
   low-power - and give them DIFFERENT rows. RM0444 table 184: a basic
@@ -199,8 +200,8 @@ there been one, there would be no stratum.
 ## What a family owes: the `StUsartChip` concept
 
 One traits type, stated in the family's own `usart.hpp` and checked
-there with a `static_assert` (`Stm32g0Usart`; the host's `SimStUsart`
-is checked the same way in its own header). It serves both of the IP's
+there with a `static_assert` (`Stm32g0Usart`, `Stm32h5Usart`; the host's
+`SimStUsart` is checked the same way in its own header). It serves both of the IP's
 designs: every per-instance answer is a template on the instance's kind
 (`StUsartKind::usart` or `StUsartKind::lpuart`) and number, so the
 answer is a compile-time constant. Every member is here because a line
@@ -227,7 +228,7 @@ The constants:
 | `default_tx_speed` | the TX pad's slew class unless the options say otherwise |
 | `rx_dma_priority`, `tx_dma_priority` | the receive engine's level by default (the family's highest: a starved receive overruns) and the transmit engine's (a starved transmit idles the line and loses nothing) - docs/design/dma.md |
 | `fifo_depth` | the FIFOs' depth, eight on both families (RM0444 table 184, RM0481 table 625) |
-| `copy_crossover` | the run length from which `write_bulk()` copies with the runtime's `memcpy` rather than its byte loop: a fact of the core and the memory, measured per family (24 bytes on the STM32G0) |
+| `copy_crossover` | the run length from which `write_bulk()` copies with the runtime's `memcpy` rather than its byte loop: a fact of the core and the memory, measured per family (24 bytes on the STM32G0, 8 on the STM32H5) |
 
 The per-instance answers, each `C::template name<kind, n>()`:
 
@@ -238,7 +239,7 @@ The per-instance answers, each `C::template name<kind, n>()`:
 | `features` | its row of the implementation table (`StUsartFeatures`: `full`, `fifo`, `prescaler`, `clock_select`, `synchronous`, `smartcard`, `irda`, `lin`, `receiver_timeout`, `auto_baud`, `exti_line`) |
 | `header_has<kind, n, fact>` | the family's device header's own run-time answer (its instance macros), the second opinion the `has_*()` verbs return |
 | `bus_clock(on)`, `reset()` | the clock gate and the reset pulse |
-| `select_kernel_clock(code)`, `kernel_clock()` | the multiplexer, written and read - asked only where `features.clock_select` |
+| `select_kernel_clock(code)`, `kernel_clock()` | the multiplexer, written and read - asked only where `features.clock_select`; the write answers false, and writes nothing, for a code the family does not offer (the STM32H5's PLL2 and PLL3), which the resource's `kernel_clock()` passes on |
 | `dma_rx_request`, `dma_tx_request` | the two request numbers the task's engines are armed with |
 
 The clock, the pads and the engines:
@@ -246,47 +247,62 @@ The clock, the pads and the engines:
 | Member | Why it exists |
 |--------|---------------|
 | `follows_core(code)`, `core_divisor(code)` | whether a kernel clock follows the program's clock (a clock change moves it, and `rebase()` rewrites BRR), and by which constant divisor of the clock tag's rate; the default arrangement asks a divisor of 1 of `pclk` |
-| `fixed_kernel_hz(code)` | the rate of one that does not follow |
+| `fixed_kernel_hz(code)` | the rate of one that does not follow; 0 where that rate is not one constant - the clock type decides it (the STM32H5's HSI, after the divider its clock task sets) or the clock does not run - and then the task asks `kernel_clock_hz<Clock>()` in `init()` and in the clock-tag forms of its baud verbs, refuses the forms that take a rate alone at compile time, and refuses a code worth 0 under the clock at `init()` |
 | `survives_stop(code)` | whether it runs in Stop, which a wake from Stop needs |
-| `kernel_clock_hz<Clock>(code)` | its rate for a clock type, checked apart (`StUsartChipClock`) where a clock is in hand |
+| `kernel_clock_hz<Clock>(code)` | its rate for a clock type, checked apart (`StUsartChipClock`) where a clock is in hand: `kernel_hz<Clock>()`, `init()`, the clock-tag baud verbs |
 | `pins_valid(pins)`, `pins_valid_single(pins)`, `pad_valid(sel)` | the family's pin table as constexpr predicates the task's `static_assert`s call |
 | `Pad<sel>` | the pad as a type: the family's own pin type, whose `function(code[, setup])`, `input(pull)` and `release()` the task calls directly - a wrapper of the family's in between would move the order in which the compiler emits the pin's out-of-line functions, which the gate measured |
 | `pad_function(sel)`, `pad_output(speed)`, `pad_pulled()`, `pad_single_wire(open_drain, speed)`, `pad_open_drain_pulled()`, `pad_hold(high)` | the alternate-function code a selection carries, and the five setups a pad is handed over in, returned as values so the call folds |
 | `engines_distinct<Tx, Rx>()`, `engine_claimed<Engine, Owner>()` | two engines of one transport must name two channels, and an engine's channel is claimed for its request (`util/dma_owner.hpp`); what a channel is, is the family's DMA's |
 
-### What an STM32H5 traits type states
+### What the STM32H5's traits type states
 
-For the family arriving next, member by member (RM0481 Rev 6): `Regs` =
-`USART_TypeDef` (`stm32h562xx.h`, the same twelve words); `Irq` =
-`IRQn_Type`, `Interrupts` and `Guard` the Cortex-M33's (cortexm/);
-`Wake` the family's EXTI (lines in IMR1/IMR2); `Pins`/`PinSel`/`PinSpeed`
-the family's pin table; `KernelClock` the CCIPR codes - 0 the instance's
-PCLK (PCLK2 for USART1, PCLK1 for the USARTs and UARTs of APB1, PCLK3
-for LPUART1), 1 PLL2Q, 2 PLL3Q (reserved on the H543/553), 3 HSI, 4 CSI,
-5 LSE (11.8.40 to 11.8.42); `follows_core` true for PCLK alone unless the
-clock task pins the PLLs to the core, `core_divisor` the APB prescaler the
-clock task pins, `fixed_kernel_hz` HSI's and CSI's and LSE's rates,
-`survives_stop` HSI, CSI and LSE (RM0481 57.7.1's UESM no longer
-names HSI or LSE as RM0444 34.7.1's does; the bench settles which run in
-Stop); `DmaRequest`/`DmaPriority`/`NoEngine` the family's empty
-engine slot for now (the GPDMA engine comes later; `rx_dma_priority` and
-`tx_dma_priority` any two values of `DmaPriority`, since no engine reads
-them yet); `Options` = `StUartOptions<Stm32h5Usart>` (a new family keeps
-no older name); `fifo_depth` 8; `copy_crossover` measured on the M33;
-per instance: `present` from the device header's base addresses,
-`regs`, `irq` (USART1_IRQn, ..., LPUART1_IRQn), `features` from table
-625 (full: every row; basic: every row but `synchronous` and `smartcard`;
-LPUART1: `fifo`, `prescaler`, `clock_select`; `clock_select` true
-everywhere; `exti_line` 25 to 37 by table 157), `header_has` over the
-header's IS_*_INSTANCE macros, `bus_clock` and `reset` over RCC_APB1LENR
-/ APB1LRSTR (USART2, 3, 6, 10, 11, UART4, 5, 7, 8), APB1HENR / APB1HRSTR
-(UART9, UART12), APB2ENR / APB2RSTR (USART1) and APB3ENR / APB3RSTR
-(LPUART1), `select_kernel_clock`/`kernel_clock` over the CCIPR fields,
-`dma_rx_request`/`dma_tx_request` the GPDMA's request numbers (unread
-until an engine exists). The prescaler row is absent from table 625: the
-traits state `prescaler` true where the register is implemented, and the
-bench writes PRESC on every instance and reads back what sticks, as the
-STM32G0's does.
+`Stm32h5Usart` (`brio/stm32h5/usart.hpp`; RM0481 Rev 6), member by
+member as the code sets it. `Regs` is `USART_TypeDef` (`stm32h562xx.h`,
+the same twelve words); `Irq` is `IRQn_Type`, `Interrupts` and `Guard`
+the Cortex-M33's NVIC and PRIMASK guard (`cortexm/`); `Platform` is
+`Stm32h5Platform<>`. `Wake` is `Stm32h5NoWake`, whose two verbs refuse:
+no instance states a wake line, the wake from Stop being declined on
+this family ([../stm32h5/usart.md](../stm32h5/usart.md) says why).
+`Pins`, `PinSel` and `PinSpeed` are the family's pin table
+(`stm32h5/pin.hpp`), and `Pad<sel>` its `Pin`. `KernelClock` is
+`UsartClock`, the CCIPR codes 0 the instance's bus clock (PCLK2 for
+USART1, PCLK1 for the instances on APB1, PCLK3 for LPUART1), 1 PLL2Q, 2
+PLL3Q, 3 HSI, 4 CSI, 5 LSE (11.8.40 to 11.8.42). `follows_core` is true
+for the bus clock alone, `core_divisor` 1 (the clock task keeps every
+prescaler at 1); `fixed_kernel_hz` is 4 MHz for the CSI, 32768 Hz for
+the LSE and 0 for the HSI (whose rate is the clock type's: 11.8.1's
+HSIDIV divides the kernel clock too, and the clock task sets it) and for
+PLL2 and PLL3 (which the clock task never starts); `kernel_clock_hz`
+answers the HSI's rate per clock type and 0 for the two PLLs, so a task
+on a PLL is refused at `init()`, besides the family's aliases refusing
+it outright. `select_kernel_clock` refuses PLL2 and PLL3. `survives_stop`
+is true for the HSI, the CSI and the LSE (RM0481 11.4.9), and nothing
+reads it while no instance states a wake line. `DmaRequest`,
+`DmaPriority` and `NoEngine` are the GPDMA's vocabulary
+(`stm32h5/dma_engine.hpp`) and its empty slot: no engine exists, the
+claim refuses any other, `dma_rx_request` and `dma_tx_request` return
+0xFF and are never read, and `rx_dma_priority` and `tx_dma_priority`
+state the GPDMA's high level and its low level with a high weight.
+`Options` is `StUartOptions<Stm32h5Usart>`. `fifo_depth` is 8 and
+`copy_crossover` 8, measured on the M33
+([../stm32h5/usart.md](../stm32h5/usart.md), "Bench findings").
+
+Per instance: `present` from `stm32h5/device_tables.hpp`, which reads
+the device header's base addresses; `regs` and `irq` (USART1_IRQn ...
+LPUART1_IRQn) from the same tables; `features` from table 625 - a full
+instance every row, a basic one every row but `synchronous` and
+`smartcard`, LPUART1 `fifo`, `prescaler` and `clock_select`;
+`clock_select` true on every instance, `exti_line` 0xFF on every one.
+`header_has` asks the header's IS_*_INSTANCE macros; `bus_clock` and
+`reset` act on RCC_APB1LENR / APB1LRSTR (USART2, 3, 6, 10, 11, UART4, 5,
+7, 8), APB1HENR / APB1HRSTR (UART9, UART12), APB2ENR / APB2RSTR
+(USART1) and APB3ENR / APB3RSTR (LPUART1); `select_kernel_clock` and
+`kernel_clock` on the CCIPR fields. Table 625 has no prescaler row: the
+traits state `prescaler` true on every instance because USART_PRESC is
+in every instance's register map (56.8.15) - an inference from the
+register description, not a bench reading on a basic UART (the
+implemented-but-not-bench-verified list below).
 
 ## The include contract
 
@@ -316,8 +332,11 @@ A public name is a class of the family's own where an application
 already names it: the STM32G0's `Usart<n>` and `Lpuart<n>` derive from
 the IP's resources and its `UartOptions` is its own struct, because a
 type's name is part of every task's symbol and the linker orders the
-long-branch veneers to an SRAM-placed handler by symbol - aliases moved
-the two `bench_stm32_ram` images on two parts, the code unchanged.
+long-branch veneers (the short jumps it adds in front of a call that
+does not reach) to an SRAM-placed handler by symbol - aliases moved two
+images that place a handler in SRAM, on two parts, the code unchanged.
+The STM32H5 keeps the same shape, and its `UartOptions` is an alias:
+no image of it existed before the stratum.
 
 ## What the silicon does
 
@@ -515,17 +534,15 @@ refusal in the task.
   `isr()`, `dma_isr()`, `harvest()`, `write_byte`/`write_bulk`,
   `read_byte`/`read_bulk`, `read_span`/`consume` (the receive run in
   place; with a receive engine `consume()` answers whether the run was
-  intact), `rx_skips` (the gaps in the stream the receive ring hands
-  out, never cleared - util/line_reader.hpp's epoch: without an engine
-  the SkipRing's skips, one at the consumer's look after `isr()` reported
-  a byte refused by a full ring, dropped for FE or PE, or an overrun -
-  the look discarding what the ring held, so where in the entry's drain
-  the loss fell does not matter; with one the ring's skips plus an ORE,
-  an FE or a PE the channel never took, and a restart after a transfer
-  error),
+  intact), `rx_skips` (the count of gaps in the stream the receive ring
+  hands out, never cleared: the epoch util/line_reader.hpp watches;
+  what counts as a gap is the next item),
   `rx_pending`, `tx_idle` (the wire's: nothing queued, no block in
   flight, TC set), `rebase(hz)`,
-  `set_baud(hz, baud)`, `actual_baud`, `can_baud`, `min_hz_for`,
+  `set_baud(hz, baud)`, `actual_baud(hz)`, `can_baud(hz, baud)` and
+  their clock-tag forms `set_baud(clock, baud)`, `actual_baud(clock)`,
+  `can_baud(clock, baud)` (the only ones that compile for a kernel
+  clock whose rate the clock type decides), `min_hz_for`,
   `kernel_hz<Clock>()`, the counters (`rx_overruns`, `hw_overruns`,
   `frame_errors`, `parity_errors`, `noise_errors`, `dma_faults`,
   `wakes`, `rx_kicks` - eight bits each, SATURATING at 255: a storm of
@@ -539,6 +556,13 @@ refusal in the task.
   them. The public surface is
   IDENTICAL to avrxt's and samc21's, which is what lets
   `util/line_reader.hpp` and `print()` compile here untouched.
+- `rx_skips()` counts a gap in two ways. Without a receive engine, one
+  at the consumer's next look after `isr()` reported a byte lost -
+  refused by a full ring, dropped for FE or PE, or overrun - the look
+  discarding what the ring held, so where in the drain the loss fell
+  does not matter. With an engine, the ring's own skips plus each ORE,
+  FE or PE the channel never took and each restart after a transfer
+  error.
 - `tx_room()` is the bytes `write_bulk()` would take now, the transmit
   ring's free count (util/stream.hpp's `RoomSink`,
   [design/serial.md](../design/serial.md)): it grows as the handler moves
@@ -650,7 +674,12 @@ by `test_stm32_serial` and the engines by `test_stm32_dma`;
 two of them belong to the block and are the reason for code here: the
 error flags cleared before the RDR read that pops their entry (six
 parity errors read as three otherwise), and WUF's re-entry when nobody
-clears it. The STM32H5 has run none of it yet.
+clears it. The STM32H5's are [../stm32h5/usart.md](../stm32h5/usart.md):
+USART1's asynchronous task, its transmit FIFO refilled from its
+threshold and its cost measured (the platform suite's letter s), and a
+console both ways on the bench boards; the STM32G0's serial suite's
+letters - the error flags, the wake, the personalities - have not run
+there.
 
 ## Not covered yet
 
@@ -685,10 +714,13 @@ implemented):
 
 Implemented, not bench-verified:
 
-- **Every verb on the STM32H5's silicon**: the factoring was judged by
-  the STM32G0's images and the host suite; the STM32H5's own suite will
-  measure the rows of its table (the prescaler's above all, which table
-  625 does not state), its wake lines and its kernel clocks.
+- **Every verb on the STM32H5's silicon but USART1's asynchronous
+  transport**: the factoring was judged by the STM32G0's images and the
+  host suite, and the STM32H5 has run USART1's task alone; the rows of
+  table 625 on the other instances (the prescaler's above all, which
+  the table does not state), the kernel clocks other than the bus clock
+  and the personalities would be measured by a serial suite on a pair
+  of instances, as the STM32G0's does there.
 - **A kernel clock that follows the core through a divisor other than
   1** (`core_divisor`): taken by the host suite alone; no family has one
   yet.
