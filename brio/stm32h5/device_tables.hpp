@@ -2087,4 +2087,237 @@ constexpr uint8_t gpdma_dac_request(uint8_t ch) {
 /// where the package was not read (the board then answers).
 inline constexpr bool vref_plus_pad = !(package_pads_read && package == Package::lqfp64);
 
+// ---- SPI (RM0481 ch. 58; table 645; table 142; DS14258 tables 15 and 16) -------------------
+//
+// Six instances in two classes (table 645): SPI1, SPI2 and SPI3 take frames
+// and CRCs of 4..32 bits over FIFOs of sixteen bytes and carry the I2S;
+// SPI4, SPI5 and SPI6 take 4..16 bits over FIFOs of eight bytes. The header
+// says which a part has: SPI1..3 everywhere, SPI4 from the H523/H533 on,
+// SPI5 and SPI6 on the H562/H563/H573 and the H5Ex/H5Fx. The chapter, the
+// kernel clocks and the request numbers are RM0481's, so a SPI is refused
+// by name where that manual was not read, as the clock ladder is.
+
+/// Whether this stratum knows the SPI of the part: the classes RM0481
+/// covers.
+inline constexpr bool spi_known = rm0481_class;
+
+constexpr bool spi_present(uint8_t n) {
+    switch (n) {
+#if defined(SPI1_BASE)
+        case 1: return true;
+#endif
+#if defined(SPI2_BASE)
+        case 2: return true;
+#endif
+#if defined(SPI3_BASE)
+        case 3: return true;
+#endif
+#if defined(SPI4_BASE)
+        case 4: return true;
+#endif
+#if defined(SPI5_BASE)
+        case 5: return true;
+#endif
+#if defined(SPI6_BASE)
+        case 6: return true;
+#endif
+        default: return false;
+    }
+}
+
+constexpr uintptr_t spi_base(uint8_t n) {
+    switch (n) {
+#if defined(SPI1_BASE)
+        case 1: return SPI1_BASE;
+#endif
+#if defined(SPI2_BASE)
+        case 2: return SPI2_BASE;
+#endif
+#if defined(SPI3_BASE)
+        case 3: return SPI3_BASE;
+#endif
+#if defined(SPI4_BASE)
+        case 4: return SPI4_BASE;
+#endif
+#if defined(SPI5_BASE)
+        case 5: return SPI5_BASE;
+#endif
+#if defined(SPI6_BASE)
+        case 6: return SPI6_BASE;
+#endif
+        default: return 0u;
+    }
+}
+
+/// The instance's NVIC line; NonMaskableInt_IRQn for an absent one.
+constexpr IRQn_Type spi_irq(uint8_t n) {
+    switch (n) {
+#if defined(SPI1_BASE)
+        case 1: return SPI1_IRQn;
+#endif
+#if defined(SPI2_BASE)
+        case 2: return SPI2_IRQn;
+#endif
+#if defined(SPI3_BASE)
+        case 3: return SPI3_IRQn;
+#endif
+#if defined(SPI4_BASE)
+        case 4: return SPI4_IRQn;
+#endif
+#if defined(SPI5_BASE)
+        case 5: return SPI5_IRQn;
+#endif
+#if defined(SPI6_BASE)
+        case 6: return SPI6_IRQn;
+#endif
+        default: return NonMaskableInt_IRQn;
+    }
+}
+
+/// The clock gate (11.8.29 .. 11.8.32): SPI1, SPI4 and SPI6 on APB2, SPI2
+/// and SPI3 on APB1's low register, SPI5 on APB3.
+constexpr UsartBusClock spi_bus_clock(uint8_t n) {
+    switch (n) {
+#if defined(RCC_APB2ENR_SPI1EN)
+        case 1: return {UsartBus::apb2, RCC_APB2ENR_SPI1EN};
+#endif
+#if defined(RCC_APB1LENR_SPI2EN)
+        case 2: return {UsartBus::apb1l, RCC_APB1LENR_SPI2EN};
+#endif
+#if defined(RCC_APB1LENR_SPI3EN)
+        case 3: return {UsartBus::apb1l, RCC_APB1LENR_SPI3EN};
+#endif
+#if defined(RCC_APB2ENR_SPI4EN)
+        case 4: return {UsartBus::apb2, RCC_APB2ENR_SPI4EN};
+#endif
+#if defined(RCC_APB3ENR_SPI5EN)
+        case 5: return {UsartBus::apb3, RCC_APB3ENR_SPI5EN};
+#endif
+#if defined(RCC_APB2ENR_SPI6EN)
+        case 6: return {UsartBus::apb2, RCC_APB2ENR_SPI6EN};
+#endif
+        default: return {};
+    }
+}
+
+/// Table 645's two classes: the widest frame (and CRC) in bits and the
+/// FIFO's depth in bytes, each way.
+constexpr uint8_t spi_max_bits(uint8_t n) { return n <= 3u ? uint8_t{32} : uint8_t{16}; }
+constexpr uint8_t spi_fifo_bytes(uint8_t n) { return n <= 3u ? uint8_t{16} : uint8_t{8}; }
+
+/// The kernel-clock selector field (11.8.42, RCC_CCIPR3): three bits at
+/// 3 x (n - 1), SPI6SEL straddling bits 17:15.
+constexpr uint8_t spi_clock_select_pos(uint8_t n) { return static_cast<uint8_t>(3u * (n - 1u)); }
+
+/// Table 142: spi1_rx_dma 6 and spi1_tx_dma 7 up to spi3's 10 and 11, then
+/// spi4 47/48, spi5 49/50, spi6 51/52; 0xFF where the manual was not read
+/// or the instance is absent.
+constexpr uint8_t gpdma_spi_rx_request(uint8_t n) {
+    if (!gpdma_known || !spi_present(n)) {
+        return 0xFFu;
+    }
+    return n <= 3u ? static_cast<uint8_t>(4u + 2u * n) : static_cast<uint8_t>(39u + 2u * n);
+}
+constexpr uint8_t gpdma_spi_tx_request(uint8_t n) {
+    const uint8_t rx = gpdma_spi_rx_request(n);
+    return rx == 0xFFu ? uint8_t{0xFFu} : static_cast<uint8_t>(rx + 1u);
+}
+
+/// Whether the master's input sampling delay (SPI_CFG1.DRDS) exists: table
+/// 645's note takes it from the H523/533 and the H562/563/573, and the
+/// header of record declares the bit only where it is.
+#if defined(SPI_CFG1_DRDS)
+inline constexpr bool spi_has_sampling_delay = true;
+#else
+inline constexpr bool spi_has_sampling_delay = false;
+#endif
+
+/// The five pads a SPI drives or reads (58.4.2).
+enum class SpiSignal : uint8_t { sck, miso, mosi, nss, rdy };
+
+/// Whether this stratum has read the SPI's pad map: DS14258's alternate-
+/// function tables 15 and 16, the STM32H562 and H563. Elsewhere a pad is
+/// checked for its bonding alone and its AF number is the program's word.
+#if defined(STM32H562xx) || defined(STM32H563xx)
+inline constexpr bool spi_pad_map_read = true;
+#else
+inline constexpr bool spi_pad_map_read = false;
+#endif
+
+/// One cell of DS14258's tables 15 and 16: instance, signal, pad and AF.
+struct SpiPad {
+    uint8_t spi;
+    SpiSignal signal;
+    char port;
+    uint8_t pin;
+    uint8_t af;
+};
+
+/// Every SPIn_SCK, _MISO, _MOSI, _NSS and _RDY cell of the two tables (the
+/// I2S names on the same cells are the same pads). Ports F to I are not
+/// bonded on the two packages read; pad_bonded() decides that apart.
+inline constexpr SpiPad spi_pads[] = {
+    {1, SpiSignal::miso, 'A', 6, 5},  {1, SpiSignal::miso, 'B', 4, 5},  {1, SpiSignal::miso, 'G', 9, 5},
+    {1, SpiSignal::mosi, 'A', 7, 5},  {1, SpiSignal::mosi, 'B', 5, 5},  {1, SpiSignal::mosi, 'D', 7, 5},
+    {1, SpiSignal::nss, 'A', 4, 5},   {1, SpiSignal::nss, 'A', 15, 5},  {1, SpiSignal::nss, 'G', 10, 5},
+    {1, SpiSignal::rdy, 'A', 8, 5},   {1, SpiSignal::rdy, 'B', 2, 4},   {1, SpiSignal::rdy, 'E', 11, 4},
+    {1, SpiSignal::rdy, 'G', 6, 5},   {1, SpiSignal::sck, 'A', 5, 5},   {1, SpiSignal::sck, 'B', 3, 5},
+    {1, SpiSignal::sck, 'G', 11, 5},
+    {2, SpiSignal::miso, 'B', 14, 5}, {2, SpiSignal::miso, 'C', 2, 5},  {2, SpiSignal::miso, 'I', 2, 5},
+    {2, SpiSignal::mosi, 'B', 15, 5}, {2, SpiSignal::mosi, 'C', 1, 5},  {2, SpiSignal::mosi, 'C', 3, 5},
+    {2, SpiSignal::mosi, 'G', 1, 7},  {2, SpiSignal::mosi, 'I', 3, 5},  {2, SpiSignal::nss, 'A', 3, 5},
+    {2, SpiSignal::nss, 'A', 11, 5},  {2, SpiSignal::nss, 'B', 4, 7},   {2, SpiSignal::nss, 'B', 9, 5},
+    {2, SpiSignal::nss, 'B', 12, 5},  {2, SpiSignal::nss, 'I', 0, 5},   {2, SpiSignal::rdy, 'B', 11, 5},
+    {2, SpiSignal::rdy, 'C', 0, 7},   {2, SpiSignal::rdy, 'D', 5, 5},   {2, SpiSignal::rdy, 'I', 4, 7},
+    {2, SpiSignal::sck, 'A', 9, 5},   {2, SpiSignal::sck, 'A', 12, 5},  {2, SpiSignal::sck, 'B', 10, 5},
+    {2, SpiSignal::sck, 'B', 13, 5},  {2, SpiSignal::sck, 'D', 3, 5},   {2, SpiSignal::sck, 'I', 1, 5},
+    {3, SpiSignal::miso, 'B', 4, 6},  {3, SpiSignal::miso, 'C', 11, 6}, {3, SpiSignal::mosi, 'B', 2, 7},
+    {3, SpiSignal::mosi, 'B', 5, 7},  {3, SpiSignal::mosi, 'C', 12, 6}, {3, SpiSignal::mosi, 'D', 6, 5},
+    {3, SpiSignal::nss, 'A', 4, 6},   {3, SpiSignal::nss, 'A', 15, 6},  {3, SpiSignal::rdy, 'A', 0, 6},
+    {3, SpiSignal::rdy, 'E', 0, 6},   {3, SpiSignal::sck, 'B', 3, 6},   {3, SpiSignal::sck, 'C', 10, 6},
+    {4, SpiSignal::miso, 'E', 5, 5},  {4, SpiSignal::miso, 'E', 13, 5}, {4, SpiSignal::mosi, 'E', 6, 5},
+    {4, SpiSignal::mosi, 'E', 14, 5}, {4, SpiSignal::nss, 'E', 4, 5},   {4, SpiSignal::nss, 'E', 11, 5},
+    {4, SpiSignal::rdy, 'B', 8, 5},   {4, SpiSignal::rdy, 'B', 11, 6},  {4, SpiSignal::rdy, 'G', 15, 5},
+    {4, SpiSignal::sck, 'E', 2, 5},   {4, SpiSignal::sck, 'E', 12, 5},
+    {5, SpiSignal::miso, 'F', 8, 5},  {5, SpiSignal::miso, 'H', 7, 5},  {5, SpiSignal::mosi, 'F', 9, 5},
+    {5, SpiSignal::mosi, 'F', 11, 5}, {5, SpiSignal::mosi, 'H', 8, 5},  {5, SpiSignal::nss, 'F', 6, 5},
+    {5, SpiSignal::nss, 'H', 5, 5},   {5, SpiSignal::nss, 'H', 9, 5},   {5, SpiSignal::rdy, 'H', 4, 5},
+    {5, SpiSignal::rdy, 'H', 10, 5},  {5, SpiSignal::sck, 'F', 7, 5},   {5, SpiSignal::sck, 'H', 6, 5},
+    {6, SpiSignal::miso, 'A', 6, 8},  {6, SpiSignal::miso, 'B', 4, 8},  {6, SpiSignal::miso, 'G', 12, 5},
+    {6, SpiSignal::mosi, 'A', 7, 8},  {6, SpiSignal::mosi, 'B', 5, 8},  {6, SpiSignal::mosi, 'G', 14, 5},
+    {6, SpiSignal::nss, 'A', 0, 5},   {6, SpiSignal::nss, 'A', 4, 8},   {6, SpiSignal::nss, 'A', 15, 7},
+    {6, SpiSignal::nss, 'G', 8, 5},   {6, SpiSignal::rdy, 'H', 4, 7},   {6, SpiSignal::rdy, 'H', 5, 7},
+    {6, SpiSignal::sck, 'A', 5, 8},   {6, SpiSignal::sck, 'B', 3, 8},   {6, SpiSignal::sck, 'C', 12, 5},
+    {6, SpiSignal::sck, 'G', 13, 5},
+};
+
+/// The AF number signal `s` of SPIn has on pad P<port><pin>, 0xFF where the
+/// tables give that pad no such function (or the map was not read).
+constexpr uint8_t spi_pad_function(uint8_t n, SpiSignal s, char port, uint8_t pin) {
+    if (!spi_pad_map_read) {
+        return 0xFFu;
+    }
+    for (const SpiPad& p : spi_pads) {
+        if (p.spi == n && p.signal == s && p.port == port && p.pin == pin) {
+            return p.af;
+        }
+    }
+    return 0xFFu;
+}
+
+/// Whether SPIn has a RDY pad the build's package bonds - false for SPI6 on
+/// both packages read (its RDY is on PH4/PH5 alone), true where the map
+/// was not read (the program's word then).
+constexpr bool spi_has_bonded_rdy(uint8_t n) {
+    if (!spi_pad_map_read) {
+        return true;
+    }
+    for (const SpiPad& p : spi_pads) {
+        if (p.spi == n && p.signal == SpiSignal::rdy && pad_bonded(p.port, p.pin)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 } // namespace brio

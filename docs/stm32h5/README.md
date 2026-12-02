@@ -267,8 +267,9 @@ whose manuals were not read, only the reset state - the HSI at 32 MHz -
 compiles, and any other `Clock` is refused by name, proven by
 `neg/clock_ladder_unknown.cpp`; the GPDMA's channel classes and request
 map are RM0481's too, so a GPDMA channel is refused there the same way
-(`neg/dma_manual_unread.cpp`), and so are the ADCs and the DAC
-(`neg/adc_manual_unread.cpp`, `neg/dac_manual_unread.cpp`). The bench proves the STM32H562 in two
+(`neg/dma_manual_unread.cpp`), and so are the ADCs, the DAC and the SPI
+(`neg/adc_manual_unread.cpp`, `neg/dac_manual_unread.cpp`,
+`neg/spi_manual_unread.cpp`). The bench proves the STM32H562 in two
 packages; for the other eleven headers the sweep is the only check
 there is.
 
@@ -296,8 +297,8 @@ NV stack's review), I3C, UCPD, CORDIC and FMAC, the temperature sensor
 (DTS), SAI, DCMI/PSSI, CEC, and the programmable logic of the H543/H553
 (RM0481 ch. 22, the same manual, the same stratum).
 
-Not written yet: SPI and I2C (not the STM32G0's: the
-H5's I2C_CR1 adds ADDRACLR, STOPFACLR and FMP) and the USB device.
+Not written yet: I2C (not the STM32G0's: the H5's I2C_CR1 adds ADDRACLR,
+STOPFACLR and FMP) and the USB device.
 
 ## The documents
 
@@ -325,4 +326,5 @@ document.
 | [rng.md](rng.md) | The RNG of chapter 36 (refused on the H543/553, H503, H5Ex/H5Fx): the vendor's NIST configuration from the device header, 750 000 words a second (B: 4.86 million), the clock and seed errors provoked and recovered; table 360's HTCR 0x0000 for B is a seed error, B takes 0xAAC7 |
 | [rtc.md](rtc.md) | RTC and TAMP: the calendar in BCD, binary and mixed modes, both alarms with sub-second masks, the wake-up timer, smooth calibration, the timestamp, 32 backup registers and 4 Kbytes of backup SRAM; measured: CALP and CALM within 0.11 ppm of 51.3.16's formula, VSWRST takes effect only with DBP set and so erases SRAM2 (ES0565 2.2.14) for 16384 cycles, which the domain reset waits out, a backup SRAM store without DBP is a bus error (the driver refuses it), BKBLOCK does not block the backup SRAM on this chip (against RM0481 52.4.10) |
 | [pwr.md](pwr.md) | Power control and the sleep sites: Sleep, Stop at three regulator scales with the flash and SRAM prices, Standby with the backup SRAM and the I/O retention, the wake-up pins, the monitors; the plain site and the RTC-backed timed site (the binary counter as witness); measured: every wake latency inside DS14258 table 39 (3.9 us at SVOS3, 27 at SVOS5), the clock back at 250 MHz 0.4 ms after a wake, LPTIM1 waking a Stop at SVOS4 and SVOS5 where table 108 says it cannot, a wake-up pin's edge detector but no wake by a pin without a wire, the IWDG's early interrupt not waking a Stop (ES0565 2.12.1) |
+| [spi.md](spi.md) | SPI1..SPI6 in two classes (4..32-bit frames over 16-byte FIFOs, 4..16 over 8), the run counted by TSIZE, AFCNTR holding a disabled host's SCK, the select a GPIO, the HSI as kernel clock, DS14258's pad map checked at compile time; the host polled or on the GPDMA, the client with RDY and the underrun pattern; measured across the pair: every frame both ways, SPI1 and SPI6 in both roles, the polled loop at the wire's pace up to 32 MHz, one interrupt a request on the engines, RDY holding the host through a 2 ms pause, ES0565 2.18.2 reproduced |
 | [vendor/README.md](vendor/README.md) | The reference manual, the data sheet, the errata and the core manuals by revision, the vendored cmsis-device-h5 headers and the SVD |

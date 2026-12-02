@@ -100,7 +100,7 @@ holds the one fact that decides a reader's choice.
 | samc21 | `SpiHost<n, pads, generator, TxEngine, RxEngine, Placement>` (`samc21/spi.hpp`) | engines optional, the pair or the transmit engine alone, inside the DMA controller's budget of two channels an image; the rate is a divisor |
 | stm32g0 | `SpiHost<n, pins, TxEngine, RxEngine, Placement>` (`stm32g0/spi.hpp`) | 4- to 16-bit frames, FIFOs, engines optional |
 | stm32f4 | `SpiHost<n, pins, TxEngine, RxEngine>` (`stm32f4/spi.hpp`) | one-deep receive register, the rate off the instance's own APB clock, the SCK pad's class under an erratum |
-| stm32h5 | none yet | the SPI is one of this stratum's next chapters |
+| stm32h5 | `SpiHost<n, pins, TxEngine, RxEngine, kernel>` (`stm32h5/spi.hpp`) | 4- to 32-bit frames on SPI1..3, 4 to 16 on SPI4..6, FIFOs of 16 or 8 bytes, the run counted by the hardware, a RDY pad the host waits on, engines optional |
 | ch32v00x | `SpiHost<1, pins, TxEngine, RxEngine, Placement>` (`ch32v00x/spi.hpp`) | one-deep receive register, the channels fixed |
 | ch32vx03 | `SpiHost<n, pins, TxEngine, RxEngine>` (`ch32vx03/spi.hpp`) | one-deep receive register, the rate off the instance's own bus, the channels fixed per instance |
 | ch32x035 | `SpiHost<1, pins, TxEngine, RxEngine, Placement>` (`ch32x035/spi.hpp`) | one-deep receive register, the channels fixed, one pad class |
@@ -124,7 +124,8 @@ ahead of what the host has clocked, whose only per-silicon parameter
 is how many must be queued ahead: one on the AVR, two on the SAM for
 its three-SCK-cycle rule, two on the G0 for its FIFO, one on the
 CH32V00x, the CH32V203 and CH32V303 and the CH32X035, eight on both
-PL022s (the depth of their FIFOs) and one on the STM32F4; the PL022 client also takes one frame
+PL022s (the depth of their FIFOs), one on the STM32F4 and two on the
+STM32H5 (inferred, [the STM32H5 SPI page](../stm32h5/spi.md)); the PL022 client also takes one frame
 per select window in modes 0 and 2 ([the RP2040 SPI
 page](../rp2040/spi.md)). That integer is the one thing a portable
 client would need, and each `SpiClient` publishes it as
@@ -358,7 +359,7 @@ nothing can outlive `start()` there.
   keeps no more frames in flight than the receive side can hold: one on a
   one-deep receive register (the STM32F4, the CH32V00x, the CH32V203 and
   CH32V303, the CH32X035), two on the SAM C21's two-level buffer, a FIFO's
-  worth on a FIFO (the STM32G0's, the PL022's). The AVR's keeps three, one
+  worth on a FIFO (the STM32G0's, the STM32H5's, the PL022's). The AVR's keeps three, one
   waiting and two in flight, where a late loop finds the FIFO full and the
   third byte held in the shifter, safe by a silicon fact measured on that
   chip ([the AVR SPI page](../avrxt/spi.md)).
@@ -579,9 +580,9 @@ or a stall met in the DMA interrupt, only marks the reset, because a DMA
 interrupt decides and does not work: it does not reprogram the block. Who pays
 the mark, and when:
 
-- the STM32G0, the STM32F4, the CH32V203 and CH32V303: the next `start()`,
-  right after the busy check, whatever the request - a refused or an empty one
-  included;
+- the STM32G0, the STM32F4, the STM32H5, the CH32V203 and CH32V303: the next
+  `start()`, right after the busy check, whatever the request - a refused or an
+  empty one included;
 - the PL022: the next `start()` the engines do not refuse, an empty one
   included;
 - the CH32V00x, the CH32X035 and the SAM C21: the next request that moves
@@ -648,6 +649,15 @@ every end, in the four modes, and each family does what its silicon asks:
   and the vector's own body is longer: the pad reads idle when
   `dma_isr()` answers, at every code ([the STM32G0 SPI
   page](../stm32g0/spi.md));
+- **the STM32H5**: EOT rises when the last bit is sampled (ES0565 2.18.2),
+  half an SCK period before the last edge in the CPHA = 0 modes; there the
+  polled phase's tail and the DMA interrupt wait for the SCK pad's idle level,
+  the interrupt's wait bounded by half an SCK period and 16 cycles in pad reads
+  of at least a cycle each; in the CPHA = 1 modes EOT follows the last edge.
+  The block is left enabled at a request's end and disabled at the next
+  start, the select already high, so the erratum's truncation of the outputs
+  by a disable right after EOT never reaches a selected device ([the STM32H5
+  SPI page](../stm32h5/spi.md));
 - **the PL022** (the RP2040, the RP2350): BSY falls one whole SCK period
   after the receive FIFO's flag, in every mode; with SPH = 0 the host waits
   for BSY at each polled phase's tail and in the DMA interrupt, and with
@@ -887,6 +897,29 @@ STM32G0 has too, beside `errata_apb_ceiling_hz()`/`within_errata_ceiling()`,
 which only this stratum has, because ES0206 2.12.4 makes the SCK pad's slew
 class decide whether the last received bit is captured ([the STM32F4 SPI
 page](../stm32f4/spi.md)).
+
+### stm32h5
+
+The `SpiClock` enum runs div2..div256 and `bypass` (BPASS, the kernel clock
+undivided) off the instance's KERNEL clock, not the core's: the HSI at 32 MHz
+by default (`reference_hz()`), the kernel a template parameter
+(`SpiKernel::hsi` on every instance; the CSI, the HSE or the bus clock on
+SPI4..6, each checked at compile time against the clock task and DS14258
+table 21's ceiling); `ceiling_clock()`, `clock_for(hz)`. `bits` is 4..32 on
+SPI1..3 and 4..16 on SPI4..6 (a wider request refused there), a frame taking
+one, two or four bytes of a buffer. A phase is the hardware's run: SPE
+cleared, the frame count in TSIZE, SPE set, CSTART, the end on EOT; the
+polled loop keeps a receive FIFO's worth of frames in flight. The engine
+parameters go on any two GPDMA channels, `has_dma` whether they are bound;
+`dma_isr()` is the one interrupt body, the receive channel's completion.
+They refuse a frame wider than their element and a buffer off the frame's
+access. In the CPHA = 0 modes each polled phase's tail and the DMA interrupt
+wait for the SCK pad's idle level. A host whose pins name a RDY pad waits for
+a client that is not ready (its polled bound adds `Config::ready_wait_us`)
+and refuses frames under 8 bits. `status()` is `spi_ok`, `spi_rejected`,
+`spi_dma_fault` or `spi_stalled`, the last also from the DMA interrupt's
+wait. Also `prime(mode, clock, bits)`, `bit_order()`/`lsb_first()`,
+`Config::frame_gap` (MIDI) ([the STM32H5 SPI page](../stm32h5/spi.md)).
 
 ### ch32v00x
 

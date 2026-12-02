@@ -718,9 +718,9 @@ Driver gaps:
   it arrives; born with a user that converts on the way.
 - **Block requests and peripheral flow control** (tables 143 to 145): born
   with the LPTIM and I3C drivers that raise them.
-- **The SPI, I2C and timer engines**: each its chapter's; the one-shot
+- **The I2C and timer engines**: each its chapter's; the one-shot
   receive start that stores only what the last block changed comes with
-  them.
+  them (the SPI host takes the engines as they are: [spi.md](spi.md)).
 - **A copy's completion interrupt**: the copy engine polls; born with the
   first program that must learn of a copy's end without asking.
 - **A copy longer than 65535 bytes**: one block is BNDT's sixteen bits;
@@ -741,10 +741,11 @@ Implemented but not bench-verified:
   and USART3 (both)**: the family fixture compiles both engines on USART6
   and the basic UART4, a transmit engine on USART2 and both on LPUART1; a
   serial suite on a pair would run them.
-- **The receive engine's one-shot shape** (`start(run)`, `take()`,
-  `start_discard()`) and the transmit engine's `start_fixed()`: the bus
-  hosts' shapes, born with the SPI and I2C chapters, which will measure
-  them.
+- **The receive engine's `take()` and `start_discard()`, and the transmit
+  engine's `start_fixed()`**: the SPI host's request with no receive or no
+  transmit buffer uses the last two, and no letter runs one; the one-shot
+  `start(run)` is measured by the SPI host's requests ([spi.md](spi.md)),
+  `take()` waits for the I2C chapter.
 - **The copy's port choice on a part with other SRAM sizes**: it reads
   the SRAM boundaries off the device header; measured on the STM32H562
   alone.
