@@ -144,7 +144,9 @@
  *    transmitter's setup time samples the previous SDA value), the
  *    stricter of the two in every mode. The chooser refuses below either.
  *    DS14258 table 21 puts the kernel clock's ceiling at the APB's at
- *    every voltage scale, so the PCLK is always a legal kernel clock.
+ *    every voltage scale, so the PCLK is always a legal kernel clock, and
+ *    so is every PLL output the clock task runs (table 48 gives a PLL
+ *    output the same ceiling, which the Clock type enforces).
  *
  *  - ES0565 2.14.2 is live: in controller mode BERR can rise spuriously
  *    and "any such transfer continues normally"; the workaround is to
@@ -176,7 +178,10 @@
  *  - The wake from Stop needs the HSI or the CSI as the kernel clock, the
  *    digital filter off (WUPEN can be set only with DNF = 0000) and
  *    clock stretching on (53.4.16); the EXTI's direct line of the instance
- *    (table 157) is unmasked out of reset.
+ *    (table 157) is unmasked out of reset. A PLL output stops in Stop with
+ *    every PLL (RM0481 11.4.9), so wake_from_stop() refuses it with the
+ *    PCLK. The kernel is init()'s argument, a run-time value: a PLL output
+ *    the Clock type does not run is init()'s false, not a compile error.
  */
 
 #pragma once
@@ -225,17 +230,27 @@ constexpr uint32_t i2c_speed_hz(I2cSpeed s) {
 }
 
 /// RCC_CCIPR4's I2CnSEL (11.8.43), the enumerator's value the field's code.
-/// Code 01, a PLL's R output, is not offered: the clock task runs neither
-/// PLL2 nor PLL3. The PCLK is APB1's for I2C1 and I2C2 and APB3's for I2C3
-/// and I2C4.
+/// Code 01 is PLL3's R output, and on the H543/H553, which have no PLL3,
+/// PLL2's: each runs only where the program's Clock type asks for it
+/// (PllOutputs, stm32h5/clock.hpp), and init() refuses it otherwise. The
+/// PCLK is APB1's for I2C1 and I2C2 and APB3's for I2C3 and I2C4.
 enum class I2cClock : uint8_t {
     pclk = 0,
-    hsi = 2,   ///< the HSI through HSIDIV: 32 MHz, or the core's rate when the core runs from the HSI
-    csi = 3,   ///< the CSI, 4 MHz: the Sm floor of ES0565 2.14.1 exactly
+    pll3_r = 1,   ///< PLL3's R output (where the part has PLL3)
+    hsi = 2,      ///< the HSI through HSIDIV: 32 MHz, or the core's rate when the core runs from the HSI
+    csi = 3,      ///< the CSI, 4 MHz: the Sm floor of ES0565 2.14.1 exactly
 };
 
+/// Code 01 on the H543/H553 (11.8.43: "pll2_r_ck for STM32H543/553xx").
+inline constexpr I2cClock i2c_pll2_r = I2cClock::pll3_r;
+
+/// The PLL output code 01 names on this part: PLL3's R, or PLL2's where
+/// PLL3 is missing.
+inline constexpr PllOutput i2c_pll_output = pll3_present ? PllOutput::pll3_r : PllOutput::pll2_r;
+
 constexpr bool i2c_clock_valid(I2cClock c) {
-    return c == I2cClock::pclk || c == I2cClock::hsi || c == I2cClock::csi;
+    return c == I2cClock::pclk || c == I2cClock::hsi || c == I2cClock::csi ||
+           (c == I2cClock::pll3_r && rm0481_class);
 }
 
 /// OAR1's OA1MODE / CR2's ADD10: the address width of one endpoint.
@@ -1292,13 +1307,15 @@ constexpr bool i2c_engines_distinct() {
 inline constexpr uint8_t i2c_dma_fault = bus_engine_status + 4;
 
 /// The kernel clock's rate under the clock task of type C for instance n:
-/// the instance's PCLK, the HSI at the rate the task gives HSIDIV, or the
-/// CSI's 4 MHz.
+/// the instance's PCLK, the HSI at the rate the task gives HSIDIV, the
+/// CSI's 4 MHz, or the PLL output code 01 names at the rate the type
+/// states for it (0 where the type does not run it).
 template <typename C>
 constexpr uint32_t i2c_kernel_hz(uint8_t n, I2cClock k) {
     switch (k) {
         case I2cClock::hsi: return hsi_undivided_hz >> C::hsidiv;
         case I2cClock::csi: return csi_hz;
+        case I2cClock::pll3_r: return pll_output_hz<C>(i2c_pll_output);
         default: return i2c_bus_clock(n).bus == UsartBus::apb3 ? C::pclk3_hz : C::pclk1_hz;
     }
 }
@@ -1532,6 +1549,13 @@ public:
         if (!i2c_clock_valid(kernel)) {
             return false;
         }
+        if (kernel == I2cClock::pll3_r) {
+            constexpr uint32_t pll_hz = pll_output_hz<Clock>(i2c_pll_output);
+            if (pll_hz == 0u) {
+                return false;   // the Clock type does not run this PLL output
+            }
+            st_.ker_hz = pll_hz;
+        }
         if (kernel == I2cClock::csi) {
             Rcc::csi_enable(true);
             if (!Rcc::csi_wait_ready()) {
@@ -1583,7 +1607,9 @@ public:
     /// util/clock.hpp's ClockUser says; speed_ok() answers afterwards.
     static void rebase(uint32_t hz) {
         st_.pclk_hz = hz;
-        st_.ker_hz = st_.kernel == I2cClock::pclk ? hz : (st_.kernel == I2cClock::hsi ? Rcc::hsi_hz() : csi_hz);
+        if (st_.kernel != I2cClock::pll3_r) {   // a PLL output keeps the rate init() read from the type
+            st_.ker_hz = st_.kernel == I2cClock::pclk ? hz : (st_.kernel == I2cClock::hsi ? Rcc::hsi_hz() : csi_hz);
+        }
         for (uint8_t i = 0; i < 3u; ++i) {
             const auto s = static_cast<I2cSpeed>(i);
             const auto t = st_.bus ? i2c_timing_for(st_.ker_hz, s, st_.filters, *st_.bus)
@@ -2220,6 +2246,10 @@ public:
         if (!i2c_clock_valid(kernel)) {
             return false;
         }
+        constexpr uint32_t pll_hz = pll_output_hz<Clock>(i2c_pll_output);
+        if (kernel == I2cClock::pll3_r && pll_hz == 0u) {
+            return false;   // the Clock type does not run this PLL output
+        }
         if (kernel == I2cClock::csi) {
             Rcc::csi_enable(true);
             if (!Rcc::csi_wait_ready()) {
@@ -2229,8 +2259,9 @@ public:
         S::bus_clock(true);
         S::reset();
         (void)S::kernel_clock(kernel);
-        ker_hz_ = kernel == I2cClock::pclk ? apb_hz(clock, S::apb())
-                                           : (kernel == I2cClock::hsi ? Rcc::hsi_hz() : csi_hz);
+        ker_hz_ = kernel == I2cClock::pclk     ? apb_hz(clock, S::apb())
+                  : kernel == I2cClock::pll3_r ? pll_hz
+                                               : (kernel == I2cClock::hsi ? Rcc::hsi_hz() : csi_hz);
         const auto t = i2c_timing_for(ker_hz_, speed, f);
         if (!t) {
             return false;

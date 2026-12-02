@@ -245,7 +245,7 @@ The per-instance answers, each `C::template name<kind, n>()`:
 | `features` | its row of the implementation table (`StUsartFeatures`: `full`, `fifo`, `prescaler`, `clock_select`, `synchronous`, `smartcard`, `irda`, `lin`, `receiver_timeout`, `auto_baud`, `exti_line`) |
 | `header_has<kind, n, fact>` | the family's device header's own run-time answer (its instance macros), the second opinion the `has_*()` verbs return |
 | `bus_clock(on)`, `reset()` | the clock gate and the reset pulse |
-| `select_kernel_clock(code)`, `kernel_clock()` | the multiplexer, written and read - asked only where `features.clock_select`; the write answers false, and writes nothing, for a code the family does not offer (the STM32H5's PLL2 and PLL3), which the resource's `kernel_clock()` passes on |
+| `select_kernel_clock(code)`, `kernel_clock()` | the multiplexer, written and read - asked only where `features.clock_select`; the write answers false, and writes nothing, for a code the family does not offer (the STM32H5's two reserved codes), which the resource's `kernel_clock()` passes on |
 | `dma_rx_request`, `dma_tx_request` | the two request numbers the task's engines are armed with |
 
 The clock, the pads and the engines:
@@ -279,11 +279,14 @@ for the bus clock alone, `core_divisor` 1 (the clock task keeps every
 prescaler at 1); `fixed_kernel_hz` is 4 MHz for the CSI, 32768 Hz for
 the LSE and 0 for the HSI (whose rate is the clock type's: 11.8.1's
 HSIDIV divides the kernel clock too, and the clock task sets it) and for
-PLL2 and PLL3 (which the clock task never starts); `kernel_clock_hz`
-answers the HSI's rate per clock type and 0 for the two PLLs, so a task
-on a PLL is refused at `init()`, besides the family's aliases refusing
-it outright. `select_kernel_clock` refuses PLL2 and PLL3. `survives_stop`
-is true for the HSI, the CSI and the LSE (RM0481 11.4.9), and nothing
+PLL2's and PLL3's Q outputs (whose rates the program's clock type names,
+[../stm32h5/clock.md](../stm32h5/clock.md)); `kernel_clock_hz` answers
+the HSI's rate per clock type and each Q output's rate where the type
+runs it, 0 where it does not, so a task on a Q output the type does not
+run is refused at `init()`. `select_kernel_clock` writes the six codes
+and refuses the two reserved ones. `survives_stop`
+is true for the HSI, the CSI and the LSE (RM0481 11.4.9), false for the
+PLL outputs, which stop in Stop, and nothing
 reads it while no instance states a wake line. `DmaRequest`,
 `DmaPriority` and `NoEngine` are the GPDMA's vocabulary
 (`stm32h5/dma_engine.hpp`) and its empty slot: no engine exists, the

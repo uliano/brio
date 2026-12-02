@@ -442,8 +442,11 @@ horizon itself, one entry each.
   roles across the pair; not the G0's: this CR1 adds ADDRACLR, STOPFACLR
   and FMP), the USB device (the stack's CDC port on the full-speed
   block, a double-buffered bulk OUT, the HSI48 trimmed to the host's
-  frames by the CRS, judged by the PC on both boards, one at a time and
-  both at once) - each with its suite green (docs/stm32h5/README.md).
+  frames by the CRS or a PLL from the crystal, judged by the PC on both
+  boards, one at a time and both at once), the kernel PLLs (PLL1's Q and
+  R, PLL2 and PLL3 requested as rates of the Clock type, searched at
+  compile time, offered to every driver here whose multiplexer takes one) -
+  each with its suite green (docs/stm32h5/README.md).
   The chapters ruled out and the ones born with a first user are the
   README's lists.
 - **The RP2040 stratum**: `supported` on two boards, every chapter;

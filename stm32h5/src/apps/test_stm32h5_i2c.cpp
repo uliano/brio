@@ -36,7 +36,9 @@
 // 5.6 % (table 46), and every bound below on a period they time takes that.
 //
 // The hosts' kernel clock is the HSI at 32 MHz (the driver's default)
-// unless a letter says otherwise.
+// unless a letter says otherwise; letters c and v take PLL3's R output at
+// 50 MHz, from the crystal like the PCLK and as exact against the cycle
+// counter.
 //
 // What is exercised, letter by letter:
 //   a  the four instances' registers out of reset; the three CR1 bits this
@@ -45,7 +47,7 @@
 //      engineless host, a speed the kernel cannot make, the configuration
 //      rules, the wake's conditions
 //   c  the timing on the wire: SCL's period measured on the pad against
-//      the arithmetic's floor and its derived ceiling, three kernels
+//      the arithmetic's floor and its derived ceiling, four kernels
 //   d  the address NACK: every shape, both instances, both mechanisms,
 //      one interrupt a tenure, the bus and TXDR clean after
 //   f  recover(), unstick() on a healthy wire, the idle sweep
@@ -69,6 +71,9 @@
 //   e  ES0565 2.14.1 staged: a setup time under the target's kernel period
 //   k  the cost: core cycles a pumped byte, the pump's fixed part, the
 //      engines' whole cost, at Sm, Fm and Fm+; the pump against the wire
+//   v  the hosts on PLL3's R (50 MHz, the suite's clock type asks for it):
+//      I2C1 and I2C4, interrupt and dma, against I2C1 and I2C4 clients at
+//      Sm and Fm, every byte; Fm+ printed; the kernel field and rate
 //   w  this board's client written and read by the peer's host
 //   x  the wake from Stop: this board's client woken by the peer's host
 //      addressing it, the write whole once the clock is back
@@ -100,7 +105,10 @@
 
 #include "twi_link_h5.hpp"
 
-using SysClock = board::Clock;
+/// The board's clock, 250 MHz from the 8 MHz crystal, with PLL3's R output
+/// at 50 MHz from the same crystal for letters c and v.
+using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, board::hse_hz, brio::HseMode::crystal,
+                             brio::PllOutputs{.pll3_r = 50'000'000}>;
 constexpr SysClock clock{};
 
 namespace {
@@ -427,16 +435,17 @@ void ta_registers() {
                   "cautions)",
                   refused);
     (void)S::disable();
-    // The kernel selector: the three codes offered read back, the PLL's refused.
+    // The kernel selector: the four codes read back, 01 PLL3's R (the suite's
+    // clock runs it), and a code past the field refused.
     bool sel = true;
-    for (I2cClock c : {I2cClock::pclk, I2cClock::hsi, I2cClock::csi}) {
+    for (I2cClock c : {I2cClock::pclk, I2cClock::pll3_r, I2cClock::hsi, I2cClock::csi}) {
         sel = sel && S::kernel_clock(c) && S::kernel_clock() == static_cast<uint8_t>(c);
     }
-    sel = sel && !S::kernel_clock(static_cast<I2cClock>(1));
+    sel = sel && !S::kernel_clock(static_cast<I2cClock>(4));
     (void)S::kernel_clock(I2cClock::pclk);
     S::bus_clock(false);
-    bench.verdict("I2C1SEL takes the PCLK (00), the HSI (10) and the CSI (11) and reads them back (11.8.43); 01 is "
-                  "refused",
+    bench.verdict("I2C1SEL takes the PCLK (00), PLL3's R (01), the HSI (10) and the CSI (11) and reads them back "
+                  "(11.8.43); a code past the field is refused",
                   sel);
 }
 
@@ -568,9 +577,10 @@ struct Rate {
 };
 
 /// The tolerance of kernel k's rate against the core's, in thousandths (the
-/// file header): the PCLK none, the HSI 16, the CSI 56.
+/// file header): the PCLK and PLL3's R (one crystal's) none, the HSI 16,
+/// the CSI 56.
 constexpr uint32_t kernel_tolerance_permille(I2cClock k) {
-    return k == I2cClock::pclk ? 0u : (k == I2cClock::hsi ? 16u : 56u);
+    return k == I2cClock::pclk || k == I2cClock::pll3_r ? 0u : (k == I2cClock::hsi ? 16u : 56u);
 }
 
 /// The bounds on host H's SCL period at speed s on its live kernel, in core
@@ -662,9 +672,15 @@ void tc_rates() {
     all = bring<Host1>(I2cClock::csi) && all;
     print(serial, "  CSI 4 MHz, 100 kHz: TIMINGR ", hex(i2c_timingr(Host1::timing_of(I2cSpeed::standard_100k))), crlf);
     all = judge_rate("CSI", measure_rate<Host1>(I2cSpeed::standard_100k), false) && all;
+    all = bring<Host1>(I2cClock::pll3_r) && all;
+    for (I2cSpeed s : {I2cSpeed::standard_100k, I2cSpeed::fast_400k, I2cSpeed::fast_plus_1m}) {
+        print(serial, "  PLL3 R 50 MHz, ", i2c_speed_hz(s) / 1000u, " kHz: TIMINGR ",
+              hex(i2c_timingr(Host1::timing_of(s))), crlf);
+        all = judge_rate("PLL3 R", measure_rate<Host1>(s), true) && all;
+    }
     (void)bring<Host1>();
     bench.verdict("SCL's measured period sits between the arithmetic's floor and the derived ceiling at every speed "
-                  "on three kernel clocks (the asked rate a ceiling), the HSI's and the CSI's tolerance in the bounds",
+                  "on four kernel clocks (the asked rate a ceiling), the HSI's and the CSI's tolerance in the bounds",
                   all);
 }
 
@@ -789,7 +805,8 @@ Run run_buf{};
 /// on the pump 16, 16 and 18 (1 TXIS, TC, 15 RXNE, STOPF), on the engines
 /// 1, 1 and 2 (TC, STOPF).
 template <typename H>
-bool integrity_run(uint8_t client_opt, I2cSpeed s, I2cEngine e, uint8_t seed, bool& entries_ok) {
+bool integrity_run(uint8_t client_opt, I2cSpeed s, I2cEngine e, uint8_t seed, bool& entries_ok,
+                   I2cClock kernel = I2cClock::hsi) {
     twilink::Params a = serve_params(16u + 16u + 2u + 16u, client_opt);
     a.seed = seed;
     if (!peer_act(h5twi::serve_h5, a)) {
@@ -809,7 +826,7 @@ bool integrity_run(uint8_t client_opt, I2cSpeed s, I2cEngine e, uint8_t seed, bo
         run_buf.r1[i] = 0xEE;
         run_buf.r2[i] = 0xEE;
     }
-    (void)bring<H>();
+    (void)bring<H>(kernel);
     tally.clear();
     const uint8_t s1 = tenure<H>(peer_addr, run_buf.w, 16, nullptr, 0, s, e);
     const uint32_t e1 = tally.ev + tally.er + tally.dma;
@@ -879,6 +896,51 @@ void tq_integrity() {
     bench.verdict("... each tenure in the interrupts counted: on the pump a write or a read of 16 in 16 and the write "
                   "of 2 then read of 16 in 18, on the engines 1, 1 and 2 (TC and STOPF)",
                   entries_ok);
+}
+
+// =============================================================================
+// v - the hosts on PLL3's R
+// =============================================================================
+
+void tv_pll_hosts() {
+    if (!need_peer()) {
+        return;
+    }
+    // I2C1 and I2C4, on the interrupt and on the engines, kernel PLL3's R at
+    // 50 MHz, against the peer's I2C1 and I2C4 at Sm and Fm: sixteen actions;
+    // Fm+ printed.
+    uint8_t seed = 0x2B;
+    uint16_t bad = 0;
+    bool entries_ok = true;
+    uint16_t runs = 0;
+    for (uint8_t client : {uint8_t{0}, h5twi::opt_i2c4}) {
+        for (I2cSpeed s : {I2cSpeed::standard_100k, I2cSpeed::fast_400k}) {
+            for (uint8_t h = 0; h < 4u; ++h) {
+                seed = static_cast<uint8_t>(seed + 37u);
+                const bool ok = h == 0 ? integrity_run<Host1>(client, s, I2cEngine::interrupt, seed, entries_ok, I2cClock::pll3_r)
+                                : h == 1 ? integrity_run<Host1D>(client, s, I2cEngine::dma, seed, entries_ok, I2cClock::pll3_r)
+                                : h == 2 ? integrity_run<Host4>(client, s, I2cEngine::interrupt, seed, entries_ok, I2cClock::pll3_r)
+                                         : integrity_run<Host4D>(client, s, I2cEngine::dma, seed, entries_ok, I2cClock::pll3_r);
+                ++runs;
+                if (!ok) {
+                    ++bad;
+                    print(serial, "    host ", h, " -> client I2C", client ? 4 : 1, " at ", i2c_speed_hz(s) / 1000u,
+                          " kHz FAILED", crlf);
+                }
+            }
+        }
+    }
+    print(serial, "  ", runs - bad, " of ", runs, " actions exact on PLL3's R (", 3u * runs, " tenures)", crlf);
+    bench.verdict("I2C1 and I2C4 hosts on PLL3's R, interrupt and dma, against I2C1 and I2C4 clients at Sm and Fm: "
+                  "every write, read and write-then-read exact at both ends",
+                  bad == 0u && entries_ok);
+    bool plus = true;
+    plus = integrity_run<Host1>(0, I2cSpeed::fast_plus_1m, I2cEngine::interrupt, seed, entries_ok, I2cClock::pll3_r);
+    print(serial, "  Fm+ on PLL3's R, I2C1 to I2C1: ", plus ? "exact" : "NOT exact", " (printed, not judged)", crlf);
+    bench.verdict("each host's kernel field reads code 01, PLL3's R (11.8.43), and its kernel rate is the type's",
+                  bring<Host4>(I2cClock::pll3_r) && I2c<4>::kernel_clock() == 1u &&
+                      Host4::kernel_hz() == SysClock::pll3_r_hz);
+    (void)bring<Host1>();
 }
 
 // =============================================================================
@@ -1984,7 +2046,7 @@ int main() {
     bench.letter('a', "the registers: reset values, the three new CR1 bits, PE's protection, the kernel field",
                  ta_registers);
     bench.letter('b', "the refusals: reserved addresses, dma with no engines, speeds, the rules", tb_refusals);
-    bench.letter('c', "the timing on the wire: SCL's period against the arithmetic, three kernels", tc_rates);
+    bench.letter('c', "the timing on the wire: SCL's period against the arithmetic, four kernels", tc_rates);
     bench.letter('d', "the address NACK: every shape, both instances, both mechanisms, one interrupt", td_nack_address);
     bench.letter('f', "recover(), unstick() on a healthy wire, the idle sweep", tf_recovery);
     bench.second_letter('p', "the peer: ping and ident", tp_peer);
@@ -1997,6 +2059,7 @@ int main() {
     bench.second_letter('u', "ADDRACLR and STOPFACLR in the target's path", tu_autoclear);
     bench.second_letter('e', "ES0565 2.14.1 staged", te_erratum);
     bench.second_letter('k', "the cost at Sm, Fm and Fm+: the pump's byte and fixed part, the engines' cost", tk_cost);
+    bench.second_letter('v', "the hosts on PLL3's R: both instances, both mechanisms, Sm and Fm", tv_pll_hosts);
     bench.second_letter('w', "this board's client, written and read by the peer's host", tw_client);
     bench.second_letter('x', "the wake from Stop on an address match", tx_wake);
     bench.second_letter('j', "the contention test: the engines under twelve copies", tj_contention);

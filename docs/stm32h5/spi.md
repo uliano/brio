@@ -77,10 +77,12 @@ What decides correctness even there:
   MHz and `SpiClock::bypass` 32 MHz. SPI1..3 reach the HSI through
   `per_ck`, a clock selector in the RCC that other peripherals share,
   which `init()` finds at its reset selection or refuses (false); SPI4..6
-  may name the CSI, the HSE or their bus clock instead, each checked at
-  compile time against the clock task (the board's `Clock` type, which
-  sets the system's clocks: [clock.md](clock.md)) and DS14258 table 21's
-  125 MHz ("The kernel clock").
+  may name the CSI, the HSE or their bus clock instead, and every
+  instance a PLL output (PLL1's Q, PLL2's or PLL3's P on SPI1..3, PLL2's or
+  PLL3's Q on SPI4..6), each checked at compile time against the clock
+  task (the program's `Clock` type, which sets the system's clocks and
+  runs a PLL output only where it names its rate: [clock.md](clock.md))
+  and DS14258 table 21's 125 MHz ("The kernel clock").
 - **The pads**, named with the AF DS14258's tables give the signal there:
   on the STM32H562 and H563 the driver checks each against those tables and
   a wrong one does not compile; on other parts the number is the program's
@@ -241,7 +243,7 @@ What decides correctness for a client (`SpiClient`, "A client's window"):
 | MASRX and CSUSP | the resource's | the host never keeps more frames in flight than the receive FIFO holds, so it needs no suspension; MASRX is unreliable below 8-bit frames (58.11.1) |
 | The DMA requests (table 142) | used | the host's two engines on any GPDMA channels, the receive at `high` and the transmit at `low_weight_high` ([dma.md](dma.md)); TXDMAEN and RXDMAEN set once at `init()`, which departs from 58.4.14's order (RXDMAEN, the channels, TXDMAEN, SPE): that order keeps a request from reaching a channel not yet armed, and with SPE clear the block raises none - every block here is launched with SPE clear (letters k, q, v and j run it) |
 | The CRC | the resource's and the client's | the host's Request has no CRC phase (the shared Request's shape); a program frames one with the resource |
-| The kernel-clock multiplexer | the HSI on every instance; the CSI, the HSE and the bus clock on SPI4..6 | PLL1's Q output is off under the clock task and PLL2 and PLL3 are not run by it; per_ck is a selector shared with other blocks, read and never written |
+| The kernel-clock multiplexer | the HSI on every instance; PLL1's Q and PLL2's and PLL3's P on SPI1..3; the CSI, the HSE, the bus clock and PLL2's and PLL3's Q on SPI4..6 | AUDIOCLK (a pad) has no user here; per_ck is a selector shared with other blocks, read and never written, so SPI1..3 reach the CSI or the HSE through it only by the program's own hand |
 | COMM: simplex and half duplex, IOSWP | the resource's | every phase of the host is full duplex; a transmit-only phase reads nothing and leaves the echoes to the next disable, which flushes them and clears OVR |
 | TI mode | the resource's and the client's | the client's `Config::format`; not bench-verified |
 | DRDS (the master's late sampling) | offered where the header declares it, refused elsewhere | table 645's note takes it from the H523/533 and the H562/563/573; the H543's and the H553's headers declare the bit (and the H5Ex/H5Fx's, whose SPI is refused by name), so `SpiConfig::sample_late` is offered there |
@@ -438,13 +440,26 @@ SPI4..6 by their own code. `csi`, `hse` and `pclk` are SPI4..6's: the
 first two only under a clock task that runs that root, the bus clock only
 at a rate within table 21's ceiling at the task's scale (50 MHz at VOS3;
 125 MHz at VOS0, so not at the boards' 250 MHz); the bus clock is SPI4's
-and SPI6's PCLK2 and SPI5's PCLK3. A clock task that runs the HSI
-undivided, 64 MHz, at VOS3 puts the default above that scale's 50 MHz: it
-does not compile, and SPI1..3 have no other kernel clock here. Each rule
-is a compile error, for the host and the client alike
-(`neg/spi_kernel_csi_on_spi1.cpp`, `spi_kernel_above_ceiling.cpp`,
-`spi_kernel_hse_not_running.cpp`, `spi_client_kernel_above_ceiling.cpp`);
-per_ck off the HSI is the run-time refusal of both `init()`s (letter m).
+and SPI6's PCLK2 and SPI5's PCLK3. The PLL outputs - `pll1_q`, `pll2_p`
+and `pll3_p` on SPI1..3, `pll2_q` and `pll3_q` on SPI4..6 (11.8.42; no
+PLL3 on the H543/H553) - run only where the program's `Clock` type names
+their rate (`PllOutputs`, [clock.md](clock.md)), and the host's rates
+divide that rate exactly: SPI1 on PLL2's P at 80 MHz makes 5 MHz at `/16`.
+A PLL output above table 21's ceiling at the scale, 125 MHz at VOS0, does
+not compile though the PLL itself could make it (up to 250 MHz). A clock
+task that runs the HSI undivided, 64 MHz, at VOS3 puts the default above
+that scale's 50 MHz: it does not compile, and a PLL output at 50 MHz or
+less is SPI1..3's other way. Each rule is a compile error, for the host
+and the client alike (`neg/spi_kernel_csi_on_spi1.cpp`,
+`spi_kernel_above_ceiling.cpp`, `spi_kernel_hse_not_running.cpp`,
+`spi_client_kernel_above_ceiling.cpp`, `spi_kernel_pll_not_run.cpp`,
+`spi_kernel_pll_above_ceiling.cpp`, `spi_kernel_pll_wrong_class.cpp`);
+per_ck off the HSI is the run-time refusal of both `init()`s on the HSI
+kernel (letter m). Measured: SPI1 on PLL1's Q, PLL2's P and PLL3's P and
+SPI6 on PLL2's Q and PLL3's Q make 1024 frames in 1024 x 128 kernel
+periods to within 14 core cycles (`test_stm32h5_pll` letter d, [clock.md](clock.md));
+letter w of this suite runs SPI1 on PLL2's P and SPI6 on PLL3's Q against
+the peer ("Bench findings").
 
 ## The pads
 
@@ -532,7 +547,9 @@ select inactive.
 The suite `test_stm32h5_spi` on both boards of the pair, each in turn the
 host with the other running `spi_peer`; `z` the letters one board judges
 alone, `y` the letters that need the peer; `z` ten times and `y` ten times
-on each board as host, every run green. Figures are the STM32H562RGT6
+on each board as host, every run green, and with letter w and its clock
+type (two PLL outputs beside the board's 250 MHz) `w` ten times, `z` and
+`y` once more on each board as host, green. Figures are the STM32H562RGT6
 host's unless both are named.
 
 - **The two classes** (a): all six instances read 58.11's reset values; SPI1
@@ -639,6 +656,17 @@ host's unless both are named.
   exchanges of 256 frames at /8 on the engines with twelve copy engines
   running back to back on the other channels: every frame both ways,
   `spi_ok`, one interrupt a request, the copies exact.
+- **The hosts on PLL outputs** (w, ten times with each board as the host):
+  SPI1 on PLL2's P (80 MHz) and SPI6 on PLL3's Q (40 MHz) against the
+  peer's SPI1 and SPI6, four modes, 8 and 16 bits, polled and on the
+  engines at 2.5 MHz (80 MHz / 32, 40 MHz / 16): 32 exchanges of 32 exact
+  at both ends every run; 5 MHz, 256 frames, printed: exact every run.
+  SCK at kernel / 256 timed by the peer's pad watcher, the mean of 960
+  half periods inside the frames in the peer's own cycles: 399.96 to
+  400.5 against 400.0 for SPI1 (17 to 127 ppm), 799.98 to 800.5 against
+  800.0 for SPI6 (7 to 62 ppm), inside the derived bounds of 3766 and
+  1933 ppm (the two crystals' 100 ppm, and one turn of the peer's 22-cycle
+  loop over a frame's fifteen half periods).
 
 ## Not covered yet
 
@@ -646,9 +674,9 @@ Driver gaps:
 
 - **The I2S** of SPI1..3: no brio family has an I2S task whose surface could
   be copied; born with its first user (an audio codec).
-- **PLL1's Q output, PLL2 and PLL3, AUDIOCLK and per_ck on another root** as
-  kernel clocks: the clock task does not run the PLL outputs and per_ck is a
-  shared selector; born with a clock task that runs them.
+- **AUDIOCLK and per_ck on another root** as kernel clocks: AUDIOCLK is a
+  pad no board here drives, and per_ck is a shared selector; born with a
+  user of each.
 - **The host's hardware select (SSOE, SSOM, MSSI)** and its CRC phase: the
   shared Request has neither; the resource offers both.
 - **The host's simplex and half-duplex phases**: every host phase is full

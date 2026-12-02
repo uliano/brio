@@ -79,7 +79,8 @@ an RCC reset.
   (the three register images), `rng_clock_ratio_ok()`,
   `rng_cycles_per_four(cfg, hclk, rng_clk)` (36.5's arithmetic, for
   constants), `RngError`, `RngEvent`.
-- `Rng` - `init(clock, cfg)`, `configure(cfg, interrupt, clock_check,
+- `Rng` - `init(clock, cfg)` and `init<RngClock::pll1_q>(clock, cfg)` (the
+  sampling clock PLL1's Q output), `configure(cfg, interrupt, clock_check,
   clkdiv)`, `lock()`, `locked()`, `kernel_clock()`, `bus_clock()`,
   `reset_block()`, `enable()`, `interrupt()`, the status reads,
   `clear_seed_error()`, `clear_clock_error()`, `wait_ready()`,
@@ -129,7 +130,7 @@ about 4.9 million words a second at 250 MHz.
 | CONFIGLOCK | yes | `lock()`, one-way until `release()` |
 | The interrupt | yes | `isr()`, one enable for the three sources |
 | RNGSEL: HSI48, LSE, LSI | yes | the HSI48 by `init()`; the LSE and the LSI are offered to provoke the clock error (at 250 MHz HCLK / 32 is above either, so with the check on they always trip it) |
-| RNGSEL: PLL1Q | no | the clock task keeps PLL1's Q output off |
+| RNGSEL: PLL1Q | yes, `init<RngClock::pll1_q>(clock)` | where the program's `Clock` type runs PLL1's Q output ([clock.md](clock.md)), at 48 MHz or less (36.6.2, table 360's note 3) and above HCLK / 32 - both checked at compile time; from the crystal it makes the chapter's rate exactly: at 25 MHz, 2560 cycles of the 250 MHz core per four words, measured to the cycle (`test_stm32h5_pll` letter f) |
 | The low-power bit (CONFIG2 bit 13) | no | born with a program that drops RNGEN between sets |
 | A DMA channel draining RNG_DR | no | the RNG has no DMA request on this family |
 
@@ -190,8 +191,6 @@ Driver gaps, each with its reason:
 
 - **Chapter 37's generator** (the H543/553): another register
   description, not written; refused by name.
-- **PLL1Q as the RNG clock**: the clock task keeps the Q output off;
-  born with a clock task that enables it.
 - **The low-power use** (RNGEN dropped between sets, CONFIG2 bit 13):
   born with the first program that needs it.
 - **`fill()`'s unexplained cycles**: 115 cycles for four words

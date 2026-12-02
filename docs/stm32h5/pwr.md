@@ -49,10 +49,13 @@ What decides correctness even there:
   timebase the tick stays paused.
 - **What a Stop gives back.** The chip wakes on the HSI at the rate
   HSIDIV gave it (32 MHz under every clock task but an `hsi` one), at
-  VOS3, with PLL1 and the HSE off: the console's divisor and SysTick's
-  reload are wrong until the site's `disarm()` (or `resume_clock()`,
-  which a wake handler may call first thing) re-runs the clock task -
-  366 to 427 us on the bench boards.
+  VOS3, with PLL1, PLL2, PLL3 and the HSE off: the console's divisor and
+  SysTick's reload are wrong, and a peripheral on a PLL output has no
+  kernel clock, until the site's `disarm()` (or `resume_clock()`, which a
+  wake handler may call first thing) re-runs the clock task - 366 to
+  427 us on the bench boards; `resume_clock()` re-runs it whenever SYSCLK,
+  the scale or one of the type's kernel PLLs is not as the type states
+  ([clock.md](clock.md)).
 - **A probe leaves the clocks on.** DBGMCU_CR's DBG_STOP and DBG_STANDBY
   keep the core clocked through a deep sleep, OpenOCD's target script sets
   them at every examine, and only a power-on reset clears them: `brio

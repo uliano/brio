@@ -74,11 +74,16 @@
  *    actual_baud(); the forms that take a rate alone do not compile for
  *    it. The CSI (4 MHz) and the LSE are fixed rates, and their oscillators
  *    are the program's to keep running: the clock task switches the CSI
- *    off unless it is the system's root, and never starts the LSE
- *    (Rcc::lse_enable() does). PLL2 and PLL3 are not offered - the clock task does
- *    not run them: every task alias refuses them at compile time, the IP
- *    refuses them at init() for a task spelled over it directly, and the
- *    resource's kernel_clock() verb answers false;
+ *    off unless something in its type uses it, and never starts the LSE
+ *    (Rcc::lse_enable() does). PLL2's and PLL3's Q outputs run where the
+ *    program's Clock type asks for them (PllOutputs, stm32h5/clock.hpp), so
+ *    their rate is the type's too: the IP asks it at init() and in the
+ *    clock-tag verbs, and refuses at compile time a Q output the type does
+ *    not run (a port with no clock). The resource's kernel_clock() verb is
+ *    a register accessor: it writes every code the field defines, PLL3's
+ *    too on a part without PLL3, where the field calls it reserved (the
+ *    H543/H553; the task refuses it there through the Clock type, which
+ *    cannot run PLL3);
  *  - the clock gates: USART1 on APB2, LPUART1 on APB3, UART9 and UART12 on
  *    APB1's high register, the rest on its low one;
  *  - ES0565 2.16.1 (revisions Z, X and W): a glitch on the receive line
@@ -105,8 +110,7 @@
  * What this family does not give the IP, each with its reason in
  * docs/stm32h5/usart.md: the wake from Stop (no instance
  * states its wake line: born with its first user, a program that wakes a
- * Stop on a received byte - the Stop itself is stm32h5/pwr.hpp's), and the
- * PLL2/PLL3 kernel clocks.
+ * Stop on a received byte - the Stop itself is stm32h5/pwr.hpp's).
  */
 #pragma once
 
@@ -152,13 +156,14 @@ constexpr bool uart_pins_valid_single(const UartPins& p) { return p.tx.valid(); 
 /// instance's own bus clock (rcc_pclk1, 2 or 3), the reset value.
 enum class UsartClock : uint8_t { pclk = 0, pll2_q = 1, pll3_q = 2, hsi = 3, csi = 4, lse = 5 };
 
-/// Whether this family offers a kernel-clock code: every code but PLL2's
-/// and PLL3's Q outputs, which the clock task never starts (and the two
-/// reserved codes, 6 and 7). Every task alias below requires it, and the
-/// resource's kernel_clock() verb refuses the rest at run time.
+/// Whether this family offers a kernel-clock code: the six the field
+/// defines, not the two reserved ones (6 and 7). Every task alias below
+/// requires it, and the resource's kernel_clock() verb refuses the rest at
+/// run time. Whether a PLL output runs is the Clock type's to say
+/// (usart_kernel_clock_hz()).
 constexpr bool usart_kernel_clock_offered(UsartClock c) {
     return c == UsartClock::pclk || c == UsartClock::hsi || c == UsartClock::csi ||
-           c == UsartClock::lse;
+           c == UsartClock::lse || c == UsartClock::pll2_q || c == UsartClock::pll3_q;
 }
 
 /// The rate a kernel-clock code is worth for a clock type: the bus clock
@@ -166,8 +171,9 @@ constexpr bool usart_kernel_clock_offered(UsartClock c) {
 /// kernel clock is the HSI after HSIDIV (RM0481 11.8.1: "hsi_ck,
 /// hsi_ker_ck = 32 MHz" at the reset divider), so the clock type decides
 /// it - 8, 16, 32 or 64 MHz under an `hsi` clock, 32 MHz under every
-/// other; PLL2 and PLL3 do not run under the clock task, so they are
-/// worth 0 (and refused where a task names them, below).
+/// other; PLL2's and PLL3's Q outputs are worth the rate the type states
+/// for them, 0 where it does not run them (and the task refuses a 0 at
+/// compile time, brio/st_usart/usart.hpp).
 template <typename Clock>
 constexpr uint32_t usart_kernel_clock_hz(UsartClock c) {
     switch (c) {
@@ -175,6 +181,8 @@ constexpr uint32_t usart_kernel_clock_hz(UsartClock c) {
         case UsartClock::hsi: return hsi_undivided_hz >> Clock::hsidiv;
         case UsartClock::csi: return csi_hz;
         case UsartClock::lse: return 32'768u;
+        case UsartClock::pll2_q: return Clock::pll2_q_hz;
+        case UsartClock::pll3_q: return Clock::pll3_q_hz;
         default: return 0u;
     }
 }
@@ -391,14 +399,15 @@ struct Stm32h5Usart {
     }
 
     /// The kernel clocks: the bus clock follows the clock task's rate; the
-    /// CSI and the LSE are fixed rates; the HSI's rate is the clock
-    /// type's (the divider its clock task sets), so its fixed rate is 0
-    /// and the IP asks kernel_clock_hz<Clock>() for it - which is also
-    /// what refuses PLL2 and PLL3, worth 0 under every clock. The HSI,
-    /// the CSI and the LSE keep running in Stop when the peripheral asks
-    /// for them, and PLL2 and PLL3 stop (RM0481 11.4.9); nothing reads
-    /// survives_stop on this family yet, the wake from Stop being
-    /// declined (Stm32h5NoWake).
+    /// CSI and the LSE are fixed rates; the HSI's rate and the PLL
+    /// outputs' are the clock type's (the divider its clock task sets, the
+    /// rates its PllOutputs name), so their fixed rate is 0 and the IP asks
+    /// kernel_clock_hz<Clock>() for them - which refuses a PLL output the
+    /// type does not run, worth 0 there. The HSI, the CSI and the LSE keep
+    /// running in Stop when the peripheral asks for them, and every PLL
+    /// stops (RM0481 11.4.9), so a wake from Stop on a PLL output is
+    /// refused (survives_stop); nothing reaches that refusal on this family
+    /// yet, the wake from Stop being declined (Stm32h5NoWake).
     static constexpr bool follows_core(UsartClock c) { return c == UsartClock::pclk; }
     static constexpr uint32_t core_divisor(UsartClock) { return 1u; }
     static constexpr uint32_t fixed_kernel_hz(UsartClock c) {
@@ -479,10 +488,9 @@ constexpr UartOptions uart_half_duplex(UartOptions base = {}) {
 }
 
 /// The task over a USART/UART instance: the name every application knows.
-/// PLL2's and PLL3's kernel clocks are refused here and in every alias
-/// below (usart_kernel_clock_offered): the clock task does not run them.
-/// A task spelled as UartTask<Usart<n>, ...> directly is refused the same
-/// clocks by the IP at init(), where the clock type says they are worth 0.
+/// PLL2's and PLL3's Q outputs are kernel clocks where the program's Clock
+/// type runs them; the IP refuses one it does not run at init(), where the
+/// clock type says it is worth 0, here and in every alias below.
 template <uint8_t n, UartPins pins, uint32_t rx_size = 64, uint32_t tx_size = 256,
           typename TxEngine = NoDmaEngine, typename RxEngine = NoDmaEngine,
           UartOptions opts = UartOptions{}, typename Placement = InFlash>

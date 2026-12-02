@@ -39,6 +39,12 @@ static_assert(adc_clock_valid<Fast>(AdcClockConfig{.mode = AdcClockMode::kernel,
                                                   .prescaler = AdcPresc::div1}));
 static_assert(!adc_clock_valid<Fast>(AdcClockConfig{.mode = AdcClockMode::kernel,
                                                    .source = AdcKernelClock::pll2_r}));
+// PLL2's R output where the type runs it: 120 MHz / 2 = 60 MHz.
+using Pll2r = Clock<ClockSource::pll_hsi, 250'000'000, 0, HseMode::crystal, PllOutputs{.pll2_r = 120'000'000}>;
+static_assert(adc_clock_hz<Pll2r>(AdcClockConfig{.mode = AdcClockMode::kernel, .source = AdcKernelClock::pll2_r,
+                                                 .prescaler = AdcPresc::div2}) == 60'000'000u);
+static_assert(adc_clock_valid<Pll2r>(AdcClockConfig{.mode = AdcClockMode::kernel, .source = AdcKernelClock::pll2_r,
+                                                    .prescaler = AdcPresc::div2}));
 static_assert(!adc_clock_valid<Fast>(AdcClockConfig{.mode = AdcClockMode::kernel, .source = AdcKernelClock::hse}));
 static_assert(!adc_clock_valid<Fast>(AdcClockConfig{.mode = AdcClockMode::kernel, .source = AdcKernelClock::csi,
                                                    .prescaler = AdcPresc::div4}));   // 1 MHz, below the floor

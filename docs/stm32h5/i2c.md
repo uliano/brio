@@ -81,7 +81,10 @@ What decides correctness even there:
   four bits run out, "The kernel clock"), unless `init()` is told the
   bus's edges. A faster speed the kernel cannot make (Fm and Fm+ on the
   CSI's 4 MHz) is refused per request, `i2c_rejected` with nothing on the
-  wire; `speed_ok()` says which.
+  wire; `speed_ok()` says which. PLL3's R output (PLL2's on the H543/H553)
+  is a kernel only where the program's `Clock` type runs it: the kernel is
+  `init()`'s run-time argument, so a PLL output the type does not run is
+  `init()`'s false, not a compile error.
 - **Two vectors.** Each instance has an event line and an error line, and
   both bodies must be bound: a lost arbitration arrives on the error line
   alone.
@@ -165,7 +168,8 @@ What decides correctness even there:
   loaded bus needs to meet Fm+'s 120 ns rise. The bench pair's 1.5 kOhm
   draw 1.93 mA, and letter g runs Fm+ at the same period with and without
   it.
-- **Wake from Stop** needs the HSI or the CSI as the kernel clock, DNF 0
+- **Wake from Stop** needs the HSI or the CSI as the kernel clock (a PLL
+  output stops in Stop with every PLL, RM0481 11.4.9), DNF 0
   (53.9.1's note: WUPEN can be set only with DNF = 0000; the resource
   refuses it otherwise, letter b) and stretching (53.4.16), and a Stop at
   SVOS3: table 108 gives the I2C no wake at SVOS4 or SVOS5 ([pwr.md](pwr.md),
@@ -187,7 +191,7 @@ What decides correctness even there:
 | ADDRACLR, STOPFACLR | declined by the host, offered on the client | STOPF is the host's completion edge and the one entry that reads a NACK; ADDR never rises in controller mode. On a target: `I2cClient::auto_clear()` (letter u) |
 | FMP | offered (`fast_plus_drive()`) | the program's to raise for a Fm+ bus whose pull-ups draw more than a normal pad sinks (above); not gated by PE. SBS's PBx_FMP are a GPIO's (14.5.9) and not written |
 | The DMA requests (table 142) | used | two engines on any GPDMA channels, both at `low_weight_high` (a starved channel stretches SCL over every byte but a read's last, which the STOPF entry settles: [design/dma.md](../design/dma.md)), armed for their errors alone: a tenure costs the I2C's interrupts and no GPDMA one |
-| The kernel-clock multiplexer | the PCLK, the HSI, the CSI | the PLL's R output (code 01) is not run by the clock task |
+| The kernel-clock multiplexer | the PCLK, the HSI, the CSI, PLL3's R (PLL2's R on the H543/H553) | - |
 | The analog and digital filters | offered (`I2cFilters`) | both enter the timing arithmetic |
 | NOSTRETCH, SBC, OAR2's masks, the general call | the client's and the resource's | target features; the host's Request refuses address 0x00 with the reserved range |
 | 10-bit addressing (ADD10, HEAD10R, OA1MODE) | the resource's and the client's | the shared Request's address is seven bits on every family (design/i2c-bus.md); letter t runs the three 10-bit sequences on the resource against a 10-bit client |
@@ -344,7 +348,17 @@ HSIDIV, 32 MHz unless the core runs from the HSI, "What decides correctness"
 above; the bus rate stays put when the core's moves, and it is a clock the
 wake from Stop takes), `I2cClock::pclk` (APB1's for I2C1 and I2C2, APB3's
 for I2C3 and I2C4: 4 ns of resolution at 250 MHz, within DS14258 table 21's
-ceiling at every scale) or `I2cClock::csi` (4 MHz, which `init()` starts).
+ceiling at every scale), `I2cClock::csi` (4 MHz, which `init()` starts) or
+`I2cClock::pll3_r` (code 01: PLL3's R output, or PLL2's R on the H543/H553
+under the name `i2c_pll2_r`, at the rate the program's `Clock` type names
+for it in `PllOutputs`, [clock.md](clock.md)). The PLL output is checked at
+`init()`, which answers false where the type does not run it, and its rate
+is read from the type there, so `rebase()` keeps it; table 21 gives the
+I2C the PLL's own ceiling at every scale, which the type already
+enforces. The pair runs PLL3's R at 50 MHz: the three speeds at the
+arithmetic's floor plus the bus's 30 cycles, as exact as on the PCLK (one
+crystal's clocks; letter c), and every byte both ways on both instances
+and both engines at Sm and Fm (letter v).
 
 The chooser refuses a speed below ES0565 2.14.1's floor (4 / 10 / 20 MHz)
 or 53.4.3's two conditions, and one whose fields do not fit: at 250 MHz
@@ -446,8 +460,10 @@ for (;;) {
 
 The suite `test_stm32h5_i2c` on both boards of the pair, each in turn the
 host with the other running `twi_peer`: `z` the letters one board judges
-alone (21 verdicts), `y` the letters that need the peer (33 verdicts), ten
-runs of each set with each board as the host, all green. Figures cover both
+alone (21 verdicts), `y` the letters that need the peer (35 with letter v),
+ten runs of each set with each board as the host, all green, and with
+letter v and the clock type that runs PLL3's R, `v` and `c` ten times, `z`
+and `y` once more with each board as the host, green. Figures cover both
 boards.
 
 - **The registers** (a): 53.9's reset values on I2C1..I2C4; the three new
@@ -468,7 +484,16 @@ boards.
   to 285, 27 to 30 cycles over the nominal floor, which bounds the bus at
   60 to 67 pF; on the CSI at Sm 2614 to 2624, 90 to 100 cycles (360 to
   400 ns) over its floor - about a quarter of a microsecond a period of
-  the CSI's synchronization beyond the edges the PCLK shows.
+  the CSI's synchronization beyond the edges the PCLK shows; on PLL3's R
+  at 50 MHz (ten runs more with each board as the host) 2554 to 2555, 665
+  and 283 to 287 against floors of 2524, 634 and 254, the same 30 cycles
+  over the floor as on the PCLK (one crystal's clocks), the bus at 67 to
+  74 pF.
+- **The hosts on PLL3's R** (v, ten times with each board as the host):
+  I2C1 and I2C4, on the interrupt and on the GPDMA, against the peer's
+  I2C1 and I2C4 at Sm and Fm, 16 actions and 48 tenures a run, every one
+  exact at both ends; Fm+ printed, exact every run; the kernel field
+  reads 01 and `kernel_hz()` the type's 50 MHz.
 - **The address NACK** (d): every shape on I2C1 and I2C4, interrupt and
   dma, ends `i2c_nack_addr` in one interrupt, TXDR empty and no channel
   claimed after.
@@ -527,8 +552,6 @@ Driver gaps:
   are a byte.
 - **The SMBus as a protocol** (PEC phases in the Request, ARP, the alert's
   handling): no SMBus device on the bench; born with the first.
-- **The PLL's R output as kernel clock**: the clock task runs neither PLL2
-  nor PLL3.
 - **The client on the GPDMA as a task**: the client is polled; a program
   moves a target's data on the GPDMA through the resource (letter u does).
 - **The host and Stop**: the host takes no part in the power manager's vote,

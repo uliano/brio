@@ -87,15 +87,17 @@
  *    SSOM, MSSI and MIDI stay the resource's (Spi<n>::configure()).
  *  - THE KERNEL CLOCK (11.8.42, DS14258 table 21): the SPI's rate divides
  *    a kernel clock that must stay at or below 125 MHz at VOS0 and 50 MHz
- *    at VOS3. SPI1..3 take PLL1's Q output (off under the clock task),
- *    PLL2's or PLL3's P outputs (not run by the clock task), AUDIOCLK (a
- *    pad) or per_ck; SPI4..6 take their bus clock (above the ceiling at
- *    250 MHz), PLL2/PLL3's Q outputs, the HSI, the CSI or the HSE. The
- *    HSI, which the clock task always keeps running, is every instance's
- *    default: per_ck at its reset selection on SPI1..3, the HSI's own code
- *    on SPI4..6. A clock task that runs the HSI undivided (64 MHz) at
- *    VOS3, whose ceiling is 50 MHz, makes that default a compile error,
- *    and SPI1..3 have no other kernel clock here.
+ *    at VOS3. SPI1..3 take PLL1's Q output, PLL2's or PLL3's P outputs,
+ *    AUDIOCLK (a pad, not offered) or per_ck; SPI4..6 take their bus clock
+ *    (above the ceiling at 250 MHz), PLL2/PLL3's Q outputs, the HSI, the
+ *    CSI or the HSE. The HSI, which the clock task always keeps running, is
+ *    every instance's default: per_ck at its reset selection on SPI1..3, the
+ *    HSI's own code on SPI4..6. A PLL output is a kernel clock only where
+ *    the program's Clock type asks for it (PllOutputs, stm32h5/clock.hpp):
+ *    a host or client naming one the type does not run does not compile,
+ *    and one above the ceiling does not either. A clock task that runs the
+ *    HSI undivided (64 MHz) at VOS3, whose ceiling is 50 MHz, makes the
+ *    HSI default a compile error; a PLL output is SPI1..3's other way.
  *  - ES0565 2.18.1 (no workaround on revision X): a client's RDY fails
  *    when SCK exceeds twice its APB clock with 8..15-bit frames, six times
  *    it with 16..23, fourteen times it with 24..32 - a client's program
@@ -241,8 +243,10 @@ enum class SpiUnderrun : uint8_t { pattern = 0, repeat = 1 };
 /// The kernel clock a task selects (the file header): `hsi` on every
 /// instance; `csi`, `hse` and `pclk` on SPI4..6 alone, SPI1..3 reaching
 /// them only through per_ck, a selector shared with other blocks that this
-/// driver never writes.
-enum class SpiKernel : uint8_t { hsi, csi, hse, pclk };
+/// driver never writes; PLL1's Q output and PLL2's and PLL3's P outputs on
+/// SPI1..3, PLL2's and PLL3's Q outputs on SPI4..6 (11.8.42), each running
+/// only where the program's Clock type asks for it (PllOutputs).
+enum class SpiKernel : uint8_t { hsi, csi, hse, pclk, pll1_q, pll2_p, pll3_p, pll2_q, pll3_q };
 
 /// SPI_SR (58.11.6); the clearable ones share their bit with SPI_IFCR.
 struct SpiFlag {
@@ -368,43 +372,68 @@ constexpr uint32_t spi_sck_pad_ceiling_hz(const PinSel& sck) {
 
 /// SPIxSEL's code for kernel `k` on SPIn, 0xFF for a source the instance
 /// has not got (or that this driver does not select: the file header).
+/// PLL3's codes are reserved where the part has no PLL3 (the H543/H553,
+/// 11.8.42), and refused there.
 constexpr uint8_t spi_kernel_code(uint8_t n, SpiKernel k) {
     if (n <= 3u) {
-        return k == SpiKernel::hsi ? uint8_t{4} : uint8_t{0xFF};   // per_ck, CKPERSEL at its reset value
+        switch (k) {
+            case SpiKernel::hsi: return 4;   // per_ck, CKPERSEL at its reset value
+            case SpiKernel::pll1_q: return 0;
+            case SpiKernel::pll2_p: return 1;
+            case SpiKernel::pll3_p: return pll3_present ? uint8_t{2} : uint8_t{0xFF};
+            default: return 0xFF;
+        }
     }
     switch (k) {
         case SpiKernel::pclk: return 0;
         case SpiKernel::hsi: return 3;
         case SpiKernel::csi: return 4;
         case SpiKernel::hse: return 5;
+        case SpiKernel::pll2_q: return 1;
+        case SpiKernel::pll3_q: return pll3_present ? uint8_t{2} : uint8_t{0xFF};
         default: return 0xFF;
     }
 }
 
-/// Whether the clock task of type C keeps kernel `k` running.
+/// The PLL output behind a PLL kernel, or nullopt for the others.
+constexpr std::optional<PllOutput> spi_kernel_pll(SpiKernel k) {
+    switch (k) {
+        case SpiKernel::pll1_q: return PllOutput::pll1_q;
+        case SpiKernel::pll2_p: return PllOutput::pll2_p;
+        case SpiKernel::pll3_p: return PllOutput::pll3_p;
+        case SpiKernel::pll2_q: return PllOutput::pll2_q;
+        case SpiKernel::pll3_q: return PllOutput::pll3_q;
+        default: return std::nullopt;
+    }
+}
+
+/// Whether the clock task of type C keeps kernel `k` running: the HSI and
+/// the bus clock always, the CSI and the HSE where the task keeps them on,
+/// a PLL output where the type asks for it.
 template <typename C>
 constexpr bool spi_kernel_runs(SpiKernel k) {
     switch (k) {
         case SpiKernel::hsi: return true;
-        case SpiKernel::csi: return C::uses_csi;
-        case SpiKernel::hse: return C::uses_hse;
+        case SpiKernel::csi: return C::csi_runs;
+        case SpiKernel::hse: return C::hse_runs;
         case SpiKernel::pclk: return true;
+        default: return pll_output_hz<C>(*spi_kernel_pll(k)) != 0u;
     }
-    return false;
 }
 
 /// The kernel clock's rate on SPIn under the clock task of type C. The bus
 /// clock (SPIxSEL code 000, 11.8.42) is SPI4's and SPI6's PCLK2 and SPI5's
-/// PCLK3; SPI1..3 never take it here.
+/// PCLK3; SPI1..3 never take it here. A PLL output is the rate the type
+/// states for it (0 where it does not run).
 template <typename C>
 constexpr uint32_t spi_kernel_hz(uint8_t n, SpiKernel k) {
     switch (k) {
         case SpiKernel::hsi: return hsi_undivided_hz >> C::hsidiv;
         case SpiKernel::csi: return csi_hz;
-        case SpiKernel::hse: return C::uses_hse ? C::root_hz : 0u;
+        case SpiKernel::hse: return C::hse_clock_hz;
         case SpiKernel::pclk: return n == 5u ? C::pclk3_hz : C::pclk2_hz;
+        default: return pll_output_hz<C>(*spi_kernel_pll(k));
     }
-    return 0u;
 }
 
 /// DS14258 table 21's ceiling for fspi_ker_ck at each voltage scale.
@@ -923,8 +952,10 @@ class SpiHost {
     static_assert(!spi_pin_named(pins.rdy) || spi_has_bonded_rdy(n),
                   "brio SpiHost: this instance has no RDY pad on the build's package");
     static_assert(spi_kernel_code(n, kernel) != 0xFFu,
-                  "brio SpiHost: SPI1..3 take the HSI (per_ck at its reset selection) as their kernel "
-                  "clock here; the CSI, the HSE and the bus clock are SPI4..6's");
+                  "brio SpiHost: this kernel clock is not one of this instance's - SPI1..3 take the HSI "
+                  "(per_ck at its reset selection), PLL1's Q and PLL2's and PLL3's P outputs; SPI4..6 the HSI, "
+                  "the CSI, the HSE, the bus clock and PLL2's and PLL3's Q outputs (RM0481 11.8.42; no PLL3 "
+                  "on the H543/H553)");
 
     using SckPin = Pin<pins.sck.port, pins.sck.pin>;
     using MosiPin = Pin<pins.mosi.port, pins.mosi.pin>;
@@ -989,15 +1020,17 @@ public:
     /// Bring the instance up as a host: gate, reset, kernel clock, the
     /// configuration, the engines' binding (each channel's NVIC line
     /// enabled), then the pads. False when the ceiling cannot be made, a
-    /// gap is past 15, the RDY wait is past 0x7FFF'FFFF cycles, or SPI1..3's
-    /// per_ck is not on the HSI. Main context, after the clock task.
+    /// gap is past 15, the RDY wait is past 0x7FFF'FFFF cycles, or, on the HSI
+    /// kernel, SPI1..3's per_ck is not on the HSI. Main context, after the
+    /// clock task.
     template <typename Clock>
     static bool init(Clock clock, const Config& cfg) {
         static_assert(clock_follows<Clock, SpiHost>(),
                       "this SpiHost is fed by a DynamicClock that does not list it among its Users");
         static_assert(spi_kernel_runs<Clock>(kernel),
-                      "brio SpiHost: the clock task does not run this kernel clock (the CSI or the HSE "
-                      "while the system runs from another root)");
+                      "brio SpiHost: the clock task does not run this kernel clock - the CSI or the HSE while "
+                      "nothing in the Clock type uses it, or a PLL output the Clock type does not ask for "
+                      "(name its rate in the Clock's PllOutputs, stm32h5/clock.hpp)");
         static_assert(spi_kernel_hz<Clock>(n, kernel) <= spi_kernel_ceiling_hz(Clock::regime.scale),
                       "brio SpiHost: the kernel clock is above DS14258 table 21's ceiling at this voltage "
                       "scale (125 MHz at VOS0, 50 MHz at VOS3)");
@@ -1027,7 +1060,7 @@ public:
         S::bus_clock(true);
         S::reset();
         S::kernel_clock(spi_kernel_code(n, kernel));
-        if constexpr (n <= 3u) {
+        if constexpr (n <= 3u && kernel == SpiKernel::hsi) {
             if (S::per_ck() != 0u) {
                 return false;   // per_ck moved off the HSI by another driver
             }
@@ -1883,7 +1916,8 @@ class SpiClient {
     static_assert(!spi_pin_named(pins.rdy) || spi_has_bonded_rdy(n),
                   "brio SpiClient: this instance has no RDY pad on the build's package");
     static_assert(spi_kernel_code(n, kernel) != 0xFFu,
-                  "brio SpiClient: SPI1..3 take the HSI (per_ck at its reset selection) as their kernel clock");
+                  "brio SpiClient: this kernel clock is not one of this instance's (RM0481 11.8.42; the "
+                  "SpiHost's message lists them)");
 
     using SckPin = Pin<pins.sck.port, pins.sck.pin>;
     using MosiPin = Pin<pins.mosi.port, pins.mosi.pin>;
@@ -1963,7 +1997,9 @@ public:
     /// per_ck has moved; init<cfg>() refuses the first at compile time.
     template <typename Clock>
     static bool init(Clock clock, const Config& cfg = {}) {
-        static_assert(spi_kernel_runs<Clock>(kernel), "brio SpiClient: the clock task does not run this kernel clock");
+        static_assert(spi_kernel_runs<Clock>(kernel),
+                      "brio SpiClient: the clock task does not run this kernel clock - a PLL output the Clock "
+                      "type does not ask for, or the CSI or the HSE nothing in it uses (stm32h5/clock.hpp)");
         static_assert(spi_kernel_hz<Clock>(n, kernel) <= spi_kernel_ceiling_hz(Clock::regime.scale),
                       "brio SpiClient: the kernel clock is above DS14258 table 21's ceiling at this voltage "
                       "scale (125 MHz at VOS0, 50 MHz at VOS3)");
@@ -1972,7 +2008,7 @@ public:
         S::bus_clock(true);
         S::reset();
         S::kernel_clock(spi_kernel_code(n, kernel));
-        if constexpr (n <= 3u) {
+        if constexpr (n <= 3u && kernel == SpiKernel::hsi) {
             if (S::per_ck() != 0u) {
                 return false;   // per_ck moved off the HSI by another driver
             }

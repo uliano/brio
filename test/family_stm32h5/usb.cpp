@@ -111,9 +111,17 @@ using Device = UsbDevice<Usb, Descriptors, CdcPort>;
 
 using SysClock = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>;
 constexpr SysClock clock{};
+using UsbPllClock = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000, HseMode::crystal,
+                          (pll3_present ? PllOutputs{.pll3_q = 48'000'000} : PllOutputs{.pll2_q = 48'000'000})>;
+static_assert(usb_kernel_pll(UsbKernel::pll3_q) == (pll3_present ? PllOutput::pll3_q : PllOutput::pll2_q));
 
 void verbs() {
     if (Usb::init<Descriptors>(clock)) {
+        Device::start();
+    }
+    // The PLL path: PLL3's Q output (PLL2's on the H543/H553, USBSEL 10)
+    // at 48 MHz from the crystal.
+    if (Usb::init<Descriptors, UsbKernel::pll3_q>(UsbPllClock{})) {
         Device::start();
     }
     Device::isr();

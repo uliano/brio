@@ -51,6 +51,17 @@ constexpr SysClock clock{};
 // The bus clock as a kernel clock: SPI4's and SPI6's PCLK2, SPI5's PCLK3 (11.8.42).
 static_assert(spi_kernel_hz<SysClock>(4, SpiKernel::pclk) == SysClock::pclk2_hz &&
               spi_kernel_hz<SysClock>(5, SpiKernel::pclk) == SysClock::pclk3_hz);
+// The PLL outputs (11.8.42): PLL1's Q and PLL2's and PLL3's P on SPI1..3,
+// PLL2's and PLL3's Q on SPI4..6, PLL3's codes refused where it is missing.
+using PllClock = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000, HseMode::crystal,
+                       PllOutputs{.pll1_q = 125'000'000, .pll2_p = 80'000'000, .pll2_q = 60'000'000}>;
+static_assert(spi_kernel_code(1, SpiKernel::pll1_q) == 0 && spi_kernel_code(2, SpiKernel::pll2_p) == 1 &&
+              spi_kernel_code(4, SpiKernel::pll2_q) == 1 && spi_kernel_code(1, SpiKernel::pll2_q) == 0xFF &&
+              spi_kernel_code(6, SpiKernel::pll2_p) == 0xFF);
+static_assert(spi_kernel_code(3, SpiKernel::pll3_p) == (pll3_present ? 2 : 0xFF));
+static_assert(spi_kernel_runs<PllClock>(SpiKernel::pll2_p) && !spi_kernel_runs<PllClock>(SpiKernel::pll3_q) &&
+              !spi_kernel_runs<SysClock>(SpiKernel::pll1_q));
+static_assert(spi_kernel_hz<PllClock>(1, SpiKernel::pll1_q) == 125'000'000u);
 
 constexpr SpiPins spi1_pins{
     .sck = {'A', 5, PinFunction::af5},
@@ -141,6 +152,10 @@ void verbs() {
     host_verbs<ReadyHost>();
     host_verbs<ByteHost>();
     host_verbs<Host3>();
+    using Host1Pll = SpiHost<1, spi1_plain, NoDmaEngine, NoDmaEngine, SpiKernel::pll2_p>;
+    (void)Host1Pll::init(PllClock{}, 1'000'000);
+    using Client1Pll = SpiClient<1, spi1_pins, SpiKernel::pll1_q>;
+    (void)Client1Pll::init(PllClock{});
 
 
     // The client: a window, the runs, the flags.
@@ -199,6 +214,8 @@ void verbs() {
     using Host6Hse = SpiHost<6, spi6_pins, NoDmaEngine, NoDmaEngine, SpiKernel::hse>;
     host_verbs<Host6>();
     host_verbs<Host6Hse>();
+    using Host6Pll = SpiHost<6, spi6_pins, NoDmaEngine, NoDmaEngine, SpiKernel::pll2_q>;
+    (void)Host6Pll::init(PllClock{}, 1'000'000);
     using Client6 = SpiClient<6, spi6_pins>;
     (void)Client6::init(clock);
     static_assert(gpdma_spi_rx_request(6) == 51u);

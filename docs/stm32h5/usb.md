@@ -9,13 +9,16 @@ packets between the block's packet memory and the stack and reports the
 bus's events, while the stack (`util/usb/device.hpp`) answers the host's
 standard requests and the CDC class (`util/usb/cdc.hpp`, the USB class a
 host's serial-port driver binds to) turns two endpoints into a byte
-transport. Its 48 MHz comes from the internal HSI48 oscillator trimmed to
-the host's frames (the start-of-frame packet a host sends every
+transport. Its 48 MHz comes by default from the internal HSI48 oscillator
+trimmed to the host's frames (the start-of-frame packet a host sends every
 millisecond) by the clock recovery system, [crs.md](crs.md): no crystal
-is needed and the system clock keeps its own rate. The driver is usable
-on the STM32H562 and H563 only, for a reason the next list gives; it is
-measured on both bench boards' USB-C connectors, an STM32H562RGT6 and an
-STM32H562VGT6.
+is needed and the system clock keeps its own rate. A board with a crystal
+may take it from a PLL instead - PLL3's Q output, or PLL1's beside a
+system clock that shares a VCO with 48 MHz - and leave the HSI48 and the
+CRS off. The HSI48 path is usable on the STM32H562 and H563 only, for a
+reason the next list gives, the PLL path on every part RM0481 covers; both
+are measured on both bench boards' USB-C connectors, an STM32H562RGT6 and
+an STM32H562VGT6.
 
 The smallest use, a CDC ACM port (an excerpt of the complete program
 under "How to use it", which compiles as written; the excerpt assumes
@@ -44,12 +47,26 @@ binds the block's vector to the stack's interrupt handler body.
 
 What decides correctness even there:
 
-- **An STM32H562 or H563.** The block is on every part RM0481 covers but
-  the H5Ex/H5Fx, and its 48 MHz is the HSI48 trimmed by the CRS, whose
-  tolerance limit is the HSI48's trimming step - a data-sheet figure read
-  for those two parts alone (DS14258 table 44, [crs.md](crs.md)).
-  `init()` refuses every other part at compile time, naming that reason
-  (`neg/usb_crs_unread.cpp`, on the H573 and the H523).
+- **On the HSI48, an STM32H562 or H563.** The block, with its 2048-byte
+  packet memory, is on every part RM0481 covers (61.2), and on the HSI48
+  its 48 MHz is trimmed by the CRS, whose tolerance limit is the HSI48's
+  trimming step - a data-sheet figure read for those two parts alone
+  (DS14258 table 44, [crs.md](crs.md)). `init()` refuses the HSI48 on
+  every other part at compile time, naming that reason
+  (`neg/usb_crs_unread.cpp`, on the H573 and the H523). The pads (PA11
+  and PA12 at AF10) are DS14258's, read for the H562/H563 alone.
+- **On a PLL, the crystal.** `init<Descriptors, UsbKernel::pll3_q>(clock)`
+  (or `pll1_q`; `usb_pll2_q` on the H543/H553, which have no PLL3) takes
+  the 48 MHz from a PLL output the program's `Clock` type runs
+  (`PllOutputs`, [clock.md](clock.md)), and refuses at compile time a
+  rate other than exactly 48 MHz (RM0481 61.4.3) and a PLL whose root is
+  not the HSE: full speed allows the data rate 0.25 % (2500 ppm, the
+  USB 2.0 specification's 7.1.11, not on the desk; [crs.md](crs.md) quotes
+  the same figure), nothing trims a PLL, and the HSI is 64 MHz within
+  0.5 % at 30 C and -2..+1 % over temperature (DS14258 table 45), the CSI
+  4 MHz within 1 % and -11..+7.5 % (table 46)
+  (`neg/usb_pll_on_hsi.cpp`, `usb_pll_on_csi.cpp`, `usb_pll_not_48mhz.cpp`).
+  On that path the CRS is not started and the HSI48 not touched.
 - **The bulk OUT and IN on two numbers.** The block double-buffers a bulk
   OUT only when its endpoint number has no IN twin (an IN endpoint of the
   same number; a double-buffered
@@ -170,7 +187,8 @@ it does, the endpoint NAKs. The first transaction after EPKIND is set
 follows the single-buffered flow.
 
 **The clock, the bus, the supply.** USB_ker_ck must be 48 MHz (USBSEL:
-PLL1 Q, PLL3 Q or the HSI48), and APB2 at least 12 MHz (61.5.2's note).
+PLL1 Q, PLL3 Q - PLL2 Q on the H543/H553 - or the HSI48; DS14258 table
+21's ceiling is 50 MHz), and APB2 at least 12 MHz (61.5.2's note).
 The transceivers run on VDDUSB, 3.0 to 3.6 V, and stay isolated from the
 block until PWR_USBSCR.USB33SV is set, after the level detector
 (USB33DEN) reports USB33RDY (10.4.6). The pull-up on D+ is the block's
@@ -206,7 +224,7 @@ asks.
 | STATUS_OUT and STALL-ahead on endpoint zero (61.5.2: an error on a status OUT with data, and the unused direction stalled during a data stage) | no | the contract does not tell the controller which stage a control transfer is in |
 | Isochronous endpoints, THR512 (the 512-byte isochronous threshold) | no | no class streams |
 | The HSI48 trimmed by the CRS as the 48 MHz | yes | no crystal needed, SYSCLK free; [crs.md](crs.md) |
-| PLL1 Q or PLL3 Q as the 48 MHz | no | the clock task builds neither; the CRS-trimmed HSI48 holds full speed's tolerance once the host's frames arrive; born with a program that needs the 48 MHz before a host's frames arrive |
+| PLL1 Q or PLL3 Q as the 48 MHz | yes, `init()`'s second template argument | from the HSE alone (the crystal's tolerance, not the HSI's or the CSI's); exact from the first packet, before any host frame, the CRS left off; every RM0481 part, where the HSI48 path is the H562/H563's |
 | VBUS sensing | none in the block | table 685 lists no VBUS pin; a board that brings VBUS to a pad can read it as a GPIO |
 | DMA | none in the block | the CPU copies, 16 word accesses a packet |
 
@@ -214,7 +232,9 @@ asks.
 
 - `Usb`, a monostate (a type of static members standing for the one
   block): `UsbOn<known>`, a template only so that its verbs are refused
-  where `known` - the block present and its manual read - is false. `init<Descriptors>(clock)`, `release()`.
+  where `known` - the block present and its manual read - is false. `init<Descriptors, kernel = UsbKernel::hsi48>(clock)`, `release()`;
+  `UsbKernel::hsi48 | pll1_q | pll3_q` (USBSEL's codes; `usb_pll2_q` is
+  code 10's name on the H543/H553), `usb_kernel_pll(kernel)`.
 - The `UsbController` contract: `connect(on)` (DPPU), `set_address`,
   `configure_endpoint(address, type, max)` (a register; refused past the
   seventh, for endpoint zero, a control or isochronous type, a packet of
@@ -572,13 +592,28 @@ below).
   `ENV{ID_MM_DEVICE_IGNORE}="1"` for the device's vendor and product
   keeps it away.
 
+- THE 48 MHZ FROM A PLL, the CRS off: the same suite built over PLL3's Q
+  (the system at 250 MHz) and over PLL1's Q (the system at 240 MHz, PLL1
+  a 480 MHz VCO, P / 2 and Q / 10), each from the 8 MHz crystal. On each
+  board: `z` three times on PLL3's Q and twice on PLL1's Q, ALL: 28 pass,
+  0 fail (letter d judges the CRS and the HSI48 off instead of trimming);
+  every host-assisted letter once, and y, o and v ten times more on
+  PLL3's Q and five times more on PLL1's Q, all green; `init()` in 11 to
+  12 us with USBSEL 10 or 01 and the HSI48 off. The echo byte-exact every
+  run (415 to 421 KB/s round trip on the STM32H562RGT6, 425 to 429 on the
+  STM32H562VGT6); the single-buffered OUT's bytes exact every run (letter
+  o); the device-side throughput 960 to 1024 KB/s in and 897 to 969 out,
+  against 969 to 1020 in and 947 to 955 out on the HSI48 measured beside
+  them (its whole suite, run once on each board, stayed green): the
+  48 MHz's source moves no figure beyond the host's run-to-run spread.
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
 
-- Every part but the STM32H562 and H563: the CRS's tolerance limit is the
-  HSI48's trimming step, in data sheets not read
-  ([crs.md](crs.md)).
+- The HSI48 path on every part but the STM32H562 and H563: the CRS's
+  tolerance limit is the HSI48's trimming step, in data sheets not read
+  ([crs.md](crs.md)); the PLL path serves those parts.
 - Host mode: brio has no host side, by decision
   ([../design/usb.md](../design/usb.md)).
 - Isochronous endpoints and the 512-byte threshold: no class streams;
@@ -591,8 +626,6 @@ Driver gaps, each with its reason:
 - Battery charging detection: no program here draws more than a standard
   port gives a configured device (500 mA; the CDC configuration asks for
   100 mA).
-- PLL1 Q or PLL3 Q as the kernel clock: the clock task builds neither
-  output; the HSI48 with the CRS serves both bench boards.
 - The SOF output on a pad: born with its first user.
 - STATUS_OUT and the STALL-ahead of 61.5.2 on endpoint zero: the
   contract does not carry the control transfer's stage.
@@ -607,6 +640,12 @@ Driver gaps, each with its reason:
   and a program that sleeps through a host's suspend would measure it.
 
 Implemented but not bench-verified, each with what would measure it:
+
+- The PLL path on every RM0481 part but the H562 (PLL2's Q on the
+  H543/H553 among them): compiled for every header, the block and its
+  packet memory identical by RM0481 61.2 and table 684, the pads taken
+  from DS14258, which covers the H562/H563 alone; one of those parts on a
+  board, its port enumerated, would measure it.
 
 - `configure_endpoint`'s fold refused over an OUT already armed: no class
   claims an IN after arming its OUT; a class written that way would.

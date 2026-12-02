@@ -69,11 +69,15 @@
  *    detection on (CED = 0) the generator flags CECS when that clock is
  *    slower than HCLK / 32 (36.3.6). The validated rate is 48 MHz
  *    (36.6.2) and "the noise source sampling must be 48 MHz or less"
- *    (table 360 note 3). init() selects the HSI48 and checks the ratio at
- *    compile time for a static clock; the LSE and the LSI are offered for
- *    the error path (they trip the clock check by construction at any
- *    HCLK above 1 MHz) and PLL1Q is refused, because the clock task keeps
- *    the Q output off (stm32h5/clock.hpp, step 6).
+ *    (table 360 note 3). init() selects the HSI48 by default and checks
+ *    the ratio at compile time for a static clock; init<RngClock::pll1_q>()
+ *    selects PLL1's Q output instead, which the program's Clock type must
+ *    run (PllOutputs, stm32h5/clock.hpp) at 48 MHz or less and above
+ *    HCLK / 32 - both checked at compile time; the LSE and the LSI are
+ *    offered for the error path (they trip the clock check by construction
+ *    at any HCLK above 1 MHz). The kernel_clock() verb writes any of the
+ *    four codes: it cannot know the clock type (the caller starts the
+ *    source).
  *
  * 5. The rate is the chapter's arithmetic. With the HSI48 under
  *    configuration A or C, four words every 203 x N AHB cycles when HCLK
@@ -169,6 +173,9 @@ constexpr bool rng_clock_ratio_ok(uint32_t rng_clk_hz, uint32_t hclk_hz) {
 }
 
 inline constexpr uint32_t rng_hsi48_hz = 48'000'000u;
+/// Table 360 note 3: the noise source's sampling at 48 MHz or less (DS14258
+/// table 21's frng_clk ceiling, 50 MHz, is the looser of the two).
+inline constexpr uint32_t rng_clock_max_hz = 48'000'000u;
 
 /// AHB cycles per set of four words at a given configuration and rates
 /// (36.5), the figure the bench compares with. Meant for constant
@@ -231,11 +238,8 @@ struct RngOn {
     static bool bus_clock() { return Rcc::ahb2_clock(RCC_AHB2ENR_RNGEN); }
     static void reset_block() { Rcc::ahb2_reset(RCC_AHB2RSTR_RNGRST); }
 
-    /// RNGSEL. False for PLL1Q (fact 4). The caller starts the source.
+    /// RNGSEL, any of its four codes (fact 4). The caller starts the source.
     static bool kernel_clock(RngClock c) {
-        if (c == RngClock::pll1_q) {
-            return false;
-        }
         return Rcc::kernel_clock(5, RCC_CCIPR5_RNGSEL_Pos, 2, static_cast<uint32_t>(c));
     }
     static RngClock kernel_clock() {
@@ -293,24 +297,42 @@ struct RngOn {
     static RngConfig configuration() { return config_; }
 
     /**
-     * Bring the generator up: the HSI48 started and selected, the bus
-     * clock on, a block reset, `cfg` loaded (the NIST configuration
-     * unless told otherwise), and the first words awaited. A static clock
-     * is checked at compile time against the ratio of fact 4. False when
-     * the HSI48 does not start, CONDRST does not fall, or no word comes.
+     * Bring the generator up: the HSI48 started and selected (or, with
+     * `source` RngClock::pll1_q, PLL1's Q output, which the clock task
+     * already runs), the bus clock on, a block reset, `cfg` loaded (the
+     * NIST configuration unless told otherwise), and the first words
+     * awaited. A static clock is checked at compile time against the ratio
+     * of fact 4, and PLL1's Q output against the Clock type: it runs, at
+     * 48 MHz or less. False when the HSI48 does not start, CONDRST does not
+     * fall, or no word comes.
      */
-    template <typename Clock>
+    template <RngClock source = RngClock::hsi48, typename Clock>
     static bool init(Clock, RngConfig cfg = RngConfig::nist, uint32_t spins = default_spins) {
-        if constexpr (Clock::is_static) {
-            static_assert(rng_clock_ratio_ok(rng_hsi48_hz, Clock::hz),
-                          "brio Rng: the HSI48 must run above HCLK / 32 for the clock check "
-                          "(RM0481 36.3.6) - true at every rate this family reaches");
+        static_assert(source == RngClock::hsi48 || source == RngClock::pll1_q,
+                      "brio Rng: init() runs the generator on the HSI48 or on PLL1's Q output; the LSE and the "
+                      "LSI trip the clock check at any HCLK above 1 MHz (fact 4) - select them with kernel_clock()");
+        if constexpr (source == RngClock::pll1_q) {
+            static_assert(Clock::pll1_q_hz != 0u,
+                          "brio Rng: the Clock type does not run PLL1's Q output - name its rate in the Clock's "
+                          "PllOutputs (stm32h5/clock.hpp)");
+            static_assert(Clock::pll1_q_hz == 0u || Clock::pll1_q_hz <= rng_clock_max_hz,
+                          "brio Rng: the noise source is sampled at 48 MHz or less (RM0481 36.6.2, table 360 "
+                          "note 3): PLL1's Q output is above it");
+            static_assert(Clock::pll1_q_hz == 0u || rng_clock_ratio_ok(Clock::pll1_q_hz, Clock::hz),
+                          "brio Rng: PLL1's Q output must run above HCLK / 32 for the clock check (RM0481 36.3.6)");
+            (void)kernel_clock(RngClock::pll1_q);
+        } else {
+            if constexpr (Clock::is_static) {
+                static_assert(rng_clock_ratio_ok(rng_hsi48_hz, Clock::hz),
+                              "brio Rng: the HSI48 must run above HCLK / 32 for the clock check "
+                              "(RM0481 36.3.6) - true at every rate this family reaches");
+            }
+            Rcc::hsi48_enable(true);
+            if (!Rcc::hsi48_wait_ready()) {
+                return false;
+            }
+            (void)kernel_clock(RngClock::hsi48);
         }
-        Rcc::hsi48_enable(true);
-        if (!Rcc::hsi48_wait_ready()) {
-            return false;
-        }
-        (void)kernel_clock(RngClock::hsi48);
         bus_clock(true);
         reset_block();
         if (!configure(cfg, false, true, 0, spins)) {

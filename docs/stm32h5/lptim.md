@@ -105,9 +105,18 @@ The inventory, each feature used or declined:
 - **Kernel clock** (LPTIMnSEL): PCLK (the APB clock: PCLK3, or PCLK1
   for LPTIM2), the LSE, the LSI and per_ck (the RCC's peripheral clock,
   CKPERSEL's choice of the HSI, the CSI or the HSE) used;
-  PLL2P refused (ES0565 2.11.5: no kernel clock reaches the LPTIM), PLL3R
-  refused (this stratum's clock does not run PLL3). The LSE and the LSI
-  run in Stop with no condition (11.4.9).
+  PLL2P refused (ES0565 2.11.5: no kernel clock reaches the LPTIM); PLL3R
+  used where the program's `Clock` type runs it (`PllOutputs`,
+  [clock.md](clock.md)): `Lptim<n>::kernel_clock<LptimClock::pll3_r>(clock)`
+  checks the type at compile time and answers the rate the counter's
+  kernel runs at, while the plain `kernel_clock(LptimClock)`, which cannot
+  know the type, writes the code as it writes the others. PLL3R stops in
+  Stop, so a timer on it does not run through one; on the H543/H553,
+  which have no PLL3, LPTIM1's and LPTIM2's code is reserved and the type
+  cannot run PLL3. The LSE and the LSI run in Stop with no condition
+  (11.4.9). Measured: LPTIM1 on PLL3's R at 30 MHz through PRESC / 128,
+  counted across 250 ms of the LSE, reads the crystal's rate within one
+  count (`test_stm32h5_pll` letter b, [clock.md](clock.md)).
 - **Never clear ENABLE** (ES0565 2.11.1): `disable()` is an RCC reset
   pulse; no verb stores a zero into ENABLE.
 - **The write handshakes** (ARROK, CMP1OK, CMP2OK, REPOK, DIEROK): the
@@ -307,7 +316,6 @@ Driver gaps:
 
 - The DMA requests: born with the GPDMA chapter, which this stratum has
   not got.
-- PLL3R as a kernel clock: born with a clock task that runs PLL3.
 
 Implemented, not bench-verified:
 

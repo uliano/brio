@@ -271,6 +271,22 @@ constexpr SysclkLadder sysclk_ladder() {
     }
 }
 
+// ---- the PLLs (RM0481 11.4.5; the device header) ----------------------------------------
+
+/// Whether the part has PLL3: every class of RM0481 but the H543/H553
+/// (11.4.5's note a), where RCC_PLL3CFGR is not declared either (11.8.9).
+#if defined(RCC_CR_PLL3ON)
+inline constexpr bool pll3_present = true;
+#else
+inline constexpr bool pll3_present = false;
+#endif
+
+/// Where PLL3 is missing, the kernel-clock fields that name it elsewhere
+/// name PLL2 at the same code: USBSEL's 10 is pll2_q_ck and I2C1SEL..I2C3SEL's
+/// 01 pll2_r_ck on the H543/H553 (11.8.43). Every other field's PLL3 code is
+/// reserved there.
+inline constexpr bool pll2_stands_for_pll3 = rm0481_class && !pll3_present;
+
 // ---- USART, UART and LPUART (RM0481 56.4; the device header) ---------------------------
 
 /// The bus a serial instance's clock gate is on, and its RCC register:

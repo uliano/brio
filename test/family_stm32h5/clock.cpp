@@ -23,6 +23,25 @@ static_assert(pll1_config_for(4'000'000u, 250'000'000u).n == 125);
 // No integer ratio: 249.999 MHz from 8 MHz.
 static_assert(pll1_config_for(8'000'000u, 249'999'000u).m == 0);
 
+// The kernel PLLs' search: every output of one PLL from one VCO. 250 MHz
+// with PLL1's Q at 25 and R at 100 from 8 MHz: the same VCO of 500 MHz,
+// Q / 20, R / 5.
+constexpr PllConfig k1 = pll_config_for(8'000'000u, 250'000'000u, 25'000'000u, 100'000'000u, VoltageScale::vos0, true);
+static_assert(k1.m == 2 && k1.n == 125 && k1.p == 2 && k1.q == 20 && k1.r == 5 && !k1.medium);
+// 250 and 48 MHz share no VCO in 128..560 MHz: no ratio for PLL1.
+static_assert(pll_config_for(8'000'000u, 250'000'000u, 48'000'000u, 0u, VoltageScale::vos0, true).m == 0);
+// 240 MHz and 48 MHz do: a VCO of 480 MHz, P / 2, Q / 10.
+static_assert(pll_config_for(8'000'000u, 240'000'000u, 48'000'000u, 0u, VoltageScale::vos0, true).q == 10);
+// PLL2 and PLL3 divide P by any factor: 48 MHz from 8 MHz is the lowest VCO
+// that serves it, 144 MHz (M 1, N 18, Q / 3).
+constexpr PllConfig k3 = pll_config_for(8'000'000u, 0u, 48'000'000u, 0u, VoltageScale::vos0, false);
+static_assert(k3.m == 1 && k3.n == 18 && k3.q == 3 && k3.p == 0 && k3.r == 0 && k3.rge == 3);
+// The P-only search is the one SYSCLK always had.
+static_assert(pll1_config_for(8'000'000u, 250'000'000u).n == 125 && pll1_config_for(32'000'000u, 250'000'000u).m == 8);
+// The output windows.
+static_assert(pll_out_in_window(250'000'000u, VoltageScale::vos0) && !pll_out_in_window(250'000'001u, VoltageScale::vos0));
+static_assert(!pll_out_in_window(100'000'001u, VoltageScale::vos3) && !pll_out_in_window(999'999u, VoltageScale::vos0));
+
 // The two-scale policy over table 48 (RM0481 classes only).
 constexpr bool ladder_read = sysclk_ladder().known;
 static_assert(!ladder_read || regime_for(250'000'000u).scale == VoltageScale::vos0);
@@ -65,6 +84,33 @@ void rates() {
         (void)PllHsi::init();
         (void)PllCsi::init();
         (void)Bypass::init();
+        // Kernel PLLs: PLL1's Q and R beside SYSCLK, PLL2 whole; PLL3 where
+        // the part has it, on the HSE while SYSCLK runs on the HSI.
+        using Kernels = Clock<pll, 250'000'000, 8'000'000, HseMode::crystal,
+                              PllOutputs{.pll1_q = 25'000'000, .pll1_r = 100'000'000, .pll2_p = 80'000'000,
+                                         .pll2_q = 60'000'000, .pll2_r = 48'000'000}>;
+        static_assert(Kernels::requests_plls && Kernels::pll2_config.n == 30 && Kernels::pll1_config.q == 20);
+        static_assert(pll_output_hz<Kernels>(PllOutput::pll2_r) == 48'000'000 &&
+                      pll_output_hz<Kernels>(PllOutput::pll3_q) == 0 &&
+                      pll_output_hz<Kernels>(PllOutput::pll1_p) == 250'000'000);
+        static_assert(Kernels::kernel_pll_ready_bits == Rcc::pll_ready_bit(2));
+        (void)Kernels::init();
+        // PLL2 alone on the CSI under an HSI system clock: the CSI kept on.
+        using CsiPll2 = Clock<hsi, 64'000'000, 0, HseMode::crystal,
+                              PllOutputs{.pll2_q = 40'000'000, .pll2_root = PllRoot::csi}>;
+        static_assert(CsiPll2::csi_runs && !CsiPll2::uses_csi && !CsiPll2::hse_runs);
+        (void)CsiPll2::init();
+        // PLL1's Q alone, PLL1 not the system clock.
+        using Q1 = Clock<hsi, 32'000'000, 0, HseMode::crystal, PllOutputs{.pll1_q = 48'000'000}>;
+        static_assert(Q1::pll1_runs && !Q1::uses_pll && Q1::pll1_config.p == 0 && Q1::pll1_config.q != 0);
+        (void)Q1::init();
+        if constexpr (pll3_present) {
+            using Usb48 = Clock<hsi, (pll3_present ? 64'000'000u : 0u), 8'000'000, HseMode::crystal,
+                                PllOutputs{.pll3_q = 48'000'000, .pll3_root = PllRoot::hse}>;
+            static_assert(Usb48::hse_runs && !Usb48::uses_hse && Usb48::pll3_root == PllRoot::hse);
+            static_assert(pll_output_root<Usb48>(PllOutput::pll3_q) == PllRoot::hse);
+            (void)Usb48::init();
+        }
     }
 }
 
@@ -77,6 +123,10 @@ void clock_verbs() {
     (void)Rcc::hse_enable(HseMode::crystal);
     (void)Rcc::pll1_config();
     (void)Rcc::pll1_source();
+    (void)Rcc::pll_config(2);
+    (void)Rcc::pll_source(2);
+    (void)Rcc::pll_ready(2);
+    (void)Rcc::kernel_plls_off();
     (void)Rcc::sysclk_status();
     (void)Rcc::prescalers_are_undivided();
     Rcc::apb2_clock(1u << 14, true);

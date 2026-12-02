@@ -63,6 +63,11 @@ void resource_verbs() {
     using L = Lptim<N>;
     L::init();
     L::kernel_clock(LptimClock::lse);
+    if constexpr (pll3_present) {
+        using PllClock = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000, HseMode::crystal,
+                               PllOutputs{.pll3_r = (N > 0 ? 50'000'000u : 0u)}>;
+        (void)L::template kernel_clock<LptimClock::pll3_r>(PllClock{});
+    }
     (void)L::kernel_clock_code();
     (void)L::kernel_clock_running();
     (void)L::configure({.prescaler = LptimPrescaler::div4, .trigger = LptimTrigger::rtc_alarm_a,

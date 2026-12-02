@@ -588,6 +588,8 @@ spilink::Report run_watch(const spilink::Params& a) {
     const uint16_t per_frame = static_cast<uint16_t>(2u * (a.aux8 != 0u ? a.aux8 : 8u));
     uint32_t halves[64] = {};
     uint8_t halves_n = 0;
+    uint32_t in_sum = 0;    // every interval inside a frame, summed (watch_span)
+    uint32_t in_n = 0;
     uint32_t min_half = 0xFFFF'FFFFu;   // the shortest interval inside any frame
     for (uint16_t i = 1; i < n; ++i) {
         const uint8_t d = static_cast<uint8_t>(watch_v[i] ^ watch_v[i - 1]);
@@ -605,6 +607,8 @@ spilink::Report run_watch(const spilink::Params& a) {
                     if (halves_n < 64u) {
                         halves[halves_n++] = dt;
                     }
+                    in_sum += dt;
+                    ++in_n;
                 }
                 last_width = dt;
             }
@@ -648,6 +652,12 @@ spilink::Report run_watch(const spilink::Params& a) {
                                                                     : last_width;
     r.aux2 = static_cast<uint8_t>(width / 4u > 255u ? 255u : width / 4u);
     r.aux3 = static_cast<uint8_t>(median / 4u > 255u ? 255u : median / 4u);
+    if ((a.flags & h5link::watch_span) != 0u) {
+        r.sum = static_cast<uint16_t>(in_sum & 0xFFFFu);
+        r.mism = static_cast<uint16_t>(in_sum >> 16);
+        r.aux0 = static_cast<uint8_t>(in_n & 0xFFu);
+        r.aux1 = static_cast<uint8_t>(in_n >> 8);
+    }
     // exp: from the select's first fall to its last fall before the clock, in
     // 64-cycle units (0 without a glitch): where an extra fall came from.
     const uint32_t early = (last_fall - watch_t[0]) / 64u;

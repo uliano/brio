@@ -37,8 +37,10 @@ sending them. Before the host's first frame the HSI48 runs at its
 factory calibration (+-1 % at 30 C, DS14258 table 44), outside full
 speed's +-0.25 %; while the bus is suspended no SYNC comes and the trim
 stays where the loop left it, the oscillator then drifting with
-temperature alone. `Usb::init()` restarts the loop at the reset trim,
-32, so every bring-up begins from the factory calibration. The host
+temperature alone. `Usb::init()` on the HSI48 restarts the loop at the
+reset trim, 32, so every bring-up begins from the factory calibration (a
+USB on a PLL output from the crystal starts neither the HSI48 nor the
+CRS, [usb.md](usb.md)). The host
 resets the bus and sends frames before its first request, and the loop
 corrects up to two steps a SYNC (12.4.5): from the +-1 % edge, some six
 steps of 0.175 %, three or four frames bring the error inside a step.

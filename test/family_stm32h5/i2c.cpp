@@ -24,7 +24,11 @@ static_assert(i2c_bus_clock(1).bus == UsartBus::apb1l && i2c_bus_clock(2).bus ==
 static_assert(i2c_clock_select_pos(1) == 16u && i2c_clock_select_pos(4) == 22u);
 static_assert(i2c_event_irq(1) == I2C1_EV_IRQn && i2c_error_irq(2) == I2C2_ER_IRQn);
 static_assert(i2c_exti_line(1) == 21u && i2c_exti_line(3) == 23u && i2c_exti_line(4) == 52u);
-static_assert(i2c_clock_valid(I2cClock::hsi) && !i2c_clock_valid(static_cast<I2cClock>(1)));
+static_assert(i2c_clock_valid(I2cClock::hsi) && !i2c_clock_valid(static_cast<I2cClock>(4)));
+// Code 01 is a PLL output where RM0481 was read: PLL3's R, PLL2's on the
+// H543/H553 (11.8.43).
+static_assert(i2c_clock_valid(I2cClock::pll3_r) == rm0481_class);
+static_assert(i2c_pll_output == (pll3_present ? PllOutput::pll3_r : PllOutput::pll2_r));
 
 #if defined(STM32H562xx) || defined(STM32H563xx)
 // DS14258's map: a cell of each instance, and a pad with no such function.
@@ -42,6 +46,11 @@ static_assert(gpdma_i2c_rx_request(1) == 12u && gpdma_i2c_tx_request(1) == 13u);
 static_assert(gpdma_i2c_rx_request(2) == 15u && gpdma_i2c_tx_request(3) == 19u);
 
 using SysClock = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>;
+// The PLL output I2CnSEL's code 01 names, run at 50 MHz.
+using PllClock = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000, HseMode::crystal,
+                       (pll3_present ? PllOutputs{.pll3_r = 50'000'000} : PllOutputs{.pll2_r = 50'000'000})>;
+static_assert(i2c_kernel_hz<PllClock>(1, I2cClock::pll3_r) == 50'000'000u);
+static_assert(i2c_kernel_hz<SysClock>(1, I2cClock::pll3_r) == 0u);
 constexpr SysClock clock{};
 static_assert(i2c_kernel_hz<SysClock>(1, I2cClock::hsi) == 32'000'000u);
 static_assert(i2c_kernel_hz<SysClock>(1, I2cClock::pclk) == 250'000'000u);
@@ -69,6 +78,7 @@ void host_verbs() {
     (void)H::init(clock);
     (void)H::init(clock, I2cClock::pclk, I2cFilters{.analog = false, .digital = 2});
     (void)H::init(clock, I2cClock::csi, {}, I2cBusTiming{300, 300, 100, 400});
+    (void)H::init(PllClock{}, I2cClock::pll3_r);
     static uint8_t buf[8];
     typename H::Request r{};
     r.addr = 0x50;

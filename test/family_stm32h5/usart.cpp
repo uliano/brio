@@ -38,6 +38,11 @@ static_assert(usart_kernel_clock_hz<SysClock>(UsartClock::pclk) == 32'000'000);
 static_assert(usart_kernel_clock_hz<SysClock>(UsartClock::hsi) == 32'000'000);
 static_assert(usart_kernel_clock_hz<SysClock>(UsartClock::csi) == 4'000'000);
 static_assert(usart_kernel_clock_hz<SysClock>(UsartClock::lse) == 32'768);
+// PLL2's and PLL3's Q outputs: offered, worth the Clock type's rate, 0
+// where it does not run them.
+static_assert(usart_kernel_clock_offered(UsartClock::pll2_q) && usart_kernel_clock_offered(UsartClock::pll3_q) &&
+              !usart_kernel_clock_offered(static_cast<UsartClock>(6)));
+static_assert(usart_kernel_clock_hz<SysClock>(UsartClock::pll2_q) == 0);
 
 constexpr UartPins u1{.tx = {'A', 9, PinFunction::af7}, .rx = {'A', 10, PinFunction::af7}};
 constexpr UartPins u2{.tx = {'A', 2, PinFunction::af7}, .rx = {'A', 3, PinFunction::af7}};
@@ -106,6 +111,7 @@ void hsi_divisor_at_every_rate() {
         (void)Link::set_baud(hsi64, 9600);
         (void)Link::actual_baud(hsi8);
         (void)LowOnHsi::init(hsi8, 9600);
+
     }
 }
 template void hsi_divisor_at_every_rate<rm0481_class>();
@@ -140,3 +146,15 @@ void usart_verbs() {
     Usart<1>::reset();
     (void)Usart<1>::status();
 }
+
+#if !defined(STM32H503xx) && !defined(STM32H5E4xx) && !defined(STM32H5E5xx) && !defined(STM32H5F4xx) && \
+    !defined(STM32H5F5xx)
+// A port on PLL2's Q output, its divisor from the type's rate (RM0481
+// classes only: elsewhere the clock task runs no PLL output).
+using Pll2 = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000, HseMode::crystal, PllOutputs{.pll2_q = 60'000'000}>;
+static_assert(usart_kernel_clock_hz<Pll2>(UsartClock::pll2_q) == 60'000'000);
+constexpr UartOptions on_pll{.kernel_clock = UsartClock::pll2_q};
+using OnPll = Uart<2, u2, 64, 256, NoDmaEngine, NoDmaEngine, on_pll>;
+static_assert(OnPll::kernel_hz<Pll2>() == 60'000'000u);
+bool port_on_pll() { return OnPll::init(Pll2{}, 115200); }
+#endif

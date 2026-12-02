@@ -109,8 +109,14 @@
  *    other oscillator and every PLL stops, the HSI and the CSI only on a
  *    kernel-clock request or with HSIKERON/CSIKERON); PCLK stops with the
  *    system. PLL2P is refused: ES0565 2.11.5, the LPTIM receives no kernel
- *    clock from it. PLL3R is refused too: this stratum's clock task does
- *    not run PLL3.
+ *    clock from it. PLL3R is offered where the program's Clock type runs
+ *    it (PllOutputs, stm32h5/clock.hpp): kernel_clock<LptimClock::pll3_r>
+ *    (clock) checks the type at compile time, and the plain kernel_clock()
+ *    verb, which cannot know the type, writes the code as it writes every
+ *    other. PLL3R stops in Stop, so a timer on it does not run through one.
+ *    The H543/H553 have no PLL3 and call LPTIM1's and LPTIM2's code 010
+ *    reserved (11.8.41): the checked form refuses it there through the
+ *    Clock type, which cannot run PLL3.
  *
  * The wake path. Table 157 gives LPTIM1 EXTI line 38, LPTIM2 line 39 and
  * LPTIM3..6 lines 54..57, direct lines: the peripheral's own flag is the
@@ -157,10 +163,10 @@ namespace brio {
 // =============================================================================
 
 /// RCC_CCIPR2.LPTIMnSEL (11.8.41): which clock the kernel logic counts.
-/// The codes are the register's; PLL2P (1, ES0565 2.11.5) and PLL3R (2,
-/// not run by this stratum) are not spelled.
+/// The codes are the register's; PLL2P (1, ES0565 2.11.5) is not spelled.
 enum class LptimClock : uint8_t {
     pclk = 0,     ///< PCLK3 (LPTIM2: PCLK1) - stops in Stop
+    pll3_r = 2,   ///< PLL3's R output, where the Clock type runs it - stops in Stop
     lse = 3,      ///< runs in Stop
     lsi = 4,      ///< runs in Stop
     per_ck = 5,   ///< RCC's per_ck (CKPERSEL: HSI at reset) - a kernel-clock request in Stop
@@ -406,6 +412,19 @@ public:
     static void kernel_clock(LptimClock c) {
         (void)Rcc::kernel_clock(2, lptim_clock_select_pos(n), 3, static_cast<uint32_t>(c));
     }
+    /// The same, with the kernel checked at compile time against the
+    /// program's clock type: PLL3's R output only where the type runs it
+    /// (fact 7). Returns the rate the counter's kernel runs at - the type's
+    /// for PLL3R and the bus clock, 0 for the oscillators, whose rate is
+    /// the board's or the LSI's (the caller's to know).
+    template <LptimClock k, typename C>
+    static uint32_t kernel_clock(C) {
+        static_assert(k != LptimClock::pll3_r || C::pll3_r_hz != 0u,
+                      "brio Lptim: the Clock type does not run PLL3's R output - name its rate in the Clock's "
+                      "PllOutputs (stm32h5/clock.hpp)");
+        kernel_clock(k);
+        return k == LptimClock::pll3_r ? C::pll3_r_hz : (k == LptimClock::pclk ? C::hz : 0u);
+    }
     static uint8_t kernel_clock_code() {
         return static_cast<uint8_t>(Rcc::kernel_clock(2, lptim_clock_select_pos(n), 3));
     }
@@ -414,6 +433,7 @@ public:
     static bool kernel_clock_running() {
         switch (kernel_clock_code()) {
             case 0: return true;
+            case 2: return Rcc::pll_ready(3);
             case 3: return Rcc::lse_ready();
             case 4: return (RCC->BDCR & RCC_BDCR_LSIRDY) != 0u;
             case 5: return Rcc::hsi_ready();

@@ -32,7 +32,12 @@
 //    deadline; flags bit 0 (watch_count_pulses) the rises inside are
 //    counted and only the deadline or the buffer ends the watch; flags bit
 //    1 (watch_shortest) aux2 reports the shortest pulse instead of the
-//    last. The Report, field by field:
+//    last; flags bit 2 (watch_span) sum and mism carry instead the sum of
+//    every interval between two edges inside a frame, low and high half
+//    of 32 bits, and aux0 and aux1 how many such intervals, low and high
+//    byte - the mean half period, which a stamp's lateness spoils by one
+//    loop turn a frame rather than one an interval. The Report, field by
+//    field:
 //      count       the SCK edges seen
 //      sum         cycles from the select's last fall before the first SCK
 //                  edge to that edge (saturated at 0xFFFF)
@@ -82,6 +87,7 @@ inline constexpr uint8_t flag_repeat = 0x80;
 inline constexpr spilink::Op watch = static_cast<spilink::Op>(0x15);
 inline constexpr uint8_t watch_count_pulses = 0x01;
 inline constexpr uint8_t watch_shortest = 0x02;
+inline constexpr uint8_t watch_span = 0x04;
 
 inline constexpr spilink::Op framed = static_cast<spilink::Op>(0x16);
 inline constexpr uint8_t framed_tail_ones = 0x01;
@@ -89,7 +95,7 @@ inline constexpr uint8_t framed_tail_ones = 0x01;
 /// The ops this peer knows beyond spi_link's.
 constexpr bool is_command(spilink::Op op) { return op == watch || op == framed; }
 
-/// The peer's firmware: kind 0x0A, revision 2.
-inline constexpr uint16_t firmware_version = static_cast<uint16_t>((spilink::peer_stm32h5 << 8) | 0x02u);
+/// The peer's firmware: kind 0x0A, revision 3 (watch_span).
+inline constexpr uint16_t firmware_version = static_cast<uint16_t>((spilink::peer_stm32h5 << 8) | 0x03u);
 
 }  // namespace h5link

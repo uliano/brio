@@ -25,10 +25,12 @@
 // both classes of table 645 serve both roles. The roles swap by flashing
 // the two images the other way round.
 //
-// The kernel clock of every host here is the HSI at 32 MHz (the driver's
-// default): bypass 32 MHz, /2 16 MHz, /4 8 MHz, /8 4 MHz, /16 2 MHz, /32
-// 1 MHz, /256 125 kHz of SCK. On the wires the judged rates stop at /8, the
-// pads at medium (the bench's rule for flying wires); /4 is printed.
+// The kernel clock of every host here but letter w's is the HSI at 32 MHz
+// (the driver's default): bypass 32 MHz, /2 16 MHz, /4 8 MHz, /8 4 MHz, /16
+// 2 MHz, /32 1 MHz, /256 125 kHz of SCK. On the wires the judged rates stop
+// at /8, the pads at medium (the bench's rule for flying wires); /4 is
+// printed. Letter w's hosts run on PLL2's P (80 MHz) and PLL3's Q (40 MHz),
+// which the suite's clock type asks for beside the board's 250 MHz.
 //
 // What is exercised, letter by letter:
 //   a  every instance's registers out of reset; table 645's two classes in
@@ -84,6 +86,10 @@
 //      engines' data; the engines with no tx and with no rx; a command alone
 //      on the engines; Config::frame_gap; a RDY pad's ready level low;
 //      prime() with a null select; recover()
+//   w  the hosts on PLL outputs (letter w's kernel clocks, below): SPI1 on
+//      PLL2's P and SPI6 on PLL3's Q against the peer's SPI1 and SPI6, four
+//      modes, 8 and 16 bits, polled and on the engines, at 2.5 MHz, 5 MHz
+//      printed; SCK at kernel / 256 timed by the peer's pad watcher
 //   j  exchanges on the engines under twelve copy engines (the worst DMA
 //      load the chip offers): every byte, every interrupt, every answer
 //
@@ -110,7 +116,11 @@
 
 #include "spi_link_h5.hpp"
 
-using SysClock = board::Clock;
+/// The board's clock, 250 MHz from the 8 MHz crystal, with two kernel
+/// outputs for letter w: PLL2's P at 80 MHz (SPI1..3's) and PLL3's Q at
+/// 40 MHz (SPI4..6's), from the same crystal.
+using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, board::hse_hz, brio::HseMode::crystal,
+                             brio::PllOutputs{.pll2_p = 80'000'000, .pll3_q = 40'000'000}>;
 constexpr SysClock clock{};
 
 namespace {
@@ -192,11 +202,16 @@ using Link1Dma = SpiHost<1, link1, Tx1, Rx1>;
 using Link6Dma = SpiHost<6, link6, Tx6, Rx6>;
 using Link1R = SpiHost<1, link1r>;
 using Link1RDma = SpiHost<1, link1r, Tx1, Rx1>;
+/// Letter w's hosts: SPI1 on PLL2's P, SPI6 on PLL3's Q.
+using Link1Pll = SpiHost<1, link1, NoDmaEngine, NoDmaEngine, SpiKernel::pll2_p>;
+using Link1PllDma = SpiHost<1, link1, Tx1, Rx1, SpiKernel::pll2_p>;
+using Link6Pll = SpiHost<6, link6, NoDmaEngine, NoDmaEngine, SpiKernel::pll3_q>;
+using Link6PllDma = SpiHost<6, link6, Tx6, Rx6, SpiKernel::pll3_q>;
 using Solo3R = SpiHost<3, solo3r>;
 using SoloClient = SpiClient<1, client_solo>;
 
 /// Which host the four channel vectors serve.
-enum class Live : uint8_t { none, solo1, solo6, link1, link6, link1r };
+enum class Live : uint8_t { none, solo1, solo6, link1, link6, link1r, link1pll, link6pll };
 volatile Live live = Live::none;
 volatile bool host_done = false;
 volatile uint8_t host_status = 0;
@@ -1614,6 +1629,7 @@ struct Exchange {
     uint8_t aux8 = 0;
     uint16_t aux16 = 0;
     uint16_t ms = 400;
+    bool pll = false;           ///< letter w: the host on a PLL output (SPI1 PLL2 P, SPI6 PLL3 Q)
     uint32_t request_cycles = 0;   ///< filled: the host's request, start to end
     uint8_t status = 0;            ///< filled: the host's answer
 };
@@ -1663,7 +1679,11 @@ bool do_exchange(Exchange& e) {
         rx_buf[i] = 0xEE;
     }
     bool ok;
-    if (e.host == 6) {
+    if (e.pll) {
+        live = e.host == 6 ? Live::link6pll : Live::link1pll;
+        ok = e.host == 6 ? (e.engines ? clock_window<Link6PllDma>(e) : clock_window<Link6Pll>(e))
+                         : (e.engines ? clock_window<Link1PllDma>(e) : clock_window<Link1Pll>(e));
+    } else if (e.host == 6) {
         live = Live::link6;
         ok = e.engines ? clock_window<Link6Dma>(e) : clock_window<Link6>(e);
     } else if (e.ready) {
@@ -2352,6 +2372,135 @@ void tv_request_paths() {
 }
 
 // =============================================================================
+// w - the hosts on PLL outputs
+// =============================================================================
+
+/// One request of host H, `frames` 8-bit frames at `c` behind the GPIO
+/// select, watched by the peer under watch_span: the mean interval between
+/// two SCK edges inside a frame in the PEER's cycles, times 1000, how many
+/// intervals made it, the peer's poll period and the edges it saw.
+struct PllWatch {
+    bool ok = false;
+    uint32_t half_x1000 = 0;
+    uint32_t intervals = 0;
+    uint8_t poll = 0;
+    uint16_t edges = 0;
+};
+
+template <typename H>
+PllWatch pll_watch(SpiClock c, uint16_t frames) {
+    PllWatch w{};
+    spilink::Params a{};
+    a.aux8 = 8;
+    a.ms = 60;
+    a.flags = h5link::watch_span;
+    if (!peer_act(h5link::watch, a)) {
+        return w;
+    }
+    release_all();
+    LinkCs::output(true);
+    if (!H::init(clock)) {
+        return w;
+    }
+    for (uint16_t i = 0; i < frames; ++i) {
+        tx_buf[i] = static_cast<uint8_t>(0xA5u ^ i);
+    }
+    const bool done = run_request<H, LinkCs>(tx_buf, rx_buf, frames, c, SpiMode::mode0, SpiDataSize::bits8,
+                                             SpiEngine::polled, 30, 200'000);
+    brio::spin_us<Ruler>(200);
+    H::release();
+    spilink::Report r{};
+    const bool rep = peer_report(r);
+    const uint32_t sum = static_cast<uint32_t>(r.sum) | (static_cast<uint32_t>(r.mism) << 16);
+    w.intervals = static_cast<uint32_t>(r.aux0) | (static_cast<uint32_t>(r.aux1) << 8);
+    w.half_x1000 = w.intervals != 0u ? static_cast<uint32_t>(static_cast<uint64_t>(sum) * 1000u / w.intervals) : 0u;
+    w.poll = r.got;
+    w.edges = r.count;
+    w.ok = done && rep && (r.flags & spilink::report_ran) != 0u;
+    return w;
+}
+
+/// SCK at kernel / 256 timed by the peer: the half period against the
+/// kernel's, judged. The bound: the two boards' crystals, 50 ppm each; and
+/// the stamps, each late by up to one turn of the peer's loop (`poll`
+/// cycles), so a frame's fifteen intervals sum to its span within one turn,
+/// which over a frame's 15 half periods is poll / (15 x half) of the mean.
+template <typename H>
+bool pll_sck_line(const char* name) {
+    const PllWatch w = pll_watch<H>(SpiClock::div256, 64);
+    const uint32_t ker = H::reference_hz();
+    // The peer counts its own 250 MHz: half = 250 MHz / (2 x ker / 256).
+    const uint32_t want_x1000 = static_cast<uint32_t>(1000ULL * 256u * SysClock::hz / (2ULL * ker));
+    const uint32_t err = want_x1000 > w.half_x1000 ? want_x1000 - w.half_x1000 : w.half_x1000 - want_x1000;
+    const uint32_t ppm = want_x1000 != 0u ? static_cast<uint32_t>(static_cast<uint64_t>(err) * 1'000'000u / want_x1000) : 0u;
+    const uint32_t bound = 100u + static_cast<uint32_t>(1'000'000ULL * w.poll * 1000u / (15ULL * want_x1000));
+    print(serial, "  ", name, ": kernel ", ker, " Hz, SCK ", ker / 256u, " Hz; the peer saw ", w.edges, " edges, ",
+          w.intervals, " intervals inside the frames, a mean half period of ", w.half_x1000 / 1000u, ".",
+          (w.half_x1000 % 1000u) / 10u, " of its cycles against ", want_x1000 / 1000u, ".", (want_x1000 % 1000u) / 10u,
+          ": ", ppm, " ppm (bound ", bound, ", its poll ", w.poll, " cycles)", crlf);
+    return w.ok && w.edges == 64u * 16u && ppm <= bound;
+}
+
+void tw_pll_hosts() {
+    if (!need_peer()) {
+        return;
+    }
+    // Integrity: each host polled and on the engines, four modes, 8 and 16
+    // bits, at 2.5 MHz (SPI1 on PLL2's 80 MHz / 32, SPI6 on PLL3's 40 MHz /
+    // 16) - the moderate rates the flying wires are judged at.
+    uint32_t runs = 0;
+    uint32_t good = 0;
+    for (uint8_t host : {1, 6}) {
+        for (bool engines : {false, true}) {
+            for (bool wide : {false, true}) {
+                for (uint8_t m = 0; m < 4u; ++m) {
+                    Exchange e{};
+                    e.pll = true;
+                    e.host = host;
+                    e.engines = engines;
+                    e.wide = wide;
+                    e.mode = m;
+                    e.rate = host == 6 ? SpiClock::div16 : SpiClock::div32;
+                    e.flags = host == 6 ? h5link::flag_spi6 : 0u;
+                    e.seed_a = static_cast<uint8_t>(0x21 + m + (wide ? 4 : 0));
+                    e.seed_b = static_cast<uint8_t>(0x61 + m + (engines ? 8 : 0));
+                    spilink::Report r{};
+                    ++runs;
+                    if (exchange_exact(e, r)) {
+                        ++good;
+                    }
+                }
+            }
+        }
+    }
+    print(serial, "  64 frames at 2.5 MHz: ", good, " of ", runs, " exchanges exact at both ends", crlf);
+    bench.verdict("SPI1 on PLL2's P and SPI6 on PLL3's Q against the peer's SPI1 and SPI6, four modes, 8 and 16 "
+                  "bits, polled and on the engines: every frame both ways",
+                  good == runs);
+    // A faster rung, printed: 5 MHz, 256 frames, polled and on the engines.
+    for (uint8_t host : {1, 6}) {
+        for (bool engines : {false, true}) {
+            Exchange e{};
+            e.pll = true;
+            e.host = host;
+            e.engines = engines;
+            e.count = 256;
+            e.rate = host == 6 ? SpiClock::div8 : SpiClock::div16;
+            e.flags = host == 6 ? h5link::flag_spi6 : 0u;
+            spilink::Report r{};
+            const bool ok = exchange_exact(e, r, false);
+            print(serial, "  SPI", host, " on its PLL output at 5 MHz, 256 frames", engines ? " on the engines: " : " polled: ",
+                  ok ? "exact" : "NOT exact", " (printed, not judged)", crlf);
+        }
+    }
+    bench.verdict("SPI1's SCK on PLL2's P, timed by the peer, is 80 MHz / 256 within the crystals and the stamps",
+                  pll_sck_line<Link1Pll>("SPI1 on PLL2 P"));
+    bench.verdict("SPI6's SCK on PLL3's Q, timed by the peer, is 40 MHz / 256 within the same",
+                  pll_sck_line<Link6Pll>("SPI6 on PLL3 Q"));
+    release_all();
+}
+
+// =============================================================================
 // j - the engines under twelve copies
 // =============================================================================
 
@@ -2510,6 +2659,8 @@ template <typename Fn>
                 case Live::link1: return Link1Dma::status();
                 case Live::link6: return Link6Dma::status();
                 case Live::link1r: return Link1RDma::status();
+                case Live::link1pll: return Link1PllDma::status();
+                case Live::link6pll: return Link6PllDma::status();
                 default: return uint8_t{0};
             }
         }();
@@ -2519,22 +2670,28 @@ template <typename Fn>
     isr_entries[ch] = isr_entries[ch] + 1u;
 }
 
-extern "C" void GPDMA1_Channel0_IRQHandler() {
-    timed_vector(0, [] {
-        return live == Live::solo1 ? Solo1Dma::dma_isr() : (live == Live::link1r ? Link1RDma::dma_isr() : Link1Dma::dma_isr());
-    });
+/// SPI1's engine vectors: whichever SPI1 host is live.
+[[gnu::always_inline]] inline bool spi1_dma_isr() {
+    switch (live) {
+        case Live::solo1: return Solo1Dma::dma_isr();
+        case Live::link1r: return Link1RDma::dma_isr();
+        case Live::link1pll: return Link1PllDma::dma_isr();
+        default: return Link1Dma::dma_isr();
+    }
 }
-extern "C" void GPDMA1_Channel1_IRQHandler() {
-    timed_vector(1, [] {
-        return live == Live::solo1 ? Solo1Dma::dma_isr() : (live == Live::link1r ? Link1RDma::dma_isr() : Link1Dma::dma_isr());
-    });
+/// SPI6's.
+[[gnu::always_inline]] inline bool spi6_dma_isr() {
+    switch (live) {
+        case Live::solo6: return Solo6Dma::dma_isr();
+        case Live::link6pll: return Link6PllDma::dma_isr();
+        default: return Link6Dma::dma_isr();
+    }
 }
-extern "C" void GPDMA1_Channel2_IRQHandler() {
-    timed_vector(2, [] { return live == Live::solo6 ? Solo6Dma::dma_isr() : Link6Dma::dma_isr(); });
-}
-extern "C" void GPDMA1_Channel3_IRQHandler() {
-    timed_vector(3, [] { return live == Live::solo6 ? Solo6Dma::dma_isr() : Link6Dma::dma_isr(); });
-}
+
+extern "C" void GPDMA1_Channel0_IRQHandler() { timed_vector(0, [] { return spi1_dma_isr(); }); }
+extern "C" void GPDMA1_Channel1_IRQHandler() { timed_vector(1, [] { return spi1_dma_isr(); }); }
+extern "C" void GPDMA1_Channel2_IRQHandler() { timed_vector(2, [] { return spi6_dma_isr(); }); }
+extern "C" void GPDMA1_Channel3_IRQHandler() { timed_vector(3, [] { return spi6_dma_isr(); }); }
 extern "C" void SPI2_IRQHandler() {
     spare_in = brio::CycleCounter::now();
     spare_out = brio::CycleCounter::now();
@@ -2579,6 +2736,7 @@ int main() {
     bench.second_letter('x', "ES0565 2.18.2 seen from the far side", tx_truncation);
     bench.second_letter('v', "the Request's other paths: command and D/C, no tx, no rx, a command alone, frame_gap",
                         tv_request_paths);
+    bench.second_letter('w', "the hosts on PLL outputs: SPI1 on PLL2's P, SPI6 on PLL3's Q, bytes and SCK", tw_pll_hosts);
     bench.second_letter('j', "the engines under twelve copies (the worst DMA load)", tj_contention);
 
     if (serial_ok) {

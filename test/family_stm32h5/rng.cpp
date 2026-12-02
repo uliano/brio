@@ -26,6 +26,9 @@ void exercise_rng(std::span<uint32_t> out) {
         using R = RngOn<chapter>;
         using C = Clock<ClockSource::hsi, 32'000'000>;
         (void)R::init(C{});
+        using Pll = Clock<ClockSource::pll_hse, (chapter == 36u ? 250'000'000u : 0u), 8'000'000, HseMode::crystal,
+                          PllOutputs{.pll1_q = 25'000'000}>;
+        (void)R::template init<RngClock::pll1_q>(Pll{});
         (void)R::configure(RngConfig::fast, true, false, 1);
         (void)R::kernel_clock(RngClock::lsi);
         (void)R::kernel_clock();

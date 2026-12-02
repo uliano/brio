@@ -3502,8 +3502,9 @@ private:
             constexpr uint32_t ker_hz = Chip::template kernel_clock_hz<Clock>(opts.kernel_clock);
             static_assert(ker_hz != 0u,
                           "brio Uart: this kernel clock does not run under the program's "
-                          "clock type (the family's clock task never starts it) - the port "
-                          "would be dead");
+                          "clock type (the family's clock task does not start it; on the "
+                          "STM32H5 a PLL output runs where the Clock type's PllOutputs names "
+                          "its rate) - the port would be dead");
             return usart_kernel_hz(ker_hz, opts.prescaler);
         }
     }

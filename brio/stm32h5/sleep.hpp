@@ -273,19 +273,22 @@ struct Stm32h5SleepSite {
     /**
      * Re-establish the clock the task promised, if a Stop took it away.
      * The test is the silicon's own: RCC_CFGR1.SWS names the system clock
-     * NOW, and RCC_CR.PLL1ON / HSEON are cleared by a Stop (11.4.9). When
-     * SWS already reads the task's source and the regulator sits at the
-     * task's scale, nothing happened (a Sleep, or an `hsi` task whose
-     * clock survives a Stop) and this is three loads; otherwise the task's
+     * NOW, and RCC_CR's PLL1ON, PLL2ON, PLL3ON and HSEON are cleared by a
+     * Stop (11.4.9). When SWS already reads the task's source, the
+     * regulator sits at the task's scale and every kernel PLL the task runs
+     * (its PllOutputs) still reads locked, nothing happened (a Sleep, or an
+     * `hsi` task with no kernel PLL, whose clock survives a Stop) and this
+     * is three loads, four with a kernel PLL; otherwise the task's
      * init() is re-run from the state the Stop left - it parks on the HSI
-     * it already runs on, raises the scale, restarts the crystal and PLL1
-     * and switches - keeping the instruction cache as it is (a Stop keeps
+     * it already runs on, raises the scale, restarts the crystal and the
+     * PLLs and switches - keeping the instruction cache as it is (a Stop keeps
      * ICACHE_CR). Main context or the wake's interrupt body; waits for the
      * oscillators and masks for the scale change (the file header).
      * Returns true when the clock is the one `C` promises.
      */
     static bool resume_clock() {
-        if (Rcc::sysclk_status() == C::sysclk_source && Pwr::active_scale() == C::regime.scale) {
+        if (Rcc::sysclk_status() == C::sysclk_source && Pwr::active_scale() == C::regime.scale &&
+            C::kernel_plls_running()) {
             return true;
         }
         return C::init(Icache::enabled() ? IcacheMode::on : IcacheMode::off);

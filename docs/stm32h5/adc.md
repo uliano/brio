@@ -139,7 +139,15 @@ at most 125, 100, 75 or 50 MHz at the voltage scales VOS0 to VOS3
 (table 21); `init()` checks all three against the clock type's rate and
 scale. At the bench boards' 250 MHz HCLK (VOS0) the synchronous /4 gives
 62.5 MHz, the default; a clock type at 100 MHz or less runs at VOS3,
-where the converter may not exceed 50 MHz.
+where the converter may not exceed 50 MHz. PLL2's R output is a kernel
+source where the program's `Clock` type runs it (`PllOutputs`,
+[clock.md](clock.md)): its rate is the type's, `AdcCommon::clock()` and
+`init()` refuse it (false) where the type does not run it or PLL2 has not
+locked (PLL2RDY), and, because the field is the DAC's too, while a DAC
+channel runs (ES0565 2.2.31). Measured on PLL2's R at 48 MHz through
+PRESC / 1: a VREFINT conversion of 640.5 + 12.5 cycles takes the time 48
+MHz gives it to within 0.2 %, and VDDA reads the same as on the
+synchronous road (`test_stm32h5_pll` letter e, [clock.md](clock.md)).
 
 **A conversion is sampling plus 12.5 cycles** at 12 bits (TCONV,
 28.4.16; 10.5, 8.5, 6.5 at 10, 8, 6 bits). The sampling time is per
@@ -230,7 +238,7 @@ the DAC's outputs: channel 18 differential is PA4 against PA5.
 | Offer | Taken? | Why |
 |---|---|---|
 | The synchronous clock (HCLK / 1, 2, 4) | yes, the default (/4) | no jitter on a timer trigger, and 62.5 MHz at 250 MHz HCLK is inside table 95's 75 and table 21's 125 at VOS0 |
-| The kernel clock through PRESC | yes | a rate the bus does not give (letter `a` measures the HSI's 32 MHz through PRESC / 1); PLL2's R output refused: this stratum's clock never starts PLL2 |
+| The kernel clock through PRESC | yes | a rate the bus does not give (letter `a` measures the HSI's 32 MHz through PRESC / 1); PLL2's R output where the `Clock` type runs it (`test_stm32h5_pll` letter e measures it at 48 MHz) |
 | Deep-power-down and the regulator | yes | `init()` leaves it, `release()` returns to it, the calibration then lost |
 | Both calibrations and the factor written back | yes | single-ended always, differential where a channel is; `set_calibration()` for a program that saves the factors across a Standby |
 | Per-channel sampling time, SMPPLUS | yes | the sampling time is the source impedance's question (table 96), so a channel each |
@@ -275,8 +283,9 @@ interrupt, the same two interrupts a lap (letters `i` and `j`).
 The fastest conversion this driver can configure on the bench boards is
 2.5 + 12.5 = 15 cycles at 62.5 MHz: 4.17 Msps on a fast channel at 12
 bits. Table 95's 5.00 Msps needs the 75 MHz ceiling, which no road
-reaches from 250 MHz (/2 is 125 MHz, refused; the HSI gives 64 MHz at
-most, 4.27 Msps; PLL2 is not started by this stratum), and the table's
+reaches from 250 MHz on the synchronous road (/2 is 125 MHz, refused; the
+HSI gives 64 MHz at most, 4.27 Msps); PLL2's R output at 75 MHz (a Clock
+type asking for it, PRESC / 1) reaches it, not measured; and the table's
 note 4 scopes its rates to BGA packages; both bench chips are LQFP. The
 stream is measured at 500 ksps, the pace letter `i` chose: each 2 us
 period gives the DAC 1.5 us after its update before the conversion

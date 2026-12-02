@@ -27,7 +27,13 @@
 // THE CLOCK: the board's, 250 MHz from the 8 MHz crystal. The block's
 // 48 MHz is the HSI48, trimmed to the host's start-of-frame by the CRS;
 // SYSCLK owes it nothing. The ruler is the DWT's cycle counter at 250 MHz
-// (the crystal's +-10 ppm).
+// (the crystal's +-10 ppm). The same suite is built twice more with the
+// 48 MHz from a PLL on the crystal and the CRS left off:
+// test_stm32h5_usb_pll3 (PLL3's Q, the system clock at 250 MHz) and
+// test_stm32h5_usb_pll1 (PLL1's Q beside a system clock of 240 MHz, the
+// rate nearest 250 that shares a VCO with 48 MHz: 480 MHz, P / 2, Q / 10).
+// Each of them defines USB_SUITE_KERNEL before including this file; on
+// them letter d judges the CRS off instead of trimming.
 //
 // What is exercised, letter by letter:
 //   a  the block and the enumeration: init() with the supply, the HSI48 and
@@ -103,6 +109,7 @@
 #include <string.h>
 
 #include <span>
+#include <type_traits>
 
 #include "board.hpp"
 #include "stm32h5/clock.hpp"
@@ -126,8 +133,22 @@ namespace {
 using namespace brio;
 
 using P = Stm32h5Platform<>;
-using SysClock = board::Clock;
+
+#ifndef USB_SUITE_KERNEL
+#define USB_SUITE_KERNEL brio::UsbKernel::hsi48
+#endif
+/// The block's 48 MHz (the file header).
+constexpr UsbKernel usb_kernel = USB_SUITE_KERNEL;
+using Pll3Clock = Clock<ClockSource::pll_hse, 250'000'000, board::hse_hz, HseMode::crystal,
+                        PllOutputs{.pll3_q = 48'000'000}>;
+using Pll1Clock = Clock<ClockSource::pll_hse, 240'000'000, board::hse_hz, HseMode::crystal,
+                        PllOutputs{.pll1_q = 48'000'000}>;
+using SysClock = std::conditional_t<usb_kernel == UsbKernel::pll3_q, Pll3Clock,
+                                    std::conditional_t<usb_kernel == UsbKernel::pll1_q, Pll1Clock, board::Clock>>;
 constexpr SysClock clock;
+constexpr const char* kernel_name = usb_kernel == UsbKernel::pll3_q   ? "PLL3 Q from the crystal, the CRS off"
+                                    : usb_kernel == UsbKernel::pll1_q ? "PLL1 Q from the crystal, the CRS off"
+                                                                      : "HSI48 + CRS";
 
 constexpr UartPins console_pins{.tx = board::console_tx, .rx = board::console_rx};
 using Serial = Uart<board::console_usart, console_pins>;
@@ -341,7 +362,7 @@ void detach() {
 uint32_t bring_up(uint32_t budget_us) {
     detach();
     Usb::release();
-    if (!Usb::init<Descriptors>(clock)) {
+    if (!Usb::init<Descriptors, usb_kernel>(clock)) {
         return 0;
     }
     Device::start();
@@ -429,19 +450,28 @@ void ta_enumerate() {
     detach();
     Usb::release();
     const uint32_t t0 = Ruler::now();
-    usb_up = Usb::init<Descriptors>(clock);
+    usb_up = Usb::init<Descriptors, usb_kernel>(clock);
     const uint32_t init_us = (Ruler::now() - t0) / cycles_per_us;
     print(serial, "  init: ", usb_up ? "ok" : "FAILED", " in ", init_us, " us; VDDUSB valid=", Pwr::usb_supply_valid(),
           ", HSI48 ready=", Rcc::hsi48_ready(), ", CRS running=", Crs::running(), " trim ", Crs::trim(),
           ", USBSEL=", Rcc::kernel_clock(4, usb_select_pos, 2), ", pulled up=", Usb::pulled_up(),
           ", erratum wait ", Usb::erratum_cycles(), " cycles", crlf);
-    bench.verdict("init() lifts the VDDUSB isolation, starts the HSI48 and the CRS on it, selects it as the "
-                  "kernel clock, and leaves the pull-up down (the stack raises it)",
-                  usb_up && Pwr::usb_supply_valid() && Rcc::hsi48_ready() && Crs::running() &&
-                      Rcc::kernel_clock(4, usb_select_pos, 2) == 3u && !Usb::pulled_up());
-    // 800 ns at 250 MHz is 200 cycles exactly (ES0565 2.20.1).
-    bench.verdict("the erratum's wait is 800 ns of the clock: 200 cycles at 250 MHz",
-                  Usb::erratum_cycles() == 200u);
+    if constexpr (usb_kernel == UsbKernel::hsi48) {
+        bench.verdict("init() lifts the VDDUSB isolation, starts the HSI48 and the CRS on it, selects it as the "
+                      "kernel clock, and leaves the pull-up down (the stack raises it)",
+                      usb_up && Pwr::usb_supply_valid() && Rcc::hsi48_ready() && Crs::running() &&
+                          Rcc::kernel_clock(4, usb_select_pos, 2) == 3u && !Usb::pulled_up());
+    } else {
+        bench.verdict("init() lifts the VDDUSB isolation, selects the PLL output as the kernel clock (USBSEL 01 or "
+                      "10), leaves the CRS and the HSI48 off, and leaves the pull-up down",
+                      usb_up && Pwr::usb_supply_valid() && !Rcc::hsi48_ready() && !Crs::running() &&
+                          Rcc::kernel_clock(4, usb_select_pos, 2) == static_cast<uint32_t>(usb_kernel) &&
+                          SysClock::kernel_plls_running() && !Usb::pulled_up());
+    }
+    // 800 ns at 250 MHz is 200 cycles exactly, at 240 MHz 192 (ES0565 2.20.1).
+    constexpr uint32_t erratum_want = SysClock::hz / 1'250'000u;
+    bench.verdict("the erratum's wait is 800 ns of the clock: 200 cycles at 250 MHz, 192 at 240",
+                  Usb::erratum_cycles() == erratum_want);
     bench.verdict("endpoint zero alone holds a register; the descriptors are the device's 18 bytes and the "
                   "configuration's 67, remote wake-up declared",
                   Usb::registers_used() == 1u && Descriptors::device.size() == 18u &&
@@ -497,7 +527,7 @@ void ta_enumerate() {
 void tb_claims() {
     detach();
     Usb::release();
-    const bool up = Usb::init<Descriptors>(clock);
+    const bool up = Usb::init<Descriptors, usb_kernel>(clock);
     const uint8_t at_rest = Usb::registers_used();
 
     const bool zero = !Usb::configure_endpoint(usb_ep_in(0), UsbEndpointType::bulk, 64);
@@ -619,6 +649,13 @@ std::optional<SyncSample> next_sync() {
 
 void td_crs() {
     if (!require_configured()) {
+        return;
+    }
+    if constexpr (usb_kernel != UsbKernel::hsi48) {
+        print(serial, "  the 48 MHz is ", kernel_name, ": CRS running ", Crs::running(), ", HSI48 ready ",
+              Rcc::hsi48_ready(), crlf);
+        bench.verdict("on a PLL kernel the CRS is not started and the HSI48 not touched, the port configured",
+                      !Crs::running() && !Rcc::hsi48_ready() && Device::configured());
         return;
     }
     constexpr int32_t felim = 42;   // crs_felim_for(48000, 1750)
@@ -1243,7 +1280,7 @@ void tu_shared() {
     detach();
     Usb::release();
     shared_mode = true;
-    const bool up = Usb::init<SharedDescriptors>(clock);
+    const bool up = Usb::init<SharedDescriptors, usb_kernel>(clock);
     if (up) {
         SharedDevice::start();
     }
@@ -1296,7 +1333,7 @@ void to_single_bytes() {
     detach();
     Usb::release();
     shared_mode = true;
-    const bool up = Usb::init<SharedDescriptors>(clock);
+    const bool up = Usb::init<SharedDescriptors, usb_kernel>(clock);
     if (up) {
         SharedDevice::start();
     }
@@ -1430,7 +1467,7 @@ void banner() {
     print(serial, crlf,
           "test_stm32h5_usb - the STM32H5 USB device under the CDC ACM stack; the port on the host is the other "
           "end; clk=",
-          SysClock::hz, " Hz, usb=HSI48 + CRS", crlf);
+          SysClock::hz, " Hz, usb=", kernel_name, crlf);
     bench.menu();
 }
 
@@ -1467,7 +1504,7 @@ int main() {
     // The port is brought up at boot so the host has something to open
     // before any letter runs; letter a takes the block down and brings it
     // back, so it measures the same bring-up from nothing.
-    usb_up = Usb::init<Descriptors>(clock);
+    usb_up = Usb::init<Descriptors, usb_kernel>(clock);
     if (usb_up) {
         Device::start();
     }
@@ -1492,7 +1529,7 @@ int main() {
     bench.letter('l', "throughput under sixteen copies (host-assisted)", tl_throughput_loaded, false);
 
     if (serial_ok) {
-        brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL250" : "FAILED", " tick=",
+        brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? (SysClock::hz == 250'000'000u ? "PLL250" : "PLL240") : "FAILED", " tick=",
                     tick_ok ? "SysTick" : "FAILED", " usb=", usb_up ? "up" : "FAILED", brio::crlf);
         banner();
         bench.prompt();

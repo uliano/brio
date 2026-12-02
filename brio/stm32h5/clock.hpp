@@ -11,10 +11,18 @@
  *     constexpr SysClock clock;
  *     const bool clock_ok = SysClock::init();      // false: a root did not come up
  *
+ * A program that also wants PLL outputs as kernel clocks for its
+ * peripherals names their rates in a fifth argument, PllOutputs (here the
+ * USB's 48 MHz from PLL3 on the same crystal):
+ *
+ *     using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000,
+ *                                  8'000'000, brio::HseMode::crystal,
+ *                                  brio::PllOutputs{.pll3_q = 48'000'000}>;
+ *
  * Every driver then takes `clock` (an empty tag object of the type) in its
  * own init and derives its divisors from the rates the type states - `hz`,
- * and `apb_hz(clock, bus)` for a peripheral's bus - never from the
- * hardware, which is why init() comes first: a driver set up while the
+ * `apb_hz(clock, bus)` for a peripheral's bus, `pll_output_hz()` for a PLL
+ * output - never from the hardware, which is why init() comes first: a driver set up while the
  * chip still runs at its reset rate is wrong by the ratio of the rates,
  * and nothing refuses it. The model is docs/design/clock.md, the
  * reference docs/stm32h5/clock.md.
@@ -38,7 +46,8 @@
  *
  *  Resources - monostates (all-static types with no instances):
  *    Rcc       the HSI with its divider, the CSI, the HSE (crystal or
- *              bypass, analog or digital), PLL1 (configure, start, lock),
+ *              bypass, analog or digital), PLL1, PLL2 and PLL3 (configure,
+ *              start, lock),
  *              the SYSCLK switch with its status readback, the AHB/APB
  *              prescalers, the peripheral clock enables and resets, the
  *              kernel clock multiplexers, the LSE, SysTick's clock select
@@ -49,10 +58,11 @@
  *              suite that measures a rate against an independent ruler
  *
  *  Task - what an application names:
- *    Clock<source, hz, hse_hz, hse_mode>   the static main clock: one
- *              constexpr truth `hz` every driver derives from (there is no
- *              F_CPU in this build); init() composes the resources and
- *              reports whether the requested root runs.
+ *    Clock<source, hz, hse_hz, hse_mode, plls>   the static main clock:
+ *              one constexpr truth `hz` every driver derives from (there is
+ *              no F_CPU in this build), and one per PLL output it runs
+ *              (`pll1_q_hz` .. `pll3_r_hz`); init() composes the resources
+ *              and reports whether the requested roots and PLLs run.
  *
  * THE CLOCK MODEL. One SYSCLK, an AHB prescaler (HPRE) below it, three
  * APB prescalers below that, and an enable bit per peripheral that gates
@@ -74,47 +84,66 @@
  *      off while it is SYSCLK (11.8.1), HSIDIV is ignored while the HSI
  *      feeds an enabled PLL (11.8.1), and a scale falls only after the
  *      rate has fallen (10.11.5);
- *   2. PLL1 off and its ready flag low;
+ *   2. every PLL off and its ready flag low - PLL1, then PLL2 and PLL3,
+ *      whatever the type asks for: PLLxSRC is written only while every PLL
+ *      is off (11.8.7 .. 11.8.9), and a PLL left running by an earlier
+ *      type would also hold HSIDIV (11.8.1) - and the configuration of a
+ *      kernel PLL the type does not run cleared (M = 0, no root: 11.8.8,
+ *      11.8.9, "to save power");
  *   3. HSIDIV for the target (8, 16, 32 or 64 MHz; 32 for every target but
  *      an `hsi` one), HSIDIVF waited for;
  *   4. the voltage scale for the target - VOS3 up to 100 MHz, VOS0 above,
  *      never VOS1 or VOS2 (ES0565 2.2.18, stm32h5/pwr.hpp says why) - in
  *      SRAM with interrupts masked;
- *   5. the target's root: the HSE (its bypass bits written while it is
- *      off, 11.8.1) or the CSI, waited for;
- *   6. PLL1 configured while off and started: source, input divider M and
- *      the input range RGE, the VCO range, DIVN and DIVP, integer mode,
- *      the P output enabled and Q and R disabled (11.4.5, 11.8.7,
- *      11.8.10), then PLL1ON and PLL1RDY;
+ *   5. the roots the type uses - the system's and every PLL's: the HSE
+ *      (its bypass bits written while it is off, 11.8.1) and the CSI,
+ *      waited for;
+ *   6. each PLL the type runs configured while off - source, input divider
+ *      M and the input range RGE, the VCO range, DIVN and the output
+ *      dividers, integer mode, each output enabled where the type asks for
+ *      it (11.4.5, 11.8.7 .. 11.8.15) - then all of them started with one
+ *      store and their ready flags waited for together (bounded); a type
+ *      with no kernel PLL configures PLL1 alone, P enabled, Q and R
+ *      disabled, as it always did;
  *   7. the AHB and APB prescalers at 1, then the switch, and SWS read back
  *      (11.4.8: the switch takes effect when the target is ready);
  *   8. the flash latency lowered to the target's band (7.3.4: after the
  *      rate) with the prefetch on wherever there is a wait state;
- *   9. the roots the target does not use turned off - the HSE, the CSI;
- *      the HSI is kept on (it is the clock a Stop wakes on and a kernel
- *      clock a driver may select);
+ *   9. the roots nothing in the type uses turned off - the HSE, the CSI
+ *      (one a kernel PLL runs from stays on); the HSI is kept on (it is
+ *      the clock a Stop wakes on and a kernel clock a driver may select);
  *  10. the instruction cache enabled (stm32h5/icache.hpp), unless the
  *      caller passes IcacheMode::off.
  *
  * THE PLL RATIO is searched at compile time under 11.4.5 and DS14258
- * tables 48 and 49: the reference (the root over M, M in 1..63) in 2..16
- * MHz for the wide VCO (128..560 MHz) - tried first, smallest M first, so
- * the largest reference the window allows - or in 1..2 MHz for the medium
- * VCO (150..420 MHz, an output of 210 MHz at most at VOS0 and 88 MHz at
- * VOS3, DS14258 table 49), tried only where the wide range has no ratio;
- * DIVN in 4..512; DIVP
- * even, 2..128 ("for PLL1, DIVP can only take odd values" of the
- * register: an even division); an exact ratio or a compile error naming
- * the rule. 250 MHz from an 8 MHz crystal is M = 2, N = 125, P = 2: a
- * 4 MHz reference, a 500 MHz VCO.
+ * tables 48 and 49, one search per PLL over every output the type asks of
+ * it (pll_config_for()): the reference (the root over M, M in 1..63) in
+ * 2..16 MHz for the wide VCO (128..560 MHz) - tried first, smallest M
+ * first, so the largest reference the window allows - or in 1..2 MHz for
+ * the medium VCO (150..420 MHz, an output of 210 MHz at most at VOS0 and
+ * 88 MHz at VOS3, DS14258 table 49), tried only where the wide range has
+ * no ratio; for each M the lowest VCO that is a multiple of every output;
+ * DIVN in 4..512; DIVQ and DIVR, and PLL2's and PLL3's DIVP, 1..128;
+ * PLL1's DIVP even, 2..128 ("for PLL1, DIVP can only take odd values" of
+ * the register: an even division); an exact ratio or a compile error
+ * naming the rule. 250 MHz from an 8 MHz crystal is M = 2, N = 125, P = 2:
+ * a 4 MHz reference, a 500 MHz VCO, which also makes 25, 50, 100 and
+ * 125 MHz on Q or R and never 48 (no VCO in the window is a multiple of
+ * 250 and 48 MHz together: the USB's 48 MHz is PLL3's, or PLL1's beside a
+ * system clock of 240 MHz). Every kernel output is held to table 48's
+ * window at the system clock's scale (1 MHz up to 250 MHz at VOS0, 100 MHz
+ * at VOS3) with a message of its own. Integer mode only: the fractional
+ * mode would reach a rate no integer ratio makes, which no driver of this
+ * stratum needs (SAI, its user, is not here).
  *
  * What is built: `hsi` (the HSI through its divider: 64, 32, 16 or 8 MHz;
  * 32 MHz is the reset state), `csi` (4 MHz), `hse` (the crystal or the
  * bypassed clock undivided), and `pll_hsi`, `pll_csi`, `pll_hse` (PLL1's P
- * output from either root, the HSI at 32 MHz). PLL2 and PLL3, PLL1's Q and
- * R outputs, the fractional mode, the HSI48, the AHB prescaler and the
- * MCO outputs are not this task's (docs/stm32h5/clock.md says why for
- * each). The AHB prescaler is not built, so an `hsi` rate HSIDIV alone
+ * output from either root, the HSI at 32 MHz); beside any of them, PLL1's
+ * Q and R and PLL2's and PLL3's P, Q and R as kernel clocks, each PLL from
+ * the system's root or one named (PllOutputs). The fractional mode, the
+ * HSI48, the AHB prescaler and the MCO outputs are not this task's
+ * (docs/stm32h5/clock.md says why for each). The AHB prescaler is not built, so an `hsi` rate HSIDIV alone
  * cannot make (anything but 64, 32, 16 or 8 MHz) does not compile.
  *
  * Facts that shape the code (RM0481 11.4, 11.8; ES0565 Rev 9):
@@ -131,9 +160,16 @@
  *    answer init() with false at the HSE's ready wait, which is the
  *    answer;
  *  - ES0565 2.2.27 (every revision): PLL1PEN is unprotected while PLL1P
- *    is SYSCLK, and clearing it then deadlocks the system. Nothing here
- *    writes PLL1CFGR while PLL1 runs, and every configuration written
- *    keeps PLL1PEN set;
+ *    is SYSCLK, and clearing it then deadlocks the system (the protection
+ *    acts on PLL1QEN instead). Nothing here writes PLL1CFGR while PLL1
+ *    runs - PLL1's three output enables take a write only with PLL1 off
+ *    anyway (11.8.7) - and every configuration written for a `pll_*`
+ *    source keeps PLL1PEN set; a type that runs PLL1 for Q or R alone
+ *    writes PLL1PEN clear, PLL1 being off;
+ *  - every PLL stops in Stop and Standby (11.4.5; 11.4.9 clears PLL1ON,
+ *    PLL2ON and PLL3ON), so a kernel clock on a PLL output cannot wake its
+ *    peripheral from Stop, and the sleep sites' resume_clock() re-runs
+ *    init() when a kernel PLL reads unlocked (stm32h5/sleep.hpp);
  *  - ES0565 2.2.17 (every revision): the LSE's lowest drive (LSEDRV = 00,
  *    the reset value) is not functional; LseDrive has no such member and
  *    Rcc::lse_enable() writes the drive before LSEON;
@@ -230,14 +266,128 @@ constexpr uint8_t pll_rge_for(uint32_t ref_hz) {
     return ref_hz < 2'000'000u ? 0u : (ref_hz < 4'000'000u ? 1u : (ref_hz < 8'000'000u ? 2u : 3u));
 }
 
-/// The exact integer ratio for `out_hz` from an `in_hz` root, or a config
-/// with m == 0 when none exists under the limits (the header comment).
-constexpr Pll1Config pll1_config_for(uint32_t in_hz, uint32_t out_hz) {
+/// The three PLLs' roots (PLLxSRC, 11.8.7 .. 11.8.9, the enumerators' values
+/// the field's codes). `system` is a request's default: the root the clock
+/// task's source names - the HSI after HSIDIV, the CSI or the HSE.
+enum class PllRoot : uint8_t { system = 0, hsi = 1, csi = 2, hse = 3 };
+
+/**
+ * What a program asks of the PLLs beside the system clock, as RATES: each
+ * output's frequency in Hz, 0 for an output that does not run. The fifth
+ * template argument of Clock (a structural aggregate, so it can be one):
+ *
+ *     brio::PllOutputs{.pll3_q = 48'000'000}                // the USB's 48 MHz
+ *     brio::PllOutputs{.pll2_p = 80'000'000, .pll2_root = brio::PllRoot::hse}
+ *
+ * The task searches each PLL's ratio at compile time (pll_config_for()):
+ * an exact integer ratio for every output that PLL runs, or a compile
+ * error. PLL1's P output is the system clock under a `pll_*` source and is
+ * named by the Clock's rate, never here. A root left at `system` is the
+ * task's own; PLL1's must be when PLL1 feeds the system clock.
+ */
+struct PllOutputs {
+    uint32_t pll1_q = 0;
+    uint32_t pll1_r = 0;
+    uint32_t pll2_p = 0;
+    uint32_t pll2_q = 0;
+    uint32_t pll2_r = 0;
+    uint32_t pll3_p = 0;
+    uint32_t pll3_q = 0;
+    uint32_t pll3_r = 0;
+    PllRoot pll1_root = PllRoot::system;
+    PllRoot pll2_root = PllRoot::system;
+    PllRoot pll3_root = PllRoot::system;
+};
+
+/// A PLL output by name: what a driver asks the clock type the rate of
+/// (pll_output_hz()).
+enum class PllOutput : uint8_t { pll1_p, pll1_q, pll1_r, pll2_p, pll2_q, pll2_r, pll3_p, pll3_q, pll3_r };
+
+/// One PLL's integer configuration (11.8.7 .. 11.8.15): the input divider
+/// M (1..63; 0 means "no configuration"), the loop divider N (4..512), the
+/// three output dividers as division factors (1..128; 0 for an output that
+/// does not run), the reference's range code RGE and the VCO range.
+struct PllConfig {
+    uint8_t m = 0;
+    uint16_t n = 0;
+    uint8_t p = 0;
+    uint8_t q = 0;
+    uint8_t r = 0;
+    uint8_t rge = 0;
+    bool medium = false;
+};
+
+/// DS14258 table 48: a wide-range PLL's P, Q and R outputs, 1 MHz at least
+/// and at most 250, 200, 150 or 100 MHz at VOS0..VOS3 (note 2: "limited to
+/// the maximum frequency due to the product limitation").
+inline constexpr uint32_t pll_out_min_hz = 1'000'000u;
+constexpr uint32_t pll_out_max_hz(VoltageScale s) {
+    switch (s) {
+        case VoltageScale::vos0: return 250'000'000u;
+        case VoltageScale::vos1: return 200'000'000u;
+        case VoltageScale::vos2: return 150'000'000u;
+        default: return 100'000'000u;
+    }
+}
+/// DS14258 table 49: a medium-range PLL's outputs, 1.17 MHz at least and at
+/// most 210, 210, 160 or 88 MHz at VOS0..VOS3.
+inline constexpr uint32_t pll_medium_out_min_hz = 1'170'000u;
+constexpr uint32_t pll_medium_out_max_hz_at(VoltageScale s) {
+    switch (s) {
+        case VoltageScale::vos0:
+        case VoltageScale::vos1: return 210'000'000u;
+        case VoltageScale::vos2: return 160'000'000u;
+        default: return 88'000'000u;
+    }
+}
+
+/// Whether `vco` divides into `out` with a factor the divider has (1..128;
+/// PLL1's P 2..128 and even, 11.8.10), the factor through `div`. An output
+/// of 0 does not run and always fits (`div` 0).
+constexpr bool pll_divides(uint64_t vco, uint32_t out, bool even, uint8_t& div) {
+    div = 0;
+    if (out == 0u) {
+        return true;
+    }
+    if (vco % out != 0u) {
+        return false;
+    }
+    const uint64_t d = vco / out;
+    if (d < (even ? 2u : 1u) || d > 128u || (even && (d & 1u) != 0u)) {
+        return false;
+    }
+    div = static_cast<uint8_t>(d);
+    return true;
+}
+
+/// The exact integer configuration that makes every requested output of
+/// one PLL from an `in_hz` root - `p_hz`, `q_hz`, `r_hz`, 0 for an output
+/// that does not run; `p_even` for PLL1, whose P divides by even factors
+/// only - or a config with m == 0 when none exists (RM0481 11.4.5, DS14258
+/// tables 48 and 49): the reference, root / M with M in 1..63 and no
+/// remainder, in 2..16 MHz for the wide VCO (128..560 MHz), tried first and
+/// smallest M first, or in 1..2 MHz for the medium VCO (150..420 MHz), tried
+/// only where the wide range has no ratio and only when every output is
+/// inside the medium range's window at `scale`; N in 4..512; for each M the
+/// lowest VCO that serves every output. The wide range's output ceiling is
+/// the scale's, which the caller judges with a message of its own
+/// (pll_out_max_hz()): the search does not refuse on it.
+constexpr PllConfig pll_config_for(uint32_t in_hz, uint32_t p_hz, uint32_t q_hz, uint32_t r_hz,
+                                   VoltageScale scale, bool p_even) {
     for (uint8_t pass = 0; pass < 2; ++pass) {
         const bool medium = pass == 1;
-        if (medium && out_hz > (out_hz <= pll_vos3_max_hz ? pll_medium_out_max_vos3_hz
-                                                            : pll_medium_out_max_hz)) {
-            break;
+        if (medium) {
+            const uint32_t hi = pll_medium_out_max_hz_at(scale);
+            bool fits = true;
+            const uint32_t outs[3] = {p_hz, q_hz, r_hz};
+            for (uint32_t out : outs) {
+                if (out != 0u && (out > hi || out < pll_medium_out_min_hz)) {
+                    fits = false;
+                }
+            }
+            if (!fits) {
+                break;
+            }
         }
         const uint32_t ref_min = medium ? pll_medium_ref_min_hz : pll_wide_ref_min_hz;
         const uint32_t ref_max = medium ? pll_medium_ref_max_hz : pll_wide_ref_max_hz;
@@ -251,21 +401,35 @@ constexpr Pll1Config pll1_config_for(uint32_t in_hz, uint32_t out_hz) {
             if (ref < ref_min || ref > ref_max) {
                 continue;
             }
-            for (uint32_t p = 2; p <= 128u; p += 2u) {
-                const uint64_t vco = static_cast<uint64_t>(out_hz) * p;
-                if (vco < vco_min || vco > vco_max || vco % ref != 0u) {
+            for (uint32_t n = 4; n <= 512u; ++n) {
+                const uint64_t vco = static_cast<uint64_t>(ref) * n;
+                if (vco < vco_min) {
                     continue;
                 }
-                const uint64_t n = vco / ref;
-                if (n < 4u || n > 512u) {
-                    continue;
+                if (vco > vco_max) {
+                    break;
                 }
-                return Pll1Config{m, static_cast<uint16_t>(n), static_cast<uint8_t>(p),
-                                  medium ? uint8_t{0} : pll_rge_for(ref), medium};
+                uint8_t dp = 0;
+                uint8_t dq = 0;
+                uint8_t dr = 0;
+                if (pll_divides(vco, p_hz, p_even, dp) && pll_divides(vco, q_hz, false, dq) &&
+                    pll_divides(vco, r_hz, false, dr)) {
+                    return PllConfig{m, static_cast<uint16_t>(n), dp, dq, dr,
+                                     medium ? uint8_t{0} : pll_rge_for(ref), medium};
+                }
             }
         }
     }
-    return Pll1Config{};
+    return PllConfig{};
+}
+
+/// The exact integer ratio for `out_hz` from an `in_hz` root on PLL1's P
+/// output alone, or a config with m == 0 when none exists: pll_config_for()
+/// with the scale `out_hz` itself runs at (VOS3 up to 100 MHz, VOS0 above).
+constexpr Pll1Config pll1_config_for(uint32_t in_hz, uint32_t out_hz) {
+    const PllConfig c = pll_config_for(in_hz, out_hz, 0u, 0u,
+                                       out_hz <= pll_vos3_max_hz ? VoltageScale::vos3 : VoltageScale::vos0, true);
+    return Pll1Config{c.m, c.n, c.p, c.rge, c.medium};
 }
 
 /// What a rate needs from the regulator and the flash: the scale and the
@@ -430,6 +594,98 @@ struct Rcc {
     }
     static uint8_t pll1_source() {
         return static_cast<uint8_t>((RCC->PLL1CFGR & RCC_PLL1CFGR_PLL1SRC_Msk) >> RCC_PLL1CFGR_PLL1SRC_Pos);
+    }
+
+    // ---- the three PLLs as one kind (11.4.5, 11.8.1, 11.8.7 .. 11.8.15) ------------------
+    // PLL1, PLL2 and PLL3 (`i` 1..3; PLL3 where pll3_present) have one
+    // register layout: RCC_PLLxCFGR at 0x28 + 4 (i - 1), RCC_PLLxDIVR at
+    // 0x34 + 8 (i - 1), RCC_PLLxFRACR four bytes after it, every field at
+    // PLL1's position, and PLLxON / PLLxRDY two bits apart in RCC_CR from
+    // bit 24. The verbs below address them by that layout, with PLL1's
+    // field names.
+    static constexpr uint32_t pll_on_bit(uint8_t i) { return RCC_CR_PLL1ON << (2u * (i - 1u)); }
+    static constexpr uint32_t pll_ready_bit(uint8_t i) { return RCC_CR_PLL1RDY << (2u * (i - 1u)); }
+    static void pll_enable(uint8_t i, bool on) { bit(RCC->CR, pll_on_bit(i), on); }
+    static bool pll_ready(uint8_t i) { return (RCC->CR & pll_ready_bit(i)) != 0u; }
+    static bool pll_wait(uint8_t i, bool ready) { return wait(RCC->CR, pll_ready_bit(i), ready); }
+    /// Several PLLs started with one store (`on_bits`: pll_on_bit()s ORed),
+    /// and their ready flags waited for together (`ready_bits`), bounded by
+    /// ready_spins; false when one does not lock.
+    static void plls_start(uint32_t on_bits) { RCC->CR |= on_bits; }
+    static bool plls_wait(uint32_t ready_bits) {
+        for (uint32_t i = 0; i < ready_spins; ++i) {
+            if ((RCC->CR & ready_bits) == ready_bits) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// PLL2 and PLL3 (where the part has it) off and their ready flags low:
+    /// PLLxSRC is written only while EVERY PLL is off (11.8.7 .. 11.8.9), so
+    /// a clock task clears the kernel PLLs before it configures any. False
+    /// when a ready flag stays up.
+    static bool kernel_plls_off() {
+        constexpr uint32_t on = RCC_CR_PLL2ON | (pll3_present ? (RCC_CR_PLL2ON << 2u) : 0u);
+        constexpr uint32_t rdy = RCC_CR_PLL2RDY | (pll3_present ? (RCC_CR_PLL2RDY << 2u) : 0u);
+        RCC->CR &= ~on;
+        for (uint32_t i = 0; i < ready_spins; ++i) {
+            if ((RCC->CR & rdy) == 0u) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Write PLL i's configuration from a ratio and a root (`src`: 1 the HSI,
+    /// 2 the CSI, 3 the HSE): integer mode (FRACEN 0, FRACN 0), each output
+    /// enabled where its divider is non-zero, an unused divider at its reset
+    /// value (/2). Refused (false, nothing written) while PLL i is on or not
+    /// yet unlocked - 11.8.7 .. 11.8.15 take M, the ranges, N and the dividers
+    /// only then - or when the ratio is empty. PLLxSRC itself is taken only
+    /// while every PLL is off (11.8.7): the caller's order, Clock::init()'s.
+    static bool pll_configure(uint8_t i, const PllConfig& c, uint8_t src) {
+        if (c.m == 0u || (RCC->CR & (pll_on_bit(i) | pll_ready_bit(i))) != 0u) {
+            return false;
+        }
+        const auto div = [](uint8_t d) { return static_cast<uint32_t>(d == 0u ? 1u : d - 1u); };
+        pll_cfgr(i) = (static_cast<uint32_t>(src & 0x3u) << RCC_PLL1CFGR_PLL1SRC_Pos) |
+                      (static_cast<uint32_t>(c.rge) << RCC_PLL1CFGR_PLL1RGE_Pos) |
+                      (c.medium ? RCC_PLL1CFGR_PLL1VCOSEL : 0u) |
+                      (static_cast<uint32_t>(c.m) << RCC_PLL1CFGR_PLL1M_Pos) |
+                      (c.p != 0u ? RCC_PLL1CFGR_PLL1PEN : 0u) | (c.q != 0u ? RCC_PLL1CFGR_PLL1QEN : 0u) |
+                      (c.r != 0u ? RCC_PLL1CFGR_PLL1REN : 0u);
+        pll_fracr(i) = 0u;
+        pll_divr(i) = (div(c.r) << RCC_PLL1DIVR_PLL1R_Pos) | (div(c.q) << RCC_PLL1DIVR_PLL1Q_Pos) |
+                      (div(c.p) << RCC_PLL1DIVR_PLL1P_Pos) |
+                      (static_cast<uint32_t>(c.n - 1u) << RCC_PLL1DIVR_PLL1N_Pos);
+        return true;
+    }
+    /// PLL i's configuration register cleared - no root, M = 0, every output
+    /// off - which 11.8.7 .. 11.8.9 ask of a PLL nobody uses ("to save
+    /// power"). Only while every PLL is off, as PLLxSRC requires.
+    static void pll_unconfigure(uint8_t i) { pll_cfgr(i) = 0u; }
+
+    /// What PLL i's registers hold: M, N, the range bits, and each output's
+    /// division factor where its enable bit is set (0 where it is clear).
+    static PllConfig pll_config(uint8_t i) {
+        const uint32_t cfg = pll_cfgr(i);
+        const uint32_t div = pll_divr(i);
+        const auto factor = [&](uint32_t en, uint32_t pos) {
+            return static_cast<uint8_t>((cfg & en) != 0u ? ((div >> pos) & 0x7Fu) + 1u : 0u);
+        };
+        PllConfig c{};
+        c.m = static_cast<uint8_t>((cfg & RCC_PLL1CFGR_PLL1M_Msk) >> RCC_PLL1CFGR_PLL1M_Pos);
+        c.n = static_cast<uint16_t>(((div & RCC_PLL1DIVR_PLL1N_Msk) >> RCC_PLL1DIVR_PLL1N_Pos) + 1u);
+        c.p = factor(RCC_PLL1CFGR_PLL1PEN, RCC_PLL1DIVR_PLL1P_Pos);
+        c.q = factor(RCC_PLL1CFGR_PLL1QEN, RCC_PLL1DIVR_PLL1Q_Pos);
+        c.r = factor(RCC_PLL1CFGR_PLL1REN, RCC_PLL1DIVR_PLL1R_Pos);
+        c.rge = static_cast<uint8_t>((cfg & RCC_PLL1CFGR_PLL1RGE_Msk) >> RCC_PLL1CFGR_PLL1RGE_Pos);
+        c.medium = (cfg & RCC_PLL1CFGR_PLL1VCOSEL) != 0u;
+        return c;
+    }
+    static uint8_t pll_source(uint8_t i) {
+        return static_cast<uint8_t>((pll_cfgr(i) & RCC_PLL1CFGR_PLL1SRC_Msk) >> RCC_PLL1CFGR_PLL1SRC_Pos);
     }
 
     // ---- SYSCLK (11.4.8, 11.8.5) and the prescalers (11.8.6) ------------------------------
@@ -647,6 +903,15 @@ private:
         (void)readback;
         reg &= ~bits;
     }
+    static volatile uint32_t& pll_cfgr(uint8_t i) {
+        return *reinterpret_cast<volatile uint32_t*>(reinterpret_cast<uintptr_t>(&RCC->PLL1CFGR) + 4u * (i - 1u));
+    }
+    static volatile uint32_t& pll_divr(uint8_t i) {
+        return *reinterpret_cast<volatile uint32_t*>(reinterpret_cast<uintptr_t>(&RCC->PLL1DIVR) + 8u * (i - 1u));
+    }
+    static volatile uint32_t& pll_fracr(uint8_t i) {
+        return *reinterpret_cast<volatile uint32_t*>(reinterpret_cast<uintptr_t>(&RCC->PLL1FRACR) + 8u * (i - 1u));
+    }
     static volatile uint32_t* ccipr(uint8_t reg) {
         switch (reg) {
             case 1: return &RCC->CCIPR1;
@@ -659,19 +924,40 @@ private:
     }
 };
 
+/// A request's root resolved: `system` stands for the source's oscillator.
+constexpr PllRoot pll_root_resolved(PllRoot r, PllRoot system) { return r == PllRoot::system ? system : r; }
+
+/// What a root feeds a PLL: the HSI after HSIDIV (`hsidiv`'s code), the CSI,
+/// the HSE at `hse_hz`.
+constexpr uint32_t pll_root_hz(PllRoot r, uint32_t hse_hz, uint8_t hsidiv) {
+    return r == PllRoot::hse ? hse_hz : (r == PllRoot::csi ? csi_hz : (hsi_undivided_hz >> hsidiv));
+}
+
+/// DS14258 table 48's window on a kernel output at the scale the system
+/// clock runs at: 1 MHz at least, pll_out_max_hz() at most - 250 MHz at
+/// VOS0, 100 MHz at VOS3, the two scales the task uses. 0 (not run) fits.
+constexpr bool pll_out_in_window(uint32_t out, VoltageScale s) {
+    return out == 0u || (out >= pll_out_min_hz && out <= pll_out_max_hz(s));
+}
+
 // ---- the clock TASK -------------------------------------------------------------------
 
 /**
- * Clock<source, hz, hse_hz, hse_mode>: the static main clock.
+ * Clock<source, hz, hse_hz, hse_mode, plls>: the static main clock.
  *
  *   using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, 8'000'000>;
  *   constexpr SysClock clock;
  *   if (!SysClock::init()) { for (;;) {} }   // false: a root did not come up
  *
  * `hz` is SYSCLK = HCLK = every PCLK. All constexpr, so every divisor
- * built from it folds.
+ * built from it folds. `plls` (PllOutputs, empty by default) names the
+ * kernel clocks the task also runs: the rate of each PLL output it asks
+ * for, and each PLL's root; `pll1_q_hz` .. `pll3_r_hz` state them back, 0
+ * for an output the type does not run, and a driver that selects an output
+ * checks it against that rate (pll_output_hz()).
  */
-template <ClockSource src, uint32_t sys_hz, uint32_t hse_hz = 0, HseMode hse_mode = HseMode::crystal>
+template <ClockSource src, uint32_t sys_hz, uint32_t hse_hz = 0, HseMode hse_mode = HseMode::crystal,
+          PllOutputs outs = PllOutputs{}>
 struct Clock {
     static constexpr ClockSource source = src;
     static constexpr uint32_t hz = sys_hz;
@@ -705,18 +991,132 @@ struct Clock {
     static constexpr uint32_t root_hz =
         uses_hse ? hse_hz : (uses_csi ? csi_hz : (hsi_undivided_hz >> hsidiv));
 
-    static constexpr Pll1Config pll = uses_pll ? pll1_config_for(root_hz, sys_hz) : Pll1Config{};
-    static_assert(!uses_pll || pll.m != 0u,
+    static constexpr RateRegime regime = regime_for(sys_hz);
+    static_assert(!rm0481_class || regime.known,
+                  "brio Clock: this rate is above the part's ceiling (250 MHz at VOS0, RM0481 "
+                  "table 48)");
+
+    // ---- the kernel PLLs (PllOutputs) ------------------------------------------------
+    static constexpr PllOutputs plls = outs;
+    /// Whether PLL1 runs Q or R for a peripheral, and whether PLL2 and PLL3 run.
+    static constexpr bool pll1_kernel = outs.pll1_q != 0u || outs.pll1_r != 0u;
+    static constexpr bool pll1_runs = uses_pll || pll1_kernel;
+    static constexpr bool pll2_runs = outs.pll2_p != 0u || outs.pll2_q != 0u || outs.pll2_r != 0u;
+    static constexpr bool pll3_runs = outs.pll3_p != 0u || outs.pll3_q != 0u || outs.pll3_r != 0u;
+    /// Whether this type asks for any PLL output beyond the system clock.
+    static constexpr bool requests_plls = pll1_kernel || pll2_runs || pll3_runs;
+
+    static_assert(!requests_plls || rm0481_class,
+                  "brio Clock: the PLL outputs are offered where RM0481 is the part's manual; on this "
+                  "class only the reset state compiles (stm32h5/device_tables.hpp)");
+    static_assert(!pll3_runs || pll3_present,
+                  "brio Clock: this part has no PLL3 (the H543/H553, RM0481 11.4.5 note a); its kernel "
+                  "fields name a PLL2 output at PLL3's code where they have one (11.8.43)");
+    static_assert(!uses_pll || outs.pll1_root == PllRoot::system,
+                  "brio Clock: PLL1 runs the system clock under this source, so its root is the source's: "
+                  "leave PllOutputs::pll1_root at system");
+
+    /// The root a request's `system` stands for: the source's oscillator.
+    static constexpr PllRoot system_root =
+        uses_hse ? PllRoot::hse : (uses_csi ? PllRoot::csi : PllRoot::hsi);
+    static constexpr PllRoot pll1_root = pll_root_resolved(outs.pll1_root, system_root);
+    static constexpr PllRoot pll2_root = pll_root_resolved(outs.pll2_root, system_root);
+    static constexpr PllRoot pll3_root = pll_root_resolved(outs.pll3_root, system_root);
+    /// PLL i's root (1..3) as the type resolves it.
+    static constexpr PllRoot pll_root(uint8_t i) { return i == 1u ? pll1_root : (i == 2u ? pll2_root : pll3_root); }
+
+    /// Whether the task keeps the HSE and the CSI running: the system's root,
+    /// or the root of a PLL the type runs (step 9 of init() turns off only
+    /// what nobody uses).
+    static constexpr bool hse_runs = uses_hse || (pll1_runs && pll1_root == PllRoot::hse) ||
+                                     (pll2_runs && pll2_root == PllRoot::hse) ||
+                                     (pll3_runs && pll3_root == PllRoot::hse);
+    static constexpr bool csi_runs = uses_csi || (pll1_runs && pll1_root == PllRoot::csi) ||
+                                     (pll2_runs && pll2_root == PllRoot::csi) ||
+                                     (pll3_runs && pll3_root == PllRoot::csi);
+    /// The HSE's rate while the task keeps it running, 0 otherwise.
+    static constexpr uint32_t hse_clock_hz = hse_runs ? hse_hz : 0u;
+    /// Whether every root a PLL is asked to run from has a rate (the HSE's,
+    /// for a PLL on it under a source that does not use it): the searches
+    /// below are judged only then, so a missing rate fails on its own message.
+    static constexpr bool pll_roots_known = uses_hse || !hse_runs || (hse_hz >= hse_min_hz && hse_hz <= hse_max_hz);
+    static_assert(pll_roots_known,
+                  "brio Clock: a PLL on the HSE needs the HSE's rate as the third argument, a crystal or "
+                  "a clock of 4..50 MHz (DS14258 table 42)");
+
+
+    /// The rates of the outputs the type runs, 0 for the others.
+    static constexpr uint32_t pll1_p_hz = uses_pll ? sys_hz : 0u;
+    static constexpr uint32_t pll1_q_hz = outs.pll1_q;
+    static constexpr uint32_t pll1_r_hz = outs.pll1_r;
+    static constexpr uint32_t pll2_p_hz = outs.pll2_p;
+    static constexpr uint32_t pll2_q_hz = outs.pll2_q;
+    static constexpr uint32_t pll2_r_hz = outs.pll2_r;
+    static constexpr uint32_t pll3_p_hz = outs.pll3_p;
+    static constexpr uint32_t pll3_q_hz = outs.pll3_q;
+    static constexpr uint32_t pll3_r_hz = outs.pll3_r;
+
+    static_assert(pll_out_in_window(outs.pll1_q, regime.scale) && pll_out_in_window(outs.pll1_r, regime.scale) &&
+                      pll_out_in_window(outs.pll2_p, regime.scale) && pll_out_in_window(outs.pll2_q, regime.scale) &&
+                      pll_out_in_window(outs.pll2_r, regime.scale) && pll_out_in_window(outs.pll3_p, regime.scale) &&
+                      pll_out_in_window(outs.pll3_q, regime.scale) && pll_out_in_window(outs.pll3_r, regime.scale),
+                  "brio Clock: a PLL output is outside DS14258 table 48's window at the scale the system "
+                  "clock runs at - 1 MHz at least, 250 MHz at VOS0 (above 100 MHz of system clock) and "
+                  "100 MHz at VOS3 at most");
+
+    /// Each PLL's searched configuration (pll_config_for()); PLL1's covers
+    /// P (the system clock, under a `pll_*` source) with Q and R.
+    static constexpr PllConfig pll1_config =
+        pll1_kernel ? pll_config_for(pll_root_hz(pll1_root, hse_hz, hsidiv), pll1_p_hz, outs.pll1_q, outs.pll1_r, regime.scale, true)
+                    : PllConfig{};
+    static constexpr PllConfig pll2_config =
+        pll2_runs ? pll_config_for(pll_root_hz(pll2_root, hse_hz, hsidiv), outs.pll2_p, outs.pll2_q, outs.pll2_r, regime.scale, false)
+                  : PllConfig{};
+    static constexpr PllConfig pll3_config =
+        pll3_runs ? pll_config_for(pll_root_hz(pll3_root, hse_hz, hsidiv), outs.pll3_p, outs.pll3_q, outs.pll3_r, regime.scale, false)
+                  : PllConfig{};
+    static_assert(!pll1_kernel || !pll_roots_known || pll1_config.m != 0u,
+                  "brio Clock: no exact PLL1 ratio makes the system clock and the PLL1 outputs asked for "
+                  "together (RM0481 11.4.5: one VCO, a multiple of every output, reference root / M in 2..16 "
+                  "MHz with a 128..560 MHz VCO or 1..2 MHz with 150..420 MHz; DIVN 4..512; DIVP even, "
+                  "DIVQ and DIVR 1..128) - another PLL, PLL3 for the USB's 48 MHz, may make it");
+    static_assert(!pll2_runs || !pll_roots_known || pll2_config.m != 0u,
+                  "brio Clock: no exact PLL2 ratio makes the PLL2 outputs asked for together (RM0481 "
+                  "11.4.5: one VCO, a multiple of every output, reference root / M in 2..16 MHz with a "
+                  "128..560 MHz VCO or 1..2 MHz with 150..420 MHz; DIVN 4..512; DIVP, DIVQ, DIVR 1..128)");
+    static_assert(!pll3_runs || !pll_roots_known || pll3_config.m != 0u,
+                  "brio Clock: no exact PLL3 ratio makes the PLL3 outputs asked for together (RM0481 "
+                  "11.4.5: one VCO, a multiple of every output, reference root / M in 2..16 MHz with a "
+                  "128..560 MHz VCO or 1..2 MHz with 150..420 MHz; DIVN 4..512; DIVP, DIVQ, DIVR 1..128)");
+
+    /// PLL1's P ratio as before (Pll1Config), the searched config's view
+    /// where PLL1 also runs Q or R.
+    static constexpr Pll1Config pll =
+        uses_pll ? (pll1_kernel ? Pll1Config{pll1_config.m, pll1_config.n, pll1_config.p, pll1_config.rge,
+                                             pll1_config.medium}
+                                : pll1_config_for(root_hz, sys_hz))
+                 : Pll1Config{};
+    static_assert(!uses_pll || pll1_kernel || pll.m != 0u,
                   "brio Clock: no exact PLL1 ratio for this rate (RM0481 11.4.5: the reference "
                   "root / M in 2..16 MHz with a 128..560 MHz VCO, or in 1..2 MHz with a 150..420 "
                   "MHz VCO; DIVN 4..512; DIVP even, 2..128)");
     static constexpr uint8_t pll_source =
         src == ClockSource::pll_hse ? uint8_t{3} : (src == ClockSource::pll_csi ? uint8_t{2} : uint8_t{1});
 
-    static constexpr RateRegime regime = regime_for(sys_hz);
-    static_assert(!rm0481_class || regime.known,
-                  "brio Clock: this rate is above the part's ceiling (250 MHz at VOS0, RM0481 "
-                  "table 48)");
+    /// The ready flags of the PLLs this type runs beside the system clock's
+    /// (resume_clock() after a Stop, which clears every PLLxON, reads them).
+    static constexpr uint32_t kernel_pll_ready_bits =
+        ((pll1_kernel && !uses_pll) ? Rcc::pll_ready_bit(1) : 0u) | (pll2_runs ? Rcc::pll_ready_bit(2) : 0u) |
+        (pll3_runs ? Rcc::pll_ready_bit(3) : 0u);
+    /// Whether every kernel PLL this type runs is locked now: one load of
+    /// RCC_CR, none for a type that runs none.
+    static bool kernel_plls_running() {
+        if constexpr (kernel_pll_ready_bits == 0u) {
+            return true;
+        } else {
+            return (RCC->CR & kernel_pll_ready_bits) == kernel_pll_ready_bits;
+        }
+    }
 
     /// Every bus at HCLK (the header comment).
     static constexpr uint32_t hclk_hz = sys_hz;
@@ -730,13 +1130,13 @@ struct Clock {
                                             : (src == ClockSource::csi ? SysclkSource::csi : SysclkSource::hsi));
 
     /// Bring the tree to the named rate, from whatever state it is in (the
-    /// header comment's ten steps). False, and the tree left where it
-    /// stopped, when a root does not come up or a readback does not agree -
-    /// the program is then not at the rate this type states, so the answer
-    /// is read. Main context, first thing in main() and before any driver's
-    /// init(clock); it masks interrupts only inside the change of scale,
-    /// and every wait is bounded. `cache` leaves the instruction cache on
-    /// (the default) or off.
+    /// header comment's steps). False, and the tree left where it stopped,
+    /// when a root does not come up, a PLL does not lock or a readback does
+    /// not agree - the program is then not at the rate this type states, so
+    /// the answer is read. Main context, first thing in main() and before
+    /// any driver's init(clock); it masks interrupts only inside the change
+    /// of scale, and every wait is bounded. `cache` leaves the instruction
+    /// cache on (the default) or off.
     static bool init(IcacheMode cache = IcacheMode::on) {
         // 0. the flash slow enough for anything below.
         if (!FlashLatency::set(FlashLatency::max_wait_states)) {
@@ -751,10 +1151,19 @@ struct Clock {
         if (!Rcc::sysclk_wait(SysclkSource::hsi)) {
             return false;
         }
-        // 2. PLL1 off.
+        // 2. every PLL off, the kernel PLLs this type does not run cleared.
         Rcc::pll1_enable(false);
         if (!Rcc::pll1_wait(false)) {
             return false;
+        }
+        if (!Rcc::kernel_plls_off()) {
+            return false;
+        }
+        if constexpr (!pll2_runs) {
+            Rcc::pll_unconfigure(2);
+        }
+        if constexpr (pll3_present && !pll3_runs) {
+            Rcc::pll_unconfigure(3);
         }
         // 3. the HSI's divider.
         if (Rcc::hsi_divider_code() != hsidiv && !Rcc::hsi_divider(hsidiv)) {
@@ -764,25 +1173,54 @@ struct Clock {
         if (!Pwr::set_scale(regime.scale)) {
             return false;
         }
-        // 5. the root.
-        if constexpr (uses_hse) {
+        // 5. the roots.
+        if constexpr (hse_runs) {
             if (!Rcc::hse_enable(hse_mode) || !Rcc::hse_wait_ready()) {
                 return false;
             }
         }
-        if constexpr (uses_csi) {
+        if constexpr (csi_runs) {
             Rcc::csi_enable(true);
             if (!Rcc::csi_wait_ready()) {
                 return false;
             }
         }
-        // 6. PLL1.
-        if constexpr (uses_pll) {
-            if (!Rcc::pll1_configure(pll, pll_source)) {
-                return false;
+        // 6. the PLLs, each configured while off, then started together.
+        if constexpr (!requests_plls) {
+            if constexpr (uses_pll) {
+                if (!Rcc::pll1_configure(pll, pll_source)) {
+                    return false;
+                }
+                Rcc::pll1_enable(true);
+                if (!Rcc::pll1_wait(true)) {
+                    return false;
+                }
             }
-            Rcc::pll1_enable(true);
-            if (!Rcc::pll1_wait(true)) {
+        } else {
+            constexpr uint32_t on = (pll1_runs ? Rcc::pll_on_bit(1) : 0u) | (pll2_runs ? Rcc::pll_on_bit(2) : 0u) |
+                                    (pll3_runs ? Rcc::pll_on_bit(3) : 0u);
+            constexpr uint32_t ready = (pll1_runs ? Rcc::pll_ready_bit(1) : 0u) |
+                                       (pll2_runs ? Rcc::pll_ready_bit(2) : 0u) |
+                                       (pll3_runs ? Rcc::pll_ready_bit(3) : 0u);
+            if constexpr (pll1_runs) {
+                if (!Rcc::pll_configure(1, pll1_kernel ? pll1_config
+                                                       : PllConfig{pll.m, pll.n, pll.p, 0, 0, pll.rge, pll.medium},
+                                        static_cast<uint8_t>(pll1_root))) {
+                    return false;
+                }
+            }
+            if constexpr (pll2_runs) {
+                if (!Rcc::pll_configure(2, pll2_config, static_cast<uint8_t>(pll2_root))) {
+                    return false;
+                }
+            }
+            if constexpr (pll3_runs) {
+                if (!Rcc::pll_configure(3, pll3_config, static_cast<uint8_t>(pll3_root))) {
+                    return false;
+                }
+            }
+            Rcc::plls_start(on);
+            if (!Rcc::plls_wait(ready)) {
                 return false;
             }
         }
@@ -797,16 +1235,41 @@ struct Clock {
             return false;
         }
         // 9. what the target does not use, off.
-        if constexpr (!uses_hse) {
+        if constexpr (!hse_runs) {
             Rcc::hse_disable();
         }
-        if constexpr (!uses_csi) {
+        if constexpr (!csi_runs) {
             Rcc::csi_enable(false);
         }
         // 10. the instruction cache.
         return cache == IcacheMode::on ? Icache::enable() : Icache::disable();
     }
 };
+
+/// The rate of PLL output `o` under clock type C: the rate the type states,
+/// 0 for an output it does not run. What a driver's kernel choice is
+/// checked against at compile time.
+template <typename C>
+constexpr uint32_t pll_output_hz(PllOutput o) {
+    switch (o) {
+        case PllOutput::pll1_p: return C::pll1_p_hz;
+        case PllOutput::pll1_q: return C::pll1_q_hz;
+        case PllOutput::pll1_r: return C::pll1_r_hz;
+        case PllOutput::pll2_p: return C::pll2_p_hz;
+        case PllOutput::pll2_q: return C::pll2_q_hz;
+        case PllOutput::pll2_r: return C::pll2_r_hz;
+        case PllOutput::pll3_p: return C::pll3_p_hz;
+        case PllOutput::pll3_q: return C::pll3_q_hz;
+        case PllOutput::pll3_r: return C::pll3_r_hz;
+    }
+    return 0u;
+}
+
+/// The root of the PLL behind output `o` under clock type C.
+template <typename C>
+constexpr PllRoot pll_output_root(PllOutput o) {
+    return C::pll_root(static_cast<uint8_t>(static_cast<uint8_t>(o) / 3u + 1u));
+}
 
 /// The rate a peripheral's bus runs at: HCLK on every bus under this task.
 /// Folds for a static clock.

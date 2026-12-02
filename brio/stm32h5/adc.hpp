@@ -151,8 +151,8 @@
  *    overrun (OVRMOD = 1), the first workaround.
  * And the system's 2.2.31 (the DAC's output wrong on a kernel clock other
  * than HCLK or SYSCLK): ADCDACSEL is shared, so it is guarded from both
- * sides - AdcCommon::clock() refuses the HSE, HSI or CSI while a DAC
- * channel is enabled, and stm32h5/dac.hpp's init() refuses while the field
+ * sides - AdcCommon::clock() refuses PLL2's R output, the HSE, the HSI or
+ * the CSI while a DAC channel is enabled, and stm32h5/dac.hpp's init() refuses while the field
  * names one of them.
  *
  * Security and privilege attributes are out of this stratum (TrustZone
@@ -226,7 +226,8 @@ constexpr uint16_t adc_presc_divisor(AdcPresc p) {
 }
 
 /// RCC_CCIPR5.ADCDACSEL (11.8.44): the kernel clock of the ADCs AND the
-/// DAC. pll2_r is refused (this stratum's Clock never starts PLL2), and
+/// DAC. pll2_r runs where the program's Clock type asks for PLL2's R
+/// output (PllOutputs, stm32h5/clock.hpp) and is refused elsewhere, and
 /// the DAC wants hclk or sysclk (ES0565 2.2.31).
 enum class AdcKernelClock : uint8_t { hclk = 0, sysclk = 1, pll2_r = 2, hse = 3, hsi = 4, csi = 5 };
 
@@ -245,8 +246,9 @@ inline constexpr uint32_t adc_max_hz = 75'000'000u;
 /// at VOS0, VOS1, VOS2 or VOS3 (its note 3: table 95's 75 MHz still
 /// applies). The kernel clock's input before PRESC (table 21's
 /// fadc_ker_ck_input, 250..100 MHz) needs no check of its own: every source
-/// adc_kernel_source_hz() names runs at HCLK, SYSCLK or an oscillator of
-/// 64 MHz at most.
+/// adc_kernel_source_hz() names runs at HCLK, SYSCLK, an oscillator of
+/// 64 MHz at most, or PLL2's R output, which the Clock type holds to table
+/// 48's ceiling at its scale - the same figures.
 constexpr uint32_t adc_scale_max_hz(VoltageScale s) {
     switch (s) {
         case VoltageScale::vos0: return 125'000'000u;
@@ -257,14 +259,15 @@ constexpr uint32_t adc_scale_max_hz(VoltageScale s) {
 }
 
 /// The kernel clock's rate before PRESC, under clock task `Clock`: 0 for a
-/// source this stratum cannot name a rate for (pll2_r, the HSE under a
-/// clock that does not use it).
+/// source the task does not run (PLL2's R output the type does not ask
+/// for, the HSE nothing in it uses).
 template <typename Clock>
 constexpr uint32_t adc_kernel_source_hz(AdcKernelClock s) {
     switch (s) {
         case AdcKernelClock::hclk: return Clock::hclk_hz;
         case AdcKernelClock::sysclk: return Clock::hz;
-        case AdcKernelClock::hse: return Clock::uses_hse ? Clock::root_hz : 0u;
+        case AdcKernelClock::pll2_r: return Clock::pll2_r_hz;
+        case AdcKernelClock::hse: return Clock::hse_clock_hz;
         case AdcKernelClock::hsi: return hsi_undivided_hz >> Clock::hsidiv;
         case AdcKernelClock::csi: return csi_hz;
         default: return 0u;
@@ -677,9 +680,10 @@ public:
     /// The clock: RCC_CCIPR5.ADCDACSEL for the kernel road (shared with the
     /// DAC), then CKMODE and PRESC. False, nothing written, while a
     /// converter of the block is enabled, for a configuration
-    /// adc_clock_valid() refuses, for a kernel source not running (HSIRDY,
-    /// CSIRDY, HSERDY read), or for the HSE, HSI or CSI while a DAC channel
-    /// is enabled (ES0565 2.2.31: the DAC's output is wrong on a kernel
+    /// adc_clock_valid() refuses (a PLL2 R output the Clock type does not
+    /// run among them), for a kernel source not running (HSIRDY, CSIRDY,
+    /// HSERDY, PLL2RDY read), or for PLL2's R, the HSE, the HSI or the CSI
+    /// while a DAC channel is enabled (ES0565 2.2.31: the DAC's output is wrong on a kernel
     /// clock other than HCLK or SYSCLK, and ADCDACSEL is its field too).
     /// Remembers the configuration and its rate (adc_hz()).
     template <typename Clock>
@@ -854,6 +858,7 @@ private:
             case AdcKernelClock::hse: return Rcc::hse_ready();
             case AdcKernelClock::hsi: return Rcc::hsi_ready();
             case AdcKernelClock::csi: return Rcc::csi_ready();
+            case AdcKernelClock::pll2_r: return Rcc::pll_ready(2);
             default: return false;
         }
     }

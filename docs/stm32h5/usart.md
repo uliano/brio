@@ -122,11 +122,19 @@ the HSI. The CSI's kernel clock is 4 MHz and the LSE 32768 Hz under
 every clock, but neither oscillator is the task's: the clock task
 switches the CSI off unless it is the system's root, and starts the LSE
 never (`Rcc::lse_enable()` does), so a port on either needs the program
-to keep it running. **PLL2 and PLL3 are refused**: the clock task does
-not run them, so `Uart`, `Rs485` and `LpUart` do not compile with them,
-a task spelled over the IP's `UartTask` directly fails to compile at its
-`init()`, and the resource's `kernel_clock()` verb answers false and
-writes nothing. The polled personalities (`SyncHost`, `IrdaLink`,
+to keep it running. **PLL2's and PLL3's Q outputs run where the program's
+`Clock` type asks for them** (`PllOutputs`, [clock.md](clock.md)), so
+their rate is the type's as the HSI's is: `init(clock, baud)` and the
+clock-tag forms compute the divisor from it, and a port on a Q output the
+type does not run does not compile at its `init()` (the IP's refusal: its
+kernel clock is worth 0 there, the port would be dead). DS14258 table 21
+gives the USART and the LPUART a kernel ceiling equal to the PLL's own at
+every scale, which the type enforces. A Q output stops in Stop with every
+PLL (RM0481 11.4.9), so a port on it cannot wake the chip (the IP refuses
+the wake at compile time; on this family no instance states a wake line
+yet in any case). The resource's `kernel_clock()` verb writes every code
+the field defines, the PLLs' too, checking nothing against a clock type
+it does not know. The polled personalities (`SyncHost`, `IrdaLink`,
 `Smartcard`) always run on the bus clock, and `AutoBaud` selects none.
 
 **The clock gates**: USART1 on APB2, LPUART1 on APB3, UART9 and UART12
@@ -141,7 +149,7 @@ and their clears - are used as the IP's page says):
 | the FIFOs and their thresholds | used | the task refills the transmit FIFO from its threshold and drains the receive one with the time-out; measured below |
 | the bus clock as kernel clock | used, the default | it follows the clock task's rate |
 | the HSI, CSI and LSE kernel clocks | offered (`UartOptions::kernel_clock`) | a port whose rate does not follow a change between two clocks: the CSI and the LSE never move, the HSI stays at 32 MHz under every clock but an `hsi` one; the LSE for a low-power LPUART link |
-| PLL2 and PLL3 kernel clocks | refused, by every task and by the resource | the clock task does not run them |
+| PLL2's and PLL3's Q outputs as kernel clocks | offered (`UartOptions::kernel_clock`), where the `Clock` type runs them | checked at `init()` against the type's rate; measured on USART3 at 1 Mbaud from 60 and 40 MHz: every byte, the byte 2500 cycles of the 250 MHz core, 1024 bytes within 23 cycles of 2560000 (`test_stm32h5_pll` letter c) |
 | the DMA requests (GPDMA) | used, when a program names an engine | `stm32h5/dma.hpp`'s `DmaTxEngine` and `DmaRxEngine` on any of the sixteen channels, the requests from RM0481 table 142 ([dma.md](dma.md)); the receive engine a ring with no CPU between laps, without the kick - DMAR dropped and raised to restart a stalled receive request, the STM32G0's cure (`rx_request_restart` false: RM0481 56.5.20 forbids DMAR cleared before a transfer's end) |
 | the wake from Stop | declined for now | born with its first user, a program that wakes a Stop on a received byte; the EXTI's wake lines for the instances (25 to 37, RM0481 table 157) are stated by no instance until then, and RM0481 10.8.5 ties such a wake to SVOS3 ([pwr.md](pwr.md)) |
 | the autonomous mode | absent | the STM32H562's USART has no AUTOCR |
@@ -174,8 +182,9 @@ The verbs are the IP's ([../st_usart/README.md](../st_usart/README.md),
 - `UartPins{tx, rx}` (two `PinSel`s), `uart_pins_valid`,
   `uart_pins_valid_single`.
 - `UsartClock::pclk | pll2_q | pll3_q | hsi | csi | lse` (the selector
-  codes), `usart_kernel_clock_offered(code)` (false for PLL2's and
-  PLL3's), `usart_kernel_clock_hz<Clock>(code)`.
+  codes), `usart_kernel_clock_offered(code)` (false for the two reserved
+  codes), `usart_kernel_clock_hz<Clock>(code)` (a PLL output's rate the
+  type's, 0 where it does not run it).
 - `Stm32h5Usart`, the traits type: the instances, their lines and gates,
   the per-row feature table, the kernel clocks, the pads as
   `stm32h5/pin.hpp`'s `Pin`, `fifo_depth` 8, `copy_crossover` 8 (the
@@ -274,17 +283,16 @@ Driver gaps:
 
 - **The wake from Stop**: born with its first user, a program that
   wakes a Stop on a received byte (the Stop is [pwr.md](pwr.md)'s).
-- **PLL2 and PLL3 as kernel clocks**: the clock task does not run them;
-  born with the first peripheral that needs them.
 
 Implemented but not bench-verified:
 
-- **Every instance but USART1, and every personality but the
-  asynchronous task**: the other eleven USART/UART instances and
-  LPUART1; RS-485, the synchronous master, IrDA, auto-baud, smartcard,
-  the half-duplex wire. Compiled in the family fixtures over every H5
-  header, not run on these boards; a suite with a second board (or a
-  loop between two instances) would measure them, as the STM32G0's
+- **Every instance but USART1 and USART3, and every personality but the
+  asynchronous task and the half-duplex wire**: the other ten USART/UART
+  instances and LPUART1; RS-485, the synchronous master, IrDA, auto-baud,
+  smartcard. Compiled in the family fixtures over every H5 header, not
+  run on these boards (USART3's half-duplex wire on PB10 runs in
+  `test_stm32h5_dma` and `test_stm32h5_pll`); a suite with a second board
+  (or a loop between two instances) would measure them, as the STM32G0's
   serial suite does there.
 - **The HSI, CSI and LSE kernel clocks**: the HSI's divisor under every
   `hsi` rate is proven in the family fixture, not on a wire; the CSI
@@ -293,6 +301,3 @@ Implemented but not bench-verified:
   its kernel clock starts the CSI in Run mode is not stated in RM0481
   11.4.3 - and a suite letter driving a port on the CSI under PLL1, its
   wire timed, would settle it.
-- **The resource's refusal of PLL2 and PLL3** (`kernel_clock()`
-  answering false): compiled, not run; a suite letter calling it would
-  measure it.
