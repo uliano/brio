@@ -22,10 +22,19 @@
  * Every driver then takes `clock` (an empty tag object of the type) in its
  * own init and derives its divisors from the rates the type states - `hz`,
  * `apb_hz(clock, bus)` for a peripheral's bus, `pll_output_hz()` for a PLL
- * output - never from the hardware, which is why init() comes first: a driver set up while the
- * chip still runs at its reset rate is wrong by the ratio of the rates,
- * and nothing refuses it. The model is docs/design/clock.md, the
- * reference docs/stm32h5/clock.md.
+ * output - never from the hardware, which is why init() comes first: a
+ * driver set up while the chip still runs at its reset rate is wrong by
+ * the ratio of the rates, and nothing refuses it. The model is
+ * docs/design/clock.md, the reference docs/stm32h5/clock.md.
+ *
+ * Terms. A KERNEL CLOCK is the clock a peripheral's own logic runs on,
+ * chosen by a multiplexer in the RCC, distinct from the bus clock its
+ * registers are read on. A PLL's or the system clock's ROOT is the
+ * oscillator that feeds it (the HSI, the CSI or the HSE). A KERNEL PLL is
+ * a PLL the type runs for the peripherals and not for the system clock:
+ * PLL2 and PLL3 where the type asks for one of their outputs, and PLL1
+ * where the type asks for its Q or R and takes the system clock from
+ * somewhere else.
  *
  * Who calls what. Clock::init() is a main-context verb: it masks
  * interrupts only inside the change of voltage scale (stm32h5/pwr.hpp),
@@ -34,7 +43,13 @@
  * again with another Clock type - it starts by parking the system on the
  * HSI, so it works from any state the tree is in, not only from the reset
  * state - but every driver set up for the old rate is then wrong until
- * set up again: a rate change with its users rebased is a DynamicClock's
+ * set up again, and an oscillator a driver had started for itself is
+ * turned off if the type does not use it (the CSI an I2C runs on): init()
+ * asks for every driver to be set up again. restore() is the verb for the
+ * other occasion, the same type put back after a Stop: the CSI a driver had
+ * started comes back with the tree, and no driver whose kernel clock it
+ * brings back is to be set up again (docs/stm32h5/pwr.md, "The clock a Stop
+ * gives back"). A rate change with its users rebased is a DynamicClock's
  * business, which this stratum does not have yet (docs/stm32h5/clock.md,
  * "Not covered yet"). The Rcc verbs are register accessors with no guard
  * of their own: setup verbs, and a read-modify-write of a register another
@@ -47,10 +62,10 @@
  *  Resources - monostates (all-static types with no instances):
  *    Rcc       the HSI with its divider, the CSI, the HSE (crystal or
  *              bypass, analog or digital), PLL1, PLL2 and PLL3 (configure,
- *              start, lock),
- *              the SYSCLK switch with its status readback, the AHB/APB
- *              prescalers, the peripheral clock enables and resets, the
- *              kernel clock multiplexers, the LSE, SysTick's clock select
+ *              start, lock), the SYSCLK switch with its status readback,
+ *              the AHB/APB prescalers, the peripheral clock enables and
+ *              resets, the kernel clock multiplexers, the LSE, SysTick's
+ *              clock select
  *    (the regulator's voltage scale is stm32h5/pwr.hpp's, the flash
  *    latency stm32h5/flash.hpp's, the instruction cache
  *    stm32h5/icache.hpp's: one chapter, one owner)
@@ -70,8 +85,12 @@
  * the core (11.4: "the maximum frequency of the AHB and APB domains is
  * 250 MHz"), so the task keeps EVERY prescaler at 1: HCLK = PCLK1 = PCLK2
  * = PCLK3 = SYSCLK = `hz`, at every rate, and `apb_hz()` answers `hz`. A
- * peripheral with a kernel-clock multiplexer (the USARTs among them) runs
- * on its bus clock unless its own driver selects another source.
+ * peripheral with a kernel-clock multiplexer runs on the source its own
+ * driver selects, and each driver's page names its default: the bus clock
+ * for the USARTs and the LPTIMs, the HSI for the SPIs and the I2Cs, the
+ * HSI48 for the RNG and the USB. The reset selection is not always a clock
+ * that runs: SPI1 to SPI3 come out of reset on PLL1's Q output (11.8.42),
+ * which does not run unless the type asks for it.
  *
  * THE ORDER, from RM0481 7.3.4, 10.7.2 and 11.4.8, and the facts that
  * decide it:
@@ -87,9 +106,10 @@
  *   2. every PLL off and its ready flag low - PLL1, then PLL2 and PLL3,
  *      whatever the type asks for: PLLxSRC is written only while every PLL
  *      is off (11.8.7 .. 11.8.9), and a PLL left running by an earlier
- *      type would also hold HSIDIV (11.8.1) - and the configuration of a
- *      kernel PLL the type does not run cleared (M = 0, no root: 11.8.8,
- *      11.8.9, "to save power");
+ *      type would also hold HSIDIV (11.8.1) - and the configuration of
+ *      each PLL the type does not run, PLL1 among them, cleared (M = 0, no
+ *      root, the R divider 0: 11.8.7 .. 11.8.9, "to save power"); the
+ *      system is on the HSI here, so PLL1 is nobody's clock;
  *   3. HSIDIV for the target (8, 16, 32 or 64 MHz; 32 for every target but
  *      an `hsi` one), HSIDIVF waited for;
  *   4. the voltage scale for the target - VOS3 up to 100 MHz, VOS0 above,
@@ -102,18 +122,18 @@
  *      M and the input range RGE, the VCO range, DIVN and the output
  *      dividers, integer mode, each output enabled where the type asks for
  *      it (11.4.5, 11.8.7 .. 11.8.15) - then all of them started with one
- *      store and their ready flags waited for together (bounded); a type
- *      with no kernel PLL configures PLL1 alone, P enabled, Q and R
- *      disabled, as it always did;
+ *      store and their ready flags waited for together (bounded);
  *   7. the AHB and APB prescalers at 1, then the switch, and SWS read back
  *      (11.4.8: the switch takes effect when the target is ready);
  *   8. the flash latency lowered to the target's band (7.3.4: after the
  *      rate) with the prefetch on wherever there is a wait state;
- *   9. the roots nothing in the type uses turned off - the HSE, the CSI
- *      (one a kernel PLL runs from stays on); the HSI is kept on (it is
- *      the clock a Stop wakes on and a kernel clock a driver may select);
+ *   9. the oscillators nothing in the type uses turned off - the HSE, the
+ *      CSI (one a PLL of the type runs from stays on); the HSI is kept on
+ *      (it is the clock a Stop wakes on and a kernel clock a driver may
+ *      select);
  *  10. the instruction cache enabled (stm32h5/icache.hpp), unless the
  *      caller passes IcacheMode::off.
+ * restore() is steps 0 to 8, and the CSI where the program had it on.
  *
  * THE PLL RATIO is searched at compile time under 11.4.5 and DS14258
  * tables 48 and 49, one search per PLL over every output the type asks of
@@ -122,19 +142,31 @@
  * first, so the largest reference the window allows - or in 1..2 MHz for
  * the medium VCO (150..420 MHz, an output of 210 MHz at most at VOS0 and
  * 88 MHz at VOS3, DS14258 table 49), tried only where the wide range has
- * no ratio; for each M the lowest VCO that is a multiple of every output;
+ * no ratio; for each M the lowest VCO that is a multiple of every output.
  * DIVN in 4..512; DIVQ and DIVR, and PLL2's and PLL3's DIVP, 1..128;
  * PLL1's DIVP even, 2..128 ("for PLL1, DIVP can only take odd values" of
  * the register: an even division); an exact ratio or a compile error
- * naming the rule. 250 MHz from an 8 MHz crystal is M = 2, N = 125, P = 2:
+ * naming the rule. 11.4.5 also recommends the smaller VCO range "to reduce
+ * the power consumption", which the search does not follow: the medium VCO
+ * takes a reference of 1..2 MHz alone and its outputs stop at 210 MHz, and
+ * what it saves is small beside what the VCO's frequency costs - typically
+ * 325 uA (VDD and VCORE) at 150 MHz and 725 at 420 (DS14258 table 49),
+ * where the wide VCO takes 325 at 128 and 960 at 560 (table 48). The lowest
+ * VCO of the chosen reference is the half of the saving it takes.
+ * 250 MHz from an 8 MHz crystal is M = 2, N = 125, P = 2:
  * a 4 MHz reference, a 500 MHz VCO, which also makes 25, 50, 100 and
  * 125 MHz on Q or R and never 48 (no VCO in the window is a multiple of
  * 250 and 48 MHz together: the USB's 48 MHz is PLL3's, or PLL1's beside a
  * system clock of 240 MHz). Every kernel output is held to table 48's
  * window at the system clock's scale (1 MHz up to 250 MHz at VOS0, 100 MHz
- * at VOS3) with a message of its own. Integer mode only: the fractional
- * mode would reach a rate no integer ratio makes, which no driver of this
- * stratum needs (SAI, its user, is not here).
+ * at VOS3) with a message of its own. Those windows are the STM32H562's and
+ * H563's data sheet's, enforced on every RM0481 class: the other classes'
+ * data sheets were not read (docs/stm32h5/clock.md, "Not covered yet").
+ * Integer mode only. The USB's 48 MHz, the one rate a driver here demands
+ * exactly, has an integer ratio from every crystal of a whole number of
+ * megahertz (test/family_stm32h5/clock.cpp walks them) and none from a
+ * UART crystal (11.0592 MHz and the like); the fractional mode, which would
+ * come near it, is not built.
  *
  * What is built: `hsi` (the HSI through its divider: 64, 32, 16 or 8 MHz;
  * 32 MHz is the reset state), `csi` (4 MHz), `hse` (the crystal or the
@@ -143,8 +175,9 @@
  * Q and R and PLL2's and PLL3's P, Q and R as kernel clocks, each PLL from
  * the system's root or one named (PllOutputs). The fractional mode, the
  * HSI48, the AHB prescaler and the MCO outputs are not this task's
- * (docs/stm32h5/clock.md says why for each). The AHB prescaler is not built, so an `hsi` rate HSIDIV alone
- * cannot make (anything but 64, 32, 16 or 8 MHz) does not compile.
+ * (docs/stm32h5/clock.md says why for each). The AHB prescaler is not
+ * built, so an `hsi` rate HSIDIV alone cannot make (anything but 64, 32,
+ * 16 or 8 MHz) does not compile.
  *
  * Facts that shape the code (RM0481 11.4, 11.8; ES0565 Rev 9):
  *  - out of reset the system runs on the HSI with HSIDIV = /2, 32 MHz, at
@@ -168,8 +201,8 @@
  *    writes PLL1PEN clear, PLL1 being off;
  *  - every PLL stops in Stop and Standby (11.4.5; 11.4.9 clears PLL1ON,
  *    PLL2ON and PLL3ON), so a kernel clock on a PLL output cannot wake its
- *    peripheral from Stop, and the sleep sites' resume_clock() re-runs
- *    init() when a kernel PLL reads unlocked (stm32h5/sleep.hpp);
+ *    peripheral from Stop, and the sleep sites' resume_clock() calls
+ *    restore() when a kernel PLL reads unlocked (stm32h5/sleep.hpp);
  *  - ES0565 2.2.17 (every revision): the LSE's lowest drive (LSEDRV = 00,
  *    the reset value) is not functional; LseDrive has no such member and
  *    Rcc::lse_enable() writes the drive before LSEON;
@@ -183,6 +216,7 @@
  */
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "stm32h5xx.h"
@@ -521,7 +555,23 @@ struct Rcc {
     }
 
     // ---- CSI (11.4.3) -------------------------------------------------------------------
-    static void csi_enable(bool on) { bit(RCC->CR, RCC_CR_CSION, on); }
+    /// CSION, and the request remembered: a Stop clears CSION on the bench
+    /// chips, where 11.4.9 lists what it clears without it
+    /// (docs/stm32h5/pwr.md), so what the program asked for is kept in a
+    /// byte of RAM and csi_restore() puts it back.
+    static void csi_enable(bool on) {
+        csi_asked_ = on;
+        bit(RCC->CR, RCC_CR_CSION, on);
+    }
+    /// The CSI on again and ready if the program had asked for it and a Stop
+    /// took it away; nothing otherwise. False when it does not come up.
+    static bool csi_restore() {
+        if (!csi_asked_ || (RCC->CR & RCC_CR_CSION) != 0u) {
+            return true;
+        }
+        bit(RCC->CR, RCC_CR_CSION, true);
+        return csi_wait_ready();
+    }
     static bool csi_ready() { return (RCC->CR & RCC_CR_CSIRDY) != 0u; }
     static bool csi_wait_ready() { return wait(RCC->CR, RCC_CR_CSIRDY, true); }
 
@@ -530,7 +580,9 @@ struct Rcc {
     /// (11.8.1). A HSE already on in another mode is turned off and its
     /// ready flag waited low first; false when it does not go - it is then
     /// in use (SYSCLK, or PLL1's root with PLL1 on) and the hardware keeps
-    /// it.
+    /// it. Nothing protects the root of PLL2 or PLL3 (11.8.1 names PLL1
+    /// alone): this verb with another mode, hse_disable() and
+    /// csi_enable(false) take it from under a running one.
     static bool hse_enable(HseMode mode) {
         const uint32_t want = (mode != HseMode::crystal ? RCC_CR_HSEBYP : 0u) |
                               (mode == HseMode::bypass_digital ? RCC_CR_HSEEXT : 0u);
@@ -560,23 +612,10 @@ struct Rcc {
     /// Write PLL1's configuration from a ratio and a root (PLL1SRC: 1 the
     /// HSI, 2 the CSI, 3 the HSE). Refused (false, nothing written) while
     /// PLL1 is on or not yet unlocked - 11.8.7 allows the writes only then -
-    /// or when the ratio is empty. Integer mode (FRACEN 0, FRACN 0), the P
-    /// output enabled, Q and R disabled with their dividers at the reset
-    /// value.
+    /// or when the ratio is empty. pll_configure(1, ...) with the P output
+    /// alone: Q and R disabled.
     static bool pll1_configure(const Pll1Config& c, uint8_t src) {
-        if (c.m == 0u || (RCC->CR & (RCC_CR_PLL1ON | RCC_CR_PLL1RDY)) != 0u) {
-            return false;
-        }
-        RCC->PLL1CFGR = (static_cast<uint32_t>(src & 0x3u) << RCC_PLL1CFGR_PLL1SRC_Pos) |
-                        (static_cast<uint32_t>(c.rge) << RCC_PLL1CFGR_PLL1RGE_Pos) |
-                        (c.medium ? RCC_PLL1CFGR_PLL1VCOSEL : 0u) |
-                        (static_cast<uint32_t>(c.m) << RCC_PLL1CFGR_PLL1M_Pos) |
-                        RCC_PLL1CFGR_PLL1PEN;
-        RCC->PLL1FRACR = 0u;
-        RCC->PLL1DIVR = (1u << RCC_PLL1DIVR_PLL1R_Pos) | (1u << RCC_PLL1DIVR_PLL1Q_Pos) |
-                        (static_cast<uint32_t>(c.p - 1u) << RCC_PLL1DIVR_PLL1P_Pos) |
-                        (static_cast<uint32_t>(c.n - 1u) << RCC_PLL1DIVR_PLL1N_Pos);
-        return true;
+        return pll_configure(1, PllConfig{c.m, c.n, c.p, 0, 0, c.rge, c.medium}, src);
     }
 
     /// What PLL1's registers hold, as a ratio (`m == 0` when PLL1M is 0,
@@ -602,12 +641,29 @@ struct Rcc {
     // 0x34 + 8 (i - 1), RCC_PLLxFRACR four bytes after it, every field at
     // PLL1's position, and PLLxON / PLLxRDY two bits apart in RCC_CR from
     // bit 24. The verbs below address them by that layout, with PLL1's
-    // field names.
-    static constexpr uint32_t pll_on_bit(uint8_t i) { return RCC_CR_PLL1ON << (2u * (i - 1u)); }
-    static constexpr uint32_t pll_ready_bit(uint8_t i) { return RCC_CR_PLL1RDY << (2u * (i - 1u)); }
-    static void pll_enable(uint8_t i, bool on) { bit(RCC->CR, pll_on_bit(i), on); }
-    static bool pll_ready(uint8_t i) { return (RCC->CR & pll_ready_bit(i)) != 0u; }
-    static bool pll_wait(uint8_t i, bool ready) { return wait(RCC->CR, pll_ready_bit(i), ready); }
+    // field names; the static_asserts after this class hold it on every
+    // header (pll_layout_holds).
+    //
+    // Each verb refuses a PLL the part has not got (`i` outside 1..3, and 3
+    // on the H543/H553, whose RCC_PLL3CFGR is "not available", 11.8.9):
+    // nothing is written, and the answer is false, 0 or an empty
+    // configuration. A constant `i` folds the test away.
+    static constexpr bool pll_exists(uint8_t i) { return i >= 1u && i <= (pll3_present ? 3u : 2u); }
+    static constexpr uint32_t pll_on_bit(uint8_t i) {
+        return pll_exists(i) ? RCC_CR_PLL1ON << (2u * (i - 1u)) : 0u;
+    }
+    static constexpr uint32_t pll_ready_bit(uint8_t i) {
+        return pll_exists(i) ? RCC_CR_PLL1RDY << (2u * (i - 1u)) : 0u;
+    }
+    static void pll_enable(uint8_t i, bool on) {
+        if (pll_exists(i)) {
+            bit(RCC->CR, pll_on_bit(i), on);
+        }
+    }
+    static bool pll_ready(uint8_t i) { return pll_exists(i) && (RCC->CR & pll_ready_bit(i)) != 0u; }
+    static bool pll_wait(uint8_t i, bool ready) {
+        return pll_exists(i) && wait(RCC->CR, pll_ready_bit(i), ready);
+    }
     /// Several PLLs started with one store (`on_bits`: pll_on_bit()s ORed),
     /// and their ready flags waited for together (`ready_bits`), bounded by
     /// ready_spins; false when one does not lock.
@@ -639,13 +695,17 @@ struct Rcc {
 
     /// Write PLL i's configuration from a ratio and a root (`src`: 1 the HSI,
     /// 2 the CSI, 3 the HSE): integer mode (FRACEN 0, FRACN 0), each output
-    /// enabled where its divider is non-zero, an unused divider at its reset
-    /// value (/2). Refused (false, nothing written) while PLL i is on or not
-    /// yet unlocked - 11.8.7 .. 11.8.15 take M, the ranges, N and the dividers
-    /// only then - or when the ratio is empty. PLLxSRC itself is taken only
-    /// while every PLL is off (11.8.7): the caller's order, Clock::init()'s.
+    /// enabled where its divider is non-zero. An output that does not run has
+    /// its enable clear, and its divider at the reset value (/2) for P and Q
+    /// - 0 in PLL1's DIVP is "not allowed" (11.8.10) - and at 0 for R, which
+    /// 11.8.7 .. 11.8.9 ask ("DIVR1EN and DIVR1 bits must be set to 0 when
+    /// the pll1_r_ck is not used"). Refused (false, nothing written) while
+    /// PLL i is on or not yet unlocked - 11.8.7 .. 11.8.15 take M, the
+    /// ranges, N and the dividers only then - or when the ratio is empty.
+    /// PLLxSRC itself is taken only while every PLL is off (11.8.7): the
+    /// caller's order, Clock::init()'s.
     static bool pll_configure(uint8_t i, const PllConfig& c, uint8_t src) {
-        if (c.m == 0u || (RCC->CR & (pll_on_bit(i) | pll_ready_bit(i))) != 0u) {
+        if (!pll_exists(i) || c.m == 0u || (RCC->CR & (pll_on_bit(i) | pll_ready_bit(i))) != 0u) {
             return false;
         }
         const auto div = [](uint8_t d) { return static_cast<uint32_t>(d == 0u ? 1u : d - 1u); };
@@ -656,19 +716,29 @@ struct Rcc {
                       (c.p != 0u ? RCC_PLL1CFGR_PLL1PEN : 0u) | (c.q != 0u ? RCC_PLL1CFGR_PLL1QEN : 0u) |
                       (c.r != 0u ? RCC_PLL1CFGR_PLL1REN : 0u);
         pll_fracr(i) = 0u;
-        pll_divr(i) = (div(c.r) << RCC_PLL1DIVR_PLL1R_Pos) | (div(c.q) << RCC_PLL1DIVR_PLL1Q_Pos) |
+        pll_divr(i) = ((c.r == 0u ? 0u : div(c.r)) << RCC_PLL1DIVR_PLL1R_Pos) |
+                      (div(c.q) << RCC_PLL1DIVR_PLL1Q_Pos) |
                       (div(c.p) << RCC_PLL1DIVR_PLL1P_Pos) |
                       (static_cast<uint32_t>(c.n - 1u) << RCC_PLL1DIVR_PLL1N_Pos);
         return true;
     }
-    /// PLL i's configuration register cleared - no root, M = 0, every output
-    /// off - which 11.8.7 .. 11.8.9 ask of a PLL nobody uses ("to save
-    /// power"). Only while every PLL is off, as PLLxSRC requires.
-    static void pll_unconfigure(uint8_t i) { pll_cfgr(i) = 0u; }
+    /// PLL i's configuration cleared - no root, M = 0, every output off and
+    /// the R divider at 0 - which 11.8.7 .. 11.8.9 ask of a PLL nobody uses
+    /// ("to save power"). Only while every PLL is off, as PLLxSRC requires.
+    static void pll_unconfigure(uint8_t i) {
+        if (pll_exists(i)) {
+            pll_cfgr(i) = 0u;
+            pll_divr(i) = pll_divr(i) & ~RCC_PLL1DIVR_PLL1R_Msk;
+        }
+    }
 
     /// What PLL i's registers hold: M, N, the range bits, and each output's
-    /// division factor where its enable bit is set (0 where it is clear).
+    /// division factor where its enable bit is set (0 where it is clear);
+    /// PllConfig{} for a PLL the part has not got.
     static PllConfig pll_config(uint8_t i) {
+        if (!pll_exists(i)) {
+            return PllConfig{};
+        }
         const uint32_t cfg = pll_cfgr(i);
         const uint32_t div = pll_divr(i);
         const auto factor = [&](uint32_t en, uint32_t pos) {
@@ -684,7 +754,11 @@ struct Rcc {
         c.medium = (cfg & RCC_PLL1CFGR_PLL1VCOSEL) != 0u;
         return c;
     }
+    /// PLLxSRC, 0 for a PLL the part has not got.
     static uint8_t pll_source(uint8_t i) {
+        if (!pll_exists(i)) {
+            return 0u;
+        }
         return static_cast<uint8_t>((pll_cfgr(i) & RCC_PLL1CFGR_PLL1SRC_Msk) >> RCC_PLL1CFGR_PLL1SRC_Pos);
     }
 
@@ -877,6 +951,8 @@ struct Rcc {
     }
 
 private:
+    static inline bool csi_asked_ = false;
+
     static void bit(volatile uint32_t& reg, uint32_t mask, bool on) {
         if (on) {
             reg |= mask;
@@ -923,6 +999,28 @@ private:
         }
     }
 };
+
+/// The layout Rcc's numbered PLL verbs compute their addresses and bits
+/// from (4 (i - 1) and 8 (i - 1) bytes, PLLxON and PLLxRDY two bits apart,
+/// every field at PLL1's position), held against this header's own
+/// register names; PLL3's half is pll3_layout_holds in
+/// stm32h5/device_tables.hpp, where the part's macros are asked.
+static_assert(offsetof(RCC_TypeDef, PLL2CFGR) - offsetof(RCC_TypeDef, PLL1CFGR) == 4u &&
+                  offsetof(RCC_TypeDef, PLL2DIVR) - offsetof(RCC_TypeDef, PLL1DIVR) == 8u &&
+                  offsetof(RCC_TypeDef, PLL2FRACR) - offsetof(RCC_TypeDef, PLL1FRACR) == 8u,
+              "brio Rcc: RCC_PLL2CFGR, PLL2DIVR and PLL2FRACR sit at PLL1's place plus 4, 8 and 8 bytes");
+static_assert(RCC_CR_PLL2ON == (RCC_CR_PLL1ON << 2) && RCC_CR_PLL2RDY == (RCC_CR_PLL1RDY << 2),
+              "brio Rcc: PLL2ON and PLL2RDY sit two bits above PLL1's");
+static_assert(RCC_PLL2CFGR_PLL2SRC_Msk == RCC_PLL1CFGR_PLL1SRC_Msk &&
+                  RCC_PLL2CFGR_PLL2RGE_Msk == RCC_PLL1CFGR_PLL1RGE_Msk &&
+                  RCC_PLL2CFGR_PLL2VCOSEL == RCC_PLL1CFGR_PLL1VCOSEL &&
+                  RCC_PLL2CFGR_PLL2M_Msk == RCC_PLL1CFGR_PLL1M_Msk &&
+                  RCC_PLL2CFGR_PLL2PEN == RCC_PLL1CFGR_PLL1PEN && RCC_PLL2CFGR_PLL2QEN == RCC_PLL1CFGR_PLL1QEN &&
+                  RCC_PLL2CFGR_PLL2REN == RCC_PLL1CFGR_PLL1REN &&
+                  RCC_PLL2DIVR_PLL2N_Msk == RCC_PLL1DIVR_PLL1N_Msk && RCC_PLL2DIVR_PLL2P_Msk == RCC_PLL1DIVR_PLL1P_Msk &&
+                  RCC_PLL2DIVR_PLL2Q_Msk == RCC_PLL1DIVR_PLL1Q_Msk && RCC_PLL2DIVR_PLL2R_Msk == RCC_PLL1DIVR_PLL1R_Msk,
+              "brio Rcc: PLL2's fields sit at PLL1's positions");
+static_assert(pll3_layout_holds, "brio Rcc: PLL3's registers, bits and fields follow PLL1's and PLL2's layout");
 
 /// A request's root resolved: `system` stands for the source's oscillator.
 constexpr PllRoot pll_root_resolved(PllRoot r, PllRoot system) { return r == PllRoot::system ? system : r; }
@@ -1044,7 +1142,6 @@ struct Clock {
                   "brio Clock: a PLL on the HSE needs the HSE's rate as the third argument, a crystal or "
                   "a clock of 4..50 MHz (DS14258 table 42)");
 
-
     /// The rates of the outputs the type runs, 0 for the others.
     static constexpr uint32_t pll1_p_hz = uses_pll ? sys_hz : 0u;
     static constexpr uint32_t pll1_q_hz = outs.pll1_q;
@@ -1089,8 +1186,8 @@ struct Clock {
                   "11.4.5: one VCO, a multiple of every output, reference root / M in 2..16 MHz with a "
                   "128..560 MHz VCO or 1..2 MHz with 150..420 MHz; DIVN 4..512; DIVP, DIVQ, DIVR 1..128)");
 
-    /// PLL1's P ratio as before (Pll1Config), the searched config's view
-    /// where PLL1 also runs Q or R.
+    /// PLL1's P ratio (Pll1Config): the P-only search's, or the searched
+    /// pll1_config's view where PLL1 also runs Q or R.
     static constexpr Pll1Config pll =
         uses_pll ? (pll1_kernel ? Pll1Config{pll1_config.m, pll1_config.n, pll1_config.p, pll1_config.rge,
                                              pll1_config.medium}
@@ -1102,9 +1199,13 @@ struct Clock {
                   "MHz VCO; DIVN 4..512; DIVP even, 2..128)");
     static constexpr uint8_t pll_source =
         src == ClockSource::pll_hse ? uint8_t{3} : (src == ClockSource::pll_csi ? uint8_t{2} : uint8_t{1});
+    /// PLL1's whole configuration as init() writes it, whatever runs it.
+    static constexpr PllConfig pll1_written =
+        pll1_kernel ? pll1_config : PllConfig{pll.m, pll.n, pll.p, 0, 0, pll.rge, pll.medium};
 
-    /// The ready flags of the PLLs this type runs beside the system clock's
-    /// (resume_clock() after a Stop, which clears every PLLxON, reads them).
+    /// The ready flags of the kernel PLLs this type runs (the header comment's
+    /// term: PLL2, PLL3, and PLL1 where it is not the system clock's);
+    /// resume_clock() after a Stop, which clears every PLLxON, reads them.
     static constexpr uint32_t kernel_pll_ready_bits =
         ((pll1_kernel && !uses_pll) ? Rcc::pll_ready_bit(1) : 0u) | (pll2_runs ? Rcc::pll_ready_bit(2) : 0u) |
         (pll3_runs ? Rcc::pll_ready_bit(3) : 0u);
@@ -1136,8 +1237,39 @@ struct Clock {
     /// the answer is read. Main context, first thing in main() and before
     /// any driver's init(clock); it masks interrupts only inside the change
     /// of scale, and every wait is bounded. `cache` leaves the instruction
-    /// cache on (the default) or off.
+    /// cache on (the default) or off. An oscillator the type does not use is
+    /// turned off, one a driver started for itself among them (the CSI of an
+    /// I2C): every driver is set up again after an init().
     static bool init(IcacheMode cache = IcacheMode::on) {
+        if (!bring_up()) {
+            return false;
+        }
+        // 9. what the target does not use, off.
+        if constexpr (!hse_runs) {
+            Rcc::hse_disable();
+        }
+        if constexpr (!csi_runs) {
+            Rcc::csi_enable(false);
+        }
+        // 10. the instruction cache.
+        return cache == IcacheMode::on ? Icache::enable() : Icache::disable();
+    }
+
+    /// Put the same type's tree back after a Stop (stm32h5/sleep.hpp's
+    /// resume_clock() calls it): the header comment's steps 0 to 8, then the
+    /// CSI on again if the program had asked for it with Rcc::csi_enable()
+    /// (the Stop cleared CSION), the instruction cache left as it is (a Stop
+    /// keeps ICACHE_CR) - so a driver that runs on the CSI it started itself,
+    /// or on a PLL output of the type, has its kernel clock again and needs
+    /// no new setup. An HSE the type does not use and the HSI48, both of
+    /// which a Stop turns off, are not this task's: their users bring them
+    /// back (docs/stm32h5/pwr.md). The answer, the context and the waits are
+    /// init()'s.
+    static bool restore() { return bring_up() && Rcc::csi_restore(); }
+
+private:
+    /// The steps init() and restore() share, 0 to 8.
+    static bool bring_up() {
         // 0. the flash slow enough for anything below.
         if (!FlashLatency::set(FlashLatency::max_wait_states)) {
             return false;
@@ -1151,13 +1283,16 @@ struct Clock {
         if (!Rcc::sysclk_wait(SysclkSource::hsi)) {
             return false;
         }
-        // 2. every PLL off, the kernel PLLs this type does not run cleared.
+        // 2. every PLL off, those this type does not run cleared.
         Rcc::pll1_enable(false);
         if (!Rcc::pll1_wait(false)) {
             return false;
         }
         if (!Rcc::kernel_plls_off()) {
             return false;
+        }
+        if constexpr (!pll1_runs) {
+            Rcc::pll_unconfigure(1);
         }
         if constexpr (!pll2_runs) {
             Rcc::pll_unconfigure(2);
@@ -1186,26 +1321,14 @@ struct Clock {
             }
         }
         // 6. the PLLs, each configured while off, then started together.
-        if constexpr (!requests_plls) {
-            if constexpr (uses_pll) {
-                if (!Rcc::pll1_configure(pll, pll_source)) {
-                    return false;
-                }
-                Rcc::pll1_enable(true);
-                if (!Rcc::pll1_wait(true)) {
-                    return false;
-                }
-            }
-        } else {
+        if constexpr (pll1_runs || pll2_runs || pll3_runs) {
             constexpr uint32_t on = (pll1_runs ? Rcc::pll_on_bit(1) : 0u) | (pll2_runs ? Rcc::pll_on_bit(2) : 0u) |
                                     (pll3_runs ? Rcc::pll_on_bit(3) : 0u);
             constexpr uint32_t ready = (pll1_runs ? Rcc::pll_ready_bit(1) : 0u) |
                                        (pll2_runs ? Rcc::pll_ready_bit(2) : 0u) |
                                        (pll3_runs ? Rcc::pll_ready_bit(3) : 0u);
             if constexpr (pll1_runs) {
-                if (!Rcc::pll_configure(1, pll1_kernel ? pll1_config
-                                                       : PllConfig{pll.m, pll.n, pll.p, 0, 0, pll.rge, pll.medium},
-                                        static_cast<uint8_t>(pll1_root))) {
+                if (!Rcc::pll_configure(1, pll1_written, static_cast<uint8_t>(pll1_root))) {
                     return false;
                 }
             }
@@ -1231,18 +1354,7 @@ struct Clock {
             return false;
         }
         // 8. the flash at the target's band.
-        if (!FlashLatency::set(regime.wait_states)) {
-            return false;
-        }
-        // 9. what the target does not use, off.
-        if constexpr (!hse_runs) {
-            Rcc::hse_disable();
-        }
-        if constexpr (!csi_runs) {
-            Rcc::csi_enable(false);
-        }
-        // 10. the instruction cache.
-        return cache == IcacheMode::on ? Icache::enable() : Icache::disable();
+        return FlashLatency::set(regime.wait_states);
     }
 };
 

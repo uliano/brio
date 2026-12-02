@@ -277,14 +277,30 @@ constexpr SysclkLadder sysclk_ladder() {
 /// (11.4.5's note a), where RCC_PLL3CFGR is not declared either (11.8.9).
 #if defined(RCC_CR_PLL3ON)
 inline constexpr bool pll3_present = true;
+/// PLL3's registers, bits and fields at PLL1's places plus the steps PLL2
+/// takes, twice (11.8.1, 11.8.7, 11.8.9, 11.8.10, 11.8.14, 11.8.15): what
+/// stm32h5/clock.hpp's numbered PLL verbs compute, held against the header.
+inline constexpr bool pll3_layout_holds =
+    offsetof(RCC_TypeDef, PLL3CFGR) - offsetof(RCC_TypeDef, PLL1CFGR) == 8u &&
+    offsetof(RCC_TypeDef, PLL3DIVR) - offsetof(RCC_TypeDef, PLL1DIVR) == 16u &&
+    offsetof(RCC_TypeDef, PLL3FRACR) - offsetof(RCC_TypeDef, PLL1FRACR) == 16u &&
+    RCC_CR_PLL3ON == (RCC_CR_PLL1ON << 4) && RCC_CR_PLL3RDY == (RCC_CR_PLL1RDY << 4) &&
+    RCC_PLL3CFGR_PLL3SRC_Msk == RCC_PLL1CFGR_PLL1SRC_Msk && RCC_PLL3CFGR_PLL3RGE_Msk == RCC_PLL1CFGR_PLL1RGE_Msk &&
+    RCC_PLL3CFGR_PLL3VCOSEL == RCC_PLL1CFGR_PLL1VCOSEL && RCC_PLL3CFGR_PLL3M_Msk == RCC_PLL1CFGR_PLL1M_Msk &&
+    RCC_PLL3CFGR_PLL3PEN == RCC_PLL1CFGR_PLL1PEN && RCC_PLL3CFGR_PLL3QEN == RCC_PLL1CFGR_PLL1QEN &&
+    RCC_PLL3CFGR_PLL3REN == RCC_PLL1CFGR_PLL1REN && RCC_PLL3DIVR_PLL3N_Msk == RCC_PLL1DIVR_PLL1N_Msk &&
+    RCC_PLL3DIVR_PLL3P_Msk == RCC_PLL1DIVR_PLL1P_Msk && RCC_PLL3DIVR_PLL3Q_Msk == RCC_PLL1DIVR_PLL1Q_Msk &&
+    RCC_PLL3DIVR_PLL3R_Msk == RCC_PLL1DIVR_PLL1R_Msk;
 #else
 inline constexpr bool pll3_present = false;
+inline constexpr bool pll3_layout_holds = true;   // nothing computes PLL3's addresses there
 #endif
 
 /// Where PLL3 is missing, the kernel-clock fields that name it elsewhere
 /// name PLL2 at the same code: USBSEL's 10 is pll2_q_ck and I2C1SEL..I2C3SEL's
 /// 01 pll2_r_ck on the H543/H553 (11.8.43). Every other field's PLL3 code is
-/// reserved there.
+/// reserved there. The drivers' two aliases exist under this constant alone
+/// (i2c_pll2_r, usb_pll2_q), so on a part with a PLL3 they do not compile.
 inline constexpr bool pll2_stands_for_pll3 = rm0481_class && !pll3_present;
 
 // ---- USART, UART and LPUART (RM0481 56.4; the device header) ---------------------------

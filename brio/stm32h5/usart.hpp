@@ -81,9 +81,10 @@
  *    clock-tag verbs, and refuses at compile time a Q output the type does
  *    not run (a port with no clock). The resource's kernel_clock() verb is
  *    a register accessor: it writes every code the field defines, PLL3's
- *    too on a part without PLL3, where the field calls it reserved (the
- *    H543/H553; the task refuses it there through the Clock type, which
- *    cannot run PLL3);
+ *    too on a part without PLL3 (the H543/H553, where 11.8.40 calls the
+ *    code reserved for USART1, 2, 3, 6 and UART4, 5, 7, 8, and 11.8.42
+ *    says nothing of LPUART1's; the task refuses it there through the
+ *    Clock type, which cannot run PLL3);
  *  - the clock gates: USART1 on APB2, LPUART1 on APB3, UART9 and UART12 on
  *    APB1's high register, the rest on its low one;
  *  - ES0565 2.16.1 (revisions Z, X and W): a glitch on the receive line

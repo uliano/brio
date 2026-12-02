@@ -114,6 +114,9 @@ constexpr SysClock clock{};
 using UsbPllClock = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000, HseMode::crystal,
                           (pll3_present ? PllOutputs{.pll3_q = 48'000'000} : PllOutputs{.pll2_q = 48'000'000})>;
 static_assert(usb_kernel_pll(UsbKernel::pll3_q) == (pll3_present ? PllOutput::pll3_q : PllOutput::pll2_q));
+#if defined(STM32H543xx) || defined(STM32H553xx)
+static_assert(usb_pll2_q<> == UsbKernel::pll3_q);   // elsewhere: neg/usb_pll2_q_absent.cpp
+#endif
 
 void verbs() {
     if (Usb::init<Descriptors>(clock)) {

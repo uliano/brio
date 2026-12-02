@@ -2434,10 +2434,17 @@ bool pll_sck_line(const char* name) {
     const uint32_t err = want_x1000 > w.half_x1000 ? want_x1000 - w.half_x1000 : w.half_x1000 - want_x1000;
     const uint32_t ppm = want_x1000 != 0u ? static_cast<uint32_t>(static_cast<uint64_t>(err) * 1'000'000u / want_x1000) : 0u;
     const uint32_t bound = 100u + static_cast<uint32_t>(1'000'000ULL * w.poll * 1000u / (15ULL * want_x1000));
+    // Hundredths of a cycle, two digits: 400.05 is not 400.5.
+    const auto hundredths = [](uint32_t x1000) {
+        const uint32_t f = (x1000 % 1000u) / 10u;
+        print(serial, x1000 / 1000u, f < 10u ? ".0" : ".", f);
+    };
     print(serial, "  ", name, ": kernel ", ker, " Hz, SCK ", ker / 256u, " Hz; the peer saw ", w.edges, " edges, ",
-          w.intervals, " intervals inside the frames, a mean half period of ", w.half_x1000 / 1000u, ".",
-          (w.half_x1000 % 1000u) / 10u, " of its cycles against ", want_x1000 / 1000u, ".", (want_x1000 % 1000u) / 10u,
-          ": ", ppm, " ppm (bound ", bound, ", its poll ", w.poll, " cycles)", crlf);
+          w.intervals, " intervals inside the frames, a mean half period of ");
+    hundredths(w.half_x1000);
+    print(serial, " of its cycles against ");
+    hundredths(want_x1000);
+    print(serial, ": ", ppm, " ppm (bound ", bound, ", its poll ", w.poll, " cycles)", crlf);
     return w.ok && w.edges == 64u * 16u && ppm <= bound;
 }
 

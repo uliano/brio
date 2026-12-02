@@ -506,6 +506,7 @@ void td_latency() {
             v[i] = latency_x_ns(PwrMode::stop, c.cfg, &hz, c.uncached);   // resume_clock() puts /2 back
         }
         Rcc::stop_wake_on_csi(false);
+        Rcc::csi_enable(false);   // a wake on the CSI sets CSION (11.8.1), and resume_clock() leaves it
         Rcc::hsi_on_in_stop(false);
         const int32_t med = median5(v);
         const int32_t lat = med - sleep_x;

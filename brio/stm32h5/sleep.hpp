@@ -35,10 +35,11 @@
  * look at the answer. `arm()`, `disarm()` and `armed()` are the manager's,
  * called from its handler in main context; the timed site's arm() waits,
  * bounded, for the wake-up timer's write flag inside Rtc::set_wakeup()
- * (one ck_wut, half a millisecond). `disarm()` and `resume_clock()` re-run
- * the clock task after a Stop, which waits for the crystal and PLL1 to
- * start (bounded by Rcc::ready_spins) and masks interrupts for the change
- * of voltage scale (stm32h5/pwr.hpp). `isr()` is the body the program binds
+ * (one ck_wut, half a millisecond). `disarm()` and `resume_clock()` put the
+ * clock task's tree back after a Stop (its restore()), which waits for the
+ * crystal and every PLL the type runs to start (bounded by
+ * Rcc::ready_spins) and masks interrupts for the change of voltage scale
+ * (stm32h5/pwr.hpp). `isr()` is the body the program binds
  * to the RTC's vector and it runs as the wake itself. `resync()` is shared
  * by isr() and disarm(), whichever gets there first, and holds the
  * platform's critical section (interrupts masked) for the counter read and
@@ -99,15 +100,21 @@
  *
  * 5. What comes back from a Stop is not what went in (stm32h5/pwr.hpp,
  *    fact 4): the HSI at the rate HSIDIV gave it (32 MHz under every clock
- *    task but an `hsi` one) or the CSI, PLL1 and the HSE off, the regulator
- *    at VOS3. The site is templated on the clock task and re-runs it, from
- *    the model's own hook: disarm() is the first thing that executes for
- *    the manager after a wake. A program on the `hsi` root pays a scale
- *    and a switch check and nothing else: the HSI and HSIDIV survive.
- *    Until that disarm(), code runs on the wake clock with dividers
- *    computed for the task's rate - the handler that woke the chip among
- *    it - and a wake path that needs the rate at once calls
- *    `resume_clock()` first thing.
+ *    task but an `hsi` one) or the CSI, the three PLLs, the HSE, the CSI
+ *    (unless it is the wake's) and the HSI48 off, the regulator at VOS3. The
+ *    site is templated on the clock task and puts its tree back, from the
+ *    model's own hook: disarm() is the first thing that executes for the
+ *    manager after a wake. A program on the `hsi` root with no kernel PLL
+ *    pays a scale and a switch check, the HSI and HSIDIV surviving, and the
+ *    CSI's start where it had the CSI on. One with a kernel PLL
+ *    (PllOutputs, stm32h5/clock.hpp) pays the whole way back, the crystal's
+ *    start included where the PLL runs from it. Until that disarm(), code
+ *    runs on the wake clock with dividers computed for the task's rate, and
+ *    a peripheral on a PLL output has no kernel clock at all - the handler
+ *    that woke the chip among it - and a wake path that needs either at
+ *    once calls `resume_clock()` first thing. The HSI48 is not the clock
+ *    task's and stays off: the RNG and the USB on it are set up again by
+ *    the program (docs/stm32h5/pwr.md says what each needs).
  *
  * ## The timed site
  *
@@ -207,7 +214,6 @@
 #include "kernel/time_event.hpp"
 #include "stm32h5/clock.hpp"
 #include "stm32h5/device_tables.hpp"
-#include "stm32h5/icache.hpp"
 #include "stm32h5/nvic.hpp"
 #include "stm32h5/platform.hpp"
 #include "stm32h5/pwr.hpp"
@@ -273,25 +279,31 @@ struct Stm32h5SleepSite {
     /**
      * Re-establish the clock the task promised, if a Stop took it away.
      * The test is the silicon's own: RCC_CFGR1.SWS names the system clock
-     * NOW, and RCC_CR's PLL1ON, PLL2ON, PLL3ON and HSEON are cleared by a
+     * now, and RCC_CR's PLL1ON, PLL2ON, PLL3ON and HSEON are cleared by a
      * Stop (11.4.9). When SWS already reads the task's source, the
      * regulator sits at the task's scale and every kernel PLL the task runs
-     * (its PllOutputs) still reads locked, nothing happened (a Sleep, or an
-     * `hsi` task with no kernel PLL, whose clock survives a Stop) and this
-     * is three loads, four with a kernel PLL; otherwise the task's
-     * init() is re-run from the state the Stop left - it parks on the HSI
-     * it already runs on, raises the scale, restarts the crystal and the
-     * PLLs and switches - keeping the instruction cache as it is (a Stop keeps
-     * ICACHE_CR). Main context or the wake's interrupt body; waits for the
-     * oscillators and masks for the scale change (the file header).
-     * Returns true when the clock is the one `C` promises.
+     * still reads locked (the lock flags, not the dividers, which a Stop
+     * keeps), nothing happened (a Sleep, or an `hsi` task with no kernel
+     * PLL, whose clock survives a Stop) and what is left is the CSI, started
+     * again if the program had it on and the Stop cleared CSION: two register
+     * loads (RCC_CFGR1, PWR_VOSSR) and a byte of RAM, a third register with a
+     * kernel PLL or where the byte says so (RCC_CR). Otherwise the task's
+     * restore() runs from the state the Stop left - it parks on the HSI it
+     * already runs on, raises the scale, restarts the crystal and the PLLs
+     * and switches - starts the CSI again if a driver had it on, and leaves
+     * the instruction cache as it was. Under STOPWUCK or STOPKERWUCK the
+     * hardware itself sets CSION at the wake (11.8.1) and the CSI stays on:
+     * a program that wants it off then calls Rcc::csi_enable(false). Main
+     * context or the wake's interrupt body; waits for the oscillators and
+     * masks for the scale change (the file header). Returns true when the
+     * clock is the one `C` promises.
      */
     static bool resume_clock() {
         if (Rcc::sysclk_status() == C::sysclk_source && Pwr::active_scale() == C::regime.scale &&
             C::kernel_plls_running()) {
-            return true;
+            return Rcc::csi_restore();
         }
-        return C::init(Icache::enabled() ? IcacheMode::on : IcacheMode::off);
+        return C::restore();
     }
 
     /**

@@ -66,6 +66,14 @@
 //      packet copied into its free run and published, a packet's run
 //      looked up and consumed), fewest cycles of 64 runs
 //
+//   r  release() and the CRS: the driver's own stopped, one the program
+//      started (against the LSE) left running - by a release() with nothing
+//      to give back, and, on a PLL kernel, by one after a whole bring-up
+//
+//   p  (outside the all-key, the host attached) A STOP WITH THE DEVICE
+//      CONFIGURED: 5 ms, then what the block hears after resume_clock()
+//      alone, what it hears with the HSI48 started again, and the device set
+//      up from nothing
 //   y  (HOST-ASSISTED, outside the all-key) ECHO: for ten seconds every
 //      byte the host sends comes back; the host end judges it byte-exact
 //   w  (host-assisted) THE LINE CODING AND DTR from the host
@@ -118,9 +126,11 @@
 #include "stm32h5/crs.hpp"
 #include "stm32h5/dma.hpp"
 #include "stm32h5/dwt.hpp"
+#include "stm32h5/lptim.hpp"
 #include "stm32h5/nvic.hpp"
 #include "stm32h5/pin.hpp"
 #include "stm32h5/platform.hpp"
+#include "stm32h5/sleep.hpp"
 #include "stm32h5/ticker.hpp"
 #include "stm32h5/usart.hpp"
 #include "stm32h5/usb.hpp"
@@ -1470,6 +1480,147 @@ void ts_suspend() {
                   resumed && Usb::wakeups() != wakeups && Device::configured() && CdcPort::configured());
 }
 
+// =============================================================================
+// r - release() and a CRS the program started
+// =============================================================================
+/// The CRS running against the LSE (stm32h5/crs.hpp), as a program does for
+/// another user of the HSI48: the oscillator started, then the loop.
+bool crs_on_the_lse() {
+    Rcc::hsi48_enable(true);
+    return Rcc::hsi48_wait_ready() &&
+           Crs::start({.sync = CrsSync::lse,
+                       .reload = crs_reload_for(board::lse_hz),
+                       .felim = crs_felim_for(crs_reload_for(board::lse_hz) + 1u, hsi48_trim_step_ppm)});
+}
+
+void tr_release() {
+    if (!wait_until<Ruler>([] { return Rcc::lse_ready(); }, 3'000'000)) {
+        bench.verdict("the LSE runs (the CRS's reference here)", false);
+        return;
+    }
+    detach();
+    Usb::release();
+    const uint32_t sel_released = Rcc::kernel_clock(4, usb_select_pos, 2);
+    const bool crs_after_ours = Crs::running();
+    // The program's own CRS, then a release() with nothing to give back.
+    const bool mine = crs_on_the_lse();
+    Usb::release();
+    const bool kept_over_a_second = mine && Crs::running();
+    print(serial, "  after release(): USBSEL ", sel_released, ", the CRS ", crs_after_ours ? "running" : "stopped",
+          "; a CRS started on the LSE by the program, release() called again: ",
+          kept_over_a_second ? "still running" : "STOPPED", crlf);
+    bench.verdict("release() leaves USBSEL at no clock and the CRS the driver started stopped, and called again it "
+                  "leaves alone a CRS the program started since",
+                  sel_released == 0u && !crs_after_ours && kept_over_a_second);
+    if constexpr (usb_kernel != UsbKernel::hsi48) {
+        // The CRS is the program's, the USB on a PLL: up, then released.
+        const bool up = Usb::init<Descriptors, usb_kernel>(clock);
+        const bool beside = Crs::running();
+        Usb::release();
+        const CrsStatus s0 = Crs::status();
+        Crs::clear();
+        spin_us<Ruler>(1'000);
+        const CrsStatus s = Crs::status();
+        print(serial, "  the USB brought up on a PLL beside it ", up ? "ok" : "FAILED", ", the CRS ",
+              beside ? "running" : "STOPPED", "; after its release() ", Crs::running() ? "running" : "STOPPED",
+              ", SYNC seen before ", s0.sync_ok || s0.sync_warn, " and after ", s.sync_ok || s.sync_warn, crlf);
+        bench.verdict("the USB on a PLL brought up and released leaves the program's CRS running, its SYNCs coming",
+                      up && beside && Crs::running() && (s.sync_ok || s.sync_warn));
+    }
+    Crs::stop();
+    Rcc::hsi48_enable(false);
+    const uint32_t took = bring_up(configure_budget_us);
+    bench.verdict("the port is configured again", took != 0u && CdcPort::configured());
+}
+
+// =============================================================================
+// p - a Stop with the device configured
+// =============================================================================
+void tp_stop() {
+    if (!require_configured()) {
+        return;
+    }
+    using Site = Stm32h5SleepSite<SysClock>;
+    using Wake = Lptim<2>;
+    const uint32_t resets0 = Device::resets();
+    const uint32_t setups0 = Device::setups();
+    const uint32_t errors0 = Usb::errors();
+    const uint32_t wake0 = Usb::wakeups();
+    bool stopped = false;
+    bool restored = false;
+    bool crs_kept = false;
+    uint32_t cr_woke = 0;
+    uint8_t tries = 0;
+    // A 5 ms Stop at SVOS3, ended by LPTIM2 on the LSE; a USB event pending
+    // at the WFI lets it fall through, so it is tried again until STOPF says
+    // the chip stopped.
+    Ticker::pause();
+    while (!stopped && tries < 20u) {
+        ++tries;
+        Wake::init();
+        Wake::kernel_clock(LptimClock::lse);
+        const bool armed = lptim_bring_up<Wake>({.prescaler = LptimPrescaler::div1}, LptimFlag::arrm, 164u) &&
+                           Wake::wake_line(true) && Wake::start_continuous();
+        (void)console_drain<Ruler, Serial>();
+        Nvic::clear_pending(Wake::irq());
+        Nvic::enable(Wake::irq());
+        SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+        Pwr::clear_mode_flags();
+        __disable_irq();
+        (void)Pwr::arm(PwrMode::stop, StopConfig{});
+        __DSB();
+        __WFI();
+        cr_woke = RCC->CR;
+        (void)Pwr::arm(PwrMode::sleep);
+        restored = Site::resume_clock();
+        __enable_irq();
+        stopped = armed && Pwr::stop_flag();
+        Nvic::disable(Wake::irq());
+        Wake::release();
+    }
+    crs_kept = Crs::running();
+    const bool hsi48_off = !Rcc::hsi48_ready();
+    const bool still = Device::configured();
+    // FNR stands through the Stop and takes the host's number at the next
+    // SOF: two milliseconds put the window after that jump.
+    spin_us<Ruler>(2'000);
+    const uint16_t f0 = Usb::frame();
+    spin_us<Ruler>(20'000);
+    const uint16_t frames_off = static_cast<uint16_t>((Usb::frame() - f0) & 0x7FFu);
+    if constexpr (usb_kernel == UsbKernel::hsi48) {
+        Rcc::hsi48_enable(true);
+        (void)Rcc::hsi48_wait_ready();
+    }
+    spin_us<Ruler>(2'000);
+    const uint16_t f1 = Usb::frame();
+    spin_us<Ruler>(20'000);
+    const uint16_t frames_on = static_cast<uint16_t>((Usb::frame() - f1) & 0x7FFu);
+    Ticker::resume();
+    Ticker::advance(5u);
+    print(serial, "  a 5 ms Stop (", tries, " tries): RCC_CR at the wake ", hex(cr_woke), ", resume_clock() ",
+          restored, "; the HSI48 ", hsi48_off ? "off" : "on", ", the CRS ", crs_kept ? "running" : "stopped",
+          ", the device ", still ? "still configured" : "no longer configured", "; frames in 20 ms ", frames_off,
+          usb_kernel == UsbKernel::hsi48 ? ", and with the HSI48 started again " : ", and in the next ones ", frames_on,
+          crlf);
+    print(serial, "  since: resets ", Device::resets() - resets0, ", setups ", Device::setups() - setups0, ", wake-ups ",
+          Usb::wakeups() - wake0, ", bus errors ", Usb::errors() - errors0, ", state ", state_name(Device::state()),
+          ", suspended ", Usb::suspended(), crlf);
+    bench.verdict("the chip stopped and resume_clock() put the tree back", stopped && restored);
+    if constexpr (usb_kernel == UsbKernel::hsi48) {
+        bench.verdict("the Stop left the HSI48 off and the block deaf (no frame counted) until the HSI48 is started "
+                      "again; the CRS's own bits are kept",
+                      hsi48_off && frames_off == 0u && crs_kept && frames_on >= 19u && frames_on <= 21u);
+    } else {
+        bench.verdict("on a PLL output the block hears the frames again with resume_clock() alone",
+                      frames_off >= 19u && frames_off <= 21u && frames_on >= 19u && frames_on <= 21u);
+    }
+    const uint32_t took = bring_up(configure_budget_us);
+    print(serial, "  stop(), release(), init() and start(): configured in ", took, " us", crlf);
+    bench.verdict("the way back that always works: the device taken off the bus, the block set up again, the host "
+                  "configures it",
+                  took != 0u && CdcPort::configured());
+}
+
 void banner() {
     print(serial, crlf,
           "test_stm32h5_usb - the STM32H5 USB device under the CDC ACM stack; the port on the host is the other "
@@ -1483,6 +1634,7 @@ void banner() {
 // ---- target glue ------------------------------------------------------------
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
+extern "C" void LPTIM2_IRQHandler() { (void)brio::Lptim<2>::isr(); }
 extern "C" void USB_DRD_FS_IRQHandler() {
     const uint32_t t0 = brio::CycleCounter::now();
     while (brio::CycleCounter::now() - t0 < vector_spin) {
@@ -1506,6 +1658,7 @@ int main() {
     const bool serial_ok = Serial::init(clock, 115200);
     const bool tick_ok = brio::Ticker::init(clock);
     build_serial_string();
+    (void)brio::Rcc::lse_enable(brio::LseDrive::medium_high);   // letters r and p wait for it
     brio::enable_interrupts();
 
     // The port is brought up at boot so the host has something to open
@@ -1524,6 +1677,8 @@ int main() {
     bench.letter('f', "suspend before the host notices the device", tf_suspend);
     bench.letter('g', "the stall bits and the data toggle", tg_stall);
     bench.letter('h', "the cost of the block's accesses", th_cost);
+    bench.letter('r', "release() and a CRS the program started", tr_release);
+    bench.letter('p', "a Stop with the device configured (the host attached, outside the all-key)", tp_stop, false);
     bench.letter('y', "echo for 10 s (host-assisted)", ty_echo, false);
     bench.letter('w', "the line coding and DTR from the host (host-assisted)", tw_line, false);
     bench.letter('v', "throughput both ways (host-assisted)", tv_throughput, false);

@@ -170,9 +170,11 @@ void tb_rate() {
             got = Rng::fill_blocking(std::span<uint32_t>(words, 4096));
         }
         const uint32_t cycles = CycleCounter::now() - t0;
-        const uint32_t per_four = cycles / 1024u;
+        // The first set stands in the buffer at t0 (wait_ready()), so the
+        // span holds 1023 periods of the generator, 4092 words, not 1024.
+        const uint32_t per_four = cycles / 1023u;
         const uint32_t figure = rng_cycles_per_four(c, SysClock::hz, rng_hsi48_hz);
-        const uint32_t kwps = static_cast<uint32_t>((4096ULL * SysClock::hz / cycles) / 1000u);
+        const uint32_t kwps = static_cast<uint32_t>((4092ULL * SysClock::hz / cycles) / 1000u);
         print(serial, "  ", config_name(c), ": ", got, " words in ", cycles, " cycles, ", per_four,
               " per four (36.5: ", figure, "), ", kwps, " kwords/s", crlf);
         // The bound: the generator's period is the chapter's figure; for

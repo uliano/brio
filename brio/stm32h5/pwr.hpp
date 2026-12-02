@@ -97,11 +97,12 @@
  * 4. What comes back from a Stop is not what went in (10.8.5, 11.4.9):
  *    the system clock is the HSI at the rate HSIDIV gave it before the
  *    Stop, or the CSI when RCC_CFGR1.STOPWUCK is set; PLL1..3, the HSE and
- *    the HSI48 are off (their ON bits read 0); the regulator is at VOS3.
- *    The RCC's other registers keep their contents. A program at 250 MHz
- *    therefore resumes at 32 MHz with a SysTick reload and a USART
- *    divisor meant for eight times that, which stm32h5/sleep.hpp's sites
- *    answer by re-running the clock task.
+ *    the HSI48 are off (their ON bits read 0), and so is the CSI, which
+ *    11.4.9 does not list (CSION reads 0 on both bench chips); the regulator
+ *    is at VOS3. The RCC's other registers keep their contents. A
+ *    program at 250 MHz therefore resumes at 32 MHz with a SysTick
+ *    reload and a USART divisor meant for eight times that, which
+ *    stm32h5/sleep.hpp's sites answer by re-running the clock task.
  *
  * 5. A Stop is entered only if nothing is pending (10.8.3; table 111's
  *    note: every EXTI pending bit and "the peripheral flags generating

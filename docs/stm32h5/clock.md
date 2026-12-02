@@ -6,8 +6,10 @@ The clock task (a task, in brio, is a driver layer with state of its own
 that a program names; this one is the type that states the rates) brings
 the chip from whatever state it is in to the rates the program names, in
 the order the manual requires: the flash's wait states raised, the system
-parked on the internal oscillator, every PLL stopped, the regulator's
-voltage scale, the roots, the PLLs, the switch, the wait states lowered,
+parked on the HSI (the 64 MHz internal oscillator), every PLL stopped, the
+regulator's voltage scale, the roots (a root is the oscillator that feeds
+the system clock or a PLL: the HSI, the CSI - the 4 MHz internal one - or
+the HSE, the crystal's), the PLLs, the switch, the wait states lowered,
 the instruction cache. It is the one place the rates are stated: every
 driver takes the clock as an argument and derives its divisors from
 `Clock::hz`, or from the rate of the PLL output it runs on
@@ -36,11 +38,25 @@ sequence and answers whether it took.
 A **kernel clock** is the clock a peripheral's own logic runs on (the
 rate an SPI's SCK or a USART's baud divides), chosen by a multiplexer in
 the RCC and distinct from the bus clock its registers are read on. The
-three PLLs have nine outputs - PLL1's P, Q and R, PLL2's and PLL3's P, Q
-and R - and every output but PLL1's P (the system clock) is a kernel
-clock some peripheral may select. A program that wants one names its rate
-in the type's fifth argument, `PllOutputs`, and the driver that selects it
-is checked against that rate when the program is compiled:
+three PLLs have nine outputs: PLL1's P is the system clock, and the other
+eight are kernel clocks some peripheral may select, with one exception -
+PLL1's R, which nothing but the H543/H553's Ethernet takes. A **kernel
+PLL**, on this page, is a PLL the type runs for the peripherals and not
+for the system clock: PLL2 and PLL3 where the type asks for one of their
+outputs, and PLL1 where the type asks for its Q or R and takes the system
+clock from somewhere else.
+
+Most programs need none of this. The SPIs and the I2Cs run on the HSI by
+default, the USARTs and the timers on the bus clock, the USB on the HSI48.
+A PLL output is worth asking for when a peripheral wants the crystal's
+accuracy with the bus clock too fast for it (the USB without the CRS, an
+I2C whose rate must not move with the temperature), when the HSI cannot
+divide to the rate (an SCK above 32 MHz, an ADC at its 75 MHz ceiling), or
+when a peripheral's rate must stay put while the system runs from the HSI.
+A program that wants one names its rate in the type's fifth argument,
+`PllOutputs`, and the driver that selects it is checked against that rate
+when the program is compiled. Here PLL3's, because PLL1 cannot make 48 MHz
+beside a 250 MHz system clock:
 
 ```cpp
 // The board's line, and PLL3's Q output at 48 MHz from the same crystal
@@ -49,30 +65,38 @@ using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, 8'000'000,
                              brio::HseMode::crystal, brio::PllOutputs{.pll3_q = 48'000'000}>;
 ```
 
-What decides correctness even there. `init()` runs before any driver's
-own initialization: a driver's divisor is computed from the rate the
-clock type claims, not read from the hardware, so a driver initialized
-while the chip still runs at its 32 MHz reset rate is wrong by the ratio
-of the two rates, and nothing refuses it. The answer is read: `false`
-means a root did not report ready or a readback did not agree, the tree
-is left where it stopped, and the program is not at the rate its type
-says. The arguments must say what the board has: the HSE's rate and
-whether it is a crystal are board facts the compiler cannot check, while
-a rate outside the HSE's window, a PLL ratio with no exact solution, a
-rate above the 250 MHz ceiling, a PLL output outside its window at the
-system clock's voltage scale, a PLL3 output on a part without PLL3 and
-any rate but the reset state's on a part whose manual was not read are
-compile errors. A PLL output is a kernel clock only where the type asks
-for it: a driver task that selects one the type does not run is refused
-(a compile error where the choice is a template argument, a false
-`init()` where it is a run-time argument, the I2C's and the ADC's); the
-resources' plain `kernel_clock()` verbs (an LPTIM's, a USART's) are
-register accessors that check nothing, and the LPTIM's checked form is
-`kernel_clock<code>(clock)`. And every PLL
-stops in a Stop, so a peripheral on a PLL output cannot wake the chip
-from one. Every bus runs at the core's rate under this task, and the
-instruction cache is on after `init()` unless the program passes
-`brio::IcacheMode::off`.
+What decides correctness even there:
+
+- **`init()` runs before any driver's own initialization.** A driver's
+  divisor is computed from the rate the clock type claims, not read from
+  the hardware, so a driver initialized while the chip still runs at its
+  32 MHz reset rate is wrong by the ratio of the two rates, and nothing
+  refuses it. A second `init()` later, of this type or another, asks for
+  every driver to be set up again; it also turns off an oscillator the type
+  does not use, the CSI an I2C had started for itself among them.
+- **Its answer is read.** `false` means a root did not report ready or a
+  readback did not agree: the tree is left where it stopped, and the
+  program is not at the rate its type says.
+- **The arguments say what the board has.** The HSE's rate and whether it
+  is a crystal are board facts the compiler cannot check. Compile errors
+  are: a rate outside the HSE's window, a PLL ratio with no exact solution,
+  a rate above the 250 MHz ceiling, a PLL output outside its window at the
+  system clock's voltage scale, a PLL3 output on a part without PLL3, and
+  any rate but the reset state's on a part whose manual was not read.
+- **A PLL output exists only where the type asks for it.** A driver that
+  selects one the type does not run is refused: a compile error where the
+  choice is a template argument, a false `init()` where it is a run-time
+  argument (the I2C's and the ADC's). The plain `kernel_clock()` verbs of
+  the LPTIM, the USART and the RNG are register accessors and check
+  nothing: the peripheral then has no kernel clock, does nothing, and a
+  bounded wait on it runs to its bound. The LPTIM's checked form is
+  `kernel_clock<code>(clock)`, the RNG's `init<RngClock::pll1_q>(clock)`.
+- **A Stop turns every PLL off.** A peripheral on a PLL output cannot wake
+  the chip from a Stop, and has no kernel clock after one until the tree is
+  put back ("A Stop", below).
+- Every bus runs at the core's rate under this task, and the instruction
+  cache is on after `init()` unless the program passes
+  `brio::IcacheMode::off`.
 
 ## Documents of record
 
@@ -107,8 +131,10 @@ manual was not read (`neg/clock_*.cpp`). The reference suites are
 `test_stm32h5_platform`, letters e (the tree as the registers hold it),
 f (every root's rate against the LSE crystal), i (the cache) and m (the
 cost of a change of voltage scale), and `test_stm32h5_pll`, letters a to
-h (the kernel PLLs: their registers, each output's rate through a
-peripheral, their roots, a Stop, the cost).
+i (the PLLs' outputs: their registers, each output's rate but PLL1's R's
+through a peripheral, their roots, a Stop and the way back, the cost, the
+first milliseconds). A suite is a test program driven over the console, a
+letter one of its tests ([README.md](README.md), "Build").
 
 ## What the silicon does
 
@@ -138,16 +164,16 @@ for every rate at every scale; the HSI on and SYSCLK switched to it,
 because PLL1 cannot be stopped while it is SYSCLK and HSIDIV is ignored
 while the HSI feeds a running PLL; every PLL off, PLL2 and PLL3 too,
 whatever the type asks for (a PLL's root is written only while all three
-are off), and a kernel PLL the type does not run left unconfigured;
-HSIDIV; the voltage scale; the roots the type uses, the HSE or the CSI;
-each PLL the type runs configured while off, then all started together;
-the prescalers at 1 and the switch, SWS read back; the latency lowered to
-the target's band; the unused roots off; the instruction cache. Every
-change parks the system on the HSI first, at 64 MHz at most and with the
-wait states at their maximum, a state both scales and every latency
-allow: so the scale may move either way there, and the one order the
-rest needs is the rising rate's - the roots, the PLLs and the switch
-after the scale, the wait states lowered last.
+are off), and the configuration of each PLL the type does not run
+cleared; HSIDIV; the voltage scale; the roots the type uses, the HSE or
+the CSI; each PLL the type runs configured while off, then all started
+together; the prescalers at 1 and the switch, SWS read back; the latency
+lowered to the target's band; the unused oscillators off; the instruction
+cache. Parked on the HSI, at 64 MHz at most and with the wait states at
+their maximum, the system is in a state both voltage scales and every
+latency allow, so the scale may move either way there. The rest follows
+the order a rising rate needs: the scale, then the roots, the PLLs and the
+switch, and the wait states lowered last.
 
 **Two voltage scales of four.** The regulator has four Run scales, VOS3
 (reset, up to 100 MHz), VOS2 (150 MHz), VOS1 (200 MHz) and VOS0 (250
@@ -173,55 +199,69 @@ programming delay, follows the latency in the same table (00 for 0 and
 The prefetch is on wherever there is a wait state, the one condition
 7.3.4 sets on it.
 
-**PLL1's ratio** is searched at compile time: the reference (the root
-over M, 1..63) in 2..16 MHz for the wide VCO (128..560 MHz), tried
-first with the smallest M, or, only where the wide range has no ratio,
-in 1..2 MHz for the medium VCO (150..420 MHz, an output of 210 MHz at
-most at VOS0 and 88 MHz at VOS3, table 49 - the search checks the
-ceiling of the scale the rate will run at); DIVN 4..512; DIVP even, 2..128 (the
-register's "odd values" are even divisions); PLL1RGE from the
-reference. 250 MHz from 8 MHz is M = 2, N = 125, P = 2 - a 4 MHz
-reference, a 500 MHz VCO; from the HSI at 32 MHz, M = 8 and the same N.
-Integer mode only. Where the type asks nothing of PLL1 but its P output,
-Q and R are disabled, their dividers at the reset value.
+**The three PLLs are one design** (11.4.5): the same windows, the same
+register layout (RCC_PLLxCFGR for the root, M, the ranges and the three
+output enables; RCC_PLLxDIVR for N and the three dividers), each with a
+root of its own - the HSI after its divider (so 32 MHz under every type but
+an `hsi` one, and 64, 32, 16 or 8 MHz under that), the CSI or the HSE. Four
+rules of the register description shape the code:
 
-**The kernel PLLs.** PLL1, PLL2 and PLL3 are one design three times
-(11.4.5): the same windows, the same register layout (RCC_PLLxCFGR for the
-root, M, the ranges and the three output enables; RCC_PLLxDIVR for N and
-the three dividers), each with a root of its own - the HSI after its
-divider, the CSI or the HSE. Four rules of the register description shape
-the code. A PLL's M, ranges, N and dividers take a write only while that
-PLL is off and unlocked; a PLL's root (PLLxSRC) takes one only while
-**all three** are off (11.8.7 to 11.8.9), so `init()` stops every PLL
-before it configures any, and a PLL2 or PLL3 an earlier type started and
-this one does not want is stopped too, its configuration cleared (M = 0,
-no root, the manual's "to save power"); PLL1, when the type does not run
-it, is stopped and its configuration left as it was. PLL1's P output divides by even factors
-only; every other output by 1 to 128. Every output, P, Q or R, lies in 1
-to 250 MHz at VOS0 and 1 to 100 MHz at VOS3 on the wide VCO, 1.17 to 210
-and 1.17 to 88 MHz on the medium one (DS14258 tables 48 and 49). And
-every PLL stops in a Stop or a Standby (11.4.5, 11.4.9: PLL1ON, PLL2ON
-and PLL3ON read 0 at the wake). PLL3 does not exist on the H543/H553
-(11.4.5's note a), whose kernel fields name a PLL2 output at PLL3's code
-where they have one (USBSEL's PLL2 Q, I2C1SEL..I2C3SEL's and
-I3C1SEL/I3C2SEL's PLL2 R).
+- A PLL's M, ranges, N and dividers take a write only while that PLL is off
+  and unlocked.
+- A PLL's root (PLLxSRC) takes one only while **all three** are off (11.8.7
+  to 11.8.9). So `init()` stops every PLL before it configures any.
+- A PLL nobody uses is to have M = 0, no root and its R divider at 0, "to
+  save power". `init()` clears each PLL the type does not run, PLL1 as well
+  as PLL2 and PLL3 and whatever an earlier type left there, and writes 0 in
+  the R divider of a PLL that runs without its R.
+- PLL1's P output divides by even factors only (the register's "odd values"
+  are even divisions, 11.8.10); every other output by 1 to 128.
 
-A program names the outputs it wants as rates (`PllOutputs`), and the
-task searches each PLL's ratio when the program is compiled: one VCO that
-is a multiple of every output the PLL runs, reached from the PLL's root
-by an integer M and N - the same search as PLL1's above, over two or
-three outputs instead of one, the lowest such VCO for the largest
-reference. The program never names a divider. Where no ratio serves the
-outputs together the type does not compile, with the rule in the
-message: 250 MHz of system clock and 48 MHz on PLL1's Q share no VCO in
-128..560 MHz (their least common multiple is 6 GHz), so the USB's 48 MHz
-is PLL3's, or PLL1's beside a system clock of 240 MHz (a 480 MHz VCO,
-P / 2, Q / 10). A PLL's root is the system clock's by default and may be
-named: PLL3 on the crystal while the system runs on the HSI keeps the HSE
-on for PLL3 alone (`hse_runs`), and PLL2 on the CSI keeps the CSI on
-(`csi_runs`). Integer mode only: the fractional mode reaches rates no
-integer ratio makes, and no driver of this stratum wants one (SAI, the
-audio block that does, is not here).
+Every output lies in 1 to 250 MHz at VOS0 and 1 to 100 MHz at VOS3 on the
+wide VCO, 1.17 to 210 and 1.17 to 88 MHz on the medium one (DS14258 tables
+48 and 49; the figures are the STM32H562's and H563's, and the type
+enforces them on every RM0481 class - "Not covered yet"). PLL3 does not
+exist on the H543/H553 (11.4.5's note a), whose kernel fields name a PLL2
+output at PLL3's code where they have one (USBSEL's PLL2 Q,
+I2C1SEL..I2C3SEL's and I3C1SEL/I3C2SEL's PLL2 R).
+
+**The ratios are searched, never written.** A program names rates, and the
+task finds each PLL's M, N and dividers when the program is compiled: one
+VCO that is a multiple of every output the PLL runs, reached from its root
+by integers. For PLL1 under a `pll_*` source the system clock is one of
+those outputs.
+
+- The reference (the root over M, 1..63) is in 2..16 MHz for the wide VCO
+  (128..560 MHz), which is tried first, the smallest M first; DIVN 4..512.
+- For that M the lowest VCO that serves every output is taken; if none does,
+  the next M is tried.
+- Only where the wide range has no ratio, the medium VCO is tried (a
+  reference of 1..2 MHz, 150..420 MHz), its lower output ceilings checked at
+  the scale the system clock runs at.
+- Integer mode only, an exact ratio or a compile error with the rule in its
+  message.
+
+250 MHz from 8 MHz is M = 2, N = 125, P = 2: a 4 MHz reference, a 500 MHz
+VCO; from the HSI at 32 MHz, M = 8 and the same N. 250 MHz of system clock
+and 48 MHz on PLL1's Q share no VCO in 128..560 MHz (their least common
+multiple is 6 GHz), so the USB's 48 MHz is PLL3's, or PLL1's beside a
+system clock of 240 MHz (a 480 MHz VCO, P / 2, Q / 10). From an 8 MHz
+crystal 48 MHz alone is a 144 MHz VCO.
+
+11.4.5 recommends the smaller VCO range "to reduce the power consumption",
+and the search does not follow it. The medium VCO takes a reference of
+1..2 MHz alone and its outputs stop at 210 MHz, and the data sheet gives it
+little advantage at one frequency: typically 325 uA in all (VDD and VCORE)
+at 150 MHz and 725 at 420 (table 49), against the wide VCO's 325 at 128 and
+960 at 560 (table 48). What both tables show the current follow is the
+VCO's frequency, and the lowest VCO of the chosen reference is what the
+search takes.
+
+**Each PLL's root** is the system clock's by default and may be named,
+with one exception: PLL1's may not while PLL1 runs the system clock, whose
+source names it already. PLL3 on the crystal while the system runs on the
+HSI keeps the HSE on for PLL3 alone (`hse_runs`), and PLL2 on the CSI keeps
+the CSI on (`csi_runs`).
 
 **Where the outputs go.** RCC_CCIPR1 to RCC_CCIPR5 (11.8.40 to 11.8.44),
 the fields that name a PLL output, read against the register description
@@ -231,26 +271,33 @@ drivers' pages say how a program selects it:
 
 | field | PLL codes | driver here | kernel ceiling (DS14258 table 21, VOS0 / VOS3) |
 |---|---|---|---|
-| USART1SEL..USART10SEL, USART11SEL, UART12SEL, LPUART1SEL (CCIPR1..3) | 001 PLL2 Q, 010 PLL3 Q (reserved on the H543/H553) | `Uart`, `LpUart` ([usart.md](usart.md)) | 250 / 100 MHz |
+| USART1SEL..USART10SEL, USART11SEL, UART12SEL, LPUART1SEL (CCIPR1..3) | 001 PLL2 Q, 010 PLL3 Q (11.8.40 calls it reserved on the H543/H553 for USART1, 2, 3, 6 and UART4, 5, 7, 8 and says nothing for the others; it cannot run there, the part having no PLL3) | `Uart`, `LpUart` ([usart.md](usart.md)) | 250 / 100 MHz |
 | LPTIM1SEL..LPTIM6SEL (CCIPR2) | 001 PLL2 P, 010 PLL3 R (LPTIM1, LPTIM2: reserved on the H543/H553) | `Lptim<n>` ([lptim.md](lptim.md)); PLL2 P refused (ES0565 2.11.5) | 250 / 100 MHz |
 | SPI1SEL..SPI3SEL (CCIPR3) | 000 PLL1 Q (the reset value), 001 PLL2 P, 010 PLL3 P (reserved on the H543/H553) | `SpiHost`, `SpiClient` ([spi.md](spi.md)) | 125 / 50 MHz |
 | SPI4SEL..SPI6SEL (CCIPR3) | 001 PLL2 Q, 010 PLL3 Q (SPI4: reserved on the H543/H553) | `SpiHost`, `SpiClient` | 125 / 50 MHz |
 | I2C1SEL..I2C4SEL (CCIPR4) | 01 PLL3 R (I2C1..I2C3: PLL2 R on the H543/H553, which have no I2C4) | `I2cHost`, `I2cClient` ([i2c.md](i2c.md)) | 250 / 100 MHz |
 | USBSEL (CCIPR4) | 01 PLL1 Q, 10 PLL3 Q (PLL2 Q on the H543/H553) | `Usb` ([usb.md](usb.md)) | 50 MHz at every scale |
 | ADCDACSEL (CCIPR5) | 010 PLL2 R | `AdcCommon`, `Adc<n>` ([adc.md](adc.md)); the DAC refuses it (ES0565 2.2.31, [dac.md](dac.md)) | 125 / 50 MHz (the converter's clock, 75 MHz by table 95) |
-| RNGSEL (CCIPR5) | 01 PLL1 Q | `Rng` ([rng.md](rng.md)) | 50 MHz (48 MHz or less by RM0481 36.6.2 and table 360's note 3) |
+| RNGSEL (CCIPR5) | 01 PLL1 Q | `Rng` ([rng.md](rng.md)) | 50 MHz; the driver takes 48 MHz or less (table 360's note 3, its CLKDIV 0), and 48 MHz alone is the rate 36.6.2 validates |
+
+The H543/H553 have no SPI5, SPI6 and LPTIM3 to LPTIM6, and their fields are
+absent there.
 
 The fields with no driver here keep their PLL codes unoffered: OCTOSPI1SEL
 (PLL1 Q, PLL2 R), SDMMC1SEL/SDMMC2SEL (PLL1 Q, PLL2 R), I3C1SEL/I3C2SEL
-(PLL3 R, PLL2 R on the H543/H553), SAI1SEL/SAI2SEL (PLL1 Q, PLL2 P, PLL3 P), FDCANSEL (PLL1 Q,
-PLL2 Q), PLAY1SEL (PLL2 P), and on the H543/H553 alone ETHCLKSEL and
-ETHPTPCLKSEL (PLL1 Q, PLL1 R, PLL2 P). PLL1's R output feeds nothing
-but the last: the task runs it on request and no driver of this stratum
-selects it. Every ceiling in the table is at or above the PLL's own
-window at the scale (the Clock type's check) except the SPI's 125 MHz,
-the USB's 50 MHz (its 48 exactly) and the RNG's 48 MHz, which their
-drivers check at compile time, and the ADC's, which its clock
-configuration's check covers ([adc.md](adc.md)).
+(PLL3 R, PLL2 R on the H543/H553), SAI1SEL/SAI2SEL (PLL1 Q, PLL2 P,
+PLL3 P), FDCANSEL (PLL1 Q, PLL2 Q), PLAY1SEL (PLL2 P), and on the
+H543/H553 alone ETHCLKSEL (PLL1 Q) and ETHPTPCLKSEL (PLL1 R, PLL1 Q,
+PLL2 P). ETHPTPCLKSEL is the one field that takes PLL1's R: on every other
+part the task runs that output on request and nothing can select it, which
+is accepted and buys nothing.
+
+Who checks the ceilings: the Clock type holds every output to the PLL's
+own window at the scale, which is at or below most ceilings of the table.
+Four are lower than that window. The SPI's 125 MHz (50 at VOS3), the USB's
+(exactly 48 MHz) and the RNG's 48 MHz are checked by their drivers at
+compile time; the ADC's is checked by its clock configuration
+([adc.md](adc.md)).
 
 **The instruction cache is part of the offer**, and it carries a
 requirement of its own. The 8-Kbyte, two-way cache sits on the code bus
@@ -276,13 +323,13 @@ The silicon's offer, each item used or declined:
 
 | feature | | why |
 |---|---|---|
-| the HSI with its divider (8, 16, 32, 64 MHz) | used | the `hsi` root, and PLL1's at 32 MHz |
-| the CSI | used | the `csi` and `pll_csi` roots |
+| the HSI with its divider (8, 16, 32, 64 MHz) | used | the `hsi` source, and the root of any PLL: at 32 MHz, or at the `hsi` source's own rate beside one |
+| the CSI | used | the `csi` and `pll_csi` sources, and the root of any PLL |
 | the HSE, crystal and both bypass kinds | used | `HseMode`; the boards' 8 MHz crystal |
 | PLL1, integer mode, P output | used | the `pll_*` roots |
 | PLL1's Q and R outputs, PLL2 and PLL3 (P, Q, R), integer mode | used | `PllOutputs`: the kernel clocks of the SPI, I2C, USART/LPUART, LPTIM, ADC, RNG and USB drivers (the table above); each PLL on the system's root or one named |
-| the PLLs' fractional mode | declined | an integer ratio reaches every rate a driver of this stratum takes; the fractional mode is the audio block's (SAI), which is not here |
-| the medium VCO range | used where the wide range has no ratio | the search tries the wide range first; table 49's lower output ceilings judged |
+| the PLLs' fractional mode | not built | a gap with its reason, below ("Not covered yet") |
+| the medium VCO range | used where the wide range has no ratio | the search tries the wide range first (why, above); table 49's lower output ceilings judged |
 | the HSI48 and the CRS | used by the drivers that need them | `Rcc::hsi48_enable()`, started by the RNG and the USB device and stopped by neither's `release()` (a program that wants it off calls `Rcc::hsi48_enable(false)` with both released); the CRS trims it to the USB host's frames ([crs.md](crs.md), [usb.md](usb.md)); not the clock task's, since no SYSCLK root is the HSI48 |
 | the AHB and APB prescalers | declined (kept at 1) | every bus is rated for 250 MHz; a divided bus would only slow a peripheral |
 | the TIMPRE timer-clock doubling | declined (left at its reset value, 0) | with TIMPRE clear and every APB prescaler at 1 the timers' kernel clock is HCLK (RCC_CFGR1, 11.8.5); a timer clock above the bus clock is a timer driver's question, not the system clock's |
@@ -294,10 +341,10 @@ The silicon's offer, each item used or declined:
 | the cache's address remapping | declined | it serves external memories (OCTOSPI, FMC), out of this stratum |
 | the clock security system on the HSE | declined | its NMI and its fall back to the HSI are a fault policy no program here has yet; born with its first user |
 | MCO1/MCO2 | declined | an output for a scope; the suite measures against the LSE instead |
-| the LSE | used by the suite's ruler | `Rcc::lse_enable(LseDrive)`, never the lowest drive (ES0565 2.2.17); the RTC's clock is the RTC chapter's |
-| SysTick's external clock (HCLK/8, LSI, LSE) | used by the suite's ruler only | `LseRuler`; the kernel's SysTick counts HCLK |
+| the LSE | used by `LseRuler` (the core clock counted against it, a suite's instrument) | `Rcc::lse_enable(LseDrive)`, never the lowest drive (ES0565 2.2.17); the RTC's clock is the RTC chapter's |
+| SysTick's external clock (HCLK/8, LSI, LSE) | used by `LseRuler` only | the instrument borrows SysTick; the kernel's SysTick counts HCLK |
 | the DCACHE | declined | it caches the external memory interfaces alone (FMC, OCTOSPI) |
-| the clocks of a Stop: STOPWUCK, STOPKERWUCK, HSIKERON, CSIKERON (11.4.9, tables 119 and 120) | offered | `Rcc::stop_wake_on_csi()`, `stop_kernel_wake_on_csi()`, `hsi_on_in_stop()`, `csi_on_in_stop()`; a Stop clears PLL1ON and HSEON and wakes on the HSI at VOS3, and the sleep sites put the board clock back by re-running `init()` from that state, 0.4 ms on the boards; the wake latencies on each are [pwr.md](pwr.md)'s |
+| the clocks of a Stop: STOPWUCK, STOPKERWUCK, HSIKERON, CSIKERON (11.4.9, tables 119 and 120) | offered | `Rcc::stop_wake_on_csi()`, `stop_kernel_wake_on_csi()`, `hsi_on_in_stop()`, `csi_on_in_stop()`; what a Stop turns off and what comes back is [pwr.md](pwr.md)'s table |
 
 Errata, each with what the code does about it: 2.2.3 (the HSE does not
 oscillate with a crystal, revision A only: `init()` answers false at the
@@ -317,16 +364,20 @@ letter is run with the boards' key untouched).
   - `hz`, `hclk_hz`, `pclk1_hz`, `pclk2_hz`, `pclk3_hz` (all `hz`),
   `is_static`, `source`, `uses_hse`, `uses_csi`, `uses_pll`, `hsidiv`,
   `root_hz`, `pll` (PLL1's searched ratio), `pll_source`, `regime` (scale
-  and wait states), `sysclk_source`, `init(IcacheMode = on)`; for the
-  kernel PLLs `plls`, `pll1_p_hz` .. `pll3_r_hz` (each output's rate, 0
+  and wait states), `sysclk_source`, `init(IcacheMode = on)`, `restore()`
+  (the same tree put back after a Stop: what `init()` does, with the
+  instruction cache left alone and the CSI a program had started brought
+  back instead of turned off); for the
+  PLLs' outputs `plls`, `pll1_p_hz` .. `pll3_r_hz` (each output's rate, 0
   where the type does not run it), `pll1_config`, `pll2_config`,
   `pll3_config` (the searched configurations; `pll1_config` only where
   PLL1 also runs Q or R, its P-only ratio being `pll`), `pll1_root` ..
   `pll3_root`, `pll_root(i)`, `pll1_runs` .. `pll3_runs`,
   `requests_plls`, `hse_runs` and `csi_runs` (the oscillators the task
   keeps on), `hse_clock_hz`, `kernel_pll_ready_bits` and
-  `kernel_plls_running()` (every kernel PLL locked now: one load of
-  RCC_CR). `ClockSource::hsi | csi | hse | pll_hsi | pll_csi | pll_hse`,
+  `kernel_plls_running()` (every kernel PLL of the type - PLL1 only where
+  it is not the system clock's - locked now: one load of RCC_CR).
+  `ClockSource::hsi | csi | hse | pll_hsi | pll_csi | pll_hse`,
   `HseMode::crystal | bypass | bypass_digital`.
 - `PllOutputs{pll1_q, pll1_r, pll2_p, pll2_q, pll2_r, pll3_p, pll3_q,
   pll3_r, pll1_root, pll2_root, pll3_root}` - the rates in Hz (0: not
@@ -343,12 +394,16 @@ letter is run with the boards' key untouched).
 - `pll1_config_for(in_hz, out_hz)` and `Pll1Config{m, n, p, rge,
   medium}`; `regime_for(hz)` and `RateRegime{known, scale,
   wait_states}`; `hsidiv_code_for(hz)`; the window constants.
-- `Rcc` (a monostate: an all-static type with no instances) - the HSI (`hsi_enable`, `hsi_ready`,
-  `hsi_divider(code)`, `hsi_divider_code`, `hsi_hz`), the CSI, the HSE
+- `Rcc` (a monostate: an all-static type with no instances) - the HSI
+  (`hsi_enable`, `hsi_ready`, `hsi_divider(code)`, `hsi_divider_code`,
+  `hsi_hz`), the HSE
   (`hse_enable(HseMode)`, `hse_disable`, `hse_ready`, `hse_bypassed`),
-  PLL1 (`pll1_configure`, refused while it runs; `pll1_config`,
-  `pll1_source`, `pll1_enable`, `pll1_wait`), the three PLLs by number
-  (`pll_configure(i, PllConfig, src)`, refused while PLL i runs;
+  the CSI (`csi_enable`, the request remembered across a Stop,
+  `csi_ready`, `csi_restore`), PLL1 (`pll1_configure`, refused while it
+  runs; `pll1_config`, `pll1_source`, `pll1_enable`, `pll1_wait`), the
+  three PLLs by number, every verb refusing one the part has not got
+  (`pll_exists(i)`; `pll_configure(i, PllConfig, src)`, refused while PLL
+  i runs;
   `pll_unconfigure(i)`, `pll_config(i)`, `pll_source(i)`,
   `pll_enable(i, on)`, `pll_ready(i)`, `pll_wait(i, ready)`,
   `pll_on_bit(i)`, `pll_ready_bit(i)`, `plls_start(bits)`,
@@ -383,7 +438,7 @@ using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, 8'000'000>
 ```
 
 ```cpp
-// No crystal: PLL1 from the HSI (the HSI's tolerance, about 1.6 %).
+// No crystal: PLL1 from the HSI (its tolerance is the table below's).
 using SysClock = brio::Clock<brio::ClockSource::pll_hsi, 200'000'000>;
 ```
 
@@ -392,13 +447,30 @@ using SysClock = brio::Clock<brio::ClockSource::pll_hsi, 200'000'000>;
 using SysClock = brio::Clock<brio::ClockSource::hsi, 64'000'000>;
 ```
 
-then, in `main()`:
+then the tag at file scope (every driver's `init()` takes it) and, first
+thing in `main()`, the two lines after it:
 
 ```cpp
 constexpr SysClock clock;
-if (!SysClock::init()) { for (;;) {} }                          // the cache on
-// if (!SysClock::init(brio::IcacheMode::off)) { for (;;) {} }  // the cache left off
+
+void clock_up() {
+    if (!SysClock::init()) { for (;;) {} }                          // the cache on
+    // if (!SysClock::init(brio::IcacheMode::off)) { for (;;) {} }  // the cache left off
+}
 ```
+
+**What the internal oscillators promise** (DS14258 tables 45 and 46; every
+other page quotes these figures):
+
+| | at 30 C, 3.3 V | drift with temperature | drift with VDD, 1.71 to 3.6 V | together |
+|---|---|---|---|---|
+| the HSI | 63.7 to 64.3 MHz, 0.47 % | -1..+1 % over -20..105 C; -2..+1 % over -40..130 C | -0.12..+0.03 % | within 1.6 % over -20..105 C; -2.6..+1.5 % over -40..130 C |
+| the CSI | 3.96 to 4.04 MHz, 1 % | -3.7..+4.5 % over 0..85 C; -11..+7.5 % over -40..130 C | -0.06..+0.06 % | within 5.6 % over 0..85 C; -12.1..+8.6 % over -40..130 C |
+
+Either is good for a bus that brings its own clock and for most timeouts;
+a USART wants the crystal, or the HSI over the narrower range and at a
+moderate rate; neither is good enough for the USB (0.25 %), which trims
+the HSI48 or takes a PLL on the crystal.
 
 A second `Clock` type's `init()` later moves the chip to that rate from
 whatever state it is in, but nothing rebases the drivers set up for the
@@ -407,7 +479,9 @@ first one; that is a dynamic clock's job ("Not covered yet").
 **A kernel clock from a PLL.** The output's rate goes in the type, and
 the driver names the output; the driver's divisors follow from the rate.
 A complete program: an SPI host on PLL2's P output at 80 MHz beside the
-system clock, its SCK at 80 MHz / 16 = 5 MHz:
+system clock. A request divides it (`.clock = brio::SpiClock::div16` is
+5 MHz on SCK), and `init()`'s ceiling is what keeps a request that asks for
+more off wires that cannot carry it ([spi.md](spi.md)):
 
 ```cpp
 #include "stm32h5/clock.hpp"
@@ -427,17 +501,17 @@ int main() {
     if (!SysClock::init()) {     // PLL2 started and locked here, before any driver
         for (;;) {}
     }
-    if (!Bus::init(clock)) {
+    if (!Bus::init(clock, 5'000'000)) {   // SCK at 5 MHz at most
         for (;;) {}
     }
     for (;;) {}                  // Bus::sck_hz(brio::SpiClock::div16) is 5'000'000
 }
 ```
 
-**The USB's 48 MHz from the crystal.** An excerpt: the type, and the
-USB's init naming the output (the rest is [usb.md](usb.md)'s program).
-PLL1 cannot make 48 MHz beside 250 MHz of system clock (no common VCO),
-so PLL3 does; on that path the CRS is not started:
+**The USB's 48 MHz from the crystal.** An excerpt: the type, which takes
+`board::Clock`'s place in [usb.md](usb.md)'s program, and the one call that
+names the output. PLL1 cannot make 48 MHz beside 250 MHz of system clock
+(no common VCO), so PLL3 does; on that path the CRS is not started:
 
 ```cpp
 using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, 8'000'000,
@@ -447,32 +521,52 @@ using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, 8'000'000,
 ```
 
 **A PLL on a root of its own.** An excerpt: the system clock on the HSI at
-64 MHz, PLL3 on the crystal for a timer counting PLL3's R output; the HSE
-stays on for PLL3 alone, and a timer on it needs no other root:
+64 MHz, PLL3 on the crystal for a timer counting PLL3's R output. The HSE
+stays on for PLL3 alone. Under this type the SPI's default kernel, the HSI
+at 64 MHz at VOS3, is above its 50 MHz ceiling and does not compile; a PLL
+output is the way there ([spi.md](spi.md)).
 
 ```cpp
 using SysClock = brio::Clock<brio::ClockSource::hsi, 64'000'000, 8'000'000, brio::HseMode::crystal,
                              brio::PllOutputs{.pll3_r = 30'000'000, .pll3_root = brio::PllRoot::hse}>;
-// LPTIM1 on PLL3's R, checked against the type; the rate it counts at.
-//     const uint32_t ker = brio::Lptim<1>::kernel_clock<brio::LptimClock::pll3_r>(clock);
+constexpr SysClock clock;
+
+// After SysClock::init(): LPTIM1 on PLL3's R, checked against the type; the
+// rate it counts at, 30 MHz.
+uint32_t lptim1_on_pll3() {
+    brio::Lptim<1>::init();
+    return brio::Lptim<1>::kernel_clock<brio::LptimClock::pll3_r>(clock);
+}
 ```
 
-A program that sleeps through a Stop gets its PLLs back from the sleep
-site: `resume_clock()` re-runs `init()` when SYSCLK, the scale or any
-kernel PLL the type runs is not as the type states ([pwr.md](pwr.md)).
+**A Stop.** A Stop turns off every PLL, the HSE, the HSI48 and - measured,
+though 11.4.9 does not list it - the CSI. Until the tree is put back a
+peripheral on a PLL output has no kernel clock at all, the wake's own
+handler included. The sleep site's `resume_clock()` puts it back
+(`disarm()` calls it, and a wake handler may call it first): it runs the
+type's `restore()` when SYSCLK or the voltage scale is not the type's, or
+when a kernel PLL the type runs does not read locked - the lock flags, not
+the dividers, which a Stop keeps. After it, a peripheral that was set up on
+a PLL output before the Stop works on with no new `init()` of its own: its
+registers and its selector field survive, and only its clock was missing.
+Measured with no new `init()` (`test_stm32h5_pll` letter g): USART3 on
+PLL2's Q, SPI1 on PLL3's P, LPTIM1 on PLL3's R, the RNG on PLL1's Q and an
+I2C on the CSI it had started. The HSI48 does not come back by itself; what
+its users do is [pwr.md](pwr.md)'s table, with the time the way back takes.
+Not run: a transfer in flight at the Stop (a frame on the wire when the
+clocks stop), the ADC on PLL2's R.
 
 ## Bench findings
 
-`test_stm32h5_platform` letters e, f, i and m (a suite is a test program
-driven over the console, each of its tests named by a letter,
-[README.md](README.md), "Build"), on both boards (the
+`test_stm32h5_platform` letters e, f, i and m, on both boards (the
 STM32H562RGT6 and the STM32H562VGT6, revision X), the whole suite run
 fifteen times on each board, every run green:
 
 - **250 MHz, as the registers hold it** (letter e): RCC_CR 0x0303002B
   (the HSI, the HSE and PLL1 on and ready), RCC_CFGR1 0x1B (SW and SWS
   PLL1), RCC_PLL1CFGR 0x0001020B (PLL1PEN, M 2, RGE 10, the HSE),
-  RCC_PLL1DIVR 0x0101027C (N 125, P 2, Q and R at their reset /2),
+  RCC_PLL1DIVR 0x0001027C (N 125, P 2, Q at its reset /2 and R at 0, both
+  disabled),
   FLASH_ACR 0x125 (5 wait states, WRHIGHFREQ 10, the prefetch on),
   PWR_VOSCR 0x30 and PWR_VOSSR 0xE008 (VOS0 requested, applied and
   settled), ICACHE_CR 0x5 (on, two ways); read over SWD on both boards
@@ -496,8 +590,9 @@ fifteen times on each board, every run green:
 
   The bounds are derived in the suite: the crystal roots by two
   commodity crystals' 50 ppm each plus the count's two polled ends, the
-  HSI and the CSI by DS14258 tables 45 and 46 (1.6 % and 5.6 % over
-  temperature and supply). On each board the three crystal roots agree
+  HSI and the CSI by the sums of "What the internal oscillators promise"
+  (1.6 % over -20..105 C, 5.6 % over 0..85 C). On each board the three
+  crystal roots agree
   within about 6 ppm (the STM32H562VGT6's undivided crystal spreads
   +60..+66, the rest within 2 ppm): the HSE and the LSE crystals differ
   by about 65 ppm, which of the two is off no instrument here can say.
@@ -536,62 +631,112 @@ fifteen times on each board, every run green:
   HardFault) before the MPU region existed, and reads the ID, the flash
   size and the package code since, on both boards.
 
-- **The kernel PLLs** (`test_stm32h5_pll`, the whole suite ten times on
-  each board, every run green; nothing to wire). The suite's type runs
+- **The PLLs' outputs** (`test_stm32h5_pll`, the whole suite, 48 verdicts,
+  twenty times on each board, every run green; nothing to wire). The suite's
+  type runs
   SYSCLK at 250 MHz from PLL1's P and every other output at once from the
   8 MHz crystal - PLL1's Q at 25 and R at 100 MHz, PLL2's P, Q and R at
   80, 60 and 48 MHz, PLL3's at 120, 40 and 30 MHz - and the search wrote
   PLL1 M 2, N 125 (P / 2, Q / 20, R / 5), PLL2 and PLL3 M 1, N 30, a
   240 MHz VCO (P / 3, Q / 4, R / 5 and P / 2, Q / 6, R / 8), read back
-  register by register (letter a). Each output's rate, measured through
-  a peripheral that takes it as its kernel clock:
+  register by register (letter a). Each output's rate but PLL1's R's,
+  measured through a peripheral that takes it as its kernel clock, by the
+  board's LSE crystal in the first four rows:
 
-  | output | how | STM32H562RGT6 | STM32H562VGT6 | bound |
-  |---|---|---|---|---|
-  | PLL3 R, 30 MHz | LPTIM1 / 128 counted across 8192 LSE periods (letter b) | +55..+72 ppm, the system clock +65..+66 | +55..+72 ppm, the system clock +64 | 134 ppm; the two within 40 ppm of each other: 6..11 apart |
-  | PLL3 R on the HSE, the system on the HSI at 64 MHz | the same | +72 ppm | +55..+72 ppm | 134 ppm |
-  | PLL3 R on the CSI | the same | +1301..+2188 ppm | +3008..+3707 ppm | 5.6 % |
-  | PLL3 R on the HSI at 32 MHz | the same | +3008..+3264 ppm | +106..+328 ppm | 1.6 % |
-  | PLL2 Q 60 MHz, PLL3 Q 40 MHz | USART3 at 1 Mbaud (BRR 60, 40) on its own pad, 1024 bytes timed between two receive interrupts (letter c) | 2560000 cycles -20..+21 | -23..+8 | 2500 cycles a byte; 300 in the 1024 bytes |
-  | PLL1 Q 25, PLL2 P 80, PLL3 P 120, PLL2 Q 60, PLL3 Q 40 MHz | SPI1 and SPI6 polled at kernel / 16, 1024 frames from the difference of two runs (letter d) | 1024 x 128 kernel periods -13..+9 cycles | -14..+9 | 64 cycles |
-  | PLL2 R 48 MHz | ADC1's conversion of 653 cycles, the synchronous road's 60 cycles of software taken off (letter e) | 47.93..47.94 MHz | 47.94 MHz | 1 % |
-  | PLL1 Q 25 MHz | the RNG's set of four words, 36.5's 2560 core cycles (letter f) | 2560 | 2560 | -1..+32 |
+  | output, and the instrument | STM32H562RGT6 | STM32H562VGT6 | the bound and its terms |
+  |---|---|---|---|
+  | PLL3 R, 30 MHz: LPTIM1 / 128 counted across 8192 LSE periods (letter b), in ppm of 30 MHz | +55..+72 | +55..+72 | 134: two crystals' 50 each and a count, 17 ppm, at each end |
+  | the same, less the system clock's reading by the same LSE | 6..11 | 8..9 | 40: the counts' resolution and the LSE's wander between two windows |
+  | PLL3 R on the HSE, the system on the HSI at 64 MHz, in ppm | +72 | +55..+72 | 134 |
+  | PLL3 R on the CSI, in ppm | +2222..+3502 | +3537..+4714 | 56034 (5.6 %, and the counts) |
+  | PLL3 R on the HSI at 32 MHz, in ppm | +2905..+3605 | +174..+755 | 16034 (1.6 %, and the counts) |
+  | PLL2 Q 60 MHz and PLL3 Q 40 MHz: USART3 at 1 Mbaud on its own pad, 1024 bytes between two receive interrupts, 2560000 core cycles (letter c), the difference in cycles | -34..+28 | -31..+29 | 606..684: twice the longest turn of the polling loop, read in the run |
+  | PLL1 Q 25, PLL2 P 80, PLL3 P 120, PLL2 Q 60, PLL3 Q 40 MHz: SPI1 and SPI6 polled at kernel / 16, 1024 frames from the difference of two runs, 1024 x 128 kernel periods (letter d), the difference in cycles | -13..+9 | -13..+9 | 47..61: two kernel periods of synchronization and two polling turns |
+  | PLL2 R 48 MHz: ADC1's conversion of 653 ADC cycles, the synchronous road's software taken off, 3401 core cycles (letter e) | 3405 | 3405..3406 | -21..+33: table 95's trigger latency on each road and a polling turn |
+  | PLL1 Q 25 MHz: the RNG's set of four words, 36.5's 2560 core cycles (letter f) | 2560 | 2560 | -1..+32: the truncation and a polling turn |
 
-  The LSE is the one independent ruler; the core's cycle counter, PLL1's
-  P from the same crystal, times the others, so those rows check the
-  ratios the search wrote and the first row checks the crystal behind
-  them all (a reading every 512 Hz: one count of LPTIM1). The roots are
-  independent: PLL3 on the HSE while the system runs on the HSI keeps
-  the HSE on and reads the crystal's +55..+72 ppm, and PLL3 on the CSI or
-  on the HSI reads that oscillator's own offset, of the order of the
-  platform letter f figures above (the HSI moves between sessions: the
-  same suite read the HSI itself at +2804..+3335 ppm on the
-  STM32H562RGT6), under a system clock that stays on the crystal.
-- **The output is not at its rate at the ready flag.** Counted over the
-  first 31 ms after `init()` returns, PLL3's R output read from -302 to
-  +106 ppm against +55..+72 settled in the twenty runs of the suite (a count
-  is 136 ppm in that window; one of five runs before them on the same
-  image, not logged, read -439): up to about two counts of 128 kernel
-  periods missing, some 9 us of the 30 MHz output. RM0481 11.4.5 promises the output within 2 % at
-  PLLxRDY and nothing after; the judged window of letter b starts after
-  this one. A peripheral started at once on a PLL output therefore runs
-  slow by a few hundredths of a percent over its first milliseconds - inside a
-  UART's tolerance and an SPI's, not inside a frequency measurement's.
-- **A Stop and the way back** (letter g, ten times on each board): RCC_CR
-  0x3F03002B before (the HSI, the HSE and the three PLLs on and locked),
-  0x0000002B at the wake (the HSI alone, SYSCLK on it), and 0x3F03002B
-  again after `Stm32h5SleepSite::resume_clock()`, every PLL's
-  configuration the type's and PLL3's R on the crystal's rate.
+  The LSE is the one independent ruler. The core's cycle counter, PLL1's P
+  from the same crystal, times the last four rows, so they check the ratios
+  the search wrote, and the first row checks the crystal behind them all.
+  The ADC's four or five cycles over 3401 are the kernel road's trigger latency,
+  1.5 to 2.5 ADC clocks (table 95) against the synchronous road's 2.25 at
+  most. The roots are independent: PLL3 on the HSE while the system runs on
+  the HSI reads the crystal's rate, and PLL3 on the CSI or on the HSI reads
+  that oscillator's own offset, which moves between sessions, under a
+  system clock that stays on the crystal.
+- **The first milliseconds** (letter i, twenty runs on each board, eight
+  starts of each kind a run): the output was seen at its rate from its ready
+  flag, and the counts missing from a window opened at once are the
+  counter's. Three windows of 31 ms, LPTIM1 at PLL3's R / 128, in ppm of
+  30 MHz (a count is 136, the crystal reads +55..+72): opened straight after
+  an `init()` and the counter's start -439..+106; opened straight after the
+  counter alone was stopped and started, no `init()` between, the same
+  -439..+106; opened a millisecond after the counter's start, whatever came
+  before, -29..+106, one count either way. The missing counts are LPTIM1's
+  own start (two counter clocks after ENABLE, 48.4.13, and the kernel clocks
+  after CNTSTRT, 48.4.7) and the phase it falls in.
+
+  The output itself is counted with no start of the counter in the view:
+  LPTIM1 on PLL3's R undivided (33 ns a count), already running, capturing
+  every edge of the LSE in hardware, while PLL3 is stopped and started again;
+  the counter stands while its clock does. On a running crystal with SYSCLK
+  the HSE itself (no PLL1), and on an HSE off for 50 ms and just ready with
+  SYSCLK the HSI:
+
+  | | STM32H562RGT6 | STM32H562VGT6 |
+  |---|---|---|
+  | PLL3ON to the ready flag, HSE running / just started | 50.9..52.4 / 44.3..46.7 us | 55.9..58.6 / 49.5..52.0 us |
+  | the counts at the first LSE edge 0 to 35 us after the flag, less the time since it by the polled cycle counter at 64 MHz, just-started crystal | -0.13..+0.27 us | -0.09..+0.30 us |
+  | the lag on the settled rate at edges 0, 1, 2, 4, 8, 16, 32 and 128 (30 us to 4 ms), both starts | -0.21..+0.17 us | -0.16..+0.15 us |
+  | each of the first 33 periods of 30.5 us against the settled one, both starts | within 2730 ppm | within 3823 ppm |
+
+  A period's count is 915.5 and known to one at each end, 1092 ppm a count,
+  so the last row's farthest readings are 2.5 and 3.5 counts, the LSE's own
+  edge jitter in them, and the lag has at edge 128 the spread it has at edge
+  0: no row shows a settling. What that supports: from the first LSE edge
+  after the flag on, at most 35 us, the output is within 0.2 us of the
+  crystal's count at any time, which is 0.2 % over 100 us and 0.02 % over a
+  millisecond, and every 30.5 us of it within 0.4 % at the instrument's
+  reach. From the flag to
+  that edge it is known to 0.3 us in up to 35, about 1 %; 11.4.5 promises
+  2 %. A USART, an SPI or a USB device started at once on it is inside
+  those figures, and the USB's tightest window cannot arrive that soon
+  anyway: a host debounces the pull-up for 100 ms (USB 2.0 7.1.7.3, not on
+  the desk), and the bench's had the device configured 0.3 s after it at the
+  soonest. What stays
+  unknown is the rate inside the first 30 us at better than 1 % and the
+  other roots (the same PLL on the CSI or the HSI).
+- **A Stop and the way back** (letter g, twenty times on each board):
+  RCC_CR 0x3F03002B before (the HSI, the HSE and the three PLLs on and
+  locked), 0x0000002B at the wake (the HSI alone, SYSCLK on it), and
+  0x3F03002B again after `Stm32h5SleepSite::resume_clock()`, every PLL's
+  configuration the type's and PLL3's R on the crystal's rate. Then the
+  users of a kernel clock, set up once and used again with no new `init()`:
+  USART3 at 1 Mbaud on PLL2's Q (its 1024 bytes back exact, 2559982 to
+  2560020 cycles after the Stop), SPI1 polled on PLL3's P (1088 frames in
+  290640 to 290650 cycles after it, 290640 before), LPTIM1 on PLL3's R
+  counting on, I2C2 on the CSI it had started (its probe of a vacant address
+  answered by the NACK), the RNG on PLL1's Q making words. CSION, not in
+  11.4.9's list of what a Stop clears, is clear at every wake of every run,
+  with CSIKERON set or not; `resume_clock()` brings it back, under an `hsi`
+  type with nothing else to put back too, and under STOPKERWUCK the wake
+  itself sets it. The
+  RNG on the HSI48 gives eight words after the Stop and no more, then a
+  latched clock error; the HSI48 started again and the flag cleared, it
+  makes words, and `Rng::init()` alone does too. An I2C on the CSI also runs
+  with CSION clear in Run mode (its kernel-clock request), a fact of this
+  silicon no program should lean on.
 - **The cost** (letter h): `Clock::init()` to the suite's type from the
-  board's plain 250 MHz takes 59 to 68 us - the three PLLs configured,
-  started with one store and locked together - and back to the plain
-  type 51 to 59 us (PLL1 alone relocked), sixteen of each read on the
-  LSE. Each PLL's lock from PLLxON to PLLxRDY, ten times from the HSI at
-  64 MHz with the HSE on: PLL1 (a 4 MHz reference, a 500 MHz VCO) 42.7
-  to 44.6 us; PLL2 (8 MHz, 240 MHz) 48.3 to 50.3 us; PLL3 (8 MHz,
-  240 MHz) 44.6 to 52.1 us; PLL2 on the medium VCO (1 MHz, 192 MHz)
-  30.7 to 36.8 us - against DS14258's tLOCK of 100 us (table 48, wide)
-  and 80 us (table 49, medium).
+  board's 250 MHz takes 61 to 68 us, and back 57 to 61 us (PLL1 alone
+  relocked), sixteen calls of each timed as one span on the LSE. That is the
+  time from a tree whose crystal is running and whose scale is already VOS0:
+  after a reset or a Stop it is the crystal's start that counts, up to
+  1.3 ms ([pwr.md](pwr.md), "The clock a Stop gives back"). Each PLL's lock
+  from PLLxON to PLLxRDY, ten times from the HSI at 64 MHz with the HSE on:
+  PLL1 (a 4 MHz reference, a 500 MHz VCO) 42.8 to 44.5 us; PLL2 (8 MHz,
+  240 MHz) 47.8 to 50.3 us; PLL3 (8 MHz, 240 MHz) 44.0 to 51.9 us; PLL2 on
+  the medium VCO (1 MHz, 192 MHz) 34.8 to 37.0 us - against DS14258's tLOCK
+  of 100 us (table 48, wide) and 80 us (table 49, medium).
 
 ## Not covered yet
 
@@ -602,9 +747,17 @@ Driver gaps:
   switches rates with `Clock::init()` alone, re-initializing nothing
   but what it measures. Born with the first program that changes rate
   while it runs.
-- **The PLLs' fractional mode**: declined - every rate a driver of this
-  stratum takes is an integer ratio's; the audio block (SAI) that wants a
-  fractional one is not here.
+- **The PLLs' fractional mode**: not built, and some boards would want it.
+  The one rate a driver here demands exactly, the USB's 48 MHz, has an
+  integer ratio from every crystal of a whole number of megahertz
+  (`test/family_stm32h5/clock.cpp` walks 4 to 50) and none from a UART
+  crystal - 7.3728, 11.0592, 14.7456, 22.1184 MHz - from which the
+  fractional mode would come within parts per million. Born with a board
+  that carries such a crystal, or with an audio peripheral (SAI).
+- **A search for the least current**: the ratios are not chosen for power
+  (the VCO range is the wide one first, whatever its current; "The ratios
+  are searched", above). Born with a meter on the desk and a program that
+  counts microamperes.
 - **A kernel PLL's output that changes while it runs** (a dynamic clock
   for the kernel clocks): a PLL's dividers take a write only while it is
   off, so a new rate is a new `init()` with its users set up again; born
@@ -632,10 +785,23 @@ Implemented but not bench-verified:
   MCO2SEL), and the one field that takes it is the H543/H553's Ethernet
   PTP clock: a board with one of those parts and that block would
   measure it.
-- **The kernel PLLs on the H523/H533 and the H543/H553**: compiled for
-  every header (PLL3's absence on the H543/H553 and the PLL2 outputs its
-  fields name instead included), run on the H562 alone; their errata
-  sheets (ES0621 for the H523/H533) are not on the desk.
+- **The PLLs' outputs on every RM0481 part but the H562** (the H523/H533,
+  H543/H553, H563 and H573): compiled for every header (PLL3's absence on
+  the H543/H553 and the PLL2 outputs its fields name instead included), run
+  on the STM32H562 alone. The errata sheets of the H523/H533 (ES0621) and of
+  the H543/H553 are not on the desk, and neither are their data sheets nor
+  the H573's: the PLL windows (tables 48 and 49) and the kernel ceilings
+  (table 21) the type and the drivers enforce there are DS14258's, the
+  H562's and H563's. The board and the part's own data sheet would settle
+  both.
+- **The first 30 us of a PLL's output at better than 1 %**: letter i counts
+  from the first LSE edge after the ready flag ("The first milliseconds",
+  above); a capture of the output on a pad by another board's timer would
+  see closer.
+- **A transfer in flight at a Stop** (a USART frame, an SPI run or an I2C
+  tenure on the wire when the clocks stop) and the ADC on PLL2's R across
+  one: letter g's users are idle at the Stop; a letter with the peer board
+  would measure the first, letter e across a Stop the second.
 - **The `hsi` root at 16 MHz**: letter f runs 64, 32 and 8 MHz; a fourth
   row would measure it.
 - **The direct-mapped cache** (`Icache::two_way(false)`): letter i

@@ -289,10 +289,12 @@ is true for the HSI, the CSI and the LSE (RM0481 11.4.9), false for the
 PLL outputs, which stop in Stop, and nothing
 reads it while no instance states a wake line. `DmaRequest`,
 `DmaPriority` and `NoEngine` are the GPDMA's vocabulary
-(`stm32h5/dma_engine.hpp`) and its empty slot: no engine exists, the
-claim refuses any other, `dma_rx_request` and `dma_tx_request` return
-0xFF and are never read, and `rx_dma_priority` and `tx_dma_priority`
-state the GPDMA's high level and its low level with a high weight.
+(`stm32h5/dma_engine.hpp`) and its empty slot; the engines a port names
+are `stm32h5/dma.hpp`'s, `dma_rx_request` and `dma_tx_request` return each
+instance's request from RM0481 table 142 (0xFF where the part class has
+none), `engine_claimed` claims the engine's channel for one owner, and
+`rx_dma_priority` and `tx_dma_priority` state the GPDMA's high level and
+its low level with a high weight.
 `Options` is `StUartOptions<Stm32h5Usart>`. `fifo_depth` is 8 and
 `copy_crossover` 8, measured on the M33
 ([../stm32h5/usart.md](../stm32h5/usart.md), "Bench findings").
@@ -721,13 +723,15 @@ implemented):
 
 Implemented, not bench-verified:
 
-- **Every verb on the STM32H5's silicon but USART1's asynchronous
-  transport**: the factoring was judged by the STM32G0's images and the
-  host suite, and the STM32H5 has run USART1's task alone; the rows of
-  table 625 on the other instances (the prescaler's above all, which
-  the table does not state), the kernel clocks other than the bus clock
-  and the personalities would be measured by a serial suite on a pair
-  of instances, as the STM32G0's does there.
+- **Every verb on the STM32H5's silicon but the asynchronous transport of
+  USART1 and USART3**: the factoring was judged by the STM32G0's images and
+  the host suite, and the STM32H5 has run USART1's task, USART3's on its
+  half-duplex wire (on the bus clock with the GPDMA, and at 1 Mbaud on
+  PLL2's and PLL3's Q outputs) and nothing else; the rows of table 625 on
+  the other instances (the prescaler's above all, which the table does not
+  state), the HSI's, the CSI's and the LSE's kernel clocks and the
+  personalities would be measured by a serial suite on a pair of instances,
+  as the STM32G0's does there.
 - **A kernel clock that follows the core through a divisor other than
   1** (`core_divisor`): taken by the host suite alone; no family has one
   yet.

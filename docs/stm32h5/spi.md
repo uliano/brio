@@ -74,7 +74,9 @@ What decides correctness even there:
 
 - **The kernel clock.** The rate a request names divides the instance's
   kernel clock, not the core's: the HSI at 32 MHz by default, so `/8` is 4
-  MHz and `SpiClock::bypass` 32 MHz. SPI1..3 reach the HSI through
+  MHz and `SpiClock::bypass` 32 MHz. (Out of reset SPI1..3 select PLL1's Q
+  output, which does not run unless the `Clock` type asks for it; `init()`
+  selects the HSI.) SPI1..3 reach the HSI through
   `per_ck`, a clock selector in the RCC that other peripherals share,
   which `init()` finds at its reset selection or refuses (false); SPI4..6
   may name the CSI, the HSE or their bus clock instead, and every
@@ -82,7 +84,8 @@ What decides correctness even there:
   PLL3's Q on SPI4..6), each checked at compile time against the clock
   task (the program's `Clock` type, which sets the system's clocks and
   runs a PLL output only where it names its rate: [clock.md](clock.md))
-  and DS14258 table 21's 125 MHz ("The kernel clock").
+  and DS14258 table 21's ceiling, 125 MHz at VOS0 and 50 MHz at VOS3 ("The
+  kernel clock").
 - **The pads**, named with the AF DS14258's tables give the signal there:
   on the STM32H562 and H563 the driver checks each against those tables and
   a wrong one does not compile; on other parts the number is the program's
@@ -445,8 +448,9 @@ and `pll3_p` on SPI1..3, `pll2_q` and `pll3_q` on SPI4..6 (11.8.42; no
 PLL3 on the H543/H553) - run only where the program's `Clock` type names
 their rate (`PllOutputs`, [clock.md](clock.md)), and the host's rates
 divide that rate exactly: SPI1 on PLL2's P at 80 MHz makes 5 MHz at `/16`.
-A PLL output above table 21's ceiling at the scale, 125 MHz at VOS0, does
-not compile though the PLL itself could make it (up to 250 MHz). A clock
+A PLL output above table 21's ceiling at the scale, 125 MHz at VOS0 and 50
+at VOS3 (a system clock of 100 MHz or less), does not compile though the
+PLL itself could make it (up to 250 and 100 MHz). A clock
 task that runs the HSI undivided, 64 MHz, at VOS3 puts the default above
 that scale's 50 MHz: it does not compile, and a PLL output at 50 MHz or
 less is SPI1..3's other way. Each rule is a compile error, for the host
@@ -548,7 +552,7 @@ The suite `test_stm32h5_spi` on both boards of the pair, each in turn the
 host with the other running `spi_peer`; `z` the letters one board judges
 alone, `y` the letters that need the peer; `z` ten times and `y` ten times
 on each board as host, every run green, and with letter w and its clock
-type (two PLL outputs beside the board's 250 MHz) `w` ten times, `z` and
+type (two PLL outputs beside the board's 250 MHz) `w` twenty times, `z` and
 `y` once more on each board as host, green. Figures are the STM32H562RGT6
 host's unless both are named.
 
@@ -656,15 +660,15 @@ host's unless both are named.
   exchanges of 256 frames at /8 on the engines with twelve copy engines
   running back to back on the other channels: every frame both ways,
   `spi_ok`, one interrupt a request, the copies exact.
-- **The hosts on PLL outputs** (w, ten times with each board as the host):
+- **The hosts on PLL outputs** (w, twenty times with each board as the host):
   SPI1 on PLL2's P (80 MHz) and SPI6 on PLL3's Q (40 MHz) against the
   peer's SPI1 and SPI6, four modes, 8 and 16 bits, polled and on the
   engines at 2.5 MHz (80 MHz / 32, 40 MHz / 16): 32 exchanges of 32 exact
   at both ends every run; 5 MHz, 256 frames, printed: exact every run.
   SCK at kernel / 256 timed by the peer's pad watcher, the mean of 960
-  half periods inside the frames in the peer's own cycles: 399.96 to
-  400.5 against 400.0 for SPI1 (17 to 127 ppm), 799.98 to 800.5 against
-  800.0 for SPI6 (7 to 62 ppm), inside the derived bounds of 3766 and
+  half periods inside the frames in the peer's own cycles: 399.98 to
+  400.09 against 400.00 for SPI1 (17 to 235 ppm), 799.96 to 800.02 against
+  800.00 for SPI6 (7 to 47 ppm), inside the derived bounds of 3766 and
   1933 ppm (the two crystals' 100 ppm, and one turn of the peer's 22-cycle
   loop over a frame's fifteen half periods).
 
@@ -702,9 +706,9 @@ Implemented, not bench-verified:
   bits or more.
 - `frames_ahead` (two): every peer window here fills the FIFO before the
   select falls; a client answering frame by frame after RXP would measure it.
-- An enabled idle host across Stop (the host leaves SPE set between
-  requests): a Stop program would measure its current and its first request
-  after the wake.
+- An enabled idle host's current in Stop (the host leaves SPE set between
+  requests): a meter. Its first request after the wake is measured on
+  PLL3's P with no new `init()` (`test_stm32h5_pll` letter g).
 - `rebase()` under a dynamic clock (this stratum has no DynamicClock).
 - A launch a GPDMA channel refuses after the host's own checks passed
   (`spi_rejected`, or `spi_dma_fault` after a command phase): reachable

@@ -77,7 +77,13 @@
  *    offered for the error path (they trip the clock check by construction
  *    at any HCLK above 1 MHz). The kernel_clock() verb writes any of the
  *    four codes: it cannot know the clock type (the caller starts the
- *    source).
+ *    source). 48 MHz is the one rate ST validated the generator at: a
+ *    PLL1 Q output below it passes the checks and leaves that validation.
+ *    A faster one needs a sampling divider (CLKDIV) that init() does not
+ *    compute, so it is refused.
+ *    A Stop turns the HSI48 off and nothing puts it back (RM0481 11.4.9):
+ *    after one, init() is called again - what it does is every step the
+ *    generator needs.
  *
  * 5. The rate is the chapter's arithmetic. With the HSI48 under
  *    configuration A or C, four words every 203 x N AHB cycles when HCLK
@@ -173,8 +179,10 @@ constexpr bool rng_clock_ratio_ok(uint32_t rng_clk_hz, uint32_t hclk_hz) {
 }
 
 inline constexpr uint32_t rng_hsi48_hz = 48'000'000u;
-/// Table 360 note 3: the noise source's sampling at 48 MHz or less (DS14258
-/// table 21's frng_clk ceiling, 50 MHz, is the looser of the two).
+/// Table 360 note 3: the noise source's sampling at 48 MHz or less after
+/// CLKDIV; the vendor's configurations are loaded with CLKDIV 0, so here the
+/// kernel clock itself (DS14258 table 21's frng_clk ceiling, 50 MHz, is the
+/// looser of the two).
 inline constexpr uint32_t rng_clock_max_hz = 48'000'000u;
 
 /// AHB cycles per set of four words at a given configuration and rates
@@ -316,8 +324,9 @@ struct RngOn {
                           "brio Rng: the Clock type does not run PLL1's Q output - name its rate in the Clock's "
                           "PllOutputs (stm32h5/clock.hpp)");
             static_assert(Clock::pll1_q_hz == 0u || Clock::pll1_q_hz <= rng_clock_max_hz,
-                          "brio Rng: the noise source is sampled at 48 MHz or less (RM0481 36.6.2, table 360 "
-                          "note 3): PLL1's Q output is above it");
+                          "brio Rng: PLL1's Q output is above 48 MHz, and the noise source is sampled at 48 MHz or "
+                          "less (RM0481 table 360 note 3): init() loads the vendor's configurations with CLKDIV 0 "
+                          "and computes no divider - ask 48 MHz of PLL1's Q, the rate 36.6.2 validates");
             static_assert(Clock::pll1_q_hz == 0u || rng_clock_ratio_ok(Clock::pll1_q_hz, Clock::hz),
                           "brio Rng: PLL1's Q output must run above HCLK / 32 for the clock check (RM0481 36.3.6)");
             (void)kernel_clock(RngClock::pll1_q);

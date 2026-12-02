@@ -38,6 +38,27 @@ constexpr PllConfig k3 = pll_config_for(8'000'000u, 0u, 48'000'000u, 0u, Voltage
 static_assert(k3.m == 1 && k3.n == 18 && k3.q == 3 && k3.p == 0 && k3.r == 0 && k3.rge == 3);
 // The P-only search is the one SYSCLK always had.
 static_assert(pll1_config_for(8'000'000u, 250'000'000u).n == 125 && pll1_config_for(32'000'000u, 250'000'000u).m == 8);
+// 48 MHz, the one rate a driver here demands exactly (the USB's), from every
+// crystal of a whole number of megahertz the HSE takes, and from none of the
+// common UART crystals (clock.hpp's search comment).
+constexpr bool usb_ratio_from(uint32_t hse) {
+    return pll_config_for(hse, 0u, 48'000'000u, 0u, VoltageScale::vos0, false).m != 0u;
+}
+constexpr bool usb_ratio_from_every_megahertz() {
+    for (uint32_t mhz = 4; mhz <= 50u; ++mhz) {
+        if (!usb_ratio_from(mhz * 1'000'000u)) {
+            return false;
+        }
+    }
+    return true;
+}
+static_assert(usb_ratio_from_every_megahertz());
+static_assert(!usb_ratio_from(7'372'800u) && !usb_ratio_from(11'059'200u) && !usb_ratio_from(14'745'600u) &&
+              !usb_ratio_from(22'118'400u));
+// A PLL the part has not got has no bit and no configuration.
+static_assert(!Rcc::pll_exists(0) && Rcc::pll_exists(1) && Rcc::pll_exists(2) && Rcc::pll_exists(3) == pll3_present &&
+              !Rcc::pll_exists(4));
+static_assert(Rcc::pll_on_bit(0) == 0u && Rcc::pll_ready_bit(4) == 0u && (Rcc::pll_on_bit(3) != 0u) == pll3_present);
 // The output windows.
 static_assert(pll_out_in_window(250'000'000u, VoltageScale::vos0) && !pll_out_in_window(250'000'001u, VoltageScale::vos0));
 static_assert(!pll_out_in_window(100'000'001u, VoltageScale::vos3) && !pll_out_in_window(999'999u, VoltageScale::vos0));
@@ -78,6 +99,7 @@ void rates() {
         static_assert(Bench::regime.wait_states == 5 && Bench::sysclk_source == SysclkSource::pll1);
         static_assert(Hsi64::hsidiv == 0 && Hsi8::hsidiv == 3 && Bench::hsidiv == 1);
         (void)Bench::init();
+        (void)Bench::restore();
         (void)Hsi64::init(IcacheMode::off);
         (void)Hsi8::init();
         (void)Csi::init();
@@ -126,6 +148,12 @@ void clock_verbs() {
     (void)Rcc::pll_config(2);
     (void)Rcc::pll_source(2);
     (void)Rcc::pll_ready(2);
+    // Refused on every part, at run time: a PLL number outside the part's.
+    volatile uint8_t none = 4;
+    (void)Rcc::pll_configure(none, PllConfig{1, 30, 0, 5, 0, 3, false}, 3);
+    Rcc::pll_unconfigure(none);
+    Rcc::pll_enable(none, true);
+    (void)Rcc::pll_wait(none, true);
     (void)Rcc::kernel_plls_off();
     (void)Rcc::sysclk_status();
     (void)Rcc::prescalers_are_undivided();

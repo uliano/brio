@@ -69,8 +69,9 @@ numbers; the vector bound to `isr()`. `print()` waits while the
 transmit ring is full, so a program that prints into a port whose
 `init()` failed hangs once the 256-byte transmit ring has filled - the
 example checks. A port moved off the default kernel clock adds one
-condition: its oscillator must run, which for the CSI and the LSE is the
-program's business (below).
+condition: its source must run, which for the CSI and the LSE is the
+program's business and for a PLL output is the `Clock` type's, which must
+ask for it (both below).
 
 ## Documents of record
 
@@ -120,9 +121,12 @@ compute the divisor from it, while the forms that take a rate alone
 (`set_baud(hz, baud)` and its two siblings) do not compile for a port on
 the HSI. The CSI's kernel clock is 4 MHz and the LSE 32768 Hz under
 every clock, but neither oscillator is the task's: the clock task
-switches the CSI off unless it is the system's root, and starts the LSE
-never (`Rcc::lse_enable()` does), so a port on either needs the program
-to keep it running. **PLL2's and PLL3's Q outputs run where the program's
+switches the CSI off unless something in its type uses it - the system
+clock or a PLL - and starts the LSE never (`Rcc::lse_enable()` does), so a
+port on either needs the program to start it (`Rcc::csi_enable(true)`, and
+again after a later `Clock::init()`; a Stop turns the CSI off and the sleep
+site's `resume_clock()` brings back one the program had on). **PLL2's and
+PLL3's Q outputs run where the program's
 `Clock` type asks for them** (`PllOutputs`, [clock.md](clock.md)), so
 their rate is the type's as the HSI's is: `init(clock, baud)` and the
 clock-tag forms compute the divisor from it, and a port on a Q output the
@@ -133,7 +137,9 @@ every scale, which the type enforces. A Q output stops in Stop with every
 PLL (RM0481 11.4.9), so a port on it cannot wake the chip (the IP refuses
 the wake at compile time; on this family no instance states a wake line
 yet in any case). The resource's `kernel_clock()` verb writes every code
-the field defines, the PLLs' too, checking nothing against a clock type
+the field defines, the PLLs' too (on the H543/H553, which have no PLL3,
+11.8.40 calls PLL3's code reserved for USART1, 2, 3, 6 and UART4, 5, 7, 8),
+checking nothing against a clock type
 it does not know. The polled personalities (`SyncHost`, `IrdaLink`,
 `Smartcard`) always run on the bus clock, and `AutoBaud` selects none.
 
@@ -231,7 +237,19 @@ const uint32_t baud = Link::actual_baud(clock);      // the clock tag, not a rat
 
 (an excerpt: `link_pins` are the program's pads, `clock` the clock
 task's tag; compiled in the family fixture under `hsi` clocks at 64,
-32, 16 and 8 MHz and under PLL1 from the HSI, not run on the bench).
+32, 16 and 8 MHz and under PLL1 from the HSI, not run on the bench). A port
+on a PLL output names it the same way, and the type names the rate:
+
+```cpp
+using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, 8'000'000, brio::HseMode::crystal,
+                             brio::PllOutputs{.pll2_q = 60'000'000}>;
+constexpr brio::UartOptions on_pll{.kernel_clock = brio::UsartClock::pll2_q};
+using Fast = brio::Uart<3, link_pins, 64, 256, brio::NoDmaEngine, brio::NoDmaEngine, on_pll>;
+// after SysClock::init(): Fast::init(clock, 1'000'000) - 60 kernel periods a bit
+```
+
+(an excerpt: `link_pins` are the program's pads and `clock` an object of
+`SysClock`; `test_stm32h5_pll` letter c runs this port at 1 Mbaud).
 
 A port on the GPDMA names its engines in the two slots and binds the
 channels' vectors to `dma_isr()`; [dma.md](dma.md), "A serial port on the
@@ -296,8 +314,8 @@ Implemented but not bench-verified:
   serial suite does there.
 - **The HSI, CSI and LSE kernel clocks**: the HSI's divisor under every
   `hsi` rate is proven in the family fixture, not on a wire; the CSI
-  under a clock whose root it is not, which the clock task switches
-  off, is not established either way - whether a USART's request for
-  its kernel clock starts the CSI in Run mode is not stated in RM0481
-  11.4.3 - and a suite letter driving a port on the CSI under PLL1, its
-  wire timed, would settle it.
+  with CSION clear is not established for a USART - whether its request for
+  a kernel clock starts the CSI in Run mode is not stated in RM0481 11.4.3;
+  an I2C's does on both bench chips (`test_stm32h5_pll` letter g), which no
+  program should lean on - and a suite letter driving a port on the CSI
+  under PLL1, its wire timed, would settle it.

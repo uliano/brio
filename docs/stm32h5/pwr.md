@@ -49,13 +49,14 @@ What decides correctness even there:
   timebase the tick stays paused.
 - **What a Stop gives back.** The chip wakes on the HSI at the rate
   HSIDIV gave it (32 MHz under every clock task but an `hsi` one), at
-  VOS3, with PLL1, PLL2, PLL3 and the HSE off: the console's divisor and
-  SysTick's reload are wrong, and a peripheral on a PLL output has no
-  kernel clock, until the site's `disarm()` (or `resume_clock()`, which a
-  wake handler may call first thing) re-runs the clock task - 366 to
-  427 us on the bench boards; `resume_clock()` re-runs it whenever SYSCLK,
-  the scale or one of the type's kernel PLLs is not as the type states
-  ([clock.md](clock.md)).
+  VOS3, with the three PLLs, the HSE, the CSI and the HSI48 off: the
+  console's divisor and SysTick's reload are wrong, and a peripheral on a
+  PLL output has no kernel clock, until the site's `disarm()` (or
+  `resume_clock()`, which a wake handler may call first thing) puts the
+  clock task's tree back. That takes the crystal's start, which grows with
+  the time the crystal was off: 0.2 ms after a Stop of 5 ms, 0.4 after
+  20 ms, 1.0 to 1.3 ms after a second ("The clock a Stop gives back", below,
+  with what each oscillator does and what the HSI48's users owe).
 - **A probe leaves the clocks on.** DBGMCU_CR's DBG_STOP and DBG_STANDBY
   keep the core clocked through a deep sleep, OpenOCD's target script sets
   them at every examine, and only a power-on reset clears them: `brio
@@ -180,17 +181,44 @@ established.
 
 ### The clock a Stop gives back
 
-11.4.9: a Stop clears PLL1ON..PLL3ON, HSEON and HSI48ON and keeps every
-other RCC register; the system restarts on the HSI at the rate HSIDIV
-gave it, or on the CSI with RCC_CFGR1.STOPWUCK (`Rcc::stop_wake_on_csi()`),
-and STOPKERWUCK starts the other one as a kernel clock (table 119);
-HSIKERON and CSIKERON keep an oscillator running, gated, through the Stop
-(table 120, `Rcc::hsi_on_in_stop()`, `Rcc::csi_on_in_stop()`). 10.5.2:
-the regulator comes back at VOS3. The board clock (PLL1 on the 8 MHz
-crystal to 250 MHz at VOS0) is put back by re-running the clock task,
-whose `init()` works from any state: it raises the scale from SRAM with
-interrupts masked (35 us, [clock.md](clock.md)), restarts the crystal and
-PLL1 and switches - 366 to 427 us in all, measured from the wake.
+11.4.9 says a Stop clears PLL1ON..PLL3ON, HSEON and HSI48ON and keeps
+every other RCC register. On both bench chips it clears CSION too. The
+system restarts on the HSI at the rate HSIDIV gave it, or on the CSI with
+RCC_CFGR1.STOPWUCK (`Rcc::stop_wake_on_csi()`), and STOPKERWUCK starts the
+other one as a kernel clock (table 119); HSIKERON and CSIKERON keep an
+oscillator running, gated, through the Stop (table 120,
+`Rcc::hsi_on_in_stop()`, `Rcc::csi_on_in_stop()`). 10.5.2: the regulator
+comes back at VOS3.
+
+The clock task's `restore()`, which `resume_clock()` calls, is what puts
+the tree back; a plain `C::init()` would too, and it is not the same thing:
+it asks for every driver to be set up again, and turns off a CSI the type
+does not use. Oscillator by oscillator, on the bench chips:
+
+| | at the wake | after `resume_clock()` | a program that wants more |
+|---|---|---|---|
+| the HSI | on, the system clock (off if the wake is on the CSI) | on, the type's | - |
+| the HSE | off (HSEON 0) | on if the type uses it | one the program had started with `Rcc::hse_enable()` outside its type is not brought back: name it in the type |
+| PLL1, PLL2, PLL3 | off | locked, as the type runs them | - |
+| the CSI | off: CSION reads 0 (11.4.9 does not list it), CSIKERON set or not; on if STOPWUCK or STOPKERWUCK is set, which sets it (11.8.1) | on again, under every type, where the program had it on (`Rcc::csi_enable(true)`, or an I2C's `init()` on it), and where the wake had set it | under STOPWUCK or STOPKERWUCK it stays on until `Rcc::csi_enable(false)` |
+| the HSI48 | off (HSI48ON 0) | off: it is its users', not the clock task's | the RNG: `Rng::init(clock)` again, or the HSI48 started and `Rng::clear_clock_error()` ([rng.md](rng.md)); the USB: the HSI48 started ([usb.md](usb.md)); the CRS keeps CEN and AUTOTRIMEN, and by RM0481 table 128 resumes at the TRIM it froze with once the HSI48 is back |
+
+The cost of `resume_clock()`, the crystal's start in it (`test_stm32h5_pll`
+letter g, timed on the HSI, twenty runs a board; a Stop at SVOS3 of the
+length in the first column):
+
+| Stop | STM32H562RGT6, the three PLLs / PLL1 alone | STM32H562VGT6, the three PLLs / PLL1 alone |
+|---|---|---|
+| 5 ms | 174..177 / 163..166 us | 174..177 / 162..164 us |
+| 20 ms | 419..477 / 407..467 us | 384..445 / 370..435 us |
+| 50 ms | 854..1159 / 839..1183 us | 789..892 / 775..889 us |
+| 1 s | 1004..1260 / 1014..1234 us | 1030..1338 / 1001..1305 us |
+
+The time grows with how long the crystal was off and levels at about a
+second's; a crystal still ringing from before the Stop would explain the
+short ones, and nothing here measured its amplitude. The second and third
+PLLs cost some 10 us, locked together with the first. The change of scale
+inside it masks interrupts for 35 us ([clock.md](clock.md)).
 
 ### The silicon's offer
 
@@ -338,7 +366,7 @@ void stop_once() {
     __DSB();
     __WFI();                                       // a pending line ends it under PRIMASK
     (void)brio::Pwr::arm(brio::PwrMode::sleep);
-    (void)Site::resume_clock();                    // 250 MHz again, about 400 us
+    (void)Site::resume_clock();                    // 250 MHz again, 0.2 to 1.3 ms (the crystal's start)
     __enable_irq();                                // the wake's handler runs now
 }
 ```
@@ -362,7 +390,8 @@ report VBAT (VDD, with VDD present) and the die inside their bands.
 every scale: STOPF set, the DWT advanced 21 to 26 cycles across 20 ms
 (where a Sleep advances five million), the chip back on the HSI at
 32 MHz at VOS3 with PLL1 and the HSE off - and `resume_clock()` put PLL1
-at VOS0 back in 366 to 427 us. A Stop at SVOS5 with no wake source at all
+at VOS0 back in 366 to 427 us after these Stops of 20 ms. A Stop at SVOS5
+with no wake source at all
 was recovered by `brio flash` in under 3 s (the probe connects with NRST
 held).
 
@@ -458,7 +487,7 @@ restriction.
 matured after 501.86 to 502.04 ms of wall, the resync handing back 501
 ticks; ten rounds of 150 ms matured in 152.16 to 152.65 ms of wall, none
 early, and over the ten rounds kernel time trailed the wall by 2 ms. The
-lateness is the wake-up timer's first-flag excess, the 0.4 ms restore
+lateness is the wake-up timer's first-flag excess, the clock's restore
 and the tick the resync rounds away.
 
 **The tickless timebase through Stop** (test_stm32h5_tickless d, f):
@@ -473,8 +502,9 @@ deadlines, and one `SleepRequested{none}` closing the round with the
 clock back.
 
 **What it costs.** The plain site's `arm()` and `disarm()` are register
-writes plus, on the way out of a Stop, the clock task's re-run (366 to
-427 us, interrupts masked for the 35 us of the scale change inside it);
+writes plus, on the way out of a Stop, the clock task's `restore()` (0.2 to
+1.3 ms by the Stop's length, interrupts masked for the 35 us of the scale
+change inside it);
 the timed site's `arm()` adds a counter read and the wake-up timer's
 programming, which waits for WUTWF (one ck_wut, 0.49 ms, after the clear).
 Its resync, read in the release disassembly, is one call reading RTC_SSR
@@ -482,8 +512,10 @@ until two reads agree, a 32 by 32 multiply and a shift (the LSE's 32768
 is a power of two, so no division), and `advance()` inlined with its one
 division by the tick rate - about thirty instructions and three APB
 reads with interrupts masked, once per wake; its interrupt body is the
-clock's restore (a call, the 0.4 ms above when a Stop happened, three
-loads when not), the RTC's acknowledge inlined, and four short calls
+clock's restore (a call, the time above when a Stop happened, two register
+loads when not - RCC_CFGR1 and PWR_VOSSR, a third under a type with a
+kernel PLL - and the byte that says whether the program had the CSI on),
+the RTC's acknowledge inlined, and four short calls
 (the timer's stop, the resync, SLEEPDEEP down, the tick's resume). Every
 current figure is owed: there is no meter on the desk.
 
@@ -510,5 +542,7 @@ Implemented, not bench-verified:
   moves or a wire.
 - The timed site on the LSI (the stated rate and its directional rule):
   every run used the LSE.
-- STOPKERWUCK and CSIKERON: compiled, written by no letter.
+- What a USART, an SPI or an I2C transfer in flight at a Stop becomes, and
+  a Stop with the ADC, the DAC or a timer running: every user of
+  `test_stm32h5_pll` letter g is idle at the Stop.
 - SLEEPONEXIT, SEVONPEND and `Pwr::enter()` with a WFE.

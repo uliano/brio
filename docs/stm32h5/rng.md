@@ -130,17 +130,44 @@ about 4.9 million words a second at 250 MHz.
 | CONFIGLOCK | yes | `lock()`, one-way until `release()` |
 | The interrupt | yes | `isr()`, one enable for the three sources |
 | RNGSEL: HSI48, LSE, LSI | yes | the HSI48 by `init()`; the LSE and the LSI are offered to provoke the clock error (at 250 MHz HCLK / 32 is above either, so with the check on they always trip it) |
-| RNGSEL: PLL1Q | yes, `init<RngClock::pll1_q>(clock)` | where the program's `Clock` type runs PLL1's Q output ([clock.md](clock.md)), at 48 MHz or less (36.6.2, table 360's note 3) and above HCLK / 32 - both checked at compile time; from the crystal it makes the chapter's rate exactly: at 25 MHz, 2560 cycles of the 250 MHz core per four words, measured to the cycle (`test_stm32h5_pll` letter f) |
+| RNGSEL: PLL1Q | yes, `init<RngClock::pll1_q>(clock)` | where the program's `Clock` type runs PLL1's Q output ([clock.md](clock.md)), at 48 MHz or less and above HCLK / 32, both checked at compile time; "The kernel clock and what ST validated", below, says what each rate is worth |
 | The low-power bit (CONFIG2 bit 13) | no | born with a program that drops RNGEN between sets |
 | A DMA channel draining RNG_DR | no | the RNG has no DMA request on this family |
+
+## The kernel clock and what ST validated
+
+36.6.2 gives the conditions ST tested the generator in: rng_clk at 48 MHz,
+the clock error detection on, table 360's configurations. 48 MHz is the
+HSI48's rate, and the only one at which the claim of entropy is ST's. Table
+360's note 3 puts a ceiling of 48 MHz on the sampling of the noise source,
+which is the kernel clock after CLKDIV; the driver loads the vendor's
+configurations with CLKDIV 0, so the ceiling is the kernel clock's. A PLL1 Q output below 48 MHz passes every check of
+`init<RngClock::pll1_q>()` and makes words, outside ST's validation: the
+bench's own example is one, 25 MHz, 2560 cycles of the 250 MHz core per
+four words, the chapter's figure to the cycle (`test_stm32h5_pll` letter f).
+A program that wants ST's condition from the crystal asks 48 MHz of PLL1's
+Q, which a system clock of 240 MHz can share a VCO with
+([clock.md](clock.md)).
+
+**After a Stop.** A Stop turns the HSI48 off and nothing puts it back
+(11.4.9). The RNG then hands out the eight words it may still hold (four in
+the output buffer, a set in the conditioning register) and flags a clock
+error. `Rng::init(clock)` is the way back, with every step the generator
+needs. Cheaper, and enough when the configuration is to stay: the HSI48
+started again (`Rcc::hsi48_enable(true)`, `Rcc::hsi48_wait_ready()`) and
+the latched flag cleared (`Rng::clear_clock_error()`), without which
+`fill()` goes on refusing. On PLL1's Q the generator goes on by itself once
+the sleep site's `resume_clock()` has locked the PLL. Measured on both
+boards (`test_stm32h5_pll` letter g).
 
 ## What it costs
 
 At 250 MHz with the HSI48 (letter b): configurations A, C and the
-reset one, 1331..1333 cycles per four words, 750 000 words a second -
+reset one, 1332..1334 cycles per four words, 750 000 words a second -
 36.5's 128 x N RNG cycles with N = 2 (1333), the noise source the limit
-since HCLK is above 1.6 x 48 MHz; configuration B, 205.9 cycles per four
-on average (4096 words timed whole), 4.86 million words a second,
+since HCLK is above 1.6 x 48 MHz; configuration B, 206.1 cycles per four
+on average (the 1023 periods of 4096 words timed whole, the first set
+standing at the start), 4.85 million words a second,
 against 36.5's 203 AHB cycles. The conditioning reset to the first
 words: 9865..9916 cycles (39.5 us), against table 359's 9928 for these
 clocks (39.7 us, the chapter's own "around 40 us"): with N = 2 and
@@ -191,6 +218,10 @@ Driver gaps, each with its reason:
 
 - **Chapter 37's generator** (the H543/553): another register
   description, not written; refused by name.
+- **A PLL1 Q output above 48 MHz**: refused, because `init()` computes no
+  CLKDIV; note 3 of table 360 would allow it with the divider that brings
+  the sampling to 48 MHz or less. Born with a program whose PLL1 serves a
+  faster kernel too.
 - **The low-power use** (RNGEN dropped between sets, CONFIG2 bit 13):
   born with the first program that needs it.
 - **`fill()`'s unexplained cycles**: 115 cycles for four words

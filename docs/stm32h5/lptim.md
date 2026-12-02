@@ -133,8 +133,11 @@ The inventory, each feature used or declined:
   is the caller's check, which `lptim_one_shot_safe()` computes;
   `start_single()` does not call it, knowing neither clock's rate. With
   PCLK, the LSE or the LSI as the kernel clock the erratum cannot bite
-  (the APB clock is HCLK under this stratum's clock task); per_ck can be
-  faster than the APB clock when the system clock is the CSI or the HSE.
+  (the APB clock is HCLK under this stratum's clock task). It can wherever
+  the kernel outruns the system clock: per_ck (the HSI) under a system
+  clock on the CSI or the HSE, and PLL3's R output under any type slower
+  than it - 30 MHz beside an 8 MHz `hsi` system, 100 MHz beside 64 - where
+  the caller runs the check.
 - **Capture/compare channels** (CCMR1, CCR1/CCR2): used -
   `channel()` writes a channel's fields and its enable in one store
   (48.7.17: a second CCMR1 write needs PRESC x 3 kernel clocks);

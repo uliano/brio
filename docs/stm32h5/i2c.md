@@ -232,7 +232,8 @@ and, on the H562/H563, DS14258's cell for the signal.
   (`I2cBusTiming`: `rise_ns`, `fall_ns`, `setup_ns`, `sync_ns`), one
   statement for the three speeds; left out, each speed is solved against
   the standard's worst figures. False when Sm cannot be made, the kernel
-  code is not offered or the CSI does not start.
+  code is not offered, the `Clock` type does not run the PLL output the
+  code names, or the CSI does not start.
 - `start(r)` - the arbiter's call. False when the wire moves (the vectors
   end the tenure). True when the request is already finished and
   `status()` holds the answer: `i2c_rejected` for a speed the kernel cannot
@@ -350,15 +351,21 @@ wake from Stop takes), `I2cClock::pclk` (APB1's for I2C1 and I2C2, APB3's
 for I2C3 and I2C4: 4 ns of resolution at 250 MHz, within DS14258 table 21's
 ceiling at every scale), `I2cClock::csi` (4 MHz, which `init()` starts) or
 `I2cClock::pll3_r` (code 01: PLL3's R output, or PLL2's R on the H543/H553
-under the name `i2c_pll2_r`, at the rate the program's `Clock` type names
-for it in `PllOutputs`, [clock.md](clock.md)). The PLL output is checked at
+under the name `i2c_pll2_r<>`, which exists there alone
+(`neg/i2c_pll2_r_absent.cpp`), at the rate the
+program's `Clock` type names for it in `PllOutputs`, [clock.md](clock.md)).
+A CSI that `init()` started comes back after a Stop with the sleep site's
+`resume_clock()`, the I2C answering with no new `init()` (`test_stm32h5_pll`
+letter g); a plain `SysClock::init()` later turns it off unless the type
+uses it, and asks for every driver to be set up again. The PLL output is
+checked at
 `init()`, which answers false where the type does not run it, and its rate
 is read from the type there, so `rebase()` keeps it; table 21 gives the
 I2C the PLL's own ceiling at every scale, which the type already
 enforces. The pair runs PLL3's R at 50 MHz: the three speeds at the
-arithmetic's floor plus the bus's 30 cycles, as exact as on the PCLK (one
-crystal's clocks; letter c), and every byte both ways on both instances
-and both engines at Sm and Fm (letter v).
+arithmetic's floor plus the 29 to 33 cycles the bus adds, as on the PCLK
+(one crystal's clocks; letter c), and every byte both ways on both
+instances and both engines at Sm and Fm (letter v).
 
 The chooser refuses a speed below ES0565 2.14.1's floor (4 / 10 / 20 MHz)
 or 53.4.3's two conditions, and one whose fields do not fit: at 250 MHz
@@ -381,8 +388,9 @@ together. Charged whole to SCL's rise to VIH (1.2 x R x C from 0 V), that
 bounds the bus at 67 pF; the standard's tr (30 % to 70 %, 0.85 x R
 x C) is then at most 85 ns, within Fm+'s 120 ns, which 1.5 kOhm would miss
 only above 94 pF. On the HSI the same excess sits inside the HSI's 1.6 %
-(DS14258 table 45), so the HSI's three speeds run at about 97, 377 and
-866 kHz without the bus being read off them.
+(DS14258 table 45 over -20..105 C and the supply, [clock.md](clock.md)'s
+table), so the HSI's three speeds run at about 97, 377 and 866 kHz without
+the bus being read off them.
 
 ## The pads
 
@@ -478,17 +486,18 @@ boards.
   offered.
 - **The timing on the wire** (c): SCL's period, measured on the pad,
   between the arithmetic's floor and the derived ceiling (the HSI's 1.6 %
-  and the CSI's 5.6 % in the bounds): on the HSI 2561 to 2569, 661 to 665
+  over -20..105 C and the CSI's 5.6 % over 0..85 C in the bounds,
+  [clock.md](clock.md)'s table): on the HSI 2561 to 2569, 661 to 665
   and 288 to 289 core cycles at Sm, Fm and Fm+ (about 97, 377 and 866
   kHz); on the PCLK with the stated bus 2528 to 2530, 661 to 663 and 283
   to 285, 27 to 30 cycles over the nominal floor, which bounds the bus at
   60 to 67 pF; on the CSI at Sm 2614 to 2624, 90 to 100 cycles (360 to
   400 ns) over its floor - about a quarter of a microsecond a period of
   the CSI's synchronization beyond the edges the PCLK shows; on PLL3's R
-  at 50 MHz (ten runs more with each board as the host) 2554 to 2555, 665
-  and 283 to 287 against floors of 2524, 634 and 254, the same 30 cycles
-  over the floor as on the PCLK (one crystal's clocks), the bus at 67 to
-  74 pF.
+  at 50 MHz (ten runs more with each board as the host) 2554 to 2555, 664
+  to 665 and 283 to 287 against floors of 2524, 634 and 254, 29 to 33
+  cycles over the floor, as on the PCLK (one crystal's clocks), the bus at
+  65 to 74 pF.
 - **The hosts on PLL3's R** (v, ten times with each board as the host):
   I2C1 and I2C4, on the interrupt and on the GPDMA, against the peer's
   I2C1 and I2C4 at Sm and Fm, 16 actions and 48 tenures a run, every one

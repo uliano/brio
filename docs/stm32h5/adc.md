@@ -229,9 +229,9 @@ the DAC's outputs: channel 18 differential is PA4 against PA5.
   measures the refusal and the acceptance).
 - **2.2.31**, the DAC's output wrong on a kernel clock other than HCLK or
   SYSCLK: ADCDACSEL is shared, and both sides refuse -
-  `AdcCommon::clock()` the HSE, HSI or CSI while a DAC channel is enabled
-  (letter `a` measures it), stm32h5/dac.hpp's `init()` while the field
-  names one of them ([dac.md](dac.md)).
+  `AdcCommon::clock()` PLL2's R, the HSE, the HSI or the CSI while a DAC
+  channel is enabled (letter `a` measures it), stm32h5/dac.hpp's `init()`
+  while the field names one of them ([dac.md](dac.md)).
 
 ## The silicon's offer, and what this driver takes
 
@@ -280,13 +280,14 @@ with the suite's own tally around it (two DWT loads and two counters),
 0.09 cycles a sample; under fourteen copy engines 30.8 to 32.3 cycles an
 interrupt, the same two interrupts a lap (letters `i` and `j`).
 
-The fastest conversion this driver can configure on the bench boards is
-2.5 + 12.5 = 15 cycles at 62.5 MHz: 4.17 Msps on a fast channel at 12
-bits. Table 95's 5.00 Msps needs the 75 MHz ceiling, which no road
-reaches from 250 MHz on the synchronous road (/2 is 125 MHz, refused; the
-HSI gives 64 MHz at most, 4.27 Msps); PLL2's R output at 75 MHz (a Clock
-type asking for it, PRESC / 1) reaches it, not measured; and the table's
-note 4 scopes its rates to BGA packages; both bench chips are LQFP. The
+The fastest conversion is 2.5 + 12.5 = 15 ADC cycles on a fast channel at
+12 bits, so its rate is the ADC clock's over 15, and the clock depends on
+the road. On the synchronous road, the default, HCLK / 4 gives 62.5 MHz at
+250 MHz (HCLK / 2 is 125 MHz, refused): 4.17 Msps. On the kernel road the
+HSI gives 64 MHz at most under an `hsi` clock type (4.27 Msps), and PLL2's R
+output at 75 MHz - a `Clock` type asking for it, PRESC / 1 - gives table
+95's ceiling, 5.00 Msps; neither was measured. The table's note 4 scopes
+its rates to BGA packages; both bench chips are LQFP. The
 stream is measured at 500 ksps, the pace letter `i` chose: each 2 us
 period gives the DAC 1.5 us after its update before the conversion
 starts, and every sample was read at the level played - a choice of the
@@ -338,7 +339,8 @@ words, `readable()`, `plausible()` - VREFINT_CAL inside the band table
 ### The common block: `AdcCommon<n>`
 
 `clock(clock, cfg)` (refused while a converter of the block is enabled,
-and on the HSE, HSI or CSI while a DAC channel is), `adc_hz()`,
+and on PLL2's R, the HSE, the HSI or the CSI while a DAC channel is),
+`adc_hz()`,
 `runs(cfg)`, `dac_running()`, `internal(input, on)` and its readback,
 `dual(mode, dma, circular, delay)`, `status()`, `data()`,
 `data_address()`, `all_disabled()`. `clock()` and `internal()` open the
@@ -665,7 +667,8 @@ Implemented, not bench-verified - each with what would measure it:
   interrupt a result) and `select()`'s stop and restart under a hardware
   pace: the sampler in a kernel, as the AVR's and the G0's suites run it.
 - **The stream at this driver's ceiling** (4.17 Msps at 62.5 MHz on a
-  fast channel): a source that changes faster than the DAC's 1 Msps.
+  fast channel, 5.00 on PLL2's R at 75 MHz): a source that changes faster
+  than the DAC's 1 Msps.
 - **The ring vector's cost under contention moving with the image's
   layout**: 30.8 to 32.3 cycles an interrupt in this image, 30.1 to 31.4
   in one that differed in unrelated code; unexplained, as is the

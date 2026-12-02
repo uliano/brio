@@ -9,9 +9,12 @@ pad - and moves the oscillator's trim to cancel the error, with no CPU
 action at all. The driver is `Crs` in `brio/stm32h5/crs.hpp`, a
 monostate (a type of static members standing for the one block),
 known on the STM32H562 and H563 only (below). A program that runs the
-USB never calls it: `Usb::init()` ([usb.md](usb.md)) starts it on the
-USB's frames, exactly as this excerpt does (setup code in `main()` after
-the clock task's `init()`):
+USB on the HSI48 never calls it: `Usb::init()` ([usb.md](usb.md)) starts it
+on the USB's frames, exactly as this excerpt does (setup code in `main()`
+after the clock task's `init()`), and `Usb::release()` stops it. With the
+USB on a PLL output the driver touches the CRS at neither end, and a
+program may run it for another user of the HSI48 (the RNG, against the
+LSE):
 
 ```cpp
 brio::Rcc::hsi48_enable(true);                      // the oscillator the loop trims

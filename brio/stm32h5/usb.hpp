@@ -16,8 +16,9 @@
  * limit is the HSI48's trimming step, a data-sheet figure read for the
  * STM32H562 and H563 alone (DS14258 table 44, stm32h5/crs.hpp) - so init()
  * refuses that path on every other part by name - or a PLL output at
- * 48 MHz from the crystal, which every RM0481 class may take. The pads
- * (PA11/PA12 at AF10) are DS14258's, read for the H562/H563 alone.
+ * 48 MHz from the crystal, which compiles on every RM0481 class. Both have
+ * run on the STM32H562 alone, and the pads (PA11/PA12 at AF10) are
+ * DS14258's, read for the H562/H563 alone.
  *
  * The smallest use, an excerpt of docs/stm32h5/usb.md's complete program
  * (the descriptors, and print() over the port, there):
@@ -140,11 +141,11 @@
  * starts both. The other is PLL1's or PLL3's Q output (USBSEL 01, 10) at
  * exactly 48 MHz, which the program's Clock type runs (PllOutputs,
  * stm32h5/clock.hpp) from the HSE: full speed allows the data rate 0.25 %
- * (2500 ppm, USB 2.0 7.1.11), and the HSI (64 MHz within 0.5 % at 30 C, and
- * -2..+1 % over temperature, DS14258 table 45) and the CSI (4 MHz within
- * 1 %, -11..+7.5 % over temperature, table 46) cannot promise that with
- * no reference to trim them, so a PLL on either is refused at compile
- * time. On that path the CRS is not started and the HSI48 not touched.
+ * (2500 ppm, USB 2.0 7.1.11), and the HSI (0.47 % at 30 C, then a drift of
+ * -2..+1 % over -40..130 C, DS14258 table 45) and the CSI (1 % at 30 C, then
+ * -11..+7.5 %, table 46) cannot promise that with no reference to trim
+ * them, so a PLL on either is refused at compile time. On that path the CRS
+ * is not started and the HSI48 not touched.
  *
  * The supply. The transceivers are powered from VDDUSB and isolated from
  * the block until PWR_USBSCR.USB33SV says the supply is valid (10.4.6);
@@ -289,8 +290,12 @@ inline constexpr uint32_t usb_min_pclk_hz = 12'000'000u;
 /// USB_ker_ck's source, RCC_CCIPR4.USBSEL (11.8.43), the enumerator's value
 /// the field's code: the HSI48 trimmed by the CRS, or a PLL output at 48 MHz
 /// that the program's Clock type runs from the crystal. Code 10 is PLL3's Q
-/// output, and PLL2's on the H543/H553, which have no PLL3 (usb_pll2_q).
+/// output, and PLL2's on the H543/H553, which have no PLL3 and spell it
+/// `usb_pll2_q<>`: that name exists there alone, and does not compile on a
+/// part whose code 10 is PLL3's Q.
 enum class UsbKernel : uint8_t { pll1_q = 1, pll3_q = 2, hsi48 = 3 };
+template <bool here = pll2_stands_for_pll3>
+    requires here
 inline constexpr UsbKernel usb_pll2_q = UsbKernel::pll3_q;
 
 /// The PLL output behind a PLL kernel on this part (code 10: PLL3's Q, or
@@ -434,8 +439,8 @@ struct UsbOn {
                       "PLL output at exactly 48'000'000 Hz (its PllOutputs)");
         static_assert(kernel == UsbKernel::hsi48 || pll_output_root<C>(usb_kernel_pll(kernel)) == PllRoot::hse,
                       "brio Usb: a PLL feeding the USB must run from the HSE - full speed allows 0.25 % (USB 2.0 "
-                      "7.1.11) and nothing trims a PLL: the HSI is 64 MHz within 0.5 % at 30 C and -2..+1 % over "
-                      "temperature (DS14258 table 45), the CSI 4 MHz within 1 % and -11..+7.5 % (table 46); "
+                      "7.1.11) and nothing trims a PLL: the HSI is 0.47 % off at 30 C at most and drifts -2..+1 % over "
+                      "-40..130 C (DS14258 table 45), the CSI 1 % and -11..+7.5 % (table 46); "
                       "the HSI48 with the CRS is the crystal-less way");
         static_assert(C::hz >= usb_min_pclk_hz,
                       "brio Usb: the block needs an APB2 clock of 12 MHz at least (RM0481 61.5.2's note)");
@@ -494,12 +499,16 @@ struct UsbOn {
     }
 
     /// Give the block back: the pull-up down, the interrupts off, the block
-    /// in power-down and reset with its clock closed, the CRS stopped (where
-    /// the part has one this stratum knows; on a PLL kernel it never ran,
-    /// and stopping it writes a gated block), the pads to analog. The HSI48 and the VDDUSB monitor are left as they
-    /// are: the RNG may run on the first (neither driver's release() stops
-    /// it; a program that wants it off calls Rcc::hsi48_enable(false) with
-    /// both released), and the second's draw was not measured.
+    /// in power-down and reset with its clock closed, the CRS stopped where
+    /// init() had started it, USBSEL back at "no clock" (its reset value),
+    /// the pads to analog. What says init() started the CRS is USBSEL itself:
+    /// 11, the HSI48, is the one kernel under which it does, and no other
+    /// code of this stratum writes the field; a CRS the program started while
+    /// the USB ran on a PLL keeps running. The HSI48 and the VDDUSB monitor
+    /// are left as they are: the RNG may run on the first (neither driver's
+    /// release() stops it; a program that wants it off calls
+    /// Rcc::hsi48_enable(false) with both released), and the second's draw
+    /// was not measured.
     static void release() {
         static_assert(known, "brio Usb: the USB device is refused on this part (init())");
         connect(false);
@@ -507,8 +516,11 @@ struct UsbOn {
         regs().CNTR = usb_cntr_usbrst | usb_cntr_pdwn;
         Rcc::apb2_clock(usb_enable_bit, false);
         if constexpr (crs_known) {
-            Crs::stop();
+            if (Rcc::kernel_clock(4, usb_select_pos, 2) == static_cast<uint32_t>(UsbKernel::hsi48)) {
+                Crs::stop();
+            }
         }
+        (void)Rcc::kernel_clock(4, usb_select_pos, 2, 0u);   // USBSEL: no clock (11.8.43)
         Pin<'A', 11>::analog();
         Pin<'A', 12>::analog();
     }

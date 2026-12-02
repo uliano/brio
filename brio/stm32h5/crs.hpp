@@ -23,9 +23,12 @@
  *     ...
  *     const brio::CrsStatus s = brio::Crs::status();  // what the last frame measured
  *
- * The USB device driver (stm32h5/usb.hpp) does exactly this in its init();
- * a program that runs the USB never calls Crs itself, and reads it only to
- * see the loop work.
+ * The USB device driver (stm32h5/usb.hpp) does exactly this in its init()
+ * on the HSI48, and stops the loop in its release(); a program that runs
+ * the USB there never calls Crs itself, and reads it only to see the loop
+ * work. With the USB on a PLL output the driver leaves the CRS alone, and a
+ * program may run it for another user of the HSI48 (the RNG, against the
+ * LSE).
  *
  * Who calls what. start() and stop() are setup verbs, main context: start()
  * opens the block's bus clock with an unguarded read-modify-write of

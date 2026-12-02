@@ -241,7 +241,11 @@ enum class I2cClock : uint8_t {
     csi = 3,      ///< the CSI, 4 MHz: the Sm floor of ES0565 2.14.1 exactly
 };
 
-/// Code 01 on the H543/H553 (11.8.43: "pll2_r_ck for STM32H543/553xx").
+/// Code 01 on the H543/H553 (11.8.43: "pll2_r_ck for STM32H543/553xx"),
+/// spelled `i2c_pll2_r<>`. The name exists where code 01 is PLL2's R alone:
+/// on a part with a PLL3 it does not compile, where it would mean PLL3's R.
+template <bool here = pll2_stands_for_pll3>
+    requires here
 inline constexpr I2cClock i2c_pll2_r = I2cClock::pll3_r;
 
 /// The PLL output code 01 names on this part: PLL3's R, or PLL2's where
@@ -1518,9 +1522,14 @@ public:
      * (through HSIDIV, which every clock task leaves at 32 MHz but one
      * that runs the core from the HSI, ClockSource::hsi, where it gives
      * the core's 64, 32, 16 or 8 MHz; the bus rate stays independent of a
-     * PLL's, and it is a clock the wake from Stop accepts), the instance's PCLK (the finest resolution: 4 ns at
-     * 250 MHz), or the CSI (4 MHz, turned on here and waited for: the Sm
-     * floor of ES0565 2.14.1, so Sm alone is reachable on it).
+     * PLL's, and it is a clock the wake from Stop accepts), the instance's
+     * PCLK (the finest resolution: 4 ns at 250 MHz), PLL3's R output
+     * (PLL2's on the H543/H553), which the Clock type must run
+     * (PllOutputs), or the CSI (4 MHz, turned on here and waited for: the
+     * Sm floor of ES0565 2.14.1, so Sm alone is reachable on it). A CSI
+     * turned on here comes back after a Stop with the clock task's
+     * restore(); a later Clock::init() turns it off unless its type uses
+     * it, and this host is then to be initialized again, as every driver is.
      *
      * `bus` is the bus's edges and measured tSYNC (I2cBusTiming); nullopt
      * means the standard's limits and the floor, each speed a ceiling.
@@ -1535,8 +1544,9 @@ public:
      * worst rise time (Sm's setup condition, 1250 ns of tSCLDEL, against
      * the field's 16 x 16 kernel periods: the static_asserts at the bottom
      * of this file), and a `bus` that states its edges gets it. False when
-     * Sm is not reachable, the kernel code is not offered, or the CSI does
-     * not start.
+     * Sm is not reachable, the kernel code is not offered, the Clock type
+     * does not run the PLL output the code names, or the CSI does not
+     * start.
      */
     template <typename Clock>
     static bool init(Clock clock, I2cClock kernel = I2cClock::hsi, const I2cFilters& f = {},

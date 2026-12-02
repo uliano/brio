@@ -29,6 +29,9 @@ static_assert(i2c_clock_valid(I2cClock::hsi) && !i2c_clock_valid(static_cast<I2c
 // H543/H553 (11.8.43).
 static_assert(i2c_clock_valid(I2cClock::pll3_r) == rm0481_class);
 static_assert(i2c_pll_output == (pll3_present ? PllOutput::pll3_r : PllOutput::pll2_r));
+#if defined(STM32H543xx) || defined(STM32H553xx)
+static_assert(i2c_pll2_r<> == I2cClock::pll3_r);   // elsewhere: neg/i2c_pll2_r_absent.cpp
+#endif
 
 #if defined(STM32H562xx) || defined(STM32H563xx)
 // DS14258's map: a cell of each instance, and a pad with no such function.
