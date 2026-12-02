@@ -62,16 +62,18 @@
 //      pair stalled and read back, cleared with the toggles at DATA0 and
 //      the double buffer's grant restored; endpoint zero's stall
 //   h  the cost of the block's accesses: a CHEP read, a packet-memory word
-//      read and write, a 64-byte copy each way, and the class's ring (64
-//      bytes pushed and popped one by one), fewest cycles of 64 runs
+//      read and write, a 64-byte copy each way, and the class's ring (a
+//      packet copied into its free run and published, a packet's run
+//      looked up and consumed), fewest cycles of 64 runs
 //
 //   y  (HOST-ASSISTED, outside the all-key) ECHO: for ten seconds every
 //      byte the host sends comes back; the host end judges it byte-exact
 //   w  (host-assisted) THE LINE CODING AND DTR from the host
 //   v  (host-assisted) THROUGHPUT both ways, with the interrupt's cost
 //      per packet (entries and cycles, the vector timed by the DWT) and the
-//      program side's masked window (a 64-byte write from idle against the
-//      same write with a packet in flight)
+//      program side's masked window (the class's own guard timed while 64-byte
+//      writes from idle launch their packet, util/usb/cdc_meter.hpp: the
+//      packets that lie in one run of the ring and the ones that wrap)
 //   x  (host-assisted) NAK FLOW CONTROL: the device stops reading while
 //      the host writes a counting pattern; no byte lost
 //   t  (host-assisted) THE ZERO-LENGTH PACKET after a whole number of
@@ -126,6 +128,7 @@
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 #include "util/usb/cdc.hpp"
+#include "util/usb/cdc_meter.hpp"
 #include "util/usb/device.hpp"
 
 namespace {
@@ -156,8 +159,28 @@ constexpr Serial serial;
 
 TestBench<Serial, 20> bench;
 
+// ---- the ruler ----------------------------------------------------------------
+constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
+
+/// The DWT's cycle counter. Spans are differences of two readings
+/// converted after the subtraction, exact up to the counter's wrap, 2^32
+/// cycles = 17.2 s at 250 MHz; the shared waits (util/test_wait.hpp) take
+/// budgets of half that at most, 2^31 cycles = 8.59 s, so the windows
+/// of 8 s and more - letters y, k and o (10 s), x (8 s) and s (20 s) -
+/// are counted in pieces of a second (spin_long(), LongWindow).
+struct Ruler {
+    static uint32_t now() { return CycleCounter::now(); }
+    static constexpr uint32_t hz() { return SysClock::hz; }
+};
+static_assert(CycleRuler<Ruler>);
+
+/// The class's platform, its guard timed while letters v and l ask
+/// (util/usb/cdc_meter.hpp): a load and a branch at each end of a guard
+/// otherwise, and nothing in the vector.
+using CdcPlatform = MeteredGuard<P, Ruler>;
+
 // interface 0, notification IN 1, bulk OUT 2, bulk IN 3; rings of 2048 and 512
-using CdcPort = UsbCdcAcm<Usb, P, 0, 1, 2, 2048, 512, 3>;
+using CdcPort = UsbCdcAcm<Usb, CdcPlatform, 0, 1, 2, 2048, 512, 3>;
 constexpr uint8_t ep_out = 2;
 constexpr uint8_t ep_in = 3;
 
@@ -237,21 +260,6 @@ void build_serial_string() {
         }
     }
 }
-
-// ---- the ruler ----------------------------------------------------------------
-constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
-
-/// The DWT's cycle counter. Spans are differences of two readings
-/// converted after the subtraction, exact up to the counter's wrap, 2^32
-/// cycles = 17.2 s at 250 MHz; the shared waits (util/test_wait.hpp) take
-/// budgets of half that at most, 2^31 cycles = 8.59 s, so the windows
-/// of 8 s and more - letters y, k and o (10 s), x (8 s) and s (20 s) -
-/// are counted in pieces of a second (spin_long(), LongWindow).
-struct Ruler {
-    static uint32_t now() { return CycleCounter::now(); }
-    static constexpr uint32_t hz() { return SysClock::hz; }
-};
-static_assert(CycleRuler<Ruler>);
 
 /// A wait longer than half the counter's wrap (2^31 / 250 MHz = 8.59 s),
 /// in seconds' pieces.
@@ -913,26 +921,43 @@ void th_cost() {
                                   }
                               }) - empty;
     const uint32_t sram_rd = fewest_cycles([] { (void)*static_cast<volatile uint32_t*>(&words[0]); }) - empty;
-    // The class's side of a packet, for the attribution in the document:
-    // 64 bytes pushed into and popped out of a ring of the CDC's own type
-    // (util/ring.hpp), one call a byte as util/usb/cdc.hpp moves them.
+    // The class's side of a packet, for the attribution in the document, on
+    // a ring of the CDC's own type (util/ring.hpp) and the verbs
+    // util/usb/cdc.hpp moves a packet with: a received one's 64 bytes
+    // copied into the free run and published, a sent one's run looked up
+    // (the count and the span) and consumed, its bytes left to the
+    // controller's copy; and that copy's other case, a packet that wraps,
+    // gathered in two pieces of 32.
     static Ring<uint8_t, 2048, P> ring;
-    const uint32_t push64 = fewest_cycles([] {
-                                for (uint8_t i = 0; i < 64u; ++i) {
-                                    (void)ring.push(i);
+    static uint8_t gathered[64];
+    const uint32_t run_in = fewest_cycles([] {
+                                const std::span<uint8_t> run = ring.write_span();
+                                if (run.size() >= 64u) {
+                                    memcpy(run.data(), bytes, 64);
+                                    ring.publish(64);
                                 }
+                                ring.consume(64);
                             }) - empty;
-    const uint32_t pop64 = fewest_cycles([] {
-                               for (uint8_t i = 0; i < 64u; ++i) {
-                                   const std::optional<uint8_t> v = ring.pop();
-                                   bytes[i] = v ? *v : 0u;
-                               }
-                           }) - empty;
+    for (uint32_t i = 0; i < 64u; ++i) {
+        (void)ring.push(0);
+    }
+    const uint32_t run_out = fewest_cycles([] {
+                                 const uint32_t queued = ring.count();
+                                 const std::span<const uint8_t> run = ring.read_span();
+                                 ring.consume(static_cast<uint16_t>(queued < run.size() ? 0u : run.size() - queued));
+                             }) - empty;
+    const uint32_t gather = fewest_cycles([] {
+                                memcpy(gathered, words, 32);
+                                asm volatile("" ::: "memory");
+                                memcpy(gathered + 32, words + 8, 32);
+                                asm volatile("" ::: "memory");
+                            }) - empty;
     print(serial, "  cycles at 250 MHz (fewest of 64, the counter's own two reads taken off): CHEP read ", chep,
           ", PMA word read ", pma_rd, ", PMA word write ", pma_wr, ", 64 bytes into the PMA ", pma_wr16,
           ", 64 bytes out of it ", pma_rd16, ", an SRAM word read ", sram_rd, "; the erratum's wait ",
           Usb::erratum_cycles(), crlf);
-    print(serial, "  the class's rings: 64 bytes pushed one by one ", push64, ", popped one by one ", pop64, crlf);
+    print(serial, "  the class's rings: a 64-byte packet into the free run and published ", run_in,
+          ", a packet's run looked up and consumed ", run_out, ", a packet gathered in two pieces ", gather, crlf);
     // Printed, and judged against a ceiling chosen by eye, not derived: a
     // 64-byte copy is sixteen word accesses, 96 cycles at the 6 a read
     // measured above, and 400 cycles (1.6 us at 250 MHz) is four times
@@ -1044,39 +1069,21 @@ void throughput(bool load) {
     print(serial, "  device -> host for 3 s", load ? " under sixteen copies" : "", ", from the port's open: read it now",
           crlf);
     (void)wait_host_open();   // a host that never opens leaves the count the verdict judges short
-    uint8_t pattern[128];
+    uint8_t pattern[64];
     uint8_t next = 0;
 
-    // THE PROGRAM SIDE'S MASKED WINDOW. A write_bulk() that finds nothing in
-    // flight takes the class's guard and, inside it, gathers the packet
-    // from the ring and hands it to submit_in(); the same write with a
-    // packet in flight takes the guard, finds it, and returns. Both timed
-    // inside an outer guard, so the first packet cannot complete between
-    // them; the difference is the gather and the hand-over, the rest of the
-    // masked window being the guard's own few instructions. Fewest of 16;
-    // the bytes are the counting pattern the host checks.
-    uint32_t from_idle = 0xFFFF'FFFFu;
-    uint32_t in_flight = 0xFFFF'FFFFu;
-    bool all_taken = true;
-    for (uint8_t k = 0; k < 16u; ++k) {
-        (void)wait_until<Ruler>([] { return CdcPort::tx_idle(); }, 100'000);
-        for (uint8_t i = 0; i < 128u; ++i) {
-            pattern[i] = next++;
-        }
-        InterruptGuard guard;
-        const uint32_t t0 = CycleCounter::now();
-        const uint32_t a = CdcPort::write_bulk(std::span<const uint8_t>(pattern, 64));
-        const uint32_t t1 = CycleCounter::now();
-        const uint32_t b = CdcPort::write_bulk(std::span<const uint8_t>(pattern + 64, 64));
-        const uint32_t t2 = CycleCounter::now();
-        all_taken = all_taken && a == 64u && b == 64u;
-        from_idle = t1 - t0 < from_idle ? t1 - t0 : from_idle;
-        in_flight = t2 - t1 < in_flight ? t2 - t1 : in_flight;
-    }
-    (void)wait_until<Ruler>([] { return CdcPort::tx_idle(); }, 100'000);
-    print(serial, "  a 64-byte write_bulk() from idle ", from_idle, " cycles, with a packet in flight ", in_flight,
-          ": the gather and hand-over under the guard ", from_idle - in_flight, " (fewest of 16, all taken=",
-          all_taken, ")", crlf);
+    // THE PROGRAM SIDE'S MASKED WINDOW: the class's guard timed while
+    // 64-byte writes launch their packet from idle; the bytes are the
+    // counting pattern the host checks. The figures are printed; what is
+    // judged is the shape: both kinds of packet met (util/usb/cdc_meter.hpp
+    // derives why they must be), a packet in one run handed over under one
+    // guard, a wrapped one under two with its gather between them.
+    const CdcLaunchCosts launch = cdc_launch_costs<CdcPort, CdcPlatform, Ruler>(next);
+    print_launch_costs(serial, launch);
+    bench.verdict("every launching write was taken whole; a packet in one run of the ring takes one guard, a "
+                  "wrapped one two, and both were met",
+                  launch.all_taken && launch.in_run.writes != 0u && launch.wrapped.writes != 0u &&
+                      launch.in_run.writes + launch.wrapped.writes == 32u);
 
     const uint32_t tx0 = CdcPort::tx_bytes();
     usb_tally.reset();

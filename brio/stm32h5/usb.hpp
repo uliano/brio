@@ -45,9 +45,9 @@
  * called by the stack inside that body, or by a class's program side under
  * the platform's critical section (util/usb/cdc.hpp's write_byte(),
  * write_bulk(), read_byte() and consume()): submit_in() copies up to 64
- * bytes into the packet memory with interrupts masked then, and the
- * class's write gathers those bytes from its ring inside the same masked
- * window - 1453 cycles, 5.8 us, for a full packet at 250 MHz, measured
+ * bytes into the packet memory with interrupts masked then, and it is most
+ * of what a write that launches a full packet masks - 384 cycles at
+ * least and 501 at most at 250 MHz, under 2.1 us, measured
  * (docs/stm32h5/usb.md, "The cost"). Storage: submit_in() copies the
  * caller's span before it returns; out_data() hands out the driver's own
  * copy of the last packet, valid until the next take_events() that

@@ -69,8 +69,11 @@
 //   w  (host-assisted) THE LINE CODING AND DTR: the values as they
 //      stand, a window for the host to open the port at another frame,
 //      the values again
-//   v  (host-assisted) THROUGHPUT both ways, the device pouring and
-//      then draining as fast as the host will take and give
+//   v  (host-assisted) THROUGHPUT both ways, once the host has opened the
+//      port (DTR up): the program side's masked window
+//      (util/usb/cdc_meter.hpp), the device pouring and then draining as
+//      fast as the host will take and give, the vector's entries and
+//      cycles of each phase beside the rates
 //   s  (host-assisted) SUSPEND AND RESUME: the bus idle long enough for
 //      the controller to report a suspend (Linux's autosuspend on the
 //      port's power/control), and the resume that ends it
@@ -115,10 +118,12 @@
 #include "ch32vx03/usart.hpp"
 #include "ch32vx03/usb.hpp"
 #include "kernel/time.hpp"
+#include "util/bench.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 #include "util/usb/cdc.hpp"
+#include "util/usb/cdc_meter.hpp"
 #include "util/usb/device.hpp"
 
 namespace {
@@ -139,9 +144,24 @@ TestBench<Serial> bench;
 /// The 384-byte budget, which is what is left of the shared memory when
 /// the CAN controller takes its filter table (RM 21.2.1).
 using Usb = Usbd<>;
+/// The suite's ruler: HCLK cycles, the kernel tick and STK's position
+/// composed (ch32vx03/ticker.hpp), at the suite's 96 MHz.
+struct Ruler {
+    static uint32_t now() { return Ticker::cycles(); }
+    static constexpr uint32_t hz() { return SysClock::hz; }
+};
+static_assert(CycleRuler<Ruler>);
+
+/// The class's platform, its guard timed while letter v measures the
+/// program side's masked window (util/usb/cdc_meter.hpp): a load and a
+/// branch at each end of a guard otherwise, and nothing in the vector.
+using CdcPlatform = MeteredGuard<P, Ruler>;
+/// The vector's cost, letter v's: one meter around the stack's body.
+IsrMeter<Ruler> usb_meter;
+
 /// Interface 0, the notification on endpoint 1 and the bulk pair on 2,
 /// the default rings.
-using Port = UsbCdcAcm<Usb, P>;
+using Port = UsbCdcAcm<Usb, CdcPlatform>;
 
 struct Descriptors {
     static constexpr auto device =
@@ -200,12 +220,6 @@ static_assert(SysClock::usb_divider == 2u);
 // The rulers
 // ---------------------------------------------------------------------------
 
-/// The suite's ruler: HCLK cycles, the kernel tick and STK's position
-/// composed (ch32vx03/ticker.hpp), at the suite's 96 MHz.
-struct Ruler {
-    static uint32_t now() { return Ticker::cycles(); }
-    static constexpr uint32_t hz() { return SysClock::hz; }
-};
 /// The same ruler while letter k holds the tree at 48 MHz (the ticker is
 /// re-initialized on that tree, so its cycles are 48 MHz cycles there).
 struct Ruler48 {
@@ -309,6 +323,18 @@ uint32_t wait_for_traffic(uint32_t budget_ms) {
         return 0;
     }
     return Port::rx_bytes() - rx0;
+}
+
+/// Wait for the host to open the port (DTR up, the class's dtr()), then
+/// 50 ms for its own start: a pour begun before the open counts the host's
+/// start in its window and understates the device. The milliseconds it
+/// took, or zero.
+uint32_t wait_for_open(uint32_t budget_ms) {
+    const uint32_t took = wait_ms_until([] { return Port::dtr(); }, budget_ms);
+    if (took != 0u) {
+        brio::spin_us<Ruler>(50'000u);
+    }
+    return took;
 }
 
 /// THE PORT EMPTIED, with the device stopped - the one moment
@@ -567,10 +593,19 @@ void tv_throughput() {
         skip_pouring();
         return;
     }
-    print(serial, "  3 s of the device pouring: run the script's v now", crlf);
+    print(serial, "  3 s of the device pouring once the host opens the port: run the script's v "
+                  "now",
+          crlf);
+    if (wait_for_open(10000u) == 0u) {
+        bench.skip("the host never opened the port");
+        return;
+    }
     uint8_t pattern[64];
     uint8_t next = 0;
+    const CdcLaunchCosts launch = cdc_launch_costs<Port, CdcPlatform, Ruler>(next);
     const uint32_t tx0 = Port::tx_bytes();
+    const uint32_t in_entries0 = usb_meter.count();
+    const uint32_t in_cycles0 = usb_meter.cycles();
     uint32_t t0 = Ticker::millis();
     while (Ticker::millis() - t0 < 3000u) {
         for (uint8_t i = 0; i < 64u; ++i) {
@@ -584,6 +619,8 @@ void tv_throughput() {
     while (!Port::tx_idle() && Ticker::millis() - t0 < 4000u) {
     }
     const uint32_t sent = Port::tx_bytes() - tx0;
+    const uint32_t in_entries = usb_meter.count() - in_entries0;
+    const uint32_t in_cycles = usb_meter.cycles() - in_cycles0;
     print(serial, "  the device sent ", sent, " bytes in 3 s = ", sent / 3000u, " KB/s", crlf);
     // A host that reads nothing lets one packet out - the one submitted
     // and never collected - and tx_bytes() counts what was handed to the
@@ -595,6 +632,13 @@ void tv_throughput() {
         return;
     }
 
+    print_launch_costs(serial, launch);
+    bench.verdict("every launching write was taken whole; a packet in one run of the ring takes one guard, a "
+                  "wrapped one two, and both were met",
+                  launch.all_taken && launch.in_run.writes != 0u && launch.wrapped.writes != 0u &&
+                      launch.in_run.writes + launch.wrapped.writes == 32u);
+    print_vector_cost(serial, sent, in_entries, in_cycles);
+
     print(serial, "  now the other way: the two seconds count from the host's first byte", crlf);
     if (wait_for_traffic(5000u) == 0u) {
         bench.skip("the host poured nothing back in five seconds: the second half is not "
@@ -604,6 +648,8 @@ void tv_throughput() {
     const uint32_t rx0 = Port::rx_bytes();
     const uint32_t overruns = Port::rx_overruns();
     uint8_t b = 0;
+    const uint32_t out_entries0 = usb_meter.count();
+    const uint32_t out_cycles0 = usb_meter.cycles();
     uint32_t drained = 0;
     t0 = Ticker::millis();
     while (Ticker::millis() - t0 < 2000u) {
@@ -612,9 +658,12 @@ void tv_throughput() {
         }
     }
     const uint32_t got = Port::rx_bytes() - rx0;
+    const uint32_t out_entries = usb_meter.count() - out_entries0;
+    const uint32_t out_cycles = usb_meter.cycles() - out_cycles0;
     print(serial, "  the device took ", got, " bytes in 2 s = ", got / 2000u, " KB/s, drained ",
           drained, ", overruns ", Port::rx_overruns() - overruns, ", overflows ", Usb::overruns(),
           crlf);
+    print_vector_cost(serial, got, out_entries, out_cycles);
     bench.verdict("the device drains what the host pours with no ring overrun - the OUT "
                   "endpoint is re-armed only while a whole packet fits, so USB's own NAK is the "
                   "flow control",
@@ -1077,7 +1126,9 @@ BRIO_CH32_VECTOR(usb_lp_can1_rx0_handler) {
             return;
         }
     }
+    usb_meter.enter();
     Device::isr();
+    usb_meter.leave();
 }
 
 int main() {

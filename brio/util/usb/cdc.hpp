@@ -39,7 +39,8 @@
  *    rule), and a clear from the handler would write the program's index
  *    under a write_bulk() or a consume() in progress. So a bus reset, a
  *    deconfiguration, stop() and start() lose only the one packet the
- *    controller held (at most 64 bytes popped for it): what was queued
+ *    controller held (at most 64 bytes, which leave the ring once the
+ *    controller has taken them and not before): what was queued
  *    behind it leaves when the host configures the port again (configure()
  *    hands the first packet over itself), and what was received stays
  *    readable; a program that wants them emptied calls discard(), main
@@ -54,8 +55,10 @@
  *    rule asks. None of these verbs waits (a print over them does,
  *    below). Every write_byte or write_bulk that queued bytes takes the
  *    platform's critical section (interrupts masked) and, when no packet
- *    is in flight, gathers the first one from the ring, up to 64 bytes,
- *    and hands it to the controller inside it; read_byte and consume
+ *    is in flight, hands the first one to the controller inside it: the
+ *    controller's own copy of up to 64 bytes and its few registers ("What
+ *    is masked" below; a packet that wraps around the ring's end takes the
+ *    section twice, its gather between the two); read_byte and consume
  *    take it whenever fewer receptions stand armed than the controller
  *    takes at once (out_slots()), and inside it arm receptions up to
  *    that number while the ring has a whole packet's room behind each -
@@ -68,17 +71,39 @@
  *  - the readbacks are snapshots of what the handler wrote, from main
  *    context.
  *
- * The two sides. The program's side pushes into a transmit ring and
- * pops from a receive ring under the platform's guard; the stack's
- * side, in the controller's ISR body, moves packets: a completed IN
- * takes the next packet out of the transmit ring and hands it to the
- * controller (a zero-length packet after a full one when the ring ran
+ * The two sides. The program's side fills a transmit ring and empties
+ * a receive ring; the stack's side, in the controller's ISR body, moves
+ * packets: a completed IN hands the next packet of the transmit ring to
+ * the controller (a zero-length packet after a full one when the ring ran
  * dry, so the host's reader is not left waiting for a short packet),
  * a completed OUT lands in the receive ring and the endpoint is re-armed
  * only when the ring has a packet's room - the host sees NAKs (the
  * device's "not now", after which the host retries) meanwhile, which is
  * USB's own flow control and costs no byte. `read_byte` and `consume`
  * re-arm the endpoint when they free the room.
+ *
+ * Runs, not bytes. A received packet is copied into the ring's free run
+ * and published once, in two copies when the free run stops at the end of
+ * the ring's storage and goes on at its start. A packet to send is handed
+ * to the controller where it lies in the ring, because submit_in() copies
+ * the bytes into the controller's own storage before it returns (the
+ * contract, util/usb/device.hpp, which every controller meets with the
+ * CPU: a packet memory, a FIFO or the driver's own buffer), and consumed
+ * once the controller has taken it. The packet whose bytes wrap around
+ * the end of the storage is the exception: submit_in() takes one span,
+ * and two packets in its place would put a short one in the middle of the
+ * stream, which ends the host's transfer - so that one is gathered into
+ * `packet_` first, in two copies.
+ *
+ * What is masked. The program's side decides under the platform's guard
+ * whether it sends the next packet (nothing in flight, the port
+ * configured), and submit_in() runs inside the same guard, its copy
+ * included: the contract asks it, since a bus reset or a
+ * SET_CONFIGURATION taken between the copy and the arming would give the
+ * endpoint's buffer and its registers to somebody else under the verb's
+ * hands. The gather of a packet that wraps is the class's own work and
+ * runs with interrupts open, behind a claim (`claimed_`) taken under the
+ * guard: kick() has the argument.
  *
  * The line coding is received and reported, not obeyed: a virtual
  * port has no baud rate. The program reads what the host set
@@ -192,10 +217,15 @@ public:
         // Bytes a reset left queued (behind the packet it took, or pushed
         // in the moment between write_byte's check of configured_ and its
         // push) leave from here: the ISR side owns the transmit ring's
-        // consumer index and nothing is in flight. With nothing queued
-        // the room has just gone from none to the whole ring - the
-        // transmit edge, as an IN completion that empties it is.
-        if (!m_tx.empty()) {
+        // consumer index and nothing is in flight. Unless the program's
+        // side was interrupted with the next packet claimed (kick()): it
+        // hands that packet over itself when it resumes, the port being
+        // configured. With nothing queued the room has just gone from none
+        // to the whole ring - the transmit edge, as an IN completion that
+        // empties it is.
+        if (claimed_) {
+            // the ring holds the claimed packet: no edge either
+        } else if (!m_tx.empty()) {
             send_packet();
         } else {
             tx_drained_ = true;
@@ -205,7 +235,8 @@ public:
 
     /// The stack's side dropped, the rings untouched (the file header):
     /// from isr() at a bus reset or a deconfiguration, from start() and
-    /// stop() in main context.
+    /// stop() in main context. A claim of the program's side (kick()) is
+    /// the program's and stays.
     static void reset() {
         configured_ = false;
         in_armed_ = false;
@@ -262,6 +293,9 @@ public:
         if (number != ep_data_in) {
             return;   // the notification endpoint: never written
         }
+        if (!configured_) {
+            return;   // reported together with the bus reset that dropped the endpoint: the queue waits for configure()
+        }
         in_armed_ = false;
         if (!m_tx.empty()) {
             send_packet();
@@ -274,8 +308,11 @@ public:
         }
     }
 
-    /// An OUT packet came: into the ring, and the endpoint re-armed if
-    /// a whole packet fits behind it.
+    /// An OUT packet came: into the ring's free run, published once, and
+    /// the endpoint re-armed if a whole packet fits behind it. Two copies
+    /// when the run stops at the end of the ring's storage with room at its
+    /// start; the bytes are the controller's until the endpoint is armed
+    /// again, below.
     static void out_done(uint8_t number, std::span<const uint8_t> data) {
         if (number != ep_data) {
             return;
@@ -287,10 +324,20 @@ public:
         if (m_rx.empty() && !data.empty()) {
             rx_edge_ = true;   // the ring's empty -> non-empty edge: what a LineReader wants posted
         }
-        for (const uint8_t b : data) {
-            if (!m_rx.push(b)) {
-                m_rx_overruns = m_rx_overruns + 1;   // cannot happen while arm_out() keeps a packet's room
+        const uint32_t came = static_cast<uint32_t>(data.size());
+        const uint32_t room = m_rx.room();
+        const uint32_t take = came < room ? came : room;
+        if (take != came) {
+            m_rx_overruns = static_cast<uint8_t>(m_rx_overruns + (came - take));   // cannot happen while arm_out() keeps a packet's room
+        }
+        if (take != 0u) {
+            const std::span<uint8_t> run = m_rx.write_span();
+            const uint32_t first = take < run.size() ? take : static_cast<uint32_t>(run.size());
+            memcpy(run.data(), data.data(), first);
+            if (first != take) {
+                memcpy(wrapped(run, rx_size), data.data() + first, take - first);
             }
+            m_rx.publish(static_cast<typename decltype(m_rx)::index_t>(take));
         }
         m_rx_bytes += static_cast<uint32_t>(data.size());
         arm_out();
@@ -425,7 +472,7 @@ public:
     /// port configured, none while it has not (write_bulk() refuses
     /// everything then). Main context, the ring's producer; one read of
     /// the consumer's index, never waits. The ring's consumer is the
-    /// packet the stack gathers, up to 64 bytes popped at once, so the
+    /// packet the controller takes, up to 64 bytes at once, so the
     /// room grows a packet at a time: at the write that starts a run
     /// with nothing in flight, and at each IN completion after it.
     static uint32_t tx_room() { return configured_ ? static_cast<uint32_t>(m_tx.room()) : 0u; }
@@ -476,31 +523,103 @@ public:
     static bool out_armed() { return out_armed_; }
 
 private:
-    /// Under the guard: the first packet of a run, when nothing is in
-    /// flight. The ISR side takes over from the completion on.
+    using TxIndex = typename Ring<uint8_t, tx_size, P>::index_t;
+
+    /// Where a run that stopped at the end of a ring's storage goes on: the
+    /// storage's first slot, `size` before the run's end. A run of a Ring
+    /// never wraps, it stops there (util/ring.hpp), so a run shorter than
+    /// what is queued (or than the room) ends at the storage's end.
+    template <typename T>
+    static T* wrapped(std::span<T> run, uint32_t size) {
+        return run.data() + run.size() - size;
+    }
+
+    /// The program's side, after it queued bytes: the first packet of a
+    /// run, when nothing is in flight. The ISR side takes over from the
+    /// completion on.
+    ///
+    /// A packet that lies in one run of the ring goes to the controller
+    /// inside the guard. One that wraps is gathered outside it: the guard
+    /// then covers the decision alone, a claim, and a second guard covers
+    /// the hand-over. The claim is sound because it is taken with nothing
+    /// in flight, so no IN completion can come while it stands, and the one
+    /// other place of the ISR side that consumes the transmit ring,
+    /// configure(), leaves the ring to a standing claim. The gather only
+    /// reads the ring: the bytes are consumed under the second guard, with
+    /// the hand-over, so whatever the interrupt did in between is judged
+    /// there: a bus reset or a deconfiguration leaves the port
+    /// unconfigured, the packet stays queued and configure() sends it when
+    /// the host comes back; a reset and a configuration both leave a fresh
+    /// endpoint with nothing in flight, which takes the packet now. Under a
+    /// preemptive kernel a second writer of the port (which the class does
+    /// not admit: one producer) would find the claim and return, its bytes
+    /// behind the claimed ones.
     static void kick() {
+        {
+            typename P::CriticalSection cs;
+            if (in_armed_ || claimed_ || !configured_ || send_in_place()) {
+                return;
+            }
+            claimed_ = true;
+        }
+        const std::span<const uint8_t> gathered = gather();
         typename P::CriticalSection cs;
-        if (!in_armed_ && configured_) {
-            send_packet();
+        claimed_ = false;
+        if (configured_) {
+            hand_over(gathered);
         }
     }
 
-    /// ISR side or under the guard: one packet out of the ring.
+    /// ISR side, nothing claimed: one packet out of the ring.
     static void send_packet() {
-        uint16_t n = 0;
-        while (n < packet) {
-            const std::optional<uint8_t> v = m_tx.pop();
-            if (!v) {
-                break;
-            }
-            packet_[n++] = *v;
+        if (!send_in_place()) {
+            hand_over(gather());
         }
-        if (n == 0u) {
+    }
+
+    /// What the next packet carries: the queue's oldest bytes, 64 at most.
+    static uint32_t next_packet() {
+        const uint32_t queued = m_tx.count();
+        return queued < packet ? queued : packet;
+    }
+
+    /// ISR side or under the guard: the next packet handed over where it
+    /// lies in the ring. False, nothing done, when it wraps around the end
+    /// of the ring's storage; true with nothing done when the ring is empty.
+    static bool send_in_place() {
+        const uint32_t n = next_packet();
+        const std::span<const uint8_t> run = m_tx.read_span();
+        if (run.size() < n) {
+            return false;
+        }
+        if (n != 0u) {
+            hand_over(run.first(n));
+        }
+        return true;
+    }
+
+    /// ISR side, or the program's under its claim: a next packet that wraps,
+    /// copied into packet_ in its two pieces. Reads the ring, consumes nothing.
+    static std::span<const uint8_t> gather() {
+        const uint32_t n = next_packet();
+        const std::span<const uint8_t> run = m_tx.read_span();
+        const uint32_t first = n < run.size() ? n : static_cast<uint32_t>(run.size());
+        memcpy(packet_, run.data(), first);
+        memcpy(packet_ + first, wrapped(run, tx_size), n - first);
+        return {packet_, n};
+    }
+
+    /// ISR side or under the guard: a packet, the ring's oldest bytes, to
+    /// the controller, and those bytes out of the ring once it has them. A
+    /// refusal (an endpoint a reset has just released) leaves them queued.
+    static void hand_over(std::span<const uint8_t> bytes) {
+        if (!Controller::submit_in(ep_data_in, bytes)) {
             return;
         }
-        last_full_ = n == packet;
-        m_tx_bytes += n;
-        in_armed_ = Controller::submit_in(ep_data_in, std::span<const uint8_t>(packet_, n));
+        in_armed_ = true;
+        last_full_ = bytes.size() == packet;
+        m_tx_bytes += static_cast<uint32_t>(bytes.size());
+        m_tx.consume(static_cast<TxIndex>(bytes.size()));
     }
 
     /// ISR side or under the guard: the OUT endpoint armed, as many
@@ -527,6 +646,7 @@ private:
     static inline UsbLineCoding coding_{};
     static inline volatile bool configured_ = false;
     static inline volatile bool in_armed_ = false;
+    static inline volatile bool claimed_ = false;   // the program's side alone writes it (kick())
     static inline volatile bool out_armed_ = false;
     static inline volatile uint8_t outs_armed_ = 0;
     static inline bool last_full_ = false;

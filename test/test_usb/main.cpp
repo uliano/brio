@@ -687,3 +687,238 @@ TEST_CASE("the bulk IN on its own number: declared, claimed, and the bytes writt
     CHECK(SplitCdc::rx_bytes() == 5u);
     SplitDevice::stop();
 }
+
+// ---- the rings' wrap, and the program side's claim --------------------------------
+
+namespace {
+
+/// The host platform with an interrupt that can land where a guard opens
+/// the door to one: `pending` runs as the outermost guard of the
+/// `after`-th drop from its arming closes, once.
+struct InterruptedPlatform : HostPlatform {
+    static inline void (*pending)() = nullptr;
+    static inline uint32_t after = 0;
+    class CriticalSection : public HostPlatform::CriticalSection {
+    public:
+        ~CriticalSection() {
+            if (depth == 1u && pending != nullptr && --after == 0u) {
+                void (*const isr)() = pending;
+                pending = nullptr;
+                isr();
+            }
+        }
+    };
+    static void arm(uint32_t drops, void (*isr)()) {
+        after = drops;
+        pending = isr;
+    }
+};
+
+// Rings of 128 and 64 storage slots: every size the wrap takes is reached
+// in a few packets.
+using WrapCdc = UsbCdcAcm<SimUsb, InterruptedPlatform, 0, 1, 2, 128, 64>;
+struct WrapDescriptors {
+    static constexpr auto device = Descriptors::device;
+    static constexpr auto configuration = usb_concat(
+        usb_configuration_head(9 + WrapCdc::descriptor_bytes, WrapCdc::interface_count), WrapCdc::descriptors);
+    static std::span<const uint8_t> string(uint8_t index) { return Descriptors::string(index); }
+};
+using WrapDevice = UsbDevice<SimUsb, WrapDescriptors, WrapCdc>;
+
+void wrap_request(uint8_t request, uint16_t value) {
+    SimUsb::host_setup({0x00, request, value, 0, 0});
+    WrapDevice::isr();
+    (void)SimUsb::host_in(0);
+    WrapDevice::isr();
+}
+
+/// What a host does after a bus reset, up to CONFIGURED.
+void wrap_configure() {
+    wrap_request(UsbRequest::set_address, 5);
+    wrap_request(UsbRequest::set_configuration, 1);
+}
+
+void wrap_enumerate() {
+    InterruptedPlatform::pending = nullptr;
+    SimUsb::clear();
+    WrapDevice::stop();
+    WrapCdc::discard();
+    WrapDevice::start();
+    SimUsb::host_reset();
+    WrapDevice::isr();
+    wrap_configure();
+    REQUIRE(WrapCdc::configured());
+    (void)WrapCdc::tx_drained();
+}
+
+std::vector<uint8_t> counting(uint32_t n, uint8_t& next) {
+    std::vector<uint8_t> v(n);
+    for (uint8_t& b : v) {
+        b = next++;
+    }
+    return v;
+}
+
+/// The transmit ring's indices at `at` with nothing queued and nothing in
+/// flight, the port configured.
+void wrap_tx_at(uint32_t at) {
+    wrap_enumerate();
+    if (at == 0u) {
+        return;
+    }
+    uint8_t zero = 0;
+    REQUIRE(WrapCdc::write_bulk(counting(at, zero)) == at);
+    REQUIRE(SimUsb::host_in(2).has_value());
+    WrapDevice::isr();
+    REQUIRE(WrapCdc::tx_idle());
+    (void)WrapCdc::tx_drained();   // that run's own edge
+}
+
+}  // namespace
+
+TEST_CASE("packets across the end of the rings' storage: every byte in order, both ways, at every alignment") {
+    // OUT: packets of every size from 1 to 64, read back whole. The 64 sizes
+    // move the receive ring's head through 2080 slots, sixteen laps and more.
+    wrap_enumerate();
+    uint8_t next = 0;
+    uint8_t expected = 0;
+    for (uint32_t size = 1; size <= 64u; ++size) {
+        const std::vector<uint8_t> packet = counting(size, next);
+        REQUIRE(SimUsb::host_out(2, packet));
+        WrapDevice::isr();
+        uint8_t b = 0;
+        for (uint32_t i = 0; i < size; ++i) {
+            REQUIRE(WrapCdc::read_byte(b));
+            REQUIRE(b == expected);
+            ++expected;
+        }
+        REQUIRE(!WrapCdc::read_byte(b));
+    }
+    CHECK(WrapCdc::rx_overruns() == 0u);
+
+    // IN: from every start of the transmit ring, a run of 63 (the ring's
+    // whole capacity) leaves as one packet whose bytes are in order, wrapped
+    // or not; the next run leaves from the interrupt side the same way.
+    for (uint32_t at = 0; at < 64u; ++at) {
+        wrap_tx_at(at);
+        uint8_t out = 0;
+        REQUIRE(WrapCdc::write_bulk(counting(63, out)) == 63u);
+        REQUIRE(WrapCdc::tx_room() == WrapCdc::tx_capacity());   // the controller has them, the ring is empty
+        REQUIRE(WrapCdc::write_bulk(counting(63, out)) == 63u);  // queued behind the packet in flight
+        uint8_t want = 0;
+        for (int k = 0; k < 2; ++k) {
+            const auto p = SimUsb::host_in(2);
+            REQUIRE(p.has_value());
+            REQUIRE(p->size() == 63u);
+            for (const uint8_t b : *p) {
+                REQUIRE(b == want);
+                ++want;
+            }
+            WrapDevice::isr();
+        }
+        REQUIRE(WrapCdc::tx_idle());
+        REQUIRE(InterruptedPlatform::CriticalSection::depth == 0u);
+    }
+    CHECK(SimUsb::double_submits == 0u);
+}
+
+TEST_CASE("the program's side gathers a wrapped packet outside its guard: an interrupt in between loses no byte and sends none twice") {
+    uint8_t next = 0;
+    const auto check_packet = [](uint32_t size) {
+        const auto p = SimUsb::host_in(2);
+        REQUIRE(p.has_value());
+        REQUIRE(p->size() == size);
+        for (uint32_t i = 0; i < size; ++i) {
+            REQUIRE((*p)[i] == static_cast<uint8_t>(i));
+        }
+        WrapDevice::isr();
+    };
+    InterruptedPlatform::reset();
+
+    // In one run: one guard, the hand-over inside it.
+    wrap_tx_at(0);
+    uint32_t entries = InterruptedPlatform::CriticalSection::entries;
+    next = 0;
+    REQUIRE(WrapCdc::write_bulk(counting(40, next)) == 40u);
+    CHECK(InterruptedPlatform::CriticalSection::entries == entries + 1u);
+    check_packet(40);
+
+    // Wrapped: two guards, the claim and the hand-over, the gather between
+    // them, with nothing consumed and the transmitter not idle in between.
+    wrap_tx_at(50);
+    entries = InterruptedPlatform::CriticalSection::entries;
+    static bool seen_idle = true;
+    static uint32_t seen_room = 0;
+    InterruptedPlatform::arm(1, [] {
+        seen_idle = WrapCdc::tx_idle();
+        seen_room = WrapCdc::tx_room();
+    });
+    next = 0;
+    REQUIRE(WrapCdc::write_bulk(counting(40, next)) == 40u);
+    CHECK(InterruptedPlatform::CriticalSection::entries == entries + 2u);
+    CHECK(InterruptedPlatform::pending == nullptr);
+    CHECK(!seen_idle);
+    CHECK(seen_room == WrapCdc::tx_capacity() - 40u);
+    check_packet(40);
+    CHECK(WrapCdc::tx_idle());
+
+    // A bus reset during the gather: the packet is not handed over and stays
+    // queued; the next configuration sends it, once.
+    wrap_tx_at(50);
+    InterruptedPlatform::arm(1, [] {
+        SimUsb::host_reset();
+        WrapDevice::isr();
+    });
+    next = 0;
+    REQUIRE(WrapCdc::write_bulk(counting(40, next)) == 40u);
+    CHECK(!WrapCdc::configured());
+    CHECK(!SimUsb::in_offered(2));
+    CHECK(!WrapCdc::tx_idle());
+    (void)WrapCdc::tx_drained();
+    wrap_configure();
+    CHECK(!WrapCdc::tx_drained());   // the ring was not empty
+    check_packet(40);
+    CHECK(!SimUsb::in_offered(2));
+    CHECK(WrapCdc::tx_idle());
+
+    // A bus reset AND a configuration during the gather (or a
+    // SET_CONFIGURATION repeated): configure() leaves the claimed packet to
+    // the program's side, which hands it over on the fresh endpoint.
+    wrap_tx_at(50);
+    const uint32_t sent = WrapCdc::tx_bytes();
+    InterruptedPlatform::arm(1, [] {
+        SimUsb::host_reset();
+        WrapDevice::isr();
+        wrap_configure();
+    });
+    next = 0;
+    REQUIRE(WrapCdc::write_bulk(counting(40, next)) == 40u);
+    CHECK(WrapCdc::configured());
+    CHECK(!WrapCdc::tx_drained());
+    CHECK(WrapCdc::tx_bytes() == sent + 40u);
+    check_packet(40);
+    CHECK(!SimUsb::in_offered(2));
+    CHECK(WrapCdc::tx_idle());
+    CHECK(SimUsb::double_submits == 0u);
+    WrapDevice::stop();
+}
+
+TEST_CASE("an IN completion reported together with a bus reset takes nothing out of the ring") {
+    enumerate();
+    REQUIRE(Cdc::write_byte('x'));
+    const uint8_t queued[3] = {'a', 'b', 'c'};
+    REQUIRE(Cdc::write_bulk(queued) == 3u);
+    REQUIRE(SimUsb::host_in(2).has_value());   // 'x' taken, its completion not served yet
+    SimUsb::host_reset();
+    Device::isr();   // both in one pass: the reset first, then the stale completion
+    CHECK(!Cdc::configured());
+    CHECK(!Cdc::tx_idle());
+    REQUIRE(control_write({0x00, UsbRequest::set_address, 5, 0, 0}));
+    REQUIRE(control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    const auto p = SimUsb::host_in(2);
+    REQUIRE(p.has_value());
+    REQUIRE(p->size() == 3u);
+    CHECK((*p)[0] == 'a');
+    Device::isr();
+    CHECK(Cdc::tx_idle());
+}

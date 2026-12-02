@@ -205,6 +205,42 @@ packet and leaves the rest where they are. RXFLVL is a level - the FIFO
 is not empty - so the interrupt stands and the next pass takes the next
 packet. Nothing is lost and nothing is copied twice.
 
+## The cost
+
+What one 64-byte packet costs the core, counted: the instructions
+executed by the code the release flags give, followed one by one through
+the driver, the stack and the CDC class with the controller's registers
+standing as plain memory. They are a floor for the cycles, which add the
+wait states of the flash and the cycles a load, a store or a taken
+branch takes past one; no cycle figure has been measured here ("Not
+covered yet").
+
+| per 64-byte packet | instructions |
+|---|---|
+| the vector's body, a bulk IN completion that sends the next packet | 1051 |
+| of those, `submit_in()`'s copy and hand-over | 652 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 1337 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 684 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 651 |
+| with interrupts masked, in a write that finds a packet in flight | 4 |
+
+One interrupt a packet each way; the end of an OUT transfer, up to eight
+packets, raises its completion entry and the endpoint's own interrupt
+besides, not counted here. The class copies nothing a byte at a time
+(util/usb/cdc.hpp, "Runs, not bytes"): a received packet goes into the
+ring in one copy, two where it wraps, and a packet to send is handed to
+`submit_in()` where it lies in the ring, so what the program side masks
+is the decision and that verb - the copy into the core's FIFO, and the
+part of it that is this driver's own section for ES0287 2.12.1 besides.
+The masked window is 7 us at 96 MHz if every instruction took one cycle,
+about a sixth of the some 45 us a full packet's data takes on the wire;
+a full-speed bus carries 19 bulk packets of 64 bytes a millisecond, 1216
+KB/s, one every 52.6 us. The FIFO copy is most of it: `push()` and
+`pop()` move each 32-bit word through a call to `memcpy`, some thirty
+instructions a word more than a plain load and store would take (the
+STM32H5's driver hands the same packet over in 190) - a driver gap,
+below.
+
 ## How to use it
 
 ```cpp
@@ -349,6 +385,12 @@ black pill alone.
 
 Driver gaps, each with its reason:
 
+- The transmit and receive FIFO's word copies go through `memcpy`:
+  `push()` and `pop()` ask for `min(4, left)` bytes, a length the
+  compiler does not know, so every 32-bit word is a call. A word loop
+  with the tail apart, as a 64-byte packet's sixteen words need, would
+  shorten every packet and the section `submit_in()` masks; it is this
+  driver's own change, to be measured on a board.
 - Host mode and the OTG role switch (22.4, 22.6, 22.17.8): brio has no
   host side, by decision ([../design/usb.md](../design/usb.md)).
 - Isochronous endpoints: refused by `configure_endpoint`. The even/odd
@@ -376,6 +418,18 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The CDC class's runs on this controller, and their cost in cycles. The
+  echo and the throughput under "Bench findings" were measured with the
+  class moving its rings a byte at a time, and the suite's letter v now
+  measures what "The cost" counts (the vector's entries and cycles a
+  packet, the program side's masked section for a packet in one run and
+  for one that wraps). The all-key, every host-assisted letter and
+  letter v on a quiet host would measure them.
+- The throughput from the port's open. Letter v starts pouring once
+  the host has opened the port (DTR up); the device-to-host rate above
+  is from a window that opened before it, so the host's start may be
+  inside it and the rate a floor. The same run of letter v would measure
+  it.
 - `UsbHs`, the high-speed core through its own full-speed PHY: it
   compiles for every part whose header declares the second base address
   and it is written from the same chapters, but no board here cables

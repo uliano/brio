@@ -290,9 +290,11 @@ cycles of 64 runs at 250 MHz, interrupts masked):
 | a CHEP register read | 6 |
 | a packet-memory word read / write | 6 / 4 |
 | 64 bytes into the packet memory (`submit_in`'s copy) | 82 |
-| 64 bytes out of it (the reception's copy) | 145 |
+| 64 bytes out of it (the reception's copy) | 130 |
 | ES0565 2.20.1's wait, per received packet | 200 |
-| the CDC class's ring: 64 bytes pushed one by one / popped one by one | 830 / 1217 |
+| the CDC class's ring: a 64-byte packet copied into its free run, published, and consumed again | 141 to 146 |
+| the same ring, a packet to send: its run looked up and consumed, no byte copied | 34 |
+| a packet that wraps around the ring's end, gathered in two pieces | 86 |
 
 and by letters v and l, the vector's body timed by the cycle counter
 from its first instruction to its last, one interrupt per packet in both
@@ -307,61 +309,69 @@ cycles a received packet and three a sent one.
 
 | | cycles an interrupt, mean | worst | interrupts a packet |
 |---|---|---|---|
-| a bulk IN packet (the class gathers 64 bytes from its ring) | 1954 | 2052 | 1 |
-| a bulk OUT packet (the wait, the copy, the class's ring) | 1902 | 1957 | 1 |
-| a bulk IN packet under sixteen GPDMA copies (letter l) | 2961..3002 | 3956 | 1 |
-| a bulk OUT packet under the same load | 2788..2797 | 3371 | 1 |
+| a bulk IN packet (the class hands over the next one) | 903..918 | 1217 | 1 |
+| a bulk OUT packet (the wait, the copy, the class's ring) | 1165..1182 | 1253 | 1 |
+| a bulk IN packet under sixteen GPDMA copies (letter l) | 1059..1080 | 1491 | 1 |
+| a bulk OUT packet under the same load | 1398..1445 | 1613 | 1 |
 
-Where the cycles of an IN packet go: the class's gather from its ring,
-about 1220 (letter h's 64 pops); the controller's work, about 230
-(counted: the 64-byte copy of 82 measured, some twenty register reads
-and stores at the 4 to 6 cycles letter h measures, the calls and the
-loop); the suite's glue, some 25; and the remaining 480 or so the
-stack's dispatch (its scan of the sixteen endpoint numbers' completion
-bits), the class's bookkeeping and the branches, not measured apart. So
-the class's ring is about three fifths of an IN interrupt (1217 of
-1954) and the controller an eighth. Of an OUT packet's 1902: the class's
-ring push, about 830 (letter h); the controller's work, about 430 (the
-erratum's wait of 200, which also covers the endpoint register's read
-and store, the copy of 145, and the descriptor, flag and re-arm
-accesses); the suite's glue, some 30; and the remaining 600 or so the
-class's bookkeeping, its re-arm call and the stack's dispatch, not
-measured apart. The ring is under half of an OUT interrupt, the
-controller under a quarter. The ring's per-byte cost is
-the CDC class's (util/usb/cdc.hpp over util/ring.hpp), paid on every
-family's CDC port. The hot path calls nothing per byte: the copies are
-word loops, the descriptor stores one word each.
+The class moves runs and not bytes (util/usb/cdc.hpp, "Runs, not
+bytes"): a packet to send goes to `submit_in()` where it lies in the
+ring, and a received one is copied into the ring's free run in one copy,
+two where it wraps. So the ring costs an IN interrupt about 34 cycles
+(letter h) and an OUT one about 140. The controller's work is about 230
+cycles of the IN (counted: the 64-byte copy of 82 measured, some twenty
+register reads and stores at the 4 to 6 cycles letter h measures, the
+calls and the loop) and about 415 of the OUT (the erratum's wait of 200,
+which also covers the endpoint register's read and store, the copy of
+130, and the descriptor, flag and re-arm accesses); the suite's glue is
+some 25 and 30. The remaining 600 or so of each is the stack's dispatch
+(its scan of the sixteen endpoint numbers' completion bits), the class's
+bookkeeping, its re-arm and the branches, not measured apart, and it is
+the greatest part of both. The hot path calls nothing per byte: the
+copies are word loops (the driver's, and the runtime's `memcpy` once a
+run), the descriptor stores one word each.
 
 **What the program side masks.** A `write_bulk()` or `write_byte()` that
-finds no packet in flight takes the platform's critical section and,
-inside it, gathers up to 64 bytes from the ring and hands them to
-`submit_in()`: measured by letter v, a 64-byte write from idle takes 1922
-cycles against 469 with a packet in flight, so **the gather and the
-hand-over keep interrupts masked 1453 cycles, 5.8 us at 250 MHz**, plus
-the guard's own three instructions - the same in every run on both
-boards, and under sixteen GPDMA copies (letter l). A `read_byte()` or `consume()` that finds fewer packets
-armed than `out_slots` takes the same guard around the class's re-arm:
-counted in the listing, about 20 cycles when there is nothing to arm and
-about 100 when it grants a packet (the CHEP read and store among them).
-The USB's own handler body masks nothing.
+finds no packet in flight takes the platform's critical section and
+hands the first packet to `submit_in()` inside it. Measured by letters v
+and l on the class's own guard (`util/usb/cdc_meter.hpp`: the cycle
+counter read just after the mask and just before its restore, so the
+figure leaves out the guard's own three instructions and includes one
+read of the counter), over 64-byte writes from idle, every run of both
+boards: **384 to 501 cycles, 1.5 to 2.0 us at 250 MHz**, for a packet
+that lies in one run of the ring (the least of a letter's run 384 to
+400, the most 400 to 501). A packet that wraps around the ring's end
+takes two sections, a claim and the hand-over, with its gather between
+them and interrupts open: the longer of the two is **355 to 379
+cycles**. Both are `submit_in()`'s copy into the packet memory and its
+registers in the main, which the controller contract keeps inside the
+guard ([../design/usb.md](../design/usb.md), "Runs, and what the
+program's side masks"). The whole call, its own copy into the ring
+included, takes 810 cycles at the least. A `read_byte()` or `consume()`
+that finds fewer packets armed than `out_slots` takes the same guard
+around the class's re-arm: counted in the listing, about 20 cycles when
+there is nothing to arm and about 100 when it grants a packet (the CHEP
+read and store among them). The USB's own handler body masks nothing.
 
 Against the bus: full speed carries at most 19 bulk packets of 64 bytes
 a frame, 1216 KB/s. Measured through the bench's hubs (letter v, ten
-runs on each board, the host doing nothing else): **960 to 1011 KB/s
-device to host and 952 to 970 KB/s host to device**, about four fifths
-of the bus both ways (every run under "Bench findings"). The OUT rate is the same single- or double-buffered
-(letter u), so the rest of the bus's figure is likely the host's
-schedule rather than the device's NAKs - an inference: no NAK was
+runs on each board, the host doing nothing else): **960 to 1012 KB/s
+device to host and 946 to 969 KB/s host to device**, about four fifths
+of the bus both ways (every run under "Bench findings"). The OUT rate is
+the same single- or double-buffered (letter u), and neither rate follows
+the cycles an interrupt takes (an interrupt is a twentieth to a tenth of
+a packet's time here), so the rest of the bus's figure is likely the
+host's schedule rather than the device's NAKs - an inference: no NAK was
 counted, there being no bus analyser on the bench. The other families'
 pages give lower IN figures, the RP2040's 559 KB/s
 ([../rp2040/usb.md](../rp2040/usb.md)) and the STM32F4's 658
-([../stm32f4/usb.md](../stm32f4/usb.md)); their letters start pouring
-before the host has opened the port, and this suite's letter v, written
-that way first, read 646 KB/s, the host's open taking a third of the
-window - so their IN figures are likely understated by the same wait,
-an inference not re-measured on those boards. The STM32F4's OUT figure,
-440 KB/s against 907 on the RP2040 and the one here, the wait cannot
-explain, and this page does not.
+([../stm32f4/usb.md](../stm32f4/usb.md)), from windows that opened
+before the host had opened the port; this suite's letter v, written that
+way first, read 646 KB/s, the host's open taking a third of the window -
+so their IN figures are likely understated by the same wait, an
+inference until their letters, which wait for the open, are run on those
+boards. The STM32F4's OUT figure, 440 KB/s against 907 on the RP2040 and
+the one here, the wait cannot explain, and this page does not.
 
 ## How to use it
 
@@ -469,18 +479,18 @@ below).
   start-up is 2.1 us typical, DS14258 table 44), VDDUSB valid, the CRS
   on, USBSEL on the HSI48, the pull-up down; the erratum's wait 200
   cycles at 250 MHz.
-- THE ENUMERATION: the host configures the STM32H562RGT6 0.34 to 0.40 s
-  after the pull-up rises - two bus resets, 13 setups, 3 stalls (requests
-  the stack's rules answer with a stall, the device qualifier among
-  them) - and reads the eighteen device bytes, the 67 configuration
-  bytes and the three strings back; the CDC class's three endpoints take
-  three registers, the bulk OUT double-buffered with its two credits
-  armed. The STM32H562VGT6 takes 0.62 s in six runs of ten and 2.19 to
-  2.70 s in the other four, with a third bus reset and a fourteenth
-  setup every time, no bus error or packet-memory overrun counted. The
-  two boards sit behind different hub models on the bench (a 34d1:0609
-  and a VIA 2109:2822); that the spread follows the hub port and not the
-  board is an inference a cable swap would test.
+- THE ENUMERATION: the host configures the STM32H562RGT6 0.34 to 0.45 s
+  after the pull-up rises - two bus resets, 13 setups, 3 stalls
+  (requests the stack's rules answer with a stall, the device qualifier
+  among them) - and reads the eighteen device bytes, the 67
+  configuration bytes and the three strings back; the CDC class's three
+  endpoints take three registers, the bulk OUT double-buffered with its
+  two credits armed. The STM32H562VGT6 takes 0.62 to 0.65 s in most
+  enumerations and 2.1 to 2.7 s in the others, most of them with a third
+  bus reset and a fourteenth setup, no bus error or packet-memory
+  overrun counted. The two boards sit behind different hub models on the
+  bench (a 34d1:0609 and a VIA 2109:2822); that the spread follows the
+  hub port and not the board is an inference a cable swap would test.
 - THE REGISTERS: a bulk OUT alone reads back CHEP 0x2105 (EA 5, bulk,
   EPKIND, receive NAK), its IN twin folds it to 0x2025 (both directions
   NAK, EPKIND clear); with endpoint zero and seven numbers holding the
@@ -504,7 +514,7 @@ below).
   double-buffered OUT at VALID with DTOGRX 0 and SW_BUF 1 (its grant);
   endpoint zero takes a stall on both directions.
 - ECHO: every byte of 2.9 to 3.0 MB sent by the host in chunks of 1 to
-  300 bytes over seven seconds came back byte-exact, 417 to 431 KB/s
+  300 bytes over seven seconds came back byte-exact, 417 to 430 KB/s
   round trip, no overrun; ten runs on each board, twenty byte-exact.
 - THE DOUBLE-BUFFERED OUT'S BUFFER ORDER: the driver reads the
   descriptor's first word when DTOGRX reads 1 after a reception, as ST's
@@ -514,16 +524,16 @@ below).
   The echoes decide for the HAL's reading: they run through the
   double-buffered OUT in chunks of 1 to 300 bytes, and a read of the
   other word would return each packet's predecessor with its count.
-- THROUGHPUT (letter v, every run): device to host 960, 960, 983, 964,
-  960, 960, 960, 1010, 1011 and 982 KB/s on the STM32H562RGT6, 978, 977,
-  978, 972, 986, 993, 985, 987, 971 and 975 on the STM32H562VGT6; host
-  to device 952 to 955 KB/s in all ten runs on the first and 962 to 970
+- THROUGHPUT (letter v, every run): device to host 1012, 960, 960, 985,
+  1011, 1012, 986, 986, 960 and 985 KB/s on the STM32H562RGT6, 986, 983,
+  984, 986, 982, 969, 969, 972, 974 and 970 on the STM32H562VGT6; host
+  to device 946 to 956 KB/s in all ten runs on the first and 963 to 969
   in all ten on the second; the host's counting check unbroken in every
   run; one interrupt a packet both ways.
 - WHAT THE DOUBLE BUFFER IS WORTH (letter u): with the bulk pair on one
-  number the OUT is single-buffered and still takes **952 to 969 KB/s**,
-  as the double-buffered one does unheld (953 to 970). Its re-arm comes
-  some 6 us after the packet ends (an estimate from the cycle counts,
+  number the OUT is single-buffered and still takes **953 to 970 KB/s**,
+  as the double-buffered one does unheld (954 to 971). Its re-arm comes
+  some 5 us after the packet ends (an estimate from the cycle counts,
   not measured), inside the gap the host's schedule leaves between
   packets (a packet every 67 us at this rate, some 45 us of it on the
   wire). Held 20 us in the class at every packet, the single buffer
@@ -531,23 +541,22 @@ below).
   bench's hubs, which suggests the host comes back to a NAKed endpoint
   on a 125 us schedule (the high-speed hubs' microframe; an inference,
   and on a full-speed root port the penalty may differ, not measured) -
-  and the double buffer keeps **954 to 971**: it re-grants at the
+  and the double buffer keeps **952 to 971**: it re-grants at the
   service's first store, before the class runs. Held 20 us in the vector
   before the service, both fall to 511 to 512: no grant can precede the
   service, because a completion leaves DTOG equal to SW_BUF and only a
   store undoes it.
 - THE SINGLE-BUFFERED OUT'S BYTES (letter o): the class's default
   numbering, a counting pattern from the host compared byte by byte for
-  ten seconds - 7.6 to 8.0 MB a run, 763 to 804 KB/s - with no break in
-  twenty runs on each board, while every 2 ms a read made inside a
-  150 us masked window found a completion standing unserved at the
-  class's re-arm (in 4538 to 4856 of some 4980 windows a run) and the
-  re-arm was refused every time. The letter discriminates: built with
-  that refusal taken out of `submit_out()`, it failed in both of two runs
-  on the STM32H562RGT6 - one packet overwritten in the receive buffer
-  before the service read it, and the CDC class's count of armed
-  packets left one too high, so that its program-side re-arm never ran
-  again.
+  ten seconds - 7.7 to 8.0 MB a run, 769 to 804 KB/s - with no break in
+  ten runs on each board, while every 2 ms a read made inside a 150 us
+  masked window found a completion standing unserved at the class's
+  re-arm (in 4358 to 4935 of some 4980 windows a run) and the re-arm was
+  refused every time. The letter discriminates: built with that refusal
+  taken out of `submit_out()`, it failed in both of two runs on the
+  STM32H562RGT6 - one packet overwritten in the receive buffer before
+  the service read it, and the CDC class's count of armed packets left
+  one too high, so that its program-side re-arm never ran again.
 - NAK FLOW CONTROL: with nobody reading, the ring takes 1984 bytes of its
   2047 and the endpoint holds no credit; the host is NAKed and all 4.5 to
   4.6 MB it writes arrive with no break in the counting pattern.
@@ -562,25 +571,27 @@ below).
 - UNDER THE GPDMA (letters k and l, under the chip's heaviest DMA load):
   sixteen copy engines - every channel of both controllers at the
   highest priority, 230 000 to 270 000 blocks of 2 Kbytes a second -
-  leave the echo byte-exact and the rates at 841 to 907 KB/s in and 953
-  to 969 out, no packet-memory overrun. The block has no DMA and its
-  packet memory is served by its own arbiter on APB2, so the copies slow
-  the USB only through the CPU: the interrupt grows from about 1950 to
-  3000 cycles (the class's ring in SRAM shares the bus matrix with the
-  copies), which costs the single-buffered IN a tenth of its rate - its
-  refill window is that interrupt - and the double-buffered OUT
-  nothing.
+  leave the echo byte-exact (417 to 428 KB/s round trip, as without
+  them) and the rates at 960 to 1012 KB/s in and 947 to 968 out, no
+  packet-memory overrun. The block has no DMA and its packet memory is
+  served by its own arbiter on APB2, so the copies slow the USB only
+  through the CPU: the IN interrupt grows from about 910 to 1070 cycles
+  and the OUT one from about 1175 to 1430 (the class's rings and the
+  driver's copy of the packet in SRAM share the bus matrix with the
+  copies), which costs neither direction any of its rate.
 - BUS ERRORS: ISTR.ERR, an error the host retries, was counted on the
-  STM32H562RGT6 alone - 4 in three of its ten echoes, 3 in two of its
-  ten echoes under the GPDMA load, none in its all-key runs - and never
-  on the STM32H562VGT6; no byte was lost (every echo byte-exact). The
-  suite prints the count and does not judge it; PMAOVR, which "must never
-  occur during normal operations" (61.6.2), stayed at zero in every run.
+  STM32H562RGT6 alone - one in three of its ten echoes, one in one of
+  its ten echoes under the GPDMA load, one in one of its ten all-key
+  runs - and never on the STM32H562VGT6; no byte was lost (every echo
+  byte-exact). The suite prints the count and does not judge it; PMAOVR,
+  which "must never occur during normal operations" (61.6.2), stayed at
+  zero in every run.
 - BOTH BOARDS AT ONCE: each on its own by-id name, the all-key green on
   both three times while the other ran it too (both re-enumerating
-  several times in each run), the echo byte-exact on both at once (267
-  to 332 KB/s round trip each), and 709 to 912 KB/s in, 676 to 942 out on
-  each board while the other poured.
+  several times in each run), the echo byte-exact on both at once in
+  each of three rounds (262 to 331 KB/s round trip each), and 628 to 943
+  KB/s in, 650 to 929 out on each board while the other poured, the
+  host's counting check unbroken.
 - THE CONSOLE over the port: the kernel console (the line reader, the
   console and the lamp, the transport a CDC port on this block) answered
   on both boards at once, on the by-id names
@@ -595,17 +606,21 @@ below).
 - THE 48 MHZ FROM A PLL, the CRS off: the same suite built over PLL3's Q
   (the system at 250 MHz) and over PLL1's Q (the system at 240 MHz, PLL1
   a 480 MHz VCO, P / 2 and Q / 10), each from the 8 MHz crystal. On each
-  board: `z` three times on PLL3's Q and twice on PLL1's Q, ALL: 28 pass,
-  0 fail (letter d judges the CRS and the HSI48 off instead of trimming);
-  every host-assisted letter once, and y, o and v ten times more on
-  PLL3's Q and five times more on PLL1's Q, all green; `init()` in 11 to
-  12 us with USBSEL 10 or 01 and the HSI48 off. The echo byte-exact every
-  run (415 to 421 KB/s round trip on the STM32H562RGT6, 425 to 429 on the
-  STM32H562VGT6); the single-buffered OUT's bytes exact every run (letter
-  o); the device-side throughput 960 to 1024 KB/s in and 897 to 969 out,
-  against 969 to 1020 in and 947 to 955 out on the HSI48 measured beside
-  them (its whole suite, run once on each board, stayed green): the
-  48 MHz's source moves no figure beyond the host's run-to-run spread.
+  board: `z` three times on PLL3's Q and twice on PLL1's Q, ALL: 28
+  pass, 0 fail (letter d judges the CRS and the HSI48 off instead of
+  trimming); every host-assisted letter once, and y, o and v ten times
+  more on PLL3's Q and five times more on PLL1's Q, all green; `init()`
+  in 11 to 12 us with USBSEL 10 or 01 and the HSI48 off. The echo
+  byte-exact every run (415 to 421 KB/s round trip on the STM32H562RGT6,
+  425 to 429 on the STM32H562VGT6); the single-buffered OUT's bytes
+  exact every run (letter o); the device-side throughput 960 to 1024
+  KB/s in and 897 to 969 out, against 969 to 1020 in and 947 to 955 out
+  on the HSI48 measured beside them (its whole suite, run once on each
+  board, stayed green): the 48 MHz's source moves no figure beyond the
+  host's run-to-run spread. Those counts are of a CDC class that moved
+  its rings a byte at a time; with the runs of "The cost", `z` and the
+  letters y, o and v were green once more on PLL3's Q on each board (960
+  and 975 KB/s in, 954 and 970 out), and PLL1's Q was not run.
 
 ## Not covered yet
 

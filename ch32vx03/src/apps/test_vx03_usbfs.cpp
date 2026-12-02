@@ -90,7 +90,9 @@
 //      core in wfi between its interrupts
 //   y  (host: y) ECHO: every byte back for ten seconds, the host judging
 //   w  (host: w) THE LINE CODING AND DTR, as the host sets them
-//   v  (host: v) THROUGHPUT both ways
+//   v  (host: v) THROUGHPUT both ways, with the program side's masked
+//      window (util/usb/cdc_meter.hpp) and the vector's entries and cycles
+//      of each phase beside the rates
 //   l  (host: y, after w) THE RECEIVE LENGTH PER ENDPOINT: one RX_LEN
 //      register for every endpoint, and the bytes the driver filed under
 //      each - the bulk OUT's against what the class took, endpoint zero's
@@ -143,10 +145,12 @@
 #include "ch32vx03/usart.hpp"
 #include "ch32vx03/usbfs.hpp"
 #include "kernel/time.hpp"
+#include "util/bench.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 #include "util/usb/cdc.hpp"
+#include "util/usb/cdc_meter.hpp"
 #include "util/usb/device.hpp"
 
 namespace {
@@ -166,8 +170,26 @@ TestBench<Serial> bench;
 
 /// The pool that never refuses a claim.
 using Usb = Usbfs<>;
+/// The suite's ruler at its own 96 MHz: HCLK cycles, the kernel tick and
+/// STK's position composed (ch32vx03/ticker.hpp). Right at 96 MHz only:
+/// letters e, h and q move HCLK under the PLL and letter k rebuilds the
+/// tree at 48, and every wait of theirs is on the kernel tick instead,
+/// which the ticker's rebase keeps a millisecond long at every rate.
+struct Ruler {
+    static uint32_t now() { return Ticker::cycles(); }
+    static constexpr uint32_t hz() { return SysClock::hz; }
+};
+static_assert(CycleRuler<Ruler>);
+
+/// The class's platform, its guard timed while letter v measures the
+/// program side's masked window (util/usb/cdc_meter.hpp): a load and a
+/// branch at each end of a guard otherwise, and nothing in the vector.
+using CdcPlatform = MeteredGuard<P, Ruler>;
+/// The vector's cost, letter v's: one meter around the stack's body.
+IsrMeter<Ruler> usb_meter;
+
 /// Interface 0, the notification on endpoint 1 and the bulk pair on 2.
-using Port = UsbCdcAcm<Usb, P>;
+using Port = UsbCdcAcm<Usb, CdcPlatform>;
 
 struct Descriptors {
     static constexpr auto device =
@@ -224,15 +246,6 @@ constexpr uint16_t pool_configured = usbfs_ep0_bytes + usbfs_half_bytes + 2u * u
 // The rulers
 // ---------------------------------------------------------------------------
 
-/// The suite's ruler at its own 96 MHz: HCLK cycles, the kernel tick and
-/// STK's position composed (ch32vx03/ticker.hpp). Right at 96 MHz only:
-/// letters e, h and q move HCLK under the PLL and letter k rebuilds the
-/// tree at 48, and every wait of theirs is on the kernel tick instead,
-/// which the ticker's rebase keeps a millisecond long at every rate.
-struct Ruler {
-    static uint32_t now() { return Ticker::cycles(); }
-    static constexpr uint32_t hz() { return SysClock::hz; }
-};
 /// The same ruler while letter k holds the tree at 48 MHz.
 struct Ruler48 {
     static uint32_t now() { return Ticker::cycles(); }
@@ -989,7 +1002,10 @@ void tv_throughput() {
     }
     uint8_t pattern[64];
     uint8_t next = 0;
+    const CdcLaunchCosts launch = cdc_launch_costs<Port, CdcPlatform, Ruler>(next);
     const uint32_t tx0 = Port::tx_bytes();
+    const uint32_t in_entries0 = usb_meter.count();
+    const uint32_t in_cycles0 = usb_meter.cycles();
     uint32_t t0 = Ticker::millis();
     while (Ticker::millis() - t0 < 3000u) {
         for (uint8_t i = 0; i < 64u; ++i) {
@@ -1003,6 +1019,8 @@ void tv_throughput() {
     while (!Port::tx_idle() && Ticker::millis() - t0 < 4000u) {
     }
     const uint32_t sent = Port::tx_bytes() - tx0;
+    const uint32_t in_entries = usb_meter.count() - in_entries0;
+    const uint32_t in_cycles = usb_meter.cycles() - in_cycles0;
     print(serial, "  the device sent ", sent, " bytes in 3 s = ", sent / 3000u, " KB/s", crlf);
     // A host that reads nothing lets one packet out - the one submitted
     // and never collected - and tx_bytes() counts what was handed to the
@@ -1012,6 +1030,13 @@ void tv_throughput() {
         bench.skip("no host read the port: the transmit ring filled and stayed full");
         return;
     }
+
+    print_launch_costs(serial, launch);
+    bench.verdict("every launching write was taken whole; a packet in one run of the ring takes one guard, a "
+                  "wrapped one two, and both were met",
+                  launch.all_taken && launch.in_run.writes != 0u && launch.wrapped.writes != 0u &&
+                      launch.in_run.writes + launch.wrapped.writes == 32u);
+    print_vector_cost(serial, sent, in_entries, in_cycles);
 
     print(serial, "  now the other way: the two seconds count from the host's first byte", crlf);
     if (wait_for_traffic(5000u) == 0u) {
@@ -1024,8 +1049,12 @@ void tv_throughput() {
     const uint16_t repeats0 = Usb::toggle_errors();
     const uint16_t errors0 = Usb::errors();
     const uint16_t fifo0 = Usb::overruns();
+    const uint32_t out_entries0 = usb_meter.count();
+    const uint32_t out_cycles0 = usb_meter.cycles();
     (void)drain(check, 2000);
     const uint32_t got = Port::rx_bytes() - rx0;
+    const uint32_t out_entries = usb_meter.count() - out_entries0;
+    const uint32_t out_cycles = usb_meter.cycles() - out_cycles0;
     print(serial, "  the device took ", got, " bytes in 2 s = ", got / 2000u, " KB/s, ",
           check.jumps, " jumps (the first of ", check.first_jump, " bytes at byte ",
           check.first_jump_at, "), ring overruns ", Port::rx_overruns() - overruns,
@@ -1036,6 +1065,7 @@ void tv_throughput() {
         print(serial, " ", hex(h));
     }
     print(serial, crlf);
+    print_vector_cost(serial, got, out_entries, out_cycles);
     bench.verdict("the device drains what the host pours with no ring overrun and no gap - the OUT "
                   "endpoint is armed only while a whole packet fits, so USB's own NAK is the flow "
                   "control",
@@ -1786,7 +1816,9 @@ BRIO_CH32_VECTOR(usbfs_handler) {
     if (small_pool) {
         Device256::isr();
     } else {
+        usb_meter.enter();
         Device::isr();
+        usb_meter.leave();
     }
 }
 /// The two wake-up vectors: the driver's line through its body, the

@@ -181,7 +181,8 @@ the consumer's index, never waiting. It grows behind the caller's back
 as the transmitter drains, a byte at a time under an interrupt
 transmitter and a whole run at a time where the ring's consumer is an
 engine: a DMA block holds its run in the ring until its completion, and
-the USB serial port's stack pops a packet's 64 bytes out of it at once.
+the USB serial port gives a packet's 64 bytes up at once, when its
+controller has taken them.
 `tx_capacity()` is its largest value, the ring's capacity, a constant
 that `LineWriter` keeps its stages within (below).
 `tx_drained()` is the transmit edge: true once each time the transmitter

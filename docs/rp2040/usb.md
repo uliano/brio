@@ -134,6 +134,38 @@ some 60 KB/s and a double-buffered one over 900.
   counters, `UsbCdcAcm<Usb, P, interface, ep_notify, ep_data, rx,
   tx>` as a byte transport.
 
+## The cost
+
+What one 64-byte packet costs the core, counted: the instructions
+executed by the code the release flags give, followed one by one through
+the driver, the stack and the CDC class with the controller's registers
+standing as plain memory. They are a floor for the cycles, which add the
+wait states of the flash cache and the cycles a load, a store or a taken
+branch takes past one; no cycle figure has been measured here ("Not
+covered yet").
+
+| per 64-byte packet | instructions |
+|---|---|
+| the vector's body, a bulk IN completion that sends the next packet | 1241 |
+| of those, `submit_in()`'s copy and hand-over | 493 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 1133 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 583 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 536 |
+| with interrupts masked, in a write that finds a packet in flight | 5 |
+
+One interrupt a packet each way. The class copies nothing a byte at a
+time (util/usb/cdc.hpp, "Runs, not bytes"): a received packet goes into
+the ring in one copy, two where it wraps, and a packet to send is handed
+to `submit_in()` where it lies in the ring, so what the program side
+masks is the decision and that verb - a byte copy into the controller's
+RAM, and the two-step hand-over of the buffer. The masked window is
+under 5 us at 125 MHz if every instruction took one cycle, about a tenth
+of the some 45 us a full packet's data takes on the wire; a full-speed
+bus carries 19 bulk packets of 64 bytes a millisecond, 1216 KB/s, one
+every 52.6 us. The rest of an IN interrupt, some 640 instructions, is
+the driver's `take_events()` and the stack's dispatch, which each walk
+the sixteen endpoint numbers.
+
 ## How to use it
 
 ```cpp
@@ -228,6 +260,18 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The CDC class's runs on this controller, and their cost in cycles. The
+  echo and the throughput under "Bench findings" were measured with the
+  class moving its rings a byte at a time, and the suite's letter v now
+  measures what "The cost" counts (the vector's entries and cycles a
+  packet, the program side's masked section for a packet in one run and
+  for one that wraps). The all-key, every host-assisted letter and
+  letter v on a quiet host would measure them.
+- The throughput from the port's open. Letter v starts pouring once
+  the host has opened the port (DTR up); the device-to-host rate above
+  is from a window that opened before it, so the host's start may be
+  inside it and the rate a floor. The same run of letter v would measure
+  it.
 - `Usb::take_errors` reporting a real error: a cable pulled mid-packet,
   which the chapter says raises them.
 - The reference suite on a Pico: the console app enumerates and

@@ -135,14 +135,62 @@ It has the transmit pair a UART has ([serial.md](serial.md), "The
 transmit edge, and the room a writer asks"). `tx_room()` is the bytes
 `write_bulk()` would take now: the transmit ring's free count while
 the host has the port configured, none while it has not, since every
-write is refused then. The ring's consumer is the packet the stack
-gathers, up to 64 bytes popped at once, so the room grows a packet at
+write is refused then. The ring's consumer is the packet the
+controller takes, up to 64 bytes at once, so the room grows a packet at
 a time. `tx_drained()` is the transmit edge, raised in the
 controller's handler by an IN completion that finds nothing left to
 send (the zero-length packet that may follow it then raises a spare
 one) and by a configuration that finds the ring empty, the moment the
 room goes from none to the whole ring; the glue reads it in the
 controller's vector after `Device::isr()`, beside `take_rx_edge()`.
+
+### Runs, and what the program's side masks
+
+The class moves runs. A received packet is copied into the receive
+ring's free run and published once, in two copies where that run stops
+at the end of the ring's storage. A packet to send is handed to
+`submit_in()` where it lies in the transmit ring, because the contract
+has the controller copy it before the call returns, and consumed once
+the controller has taken it - so a packet refused by an endpoint a bus
+reset has just released stays queued. The exception is the packet that
+wraps around the end of the storage, one in a lap of the ring at most:
+`submit_in()` takes one span, and two short packets in its place would
+end the host's transfer in the middle of the stream, so that packet is
+gathered first, in two copies.
+
+The program's side - a `write_byte()` or `write_bulk()` that finds
+nothing in flight, with the port configured - hands over the first
+packet itself, and the rule is that interrupts are masked for the
+decision and not for the work. Two pieces of work follow the decision,
+and they end differently:
+
+- **The gather of a packet that wraps is done with interrupts open.**
+  The decision is then a claim, taken under the guard: nothing is in
+  flight, so no completion can come, and the one other place of the
+  handler's side that consumes the transmit ring, `configure()`, leaves
+  the ring alone while the claim stands. The gather reads the ring and
+  consumes nothing; a second guard covers the hand-over, and whatever the
+  handler did in between is judged there. A bus reset or a
+  deconfiguration leaves the port unconfigured: the packet stays queued,
+  and the next configuration sends it. A reset followed by a
+  configuration, or a SET_CONFIGURATION repeated, leaves a fresh
+  endpoint with nothing in flight: the packet goes now. The host test
+  plays each of these between the two guards (`test/test_usb`).
+- **`submit_in()` runs inside the guard, its copy included**, because the
+  contract has a controller's packet verbs called from the handler or
+  under the platform's critical section: the copy and the arming are one
+  step against a bus reset, whose handler gives the endpoint's buffer
+  and its registers back, and against the read-modify-writes of a
+  register two endpoints share. A masked section of one controller's copy
+  is what remains, and it is most of what is left: each family's page
+  has the figure under "The cost" (on the STM32H5, measured, 384 to
+  501 cycles of a 250 MHz clock). Shrinking it further would split the verb
+  in two, a copy and an arming, on every controller.
+
+`read_byte()` and `consume()` mask the re-arm of the OUT endpoint: a
+comparison, and a `submit_out()` when a packet's room has opened, which
+moves no byte. The measurements are the suites' letter v, over the
+instrument `util/usb/cdc_meter.hpp`, which times the class's own guard.
 
 ## Realizations
 

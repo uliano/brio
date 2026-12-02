@@ -502,6 +502,40 @@ them: it keeps no frame number of its own.
 through the type), `usbfs_mod_slot(n)` where endpoint n's mode nibble
 lives, and `usbfs_min_hclk_hz` the bus floor.
 
+## The cost
+
+What one 64-byte packet costs the core, counted: the instructions
+executed by the code the release flags give, followed one by one through
+the driver, the stack and the CDC class with the controller's registers
+standing as plain memory, and without the vendor's compressed
+instructions, which change no count. They are a floor for the cycles,
+which add the wait states of the flash and the cycles a load, a store or
+a taken branch takes past one; no cycle figure has been measured here
+("Not covered yet").
+
+| per 64-byte packet | instructions |
+|---|---|
+| the vector's body, a bulk IN completion that sends the next packet | 1071 |
+| of those, `submit_in()`'s copy and hand-over | 501 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 558 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 582 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 538 |
+| with interrupts masked, in a write that finds a packet in flight | 5 |
+
+One interrupt a packet each way. The class copies nothing a byte at a
+time (util/usb/cdc.hpp, "Runs, not bytes"): a received packet goes into
+the ring in one copy, two where it wraps, and a packet to send is handed
+to `submit_in()` where it lies in the ring, so what the program side
+masks is the decision and that verb - a byte copy into the pool, and the
+endpoint's answer. The masked window is 6 us at 96 MHz if every
+instruction took one cycle, about a seventh of the some 45 us a full
+packet's data takes on the wire; a full-speed bus carries 19 bulk
+packets of 64 bytes a millisecond, 1216 KB/s, one every 52.6 us. The
+rest of an IN interrupt, some 470 instructions, is the driver's
+`take_events()` and the stack's dispatch, which walks the sixteen
+endpoint numbers; the OUT side has no packet memory to copy from, the
+block writing the pool itself.
+
 ## How to use it
 
 A console on the chip's own connector - the stack and the class are
@@ -735,6 +769,13 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **The CDC class's runs on this controller, and their cost in cycles.**
+  The echo and the throughput under "Bench findings" were measured with
+  the class moving its rings a byte at a time, and the suite's letter v
+  measures what "The cost" counts (the vector's entries and cycles a
+  packet, the program side's masked section for a packet in one run and
+  for one that wraps). The all-key, every host-assisted letter and
+  letter v on a quiet host would measure them.
 - **The CH32V203's five parts with this block**: they build (`brio
   check ch32vx03`), and the CH32V203 board brio is tested on carries its
   one USB connector on the device controller's pads, PA11/PA12. What

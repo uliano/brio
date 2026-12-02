@@ -54,9 +54,12 @@
 //      the echo byte-exact and the letter reports the counts
 //   w  (host-assisted) THE LINE CODING AND DTR: the values as they
 //      stand, ten seconds for the host to change them, the values again
-//   v  (host-assisted) THROUGHPUT: three seconds of the device pouring a
-//      counting pattern into the port as fast as the host takes it, then
-//      two seconds counting what the host pours in
+//   v  (host-assisted) THROUGHPUT, once the host has opened the port (DTR
+//      up): the program side's masked window (util/usb/cdc_meter.hpp), three
+//      seconds of the device pouring a counting pattern into the port as
+//      fast as the host takes it, then two seconds counting what the host
+//      pours in, the vector's entries and cycles of each phase beside the
+//      rates
 //   x  (host-assisted) TWO PORTS IN ONE DEVICE: the device restarted with a
 //      second port on interfaces 2 and 3 (endpoints 3 and 4), enumerated
 //      to CONFIGURED; fifteen seconds of port A echoing and port B
@@ -68,6 +71,7 @@
 
 #include <stdint.h>
 
+#include <atomic>
 #include <optional>
 #include <span>
 
@@ -77,12 +81,15 @@
 #include "rp2350/pin.hpp"
 #include "rp2350/platform.hpp"
 #include "rp2350/ticker.hpp"
+#include "rp2350/timer.hpp"
 #include "rp2350/uart.hpp"
 #include "rp2350/usb.hpp"
+#include "util/bench.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 #include "util/usb/cdc.hpp"
+#include "util/usb/cdc_meter.hpp"
 #include "util/usb/device.hpp"
 
 namespace {
@@ -102,7 +109,29 @@ constexpr Serial serial;
 
 TestBench<Serial, 16> bench;
 
-using Port = UsbCdcAcm<Usb, P, 0, 1, 2, 2048, 512>;
+/// The cycle counter letter v's costs are read on: TIMER1 counting clk_sys
+/// (rp2350/timer.hpp), the one counter of this chip both architectures read
+/// the same way - one bus read, the tick generators untouched; the
+/// fences keep the metered body's memory accesses inside the two reads.
+struct CycleRulerSys {
+    static uint32_t now() {
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        const uint32_t t = Timer<1>::now_low();
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        return t;
+    }
+    static constexpr uint32_t hz() { return SysClock::hz; }
+};
+static_assert(CycleRuler<CycleRulerSys>);
+
+/// The class's platform, its guard timed while letter v measures the
+/// program side's masked window (util/usb/cdc_meter.hpp): a load and a
+/// branch at each end of a guard otherwise, and nothing in the vector.
+using CdcPlatform = MeteredGuard<P, CycleRulerSys>;
+/// The vector's cost, letter v's: one meter around the stack's body.
+IsrMeter<CycleRulerSys> usb_meter;
+
+using Port = UsbCdcAcm<Usb, CdcPlatform, 0, 1, 2, 2048, 512>;
 
 struct Descriptors {
     static constexpr auto device =
@@ -184,6 +213,18 @@ const char* state_name(UsbDeviceState s) {
     case UsbDeviceState::configured: return "configured";
     }
     return "?";
+}
+
+/// The host's port opened: DTR raised by the open (pyserial raises it),
+/// waited up to ten seconds, then 100 ms for the host's own start. A letter
+/// that pours before the open counts the host's start in its window and
+/// understates the device.
+bool wait_host_open() {
+    if (!wait_until<Ruler>([] { return Port::dtr(); }, 10'000'000u)) {
+        return false;
+    }
+    spin_us<Ruler>(100'000u);
+    return true;
 }
 
 /// A host letter's clean start: whatever a previous letter left in the
@@ -544,10 +585,22 @@ void tv_throughput() {
         bench.verdict("the port falls quiet within a second before the stream starts", false);
         return;
     }
-    print(serial, "  device -> host for 3 s: read the port now", crlf);
+    print(serial, "  device -> host for 3 s, from the port's open: read it now", crlf);
+    if (!wait_host_open()) {
+        bench.verdict("the host opens the port (DTR) within ten seconds", false);
+        return;
+    }
     uint8_t pattern[64];
     uint8_t next = 0;
+    const CdcLaunchCosts launch = cdc_launch_costs<Port, CdcPlatform, CycleRulerSys>(next);
+    print_launch_costs(serial, launch);
+    bench.verdict("every launching write was taken whole; a packet in one run of the ring takes one guard, a "
+                  "wrapped one two, and both were met",
+                  launch.all_taken && launch.in_run.writes != 0u && launch.wrapped.writes != 0u &&
+                      launch.in_run.writes + launch.wrapped.writes == 32u);
     const uint32_t tx0 = Port::tx_bytes();
+    const uint32_t in_entries0 = usb_meter.count();
+    const uint32_t in_cycles0 = usb_meter.cycles();
     uint32_t t0 = Ruler::now();
     while (Ruler::now() - t0 < 3'000'000u) {
         for (uint8_t i = 0; i < 64u; ++i) {
@@ -560,14 +613,19 @@ void tv_throughput() {
     }
     const bool flushed = brio::wait_until<Ruler>([] { return Port::tx_idle(); }, 1'000'000u);
     const uint32_t sent = Port::tx_bytes() - tx0;
+    const uint32_t in_entries = usb_meter.count() - in_entries0;
+    const uint32_t in_cycles = usb_meter.cycles() - in_cycles0;
     print(serial, "  sent ", sent, " bytes in 3 s: ", sent / 3000u, " KB/s",
           flushed ? "" : "; the host left the last packet untaken", crlf);
+    print_vector_cost(serial, sent, in_entries, in_cycles);
     bench.verdict("the device pours more than 200 KB/s into the port", sent > 600'000u && flushed);
 
     print(serial, "  host -> device: write the port now, the two seconds count from the first byte", crlf);
     uint8_t b = 0;
     const bool started = brio::wait_until<Ruler>([&b] { return Port::read_byte(b); }, 5'000'000u);
     const uint32_t rx0 = Port::rx_bytes();
+    const uint32_t out_entries0 = usb_meter.count();
+    const uint32_t out_cycles0 = usb_meter.cycles();
     uint32_t drained = 0;
     t0 = Ruler::now();
     while (Ruler::now() - t0 < 2'000'000u) {
@@ -576,8 +634,11 @@ void tv_throughput() {
         }
     }
     const uint32_t got = Port::rx_bytes() - rx0;
+    const uint32_t out_entries = usb_meter.count() - out_entries0;
+    const uint32_t out_cycles = usb_meter.cycles() - out_cycles0;
     print(serial, "  received ", got, " bytes in 2 s: ", got / 2000u, " KB/s, drained ", drained, ", overruns ",
           Port::rx_overruns(), started ? "" : "; no first byte within 5 s", crlf);
+    print_vector_cost(serial, got, out_entries, out_cycles);
     bench.verdict("the device takes more than 200 KB/s from the port with no overrun",
                   started && got > 400'000u && Port::rx_overruns() == 0u);
 }
@@ -674,11 +735,13 @@ void banner() {
 extern "C" void isr_uart0() { (void)Serial::isr(); }
 extern "C" void isr_systick() { brio::Ticker::tick(); }
 extern "C" void isr_usbctrl() {
+    usb_meter.enter();
     if (two_ports) {
         Device2::isr();
     } else {
         Device::isr();
     }
+    usb_meter.leave();
 }
 
 int main() {
@@ -686,6 +749,8 @@ int main() {
     const bool mtime_ok = brio::Mtime::start(clock);
     const bool serial_ok = Serial::init(clock, 115200);
     const bool tick_ok = brio::Ticker::init(clock);
+    const bool cycles_ok = brio::Timer<1>::init(clock);   // letter v's cycle counter: TIMER1 on clk_sys
+    brio::Timer<1>::source(brio::TimerSource::sysclk);
     brio::enable_interrupts();
 
     bench.letter('a', "the controller, and the host enumerating the device", ta_enumerate);
@@ -701,7 +766,8 @@ int main() {
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL150" : "FAILED",
-                    " us=", mtime_ok ? "MTIME" : "FAILED", " tick=", tick_ok ? "1 kHz" : "FAILED", brio::crlf);
+                    " us=", mtime_ok ? "MTIME" : "FAILED", " tick=", tick_ok ? "1 kHz" : "FAILED",
+                    " cycles=", cycles_ok ? "TIMER1" : "FAILED", brio::crlf);
         banner();
         bench.prompt();
     }
