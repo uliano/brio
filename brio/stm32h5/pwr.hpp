@@ -170,8 +170,7 @@
  * Not built, each with its reason in docs/stm32h5/pwr.md: the security
  * and privilege configuration (PWR_SECCFGR, PWR_PRIVCFGR: TrustZone is
  * off), the supply configuration (PWR_SCCR: written once after a power-on
- * and the bench parts run their one LDO; read only), the USB supply
- * (PWR_USBSCR, born with the USB device), UCPD_STBY (born with the UCPD;
+ * and the bench parts run their one LDO; read only), UCPD_STBY (born with the UCPD;
  * the dead-battery release is stm32h5/pin.hpp's), the analog switch
  * booster (BOOSTE, AVD_READY: born with an ADC below 2.7 V).
  */
@@ -585,6 +584,47 @@ struct PwrOn {
 
     /// VDDIO2RDY: the second I/O supply at 1.2 V or above (10.6.5).
     static bool vddio2_ready() { return (PWR->VMSR & PWR_VMSR_VDDIO2RDY) != 0u; }
+
+    // ---- the USB transceivers' supply (10.4.6, 10.11.13) --------------------
+    //
+    // VDDUSB is a pin of its own, 3.0 to 3.6 V, independent of VDD, and the
+    // USB block stays electrically and logically isolated from it until
+    // USB33SV says it is valid: "setting this bit is mandatory to use the
+    // USBFS peripheral". 10.4.6 orders the steps: the level detector on
+    // (USB33DEN), USB33RDY seen, then USB33SV. The USB device driver
+    // (stm32h5/usb.hpp) calls usb_supply(true) in its init().
+
+    /// The detector on, USB33RDY waited for (at most `ready_spins` reads),
+    /// then the isolation lifted - or, with `on` false, the isolation put
+    /// back and the detector off. False when VDDUSB never read ready, and
+    /// then USB33SV is left clear. Setup verb, main context; an unguarded
+    /// read-modify-write of PWR_USBSCR, which nothing else in brio writes.
+    static bool usb_supply(bool on) {
+        static_assert(known && pwr_usbscr_address != 0u,
+                      "brio Pwr: the USB supply is RM0481's PWR_USBSCR; this part's reference manual "
+                      "was not read or its header has no such register (the H503)");
+        volatile uint32_t& usbscr = *reinterpret_cast<volatile uint32_t*>(pwr_usbscr_address);
+        if (!on) {
+            usbscr = usbscr & ~(pwr_usb33sv_bit | pwr_usb33den_bit);
+            return true;
+        }
+        usbscr = usbscr | pwr_usb33den_bit;
+        for (uint32_t i = 0; i < ready_spins; ++i) {
+            if ((PWR->VMSR & pwr_usb33rdy_bit) != 0u) {
+                usbscr = usbscr | pwr_usb33sv_bit;
+                return true;
+            }
+        }
+        return false;
+    }
+    /// USB33RDY: VDDUSB at or above the detector's threshold (valid with
+    /// the detector on).
+    static bool usb_supply_ready() { return (PWR->VMSR & pwr_usb33rdy_bit) != 0u; }
+    /// USB33SV: the isolation lifted.
+    static bool usb_supply_valid() {
+        return pwr_usbscr_address != 0u &&
+               (*reinterpret_cast<volatile uint32_t*>(pwr_usbscr_address) & pwr_usb33sv_bit) != 0u;
+    }
 
     /// The EXTI line the PVD and the AVD outputs share (table 115): line 16.
     static constexpr uint8_t monitor_exti_line = 16;

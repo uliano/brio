@@ -39,6 +39,7 @@
  */
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "stm32h5xx.h"
@@ -2513,5 +2514,69 @@ constexpr uint8_t i2c_pad_function(uint8_t n, I2cSignal s, char port, uint8_t pi
     }
     return 0xFFu;
 }
+
+// ---- USB (RM0481 61) and the CRS (RM0481 12) ------------------------------------------
+//
+// One USB full-speed host/device block (the DRD) on every class RM0481
+// covers and on the H503; the H5Ex/H5Fx carry an OTG core instead and no
+// such block (their headers declare no USB_DRD_FS). The chapter is
+// RM0481's, so the USB is refused by name where that manual was not read
+// (the H503's RM0492), as every other chapter of this stratum is. Its
+// device driver (stm32h5/usb.hpp) cannot name the header's USB symbols in
+// a template body that must also parse on an H5Ex, so the facts it needs
+// from the header are the values below: zero where the part has not got
+// the block.
+
+#if defined(USB_DRD_BASE)
+inline constexpr bool usb_present = true;
+inline constexpr uintptr_t usb_base = USB_DRD_BASE;
+inline constexpr uintptr_t usb_pma_base = USB_DRD_PMAADDR;
+inline constexpr IRQn_Type usb_irq = USB_DRD_FS_IRQn;
+inline constexpr uint32_t usb_enable_bit = RCC_APB2ENR_USBEN;    // 11.8.33, on APB2
+inline constexpr uint32_t usb_reset_bit = RCC_APB2RSTR_USBRST;   // 11.8.25
+inline constexpr uint32_t usb_select_pos = RCC_CCIPR4_USBSEL_Pos;   // 11.8.43, two bits
+#else
+inline constexpr bool usb_present = false;
+inline constexpr uintptr_t usb_base = 0;
+inline constexpr uintptr_t usb_pma_base = 0;
+inline constexpr IRQn_Type usb_irq = static_cast<IRQn_Type>(0);
+inline constexpr uint32_t usb_enable_bit = 0;
+inline constexpr uint32_t usb_reset_bit = 0;
+inline constexpr uint32_t usb_select_pos = 0;
+#endif
+
+/// Whether this stratum knows the USB of the part: present, and in a class
+/// RM0481 covers.
+inline constexpr bool usb_known = usb_present && rm0481_class;
+
+/// PWR_USBSCR and PWR_VMSR.USB33RDY (RM0481 10.11.13, 10.11.14): the
+/// VDDUSB monitor and the isolation the USB needs lifted. Zero where the
+/// header has no such register (the H503, whose supply is RM0492's).
+#if defined(PWR_USBSCR_USB33SV)
+inline constexpr uintptr_t pwr_usbscr_address = PWR_BASE + offsetof(PWR_TypeDef, USBSCR);
+inline constexpr uint32_t pwr_usb33sv_bit = PWR_USBSCR_USB33SV;
+inline constexpr uint32_t pwr_usb33den_bit = PWR_USBSCR_USB33DEN;
+inline constexpr uint32_t pwr_usb33rdy_bit = PWR_VMSR_USB33RDY;
+#else
+inline constexpr uintptr_t pwr_usbscr_address = 0;
+inline constexpr uint32_t pwr_usb33sv_bit = 0;
+inline constexpr uint32_t pwr_usb33den_bit = 0;
+inline constexpr uint32_t pwr_usb33rdy_bit = 0;
+#endif
+
+/// The HSI48's user trimming step, in parts per million of 48 MHz, as the
+/// part's data sheet gives it: DS14258 table 44, typical 0.175 %, for the
+/// STM32H562 and H563. The CRS's tolerance limit is derived from it
+/// (RM0481 12.4.6). Zero where the data sheet was not read - every other
+/// class - and the CRS is refused there (stm32h5/crs.hpp).
+#if defined(STM32H562xx) || defined(STM32H563xx)
+inline constexpr uint32_t hsi48_trim_step_ppm = 1750u;
+#else
+inline constexpr uint32_t hsi48_trim_step_ppm = 0u;
+#endif
+
+/// Whether this stratum knows the CRS of the part: the chapter is
+/// RM0481's and its tolerance limit the data sheet's.
+inline constexpr bool crs_known = rm0481_class && hsi48_trim_step_ppm != 0u;
 
 } // namespace brio

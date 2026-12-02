@@ -277,7 +277,11 @@ compiles, and any other `Clock` is refused by name, proven by
 map are RM0481's too, so a GPDMA channel is refused there the same way
 (`neg/dma_manual_unread.cpp`), and so are the ADCs, the DAC, the SPI and
 the I2C (`neg/adc_manual_unread.cpp`, `neg/dac_manual_unread.cpp`,
-`neg/spi_manual_unread.cpp`, `neg/i2c_manual_unread.cpp`). The bench proves the STM32H562 in two
+`neg/spi_manual_unread.cpp`, `neg/i2c_manual_unread.cpp`), and the USB
+device (`neg/usb_manual_unread.cpp`, absent on the H5Ex/H5Fx too); the
+CRS, whose tolerance limit is the data sheet's HSI48 trimming step, is
+known only for the STM32H562 and H563 (`neg/crs_trim_step_unread.cpp`).
+The bench proves the STM32H562 in two
 packages; for the other eleven headers the sweep is the only check
 there is.
 
@@ -305,7 +309,6 @@ NV stack's review), I3C, UCPD, CORDIC and FMAC, the temperature sensor
 (DTS), SAI, DCMI/PSSI, CEC, and the programmable logic of the H543/H553
 (RM0481 ch. 22, the same manual, the same stratum).
 
-Not written yet: the USB device.
 
 ## The documents
 
@@ -335,4 +338,6 @@ document.
 | [pwr.md](pwr.md) | Power control and the sleep sites: Sleep, Stop at three regulator scales with the flash and SRAM prices, Standby with the backup SRAM and the I/O retention, the wake-up pins, the monitors; the plain site and the RTC-backed timed site (the binary counter as witness); measured: every wake latency inside DS14258 table 39 (3.9 us at SVOS3, 27 at SVOS5), the clock back at 250 MHz 0.4 ms after a wake, LPTIM1 waking a Stop at SVOS4 and SVOS5 where table 108 says it cannot, a wake-up pin's edge detector but no wake by a pin without a wire, the IWDG's early interrupt not waking a Stop (ES0565 2.12.1) |
 | [spi.md](spi.md) | SPI1..SPI6 in two classes (4..32-bit frames over 16-byte FIFOs, 4..16 over 8), the run counted by TSIZE, AFCNTR holding a disabled host's SCK, the select a GPIO, the HSI as kernel clock; the host polled or on the GPDMA, the client with RDY and the underrun pattern; measured across the pair: every frame both ways in both roles, the polled loop at the wire's pace up to 32 MHz, RDY holding the host through a 2 ms pause |
 | [i2c.md](i2c.md) | I2C1..I2C4, the STM32G0's register file plus STOPFACLR, ADDRACLR and FMP, two NVIC lines an instance, the HSI as kernel clock (`init()` refuses the 250 MHz PCLK unless told the bus's edges: Sm, a request's default speed, does not fit the standard's worst rise), the pad map checked at compile time on the H562/H563; the host on the interrupt (one entry a byte, the first preloaded, the last read at the STOP) or on the GPDMA (one interrupt a half), the target polled with both automatic clears; measured across the pair: every byte both ways on I2C1 and I2C4 at Sm, Fm and Fm+, the engines cheaper than the pump from two bytes written (the shortest write they carry) and two read at every speed, a 10-bit header nobody answers ending at one NACK (53.4.9 says it loops), a target on the GPDMA alone under ADDRACLR, ES0565 2.14.1 not reproduced at 94 ns of setup |
+| [usb.md](usb.md) | The USB full-speed block in device mode under the stack's CDC port: endpoint registers in claim order on any number 1..15, a bulk OUT with its number to itself double-buffered and re-granted by the completion's first store, the packet memory laid out once (the budget is the eight registers, a configuration that does not fit refused at compile time), ES0565 2.20.1's 800 ns waited on the cycle counter, the 48 MHz the HSI48 trimmed by the CRS, VDDUSB lifted from isolation; measured on both boards: enumerated in 0.4 to 2.7 s (the host's pace), 960..1011 KB/s in and 949..970 out with one interrupt a packet (two thirds of it the class's ring), the host's suspend and the remote wake-up, the double buffer's worth shown with a slow class (953..969 KB/s against 512), the OUT unchanged and the IN a tenth slower under sixteen GPDMA copies, both boards enumerated at once |
+| [crs.md](crs.md) | The clock recovery system trimming the HSI48 to the USB host's frames, FELIM derived from DS14258's 0.175 % step (refused where that data sheet was not read); measured: every SYNC of a hundred SYNCOK, a step of 1747..1861 ppm, back within three SYNCs from four steps off |
 | [vendor/README.md](vendor/README.md) | The reference manual, the data sheet, the errata and the core manuals by revision, the vendored cmsis-device-h5 headers and the SVD |

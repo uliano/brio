@@ -208,7 +208,8 @@ PLL1 and switches - 366 to 427 us in all, measured from the wake.
 | The backup domain's VBAT and temperature monitors, VBAT charging | offered | monitors read; charging not run (no battery on the desk) |
 | CSLEEP/CDSTOP output pins | declined | debug aids on alternate functions, no user here |
 | PWR_SCCR (the supply configuration) | read only | written once after a power-on; the H562 runs its one LDO |
-| PWR_USBSCR, UCPD_STBY | declined | born with the USB device and the UCPD |
+| PWR_USBSCR (the VDDUSB detector and isolation) | used by the USB device | `Pwr::usb_supply()`: USB33DEN, USB33RDY waited for, then USB33SV (10.4.6); [usb.md](usb.md) |
+| UCPD_STBY | declined | born with the UCPD |
 | BOOSTE, AVD_READY | declined | the analog switch booster for VDD under 2.7 V: born with an ADC at low supply |
 | PWR_SECCFGR, PWR_PRIVCFGR | declined | TrustZone is off ([README.md](README.md)) |
 
@@ -282,7 +283,8 @@ The headers are the reference; in outline:
   `clear_mode_flags()`, `wakeup_pin(n, ...)` and its compile-time twin,
   `wakeup_flag()`, `wakeup_flags()`, `clear_wakeup_flags()`,
   `io_retention()`, `jtag_io_retention()`, `pvd()`, `pvd_below()`,
-  `avd()`, `avd_below()`, `vddio2_ready()`, `backup_monitors()`,
+  `avd()`, `avd_below()`, `vddio2_ready()`, `usb_supply()`, `usb_supply_ready()`,
+  `usb_supply_valid()`, `backup_monitors()`,
   `vbat_low()`, `vbat_high()`, `temperature_low()`,
   `temperature_high()`, `vbat_charging()`, `debug_in_stop()`,
   `debug_in_standby()`, `debug_low_power()`, the raw readbacks. On the

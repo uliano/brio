@@ -91,7 +91,11 @@
  * share a device: `interface` is the communications interface's
  * number (the data interface is the next), `ep_notify` the
  * notification endpoint's number (IN), `ep_data` the bulk pair's
- * number (IN and OUT). The descriptor bytes the application glues
+ * number (OUT, and IN too unless `ep_data_in`, the last parameter, names
+ * another). Distinct bulk numbers are for a controller that can give a
+ * one-way endpoint something a shared one cannot: the STM32H5's
+ * double-buffers a bulk OUT only when its number has no IN twin
+ * (stm32h5/usb.hpp). The descriptor bytes the application glues
  * into its configuration are `descriptors`. The rings are rx_size and
  * tx_size bytes of storage (256 each by default) and hold one byte less
  * each (util/ring.hpp: capacity is size - 1). The assertion asks for at
@@ -133,10 +137,12 @@ struct UsbCdcRequest {
 };
 
 template <UsbController Controller, Platform P, uint8_t interface = 0, uint8_t ep_notify = 1, uint8_t ep_data = 2,
-          uint32_t rx_size = 256, uint32_t tx_size = 256>
+          uint32_t rx_size = 256, uint32_t tx_size = 256, uint8_t ep_data_in = ep_data>
 class UsbCdcAcm {
     static_assert(ep_notify != 0u && ep_data != 0u && ep_notify != ep_data && ep_notify < 16u && ep_data < 16u,
                   "brio UsbCdcAcm: two endpoint numbers of 1..15, the notification's and the bulk pair's, distinct");
+    static_assert(ep_data_in != 0u && ep_data_in < 16u && ep_data_in != ep_notify,
+                  "brio UsbCdcAcm: the bulk IN's number is 1..15 and not the notification's (both are IN)");
     static_assert(rx_size >= 2u * usb_full_speed_packet && tx_size >= usb_full_speed_packet,
                   "brio UsbCdcAcm: rx_size is two packets of storage at least and tx_size one, each ring holding a byte less");
 
@@ -162,19 +168,19 @@ public:
         usb_endpoint_descriptor(usb_ep_in(ep_notify), UsbEndpointType::interrupt, 8, 16),
         usb_interface_descriptor(data_interface, 2, 0x0A, 0x00, 0x00),
         usb_endpoint_descriptor(usb_ep_out(ep_data), UsbEndpointType::bulk, packet),
-        usb_endpoint_descriptor(usb_ep_in(ep_data), UsbEndpointType::bulk, packet));
+        usb_endpoint_descriptor(usb_ep_in(ep_data_in), UsbEndpointType::bulk, packet));
     static constexpr uint16_t descriptor_bytes = static_cast<uint16_t>(descriptors.size());
 
     // ---- the UsbClass contract --------------------------------------------------------
     static bool owns_interface(uint8_t i) { return i == comm_interface || i == data_interface; }
     static bool owns_endpoint(uint8_t address) {
-        return address == usb_ep_in(ep_notify) || address == usb_ep_in(ep_data) || address == usb_ep_out(ep_data);
+        return address == usb_ep_in(ep_notify) || address == usb_ep_in(ep_data_in) || address == usb_ep_out(ep_data);
     }
 
     static bool configure() {
         if (!Controller::configure_endpoint(usb_ep_in(ep_notify), UsbEndpointType::interrupt, 8) ||
             !Controller::configure_endpoint(usb_ep_out(ep_data), UsbEndpointType::bulk, packet) ||
-            !Controller::configure_endpoint(usb_ep_in(ep_data), UsbEndpointType::bulk, packet)) {
+            !Controller::configure_endpoint(usb_ep_in(ep_data_in), UsbEndpointType::bulk, packet)) {
             return false;
         }
         configured_ = true;
@@ -253,7 +259,7 @@ public:
     /// An IN packet went: the next one from the ring, or the zero-length
     /// packet that closes a run of full ones, or nothing.
     static void in_done(uint8_t number) {
-        if (number != ep_data) {
+        if (number != ep_data_in) {
             return;   // the notification endpoint: never written
         }
         in_armed_ = false;
@@ -264,7 +270,7 @@ public:
         tx_drained_ = true;   // the transmit edge: nothing left to send
         if (last_full_) {
             last_full_ = false;
-            in_armed_ = Controller::submit_in(ep_data, {});
+            in_armed_ = Controller::submit_in(ep_data_in, {});
         }
     }
 
@@ -494,7 +500,7 @@ private:
         }
         last_full_ = n == packet;
         m_tx_bytes += n;
-        in_armed_ = Controller::submit_in(ep_data, std::span<const uint8_t>(packet_, n));
+        in_armed_ = Controller::submit_in(ep_data_in, std::span<const uint8_t>(packet_, n));
     }
 
     /// ISR side or under the guard: the OUT endpoint armed, as many

@@ -633,3 +633,57 @@ TEST_CASE("the standard odds and ends: status, endpoint halt through the feature
     CHECK(Device::suspends() == 1u);
     CHECK(Device::resumes() == 1u);
 }
+
+namespace {
+
+// The bulk pair on two numbers (the class's `ep_data_in`): OUT 2, IN 3.
+using SplitCdc = UsbCdcAcm<SimUsb, P, 0, 1, 2, 256, 256, 3>;
+struct SplitDescriptors {
+    static constexpr auto device = Descriptors::device;
+    static constexpr auto configuration = usb_concat(
+        usb_configuration_head(9 + SplitCdc::descriptor_bytes, SplitCdc::interface_count), SplitCdc::descriptors);
+    static std::span<const uint8_t> string(uint8_t index) { return Descriptors::string(index); }
+};
+using SplitDevice = UsbDevice<SimUsb, SplitDescriptors, SplitCdc>;
+
+}  // namespace
+
+TEST_CASE("the bulk IN on its own number: declared, claimed, and the bytes written go out on it") {
+    SimUsb::clear();
+    Device::stop();
+    SplitDevice::stop();
+    SplitCdc::discard();
+    SplitDevice::start();
+    SimUsb::host_reset();
+    SplitDevice::isr();
+    SimUsb::host_setup({0x00, UsbRequest::set_address, 9, 0, 0});
+    SplitDevice::isr();
+    REQUIRE(SimUsb::host_in(0).has_value());
+    SplitDevice::isr();
+    SimUsb::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    SplitDevice::isr();
+    REQUIRE(SimUsb::host_in(0).has_value());
+    SplitDevice::isr();
+    REQUIRE(SplitCdc::configured());
+    // The data interface's two endpoint descriptors: OUT 2 and IN 3, both bulk.
+    const auto& c = SplitDescriptors::configuration;
+    CHECK(c[c.size() - 14 + 2] == 0x02u);
+    CHECK(c[c.size() - 7 + 2] == 0x83u);
+    CHECK(SplitCdc::owns_endpoint(usb_ep_in(3)));
+    CHECK(!SplitCdc::owns_endpoint(usb_ep_in(2)));
+    CHECK(SplitCdc::owns_endpoint(usb_ep_out(2)));
+    // Written bytes leave on IN 3; IN 2 has nothing.
+    const uint8_t hello[5] = {'h', 'e', 'l', 'l', 'o'};
+    CHECK(SplitCdc::write_bulk(hello) == 5u);
+    CHECK(!SimUsb::host_in(2).has_value());
+    const auto packet = SimUsb::host_in(3);
+    REQUIRE(packet.has_value());
+    CHECK(packet->size() == 5u);
+    SplitDevice::isr();
+    CHECK(SplitCdc::tx_idle());
+    // Bytes from the host arrive on OUT 2 as before.
+    REQUIRE(SimUsb::host_out(2, hello));
+    SplitDevice::isr();
+    CHECK(SplitCdc::rx_bytes() == 5u);
+    SplitDevice::stop();
+}

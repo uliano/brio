@@ -440,9 +440,12 @@ horizon itself, one entry each.
   between the two boards), the I2C (controller and target on the four
   instances, the target's automatic clears and its wake from Stop, both
   roles across the pair; not the G0's: this CR1 adds ADDRACLR, STOPFACLR
-  and FMP) - each with its suite green (docs/stm32h5/README.md). Next:
-  the USB device. The chapters ruled
-  out and the ones born with a first user are the README's lists.
+  and FMP), the USB device (the stack's CDC port on the full-speed
+  block, a double-buffered bulk OUT, the HSI48 trimmed to the host's
+  frames by the CRS, judged by the PC on both boards, one at a time and
+  both at once) - each with its suite green (docs/stm32h5/README.md).
+  The chapters ruled out and the ones born with a first user are the
+  README's lists.
 - **The RP2040 stratum**: `supported` on two boards, every chapter;
   THE SECOND CORE RUNS A KERNEL OF ITS OWN (design/kernel.md section
   12, docs/rp2040/multicore.md); the USB device stack was born here.
