@@ -22,16 +22,25 @@
  * so it is written here and no IP stratum is shared with those families.
  *
  * The smallest use, a device behind the arbiter, its select an ordinary
- * GPIO the host drives around the transaction (docs/stm32h5/spi.md opens
- * with it in full):
+ * GPIO the host drives around the transaction (an excerpt: `P` is the
+ * platform, `clock` the board's clock after its init(), `Device` the
+ * requesting active object, `rx` its buffer; docs/stm32h5/spi.md opens
+ * with a fuller one, a command and data on the GPDMA's engines):
  *
  *     constexpr brio::SpiPins bus_pins{.sck = {'A', 5, brio::PinFunction::af5},
  *                                      .miso = {'A', 6, brio::PinFunction::af5},
  *                                      .mosi = {'A', 7, brio::PinFunction::af5}};
  *     using Bus = brio::SpiHost<1, bus_pins>;          // polled only, the HSI as kernel clock
  *     using Arb = brio::SpiBus<Bus, P>;
+ *     using Cs = brio::Pin<'A', 4>;
+ *     Cs::output(true);                                // the select parked high
  *     if (!Bus::init(clock, 8'000'000)) { ... }        // after the clock task; an 8 MHz ceiling
- *     brio::post<Arb>(Bus::Request{.cs = Cs::ref(), .rx = ..., .reply = ..., .len = 8});
+ *     Bus::Request r{};
+ *     r.cs = Cs::ref();
+ *     r.rx = brio::lend<brio::Lease::reply>(rx);       // tx left null: all-ones sent
+ *     r.len = 8;
+ *     r.reply = brio::reply_to<Device, brio::SpiDone>();
+ *     brio::post<Arb>(r);
  *
  * Who calls what. SpiHost::init() and SpiClient::init() are main-context
  * setup verbs, called after the clock task's init() and before interrupts
@@ -84,14 +93,23 @@
  *    250 MHz), PLL2/PLL3's Q outputs, the HSI, the CSI or the HSE. The
  *    HSI, which the clock task always keeps running, is every instance's
  *    default: per_ck at its reset selection on SPI1..3, the HSI's own code
- *    on SPI4..6.
+ *    on SPI4..6. A clock task that runs the HSI undivided (64 MHz) at
+ *    VOS3, whose ceiling is 50 MHz, makes that default a compile error,
+ *    and SPI1..3 have no other kernel clock here.
  *  - ES0565 2.18.1 (no workaround on revision X): a client's RDY fails
- *    above twice its APB clock with 8..15-bit frames, six times with
- *    16..23, fourteen times with 24..32 - a client's program keeps its APB
- *    clock above that (docs/stm32h5/spi.md). 2.18.2: disabling right after
- *    EOT truncates the outputs; the host never does - it leaves the block
- *    enabled at a request's end and disables it at the next start, with
- *    the select already high.
+ *    when SCK exceeds twice its APB clock with 8..15-bit frames, six times
+ *    it with 16..23, fourteen times it with 24..32 - a client's program
+ *    keeps its APB clock above that (docs/stm32h5/spi.md). 2.18.2:
+ *    disabling right after EOT truncates the outputs. At a request's end
+ *    the host does not disable: it leaves the block enabled and disables
+ *    it at the next start, with the select already high. Between a
+ *    command phase and its data phase it does disable with the select
+ *    low: in the CPHA = 0 modes after the SCK pad reads its idle level
+ *    (the last pulse whole), in the CPHA = 1 modes right after EOT, which
+ *    there follows the last sampling edge; RM0481 58.4.13 ("Controlling
+ *    the I/Os") warns that MOSI may then change at once, so the last
+ *    bit's hold after its sampling edge is the time from EOT to the
+ *    disable's store (docs/stm32h5/spi.md, "Where the request ends").
  */
 
 #pragma once
@@ -198,7 +216,7 @@ constexpr uint8_t spi_fifo_frame_bytes(uint8_t bits) { return static_cast<uint8_
 /// The access a frame takes at the data registers and in a buffer: a byte
 /// up to 8 bits, a half-word up to 16, a word above (58.4.9: the data is
 /// right-aligned on 8, 16 or 32 bits).
-constexpr uint8_t spi_access_bytes(uint8_t bits) {
+[[gnu::always_inline]] constexpr uint8_t spi_access_bytes(uint8_t bits) {
     return bits <= 8u ? uint8_t{1} : (bits <= 16u ? uint8_t{2} : uint8_t{4});
 }
 
@@ -337,10 +355,11 @@ constexpr bool spi_pins_valid(uint8_t n, const SpiPins& p) {
 }
 
 /// DS14258 table 115's master ceiling for the SCK pad: 3 MHz on PB13 (its
-/// note: an FT_c pad, UCPD1's CC1), 135 MHz elsewhere - above any rate
-/// the 125 MHz kernel clock can make.
+/// note 2), elsewhere 135 MHz with VDD from 2.7 V to 3.6 V and 120 MHz from
+/// 1.71 V. The driver does not know VDD, so it takes the lower row: 120 MHz,
+/// below the 125 MHz a kernel clock may reach at VOS0 (table 21).
 constexpr uint32_t spi_sck_pad_ceiling_hz(const PinSel& sck) {
-    return (sck.port == 'B' && sck.pin == 13u) ? 3'000'000u : 135'000'000u;
+    return (sck.port == 'B' && sck.pin == 13u) ? 3'000'000u : 120'000'000u;
 }
 
 // =============================================================================
@@ -374,14 +393,16 @@ constexpr bool spi_kernel_runs(SpiKernel k) {
     return false;
 }
 
-/// The kernel clock's rate under the clock task of type C.
+/// The kernel clock's rate on SPIn under the clock task of type C. The bus
+/// clock (SPIxSEL code 000, 11.8.42) is SPI4's and SPI6's PCLK2 and SPI5's
+/// PCLK3; SPI1..3 never take it here.
 template <typename C>
-constexpr uint32_t spi_kernel_hz(SpiKernel k) {
+constexpr uint32_t spi_kernel_hz(uint8_t n, SpiKernel k) {
     switch (k) {
         case SpiKernel::hsi: return hsi_undivided_hz >> C::hsidiv;
         case SpiKernel::csi: return csi_hz;
         case SpiKernel::hse: return C::uses_hse ? C::root_hz : 0u;
-        case SpiKernel::pclk: return C::pclk2_hz;
+        case SpiKernel::pclk: return n == 5u ? C::pclk3_hz : C::pclk2_hz;
     }
     return 0u;
 }
@@ -699,8 +720,17 @@ struct Spi {
                 break;
             }
         }
+        // The receive FIFO read at the frame's access width (58.4.9): a
+        // narrower read of a wider frame would take it in pieces.
+        const uint8_t w = spi_access_bytes(static_cast<uint8_t>(((regs().CFG1 & SPI_CFG1_DSIZE_Msk) >> SPI_CFG1_DSIZE_Pos) + 1u));
         for (uint8_t k = 0; k < 16u && (regs().SR & (SPI_SR_RXWNE | SPI_SR_RXPLVL)) != 0u; ++k) {
-            (void)*reinterpret_cast<volatile uint8_t*>(&regs().RXDR);
+            if (w == 1u) {
+                (void)*rxdr8();
+            } else if (w == 2u) {
+                (void)*rxdr16();
+            } else {
+                (void)*rxdr32();
+            }
         }
         disable();
         return ok;
@@ -730,9 +760,11 @@ struct Spi {
                       "8-bit frames, a packet past half the FIFO: spi_config_valid())");
         return configure(c);
     }
-    /// TSIZE, the frames of the next transfer (0: endless). SPE clear.
+    /// TSIZE, the frames of the next transfer (0: endless). False, nothing
+    /// written, while SPE is set, and for 0xFFFF frames with the CRC on
+    /// (58.5.3, 58.11.2: TSIZE "cannot be set to 0xFFFF" then).
     static bool size(uint16_t frames) {
-        if (enabled()) {
+        if (enabled() || (frames == 0xFFFFu && (regs().CFG1 & SPI_CFG1_CRCEN) != 0u)) {
             return false;
         }
         regs().CR2 = frames;
@@ -844,15 +876,24 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  * alone; one interrupt a request, the receive block's completion, after
  * which the vector waits for the idle pad in the CPHA = 0 modes as the
  * loop does. A command before the data runs in the loop inside start().
- * They refuse, before anything moves, a frame wider than their element
- * and a buffer not aligned on the frame's access. TXDMAEN and RXDMAEN are
- * set once at init(): 58.4.14's order sets TXDMAEN with the channels
- * enabled and SPE clear, and every block here is launched with SPE clear.
+ * Each engine's element type is the widest frame access it carries; a
+ * frame moves at its own access (a byte up to 8 bits, a half-word up to
+ * 16, a word above). They refuse, before anything moves, a frame whose
+ * access is wider than their element, a buffer not aligned on the frame's
+ * access, and a block longer than BNDT's 65535 bytes (16.8.12: 32768
+ * frames of 9..16 bits, 16384 of 17..32). TXDMAEN and RXDMAEN are set once
+ * at init(), with the channels idle: that departs from 58.4.14's order
+ * (RXDMAEN, the channels, TXDMAEN, SPE), whose point is that no request
+ * reaches a channel not yet armed - with SPE clear the block raises none,
+ * and every block here is launched with SPE clear (letters k, q, j and v
+ * of the suite run it).
  *
  * RDY (pins.rdy named): the host reads the pad (RDIOM) and suspends
  * mid-transfer while the client is not ready (58.4.8), so a polled
- * request's bound adds Config::ready_wait_us; a request of frames under 8
- * bits is refused there (58.11.4).
+ * request's bound adds Config::ready_wait_min_us; a request of frames
+ * under 8 bits is refused there (58.11.4). On the engines the host has no
+ * bound of its own: a client that never says ready holds the request
+ * until the arbiter's timeout, and for ever on a bus without one.
  *
  * AFTER A STALL OR A TRANSFER ERROR the next request starts on a clean
  * block, as on every family: a stall resets the block inside start(), the
@@ -926,19 +967,30 @@ public:
 
     /// What the bus is beyond its clock: the SCK ceiling, MIDI (the idle SCK
     /// periods between frames, the hardware's other way of giving a client
-    /// time), and for a host with RDY the longest a not-ready client may hold
-    /// a polled request beyond its wire time, and the pad's polarity.
+    /// time), and for a host with RDY its wait for a not-ready client and
+    /// the pad's polarity.
     struct Config {
-        uint32_t max_sck_hz = 0;      ///< 0: none (the pad's own ceiling stands)
+        /// 0: no ceiling of the program's; the pad's own (DS14258 table 115,
+        /// spi_sck_pad_ceiling_hz()) always stands.
+        uint32_t max_sck_hz = 0;
         uint8_t frame_gap = 0;        ///< MIDI, 0..15
-        uint32_t ready_wait_us = 10'000;
-        bool ready_active_low = false;
+        /// The LEAST a polled request waits for a not-ready client beyond
+        /// its wire time before it ends spi_stalled. The bound is a count
+        /// of polls, this figure times the core's rate in MHz, and a poll
+        /// is a read of SR that takes more than one cycle (some 17 at
+        /// 250 MHz, measured by the suite's letter l), so a client that
+        /// never says ready holds the request about that many times
+        /// longer - plus any interrupt that lands in it. The count is at
+        /// most 0x7FFF'FFFF (init() refuses more).
+        uint32_t ready_wait_min_us = 10'000;
+        bool ready_active_low = false;   ///< RDIOP: the pad's ready level is low
     };
 
     /// Bring the instance up as a host: gate, reset, kernel clock, the
-    /// configuration, the engines' binding, then the pads. False when the
-    /// ceiling cannot be made, a gap is past 15, or SPI1..3's per_ck is not
-    /// on the HSI. Main context, after the clock task.
+    /// configuration, the engines' binding (each channel's NVIC line
+    /// enabled), then the pads. False when the ceiling cannot be made, a
+    /// gap is past 15, the RDY wait is past 0x7FFF'FFFF cycles, or SPI1..3's
+    /// per_ck is not on the HSI. Main context, after the clock task.
     template <typename Clock>
     static bool init(Clock clock, const Config& cfg) {
         static_assert(clock_follows<Clock, SpiHost>(),
@@ -946,13 +998,13 @@ public:
         static_assert(spi_kernel_runs<Clock>(kernel),
                       "brio SpiHost: the clock task does not run this kernel clock (the CSI or the HSE "
                       "while the system runs from another root)");
-        static_assert(spi_kernel_hz<Clock>(kernel) <= spi_kernel_ceiling_hz(Clock::regime.scale),
+        static_assert(spi_kernel_hz<Clock>(n, kernel) <= spi_kernel_ceiling_hz(Clock::regime.scale),
                       "brio SpiHost: the kernel clock is above DS14258 table 21's ceiling at this voltage "
                       "scale (125 MHz at VOS0, 50 MHz at VOS3)");
         if (cfg.frame_gap > 15u) {
             return false;
         }
-        kernel_hz_ = spi_kernel_hz<Clock>(kernel);
+        kernel_hz_ = spi_kernel_hz<Clock>(n, kernel);
         gap_ = cfg.frame_gap;
         uint32_t ceiling = spi_sck_pad_ceiling_hz(pins.sck);
         if (cfg.max_sck_hz != 0u && cfg.max_sck_hz < ceiling) {
@@ -965,7 +1017,11 @@ public:
         }
         ready_extra_ = 0;
         if constexpr (has_ready) {
-            ready_extra_ = cfg.ready_wait_us * (core_hz_ / 1'000'000u);
+            const uint64_t polls = static_cast<uint64_t>(cfg.ready_wait_min_us) * (core_hz_ / 1'000'000u);
+            if (polls > 0x7FFF'FFFFu) {
+                return false;
+            }
+            ready_extra_ = static_cast<uint32_t>(polls);
         }
 
         S::bus_clock(true);
@@ -1031,7 +1087,8 @@ public:
 
     /// The fastest code at or below `hz` from this host's kernel clock.
     static std::optional<SpiClock> clock_for(uint32_t hz) { return spi_rate_for(kernel_hz_, hz); }
-    /// What a request at code `c` runs at, the ceiling applied.
+    /// What a request at code `c` runs at, the ceiling applied: a request
+    /// naming a code faster than the ceiling runs at the ceiling, no error.
     static uint32_t sck_hz(SpiClock c) { return spi_sck_hz(kernel_hz_, clamp(c)); }
     static uint32_t max_sck_hz() { return ceiling_hz_; }
     static std::optional<SpiClock> ceiling_clock() { return ceiling_; }
@@ -1041,7 +1098,8 @@ public:
     /// Put the block at this mode, rate and frame size now, moving no data -
     /// for a caller that frames the select itself (a null `cs`): prime FIRST,
     /// then lower the select, so SCK already sits at the new polarity. A
-    /// reset a transfer error left owed is paid here too.
+    /// reset a transfer error left owed is paid here too. Idle bus: never
+    /// while a request is on the engines (nothing checks it).
     static void prime(SpiMode m, SpiClock c, SpiDataSize bits = SpiDataSize::bits8) {
         pay_owed_reset();
         S::regs().CR1 = cr1_;
@@ -1060,9 +1118,9 @@ public:
 
     /// Begin a transaction (the arbiter's call, main context). True when it
     /// ended inside the call - polled, empty, refused (spi_rejected, nothing
-    /// on the wire, neither pin moved), stalled (spi_stalled, the select
-    /// released, the block reset); false when the engines have it and
-    /// dma_isr() will end it. status() is the answer.
+    /// on the wire, neither the select nor the D/C moved), stalled
+    /// (spi_stalled, the select released, the block reset); false when the
+    /// engines have it and dma_isr() will end it. status() is the answer.
     static bool start(const Request& r) {
         if constexpr (has_engines) {
             if (dma_active_) [[unlikely]] {
@@ -1109,9 +1167,12 @@ public:
 
     /// The two channels' interrupt body - bound to each channel's vector, and
     /// nowhere else. True when the request just ended: the edge the program's
-    /// glue posts TransferDone{status()} on. A transfer error on either
-    /// channel ends it spi_dma_fault, the select and the D/C raised, the
-    /// block's reset owed to the next start().
+    /// glue posts TransferDone{status()} on. In the CPHA = 0 modes it first
+    /// waits, inside the interrupt, for the SCK pad's idle level: up to half
+    /// an SCK period and 16 pad reads (4 us at /256 from the HSI's 32 MHz).
+    /// A transfer error on either channel ends the request spi_dma_fault,
+    /// the select and the D/C raised, the block's reset owed to the next
+    /// start().
     [[gnu::always_inline]] static bool dma_isr() {
         if constexpr (has_engines) {
             const uint8_t tx = TxEngine::service();
@@ -1140,6 +1201,8 @@ public:
     /// Put the engine back where start() is legal: the select and the D/C of
     /// a request on the engines raised, the engines put away and bound again,
     /// the block reset and configured. The arbiter's verb after a timeout.
+    /// False when the configuration does not read back after the reset
+    /// (CFG2.MASTER clear: the gate closed or the instance held in reset).
     static bool recover() {
         tenure_cs_.set();
         tenure_dc_.set();
@@ -1348,9 +1411,10 @@ private:
 
     /// THE WIRE'S END in the CPHA = 0 modes: EOT is raised when the last bit
     /// is sampled, half an SCK period before the frame's last edge (ES0565
-    /// 2.18.2), and no flag marks that edge; the SCK pad's input does (13.3.2:
+    /// 2.18.2), and no flag marks that edge; the SCK pad's input does (13.3.10:
     /// a pad in its alternate function is sampled into IDR every AHB clock).
-    /// In the CPHA = 1 modes EOT already follows the last edge.
+    /// In the CPHA = 1 modes EOT already follows the last edge. The wait
+    /// spends what is left of the request's polled bound.
     [[gnu::always_inline]] static bool wire_ended(uint32_t& budget) {
         if (!cpha0_) {
             return true;
@@ -1398,8 +1462,7 @@ private:
     }
 
     template <unsigned W>
-    [[gnu::always_inline]] static bool run_polled(const Request& r) {
-        uint32_t budget = budget_for(static_cast<uint32_t>(r.cmd_len) + r.len);
+    [[gnu::always_inline]] static bool run_polled(const Request& r, uint32_t budget) {
         bool ok = true;
         bool first = true;
         if (r.cmd_len != 0u) {
@@ -1418,16 +1481,24 @@ private:
     /// loops flattened into it. In the flash: the instruction cache serves a
     /// loop at one instruction a cycle (docs/stm32h5/clock.md), so no
     /// placement is offered (docs/stm32h5/spi.md, the offer inventory).
+    /// False when the bound ran out. A request whose bound passes 32 bits
+    /// is refused here, before the select moves: status_ spi_rejected and
+    /// true, so start() only raises a select and a D/C that never fell.
     [[gnu::noinline]] static bool polled_transaction(const Request& r) {
         apply(setting_key(r.mode, clamp(r.clock), r.bits));
+        uint32_t budget = 0;
+        if (!budget_for(static_cast<uint32_t>(r.cmd_len) + r.len, budget)) [[unlikely]] {
+            status_ = spi_rejected;
+            return true;
+        }
         const uint8_t bits = spi_data_bits(r.bits);
         if (bits <= 8u) {
-            return run_polled<1>(r);
+            return run_polled<1>(r, budget);
         }
         if (bits <= 16u) {
-            return run_polled<2>(r);
+            return run_polled<2>(r, budget);
         }
-        return run_polled<4>(r);
+        return run_polled<4>(r, budget);
     }
 
     // ---- the way back ----------------------------------------------------------
@@ -1469,12 +1540,18 @@ private:
         RxEngine::arm(S::rx_address(), S::dma_rx_request(), DmaPriority::high);
     }
 
-    /// Whether the engines carry frames of `bits` out of `out` and into `in`:
-    /// an element as wide as the frame's access on both, both buffers aligned
-    /// for it (a null buffer is a held cell, aligned by declaration).
-    [[gnu::always_inline]] static bool engines_carry(SpiDataSize bits, const uint8_t* out, const uint8_t* in) {
-        const uint8_t w = spi_access_bytes(spi_data_bits(bits));
+    /// Whether the engines carry `count` frames of access `w` out of `out`
+    /// and into `in`: an element at least as wide as the access on both, a
+    /// block within BNDT's 65535 bytes (dma_max_bytes), both buffers aligned
+    /// on the access (a null buffer is a held cell, aligned by declaration).
+    /// Every refusal the channels' own start() would answer, asked here
+    /// before anything moves.
+    [[gnu::always_inline]] static bool engines_carry(uint8_t w, uint16_t count, const uint8_t* out,
+                                                     const uint8_t* in) {
         if (w > sizeof(typename TxEngine::element) || w > sizeof(typename RxEngine::element)) {
+            return false;
+        }
+        if (static_cast<uint32_t>(count) * w > dma_max_bytes) {
             return false;
         }
         const uintptr_t m = static_cast<uintptr_t>(w - 1u);
@@ -1486,7 +1563,9 @@ private:
             const bool alone = r.len == 0u;
             const uint8_t* out = alone ? r.cmd.get() : r.tx.get();
             uint8_t* in = alone ? nullptr : r.rx.get();
-            if (!engines_carry(r.bits, out, in)) {
+            const uint16_t count = alone ? r.cmd_len : r.len;
+            const uint8_t w = spi_access_bytes(spi_data_bits(r.bits));
+            if (!engines_carry(w, count, out, in)) {
                 status_ = spi_rejected;
                 return true;
             }
@@ -1495,12 +1574,14 @@ private:
             tenure_dc_ = r.dc;
             bool first = true;
             if (!alone && r.cmd_len != 0u) {
-                uint32_t budget = budget_for(r.cmd_len);
+                // 257 frames of at most 94 000 cycles (/256, 32 bits, a gap
+                // of 15) and a RDY wait of at most 0x7FFF'FFFF: within 32 bits,
+                // so budget_for()'s check is not asked.
+                uint32_t budget = (static_cast<uint32_t>(r.cmd_len) + 2u) * frame_cycles_ + ready_extra_;
                 r.dc.clear();
-                const uint8_t bits = spi_data_bits(r.bits);
-                const bool ok = bits <= 8u    ? run_phase<1>(r, r.cmd.get(), nullptr, r.cmd_len, true, budget)
-                                : bits <= 16u ? run_phase<2>(r, r.cmd.get(), nullptr, r.cmd_len, true, budget)
-                                              : run_phase<4>(r, r.cmd.get(), nullptr, r.cmd_len, true, budget);
+                const bool ok = w == 1u   ? run_phase<1>(r, r.cmd.get(), nullptr, r.cmd_len, true, budget)
+                                : w == 2u ? run_phase<2>(r, r.cmd.get(), nullptr, r.cmd_len, true, budget)
+                                          : run_phase<4>(r, r.cmd.get(), nullptr, r.cmd_len, true, budget);
                 if (!ok) {
                     r.cs.set();
                     r.dc.set();
@@ -1509,17 +1590,19 @@ private:
                 }
                 first = false;
             }
-            const uint16_t count = alone ? r.cmd_len : r.len;
+            // The block disabled and its count written, then both channels
+            // armed, then SPE: no request reaches a channel before it is set.
+            SPI_TypeDef& reg = S::regs();
+            reg.CR1 = cr1_;
+            reg.CR2 = count;
+            if (!launch_dma(out, in, count, w)) [[unlikely]] {
+                return engines_refused(r, first);
+            }
             if (alone) {
                 r.dc.clear();
             } else {
                 r.dc.set();
             }
-            // 58.4.14's order: the receive channel, the transmit channel, SPE.
-            SPI_TypeDef& reg = S::regs();
-            reg.CR1 = cr1_;
-            reg.CR2 = count;
-            launch_dma(out, in, count, spi_access_bytes(spi_data_bits(r.bits)));
             reg.CR1 = cr1_ | SPI_CR1_SPE;
             reg.IFCR = SpiFlag::clearable;
             if (first) {
@@ -1537,43 +1620,68 @@ private:
         }
     }
 
+    /// A launch a channel refused after engines_carry() said yes: a channel
+    /// left enabled by a fault this host did not see. Both channels put
+    /// away; spi_rejected when nothing has moved yet, spi_dma_fault (the
+    /// select and the D/C raised) after a command phase. SPE is clear.
+    [[gnu::noinline, gnu::cold]] static bool engines_refused(const Request& r, bool first) {
+        if constexpr (has_engines) {
+            TxEngine::stop();
+            RxEngine::stop();
+            dma_active_ = false;
+            if (first) {
+                status_ = spi_rejected;
+            } else {
+                r.cs.set();
+                r.dc.set();
+                status_ = spi_dma_fault;
+            }
+        } else {
+            (void)r;
+            (void)first;
+        }
+        return true;
+    }
+
     /// A block onto the two channels at the frame's access width; a null tx
-    /// pours all-ones from a held cell, a null rx drains into one.
-    static void launch_dma(const uint8_t* tx, uint8_t* rx, uint16_t count, uint8_t w) {
+    /// pours all-ones from a held cell, a null rx drains into one. False
+    /// when either channel refuses its block (the receive channel's first:
+    /// a refused one leaves the transmit channel unstarted).
+    static bool launch_dma(const uint8_t* tx, uint8_t* rx, uint16_t count, uint8_t w) {
         if constexpr (has_engines) {
             dma_active_ = true;
             if (w == 1u) {
-                (void)(rx != nullptr ? RxEngine::start(std::span<uint8_t>(rx, count))
-                                     : RxEngine::start_discard(reinterpret_cast<uint8_t*>(&rx_sink_), count));
-                (void)(tx != nullptr ? TxEngine::start(std::span<const uint8_t>(tx, count))
-                                     : TxEngine::start_fixed(reinterpret_cast<const uint8_t*>(&tx_dummy_), count));
-            } else if (w == 2u) {
-                if constexpr (sizeof(typename TxEngine::element) >= 2u &&
-                              sizeof(typename RxEngine::element) >= 2u) {
-                    (void)(rx != nullptr
-                               ? RxEngine::start(std::span<uint16_t>(reinterpret_cast<uint16_t*>(rx), count))
-                               : RxEngine::start_discard(reinterpret_cast<uint16_t*>(&rx_sink_), count));
-                    (void)(tx != nullptr ? TxEngine::start(std::span<const uint16_t>(
-                                               reinterpret_cast<const uint16_t*>(tx), count))
-                                         : TxEngine::start_fixed(reinterpret_cast<const uint16_t*>(&tx_dummy_),
-                                                                 count));
-                }
-            } else {
-                if constexpr (sizeof(typename TxEngine::element) >= 4u &&
-                              sizeof(typename RxEngine::element) >= 4u) {
-                    (void)(rx != nullptr
-                               ? RxEngine::start(std::span<uint32_t>(reinterpret_cast<uint32_t*>(rx), count))
-                               : RxEngine::start_discard(&rx_sink_, count));
-                    (void)(tx != nullptr ? TxEngine::start(std::span<const uint32_t>(
-                                               reinterpret_cast<const uint32_t*>(tx), count))
-                                         : TxEngine::start_fixed(&tx_dummy_, count));
-                }
+                return (rx != nullptr ? RxEngine::start(std::span<uint8_t>(rx, count))
+                                      : RxEngine::start_discard(reinterpret_cast<uint8_t*>(&rx_sink_), count)) &&
+                       (tx != nullptr ? TxEngine::start(std::span<const uint8_t>(tx, count))
+                                      : TxEngine::start_fixed(reinterpret_cast<const uint8_t*>(&tx_dummy_), count));
             }
+            if (w == 2u) {
+                if constexpr (sizeof(typename TxEngine::element) >= 2u && sizeof(typename RxEngine::element) >= 2u) {
+                    return (rx != nullptr
+                                ? RxEngine::start(std::span<uint16_t>(reinterpret_cast<uint16_t*>(rx), count))
+                                : RxEngine::start_discard(reinterpret_cast<uint16_t*>(&rx_sink_), count)) &&
+                           (tx != nullptr ? TxEngine::start(std::span<const uint16_t>(
+                                                reinterpret_cast<const uint16_t*>(tx), count))
+                                          : TxEngine::start_fixed(reinterpret_cast<const uint16_t*>(&tx_dummy_),
+                                                                  count));
+                }
+                return false;
+            }
+            if constexpr (sizeof(typename TxEngine::element) >= 4u && sizeof(typename RxEngine::element) >= 4u) {
+                return (rx != nullptr ? RxEngine::start(std::span<uint32_t>(reinterpret_cast<uint32_t*>(rx), count))
+                                      : RxEngine::start_discard(&rx_sink_, count)) &&
+                       (tx != nullptr ? TxEngine::start(std::span<const uint32_t>(
+                                            reinterpret_cast<const uint32_t*>(tx), count))
+                                      : TxEngine::start_fixed(&tx_dummy_, count));
+            }
+            return false;
         } else {
             (void)tx;
             (void)rx;
             (void)count;
             (void)w;
+            return false;
         }
     }
 
@@ -1681,14 +1789,25 @@ private:
         frame_cycles_ = static_cast<uint32_t>((ker_cycles * core_hz_ + kernel_hz_ - 1u) / kernel_hz_);
         const uint64_t half = static_cast<uint64_t>(spi_division(c)) * core_hz_;
         half_bit_polls_ = static_cast<uint32_t>((half + 2u * kernel_hz_ - 1u) / (2u * kernel_hz_)) + 16u;
+        // budget_for()'s ceiling: (frames + 2) x frame_cycles_ + ready_extra_
+        // within 32 bits (ready_extra_ is at most 0x7FFF'FFFF, init()).
+        budget_frames_ = (0xFFFF'FFFFu - ready_extra_) / frame_cycles_ - 2u;
     }
 
     /// THE POLLED BOUND, a count of polls derived from the clocks: the
     /// request's frames and two more at the applied rate, in polls of at
     /// least a core cycle each, so no wait ends before the wire could have;
-    /// on a host with RDY the client's longest not-ready time on top.
-    [[gnu::always_inline]] static uint32_t budget_for(uint32_t frames) {
-        return (frames + 2u) * frame_cycles_ + ready_extra_;
+    /// on a host with RDY the polls of Config::ready_wait_min_us on top.
+    /// False when the count does not fit 32 bits (some 45 000 frames of 32
+    /// bits at /256 with a gap of 15): such a request is refused. The most
+    /// frames that fit is derived with the setting, so a request pays one
+    /// compare for the check.
+    [[gnu::always_inline]] static bool budget_for(uint32_t frames, uint32_t& budget) {
+        if (frames > budget_frames_) [[unlikely]] {
+            return false;
+        }
+        budget = (frames + 2u) * frame_cycles_ + ready_extra_;
+        return true;
     }
 
     // ---- the state ---------------------------------------------------------------
@@ -1710,6 +1829,7 @@ private:
     static inline bool idle_high_ = false;
     static inline uint8_t gap_ = 0;
     static inline uint32_t frame_cycles_ = 0;
+    static inline uint32_t budget_frames_ = 0;
     static inline uint32_t half_bit_polls_ = 0;
     static inline uint32_t ready_extra_ = 0;
     static inline uint32_t core_hz_ = 0;
@@ -1732,7 +1852,7 @@ private:
  *
  * A WINDOW IS ARMED WITH ITS COUNT. arm(frames) clears SPE (the FIFOs
  * flushed, the underrun logic restarted: 58.5.2's note), writes TSIZE and
- * sets SPE again, with the select high. A count matters on this block: EOT
+ * sets SPE again, with the select inactive. A count matters on this block: EOT
  * ends the run, a CRC is checked at its end, and RDY's pessimistic logic is
  * lifted only at the end of a counted transfer (58.4.8: with TSIZE = 0 a
  * client that holds RDY not ready can leave the host suspended mid-frame).
@@ -1744,6 +1864,11 @@ private:
  * frame writes the next answer while the frame before it is on the wire.
  * A late answer is not lost silently: the client underruns and sends
  * UDRDR's pattern, or what it received (UDRCFG, 58.5.2, figure 827).
+ *
+ * THE SELECT. With SpiNss::hardware_input the NSS pad is the select;
+ * init() gives it a pull toward its inactive level (Config::nss_pull), so
+ * the select never floats while no host drives it, and selected() and the
+ * runs read it at Config::nss_active_high's polarity (SSIOP, 58.4.7).
  *
  * The surface is polled, plus an ISR body for a program that wants one.
  */
@@ -1785,7 +1910,11 @@ public:
         /// hardware_input: the NSS pad is the select (the default); software:
         /// select() drives SSI.
         SpiNss nss = SpiNss::hardware_input;
-        bool nss_active_high = false;
+        bool nss_active_high = false;    ///< SSIOP: the select is active high
+        /// With an NSS pad: init() pulls it toward the inactive level (up
+        /// for an active-low select, down for an active-high one); false
+        /// leaves it with no pull, the wire held by the host alone.
+        bool nss_pull = true;
         SpiCommunication communication = SpiCommunication::full_duplex;
         SpiFrameFormat format = SpiFrameFormat::motorola;
         bool crc = false;
@@ -1826,25 +1955,39 @@ public:
 
     /// Bring the instance up as a client: gate, reset, kernel clock (TI's
     /// timing; a Motorola client runs on the host's SCK), the configuration,
-    /// the pads (inputs first, the outputs last), SPE left clear: arm()
-    /// raises it. False, nothing on the pads, when the configuration is
-    /// refused; init<cfg>() refuses it at compile time.
+    /// the pads (inputs first, the NSS pad with its pull, the outputs last),
+    /// SPE left clear: arm() raises it. The kernel clock is checked as the
+    /// host's is: running under the clock task and within DS14258 table 21's
+    /// ceiling at compile time, SPI1..3's per_ck on the HSI at run time.
+    /// False, nothing on the pads, when the configuration is refused or
+    /// per_ck has moved; init<cfg>() refuses the first at compile time.
     template <typename Clock>
     static bool init(Clock clock, const Config& cfg = {}) {
         static_assert(spi_kernel_runs<Clock>(kernel), "brio SpiClient: the clock task does not run this kernel clock");
+        static_assert(spi_kernel_hz<Clock>(n, kernel) <= spi_kernel_ceiling_hz(Clock::regime.scale),
+                      "brio SpiClient: the kernel clock is above DS14258 table 21's ceiling at this voltage "
+                      "scale (125 MHz at VOS0, 50 MHz at VOS3)");
         (void)clock;
         Nvic::disable(S::irq());
         S::bus_clock(true);
         S::reset();
         S::kernel_clock(spi_kernel_code(n, kernel));
+        if constexpr (n <= 3u) {
+            if (S::per_ck() != 0u) {
+                return false;   // per_ck moved off the HSI by another driver
+            }
+        }
         bits_ = cfg.bits;
+        active_high_ = cfg.nss_active_high;
         if (!S::configure(config_of(cfg))) {
             return false;
         }
         SckPin::function(pins.sck.function);
         MosiPin::function(pins.mosi.function);
         if constexpr (has_nss_pad) {
-            NssPin::function(pins.nss.function);
+            const PinPull pull =
+                !cfg.nss_pull ? PinPull::none : (cfg.nss_active_high ? PinPull::down : PinPull::up);
+            NssPin::function(pins.nss.function, {.pull = pull});
         }
         drive_output(cfg.drive_output);
         if constexpr (has_ready) {
@@ -1875,13 +2018,18 @@ public:
     }
 
     /// Open a window of `frames` (0: endless): SPE cleared, TSIZE, SPE set,
-    /// the flags cleared. Call it with the select high.
-    static void arm(uint16_t frames) {
+    /// the flags cleared. Call it with the select inactive. False, nothing
+    /// changed, for 0xFFFF frames with the CRC on (58.5.3).
+    static bool arm(uint16_t frames) {
         SPI_TypeDef& r = S::regs();
+        if (frames == 0xFFFFu && (r.CFG1 & SPI_CFG1_CRCEN) != 0u) {
+            return false;
+        }
         r.CR1 = r.CR1 & ~SPI_CR1_SPE;
         r.CR2 = frames;
         r.CR1 = r.CR1 | SPI_CR1_SPE;
         r.IFCR = SpiFlag::clearable;
+        return true;
     }
     static void disable() { S::disable(); }
 
@@ -1919,16 +2067,19 @@ public:
     /// The frames standing in the receive FIFO, for frames up to 16 bits
     /// (four meaning four or more: Spi<n>::rx_frames_hint()).
     static uint8_t standing() { return S::rx_frames_hint(); }
-    /// Is the host holding the select active? A live read of the pad.
+    /// Is the host holding the select active? A live read of the pad at
+    /// Config::nss_active_high's polarity; false without an NSS pad.
     static bool selected() {
         if constexpr (has_nss_pad) {
-            return NssPin::read() == false;
+            return NssPin::read() == active_high_;
         } else {
             return false;
         }
     }
-    /// The software select (SpiNss::software).
-    static void select(bool on) { S::software_select_level(!on); }
+    /// The software select (SpiNss::software): SSI at the level the
+    /// internal select reads as active when `on` (SSI equal to SSIOP,
+    /// 58.4.7), at the other level when not.
+    static void select(bool on) { S::software_select_level(on == active_high_); }
 
     static uint32_t status() { return S::status(); }
     static void clear(uint32_t flags) { S::clear(flags); }
@@ -1942,8 +2093,9 @@ public:
 
     enum class RunEnd : uint8_t {
         complete,   ///< every frame of the run moved (EOT)
-        closed,     ///< the host raised the select first
+        closed,     ///< the host made the select inactive first
         stalled,    ///< the spin budget ran out
+        refused,    ///< the window was not armed (arm(): 0xFFFF frames with the CRC on)
     };
     struct Run {
         uint16_t count;   ///< frames received (answers written, for answer())
@@ -1952,9 +2104,11 @@ public:
 
     /// EXCHANGE: answer with `out`, keep what the host sends in `in`, the run
     /// the shorter of the two. Arms the window itself (call it with the select
-    /// high): the FIFO filled with answers, then one answer on each TXP and one
-    /// frame read on each RXP, EOT the end. `spins` bounds the whole run, one
-    /// spin per poll that found nothing.
+    /// inactive): the FIFO filled with answers, then one answer on each TXP
+    /// and one frame read on each RXP, EOT the end. `spins` bounds the whole
+    /// run, waiting for the select included: one spin per poll that found
+    /// nothing, each at least a core cycle, so a budget of the core cycles
+    /// of the longest wait the program allows never ends sooner than that.
     template <typename T>
     static Run exchange(std::span<const T> out, std::span<T> in, uint32_t spins) {
         static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4, "a run carries the frame's access");
@@ -1963,7 +2117,9 @@ public:
             return {0, RunEnd::complete};
         }
         SPI_TypeDef& r = S::regs();
-        arm(len);
+        if (!arm(len)) {
+            return {0, RunEnd::refused};
+        }
         const T* p = out.data();
         const T* const end = p + len;
         while (p != end && (r.SR & SPI_SR_TXP) != 0u) {
@@ -2018,7 +2174,9 @@ public:
             return {0, RunEnd::complete};
         }
         SPI_TypeDef& r = S::regs();
-        arm(len);
+        if (!arm(len)) {
+            return {0, RunEnd::refused};
+        }
         T* q = in.data();
         T* const q_end = q + len;
         if (!await_select(spins)) {
@@ -2061,7 +2219,9 @@ public:
             return {0, RunEnd::complete};
         }
         SPI_TypeDef& r = S::regs();
-        arm(len);
+        if (!arm(len)) {
+            return {0, RunEnd::refused};
+        }
         const T* p = out.data();
         const T* const end = p + len;
         while (p != end && (r.SR & SPI_SR_TXP) != 0u) {
@@ -2147,7 +2307,7 @@ private:
     }
     [[gnu::always_inline]] static bool selected_raw() {
         if constexpr (has_nss_pad) {
-            return (NssPin::port().IDR & NssPin::mask) == 0u;
+            return ((NssPin::port().IDR & NssPin::mask) != 0u) == active_high_;
         } else {
             return true;
         }
@@ -2173,6 +2333,7 @@ private:
     }
 
     static inline SpiDataSize bits_ = SpiDataSize::bits8;
+    static inline bool active_high_ = false;
 };
 
 // =============================================================================

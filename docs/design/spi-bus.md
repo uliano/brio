@@ -653,11 +653,14 @@ every end, in the four modes, and each family does what its silicon asks:
   half an SCK period before the last edge in the CPHA = 0 modes; there the
   polled phase's tail and the DMA interrupt wait for the SCK pad's idle level,
   the interrupt's wait bounded by half an SCK period and 16 cycles in pad reads
-  of at least a cycle each; in the CPHA = 1 modes EOT follows the last edge.
-  The block is left enabled at a request's end and disabled at the next
-  start, the select already high, so the erratum's truncation of the outputs
-  by a disable right after EOT never reaches a selected device ([the STM32H5
-  SPI page](../stm32h5/spi.md));
+  of at least a cycle each, the polled tail by what is left of the request's
+  bound; in the CPHA = 1 modes EOT follows the last edge. At a request's end
+  the block is left enabled and disabled at the next start, the select
+  already high, so the erratum's truncation of the outputs by a disable right
+  after EOT does not reach a selected device there; between a command phase
+  and its data phase the block is disabled with the select low, after the
+  idle pad in the CPHA = 0 modes and right after EOT in the CPHA = 1 modes,
+  measured whole from the far side ([the STM32H5 SPI page](../stm32h5/spi.md));
 - **the PL022** (the RP2040, the RP2350): BSY falls one whole SCK period
   after the receive FIFO's flag, in every mode; with SPH = 0 the host waits
   for BSY at each polled phase's tail and in the DMA interrupt, and with
@@ -912,14 +915,18 @@ cleared, the frame count in TSIZE, SPE set, CSTART, the end on EOT; the
 polled loop keeps a receive FIFO's worth of frames in flight. The engine
 parameters go on any two GPDMA channels, `has_dma` whether they are bound;
 `dma_isr()` is the one interrupt body, the receive channel's completion.
-They refuse a frame wider than their element and a buffer off the frame's
-access. In the CPHA = 0 modes each polled phase's tail and the DMA interrupt
-wait for the SCK pad's idle level. A host whose pins name a RDY pad waits for
-a client that is not ready (its polled bound adds `Config::ready_wait_us`)
-and refuses frames under 8 bits. `status()` is `spi_ok`, `spi_rejected`,
-`spi_dma_fault` or `spi_stalled`, the last also from the DMA interrupt's
-wait. Also `prime(mode, clock, bits)`, `bit_order()`/`lsb_first()`,
-`Config::frame_gap` (MIDI) ([the STM32H5 SPI page](../stm32h5/spi.md)).
+They refuse a frame whose access is wider than their element, a buffer not
+aligned to the frame's access width and a block past the GPDMA's 65535
+bytes; a polled request whose bound passes 32 bits is refused too. In the
+CPHA = 0 modes each polled phase's tail and the DMA interrupt wait for the
+SCK pad's idle level. A host whose pins name a RDY pad waits for a client
+that is not ready (its polled bound adds at least
+`Config::ready_wait_min_us`; on the engines the arbiter's timeout is the
+bound) and refuses frames under 8 bits. `status()` is `spi_ok`,
+`spi_rejected`, `spi_dma_fault` or `spi_stalled`, the last also from the
+DMA interrupt's wait. Also `prime(mode, clock, bits)`,
+`bit_order()`/`lsb_first()`, `Config::frame_gap` (MIDI, the idle SCK
+periods between frames) ([the STM32H5 SPI page](../stm32h5/spi.md)).
 
 ### ch32v00x
 

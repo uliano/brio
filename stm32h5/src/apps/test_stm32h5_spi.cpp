@@ -11,12 +11,15 @@
 // THE SINGLE-BOARD LETTERS run on pads no wire reaches: SPI1 (AF5) and
 // SPI6 (AF8) on PB3 (SCK), PB4 (MISO), PB5 (MOSI), the select a GPIO on
 // PB0, the hardware NSS on PA15 (SPI1's AF5, SPI6's AF7) - the JTAG pads
-// the SWD probe does not use. The receive side reads MISO's own pull: all
-// ones under the pull-up, all zeros under the pull-down. They never touch
-// the link's pads (the pair's rule for single-board letters).
+// the SWD probe does not use (PB3 is also TRACESWO: a probe that takes the
+// trace output would collide with these letters; the bench's does not).
+// The receive side reads MISO's own pull: all ones under the pull-up, all
+// zeros under the pull-down. They never touch the link's pads (the pair's
+// rule for single-board letters).
 //
 // THE PEER LETTERS run on the pair's straight wires PA4 (the select, a
-// GPIO here), PA5 (SCK), PA6 (MISO), PA7 (MOSI) and PA8 (SPI1's RDY), with
+// GPIO here), PA5 (SCK), PA6 (MISO), PA7 (MOSI) and PA8 (SPI1's RDY, or a
+// D/C line the host drives as a GPIO in letter v), with
 // the other board running `spi_peer` (spi_link.hpp and spi_link_h5.hpp):
 // this board hosts on SPI1 or SPI6, the peer serves on SPI1 or SPI6, so
 // both classes of table 645 serve both roles. The roles swap by flashing
@@ -32,31 +35,40 @@
 //      the reserved bits; what SPE write-protects; SR across a disable and
 //      an enable; the kernel-clock field
 //   b  the refusals: the configuration's rules, the host's refusals before
-//      anything moves (no engines, a frame the class lacks, RDY below 8
-//      bits, an unaligned buffer, a request while one is on the engines)
+//      anything moves (no engines, a frame the class lacks, an unaligned
+//      buffer, a block past 65535 bytes, a polled bound past 32 bits, a
+//      request while one is on the engines)
 //   c  the host alone: every frame of a polled run reads MISO's pull, four
-//      modes, 8/16/32 bits, five rates; the SCK pad idle when start()
-//      returns; CTSIZE run out
+//      modes, 4/8/12/16/32 bits on SPI1 and 4/8/12/16 on SPI6, five rates;
+//      the SCK pad idle when start() returns; CTSIZE run out
 //   d  TSIZE, TXTF and the packets: the FIFO's depth counted by TXP, a write
 //      past the run discarded, RXP at a four-frame packet, RXPLVL/RXWNE
 //   e  MASRX: a receive-only master suspends on a full FIFO, no overrun;
 //      without it, the overrun
 //   f  the CRC: TXCRC and RXCRC against a computed reference at 8, 16 and
-//      32 bits (16 on SPI6 with CRC33_17), CRCE as the computation predicts
+//      32 bits on SPI1 (the 32 with CRC33_17), at 8 and 16 on SPI6 (the 16
+//      with CRC33_17), CRCE as the computation predicts; TSIZE 0xFFFF
+//      refused with the CRC on
 //   g  AFCNTR: a disabled host's SCK at its polarity, and at its pull without
 //   h  MODF on the hardware select input: MASTER and SPE cleared, SPE
 //      refused until the flag is cleared
 //   i  the hardware select output: NSS framing the run, SSOM's pulses,
 //      MSSI's lead read on the board's own pads
 //   k  the cost: polled cycles a frame against the wire's, both shapes; on
-//      the engines one interrupt a request, the fixed parts E and F
+//      the engines one interrupt a request, the fixed parts E and F, the
+//      exception's entry and exit timed on a spare line
 //   l  a transfer error on the engines (spi_dma_fault) and a stall (the
 //      kernel clock disabled, spi_stalled) each followed by a clean request
+//   m  the client's select: init()'s pull toward the inactive level, both
+//      polarities read by selected() and written by select(); arm()
+//      refusing 0xFFFF frames with the CRC on; host and client refusing a
+//      per_ck moved off the HSI
 // The peer letters (`y`):
 //   p  the peer: a ping, its ident
 //   q  integrity both ways: SPI1 and SPI6 hosts against SPI1 and SPI6
 //      clients, four modes, 8 and 16 bits, polled and on the engines; the
-//      rates; the bit order; a receive-only and an answer-only window
+//      rates; the bit order; a receive-only and an answer-only client
+//      window (the host's request carrying both buffers)
 //   r  RDY: the client stops reading for 2 ms mid-run, the host suspends and
 //      resumes, every frame intact, polled and on the engines; the control
 //      without RDY overruns the client
@@ -64,9 +76,16 @@
 //      shows, and UDRCFG's repeat
 //   t  MSSI, MIDI and SSOM measured by the peer's pad watcher
 //   x  ES0565 2.18.2 seen from the far side: the last SCK pulse after a
-//      disable right behind EOT, and after the host's own end
-//   j  (item 7b) exchanges on the engines under twelve copy engines: every
-//      byte, every interrupt, every answer
+//      disable right behind EOT, and after the host's own end; every SCK
+//      pulse of a command-and-data request whole in the four modes, polled
+//      and on the engines (the disable between the phases)
+//   v  the shared Request's other paths against the peer: a command phase
+//      with its D/C line, polled, on a host with engines, and before the
+//      engines' data; the engines with no tx and with no rx; a command alone
+//      on the engines; Config::frame_gap; a RDY pad's ready level low;
+//      prime() with a null select; recover()
+//   j  exchanges on the engines under twelve copy engines (the worst DMA
+//      load the chip offers): every byte, every interrupt, every answer
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -133,6 +152,16 @@ using SoloMiso = Pin<'B', 4>;
 using SoloMosi = Pin<'B', 5>;
 using SoloCs = Pin<'B', 0>;
 using HwNss = Pin<'A', 15>;
+// SPI3 on the same pads (SCK and MISO at AF6, MOSI at AF7) with its RDY on
+// PA0 (AF6), which no wire reaches either: letter l's RDY host, its client's
+// level played by the pad's own pull.
+constexpr SpiPins solo3r{.sck = {'B', 3, PinFunction::af6}, .miso = {'B', 4, PinFunction::af6},
+                         .mosi = {'B', 5, PinFunction::af7}, .rdy = {'A', 0, PinFunction::af6}};
+using SoloRdy = Pin<'A', 0>;
+// SPI1 as a client on the same pads, its select the NSS pad PA15 (AF5):
+// letter m, the select's level played by the pad's own pull.
+constexpr SpiPins client_solo{.sck = {'B', 3, PinFunction::af5}, .mosi = {'B', 5, PinFunction::af5},
+                              .nss = {'A', 15, PinFunction::af5}};
 
 constexpr SpiPins link1{.sck = {'A', 5, PinFunction::af5}, .miso = {'A', 6, PinFunction::af5},
                         .mosi = {'A', 7, PinFunction::af5}};
@@ -163,6 +192,8 @@ using Link1Dma = SpiHost<1, link1, Tx1, Rx1>;
 using Link6Dma = SpiHost<6, link6, Tx6, Rx6>;
 using Link1R = SpiHost<1, link1r>;
 using Link1RDma = SpiHost<1, link1r, Tx1, Rx1>;
+using Solo3R = SpiHost<3, solo3r>;
+using SoloClient = SpiClient<1, client_solo>;
 
 /// Which host the four channel vectors serve.
 enum class Live : uint8_t { none, solo1, solo6, link1, link6, link1r };
@@ -171,6 +202,9 @@ volatile bool host_done = false;
 volatile uint8_t host_status = 0;
 volatile uint32_t isr_entries[4] = {};
 volatile uint32_t isr_cycles = 0;
+volatile uint32_t spare_in = 0;    ///< letter k: the spare handler's first stamp
+volatile uint32_t spare_out = 0;   ///< and its last
+volatile uint8_t nss_flip = 0;     ///< letter m: 1 pulls PA15 down at the next tick, 2 up
 
 void release_all() {
     Solo1::release();
@@ -178,6 +212,7 @@ void release_all() {
     Link1::release();
     Link6::release();
     Link1R::release();
+    Solo3R::release();
 }
 
 // =============================================================================
@@ -227,6 +262,12 @@ bool all_bytes(const uint8_t* p, uint32_t n, uint8_t v) {
 }
 
 SpiMode mode_of(uint8_t m) { return static_cast<SpiMode>(m & 3u); }
+
+/// The HSI's tolerance in the derived bounds, in thousandths: DS14258 table
+/// 45's factory calibration (63.7..64.3 MHz at 30 C, 4.7) plus its drift
+/// over TJ -20..105 C (10) and over VDD (1.2): 15.9, taken as 16.
+constexpr uint32_t hsi_tolerance_permille = 16;
+
 
 /// A raw instance for the resource letters: gate open, RCC pulse, the HSI as
 /// its kernel clock (per_ck on SPI1, the HSI's code on SPI6) - what a host's
@@ -397,11 +438,24 @@ void tb_refusals() {
     (void)run_request<Solo6Dma, SoloCs>(tx_buf + 1, rx_buf, 4, SpiClock::div8, SpiMode::mode0,
                                         SpiDataSize::bits16, SpiEngine::dma);
     const bool r3 = host_status == spi_rejected && SoloCs::read();
+    // The engines refuse a block past BNDT's 65535 bytes (16.8.12): 32768
+    // frames of 16 bits. Both buffers null (the held cells), so a request
+    // that were not refused would write no memory; the next request runs.
+    live = Live::solo6;
+    (void)run_request<Solo6Dma, SoloCs>(nullptr, nullptr, 32768, SpiClock::div8, SpiMode::mode0,
+                                        SpiDataSize::bits16, SpiEngine::dma);
+    const bool r4 = host_status == spi_rejected && SoloCs::read();
+    const bool r4_next = run_request<Solo6Dma, SoloCs>(tx_buf, rx_buf, 4, SpiClock::div8, SpiMode::mode0,
+                                                       SpiDataSize::bits16, SpiEngine::dma, 0, 10'000) &&
+                         host_status == spi_ok;
     // A RDY host refuses frames under 8 bits (58.11.4) - compiled, not run on
     // the link's PA8 here: the refusal comes before any pad moves.
     bench.verdict("an engineless host refuses a request on the engines, nothing moved (the select high)", ok1 && r1);
     bench.verdict("SPI6 refuses a 24-bit frame (spi_rejected)", r2);
     bench.verdict("the engines refuse a 16-bit run off a half-word (spi_rejected)", ok6 && r3);
+    bench.verdict("the engines refuse a block past 65535 bytes (32768 frames of 16 bits) before the select moves; "
+                  "the next request runs",
+                  r4 && r4_next);
 
     // The busy check: a request while one is on the engines is refused before
     // the select moves (and the first one still completes).
@@ -422,10 +476,26 @@ void tb_refusals() {
     HwNss::output(true);
     const bool refused = Solo6Dma::start(second) && Solo6Dma::status() == spi_rejected && HwNss::read();
     const bool finished = brio::wait_until<Ruler>([] { return host_done; }, 100'000);
+    if (!(async && refused && finished && host_status == spi_ok)) {
+        print(serial, "    busy check: async ", async, " refused ", refused, " finished ", finished, " status ",
+              host_status, crlf);
+    }
     bench.verdict("a request while one is on the engines is refused before its select moves; the first completes",
                   async && refused && finished && host_status == spi_ok);
     HwNss::release();
     live = Live::none;
+
+    // A polled bound past 32 bits: 65535 frames of 32 bits at /256 with a gap
+    // of 15 are 65537 x 94 000 cycles of bound. Refused before the select
+    // moves; both buffers null again.
+    const bool gap_ok = Solo1::init(clock, Solo1::Config{.frame_gap = 15});
+    const uint32_t t_refuse = CycleCounter::now();
+    (void)run_request<Solo1, SoloCs>(nullptr, nullptr, 65535, SpiClock::div256, SpiMode::mode0,
+                                     SpiDataSize::bits32, SpiEngine::polled);
+    const uint32_t refuse_cycles = CycleCounter::now() - t_refuse;
+    const bool r5 = host_status == spi_rejected && SoloCs::read();
+    print(serial, "  the polled bound past 32 bits refused in ", refuse_cycles, " cycles", crlf);
+    bench.verdict("a polled request whose bound passes 32 bits is refused before the select moves", gap_ok && r5);
     release_all();
     SoloCs::release();
 }
@@ -506,6 +576,38 @@ void solo_matrix(const char* name) {
 void tc_alone() {
     solo_matrix<Solo1, 32>(" (SPI1)");
     solo_matrix<Solo6, 16>(" (SPI6)");
+
+    // prime() for a caller that frames the select itself: the mode's idle
+    // level on SCK before the select falls, then a request with a null cs.
+    release_all();
+    SoloCs::output(true);
+    const bool init = Solo1::init(clock);
+    SoloMiso::pull(PinPull::up);
+    bool primed = init;
+    bool exact = init;
+    for (uint8_t m : {2, 0, 3, 1}) {
+        Solo1::prime(mode_of(m), SpiClock::div16);
+        brio::spin_us<Ruler>(5);
+        primed = primed && SoloSck::read() == spi_cpol(mode_of(m));
+        SoloCs::clear();
+        for (uint32_t i = 0; i < 16u; ++i) {
+            rx_buf[i] = 0;
+        }
+        Solo1::Request r{};
+        r.rx = lend<Lease::reply>(rx_buf);
+        r.len = 16;
+        r.clock = SpiClock::div16;
+        r.mode = mode_of(m);
+        exact = exact && Solo1::start(r) && Solo1::status() == spi_ok && all_bytes(rx_buf, 16, 0xFFu) &&
+                !SoloCs::read() && SoloSck::read() == spi_cpol(mode_of(m));
+        SoloCs::set();
+    }
+    bench.verdict("prime() puts SCK at the mode's idle level before the caller's select falls; a request with a "
+                  "null cs then runs exact, the select left to the caller",
+                  primed && exact);
+    release_all();
+    SoloMiso::pull(PinPull::none);
+    SoloCs::release();
 }
 
 // =============================================================================
@@ -767,6 +869,17 @@ void tf_crc() {
     bench.verdict("SPI6: the same at 8 bits, and at 16 with CRC33_17 for the 17-bit polynomial (58.5.3's "
                   "example)",
                   d8 && d16);
+    // 58.5.3: with the CRC on, TSIZE cannot be 0xFFFF.
+    raw_on<1>();
+    const bool crc_on = Spi<1>::configure(SpiConfig{.crc = true, .crc_bits = 8, .crc_polynomial = 0x107u,
+                                                    .keep_outputs = true});
+    const bool refused = !Spi<1>::size(0xFFFF) && Spi<1>::size() == 0u && Spi<1>::size(0xFFFE);
+    const bool crc_off = Spi<1>::configure(SpiConfig{.keep_outputs = true});
+    const bool taken = Spi<1>::size(0xFFFF) && Spi<1>::size() == 0xFFFFu;
+    Spi<1>::reset();
+    Spi<1>::bus_clock(false);
+    bench.verdict("size() refuses TSIZE 0xFFFF with the CRC on (58.5.3) and takes it without",
+                  crc_on && refused && crc_off && taken);
     SoloSck::release();
     SoloMiso::release();
     SoloMosi::release();
@@ -956,6 +1069,7 @@ void ti_hardware_nss() {
     // MSSI's lead on the board's own pads: NSS's fall to SCK's first edge,
     // at /32 (an SCK period of 1 us, 250 core cycles), MSSI 0 and 6.
     uint32_t lead[2] = {};
+    uint32_t turn = 0;   // the longest turn of the two loops, measured: their resolution
     for (uint8_t k = 0; k < 2u; ++k) {
         S::reset();
         (void)S::configure(SpiConfig{.clock = SpiClock::div32, .nss = SpiNss::hardware_output, .keep_outputs = true,
@@ -966,24 +1080,38 @@ void ti_hardware_nss() {
         InterruptGuard g;
         S::start();
         uint32_t tn = 0;
+        uint32_t turns1 = 1;
+        uint32_t turns2 = 1;
         const uint32_t ts = CycleCounter::now();
         while (HwNss::read() && CycleCounter::now() - ts < 100'000u) {
+            ++turns1;
         }
         tn = CycleCounter::now();
         while (!SoloSck::read() && CycleCounter::now() - ts < 100'000u) {
+            ++turns2;
         }
         lead[k] = CycleCounter::now() - tn;
+        const uint32_t p1 = (tn - ts + turns1 - 1u) / turns1;
+        const uint32_t p2 = (lead[k] + turns2 - 1u) / turns2;
+        turn = p1 > turn ? p1 : turn;
+        turn = p2 > turn ? p2 : turn;
     }
     S::disable();
     print(serial, "  MSSI 0: NSS to the first SCK edge ", lead[0], " cycles; MSSI 6: ", lead[1],
-          " cycles (an SCK period is 250)", crlf);
-    // Six periods of SCK at /32 from a 32 MHz HSI: 6 x 250 = 1500 cycles, the
-    // HSI within 1 % (DS14258's HSI accuracy over the range: 15 cycles), and
-    // each read of the two pads one poll late at most (the loop: about 10
-    // cycles a turn, twice) - 1500 +- 40.
+          " cycles (an SCK period is 250); a turn of the watching loops at most ", turn, " cycles", crlf);
+    // Six periods of SCK at /32 from a 32 MHz HSI: 6 x 250 = 1500 cycles.
+    // The HSI: DS14258 table 45's calibration (63.7..64.3 MHz at 30 C,
+    // 0.47 %), its drift over TJ -20..105 C (1 %) and over VDD (0.12 %):
+    // 1.6 % of 1500, 24 cycles. Each lead is the time from the loop that sees
+    // NSS low to the loop that sees SCK high, each pad seen at most one turn
+    // late, so each lead is off by at most one turn and the difference of
+    // two by two: the turn measured in the run (the elapsed time over the
+    // turns counted in each loop). 1500 +- (24 + 2 x turn).
     const uint32_t extra = lead[1] - lead[0];
-    bench.verdict("MSSI adds its SCK periods before the first edge: 6 x 250 cycles +- 40 (read on own pads)",
-                  extra + 40u >= 1500u && extra <= 1540u);
+    const uint32_t tol_i = 24u + 2u * turn;
+    bench.verdict("MSSI adds its SCK periods before the first edge: 6 x 250 cycles, the HSI's tolerance and a "
+                  "loop turn each way allowed (read on own pads)",
+                  extra + tol_i >= 1500u && extra <= 1500u + tol_i);
     S::reset();
     S::bus_clock(false);
     SoloSck::release();
@@ -1032,17 +1160,19 @@ void tk_cost() {
             const uint32_t wire = wire_cycles(spi_division(c), 8);
             const uint32_t per_x16 = (t - f) * 16u / 256u;
             print(serial, read ? "  read  " : "  write ", clock_name(c), ": F ", f, " | ", t, " | ",
-                  per_x16 / 16u, ".", (per_x16 % 16u) * 100u / 16u, " | ", wire, crlf);
+                  per_x16 / 16u, (per_x16 % 16u) * 100u / 16u < 10u ? ".0" : ".", (per_x16 % 16u) * 100u / 16u,
+                  " | ", wire, crlf);
             // While the loop keeps up the clock runs back to back: 256 frames
             // more cost 256 of the wire's, plus what the start and the end
             // move by - CSTART's and EOT's crossings, two kernel cycles each
             // (8 core cycles each at 7.8 a kernel cycle), and a turn of the
-            // loop's end (64): 80. The wire's frame is the HSI's, which
-            // DS14258 table 45 allows 1 % of drift over temperature and 0.12 %
-            // over VDD: 256 x wire x 1.012 + 80. Judged from /4 (8 MHz), where
-            // a frame is 250 cycles; at /2 and the bypass the figure is printed.
+            // loop's end, at most 64 cycles (its 13 instructions with three
+            // APB accesses): 80. The wire's frame is the HSI's, within
+            // hsi_tolerance_permille: 256 x wire x 1.016 + 80. Judged from /4
+            // (8 MHz), where a frame is 250 cycles; at /2 and the bypass the
+            // figure is printed.
             if (c != SpiClock::div2 && c != SpiClock::bypass) {
-                keeps = keeps && t - f <= 256u * wire * 1012u / 1000u + 80u;
+                keeps = keeps && t - f <= 256u * wire * (1000u + hsi_tolerance_permille) / 1000u + 80u;
             }
         }
     }
@@ -1084,11 +1214,36 @@ void tk_cost() {
                       done && host_status == spi_ok && isr_entries[1] == 1u && isr_entries[0] == 0u);
         bench.verdict("every frame read MISO's pull on the engines", all_bytes(rx_buf, 256, 0xFFu));
         // The engines keep the clock running: the request is the wire (the
-        // HSI's 1.2 % of drift allowed, as above) and the start and the end
-        // (start() and the vector, 467 cycles, CSTART's latency of about five
-        // SCK periods, 160 cycles at /4, EOT's crossing) - within 1000 cycles.
-        bench.verdict("the request on the engines takes the wire's time and at most 1000 cycles more", done &&
-                                                                                                 total <= wire * 1012u / 1000u + 1000u);
+        // HSI's tolerance allowed, as above) and the start and the end
+        // (start() and the vector, some 480 cycles, CSTART's latency of five
+        // SCK periods, 160 cycles at /4, the exception's entry and exit, some
+        // 30, EOT's crossing) - within 1000 cycles.
+        bench.verdict("the request on the engines takes the wire's time and at most 1000 cycles more",
+                      done && total <= wire * (1000u + hsi_tolerance_permille) / 1000u + 1000u);
+    }
+    // The exception's entry and exit, which the vector's figure leaves out
+    // (its first stamp follows the prologue): an empty handler on a spare
+    // line (SPI2's, unused by this suite), pended from main with a DSB and an
+    // ISB behind the store; the least of eight, so a SysTick landing in one
+    // is dropped.
+    {
+        uint32_t entry = 0xFFFF'FFFFu;
+        uint32_t leave = 0xFFFF'FFFFu;
+        Nvic::enable(SPI2_IRQn);
+        for (uint8_t k = 0; k < 8u; ++k) {
+            const uint32_t t0 = CycleCounter::now();
+            Nvic::set_pending(SPI2_IRQn);
+            __DSB();
+            __ISB();
+            const uint32_t t3 = CycleCounter::now();
+            const uint32_t in = spare_in - t0;
+            const uint32_t out = t3 - spare_out;
+            entry = in < entry ? in : entry;
+            leave = out < leave ? out : leave;
+        }
+        Nvic::disable(SPI2_IRQn);
+        print(serial, "  an interrupt's entry ", entry, " cycles (the pend's store, DSB and ISB included) and exit ",
+              leave, " cycles, on an empty handler", crlf);
     }
     live = Live::none;
     release_all();
@@ -1144,9 +1299,176 @@ void tl_failures() {
                   "than its bound",
                   stalled && wall >= bound);
     bench.verdict("the clock back, the next request runs exact (the stall reset the block)", after);
+
+    // recover(): a request on the engines that never ends (the kernel clock
+    // off again: the master never clocks, no channel completes) holds the
+    // host busy; recover(), the arbiter's verb after its timeout, raises the
+    // select and puts the block and the engines back, and the next request
+    // on the same host, with no init(), runs exact.
+    (void)Solo1Dma::init(clock);
+    SoloMiso::pull(PinPull::up);
+    live = Live::solo1;
+    Spi<1>::kernel_clock(7);
+    bool hung = false;
+    bool busy = false;
+    {
+        Solo1Dma::Request r{};
+        r.cs = SoloCs::ref();
+        r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+        r.rx = lend<Lease::reply>(rx_buf);
+        r.len = 64;
+        r.clock = SpiClock::div16;
+        r.engine = SpiEngine::dma;
+        host_done = false;
+        const bool async = !Solo1Dma::start(r);
+        brio::spin_us<Ruler>(2000);
+        hung = async && !host_done && !SoloCs::read();
+        busy = Solo1Dma::start(r) && Solo1Dma::status() == spi_rejected;
+    }
+    const bool recovered = Solo1Dma::recover() && SoloCs::read() && !host_done;
+    Spi<1>::kernel_clock(4);
+    for (uint32_t i = 0; i < 64u; ++i) {
+        rx_buf[i] = 0;
+    }
+    const bool resumed = run_request<Solo1Dma, SoloCs>(tx_buf, rx_buf, 64, SpiClock::div16, SpiMode::mode0,
+                                                       SpiDataSize::bits8, SpiEngine::dma, 0, 10'000) &&
+                         host_status == spi_ok && all_bytes(rx_buf, 64, 0xFFu);
+    live = Live::none;
+    bench.verdict("a request on the engines that never ends holds the host busy (the next start() refused), the "
+                  "select low",
+                  hung && busy);
+    bench.verdict("recover() raises the select and the next request on the same host, with no init(), runs exact",
+                  recovered && resumed);
+
+    // A RDY host whose client never says ready: SPI3 on the same pads, its
+    // RDY on PA0 with no wire, init() pulling the pad toward not ready. The
+    // request ends spi_stalled no sooner than its bound - 18 frames of the
+    // wire and Config::ready_wait_min_us = 1000 at 250 polls a microsecond,
+    // in polls of at least a cycle - and the pad pulled to the ready level
+    // lets the next request run. Both polarities (RDIOP).
+    for (bool low : {false, true}) {
+        release_all();
+        SoloCs::output(true);
+        const bool ok = Solo3R::init(clock, Solo3R::Config{.ready_wait_min_us = 1000, .ready_active_low = low});
+        SoloMiso::pull(PinPull::up);
+        brio::spin_us<Ruler>(20);
+        const uint32_t t1 = CycleCounter::now();
+        (void)run_request<Solo3R, SoloCs>(tx_buf, rx_buf, 16, SpiClock::div16, SpiMode::mode0, SpiDataSize::bits8,
+                                          SpiEngine::polled);
+        const uint32_t held = CycleCounter::now() - t1;
+        const bool stall = host_status == spi_stalled && SoloCs::read();
+        const uint32_t polls = 18u * wire_cycles(16, 8) + 1000u * (SysClock::hz / 1'000'000u);
+        print(serial, "  RDY ready level ", low ? "low" : "high", ", the pad at its pull: held ", held,
+              " cycles for a bound of ", polls, " polls (", held / polls,
+              (held % polls) * 100u / polls < 10u ? ".0" : ".", (held % polls) * 100u / polls,
+              " cycles a poll)", crlf);
+        SoloRdy::pull(low ? PinPull::down : PinPull::up);
+        brio::spin_us<Ruler>(20);
+        for (uint32_t i = 0; i < 16u; ++i) {
+            rx_buf[i] = 0;
+        }
+        const bool go = run_request<Solo3R, SoloCs>(tx_buf, rx_buf, 16, SpiClock::div16, SpiMode::mode0,
+                                                    SpiDataSize::bits8, SpiEngine::polled) &&
+                        host_status == spi_ok && all_bytes(rx_buf, 16, 0xFFu);
+        bench.verdict("a RDY host's pad at its pull (not ready): the request ends spi_stalled, the select released, "
+                      "no sooner than its bound",
+                      low ? " (ready low)" : " (ready high)", ok && stall && held >= polls);
+        bench.verdict("the pad pulled to the ready level: the next request runs exact (SPI3)",
+                      low ? " (ready low)" : " (ready high)", go);
+    }
     release_all();
+    SoloRdy::release();
     SoloMiso::pull(PinPull::none);
     SoloCs::release();
+}
+
+// =============================================================================
+// m - the client's select
+// =============================================================================
+
+void tm_client_select() {
+    release_all();
+    // Active low (the default): init() pulls the NSS pad up, over a pull-down
+    // the program left on it before, and nothing drives the pad.
+    HwNss::input(PinPull::down);
+    const bool i1 = SoloClient::init(clock, {});
+    SoloSck::pull(PinPull::down);   // SCK held at mode 0's idle: no frame from a floating pad
+    brio::spin_us<Ruler>(20);
+    const bool pad1 = HwNss::read();
+    const bool sel1 = SoloClient::selected();
+    HwNss::pull(PinPull::down);   // the pad's pull now plays a host's active level
+    brio::spin_us<Ruler>(20);
+    const bool sel1b = SoloClient::selected();
+    // Active high: init() pulls the pad down.
+    HwNss::pull(PinPull::up);
+    const bool i2 = SoloClient::init(clock, {.nss_active_high = true});
+    SoloSck::pull(PinPull::down);
+    brio::spin_us<Ruler>(20);
+    const bool pad2 = HwNss::read();
+    const bool sel2 = SoloClient::selected();
+    HwNss::pull(PinPull::up);
+    brio::spin_us<Ruler>(20);
+    const bool sel2b = SoloClient::selected();
+    print(serial, "  active low: the pad after init() ", pad1, ", selected() ", sel1, ", pulled down ", sel1b,
+          "; active high: the pad after init() ", pad2, ", selected() ", sel2, ", pulled up ", sel2b, crlf);
+    bench.verdict("init() pulls the select toward its inactive level (up when active low, down when active high), "
+                  "over the program's earlier pull",
+                  i1 && i2 && pad1 && !pad2);
+    bench.verdict("selected() reads the pad at the configured polarity", !sel1 && sel1b && !sel2 && sel2b);
+
+    // The runs read the select at its polarity too: a receive run waiting with
+    // the select active ends `closed` when the next tick moves it inactive.
+    uint8_t in[4] = {};
+    bool closed_ok = true;
+    for (bool high : {false, true}) {
+        (void)SoloClient::init(clock, {.nss_active_high = high});
+        SoloSck::pull(PinPull::down);
+        HwNss::pull(high ? PinPull::up : PinPull::down);   // active
+        brio::spin_us<Ruler>(20);
+        nss_flip = high ? 1u : 2u;                          // inactive at the next tick
+        const auto run = SoloClient::receive(std::span<uint8_t>(in), 25'000'000u);
+        nss_flip = 0;
+        print(serial, "  a receive run, the select active then inactive (active ", high ? "high" : "low",
+              "): count ", run.count, ", end ", static_cast<uint8_t>(run.end), crlf);
+        closed_ok = closed_ok && run.end == SoloClient::RunEnd::closed && run.count == 0u;
+    }
+    bench.verdict("a run waits on the select at its polarity and ends `closed` when it goes inactive, both "
+                  "polarities",
+                  closed_ok);
+
+    // select() under the software select: SSI equal to SSIOP when selected
+    // (58.4.7), the other level when not.
+    bool ssi_ok = true;
+    for (bool high : {false, true}) {
+        (void)SoloClient::init(clock, {.nss = SpiNss::software, .nss_active_high = high});
+        SoloClient::select(true);
+        const bool on = (Spi<1>::regs().CR1 & SPI_CR1_SSI) != 0u;
+        SoloClient::select(false);
+        const bool off = (Spi<1>::regs().CR1 & SPI_CR1_SSI) != 0u;
+        ssi_ok = ssi_ok && on == high && off == !high;
+    }
+    bench.verdict("select() writes SSI equal to SSIOP when selecting, the other level when not", ssi_ok);
+
+    // arm() refuses 0xFFFF frames with the CRC on (58.5.3).
+    (void)SoloClient::init(clock, {.crc = true, .crc_bits = 8, .crc_polynomial = 0x107u});
+    const bool arm_refused = !SoloClient::arm(0xFFFF) && SoloClient::arm(0xFFFE);
+    bench.verdict("a client's arm() refuses 0xFFFF frames with the CRC on and takes 0xFFFE", arm_refused);
+
+    // per_ck moved off the HSI (CKPERSEL = 01, the CSI): the host and the
+    // client of SPI1..3 refuse it at init(); back at 00 both take it.
+    SoloClient::release();
+    (void)Rcc::kernel_clock(5, RCC_CCIPR5_CKERPSEL_Pos, 2, 1);
+    const bool c_refused = !SoloClient::init(clock, {});
+    const bool h_refused = !Solo1::init(clock);
+    (void)Rcc::kernel_clock(5, RCC_CCIPR5_CKERPSEL_Pos, 2, 0);
+    const bool c_taken = SoloClient::init(clock, {});
+    SoloClient::release();
+    const bool h_taken = Solo1::init(clock);
+    bench.verdict("with per_ck moved off the HSI the host's and the client's init() answer false; back on it, true",
+                  c_refused && h_refused && c_taken && h_taken);
+    release_all();
+    SoloClient::release();
+    HwNss::release();
 }
 
 // =============================================================================
@@ -1301,7 +1623,7 @@ bool clock_window(Exchange& e) {
     release_all();
     LinkCs::output(true);
     typename H::Config cfg{};
-    cfg.ready_wait_us = 10'000;
+    cfg.ready_wait_min_us = 10'000;
     if (!H::init(clock, cfg)) {
         return false;
     }
@@ -1505,9 +1827,9 @@ void tr_ready() {
         spilink::Report r{};
         const bool exact = exchange_exact(e, r);
         const uint32_t us = e.request_cycles / (SysClock::hz / 1'000'000u);
-        print(serial, engines ? "  on the engines" : "  polled", ": the request took ", us, " us; the client's FIFO "
-              "held ", r.aux3, " frames at the pause's end; OVR ", (r.aux2 & 0x04) != 0, ", UDR ",
-              (r.aux2 & 0x08) != 0, crlf);
+        print(serial, engines ? "  on the engines" : "  polled", ": the request took ", us, " us; at the pause's "
+              "end the client had ", r.aux3, " frames received and unread (TSIZE - CTSIZE - read); OVR ",
+              (r.aux2 & 0x04) != 0, ", UDR ", (r.aux2 & 0x08) != 0, crlf);
         // After the pause starts the host can clock at most the client's FIFO
         // (16 frames) and the frame in its shifter before RDY stops it, so the
         // 39 frames left after frame 25 cannot finish before the pause ends:
@@ -1678,9 +2000,11 @@ void tt_timing() {
     if (!need_peer()) {
         return;
     }
-    // At /32 an SCK period is 1 us: 250 cycles of the peer's 250 MHz, the
-    // host's HSI within 1 % - so d periods measure d x 250 +- (2.5 d + 2
-    // polls), a difference of two stamps being one poll period off at most.
+    // At /32 an SCK period is 1 us: 250 cycles of the peer's 250 MHz (its
+    // clock from the board's crystal, whose few tens of ppm are under a
+    // cycle here), the host's HSI within hsi_tolerance_permille (1.6 %) - so
+    // d periods measure d x 250 +- (4 d + 2 polls), a difference of two
+    // stamps being one poll period off at most at each end.
     Watch base = watched(0, 0, false, 4, false);
     Watch m4 = watched(4, 0, false, 4, false);
     Watch m9 = watched(9, 0, false, 4, false);
@@ -1697,15 +2021,15 @@ void tt_timing() {
                                                                               m9.edges == 64u);
     bench.verdict("MSSI adds its periods before the first edge: 4 and 9 periods of 250 cycles, measured across "
                   "the wire",
-                  near(m4.lead - base.lead, 1000u, 10u + 2u * p) && near(m9.lead - base.lead, 2250u, 23u + 2u * p));
+                  near(m4.lead - base.lead, 1000u, 16u + 2u * p) && near(m9.lead - base.lead, 2250u, 36u + 2u * p));
 
     Watch g3 = watched(0, 3, false, 4, false);
     Watch g7 = watched(0, 7, false, 4, false);
     print(serial, "  MIDI 0, 3, 7: the shortest gap between frames ", base.min_gap, ", ", g3.min_gap, ", ",
           g7.min_gap, " cycles; the longest ", base.max_gap, ", ", g3.max_gap, ", ", g7.max_gap, crlf);
     bench.verdict("MIDI adds its periods between frames: 3 and 7 periods of 250 cycles over MIDI 0's gap",
-                  g3.ok && g7.ok && near(g3.min_gap - base.min_gap, 750u, 8u + 2u * p) &&
-                      near(g7.max_gap - base.max_gap, 1750u, 18u + 2u * p));
+                  g3.ok && g7.ok && near(g3.min_gap - base.min_gap, 750u, 12u + 2u * p) &&
+                      near(g7.max_gap - base.max_gap, 1750u, 28u + 2u * p));
 
     Watch s = watched(0, 4, true, 4, true);
     print(serial, "  SSOM, MIDI 4: the select rose ", s.pulses, " times between the first and the last edge", crlf);
@@ -1716,6 +2040,59 @@ void tt_timing() {
 // =============================================================================
 // x - ES0565 2.18.2 from the far side
 // =============================================================================
+
+/// One command-and-data request on host H at /256, mode `m`, watched by the
+/// peer for its shortest pulse (spi_link_h5.hpp, watch_shortest): two frames
+/// of command and two of data, the select a GPIO on PA4.
+template <typename H>
+bool two_phase_watch(uint8_t m, bool engines, uint16_t& edges, uint32_t& width, uint8_t& poll) {
+    spilink::Params a{};
+    a.aux8 = 8;
+    a.ms = 60;
+    a.flags = h5link::watch_shortest;
+    if (!peer_act(h5link::watch, a)) {
+        return false;
+    }
+    release_all();
+    LinkCs::output(true);
+    if (!H::init(clock)) {
+        return false;
+    }
+    live = engines ? Live::link1 : Live::none;
+    tx_buf[0] = 0x81;
+    tx_buf[1] = 0x42;
+    tx_buf[2] = 0x24;
+    tx_buf[3] = 0x18;
+    typename H::Request r{};
+    r.cs = LinkCs::ref();
+    r.cmd = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+    r.cmd_len = 2;
+    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf + 2));
+    r.rx = lend<Lease::reply>(rx_buf);
+    r.len = 2;
+    r.clock = SpiClock::div256;
+    r.mode = mode_of(m);
+    r.engine = engines ? SpiEngine::dma : SpiEngine::polled;
+    r.cs_setup_us = 50;
+    host_done = false;
+    bool done = H::start(r);
+    if (done) {
+        host_status = H::status();
+    } else {
+        done = brio::wait_until<Ruler>([] { return host_done; }, 10'000);
+    }
+    live = Live::none;
+    brio::spin_us<Ruler>(50);
+    H::release();
+    spilink::Report rep{};
+    if (!peer_report(rep)) {
+        return false;
+    }
+    edges = rep.count;
+    width = 4u * rep.aux2;
+    poll = rep.got;
+    return done && host_status == spi_ok && (rep.flags & spilink::report_ran) != 0u;
+}
 
 void tx_truncation() {
     if (!need_peer()) {
@@ -1771,17 +2148,211 @@ void tx_truncation() {
     const uint32_t half = 4u * r2.aux3;
     print(serial, "  the last SCK pulse: after SPE cleared at EOT ", 4u * r1.aux2, " cycles, after the host's end ",
           4u * r2.aux2, " cycles; the half period ", half, " (", 4u * r1.aux3, ")", crlf);
-    // The full last pulse is a half period: 1000 cycles, the HSI's 1 % (10)
-    // and a poll period each side.
-    const uint32_t tol = 10u + 2u * r2.got + 4u;
+    // The full last pulse is a half period: 1000 cycles, the HSI's 1.6 % (16),
+    // a poll period at each end and the report's four-cycle unit.
+    const uint32_t tol = 16u + 2u * r2.got + 4u;
     bench.verdict("the host's own end leaves the last pulse whole: a half period, measured across the wire",
                   own_ok && r2.count == 16u && 4u * r2.aux2 + tol >= half && 4u * r2.aux2 <= half + tol);
     bench.verdict("ES0565 2.18.2 reproduced: SPE cleared right at EOT cuts the last pulse short (CPHA 0)",
                   raw_ok && r1.count == 16u && 4u * r1.aux2 + tol < half);
+
+    // The disable between a command phase and its data phase, the select low:
+    // two command frames and two data frames at /256, the watcher reporting
+    // the shortest pulse inside any frame. Whole in every mode, polled and on
+    // the engines, means no pulse of the window was cut - the command
+    // phase's last one included.
+    bool phases_ok = true;
+    uint32_t shortest = 0xFFFF'FFFFu;
+    for (uint8_t m = 0; m < 4u; ++m) {
+        for (bool engines : {false, true}) {
+            uint16_t edges = 0;
+            uint32_t width = 0;
+            uint8_t poll = 0;
+            const bool ran = engines ? two_phase_watch<Link1Dma>(m, true, edges, width, poll)
+                                     : two_phase_watch<Link1>(m, false, edges, width, poll);
+            const uint32_t t = 16u + 2u * poll + 4u;
+            const bool ok = ran && edges == 64u && width + t >= half && width <= half + t;
+            if (!ok) {
+                print(serial, "    mode ", m, engines ? " engines" : " polled", ": ran ", ran, ", edges ", edges,
+                      ", the shortest pulse ", width, crlf);
+            }
+            shortest = width < shortest ? width : shortest;
+            phases_ok = phases_ok && ok;
+        }
+    }
+    print(serial, "  command and data at /256, four modes, polled and on the engines: the shortest pulse ", shortest,
+          " cycles (the half period ", half, ")", crlf);
+    bench.verdict("between a command phase and its data phase every SCK pulse stays whole, in the four modes, "
+                  "polled and on the engines",
+                  phases_ok);
 }
 
 // =============================================================================
-// j - item 7b: the engines under twelve copies
+// v - the shared Request's other paths
+// =============================================================================
+
+struct Framed {
+    uint8_t mode = 0;
+    uint8_t cmd = 4;          ///< command frames, D/C low
+    uint16_t len = 60;        ///< data frames, D/C high
+    bool tx_null = false;     ///< the data phase sends all-ones
+    bool rx_null = false;     ///< the data phase reads nothing
+    SpiEngine engine = SpiEngine::polled;
+    uint8_t seed_a = 0x35;
+    uint8_t seed_b = 0x97;
+};
+
+/// One request on host H with a command phase and its D/C line on PA8 (a
+/// GPIO here, read by the peer at every frame: spi_link_h5.hpp, op framed),
+/// the command and the data one stream of the host's, judged at both ends.
+template <typename H>
+bool framed_exact(const Framed& f, const char* what) {
+    spilink::Params a{};
+    a.cfg = spilink::Cfg{.apply = 1, .mode = f.mode, .dord = 0, .regime = spilink::regime_buffer_wait};
+    a.count = static_cast<uint16_t>(f.cmd + f.len);
+    a.ms = 400;
+    a.seed_a = f.seed_a;
+    a.seed_b = f.seed_b;
+    a.pattern = spilink::pattern_prbs;
+    a.aux8 = f.cmd;
+    a.flags = f.tx_null ? h5link::framed_tail_ones : uint8_t{0};
+    if (!peer_act(h5link::framed, a)) {
+        print(serial, "    ", what, ": the peer did not take the window", crlf);
+        return false;
+    }
+    spilink::Stream out(a.pattern, f.seed_a);
+    for (uint16_t i = 0; i < a.count; ++i) {
+        tx_buf[i] = out.next();
+        rx_buf[i] = 0xEE;
+    }
+    release_all();
+    LinkCs::output(true);
+    LinkRdy::output(true);   // the D/C, parked high
+    bool ok = H::init(clock);
+    live = Live::link1;
+    typename H::Request r{};
+    r.cs = LinkCs::ref();
+    r.dc = LinkRdy::ref();
+    if (f.cmd != 0u) {
+        r.cmd = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+    }
+    r.cmd_len = f.cmd;
+    if (!f.tx_null) {
+        r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf + f.cmd));
+    }
+    if (!f.rx_null) {
+        r.rx = lend<Lease::reply>(rx_buf);
+    }
+    r.len = f.len;
+    r.clock = SpiClock::div8;
+    r.mode = mode_of(f.mode);
+    r.engine = f.engine;
+    r.cs_setup_us = 30;
+    host_done = false;
+    bool done = H::start(r);
+    if (done) {
+        host_status = H::status();
+    } else {
+        done = brio::wait_until<Ruler>([] { return host_done; }, 200'000);
+    }
+    const bool dc_high = LinkRdy::read();
+    live = Live::none;
+    brio::spin_us<Ruler>(50);
+    H::release();
+    LinkRdy::release();
+    spilink::Report rep{};
+    const bool got = peer_report(rep);
+    uint16_t hm = 0;
+    if (!f.rx_null) {
+        for (uint16_t j = 0; j < f.len; ++j) {
+            if (rx_buf[j] != spilink::pattern_value(spilink::pattern_prbs, f.seed_b, static_cast<uint16_t>(f.cmd + j))) {
+                ++hm;
+            }
+        }
+    }
+    const uint8_t cmd_low = f.cmd != 0u ? static_cast<uint8_t>(f.cmd - 1u) : uint8_t{0};
+    ok = ok && done && got && host_status == spi_ok && dc_high && rep.count == a.count && rep.mism == 0u &&
+         hm == 0u && rep.aux0 == cmd_low && rep.aux1 == (f.len > 255u ? 255u : f.len) && (rep.aux2 & 0x02u) == 0u;
+    if (!ok) {
+        print(serial, "    ", what, " mode ", f.mode, ": done ", done, " status ", host_status, " peer count ",
+              rep.count, " mism ", rep.mism, " (first ", rep.idx, ": ", hex(rep.got), " for ", hex(rep.exp),
+              ") host mism ", hm, " D/C low ", rep.aux0, " high ", rep.aux1, " aux2 ", hex(rep.aux2), crlf);
+    }
+    return ok;
+}
+
+/// A polled request of four frames at /32 on host H with Config::frame_gap
+/// = `gap`, watched by the peer: the shortest gap between frames.
+template <typename H>
+bool host_gap_watch(uint8_t gap, uint32_t& min_gap, uint8_t& poll) {
+    spilink::Params a{};
+    a.aux8 = 8;
+    a.ms = 60;
+    if (!peer_act(h5link::watch, a)) {
+        return false;
+    }
+    release_all();
+    LinkCs::output(true);
+    const bool init = H::init(clock, typename H::Config{.frame_gap = gap});
+    const bool done = run_request<H, LinkCs>(tx_buf, nullptr, 4, SpiClock::div32, SpiMode::mode0, SpiDataSize::bits8,
+                                             SpiEngine::polled, 50) &&
+                      host_status == spi_ok;
+    brio::spin_us<Ruler>(50);
+    H::release();
+    spilink::Report rep{};
+    if (!peer_report(rep)) {
+        return false;
+    }
+    min_gap = rep.mism;
+    poll = rep.got;
+    return init && done && rep.count == 64u;
+}
+
+void tv_request_paths() {
+    if (!need_peer()) {
+        return;
+    }
+    bool polled_ok = true;
+    for (uint8_t m = 0; m < 4u; ++m) {
+        polled_ok = framed_exact<Link1>(Framed{.mode = m}, "polled") && polled_ok;
+    }
+    bench.verdict("a command phase of 4 frames and 60 of data in one select window, polled, the four modes: every "
+                  "frame both ways, D/C low through the command and high through the data",
+                  polled_ok);
+    bench.verdict("the same request polled on a host with engines bound",
+                  framed_exact<Link1Dma>(Framed{.engine = SpiEngine::polled}, "polled, engined host"));
+    bool engines_ok = true;
+    for (uint8_t m = 0; m < 4u; ++m) {
+        engines_ok = framed_exact<Link1Dma>(Framed{.mode = m, .engine = SpiEngine::dma}, "engines") && engines_ok;
+    }
+    bench.verdict("the command in the loop, then the data on the engines, the four modes: every frame both ways, "
+                  "D/C as above",
+                  engines_ok);
+    bench.verdict("the engines with no tx (the transmit channel's fixed all-ones), one command frame and 64 read: "
+                  "the shape of the page's smallest use",
+                  framed_exact<Link1Dma>(Framed{.cmd = 1, .len = 64, .tx_null = true, .engine = SpiEngine::dma},
+                                         "engines, no tx"));
+    bench.verdict("the engines with no rx (the receive channel's discard): every frame reaches the peer",
+                  framed_exact<Link1Dma>(Framed{.rx_null = true, .engine = SpiEngine::dma}, "engines, no rx"));
+    bench.verdict("a command alone on the engines (8 frames, no data phase): every frame, D/C low",
+                  framed_exact<Link1Dma>(Framed{.cmd = 8, .len = 0, .engine = SpiEngine::dma}, "command alone"));
+
+    // Config::frame_gap on the host: MIDI's idle periods between frames,
+    // timed across the wire as letter t times the resource's.
+    uint32_t g0 = 0, g7 = 0;
+    uint8_t p0 = 0, p7 = 0;
+    const bool w0 = host_gap_watch<Link1>(0, g0, p0);
+    const bool w7 = host_gap_watch<Link1>(7, g7, p7);
+    const uint8_t p = p0 > p7 ? p0 : p7;
+    print(serial, "  the host's frame_gap 0 and 7 at /32: the shortest gap between frames ", g0, " and ", g7,
+          " cycles (the peer's poll ", p, ")", crlf);
+    // 7 periods of 250 cycles, the HSI's 1.6 % (28) and a poll at each end.
+    bench.verdict("Config::frame_gap = 7 adds 7 SCK periods between the host's frames, measured across the wire",
+                  w0 && w7 && g7 - g0 + 28u + 2u * p >= 1750u && g7 - g0 <= 1750u + 28u + 2u * p);
+}
+
+// =============================================================================
+// j - the engines under twelve copies
 // =============================================================================
 
 constexpr uint32_t load_words = 512;
@@ -1964,8 +2535,19 @@ extern "C" void GPDMA1_Channel2_IRQHandler() {
 extern "C" void GPDMA1_Channel3_IRQHandler() {
     timed_vector(3, [] { return live == Live::solo6 ? Solo6Dma::dma_isr() : Link6Dma::dma_isr(); });
 }
+extern "C" void SPI2_IRQHandler() {
+    spare_in = brio::CycleCounter::now();
+    spare_out = brio::CycleCounter::now();
+}
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
-extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
+extern "C" void SysTick_Handler() {
+    brio::Ticker::tick();
+    // Letter m's select moved from the tick: the run in progress sees it go.
+    if (nss_flip != 0u) {
+        HwNss::pull(nss_flip == 1u ? brio::PinPull::down : brio::PinPull::up);
+        nss_flip = 0;
+    }
+}
 
 int main() {
     const bool clock_ok = SysClock::init();
@@ -1985,7 +2567,9 @@ int main() {
     bench.letter('h', "MODF", th_modf);
     bench.letter('i', "the hardware select output: SSOE, SSOM, MSSI", ti_hardware_nss);
     bench.letter('k', "the cost: polled against the wire, one interrupt on the engines", tk_cost);
-    bench.letter('l', "a transfer error and a stall, each followed by a clean request", tl_failures);
+    bench.letter('l', "a transfer error and two stalls, each followed by a clean request", tl_failures);
+    bench.letter('m', "the client's select: the pull, both polarities, select(); the per_ck refusals",
+                 tm_client_select);
     bench.second_letter('p', "the peer: ping and ident", tp_peer);
     bench.second_letter('q', "integrity both ways: two hosts, two clients, modes, widths, engines, rates",
                         tq_integrity);
@@ -1993,7 +2577,9 @@ int main() {
     bench.second_letter('u', "the client's underrun (UDRDR, UDRCFG)", tu_underrun);
     bench.second_letter('t', "MSSI, MIDI and SSOM timed by the peer", tt_timing);
     bench.second_letter('x', "ES0565 2.18.2 seen from the far side", tx_truncation);
-    bench.second_letter('j', "(7b) the engines under twelve copies", tj_contention);
+    bench.second_letter('v', "the Request's other paths: command and D/C, no tx, no rx, a command alone, frame_gap",
+                        tv_request_paths);
+    bench.second_letter('j', "the engines under twelve copies (the worst DMA load)", tj_contention);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", brio::crlf);

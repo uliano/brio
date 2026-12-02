@@ -741,11 +741,11 @@ Implemented but not bench-verified:
   and USART3 (both)**: the family fixture compiles both engines on USART6
   and the basic UART4, a transmit engine on USART2 and both on LPUART1; a
   serial suite on a pair would run them.
-- **The receive engine's `take()` and `start_discard()`, and the transmit
-  engine's `start_fixed()`**: the SPI host's request with no receive or no
-  transmit buffer uses the last two, and no letter runs one; the one-shot
-  `start(run)` is measured by the SPI host's requests ([spi.md](spi.md)),
-  `take()` waits for the I2C chapter.
+- **The receive engine's `take()`**: it waits for the I2C chapter. The
+  one-shot `start(run)`, `start_discard()` and the transmit engine's
+  `start_fixed()` are run by the SPI host's requests, the last two by a
+  request with no receive or no transmit buffer ([spi.md](spi.md), letter
+  v).
 - **The copy's port choice on a part with other SRAM sizes**: it reads
   the SRAM boundaries off the device header; measured on the STM32H562
   alone.

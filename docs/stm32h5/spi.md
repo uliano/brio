@@ -4,19 +4,22 @@ This document is for a programmer who needs a device on an SPI bus - a
 display, a flash chip, a converter, several of them sharing the wires
 through the bus arbiter ([design/spi-bus.md](../design/spi-bus.md) is the
 model) - or this chip answering on such a bus as a client. The STM32H5's
-SPI is a generation of its own: the run is counted by the hardware, the
-FIFOs are 16 or 8 bytes deep, a client can tell its host to wait (the RDY
-pad), and a host can be told to idle between frames. `brio/stm32h5/spi.hpp`
-holds it in three layers: `Spi<n>`, the instance, one verb per register
-fact; `SpiHost<n, pins, TxEngine, RxEngine, kernel>`, the host engine
-`util/spi_bus.hpp` drives, whose Request carries every family's fields by
-name; and `SpiClient<n, pins, kernel>`, the client. The I2S personality of
-SPI1..3 is not driven here ("Not covered yet").
+SPI is a generation of its own: the hardware counts the frames of a
+transfer and ends it by itself, the FIFOs are 16 or 8 bytes deep, a client
+can tell its host to wait (the RDY pad), and a host can be told to idle
+between frames. `brio/stm32h5/spi.hpp` holds it in three layers:
+`Spi<n>`, the resource (the instance's registers, one verb per register
+fact); `SpiHost<n, pins, TxEngine, RxEngine, kernel>`, the host engine the
+arbiter `util/spi_bus.hpp` drives, taking the same Request every brio SPI
+host takes; and `SpiClient<n, pins, kernel>`, the client. The I2S
+personality of SPI1..3 is not driven here ("Not covered yet").
 
 The smallest use, a device behind the arbiter, the chip select a GPIO the
 host drives around each transaction (an excerpt: `P` is the platform,
-`clock` the board's clock tag after its `init()`, `Device` the device's
-active object, `cmd` and `rx` its buffers):
+`clock` the board's clock type, `board::Clock` on the boards here, after
+its `init()`, `Device` the device's active object - the kernel's unit of
+code, [design/kernel.md](../design/kernel.md) - and `cmd` and `rx` its
+buffers):
 
 ```cpp
 constexpr brio::SpiPins bus_pins{
@@ -37,7 +40,7 @@ Bus::Request r{};
 r.cs      = Cs::ref();
 r.cmd     = brio::lend<brio::Lease::reply>(cmd);
 r.cmd_len = 1;
-r.rx      = brio::lend<brio::Lease::reply>(rx);
+r.rx      = brio::lend<brio::Lease::reply>(rx);   // no tx: all-ones sent
 r.len     = 64;
 r.clock   = brio::SpiClock::div8;         // 32 MHz / 8 = 4 MHz
 r.reply   = brio::reply_to<Device, brio::SpiDone>();
@@ -53,20 +56,31 @@ extern "C" void GPDMA1_Channel1_IRQHandler() {
 ```
 
 The request names the engines, so the command frame runs in the polled
-loop inside `start()` and the 64 data frames ride the two GPDMA channels,
-the completion posted to the arbiter from the receive channel's vector (one
-interrupt a request). A request naming `SpiEngine::polled` (the default)
-runs whole inside `start()` and needs no channel and no vector.
+loop inside `start()` and the 64 data frames ride the two GPDMA channels;
+`init()` enables both channels' interrupt lines, and the completion is
+posted to the arbiter from the receive channel's vector (one interrupt a
+request). With no `tx` the transmit channel sends all-ones from a cell of
+its own; with no `rx` the receive channel would drop what comes back. The
+engines' element type, `uint16_t` here, is the widest frame they carry: a
+frame moves at its own access (a byte up to 8 bits, a half-word up to 16,
+a word above), so these engines carry 4..16-bit frames and the example's
+8-bit frames move a byte each. Letter v of the suite `test_stm32h5_spi`
+runs this shape across the wire ("Bench findings": a letter is one command
+of the suite's console and the verdicts it runs). A request naming
+`SpiEngine::polled` (the default) runs whole inside `start()` and needs no
+channel and no vector.
 
 What decides correctness even there:
 
 - **The kernel clock.** The rate a request names divides the instance's
   kernel clock, not the core's: the HSI at 32 MHz by default, so `/8` is 4
-  MHz and `SpiClock::bypass` 32 MHz. SPI1..3 reach the HSI through `per_ck`,
+  MHz and `SpiClock::bypass` 32 MHz. SPI1..3 reach the HSI through
+  `per_ck`, a clock selector in the RCC that other peripherals share,
   which `init()` finds at its reset selection or refuses (false); SPI4..6
   may name the CSI, the HSE or their bus clock instead, each checked at
-  compile time against the clock task and DS14258 table 21's 125 MHz
-  ("The kernel clock").
+  compile time against the clock task (the board's `Clock` type, which
+  sets the system's clocks: [clock.md](clock.md)) and DS14258 table 21's
+  125 MHz ("The kernel clock").
 - **The pads**, named with the AF DS14258's tables give the signal there:
   on the STM32H562 and H563 the driver checks each against those tables and
   a wrong one does not compile; on other parts the number is the program's
@@ -75,19 +89,38 @@ What decides correctness even there:
 - **The select**, a GPIO the program configures as an output parked high
   before the first request; the block's hardware select is not used by the
   host, for a reason in "What the silicon does".
-- **A bus timeout** on `SpiBus` where a channel that never completes must
-  not leave the bus busy for ever (the default is none).
+- **A bus timeout** on `SpiBus` (its `timeout_ticks`; the default is none)
+  where a channel that never completes must not leave the bus busy for
+  ever. On a host whose pins name a RDY pad and whose requests use the
+  engines it is required: a client that never says ready holds such a
+  request, and the bus, until the arbiter's timeout calls `recover()`.
 - **The buffers are lent** until `SpiDone` arrives ([design/kernel.md](../design/kernel.md),
   the loans).
+
+What decides correctness for a client (`SpiClient`, "A client's window"):
+
+- **The window is armed with the select inactive** and with its count:
+  `arm(n)`, or a run that arms itself, before the host's select falls,
+  `n` the frames the host will clock ("What the silicon does", the run).
+- **The select's pull**: `init()` gives the NSS pad a pull toward its
+  inactive level (`Config::nss_pull`, on by default), so the select does
+  not float while no host drives it.
+- **RDY**, on a client whose pins name it: driven in every window, and
+  with a count (TSIZE 0 can leave the host suspended mid-frame, 58.4.8).
+- **The client's APB clock** above ES0565 2.18.1's limit while it drives
+  RDY: SCK no more than twice the APB clock with 8..15-bit frames, six
+  times with 16..23, fourteen times with 24..32. The clock task keeps
+  every APB at the core's rate, far above.
+- **A run's spin budget** sized in core cycles ("A client's window").
 
 ## Documents of record
 
 | Document | What is used |
 |---|---|
-| RM0481 Rev 6, ch. 58 (SPI/I2S) | 58.3 table 645 (the two classes); 58.4.7 (the select); 58.4.8 (RDY); 58.4.9 (formats, the right-aligned data); 58.4.10..58.4.14 (configuration, enable, the procedures, the disable, the DMA); 58.5.1 (TI); 58.5.2 (the error flags, figure 827's underrun); 58.5.3 (the CRC); 58.11 (the registers) |
-| RM0481 Rev 6, ch. 11 and 16 | 11.8.42 (RCC_CCIPR3, SPIxSEL), 11.8.44 (RCC_CCIPR5, CKPERSEL, which the header spells CKERPSEL); the GPDMA and table 142's requests ([dma.md](dma.md)) |
-| DS14258 Rev 6 | tables 15 and 16 (the alternate functions, extracted cell by cell into `brio/stm32h5/device_tables.hpp`); table 21 (the kernel clock's ceiling by voltage scale); table 115 (the SCK ceilings: a master 135 MHz, 3 MHz on PB13; a slave transmitter 43 MHz, 6 MHz on PB14) |
-| ES0565 Rev 9 | 2.18.1 (a client's RDY above twice its APB clock), 2.18.2 (outputs truncated by a disable right after EOT), 2.18.3 and 2.18.4 (TIFRE in the I2S/PCM slave modes) |
+| RM0481 Rev 6, ch. 58 (SPI/I2S) | 58.3 table 645 (the two classes); 58.4.7 (the select); 58.4.8 (RDY); 58.4.9 (formats, the right-aligned data); 58.4.10..58.4.14 (configuration, enable, the procedures, the disable and the I/Os, the DMA); 58.5.1 (TI); 58.5.2 (the error flags, figure 827's underrun); 58.5.3 (the CRC); 58.11 (the registers) |
+| RM0481 Rev 6, ch. 11, 13 and 16 | 11.8.42 (RCC_CCIPR3, SPIxSEL), 11.8.44 (RCC_CCIPR5, CKPERSEL, which the header spells CKERPSEL); 13.3.10 (a pad in its alternate function sampled into IDR); 16.8.12 (BNDT's 16 bits) and table 142's requests ([dma.md](dma.md)) |
+| DS14258 Rev 6 | tables 15 and 16 (the alternate functions, extracted cell by cell into `brio/stm32h5/device_tables.hpp`); table 21 (the kernel clock's ceiling by voltage scale); table 45 (the HSI's calibration and drift); table 115 (the SCK ceilings: a master 135 MHz with VDD from 2.7 V, 120 MHz from 1.71 V, 3 MHz on PB13; a slave transmitter 43 MHz from 2.7 V, 41 MHz from 1.71 V, 6 MHz on PB14) |
+| ES0565 Rev 9 | 2.18.1 (a client's RDY when SCK passes a multiple of its APB clock), 2.18.2 (outputs truncated by a disable right after EOT), 2.18.3 and 2.18.4 (TIFRE in the I2S/PCM slave modes) |
 | ST's HAL v1.7.0, `stm32h5xx_hal_spi.c` | read as the oracle of shape and cost, never copied (below, "The engine against the chapter") |
 
 ## What the silicon does
@@ -95,24 +128,26 @@ What decides correctness even there:
 - **Two classes** (table 645). SPI1, SPI2 and SPI3 take frames and CRCs of
   4 to 32 bits and have FIFOs of 16 bytes each way; SPI4, SPI5 and SPI6
   take 4 to 16 bits over 8-byte FIFOs. A frame occupies one byte of a FIFO
-  up to 8 bits, two up to 16, three up to 24, four above. Both classes are
-  "full-featured" on this family: the notes of 58.11 on "limited" instances
+  up to 8 bits, two up to 16, three up to 24, four above. Table 645 calls
+  both classes "full-featured". The notes of 58.11 on "limited" instances
   (DSIZE[2:0] fixed, FTHLV[3:2] and TSIZE[15:10] reserved, no CTSIZE)
-  describe no H5 instance, and letter a reads the whole TSIZE and FTHLV on
-  both classes, DSIZE[4], CRCSIZE[4] and the top halves of CRCPOLY and
-  UDRDR reading 0 on SPI6. The header declares SPI1..3 on every part, SPI4
-  from the H523/H533 on, SPI5 and SPI6 on the H562/H563/H573 and the
+  therefore describe no H5 instance: letter a reads the whole TSIZE and
+  FTHLV on both classes. On SPI6 DSIZE[4], CRCSIZE[4] and the top halves
+  of CRCPOLY and UDRDR read 0. The header declares SPI1..3 on every part,
+  SPI4 from the H523/H533 on, SPI5 and SPI6 on the H562/H563/H573 and the
   H5Ex/H5Fx.
-- **The run is counted.** TSIZE (CR2) holds the frames of the next transfer;
-  a master clocks exactly that many, raises TXTF when the last is written
-  and EOT when the last is received, and discards writes past the run
-  (letter d). EOT comes when the last bit is sampled, half an SCK period
-  before the frame's last edge in the CPHA = 0 modes (ES0565 2.18.2). TSIZE
-  0 is an endless run that stops only by a suspension.
+- **The run is counted.** A transfer here is a RUN: TSIZE (CR2) holds its
+  frames; a master clocks exactly that many, raises TXTF when the last is
+  written and EOT when the last is received, and discards writes past the
+  run (letter d). EOT comes when the last bit is sampled, half an SCK
+  period before the frame's last edge in the CPHA = 0 modes (ES0565
+  2.18.2). TSIZE 0 is an endless run that stops only by a suspension.
 - **Configuration only with SPE clear.** CFG1, CFG2, CRCPOLY, UDRDR and
   IOLOCK are protected while SPE is set and the silicon ignores writes to
-  them there (letter a); TSIZE is to be written with SPE clear (58.11.2;
-  a write under SPE is taken, letter a, so the resource refuses it).
+  them there (letter a). TSIZE is to be written with SPE clear (58.11.2),
+  but the silicon accepts a write with SPE set (letter a), so
+  `Spi<n>::size()` refuses it. With the CRC on, TSIZE cannot be 0xFFFF
+  (58.5.3); `size()` and the client's `arm()` refuse it (letters f and m).
   Clearing SPE flushes both FIFOs, resets the state machine, initializes
   the CRC and clears EOT and TXC (letter d), and 58.4.12 recommends a
   disable and an enable before every transfer.
@@ -131,53 +166,64 @@ What decides correctness even there:
   master's multimaster guard: a master whose input goes active raises MODF,
   loses MASTER and SPE, and SPE cannot be set again until MODFC - letter h,
   which also finds MODF raised as soon as the master is configured with the
-  input active, SPE still clear). With SSOE a master drives NSS itself:
-  inactive until CSTART, active from about five periods after it to EOT
-  (letter i); SSOM with MIDI of two or more pulses it inactive between
-  frames for MIDI - 1 periods; MSSI adds that many periods between NSS's
-  fall and the first edge (letters i and t: the first edge comes MSSI + 1
-  periods after the fall). Tied to CSTART and EOT, the hardware select
-  rises between a command phase and its data phase, which have a count
-  each - the reason the host keeps a GPIO select.
+  input active, SPE still clear). The internal select is active when SSI,
+  or the pad, equals SSIOP. With SSOE a master drives NSS itself: inactive
+  until CSTART, active from about five periods after it to EOT (letter i).
+  With SSOM and a MIDI of two or more, NSS goes inactive between frames for
+  MIDI - 1 periods. MSSI adds that many periods between NSS's fall and the
+  first edge (letters i and t: the first edge comes MSSI + 1 periods after
+  the fall). Tied to CSTART and EOT, the hardware select rises between a
+  command phase and its data phase, which have a count each - the reason
+  the host keeps a GPIO select.
 - **MIDI**, the master's idle SCK periods between frames (0..15), is the
-  hardware's own way of giving a client time between frames (letter t:
-  each period adds one SCK period to the gap, measured across the wire).
+  hardware's own way of giving a client time between frames (letters t and
+  v: each period adds one SCK period to the gap, measured across the wire).
 - **RDY** (58.4.8). A client with RDIOM drives the RDY pad not ready when
-  its transmit FIFO runs empty or its receive FIFO fills - pessimistically,
-  a frame or two early - and a host with RDIOM stops its clock while the
-  pad says so, mid-frame if need be, and resumes when it says ready: the
-  slow client is correct without a gap sized on the host's side. The
-  pessimistic logic is lifted only at the end of a counted run, so a client
-  with TSIZE 0 can leave its host suspended mid-frame (the "TSIZE = 0" trap
-  the section names). RDIOM must stay clear below 8-bit frames. On the
-  pads read, SPI1's RDY is on PA8, PB2 and PE11 (the LQFP100), SPI6's on
-  PH4 and PH5 alone, which neither package bonds.
+  its transmit FIFO runs "nearly empty" or its receive FIFO "nearly full"
+  during a frame (the manual gives no count), and a host with RDIOM stops
+  its clock while the pad says so, mid-frame if need be, and resumes when
+  it says ready: the slow client is correct without a gap sized on the
+  host's side. Letter r measures where it stops: a client that stops
+  reading and writing had 14 frames received and unread when its 2 ms
+  pause ended - two short of its 16-byte receive FIFO, and, its transmit
+  FIFO full when the pause began, two answers left there; the two
+  conditions are symmetric in that letter, which cannot tell which one
+  flipped the pad. The pessimistic logic is lifted only at the end of a
+  counted run, so a client with TSIZE 0 can leave its host suspended
+  mid-frame (58.4.8's own warning). RDIOM must stay clear below 8-bit
+  frames. SPI1's RDY is on PA8, PB2 and PE11 (the LQFP100), SPI3's on PA0
+  and PE0, SPI6's on PH4 and PH5 alone, which neither package bonds (the
+  other instances' pads: `spi_pads[]` in `brio/stm32h5/device_tables.hpp`).
 - **The client's underrun** (58.5.2, figure 827). A client whose transmit
   FIFO is empty when a frame starts sends, with UDRCFG = 0, one accidental
   frame and then UDRDR's pattern (letter u: 0x00 between the last answer
   and the pattern); with UDRCFG = 1 the frames it received, one frame
-  behind. UDR is the flag; a disable and an enable restart the logic.
+  behind. UDR is the flag. The standard transmission resumes once the
+  software clears UDR (58.5.2); a disable and an enable restart the
+  underrun logic, which 58.5.2's note recommends between sessions so the
+  next one starts with valid data.
 - **MASRX** suspends a master on a full receive FIFO before it overruns
   (letter e); without it the clock runs on and OVR rises. 58.11.1 calls it
   unreliable below 8-bit frames or on a heavily loaded SCK and asks for
   MIDI of four or more to rely on it.
-- **The CRC** (58.5.3): a polynomial of up to 33 bits (17 on SPI4..6) whose
-  top bit is CRCPOLY's highest set bit, or the class's full length with
-  CRC33_17; CRCSIZE bits of it sent after the run and compared at the
-  receiver, CRCE on a mismatch. Letter f computes TXCRC and RXCRC in
-  software over what was sent and received and finds them equal at 8, 16
-  and 32 bits.
+- **The CRC** (58.5.3). The polynomial's length is CRCPOLY's highest set
+  bit plus one, up to 33 bits (17 on SPI4..6), or the class's full 33 or
+  17 with CRC33_17. After the run CRCSIZE bits of it are sent and compared
+  at the receiver, CRCE on a mismatch. Letter f computes TXCRC and RXCRC
+  in software over what was sent and received and finds them equal at 8,
+  16 and 32 bits.
 - **The kernel clock** (11.8.42, DS14258 table 21): at most 125 MHz at
   VOS0 and 50 MHz at VOS3. SPI1..3 select PLL1's Q output (the reset
   value), PLL2's or PLL3's P output, AUDIOCLK or per_ck; SPI4..6 their bus
   clock (the reset value), PLL2's or PLL3's Q output, the HSI, the CSI or
   the HSE.
 - **Errata** (ES0565 Rev 9, all with no fix on revision X): 2.18.1, a
-  client's RDY fails above twice its APB clock with 8..15-bit frames, six
-  times with 16..23, fourteen times with 24..32; 2.18.2, a disable right
-  after EOT truncates the outputs (letter x reproduces it from the far
-  side: a last SCK pulse of 32 cycles where the half period is 1000);
-  2.18.3 and 2.18.4 concern the I2S/PCM slave modes, not driven here.
+  client's RDY fails when SCK exceeds twice its APB clock with 8..15-bit
+  frames, six times it with 16..23, fourteen times it with 24..32; 2.18.2,
+  a disable right after EOT truncates the outputs (letter x reproduces it
+  from the far side: a last SCK pulse of 32 cycles where the half period
+  is 1000); 2.18.3 and 2.18.4 concern the I2S/PCM slave modes, not driven
+  here.
 
 ## The silicon's offer, and what this driver takes
 
@@ -185,24 +231,29 @@ What decides correctness even there:
 |---|---|---|
 | TSIZE, EOT and TXTF: the hardware counts the run and ends it | used | every phase of the host writes its frames' count with SPE clear and ends on EOT; the client's runs arm their count the same way |
 | The FIFOs (16 or 8 bytes) | used as the write-ahead | the polled loop keeps as many frames in flight as the receive FIFO holds, so no frame is lost to an overrun however late the loop is, and the clock runs back to back while it keeps up |
-| FTHLV, a packet of up to 16 frames, and data packing (one access for two or four frames) | declined | measured, the loop of one frame a turn keeps the wire at every code down to the bypass, 32 MHz (letter k: 62.75 cycles a frame against the wire's 62.5); a packet would add the partial last packet's handling (EOT instead of RXP) for no cycle won. The engines take single beats of the frame's width |
-| TXP, RXP and DXP | RXP and TXP used, DXP declined | the receive shape reads on RXP and writes one frame behind it; the transmit shape writes on TXP; DXP is RXP and TXP together, which the loop already tests in one read of SR |
+| FTHLV, a packet of up to 16 frames, and data packing (one access for two or four frames) | declined | measured, the loop of one frame a turn keeps the wire at every code down to the bypass, 32 MHz (letter k: 62.75 to 62.93 cycles a frame against the wire's 62.5); a packet would add the partial last packet's handling (EOT instead of RXP) for no cycle won. The engines take single beats of the frame's width |
+| TXP, RXP and DXP | RXP and TXP used, DXP declined | a phase that reads waits on RXP and writes one frame behind it; a phase that only writes waits on TXP; DXP is RXP and TXP together, which the loop already tests in one read of SR |
 | AFCNTR | used on every host | SCK held at the polarity while the block is disabled between phases and between requests, so the select can fall and a phase can be armed with no glitch; refused on a client (58.11.4) |
-| CFG1/CFG2 written only when the setting changes | used | one compare a request; a change costs CFG1 and CFG2, in the window the count needs SPE clear for anyway |
-| RDY (RDIOM, RDIOP) | used | a host whose pins name the pad waits for a client that is not ready (its polled bound adds `Config::ready_wait_us`); a client whose pins name it drives it |
+| RDY (RDIOM, RDIOP) | used | a host whose pins name the pad waits for a client that is not ready (its polled bound adds `Config::ready_wait_min_us`); a client whose pins name it drives it |
 | MIDI | used (`SpiHost::Config::frame_gap`) | the idle periods between frames for a client that needs them; the resource's too |
-| MSSI, SSOE, SSOM, SSIOP | the resource's | the host's select is a GPIO (the hardware select rises between a command and its data); the request's `cs_setup_us` is the host's lead |
+| MSSI, SSOE, SSOM, SSIOP | the resource's; SSIOP the client's too | the host's select is a GPIO (the hardware select rises between a command and its data); the request's `cs_setup_us` is the host's lead |
 | The underrun (UDRCFG, UDRDR) | used on the client | `Config::underrun`, `underrun_pattern` |
 | MASRX and CSUSP | the resource's | the host never keeps more frames in flight than the receive FIFO holds, so it needs no suspension; MASRX is unreliable below 8-bit frames (58.11.1) |
-| The DMA requests (table 142) | used | the host's two engines on any GPDMA channels, the receive at `high` and the transmit at `low_weight_high` ([dma.md](dma.md)); TXDMAEN and RXDMAEN set once at `init()` |
+| The DMA requests (table 142) | used | the host's two engines on any GPDMA channels, the receive at `high` and the transmit at `low_weight_high` ([dma.md](dma.md)); TXDMAEN and RXDMAEN set once at `init()`, which departs from 58.4.14's order (RXDMAEN, the channels, TXDMAEN, SPE): that order keeps a request from reaching a channel not yet armed, and with SPE clear the block raises none - every block here is launched with SPE clear (letters k, q, v and j run it) |
 | The CRC | the resource's and the client's | the host's Request has no CRC phase (the shared Request's shape); a program frames one with the resource |
 | The kernel-clock multiplexer | the HSI on every instance; the CSI, the HSE and the bus clock on SPI4..6 | PLL1's Q output is off under the clock task and PLL2 and PLL3 are not run by it; per_ck is a selector shared with other blocks, read and never written |
 | COMM: simplex and half duplex, IOSWP | the resource's | every phase of the host is full duplex; a transmit-only phase reads nothing and leaves the echoes to the next disable, which flushes them and clears OVR |
 | TI mode | the resource's and the client's | the client's `Config::format`; not bench-verified |
-| DRDS (the master's late sampling) | refused where absent | table 645's note takes it from the H523/533 and H562/563/573, and the header declares it on none of the headers vendored |
-| IOLOCK | the resource's (`lock()`) | |
+| DRDS (the master's late sampling) | offered where the header declares it, refused elsewhere | table 645's note takes it from the H523/533 and the H562/563/573; the H543's and the H553's headers declare the bit (and the H5Ex/H5Fx's, whose SPI is refused by name), so `SpiConfig::sample_late` is offered there |
+| IOLOCK | the resource's (`lock()`) | it freezes CFG2 until a reset, which the host rewrites at every change of mode |
 | The interrupts | not armed by the host | the host's completion is its receive channel's; the client's `isr()` hands the flags back for a program that wants them |
-| Autonomous mode, its triggers, the security and privilege attributes | not used | out of this chapter's scope ("Not covered yet") |
+
+The host writes CFG1 and CFG2 only when a request's mode, rate or frame
+size differs from the last request's (one compare a request); a change
+costs CFG1 and CFG2, in the window the count needs SPE clear for anyway.
+Autonomous operation in Stop and its triggers are not on this silicon
+(table 645: "No" for both classes); the SPI's security and privilege
+attributes are GTZC's (chapter 5), outside this driver.
 
 ## Types and verbs
 
@@ -211,11 +262,12 @@ H503 and the H5Ex/H5Fx, whose manuals were not read): `regs()`, `irq()`,
 `max_bits`, `fifo_bytes`, `dma_rx_request()`/`dma_tx_request()`,
 `bus_clock()`, `reset()`, `kernel_clock()`, `per_ck()`; `enable()` (refused
 while MODF stands), `disable()` (SPE cleared at once: the caution of 58.4.12
-applies), `finish(spins)` (58.4.13's procedure); `configure(SpiConfig)` and
-`configure<SpiConfig>()` (checked at compile time), `size()`, `lock()`,
-`software_select_level()`; `start()` (CSTART), `suspend()` (CSUSP),
-`status()`, `clear()`, `remaining()` (CTSIZE), `rx_frames_hint()`; the data
-registers at each width; `tx_crc()`, `rx_crc()`; `interrupts()`,
+applies), `finish(spins)` (58.4.13's procedure, the receive FIFO read at the
+frame's access); `configure(SpiConfig)` and `configure<SpiConfig>()`
+(checked at compile time), `size()`, `lock()`, `software_select_level()`;
+`start()` (CSTART), `suspend()` (CSUSP), `status()`, `clear()`,
+`remaining()` (CTSIZE), `rx_frames_hint()` (four meaning four or more);
+the data registers at each width; `tx_crc()`, `rx_crc()`; `interrupts()`,
 `pending()`. Setup verbs, plain register accesses with no guard: two
 contexts configuring one instance race.
 
@@ -234,103 +286,165 @@ package and, on the H562/H563, DS14258's cell for that signal.
 SpiKernel::hsi>`:
 
 - `Request` - `cs`, `dc`, `cmd`, `tx`, `rx`, `reply`, `len`, `cmd_len`,
-  `cs_setup_us`, `clock` (`SpiClock::div2..div256` or `bypass`), `mode`,
-  `bits` (`SpiDataSize::bits4..bits32`), `engine`; forty bytes. A frame
-  occupies one byte of a buffer up to 8 bits, two (low byte first) up to 16,
-  four above; `len` and `cmd_len` count frames.
+  `cs_setup_us`, `clock` (`SpiClock::div2..div256` or `bypass`, `div16` by
+  default), `mode`, `bits` (`SpiDataSize::bits4..bits32`), `engine`; forty
+  bytes. A command phase of `cmd_len` frames with D/C low, then a data
+  phase of `len` frames with D/C high, in one select window; a null `cs`
+  or `dc` is not driven (the caller frames the select itself), a null `tx`
+  sends all-ones, a null `rx` discards. A frame occupies one byte of a
+  buffer up to 8 bits, two (low byte first) up to 16, four above; `len`
+  and `cmd_len` count frames.
 - `init(clock, Config)` / `init(clock, max_sck_hz)` - main context, after
-  the clock task; false when the ceiling cannot be made or SPI1..3's per_ck
-  is off the HSI. `Config` holds the ceiling, `frame_gap` (MIDI),
-  `ready_wait_us` and `ready_active_low` (with a RDY pad).
+  the clock task; false when the ceiling cannot be made, the RDY wait is
+  past 0x7FFF'FFFF polls, or SPI1..3's per_ck is off the HSI. `Config`
+  holds the program's ceiling, `frame_gap` (MIDI), `ready_wait_min_us` and
+  `ready_active_low` (with a RDY pad).
 - `start(r)` - the arbiter's call. True when the request ended inside it
   (polled, empty, refused, stalled); false when the engines have it.
   Polled, it runs with interrupts enabled and masks nothing.
-- `dma_isr()` - the two channels' interrupt body; true on the request's end.
+- `dma_isr()` - the two channels' interrupt body; true on the request's
+  end. In the CPHA = 0 modes it first waits, inside the interrupt, for the
+  SCK pad's idle level: up to half an SCK period and 16 pad reads, 4 us at
+  /256 from the HSI's 32 MHz.
 - `status()` - `spi_ok`, `spi_rejected`, `spi_stalled`, `spi_dma_fault`.
-- `prime(mode, clock, bits)`, `bit_order(lsb)`, `clock_for(hz)`,
-  `sck_hz(c)`, `max_sck_hz()`, `ceiling_clock()`, `reference_hz()` (the
-  kernel clock), `rebase(hz)`, `recover()`, `release()`, `has_dma`,
-  `has_ready`.
+- `prime(mode, clock, bits)` (for a caller that frames the select: SCK at
+  the new idle level before the select falls), `bit_order(lsb)`,
+  `clock_for(hz)`, `sck_hz(c)`, `max_sck_hz()`, `ceiling_clock()`,
+  `reference_hz()` (the kernel clock), `rebase(hz)`, `recover()` (the
+  arbiter's verb after its timeout; false when the configuration does not
+  read back), `release()`, `has_dma`, `has_ready`. `prime()`,
+  `bit_order()`, `recover()` and `release()` want an idle bus; nothing
+  checks it.
+
+The ceiling: a request naming a code faster than the host's ceiling runs
+at the ceiling, with no error (`sck_hz(c)` says what it gets). The ceiling
+is the lower of the program's `max_sck_hz` and the SCK pad's own from
+DS14258 table 115: 3 MHz on PB13, 120 MHz elsewhere (the 1.71 V row, as the
+driver does not know VDD).
 
 The refusals before anything moves (`spi_rejected`, neither the select nor
 the D/C moved): a request while this host's own request is on the engines
 (the one busy check); a request naming the engines on a host with none;
-frames past 16 bits on SPI4..6; frames under 8 bits on a host with RDY;
-for the engines, a frame wider than their element or a buffer off the
-frame's access.
+frames past 16 bits on SPI4..6; frames under 8 bits on a host with RDY; a
+polled request whose bound passes 32 bits (some 45 000 frames of 32 bits
+at /256 with a gap of 15); for the engines, a frame whose access is wider
+than their element, a buffer not aligned to the frame's access width, or
+a block past BNDT's 65535 bytes (32768 frames of 9..16 bits, 16384 of
+17..32). Letter b runs each but the RDY one, which is compiled.
 
 `SpiClient<n, pins, kernel = SpiKernel::hsi>`: `Config` (mode, bits, bit
-order, the select's arrangement and polarity, communication, format, the
-CRC, the underrun and its pattern, RDY's polarity, `drive_output`);
-`init(clock, Config)` and `init<Config>(clock)`; `arm(frames)` (a window:
-SPE cleared, TSIZE, SPE set, the flags cleared; with the select high);
-`write()`, `writable()`, `poll()`, `read()`, `standing()`; `selected()`,
-`select()`; `status()`, `clear()`, `overrun()`, `underrun()`,
-`crc_error()`, `ended()`; the runs `exchange()`, `receive()`, `answer()`
-(each arms its own count, fills the FIFO with the select high, ends on
-EOT, the select's rise, or its spin budget); `isr()`, `drive_output()`,
-`release()`; `frames_ahead` (two).
+order, the select's arrangement, its polarity `nss_active_high` and its
+pull `nss_pull`, communication, format, the CRC, the underrun and its
+pattern, RDY's polarity, `drive_output`); `init(clock, Config)` and
+`init<Config>(clock)`; `arm(frames)` (a window: SPE cleared, TSIZE, SPE
+set, the flags cleared; with the select inactive; false for 0xFFFF frames
+with the CRC on); `write()`, `writable()`, `poll()`, `read()`,
+`standing()`; `selected()` (the pad at the configured polarity),
+`select()` (the software select); `status()`, `clear()`, `overrun()`,
+`underrun()`, `crc_error()`, `ended()`; the runs `exchange()`, `receive()`,
+`answer()` (each arms its own count, fills the FIFO with the select
+inactive, ends `complete` on EOT, `closed` when the select goes inactive,
+`stalled` when its spin budget runs out, `refused` when the window could
+not be armed); `isr()`, `drive_output()`, `release()`; `frames_ahead`
+(two).
 
 ## The engine against the chapter
 
-**A polled phase**, its stores counted in the release build of the suite
-(the setting unchanged): CR1 with SPE clear, CR2 with the count, CR1 with
-SPE, IFCR, the first frames into TXDR, the select's BRR (first phase), CR1
-with CSTART - five control stores and the prefill. The loop of the receive
-shape is fifteen instructions a frame with three accesses to the block
-(SR, RXDR, TXDR), every address one offset from one base register, the
-counts in registers, no call. A changed setting adds CR1, CFG1 and CFG2,
-in the same SPE-clear window.
+The figures are core cycles at the boards' 250 MHz, for 8-bit frames,
+from the suite's release image.
 
-**The engines.** `start()` takes 304 to 307 cycles for a 256-frame request (the
-receive channel's one-shot start, eight stores and a load; the transmit
-channel's, four stores; the block's five), the receive channel's vector 163
-(letter k), one interrupt a request.
+**A polled phase**, its stores counted in the release listing of the
+suite (mode, rate and frame size as the last request's): CR1 with SPE clear, CR2 with the count, CR1
+with SPE, IFCR, the first frames into TXDR, then on the first phase the
+select's store to the GPIO's BRR, then CR1 with CSTART - five stores to
+the block, one to the GPIO and the prefill. The loop of a phase that reads
+and writes is thirteen instructions a frame with three accesses to the
+block (SR, RXDR, TXDR), every address one offset from one base register,
+the counts in registers, no call; a phase that only reads is twelve, and a
+turn that finds nothing nine (the release listing of the suite's
+`SpiHost<1, ...>::polled_transaction`). A change of mode, rate or frame
+size adds CR1, CFG1 and CFG2, in the same SPE-clear window.
+
+**The engines.** `start()` takes 314 cycles for a 256-frame request
+(the receive channel's one-shot start, eight stores and a load; the
+transmit channel's, four stores; the block's five), the receive channel's
+vector 162 to 163 cycles of body (the suite's own dispatch included, its first
+stamp after the prologue) and some 33 more of the exception's entry and
+exit (letter k: 18 and 15 on an empty handler, the pend's store and
+barriers included), one interrupt a request.
 
 **The vendor's library**, read before this engine was written:
 `HAL_SPI_TransmitReceive` writes TSIZE, sets SPE and CSTART per transfer
 as here, then loops on TXP with a limit on the frames in flight (the FIFO's
 depth over the frame's) and on RXP, falling back to RXWNE and RXPLVL for
-the last frames, reading the tick in every turn that finds nothing, and
-ends with `SPI_CloseTransfer` (EOTC, TXTFC, SPE cleared, the interrupt
+the last frames, calling `HAL_GetTick()` on every turn that finds nothing,
+and ends with `SPI_CloseTransfer` (EOTC, TXTFC, SPE cleared, the interrupt
 enables and both DMA enables cleared, the error flags read and cleared).
-On the DMA, `HAL_SPI_TransmitReceive_DMA` clears and sets the DMA enables
-in CFG1 around the channels' starts, and ends a transfer in two interrupts:
-the receive channel's completion arms EOTIE, and the SPI's EOT interrupt
-closes the transfer. Here the enables are set once, the loop tests one SR
-read a turn and the time only on a turn that finds nothing, and a request
-on the engines ends in one interrupt.
+Its 8-bit turn that moves one frame each way is about forty instructions
+with five accesses to the block (three reads of SR, RXDR, TXDR) and its
+counts kept in the handle in memory (the 1.7.0 source built at -Os for the
+Cortex-M33, counted in the listing; not run here). On the DMA,
+`HAL_SPI_TransmitReceive_DMA` clears and sets the DMA enables in CFG1
+around the channels' starts, and ends a transfer in two interrupts: the
+receive channel's completion arms EOTIE, and the SPI's EOT interrupt
+closes the transfer. Here the enables are set once, the loop reads SR once
+a turn and decrements a poll count only on a turn that finds nothing, and
+a request on the engines ends in one interrupt.
 
 **Where the request ends.** On both engines, the select rises after the
 last SCK edge: EOT is the end in the CPHA = 1 modes, and in the CPHA = 0
-modes the loop's tail and the vector wait for the SCK pad to read its idle
-level, half an SCK period at most, in reads of the pad bounded by that half
-period and 16 cycles (`wire_ended()`, letter c reads the pad after every
-request in the four modes). The block is left enabled at a request's end
-and disabled at the next one's start, the previous select already high:
-ES0565 2.18.2's truncation cannot reach a selected device (letter x).
+modes the polled tail and the vector wait for the SCK pad to read its idle
+level, half an SCK period at most - the polled tail spending what is left
+of the request's bound, the vector in reads of the pad bounded by that
+half period and 16 cycles (letter c reads the pad after every request in
+the four modes). At a request's end the block is left enabled, and it is
+disabled at the next one's start, the previous select already high, so
+ES0565 2.18.2's truncation cannot reach a selected device there (letter x:
+the last pulse after the host's own end measures a whole half period).
+Between a command phase and its data phase the host does disable the
+block with the select low: in the CPHA = 0 modes after the pad reads idle,
+the last pulse whole; in the CPHA = 1 modes right after EOT, which there
+follows the last sampling edge. RM0481 58.4.13 warns that MOSI may then
+change at once; the last bit's hold after its sampling edge is the time
+from the read of SR that sees EOT to CR1's store, about fifteen
+instructions in the release listing, the D/C's store to the GPIO among
+them (it moves some ten instructions after EOT). Letter x finds every SCK
+pulse of a command-and-data request whole in the four modes, polled and
+on the engines, and letter v every frame of such requests intact at the
+far end, the command's last bit included.
 
 **Which engine costs the core less** (design/spi-bus.md's E and F, 8-bit
-frames, from letter k): E, the engines' fixed cost to the core, is 307 +
-163 = 470 cycles at most; F, a polled request's fixed part, is 364 cycles at the
-bypass, 466 at /2, 670 at /4, 1877 at /16 and 26 204 at /256 (the start's
-five-period latency in it), and a polled frame costs the wire's frame.
-So the engines cost the core less from two frames at the bypass, one at
-/2 and every request at /4 and slower. Through the arbiter a request on the
-engines pays one dispatch more.
+frames, from letter k): E, the engines' fixed cost to the core, is
+`start()`, the vector's body and the exception's entry and exit: 314 + 163
++ 18 + 15 = 510 cycles at most. F, a polled request's fixed part including
+its one frame, is at most 386 cycles at the bypass, 488 at /2, 692 at /4,
+1916 at /16 and 26 287 at /256 (the start's five-period latency in it), and
+each frame after the first costs the wire's frame, 62.5 cycles at the
+bypass and 125 at /2. The engines cost the core less from the smallest N
+with F + (N - 1) x frame >= E: at the bypass 386 + 2 x 62.5 = 511 against
+510, three frames - a tie within the figures' cycles, so three or four; at
+/2 488 + 125 = 613, two frames; at /4 and slower every request. F moves by some
+twenty cycles with whether the caller inlines the end of `start()` (the
+suite's call does not). Through the arbiter a request on the engines pays
+one dispatch more.
 
 ## The kernel clock
 
 `SpiKernel::hsi` (the default) runs every instance from the HSI after its
-divider - 32 MHz under every clock task but an `hsi` one at another rate -
-which the clock task keeps running at every rate: SPI1..3 through per_ck at
-its reset selection (CKPERSEL 00, read at `init()`), SPI4..6 by their own
-code. `csi`, `hse` and `pclk` are SPI4..6's: the first two only under a
-clock task that runs that root, the bus clock only at a rate within table
-21's ceiling at the task's scale (50 MHz at VOS3; 125 MHz at VOS0, so not
-at the boards' 250 MHz). Each rule is a compile error
+divider - 32 MHz, unless the clock task itself runs the HSI divided to
+another rate - which the clock task keeps running at every rate: SPI1..3
+through per_ck at its reset selection (CKPERSEL 00, read at `init()`),
+SPI4..6 by their own code. `csi`, `hse` and `pclk` are SPI4..6's: the
+first two only under a clock task that runs that root, the bus clock only
+at a rate within table 21's ceiling at the task's scale (50 MHz at VOS3;
+125 MHz at VOS0, so not at the boards' 250 MHz); the bus clock is SPI4's
+and SPI6's PCLK2 and SPI5's PCLK3. A clock task that runs the HSI
+undivided, 64 MHz, at VOS3 puts the default above that scale's 50 MHz: it
+does not compile, and SPI1..3 have no other kernel clock here. Each rule
+is a compile error, for the host and the client alike
 (`neg/spi_kernel_csi_on_spi1.cpp`, `spi_kernel_above_ceiling.cpp`,
-`spi_kernel_hse_not_running.cpp`).
+`spi_kernel_hse_not_running.cpp`, `spi_client_kernel_above_ceiling.cpp`);
+per_ck off the HSI is the run-time refusal of both `init()`s (letter m).
 
 ## The pads
 
@@ -339,8 +453,11 @@ and RDY for a client - is `SpiPins::speed`, medium by default: on the
 bench pair's flying wires (some 20 cm, no ground between the signals)
 every exchange of letter q is exact at medium up to /4 (8 MHz). A host's
 RDY pad is pulled toward not ready, so a pad nobody drives never lets it
-run; a client's NSS pad keeps the pull its program gives it (PUPDR holds
-in the alternate function).
+run (letter l). A client's NSS pad is pulled toward its inactive level by
+`init()`, over any pull the program set before (letter m; PUPDR holds in
+the alternate function, 13.3.10). The master's SCK ceiling of table 115 is
+the host's (above); the slave transmitter's, 6 MHz on PB14 as MISO, is set
+by the far host's rate and not checked here.
 
 ## How to use it
 
@@ -361,8 +478,9 @@ r.reply = brio::reply_to<Device, brio::SpiDone>();
 brio::post<Arb>(r);
 ```
 
-An excerpt with the smallest use's setup; the arbiter's dispatch holds for
-the request's wire time and the fixed part above.
+An excerpt with the smallest use's setup (`Bus::init()` and the parked
+select); the arbiter's dispatch holds for the request's wire time and the
+fixed part above.
 
 ### A slow client and RDY
 
@@ -374,53 +492,71 @@ constexpr brio::SpiPins host_pins{
     .sck = {'A', 5, brio::PinFunction::af5}, .miso = {'A', 6, brio::PinFunction::af5},
     .mosi = {'A', 7, brio::PinFunction::af5}, .rdy = {'A', 8, brio::PinFunction::af5}};
 using Host = brio::SpiHost<1, host_pins>;
-if (!Host::init(clock, Host::Config{.ready_wait_us = 10'000})) { ... }
+if (!Host::init(clock, Host::Config{.ready_wait_min_us = 10'000})) { ... }
 ```
 
-A polled request then waits up to `ready_wait_us` beyond its wire time for
-a client that is not ready before it ends `spi_stalled`; on the engines the
-wait is the arbiter's timeout. The client arms each window with its count
-(`arm()`, or a run that arms itself), which is what lifts RDY's
-pessimistic logic at the window's end.
+A polled request then waits at least `ready_wait_min_us` beyond its wire
+time for a client that is not ready before it ends `spi_stalled`. The
+bound is a count of polls, one read of SR each, measured at 17.0 to 17.1
+cycles a poll (letter l), so a client that never says ready holds the request, and
+the arbiter's dispatch, some seventeen times longer - 170 ms for these
+10 ms - plus any interrupt that lands in it. On the engines the host has
+no bound of its own: the wait is the arbiter's timeout, required there.
+The client arms each window with its count (`arm()`, or a run that arms
+itself), which is what lifts RDY's pessimistic logic at the window's end.
 
 ### A client's window
 
 ```cpp
-using Client = brio::SpiClient<1, client_pins>;   // NSS on PA4 (AF5), pulled up by the program
+using Client = brio::SpiClient<1, client_pins>;   // NSS on PA4 (AF5), pulled up by init()
 if (!Client::init(clock, {.mode = brio::SpiMode::mode0})) { ... }
-// with the select high:
+// with the select inactive:
 const auto run = Client::exchange(std::span<const uint8_t>(answers, n),
                                   std::span<uint8_t>(received, n), budget);
-// run.count frames received; run.end complete, closed or stalled
+// run.count frames received; run.end complete, closed, stalled or refused
 ```
 
 An excerpt: `answers` and `received` are the program's, `n` the frames the
-host will clock, `budget` the spins the run may spend. The run arms its
-count, fills the FIFO with the first answers, writes one on each TXP and
-reads one on each RXP until EOT.
+host will clock, `budget` the spins the run may spend - one spin per poll
+that found nothing, waiting for the select included, each at least a core
+cycle, so a budget of the core cycles of the longest wait the program
+allows never ends sooner than that. The run arms its count, fills the
+FIFO with the first answers, writes one on each TXP and reads one on each
+RXP until EOT. Called with the select already active, the run arms the
+window under a host that may already be clocking: the first frames are
+then unpredictable (58.5.2), which is why the window is armed with the
+select inactive.
 
 ## Bench findings
 
 The suite `test_stm32h5_spi` on both boards of the pair, each in turn the
 host with the other running `spi_peer`; `z` the letters one board judges
-alone, `y` the peer letters; every run of the final image green, `z` ten
-times and `y` twelve on each board. Figures are the STM32H562RGT6 host's
-unless both are named.
+alone, `y` the letters that need the peer; `z` ten times and `y` ten times
+on each board as host, every run green. Figures are the STM32H562RGT6
+host's unless both are named.
 
 - **The two classes** (a): all six instances read 58.11's reset values; SPI1
   keeps every bit written to CFG1's sizes, CRCPOLY and UDRDR, SPI6 drops
   DSIZE[4], CRCSIZE[4] and the top halves of the other two; both take the
   whole TSIZE and FTHLV.
-- **The FIFO's depth** (d): TXP stands for 16 byte frames on SPI1 and 8 on
-  SPI6, three fewer with a packet of four; a run of 3 with 6 frames written
-  receives 3; the re-enable clears EOT, TXC and the FIFO, TXTF stays until
-  TXTFC.
+- **The refusals** (b): every refusal of "Types and verbs" but RDY's
+  returns `spi_rejected` with the select high; after the refused block of
+  65536 bytes the next request on the engines runs; the polled bound past
+  32 bits is refused in 597 cycles.
+- **The FIFO's depth** (d): TXP stays set for 16 one-byte frames on SPI1,
+  8 on SPI6; with a packet of four, three fewer. A run of 3 with 6 frames
+  written receives 3; the re-enable clears EOT, TXC and the FIFO, TXTF
+  stays until TXTFC.
 - **The host alone** (c): 200 polled runs on SPI1 (4, 8, 12, 16 and 32
-  bits) and 160 on SPI6, four modes, five rates down to the bypass, every
-  frame the pull's, the SCK pad idle when `start()` returns.
+  bits) and 160 on SPI6 (4, 8, 12 and 16), four modes, five rates down to
+  the bypass, every frame reading MISO's pull, the SCK pad idle when
+  `start()` returns; `prime()` puts SCK at the idle level of each mode
+  before the caller's select falls, and a request with a null `cs` runs
+  exact.
 - **MASRX** (e): suspended with the FIFO full and no OVR; without it, OVR.
 - **The CRC** (f): TXCRC and RXCRC equal to the software computation at 8,
-  16 and 32 bits on SPI1 and at 8 and 16 on SPI6.
+  16 and 32 bits on SPI1 (the 32 with CRC33_17) and at 8 and 16 on SPI6
+  (the 16 with CRC33_17); TSIZE 0xFFFF refused with the CRC on.
 - **AFCNTR** (g) holds SCK at the polarity against the opposite pull; without
   it the pad reads its pull.
 - **MODF** (h) is raised as soon as the master is configured with its
@@ -429,40 +565,80 @@ unless both are named.
 - **The hardware select** (i, t): inactive through its configuration and
   until CSTART, active from four to five SCK periods after CSTART to EOT;
   SSOM's three pulses among four frames; the first edge (MSSI + 1) periods
-  after the fall, measured on the board's own pads and by the peer (249,
-  1257 and 2481 of the peer's cycles for MSSI 0, 4 and 9 at 250 cycles a
-  period); MIDI 3 and 7 add 756 and 1746 cycles to the gap between frames.
+  after the fall, measured on the board's own pads (MSSI 6 adds 1489 to
+  1512 cycles against 6 x 250 = 1500) and by the peer (231 to 265, 1239 to
+  1257 and 2481 to 2509 of the peer's cycles for MSSI 0, 4 and 9 at 250
+  cycles a period, its poll 19 cycles); MIDI 3 and 7 add 738 to 756 and
+  1728 to 1764 cycles to the gap between frames (750 and 1750 nominal).
   With the STM32H562RGT6 hosting, the watcher on the STM32H562VGT6 also saw
   the select fall once more some 50 us before the run's fall; with the roles
   swapped it saw none, and the core's own reads of PA15 at the configuration
   see none either. Where that fall comes from (the line is held only by the
   host's pull-up until SSOE drives it) is not established.
-- **The cost** (k): the polled loop holds the wire at every code from
-  /256 to the bypass, reading or writing (per extra frame 62.75 cycles at
-  32 MHz against 62.5); F as above; the engines' request of 256 frames at
-  /4 takes 64 500 to 64 671 cycles on the two boards against the wire's
-  64 000 at a nominal HSI (whose drift DS14258 table 45 bounds at 1.2 %).
-- **Failures** (l): a GPDMA source in the core's private bus ends the request
-  `spi_dma_fault`, the next one exact; the kernel clock disabled stalls a
-  polled request (`spi_stalled`, 307 412 cycles against a bound of 18 000
-  polls; 307 317 to 307 363 over both boards), and the next request after
-  the clock's return is exact.
+- **The cost** (k): the polled loop keeps the clock running at every code
+  from /256 to the bypass, reading or writing: per extra frame 62.68 to
+  62.93 cycles at the bypass, 125.00 to 125.43 at /2, 249.56 to 250.43 at
+  /4 against the nominal wire's 62.5, 125 and 250 (the STM32H562RGT6's
+  HSI runs 0.26 to 0.34 % fast, its /256 frame 15 946 to 15 958 cycles for
+  16 000; the STM32H562VGT6's is within 0.1 % of nominal). Against each
+  board's own wire the excess is 0.1 to 0.7 cycle a frame, under 1 %, and
+  as large at /4, where the loop has 250 cycles for a frame, as at the
+  bypass: not the loop falling behind the wire. F as above; the engines'
+  request of 256 frames at /4 takes 64 490 to 64 529 cycles on the
+  STM32H562RGT6 and 64 651 to 64 690 on the STM32H562VGT6 against the
+  wire's 64 000 at a nominal HSI: `start()` and the vector, some 480
+  cycles, CSTART's latency of five SCK periods, 156 at /4, the exception's
+  entry, and the HSI's rate, which DS14258 table 45 bounds at 1.6 % (the
+  factory calibration's 0.47 %, the drift over TJ -20..105 C of 1 % and
+  over VDD of 0.12 %) - the tolerance every bound of the suite takes.
+- **Failures** (l): a GPDMA source in the core's private bus ends the
+  request `spi_dma_fault`, the next one exact. The kernel clock disabled
+  stalls a polled request: `spi_stalled` after 307 499 to 307 558 cycles,
+  the bound 18 000 polls of at least a cycle (18 frames of 1000 cycles at
+  /16), so 17.1 cycles a poll; the next request after the clock's return
+  is exact. A request on the engines that never ends holds the host busy (the
+  next `start()` refused, the select low) until `recover()`, after which
+  the next request on the same host runs exact with no `init()`. A RDY
+  host on SPI3 whose pad sits at its pull ends `spi_stalled` after
+  4 562 744 to 4 563 000 cycles for a bound of 268 000 polls (17.0 cycles a
+  poll), at either ready level; pulled to the ready level, the next request
+  runs.
+- **The client's select** (m): `init()` pulls the select to its inactive
+  level over a contrary pull, both polarities; `selected()` and the runs
+  read it at the configured polarity (a waiting run ends `closed` when the
+  select goes inactive); `select()` writes SSI equal to SSIOP when
+  selecting; `arm(0xFFFF)` with the CRC on is refused; with per_ck moved to
+  the CSI both `init()`s answer false.
 - **Integrity** (q): SPI1 and SPI6 hosts against SPI1 and SPI6 clients, four
   modes, 8 and 16 bits, polled and on the engines, 64 frames at /8: every
   frame both ways; 256 frames at /32, /16 and /8 (judged) and /4 (printed),
   exact.
 - **RDY** (r): the client stopping 2 ms after frame 24 of 64 at /16: the
-  host's request lasts 2234 us (polled) and 2236 us (engines), every frame
-  intact, no overrun or underrun at the client, whose receive FIFO held 4
-  frames when its pause ended - RDY stopped the host well before the FIFO's
-  16; the control without RDY overruns the client (24 frames wrong).
+  host's request lasts 2234 to 2236 us (polled and on the engines), every
+  frame intact, no overrun or underrun at the client, which had 14 frames
+  received and unread when its pause ended; the control without RDY
+  overruns the client (24 frames wrong).
 - **The underrun** (u): UDRCFG 0 sends the four answers, one 0x00, then
   UDRDR; UDRCFG 1 sends the host's frames one frame behind, from the frame
   after the last answer.
-- **Under contention** (j, item 7b): ten exchanges of 256 frames at /8 on
-  the engines with twelve copy engines running back to back on the other
-  channels: every frame both ways, `spi_ok`, one interrupt a request, the
-  copies exact.
+- **ES0565 2.18.2** (x): SPE cleared as soon as EOT reads set cuts the last
+  SCK pulse to 32 cycles where the half period is 1000 (mode 0, /256); the
+  host's own end leaves it at 984 to 1004, the half period as the peer's
+  polls of 19 cycles measure it. A request of two command frames and two
+  data frames at /256 keeps every pulse within a poll of the half period
+  (the shortest 984 cycles) in the four modes, polled and on the engines.
+- **The Request's other paths** (v): a command phase of 4 frames and 60 of
+  data in one select window, every frame both ways and D/C low through the
+  command and high through the data as the peer reads it, polled in the
+  four modes, polled on a host with engines, and with the data on the
+  engines in the four modes; the engines with no `tx` (the smallest use's
+  shape: one command frame, 64 read) and with no `rx`; a command alone on
+  the engines; `Config::frame_gap` = 7 adding 1746 to 1764 cycles between
+  the host's frames (7 periods of 250).
+- **Under contention** (j, the worst DMA load the chip offers): ten
+  exchanges of 256 frames at /8 on the engines with twelve copy engines
+  running back to back on the other channels: every frame both ways,
+  `spi_ok`, one interrupt a request, the copies exact.
 
 ## Not covered yet
 
@@ -479,8 +655,8 @@ Driver gaps:
   duplex; born with a device on a bidirectional data line.
 - **The client on the GPDMA**: the runs are polled; born with a client whose
   windows outrun its loop.
-- **Autonomous mode, its triggers, the security and privilege attributes**:
-  out of this chapter's scope (the stratum's TrustZone is off).
+- **A bound of its own for a RDY host on the engines**: the host has no
+  timer; the arbiter's timeout is the bound, and the page requires it.
 - **ES0565 2.18.1 staged**: the failure needs a client whose APB clock is
   under half the SCK, and the clock task keeps every bus at the core's rate;
   staging it needs a second clock configuration on the peer.
@@ -490,14 +666,23 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
-- SPI2, SPI3, SPI4 and SPI5 (compiled on every header; no pad of theirs is
-  wired); 24-bit frames on the wires; frames of 17..32 bits through the
-  engines.
-- TI mode, IOLOCK, IOSWP, the client's software select; what a client's
-  RDY does with frames of 16 bits or more.
+- SPI2, SPI4 and SPI5 (compiled on every header; no pad of theirs is
+  wired), and SPI3 beyond letter l's polled 8-bit requests; 24-bit frames
+  on the wires; frames of 17..32 bits through the engines.
+- TI mode, IOLOCK, IOSWP, a client's run under the software select; DRDS on
+  the H543/H553 (no such board); what a client's RDY does with frames of 16
+  bits or more.
 - `frames_ahead` (two): every peer window here fills the FIFO before the
   select falls; a client answering frame by frame after RXP would measure it.
 - An enabled idle host across Stop (the host leaves SPE set between
   requests): a Stop program would measure its current and its first request
   after the wake.
 - `rebase()` under a dynamic clock (this stratum has no DynamicClock).
+- A launch a GPDMA channel refuses after the host's own checks passed
+  (`spi_rejected`, or `spi_dma_fault` after a command phase): reachable
+  only through a channel left enabled by a fault the host did not see; a
+  letter that leaves a channel enabled behind the host's back would run it.
+- The select's extra fall seen with the STM32H562RGT6 hosting (letter t):
+  the watcher's stamps of the configuration, the enable and CSTART, taken
+  with a stronger pull on PA4 or with the peer's input pulled, would place
+  it.

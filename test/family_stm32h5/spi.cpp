@@ -29,6 +29,8 @@ static_assert(spi_kernel_code(4, SpiKernel::hsi) == 3u && spi_kernel_code(4, Spi
 static_assert(spi_kernel_ceiling_hz(VoltageScale::vos0) == 125'000'000u &&
               spi_kernel_ceiling_hz(VoltageScale::vos3) == 50'000'000u);
 static_assert(spi_sck_pad_ceiling_hz(PinSel{'B', 13, PinFunction::af5}) == 3'000'000u);
+// Table 115's master row without VDD known: 1.71 V's 120 MHz, under table 21's 125.
+static_assert(spi_sck_pad_ceiling_hz(PinSel{'A', 5, PinFunction::af5}) == 120'000'000u);
 
 #if defined(STM32H562xx) || defined(STM32H563xx)
 // DS14258's map, a cell of each table and a pad with no such function.
@@ -46,6 +48,9 @@ static_assert(gpdma_spi_rx_request(1) == 6u && gpdma_spi_tx_request(1) == 7u && 
 
 using SysClock = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>;
 constexpr SysClock clock{};
+// The bus clock as a kernel clock: SPI4's and SPI6's PCLK2, SPI5's PCLK3 (11.8.42).
+static_assert(spi_kernel_hz<SysClock>(4, SpiKernel::pclk) == SysClock::pclk2_hz &&
+              spi_kernel_hz<SysClock>(5, SpiKernel::pclk) == SysClock::pclk3_hz);
 
 constexpr SpiPins spi1_pins{
     .sck = {'A', 5, PinFunction::af5},
@@ -83,6 +88,7 @@ template <typename H>
 void host_verbs() {
     (void)H::init(clock, 8'000'000);
     (void)H::init(clock, typename H::Config{.max_sck_hz = 1'000'000, .frame_gap = 2});
+    (void)H::init(clock, typename H::Config{.ready_wait_min_us = 500, .ready_active_low = true});
     static uint8_t buf[8];
     typename H::Request r{};
     r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(buf));
@@ -140,7 +146,11 @@ void verbs() {
     // The client: a window, the runs, the flags.
     (void)Client::init(clock, {.mode = SpiMode::mode1, .bits = SpiDataSize::bits16, .underrun_pattern = 0xA5A5u});
     (void)Client::init<Client::Config{.bits = SpiDataSize::bits8, .underrun = SpiUnderrun::repeat}>(clock);
-    Client::arm(16);
+    (void)Client::init(clock, {.nss_active_high = true, .nss_pull = false});
+    const bool armed = Client::arm(16);
+    (void)armed;
+    Client::select(true);
+    static_assert(Client::RunEnd::refused != Client::RunEnd::stalled);
     static uint8_t out8[4];
     static uint8_t in8[4];
     static uint16_t in16[4];

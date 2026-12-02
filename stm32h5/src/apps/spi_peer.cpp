@@ -3,8 +3,9 @@
 // drives this one IN BAND over the bus both are testing, every command a
 // checksummed frame of spi_link.hpp (avrxt/src/apps/spi_link.hpp) in the
 // same traffic. What this peer adds to that protocol - an exchange on
-// SPI6, with the RDY output, with an underrun, and the pad watcher that
-// times the far host's select and clock - is spi_link_h5.hpp's.
+// SPI6, with the RDY output, with an underrun, the framed window that
+// judges a command phase and its D/C line, and the pad watcher that times
+// the far host's select and clock - is spi_link_h5.hpp's.
 //
 // What this silicon makes of the protocol:
 //
@@ -18,8 +19,9 @@
 //    frame that checked out; an unknown op is dropped in silence; a bad
 //    checksum is nak'ed only while engaged. The select wire is held up by
 //    this board's pull-up on PA4 (PUPDR applies in the alternate function,
-//    RM0481 13.3.10), re-stated after every re-init. PA8 (RDY) is driven
-//    only by a window that asked for it (flag_ready), analog otherwise.
+//    RM0481 13.3.10), which every SpiClient::init() gives the NSS pad. PA8
+//    (RDY) is driven only by a window that asked for it (flag_ready), read
+//    as the host's D/C line by a framed window, analog otherwise.
 //  - THE EXCHANGE: P_B(i) answered while P_A(i) is received, judged here
 //    and reported; spare_wide gives 16-bit frames, spare_receive_only a
 //    window with MISO dark, spare_answer_only the answers alone, spare_crc
@@ -33,7 +35,7 @@
 // Link: SPI1 at AF5 (SPI6 at AF8 for flag_spi6) on the same pads as the
 // DUT, straight wires: PA4 NSS (input here, pulled up), PA5 SCK, PA6 MISO
 // (this end's output, driven only to answer), PA7 MOSI, PA8 RDY (SPI1's,
-// driven only under flag_ready). Console: USART1 PA9/PA10 at 115200 on the
+// driven only under flag_ready; an input in a framed window). Console: USART1 PA9/PA10 at 115200 on the
 // probe's virtual COM port, observability only:
 //   ? help | i status and counters | 0 back to the dark client | 3 trace
 //
@@ -138,8 +140,7 @@ void go_dark() {
     C6::release();
     RdyPin::release();
     (void)C1::init(clock, {.mode = SpiMode::mode0, .bits = SpiDataSize::bits8, .drive_output = false});
-    NssPin::pull(PinPull::up);
-    C1::arm(0);
+    (void)C1::arm(0);
     decoder.reset();
 }
 
@@ -153,7 +154,6 @@ void serve(const uint8_t* buf, uint8_t n) {
         go_dark();
         return;
     }
-    NssPin::pull(PinPull::up);
     uint8_t padded[spilink::answer_bytes] = {};
     for (uint8_t i = 0; i < n && i < spilink::answer_bytes; ++i) {
         padded[i] = buf[i];
@@ -264,7 +264,6 @@ spilink::Report exchange_on(const spilink::Params& a, uint16_t n, bool wide) {
         go_dark();
         return r;
     }
-    NssPin::pull(PinPull::up);
     const T* const out = reinterpret_cast<const T*>(x_out);
     T* const in = reinterpret_cast<T*>(x_in);
     const uint32_t spins = spins_for_ms(a.ms);
@@ -278,7 +277,7 @@ spilink::Report exchange_on(const spilink::Params& a, uint16_t n, bool wide) {
         // stop answering (the underrun) at a frame the command names.
         const uint16_t answers = under ? (a.aux8 < n ? a.aux8 : n) : n;
         const uint16_t pause_at = ready ? a.aux8 : 0u;
-        C::arm(n);
+        (void)C::arm(n);
         uint16_t w = 0;
         uint16_t i = 0;
         while (w < answers && C::writable()) {
@@ -295,7 +294,13 @@ spilink::Report exchange_on(const spilink::Params& a, uint16_t n, bool wide) {
                 idle = false;
                 if (pause_at != 0u && i == pause_at) {
                     brio::spin_us<Ruler>(a.aux16);
-                    fifo_at_pause = C::standing();
+                    // The frames received and not read, counted without a
+                    // ceiling: those the block has clocked (TSIZE less CTSIZE,
+                    // read while RDY holds the host, so with no traffic on the
+                    // bus - 58.11.6's condition) less those read.
+                    const uint16_t clocked = static_cast<uint16_t>(n - C::Resource::remaining());
+                    const uint16_t unread = clocked > i ? static_cast<uint16_t>(clocked - i) : uint16_t{0};
+                    fifo_at_pause = static_cast<uint8_t>(unread > 255u ? 255u : unread);
                     saw_ovr = saw_ovr || C::overrun();
                 }
             }
@@ -388,6 +393,117 @@ spilink::Report run_exchange(const spilink::Params& a) {
     return wide ? exchange_on<C1, uint16_t>(a, n, wide) : exchange_on<C1, uint8_t>(a, n, wide);
 }
 
+// ---- the framed window ------------------------------------------------------------------
+
+/// A FRAMED WINDOW (spi_link_h5.hpp, op framed): SPI1, 8-bit frames, one
+/// window of `count` frames, the first `aux8` the host's command phase. PA8
+/// is read as the host's D/C line at every frame received: frame i is read
+/// while frame i + 1 is on the wire, so a command frame but the last reads
+/// the command phase's D/C, and the last one races the host's move to the
+/// data phase (reported, not judged).
+spilink::Report run_framed(const spilink::Params& a) {
+    spilink::Report r{};
+    r.flags |= spilink::report_extended;
+    const uint16_t n = a.count < exchange_cap ? a.count : exchange_cap;
+    const uint8_t cmd = a.aux8;
+    const bool tail_ones = (a.flags & h5link::framed_tail_ones) != 0;
+    uint8_t* const out = out_bytes();
+    uint8_t* const in = in_bytes();
+    {
+        spilink::Stream st(a.pattern, a.seed_b);
+        for (uint16_t i = 0; i < n; ++i) {
+            out[i] = st.next();
+            in[i] = 0;
+        }
+    }
+    wait_nss_high(50);
+    C6::release();
+    RdyPin::input(PinPull::down);
+    if (n == 0u || !C1::init(clock, {.mode = mode_of(a.cfg.mode), .bits = SpiDataSize::bits8,
+                                     .lsb_first = a.cfg.dord != 0, .drive_output = true})) {
+        r.flags |= spilink::report_cfg_failed;
+        RdyPin::release();
+        go_dark();
+        return r;
+    }
+    (void)C1::arm(n);
+    uint16_t w = 0;
+    uint16_t i = 0;
+    while (w < n && C1::writable()) {
+        C1::write(out[w++]);
+    }
+    uint32_t left = spins_for_ms(a.ms);
+    while (!C1::selected() && --left != 0u) {
+    }
+    uint8_t cmd_low = 0;      // command frames but the last that read D/C low
+    uint16_t data_high = 0;   // data frames that read D/C high
+    uint8_t last_cmd = 0xFF;  // the last command frame's D/C read
+    bool closed = false;
+    const auto note = [&](uint16_t k, bool dc) {
+        if (cmd != 0u && k + 1u < cmd) {
+            if (!dc) ++cmd_low;
+        } else if (cmd != 0u && k + 1u == cmd) {
+            last_cmd = dc ? 1u : 0u;
+        } else if (dc) {
+            ++data_high;
+        }
+    };
+    while (i < n && left != 0u) {
+        bool idle = true;
+        if (const auto v = C1::poll()) {
+            note(i, RdyPin::read());
+            in[i++] = static_cast<uint8_t>(*v);
+            idle = false;
+        }
+        if (w < n && C1::writable()) {
+            C1::write(out[w++]);
+            idle = false;
+        }
+        if (C1::ended()) {
+            while (i < n) {
+                note(i, RdyPin::read());
+                in[i++] = static_cast<uint8_t>(C1::read());
+            }
+            break;
+        }
+        if (idle) {
+            if (!C1::selected()) {
+                closed = true;
+                break;
+            }
+            --left;
+        }
+    }
+    wait_nss_high(20);
+    const uint32_t sr = C1::status();
+    for (uint16_t k = 0; k < i; ++k) {
+        const uint8_t want = (k >= cmd && tail_ones) ? uint8_t{0xFF} : spilink::pattern_value(a.pattern, a.seed_a, k);
+        if (in[k] != want) {
+            if (r.mism == 0) {
+                r.idx = static_cast<uint8_t>(k < 255u ? k : 255u);
+                r.got = in[k];
+                r.exp = want;
+            }
+            ++r.mism;
+        }
+        r.sum = static_cast<uint16_t>(r.sum + in[k]);
+    }
+    r.count = i;
+    r.aux0 = cmd_low;
+    r.aux1 = static_cast<uint8_t>(data_high > 255u ? 255u : data_high);
+    if (C1::selected()) r.aux2 |= 0x01;
+    if (closed) r.aux2 |= 0x02;
+    if ((sr & SpiFlag::overrun) != 0u) r.aux2 |= 0x04;
+    if ((sr & SpiFlag::underrun) != 0u) r.aux2 |= 0x08;
+    r.aux3 = last_cmd;
+    if (r.count < n) {
+        r.flags |= spilink::report_timed_out;
+    }
+    RdyPin::release();
+    go_dark();
+    return r;
+}
+
 // ---- the watcher ----------------------------------------------------------------------
 
 constexpr uint16_t watch_cap = 1200;
@@ -414,42 +530,49 @@ spilink::Report run_watch(const spilink::Params& a) {
     bool fell = false;
     bool done = false;
     uint32_t turns = 0;   // the loop's own period, its resolution: the turns over the time
-    while (!done) {
-        ++turns;
-        const uint32_t cur = PortA::in() & both;
-        const uint32_t t = CycleCounter::now();
-        if (cur != last) {
-            if (!fell) {
-                if ((cur & nss_bit) == 0u) {
-                    fell = true;
-                    watch_t[0] = t;
-                    watch_v[0] = static_cast<uint8_t>(cur);
-                    n = 1;
-                }
-            } else {
-                watch_t[n] = t;
-                watch_v[n] = static_cast<uint8_t>(cur);
-                ++n;
-                if ((cur & nss_bit) != 0u && (last & nss_bit) == 0u && n > 2u && (a.flags & 0x01u) == 0u) {
-                    // The select rose: the end, unless the caller asked to
-                    // count the pulses inside (flags bit 0) - then the end
-                    // is the deadline or the buffer.
-                    done = true;
-                }
-                if (n == watch_cap) {
-                    done = true;
-                }
-            }
-            last = cur;
-        }
-        if (t - start > budget) {
-            r.flags |= spilink::report_timed_out;
-            done = true;
-        }
-    }
+    // Masked for the watch, at most `ms`: an interrupt landing in the loop
+    // (the tick's) would delay one stamp by its entry, body and exit and
+    // shorten or lengthen one interval by that much, past the poll period
+    // the report states as the resolution.
     {
-        const uint32_t period = (CycleCounter::now() - start + turns - 1u) / turns;
-        r.got = static_cast<uint8_t>(period > 255u ? 255u : period);
+        InterruptGuard masked;
+        while (!done) {
+            ++turns;
+            const uint32_t cur = PortA::in() & both;
+            const uint32_t t = CycleCounter::now();
+            if (cur != last) {
+                if (!fell) {
+                    if ((cur & nss_bit) == 0u) {
+                        fell = true;
+                        watch_t[0] = t;
+                        watch_v[0] = static_cast<uint8_t>(cur);
+                        n = 1;
+                    }
+                } else {
+                    watch_t[n] = t;
+                    watch_v[n] = static_cast<uint8_t>(cur);
+                    ++n;
+                    if ((cur & nss_bit) != 0u && (last & nss_bit) == 0u && n > 2u && (a.flags & h5link::watch_count_pulses) == 0u) {
+                        // The select rose: the end, unless the caller asked to
+                        // count the pulses inside (flags bit 0) - then the end
+                        // is the deadline or the buffer.
+                        done = true;
+                    }
+                    if (n == watch_cap) {
+                        done = true;
+                    }
+                }
+                last = cur;
+            }
+            if (t - start > budget) {
+                r.flags |= spilink::report_timed_out;
+                done = true;
+            }
+        }
+        {
+            const uint32_t period = (CycleCounter::now() - start + turns - 1u) / turns;
+            r.got = static_cast<uint8_t>(period > 255u ? 255u : period);
+        }
     }
     // The figures, from the stamps.
     uint16_t edges = 0;
@@ -465,6 +588,7 @@ spilink::Report run_watch(const spilink::Params& a) {
     const uint16_t per_frame = static_cast<uint16_t>(2u * (a.aux8 != 0u ? a.aux8 : 8u));
     uint32_t halves[64] = {};
     uint8_t halves_n = 0;
+    uint32_t min_half = 0xFFFF'FFFFu;   // the shortest interval inside any frame
     for (uint16_t i = 1; i < n; ++i) {
         const uint8_t d = static_cast<uint8_t>(watch_v[i] ^ watch_v[i - 1]);
         if ((d & sck_bit) != 0u) {
@@ -476,8 +600,11 @@ spilink::Report run_watch(const spilink::Params& a) {
                 if (edges % per_frame == 0u) {
                     if (dt < min_gap) min_gap = dt;
                     if (dt > max_gap) max_gap = dt;
-                } else if (halves_n < 64u) {
-                    halves[halves_n++] = dt;
+                } else {
+                    if (dt < min_half) min_half = dt;
+                    if (halves_n < 64u) {
+                        halves[halves_n++] = dt;
+                    }
                 }
                 last_width = dt;
             }
@@ -515,7 +642,11 @@ spilink::Report run_watch(const spilink::Params& a) {
     r.aux0 = static_cast<uint8_t>(max_gap > 0xFFFFu ? 0xFFu : max_gap);
     r.aux1 = static_cast<uint8_t>(max_gap > 0xFFFFu ? 0xFFu : (max_gap >> 8));
     r.idx = static_cast<uint8_t>(nss_rises > 255u ? 255u : nss_rises);
-    r.aux2 = static_cast<uint8_t>(last_width / 4u > 255u ? 255u : last_width / 4u);
+    // aux2: the last SCK pulse, or with flags bit 1 the shortest pulse inside
+    // any frame (a truncation anywhere in the window, a phase boundary too).
+    const uint32_t width = (a.flags & h5link::watch_shortest) != 0u ? (min_half == 0xFFFF'FFFFu ? 0u : min_half)
+                                                                    : last_width;
+    r.aux2 = static_cast<uint8_t>(width / 4u > 255u ? 255u : width / 4u);
     r.aux3 = static_cast<uint8_t>(median / 4u > 255u ? 255u : median / 4u);
     // exp: from the select's first fall to its last fall before the clock, in
     // 64-cycle units (0 without a glitch): where an extra fall came from.
@@ -575,6 +706,8 @@ void handle(const spilink::Frame& f) {
         r = run_exchange(a);
     } else if (op == h5link::watch) {
         r = run_watch(a);
+    } else if (op == h5link::framed) {
+        r = run_framed(a);
     } else {
         r.flags |= spilink::report_cfg_failed;   // the header: not asked of this peer
     }

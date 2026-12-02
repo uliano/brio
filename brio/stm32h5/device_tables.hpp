@@ -2149,7 +2149,9 @@ constexpr uintptr_t spi_base(uint8_t n) {
     }
 }
 
-/// The instance's NVIC line; NonMaskableInt_IRQn for an absent one.
+/// The instance's NVIC line; NonMaskableInt_IRQn for an absent one, a
+/// value no driver reaches: Spi<n> refuses an absent instance at compile
+/// time.
 constexpr IRQn_Type spi_irq(uint8_t n) {
     switch (n) {
 #if defined(SPI1_BASE)
@@ -2225,7 +2227,9 @@ constexpr uint8_t gpdma_spi_tx_request(uint8_t n) {
 
 /// Whether the master's input sampling delay (SPI_CFG1.DRDS) exists: table
 /// 645's note takes it from the H523/533 and the H562/563/573, and the
-/// header of record declares the bit only where it is.
+/// header of record declares the bit only where it is - on the H543 and the
+/// H553 among the parts this stratum's SPI knows (and on the H5Ex/H5Fx,
+/// whose SPI is refused by name).
 #if defined(SPI_CFG1_DRDS)
 inline constexpr bool spi_has_sampling_delay = true;
 #else
