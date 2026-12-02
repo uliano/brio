@@ -267,7 +267,8 @@ whose manuals were not read, only the reset state - the HSI at 32 MHz -
 compiles, and any other `Clock` is refused by name, proven by
 `neg/clock_ladder_unknown.cpp`; the GPDMA's channel classes and request
 map are RM0481's too, so a GPDMA channel is refused there the same way
-(`neg/dma_manual_unread.cpp`). The bench proves the STM32H562 in two
+(`neg/dma_manual_unread.cpp`), and so are the ADCs and the DAC
+(`neg/adc_manual_unread.cpp`, `neg/dac_manual_unread.cpp`). The bench proves the STM32H562 in two
 packages; for the other eleven headers the sweep is the only check
 there is.
 
@@ -296,8 +297,7 @@ NV stack's review), I3C, UCPD, CORDIC and FMAC, the temperature sensor
 (RM0481 ch. 22, the same manual, the same stratum).
 
 Not written yet: SPI and I2C (not the STM32G0's: the
-H5's I2C_CR1 adds ADDRACLR, STOPFACLR and FMP), the ADC, the DAC,
-VREFBUF and the USB device.
+H5's I2C_CR1 adds ADDRACLR, STOPFACLR and FMP) and the USB device.
 
 ## The documents
 
@@ -313,7 +313,10 @@ document.
 | [clock.md](clock.md) | RCC, the regulator's scale, the flash latency and the instruction cache: every bus at the core's rate, `init()` from any state; VOS3 to 100 MHz and VOS0 above, the change run from SRAM with interrupts masked for 35 to 36 us (ES0565 2.2.18); the reset state measured at 32 MHz; every root counted against the LSE crystal (the crystal roots +60..+66 ppm, the HSI within 0.3 %); the cache, behind the MPU region it needs, runs a flash loop 1.6 times faster than the prefetch alone |
 | [port.md](port.md) | GPIO: the STM32G0's block (BSRR/BRR), the port clocks on AHB2 off at reset, analog the reset state but for the debug pads; the package a build axis, a pad the LQFP64 or the LQFP100 does not bond refused at compile time; the compensation cell declined with its reason, the dead-battery pull-downs on PB13/PB14 released by one verb |
 | [usart.md](usart.md) | USART, UART, LPUART: ST's block, the STM32G0's register for register, its engine in the `st_usart/` IP stratum and this family's facts in `Stm32h5Usart` (twelve instances and LPUART1, a basic UART lacking only the synchronous and smartcard modes, eight-deep FIFOs everywhere, six kernel clocks per instance, the HSI's rate the clock type's, PLL2/PLL3 refused); the console measured at 115200: one interrupt per eight bytes, 20 cycles a byte in the interrupt; the GPDMA engines offered in both slots, no wake from Stop |
-| [dma.md](dma.md) | GPDMA: sixteen channels, an 8- or 32-byte FIFO each, any request on any channel; a transmit block four stores, the receive ring a one-word linked list with no CPU between laps, the copy in half-FIFO bursts on ports the addresses choose; measured: USART3 at 10 Mbaud under thirteen copies, every byte; copies at 1.99 bytes a cycle within one SRAM, 2.89 between two; behind a closed gate a USART holds a transmit request no channel has served and loses a served one until UE is cleared and set again, as `init()` does |
+| [dma.md](dma.md) | GPDMA: sixteen channels, an 8- or 32-byte FIFO each, any request on any channel; a transmit block four stores, the receive ring a one-word linked list with no CPU between laps and the player (a DAC's waveform) the same item turned round, the copy in half-FIFO bursts on ports the addresses choose; measured: USART3 at 10 Mbaud under thirteen copies, every byte; copies at 1.99 bytes a cycle within one SRAM, 2.89 between two; behind a closed gate a USART holds a transmit request no channel has served and loses a served one until UE is cleared and set again, as `init()` does |
+| [adc.md](adc.md) | The ADCs: two converters (three on the H543/H553) and their common block, the regular and injected groups, the oversampler, the offsets, three watchdogs, differential inputs, the dual mode, the internal sources with the factory's words, the clock's two roads; DS14258's pad map read for the H562/H563; a stream into a GPDMA ring at two interrupts a lap; measured with no wire, the DAC read back through PA4/PA5 within 4 LSB, every sample of a 500 ksps stream in order under fourteen copy engines, the calibration 125..133 ADC cycles where the data sheet says 1335 |
+| [dac.md](dac.md) | The DAC: two channels on PA4 and PA5 and no on-chip route on this part, the triggers, the waves, sample and hold, the user trimming, HFSEL from the clock, the double-data mode; a waveform played for ever by the GPDMA's loop engine at one interrupt a lap; ES0565 2.2.31 enforced (the kernel clock HCLK or SYSCLK) |
+| [vref.md](vref.md) | VREF+ and VREFBUF: `Ref` and `ref_mv()`; every buffer mode refused at compile time on a board that ties VREF+ to VDDA (both bench boards) and on the LQFP64; the factory trims 29/28/27 on the LQFP100, all 63 on the LQFP64 |
 | [reset.md](reset.md) | The reset flags (a history, PINRSTF beside every source), the IWDG with its window, early interrupt and running flag, the WWDG through the `st_wwdg/` IP stratum, the fault switches and the breadcrumb across a reset; measured with eight real resets: on a stopped IWDG only PR and RLR cross, the early interrupt is acknowledged by a keyless store that does not refresh, the WWDG's write restarts its prescaler, a panic's reset comes from the HardFault handler |
 | [exti.md](exti.md) | EXTI: sixteen GPIO lines with a vector each, the peripheral lines of table 157 read off each header, rising and falling pending apart, a pending bit only for an unmasked line, the event mask that ends a `WFE`, on configurable lines only; measured: 27 cycles from the store that raises a pad to the handler's first timed instruction, IMR2 out of reset 0x03DBBFFF where the manual prints 0x07DBBFFF |
 | [tim.md](tim.md) | The fourteen timers of ch. 43..47 in five kinds, the reserve keyed by chapter and refused where the manual was not read; dithering, the encoder's index, the asymmetric dead time, TISEL and the five-bit triggers; measured with no wire: the LSE through TISEL twice (+63..+69 ppm), dithering's sixteenths exact over 1600 periods, dead times of 500 and 1504 cycles exact, the index acting on encoder transitions only, a timer reading another timer's pad but never a GPIO output |

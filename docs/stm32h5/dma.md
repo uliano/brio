@@ -8,8 +8,10 @@ STM32H5 has two GPDMA controllers of eight channels each, and
 controller (its clock gate, its reset, its interrupt summary);
 `DmaChannel<n, ch>`, one channel's registers, its class, its stop, and a
 raw block for a program that drives a channel by hand; `DmaTxEngine` and
-`DmaRxEngine`, the engines a transport takes as template parameters; and
-`DmaCopyEngine`, copy and fill from memory to memory. Three terms of
+`DmaRxEngine`, the engines a transport takes as template parameters, and
+`DmaLoopEngine`, the player that pours one table into a peripheral for
+ever (a DAC's waveform); and `DmaCopyEngine`, copy and fill from memory
+to memory. Three terms of
 brio's own carry the page. A TRANSPORT is the driver that carries a
 peripheral's data stream for a program - here the serial port, `Uart`,
 which has two optional engine parameters. An ENGINE is the driver layer
@@ -164,6 +166,7 @@ across Stop does is not measured ("Not covered yet").
 | The channel classes of table 140 | stated per channel (`DmaChannel::fifo_bytes`, `two_d`) | the copy engine sizes its burst from them; which channel a transport takes is the program's choice, guided by "Which channel for what" below |
 | Configuration once, a block as few stores as the chapter allows | used | `arm()` writes everything a block does not change; a transmit block is CxFCR, the memory address, CxBR1 and CxCR with EN - four stores and no load of the channel ("The engines against the chapter", which gives the receive and copy blocks' counts) |
 | A receive ring by a recursive linked-list item | used | no CPU between laps; the item is one word |
+| A player by the same item turned round | used | `DmaLoopEngine`: the item restores CxSAR at every lap, so a table repeats with no CPU between laps; the DAC's waveform ([dac.md](dac.md)) |
 | The FIFO and bursts on the memory side of a transport | declined | a burst of words packed from bytes (PAM) holds received bytes in the FIFO until a word is whole, so the tail of a burst would not land; a word read unpacked into bytes on the transmit side needs a run that starts on a word (16.8.14) and is a whole number of words (16.8.12), which a ring's runs are not; single beats of the element width at both ends |
 | Bursts of half the FIFO on a copy | used | the largest burst the channel issues whole (16.4.10); measured against single beats and longer bursts in "Bench findings" |
 | Two master ports | used | a transport's peripheral on port 0 and its memory on port 1; a copy's ports chosen per block by the addresses: split between two slaves, one port within one SRAM (measured) |
@@ -220,6 +223,15 @@ channel's vector calls `service()` and acts on what it hands back -
 `complete()` on `flag_complete`, `abandon()` on `flag_error`. Until
 `complete()` runs, a transmit engine stays busy and refuses every start
 ("A transmit engine by hand" below).
+
+`DmaLoopEngine<n, ch, Elem>`, util/block_stream.hpp's `BlockPlayer`:
+`arm(data, request, priority, irq)` (the binding: the peripheral's
+register, its request with DREQ, `low_weight_high` by default),
+`start(table)` (the table's block, the one-word item holding its first
+address, CxLLR.USA, LAP and EN - nine stores and no load, once a
+waveform), `service()`, `complete()` (a lap counted, nothing re-armed),
+`laps()`, `length()`, `remaining()`, `running()`, `abandon()`,
+`faults()`, `stop()`. The table is lent to the channel until `stop()`.
 
 `DmaCopyEngine<n, ch>`: `arm(priority)`, `copy(dst, src, count)`,
 `fill(dst, cell, count)`, `busy()`, `abandon()`, `faults()`,
@@ -412,9 +424,12 @@ The receive request is not covered ("Not covered yet").
 A transport takes the channel the program names, any of the sixteen; the
 classes say which to give it. Measured here: a USART's two engines on
 channels 0 and 1 (letter `f`), the transmit engine on channel 7 (letter
-`g`), and a copy's rate on an 8-byte and a 32-byte channel (letter `e`).
-The rest is what the next chapters are expected to take, from table 140
-and the peripheral's own rate, each to be measured by its chapter.
+`g`), and a copy's rate on an 8-byte and a 32-byte channel (letter `e`);
+and in the analog suite, the ADC's ring on GPDMA1's channel 1 and the
+DAC's player on its channel 0 at 500 ksps, whole under fourteen copies
+(`test_stm32h5_analog`'s letters `i` and `j`, [adc.md](adc.md)). The
+rest is what the next chapters are expected to take, from table 140 and
+the peripheral's own rate, each to be measured by its chapter.
 
 - **A USART's transmit and receive**: channels 0 to 3. Single beats at
   both ends; the 8-byte FIFO holds more than one character's worth, and
@@ -432,9 +447,13 @@ and the peripheral's own rate, each to be measured by its chapter.
   clocks a byte), single beats.
 - **A timer's burst** (TIMx_DMAR, the timer chapter): channels 0 to 3, a
   few registers a request.
-- **The ADC's stream** (the analog chapter): channels 4 to 7 when a burst
-  of conversions is collected at a time, 0 to 3 at a sample a request.
-- **The DAC's stream**: channels 0 to 3, one sample a trigger.
+- **The ADC's stream**: channels 0 to 3 at a sample a request - the
+  converter raises one request a conversion and the ring takes half-word
+  beats, so an 8-byte FIFO holds four samples, more than a request needs;
+  channels 4 to 7 when a burst of conversions is collected at a time.
+  Measured on channel 1.
+- **The DAC's stream**: channels 0 to 3, one word a request (one sample,
+  or two in the double-data mode). Measured on channel 0.
 - **The display's rectangles**: channels 6 and 7, the 2D addressing.
 
 ## How to use it
@@ -559,6 +578,15 @@ console, `z` running them all), `z` ten times on each board, 42 verdicts
 each time, every one green, and letter `j` ten more times on each; the
 figures are those runs', the same on both boards unless a range is given.
 
+- **The player and a converter's ring** (`test_stm32h5_analog`, letters
+  `i` and `j`, `z` ten times and `j` ten more on each board). The loop
+  engine played a 26-word table into the DAC at 500 ksps and an ADC's ring
+  of 512 half-words took the converter's data at the same pace, every one
+  of 16384 samples in order: the player's vector once a lap (24 cycles an
+  entry with the suite's tally), the ring's twice a lap (23); under
+  fourteen copy engines at `low_weight_low` the same on all 40 runs, the
+  entries 36 and 31 cycles. Ranked at `low_weight_low` below the copies at
+  `high`, neither got a beat in 26 ms.
 - **The reset values and a channel's reset** (letter `a`). The two gates
   read closed out of reset (RCC_AHB1ENR's GPDMA1EN and GPDMA2EN); after
   the RCC's pulse every channel reads 16.8's reset values. CxCR.RESET on a
@@ -683,9 +711,9 @@ Driver gaps:
   it arrives; born with a user that converts on the way.
 - **Block requests and peripheral flow control** (tables 143 to 145): born
   with the LPTIM and I3C drivers that raise them.
-- **The SPI, I2C, timer, ADC and DAC engines**: each its chapter's; the
-  one-shot receive start that stores only what the last block changed
-  comes with them.
+- **The SPI, I2C and timer engines**: each its chapter's; the one-shot
+  receive start that stores only what the last block changed comes with
+  them.
 - **A copy's completion interrupt**: the copy engine polls; born with the
   first program that must learn of a copy's end without asking.
 - **A copy longer than 65535 bytes**: one block is BNDT's sixteen bits;

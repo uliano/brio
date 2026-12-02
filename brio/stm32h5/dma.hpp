@@ -44,6 +44,10 @@
  *                         lap after lap through a one-word linked list,
  *                         its producer index the channel's own
  *                         destination address;
+ *   DmaLoopEngine         the player: one table poured into a peripheral
+ *                         for ever (a DAC's waveform), the receive ring's
+ *                         one-word item turned round to restore the
+ *                         source address at every lap;
  *   DmaCopyEngine         the task memory wants: copy and fill, memory to
  *                         memory on a software request, in bursts of half
  *                         the channel's FIFO.
@@ -1039,6 +1043,193 @@ private:
     static inline State st_{};
     /// The ring's linked-list item: one word, the ring's first address,
     /// which the channel reads into CxDAR at the end of every lap.
+    alignas(4) static inline uint32_t lli_ = 0;
+};
+
+// ---- the player ------------------------------------------------------------------
+
+/**
+ * DmaLoopEngine<n, ch, Elem> - "play one table into a peripheral, for
+ * ever": util/block_stream.hpp's BlockPlayer on this controller, the
+ * shape a DAC waveform wants.
+ *
+ * THE RECEIVE RING TURNED ROUND. The channel's block is the whole table;
+ * a linked-list item of ONE WORD - the table's first address - restores
+ * CxSAR at the end of every block (16.4.13: CxLLR.USA set, every other
+ * update bit clear, LA its own offset, so "the last LLI is recursive" and
+ * the channel "may never be completed", 16.4.7), and BNDT is "internally
+ * restored with the programmed value" (16.8.12). So the table repeats with
+ * no CPU in the path: no re-arm from an interrupt, no window at a lap
+ * boundary in which the peripheral goes unserved. The item lives in the
+ * engine (`lli_`), read over port 1 (CxCR.LAP), the memory's.
+ *
+ * THE COMPLETION ONLY COUNTS. The transfer-complete flag rises at the end
+ * of every block (CxTR2.TCEM = 00), so complete(), called from the
+ * channel's handler, counts a lap; an interrupt late or masked delays the
+ * COUNT, never the stream. A transfer error stops the channel in hardware
+ * (16.4.17): running() then reads false, abandon() counts the fault and
+ * resets the channel.
+ *
+ * TWO MOMENTS. arm() is the binding (the gate, the channel reset, the
+ * request with DREQ - the peripheral is the destination -, the
+ * peripheral's register in CxDAR, CxCR's level and enables kept); start()
+ * writes the table's block and enables: CxTR1 (the table's beat, the
+ * memory increment, memory on port 1 and the peripheral on port 0),
+ * CxBR1, CxSAR, CxDAR, CxLBAR, CxLLR, CxFCR, CxCR twice (16.8.9: LAP and
+ * the enables written while EN is clear, then EN) - nine stores and no
+ * load, once a waveform.
+ *
+ * THE BEAT IS THE TABLE'S ELEMENT at both ends: equal widths (packing is
+ * not offered, as on the transport engines); a DAC wants words (its
+ * registers "have to be accessed by words", RM0481 30.7), so its tables
+ * are uint32_t - one sample a word, or two in the DAC's double-data mode.
+ *
+ * THE TABLE IS LENT for as long as the channel plays it: the caller keeps
+ * it in scope and unchanged (a change lands at the next pass, a tear
+ * included) until stop().
+ */
+template <uint8_t n, uint8_t ch, typename Elem = uint32_t>
+class DmaLoopEngine {
+    using Channel = DmaChannel<n, ch>;
+
+public:
+    static_assert(sizeof(Elem) == 1 || sizeof(Elem) == 2 || sizeof(Elem) == 4,
+                  "brio DmaLoopEngine: the element type is the widest beat - 1, 2 or 4 bytes");
+
+    DmaLoopEngine() = delete;
+
+    static constexpr bool present = true;
+    static constexpr uint8_t controller = n;
+    static constexpr uint8_t channel = ch;
+    static constexpr DmaWidth width = dma_width_of<Elem>();
+    using element = Elem;
+
+    static constexpr uint8_t flag_complete = DmaFlag::byte(DmaFlag::complete);
+    static constexpr uint8_t flag_half = DmaFlag::byte(DmaFlag::half);
+    static constexpr uint8_t flag_error = DmaFlag::byte(DmaFlag::error);
+
+    /// The channel's ISR BODY (the transmit engine's): the armed flags,
+    /// cleared and handed back - one load of CxSR, one store into CxFCR.
+    [[gnu::always_inline]] static uint8_t service() {
+        DMA_Channel_TypeDef& r = Channel::regs();
+        const uint32_t pending = r.CSR & st_.armed;
+        if (pending != 0u) {
+            r.CFCR = pending;
+        }
+        return DmaFlag::byte(pending);
+    }
+
+    /// The binding: `data` the register every beat is written to, `request`
+    /// its number in table 142. Opens the controller's gate, resets the
+    /// channel (DmaChannel::reset()'s wait), keeps everything a table does
+    /// not change, and enables or disables the channel's NVIC line by
+    /// `irq`. A setup verb. `low_weight_high` by default: a paced output
+    /// that waits for its beat (DmaPriority's rule) - a DAC whose request
+    /// goes unserved until the next trigger reports an underrun, so a
+    /// program that loads the controllers heavily ranks it `high`.
+    static void arm(volatile void* data, uint8_t request, DmaPriority priority = DmaPriority::low_weight_high,
+                    DmaIrq irq = DmaIrq::complete_and_error) {
+        Dma<n>::init();
+        st_.data = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(data));
+        st_.tr2 = DMA_CTR2_DREQ | (static_cast<uint32_t>(request) << DMA_CTR2_REQSEL_Pos);
+        st_.cr = dma_detail::prio_bits(priority) | dma_detail::irq_enables(irq);
+        st_.armed = dma_detail::irq_enables(irq);
+        st_.length = 0;
+        (void)Channel::reset();
+        if (irq == DmaIrq::none) {
+            Nvic::disable(Channel::irq());
+        } else {
+            Nvic::enable(Channel::irq());
+        }
+    }
+
+    /// Play `table` for ever, from its first element, the lap count at
+    /// zero. False, nothing started, for an empty table, one longer than
+    /// 65535 bytes or not aligned on its beat, or a channel that does not
+    /// stop (DmaChannel::reset()).
+    template <typename T>
+    static bool start(std::span<const T> table) {
+        static_assert(sizeof(T) <= sizeof(Elem), "brio DmaLoopEngine: a beat wider than the engine's element");
+        if (!dma_detail::run_ok(table.data(), table.size()) || !Channel::reset()) {
+            return false;
+        }
+        constexpr DmaWidth w = dma_width_of<T>();
+        const uint32_t first = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(table.data()));
+        lli_ = first;
+        const uint32_t item = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&lli_));
+        DMA_Channel_TypeDef& r = Channel::regs();
+        st_.laps = 0;
+        st_.length = static_cast<uint16_t>(table.size());
+        r.CTR1 = dma_detail::tr1_word(w, true, 1u, 1u, w, false, 1u, 0u);
+        r.CTR2 = st_.tr2;
+        r.CBR1 = static_cast<uint32_t>(table.size() * sizeof(T));
+        r.CSAR = first;
+        r.CDAR = st_.data;
+        r.CLBAR = item & DMA_CLBAR_LBA_Msk;
+        r.CLLR = DMA_CLLR_USA | (item & DMA_CLLR_LA_Msk);
+        r.CFCR = DmaFlag::all;
+        const uint32_t cr = st_.cr | DMA_CCR_LAP;
+        r.CCR = cr;
+        r.CCR = cr | DMA_CCR_EN;
+        return true;
+    }
+    template <typename T, size_t N>
+    static bool start(const T (&table)[N]) {
+        return start(std::span<const T>(table, N));
+    }
+
+    /// The completion's verb, from the channel's handler when service()
+    /// reports it: a LAP, counted; nothing is re-armed. Returns the
+    /// elements a lap holds.
+    static uint16_t complete() {
+        st_.laps = st_.laps + 1u;
+        return st_.length;
+    }
+
+    /// Laps counted since start(): written by the handler, read anywhere.
+    static uint32_t laps() { return st_.laps; }
+    /// The table's length in elements, 0 before the first start().
+    static uint16_t length() { return st_.length; }
+    /// The elements of the current lap still to be read from the table:
+    /// BNDT over the beat - it counts what has left memory for the FIFO,
+    /// so it runs one beat or a FIFO's worth ahead of the peripheral.
+    static uint16_t remaining() {
+        return static_cast<uint16_t>(Channel::remaining_bytes() >> static_cast<uint8_t>(width));
+    }
+    /// True while the channel plays: false after a transfer error, a
+    /// stop(), or before the first start(). One load of CxCR.
+    static bool running() { return Channel::enabled(); }
+
+    /// A channel the silicon stopped on an error, counted and reset (its
+    /// binding standing for the next start()). Cold and out of line.
+    [[gnu::noinline, gnu::cold]] static bool abandon() {
+        st_.faults = st_.faults + 1u;
+        (void)Channel::reset();
+        return true;
+    }
+
+    static uint32_t faults() { return st_.faults; }
+    static void clear_faults() { st_.faults = 0; }
+
+    /// Stop playing and leave the channel reset, counted as nothing - after
+    /// the peripheral's requests are stopped (its DMA enable cleared), so
+    /// no request is left standing behind the reset.
+    static void stop() { (void)Channel::reset(); }
+
+private:
+    /// One object, for the transmit engine's reason.
+    struct State {
+        uint32_t cr;               ///< CxCR's binding word, EN clear
+        uint32_t tr2;              ///< CxTR2: the request, DREQ
+        uint32_t data;             ///< CxDAR
+        uint32_t armed;            ///< the flags service() reports
+        volatile uint32_t faults;  ///< abandon() runs in handlers too
+        volatile uint32_t laps;    ///< written by the handler
+        uint16_t length;
+    };
+    static inline State st_{};
+    /// The recursive item: the table's first address, read into CxSAR at
+    /// the end of every lap.
     alignas(4) static inline uint32_t lli_ = 0;
 };
 

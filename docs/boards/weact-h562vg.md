@@ -41,6 +41,12 @@ checked over the debug port before it is trusted to be the same (an
   input, the chip's own LDO for the core (no SMPS on the STM32H562), two
   2.2 uF on VCAP. On the bench the probe's 3.3 V supplies the board and
   the USB-C stays unplugged.
+- **VREF+**: fed from VDDA through 47 Ohm (the board's V+ pin, P1-6, is
+  VREF+), so the converters' reference is the 3.3 V analog supply and
+  VREFBUF must stay off: its buffer, or its pull-down, would fight the
+  supply through the resistor. The board file states it,
+  `board::vref_plus = VrefPlus::tied_to_vdda`, and every buffer mode is
+  refused at compile time on that word ([../stm32h5/vref.md](../stm32h5/vref.md)).
 - **Debug and console**: a 2x4 2.54 mm header, P5 on the V1.0 schematic:
   pin 8 3.3 V, 7 NRST, 6 SWDIO (PA13), 5 PA9 (USART1's TX), 4 SWCLK
   (PA14), 3 PA10 (USART1's RX), 2 and 1 ground. It takes a WeAct

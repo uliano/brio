@@ -21,6 +21,7 @@
 #include "stm32h5/clock.hpp"
 #include "stm32h5/device_tables.hpp"
 #include "stm32h5/pin.hpp"
+#include "stm32h5/vref.hpp"
 
 #include <string_view>
 
@@ -75,6 +76,12 @@ inline constexpr brio::PinPull key_pull = brio::PinPull::down;
 inline constexpr uint8_t console_usart = 1;
 inline constexpr brio::PinSel console_tx{'A', 9, brio::PinFunction::af7};
 inline constexpr brio::PinSel console_rx{'A', 10, brio::PinFunction::af7};
+
+/// VREF+: the LQFP64 bonds it to VDDA inside the package (DS14258's
+/// VDDA/VREF+, pin 13), so the converters' reference is the board's 3.3 V
+/// analog supply and VREFBUF must stay off (stm32h5/vref.hpp refuses every
+/// buffer mode on this package, and on this word).
+inline constexpr brio::VrefPlus vref_plus = brio::VrefPlus::tied_to_vdda;
 
 /// The BOOT0 key, with a 10 kOhm pull-down: the system boots from the user
 /// flash unless the key is held at reset. Not a GPIO.

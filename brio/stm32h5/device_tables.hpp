@@ -1790,4 +1790,268 @@ constexpr uint8_t gpdma_lpuart_tx_request(uint8_t n) {
     return gpdma_known && lpuart_present(n) ? 46u : 0xFFu;
 }
 
+// ---- the ADCs, the DAC and VREFBUF (RM0481 ch. 28, 30, 31) -------------------------------
+
+/// Whether this stratum knows the part's analog chapters: RM0481's ADC
+/// (table 279's implementation, table 282's interconnection), DAC and
+/// VREFBUF, on every class that manual covers. The H503 (RM0492) and the
+/// H5Ex/H5Fx declare an ADC1 and a DAC1 too, in a manual this stratum has
+/// not read: stm32h5/adc.hpp and stm32h5/dac.hpp refuse them by name.
+inline constexpr bool analog_known = rm0481_class;
+
+/// Whether the header declares ADCn (1, 2 or 3): ADC1 and ADC2 on every
+/// RM0481 class, ADC3 on the H543/553 alone (table 279).
+constexpr bool adc_present(uint8_t n) {
+    switch (n) {
+#if defined(ADC1_BASE)
+        case 1: return true;
+#endif
+#if defined(ADC2_BASE)
+        case 2: return true;
+#endif
+#if defined(ADC3_BASE)
+        case 3: return true;
+#endif
+        default: return false;
+    }
+}
+
+/// ADCn's register block at the alias the image links at; 0 when absent.
+constexpr uintptr_t adc_base(uint8_t n) {
+    switch (n) {
+#if defined(ADC1_BASE)
+        case 1: return ADC1_BASE;
+#endif
+#if defined(ADC2_BASE)
+        case 2: return ADC2_BASE;
+#endif
+#if defined(ADC3_BASE)
+        case 3: return ADC3_BASE;
+#endif
+        default: return 0u;
+    }
+}
+
+/// The common block ADCn shares (28.7): ADC1 and ADC2 one, ADC3 its own
+/// (table 279: ADC3 "is controlled independently").
+constexpr uintptr_t adc_common_base(uint8_t n) {
+    switch (n) {
+#if defined(ADC12_COMMON_BASE)
+        case 1:
+        case 2: return ADC12_COMMON_BASE;
+#endif
+#if defined(ADC3_COMMON_BASE)
+        case 3: return ADC3_COMMON_BASE;
+#endif
+        default: return 0u;
+    }
+}
+
+/// ADCn's gate and reset bit in RCC_AHB2ENR / RCC_AHB2RSTR (11.8.20,
+/// 11.8.27): ADCEN and ADCRST cover ADC1 and ADC2 together ("ADC1 and 2
+/// peripherals clock enable"), ADC3EN and ADC3RST the H543/553's third.
+constexpr uint32_t adc_clock_mask(uint8_t n) {
+    switch (n) {
+#if defined(RCC_AHB2ENR_ADCEN)
+        case 1:
+        case 2: return RCC_AHB2ENR_ADCEN;
+#endif
+#if defined(RCC_AHB2ENR_ADC3EN)
+        case 3: return RCC_AHB2ENR_ADC3EN;
+#endif
+        default: return 0u;
+    }
+}
+constexpr uint32_t adc_reset_mask(uint8_t n) {
+    switch (n) {
+#if defined(RCC_AHB2RSTR_ADCRST)
+        case 1:
+        case 2: return RCC_AHB2RSTR_ADCRST;
+#endif
+#if defined(RCC_AHB2RSTR_ADC3RST)
+        case 3: return RCC_AHB2RSTR_ADC3RST;
+#endif
+        default: return 0u;
+    }
+}
+
+/// ADCn's vector: one a converter (ADC1_IRQn, ADC2_IRQn, ADC3_IRQn).
+constexpr IRQn_Type adc_irq(uint8_t n) {
+    switch (n) {
+#if defined(ADC2_BASE)
+        case 2: return ADC2_IRQn;
+#endif
+#if defined(ADC3_BASE)
+        case 3: return ADC3_IRQn;
+#endif
+        default: return ADC1_IRQn;
+    }
+}
+
+/// Table 142: ADCn's request, GPDMA_CxTR2.REQSEL - adc1_dma 0, adc2_dma 1,
+/// adc3_dma 142. 0xFF where the converter is absent or the manual unread.
+constexpr uint8_t gpdma_adc_request(uint8_t n) {
+    if (!gpdma_known || !adc_present(n)) {
+        return 0xFFu;
+    }
+    return n == 1u ? 0u : (n == 2u ? 1u : 142u);
+}
+
+/// Whether ADCn may run in a dual mode with its partner: ADC1 (master)
+/// and ADC2 (slave), never ADC3 (table 279).
+constexpr bool adc_in_pair(uint8_t n) { return (n == 1u || n == 2u) && adc_present(2); }
+
+/// Whether the triggers PLAY drives exist on this part: the regular
+/// trigger 20 (play_out7) and the injected trigger 20 (play_out9) of the
+/// ADC, and the DAC's 14 and 15 (play_out11, play_out12) - "only available
+/// on STM32H543/553" (table 282's and table 306's notes). The header
+/// declares PLAY1 where the block exists.
+#if defined(PLAY1_BASE)
+inline constexpr bool play_triggers = true;
+#else
+inline constexpr bool play_triggers = false;
+#endif
+
+/// Whether this stratum has read the pad map of the converters' inputs:
+/// DS14258's pinout table (the STM32H562 and H563), its "additional
+/// functions" column. Elsewhere a program states the channel itself.
+#if defined(STM32H562xx) || defined(STM32H563xx)
+inline constexpr bool adc_pad_map_read = true;
+#else
+inline constexpr bool adc_pad_map_read = false;
+#endif
+
+/// One pad of DS14258's map: the channel its positive input is (INPx),
+/// which converters reach it (bit 0 ADC1, bit 1 ADC2), and the channel
+/// whose negative input it is (INNx), 0xFF for none.
+struct AdcPad {
+    char port;
+    uint8_t pin;
+    uint8_t channel;
+    uint8_t converters;
+    uint8_t negative_of;
+};
+
+/// DS14258's pinout, the pads with an ADC function - the same on the
+/// LQFP64 and the LQFP100, a pad either bonded or not (pad_bonded()):
+/// channels 0..5 are the fast ones (VIN[0:5], table 95), the rest slow;
+/// channel 2 and 6 are on port F, a different pad for each converter, and
+/// on neither of the two packages read. PA4 and PA5 are also DAC1_OUT1
+/// and DAC1_OUT2.
+inline constexpr AdcPad adc_pads[] = {
+    {'A', 0, 0, 3, 1},   {'A', 1, 1, 3, 0xFF},  {'A', 2, 14, 3, 0xFF}, {'A', 3, 15, 3, 0xFF},
+    {'A', 4, 18, 3, 0xFF}, {'A', 5, 19, 3, 18},  {'A', 6, 3, 3, 0xFF},  {'A', 7, 7, 3, 3},
+    {'B', 0, 9, 3, 5},   {'B', 1, 5, 3, 0xFF},  {'C', 0, 10, 3, 0xFF}, {'C', 1, 11, 3, 10},
+    {'C', 2, 12, 3, 11}, {'C', 3, 13, 3, 12},   {'C', 4, 4, 3, 0xFF},  {'C', 5, 8, 3, 4},
+    {'F', 11, 2, 1, 0xFF}, {'F', 12, 6, 1, 2},  {'F', 13, 2, 2, 0xFF}, {'F', 14, 6, 2, 2},
+};
+
+/// The entry for pad P<port><pin> on converter n, or null: a pad with no
+/// ADC function, a converter that does not reach it, or a part whose map
+/// was not read.
+constexpr const AdcPad* adc_pad(uint8_t n, char port, uint8_t pin) {
+    if (!adc_pad_map_read || n < 1u || n > 2u) {
+        return nullptr;
+    }
+    for (const AdcPad& p : adc_pads) {
+        if (p.port == port && p.pin == pin && (p.converters & (1u << (n - 1u))) != 0u) {
+            return &p;
+        }
+    }
+    return nullptr;
+}
+
+/// The channel pad P<port><pin> is on converter n (its INPx), 0xFF for none.
+constexpr uint8_t adc_pad_channel(uint8_t n, char port, uint8_t pin) {
+    const AdcPad* p = adc_pad(n, port, pin);
+    return p == nullptr ? 0xFFu : p->channel;
+}
+
+/// The channel whose NEGATIVE input pad P<port><pin> is on converter n (its
+/// INNx), 0xFF for none. Its own channel (INPx) is then unusable while
+/// that channel is differential (28.4.7's caution).
+constexpr uint8_t adc_pad_negative_of(uint8_t n, char port, uint8_t pin) {
+    const AdcPad* p = adc_pad(n, port, pin);
+    return p == nullptr ? 0xFFu : p->negative_of;
+}
+
+/// Whether channel `ch` may be differential: DIFSEL bit 0 is read-only
+/// (28.6.21), so channel 0 never is; the internal channels never are
+/// (28.4.7); and a channel with no INNx has no negative input. On a part
+/// whose map was not read every channel 1..15, 18 and 19 is allowed.
+constexpr bool adc_channel_differential(uint8_t n, uint8_t ch) {
+    if (ch == 0u || ch == 16u || ch == 17u || ch > 19u) {
+        return false;
+    }
+    if (!adc_pad_map_read || n > 2u) {
+        return true;
+    }
+    for (const AdcPad& p : adc_pads) {
+        if (p.negative_of == ch && (p.converters & (1u << (n - 1u))) != 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The internal sources and the channel each is on converter n (table
+/// 282), 0xFF where that converter does not see it: VSENSE and VREFINT on
+/// ADC1's 16 and 17; VBAT/4 and VDDCORE on ADC2's 16 and 17; on ADC3
+/// (the H543/553) VBAT/4 14, VDDCORE 15, VSENSE 16, VREFINT 17 and the
+/// DAC's two outputs on 18 and 19.
+enum class AdcInput : uint8_t { temperature, vrefint, vbat, vddcore, dac1_out1, dac1_out2 };
+
+constexpr uint8_t adc_input_channel(uint8_t n, AdcInput s) {
+    if (!adc_present(n)) {
+        return 0xFFu;
+    }
+    switch (n) {
+        case 1:
+            return s == AdcInput::temperature ? 16u : (s == AdcInput::vrefint ? 17u : 0xFFu);
+        case 2:
+            return s == AdcInput::vbat ? 16u : (s == AdcInput::vddcore ? 17u : 0xFFu);
+        case 3:
+            switch (s) {
+                case AdcInput::vbat: return 14u;
+                case AdcInput::vddcore: return 15u;
+                case AdcInput::temperature: return 16u;
+                case AdcInput::vrefint: return 17u;
+                case AdcInput::dac1_out1: return 18u;
+                case AdcInput::dac1_out2: return 19u;
+                default: return 0xFFu;
+            }
+        default: return 0xFFu;
+    }
+}
+
+/// Whether the header declares DAC1 (every class) and VREFBUF (every class
+/// but the H503).
+constexpr bool dac_present() {
+#if defined(DAC1_BASE)
+    return true;
+#else
+    return false;
+#endif
+}
+constexpr bool vrefbuf_present() {
+#if defined(VREFBUF_BASE)
+    return true;
+#else
+    return false;
+#endif
+}
+
+/// Table 142: DAC1's two requests, dac1_ch1_dma 2 and dac1_ch2_dma 3.
+constexpr uint8_t gpdma_dac_request(uint8_t ch) {
+    return gpdma_known && dac_present() && ch < 2u ? static_cast<uint8_t>(2u + ch) : 0xFFu;
+}
+
+/// Whether the build's package brings VREF+ out on a pad of its own. On the
+/// LQFP64 it is "double-bonded with VDDA" (DS14258 figure 5's pin 13,
+/// VDDA/VREF+), and then "the internal voltage reference buffer is not
+/// available and must be kept disabled" (DS14258 3.27 and the pinout's
+/// note 2). False there; true for the LQFP100, whose VREF+ is a pad, and
+/// where the package was not read (the board then answers).
+inline constexpr bool vref_plus_pad = !(package_pads_read && package == Package::lqfp64);
+
 } // namespace brio
