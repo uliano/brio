@@ -87,8 +87,9 @@
  *    the erratum does not say which flag, if any, the byte carries;
  *    2.16.2 and 2.17.1 (DMAT cleared and set again stops the transmit
  *    requests: the IP sets DMAT once and never clears it on a running
- *    transport, and init() starts from a reset, which a gated block needs
- *    too - docs/stm32h5/dma.md, "The release contract here");
+ *    transport; a closed bus clock loses the transmit request the same
+ *    way, and init() raises UE from clear after its reset, which brings
+ *    it back - docs/stm32h5/dma.md, "The release contract here");
  *    2.16.4 (clearing ABREN may corrupt a byte:
  *    AutoBaud's), 2.16.5 (NE set with ONEBIT: a noise count with one-bit
  *    sampling may overstate), 2.17.2 (the LPUART's transmitter at a low
@@ -97,7 +98,9 @@
  *
  * The engine slots take stm32h5/dma.hpp's DmaTxEngine and DmaRxEngine on
  * any GPDMA channel, the requests from RM0481 table 142; the receive
- * engine runs without the STM32G0's kick (rx_request_restart below).
+ * engine runs without the kick - DMAR dropped and raised to restart a
+ * receive request stalled behind a starved channel, the STM32G0's cure
+ * (rx_request_restart below).
  *
  * What this family does not give the IP, each with its reason in
  * docs/stm32h5/usart.md: the wake from Stop (no instance
@@ -238,7 +241,9 @@ struct Stm32h5Usart {
     /// be cleared before the DMA end of transfer", and a receive ring on
     /// the GPDMA never ends (16.4.13). The STM32G0's wedge, the kick's
     /// reason there, is that family's DMA's; on this one the receive ring
-    /// is measured under starvation without it (docs/stm32h5/dma.md).
+    /// was starved and recovered without it (docs/stm32h5/dma.md, letter
+    /// j), which shows that starvation did not wedge it, not that no other
+    /// can.
     static constexpr bool rx_request_restart = false;
 
     template <StUsartKind k, uint8_t n>

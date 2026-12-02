@@ -142,7 +142,7 @@ and their clears - are used as the IP's page says):
 | the bus clock as kernel clock | used, the default | it follows the clock task's rate |
 | the HSI, CSI and LSE kernel clocks | offered (`UartOptions::kernel_clock`) | a port whose rate does not follow a change between two clocks: the CSI and the LSE never move, the HSI stays at 32 MHz under every clock but an `hsi` one; the LSE for a low-power LPUART link |
 | PLL2 and PLL3 kernel clocks | refused, by every task and by the resource | the clock task does not run them |
-| the DMA requests (GPDMA) | used, when a program names an engine | `stm32h5/dma.hpp`'s `DmaTxEngine` and `DmaRxEngine` on any of the sixteen channels, the requests from RM0481 table 142 ([dma.md](dma.md)); the receive engine a ring with no CPU between laps, without the STM32G0's kick (`rx_request_restart` false: RM0481 56.5.20 forbids DMAR cleared before a transfer's end) |
+| the DMA requests (GPDMA) | used, when a program names an engine | `stm32h5/dma.hpp`'s `DmaTxEngine` and `DmaRxEngine` on any of the sixteen channels, the requests from RM0481 table 142 ([dma.md](dma.md)); the receive engine a ring with no CPU between laps, without the kick - DMAR dropped and raised to restart a stalled receive request, the STM32G0's cure (`rx_request_restart` false: RM0481 56.5.20 forbids DMAR cleared before a transfer's end) |
 | the wake from Stop | declined for now | born with its first user, a program that wakes a Stop on a received byte; the EXTI's wake lines for the instances (25 to 37, RM0481 table 157) are stated by no instance until then, and RM0481 10.8.5 ties such a wake to SVOS3 ([pwr.md](pwr.md)) |
 | the autonomous mode | absent | the STM32H562's USART has no AUTOCR |
 | the identification registers (HWCFGR1/2, VERR, IPIDR, SIDR) | not read | they describe the block's synthesis, which the traits state from the manual |
@@ -155,9 +155,10 @@ flag, if any, the corrupted byte carries (on the STM32G0, whose sheet
 has the same item, it carried none, [../stm32g0/usart.md](../stm32g0/usart.md)).
 2.16.2 and 2.17.1 - a USART or LPUART does not raise its DMA
 requests after DMAT is cleared and set again; the IP sets DMAT once and
-never clears it on a running transport, and the same loss after a gated
-clock is what the reset at `init()` cures ([dma.md](dma.md), "The
-release contract here"). 2.16.4 - clearing ABREN may corrupt a byte
+never clears it on a running transport. A bus clock closed over a
+transmit request a channel has served loses it the same way, and
+`init()` brings it back by raising UE from clear after its reset
+([dma.md](dma.md), "The release contract here"). 2.16.4 - clearing ABREN may corrupt a byte
 being received: `AutoBaud`'s off verb refuses while the instance is
 enabled. 2.16.5 - the noise flag may rise with ONEBIT set: a noise count
 under one-bit sampling may overstate. 2.17.2 - the LPUART's transmitter

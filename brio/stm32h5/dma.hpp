@@ -12,7 +12,7 @@
  *     Copier::arm();
  *     if (Copier::copy(frame_out, frame_in, 1024u)) {   // 1024 uint32_t
  *         while (Copier::busy()) { }
- *     }
+ *     }   // busy() answering false is a compiler fence: frame_out reads next
  *
  * A channel has one owner for the whole image, checked when the program
  * compiles (util/dma_owner.hpp, docs/design/dma.md "The ownership rule"):
@@ -20,54 +20,64 @@
  * engine its channel for its own tag; a program that arms an engine by
  * hand, or drives a DmaChannel itself, writes the claim beside it.
  *
- * It holds four layers, in the two strata every brio driver has:
+ * It holds four layers. In brio a driver is a TASK over a RESOURCE
+ * (docs/design/overview.md, "A driver is a task over a resource"): the
+ * resource is the bare instance - its registers, its identity as a type,
+ * no policy - and a task is the layer that owns the instance's whole
+ * configuration for one use and that a program or a transport calls. Here
+ * the first two layers are resources and the last two tasks:
  *
  *   Dma<n>                the controller: its gate and reset on AHB1, and
  *                         the masked interrupt status of its eight
  *                         channels (GPDMA_MISR);
- *   DmaChannel<n, ch>     the resource: one channel's register file, its
+ *   DmaChannel<n, ch>     one channel's register file, its
  *                         class from table 140 (an 8- or a 32-byte FIFO,
  *                         2D addressing on 6 and 7), 16.4.4's suspend and
  *                         reset, the flags, and a raw block (DmaBlock) a
  *                         program or a suite programs field by field;
  *   DmaTxEngine / DmaRxEngine
  *                         the two tasks a transport wants: drain a run
- *                         into a peripheral, fill a run from one - bound
- *                         once, started with four stores a block; and the
- *                         receive engine's second shape, a ring the channel
- *                         fills lap after lap through a one-word linked
- *                         list, its producer index the channel's own
+ *                         into a peripheral (bound once, a block four
+ *                         stores), fill a run from one (a one-shot block
+ *                         eight stores and a load); and the receive
+ *                         engine's second shape, a ring the channel fills
+ *                         lap after lap through a one-word linked list,
+ *                         its producer index the channel's own
  *                         destination address;
  *   DmaCopyEngine         the task memory wants: copy and fill, memory to
  *                         memory on a software request, in bursts of half
  *                         the channel's FIFO.
  *
- * (An engine is a driver layer that owns one channel and moves a run - a
- * buffer and its length - per block; a task, in brio, is a driver layer
- * with state of its own that a program or a transport calls.)
+ * (An engine is a task that owns one channel and moves a run - a buffer
+ * and its length - per block.)
  *
  * Who calls what. The bindings - an engine's arm(), DmaChannel's load()
  * and reset(), Dma<n>'s init() and reset() - are setup verbs, for main or
- * the owner's setup; DmaChannel::reset() and the engines' stop() and
- * abandon() wait for a running channel to suspend (16.4.4), at most
- * `dma_suspend_spins` reads of GPDMA_CxSR. A block start never waits and
- * reads no register: it refuses while the engine's own busy flag says a
- * block is in flight. Nothing here masks interrupts; an engine's claim()
- * is the test-and-set a transport with two racing contexts masks itself.
- * The ISR bodies (the engines' service()) are called by the program's
- * handler for the channel's own vector - one vector a channel, sixteen in
- * all - and nowhere else. A run handed to a start, and the cell of a fill
- * or a fixed start, is the caller's and is lent to the channel until the
- * block ends, which nothing checks.
+ * the owner's setup; DmaChannel::reset(), the engines' stop() and
+ * abandon() and the receive ring's start() wait for a running channel to
+ * suspend (16.4.4), at most `dma_suspend_spins` reads of GPDMA_CxSR. No
+ * block start waits. The transmit engine's start reads no register of the
+ * channel: it refuses while the engine's own busy flag says a block is in
+ * flight. The receive engine's one-shot start and the copy engine's start
+ * read CxCR once, to refuse while the channel runs (the copy's also CxSR
+ * when the block before it ended and was never retired by busy()).
+ * Nothing here masks
+ * interrupts; an engine's claim() is the test-and-set a transport with two
+ * racing contexts masks itself. The ISR bodies (the engines' service())
+ * are called by the program's handler for the channel's own vector - one
+ * vector a channel, sixteen in all - and nowhere else. A run handed to a
+ * start, and the cell of a fill or a fixed start, is the caller's and is
+ * lent to the channel until the block ends, which nothing checks.
  *
  * The controller's shape, and what each part of it costs (the inventory is
- * docs/stm32h5/dma.md's, "What the silicon offers"):
+ * docs/stm32h5/dma.md's, "The silicon's offer, and what this driver
+ * takes"):
  *
  *  - EVERY TRANSFER GOES THROUGH THE CHANNEL'S FIFO (16.4.10: "a single
  *    transfer operation mode: the FIFO mode"): a source burst into it over
  *    one master port, a destination burst out of it over the port
- *    CxTR1.DAP names, pipelined. So the source count, BNDT, runs AHEAD of
- *    what memory holds: CxSR.FIFOL is the difference ("to know how many
+ *    CxTR1.DAP names, pipelined. So BNDT, the count of source bytes still
+ *    to read, falls AHEAD of what memory holds: CxSR.FIFOL is the difference ("to know how many
  *    data have been transferred to the destination", 16.8.8's note). The
  *    receive engines read their progress from CxDAR instead, which
  *    advances "after each completed destination burst" (16.8.15): an
@@ -90,7 +100,7 @@
  *  - FOUR LEVELS, TWO TIERS (16.4.11): stm32h5/dma_engine.hpp's
  *    DmaPriority says how the engines use them.
  *
- * Errata: ES0565 (revisions Z, X, W) lists one GPDMA item, 2.2.2 - the
+ * Errata: ES0565 (revisions A, Z, X and W) lists one GPDMA item, 2.2.2 - the
  * trigger named rtc_wut_trg is the RTC's wake-up INTERRUPT - and it bears
  * on triggers, which no engine here uses. The USART's 2.16.2 and 2.17.1
  * (DMAT cleared and set again stops the requests) are st_usart's to keep,
@@ -102,6 +112,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <atomic>
 #include <span>
 #include <type_traits>
 
@@ -166,8 +177,10 @@ static_assert(DMA_CCR_TCIE == DMA_CSR_TCF && DMA_CCR_HTIE == DMA_CSR_HTF &&
 /// The reads of GPDMA_CxSR a suspension may take before reset() gives up:
 /// 16.4.3's suspension waits for "any ongoing GPDMA transfer over its
 /// master ports", at most one burst of sixteen beats on a stalled AHB
-/// slave; 200 000 reads are some 3 ms at 250 MHz, past any burst a
-/// working bus can hold.
+/// slave. A turn of the release build's loop is one CxSR load (about four
+/// cycles, docs/stm32h5/dma.md's letter e) and five instructions with a
+/// taken branch, some ten cycles, so 200 000 reads are some 8 ms at
+/// 250 MHz, past any burst a working bus can hold.
 inline constexpr uint32_t dma_suspend_spins = 200'000u;
 
 namespace dma_detail {
@@ -339,7 +352,7 @@ class DmaChannel {
     static_assert(sizeof(Dma<n>) > 0u, "the controller's own checks, at the channel's name");
 
 public:
-    using Block = Dma<n>;
+    using Controller = Dma<n>;
 
     DmaChannel() = delete;
 
@@ -439,17 +452,19 @@ public:
  *
  * TWO MOMENTS. arm() is the BINDING and runs once: the gate opened, the
  * channel reset, CxTR2 (the request, DREQ - the peripheral is the
- * destination, so "the first memory read of a block is gated by the
- * occurrence of the corresponding hardware request", 16.4.11), CxDAR (the
- * peripheral's register, fixed: DINC clear), CxLLR cleared, and CxCR's
- * word - the level and the enables - kept, because every block needs it
- * back. A block start is four stores and no load: CxFCR (the flags), CxSAR,
- * CxBR1 (the size in bytes), CxCR with EN. CxTR1 carries the block's beat
- * and memory increment, and is stored only when they differ from the last
- * block's - compared with the engine's own copy, never read back - so a
- * run of bytes after a run of bytes stores nothing there. The vendor's
- * library (HAL_DMA_Start_IT over DMA_SetConfig) reads CxBR1 and CxCR back
- * and stores seven times a block.
+ * destination, so "the first memory read of a ... block ... is gated by
+ * the occurrence of the corresponding and selected hardware request",
+ * 16.4.11), CxDAR (the peripheral's register, fixed: DINC clear), CxLLR
+ * cleared, and CxCR's word - the level and the enables - kept, because
+ * every block needs it back. A block start is four stores and no load of
+ * the channel: CxFCR (the flags), CxSAR, CxBR1 (the size in bytes), CxCR
+ * with EN. CxTR1 carries the block's beat and memory increment, and is
+ * stored only when they differ from the last block's - compared with the
+ * engine's own copy, never read back - so a run of bytes after a run of
+ * bytes stores nothing there. The vendor's library (HAL_DMA_Start_IT over
+ * DMA_SetConfig) stores six times a block - seven with a half-transfer
+ * callback, eight with a suspend one - and reads CxBR1 once and CxCR two
+ * to four times, every enable a read-modify-write.
  *
  * NO WAIT AND NO READ BEFORE A START. CxCR.EN clears by itself when a
  * block completes or fails (16.8.9), and the completion interrupt "notifies
@@ -463,8 +478,9 @@ public:
  * at - and start() is overloaded on every narrower one. Single beats at
  * both ends: the peripheral takes one element a request; on the memory
  * side a word read unpacked into bytes (CxTR1.PAM) would need a run that
- * starts on a word and is a whole number of words (16.8.12's note), which
- * a ring's runs are not, so it is declined (docs/stm32h5/dma.md).
+ * starts on a word (16.8.14: CxSAR aligned on the source width) and is a
+ * whole number of words (16.8.12: BNDT a multiple of it), which a ring's
+ * runs are not, so it is declined (docs/stm32h5/dma.md).
  *
  * THE PORTS: memory on port 1, the peripheral on port 0, so a channel's
  * source and destination bursts never queue behind each other on one
@@ -707,7 +723,12 @@ private:
  * THE ONE-SHOT SHAPE fills a run and stops - the data phase of a bus read,
  * a block of conversions. arm(data, request, priority, irq) is the binding
  * (the transmit engine's, mirrored: CxSAR the peripheral's register, DREQ
- * clear), a block start is CxFCR, CxDAR, CxBR1 and CxCR with EN. A receive
+ * clear). A block start reads CxCR once (a running channel refuses it) and
+ * stores eight times - CxTR1, CxTR2, CxSAR, CxLLR, CxFCR, CxDAR, CxBR1 and
+ * CxCR with EN - because the circular start below shares the binding and
+ * writes its own CxTR1 and CxLLR over it; a start that stores only what the
+ * last block changed is born with the bus hosts that measure this shape
+ * (docs/stm32h5/dma.md, "Not covered yet"). A receive
  * block completes only when the run fills, so its owner may ASK what has
  * arrived with take() - from CxDAR, the address the channel writes next,
  * which advances after each completed destination burst (16.8.15): a
@@ -728,12 +749,17 @@ private:
  * HardwareRing:
  *
  *  - remaining() is the ring's end less CxDAR, in elements - live, one
- *    load: what is yet to land in the current lap. During the link
- *    transfer it reads zero, the lap's end;
+ *    load of the channel (and two of the engine's state, the ring's end and
+ *    the shift to elements): what is yet to land in the current lap.
+ *    During the link transfer it reads zero, the lap's end;
  *  - laps() counts the completions complete() was handed by the channel's
  *    handler since start(): the completion is set at the end of every
  *    block (CxTR2.TCEM = 00, block level), so the count lags the address
- *    by the handler's latency and never leads it.
+ *    by the handler's latency and never leads it. Between CxDAR's reload
+ *    and the handler, the address says "a new lap" while laps() still
+ *    counts the old one; HardwareRing reads laps() first and the address
+ *    second, and adds back the lap a head that went backwards shows
+ *    (util/ring.hpp's HardwareRing, "Positions, not indices").
  *
  * The half and the full marks both interrupt (HTIE, TCIE): the ring's
  * receive edge on a stream with no silence in it - "half of the source
@@ -922,7 +948,7 @@ public:
     // -- the ring's counter (util/ring.hpp's RingCounter) ---------------------
 
     /// The elements still to land in the current lap: the ring's end less
-    /// CxDAR, one load. In [0, length].
+    /// CxDAR, one load of the channel. In [0, length].
     [[gnu::always_inline]] static uint32_t remaining() {
         return (st_.ring_end - Channel::regs().CDAR) >> st_.ring_shift;
     }
@@ -1049,10 +1075,13 @@ private:
  * compares a block.
  *
  * TWO MOMENTS: arm() resets the channel and keeps CxTR2 and CxCR's word;
- * a block is CxTR1 (its beat, increment and ports are the block's), CxFCR, CxSAR,
- * CxDAR, CxBR1 and CxCR with EN - six stores. The completion is POLLED:
- * busy() reads CxCR while the block runs, and CxSR once it has ended to
- * retire it; no interrupt is armed.
+ * a block is CxTR1 (its beat, increment and ports are the block's), CxFCR,
+ * CxSAR, CxDAR, CxBR1 and CxCR with EN - six stores, after the one load of
+ * CxCR its refusal reads. The completion is POLLED: busy() reads CxCR while
+ * the block runs, and CxSR once it has ended to retire it; no interrupt is
+ * armed, so a program that must not spin polls from a timer or between
+ * other work (an interrupt on the completion is born with its first user,
+ * docs/stm32h5/dma.md).
  *
  * Which channel to give it: table 140 recommends channels 4 to 7 for
  * transfers "from/to external memories" and demanding peripherals, and
@@ -1126,19 +1155,20 @@ public:
     /// over busy() touches no SRAM - neither the engine's state nor the
     /// stack a call would push - where it would compete at the bus matrix
     /// with the copy it waits for (2.1.7: round robin between masters;
-    /// measured, a poll loop that pushed four words a turn onto a stack in
-    /// SRAM3 took a sixth of a copy's rate into SRAM3, 2.31 bytes a cycle
-    /// against 2.76). Once EN is clear,
-    /// retire() reads CxSR and retires the block, a transfer error counted
-    /// in faults(). Waits for nothing: a poll loop is the caller's.
+    /// docs/stm32h5/dma.md's letter e times a copy into SRAM3 under a poll
+    /// loop that stores and reloads four stack words a turn there). Once EN
+    /// is clear, retire() reads CxSR and retires the block, a transfer
+    /// error counted in faults(). Every answer once EN reads clear is a
+    /// compiler fence (std::atomic_signal_fence): what the channel wrote
+    /// may be read right after busy() answers false. Waits for nothing: a
+    /// poll loop is the caller's.
     [[gnu::always_inline]] static bool busy() {
         if ((Channel::regs().CCR & DMA_CCR_EN) != 0u) {
             return true;
         }
-        if (!st_.busy) {
-            return false;
-        }
-        return retire();
+        const bool still = st_.busy && retire();
+        std::atomic_signal_fence(std::memory_order_seq_cst);
+        return still;
     }
 
     /// Stop a running block where it is (DmaChannel::reset()'s suspension)
@@ -1195,6 +1225,9 @@ private:
         r.CSAR = from;
         r.CDAR = to;
         r.CBR1 = count * static_cast<uint32_t>(sizeof(T));
+        // The caller's stores into the source (and the fill's cell) are
+        // emitted before the enable that hands the block to the channel.
+        std::atomic_signal_fence(std::memory_order_seq_cst);
         r.CCR = st_.cr | DMA_CCR_EN;
         return true;
     }

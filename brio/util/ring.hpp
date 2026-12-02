@@ -705,8 +705,8 @@ concept RingCounter = requires {
  * the assumption this contract carries (docs/design/overview.md,
  * "Authority of util/"). Validated on the host against a scripted
  * counter (test/test_ring), and on the silicon by the circular receive
- * engines of the STM32F4, the STM32G0 and the CH32V203, whose transports
- * read their receive ring through it (each family's dma.md).
+ * engines of the STM32F4, the STM32G0, the STM32H5 and the CH32V203, whose
+ * transports read their receive ring through it (each family's dma.md).
  *
  * What it cannot know. An element landing between the count read and the
  * run's use is not in the run: it is the next call's. A lap missed while

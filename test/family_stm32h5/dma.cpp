@@ -149,10 +149,14 @@ void copies() {
     static uint16_t b16[32];
     static uint32_t b32[16];
     static const uint32_t word = 0xA5A5A5A5u;
+    static const uint16_t half = 0x001Fu;
+    static const uint8_t byte = 0x5Au;
     (void)Copier::copy(b8, b8 + 32, 32u);
     (void)Copier::copy(b16, b16 + 16, 16u);
     (void)Copier::copy(b32, b32 + 8, 8u);
     (void)Copier::fill(b32, &word, 16u);
+    (void)Copier::fill(b16, &half, 32u);
+    (void)Copier::fill(b8, &byte, 64u);
     while (Copier::busy()) {
     }
     (void)Copier::abandon();
@@ -163,8 +167,9 @@ void copies() {
 }
 
 // The USART's two slots filled: the console's engines on GPDMA1, a second
-// instance's on GPDMA2, LPUART1's beside them; each task claims its channels
-// for its requests.
+// instance's on GPDMA2, a transmit engine alone on USART2, USART6 (its two
+// engines on the two controllers) and the basic UART4 with both, LPUART1's
+// beside them; each task claims its channels for its requests.
 using Clk = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>;
 constexpr Clk clk;
 constexpr UartPins console_pins{.tx = {'A', 9, PinFunction::af7}, .rx = {'A', 10, PinFunction::af7}};
@@ -179,6 +184,18 @@ using LowPower = LpUart<1, UartPins{.tx = {'B', 6, PinFunction::af8}, .rx = {'B'
                         DmaTxEngine<2, 5>, DmaRxEngine<2, 6>>;
 static_assert(Stm32h5Usart::dma_rx_request<StUsartKind::lpuart, 1>() == 45u &&
               Stm32h5Usart::dma_tx_request<StUsartKind::lpuart, 1>() == 46u);
+using Sixth = Uart<6, UartPins{.tx = {'C', 6, PinFunction::af7}, .rx = {'C', 7, PinFunction::af7}}, 64, 64,
+                   DmaTxEngine<1, 3>, DmaRxEngine<2, 4>>;
+static_assert(Stm32h5Usart::dma_rx_request<StUsartKind::usart, 6>() == 31u &&
+              Stm32h5Usart::dma_tx_request<StUsartKind::usart, 6>() == 32u);
+#if defined(UART4_BASE)
+// A basic UART (no synchronous or smartcard mode, table 625) takes the
+// engines like a full USART: table 142's rows 27 and 28.
+using Basic = Uart<4, UartPins{.tx = {'A', 0, PinFunction::af8}, .rx = {'A', 1, PinFunction::af8}}, 64, 64,
+                   DmaTxEngine<1, 6>, DmaRxEngine<1, 7>>;
+static_assert(!Usart<4>::is_full && Stm32h5Usart::dma_rx_request<StUsartKind::usart, 4>() == 27u &&
+              Stm32h5Usart::dma_tx_request<StUsartKind::usart, 4>() == 28u);
+#endif
 
 void uarts() {
     (void)LowPower::init(clk, 115200);
@@ -193,5 +210,13 @@ void uarts() {
     Second::release();
     (void)TxOnly::init(clk, 115200);
     TxOnly::release();
+    (void)Sixth::init(clk, 115200);
+    (void)Sixth::dma_isr();
+    Sixth::release();
+#if defined(UART4_BASE)
+    (void)Basic::init(clk, 115200);
+    (void)Basic::dma_isr();
+    Basic::release();
+#endif
 }
 #endif

@@ -28,8 +28,9 @@
 
 namespace brio {
 
-/// The empty engine slot: a task whose slot holds it runs on its
-/// interrupt engine (the slot's `present` is all a task asks).
+/// The empty engine slot: a task whose slot holds it moves that direction
+/// in its own interrupt handler, a byte or a FIFO's worth an entry (the
+/// slot's `present` is all a task asks).
 struct NoDmaEngine {
     NoDmaEngine() = delete;
     static constexpr bool present = false;
@@ -41,11 +42,17 @@ struct NoDmaEngine {
  * time-sensitive class, served by FIXED priority ahead of every lower
  * level and round robin among the channels that share it; the three
  * `low_weight_*` levels share what `high` leaves, round robin with a
- * weight - a request at `low_weight_mid` is entered in two of the three
- * low queues and one at `low_weight_high` in all three, so against one
- * `low_weight_low` request they take three and five times its share
- * (16.4.11's example 1). Each master port is arbitrated apart, and the
- * arbiter decides again after every single or burst it grants.
+ * weight. There are three low queues: a request at `low_weight_low` sits
+ * in queue 0, one at `low_weight_mid` in queues 0 and 1, one at
+ * `low_weight_high` in queues 0, 1 and 2; each queue grants its requests in
+ * turn, and a second round robin alternates between the queues that hold
+ * one. Against one `low_weight_low` request, a `low_weight_mid` one takes
+ * all of queue 1's grants and half of queue 0's - three quarters to one
+ * quarter, three times its share - and a `low_weight_high` one all of
+ * queues 1 and 2 and half of 0 - five sixths to one sixth, five times
+ * (16.4.11, figure 93 and its example 1). Each master port is arbitrated
+ * apart, and the arbiter decides again after every single or burst it
+ * grants.
  *
  * The level is the peripheral's (docs/design/dma.md): an engine whose
  * peripheral overruns when starved - a receive ring, an SPI host's receive
@@ -65,10 +72,12 @@ enum class DmaPriority : uint8_t {
 /**
  * Which of a channel's events an engine takes an interrupt on (16.7). A
  * transfer error - a bus error on a data or a link transfer, or a setting
- * the channel refused - is always armed: each one disables the channel in
- * hardware (16.4.17), and its interrupt is the only way the owner learns
- * that a block died. The completion is armed unless the owner holds
- * another proof of it; `none` arms nothing, for an owner that polls.
+ * the channel refused - is armed by `complete_and_error` and by
+ * `error_only`: each one disables the channel in hardware (16.4.17), and
+ * its interrupt is the only way an owner that does not poll learns that a
+ * block died. The completion is armed by `complete_and_error` alone, for
+ * an owner that holds no other proof of it. `none` arms nothing, not even
+ * the errors, for an owner that polls the channel itself.
  */
 enum class DmaIrq : uint8_t {
     complete_and_error = 0,

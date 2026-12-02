@@ -264,9 +264,11 @@ reaches it only through the bus matrix and starved nothing
 ([the STM32F4 DMA page](../stm32f4/dma.md)). The STM32H5's GPDMA
 serves its top level by fixed priority ahead of three weighted ones
 (RM0481 16.4.11), and there a receive ring at the top took every byte at
-10 Mbaud beside thirteen copies on both controllers, while a ring ranked
-below copies at the top was starved outright, its transmit with it;
-between two copies in bursts of half the FIFO the levels changed
+10 Mbaud beside thirteen copies on both controllers, while with the
+copies at the top, above both of the USART's channels, the transmit
+never finished its first block and the ring, fed only what reached the
+line, overran on most runs; between two copies in bursts of half the
+FIFO the levels changed
 nothing, each channel's own pipeline leaving the port to the other ([the
 STM32H5 GPDMA page](../stm32h5/dma.md)). The rule is the same
 sentence on every family; what the level buys depends on the arbiter,
@@ -314,9 +316,11 @@ line serving as the gate.)
 
 Why the reset is the first thing `init()` does. On every family but the RP
 families, whose requests are pulses, a peripheral's DMA request, once
-raised, stays up until the controller acknowledges it or the peripheral's
-reset line is pulsed. The families differ in what else withdraws it, each
-answer measured on its family's DMA page:
+raised, can stay up until the controller acknowledges it or the
+peripheral's reset line is pulsed - on the STM32H5's USART only until a
+channel has served it, a served request being lost behind a gate instead.
+The families differ in what else withdraws it, each answer measured on its
+family's DMA page:
 
 - **the WCH families**: for a USART's and a timer's request, the CH32V00x's
   SPI1 and the CH32V203's and CH32V303's I2C1, nothing else. Clearing the DMA
@@ -335,10 +339,12 @@ answer measured on its family's DMA page:
   moment anything opens the clock without a reset (SPI1, TIM3; [the
   STM32G0 DMA page](../stm32g0/dma.md), "A released requester holds
   nothing here");
-- **the STM32H5**: a USART's transmit request falls behind a gated clock
-  and does not come back when the clock reopens, though UE, TE, DMAT and
-  TXFNF all read set; UE dropped and raised, or the reset, restores it -
-  a request lost rather than held ([the STM32H5 GPDMA
+- **the STM32H5**: a USART's transmit request no channel has served yet
+  stands behind a gated clock, and a channel enabled there takes it with
+  the clock off; once a channel has served it, a gate closed over it
+  loses it, and it does not come back when the clock reopens, though UE,
+  TE, DMAT and TXFNF all read set, until UE is dropped and raised - a
+  request lost rather than held ([the STM32H5 GPDMA
   page](../stm32h5/dma.md), "The release contract here");
 - **the STM32F4 and the SAM C21**: a cleared DMA enable withdraws it
   (on the SAM C21, whose SERCOM has none, a disabled instance), but a
@@ -364,19 +370,25 @@ just opened and no channel armed, withdraws such a request before an
 engine could take the stray, whatever left the block that way: the
 transport's own release, a program that stopped it some other way, a
 debugger. On the blocks with no line of their own, the STM32F4 ADC's
-register clear and the PWM's next trigger do that job. A reset at
-`release()` would serve only a hand-over between two owners, which the
-rule forbids.
+register clear and the PWM's next trigger do that job. On the STM32H5 the
+same reset withdraws a held request, and a lost one needs the opposite: a
+request presented anew, which `init()` gives by raising UE from clear
+after the reset - and the reset is what lets it, the USART refusing its
+configuration while UE is set. A reset at `release()` would serve only a
+hand-over between two owners, which the rule forbids.
 
 The measurement of the contract on a family is that family's DMA page's: a
 transport released with a request standing (or that state staged at
-register level, on the STM32G0, the STM32F4 and the RP families), then
-initialized again, its channel moving nothing it should not, and the same
-with the reset removed. That control shows a stray item on the WCH
-families and the STM32F4, a request asked again as the clock reopens on the
-STM32G0's SPI1 and TIM3, a FIFO's stale frames on the RP families, and on
-the STM32H5 a transmit request lost across the gate, which the reset
-restores. On the SAM C21 it shows nothing, `configure()`'s own disable withdrawing the
+register level, on the STM32G0, the STM32H5, the STM32F4 and the RP
+families), then initialized again, its channel moving nothing it should
+not, and the same with the reset removed. That control shows a stray item
+on the WCH families and the STM32F4, a request asked again as the clock
+reopens on the STM32G0's SPI1 and TIM3, a FIFO's stale frames on the RP
+families, and on the STM32H5 a held transmit request taken behind the
+gate, which the reset withdraws, and a served one lost across it, which
+the reset alone does not restore (it leaves DMAT clear) and UE's fall and
+rise does - the transport initialized again carrying every byte over
+either. On the SAM C21 it shows nothing, `configure()`'s own disable withdrawing the
 request before an engine is armed; the reset stays there, the contract
 being one.
 

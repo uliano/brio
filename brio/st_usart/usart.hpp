@@ -776,9 +776,11 @@ concept StUsartChip =
         /// core and the memory the code runs from, measured per family.
         { C::copy_crossover } -> std::convertible_to<uint32_t>;
         /// Whether a receive engine over the FIFO may drop DMAR and raise
-        /// it again to restart a wedged request (UartTask's kick): a fact of
-        /// the family's DMA and of its manual - the STM32G0's channel wedges
-        /// behind a FIFO and the kick cures it; RM0481 56.5.20 says DMAR
+        /// it again to restart a wedged request (UartTask's kick, the verb
+        /// rx_request_restart() that runs only where this trait is true): a
+        /// fact of the family's DMA and of its manual - on the STM32G0 the
+        /// receive FIFO is left wedged behind a starved channel and the kick
+        /// cures it; RM0481 56.5.20 says DMAR
         /// "must not be cleared before the DMA end of transfer", which a
         /// receive ring never reaches.
         { C::rx_request_restart } -> std::convertible_to<bool>;
@@ -3679,10 +3681,12 @@ private:
      * NOTHING KICKS THE FIRST BEAT, AND THAT IS THIS CONTROLLER'S OWN
      * FACT. A controller that latched a trigger on the RISE would need
      * to be asked whether the peripheral's request was already standing
-     * and software-triggered if it was. Here 10.4.3's handshake is
-     * level-driven: the channel is enabled, it sees TXE asserted, it
-     * writes TDR. Measured rather than assumed, because a wrong answer
-     * is a transmitter that never starts.
+     * and software-triggered if it was. On the STM32G0 RM0444 10.4.3's
+     * handshake is level-driven: the channel is enabled, it sees TXE
+     * asserted, it writes TDR. On the STM32H5's GPDMA a block started
+     * over a standing TXFNF moves at once too (docs/stm32h5/dma.md, "The
+     * engines against the chapter"). Measured rather than assumed, because
+     * a wrong answer is a transmitter that never starts.
      */
     static void pump_tx() {
         if constexpr (has_tx_engine) {

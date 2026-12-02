@@ -29,7 +29,8 @@
 //      0..7, copy and fill, across a 1-Kbyte boundary, on an 8-byte and a
 //      32-byte FIFO channel, and abandon() mid-block
 //   e  the throughput ladder: bytes per core cycle for each beat, burst,
-//      port allocation and memory placement, beside the CPU's memcpy
+//      port allocation and memory placement, beside the CPU's memcpy, and
+//      what a poll loop that touches SRAM costs a copy
 //   f  the receive ring and the transmit engine on USART3's own echo at
 //      1 and 10 Mbaud: every byte, the laps counted, two interrupts a lap,
 //      the ring never re-armed, and the cycles each vector costs
@@ -38,10 +39,13 @@
 //   h  a transfer error (an address no GPDMA master reaches) and a setting
 //      error, the channel stopped and usable again after its reset
 //   i  a released requester: USART3's transmit request staged at register
-//      level, then its block gated, reopened without a reset, UE dropped
-//      and raised, and reset as init() does
+//      level, never served and served, behind a closed gate, reopened
+//      without a reset, UE dropped and raised, and reset as init() does;
+//      behind the task's own release(); then the transport initialized
+//      again over a gated USART, its request held or lost
 //   j  (item 7b) letter f's loop at 10 Mbaud with copies running back to
-//      back on the thirteen other channels of both controllers: every byte,
+//      back on thirteen of the fourteen other channels of both controllers
+//      (all but GPDMA2's channel 7, the console's in letter g): every byte,
 //      every interrupt, every answer, the copies' content; then the ring
 //      ranked below copies at `high`, and the receiver after it
 //   k  the arbiter's weights: two copies of one controller on one pair of
@@ -403,6 +407,7 @@ uint32_t copy_matrix() {
             bad += copy_case<E, uint16_t>(so, dof, 517u, false) ? 0u : 1u;
             bad += copy_case<E, uint32_t>(so, dof, 259u, false) ? 0u : 1u;
             bad += copy_case<E, uint8_t>(so, dof, 1037u, true) ? 0u : 1u;
+            bad += copy_case<E, uint16_t>(so, dof, 517u, true) ? 0u : 1u;
             bad += copy_case<E, uint32_t>(so, dof, 259u, true) ? 0u : 1u;
         }
     }
@@ -416,7 +421,7 @@ void td_copy() {
     Small::arm();
     const uint32_t bad_big = copy_matrix<Big>();
     const uint32_t bad_small = copy_matrix<Small>();
-    print(serial, "  320 cases a channel: GPDMA1 ch4 ", bad_big, " wrong, GPDMA2 ch2 ", bad_small, " wrong", crlf);
+    print(serial, "  384 cases a channel: GPDMA1 ch4 ", bad_big, " wrong, GPDMA2 ch2 ", bad_small, " wrong", crlf);
     bench.verdict("copy and fill at every beat, source and destination offset 0..7, across a 1-Kbyte boundary, "
                   "byte-exact with the guards intact, on a 32- and an 8-byte FIFO channel",
                   bad_big == 0u && bad_small == 0u);
@@ -614,6 +619,45 @@ void te_ladder() {
     print_rate(bytes, mem);
     print_rate(bytes, mem_far);
     print(serial, " (one 32-bit AHB port: 4 bytes a cycle at most)", crlf);
+
+    // A poll loop that touches SRAM while it waits, beside busy()'s, which
+    // touches none: the same copy into SRAM3 waited for by a loop that
+    // stores and reloads four words of its stack each turn (the stack is
+    // at the top of the RAM, in SRAM3), as a call that saves four
+    // registers would, and by one that also reads a word in SRAM1, where
+    // the engine's state lives. Printed, not judged.
+    {
+        volatile uint32_t frame[4] = {};
+        static volatile uint32_t near_word = 0;
+        uint32_t t = 0;
+        const uint32_t p0 = Ruler::now();
+        (void)Copier::copy(far, reinterpret_cast<const uint32_t*>(buf_a), bytes / 4u);
+        while (Copier::busy()) {
+            frame[0] = t;
+            frame[1] = t;
+            frame[2] = t;
+            frame[3] = t;
+            t = frame[0] + frame[1] + frame[2] + frame[3];
+        }
+        const uint32_t stack_poll = Ruler::now() - p0;
+        const uint32_t p1 = Ruler::now();
+        (void)Copier::copy(far, reinterpret_cast<const uint32_t*>(buf_a), bytes / 4u);
+        while (Copier::busy()) {
+            frame[0] = t;
+            frame[1] = t;
+            frame[2] = t;
+            frame[3] = t;
+            t = frame[0] + frame[1] + frame[2] + frame[3] + near_word;
+        }
+        const uint32_t both_poll = Ruler::now() - p1;
+        print(serial, "  SRAM1->SRAM3 under a poll loop that stores and reloads four stack words a turn:");
+        print_rate(bytes, stack_poll);
+        print(serial, ", and also reads a word in SRAM1:");
+        print_rate(bytes, both_poll);
+        print(serial, " (busy() alone:");
+        print_rate(bytes, far_engine);
+        print(serial, ")", crlf);
+    }
     bench.verdict("every rung completed without an error", engine_word != 0u && single_word != 0u && s0 != 0u &&
                                                                  s4 != 0u && best_near != 0u && best_far != 0u);
     // The engine's copy is the best word rung of its placement plus its own
@@ -895,21 +939,39 @@ uint32_t stray_moved(uint32_t wait_cycles) {
     return 4u - left;
 }
 
-void ti_released() {
+/// USART3 out of reset with UE, TE and DMAT set: TXFNF stands, so its
+/// transmit request does. The channels below write a scratch word, not
+/// TDR, so the request never falls on its own.
+void stage_usart3() {
     constexpr UsartBusClock bc = usart_bus_clock(3);
-    static_assert(bc.bus == UsartBus::apb1l);
-    Dma<1>::init();
-    // The request staged at register level: USART3 out of reset with UE,
-    // TE and DMAT set - TXFNF stands, so its transmit request does. The
-    // channel writes a scratch word, not TDR, so the request never falls.
     Rcc::apb1l_clock(bc.mask, true);
     Rcc::apb1l_reset(bc.mask);
     USART3->BRR = 25u;
     USART3->CR3 = USART_CR3_DMAT;
     USART3->CR1 = USART_CR1_UE | USART_CR1_TE;
+}
+
+void ti_released() {
+    constexpr UsartBusClock bc = usart_bus_clock(3);
+    static_assert(bc.bus == UsartBus::apb1l);
+    Dma<1>::init();
+    // A request no channel has served yet, behind a closed gate: a channel
+    // enabled there, and one enabled after the gate reopens, then the
+    // pulse init() starts from (docs/design/dma.md, the release contract).
+    stage_usart3();
+    Rcc::apb1l_clock(bc.mask, false);
+    const uint32_t held_gated = stray_moved(25'000u);
+    Rcc::apb1l_clock(bc.mask, true);
+    const uint32_t held_reopened = stray_moved(25'000u);
+    Rcc::apb1l_reset(bc.mask);
+    const uint32_t held_cr3 = USART3->CR3;
+    const uint32_t held_reset = stray_moved(25'000u);
+    // A request a channel has served (the control: the channel's four
+    // bytes), then gated with UE, TE and DMAT standing - what a program
+    // that stopped a running transport some other way, or a debugger,
+    // leaves.
+    stage_usart3();
     const uint32_t live = stray_moved(25'000u);
-    // Gated with UE, TE and DMAT standing - what a program that stopped
-    // the block some other way, or a debugger, leaves.
     Rcc::apb1l_clock(bc.mask, false);
     const uint32_t gated = stray_moved(25'000u);
     Rcc::apb1l_clock(bc.mask, true);
@@ -922,29 +984,56 @@ void ti_released() {
     USART3->CR1 = USART_CR1_TE;
     USART3->CR1 = USART_CR1_UE | USART_CR1_TE;
     const uint32_t ue_toggled = stray_moved(25'000u);
-    // The pulse init() starts from (docs/design/dma.md, the release contract).
+    // The pulse init() starts from.
     Rcc::apb1l_reset(bc.mask);
     const uint32_t cr3_after = USART3->CR3;
     const uint32_t after_reset = stray_moved(25'000u);
-    // The task's own release() and init() round trip: release leaves DMAT
-    // and DMAR set behind the closed gate and UE clear.
+    // The task's own release(): UE cleared, the engines stopped, the gate
+    // closed, DMAT and DMAR left set behind it.
     (void)LoopHi::init(clock, 1'000'000u);
     loop_mode = 1;
     LoopHi::release();
     loop_mode = 0;
     const uint32_t task_released = stray_moved(25'000u);
+    // The transport initialized again over a gated USART left enabled: a
+    // request held (never served), then a request lost (served, gated,
+    // reopened, gated again).
+    stage_usart3();
     Rcc::apb1l_clock(bc.mask, false);
-    print(serial, "  bytes a channel on usart3_tx took (of 4): the request live ", live, ", gated ", gated,
-          ", reopened without a reset ", reopened, ", after the reset pulse ", after_reset, " (CR3=", hex(cr3_after),
-          "), behind the task's release() ", task_released, crlf);
-    print(serial, "  reopened without a reset: CR1=", hex(cr1_reopened), " CR3=", hex(cr3_reopened), " ISR=",
-          hex(isr_reopened), "; then UE dropped and raised: ", ue_toggled, " bytes", crlf);
+    const LoopResult over_held = run_loop<LoopHi>(1'000'000u, 1024u, false);
+    print(serial, "  the task's init() over a gated USART, its request held:", crlf);
+    print_loop(over_held);
+    stage_usart3();
+    (void)stray_moved(25'000u);
+    Rcc::apb1l_clock(bc.mask, false);
+    Rcc::apb1l_clock(bc.mask, true);
+    const uint32_t lost = stray_moved(25'000u);
+    Rcc::apb1l_clock(bc.mask, false);
+    const LoopResult over_lost = run_loop<LoopHi>(1'000'000u, 1024u, false);
+    Rcc::apb1l_clock(bc.mask, false);
+    print(serial, "  bytes a channel on usart3_tx took (of 4), a request never served: behind the gate ", held_gated,
+          ", reopened ", held_reopened, ", after the reset pulse ", held_reset, " (CR3=", hex(held_cr3), ")", crlf);
+    print(serial, "  a request served (the control ", live, "): gated ", gated, ", reopened without a reset ", reopened,
+          " (CR1=", hex(cr1_reopened), " CR3=", hex(cr3_reopened), " ISR=", hex(isr_reopened),
+          "), UE dropped and raised ", ue_toggled, ", after the reset pulse ", after_reset, " (CR3=", hex(cr3_after),
+          ")", crlf);
+    print(serial, "  behind the task's release() ", task_released, crlf);
+    print(serial, "  the task's init() over a gated USART, its request lost (", lost, " bytes before):", crlf);
+    print_loop(over_lost);
+    bench.verdict("a request no channel has served stands behind a closed gate (a channel enabled there takes its "
+                  "four bytes, and another after the gate reopens), and the reset pulse withdraws it (CR3 0)",
+                  held_gated == 4u && held_reopened == 4u && held_reset == 0u &&
+                      (held_cr3 & (USART_CR3_DMAT | USART_CR3_DMAR)) == 0u);
     bench.verdict("the control: with UE, TE and DMAT set the request moves the channel's four bytes", live == 4u);
-    bench.verdict("a gate closed and reopened over UE, TE and DMAT leaves no request (TXFNF set in ISR), and UE "
-                  "dropped and raised brings it back (ES0565 2.16.2's workaround)",
+    bench.verdict("a request a channel has served is lost behind a closed gate and stays lost when it reopens "
+                  "(TXFNF set in ISR); UE dropped and raised brings it back (ES0565 2.16.2's workaround)",
                   gated == 0u && reopened == 0u && (isr_reopened & USART_ISR_TXE_TXFNF) != 0u && ue_toggled == 4u);
-    bench.verdict("after the reset init() pulses, a channel on the released USART's request moves nothing",
+    bench.verdict("after the reset init() pulses, a channel on the USART's request moves nothing",
                   after_reset == 0u && (cr3_after & (USART_CR3_DMAT | USART_CR3_DMAR)) == 0u);
+    bench.verdict("behind the task's own release() (UE cleared, the gate closed) a channel on its request moves nothing",
+                  task_released == 0u);
+    bench.verdict("the transport initialized again over a gated USART, its request held or lost, carries every byte",
+                  loop_whole(over_held, 1024u) && lost == 0u && loop_whole(over_lost, 1024u));
     Dma<1>::reset();
 }
 

@@ -135,11 +135,15 @@ became:
 - **The functional description: editorial, plus two notes.** RM0481
   adds "The DMAT bit must not be cleared before the DMA end of transfer"
   and the same of DMAR. The transmit engine never clears DMAT before a
-  release; the receive engine's kick (StUsart's `rx_request_restart()`,
-  the STM32G0's cure for its FIFO wedge) drops DMAR on a circular
-  channel, so it is a family's trait, `Chip::rx_request_restart`: true on
-  the STM32G0, false on the STM32H5, whose receive ring ran starved and
-  recovered without it ([../stm32h5/dma.md](../stm32h5/dma.md)).
+  release; the receive engine's kick - the verb `rx_request_restart()`,
+  the STM32G0's cure for its FIFO wedge - drops DMAR on a circular
+  channel, so whether it runs is a family's trait, the constant
+  `Chip::rx_request_restart`: the verb runs only where that constant is
+  true, on the STM32G0; it is false on the STM32H5, whose receive ring
+  ran starved below copies and recovered without the kick, which shows
+  that this starvation did not wedge it, not that no other can
+  ([../stm32h5/dma.md](../stm32h5/dma.md), "The engines against the
+  chapter").
 - **The implementation table: a traits fact, and the one that shaped
   the contract.** Both manuals name three classes - full, basic,
   low-power - and give them DIFFERENT rows. RM0444 table 184: a basic
@@ -622,8 +626,8 @@ was measured on the STM32G0 ([../stm32g0/usart.md](../stm32g0/usart.md),
 "The two optional DMA engine parameters" and "The receive FIFO under a
 starved channel") and cites RM0444's DMA chapter; the kick is the
 family's trait `rx_request_restart`, and the STM32H5 runs without it, its
-ring measured at 10 Mbaud under thirteen copies and starved below them
-([../stm32h5/dma.md](../stm32h5/dma.md)).
+ring measured at 10 Mbaud under thirteen copies, and starved only when
+ranked below them ([../stm32h5/dma.md](../stm32h5/dma.md)).
 
 ## The proof that it knows no chip
 
