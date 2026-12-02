@@ -2532,8 +2532,8 @@ inline constexpr bool usb_present = true;
 inline constexpr uintptr_t usb_base = USB_DRD_BASE;
 inline constexpr uintptr_t usb_pma_base = USB_DRD_PMAADDR;
 inline constexpr IRQn_Type usb_irq = USB_DRD_FS_IRQn;
-inline constexpr uint32_t usb_enable_bit = RCC_APB2ENR_USBEN;    // 11.8.33, on APB2
-inline constexpr uint32_t usb_reset_bit = RCC_APB2RSTR_USBRST;   // 11.8.25
+inline constexpr uint32_t usb_enable_bit = RCC_APB2ENR_USBEN;    // 11.8.31, on APB2
+inline constexpr uint32_t usb_reset_bit = RCC_APB2RSTR_USBRST;   // 11.8.24
 inline constexpr uint32_t usb_select_pos = RCC_CCIPR4_USBSEL_Pos;   // 11.8.43, two bits
 #else
 inline constexpr bool usb_present = false;

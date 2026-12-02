@@ -7,29 +7,46 @@ that measures the HSI48 against a reference - the start-of-frame packets
 a USB host sends every millisecond, the LSE crystal, or a pulse on a
 pad - and moves the oscillator's trim to cancel the error, with no CPU
 action at all. The driver is `Crs` in `brio/stm32h5/crs.hpp`, a
-monostate (a class of static members standing for the one block). A
-program that runs the USB never calls it: `Usb::init()`
-([usb.md](usb.md)) starts it.
-
-The smallest use (an excerpt: setup code in `main()` after the clock
-task's `init()`):
+monostate (a type of static members standing for the one block),
+known on the STM32H562 and H563 only (below). A program that runs the
+USB never calls it: `Usb::init()` ([usb.md](usb.md)) starts it on the
+USB's frames, exactly as this excerpt does (setup code in `main()` after
+the clock task's `init()`):
 
 ```cpp
 brio::Rcc::hsi48_enable(true);                      // the oscillator the loop trims
-if (brio::Rcc::hsi48_wait_ready() && brio::Crs::start({})) {   // the USB's frames as the reference
+if (brio::Rcc::hsi48_wait_ready() && brio::Crs::start({})) {   // {}: the USB's frames as the reference
     // the hardware trims from here; Crs::status() reads each period's verdict
+}
+```
+
+A program that calls it itself gives another reference, the LSE crystal
+here (an excerpt, the LSE already running, the HSI48 started as above):
+
+```cpp
+constexpr uint16_t reload = brio::crs_reload_for(32768u);        // 1464: a period of 1465 HSI48 ticks
+constexpr uint8_t felim = brio::crs_felim_for(reload + 1u, brio::hsi48_trim_step_ppm);   // 2
+if (brio::Crs::start({.sync = brio::CrsSync::lse, .reload = reload, .felim = felim})) {
+    // the loop trims against the LSE; RELOAD and FELIM must be the source's (12.4.6)
 }
 ```
 
 The prerequisite that decides correctness: the reference must be there.
 With the USB's frames as the source the loop trims only while a host is
-sending them; before the host's first frame, and while the bus is
-suspended, the HSI48 runs at its factory calibration (+-1 % at 30 C,
-DS14258 table 44), outside full speed's +-0.25 %. On both bench chips
-the host enumerated the device from that state every time (the loop
-starts at the reset trim, 32, when `Usb::init()` restarts it), and the
-loop holds the error within a step once the frames come (letter d
-below).
+sending them. Before the host's first frame the HSI48 runs at its
+factory calibration (+-1 % at 30 C, DS14258 table 44), outside full
+speed's +-0.25 %; while the bus is suspended no SYNC comes and the trim
+stays where the loop left it, the oscillator then drifting with
+temperature alone. `Usb::init()` restarts the loop at the reset trim,
+32, so every bring-up begins from the factory calibration. The host
+resets the bus and sends frames before its first request, and the loop
+corrects up to two steps a SYNC (12.4.5): from the +-1 % edge, some six
+steps of 0.175 %, three or four frames bring the error inside a step.
+Both bench chips were enumerated from that state in every run, and the
+loop holds the error within a step once the frames come (letter d of
+the USB's reference suite, below). The duty this leaves a program is
+none while it uses the USB's frames; with the LSE or a pad it is to
+keep that source running.
 
 ## Documents of record
 
@@ -48,23 +65,34 @@ A 16-bit counter clocked by the HSI48 is reloaded with RELOAD at every
 SYNC edge and counts down to zero, then up; at the next SYNC its value
 and direction are latched (FECAP, FEDIR) as the period's error in
 oscillator ticks. Against the tolerance limit FELIM the hardware then
-moves TRIM (six bits, 32 out of reset, higher is faster): not at all
-below FELIM, by one step below 3 x FELIM (SYNCOK), by two below
-128 x FELIM (SYNCWARN), and not at all beyond (SYNCERR, or SYNCMISS when
-no SYNC came). CFGR - the source, its divider and edge, FELIM, RELOAD -
+moves TRIM (six bits, 0 to 63, 32 out of reset, higher is faster), by
+the error's size:
+
+- under FELIM: not at all; the period's flag is SYNCOK;
+- from FELIM to under 3 x FELIM: by one step; still SYNCOK;
+- from 3 x FELIM to under 128 x FELIM: by two steps; SYNCWARN;
+- 128 x FELIM or more: not at all; SYNCERR, or SYNCMISS when no SYNC
+  came.
+
+The data sheet's coverage figure, 4.70 % at least, is for 32 of those
+steps either way from the middle. CFGR - the source, its divider and edge, FELIM, RELOAD -
 is write-protected while the counter runs. The SYNC source is a pad
 (CRS_SYNC), the LSE or the USB's SOF (table 127); a two-of-three filter
 at 48 MHz takes glitches out. In Stop the registers freeze and the loop
 stops (table 128), and a Stop clears HSI48ON (11.4.9).
 
-The two numbers are derived (12.4.6): RELOAD = 48 MHz / f_sync - 1,
-47999 against the USB's 1 kHz (CFGR's reset value); FELIM = half a
-trimming step in ticks, rounded up, ceil(48000 x 0.00175 / 2) = 42 with
-DS14258's typical step. CFGR's reset FELIM, 34, is another product's
-0.14 % step (12.4.6 says so). Because the step is a data-sheet figure,
-the CRS is known only where that data sheet was read - the STM32H562 and
-H563 - and refused by name on every other class
-(`neg/crs_trim_step_unread.cpp`).
+The two numbers are derived (12.4.6). RELOAD = 48 MHz / f_sync - 1,
+the counter's period being RELOAD + 1 ticks: 47999 against the USB's
+1 kHz (CFGR's reset value), and for a source that does not divide 48 MHz
+`crs_reload_for()` rounds the ratio to the nearest. FELIM = half a
+trimming step in ticks, rounded up: ceil(48000 x 0.00175 / 2) = 42 with
+DS14258's typical step. CFGR's reset FELIM, 34, corresponds to a 0.14 %
+step (12.4.6, which adds that the step depends on the product), so it
+is not this data sheet's. Because the step is a data-sheet figure, the
+CRS is known only where that data sheet was read - the STM32H562 and
+H563 - and refused by name on every other part, the H573 included,
+which shares the H563's peripheral set (`neg/crs_trim_step_unread.cpp`);
+the USB device, whose clock it trims, with it.
 
 ## The silicon's offer, and what this driver takes
 
@@ -93,13 +121,17 @@ Letter d of `test_stm32h5_usb`, the host's frames the reference, on both
 boards, ten runs each:
 
 - A hundred consecutive SYNCs all SYNCOK under the hardware's trimming,
-  none missed, in every run: the error stayed within -48..+47 ticks
-  (+-1000 ppm) on the STM32H562RGT6, at trim 31 or 32, and within
-  -64..+66 ticks (+-1375 ppm) on the STM32H562VGT6, at trim 32 or 33 -
-  against the limit of 3 x FELIM, 126 ticks.
+  none missed, in every run: the error stayed within -47..+52 ticks
+  (-980..+1080 ppm) on the STM32H562RGT6, at trim 31 or 32, and within
+  -41..+34 ticks (-850..+710 ppm) on the STM32H562VGT6, at trim 32 -
+  inside a step, which is 84 to 90 ticks here, and against the limit of
+  3 x FELIM, 126 ticks.
 - The trimming step measured, the trim held by hand four steps above and
-  below where the loop had put it: 1747 to 1825 ppm a step on the first
-  chip, 1799 to 1861 on the second, inside DS14258's 0.147 to 0.250 %.
+  below where the loop had put it: 1760 to 1843 ppm a step on the
+  STM32H562RGT6, 1807 to 1872 on the STM32H562VGT6. DS14258 gives the step at 0.250 %
+  at most and a coverage of 4.70 % at least over 32 steps, so the mean
+  step is at least 4.70 / 32 = 0.147 %: the bound the suite judges, 1469
+  to 2500 ppm, widened by the count's resolution to 1464..2505.
 - Given back to the hardware four steps high, the loop is SYNCOK again at
   the second or third SYNC, at the trim it had found to within one (12.4.5:
   two steps a SYNC while the error is 3 x FELIM or more).
@@ -110,12 +142,15 @@ boards, ten runs each:
 Driver gaps, each with its reason:
 
 - The CRS's interrupts: no program needs to act on a lost lock yet.
-- Every class but the STM32H562/H563: the HSI48's trimming step is in
+- Every part but the STM32H562/H563: the HSI48's trimming step is in
   data sheets not read.
 
 Implemented but not bench-verified, each with what would measure it:
 
 - The LSE and the pad as the SYNC, and the software SYNC: compiled, not
   run; a letter trimming against the boards' LSE crystal would measure
-  the first (RELOAD 1463: the loop settles 0.01 % from 48 MHz, 1465 LSE
-  periods being 48.005 MHz).
+  the first. By the arithmetic: RELOAD 1464, a period of 1465 HSI48 ticks
+  an LSE period, aims at 1465 x 32768 Hz = 48.005 MHz, 0.011 % high;
+  FELIM 2 (crs_felim_for(1465, 1750)) lets the loop rest anywhere within
+  two ticks of it, one tick being 683 ppm, so the HSI48 settles within
+  -0.13 % and +0.15 % of 48 MHz, inside full speed's 0.25 %.

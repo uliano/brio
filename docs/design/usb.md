@@ -36,8 +36,14 @@ controller contract is drawn at the packet and nowhere else:
   controller's own storage before the call returns, reported in
   `in_done` when the host took it;
 - `submit_out(number, max)`: one packet's reception armed, reported in
-  `out_done` with its bytes in `out_data(number)` until the endpoint is
-  armed again;
+  `out_done` with its bytes in `out_data(number)` until the next
+  `submit_out` on that endpoint or the controller's next report of a
+  packet on it, whichever comes first (a class reads them in `out_done`,
+  before it re-arms; a controller may keep them longer, as the
+  STM32H5's does); a controller that takes more
+  than one reception at once says how many in `out_slots`, and a class
+  may then hold that many armed (a credit each: a `submit_out()` not
+  yet answered), the controller refusing a call past them;
 - `setup()`, `set_address`, `configure_endpoint` /
   `deconfigure_endpoints`, `stall` / `stalled`, `connect` (the
   pull-up), and `take_events()`: the reset, the setup packet, suspend
@@ -53,10 +59,15 @@ controller (`host/sim_usb.hpp`: the test plays the host one packet at
 a time) and meets silicon afterwards; a new controller is a family
 chapter that realizes the contract and nothing more.
 
-Data PIDs, buffer ownership, the double-buffering a controller may
-offer: the controller's, invisible above the contract. The stack never
-sends more than one packet per endpoint at a time, which is what keeps
-the contract small and every controller honest.
+Data PIDs and buffer ownership are the controller's, invisible above the
+contract. Double-buffering reaches a class in two ways and no further:
+the credits of `out_slots`, which a class that wants the second buffer
+used keeps armed, and the endpoint numbering, since a controller may
+double-buffer only an endpoint whose number has no other direction (the
+STM32H5's, below), which is why the CDC class can put its bulk IN on a
+number of its own. The stack never sends more than one packet per
+endpoint at a time, which is what keeps the contract small and every
+controller honest.
 
 ## Where it runs
 
@@ -139,7 +150,7 @@ controller's vector after `Device::isr()`, beside `take_rx_edge()`.
 |---|---|---|
 | ch32vx03 | `Usbd<pma_bytes>` (`ch32vx03/usb.hpp`), ST's F1/F0 device peripheral under WCH's names, over a packet memory the program lays out itself; and `Usbfs<pool_bytes>` (`ch32vx03/usbfs.hpp`), WCH's own host/device block of ch. 23 in device mode, over buffers in the program's own RAM | 512 bytes of shared memory seen through a 32-bit window (one halfword every four bytes) whose top 128 the CAN's filter table takes, so the budget is a template parameter and an endpoint past it is refused; every endpoint register written by XOR, its status and toggle fields inverting on a one while the two completion flags in the same word clear on a zero; COUNTn_RX both the buffer size the program writes and the count the hardware writes back, so arming a reception rewrites it, the control endpoint is laid out again inside the bus reset and guarded against a reception already standing, and a packet-memory overflow is repaired and not merely counted (it leaves that size field zero and raises no completion, so the endpoint would lose every packet after it); the host's suspend answered with FSUSP, which is the condition for the wake-up event to arrive at all; the 48 MHz the tree's own USBPRE makes, asserted at compile time; and, this family's alone, a measured floor on HCLK (24 MHz) and a bus-master count held from the pull-up to the detach, because in a sleep of any depth here the controller cannot reach its packet memory at all. There is no `Usbd` on the CH32V303, whose class has no device controller of ch. 21 (its clock gate is absent, measured): its one full-speed controller is ch. 23's host/device block, which `Usbfs` realizes (as it would on the five CH32V203 parts that carry it too): a register file of bytes whose one status byte and one receive-length register serve every endpoint and are kept standing by the automatic pause the driver sets; a SETUP taken as endpoint zero's whatever that status byte's endpoint field says (it held 6 at an enumeration's first SETUP, measured); the endpoint buffers in the program's own RAM, reached by DMA, out of a pool the driver owns and hands out in claim order (64 bytes a direction), so the budget is again a template parameter; a response the silicon never changes, so every completion is answered NAK before its flag is cleared; the data toggle kept in the endpoint's register and flipped by the driver, a repeated OUT acknowledged by the silicon and dropped by the driver; the pull-up and the device function one field, and every event of a detached block dropped, the SE0 a detach leaves reading as a bus reset; the same 48 MHz, a measured floor of its own (12 MHz of HCLK), and the same bus-master count from the pull-up to the detach, because with the core asleep this block sends IN packets full of zeros and never gets an enumeration past its descriptors |
 | stm32f4 | `UsbOtg<core>` (`stm32f4/usb.hpp`), the Synopsys DWC2 core through push and pop registers: `UsbFs`, and `UsbHs` through its own full-speed PHY | no buffer to address: one shared receive FIFO for every OUT endpoint with a status entry per packet, and a slice of RAM per IN endpoint the program maps by hand; the address written before the status stage of SET_ADDRESS, which is what RM0383 22.17.5 and not chapter 9 asks; an OUT transfer of several packets in place of a double buffer, `out_slots` deep; the 48 MHz taken from the main PLL's Q output and asserted at compile time |
-| stm32h5 | `Usb` (`stm32h5/usb.hpp`), RM0481 ch. 61's full-speed block in device mode - the F1-line device peripheral's descendant, not its twin (a 2048-byte packet memory of 32-bit words, the descriptor table at offset zero, 32-bit CHEPnR registers with a host half, the pull-up its own) | endpoint registers handed out in claim order, any number 1..15, both directions of a number sharing one register; a bulk OUT with its number to itself double-buffered (`out_slots` 2) and re-granted by the first store of its completion's service, which is why the CDC class can put its bulk IN on another number (`ep_data_in`); the packet memory laid out once, two 64-byte buffers a register, so the budget is the eight registers and `init<Descriptors>()` refuses a configuration that does not fit at compile time (`usb_fit`); every status and toggle written by inversion over an invariant store; an erratum's 800 ns waited on the cycle counter before a received packet is read (ES0565 2.20.1); the 48 MHz the HSI48 trimmed to the host's frames by the CRS, so SYSCLK owes the USB nothing; the transceivers' supply lifted from isolation (PWR_USBSCR) before the block is used |
+| stm32h5 | `Usb` (`stm32h5/usb.hpp`), RM0481 ch. 61's full-speed block in device mode - the F1-line device peripheral's descendant, not its twin (a 2048-byte packet memory of 32-bit words, the descriptor table at offset zero, 32-bit CHEPnR registers with a host half, the pull-up its own) - usable on the STM32H562/H563 alone, because its 48 MHz needs the CRS, whose tolerance limit is a data-sheet figure read for those two | endpoint registers handed out in claim order, any number 1..15, both directions of a number sharing one register; a bulk OUT with its number to itself double-buffered (`out_slots` 2) and re-granted by the first store of its completion's service while the class holds a credit beyond the packet received, which is why the CDC class can put its bulk IN on another number (`ep_data_in`); a single-buffered OUT's re-arm refused while a completion stands unserved; the packet memory laid out once, two 64-byte buffers a register, so the budget is the eight registers and `init<Descriptors>()` refuses a configuration that does not fit at compile time (`usb_fit`); every status and toggle written by inversion over an invariant store; an erratum's 800 ns waited on the cycle counter before a received packet is read (ES0565 2.20.1); the 48 MHz the HSI48 trimmed to the host's frames by the CRS, so SYSCLK owes the USB nothing; the transceivers' supply lifted from isolation (PWR_USBSCR) before the block is used |
 | rp2040 | `Usb` (`rp2040/usb.hpp`), the chip's own controller over its dual-port RAM | 64-byte buffers handed out in the order the classes claim endpoints; the two-step buffer control write the clock ratio demands; endpoint zero's stall armed in a second register; the data PIDs kept per endpoint and direction, endpoint zero's restarted at DATA1 by a setup packet; clk_usb at 48 MHz from the USB PLL the converter shares |
 | rp2350 | `Usb` (`rp2350/usb.hpp`), the RP2040's controller over the same dual-port RAM | the row above, word for word, and one new duty: the PHY comes up isolated from the switched core power domain and does nothing at all until that latch is lifted, which `init()` does last of all (after the muxing, the enable, the serial engine and the interrupt mask) and `release()` puts back, that being the resting state a power-down wants; three reset values moved under it, which is why the registers are written whole instead of having bits set into them; the two pads are bank 1's and could be GPIO, kept from it by two facts and never by a function; and an erratum makes the system clock's rate part of the contract: it must stand at least a tenth above the USB clock, asserted at compile time |
 | host | `SimUsb` (`host/sim_usb.hpp`) | the scripted controller the stack's tests play the host against: one packet per endpoint and direction, NAKs and stalls counted, a controller that refuses to configure |
@@ -160,8 +171,10 @@ Driver gaps:
   decision (an OUT's double buffer is a controller's `out_slots`), and a
   streaming class would be the reason to widen it.
 - A second configuration, alternate interface settings other than
-  zero, remote wakeup acted on: stalled or ignored by the rules; the
-  first program that needs one brings it.
+  zero, remote wakeup acted on: stalled or ignored by the rules (the
+  host's SET_FEATURE(DEVICE_REMOTE_WAKEUP) acknowledged and not
+  recorded, so a controller's resume verb leaves the program to know it
+  was enabled); the first program that needs one brings it.
 - Control transfers with an OUT data stage of more than one packet:
   every class request brio carries fits in one; a vendor class with a
   longer one would extend the machine by a stage.

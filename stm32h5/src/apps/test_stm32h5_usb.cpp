@@ -15,9 +15,9 @@
 // (the pid.codes test identity 1209:0001, the strings "brio" /
 // "test_stm32h5_usb" / the chip's unique ID in hex, so two boards
 // enumerated at once are told apart by /dev/serial/by-id), binds
-// cdc-acm, and the host letters talk to the port with pyserial
-// (private/tools/stm32h5_usb_host.py). Nothing else is driven: no pad of
-// the pair's wires (PA2..PA8, PB6/PB7) is touched.
+// cdc-acm, and the host letters talk to the port with pyserial as the
+// host end. Nothing else is driven: no pad of the pair's wires (PA2..PA8,
+// PB6/PB7) is touched.
 //
 // The CDC port's bulk OUT is endpoint 2 and its bulk IN endpoint 3 (the
 // class's `ep_data_in`): distinct numbers are what let the controller
@@ -36,10 +36,13 @@
 //      setups and stalls counted, the bulk OUT double-buffered and armed
 //   b  the registers and the claims that are refused: endpoint zero, a
 //      control or isochronous type, a packet past 64, a direction claimed
-//      twice, the two directions of a number with two types, the eighth
-//      register; a bulk OUT alone double-buffered, its IN twin folding it
+//      twice, the two directions of a number with two types, a claim past
+//      the seven registers after endpoint zero's; a bulk OUT alone
+//      double-buffered, its IN twin folding it
 //   c  the frame counter (a frame a millisecond), FNR's lock, the address
-//      and the pull-up read back, the error counters at zero
+//      and the pull-up read back, the packet-memory overrun counter at zero
+//      (the bus errors, ISTR.ERR, printed and not judged: the host retries
+//      them)
 //   d  THE CRS: every SYNC of a hundred within its tolerance, the trim held
 //      four steps off by hand and the error measured there (the trimming
 //      step, against DS14258's), then given back to the hardware and the
@@ -52,16 +55,23 @@
 //   g  the stall bits and the data toggle: both directions of the bulk
 //      pair stalled and read back, cleared with the toggles at DATA0 and
 //      the double buffer's grant restored; endpoint zero's stall
+//   h  the cost of the block's accesses: a CHEP read, a packet-memory word
+//      read and write, a 64-byte copy each way, and the class's ring (64
+//      bytes pushed and popped one by one), fewest cycles of 64 runs
 //
 //   y  (HOST-ASSISTED, outside the all-key) ECHO: for ten seconds every
 //      byte the host sends comes back; the host end judges it byte-exact
 //   w  (host-assisted) THE LINE CODING AND DTR from the host
 //   v  (host-assisted) THROUGHPUT both ways, with the interrupt's cost
-//      per packet (entries and cycles, the vector timed by the DWT)
+//      per packet (entries and cycles, the vector timed by the DWT) and the
+//      program side's masked window (a 64-byte write from idle against the
+//      same write with a packet in flight)
 //   x  (host-assisted) NAK FLOW CONTROL: the device stops reading while
 //      the host writes a counting pattern; no byte lost
 //   t  (host-assisted) THE ZERO-LENGTH PACKET after a whole number of
-//      full packets
+//      full packets, judged on the device: seventeen IN completions for
+//      sixteen full packets (the host's read is no evidence: it returns at
+//      its 1024th byte with or without the empty packet)
 //   s  (host-assisted) THE HOST'S SUSPEND AND THE DEVICE'S REMOTE WAKE-UP:
 //      the host suspends the idle port (runtime autosuspend), the device
 //      sees SUSP, then drives resume signalling (L2RES, 5 ms) and the host
@@ -72,12 +82,19 @@
 //      host's writes counted for two seconds, two more with the vector
 //      held 20 us before the stack runs, two more with the class held
 //      20 us at each packet; then back on two numbers, double-buffered,
-//      the two holds again (run letter v first: its rate is the reference)
-//   k  (host-assisted, item 7b) ECHO UNDER THE DMA LOAD: letter y with
-//      sixteen copy engines (every channel of both GPDMAs, at the highest
-//      priority) running back to back
-//   l  (host-assisted, item 7b) THROUGHPUT UNDER THE DMA LOAD: letter v's
-//      two phases with the sixteen copies running
+//      counted again unheld (the letter's own reference) and with the two
+//      holds
+//   o  (host-assisted) THE SINGLE-BUFFERED OUT'S BYTES: the port
+//      re-enumerated with its bulk pair on one number, a counting pattern
+//      from the host compared byte by byte for ten seconds, and every 2 ms
+//      a read made inside a masked window in which a packet completes, so
+//      the class's re-arm meets a completion standing unserved (VTRX) and
+//      must be refused - the bytes would break if it were granted
+//   k  (host-assisted) ECHO UNDER THE CHIP'S HEAVIEST DMA LOAD: letter y
+//      with sixteen copy engines (every channel of both GPDMAs, at the
+//      highest priority) running back to back
+//   l  (host-assisted) THROUGHPUT UNDER THE SAME LOAD: letter v's two
+//      phases with the sixteen copies running
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -148,17 +165,26 @@ struct Descriptors {
         }
     }
 };
-/// A class held `spin` cycles at each OUT packet before it takes it - the
-/// stand-in, in letter u, for a class slower to empty a packet than this
-/// one; zero (one load and a compare a packet) everywhere else.
+/// The suite's wrapper of the class. At each OUT packet it holds the class
+/// `spin` cycles before the class takes it - the stand-in, in letter u, for
+/// a class slower to empty a packet than this one; with `spin` zero that
+/// is two cycle-counter reads, a load, a subtract, a compare and a branch,
+/// some ten cycles a packet in the release listing. At each IN completion
+/// it counts (a load, an add and a store), which is how letter t sees the
+/// zero-length packet go.
 template <typename K>
 struct Delayed : K {
     static inline volatile uint32_t spin = 0;
+    static inline volatile uint32_t in_completions = 0;
     static void out_done(uint8_t number, std::span<const uint8_t> data) {
         const uint32_t t0 = CycleCounter::now();
         while (CycleCounter::now() - t0 < spin) {
         }
         K::out_done(number, data);
+    }
+    static void in_done(uint8_t number) {
+        in_completions = in_completions + 1u;
+        K::in_done(number);
     }
 };
 using Device = UsbDevice<Usb, Descriptors, Delayed<CdcPort>>;
@@ -176,7 +202,6 @@ struct SharedDescriptors {
 using SharedDevice = UsbDevice<Usb, SharedDescriptors, Delayed<SharedPort>>;
 volatile bool shared_mode = false;
 volatile uint32_t vector_spin = 0;   // cycles the vector waits before the stack runs (letter u)
-uint32_t double_out_rate = 0;   // the last OUT rate letter v measured, bytes a second
 
 void build_serial_string() {
     constexpr char digits[] = "0123456789ABCDEF";
@@ -196,9 +221,11 @@ void build_serial_string() {
 constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
 
 /// The DWT's cycle counter. Spans are differences of two readings
-/// converted after the subtraction; the longest window, 11 s, is under
-/// half the counter's wrap at 250 MHz (8.6 s is half... so windows past
-/// 8 s are cut into pieces, see spin_long()).
+/// converted after the subtraction, exact up to the counter's wrap, 2^32
+/// cycles = 17.2 s at 250 MHz; the shared waits (util/test_wait.hpp) take
+/// budgets of half that at most, 2^31 cycles = 8.59 s, so the windows
+/// of 8 s and more - letters y, k and o (10 s), x (8 s) and s (20 s) -
+/// are counted in pieces of a second (spin_long(), LongWindow).
 struct Ruler {
     static uint32_t now() { return CycleCounter::now(); }
     static constexpr uint32_t hz() { return SysClock::hz; }
@@ -256,7 +283,7 @@ const char* state_name(UsbDeviceState s) {
 
 /// How long the host is given to configure the device: a budget, not a
 /// verdict on speed - the pace is the host's (its debounce, its hubs'
-/// polling, its retries). The longest seen on this desk is 2.7 s, behind
+/// polling, its retries). The longest seen on the bench is 2.7 s, behind
 /// one of its two hub models (docs/stm32h5/usb.md); five seconds keeps
 /// that inside with room.
 constexpr uint32_t configure_budget_us = 5'000'000u;
@@ -293,7 +320,7 @@ bool wait_host_open() {
 
 /// The device off the bus long enough for the host to see it go: a
 /// detach of a few microseconds - stop(), release() and init() back to
-/// back take about 15 us - is not always noticed through this desk's hubs
+/// back take about 15 us - is not always noticed through the bench's hubs
 /// (measured: the host kept the old configuration and never reset the
 /// bus), so the pull-up stays down 100 ms, letter e's 500 ms being the
 /// reconnect that letter measures.
@@ -329,7 +356,7 @@ bool require_configured() {
     return true;
 }
 
-// ---- the DMA load (item 7b) -----------------------------------------------------
+// ---- the DMA load: the chip's heaviest -------------------------------------------
 constexpr uint32_t load_words = 512;   // 2 Kbytes a block
 
 template <uint8_t n, uint8_t ch>
@@ -439,8 +466,13 @@ void ta_enumerate() {
                   "back",
                   Device::resets() > resets_before && Device::address() != 0u &&
                       Usb::address() == Device::address());
+    // The stalls are the host's choice of requests (a device qualifier and
+    // a string the device has not are stalled by the rules): 3 measured on
+    // both boards; the ceiling of 8 is chosen by eye, not derived, to catch
+    // a stack that stalls what it should answer.
     bench.verdict("enumeration took at least the four requests a host must make, and few stalls (a device "
-                  "qualifier and a string the device has not are stalled by the rules)",
+                  "qualifier and a string the device has not are stalled by the rules; 8 at most, a ceiling "
+                  "chosen by eye)",
                   Device::setups() - setups_before >= 4u && Device::stalls() - stalls_before <= 8u);
     print(serial, "  registers used ", Usb::registers_used(), "; bulk OUT 2 double-buffered=",
           Usb::double_buffered(usb_ep_out(ep_out)), " in register ", Usb::register_of(usb_ep_out(ep_out)),
@@ -508,14 +540,19 @@ void tb_claims() {
             ++taken;
         }
     }
-    const bool eighth = !Usb::configure_endpoint(usb_ep_in(12), UsbEndpointType::bulk, 64);
+    const bool past = !Usb::configure_endpoint(usb_ep_in(12), UsbEndpointType::bulk, 64);
     print(serial, "  ", taken, " more numbers claimed, registers used ", Usb::registers_used(),
-          ", an eighth refused=", eighth, crlf);
-    bench.verdict("the eight registers are the budget: endpoint zero and seven numbers, the next refused",
-                  taken == 6u && Usb::registers_used() == 8u && eighth);
+          ", a claim past the seven registers refused=", past, crlf);
+    bench.verdict("the eight registers are the budget: endpoint zero and seven numbers, a claim past them refused",
+                  taken == 6u && Usb::registers_used() == 8u && past);
     Usb::deconfigure_endpoints();
-    bench.verdict("deconfigure_endpoints gives every register back, its fields and toggles cleared",
-                  Usb::registers_used() == at_rest && Usb::chep(1) == 0u && Usb::chep(7) == 0u);
+    bool all_zero = true;
+    for (uint8_t r = 1; r < usb_registers; ++r) {
+        all_zero = all_zero && Usb::chep(r) == 0u;
+    }
+    bench.verdict("deconfigure_endpoints gives every register back, registers 1 to 7 read zero (fields, "
+                  "status and toggles)",
+                  Usb::registers_used() == at_rest && all_zero);
 
     const uint32_t took = bring_up(configure_budget_us);
     print(serial, "  brought up again in ", took, " us, state=", state_name(Device::state()), crlf);
@@ -859,13 +896,14 @@ void th_cost() {
           ", 64 bytes out of it ", pma_rd16, ", an SRAM word read ", sram_rd, "; the erratum's wait ",
           Usb::erratum_cycles(), crlf);
     print(serial, "  the class's rings: 64 bytes pushed one by one ", push64, ", popped one by one ", pop64, crlf);
-    // Printed, and judged only for what the chapter promises: the APB2
-    // arbiter gives the CPU half the packet memory's bandwidth (61.4.5),
-    // so a 64-byte copy is bounded - 16 accesses of at most a few APB2
-    // cycles each; 400 cycles is a quarter of a 64-byte packet's 43 us on
-    // the wire at 250 MHz... a generous ceiling for a copy the wire never
-    // waits for.
-    bench.verdict("a 64-byte copy into or out of the packet memory takes under 400 cycles",
+    // Printed, and judged against a ceiling chosen by eye, not derived: a
+    // 64-byte copy is sixteen word accesses, 96 cycles at the 6 a read
+    // measured above, and 400 cycles (1.6 us at 250 MHz) is four times
+    // that - a verdict that catches an access path gone several times
+    // slower (a wait state, a contended bus; the APB2 arbiter gives the CPU
+    // half the packet memory's bandwidth, 61.4.5) and nothing finer.
+    bench.verdict("a 64-byte copy into or out of the packet memory takes under 400 cycles (a ceiling chosen "
+                  "by eye)",
                   pma_wr16 < 400u && pma_rd16 < 400u);
 }
 
@@ -969,8 +1007,40 @@ void throughput(bool load) {
     print(serial, "  device -> host for 3 s", load ? " under sixteen copies" : "", ", from the port's open: read it now",
           crlf);
     (void)wait_host_open();   // a host that never opens leaves the count the verdict judges short
-    uint8_t pattern[64];
+    uint8_t pattern[128];
     uint8_t next = 0;
+
+    // THE PROGRAM SIDE'S MASKED WINDOW. A write_bulk() that finds nothing in
+    // flight takes the class's guard and, inside it, gathers the packet
+    // from the ring and hands it to submit_in(); the same write with a
+    // packet in flight takes the guard, finds it, and returns. Both timed
+    // inside an outer guard, so the first packet cannot complete between
+    // them; the difference is the gather and the hand-over, the rest of the
+    // masked window being the guard's own few instructions. Fewest of 16;
+    // the bytes are the counting pattern the host checks.
+    uint32_t from_idle = 0xFFFF'FFFFu;
+    uint32_t in_flight = 0xFFFF'FFFFu;
+    bool all_taken = true;
+    for (uint8_t k = 0; k < 16u; ++k) {
+        (void)wait_until<Ruler>([] { return CdcPort::tx_idle(); }, 100'000);
+        for (uint8_t i = 0; i < 128u; ++i) {
+            pattern[i] = next++;
+        }
+        InterruptGuard guard;
+        const uint32_t t0 = CycleCounter::now();
+        const uint32_t a = CdcPort::write_bulk(std::span<const uint8_t>(pattern, 64));
+        const uint32_t t1 = CycleCounter::now();
+        const uint32_t b = CdcPort::write_bulk(std::span<const uint8_t>(pattern + 64, 64));
+        const uint32_t t2 = CycleCounter::now();
+        all_taken = all_taken && a == 64u && b == 64u;
+        from_idle = t1 - t0 < from_idle ? t1 - t0 : from_idle;
+        in_flight = t2 - t1 < in_flight ? t2 - t1 : in_flight;
+    }
+    (void)wait_until<Ruler>([] { return CdcPort::tx_idle(); }, 100'000);
+    print(serial, "  a 64-byte write_bulk() from idle ", from_idle, " cycles, with a packet in flight ", in_flight,
+          ": the gather and hand-over under the guard ", from_idle - in_flight, " (fewest of 16, all taken=",
+          all_taken, ")", crlf);
+
     const uint32_t tx0 = CdcPort::tx_bytes();
     usb_tally.reset();
     Stopwatch<Ruler> sw;
@@ -1021,9 +1091,6 @@ void throughput(bool load) {
         }
     }
     const uint32_t got = CdcPort::rx_bytes() - rx0;
-    if (!load) {
-        double_out_rate = got / 2u;
-    }
     const uint32_t out_entries = usb_tally.entries;
     const uint32_t out_cycles = usb_tally.cycles;
     const uint32_t out_packets = (got + 63u) / 64u;
@@ -1115,6 +1182,7 @@ void tt_zlp() {
     print(serial, "  open the port: ", run, " bytes - a whole number of full packets - go once it is open", crlf);
     const bool open = wait_host_open();
     const uint32_t tx0 = CdcPort::tx_bytes();
+    const uint32_t ins0 = Delayed<CdcPort>::in_completions;
     uint8_t buf[64];
     uint8_t next = 0;
     Stopwatch<Ruler> sw;
@@ -1134,11 +1202,17 @@ void tt_zlp() {
     }
     (void)wait_until<Ruler>([] { return CdcPort::tx_idle(); }, 1'000'000);
     const uint32_t took = sw.elapsed() / cycles_per_us;
-    print(serial, "  sent ", CdcPort::tx_bytes() - tx0, " bytes in ", took, " us, transmitter idle=", CdcPort::tx_idle(),
-          crlf);
-    bench.verdict("the whole run went out and the transmitter went idle - the zero-length packet after the last "
-                  "full one is what lets the host's read return (the host end judges that it did)",
-                  open && CdcPort::tx_bytes() - tx0 == run && CdcPort::tx_idle());
+    const uint32_t ins = Delayed<CdcPort>::in_completions - ins0;
+    print(serial, "  sent ", CdcPort::tx_bytes() - tx0, " bytes in ", took, " us, ", ins,
+          " IN completions, transmitter idle=", CdcPort::tx_idle(), crlf);
+    // What discriminates the empty packet is on this side: the class arms
+    // it when the sixteenth full packet completes with nothing queued, and
+    // its own completion is the seventeenth; without it there would be
+    // sixteen. The host's read of 1024 bytes returns at its 1024th byte
+    // whether or not an empty packet follows, so the host end only reports.
+    bench.verdict("the whole run went out as sixteen full packets and the zero-length packet after them: "
+                  "seventeen IN completions, then the transmitter idle",
+                  open && CdcPort::tx_bytes() - tx0 == run && ins == run / 64u + 1u && CdcPort::tx_idle());
 }
 
 // =============================================================================
@@ -1188,27 +1262,124 @@ void tu_shared() {
     Usb::release();
     shared_mode = false;
     const uint32_t took = bring_up(configure_budget_us);
+    const uint32_t dbl = count_writes<CdcPort>(0, 0);
     const uint32_t dbl_vector = count_writes<CdcPort>(20, 0);
     const uint32_t dbl_class = count_writes<CdcPort>(0, 20);
     print(serial, "  host -> device, KB/s over 2 s each: single-buffered ", single / 2000u, ", the vector held 20 us ",
-          single_vector / 2000u, ", the class held 20 us ", single_class / 2000u, "; double-buffered ",
-          double_out_rate / 1000u, " (letter v), the vector held 20 us ", dbl_vector / 2000u,
-          ", the class held 20 us ", dbl_class / 2000u, "; overruns ", Usb::overruns() - over0, crlf);
+          single_vector / 2000u, ", the class held 20 us ", single_class / 2000u, "; double-buffered ", dbl / 2000u,
+          ", the vector held 20 us ", dbl_vector / 2000u, ", the class held 20 us ", dbl_class / 2000u,
+          "; overruns ", Usb::overruns() - over0, crlf);
     bench.verdict("the class's default numbers fold the OUT into the IN's register, single-buffered, and the port "
                   "carries bytes with no overrun",
                   configured && folded && single > 0u && shared_clean && Usb::overruns() == over0);
     print(serial, "  back to the two numbers in ", took, " us", crlf);
-    bench.verdict("the double-buffered port is configured again and carries bytes with the vector held 20 us",
-                  took != 0u && CdcPort::configured() && dbl_vector > 0u && CdcPort::rx_overruns() == 0u);
+    bench.verdict("the double-buffered port is configured again and carries bytes, unheld and with the vector "
+                  "held 20 us",
+                  took != 0u && CdcPort::configured() && dbl > 0u && dbl_vector > 0u && CdcPort::rx_overruns() == 0u);
     // The mechanism, judged: the double buffer re-grants at the service's
     // first store, before the class runs, so a class held 20 us costs it
     // nothing the single buffer (re-armed by the class, after the hold) does
     // not lose more of. A packet is some 45 us on the wire and the host
     // offers one every 67 us here (954 KB/s): 20 us more of NAK window per
-    // packet must cost the single buffer at least a tenth.
-    bench.verdict("held 20 us in the class, the double buffer keeps nine tenths of its rate and beats the single "
-                  "buffer's by a tenth or more",
-                  dbl_class * 10u >= double_out_rate * 2u * 9u && dbl_class * 10u >= single_class * 11u);
+    // packet must cost the single buffer at least a tenth. The reference is
+    // this letter's own unheld count (dbl), never zero once the host writes:
+    // a host that wrote nothing fails the verdict above.
+    bench.verdict("held 20 us in the class, the double buffer keeps nine tenths of its own unheld rate and beats "
+                  "the single buffer's by a tenth or more",
+                  dbl > 0u && dbl_class * 10u >= dbl * 9u && dbl_class * 10u >= single_class * 11u);
+}
+
+// =============================================================================
+// o - the single-buffered OUT's bytes (host-assisted)
+// =============================================================================
+void to_single_bytes() {
+    detach();
+    Usb::release();
+    shared_mode = true;
+    const bool up = Usb::init<SharedDescriptors>(clock);
+    if (up) {
+        SharedDevice::start();
+    }
+    const bool configured = up && wait_until<Ruler>([] { return SharedDevice::configured(); }, configure_budget_us);
+    const uint8_t r = Usb::register_of(usb_ep_out(2));
+    const bool single = configured && !Usb::double_buffered(usb_ep_out(2)) && r == Usb::register_of(usb_ep_in(2));
+    print(serial, "  the bulk pair on one number: configured=", configured, ", single-buffered=", single,
+          "; write a counting pattern (0,1,2,... modulo 256) on the port now: every byte compared for 10 s", crlf);
+    const uint16_t over0 = Usb::overruns();
+    uint8_t b = 0;
+    // Eight seconds for the host's open and first byte; a host that never
+    // writes leaves the count the verdict judges at zero.
+    const bool came = wait_until<Ruler>([&b] { return SharedPort::read_byte(b); }, 8'000'000);
+    uint8_t expected = static_cast<uint8_t>(b + 1u);
+    uint32_t got = came ? 1u : 0u;
+    uint32_t breaks = 0;
+    uint32_t windows = 0;
+    uint32_t stood = 0;
+    uint32_t granted_over = 0;
+    LongWindow w;
+    uint32_t next_window = 2'000;
+    while (came && w.elapsed_us() < 10'000'000u) {
+        const uint32_t now = w.elapsed_us();
+        bool have = false;
+        if (now >= next_window) {
+            // A packet in the ring first (read nothing until one lands), so
+            // the read below has a byte to pop and re-arms the endpoint.
+            if (SharedPort::read_span().empty()) {
+                continue;
+            }
+            next_window = now + 2'000;
+            ++windows;
+            // THE WINDOW. Interrupts masked 150 us: the endpoint stands
+            // VALID (the class re-armed it at the last packet) and the host
+            // writes a packet every 67 us or so, so one completes and its
+            // VTRX stands unserved. The read pops a byte and re-arms -
+            // read_byte() takes the class's guard and calls submit_out(),
+            // which must refuse while VTRX stands. Then 150 us more masked:
+            // a re-arm granted over the unserved packet would let the next
+            // one land in the same buffer, and the pattern would break.
+            InterruptGuard guard;
+            spin_us<Ruler>(150);
+            const bool vtrx = (Usb::chep(r) & usb_chep_vtrx) != 0u;
+            have = SharedPort::read_byte(b);
+            const uint32_t after = Usb::chep(r);
+            if (vtrx) {
+                ++stood;
+                if (((after & usb_chep_statrx) >> 12) == usb_stat_valid) {
+                    ++granted_over;
+                }
+            }
+            spin_us<Ruler>(150);
+        } else {
+            have = SharedPort::read_byte(b);
+        }
+        if (!have) {
+            continue;
+        }
+        if (b != expected) {
+            ++breaks;
+        }
+        expected = static_cast<uint8_t>(b + 1u);
+        ++got;
+    }
+    const bool clean = SharedPort::rx_overruns() == 0u && Usb::overruns() == over0;
+    detach();
+    Usb::release();
+    shared_mode = false;
+    const uint32_t took = bring_up(configure_budget_us);
+    print(serial, "  compared ", got, " bytes (", got / 10'000u, " KB/s), ", breaks, " breaks in the counting pattern; ",
+          windows, " masked windows, a completion standing at the re-arm in ", stood, ", the re-arm granted over it in ",
+          granted_over, "; overruns ring ", SharedPort::rx_overruns(), " packet memory ", Usb::overruns() - over0,
+          "; back to the two numbers in ", took, " us", crlf);
+    bench.verdict("the class's default numbers give a single-buffered OUT sharing the IN's register",
+                  single);
+    // A liveness floor: a quarter of the bus's bulk figure (1216 KB/s) over
+    // the ten seconds; the masked windows take some 15 % of the time.
+    bench.verdict("every byte of more than 3 MB followed the last: no break, no overrun",
+                  got > 3'040'000u && breaks == 0u && clean);
+    bench.verdict("a completion stood unserved at the class's re-arm (the window did its work) and the re-arm was "
+                  "never granted over it (STATRX VALID with VTRX up)",
+                  stood > 0u && granted_over == 0u);
+    bench.verdict("the double-buffered port is configured again", took != 0u && CdcPort::configured());
 }
 
 // =============================================================================
@@ -1316,8 +1487,9 @@ int main() {
     bench.letter('t', "the zero-length packet closing a full run (host-assisted)", tt_zlp, false);
     bench.letter('s', "the host's suspend and the remote wake-up (host-assisted)", ts_suspend, false);
     bench.letter('u', "the double buffer's worth: one number for the pair (host-assisted)", tu_shared, false);
-    bench.letter('k', "echo under sixteen copies (host-assisted, 7b)", tk_echo_loaded, false);
-    bench.letter('l', "throughput under sixteen copies (host-assisted, 7b)", tl_throughput_loaded, false);
+    bench.letter('o', "the single-buffered OUT's bytes compared (host-assisted)", to_single_bytes, false);
+    bench.letter('k', "echo under sixteen copies (host-assisted)", tk_echo_loaded, false);
+    bench.letter('l', "throughput under sixteen copies (host-assisted)", tl_throughput_loaded, false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL250" : "FAILED", " tick=",

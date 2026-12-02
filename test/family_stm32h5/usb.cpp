@@ -3,7 +3,8 @@
 // is absent on the H5Ex/H5Fx and its chapter unread for the H503, and the
 // CRS's tolerance limit is a data-sheet figure read for the H562/H563
 // alone, so the verbs are compiled where the reserve knows both
-// (neg/usb_manual_unread.cpp, neg/crs_trim_step_unread.cpp); the contract
+// (neg/usb_manual_unread.cpp, neg/usb_crs_unread.cpp,
+// neg/crs_trim_step_unread.cpp); the contract
 // claim and the layout compile everywhere.
 #include <stddef.h>
 

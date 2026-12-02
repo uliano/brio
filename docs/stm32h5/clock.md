@@ -175,7 +175,7 @@ The silicon's offer, each item used or declined:
 | PLL1, integer mode, P output | used | the `pll_*` roots |
 | PLL1's fractional mode | declined | an integer ratio reaches every rate the boards need; the fractional one is a later question of a kernel clock (audio), not of SYSCLK |
 | PLL1's Q and R outputs, PLL2, PLL3 | declined | kernel clocks of peripherals not in this stratum yet (SDMMC, OCTOSPI, SAI); the USB takes the HSI48 instead; born with their first user |
-| the HSI48 and the CRS | used by the drivers that need them | `Rcc::hsi48_enable()`, started by the RNG and the USB device; the CRS trims it to the USB host's frames ([crs.md](crs.md), [usb.md](usb.md)); not the clock task's, since no SYSCLK root is the HSI48 |
+| the HSI48 and the CRS | used by the drivers that need them | `Rcc::hsi48_enable()`, started by the RNG and the USB device and stopped by neither's `release()` (a program that wants it off calls `Rcc::hsi48_enable(false)` with both released); the CRS trims it to the USB host's frames ([crs.md](crs.md), [usb.md](usb.md)); not the clock task's, since no SYSCLK root is the HSI48 |
 | the AHB and APB prescalers | declined (kept at 1) | every bus is rated for 250 MHz; a divided bus would only slow a peripheral |
 | the TIMPRE timer-clock doubling | declined (left at its reset value, 0) | with TIMPRE clear and every APB prescaler at 1 the timers' kernel clock is HCLK (RCC_CFGR1, 11.8.5); a timer clock above the bus clock is a timer driver's question, not the system clock's |
 | the four voltage scales | VOS3 and VOS0 used, VOS1 and VOS2 declined | ES0565 2.2.18 on revisions A and Z, above |

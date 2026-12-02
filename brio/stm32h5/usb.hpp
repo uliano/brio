@@ -10,13 +10,23 @@
  * (a class of static members standing for the one block); nothing above
  * the packet is this file's.
  *
- * The smallest use, as docs/stm32h5/usb.md's "How to use it" writes it
- * (the descriptors and print() beside it there):
+ * USABLE ON THE STM32H562 AND H563 ONLY. The block is on every part
+ * class RM0481 covers (the H523/H533, H543/H553 and H562/H563/H573), but its 48 MHz is the HSI48 trimmed by the CRS, whose
+ * tolerance limit is the HSI48's trimming step, a data-sheet figure read
+ * for those two parts alone (DS14258 table 44, stm32h5/crs.hpp); init()
+ * refuses every other part by name.
+ *
+ * The smallest use, an excerpt of docs/stm32h5/usb.md's complete program
+ * (the descriptors, and print() over the port, there):
  *
  *     using Port = brio::UsbCdcAcm<brio::Usb, P, 0, 1, 2, 256, 256, 3>;   // bulk OUT 2, bulk IN 3
  *     using Device = brio::UsbDevice<brio::Usb, Descriptors, Port>;
- *     if (brio::Usb::init<Descriptors>(clock)) { Device::start(); }   // the pull-up: the host enumerates
  *     extern "C" void USB_DRD_FS_IRQHandler() { Device::isr(); }
+ *     // in main(), after SysClock::init():
+ *     if (brio::Usb::init<Descriptors>(clock)) {
+ *         brio::enable_interrupts();   // a kernel's run() does it; a bare program does it here
+ *         Device::start();             // the pull-up: the host enumerates
+ *     }
  *
  * Who calls what, and from where. init() and release() are setup verbs:
  * main(), after the clock task's init(); init() waits a bounded time for
@@ -32,10 +42,15 @@
  * called by the stack inside that body, or by a class's program side under
  * the platform's critical section (util/usb/cdc.hpp's write_byte(),
  * write_bulk(), read_byte() and consume()): submit_in() copies up to 64
- * bytes into the packet memory with interrupts masked then. Storage:
- * submit_in() copies the caller's span before it returns; out_data() hands
- * out the driver's own copy of the last packet, valid until the next
- * packet on that endpoint arrives. The readbacks are single loads.
+ * bytes into the packet memory with interrupts masked then, and the
+ * class's write gathers those bytes from its ring inside the same masked
+ * window - 1453 cycles, 5.8 us, for a full packet at 250 MHz, measured
+ * (docs/stm32h5/usb.md, "The cost"). Storage: submit_in() copies the
+ * caller's span before it returns; out_data() hands out the driver's own
+ * copy of the last packet, valid until the next take_events() that
+ * reports a packet on that endpoint (with two packets armed on a
+ * double-buffered OUT that is the next completion's service, not the
+ * next submit_out()). The readbacks are single loads.
  *
  * What this block is, and why it is not ch32vx03/usb.hpp's. The F1-line
  * device peripheral (the CH32V203's Usbd) is its ancestor: endpoint
@@ -62,13 +77,16 @@
  *    the endpoint refusing the next packet (DTOG == SW_BUF, "a buffer
  *    conflict", masked as NAK) until SW_BUF is toggled - so the toggle is
  *    the FIRST store of the completion's service, in the same store that
- *    clears VTRX, before the erratum's wait and the copy: the window in
- *    which the host's next OUT token meets a NAK shrinks to the interrupt
- *    entry and two register accesses. A single buffer holds the endpoint
- *    at NAK through the wait, the copy and the class's own work until the
- *    class arms it again; measured through the bench's hubs, the host then
- *    comes back a microframe later, so a class that takes 20 us a packet
- *    halves a single buffer's rate and leaves a double one's whole
+ *    clears VTRX, before the erratum's wait and the copy - when the class
+ *    holds a CREDIT beyond the packet just received (a credit: one
+ *    submit_out() the driver has not yet answered with a completion);
+ *    with none, the grant waits for the class's next submit_out(). The
+ *    window in which the host's next OUT token meets a NAK shrinks to the
+ *    interrupt entry and two register accesses. A single buffer holds the
+ *    endpoint at NAK through the wait, the copy and the class's own work
+ *    until the class arms it again; measured, a class that takes 20 us a
+ *    packet halves a single buffer's rate (to eight packets a millisecond
+ *    through the bench's hubs) and leaves a double one's whole
  *    (docs/stm32h5/usb.md, letter u). Nothing grants earlier than the
  *    service: a completion always leaves DTOG equal to SW_BUF. `out_slots`
  *    is 2: the class arms two packets, one received and one in the
@@ -104,9 +122,12 @@
  * 800 ns in Full Speed mode" before the packet memory is read. The delay
  * is a spin on the DWT cycle counter (CycleCounter::init() in init()),
  * 800 ns of the clock type's rate rounded up - 200 cycles at 250 MHz -
- * taken after the descriptor-toggling store and before the count and the
- * bytes are read. A counted loop would not do: behind the instruction
- * cache and the flash's wait states it has no lower bound on its time.
+ * counted from the service's entry (the cycle counter read before the
+ * endpoint register), so the endpoint register's store that clears VTRX
+ * falls inside it and the rest is spun before the count and the bytes are
+ * read; counted from the completion's rise the wait is longer still. A
+ * counted loop would not do: behind the instruction cache and the flash's
+ * wait states it has no lower bound on its time.
  *
  * The clock. The block wants 48 MHz on USB_ker_ck and an APB2 clock of
  * 12 MHz at least (61.5.2's note). The 48 MHz is the HSI48 (RCC_CCIPR4
@@ -125,9 +146,16 @@
  * stack's one packet per endpoint); LPM (the stack's descriptors declare
  * USB 2.00 with no BOS descriptor, so no host sends an LPM token); battery
  * charging detection (born with a program that draws more than a standard
- * port gives); the SOF pulse on PA8 (that pad is the pair's wire); the
- * control endpoint's STATUS_OUT and STALL-ahead robustness of 61.5.2 (the
- * contract does not tell the controller which stage the stack is in).
+ * port gives); the SOF pulse on a pad (born with its first user, the pad
+ * being one other functions want); the control endpoint's STATUS_OUT and
+ * STALL-ahead robustness of 61.5.2 (the contract does not tell the
+ * controller which stage the stack is in); VBUS sensing (the block has
+ * no VBUS input, table 685; a board that brings VBUS to a pad through a
+ * divider can read it as a GPIO, which this driver does not; what a
+ * self-powered board's block reports at an unplug was not measured); a
+ * low-power suspend with the system in
+ * Stop (the CRS freezes and the HSI48 stops there; a meter would measure
+ * it).
  */
 #pragma once
 
@@ -356,9 +384,10 @@ struct UsbOn {
      * out, the interrupts at the block and at the NVIC. The pull-up is not
      * raised: connect() is the stack's.
      *
-     * Checked at compile time: the block exists and is known, the APB2
-     * clock (every bus at `hz`, stm32h5/clock.hpp) is 12 MHz or more, and
-     * the configuration fits the block (usb_fit). False when VDDUSB never
+     * Checked at compile time: the block exists and is known, the part is
+     * an STM32H562 or H563 (the CRS's tolerance limit, the file header),
+     * the APB2 clock (every bus at `hz`, stm32h5/clock.hpp) is 12 MHz or
+     * more, and the configuration fits the block (usb_fit). False when VDDUSB never
      * reads ready, the HSI48 does not start, the CRS refuses, or the core
      * has no cycle counter for the erratum's wait; the block is then left
      * off. Setup verb, main context, after the clock task's init().
@@ -367,6 +396,9 @@ struct UsbOn {
     static bool init(C clock) {
         static_assert(known, "brio Usb: the USB device is RM0481 ch. 61's; this part has no such block "
                              "(the H5Ex/H5Fx carry an OTG core) or its manual was not read (the H503)");
+        static_assert(!known || crs_known,
+                      "brio Usb: the 48 MHz is the HSI48 trimmed by the CRS, whose tolerance limit is the HSI48's "
+                      "trimming step - read only for the STM32H562/H563 (DS14258 table 44)");
         static_assert(C::hz >= usb_min_pclk_hz,
                       "brio Usb: the block needs an APB2 clock of 12 MHz at least (RM0481 61.5.2's note)");
         constexpr UsbFit fit = usb_fit(Descriptors::configuration);
@@ -423,8 +455,10 @@ struct UsbOn {
 
     /// Give the block back: the pull-up down, the interrupts off, the block
     /// in power-down and reset with its clock closed, the CRS stopped, the
-    /// pads to analog. The HSI48 and the VDDUSB isolation are left as they
-    /// are: the RNG may run on the first, and the second costs nothing.
+    /// pads to analog. The HSI48 and the VDDUSB monitor are left as they
+    /// are: the RNG may run on the first (neither driver's release() stops
+    /// it; a program that wants it off calls Rcc::hsi48_enable(false) with
+    /// both released), and the second's draw was not measured.
     static void release() {
         static_assert(known, "brio Usb: the USB device is refused on this part (init())");
         connect(false);
@@ -644,11 +678,20 @@ struct UsbOn {
 
     /**
      * Arm the reception of one packet. A single-buffered OUT (and endpoint
-     * zero) goes to VALID and takes one packet; a second call before it
-     * came is refused. A double-buffered OUT counts the call as a credit,
-     * two at most, and grants the hardware the next packet - SW_BUF
-     * toggled to differ from DTOGRX, STATRX to VALID - when the credit is
-     * its first and no completion stands unserved (the service grants then).
+     * zero) goes to VALID and takes one packet. A data endpoint's call is
+     * refused while a packet is armed and has not come, and while one has
+     * come and its completion stands unserved (VTRX): VALID then would give
+     * the hardware buffer B over a packet the service has not read, where
+     * 61.5.2 orders the flag cleared, the count read and the packet
+     * processed before VALID. The class re-arms from the completion's
+     * out_done() (util/usb/cdc.hpp's arm_out()), so a refused call stalls
+     * nothing: the completion that refused it is served as soon as the
+     * caller's critical section ends. Endpoint zero's arming is the
+     * stack's alone, inside the vector body after the service, and is not
+     * refused. A double-buffered OUT counts the call as a credit, two at
+     * most, and grants the hardware the next packet - SW_BUF toggled to
+     * differ from DTOGRX, STATRX to VALID - when the credit is its first
+     * and no completion stands unserved (the service grants then).
      */
     static bool submit_out(uint8_t number, uint16_t max) {
         const uint8_t r = number == 0u ? uint8_t{0} : (number < 16u ? out_reg_[number] : no_register);
@@ -657,7 +700,8 @@ struct UsbOn {
         }
         const uint32_t chep = regs().CHEP[r];
         if (!double_out_[r]) {
-            if (r != 0u && ((chep & usb_chep_statrx) >> 12) == usb_stat_valid) {
+            if (r != 0u &&
+                ((chep & usb_chep_vtrx) != 0u || ((chep & usb_chep_statrx) >> 12) == usb_stat_valid)) {
                 return false;
             }
             set_rx(r, usb_stat_valid, false);
@@ -674,7 +718,9 @@ struct UsbOn {
     }
 
     /// What the last OUT packet on that endpoint carried: the driver's copy,
-    /// valid until the next packet on it arrives.
+    /// valid until the next take_events() that reports a packet on that
+    /// endpoint (the stack reads it in the same vector body that took the
+    /// event).
     static std::span<const uint8_t> out_data(uint8_t number) {
         const uint8_t r = number == 0u ? uint8_t{0} : (number < 16u ? out_reg_[number] : no_register);
         if (r == no_register) {
@@ -691,14 +737,26 @@ struct UsbOn {
      * the bus events. Called by the stack's vector body
      * (UsbDevice::isr()) and from nowhere else: at most 32 turns, nothing
      * masked, an event still standing after the last turn left in ISTR for
-     * the next entry.
+     * the next entry. ONE SERVICE PER REGISTER A CALL: UsbEvents carries
+     * one completion bit per endpoint and direction and out_data() one
+     * copy per register, so a second completion on a register already
+     * served in this call - a double-buffered OUT granted at the first's
+     * service completes again a packet's time later, some 50 us, which a
+     * long call at a low clock can reach - ends the call and is taken at
+     * the next entry, after the stack has read the first.
      */
     static UsbEvents take_events() {
         UsbEvents ev;
+        uint8_t served = 0;
         for (uint8_t turn = 0; turn < 32u; ++turn) {
             const uint32_t istr = regs().ISTR;
             if ((istr & usb_istr_ctr) != 0u) {
-                service(static_cast<uint8_t>(istr & usb_istr_idn), ev);
+                const uint8_t r = static_cast<uint8_t>(istr & usb_istr_idn);
+                if ((served & (1u << r)) != 0u) {
+                    break;
+                }
+                served = static_cast<uint8_t>(served | (1u << r));
+                service(r, ev);
                 continue;
             }
             if ((istr & usb_istr_rst_dcon) != 0u) {
@@ -749,7 +807,11 @@ struct UsbOn {
 
     /// L2RES: the device's resume signalling, which a program drives for 1
     /// to 15 ms and then drops (61.6.1), only while suspended and only when
-    /// the host enabled remote wake-up. The timing is the caller's.
+    /// the host enabled remote wake-up. Every one of those duties is the
+    /// caller's: the timing; the configuration declaring the attribute
+    /// (usb_configuration_head's remote_wakeup argument); and knowing that
+    /// the host enabled it, which the stack acknowledges without recording
+    /// (util/usb/device.hpp, SET_FEATURE(DEVICE_REMOTE_WAKEUP)).
     static void remote_wakeup(bool on) {
         const uint32_t c = regs().CNTR;
         regs().CNTR = on ? (c | usb_cntr_l2res) : (c & ~usb_cntr_l2res);
@@ -956,7 +1018,19 @@ private:
                 // credit beyond this packet - the next packet granted, before
                 // the wait and the copy (the file header). The filled buffer
                 // is the one DTOGRX no longer points at: A (the descriptor's
-                // first word) when DTOGRX now reads 1.
+                // first word, USB_CHEP_TXRXBD) when DTOGRX now reads 1, so
+                // DTOGRX = 0 during the reception means the first word. RM0481
+                // table 687's receive rows, read by their descriptor names,
+                // say the opposite (DTOG 0 with the peripheral on
+                // USB_CHEP_RXTXBD, the second word), though the same rows'
+                // parenthesized labels name ADDR_RX/COUNT_RX in both columns;
+                // ST's HAL reads the first word when DTOG_RX reads 1
+                // (HAL_PCD_EP_DB_Receive, v1.7.0, through
+                // USB_DRD_GET_CHEP_DBUF0_CNT = the TX count word). The
+                // silicon decides for the HAL's reading: every byte-exact
+                // echo through this endpoint, in chunks of 1 to 300 bytes,
+                // would come back a packet late with the wrong counts if the
+                // other word were the filled one (docs/stm32h5/usb.md).
                 const uint8_t left = out_credits_[r] != 0u ? static_cast<uint8_t>(out_credits_[r] - 1u) : uint8_t{0};
                 out_credits_[r] = left;
                 const bool conflict = ((chep & usb_chep_dtogrx) != 0u) == ((chep & usb_chep_dtogtx) != 0u);

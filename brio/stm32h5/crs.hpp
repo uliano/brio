@@ -9,7 +9,11 @@
  * calibrated in the factory to +-1 % at 30 C (DS14258 table 44: 47.5 to
  * 48.5 MHz) and wanders a further -4.5 to +4 % over temperature, where a
  * full-speed device must hold +-0.25 % (USB 2.0 table 7-9); locked to the
- * host's frames by this loop it stays within half a trimming step.
+ * host's frames by this loop it holds the error within a trimming step:
+ * -47..+52 ticks of 48000 measured, a step being 84 to 90 ticks there, and
+ * every SYNC's verdict SYNCOK, the hardware's "under 3 x FELIM", 126 ticks
+ * (docs/stm32h5/crs.md). Before the host's first frame the loop has no
+ * reference and the HSI48 runs at its factory trim.
  * `Crs` is a monostate (a class of static members standing for the one
  * block).
  *
@@ -27,7 +31,9 @@
  * opens the block's bus clock with an unguarded read-modify-write of
  * RCC_APB1LENR, which other drivers' gates share, and waits for nothing.
  * The readbacks (trim(), status(), error_ppm()) are single loads, legal
- * from any context; clear() and software_sync() are single stores.
+ * from any context; clear() is a single store; software_sync(),
+ * autotrim() and set_trim() are read-modify-writes of CRS_CR, setup verbs
+ * of one context (main), never mixed with each other from a handler.
  * Nothing here masks interrupts, and the block's interrupt is not used:
  * the loop runs in hardware with no CPU action at all (12.2,
  * "automatic oscillator trimming capability with no need of CPU action").
@@ -98,11 +104,13 @@ enum class CrsSync : uint8_t {
 inline constexpr uint32_t crs_target_hz = 48'000'000u;
 
 /// RELOAD for a SYNC of `sync_hz` after the divider (12.4.6): the ratio
-/// less one, truncated - 47999 for the USB's 1 kHz, 1463 for the LSE's
-/// 32768 Hz (48 MHz is 1464.84 LSE periods, so the loop settles a
-/// fraction of a step from 48 MHz; 1465 x 32768 Hz = 48.005 MHz).
+/// rounded to the nearest, less one - the counter's period is RELOAD + 1
+/// ticks. 47999 for the USB's 1 kHz (exact); 1464 for the LSE's 32768 Hz:
+/// 48 MHz is 1464.84 LSE periods, so the period is 1465 ticks and the loop
+/// aims at 1465 x 32768 Hz = 48.005 MHz, 0.011 % high, where truncating to
+/// 1464 ticks would aim 0.058 % low.
 constexpr uint16_t crs_reload_for(uint32_t sync_hz) {
-    return static_cast<uint16_t>(crs_target_hz / sync_hz - 1u);
+    return static_cast<uint16_t>((crs_target_hz + sync_hz / 2u) / sync_hz - 1u);
 }
 
 /// FELIM for a ratio and a trimming step in ppm (12.4.6): half a step in
@@ -131,7 +139,7 @@ constexpr bool crs_config_ok(const CrsConfig& c) {
            static_cast<uint8_t>(c.sync) <= 2u;
 }
 static_assert(crs_felim_for(48'000u, 1750u) == 42u);
-static_assert(crs_reload_for(1000u) == 47999u && crs_reload_for(32768u) == 1463u);
+static_assert(crs_reload_for(1000u) == 47999u && crs_reload_for(32768u) == 1464u);
 
 /// CRS_ISR as a value (12.7.3).
 struct CrsStatus {
@@ -241,7 +249,8 @@ struct CrsOn {
     }
 
     /// A SYNC event made by software (CRS_CR.SWSYNC), for a loop run
-    /// against a time base the program keeps.
+    /// against a time base the program keeps. A read-modify-write of
+    /// CRS_CR: from the context that owns the block's setup.
     static void software_sync() { CRS->CR = CRS->CR | CRS_CR_SWSYNC; }
 };
 
