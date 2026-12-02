@@ -25,7 +25,8 @@
 //    `spare`:
 //      dma_receive     the client lands `count` received bytes on the
 //                      GPDMA, one block, the CPU touching no flag until the
-//                      deadline (the pattern judged at the end)
+//                      block completes or the deadline (the pattern judged
+//                      at the end)
 //      dma_transmit    the client sends `count` bytes of the pattern on the
 //                      GPDMA, one block, TXIS raised by hand first so the
 //                      first byte waits in TXDR (53.4.8's NOSTRETCH rule),

@@ -247,7 +247,8 @@ single-letter tests over the console) with letters a b c d e f l w:
 Driver gaps:
 
 - The lines above 15 by name - each peripheral driver publishes its own
-  (`Lptim<n>::exti_line` today); the RTC, TAMP, PVD, serial and I2C
+  (`Lptim<n>::exti_line` and `I2c<n>::exti_line` today, the I2C's wake
+  measured in [i2c.md](i2c.md), letter x); the RTC, TAMP, PVD and serial
   wake-ups are born with their drivers.
 - Security and privilege (declined, TrustZone is off).
 

@@ -491,9 +491,10 @@ Driver gaps:
   peer, or of this board, wired to one of WKUP1, 2, 5, 6, 7).
 - The consumption of every mode and price, the SRAM shut-offs', the
   monitors' and ck_apre's at the timed site's undivided rate: a meter.
-- A USART, LPUART or I2C waking a Stop on a kernel clock request (the
-  SVOS3 rule's subject): born with the serial chapter's wake (the USART
-  traits state no wake line yet, [usart.md](usart.md)).
+- A USART or LPUART waking a Stop on a kernel clock request (the SVOS3
+  rule's subject): born with the serial chapter's wake (the USART traits
+  state no wake line yet, [usart.md](usart.md)). An I2C address match
+  waking a Stop at SVOS3 is measured ([i2c.md](i2c.md), letter x).
 - LPTIM wakes at SVOS4 and SVOS5 under the tickless site: refused by the
   site, which follows table 108; the bench parts do it.
 

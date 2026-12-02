@@ -207,13 +207,16 @@ channel points at (`uint8_t` for a USART). The transmit engine's verbs for
 a program are `arm(data, request, priority, irq)`, `start(run)`,
 `start_fixed(cell, length)`, `service()` (the ISR body: the armed flags
 read, cleared and handed back in a byte, `flag_complete`, `flag_half`,
-`flag_error`), `complete()`, `busy()`, `in_flight()`, `abandon()`,
-`faults()`, `stop()`; `claim()`, `unclaim()`, `mark_busy()` and
+`flag_error`), `complete()`, `busy()`, `in_flight()`, `source_left()`
+(the bytes the channel has still to read from memory, CxBR1.BNDT, which
+stands at the block's length until the peripheral's first request),
+`abandon()`, `faults()`, `stop()`; `claim()`, `unclaim()`, `mark_busy()` and
 `launch(run)` are a transport's, which splits a start into a masked claim
 and an unmasked block ("Contexts" below), and a program need not call
 them. The receive engine has a one-shot shape - `arm(data, request,
 priority, irq)`, `start(run)`, `start_discard(cell, length)`, `take()`,
-`full()` - and a circular one - `arm(data, request, storage, priority)`,
+`full()`, `idle()`, `source_left()` (the bytes still to read from the
+peripheral) - and a circular one - `arm(data, request, storage, priority)`,
 `start()`, and the counter util/ring.hpp's HardwareRing reads,
 `remaining()` and `laps()`, with `complete()` counting a lap in the
 channel's handler.
@@ -718,9 +721,10 @@ Driver gaps:
   it arrives; born with a user that converts on the way.
 - **Block requests and peripheral flow control** (tables 143 to 145): born
   with the LPTIM and I3C drivers that raise them.
-- **The I2C and timer engines**: each its chapter's; the one-shot
-  receive start that stores only what the last block changed comes with
-  them (the SPI host takes the engines as they are: [spi.md](spi.md)).
+- **The timer engines**: the timer chapter's; the one-shot receive start
+  that stores only what the last block changed comes with them (the SPI
+  and I2C hosts take the engines as they are: [spi.md](spi.md),
+  [i2c.md](i2c.md)).
 - **A copy's completion interrupt**: the copy engine polls; born with the
   first program that must learn of a copy's end without asking.
 - **A copy longer than 65535 bytes**: one block is BNDT's sixteen bits;
@@ -741,11 +745,14 @@ Implemented but not bench-verified:
   and USART3 (both)**: the family fixture compiles both engines on USART6
   and the basic UART4, a transmit engine on USART2 and both on LPUART1; a
   serial suite on a pair would run them.
-- **The receive engine's `take()`**: it waits for the I2C chapter. The
-  one-shot `start(run)`, `start_discard()` and the transmit engine's
-  `start_fixed()` are run by the SPI host's requests, the last two by a
-  request with no receive or no transmit buffer ([spi.md](spi.md), letter
-  v).
+- **The receive engine's `take()` and its `source_left()`**: the I2C
+  host calls both only for a receive channel still running at the STOP,
+  which no letter reaches ([i2c.md](i2c.md)). The one-shot `start(run)`,
+  `start_discard()` and the transmit engine's `start_fixed()` are run by
+  the SPI host's requests, the last two by a request with no receive or no
+  transmit buffer ([spi.md](spi.md), letter v); the transmit engine's
+  `source_left()` by the I2C host's address NACK under `dma` ([i2c.md](i2c.md),
+  letter d).
 - **The copy's port choice on a part with other SRAM sizes**: it reads
   the SRAM boundaries off the device header; measured on the STM32H562
   alone.

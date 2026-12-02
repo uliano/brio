@@ -21,12 +21,19 @@
 // pair of pads to PB6/PB7.
 //
 // THE DERIVED BUS FACTS every rate bound below uses: 1.5 kOhm to 3.3 V
-// sinks 2.2 mA at VOL; the bus capacitance is estimated at most 100 pF
-// (two boards' pads, about 10 pF, and some 40 cm of flying wire and
-// breadboard), so an edge reaches VIH = 0.7 VDD within 1.2 x R x C =
-// 180 ns at worst (an RC charge to 70 %, ln(1/0.3)), under Fm+'s 120 ns of
-// tr(max) only below 67 pF - the rate letters infer the real figure from
-// the SCL period they measure and print it.
+// sinks (3.3 - 0.4) / 1.5 kOhm = 1.93 mA at VOL = 0.4 V; the bus
+// capacitance is estimated at most 100 pF (two boards' pads, about 10 pF,
+// and some 40 cm of flying wire and breadboard). What the SCL period sees
+// is the rise from 0 V to VIH = 0.7 VDD, R x C x ln(1/0.3) = 1.2 x R x C,
+// 180 ns at that estimate (the ceilings below charge it); the standard's
+// tr is the 30 % to 70 % transition, R x C x ln(0.7/0.3) = 0.85 x R x C,
+// within Fm+'s 120 ns below 94 pF. Letter c prints the bound its PCLK
+// periods put on the capacitance.
+//
+// THE KERNEL CLOCKS' RATES: the PCLK is the core's own clock (PLL1 from the
+// board's 8 MHz crystal), exact against the cycle counter; the HSI is within
+// 1.6 % (DS14258 table 45, calibration and drift together) and the CSI within
+// 5.6 % (table 46), and every bound below on a period they time takes that.
 //
 // The hosts' kernel clock is the HSI at 32 MHz (the driver's default)
 // unless a letter says otherwise.
@@ -55,18 +62,18 @@
 //   t  10-bit addressing on the resource against a 10-bit client: write,
 //      read with the full header, a write-then-read with HEAD10R; what a
 //      10-bit header nobody answers does
-//   g  the rates with a target: 255-byte tenures at Sm, Fm and Fm+ (the Fm+
-//      drive on both ends) against the wire's period
+//   g  the rates with a target: 255-byte tenures at Sm, Fm and Fm+, and at
+//      Fm+ again with the Fm+ drive on both ends, against the wire's period
 //   u  ADDRACLR and STOPFACLR in the target's path: a target on the GPDMA
 //      alone, with and without each
 //   e  ES0565 2.14.1 staged: a setup time under the target's kernel period
-//   k  the cost: core cycles a pumped byte, the engines' fixed cost, the
-//      pump against the wire at Fm+
+//   k  the cost: core cycles a pumped byte, the pump's fixed part, the
+//      engines' whole cost, at Sm, Fm and Fm+; the pump against the wire
 //   w  this board's client written and read by the peer's host
 //   x  the wake from Stop: this board's client woken by the peer's host
 //      addressing it, the write whole once the clock is back
-//   j  (item 7b) the engines under twelve copy engines: every byte, every
-//      interrupt, every answer
+//   j  the contention test: the engines under twelve copy engines (GPDMA
+//      memory-to-memory blocks), every byte, every interrupt, every answer
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -144,13 +151,12 @@ volatile Live live = Live::none;
 volatile bool host_done = false;
 volatile uint8_t host_status = 0;
 
-/// What the vectors saw: entries per line, and each event entry's body
-/// cycles (the first 64 of a tenure).
+/// What the vectors saw: entries per line. The glue counts and nothing else
+/// (letter k's cost figures carry it: one load, add and store an entry).
 struct Tally {
     volatile uint32_t ev;
     volatile uint32_t er;
     volatile uint32_t dma;
-    volatile uint32_t body[64];
     void clear() {
         ev = 0;
         er = 0;
@@ -181,18 +187,29 @@ void release_all() {
     Client1::release();
 }
 
-/// Host H up on the pair's pads on kernel k, every other user of them
-/// released first; nothing done when it is already so.
+/// The pair's bus as a program would state it to init() (I2cBusTiming):
+/// rise 100 ns, above the 30 % to 70 % rise of the bus letter c bounds
+/// (at most 67 pF on the PCLK's periods: 0.85 x 1.5 kOhm x 67 pF = 85 ns); fall 120 ns, Fm+'s tf(max), which
+/// only raises SDADEL; setup 250 ns, Sm's tSU;DAT(min), the strictest row,
+/// since one statement serves the three speeds. It makes Sm on the 250 MHz
+/// PCLK: 100 + 250 ns of tSCLDEL fit the field's 1024.
+constexpr I2cBusTiming pair_bus{.rise_ns = 100, .fall_ns = 120, .setup_ns = 250, .sync_ns = 0};
+
+/// Host H up on the pair's pads on kernel k (with the pair's stated bus when
+/// `stated`), every other user of them released first; nothing done when it
+/// is already so. A refused init() leaves no host live.
 I2cClock live_kernel = I2cClock::hsi;
+bool live_stated = false;
 template <typename H>
-bool bring(I2cClock k = I2cClock::hsi) {
-    if (live == live_of<H>() && live_kernel == k) {
+bool bring(I2cClock k = I2cClock::hsi, bool stated = false) {
+    if (live == live_of<H>() && live_kernel == k && live_stated == stated) {
         return true;
     }
     release_all();
-    const bool ok = H::init(clock, k);
-    live = live_of<H>();
+    const bool ok = stated ? H::init(clock, k, I2cFilters{}, pair_bus) : H::init(clock, k);
+    live = ok ? live_of<H>() : Live::none;
     live_kernel = k;
+    live_stated = stated;
     return ok;
 }
 
@@ -403,6 +420,9 @@ void ta_registers() {
                          !S::no_stretch(true);
     print(serial, "  under PE: a TIMINGR write reads back ", hex(timing_under_pe), ", CR1 with DNF and ANFOFF written ",
           hex(cr1_under_pe), crlf);
+    bench.verdict("the silicon ignores a TIMINGR write and a DNF and ANFOFF write under PE (53.4.5): TIMINGR reads "
+                  "0x10420F13, CR1 PE alone",
+                  timing_under_pe == 0x10420F13u && cr1_under_pe == I2C_CR1_PE);
     bench.verdict("the resource refuses TIMINGR, the filters, NOSTRETCH and configure() while PE is set (53.4.5's "
                   "cautions)",
                   refused);
@@ -462,12 +482,19 @@ void tb_refusals() {
     const bool fm_refused = Host1::start(f) && Host1::status() == i2c_rejected;
     bench.verdict("on the CSI's 4 MHz only Sm is offered (ES0565 2.14.1's floor), and an Fm request is refused",
                   csi_rows && fm_refused);
-    (void)bring<Host1>(I2cClock::pclk);
-    const bool pclk_rows = !Host1::speed_ok(I2cSpeed::standard_100k) && Host1::speed_ok(I2cSpeed::fast_400k) &&
-                           Host1::speed_ok(I2cSpeed::fast_plus_1m);
-    bench.verdict("on the 250 MHz PCLK, Sm is refused against the standard's 1000 ns rise (SCLDEL's four bits), Fm "
-                  "and Fm+ offered",
-                  pclk_rows);
+    // The PCLK at 250 MHz with the standard's edges: Sm's setup condition
+    // wants 1000 + 250 ns of tSCLDEL, 313 kernel periods, and the field holds
+    // 16 x 16 = 256 - and Sm is every Request's default speed, so init()
+    // refuses the kernel. The pair's stated bus wants 100 + 250 ns, 88.
+    const bool pclk_refused = !bring<Host1>(I2cClock::pclk);
+    const bool pclk_stated = bring<Host1>(I2cClock::pclk, true) && Host1::speed_ok(I2cSpeed::standard_100k) &&
+                             Host1::speed_ok(I2cSpeed::fast_400k) && Host1::speed_ok(I2cSpeed::fast_plus_1m);
+    bench.verdict("on the 250 MHz PCLK with the standard's worst edges init() is refused: Sm, a Request's default "
+                  "speed, needs 313 kernel periods of tSCLDEL against SCLDEL's 256",
+                  pclk_refused);
+    bench.verdict("... and with the pair's stated bus (rise 100 ns, setup 250 ns) init() takes it, Sm, Fm and Fm+ "
+                  "offered",
+                  pclk_stated);
 
     const bool rules = !i2c_config_valid(I2cConfig{.no_stretch = true, .byte_control = true}) &&
                        !i2c_config_valid(I2cConfig{.filters = {true, 1}, .wake_from_stop = true}) &&
@@ -491,7 +518,8 @@ void tb_refusals() {
     (void)S::no_stretch(true);
     const bool sbc = !S::byte_control(true);
     S::bus_clock(false);
-    bench.verdict("WUPEN refused on the PCLK kernel and with DNF set, taken on the HSI with DNF 0 (53.4.16)",
+    bench.verdict("the resource refuses WUPEN on the PCLK kernel and with DNF set, and takes it on the HSI with DNF 0 "
+                  "(53.4.16, 53.9.1's note)",
                   pclk_wake && dnf_wake && ok_wake);
     bench.verdict("SBC refused under NOSTRETCH (53.4.8's caution)", sbc);
 }
@@ -532,29 +560,50 @@ uint32_t poll_period() {
 
 struct Rate {
     uint32_t measured;   ///< SCL period, core cycles, averaged over eight
-    uint32_t low;        ///< the arithmetic's floor (no slope), core cycles
-    uint32_t high;       ///< the derived ceiling (the worst slopes), core cycles
+    uint32_t nominal;    ///< the arithmetic's floor at the kernel's nominal rate, core cycles
+    uint32_t low;        ///< that floor less the kernel clock's tolerance, core cycles
+    uint32_t high;       ///< the derived ceiling (the worst slopes, the tolerance), core cycles
     uint32_t res;        ///< the stamp's resolution, core cycles
     bool caught;
 };
 
-/// The period host H makes at speed s, the address nobody answers: nine
-/// clocks (the address and its NACK), the first eight periods measured.
-/// The bounds: floor = (SCLL + 1 + SCLH + 1) x tPRESC + 53.4.9's tSYNC floor
-/// (two kernel periods and tAF(min) an edge); ceiling = the same with three
+/// The tolerance of kernel k's rate against the core's, in thousandths (the
+/// file header): the PCLK none, the HSI 16, the CSI 56.
+constexpr uint32_t kernel_tolerance_permille(I2cClock k) {
+    return k == I2cClock::pclk ? 0u : (k == I2cClock::hsi ? 16u : 56u);
+}
+
+/// The bounds on host H's SCL period at speed s on its live kernel, in core
+/// cycles: floor = (SCLL + 1 + SCLH + 1) x tPRESC + 53.4.9's tSYNC floor (two
+/// kernel periods and tAF(min) an edge, no slope), at the kernel's nominal
+/// rate and then shortened by its tolerance; ceiling = the same with three
 /// kernel periods and tAF(max) an edge, plus the rise to VIH (1.2 x 1.5 kOhm
-/// x 100 pF = 180 ns, the file header) and 30 ns of fall.
+/// x 100 pF = 180 ns, the file header) and 30 ns of fall, lengthened by the
+/// tolerance (the filters and the edges are not the kernel's, so the
+/// tolerance on them only widens the bound).
 template <typename H>
-Rate measure_rate(I2cSpeed s) {
+Rate rate_bounds(I2cSpeed s) {
     Rate m{};
     const I2cTiming t = H::timing_of(s);
     const uint32_t ker = H::kernel_hz();
+    const uint32_t tol = kernel_tolerance_permille(live_kernel);
     const uint32_t core_per_ker_x16 = static_cast<uint32_t>((static_cast<uint64_t>(SysClock::hz) * 16u) / ker);
     const uint32_t body = i2c_scll_cycles(t) + i2c_sclh_cycles(t);
     const uint32_t af_min = i2c_ns_cycles_down(SysClock::hz, i2c_analog_filter_min_ns);
     const uint32_t af_max = i2c_ns_cycles_up(SysClock::hz, i2c_analog_filter_max_ns);
-    m.low = (body + 4u) * core_per_ker_x16 / 16u + 2u * af_min;
-    m.high = (body + 6u) * core_per_ker_x16 / 16u + 2u * af_max + i2c_ns_cycles_up(SysClock::hz, 180u + 30u);
+    m.nominal = (body + 4u) * core_per_ker_x16 / 16u + 2u * af_min;
+    m.low = m.nominal * (1000u - tol) / 1000u;
+    const uint32_t high = (body + 6u) * core_per_ker_x16 / 16u + 2u * af_max + i2c_ns_cycles_up(SysClock::hz, 180u + 30u);
+    m.high = (high * (1000u + tol) + 999u) / 1000u;
+    return m;
+}
+
+/// The period host H makes at speed s, the address nobody answers: nine
+/// clocks (the address and its NACK), the first eight periods measured,
+/// against rate_bounds().
+template <typename H>
+Rate measure_rate(I2cSpeed s) {
+    Rate m = rate_bounds<H>(s);
     m.res = poll_period();
     uint32_t stamps[12] = {};
     Raw1::clear(I2cClear::all);
@@ -574,12 +623,23 @@ Rate measure_rate(I2cSpeed s) {
     return m;
 }
 
-bool judge_rate(const char* name, const Rate& m) {
+/// The verdict on one period: inside [floor - res, ceiling + res], the
+/// stamp's resolution on each end. On the PCLK, whose rate is exact, the
+/// excess over the nominal floor bounds the bus: it holds SCL's rise to VIH
+/// (1.2 x R x C) with the falling edge, the filters' delay past tAF(min)
+/// and the synchronization's third kernel period, so charging it whole to
+/// the rise gives C <= excess / (1.2 x 1.5 kOhm), printed in pF.
+bool judge_rate(const char* name, const Rate& m, bool exact_kernel) {
     const uint32_t ns = static_cast<uint32_t>(static_cast<uint64_t>(m.measured) * 1'000'000'000ULL / SysClock::hz);
-    const uint32_t extra = m.measured > m.low ? m.measured - m.low : 0u;
+    const uint32_t extra = m.measured > m.nominal ? m.measured - m.nominal : 0u;
+    const uint32_t extra_ns = static_cast<uint32_t>(static_cast<uint64_t>(extra) * 1'000'000'000ULL / SysClock::hz);
     print(serial, "    ", name, ": SCL period ", m.measured, " cycles (", ns, " ns, ",
-          m.measured == 0u ? 0u : SysClock::hz / m.measured, " Hz), floor ", m.low, ", ceiling ", m.high,
-          ", above the floor ", extra, " (the edges' slopes), stamp resolution ", m.res, crlf);
+          m.measured == 0u ? 0u : SysClock::hz / m.measured, " Hz), nominal floor ", m.nominal, ", bounds ", m.low,
+          "..", m.high, ", above the nominal floor ", extra, " cycles, stamp resolution ", m.res);
+    if (exact_kernel) {
+        print(serial, "; the bus at most ", (extra_ns * 10u + 17u) / 18u, " pF");
+    }
+    print(serial, crlf);
     return m.caught && m.measured + m.res >= m.low && m.measured <= m.high + m.res;
 }
 
@@ -591,20 +651,20 @@ void tc_rates() {
         const I2cTiming t = Host1::timing_of(s);
         print(serial, "  HSI 32 MHz, ", i2c_speed_hz(s) / 1000u, " kHz: TIMINGR ", hex(i2c_timingr(t)),
               ", ceiling by the arithmetic ", Host1::scl_hz(s), " Hz", crlf);
-        all = judge_rate("HSI", measure_rate<Host1>(s)) && all;
+        all = judge_rate("HSI", measure_rate<Host1>(s), false) && all;
     }
-    (void)bring<Host1>(I2cClock::pclk);
-    for (I2cSpeed s : {I2cSpeed::fast_400k, I2cSpeed::fast_plus_1m}) {
-        print(serial, "  PCLK 250 MHz, ", i2c_speed_hz(s) / 1000u, " kHz: TIMINGR ", hex(i2c_timingr(Host1::timing_of(s))),
-              crlf);
-        all = judge_rate("PCLK", measure_rate<Host1>(s)) && all;
+    all = bring<Host1>(I2cClock::pclk, true) && all;
+    for (I2cSpeed s : {I2cSpeed::standard_100k, I2cSpeed::fast_400k, I2cSpeed::fast_plus_1m}) {
+        print(serial, "  PCLK 250 MHz, the pair's stated bus, ", i2c_speed_hz(s) / 1000u, " kHz: TIMINGR ",
+              hex(i2c_timingr(Host1::timing_of(s))), crlf);
+        all = judge_rate("PCLK", measure_rate<Host1>(s), true) && all;
     }
-    (void)bring<Host1>(I2cClock::csi);
+    all = bring<Host1>(I2cClock::csi) && all;
     print(serial, "  CSI 4 MHz, 100 kHz: TIMINGR ", hex(i2c_timingr(Host1::timing_of(I2cSpeed::standard_100k))), crlf);
-    all = judge_rate("CSI", measure_rate<Host1>(I2cSpeed::standard_100k)) && all;
+    all = judge_rate("CSI", measure_rate<Host1>(I2cSpeed::standard_100k), false) && all;
     (void)bring<Host1>();
     bench.verdict("SCL's measured period sits between the arithmetic's floor and the derived ceiling at every speed "
-                  "on three kernel clocks (the asked rate a ceiling)",
+                  "on three kernel clocks (the asked rate a ceiling), the HSI's and the CSI's tolerance in the bounds",
                   all);
 }
 
@@ -724,9 +784,12 @@ Run run_buf{};
 /// write of 2 then a read of 16 behind a repeated START - on host H, judged
 /// at both ends: the reads against the peer's counting pattern (its index
 /// running across the action), the peer's tally of what it received, its
-/// address matches (four) and STOPs (three).
+/// address matches (four) and STOPs (three). `entries_ok` falls when a
+/// tenure took other than the interrupts the host's class comment counts:
+/// on the pump 16, 16 and 18 (1 TXIS, TC, 15 RXNE, STOPF), on the engines
+/// 1, 1 and 2 (TC, STOPF).
 template <typename H>
-bool integrity_run(uint8_t client_opt, I2cSpeed s, I2cEngine e, uint8_t seed) {
+bool integrity_run(uint8_t client_opt, I2cSpeed s, I2cEngine e, uint8_t seed, bool& entries_ok) {
     twilink::Params a = serve_params(16u + 16u + 2u + 16u, client_opt);
     a.seed = seed;
     if (!peer_act(h5twi::serve_h5, a)) {
@@ -747,9 +810,20 @@ bool integrity_run(uint8_t client_opt, I2cSpeed s, I2cEngine e, uint8_t seed) {
         run_buf.r2[i] = 0xEE;
     }
     (void)bring<H>();
+    tally.clear();
     const uint8_t s1 = tenure<H>(peer_addr, run_buf.w, 16, nullptr, 0, s, e);
+    const uint32_t e1 = tally.ev + tally.er + tally.dma;
+    tally.clear();
     const uint8_t s2 = tenure<H>(peer_addr, nullptr, 0, run_buf.r1, 16, s, e);
+    const uint32_t e2 = tally.ev + tally.er + tally.dma;
+    tally.clear();
     const uint8_t s3 = tenure<H>(peer_addr, run_buf.wtr, 2, run_buf.r2, 16, s, e);
+    const uint32_t e3 = tally.ev + tally.er + tally.dma;
+    const bool pump = e != I2cEngine::dma;
+    if (e1 != (pump ? 16u : 1u) || e2 != (pump ? 16u : 1u) || e3 != (pump ? 18u : 2u)) {
+        entries_ok = false;
+        print(serial, "    entries ", e1, "/", e2, "/", e3, crlf);
+    }
     bool reads = true;
     for (uint8_t i = 0; i < 16u; ++i) {
         reads = reads && run_buf.r1[i] == static_cast<uint8_t>(seed + i) &&
@@ -768,12 +842,12 @@ bool integrity_run(uint8_t client_opt, I2cSpeed s, I2cEngine e, uint8_t seed) {
 }
 
 template <typename H>
-uint16_t integrity_host(I2cEngine e, const char* name, uint8_t& seed) {
+uint16_t integrity_host(I2cEngine e, const char* name, uint8_t& seed, bool& entries_ok) {
     uint16_t bad = 0;
     for (uint8_t client : {uint8_t{0}, h5twi::opt_i2c4}) {
         for (I2cSpeed s : {I2cSpeed::standard_100k, I2cSpeed::fast_400k, I2cSpeed::fast_plus_1m}) {
             seed = static_cast<uint8_t>(seed + 37u);
-            if (!integrity_run<H>(client, s, e, seed)) {
+            if (!integrity_run<H>(client, s, e, seed, entries_ok)) {
                 ++bad;
                 print(serial, "    ", name, " -> client I2C", client ? 4 : 1, " at ", i2c_speed_hz(s) / 1000u,
                       " kHz FAILED", crlf);
@@ -787,17 +861,24 @@ void tq_integrity() {
     if (!need_peer()) {
         return;
     }
+    // Five host configurations (I2C1 on the interrupt, I2C1 on the engines,
+    // I2C4 on the interrupt, I2C4 on the engines, I2C4's engined host on the
+    // interrupt) x two clients x three speeds: thirty actions.
     uint8_t seed = 0x11;
     uint16_t bad = 0;
-    bad += integrity_host<Host1>(I2cEngine::interrupt, "I2C1 interrupt", seed);
-    bad += integrity_host<Host1D>(I2cEngine::dma, "I2C1 dma", seed);
-    bad += integrity_host<Host4>(I2cEngine::interrupt, "I2C4 interrupt", seed);
-    bad += integrity_host<Host4D>(I2cEngine::dma, "I2C4 dma", seed);
-    bad += integrity_host<Host4D>(I2cEngine::interrupt, "I2C4 engined host on the interrupt", seed);
+    bool entries_ok = true;
+    bad += integrity_host<Host1>(I2cEngine::interrupt, "I2C1 interrupt", seed, entries_ok);
+    bad += integrity_host<Host1D>(I2cEngine::dma, "I2C1 dma", seed, entries_ok);
+    bad += integrity_host<Host4>(I2cEngine::interrupt, "I2C4 interrupt", seed, entries_ok);
+    bad += integrity_host<Host4D>(I2cEngine::dma, "I2C4 dma", seed, entries_ok);
+    bad += integrity_host<Host4D>(I2cEngine::interrupt, "I2C4 engined host on the interrupt", seed, entries_ok);
     print(serial, "  ", 30u - bad, " of 30 actions exact (90 tenures)", crlf);
     bench.verdict("I2C1 and I2C4 hosts, interrupt and dma, against I2C1 and I2C4 clients at Sm, Fm and Fm+: every "
                   "write, read and write-then-read exact at both ends, one repeated START each",
                   bad == 0u);
+    bench.verdict("... each tenure in the interrupts counted: on the pump a write or a read of 16 in 16 and the write "
+                  "of 2 then read of 16 in 18, on the engines 1, 1 and 2 (TC and STOPF)",
+                  entries_ok);
 }
 
 // =============================================================================
@@ -899,20 +980,31 @@ bool stretch_run(I2cEngine e, bool read, uint32_t& took_us) {
     } else {
         bytes = bytes && rep.aux0 == 8u && rep.sum == 0x124u;
     }
-    // The holds that stretch SCL inside the tenure, each at most the peer's
-    // poll turn (2 us) late. A read: nine - the address match, then every
-    // byte, TXDR empty until the peer writes it (53.4.7) - and the wire's 81
-    // bits. A write: eight - the match, then bytes 2 to 8, each arriving
-    // while the one before still waits in RXDR (53.4.7: the stretch needs
-    // RXNE up); the eighth byte's hold falls after the STOP - and of the
-    // wire 26 bits outside the holds (the address, byte 1, seven ACKs, the
-    // STOP), the other bytes shifting under a hold. A bit at most 3.1 us
-    // (letter c's Fm ceiling, 758 cycles), start() and the STOP's entry
-    // under 50 us.
+    // The peer holds `hold` before answering the address match and before
+    // each byte (twi_peer.cpp), each hold at most its poll turn (2 us) late;
+    // a hold stretches SCL only where 53.4.7 says a receiver or a
+    // transmitter stretches, and the next byte shifts under it.
+    // A write (the peer receiving): the match's hold, then byte 1's nine
+    // clocks, then a hold per byte read, under which the next byte shifts
+    // in and stretches with RXNE still up; byte 8 arrives with RXDR empty,
+    // so its hold falls after the STOP: eight holds, and outside them the
+    // address with its ACK (9 clocks), byte 1 (9) and byte 8's ACK (1), 19
+    // periods, with the START and the STOP.
+    // A read (the peer transmitting): the match's hold, then a hold before
+    // each byte is written, under which the byte before shifts out; byte 8
+    // and its NACK shift under the hold for a ninth byte nobody takes: nine
+    // whole holds, and outside them the address (9 clocks) and byte 8 with
+    // its NACK (9), 18 periods, with the START and the STOP.
+    // The bus is Fm on the HSI: a period between rate_bounds()'s floor and
+    // ceiling (letter c's, the HSI's 1.6 % in both). lo = holds x hold +
+    // periods x floor; hi = holds x (hold + 2) + (periods + 2, the START and
+    // the STOP) x ceiling + 50 us for start() and the STOPF entry.
+    const Rate fm = rate_bounds<H>(I2cSpeed::fast_400k);
+    const uint32_t per_us = SysClock::hz / 1'000'000u;
     const uint32_t holds = read ? 9u : 8u;
-    const uint32_t bits = read ? 81u : 26u;
-    const uint32_t lo = holds * hold;
-    const uint32_t hi = holds * (hold + 2u) + (bits * 31u + 9u) / 10u + 50u;
+    const uint32_t periods = read ? 18u : 19u;
+    const uint32_t lo = holds * hold + periods * fm.low / per_us;
+    const uint32_t hi = holds * (hold + 2u) + ((periods + 2u) * fm.high + per_us - 1u) / per_us + 50u;
     const bool ok = st == i2c_ok && bytes && took_us >= lo && took_us <= hi;
     if (!ok) {
         print(serial, "    ", read ? "read" : "write", ": status ", st, " took ", took_us, " us (", lo, "..", hi, ")",
@@ -930,10 +1022,10 @@ void ts_stretch() {
     const bool r = stretch_run<Host1>(I2cEngine::interrupt, true, t3) && stretch_run<Host1D>(I2cEngine::dma, true, t4);
     print(serial, "  eight bytes under a 400 us hold a byte: write ", t1, " / ", t2, " us, read ", t3, " / ", t4,
           " us (interrupt / dma)", crlf);
-    bench.verdict("a target holding SCL 400 us a byte: the write takes eight holds and its wire, every byte intact, "
-                  "interrupt and dma",
+    bench.verdict("a target holding 400 us at the match and before each byte, at Fm on the HSI: the write takes eight "
+                  "holds and 19 to 21 periods, every byte intact, interrupt and dma",
                   w);
-    bench.verdict("... the read nine holds and its wire", r);
+    bench.verdict("... the read nine holds and 18 to 20 periods", r);
 }
 
 // =============================================================================
@@ -1317,15 +1409,15 @@ void te_erratum() {
 /// less what the loop's own turns account for, so every entry, exit and
 /// body of every vector counts, and start() too.
 template <typename H>
-uint32_t stolen(uint8_t* tx, uint8_t txn, uint8_t* rx, uint8_t rxn, I2cEngine e, uint32_t turn_x16, uint8_t& st,
-                uint32_t& took) {
+uint32_t stolen(uint8_t* tx, uint8_t txn, uint8_t* rx, uint8_t rxn, I2cSpeed s, I2cEngine e, uint32_t turn_x16,
+                uint8_t& st, uint32_t& took) {
     typename H::Request r{};
     r.addr = peer_addr;
     r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx));
     r.tx_len = txn;
     r.rx = lend<Lease::reply>(rx);
     r.rx_len = rxn;
-    r.speed = I2cSpeed::fast_plus_1m;
+    r.speed = s;
     r.engine = e;
     host_done = false;
     const uint32_t t0 = CycleCounter::now();
@@ -1346,6 +1438,17 @@ uint32_t loop_turn_x16() {
     return (CycleCounter::now() - t0) * 16u / turns;
 }
 
+/// The smallest length N from `from` with E <= F + (N - 1) x b
+/// (docs/design/i2c-bus.md's inequality, the pump taking no entry for a
+/// write's first byte nor a read's last).
+uint32_t crossover(uint32_t e, uint32_t f, uint32_t b, uint32_t from) {
+    if (b == 0u) {
+        return 0u;
+    }
+    const uint32_t n = e > f ? (e - f + b - 1u) / b + 1u : 1u;
+    return n > from ? n : from;
+}
+
 void tk_cost() {
     if (!need_peer()) {
         return;
@@ -1355,98 +1458,119 @@ void tk_cost() {
     for (uint8_t i = 0; i < 32u; ++i) {
         out[i] = static_cast<uint8_t>(i * 7u);
     }
-    // Writes and reads of 8 and 32 bytes, on the pump and on the engines, all
-    // at Fm+ (9 us a byte: 2250 core cycles).
-    uint32_t c[2][2][2] = {};   // [dma][read][long]
-    uint32_t wire[2][2] = {};   // [dma][read], 32 bytes
-    uint32_t entries[2][2] = {};
+    // Writes and reads of 2 and 32 bytes, on the pump and on the engines, at
+    // each speed. The glue's share of every figure is its entry count (one
+    // load, add and store) and the suite's dispatch to the live host.
     bool all_ok = true;
     bool all_quiet = true;
+    bool entries_ok = true;
+    bool pace_ok = true;
+    bool cheaper = true;
     uint32_t lengthened = 0;
     uint32_t late = 0;
     (void)bring<Host1D>();
     const uint32_t turn = loop_turn_x16();
-    for (uint8_t dma = 0; dma < 2u; ++dma) {
-        for (uint8_t rd = 0; rd < 2u; ++rd) {
-            for (uint8_t lg = 0; lg < 2u; ++lg) {
-                const uint8_t n = lg ? 32u : 8u;
-                // A tick inside the tenure adds its handler to the figure: the
-                // runs the witness calls lengthened are repeated, at most six
-                // times (util/test_wait.hpp's rule).
-                bool quiet = false;
-                for (uint8_t attempt = 0; attempt < 6u && !quiet; ++attempt) {
-                    twilink::Params a = serve_params(n, 0, 100);
-                    if (!peer_act(h5twi::serve_h5, a)) {
-                        all_ok = false;
-                        break;
+    for (I2cSpeed s : {I2cSpeed::standard_100k, I2cSpeed::fast_400k, I2cSpeed::fast_plus_1m}) {
+        uint32_t c[2][2][2] = {};   // [dma][read][long]
+        uint32_t wall[2][2] = {};   // [dma][read], 32 bytes
+        uint32_t entries[2][2] = {};
+        for (uint8_t dma = 0; dma < 2u; ++dma) {
+            for (uint8_t rd = 0; rd < 2u; ++rd) {
+                for (uint8_t lg = 0; lg < 2u; ++lg) {
+                    const uint8_t n = lg ? 32u : 2u;
+                    // A tick inside the tenure would add its handler to the
+                    // figure, and a 32-byte tenure at Sm outlasts the tick's
+                    // millisecond: the ticker is paused for the measured
+                    // tenure, and a run the witness still calls lengthened is
+                    // repeated, at most six times (util/test_wait.hpp's rule).
+                    bool quiet = false;
+                    for (uint8_t attempt = 0; attempt < 6u && !quiet; ++attempt) {
+                        twilink::Params a = serve_params(n, 0, 100);
+                        if (!peer_act(h5twi::serve_h5, a)) {
+                            all_ok = false;
+                            break;
+                        }
+                        (void)bring<Host1D>();
+                        // The speed applied before the measured tenure: a
+                        // request at another speed than the last pays a PE
+                        // cycle and a TIMINGR store in start(), which a
+                        // program running at one speed pays once.
+                        (void)tenure<Host1D>(nobody, nullptr, 0, nullptr, 0, s);
+                        drain_console();
+                        tally.clear();
+                        uint8_t st = 0;
+                        uint32_t took = 0;
+                        const TickWitness<Stm32h5Platform<>> witness;
+                        const I2cEngine e = dma ? I2cEngine::dma : I2cEngine::interrupt;
+                        Ticker::pause();
+                        c[dma][rd][lg] = rd ? stolen<Host1D>(nullptr, 0, in, n, s, e, turn, st, took)
+                                            : stolen<Host1D>(out, n, nullptr, 0, s, e, turn, st, took);
+                        Ticker::resume();
+                        quiet = witness.quiet();
+                        lengthened += quiet ? 0u : 1u;
+                        late += Host1D::late_reads();
+                        if (lg) {
+                            wall[dma][rd] = took;
+                            entries[dma][rd] = tally.ev + tally.er + tally.dma;
+                        }
+                        twilink::Report rep{};
+                        all_ok = all_ok && st == i2c_ok && peer_report(rep);
                     }
-                    (void)bring<Host1D>();
-                    drain_console();
-                    tally.clear();
-                    uint8_t st = 0;
-                    uint32_t took = 0;
-                    const TickWitness<Stm32h5Platform<>> witness;
-                    c[dma][rd][lg] = rd ? stolen<Host1D>(nullptr, 0, in, n, dma ? I2cEngine::dma : I2cEngine::interrupt,
-                                                         turn, st, took)
-                                        : stolen<Host1D>(out, n, nullptr, 0,
-                                                         dma ? I2cEngine::dma : I2cEngine::interrupt, turn, st, took);
-                    quiet = witness.quiet();
-                    lengthened += quiet ? 0u : 1u;
-                    late += Host1D::late_reads();
-                    if (lg) {
-                        wire[dma][rd] = took;
-                        entries[dma][rd] = tally.ev + tally.dma;
-                    }
-                    twilink::Report rep{};
-                    all_ok = all_ok && st == i2c_ok && peer_report(rep);
+                    all_quiet = all_quiet && quiet;
                 }
-                all_quiet = all_quiet && quiet;
             }
         }
+        // The pump: b the cycles a byte (from 2 to 32 bytes), F what a half
+        // costs beyond its N - 1 byte entries (start() and the STOPF entry):
+        // a half of 2 is F + b.
+        uint32_t b[2] = {};
+        uint32_t f[2] = {};
+        uint32_t e[2] = {};
+        uint32_t nn[2] = {};
+        for (uint8_t rd = 0; rd < 2u; ++rd) {
+            b[rd] = c[0][rd][1] > c[0][rd][0] ? (c[0][rd][1] - c[0][rd][0]) / 30u : 0u;
+            f[rd] = c[0][rd][0] > b[rd] ? c[0][rd][0] - b[rd] : 0u;
+            e[rd] = c[1][rd][0] > c[1][rd][1] ? c[1][rd][0] : c[1][rd][1];
+            // A write of one starts no channel, so a write's N starts at 2.
+            nn[rd] = crossover(e[rd], f[rd], b[rd], rd ? 1u : 2u);
+        }
+        print(serial, "  ", i2c_speed_hz(s) / 1000u, " kHz: the pump write ", c[0][0][0], " / ", c[0][0][1],
+              " cycles for 2 / 32 bytes (b ", b[0], ", F ", f[0], "), read ", c[0][1][0], " / ", c[0][1][1], " (b ", b[1],
+              ", F ", f[1], "); the engines write ", c[1][0][0], " / ", c[1][0][1], ", read ", c[1][1][0], " / ",
+              c[1][1][1], "; N ", nn[0], " written, ", nn[1], " read", crlf);
+        print(serial, "    32 bytes: entries pump ", entries[0][0], " / ", entries[0][1], ", engines ", entries[1][0],
+              " / ", entries[1][1], "; wall ", wall[0][0], " / ", wall[0][1], " vs ", wall[1][0], " / ", wall[1][1],
+              " cycles", crlf);
+        entries_ok = entries_ok && entries[0][0] == 32u && entries[0][1] == 32u && entries[1][0] == 1u &&
+                     entries[1][1] == 1u;
+        // The pump keeps the wire's pace when a byte's entry ends before the
+        // wire needs it: a transmitter's TXIS rises as its byte enters the
+        // shifter and SCL stretches only if TXDR is still empty after that
+        // byte's ACK, a receiver's RXNE rises with its byte and SCL
+        // stretches only if RXDR is still full when the next byte's eighth
+        // bit is in (53.4.7) - eight periods of slack either way, at least
+        // eight of rate_bounds()'s floor. b holds the whole entry, exception
+        // entry and exit included, so b under that slack means no stretch
+        // while no other interrupt runs between. The walls of the 32-byte
+        // tenures are printed, not judged: on the HSI they carry its rate's
+        // wander between two tenures, which no table bounds.
+        const Rate rb = rate_bounds<Host1D>(s);
+        for (uint8_t rd = 0; rd < 2u; ++rd) {
+            pace_ok = pace_ok && b[rd] != 0u && b[rd] < 8u * rb.low;
+            cheaper = cheaper && c[1][rd][1] < c[0][rd][1];
+        }
     }
-    // The pump: b the cycles a byte, F what it costs beyond n x b, per half.
-    const uint32_t bw = (c[0][0][1] - c[0][0][0]) / 24u;
-    const uint32_t br = (c[0][1][1] - c[0][1][0]) / 24u;
-    const uint32_t fw = c[0][0][0] > 7u * bw ? c[0][0][0] - 7u * bw : 0u;
-    const uint32_t fr = c[0][1][0] > 7u * br ? c[0][1][0] - 7u * br : 0u;
-    const uint32_t ew = c[1][0][1];
-    const uint32_t er = c[1][1][1];
-    // The smallest N with E <= F + (N - 1) x b (a write's first byte is the
-    // preload's; a read's last the STOPF entry's: each half's pump takes N - 1
-    // byte entries).
-    const uint32_t nw = bw == 0u ? 0u : (ew > fw ? (ew - fw + bw - 1u) / bw + 1u : 1u);
-    const uint32_t nr = br == 0u ? 0u : (er > fr ? (er - fr + br - 1u) / br + 1u : 1u);
-    print(serial, "  the pump at Fm+: write ", c[0][0][0], " / ", c[0][0][1], " cycles for 8 / 32 bytes (b ", bw,
-          ", F ", fw, "), read ", c[0][1][0], " / ", c[0][1][1], " (b ", br, ", F ", fr, ")", crlf);
-    print(serial, "  the engines: write ", c[1][0][0], " / ", ew, ", read ", c[1][1][0], " / ", er,
-          " cycles for 8 / 32 bytes; the engines cost less from N = ", nw, " (write), ", nr, " (read)", crlf);
-    print(serial, "  32 bytes: entries pump ", entries[0][0], " / ", entries[0][1], ", engines ", entries[1][0], " / ",
-          entries[1][1], "; wall ", wire[0][0], " / ", wire[0][1], " vs ", wire[1][0], " / ", wire[1][1], " cycles",
-          crlf);
     bench.verdict("every cost tenure completed i2c_ok", all_ok);
     bench.verdict("the pump takes one interrupt a byte past the first: 32 for a write of 32 (31 TXIS and STOPF), 32 "
-                  "for a read (31 RXNE and STOPF)",
-                  entries[0][0] == 32u && entries[0][1] == 32u);
-    bench.verdict("the engines take one interrupt a half, the STOPF entry, and none from a channel",
-                  entries[1][0] == 1u && entries[1][1] == 1u);
-    // At Fm+ a byte is 9 us, 2250 cycles, and the pump's b a few hundred: the
-    // pump never stretches, so the 32-byte tenure takes the engines' wall
-    // time within start()'s difference and two bit times (1000 cycles).
-    const auto close = [](uint32_t p, uint32_t d) { return (p > d ? p - d : d - p) <= 1000u; };
-    bench.verdict("at Fm+ the pump keeps the wire's pace: its tenure as long as the engines' within 1000 cycles",
-                  close(wire[0][0], wire[1][0]) && close(wire[0][1], wire[1][1]));
-    // The verdict on the choice a program makes: at 8 and at 32 bytes the
-    // engines' whole cost against the pump's F + (n - 1) x b, every figure
-    // measured above. How much the engines' cost grows with the length (the
-    // beats' bus accesses meeting the loop's) is printed, not judged.
-    print(serial, "  runs repeated for a tick inside them: ", lengthened, "; reads late at STOPF: ", late,
-          "; the engines' growth 8 to 32 bytes: write ",
-          static_cast<int32_t>(c[1][0][1] - c[1][0][0]), ", read ", static_cast<int32_t>(c[1][1][1] - c[1][1][0]),
-          " cycles", crlf);
-    bench.verdict("the engines cost the core less than the pump at 8 and at 32 bytes, each way, every judged run free "
-                  "of a tick",
-                  all_quiet && c[1][0][0] < fw + 7u * bw && c[1][0][1] < fw + 31u * bw && c[1][1][0] < fr + 7u * br &&
-                      c[1][1][1] < fr + 31u * br);
+                  "for a read (31 RXNE and STOPF); the engines one, the STOPF entry, none from a channel - at each speed",
+                  entries_ok);
+    bench.verdict("the pump's byte (b, entry and exit included) fits the eight periods of slack a byte leaves, at each "
+                  "speed: with no other interrupt between its entries it never stretches the clock",
+                  pace_ok);
+    print(serial, "  runs repeated for a tick inside them: ", lengthened, "; reads late at STOPF: ", late, crlf);
+    bench.verdict("the engines cost the core less than the pump at 32 bytes, each way, at each speed, every judged run "
+                  "free of a tick",
+                  all_quiet && cheaper);
 }
 
 // =============================================================================
@@ -1542,8 +1666,9 @@ using Site = Stm32h5SleepSite<SysClock>;
 /// HSI as its kernel, DNF 0, stretching on), the device put in Stop at
 /// SVOS3 with interrupts masked from before the WFI to after the clock is
 /// back (a pending line ends a WFI under PRIMASK, PM0264 2.7.2.1), and the
-/// peer's host writing eight bytes 20 ms after this board's probe makes the
-/// bus busy. The address match's interrupt is the one wake source armed:
+/// peer's host writing eight bytes 20 ms after the rendezvous - this
+/// board's address-only tenure to nobody, which the peer sees as the bus
+/// going busy. The address match's interrupt is the one wake source armed:
 /// the tick is paused for the trip and no other line can end a Stop here.
 void tx_wake() {
     if (!need_peer()) {
@@ -1591,7 +1716,7 @@ void tx_wake() {
     const bool restored = Site::resume_clock();
     __enable_irq();
     Ticker::resume();
-    const bool stopped = Pwr::stop_flag();
+    const bool stopped = Pwr::stop_flag();   // PWR's Stop flag: the device did stop
     // The match stands, SCL stretched, until it is answered: the bytes then.
     uint16_t got = 0;
     uint16_t sum = 0;
@@ -1614,10 +1739,10 @@ void tx_wake() {
     twilink::Report r{};
     const bool rep = peer_report(r);
     print(serial, "  the wake: armed ", armed, ", the match before the Stop ", early, ", ADDR standing at the wake ",
-          match_at_wake, ", STOPF ", stopped, ", clock back ", restored, ", the match's entries ",
+          match_at_wake, ", PWR's Stop flag ", stopped, ", clock back ", restored, ", the match's entries ",
           static_cast<uint32_t>(wake_entries), ", bytes ", got, " sum ", hex(sum), ", peer status ", r.mstatus, crlf);
-    bench.verdict("an address match wakes the device from Stop (STOPF read after the wake, ADDR standing at it), the "
-                  "match's interrupt the one entry",
+    bench.verdict("an address match wakes the device from Stop (PWR's Stop flag read after the wake, ADDR standing at "
+                  "it), the match's interrupt the one entry",
                   armed && !early && match_at_wake && stopped && restored && wake_entries == 1u);
     bench.verdict("... and the write that woke it arrives whole once the clock is back, the peer's host answered "
                   "i2c_ok",
@@ -1626,7 +1751,7 @@ void tx_wake() {
 }
 
 // =============================================================================
-// j - item 7b: the engines under twelve copies
+// j - the contention test: the engines under twelve copies
 // =============================================================================
 
 constexpr uint32_t load_words = 512;
@@ -1784,14 +1909,8 @@ void banner() {
 
 template <typename H>
 [[gnu::always_inline]] inline void ev_glue() {
-    const uint32_t t0 = brio::CycleCounter::now();
-    const bool done = H::isr();
-    const uint32_t k = tally.ev;
-    if (k < 64u) {
-        tally.body[k] = brio::CycleCounter::now() - t0;
-    }
-    tally.ev = k + 1u;
-    if (done) {
+    tally.ev = tally.ev + 1u;
+    if (H::isr()) {
         host_status = H::status();
         host_done = true;
     }
@@ -1877,10 +1996,10 @@ int main() {
     bench.second_letter('g', "the rates with a target: Sm, Fm, Fm+ and the Fm+ drive", tg_rates);
     bench.second_letter('u', "ADDRACLR and STOPFACLR in the target's path", tu_autoclear);
     bench.second_letter('e', "ES0565 2.14.1 staged", te_erratum);
-    bench.second_letter('k', "the cost: the pump's byte, the engines' fixed cost, the wire at Fm+", tk_cost);
+    bench.second_letter('k', "the cost at Sm, Fm and Fm+: the pump's byte and fixed part, the engines' cost", tk_cost);
     bench.second_letter('w', "this board's client, written and read by the peer's host", tw_client);
     bench.second_letter('x', "the wake from Stop on an address match", tx_wake);
-    bench.second_letter('j', "(7b) the engines under twelve copies", tj_contention);
+    bench.second_letter('j', "the contention test: the engines under twelve copies", tj_contention);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", brio::crlf);

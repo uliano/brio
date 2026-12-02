@@ -24,17 +24,21 @@
  *                   application's, so this half decides nothing.
  *
  * The smallest use, a bus of sensors behind the arbiter (P the platform,
- * the bus on PB8/PB9 at AF4):
+ * the bus on PB6/PB7 at AF4, pads every package bonds):
  *
  *     constexpr brio::I2cPins bus_pins{
- *         .scl = {'B', 8, brio::PinFunction::af4},
- *         .sda = {'B', 9, brio::PinFunction::af4},
+ *         .scl = {'B', 6, brio::PinFunction::af4},
+ *         .sda = {'B', 7, brio::PinFunction::af4},
  *     };
  *     using I2cHw = brio::I2cHost<1, bus_pins>;
  *     using Sensors = brio::I2cBus<I2cHw, P, 4, brio::BusPassThrough,
  *                                  brio::ticks_from_ms<P>(20)>;
  *
  *     if (!I2cHw::init(clock)) { ... }     // the HSI's 32 MHz the kernel clock
+ *
+ * A Request's speed is Sm (100 kHz) unless it names another, so init()
+ * refuses a kernel clock on which Sm cannot be made: the PCLK above about
+ * 205 MHz with the standard's worst edges (init() below).
  *
  *     extern "C" void I2C1_EV_IRQHandler() {
  *         if (I2cHw::isr()) { brio::post<Sensors>(brio::TransferDone{I2cHw::status()}); }
@@ -54,9 +58,9 @@
  * byte and the START and returns at once, and the tenure then runs on the
  * instance's two interrupts. isr() and error_isr() are their bodies, bound
  * by the program to the vectors as above; each returns true on the edge
- * that ends the tenure, and the glue posts TransferDone{status()} there. A
- * Request's tx and rx buffers are loans with Lease::reply
- * (kernel/borrowed.hpp): the requester keeps them valid and unchanged
+ * that ends the tenure, and the glue (the program's vector body) posts
+ * TransferDone{status()} there. A Request's tx and rx buffers are loans
+ * with Lease::reply (kernel/borrowed.hpp): the requester keeps them valid and unchanged
  * until the reply lands, and the host reads and writes them from the
  * interrupts until then. rebase() wants an idle bus. recover() and
  * unstick() are the recovery ladder's - a timed I2cBus calls recover()
@@ -82,7 +86,8 @@
  * Why the code is shaped as it is: the facts of this silicon.
  *
  *  - Four instances of one design (table 578: every feature in every
- *    column, I2C4 on the H56x/H57x alone), each with two NVIC lines, the
+ *    column; I2C3 on every part but the H503, I2C4 on the H562/H563/H573
+ *    and on the H5Ex/H5Fx, whose device headers declare it), each with two NVIC lines, the
  *    event line and the error line (table 593). So the host has two
  *    bodies and the two race without nesting: whichever runs second finds
  *    the tenure over and ends nothing.
@@ -101,12 +106,15 @@
  *    NACK and a read's last byte, and a STOPF that clears itself would
  *    leave the vector nothing to stand on; ADDR never rises in controller
  *    mode. The client offers both (I2cClient::auto_clear()): ADDRACLR
- *    takes the address match's stretch away when one address is enabled,
- *    at the price of the matched address and the direction no handler can
- *    read at ADDR any more; STOPFACLR keeps a NOSTRETCH target's first
- *    transmitted byte from the underrun 53.4.8 gives it when STOPF of the
- *    tenure before still stands, at the price of the end of a tenure no
- *    handler sees.
+ *    takes the address match's stretch away, at the price of the matched
+ *    address and the direction no handler can read at ADDR any more, and
+ *    53.9.1 gives it to a target that "enables only one target address"
+ *    (no OAR2, no general call: the program's duty, not checked);
+ *    STOPFACLR keeps OVR from rising on a NOSTRETCH target's first
+ *    transmitted byte while STOPF of the tenure before still stands
+ *    (53.4.8) - the byte loaded in TXDR goes out either way (53.4.17,
+ *    measured by docs/stm32h5/i2c.md's letter u) - at the price of the end
+ *    of a tenure no handler sees.
  *
  *  - The Fm+ drive is the instance's: I2C_CR1.FMP enables the 20 mA drive
  *    on the pads the I2C uses. SBS_PMCR's PB6_FMP..PB9_FMP are a GPIO's
@@ -119,8 +127,11 @@
  *    SCL period, the data hold time and the data setup time, and 53.4.5
  *    gives each an inequality against the I2C standard's numbers and the
  *    bus's edges. i2c_timing_for() solves them for a register value and
- *    i2c_scl_hz() prices one, both pinned at the bottom of this file
- *    against every cell of tables 585 and 586. tSCL is not tSCLL + tSCLH:
+ *    i2c_scl_hz() prices one, pinned at the bottom of this file:
+ *    i2c_scl_hz() against every column of tables 585 and 586 with its
+ *    footnoted budget, the chooser against the columns ES0565 2.14.1's
+ *    floor leaves it (the times of both Sm columns, tSCLL and tSCLH of
+ *    table 586's Fm column). tSCL is not tSCLL + tSCLH:
  *    53.4.9 adds tSYNC1 + tSYNC2, the edges' slopes, the filters and two
  *    to three kernel periods of synchronization, and the chooser charges
  *    the floor of it when the bus's own is not stated, so a requested rate
@@ -154,11 +165,13 @@
  *    (53.4.9: "restores the normal operation ... by toggling the PE
  *    bit"), which is why recover() is built on it.
  *
- *  - Every field the register description gates is a verb that refuses:
- *    PE = 0 for TIMINGR, NOSTRETCH, ANFOFF, DNF and PECEN; START = 0 for
- *    CR2's SADD, RD_WRN, ADD10, HEAD10R and NBYTES; OA1EN = 0 for OAR1's
- *    fields and OA2EN = 0 for OAR2's; TIMOUTEN = 0 for TIMEOUTA and TIDLE,
- *    TEXTEN = 0 for TIMEOUTB.
+ *  - Every field the register description gates is a verb that refuses
+ *    or sequences: PE = 0 for TIMINGR, NOSTRETCH, ANFOFF, DNF and PECEN
+ *    and START = 0 for CR2's SADD, RD_WRN, ADD10, HEAD10R and NBYTES are
+ *    refusals (false, nothing written); OA1EN = 0 for OAR1's fields,
+ *    OA2EN = 0 for OAR2's, TIMOUTEN = 0 for TIMEOUTA and TIDLE and TEXTEN
+ *    = 0 for TIMEOUTB are sequences (addresses() and timeouts() write the
+ *    enable down first, then the fields, then the enable).
  *
  *  - The wake from Stop needs the HSI or the CSI as the kernel clock, the
  *    digital filter off (WUPEN can be set only with DNF = 0000) and
@@ -200,7 +213,7 @@ namespace brio {
 enum class I2cSpeed : uint8_t {
     standard_100k,   ///< Sm, up to 100 kHz
     fast_400k,       ///< Fm, up to 400 kHz
-    fast_plus_1m,    ///< Fm+, up to 1 MHz - wants the 20 mA drive (fast_plus_drive())
+    fast_plus_1m,    ///< Fm+, up to 1 MHz - the 20 mA drive when the bus needs it (I2cHost::fast_plus_drive())
 };
 
 constexpr uint32_t i2c_speed_hz(I2cSpeed s) {
@@ -217,7 +230,7 @@ constexpr uint32_t i2c_speed_hz(I2cSpeed s) {
 /// and I2C4.
 enum class I2cClock : uint8_t {
     pclk = 0,
-    hsi = 2,   ///< the HSI through HSIDIV (32 MHz under every clock task but an `hsi` one)
+    hsi = 2,   ///< the HSI through HSIDIV: 32 MHz, or the core's rate when the core runs from the HSI
     csi = 3,   ///< the CSI, 4 MHz: the Sm floor of ES0565 2.14.1 exactly
 };
 
@@ -306,7 +319,8 @@ struct I2cDmaEnable {
 /// kernel clock. The analog filter is on out of reset (ANFOFF = 0); the
 /// digital one is DNF kernel periods, stable where the analog one moves
 /// with temperature, voltage and process (table 581). The digital filter
-/// and the wake from Stop exclude each other, enforced by the silicon.
+/// and the wake from Stop exclude each other (53.9.1's note: WUPEN can be
+/// set only with DNF = 0000); I2c<n>::wake_from_stop() refuses the pair.
 struct I2cFilters {
     bool analog = true;    ///< ANFOFF == 0, the reset state
     uint8_t digital = 0;   ///< DNF[3:0], 0..15
@@ -573,8 +587,11 @@ constexpr uint8_t i2c_high_share(I2cSpeed s) {
  *     at which every field fits is taken, the finest resolution the delays
  *     allow.
  *
- * It reproduces the tables' times (tSCLL, tSCLH, tSCLDEL) and SDADEL at the
- * inequality's own minimum, not the tables' hand-picked words. Nullopt
+ * Handed a column's own bus and budget it reproduces the tables' tSCLL and
+ * tSCLH, and tSCLDEL and SDADEL at the inequalities' own minimum rather
+ * than the tables' hand-picked words (both Sm columns' tSCLDEL match;
+ * table 586's Fm column gets 437.5 ns against the table's 500); the
+ * columns under ES0565 2.14.1's floor are refused. Nullopt
  * below ES0565 2.14.1's floor, when 53.4.3's conditions fail, when the
  * period leaves no room after the tSYNC budget or when no prescaler fits:
  * a speed that cannot be produced is refused, never approximated.
@@ -1312,10 +1329,11 @@ constexpr uint32_t i2c_kernel_hz(uint8_t n, I2cClock k) {
  * that a read half follows runs with AUTOEND = 0, so TC rises with SCL
  * stretched and START set there is the repeated START (53.9.2); every
  * other shape runs with AUTOEND = 1 and the hardware sends the STOP. The
- * completion edge is STOPF in every shape, the NACKs included: a NACK makes
- * the controller send a STOP by itself (53.4.9's controller transmitter:
- * "a STOP condition is automatically sent after the NACK reception"), so
- * one exit path serves the whole vocabulary.
+ * completion edge is STOPF in every shape, the NACKs included: under
+ * AUTOEND a NACK makes the controller send a STOP by itself (53.4.9's
+ * controller transmitter: when a NACK is received, TXIS is not set and a
+ * STOP is sent automatically), so one exit path serves the whole
+ * vocabulary.
  *
  * WHAT THE CHAPTER OFFERS AROUND THE BYTE, AND WHAT THIS HOST TAKES. The
  * block has one TXDR and one RXDR (53.9.10, 53.9.11) and no FIFO, so the
@@ -1325,8 +1343,11 @@ constexpr uint32_t i2c_kernel_hz(uint8_t n, I2cClock k) {
  *     only with TXE set (53.9.11) and moves to the shifter at the address's
  *     acknowledge (53.4.7), so start() flushes TXDR and writes a write
  *     half's first byte before the START: the TXIS that would have asked
- *     for it never rises (the TXIS events count NBYTES), a write of one
- *     takes no data interrupt and starts no channel. The store also takes
+ *     for it never rises, a write of one takes no data interrupt and
+ *     starts no channel. 53.4.9 counts NBYTES TXIS events in a transfer,
+ *     which holds for a TXDR empty at the START; with the preload the
+ *     count is NBYTES - 1 (letter k of docs/stm32h5/i2c.md counts 31 for
+ *     a write of 32). The store also takes
  *     down a TXIS a failed tenure left standing, before TXIE or TXDMAEN are
  *     up. ES0565 lists no transmit stall on this part, so the preload is
  *     taken for its cost alone.
@@ -1337,7 +1358,9 @@ constexpr uint32_t i2c_kernel_hz(uint8_t n, I2cClock k) {
  *   - THE NACK READ AT THE STOP. NACKIE stays down: the STOP after every
  *     NACK is the tenure's edge anyway, and that entry reads NACKF.
  * So a write of N bytes takes N interrupts (N - 1 TXIS and STOPF), a read of
- * N takes N, a register read of one byte two (TC and STOPF), a probe one.
+ * N takes N, a write of M then a read of N takes M + N (M - 1 TXIS, TC,
+ * N - 1 RXNE, STOPF), a register read of one byte two (TC and STOPF), a
+ * probe one.
  * The vendor's library (HAL v1.7.0, HAL_I2C_Master_Transmit_IT) arms NACKIE
  * and loads no byte before the START: N + 1 entries a write, N + 1 a read,
  * a NACK an entry of its own; its DMA path ends a write in two (the
@@ -1383,8 +1406,11 @@ constexpr uint32_t i2c_kernel_hz(uint8_t n, I2cClock k) {
  * the level of a channel that only slows when starved (docs/design/dma.md):
  * the receive one too, because a byte its channel has not taken leaves RXNE
  * up and the next one waits in the shifter with SCL stretched (53.4.7) - a
- * starved channel slows the bus and loses nothing. The read's last byte
- * has no next one to stretch for, and the STOPF entry settles it.
+ * starved channel slows the bus over every byte but the read's last. That
+ * one has no next byte to stretch for: the wire is over when STOPF comes,
+ * and the STOPF entry settles it (settle_late_read(): the byte read by hand,
+ * or i2c_dma_fault when the channel stays starved past its bound, never a
+ * short buffer under i2c_ok).
  *
  * The GPDMA needs no init() of its own: an engine's arm() opens its gate.
  *
@@ -1427,10 +1453,15 @@ public:
     /// already under way (settle_late_read()). A beat in flight is one read
     /// of RXDR and one write into memory, re-arbitrated after each (16.4.11);
     /// a load and a branch are at least 4 cycles from the flash's cache, so
-    /// 64 turns are 256 core cycles against a beat's two bus accesses behind
-    /// at most one burst of each of the other fifteen channels. A channel
-    /// starved for longer by a load above it answers i2c_dma_fault, never a
-    /// short buffer under i2c_ok.
+    /// 64 turns are at least 256 core cycles. Against them, an estimate: the
+    /// longest burst brio's engines issue is sixteen bytes (half the FIFO of
+    /// channels 4 to 7, stm32h5/dma.hpp's copy engine), four word beats at
+    /// about two cycles each into SRAM (the copy's 1.99 bytes a cycle over
+    /// one port, docs/stm32h5/dma.md), so the other fifteen channels each
+    /// ahead of the beat once hold it some 15 x 8 = 120 cycles. The estimate
+    /// is not enforced: a channel starved longer (longer bursts, a channel
+    /// ahead more than once) answers i2c_dma_fault, never a short buffer
+    /// under i2c_ok, and late_reads() counts how often a read was late.
     static constexpr uint32_t late_beat_turns = 64;
 
     /// One bus tenure, in the shape every target's I2cHost takes. The two
@@ -1467,9 +1498,10 @@ public:
      * armed, the pads open drain in their alternate function.
      *
      * `kernel` is the clock TIMINGR is solved against: the HSI by default
-     * (32 MHz under every clock task but an `hsi` one; the bus rate stays
-     * independent of the core's, and it is a clock the wake from Stop
-     * accepts), the instance's PCLK (the finest resolution: 4 ns at
+     * (through HSIDIV, which every clock task leaves at 32 MHz but one
+     * that runs the core from the HSI, ClockSource::hsi, where it gives
+     * the core's 64, 32, 16 or 8 MHz; the bus rate stays independent of a
+     * PLL's, and it is a clock the wake from Stop accepts), the instance's PCLK (the finest resolution: 4 ns at
      * 250 MHz), or the CSI (4 MHz, turned on here and waited for: the Sm
      * floor of ES0565 2.14.1, so Sm alone is reachable on it).
      *
@@ -1477,13 +1509,17 @@ public:
      * means the standard's limits and the floor, each speed a ceiling.
      *
      * The three speeds' TIMINGR values are resolved here (and at
-     * rebase()); one the kernel clock cannot produce is marked unreachable
-     * and a Request naming it is answered i2c_rejected. The PCLK at
-     * 250 MHz cannot produce Sm against the standard's worst rise time
-     * (the setup delay's four bits run out: the static_asserts at the
-     * bottom of this file); a bus that states its edges gets it. False
-     * when no speed at all is reachable, the kernel code is not offered,
-     * or the CSI does not start.
+     * rebase()); Fm or Fm+ when the kernel clock cannot produce it is
+     * marked unreachable, and a Request naming it is answered i2c_rejected
+     * (speed_ok() says which). Sm is the Request's default speed, so a
+     * kernel clock that cannot produce Sm is refused here, where the choice
+     * is made, rather than at every request that leaves `speed` alone: the
+     * PCLK above about 205 MHz cannot produce it against the standard's
+     * worst rise time (Sm's setup condition, 1250 ns of tSCLDEL, against
+     * the field's 16 x 16 kernel periods: the static_asserts at the bottom
+     * of this file), and a `bus` that states its edges gets it. False when
+     * Sm is not reachable, the kernel code is not offered, or the CSI does
+     * not start.
      */
     template <typename Clock>
     static bool init(Clock clock, I2cClock kernel = I2cClock::hsi, const I2cFilters& f = {},
@@ -1509,16 +1545,12 @@ public:
         S::reset();
         (void)S::kernel_clock(kernel);
         rebase(apb_hz(clock, S::apb()));
-        uint8_t first = 0;
-        while (first < 3u && !st_.valid[first]) {
-            ++first;
+        if (!st_.valid[static_cast<uint8_t>(I2cSpeed::standard_100k)]) {
+            return false;   // Sm, every Request's default speed, not reachable here
         }
-        if (first == 3u) {
-            return false;   // no speed at all at this kernel clock
-        }
-        st_.applied = static_cast<I2cSpeed>(first);
+        st_.applied = I2cSpeed::standard_100k;
         I2cConfig c{};
-        c.timing = st_.table[first];
+        c.timing = st_.table[static_cast<uint8_t>(I2cSpeed::standard_100k)];
         c.filters = f;
         if (!S::configure(c)) {
             return false;
@@ -1545,7 +1577,8 @@ public:
     /// values re-solved against the kernel rate - `hz` on the PCLK (every
     /// APB prescaler is 1, stm32h5/clock.hpp), the HSI re-read from HSIDIV,
     /// the CSI constant. A speed the new rate cannot produce is marked
-    /// unreachable. The bus must be idle: applying a new value is a PE
+    /// unreachable, Sm included (a new rate is not refused the way init()
+    /// refuses one; speed_ok(I2cSpeed::standard_100k) says). The bus must be idle: applying a new value is a PE
     /// cycle, and a PE cycle mid-tenure releases both lines. Void, as
     /// util/clock.hpp's ClockUser says; speed_ok() answers afterwards.
     static void rebase(uint32_t hz) {
@@ -1581,8 +1614,14 @@ public:
     /// The core rate the host was last given (init(), rebase()).
     static uint32_t reference_hz() { return st_.pclk_hz; }
 
-    /// The Fm+ drive (I2C_CR1.FMP, 53.9.1): the 20 mA sink a fast_plus_1m
-    /// bus needs for its edges. The program's to raise: not gated by PE.
+    /// The Fm+ drive (I2C_CR1.FMP, 53.9.1): the pads' 20 mA sink. DS14258
+    /// table 59 holds a pad's VOL at 0.4 V up to 8 mA (from 2.7 V) and an
+    /// FT_f pad's with the Fm+ drive up to 20 mA (from 2.3 V), so a bus
+    /// needs it when its pull-ups draw more than 8 mA at 0.4 V - under
+    /// about 360 Ohm at 3.3 V, the pull-ups a heavily loaded bus needs to
+    /// meet Fm+'s 120 ns rise. A bus of lighter pull-ups runs Fm+ without
+    /// it (docs/stm32h5/i2c.md, letter g). The program's to raise; not
+    /// gated by PE.
     static void fast_plus_drive(bool on) { S::fast_plus(on); }
     static bool fast_plus_drive() { return S::fast_plus(); }
 
@@ -1703,12 +1742,18 @@ public:
         // the last, whose reading lets SCL go on (53.4.7), so no STOPF stands
         // beside one.
         if ((p & I2cFlag::rxne) != 0u) {
+            // The position and the length in locals: the store through the
+            // byte buffer may alias the state, and would make the compiler
+            // load both again after it.
             const uint8_t v = S::data();
-            if (st_.rx.get() != nullptr && st_.pos < st_.rx_len) {
-                st_.rx.get()[st_.pos] = v;
+            const uint8_t pos = st_.pos;
+            const uint8_t len = st_.rx_len;
+            uint8_t* const buf = st_.rx.get();
+            if (buf != nullptr && pos < len) {
+                buf[pos] = v;
             }
-            ++st_.pos;
-            if (st_.pos + 1u == st_.rx_len) {
+            st_.pos = static_cast<uint8_t>(pos + 1u);
+            if (pos + 2u == len) {
                 S::interrupt(I2cInterrupt::rx, false);   // the last waits for STOPF
             }
             return false;
@@ -2129,9 +2174,12 @@ private:
  *    direction at ADDR.
  *  - WITH NOSTRETCH SET NOTHING WAITS (53.4.8): a transmitted byte must be
  *    in TXDR before the first SCL pulse of its own transfer, or OVR and
- *    0xFF; a received byte read before the ninth pulse of the next. The
- *    first byte of a tenure underruns while STOPF of the last stands,
- *    which STOPFACLR (auto_clear(..., true)) prevents.
+ *    0xFF on the wire (53.4.17: TXDR's content goes out when TXE is clear,
+ *    0xFF when it is set); a received byte read before the ninth pulse of
+ *    the next. While STOPF of the last tenure stands, OVR also rises on
+ *    the next tenure's first transmitted byte, yet a byte loaded in TXDR
+ *    goes out (docs/stm32h5/i2c.md, letter u); STOPFACLR
+ *    (auto_clear(..., true)) keeps that OVR from rising.
  */
 template <uint8_t n, I2cPins pins>
 class I2cClient {
@@ -2209,8 +2257,10 @@ public:
     static void general_call(bool on) { S::general_call(on); }
     /// Target byte control (SBC); refused with NOSTRETCH (53.4.8's caution).
     static bool byte_control(bool on) { return S::byte_control(on); }
-    /// ADDRACLR and STOPFACLR (53.9.1): the class comment says what each
-    /// costs. Not PE-gated.
+    /// ADDRACLR and STOPFACLR (53.9.1): the class comment and the file
+    /// header say what each costs. ADDRACLR is for a target with one own
+    /// address (no OAR2, no general call): the program's duty, not checked.
+    /// Not PE-gated.
     static void auto_clear(bool addr, bool stop) { S::auto_clear(addr, stop); }
 
     // ---- the protocol surface ------------------------------------------------------
@@ -2243,8 +2293,9 @@ public:
     /// and the lines released (53.4.8).
     static bool host_nacked() { return S::flag(I2cFlag::nack); }
     static void clear_nack() { S::clear(I2cClear::nack); }
-    /// NOSTRETCH's failure: a byte not ready in time (0xFF went out), or one
-    /// not read before the next arrived.
+    /// NOSTRETCH's failure: a byte not in TXDR when it was due (0xFF went
+    /// out), a first byte while STOPF still stood (the byte in TXDR went
+    /// out, the class comment), or a byte not read before the next arrived.
     static bool overrun() { return S::flag(I2cFlag::overrun); }
     static void clear_overrun() { S::clear(I2cClear::overrun); }
     static uint32_t flags() { return S::flags(); }
@@ -2268,8 +2319,10 @@ public:
 
     /// Arm the address-match wake (53.4.16): ADDRIE up and WUPEN, which the
     /// resource refuses unless the kernel is the HSI or the CSI, DNF is 0
-    /// and stretching is on. Do not enter Stop with a tenure in flight:
-    /// only an ADDR wakes the device.
+    /// and stretching is on. The Stop must be at SVOS3 (RM0481 table 108
+    /// gives the I2C no wake at SVOS4 or SVOS5; the program's duty, not
+    /// checked), and must not be entered with a tenure in flight: only an
+    /// address match wakes the device.
     static bool wake_from_stop(bool on) {
         if (on) {
             S::interrupt(I2cInterrupt::addr, true);
@@ -2281,7 +2334,8 @@ public:
     // ---- the ISR bodies ---------------------------------------------------------------
 
     /// The event line's pending status (I2cFlag bits), 0 when nothing armed
-    /// is up. The protocol is the glue's to run.
+    /// is up: unlike the host's isr(), a word of flags, not "the tenure
+    /// ended". The protocol is the glue's to run.
     [[gnu::always_inline]] static uint32_t isr() { return S::pending_events(); }
     /// The error line's pending status.
     [[gnu::always_inline]] static uint32_t error_isr() { return S::pending_errors(); }
@@ -2324,8 +2378,25 @@ static_assert(i2c_scll_ns(16'000'000UL, I2cTiming{0x3, 0x13, 0xF, 2, 4}) == 5000
 static_assert(i2c_sclh_ns(16'000'000UL, I2cTiming{0x3, 0x13, 0xF, 2, 4}) == 4000);
 static_assert(i2c_scldel_ns(16'000'000UL, I2cTiming{0x3, 0x13, 0xF, 2, 4}) == 1250);
 static_assert(i2c_sdadel_ns(16'000'000UL, I2cTiming{0x3, 0x13, 0xF, 2, 4}) == 500);
-// And the chooser, handed table 586's Fm budget (750 ns), reproduces that
-// column's tSCLL and tSCLH.
+// And the chooser, handed a column's bus and budget, reproduces the times
+// of both Sm columns (8 and 16 MHz) and tSCLL and tSCLH of table 586's Fm
+// column; its tSCLDEL there is the inequality's 437.5 ns, not the table's
+// 500. Table 585's Fm and 500 kHz columns and table 586's Fm+ fall under
+// ES0565 2.14.1's floor and are refused.
+static_assert(i2c_scll_ns(8'000'000UL, *i2c_timing_for(8'000'000UL, I2cSpeed::standard_100k, I2cFilters{},
+                                                       I2cBusTiming{1000, 300, 250, 1000})) == 5000);
+static_assert(i2c_sclh_ns(8'000'000UL, *i2c_timing_for(8'000'000UL, I2cSpeed::standard_100k, I2cFilters{},
+                                                       I2cBusTiming{1000, 300, 250, 1000})) == 4000);
+static_assert(i2c_scldel_ns(8'000'000UL, *i2c_timing_for(8'000'000UL, I2cSpeed::standard_100k, I2cFilters{},
+                                                         I2cBusTiming{1000, 300, 250, 1000})) == 1250);
+static_assert(i2c_scll_ns(16'000'000UL, *i2c_timing_for(16'000'000UL, I2cSpeed::standard_100k, I2cFilters{},
+                                                        I2cBusTiming{1000, 300, 250, 1000})) == 5000);
+static_assert(i2c_sclh_ns(16'000'000UL, *i2c_timing_for(16'000'000UL, I2cSpeed::standard_100k, I2cFilters{},
+                                                        I2cBusTiming{1000, 300, 250, 1000})) == 4000);
+static_assert(i2c_scldel_ns(16'000'000UL, *i2c_timing_for(16'000'000UL, I2cSpeed::standard_100k, I2cFilters{},
+                                                          I2cBusTiming{1000, 300, 250, 1000})) == 1250);
+static_assert(!i2c_timing_for(8'000'000UL, I2cSpeed::fast_400k).has_value());
+static_assert(!i2c_timing_for(16'000'000UL, I2cSpeed::fast_plus_1m).has_value());
 static_assert(i2c_scll_ns(16'000'000UL, *i2c_timing_for(16'000'000UL, I2cSpeed::fast_400k, I2cFilters{},
                                                         I2cBusTiming{300, 300, 100, 750})) == 1250);
 static_assert(i2c_sclh_ns(16'000'000UL, *i2c_timing_for(16'000'000UL, I2cSpeed::fast_400k, I2cFilters{},
@@ -2342,9 +2413,12 @@ static_assert(i2c_scl_hz(32'000'000UL, *i2c_timing_for(32'000'000UL, I2cSpeed::f
                          i2c_bus_timing(I2cSpeed::fast_plus_1m)) <= 1'000'000);
 // At 250 MHz Sm against the standard's worst edges does not fit: the setup
 // condition wants tr(max) + tSU;DAT(min) = 1250 ns of tSCLDEL, and the
-// longest the field holds is 16 x 16 kernel periods, 1024 ns. A bus that
-// states its rise time (300 ns here) gets Sm at the PCLK.
+// longest the field holds is 16 x 16 kernel periods, 1024 ns - so init()
+// refuses the PCLK above 256 / 1250 ns = 204.8 MHz with the standard's
+// bus. A bus that states its rise time (300 ns here) gets Sm at the PCLK.
 static_assert(!i2c_timing_for(250'000'000UL, I2cSpeed::standard_100k).has_value());
+static_assert(!i2c_timing_for(205'000'000UL, I2cSpeed::standard_100k).has_value());
+static_assert(i2c_timing_for(204'000'000UL, I2cSpeed::standard_100k).has_value());
 static_assert(i2c_scl_hz(250'000'000UL,
                          *i2c_timing_for(250'000'000UL, I2cSpeed::standard_100k, I2cFilters{},
                                          I2cBusTiming{300, 300, 250, 0}),

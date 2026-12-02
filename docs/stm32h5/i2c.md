@@ -4,18 +4,31 @@ This document is for a programmer who needs devices on an I2C bus - a
 sensor, an EEPROM, a converter, several of them sharing two wires through
 the bus arbiter ([design/i2c-bus.md](../design/i2c-bus.md) is the model) -
 or this chip answering on such a bus as a target. The STM32H5's I2C counts
-the bytes of a transfer and sends the STOP or the repeated START itself, so
-a tenure (one START to its STOP) costs an interrupt a data byte and nothing
-for its frame. `brio/stm32h5/i2c.hpp` holds it in three layers: `I2c<n>`,
-the instance, one verb per register fact; `I2cHost<n, pins, TxEngine,
-RxEngine>`, the host task `util/i2c_bus.hpp` drives, whose Request carries
-every family's fields by name; and `I2cClient<n, pins>`, the target. I3C
-(RM0481 ch. 54) is another block and not driven here.
+the bytes of a transfer and sends the STOP itself, so a tenure (the bus
+held from one START to the STOP that ends it) of N data bytes costs N
+interrupts when the core moves the bytes (N - 1 for the bytes, one at the
+STOP), one more for the repeated START of a write followed by a read, and
+one or two in all when the GPDMA moves them. `brio/stm32h5/i2c.hpp` holds
+it in three layers: `I2c<n>`, the instance, one verb per register fact;
+`I2cHost<n, pins, TxEngine, RxEngine>`, the host task `util/i2c_bus.hpp`
+drives, whose Request carries every family's fields by name; and
+`I2cClient<n, pins>`, the target. I3C (RM0481 ch. 54) is another block and
+not driven here.
+
+Three words recur. A tenure has a write half, a read half or both (a
+write, then a read behind a repeated START). The host moves a half's data
+bytes by one of two mechanisms, which the program names per request: the
+interrupt (the pump: one entry of the event vector per byte), or two GPDMA
+channels, the engines (`DmaTxEngine` and `DmaRxEngine` from
+[stm32h5/dma.hpp](dma.md), named as the host's last two template
+arguments). And a "letter" is one test of the suite `test_stm32h5_i2c`,
+whose results are in "Bench findings".
 
 The smallest use, a register read behind the arbiter (an excerpt: `P` is
 the platform, `clock` the board's clock tag after its `init()`, `Device`
-the requester's active object, `reg` and `value` its buffers, static
-because they are lent until the reply):
+the requester's active object; the `post` of the request runs in one of
+`Device`'s handlers, and `reg` and `value` are static because they are lent
+until the reply):
 
 ```cpp
 constexpr brio::I2cPins bus_pins{
@@ -45,28 +58,39 @@ extern "C" void I2C1_ER_IRQHandler() {
 }
 ```
 
-The register index goes out, a repeated START turns the bus round and the
-value comes back in one tenure, two interrupts in all (the transfer
-complete that turns it round, the STOP that ends it); `Device` receives an
-`I2cDone` whose status is `i2c_ok`, `i2c_nack_addr`, `i2c_nack_data`,
-`i2c_arb_lost`, `i2c_rejected` or `i2c_timeout`.
+`I2cBus`'s arguments are the host, the platform, the depth of its queue of
+pending requests (4), the policy around each tenure (`BusPassThrough`: none)
+and the per-bus timeout (20 ms); [design/i2c-bus.md](../design/i2c-bus.md)
+describes each. The register index goes out, a repeated START turns the bus
+round and the value comes back in one tenure, two interrupts in all (the
+transfer complete that turns it round, the STOP that ends it); `Device`
+receives an `I2cDone` whose status is `i2c_ok`, `i2c_nack_addr`,
+`i2c_nack_data`, `i2c_arb_lost`, `i2c_rejected` or `i2c_timeout`.
 
 What decides correctness even there:
 
-- **The kernel clock.** The rate divides the instance's kernel clock, not
-  the core's: the HSI after its divider by default, 32 MHz under every
-  clock task but an `hsi` one, on which all three speeds are offered. The
-  250 MHz PCLK makes Fm and Fm+ but not Sm against the standard's worst rise
-  time (the setup delay's four bits run out: "The kernel clock"), and the
-  CSI's 4 MHz makes Sm alone. A speed the kernel cannot make is refused,
-  `i2c_rejected` with nothing on the wire; `speed_ok()` says which.
+- **The kernel clock and the speed.** The rate divides the instance's
+  kernel clock, not the core's. The default kernel is the HSI after its
+  divider HSIDIV: 32 MHz under every clock task (the board's `Clock`
+  configuration) except one that runs the core from the HSI itself
+  (`ClockSource::hsi`), where HSIDIV gives the core's 64, 32, 16 or 8 MHz
+  and the I2C shares it - all three speeds at 64 and 32 MHz, Sm and Fm at
+  16, Sm alone at 8. A Request's `speed` is Sm (100 kHz) unless it names
+  another, so `init()` refuses a kernel clock that cannot make Sm: the
+  250 MHz PCLK against the standard's worst rise time (the setup delay's
+  four bits run out, "The kernel clock"), unless `init()` is told the
+  bus's edges. A faster speed the kernel cannot make (Fm and Fm+ on the
+  CSI's 4 MHz) is refused per request, `i2c_rejected` with nothing on the
+  wire; `speed_ok()` says which.
 - **Two vectors.** Each instance has an event line and an error line, and
   both bodies must be bound: a lost arbitration arrives on the error line
   alone.
-- **The pads**, named with the AF DS14258's tables give the signal there:
-  on the STM32H562 and H563 a wrong one does not compile; elsewhere the
-  number is the program's word. They are configured open drain with no
-  pull; the pull-ups are the board's.
+- **The pads**, named with the AF DS14258's tables give the signal there.
+  On the STM32H562 and H563 the AF is checked against those tables, so a
+  wrong one does not compile; on other parts the AF is not checked and the
+  program is trusted. Whether the pin is bonded is checked by pin on the
+  LQFP64 and LQFP100 and by port on other packages. The pads are
+  configured open drain with no pull; the pull-ups are the board's.
 - **The buffers are lent** until `I2cDone` arrives, and a bus with no
   timeout can be stopped for good by a device that holds a line
   ([design/i2c-bus.md](../design/i2c-bus.md), "The per-bus timeout").
@@ -76,18 +100,19 @@ What decides correctness even there:
 | Document | What is used |
 |---|---|
 | RM0481 Rev 6, ch. 53 (I2C) | 53.3 table 578 (the four instances); 53.4.3 (the kernel clock's conditions); 53.4.5 (the filters, the setup and hold inequalities, tables 581 and 582); 53.4.6 (the PE reset); 53.4.7 (the stretches, the byte counter, table 583); 53.4.8 (the target, NOSTRETCH, byte control); 53.4.9 (the controller, tSCL, table 584, the 10-bit sequences); 53.4.10 (tables 585 and 586); 53.4.11..53.4.13 (SMBus, tables 588..591); 53.4.16 (the wake from Stop); 53.4.17 (the errors); 53.5..53.7 (low power, table 593's two lines, DMA); 53.9 (the registers) |
-| RM0481 Rev 6, ch. 11, 14, 16 and 18 | 11.8.29 and 11.8.32 (the gates), 11.8.43 (RCC_CCIPR4, I2CnSEL); 14.5.9 (SBS_PMCR's PBx_FMP); the GPDMA and table 142's requests ([dma.md](dma.md)); table 157's wake-up lines ([exti.md](exti.md)) |
-| DS14258 Rev 6 | tables 15 and 16 (the alternate functions, 38 I2C cells extracted into `brio/stm32h5/device_tables.hpp`); the pin table's FT_f structures; table 21 (the kernel clock's ceiling); 5.3.33 and table 111 (tAF, 50 to 160 ns) |
+| RM0481 Rev 6, ch. 10, 11, 14, 16 and 18 | 10.8.5 and table 108 (what wakes a Stop at which scale, [pwr.md](pwr.md)); 11.8.29 and 11.8.32 (the gates), 11.8.43 (RCC_CCIPR4, I2CnSEL); 14.5.9 (SBS_PMCR's PBx_FMP); the GPDMA and table 142's requests ([dma.md](dma.md)); table 157's wake-up lines ([exti.md](exti.md)) |
+| DS14258 Rev 6 | tables 15 and 16 (the alternate functions, 38 I2C cells extracted into `brio/stm32h5/device_tables.hpp`); the pin table's FT_f structures; table 21 (the kernel clock's ceiling); tables 45 and 46 (the HSI's and the CSI's accuracy); table 59 (a pad's VOL, with and without the Fm+ drive); 5.3.33 and table 111 (tAF, 50 to 160 ns) |
 | ES0565 Rev 9 | 2.14.1 (the setup-time sampling fault, its 4 / 10 / 20 MHz floor), 2.14.2 (a spurious bus error in controller mode), 2.14.3 (SDA held after an SMBus time-out in target mode) |
 | ST's HAL v1.7.0, `stm32h5xx_hal_i2c.c` | read as the oracle of shape and cost, never copied ("The engine against the chapter") |
 
 ## What the silicon does
 
 - **Four instances of one design** (table 578: every feature in every
-  column): I2C1 and I2C2 on every part, I2C3 from the H523/H533 on, I2C4
-  on the H562/H563/H573 and the H5Ex/H5Fx. Each has an event line (RXNE,
-  TXIS, STOPF, TC, TCR, ADDR, NACKF) and an error line (BERR, ARLO, OVR,
-  PECERR, TIMEOUT, ALERT), table 593.
+  column): I2C1 and I2C2 on every part, I2C3 on every part but the H503
+  (the H523/H533, H543/H553, H562/H563/H573 and H5Ex/H5Fx headers declare
+  it), I2C4 on the H562/H563/H573 and the H5Ex/H5Fx. Each has an event line (RXNE, TXIS,
+  STOPF, TC, TCR, ADDR, NACKF) and an error line (BERR, ARLO, OVR, PECERR,
+  TIMEOUT, ALERT), table 593.
 - **The register file is the STM32G0's I2C plus three bits of I2C_CR1**:
   STOPFACLR (31), ADDRACLR (30) and FMP (24). Every other field of the ten
   registers has the same position and meaning, the device headers' I2C
@@ -96,37 +121,55 @@ What decides correctness even there:
   is the STM32H5's own.
 - **Out of reset** every register reads 53.9's values (ISR 0x1, TXE alone),
   and the three new bits take a write and read back (letter a).
-- **PE protects what 53.4.5 says it does**: a TIMINGR write and a DNF or
-  ANFOFF write under PE are ignored by the silicon (letter a reads the old
-  values back); the resource refuses them.
+- **PE protects what 53.4.5 says it does**: a TIMINGR write and a DNF and
+  ANFOFF write under PE are ignored by the silicon (letter a reads TIMINGR
+  and CR1 back unchanged); the resource refuses them before they reach it.
 - **The byte counter frames the tenure** (53.4.7). NBYTES with AUTOEND
   sends the STOP itself; AUTOEND clear raises TC with SCL stretched, and a
-  START set there is the repeated START (53.9.2). A NACK makes the
-  controller send the STOP by itself.
-- **The stretches** (53.4.7). A controller receiver's SCL stretches only when
-  a byte completes while RXNE still stands; a transmitter's when TXDR is
-  empty after the acknowledge. So a target that is slow to read stretches
-  the bus from the second byte on, and one slow to write from the first
-  (letter s: eight holds in a write of eight, nine in a read).
+  START set there is the repeated START (53.9.2). Under AUTOEND a NACK
+  makes the controller send the STOP by itself.
+- **The stretches** (53.4.7, either role). A receiver stretches SCL when a
+  byte completes while RXNE still stands; a transmitter when TXDR is empty
+  after the acknowledge. A target that answers slowly therefore holds the
+  bus wherever it has not yet read or written: letter s's target waits
+  400 us at the address match and before each byte; in a write of eight
+  the next byte shifts in under each wait and the eighth arrives into an
+  empty RXDR, so the eighth wait falls after the STOP (eight holds), and in
+  a read the eighth byte shifts out under a ninth wait (nine holds).
 - **A 10-bit header nobody acknowledges ends at one NACK and its STOP**, as
   a 7-bit address does (letter t). 53.4.9 says the controller "keeps
   resending the target address in a loop until the first address byte ...
-  is acknowledged"; on revision X it does not.
-- **The two automatic clears** (53.9.1) are target-mode features. With
-  ADDRACLR the address match never stands and stretches nothing, so a
+  is acknowledged"; on the bench silicon (revision X, both dies) it does
+  not.
+- **The two automatic clears** (53.9.1) are target-mode features.
+  ADDRACLR: the address match never stands and stretches nothing, so a
   target with one address can move its data on the GPDMA with no CPU
   action (letter u: two writes land whole with no flag touched; without it
-  the match holds SCL until the target lets go). With STOPFACLR a NOSTRETCH
-  target that leaves STOPF to the hardware does not underrun the next
-  tenure's first byte (letter u: OVR without it, none with it; TXDR's byte
-  goes out in both, as 53.4.17 says).
+  the match holds SCL until the target lets go). Its price: the matched
+  address and the direction can no longer be read at ADDR, and 53.9.1
+  gives it to a target that "enables only one target address" - no second
+  address, no general call, the program's duty. STOPFACLR: a NOSTRETCH
+  target that leaves STOPF to the hardware gets no OVR on the next
+  tenure's first transmitted byte. Without it OVR rises on that byte
+  (53.4.8), yet the byte loaded in TXDR goes out (53.4.17: TXDR's content
+  is sent when TXE is clear, 0xFF when it is set); letter u reads the
+  bytes at the controller, exact both ways. Its price: the end of a tenure
+  no handler sees.
 - **The Fm+ drive is the instance's** (I2C_CR1.FMP). SBS_PMCR's
   PB6_FMP..PB9_FMP are for a pad "not used by I2C peripheral ... to drive a
   LED" (14.5.9). Every SCL and SDA cell of DS14258's tables sits on an FT_f
-  pad, so every pad an I2C can take has the 20 mA drive.
+  pad, so every pad an I2C can take has the 20 mA drive. Table 59 holds a
+  pad's VOL at 0.4 V up to 8 mA from 2.7 V, and an FT_f pad's with the
+  drive up to 20 mA, so a bus needs FMP when its pull-ups draw more than
+  8 mA at 0.4 V: under about 360 Ohm at 3.3 V, the pull-ups a heavily
+  loaded bus needs to meet Fm+'s 120 ns rise. The bench pair's 1.5 kOhm
+  draw 1.93 mA, and letter g runs Fm+ at the same period with and without
+  it.
 - **Wake from Stop** needs the HSI or the CSI as the kernel clock, DNF 0
-  (WUPEN is refused by the silicon otherwise, letter b reads it) and
-  stretching (53.4.16); the wake-up lines are the EXTI's direct lines 21,
+  (53.9.1's note: WUPEN can be set only with DNF = 0000; the resource
+  refuses it otherwise, letter b) and stretching (53.4.16), and a Stop at
+  SVOS3: table 108 gives the I2C no wake at SVOS4 or SVOS5 ([pwr.md](pwr.md),
+  "What wakes a Stop"). The wake-up lines are the EXTI's direct lines 21,
   22, 23 and 52, unmasked out of reset. An address match wakes a Stop at
   SVOS3, the match holding SCL until it is answered after the clock is back
   (letter x).
@@ -142,14 +185,14 @@ What decides correctness even there:
 | A read's last byte at STOPF | used | RXIE goes down after the second-to-last byte; the last, which the controller NACKs and follows with the STOP, waits in RXDR for the entry that ends the tenure |
 | NACKIE | declined | every NACK is followed by the STOP the controller sends itself; the STOPF entry reads NACKF |
 | ADDRACLR, STOPFACLR | declined by the host, offered on the client | STOPF is the host's completion edge and the one entry that reads a NACK; ADDR never rises in controller mode. On a target: `I2cClient::auto_clear()` (letter u) |
-| FMP | offered (`fast_plus_drive()`) | the program's to raise for a Fm+ bus; not gated by PE. SBS's PBx_FMP are a GPIO's (14.5.9) and not written |
-| The DMA requests (table 142) | used | two engines on any GPDMA channels, both at `low_weight_high` (a starved channel stretches SCL and loses nothing, [design/dma.md](../design/dma.md)), armed for their errors alone: a tenure costs the I2C's interrupts and no GPDMA one |
+| FMP | offered (`fast_plus_drive()`) | the program's to raise for a Fm+ bus whose pull-ups draw more than a normal pad sinks (above); not gated by PE. SBS's PBx_FMP are a GPIO's (14.5.9) and not written |
+| The DMA requests (table 142) | used | two engines on any GPDMA channels, both at `low_weight_high` (a starved channel stretches SCL over every byte but a read's last, which the STOPF entry settles: [design/dma.md](../design/dma.md)), armed for their errors alone: a tenure costs the I2C's interrupts and no GPDMA one |
 | The kernel-clock multiplexer | the PCLK, the HSI, the CSI | the PLL's R output (code 01) is not run by the clock task |
 | The analog and digital filters | offered (`I2cFilters`) | both enter the timing arithmetic |
 | NOSTRETCH, SBC, OAR2's masks, the general call | the client's and the resource's | target features; the host's Request refuses address 0x00 with the reserved range |
 | 10-bit addressing (ADD10, HEAD10R, OA1MODE) | the resource's and the client's | the shared Request's address is seven bits on every family (design/i2c-bus.md); letter t runs the three 10-bit sequences on the resource against a 10-bit client |
 | PEC, the SMBus addresses, the alert, the three time-outs | the resource's | no SMBus device on the bench; `timeouts()`, `pec_byte()`, `pec()` and `I2cConfig`'s bits, with the time-out arithmetic pinned against tables 589..591 |
-| The wake from Stop (WUPEN) | the client's (`wake_from_stop()`) | checked against its three conditions |
+| The wake from Stop (WUPEN) | the client's (`wake_from_stop()`) | checked against its three conditions; the Stop's scale is the program's |
 | DBG_I2Cn_STOP (53.8) | declined | it freezes the SMBus time-outs under a halted core, which no task here arms |
 
 ## Types and verbs
@@ -167,40 +210,60 @@ START in one store), `start()`, `stop()`, `reload()`, `nack_next()`,
 `clear()`, `busy()`, `host_reads()`, `matched_address()`; `interrupt()`,
 `enables()` (the nine enables in one store), `pending_events()`,
 `pending_errors()`; `dma_transmit()`, `dma_receive()`; `timeouts()`;
-`release()`. Setup verbs and the owning task's, plain register accesses.
+`release()`. These are plain register accesses for setup, or for the one
+task that owns the instance; none masks interrupts, and only `disable()`
+and `cycle()` wait (for PE to read back, bounded).
 
 `I2cPins` names `scl`, `sda` and, for the SMBus alert, `smba` (each a
-`PinSel`), and `speed`, the slew class of the pads, medium by default.
-`i2c_pins_valid(n, p)` checks each named pad's bonding and, on the
-H562/H563, DS14258's cell for the signal.
+`PinSel`, [port.md](port.md)), and `speed`, the slew class of the pads,
+medium by default. `i2c_pins_valid(n, p)` checks each named pad's bonding
+and, on the H562/H563, DS14258's cell for the signal.
 
 `I2cHost<n, pins, TxEngine = NoDmaEngine, RxEngine = NoDmaEngine>`:
 
-- `Request` - `addr`, `tx`, `tx_len`, `rx`, `rx_len`, `reply`, `speed`,
-  `engine`; 28 bytes.
+- `Request` - `addr`, `tx`, `tx_len`, `rx`, `rx_len`, `reply`, `speed` (Sm
+  by default), `engine` (the interrupt by default); 28 bytes.
 - `init(clock, kernel = I2cClock::hsi, filters = {}, bus = {})` - main
-  context, after the clock task; false when no speed is reachable, the
-  kernel code is not offered or the CSI does not start.
+  context, after the clock task. `bus` states the bus's edges
+  (`I2cBusTiming`: `rise_ns`, `fall_ns`, `setup_ns`, `sync_ns`), one
+  statement for the three speeds; left out, each speed is solved against
+  the standard's worst figures. False when Sm cannot be made, the kernel
+  code is not offered or the CSI does not start.
 - `start(r)` - the arbiter's call. False when the wire moves (the vectors
-  end the tenure); true for a refusal (`i2c_rejected`: a speed the kernel
-  cannot make, an address outside 0x08..0x77, `dma` with no engines) or a
-  START left standing (`i2c_bus_error`).
+  end the tenure). True when the request is already finished and
+  `status()` holds the answer: `i2c_rejected` for a speed the kernel cannot
+  make, an address outside 0x08..0x77 or `dma` with no engines, and
+  `i2c_bus_error` for a START left standing by a program's own use of the
+  resource.
 - `isr()`, `error_isr()`, `dma_isr()` - the bodies of the event line, the
   error line and the channels; each true on the tenure's end.
 - `status()`, `speed_ok(s)`, `scl_hz(s)`, `timing_of(s)`, `kernel_hz()`,
-  `reference_hz()`, `fast_plus_drive()`, `idle()`, `spurious_bus_errors()`,
-  `claim_smba_pad()`, `rebase(hz)`, `unstick()`, `recover()`, `release()`,
-  `has_dma`.
+  `reference_hz()` (the core rate last given), `fast_plus_drive()`,
+  `idle()`, `spurious_bus_errors()` (ES0565 2.14.2's flags swept),
+  `late_reads()` (reads whose receive channel was still running at the
+  STOP), `claim_smba_pad()`, `rebase(hz)`, `unstick()`, `recover()`,
+  `release()`, `has_dma`.
+
+A bus that states its edges, for the 250 MHz PCLK (the figures the suite
+gives the bench pair, whose rise letter c bounds at 85 ns; setup is Sm's
+250 ns because one statement serves the three speeds):
+
+```cpp
+if (!Bus::init(clock, brio::I2cClock::pclk, {},
+               brio::I2cBusTiming{.rise_ns = 100, .fall_ns = 120, .setup_ns = 250, .sync_ns = 0})) { ... }
+```
 
 `I2cClient<n, pins>`: `init(clock, I2cAddressConfig, speed, kernel,
-filters, no_stretch)` (the speed is the row the target's delays are
-solved for, not a rate); `general_call()`, `byte_control()`,
-`auto_clear()`; `addressed()`, `host_reads()`, `matched_address()`,
-`answer_address()`, `data_ready()`, `take()`, `data_wanted()`, `give()`,
-`flush()`, `answer_byte()`, `stop_seen()`, `clear_stop()`, `host_nacked()`,
-`clear_nack()`, `overrun()`, `clear_overrun()`, `flags()`, `clear()`;
+filters, no_stretch)` (`speed` is the fastest bus the target expects: it
+sets the hold and setup delays, SDADEL and SCLDEL, not a clock rate);
+`general_call()`, `byte_control()`, `auto_clear()`; `addressed()`,
+`host_reads()`, `matched_address()`, `answer_address()`, `data_ready()`,
+`take()`, `data_wanted()`, `give()`, `flush()`, `answer_byte()`,
+`stop_seen()`, `clear_stop()`, `host_nacked()`, `clear_nack()`,
+`overrun()`, `clear_overrun()`, `flags()`, `clear()`;
 `smbus_timeout_release()` (ES0565 2.14.3's sequence); `wake_from_stop()`;
-`isr()`, `error_isr()`, `interrupt()`, `kernel_hz()`, `release()`.
+`isr()`, `error_isr()` (each the pending flags as a word, not the host's
+"tenure ended"), `interrupt()`, `kernel_hz()`, `release()`.
 
 The timing arithmetic is free functions: `i2c_timing_for(kernel_hz, speed,
 filters, bus)` solves 53.4.5's conditions for a register value (nullopt
@@ -212,35 +275,53 @@ SMBus time-outs both ways.
 ## The engine against the chapter
 
 **The pump**, read in the release disassembly: the event entry loads CR1
-and ISR once and masks the flags by the enables; a received byte is about
-twenty instructions (the byte stored, the position advanced, RXIE taken
-down at the second-to-last), a transmitted one about ten, every field one
-offset from one base register, no call. The STOPF entry settles the last
-byte, reads NACKF, writes the idle enables in one store, sweeps the flags
-and flushes TXDR when a refused byte stands there.
+and ISR once, masks the flags by the enables and tests the phase (eleven
+instructions); from the flag tests a received byte is 15 instructions (the
+byte stored, the position advanced, RXIE taken down at the second-to-last)
+and a transmitted one 20, every field one offset from one base register,
+no call. The STOPF entry settles the last byte, reads NACKF, writes the
+idle enables in one store, sweeps the flags and flushes TXDR when a
+refused byte stands there.
 
-**What it costs the core** (letter k, at Fm+ from the main loop's stolen
-cycles, so every entry and exit counts; ten runs on each board): a byte b
-= 102 cycles written (106 in a run of the forty) and 99 read; the fixed
-part of a pumped half F = 623 to 634 cycles for a write (487 to 488 in the
-runs with b at 106) and 490 to 497 for a read (`start()` and the STOPF
-entry); the engines' whole cost E = 534 to 568 cycles for a write of 8 bytes
-and 557 to 566 for 32, 529 to 551 for a read of 8 and 553 to 569 for 32 -
-the beats' bus accesses meeting the loop's add a few cycles with the length.
-With design/i2c-bus.md's inequality E - F <= (N - 1) x b - the pump taking
-no entry for a write's first byte nor a read's last - the engines cost the
-core less from one byte written (their E under the pump's F in 36 runs of
-40, from two in the other four) and from two read. At 250 MHz a byte at Fm+
-is 2250 core cycles, so the pump never stretches the clock: a 32-byte
-tenure on the pump is as long as on the engines within 1000 cycles (in the
-runs, within 60).
+**What it costs the core** (letter k, measured as the cycles a tenure
+steals from a calibrated main loop, so every entry and exit counts, at a
+steady speed and with the tick paused; [benchmark.md](../design/benchmark.md)
+describes the instrument). The glue in these figures is the suite's: its
+dispatch to the live host and an entry count, eleven instructions an
+entry, where a program's glue posts `TransferDone` instead. b is the pump's
+cost of a byte, F what a half costs beyond its N - 1 byte entries
+(`start()` and the STOPF entry), E the engines' whole cost; the range is
+twenty runs, ten with each board as the host, at Sm, Fm and Fm+ alike but
+for a write's F and short E at Sm, a dozen cycles and two cycles higher:
+
+| | b | F | E, 2 bytes | E, 32 bytes |
+|---|---|---|---|---|
+| write | 90 to 91 | 340 to 343 (Sm: 352 to 354) | 378 to 379 (Sm: 380 to 381) | 388 to 390 |
+| read | 82 | 324 to 328 | 370 to 371 | 400 to 401 |
+
+With design/i2c-bus.md's inequality E - F <= (N - 1) x b - the pump
+taking no entry for a write's first byte nor a read's last - the engines
+cost the core less from two bytes written (the shortest write they carry:
+a write of one starts no channel) and from two read, at every speed in
+every run. A request at another speed than the last costs `start()` a PE
+cycle and a TIMINGR store more, which these figures leave out. A byte
+leaves the pump eight bus periods of slack before SCL would stretch
+(53.4.7), 2000 core cycles at Fm+ against b's hundred, so with no other
+interrupt between its entries the pump never stretches the clock (letter k
+judges b against the slack at each speed). The 32-byte tenures' wall times
+agree with it: on the pump as long as on the engines within 104
+cycles at Fm+ and 302 at Sm, a difference the HSI's rate wandering
+between two tenures can make and no table bounds.
 
 **One interrupt a half on the engines.** Both channels are armed for
 their errors alone; the STOPF entry asks the receive channel one load
-(CxCR.EN, which falls when the block is in memory) and `settle_late_read()`
-takes a channel still running there. A write ends in one interrupt, a read
-in one, a write-then-read in two (TC, STOPF) - under twelve copy engines
-too (letter j).
+(CxCR.EN, which falls when the block is in memory). A write ends in one
+interrupt, a read in one, a write-then-read in two (TC, STOPF): letter q
+counts them on every tenure, letter j counts the first two under twelve
+copy engines. A receive channel still running at STOPF is waited for,
+bounded: the byte still standing in RXDR is read by hand, or the tenure
+answers `i2c_dma_fault` when the channel stays starved past the bound,
+never a short buffer under `i2c_ok`.
 
 **The vendor's library**, read before this engine was written:
 `HAL_I2C_Master_Transmit_IT` arms NACKIE and loads no byte before the
@@ -251,48 +332,64 @@ completion and then STOPF. Here a write of N takes N entries on the pump
 and one on the engines.
 
 **The address NACK** is named at STOPF from two facts: TXE clear (a byte
-still stands in TXDR) and no TXIS served - the pump's position still
-one, or under `dma` the transmit channel's source count still at its
-length, its first read gated by the request (RM0481 16.4.11).
+still stands in TXDR) and no TXIS served - no byte past the preloaded first
+taken by the pump, or under `dma` the transmit channel's source count
+(`source_left()`) still at its length, its first read gated by the request
+(RM0481 16.4.11).
 
 ## The kernel clock
 
 `init()` takes the kernel: `I2cClock::hsi` (the default: the HSI through
-HSIDIV, 32 MHz under every clock task but an `hsi` one; the bus rate stays
-put when the core's moves, and it is a clock the wake from Stop takes),
-`I2cClock::pclk` (APB1's for I2C1 and I2C2, APB3's for I2C3 and I2C4: 4 ns
-of resolution at 250 MHz, within DS14258 table 21's ceiling at every scale)
-or `I2cClock::csi` (4 MHz, which `init()` starts).
+HSIDIV, 32 MHz unless the core runs from the HSI, "What decides correctness"
+above; the bus rate stays put when the core's moves, and it is a clock the
+wake from Stop takes), `I2cClock::pclk` (APB1's for I2C1 and I2C2, APB3's
+for I2C3 and I2C4: 4 ns of resolution at 250 MHz, within DS14258 table 21's
+ceiling at every scale) or `I2cClock::csi` (4 MHz, which `init()` starts).
 
 The chooser refuses a speed below ES0565 2.14.1's floor (4 / 10 / 20 MHz)
 or 53.4.3's two conditions, and one whose fields do not fit: at 250 MHz
 Sm's setup condition wants tr(max) + tSU;DAT(min) = 1250 ns of tSCLDEL,
-and the field holds 16 x 16 kernel periods, 1024 ns. A bus that states its
-rise time (`I2cBusTiming`) gets Sm there.
+and the field holds 16 x 16 kernel periods, 1024 ns - so with the
+standard's figures the PCLK makes Sm only up to 204.8 MHz. A bus that
+states its rise time gets Sm there, as the pair's does (letter b). The
+erratum's floor stays a refusal although letter e did not reproduce the
+fault: a fault not reproduced on two boards proves nothing about the
+erratum's population.
 
 Unmeasured, the chooser charges tSYNC1 + tSYNC2 its floor (two kernel
-periods and tAF(min) an edge) and the requested rate is a ceiling. On the
-bench pair (1.5 kOhm, two boards, flying wires) the period measured on the
-pad (letter c) runs 23 to 34 core cycles over that floor on the HSI and
-the PCLK - about 90 to 140 ns of the edges' slopes - so the HSI's three
-rungs run at 97.5, 377 and 865 kHz.
+periods and tAF(min) an edge, tAF(min) in whole kernel periods rounded
+down) and the requested rate is a ceiling. On the bench pair (1.5 kOhm,
+two boards, flying wires) the period measured on the pad (letter c) runs
+27 to 30 core cycles (108 to 120 ns) over a floor that charges tAF(min)
+exactly, on the PCLK, whose rate is the core's own: the edges' slopes, the filters'
+delay past tAF(min) and the synchronization's spare kernel period
+together. Charged whole to SCL's rise to VIH (1.2 x R x C from 0 V), that
+bounds the bus at 67 pF; the standard's tr (30 % to 70 %, 0.85 x R
+x C) is then at most 85 ns, within Fm+'s 120 ns, which 1.5 kOhm would miss
+only above 94 pF. On the HSI the same excess sits inside the HSI's 1.6 %
+(DS14258 table 45), so the HSI's three speeds run at about 97, 377 and
+866 kHz without the bus being read off them.
 
 ## The pads
 
 Open drain with no pull, at `I2cPins::speed` (medium by default, the class
 for flying wires). With the 1.5 kOhm pull-ups of the bench pair the low
-level sinks 2.2 mA; the edges measured under letter c imply a bus far
-under the 67 pF at which 1.5 kOhm would miss Fm+'s 120 ns rise, and the
-255-byte tenures of letter g are exact at Fm+ with and without the FMP
-drive.
+level sinks 1.93 mA at 0.4 V; the bus is at most 67 pF by letter c's
+periods, and the 255-byte tenures of letter g run Fm+ exact at the same
+period with and without the FMP drive.
 
 ## How to use it
 
 ### A long write on the engines
 
-A page of an EEPROM written while the core does other work (an excerpt,
-`Bus` and `Arb` as in the smallest use but with engines, `page` a static
-buffer lent until the reply):
+Sixty-four bytes written to a device while the core does other work (an
+excerpt: `Bus` and `Arb` as in the smallest use but with engines, `block`
+a static buffer of 65 bytes - a one-byte register address and the data -
+lent until the reply). The I2C's two vectors from the smallest use stay
+bound: the tenure ends on the STOPF entry. The cast makes the loan's type
+`const uint8_t`, the type of the Request's `tx`. The bus is Fm+ without the
+FMP drive, as on the bench pair; a bus with pull-ups under about 360 Ohm
+raises it first (`Bus::fast_plus_drive(true)`).
 
 ```cpp
 using Bus = brio::I2cHost<1, bus_pins, brio::DmaTxEngine<1, 0>, brio::DmaRxEngine<1, 1>>;
@@ -306,7 +403,7 @@ extern "C" void GPDMA1_Channel1_IRQHandler() {
 
 brio::post<Arb>(Bus::Request{
     .addr = 0x50,
-    .tx = brio::lend<brio::Lease::reply>(static_cast<const uint8_t*>(page)), .tx_len = 65,
+    .tx = brio::lend<brio::Lease::reply>(static_cast<const uint8_t*>(block)), .tx_len = 65,
     .rx = {}, .rx_len = 0,
     .reply = brio::reply_to<Device, brio::I2cDone>(),
     .speed = brio::I2cSpeed::fast_plus_1m,
@@ -314,21 +411,23 @@ brio::post<Arb>(Bus::Request{
 });
 ```
 
-The channels' vectors fire only on a transfer error; the tenure ends on
-the I2C's STOPF entry, one interrupt for the 65 bytes.
+`DmaTxEngine<1, 0>` is GPDMA1's channel 0, `DmaRxEngine<1, 1>` its channel
+1 ([dma.md](dma.md)). The channels' vectors fire only on a transfer error;
+the tenure ends on the I2C's STOPF entry, one interrupt for the 65 bytes.
 
 ### A polled target
 
 The target role is the application's protocol; the client gives the
 flags and the verbs. A loop that takes what a controller writes and
-answers what it reads (an excerpt, `Target` an `I2cClient<1, bus_pins>`,
-`handle()` and `next()` the program's):
+answers what it reads (an excerpt for a program with nothing else to do:
+`Target` an `I2cClient<1, bus_pins>`, `handle()` and `next()` the
+program's):
 
 ```cpp
 if (!Target::init(clock, {.own = 0x2C}, brio::I2cSpeed::fast_400k)) { ... }
 for (;;) {
     if (Target::addressed()) {
-        if (Target::host_reads()) { Target::flush(); }   // yesterday's byte out of TXDR
+        if (Target::host_reads()) { Target::flush(); }   // a byte the last tenure left in TXDR
         Target::answer_address();                        // releases SCL
     } else if (Target::data_ready()) {
         handle(Target::take());
@@ -346,57 +445,74 @@ for (;;) {
 ## Bench findings
 
 The suite `test_stm32h5_i2c` on both boards of the pair, each in turn the
-host with the other running `twi_peer`; `z` the letters one board judges
-alone, `y` the peer letters; the final image green ten times in each set on
-each board (forty runs, 19 and 33 verdicts). Figures cover both boards.
+host with the other running `twi_peer`: `z` the letters one board judges
+alone (21 verdicts), `y` the letters that need the peer (33 verdicts), ten
+runs of each set with each board as the host, all green. Figures cover both
+boards.
 
 - **The registers** (a): 53.9's reset values on I2C1..I2C4; the three new
-  CR1 bits read back; TIMINGR, DNF and ANFOFF writes under PE ignored.
+  CR1 bits read back; TIMINGR, DNF and ANFOFF writes under PE ignored
+  (TIMINGR reads 0x10420F13, CR1 0x1).
 - **The refusals** (b, r): the sixteen reserved addresses answered
-  `i2c_rejected` with no START, against a target acknowledging every
-  address and the general call, which saw one match - the legal one after
-  them; `dma` on an engineless host refused; on the CSI only Sm, on the
-  PCLK at 250 MHz no Sm.
+  `i2c_rejected` with no START; against a target acknowledging every
+  address and the general call, that target counted one match: the legal
+  address sent after the sixteen. `dma` on an engineless host refused; on
+  the CSI only Sm; the 250 MHz PCLK refused by `init()` with the
+  standard's edges and taken with the pair's stated bus, all three speeds
+  offered.
 - **The timing on the wire** (c): SCL's period, measured on the pad,
-  between the arithmetic's floor and the derived ceiling at the three
-  speeds on the HSI (2561 to 2573, 663 to 664 and 288 to 290 core cycles: 97.5,
-  377 and 865 kHz), Fm and Fm+ on the PCLK (657 to 659 and 281 to 283) and Sm
-  on the CSI (2610 to 2624, the CSI's synchronization a quarter of a
-  microsecond an edge).
+  between the arithmetic's floor and the derived ceiling (the HSI's 1.6 %
+  and the CSI's 5.6 % in the bounds): on the HSI 2561 to 2569, 661 to 665
+  and 288 to 289 core cycles at Sm, Fm and Fm+ (about 97, 377 and 866
+  kHz); on the PCLK with the stated bus 2528 to 2530, 661 to 663 and 283
+  to 285, 27 to 30 cycles over the nominal floor, which bounds the bus at
+  60 to 67 pF; on the CSI at Sm 2614 to 2624, 90 to 100 cycles (360 to
+  400 ns) over its floor - about a quarter of a microsecond a period of
+  the CSI's synchronization beyond the edges the PCLK shows.
 - **The address NACK** (d): every shape on I2C1 and I2C4, interrupt and
   dma, ends `i2c_nack_addr` in one interrupt, TXDR empty and no channel
   claimed after.
-- **Integrity** (q): I2C1 and I2C4 hosts, interrupt and dma, against I2C1
-  and I2C4 clients, a write of 16, a read of 16 and a write of 2 then a read
-  of 16, at Sm, Fm and Fm+: thirty actions, ninety tenures, exact at both
-  ends, one repeated START each.
-- **NACKs** (n): a byte refused mid-write ends `i2c_nack_data`, the
+- **Integrity** (q): five host configurations (I2C1 and I2C4, each on the
+  interrupt and on the engines, and I2C4's engined host on the interrupt)
+  against I2C1 and I2C4 clients at Sm, Fm and Fm+ - thirty actions of
+  three tenures each, a write of 16, a read of 16 and a write of 2 then a
+  read of 16: exact at both ends, one repeated START each, and every tenure
+  in the interrupts counted above (16, 16 and 18 on the pump; 1, 1 and 2 on
+  the engines).
+- **NACKs** (n): a byte refused mid-write by the peer's client under byte
+  control (`byte_control()`, `answer_byte()`) ends `i2c_nack_data`, the
   transmit channel given back for the next tenure.
-- **Stretching** (s): a target holding 400 us a byte: a write of eight takes
-  3253 to 3256 us (eight holds), a read 3654 to 3657 us (nine), every byte
-  intact on both mechanisms.
+- **Stretching** (s): at Fm on the HSI, a target holding 400 us at the
+  match and before each byte: a write of eight takes 3253 to 3256 us (eight
+  holds and some twenty periods of the wire), a read 3654 to 3657 us (nine),
+  every byte intact on both mechanisms.
 - **10-bit addressing** (t): a write, a read with the complete header and a
   write-then-read with HEAD10R, exact; ADDCODE reads 0x7A for 0x2C5; a
   header nobody answers ends at one NACK and one STOP.
-- **The rates with a target** (g): 255-byte writes exact, the period 2561
-  to 2570, 662 to 664 and 288 to 289 core cycles at the three rungs - the
-  address phase's own, so the target stretched nothing - with and without
-  the FMP drive at Fm+.
-- **The automatic clears** (u): as "What the silicon does" says.
+- **The rates with a target** (g): 255-byte writes exact, the period
+  2561 to 2570, 662 to 664 and 288 to 289 core cycles at the three speeds - the same as the address phase's,
+  so the target never stretched - and at Fm+ the same with and without the
+  FMP drive on both ends.
+- **The automatic clears** (u): as "What the silicon does" says; without
+  ADDRACLR the first write stood 56.2 to 56.9 ms, until the target's deadline.
 - **ES0565 2.14.1** (e): staged with this host's setup time forced to 125
   ns and to 94 ns into a target on the CSI's 4 MHz (250 ns a period): no
   fault in 64 bytes at either; the controls (the same words into a 32 MHz
   target, the host's own word into the 4 MHz one) exact.
 - **This board's client** (w): written and read by the peer's host, exact.
-- **The wake from Stop** (x): this board's client (I2C1 on the HSI) armed,
-  the device in Stop at SVOS3 with the tick paused; the peer's host
-  addressing it 20 ms after this board's probe wakes it - STOPF set, ADDR
-  already standing at the wake, one interrupt - and its eight bytes arrive
-  whole once the clock is back, the peer's host answered `i2c_ok`.
-- **Under contention** (j, item 7b): ten 255-byte writes and ten 255-byte
-  reads at Fm+ on the engines with twelve copy engines running back to back
-  on the other channels: every byte at both ends, `i2c_ok`, one interrupt a
-  tenure, no receive channel late at STOPF.
+- **The wake from Stop** (x): this board's client (I2C1 on the HSI) armed
+  with `wake_from_stop()`, the device put in Stop at SVOS3 with the tick
+  paused. The peer's host waits 20 ms from the rendezvous (an address-only
+  tenure this board sends to nobody, which the peer sees as the bus going
+  busy) and then writes eight bytes. Its address match wakes the device:
+  PWR's Stop flag reads set (the device did stop), ADDR stands at the wake
+  with SCL held, one interrupt. Once the clock is back the program answers
+  the match and the eight bytes arrive whole in the same tenure; the peer's
+  host answers `i2c_ok`.
+- **Under contention** (j): ten 255-byte writes and ten 255-byte reads at
+  Fm+ on the engines with twelve copy engines (GPDMA memory-to-memory
+  blocks) running back to back on the other channels: every byte at both
+  ends, `i2c_ok`, one interrupt a tenure, no receive channel late at STOPF.
 
 ## Not covered yet
 
@@ -415,6 +531,14 @@ Driver gaps:
   nor PLL3.
 - **The client on the GPDMA as a task**: the client is polled; a program
   moves a target's data on the GPDMA through the resource (letter u does).
+- **The host and Stop**: the host takes no part in the power manager's vote,
+  so a program must not enter Stop with a tenure in flight (the bus active
+  object knows when one is); born with the first program that sleeps
+  between tenures.
+- **ADDRACLR's one-address rule and the wake's scale** are the program's
+  duty, not checked: ADDRACLR with a second address or the general call,
+  and a Stop at SVOS4 or SVOS5 with the wake armed (table 108 gives the I2C
+  no wake there).
 - **The H503 and the H5Ex/H5Fx** are refused by name (manuals not read);
   the pads of packages other than the LQFP64 and LQFP100 are checked for
   bonding by the port alone.
@@ -426,11 +550,21 @@ Implemented, not bench-verified:
   2.14.3's sequence: an SMBus partner, or a peer arming them, would.
 - The digital filter and the analog filter off on the wire; the general
   call and OAR2's narrower masks on the client (letter r runs the widest).
+- RELOAD in controller mode (`reload()` with a controller transfer past 255
+  bytes): a letter writing more than 255 bytes on the resource would.
 - Arbitration lost (`i2c_arb_lost`) and a bus error in a tenure: a second
   controller racing this one would.
-- `settle_late_read()`: a receive channel late at STOPF behind channels of
-  higher priority; letter j's copies run below it.
-- The per-bus timeout's two cases on this host (design/i2c-bus.md's table: a
-  client holding SCL, a START into a held SDA): a peer holding a line would
-  measure them; this family's peer does not serve `hold_sda`.
+- A receive channel late at STOPF (the bounded wait and its
+  `i2c_dma_fault`): letter j's copies run below the channel; a load above
+  it would.
+- `unstick()` and `recover()` on a held wire, and the per-bus timeout's two
+  cases on this host (design/i2c-bus.md's table: a client holding SCL, a
+  START into a held SDA): letter f runs the two verbs on a healthy wire; a
+  peer holding a line would measure the rest, and this family's peer does
+  not serve `hold_sda`.
+- The client's `isr()` and `error_isr()` bound to its vectors: letter x's
+  glue reads the resource itself; a target driven from its vectors would.
+- The wake from Stop on the CSI kernel, with ADDRACLR, or with a Stop
+  entered while a tenure to this target is in flight: letter x wakes on
+  the HSI with ADDR standing, from a bus idle at the Stop.
 - `rebase()` under a dynamic clock (this stratum has no DynamicClock).

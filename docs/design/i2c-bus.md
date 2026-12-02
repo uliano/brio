@@ -114,7 +114,8 @@ a channel's end disagrees with the wire:
 - on the STM32G0, when the STOPF entry finds the receive channel's count
   standing over a byte nobody has;
 - on the STM32H5, when the STOPF entry finds the receive channel still
-  running and, after its bound, the bytes it read or landed short of the read;
+  running and, after its bound, the bytes the channel has read from RXDR, or
+  those it has written into memory, fewer than the read asked for;
 - on the DesignWare peripheral, when the STOP's entry finds the receive channel
   still counting and what it moved with what stands in the FIFO short of the
   read, or its abort's poll running out.
@@ -643,8 +644,8 @@ buffer staying on the pump.
 **STM32H5 (`stm32h5`).** The STM32G0's surface but for two vectors an
 instance, `isr()` for the event line and `error_isr()` for the error line,
 on which a lost arbitration arrives; `init()` takes the kernel clock (the
-HSI by default, the PCLK or the CSI), `kernel_hz()` and `reference_hz()`
-apart, `fast_plus_drive()` the instance's own FMP bit,
+HSI by default, the PCLK or the CSI) and `kernel_hz()` and `reference_hz()`
+report the kernel's and the core's rates separately; `fast_plus_drive()` the instance's own FMP bit,
 `spurious_bus_errors()` ES0565 2.14.2's counter and `late_reads()` the reads
 whose receive channel was still running at STOPF. The engine is the
 STM32G0's in shape, each choice taken from RM0481's chapter: the first byte
@@ -652,9 +653,10 @@ before the START under either mechanism (for its cost: no erratum asks it
 here), a read's last byte at STOPF, NACKIE down; under `dma` the receive
 channel is asked one load at STOPF, its block's completion. ADDRACLR and
 STOPFACLR are the client's (`auto_clear()`), the host declining both:
-STOPF is its edge. At 250 MHz the PCLK cannot make Sm against the
-standard's worst rise time, so `init()` fails only when no speed at all is
-reachable ([the STM32H5 I2C page](../stm32h5/i2c.md)).
+STOPF is its edge. `init()` fails, as the STM32G0's does, when Sm - every
+Request's default speed - cannot be made: at 250 MHz the PCLK cannot make
+it against the standard's worst rise time unless `init()` is told the
+bus's edges ([the STM32H5 I2C page](../stm32h5/i2c.md)).
 
 **The F1 lineage: the STM32F4's classic host and the three WCH hosts.**
 These four share an event machine and its consequences:
