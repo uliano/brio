@@ -1690,4 +1690,104 @@ inline constexpr uint32_t sram3_base = 0u;
 inline constexpr uint32_t sram3_bytes = 0u;
 #endif
 
+// ---- GPDMA (RM0481 ch. 16) --------------------------------------------------------------
+
+/// Whether this stratum knows the part's GPDMA: its channel classes (table
+/// 140) and its request map (table 142) are RM0481's, so every class that
+/// manual covers. On the H503 (RM0492) and the H5Ex/H5Fx, whose manuals
+/// were not read, the device header declares the same two controllers, but
+/// which channel has which FIFO and which request has which number is not
+/// read: stm32h5/dma.hpp refuses every channel there by name.
+inline constexpr bool gpdma_known = rm0481_class;
+
+/// Whether the header declares GPDMAn (1 or 2): every header of the twelve
+/// declares both, eight channels each.
+constexpr bool gpdma_present(uint8_t n) {
+    switch (n) {
+#if defined(GPDMA1_BASE)
+        case 1: return true;
+#endif
+#if defined(GPDMA2_BASE)
+        case 2: return true;
+#endif
+        default: return false;
+    }
+}
+
+/// The controller's register block (GPDMA_SECCFGR .. GPDMA_SMISR) at the
+/// alias the image links at; 0 for an absent controller.
+constexpr uintptr_t gpdma_base(uint8_t n) {
+    switch (n) {
+#if defined(GPDMA1_BASE)
+        case 1: return GPDMA1_BASE;
+#endif
+#if defined(GPDMA2_BASE)
+        case 2: return GPDMA2_BASE;
+#endif
+        default: return 0u;
+    }
+}
+
+/// Channel x's register block: 0x50 + 0x80 * x from its controller's base
+/// (16.8.20), the offset the header's GPDMAn_Channelx_BASE spells.
+constexpr uintptr_t gpdma_channel_base(uint8_t n, uint8_t ch) {
+    return gpdma_base(n) == 0u || ch > 7u ? 0u : gpdma_base(n) + 0x50u + 0x80u * ch;
+}
+
+/// The controller's gate and reset bit in RCC_AHB1ENR / RCC_AHB1RSTR
+/// (11.8.19, 11.8.26).
+constexpr uint32_t gpdma_clock_mask(uint8_t n) {
+    switch (n) {
+#if defined(RCC_AHB1ENR_GPDMA1EN)
+        case 1: return RCC_AHB1ENR_GPDMA1EN;
+#endif
+#if defined(RCC_AHB1ENR_GPDMA2EN)
+        case 2: return RCC_AHB1ENR_GPDMA2EN;
+#endif
+        default: return 0u;
+    }
+}
+
+/// Channel x's own vector: one line a channel, sixteen in all (16.7).
+constexpr IRQn_Type gpdma_irq(uint8_t n, uint8_t ch) {
+    constexpr IRQn_Type one[8] = {GPDMA1_Channel0_IRQn, GPDMA1_Channel1_IRQn, GPDMA1_Channel2_IRQn,
+                                  GPDMA1_Channel3_IRQn, GPDMA1_Channel4_IRQn, GPDMA1_Channel5_IRQn,
+                                  GPDMA1_Channel6_IRQn, GPDMA1_Channel7_IRQn};
+    constexpr IRQn_Type two[8] = {GPDMA2_Channel0_IRQn, GPDMA2_Channel1_IRQn, GPDMA2_Channel2_IRQn,
+                                  GPDMA2_Channel3_IRQn, GPDMA2_Channel4_IRQn, GPDMA2_Channel5_IRQn,
+                                  GPDMA2_Channel6_IRQn, GPDMA2_Channel7_IRQn};
+    return n == 1u ? one[ch & 7u] : two[ch & 7u];
+}
+
+/// Table 140: channel x's FIFO in bytes - 8 on channels 0 to 3, 32 on 4 to
+/// 7, on both controllers (16.3.1: "the same channel-based
+/// implementation"). A burst larger than half of it is cut by the
+/// hardware into smaller ones (16.4.10).
+constexpr uint8_t gpdma_fifo_bytes(uint8_t ch) { return ch < 4u ? 8u : 32u; }
+
+/// Table 140: whether channel x has 2D addressing (CxTR3, CxBR2, the
+/// repeated block): channels 6 and 7.
+constexpr bool gpdma_two_d(uint8_t ch) { return ch >= 6u; }
+
+/// Table 144: whether channel x takes the peripheral's early termination
+/// (CxTR2.PFREQ): channels 0 and 7.
+constexpr bool gpdma_early_termination(uint8_t ch) { return ch == 0u || ch == 7u; }
+
+/// Table 142's serial rows, GPDMA_CxTR2.REQSEL: USART/UARTn's receive at
+/// 19 + 2n and its transmit at 20 + 2n for n = 1..12 (21 and 22 for
+/// USART1, 43 and 44 for UART12), LPUART1's at 45 and 46. 0xFF for an
+/// instance the part has not got, or a part whose manual was not read.
+constexpr uint8_t gpdma_usart_rx_request(uint8_t n) {
+    return gpdma_known && usart_present(n) ? static_cast<uint8_t>(19u + 2u * n) : 0xFFu;
+}
+constexpr uint8_t gpdma_usart_tx_request(uint8_t n) {
+    return gpdma_known && usart_present(n) ? static_cast<uint8_t>(20u + 2u * n) : 0xFFu;
+}
+constexpr uint8_t gpdma_lpuart_rx_request(uint8_t n) {
+    return gpdma_known && lpuart_present(n) ? 45u : 0xFFu;
+}
+constexpr uint8_t gpdma_lpuart_tx_request(uint8_t n) {
+    return gpdma_known && lpuart_present(n) ? 46u : 0xFFu;
+}
+
 } // namespace brio

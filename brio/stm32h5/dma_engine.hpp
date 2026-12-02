@@ -1,25 +1,23 @@
 /*
  * dma_engine.hpp
  *
- * The engine slots' vocabulary for the STM32H5's drivers, ahead of the
- * GPDMA driver itself: the empty engine every transport takes by default,
- * the GPDMA's priority levels a driver states its engines' rank in, and
- * the claim that will give a channel to one owner. A program names
- * `NoDmaEngine` only where it spells a task's engine slots out; nothing
- * here runs, everything is compile-time vocabulary.
+ * What a driver with an optional DMA engine slot names without the GPDMA
+ * itself: the empty engine every slot of this stratum defaults to
+ * (NoDmaEngine: the Uart's two), and the vocabulary an owner speaks to its
+ * engines - the level an engine arms at (DmaPriority), which of a
+ * channel's events interrupt (DmaIrq), the longest block (dma_max_bytes),
+ * and the claim that gives an engine's channel to one owner. A program
+ * meets it as a default template argument it never spells: `Uart<1,
+ * console_pins>` has `NoDmaEngine` in both slots, and naming
+ * stm32h5/dma.hpp's `DmaTxEngine` / `DmaRxEngine` there instead is what
+ * puts a transport on the GPDMA (docs/stm32h5/dma.md).
  *
- * The GPDMA (RM0481 ch. 16) has no driver in this stratum yet: every
- * task here runs on its interrupt engine and every slot is
- * `NoDmaEngine`, and a program that names any other engine is refused
- * at compile time (the claim below). What the GPDMA's channels will be is its chapter's; the two facts
- * that the drivers need already are here:
- *  - a level per channel, GPDMA_CxCR.PRIO (16.8.9): low priority with a
- *    low, middle or high weight, or high priority - four codes, the
- *    enumerator's value the register's;
- *  - one owner per channel (docs/design/dma.md, util/dma_owner.hpp): the
- *    claim below is true for the empty engine, and the GPDMA's engines
- *    will claim their channel through util/dma_owner.hpp the way every
- *    family's do.
+ * Nothing here runs code: these are types and constants, read at compile
+ * time. It is a file of its own, and not a part of stm32h5/dma.hpp,
+ * because a driver with an optional slot must not include the controller,
+ * or every program with a console would carry it; `present` is the only
+ * thing a task asks of a slot, with `if constexpr`, so every engine branch
+ * disappears from a driver whose slots stay empty.
  */
 
 #pragma once
@@ -37,7 +35,26 @@ struct NoDmaEngine {
     static constexpr bool present = false;
 };
 
-/// GPDMA_CxCR.PRIO (RM0481 16.8.9).
+/**
+ * GPDMA_CxCR.PRIO (RM0481 16.8.9), the enumerator's value the register's.
+ * The arbiter (16.4.11, figure 93) is two-tiered: `high` is the
+ * time-sensitive class, served by FIXED priority ahead of every lower
+ * level and round robin among the channels that share it; the three
+ * `low_weight_*` levels share what `high` leaves, round robin with a
+ * weight - a request at `low_weight_mid` is entered in two of the three
+ * low queues and one at `low_weight_high` in all three, so against one
+ * `low_weight_low` request they take three and five times its share
+ * (16.4.11's example 1). Each master port is arbitrated apart, and the
+ * arbiter decides again after every single or burst it grants.
+ *
+ * The level is the peripheral's (docs/design/dma.md): an engine whose
+ * peripheral overruns when starved - a receive ring, an SPI host's receive
+ * - arms at `high`, the class nothing below can delay past one burst; a
+ * transmit or a paced output at `low_weight_high`, first among the
+ * channels that only slow down when starved; a memory-to-memory copy at
+ * `low_weight_low`. The engines' defaults are those three by direction
+ * (stm32h5/dma.hpp), a driver names its own at the call.
+ */
 enum class DmaPriority : uint8_t {
     low_weight_low = 0,
     low_weight_mid = 1,
@@ -45,14 +62,40 @@ enum class DmaPriority : uint8_t {
     high = 3,
 };
 
-/// The claim of an engine's channel for its owner: true for the empty
-/// engine, which has no channel. The GPDMA's engines are the GPDMA
-/// chapter's, and with them the claim of a real channel.
+/**
+ * Which of a channel's events an engine takes an interrupt on (16.7). A
+ * transfer error - a bus error on a data or a link transfer, or a setting
+ * the channel refused - is always armed: each one disables the channel in
+ * hardware (16.4.17), and its interrupt is the only way the owner learns
+ * that a block died. The completion is armed unless the owner holds
+ * another proof of it; `none` arms nothing, for an owner that polls.
+ */
+enum class DmaIrq : uint8_t {
+    complete_and_error = 0,
+    error_only = 1,
+    none = 2,
+};
+
+/// The most bytes one block carries: GPDMA_CxBR1.BNDT is sixteen bits of
+/// BYTES (16.8.12), whatever the beat - so a block of half-words holds
+/// 32767 of them and one of words 16383. Here and not in dma.hpp, because
+/// a driver with an engine slot cuts its runs to it without including the
+/// controller.
+inline constexpr uint32_t dma_max_bytes = 0xFFFFu;
+
+/// The claim a transport makes in its class body for each engine slot:
+/// the engine's channel, `DmaSlotId<controller, channel>`, given to
+/// `Owner`, the request the transport routes to it through REQSEL
+/// (16.3.4: any request on any channel, and 16.8.11's caution against one
+/// request on two channels at once); nothing for an empty slot. A
+/// compile-time constant, true where it compiles.
 template <typename Engine, typename Owner>
 consteval bool dma_engine_claim() {
-    static_assert(!Engine::present,
-                  "brio stm32h5: the GPDMA driver is not written yet - every engine slot is NoDmaEngine");
-    return true;
+    if constexpr (Engine::present) {
+        return dma_claim<DmaSlotId<Engine::controller, Engine::channel>, Owner>;
+    } else {
+        return true;
+    }
 }
 
 } // namespace brio

@@ -57,8 +57,8 @@ int main() {
 sheet gives USART1 on them, which nothing in the code can check;
 `Serial` is the task type (`1` the instance, every other template
 argument at its default: 64 bytes of receive ring and 256 of transmit,
-no DMA engine, the default options); `serial` is the empty tag object
-`print` takes; the handler is the vector's, under ST's name; `isr()`'s
+no DMA engine - [dma.md](dma.md) has the engines - and the default
+options); `serial` is the empty tag object `print` takes; the handler is the vector's, under ST's name; `isr()`'s
 result says whether bytes arrived, which only a line reader needs.
 
 What decides correctness even there: `init()` after the clock task's,
@@ -142,7 +142,7 @@ and their clears - are used as the IP's page says):
 | the bus clock as kernel clock | used, the default | it follows the clock task's rate |
 | the HSI, CSI and LSE kernel clocks | offered (`UartOptions::kernel_clock`) | a port whose rate does not follow a change between two clocks: the CSI and the LSE never move, the HSI stays at 32 MHz under every clock but an `hsi` one; the LSE for a low-power LPUART link |
 | PLL2 and PLL3 kernel clocks | refused, by every task and by the resource | the clock task does not run them |
-| the DMA requests (GPDMA) | declined | the GPDMA has no driver in this stratum; every engine slot is `NoDmaEngine` |
+| the DMA requests (GPDMA) | used, when a program names an engine | `stm32h5/dma.hpp`'s `DmaTxEngine` and `DmaRxEngine` on any of the sixteen channels, the requests from RM0481 table 142 ([dma.md](dma.md)); the receive engine a ring with no CPU between laps, without the STM32G0's kick (`rx_request_restart` false: RM0481 56.5.20 forbids DMAR cleared before a transfer's end) |
 | the wake from Stop | declined for now | born with its first user, a program that wakes a Stop on a received byte; the EXTI's wake lines for the instances (25 to 37, RM0481 table 157) are stated by no instance until then, and RM0481 10.8.5 ties such a wake to SVOS3 ([pwr.md](pwr.md)) |
 | the autonomous mode | absent | the STM32H562's USART has no AUTOCR |
 | the identification registers (HWCFGR1/2, VERR, IPIDR, SIDR) | not read | they describe the block's synthesis, which the traits state from the manual |
@@ -154,8 +154,10 @@ a filter, the board's business, and the erratum does not say which
 flag, if any, the corrupted byte carries (on the STM32G0, whose sheet
 has the same item, it carried none, [../stm32g0/usart.md](../stm32g0/usart.md)).
 2.16.2 and 2.17.1 - a USART or LPUART does not raise its DMA
-requests after DMAT is cleared and set again; no engine runs here yet,
-and the IP sets DMAT once. 2.16.4 - clearing ABREN may corrupt a byte
+requests after DMAT is cleared and set again; the IP sets DMAT once and
+never clears it on a running transport, and the same loss after a gated
+clock is what the reset at `init()` cures ([dma.md](dma.md), "The
+release contract here"). 2.16.4 - clearing ABREN may corrupt a byte
 being received: `AutoBaud`'s off verb refuses while the instance is
 enabled. 2.16.5 - the noise flag may rise with ONEBIT set: a noise count
 under one-bit sampling may overstate. 2.17.2 - the LPUART's transmitter
@@ -177,7 +179,8 @@ The verbs are the IP's ([../st_usart/README.md](../st_usart/README.md),
   the per-row feature table, the kernel clocks, the pads as
   `stm32h5/pin.hpp`'s `Pin`, `fifo_depth` 8, `copy_crossover` 8 (the
   run length from which a write is copied with `memcpy`, measured
-  below).
+  below), the GPDMA requests of table 142, the engines' levels (`high`
+  receive, `low_weight_high` transmit) and `rx_request_restart` false.
 - `Usart<n>`, `Lpuart<n>`; `UartOptions` (the IP's `StUartOptions` over
   this family), `uart_with_driver_enable`, `uart_half_duplex`; the tasks
   `Uart<n, pins, rx_size, tx_size, TxEngine, RxEngine, opts,
@@ -219,6 +222,12 @@ const uint32_t baud = Link::actual_baud(clock);      // the clock tag, not a rat
 (an excerpt: `link_pins` are the program's pads, `clock` the clock
 task's tag; compiled in the family fixture under `hsi` clocks at 64,
 32, 16 and 8 MHz and under PLL1 from the HSI, not run on the bench).
+
+A port on the GPDMA names its engines in the two slots and binds the
+channels' vectors to `dma_isr()`; [dma.md](dma.md), "A serial port on the
+GPDMA", is the complete example, and its bench findings the measured
+cost (USART3 at 10 Mbaud, two receive interrupts a 512-byte lap, about
+0.6 cycles a byte in the two vectors).
 
 ## Bench findings
 
@@ -262,11 +271,6 @@ program over the excerpt above, on the STM32H562RGT6:
 
 Driver gaps:
 
-- **DMA engines**: the GPDMA has no driver in this stratum, so every
-  engine slot is `NoDmaEngine`; born with that driver. RM0481 56.5's
-  note that DMAT and DMAR must not be cleared before the DMA's end of
-  transfer meets the IP's receive-engine restart, and is that driver's
-  to answer.
 - **The wake from Stop**: born with its first user, a program that
   wakes a Stop on a received byte (the Stop is [pwr.md](pwr.md)'s).
 - **PLL2 and PLL3 as kernel clocks**: the clock task does not run them;

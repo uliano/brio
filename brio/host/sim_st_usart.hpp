@@ -295,6 +295,8 @@ struct SimStUsart {
     /// write_bulk()'s memcpy crossover: no core is measured here, and the
     /// value only decides which of the two copies a host case takes.
     static constexpr uint32_t copy_crossover = 16;
+    /// The kick is modelled, as on the STM32G0, so the host cases reach it.
+    static constexpr bool rx_request_restart = true;
 
     static constexpr uint8_t instances = 4;
     static inline Regs block[instances]{};

@@ -429,9 +429,10 @@ horizon itself, one entry each.
   tickless timebase (in Sleep), CRC, RNG, the reset cause and the
   watchdogs (the WWDG on the `st_wwdg/` IP stratum, born the same way),
   RTC and TAMP, the power modes (Sleep, Stop at SVOS3/4/5, Standby, the
-  timed site, the tickless timebase through Stop) - each with its suite
-  green (docs/stm32h5/README.md). Next, by the user's order: the GPDMA,
-  SPI and I2C
+  timed site, the tickless timebase through Stop), the GPDMA (both
+  controllers, the transport engines, the copy engine, the USARTs on it,
+  judged under thirteen copies) - each with its suite green
+  (docs/stm32h5/README.md). Next, by the user's order: SPI and I2C
   (not the G0's: the H5's CR1 adds ADDRACLR, STOPFACLR and FMP), the
   ADC, DAC, VREFBUF and the USB device. The chapters ruled out and the
   ones born with a first user are the README's lists.

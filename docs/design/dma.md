@@ -93,7 +93,7 @@ forces is that family's DMA page's to list.
 The compiler checks claims, by `util/dma_owner.hpp`. The type that binds a
 slot to its request claims the pair, and the claim binds it both ways.
 Where it does so differs: in its class body for the transports of the
-STM32G0, the STM32F4, the CH32V203 and CH32V303, the SAM C21 and the IP
+STM32G0, the STM32F4, the STM32H5, the CH32V203 and CH32V303, the SAM C21 and the IP
 strata and for the copy engines of those families that have them; in the
 verb that programs the channel on the CH32V00x and the CH32X035, and for
 the CH32V203 and CH32V303's converter and DAC streams. A second
@@ -148,7 +148,7 @@ arms by hand, or a channel it programs itself, depends on the family:
   the engine's kind. Two kinds on one channel do not compile. One engine
   type armed for two requests of its channel under its default tag does:
   the tag does not say which request it serves.
-- **The STM32G0, the STM32F4, the CH32V203 and CH32V303 and the RP
+- **The STM32G0, the STM32F4, the STM32H5, the CH32V203 and CH32V303 and the RP
   families:** a bare engine claims nothing. The program writes the claim
   beside it, and nothing checks that it did, so two hand-armed engines on
   one channel, for two requests in turn, compile if neither is claimed.
@@ -172,7 +172,7 @@ block.
 | samc21 | the DMAC's channel 0 or 1, `DmaSlotId<0, ch>` | any trigger on any channel, within the image's budget of two |
 | stm32g0 | a channel of DMA1 or DMA2 (DMA2 on the STM32G0B1 class alone), `DmaSlotId<c, ch>`; the request id the DMAMUX routes is not part of the key | any request on any channel |
 | stm32f4 | a stream of DMA1 or DMA2, `DmaSlotId<c, stream>`, never the cell | the cell: each request on one or two (stream, cell) pairs, three for a few on the STM32F411 |
-| stm32h5 | none yet | the GPDMA is one of this stratum's next chapters; until it is written every engine slot is `NoDmaEngine` (`stm32h5/dma_engine.hpp`) |
+| stm32h5 | a channel of GPDMA1 or GPDMA2, `DmaSlotId<c, ch>` | any request on any channel (REQSEL, no multiplexer); the channel's class - an 8- or a 32-byte FIFO, 2D addressing on 6 and 7 - is the program's to choose ([the STM32H5 GPDMA page](../stm32h5/dma.md)) |
 | ch32v00x | a channel of DMA1, `DmaSlotId<1, ch>` | the instance: each request wired to one channel, several ORed onto it |
 | ch32vx03 | a channel of DMA1 or DMA2 (DMA2 on the CH32V303 alone), `DmaSlotId<c, ch>` | the instance, as on the CH32V00x |
 | ch32x035 | a channel of DMA1, `DmaSlotId<1, ch>` | the instance, as on the CH32V00x |
@@ -261,7 +261,14 @@ ranked above a receive ring on the same controller never starved it
 at 11.25 Mbaud, three or four did (a ring armed low lost all but a few of its frames), and the ring at the highest level lost nothing beside
 four; a copy on the other controller, DMA2 against a ring on DMA1,
 reaches it only through the bus matrix and starved nothing
-([the STM32F4 DMA page](../stm32f4/dma.md)). The rule is the same
+([the STM32F4 DMA page](../stm32f4/dma.md)). The STM32H5's GPDMA
+serves its top level by fixed priority ahead of three weighted ones
+(RM0481 16.4.11), and there a receive ring at the top took every byte at
+10 Mbaud beside thirteen copies on both controllers, while a ring ranked
+below copies at the top was starved outright, its transmit with it;
+between two copies in bursts of half the FIFO the levels changed
+nothing, each channel's own pipeline leaving the port to the other ([the
+STM32H5 GPDMA page](../stm32h5/dma.md)). The rule is the same
 sentence on every family; what the level buys depends on the arbiter,
 and is measured per family.
 
@@ -328,6 +335,11 @@ answer measured on its family's DMA page:
   moment anything opens the clock without a reset (SPI1, TIM3; [the
   STM32G0 DMA page](../stm32g0/dma.md), "A released requester holds
   nothing here");
+- **the STM32H5**: a USART's transmit request falls behind a gated clock
+  and does not come back when the clock reopens, though UE, TE, DMAT and
+  TXFNF all read set; UE dropped and raised, or the reset, restores it -
+  a request lost rather than held ([the STM32H5 GPDMA
+  page](../stm32h5/dma.md), "The release contract here");
 - **the STM32F4 and the SAM C21**: a cleared DMA enable withdraws it
   (on the SAM C21, whose SERCOM has none, a disabled instance), but a
   gated clock holds one left enabled. On the STM32F4 a stream on its cell
@@ -362,14 +374,15 @@ register level, on the STM32G0, the STM32F4 and the RP families), then
 initialized again, its channel moving nothing it should not, and the same
 with the reset removed. That control shows a stray item on the WCH
 families and the STM32F4, a request asked again as the clock reopens on the
-STM32G0's SPI1 and TIM3, and a FIFO's stale frames on the RP families. On
-the SAM C21 it shows nothing, `configure()`'s own disable withdrawing the
+STM32G0's SPI1 and TIM3, a FIFO's stale frames on the RP families, and on
+the STM32H5 a transmit request lost across the gate, which the reset
+restores. On the SAM C21 it shows nothing, `configure()`'s own disable withdrawing the
 request before an engine is armed; the reset stays there, the contract
 being one.
 
 ### Realizations
 
-Common: on the WCH strata, the STM32G0, the STM32F4, the SAM C21 and
+Common: on the WCH strata, the STM32G0, the STM32F4, the STM32H5, the SAM C21 and
 the two RP families every engine's level is the rule's (the defaults
 by direction, each driver's call naming its own), with
 `UartOptions::rx_priority` the knob where the level is more than one
@@ -386,7 +399,7 @@ modes).
 | samc21 | `DmaTxEngine<ch>` at level 2 and `DmaRxEngine<ch>` at level 3 of four (CHCTRLB.LVL), CTRL.LVLEN enabling those (`samc21/dmac.hpp`) | the Uart takes the transmit engine or the pair, the SPI host the pair or the transmit engine alone, the I2C host the transmit engine alone |
 | stm32g0 | `DmaPriority` (`stm32g0/dma_engine.hpp`); receive and ping-pong source very_high, transmit and player high, copy low (`stm32g0/dma.hpp`) | the UART's ring at `rx_priority`, its transmit high; the SPI host's receive very_high, transmit high; the I2C host's two high |
 | stm32f4 | `DmaPriority` (`stm32f4/dma_engine.hpp`); receive (both shapes) very_high, transmit high, copy low (`stm32f4/dma.hpp`) | as the STM32G0; the FMPI2C host's two high |
-| stm32h5 | none yet: `DmaPriority` (`stm32h5/dma_engine.hpp`) names GPDMA_CxCR.PRIO's four codes ahead of the GPDMA driver, and the USART's traits state receive `high` and transmit `low_weight_high`; no engine arms them | |
+| stm32h5 | `DmaPriority` (`stm32h5/dma_engine.hpp`), GPDMA_CxCR.PRIO's two tiers; receive `high`, transmit `low_weight_high`, copy `low_weight_low` (`stm32h5/dma.hpp`) | the UART's ring at `rx_priority`, its transmit at `low_weight_high` |
 | ch32v00x | `DmaPriority` (`ch32v00x/dma_engine.hpp`); receive very_high, transmit high, copy low (`ch32v00x/dma.hpp`) | as the STM32G0 |
 | ch32vx03 | `DmaPriority` (`ch32vx03/dma_engine.hpp`); receive and block source very_high, transmit and player high, copy low (`ch32vx03/dma.hpp`) | as the STM32G0; the converter's stream very_high, the DAC's high |
 | ch32x035 | `DmaPriority` (`ch32x035/dma_engine.hpp`); receive very_high, transmit high, copy low (`ch32x035/dma.hpp`) | as the STM32G0 |

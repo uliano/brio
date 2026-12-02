@@ -85,16 +85,22 @@
  *    inside the second half of a stop bit may corrupt the byte; the
  *    workaround is a noiseless line or a filter, the board's business, and
  *    the erratum does not say which flag, if any, the byte carries;
- *    2.16.2 and 2.17.1 concern the DMA requests (no engine runs here);
+ *    2.16.2 and 2.17.1 (DMAT cleared and set again stops the transmit
+ *    requests: the IP sets DMAT once and never clears it on a running
+ *    transport, and init() starts from a reset, which a gated block needs
+ *    too - docs/stm32h5/dma.md, "The release contract here");
  *    2.16.4 (clearing ABREN may corrupt a byte:
  *    AutoBaud's), 2.16.5 (NE set with ONEBIT: a noise count with one-bit
  *    sampling may overstate), 2.17.2 (the LPUART's transmitter at a low
  *    BRR: a low divisor is LpUart's to avoid) are listed in
  *    docs/stm32h5/usart.md with what each means for a program.
  *
+ * The engine slots take stm32h5/dma.hpp's DmaTxEngine and DmaRxEngine on
+ * any GPDMA channel, the requests from RM0481 table 142; the receive
+ * engine runs without the STM32G0's kick (rx_request_restart below).
+ *
  * What this family does not give the IP, each with its reason in
- * docs/stm32h5/usart.md: the DMA engines (the GPDMA has no driver in this
- * stratum, so every slot is NoDmaEngine), the wake from Stop (no instance
+ * docs/stm32h5/usart.md: the wake from Stop (no instance
  * states its wake line: born with its first user, a program that wakes a
  * Stop on a received byte - the Stop itself is stm32h5/pwr.hpp's), and the
  * PLL2/PLL3 kernel clocks.
@@ -210,11 +216,12 @@ struct Stm32h5Usart {
     /// The TX pad's slew class unless the options say otherwise: low
     /// serves every console rate (DS14258 table 63: 8 MHz into 50 pF).
     static constexpr PinSpeed default_tx_speed = PinSpeed::low;
-    /// The levels a receive and a transmit engine will arm at: a receive
-    /// FIFO starved past its eight characters loses the next one, so
-    /// high priority; a transmit that waits loses nothing
-    /// (docs/design/dma.md). No engine exists yet; the levels are the
-    /// GPDMA's codes.
+    /// The levels a receive and a transmit engine arm at: a receive FIFO
+    /// starved past its eight characters loses the next one, so `high`,
+    /// the GPDMA's time-sensitive class, which nothing below it delays
+    /// past one burst (RM0481 16.4.11); a transmit that waits loses
+    /// nothing, so `low_weight_high`, first among the rest
+    /// (docs/design/dma.md).
     static constexpr DmaPriority rx_dma_priority = DmaPriority::high;
     static constexpr DmaPriority tx_dma_priority = DmaPriority::low_weight_high;
     /// RM0481 table 625: eight characters each way, every instance.
@@ -227,6 +234,12 @@ struct Stm32h5Usart {
     /// prints as the crossover, and a lead of 28 cycles at 8, the length
     /// chosen.
     static constexpr uint32_t copy_crossover = 8;
+    /// No kick under a receive engine: RM0481 56.5.20 says DMAR "must not
+    /// be cleared before the DMA end of transfer", and a receive ring on
+    /// the GPDMA never ends (16.4.13). The STM32G0's wedge, the kick's
+    /// reason there, is that family's DMA's; on this one the receive ring
+    /// is measured under starvation without it (docs/stm32h5/dma.md).
+    static constexpr bool rx_request_restart = false;
 
     template <StUsartKind k, uint8_t n>
     static constexpr bool present() {
@@ -359,13 +372,18 @@ struct Stm32h5Usart {
         return static_cast<UsartClock>(Rcc::kernel_clock(sel.reg, sel.pos, 3u));
     }
 
-    /// The GPDMA request numbers come with the GPDMA chapter; no engine
-    /// can be named before it (stm32h5/dma_engine.hpp), so these are never
-    /// read.
-    template <StUsartKind, uint8_t>
-    static constexpr uint8_t dma_rx_request() { return 0xFFu; }
-    template <StUsartKind, uint8_t>
-    static constexpr uint8_t dma_tx_request() { return 0xFFu; }
+    /// The instance's two GPDMA requests, CxTR2.REQSEL's numbers in
+    /// RM0481 table 142 (stm32h5/device_tables.hpp): no device header
+    /// spells them. 0xFF where the part lacks the instance or its manual
+    /// was not read - and there stm32h5/dma.hpp refuses the channel first.
+    template <StUsartKind k, uint8_t n>
+    static constexpr uint8_t dma_rx_request() {
+        return k == StUsartKind::usart ? gpdma_usart_rx_request(n) : gpdma_lpuart_rx_request(n);
+    }
+    template <StUsartKind k, uint8_t n>
+    static constexpr uint8_t dma_tx_request() {
+        return k == StUsartKind::usart ? gpdma_usart_tx_request(n) : gpdma_lpuart_tx_request(n);
+    }
 
     /// The kernel clocks: the bus clock follows the clock task's rate; the
     /// CSI and the LSE are fixed rates; the HSI's rate is the clock
@@ -410,9 +428,15 @@ struct Stm32h5Usart {
     /// Held at a level by a pull, off the block.
     static constexpr PinPull pad_hold(bool high) { return high ? PinPull::up : PinPull::down; }
 
+    /// Two engines of one transport on two different channels: a channel
+    /// moves one way.
     template <typename Tx, typename Rx>
     static constexpr bool engines_distinct() {
-        return !Tx::present && !Rx::present;
+        if constexpr (Tx::present && Rx::present) {
+            return Tx::controller != Rx::controller || Tx::channel != Rx::channel;
+        } else {
+            return true;
+        }
     }
     template <typename Engine, typename Owner>
     static consteval bool engine_claimed() {

@@ -136,8 +136,10 @@ became:
   adds "The DMAT bit must not be cleared before the DMA end of transfer"
   and the same of DMAR. The transmit engine never clears DMAT before a
   release; the receive engine's kick (StUsart's `rx_request_restart()`,
-  the STM32G0's cure for its FIFO wedge) does drop DMAR on a circular
-  channel - a slot the STM32H5 leaves empty (below).
+  the STM32G0's cure for its FIFO wedge) drops DMAR on a circular
+  channel, so it is a family's trait, `Chip::rx_request_restart`: true on
+  the STM32G0, false on the STM32H5, whose receive ring ran starved and
+  recovered without it ([../stm32h5/dma.md](../stm32h5/dma.md)).
 - **The implementation table: a traits fact, and the one that shaped
   the contract.** Both manuals name three classes - full, basic,
   low-power - and give them DIFFERENT rows. RM0444 table 184: a basic
@@ -613,12 +615,15 @@ compiles to nothing. What a present engine must offer is
   `service()` with the same two flags, `complete()`, `abandon()`,
   `stop()`.
 
-Today the STM32G0 alone fills them (`stm32g0/dma.hpp`'s `DmaTxEngine` and
-`DmaRxEngine`); everything the task's comments say of the engines - the
-FIFO wedge and its kick, the watch, the receive ring's laps - was
-measured there ([../stm32g0/usart.md](../stm32g0/usart.md), "The two
-optional DMA engine parameters" and "The receive FIFO under a starved
-channel"), and cites RM0444's DMA chapter.
+Two families fill them: the STM32G0 (`stm32g0/dma.hpp`'s `DmaTxEngine`
+and `DmaRxEngine`) and the STM32H5 (`stm32h5/dma.hpp`'s, over the GPDMA).
+What the task's comments say of the FIFO wedge, its kick and the watch
+was measured on the STM32G0 ([../stm32g0/usart.md](../stm32g0/usart.md),
+"The two optional DMA engine parameters" and "The receive FIFO under a
+starved channel") and cites RM0444's DMA chapter; the kick is the
+family's trait `rx_request_restart`, and the STM32H5 runs without it, its
+ring measured at 10 Mbaud under thirteen copies and starved below them
+([../stm32h5/dma.md](../stm32h5/dma.md)).
 
 ## The proof that it knows no chip
 
@@ -706,11 +711,6 @@ implemented):
   not raise EOBF on a loop, because the block counter is reset while
   the USART transmits (33.8.7) and a loop's transmitter is its own
   sender; a real card would settle it.
-- **The engine slots on the STM32H5**: its GPDMA engine is not written,
-  and RM0481's note that DMAR must not be cleared before the end of a
-  transfer meets the receive engine's kick, which drops DMAR on a
-  circular channel - to be answered from the GPDMA's chapter when that
-  engine is born.
 
 Implemented, not bench-verified:
 

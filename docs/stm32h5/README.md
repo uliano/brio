@@ -265,7 +265,9 @@ manual's, one table for every class RM0481 covers (the H523/533,
 H543/553, H562 and H563/573); on the H503 (RM0492) and the H5Ex/H5Fx,
 whose manuals were not read, only the reset state - the HSI at 32 MHz -
 compiles, and any other `Clock` is refused by name, proven by
-`neg/clock_ladder_unknown.cpp`. The bench proves the STM32H562 in two
+`neg/clock_ladder_unknown.cpp`; the GPDMA's channel classes and request
+map are RM0481's too, so a GPDMA channel is refused there the same way
+(`neg/dma_manual_unread.cpp`). The bench proves the STM32H562 in two
 packages; for the other eleven headers the sweep is the only check
 there is.
 
@@ -293,7 +295,7 @@ NV stack's review), I3C, UCPD, CORDIC and FMAC, the temperature sensor
 (DTS), SAI, DCMI/PSSI, CEC, and the programmable logic of the H543/H553
 (RM0481 ch. 22, the same manual, the same stratum).
 
-Not written yet: the GPDMA, SPI and I2C (not the STM32G0's: the
+Not written yet: SPI and I2C (not the STM32G0's: the
 H5's I2C_CR1 adds ADDRACLR, STOPFACLR and FMP), the ADC, the DAC,
 VREFBUF and the USB device.
 
@@ -310,7 +312,8 @@ document.
 | [platform.md](platform.md) | What the kernel stands on: `Stm32h5Platform<TB>`, PRIMASK the one mask on a core that has BASEPRI and does not use it, a WFI idle that takes the Sleep or the Stop armed, the 16 + 131-entry vector table from the device header with the FPU enabled before a line of C++, SysTick at 1000 Hz or the tickless LPTIM timebase with `idle_until()` (through Stop too), `delay_us`, the panic record at the bottom of SRAM1; measured on both boards: a critical section 3 cycles, the tick's body 20, an `idle()` returned at once 56; the cooperative kernel, Tenuto, only |
 | [clock.md](clock.md) | RCC, the regulator's scale, the flash latency and the instruction cache: every bus at the core's rate, `init()` from any state; VOS3 to 100 MHz and VOS0 above, the change run from SRAM with interrupts masked for 35 to 36 us (ES0565 2.2.18); the reset state measured at 32 MHz; every root counted against the LSE crystal (the crystal roots +60..+66 ppm, the HSI within 0.3 %); the cache, behind the MPU region it needs, runs a flash loop 1.6 times faster than the prefetch alone |
 | [port.md](port.md) | GPIO: the STM32G0's block (BSRR/BRR), the port clocks on AHB2 off at reset, analog the reset state but for the debug pads; the package a build axis, a pad the LQFP64 or the LQFP100 does not bond refused at compile time; the compensation cell declined with its reason, the dead-battery pull-downs on PB13/PB14 released by one verb |
-| [usart.md](usart.md) | USART, UART, LPUART: ST's block, the STM32G0's register for register, its engine in the `st_usart/` IP stratum and this family's facts in `Stm32h5Usart` (twelve instances and LPUART1, a basic UART lacking only the synchronous and smartcard modes, eight-deep FIFOs everywhere, six kernel clocks per instance, the HSI's rate the clock type's, PLL2/PLL3 refused); the console measured at 115200: one interrupt per eight bytes, 20 cycles a byte in the interrupt; no DMA and no wake from Stop |
+| [usart.md](usart.md) | USART, UART, LPUART: ST's block, the STM32G0's register for register, its engine in the `st_usart/` IP stratum and this family's facts in `Stm32h5Usart` (twelve instances and LPUART1, a basic UART lacking only the synchronous and smartcard modes, eight-deep FIFOs everywhere, six kernel clocks per instance, the HSI's rate the clock type's, PLL2/PLL3 refused); the console measured at 115200: one interrupt per eight bytes, 20 cycles a byte in the interrupt; the GPDMA engines in both slots, no wake from Stop |
+| [dma.md](dma.md) | GPDMA: sixteen channels, an 8- or 32-byte FIFO each, any request on any channel; a transport block four stores, the receive ring a one-word linked list with no CPU between laps, the copy in half-FIFO bursts on ports the addresses choose; measured: USART3 at 10 Mbaud under thirteen copies, every byte; copies at 1.99 bytes a cycle within one SRAM, 2.89 between two; a gated USART loses its transmit request until reset |
 | [reset.md](reset.md) | The reset flags (a history, PINRSTF beside every source), the IWDG with its window, early interrupt and running flag, the WWDG through the `st_wwdg/` IP stratum, the fault switches and the breadcrumb across a reset; measured with eight real resets: on a stopped IWDG only PR and RLR cross, the early interrupt is acknowledged by a keyless store that does not refresh, the WWDG's write restarts its prescaler, a panic's reset comes from the HardFault handler |
 | [exti.md](exti.md) | EXTI: sixteen GPIO lines with a vector each, the peripheral lines of table 157 read off each header, rising and falling pending apart, a pending bit only for an unmasked line, the event mask that ends a `WFE`, on configurable lines only; measured: 27 cycles from the store that raises a pad to the handler's first timed instruction, IMR2 out of reset 0x03DBBFFF where the manual prints 0x07DBBFFF |
 | [tim.md](tim.md) | The fourteen timers of ch. 43..47 in five kinds, the reserve keyed by chapter and refused where the manual was not read; dithering, the encoder's index, the asymmetric dead time, TISEL and the five-bit triggers; measured with no wire: the LSE through TISEL twice (+63..+69 ppm), dithering's sixteenths exact over 1600 periods, dead times of 500 and 1504 cycles exact, the index acting on encoder transitions only, a timer reading another timer's pad but never a GPIO output |

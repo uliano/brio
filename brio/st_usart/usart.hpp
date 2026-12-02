@@ -775,6 +775,13 @@ concept StUsartChip =
         /// into the transmit ring faster than a byte loop: a fact of the
         /// core and the memory the code runs from, measured per family.
         { C::copy_crossover } -> std::convertible_to<uint32_t>;
+        /// Whether a receive engine over the FIFO may drop DMAR and raise
+        /// it again to restart a wedged request (UartTask's kick): a fact of
+        /// the family's DMA and of its manual - the STM32G0's channel wedges
+        /// behind a FIFO and the kick cures it; RM0481 56.5.20 says DMAR
+        /// "must not be cleared before the DMA end of transfer", which a
+        /// receive ring never reaches.
+        { C::rx_request_restart } -> std::convertible_to<bool>;
         { C::NoEngine::present } -> std::convertible_to<bool>;
     } &&
     Platform<typename C::Platform> &&
@@ -2003,10 +2010,10 @@ struct UartRxRing<true, Owner, size, Engine, P> {
  * for the ORE storm to be got wrong.
  *
  * The two optional engine slots: name one of the family's DMA engines
- * (on the STM32G0 a stm32g0/dma.hpp DmaTxEngine and/or DmaRxEngine; the
- * slots are the STM32G0's alone so far, and the engine paragraphs below,
- * with the RM0444 ch. 10 sections they cite, are that family's) and the
- * bytes move without the CPU; name neither (the default) and every
+ * (stm32g0/dma.hpp's or stm32h5/dma.hpp's DmaTxEngine and/or DmaRxEngine;
+ * the engine paragraphs below cite RM0444 ch. 10, the STM32G0's, and the
+ * STM32H5's GPDMA answers the same questions in docs/stm32h5/dma.md) and
+ * the bytes move without the CPU; name neither (the default) and every
  * engine branch below disappears - `if constexpr` throughout, so an
  * engineless image carries no DMA code at all (docs/stm32g0/dma.md
  * records the md5 gate).
@@ -2048,7 +2055,10 @@ struct UartRxRing<true, Owner, size, Engine, P> {
  * (`Chip::tx_dma_priority`; docs/design/dma.md): a starved receive
  * overruns, a starved transmit leaves the line idle a while.
  *
- * The FIFO stays on under a receive engine, with a kick. On the STM32G0
+ * The FIFO stays on under a receive engine, with a kick where the family
+ * allows one (`Chip::rx_request_restart`: the STM32G0; the STM32H5's
+ * manual forbids DMAR cleared before a transfer's end, and its ring ran
+ * starved and recovered without one, docs/stm32h5/dma.md). On the STM32G0
  * a channel starved for a little over a character time - two entries
  * queued - can leave the receive FIFO wedged: entries standing, DMAR set,
  * the channel enabled with its count frozen, and nothing moving until
@@ -2314,11 +2324,13 @@ public:
         !RxEngine::present && fifo_mode && opts.rx_threshold != UartFifoThreshold::none;
 
     /// The receive engine's kick, where it applies: an engine over the
-    /// FIFO. Its watch is RXFT at seven eighths beside IDLE and the
+    /// FIFO, on a family whose traits allow DMAR to drop under a running
+    /// ring (`Chip::rx_request_restart`: the STM32G0, not the STM32H5).
+    /// Its watch is RXFT at seven eighths beside IDLE and the
     /// receive errors (the class comment's "The FIFO stays on under a
     /// receive engine"); without the FIFO there is no second entry to
     /// wedge behind, and nothing to watch.
-    static constexpr bool rx_kick = RxEngine::present && fifo_mode;
+    static constexpr bool rx_kick = RxEngine::present && fifo_mode && Chip::rx_request_restart;
 
     /// The receive threshold CR3.RXFTCFG carries: the interrupt receiver's
     /// pace, or under an engine the wedge's watch.
@@ -3369,7 +3381,10 @@ public:
     /// request this release left behind, its enable still set, before a
     /// channel is armed again. The rings are dropped, the bytes still
     /// queued with them: a program that wants them on the wire waits for
-    /// tx_idle() first. Main context; no wait.
+    /// tx_idle() first. Main context; no wait of its own - an engine's
+    /// stop() waits as its family's controller asks (the STM32H5's GPDMA
+    /// suspends a running channel before its reset, a bounded wait for the
+    /// transfer on the bus, stm32h5/dma.hpp).
     ///
     /// The instance stops before its channels: a receive ring never ends,
     /// and 10.4.5 stops a circular channel by stopping the peripheral's

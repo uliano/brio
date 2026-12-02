@@ -244,6 +244,10 @@ struct Stm32g0Usart {
     /// Cortex-M0+ at 64 MHz and two wait states (docs/st_usart/README.md,
     /// "What it costs").
     static constexpr uint32_t copy_crossover = 24;
+    /// The receive engine's kick is this family's cure for its FIFO wedge
+    /// (docs/stm32g0/usart.md, "The receive FIFO under a starved
+    /// channel"): DMAR dropped and raised under a running ring.
+    static constexpr bool rx_request_restart = true;
 
     template <StUsartKind k, uint8_t n>
     static constexpr bool present() {

@@ -1,0 +1,1178 @@
+// test_stm32h5_dma - the reference bench suite for the STM32H5's two GPDMA
+// controllers (stm32h5/dma.hpp, RM0481 ch. 16): the channels, the copy
+// engine, and the USART's transmit and receive engines over the GPDMA.
+//
+// A test_<target>_<subject> suite is a menu of single-letter tests over
+// the console, judged by brio's "ALL: N pass, M fail" grammar
+// (util/testbench.hpp owns that grammar). It is a REFERENCE test: it is
+// meant to keep passing through every later restructuring of the code
+// under it.
+//
+// NOTHING TO WIRE. Memory to memory needs no pad, and the serial engines
+// run on USART3 in single-wire half duplex on PB10 (AF7), a pad no board
+// connects: the receiver hears its own transmitter on the pad, so a
+// transmit engine and a receive ring meet on one pin. The console (USART1
+// on PA9/PA10, the WeAct MiniDebug's virtual COM port) carries the
+// transmit engine's console letter, its bit rate the ruler.
+//
+// The raw-channel letters (a, b, e, h, i) program channels the engines
+// below also own, in the engines' idle time: the suite is the one program
+// that sweeps every channel, and it claims none by hand.
+//
+// What is exercised, letter by letter:
+//   a  the controllers: the gates and the reset values of all sixteen
+//      channels, and what a channel reset (16.4.4) leaves in CxCR
+//   b  a memory-to-memory block on every channel of both controllers,
+//      byte-exact, with CxSR, BNDT, CxSAR and CxDAR after it
+//   c  what the engines refuse, and that a refusal writes nothing
+//   d  the copy engine at every beat and source and destination offset
+//      0..7, copy and fill, across a 1-Kbyte boundary, on an 8-byte and a
+//      32-byte FIFO channel, and abandon() mid-block
+//   e  the throughput ladder: bytes per core cycle for each beat, burst,
+//      port allocation and memory placement, beside the CPU's memcpy
+//   f  the receive ring and the transmit engine on USART3's own echo at
+//      1 and 10 Mbaud: every byte, the laps counted, two interrupts a lap,
+//      the ring never re-armed, and the cycles each vector costs
+//   g  the console through the transmit engine: one block, one interrupt,
+//      the wire time to the frame, what the CPU spent
+//   h  a transfer error (an address no GPDMA master reaches) and a setting
+//      error, the channel stopped and usable again after its reset
+//   i  a released requester: USART3's transmit request staged at register
+//      level, then its block gated, reopened without a reset, UE dropped
+//      and raised, and reset as init() does
+//   j  (item 7b) letter f's loop at 10 Mbaud with copies running back to
+//      back on the thirteen other channels of both controllers: every byte,
+//      every interrupt, every answer, the copies' content; then the ring
+//      ranked below copies at `high`, and the receiver after it
+//   k  the arbiter's weights: two copies of one controller on one pair of
+//      ports at each pair of levels, the share each took
+//
+// build: boards = h562rg,h562vg
+// build: monitor_speed = 115200
+
+#include <stdint.h>
+
+#include <span>
+
+#include "board.hpp"
+#include "stm32h5/clock.hpp"
+#include "stm32h5/dma.hpp"
+#include "stm32h5/dwt.hpp"
+#include "stm32h5/nvic.hpp"
+#include "stm32h5/platform.hpp"
+#include "stm32h5/ticker.hpp"
+#include "stm32h5/usart.hpp"
+#include "util/print.hpp"
+#include "util/test_wait.hpp"
+#include "util/testbench.hpp"
+
+extern "C" uint8_t __bss_end;
+
+using SysClock = board::Clock;
+constexpr SysClock clock;
+
+namespace {
+
+using namespace brio;
+
+/// The ruler: the DWT's cycle counter, started once in main().
+struct Ruler {
+    static uint32_t now() { return CycleCounter::now(); }
+    static constexpr uint32_t hz() { return SysClock::hz; }
+};
+static_assert(CycleRuler<Ruler>);
+
+// ---- the console, and its transmit-engine twin ---------------------------------
+
+constexpr UartPins console_pins{.tx = board::console_tx, .rx = board::console_rx};
+using Serial = Uart<board::console_usart, console_pins>;
+constexpr Serial serial;
+/// The same USART1 with a transmit engine on GPDMA2's channel 7 (letter g):
+/// the same request, one owner, the two types taken in turn.
+using ConsoleDma = Uart<board::console_usart, console_pins, 64, 2048, DmaTxEngine<2, 7>, NoDmaEngine>;
+
+TestBench<Serial> bench;
+
+// ---- the loop: USART3 in half duplex on PB10 -------------------------------------
+
+constexpr UartPins loop_pins{.tx = {'B', 10, PinFunction::af7}, .rx = {'B', 10, PinFunction::af7}};
+constexpr UartOptions loop_opts{.half_duplex = true, .tx_speed = PinSpeed::medium, .single_wire_push_pull = true};
+using LoopTx = DmaTxEngine<1, 0>;
+using LoopRx = DmaRxEngine<1, 1>;
+constexpr uint32_t loop_ring = 512;
+using LoopHi = Uart<3, loop_pins, loop_ring, 2048, LoopTx, LoopRx, loop_opts>;
+constexpr UartOptions loop_lo_opts{.half_duplex = true,
+                                   .tx_speed = PinSpeed::medium,
+                                   .single_wire_push_pull = true,
+                                   .rx_priority = DmaPriority::low_weight_low};
+using LoopLo = Uart<3, loop_pins, loop_ring, 2048, LoopTx, LoopRx, loop_lo_opts>;
+
+/// Which task the shared vectors serve: 0 none, 1 LoopHi, 2 LoopLo; and the
+/// console's: false Serial, true ConsoleDma.
+volatile uint8_t loop_mode = 0;
+volatile bool console_dma = false;
+
+/// The vectors' tallies: entries and the cycles spent in each body.
+struct Tally {
+    volatile uint32_t entries;
+    volatile uint32_t cycles;
+    void reset() {
+        entries = 0;
+        cycles = 0;
+    }
+};
+Tally tx_tally{};
+Tally rx_tally{};
+Tally usart_tally{};
+Tally console_tx_tally{};
+Tally console_usart_tally{};
+
+// ---- the copy load: thirteen copy engines --------------------------------------
+
+constexpr uint32_t load_words = 512;   // 2 Kbytes a block
+
+template <uint8_t n, uint8_t ch>
+struct Load {
+    using Engine = DmaCopyEngine<n, ch>;
+    alignas(16) static inline uint32_t src[load_words];
+    alignas(16) static inline uint32_t dst[load_words];
+    static inline uint32_t blocks = 0;
+    static inline uint32_t faults0 = 0;   // the engine's count before this load (earlier letters share it)
+
+    static void prime(uint32_t seed) {
+        faults0 = Engine::faults();
+        uint32_t x = seed;
+        for (uint32_t& w : src) {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            w = x;
+        }
+        blocks = 0;
+    }
+    static void pump() {
+        if (!Engine::busy()) {
+            if (Engine::copy(dst, src, load_words)) {
+                blocks = blocks + 1u;
+            }
+        }
+    }
+    static bool settle_and_check() {
+        while (Engine::busy()) {
+        }
+        for (uint32_t i = 0; i < load_words; ++i) {
+            if (dst[i] != src[i]) {
+                return false;
+            }
+        }
+        return Engine::faults() == faults0;
+    }
+};
+
+template <typename... L>
+struct LoadSet {
+    static void arm(DmaPriority p) { (L::Engine::arm(p), ...); }
+    static void prime() {
+        uint32_t seed = 0x1234'5678u;
+        ((L::prime(seed), seed += 0x9E37'79B9u), ...);
+    }
+    static void pump() { (L::pump(), ...); }
+    static bool settle_and_check() { return (L::settle_and_check() && ...); }
+    static uint32_t blocks() { return (L::blocks + ...); }
+    static constexpr uint32_t count = sizeof...(L);
+};
+
+using Copies = LoadSet<Load<1, 2>, Load<1, 3>, Load<1, 4>, Load<1, 5>, Load<1, 6>, Load<1, 7>, Load<2, 0>, Load<2, 1>,
+                       Load<2, 2>, Load<2, 3>, Load<2, 4>, Load<2, 5>, Load<2, 6>>;
+static_assert(Copies::count == 13u);
+
+// ---- shared buffers ----------------------------------------------------------------
+
+alignas(32) uint8_t buf_a[8192];
+alignas(32) uint8_t buf_b[8192];
+
+uint32_t xorshift(uint32_t& x) {
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x;
+}
+
+void fill_pattern(uint8_t* p, uint32_t n, uint32_t seed) {
+    uint32_t x = seed;
+    for (uint32_t i = 0; i < n; ++i) {
+        p[i] = static_cast<uint8_t>(xorshift(x));
+    }
+}
+
+uint32_t addr(const volatile void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); }
+
+bool drain_console() { return console_drain<Ruler, Serial>(); }
+
+// =============================================================================
+// a - the controllers
+// =============================================================================
+template <uint8_t N, uint8_t C>
+bool channel_at_reset() {
+    DMA_Channel_TypeDef& r = DmaChannel<N, C>::regs();
+    return r.CCR == 0u && r.CSR == DMA_CSR_IDLEF && r.CTR1 == 0u && r.CTR2 == 0u && r.CBR1 == 0u &&
+           r.CSAR == 0u && r.CDAR == 0u && r.CLLR == 0u && r.CLBAR == 0u;
+}
+template <uint8_t N, uint8_t... C>
+bool all_at_reset(std::integer_sequence<uint8_t, C...>) {
+    return (channel_at_reset<N, C>() && ...);
+}
+
+void ta_controllers() {
+    const bool g1 = Dma<1>::bus_clock();
+    const bool g2 = Dma<2>::bus_clock();
+    print(serial, "  gates as found: GPDMA1 ", g1, ", GPDMA2 ", g2, " (RCC_AHB1ENR reset value 0xD0000100)", crlf);
+    Dma<1>::init();
+    Dma<2>::init();
+    Dma<1>::reset();
+    Dma<2>::reset();
+    const bool r1 = all_at_reset<1>(std::make_integer_sequence<uint8_t, 8>{});
+    const bool r2 = all_at_reset<2>(std::make_integer_sequence<uint8_t, 8>{});
+    bench.verdict("after the RCC pulse all sixteen channels read 16.8's reset values (CxSR 0x1, the rest 0)",
+                  r1 && r2);
+    bench.verdict("GPDMA_MISR reads 0 on both controllers after the pulse",
+                  Dma<1>::pending() == 0u && Dma<2>::pending() == 0u);
+
+    // What CxCR.RESET leaves: a channel loaded with a level and enables,
+    // reset while disabled.
+    using Ch = DmaChannel<1, 4>;
+    DMA_Channel_TypeDef& r = Ch::regs();
+    r.CCR = (2u << DMA_CCR_PRIO_Pos) | DMA_CCR_TCIE | DMA_CCR_LAP;
+    r.CTR2 = DMA_CTR2_SWREQ;
+    r.CTR1 = DMA_CTR1_SINC | DMA_CTR1_DINC;
+    const bool reset_ok = Ch::reset();
+    print(serial, "  after CxCR.RESET on a disabled channel: CCR=", hex(r.CCR), " TR1=", hex(r.CTR1), " TR2=",
+          hex(r.CTR2), crlf);
+    bench.verdict("a reset clears EN and SUSP (16.8.9) - what the engines rely on",
+                  reset_ok && (r.CCR & (DMA_CCR_EN | DMA_CCR_SUSP)) == 0u);
+    Dma<1>::reset();
+}
+
+// =============================================================================
+// b - a block on every channel
+// =============================================================================
+template <uint8_t N, uint8_t C>
+bool block_on() {
+    using Ch = DmaChannel<N, C>;
+    constexpr uint32_t bytes = 1028;   // crosses a 1-Kbyte boundary, a whole number of words
+    fill_pattern(buf_a, bytes, 0xC0FF'EE00u + N * 8u + C);
+    for (uint32_t i = 0; i < bytes; ++i) {
+        buf_b[i] = 0;
+    }
+    if (!Ch::load(DmaBlock{.source = addr(buf_a),
+                           .destination = addr(buf_b),
+                           .bytes = bytes,
+                           .source_width = DmaWidth::word,
+                           .destination_width = DmaWidth::word,
+                           .source_burst = 4,
+                           .destination_burst = 4})) {
+        return false;
+    }
+    Ch::enable();
+    if (!wait_until<Ruler>([] { return (Ch::status() & DmaFlag::complete) != 0u; }, 1000u)) {
+        return false;
+    }
+    const uint32_t sr = Ch::status();
+    bool same = true;
+    for (uint32_t i = 0; i < bytes; ++i) {
+        same = same && buf_b[i] == buf_a[i];
+    }
+    const bool regs = (sr & (DmaFlag::complete | DmaFlag::idle)) == (DmaFlag::complete | DmaFlag::idle) &&
+                      (sr & DmaFlag::error) == 0u && !Ch::enabled() && Ch::remaining_bytes() == 0u &&
+                      Ch::source() == addr(buf_a) + bytes && Ch::destination() == addr(buf_b) + bytes;
+    if (!same || !regs) {
+        print(serial, "  GPDMA", N, " ch", C, ": same=", same, " SR=", hex(sr), " BNDT=", Ch::remaining_bytes(),
+              " SAR-src=", Ch::source() - addr(buf_a), " DAR-dst=", Ch::destination() - addr(buf_b), crlf);
+    }
+    Ch::clear(DmaFlag::all);
+    return same && regs;
+}
+template <uint8_t N, uint8_t... C>
+uint8_t blocks_on(std::integer_sequence<uint8_t, C...>) {
+    return static_cast<uint8_t>((static_cast<uint8_t>(block_on<N, C>() ? 1u : 0u) + ...));
+}
+
+void tb_blocks() {
+    Dma<1>::init();
+    Dma<2>::init();
+    Dma<1>::reset();
+    Dma<2>::reset();
+    const uint8_t ok1 = blocks_on<1>(std::make_integer_sequence<uint8_t, 8>{});
+    const uint8_t ok2 = blocks_on<2>(std::make_integer_sequence<uint8_t, 8>{});
+    print(serial, "  channels that moved 1028 bytes exactly: GPDMA1 ", ok1, "/8, GPDMA2 ", ok2, "/8", crlf);
+    bench.verdict("every channel of both controllers moves a block byte-exact; after it TCF and IDLEF, EN clear, "
+                  "BNDT 0, CxSAR and CxDAR one past the block (16.8.14, 16.8.15)",
+                  ok1 == 8u && ok2 == 8u);
+}
+
+// =============================================================================
+// c - the refusals
+// =============================================================================
+void tc_refusals() {
+    using Copier = DmaCopyEngine<1, 4>;
+    Copier::arm();
+    DMA_Channel_TypeDef& r = DmaChannel<1, 4>::regs();
+    r.CSAR = 0x1111'1110u;
+    r.CBR1 = 0u;
+    const uint32_t sar = r.CSAR;
+    auto* w = reinterpret_cast<uint32_t*>(buf_a);
+    auto* d = reinterpret_cast<uint32_t*>(buf_b);
+    const bool empty = Copier::copy(d, w, 0u);
+    const bool too_long = Copier::copy(d, w, 16384u);   // 65536 bytes
+    const bool src_odd = Copier::copy(d, reinterpret_cast<const uint32_t*>(buf_a + 2), 4u);
+    const bool dst_odd = Copier::copy(reinterpret_cast<uint32_t*>(buf_b + 1), w, 4u);
+    const bool half_odd = Copier::copy(reinterpret_cast<uint16_t*>(buf_b + 1), reinterpret_cast<uint16_t*>(buf_a), 4u);
+    const bool nulls = Copier::fill(d, static_cast<const uint32_t*>(nullptr), 4u);
+    bench.verdict("the copy engine refuses an empty block, one past 65535 bytes, an unaligned source or "
+                  "destination and a null cell",
+                  !empty && !too_long && !src_odd && !dst_odd && !half_odd && !nulls);
+    bench.verdict("a refusal writes nothing (CxSAR and CxBR1 as left, EN clear)",
+                  r.CSAR == sar && r.CBR1 == 0u && (r.CCR & DMA_CCR_EN) == 0u);
+    const bool longest = Copier::copy(buf_b, buf_a, 8192u);   // the longest a test buffer holds
+    const bool second = Copier::copy(buf_b, buf_a, 4u);
+    bench.verdict("a block in flight refuses the next one", longest && !second);
+    while (Copier::busy()) {
+    }
+
+    // The transmit engine, by hand on a scratch word.
+    static volatile uint32_t sink = 0;
+    LoopTx::arm(&sink, 0u, DmaPriority::low_weight_high, DmaIrq::none);
+    const uint32_t dar = DmaChannel<1, 0>::regs().CDAR;
+    const bool tx_empty = LoopTx::start(std::span<const uint8_t>());
+    // Request 0 (adc1_dma) never comes: the first block waits in flight.
+    const bool tx_first = LoopTx::start(std::span<const uint8_t>(buf_a, 8192u));
+    const bool tx_second = LoopTx::start(std::span<const uint8_t>(buf_a, 8192u));
+    LoopTx::stop();
+    bench.verdict("the transmit engine refuses an empty run and a second block while one is in flight, and "
+                  "its binding stands after stop()",
+                  !tx_empty && tx_first && !tx_second && dar == addr(&sink) &&
+                      DmaChannel<1, 0>::regs().CDAR == addr(&sink) && !LoopTx::busy());
+    Dma<1>::reset();
+}
+
+// =============================================================================
+// d - the copy engine at every beat and offset
+// =============================================================================
+template <typename E, typename T>
+bool copy_case(uint32_t so, uint32_t dof, uint32_t count, bool fill) {
+    constexpr uint32_t span = 1100;
+    fill_pattern(buf_a, span + 64, 0xABCD'0000u + so * 97u + dof);
+    for (uint32_t i = 0; i < span + 64; ++i) {
+        buf_b[i] = 0x5Au;
+    }
+    T* dst = reinterpret_cast<T*>(buf_b + dof * sizeof(T));
+    const T* src = reinterpret_cast<const T*>(buf_a + so * sizeof(T));
+    const uint32_t faults = E::faults();
+    const bool started = fill ? E::fill(dst, src, count) : E::copy(dst, src, count);
+    if (!started) {
+        return false;
+    }
+    while (E::busy()) {
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        const T want = fill ? src[0] : src[i];
+        if (dst[i] != want) {
+            return false;
+        }
+    }
+    // The guards: nothing before the destination or after its end touched.
+    for (uint32_t i = 0; i < dof * sizeof(T); ++i) {
+        if (buf_b[i] != 0x5Au) {
+            return false;
+        }
+    }
+    for (uint32_t i = (dof + count) * sizeof(T); i < (dof + count) * sizeof(T) + 16u; ++i) {
+        if (buf_b[i] != 0x5Au) {
+            return false;
+        }
+    }
+    return E::faults() == faults;
+}
+
+template <typename E>
+uint32_t copy_matrix() {
+    uint32_t bad = 0;
+    for (uint32_t so = 0; so < 8u; ++so) {
+        for (uint32_t dof = 0; dof < 8u; ++dof) {
+            bad += copy_case<E, uint8_t>(so, dof, 1037u, false) ? 0u : 1u;
+            bad += copy_case<E, uint16_t>(so, dof, 517u, false) ? 0u : 1u;
+            bad += copy_case<E, uint32_t>(so, dof, 259u, false) ? 0u : 1u;
+            bad += copy_case<E, uint8_t>(so, dof, 1037u, true) ? 0u : 1u;
+            bad += copy_case<E, uint32_t>(so, dof, 259u, true) ? 0u : 1u;
+        }
+    }
+    return bad;
+}
+
+void td_copy() {
+    using Big = DmaCopyEngine<1, 4>;     // 32-byte FIFO: sixteen-byte bursts
+    using Small = DmaCopyEngine<2, 2>;   // 8-byte FIFO: four-byte bursts
+    Big::arm();
+    Small::arm();
+    const uint32_t bad_big = copy_matrix<Big>();
+    const uint32_t bad_small = copy_matrix<Small>();
+    print(serial, "  320 cases a channel: GPDMA1 ch4 ", bad_big, " wrong, GPDMA2 ch2 ", bad_small, " wrong", crlf);
+    bench.verdict("copy and fill at every beat, source and destination offset 0..7, across a 1-Kbyte boundary, "
+                  "byte-exact with the guards intact, on a 32- and an 8-byte FIFO channel",
+                  bad_big == 0u && bad_small == 0u);
+
+    // abandon() mid-block: 8192 bytes, given up after 200 cycles.
+    for (uint32_t i = 0; i < 8192u; ++i) {
+        buf_b[i] = 0;
+    }
+    fill_pattern(buf_a, 8192u, 0x77u);
+    const uint32_t f0 = Big::faults();
+    const bool started = Big::copy(buf_b, buf_a, 8192u);
+    const uint32_t t0 = Ruler::now();
+    while (Ruler::now() - t0 < 200u) {
+    }
+    const bool abandoned = Big::abandon();
+    uint32_t moved = 0;
+    while (moved < 8192u && buf_b[moved] == buf_a[moved]) {
+        ++moved;
+    }
+    print(serial, "  abandoned after 200 cycles: ", moved, " bytes in place", crlf);
+    bench.verdict("abandon() stops a block mid-way, counts it, and the channel is stopped",
+                  started && abandoned && Big::faults() == f0 + 1u && moved > 0u && moved < 8192u &&
+                      !DmaChannel<1, 4>::enabled() && !Big::busy());
+    const bool again = copy_case<Big, uint32_t>(0, 0, 259u, false);
+    bench.verdict("the same channel copies right after abandon()", again);
+}
+
+// =============================================================================
+// e - the throughput ladder
+// =============================================================================
+/// One raw copy of `bytes` with the given beat and bursts, timed from the
+/// enable to TCF; returns cycles (0 on a failure).
+template <uint8_t N, uint8_t C>
+uint32_t timed_block(uint32_t src, uint32_t dst, uint32_t bytes, DmaWidth w, uint8_t burst, uint8_t sport,
+                     uint8_t dport) {
+    using Ch = DmaChannel<N, C>;
+    (void)Ch::reset();
+    if (!Ch::load(DmaBlock{.source = src,
+                           .destination = dst,
+                           .bytes = bytes,
+                           .source_width = w,
+                           .destination_width = w,
+                           .source_burst = burst,
+                           .destination_burst = burst,
+                           .source_port = sport,
+                           .destination_port = dport})) {
+        return 0;
+    }
+    DMA_Channel_TypeDef& r = Ch::regs();
+    const uint32_t cr = r.CCR | DMA_CCR_EN;
+    const uint32_t t0 = Ruler::now();
+    r.CCR = cr;
+    while ((r.CSR & (DMA_CSR_TCF | DmaFlag::error)) == 0u) {
+    }
+    const uint32_t t = Ruler::now() - t0;
+    const bool ok = (r.CSR & DmaFlag::error) == 0u;
+    r.CFCR = DmaFlag::all;
+    return ok ? t : 0u;
+}
+
+void print_rate(uint32_t bytes, uint32_t cycles) {
+    // bytes per cycle in hundredths
+    const uint32_t c100 = cycles == 0u ? 0u : (bytes * 100u + cycles / 2u) / cycles;
+    print(serial, " ", c100 / 100u, ".", (c100 % 100u) / 10u, c100 % 10u);
+}
+
+void te_ladder() {
+    Dma<1>::init();
+    const uint32_t bss_end = addr(&__bss_end);
+    uint32_t sp = 0;
+    asm volatile("mov %0, sp" : "=r"(sp));
+    // SRAM1 0x20000000.. (256 K), SRAM2 0x20040000 (64 K), SRAM3 0x20050000 (320 K).
+    constexpr uint32_t sram2 = 0x2004'0000u;
+    constexpr uint32_t sram3 = 0x2006'0000u;
+    const bool far_ok = bss_end <= sram2 && sp > sram3 + 0x10000u;
+    print(serial, "  .bss ends at ", hex(bss_end), ", sp ", hex(sp), crlf);
+    if (!far_ok) {
+        bench.skip("the image's RAM reaches SRAM2: the far buffers are not free");
+        return;
+    }
+    constexpr uint32_t bytes = 8192;
+    const uint32_t s1 = addr(buf_a);
+    const uint32_t d1 = addr(buf_b);
+    print(serial, "  bytes per core cycle at 250 MHz, 8192 bytes a block; columns: SRAM1->SRAM1 one port, "
+          "split ports; SRAM1->SRAM3 one port, split ports; SRAM2->SRAM3 split", crlf);
+    struct Row {
+        DmaWidth w;
+        uint8_t burst;
+        const char* name;
+    };
+    constexpr Row rows[] = {{DmaWidth::byte, 1, "byte single "},  {DmaWidth::byte, 16, "byte INCR16 "},
+                            {DmaWidth::half, 1, "half single "},  {DmaWidth::half, 8, "half INCR8  "},
+                            {DmaWidth::word, 1, "word single "},  {DmaWidth::word, 4, "word INCR4  "},
+                            {DmaWidth::word, 8, "word INCR8  "},  {DmaWidth::word, 16, "word INCR16 "}};
+    uint32_t engine_word = 0;
+    uint32_t single_word = 0;
+    uint32_t best_near = 0;
+    uint32_t best_far = 0;
+    for (const Row& row : rows) {
+        print(serial, "  ch4 ", row.name);
+        const uint32_t a = timed_block<1, 4>(s1, d1, bytes, row.w, row.burst, 0, 0);
+        const uint32_t b = timed_block<1, 4>(s1, d1, bytes, row.w, row.burst, 0, 1);
+        const uint32_t c = timed_block<1, 4>(s1, sram3, bytes, row.w, row.burst, 0, 0);
+        const uint32_t d = timed_block<1, 4>(s1, sram3, bytes, row.w, row.burst, 0, 1);
+        const uint32_t e = timed_block<1, 4>(sram2, sram3, bytes, row.w, row.burst, 0, 1);
+        print_rate(bytes, a);
+        print_rate(bytes, b);
+        print_rate(bytes, c);
+        print_rate(bytes, d);
+        print_rate(bytes, e);
+        print(serial, crlf);
+        if (row.w == DmaWidth::word && row.burst == 4u) {
+            engine_word = b;
+        }
+        if (row.w == DmaWidth::word && row.burst == 1u) {
+            single_word = a;
+        }
+        if (row.w == DmaWidth::word) {
+            const uint32_t near = a < b ? a : b;
+            const uint32_t far = c < d ? c : d;
+            best_near = best_near == 0u || (near != 0u && near < best_near) ? near : best_near;
+            best_far = best_far == 0u || (far != 0u && far < best_far) ? far : best_far;
+        }
+    }
+    // What one access to a channel's registers costs the core: the
+    // engines' block starts are a handful of them.
+    {
+        DMA_Channel_TypeDef& r = DmaChannel<1, 4>::regs();
+        uint32_t sink = 0;
+        const uint32_t l0 = Ruler::now();
+        sink += r.CSR;
+        sink += r.CSR;
+        sink += r.CSR;
+        sink += r.CSR;
+        sink += r.CSR;
+        sink += r.CSR;
+        sink += r.CSR;
+        sink += r.CSR;
+        const uint32_t loads = Ruler::now() - l0;
+        const uint32_t s0 = Ruler::now();
+        r.CSAR = sink;
+        r.CDAR = sink;
+        r.CSAR = sink;
+        r.CDAR = sink;
+        r.CSAR = sink;
+        r.CDAR = sink;
+        r.CSAR = sink;
+        r.CDAR = sink;
+        asm volatile("dsb" ::: "memory");
+        const uint32_t stores = Ruler::now() - s0;
+        print(serial, "  eight loads of CxSR take ", loads, " cycles, eight stores to CxSAR/CxDAR and a DSB ", stores,
+              crlf);
+    }
+    print(serial, "  ch0 (8-byte FIFO) word single, word INCR4:");
+    const uint32_t s0 = timed_block<1, 0>(s1, d1, bytes, DmaWidth::word, 1, 0, 1);
+    const uint32_t s4 = timed_block<1, 0>(s1, d1, bytes, DmaWidth::word, 4, 0, 1);
+    print_rate(bytes, s0);
+    print_rate(bytes, s4);
+    print(serial, crlf);
+
+    // The engine itself in both placements (its port chosen by the
+    // addresses), its start alone, and the CPU's memcpy beside it.
+    using Copier = DmaCopyEngine<1, 4>;
+    Copier::arm();
+    auto* far = reinterpret_cast<uint32_t*>(sram3);
+    uint32_t launch = 0;
+    uint32_t near_engine = 0;
+    for (uint8_t pass = 0; pass < 2u; ++pass) {   // the second pass from the instruction cache
+        const uint32_t l0 = Ruler::now();
+        (void)Copier::copy(reinterpret_cast<uint32_t*>(buf_b), reinterpret_cast<const uint32_t*>(buf_a),
+                           bytes / 4u);
+        launch = Ruler::now() - l0;
+        while (Copier::busy()) {
+        }
+        near_engine = Ruler::now() - l0;
+    }
+    const uint32_t f0 = Ruler::now();
+    (void)Copier::copy(far, reinterpret_cast<const uint32_t*>(buf_a), bytes / 4u);
+    while (Copier::busy()) {
+    }
+    const uint32_t far_engine = Ruler::now() - f0;
+    const uint32_t m0 = Ruler::now();
+    __builtin_memcpy(buf_b, buf_a, bytes);
+    asm volatile("" ::: "memory");
+    const uint32_t mem = Ruler::now() - m0;
+    const uint32_t m1 = Ruler::now();
+    __builtin_memcpy(reinterpret_cast<void*>(sram3), buf_a, bytes);
+    asm volatile("" ::: "memory");
+    const uint32_t mem_far = Ruler::now() - m1;
+    print(serial, "  DmaCopyEngine<1, 4> words, start to retire: SRAM1->SRAM1");
+    print_rate(bytes, near_engine);
+    print(serial, ", SRAM1->SRAM3");
+    print_rate(bytes, far_engine);
+    print(serial, "; its start alone ", launch, " cycles; the CPU's memcpy:");
+    print_rate(bytes, mem);
+    print_rate(bytes, mem_far);
+    print(serial, " (one 32-bit AHB port: 4 bytes a cycle at most)", crlf);
+    bench.verdict("every rung completed without an error", engine_word != 0u && single_word != 0u && s0 != 0u &&
+                                                                 s4 != 0u && best_near != 0u && best_far != 0u);
+    // The engine's copy is the best word rung of its placement plus its own
+    // start and the poll that retires it: the start measured above, and the
+    // poll's last turn, one CxSR load over AHB1 behind the channel's own
+    // traffic (under 50 cycles); 1 % of the block beside it for the bus.
+    bench.verdict("the engine's words within one SRAM run at the best rung of that placement (+start +50 +1 %)",
+                  near_engine <= best_near + launch + 50u + best_near / 100u);
+    bench.verdict("the engine's words between two SRAMs run at the best rung of that placement (+start +50 +1 %)",
+                  far_engine <= best_far + launch + 50u + best_far / 100u);
+    Dma<1>::reset();
+}
+
+// =============================================================================
+// f - the receive ring and the transmit engine on USART3's own echo
+// =============================================================================
+struct LoopResult {
+    uint32_t sent;
+    uint32_t received;
+    uint32_t wrong;
+    uint32_t laps;
+    uint32_t cycles;
+    uint8_t overruns;
+    uint8_t hw_overruns;
+    uint8_t faults;
+    uint32_t skips;
+    uint32_t writes;
+};
+
+/// N bytes of the xorshift sequence through the loop task `L`, at `baud`,
+/// pumping the copy load meanwhile when `load` is set. Counts and checks
+/// every byte in order.
+template <typename L>
+LoopResult run_loop(uint32_t baud, uint32_t n, bool load) {
+    LoopResult res{};
+    tx_tally.reset();
+    rx_tally.reset();
+    usart_tally.reset();
+    if (!L::init(clock, baud)) {
+        return res;
+    }
+    loop_mode = std::is_same_v<L, LoopHi> ? 1u : 2u;
+    uint32_t tx_seed = 0x2468'ACE1u;
+    uint32_t rx_seed = 0x2468'ACE1u;
+    uint8_t stage[256];
+    uint32_t staged = 0;
+    uint32_t staged_at = 0;
+    const uint32_t budget = static_cast<uint32_t>((uint64_t{n} * 10u * SysClock::hz) / baud) * 4u + 25'000'000u;
+    const uint32_t t0 = Ruler::now();
+    while (res.received < n && Ruler::now() - t0 < budget) {
+        if (load) {
+            Copies::pump();
+        }
+        if (res.sent < n) {
+            if (staged_at == staged) {
+                staged = n - res.sent < sizeof(stage) ? n - res.sent : static_cast<uint32_t>(sizeof(stage));
+                for (uint32_t i = 0; i < staged; ++i) {
+                    stage[i] = static_cast<uint8_t>(xorshift(tx_seed));
+                }
+                staged_at = 0;
+            }
+            const uint32_t q = L::write_bulk(std::span<const uint8_t>(stage + staged_at, staged - staged_at));
+            if (q != 0u) {
+                res.writes = res.writes + 1u;
+                staged_at += q;
+                res.sent += q;
+            }
+        }
+        const auto run = L::read_span();
+        if (!run.empty()) {
+            for (const uint8_t b : run) {
+                if (b != static_cast<uint8_t>(xorshift(rx_seed))) {
+                    res.wrong = res.wrong + 1u;
+                }
+            }
+            if (L::consume(static_cast<uint32_t>(run.size()))) {
+                res.received += static_cast<uint32_t>(run.size());
+            }
+        }
+    }
+    res.cycles = Ruler::now() - t0;
+    // The line's IDLE after the last byte, then the counters.
+    const uint32_t t1 = Ruler::now();
+    while (Ruler::now() - t1 < 2'500'000u) {   // 10 ms
+        if (load) {
+            Copies::pump();
+        }
+    }
+    res.laps = LoopRx::laps();
+    res.overruns = L::rx_overruns();
+    res.hw_overruns = L::hw_overruns();
+    res.faults = L::dma_faults();
+    res.skips = L::rx_skips();
+    L::release();
+    loop_mode = 0;
+    return res;
+}
+
+void print_loop(const LoopResult& r) {
+    print(serial, "  sent ", r.sent, " received ", r.received, " wrong ", r.wrong, " laps ", r.laps, " ring overruns ",
+          r.overruns, " ORE ", r.hw_overruns, " dma faults ", r.faults, " skips ", r.skips, crlf);
+    print(serial, "  vectors: tx dma ", tx_tally.entries, " (", tx_tally.cycles, " cyc), rx dma ", rx_tally.entries,
+          " (", rx_tally.cycles, " cyc), usart3 ", usart_tally.entries, " (", usart_tally.cycles, " cyc), writes ",
+          r.writes, crlf);
+}
+
+bool loop_whole(const LoopResult& r, uint32_t n) {
+    return r.sent == n && r.received == n && r.wrong == 0u && r.overruns == 0u && r.hw_overruns == 0u &&
+           r.faults == 0u && r.skips == 0u;
+}
+
+void tf_loop() {
+    constexpr uint32_t n = 16384;   // 32 laps of the 512-byte ring
+    const uint32_t bauds[2] = {1'000'000u, 10'000'000u};
+    for (const uint32_t baud : bauds) {
+        if (!drain_console()) {
+            bench.verdict("the console drained before the window", false);
+            return;
+        }
+        const LoopResult r = run_loop<LoopHi>(baud, n, false);
+        print(serial, "  at ", baud, " baud:", crlf);
+        print_loop(r);
+        bench.verdict("every byte arrives, in order, nothing lost or counted lost", loop_whole(r, n));
+        // 16384 bytes from the ring's first element: 32 whole laps.
+        bench.verdict("the laps counted are the bytes over the ring (32)", r.laps == n / loop_ring);
+        // The half and the full mark of each lap, each its own entry: a half
+        // lap is 256 bytes, 2.56 ms at 1 Mbaud and 256 us at 10 Mbaud, far
+        // longer than the handler.
+        bench.verdict("the receive channel's vector ran twice a lap (half and full marks), never more",
+                      rx_tally.entries == 2u * r.laps);
+        // Each write_bulk() that queued bytes starts at most one block on an
+        // idle engine, and each completion starts at most one more for the
+        // ring's remaining contiguous run, which wraps n / 2048 times.
+        bench.verdict("transmit blocks: at most one per write and one per wrap of the 2048-byte ring",
+                      tx_tally.entries <= r.writes + n / 2048u + 1u && tx_tally.entries >= n / 2048u);
+        if (r.received != 0u) {
+            const uint32_t per_kb = (rx_tally.cycles + tx_tally.cycles) * 1024u / r.received;
+            print(serial, "  both DMA vectors: ", per_kb, " cycles per 1024 bytes moved", crlf);
+        }
+    }
+    bench.verdict("the receive ring was never re-armed (the channel never stopped)", LoopRx::faults() == 0u);
+}
+
+// =============================================================================
+// g - the console through the transmit engine
+// =============================================================================
+void tg_console() {
+    static char text[1024];
+    for (uint32_t i = 0; i < sizeof(text); ++i) {
+        text[i] = (i % 64u) == 62u ? '\r' : (i % 64u) == 63u ? '\n' : static_cast<char>('a' + (i % 26u));
+    }
+    print(serial, "  1024 bytes (16 lines) through the console's transmit engine follow:", crlf);
+    if (!drain_console()) {
+        bench.verdict("the console drained before the block", false);
+        return;
+    }
+    Serial::release();
+    console_tx_tally.reset();
+    console_usart_tally.reset();
+    const bool up = ConsoleDma::init(clock, 115200);
+    console_dma = true;
+    const uint32_t t0 = Ruler::now();
+    const uint32_t queued = ConsoleDma::write_bulk(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(text),
+                                                                            sizeof(text)));
+    const uint32_t cpu = Ruler::now() - t0;
+    const bool idle = wait_until<Ruler>([] { return ConsoleDma::tx_idle(); }, 200'000u);
+    const uint32_t span = Ruler::now() - t0;
+    const uint32_t entries = console_tx_tally.entries;
+    const uint32_t usart_entries = console_usart_tally.entries;
+    const uint32_t vec_cycles = console_tx_tally.cycles;
+    const uint8_t faults = ConsoleDma::dma_faults();
+    ConsoleDma::release();
+    console_dma = false;
+    (void)Serial::init(clock, 115200);
+    print(serial, crlf, "  queued ", queued, " in ", cpu, " cycles; tx_idle after ", span, " cycles; dma vector ",
+          entries, " entry (", vec_cycles, " cycles); usart1 vector ", usart_entries, crlf);
+    // 1024 frames of 10 bits at BRR 2170 (250 MHz / 115200, 115207 baud):
+    // 1024 * 10 * 2170 = 22 220 800 cycles from the first start bit to the
+    // last stop bit. Ahead of them, what is left of the idle frame init()'s
+    // TE sends (56.5.5: "an idle frame is sent", 10 bits, 21 700 cycles),
+    // and behind them wait_until()'s poll of tx_idle(), under 1000 cycles a
+    // turn: [22 220 800, 22 220 800 + 21 700 + 1000].
+    bench.verdict("the block took the wire time to the frame (22 220 800 .. 22 243 500 cycles)",
+                  up && idle && span >= 22'220'800u && span <= 22'243'500u);
+    bench.verdict("one block, one interrupt: the channel's completion, no USART entry, no fault",
+                  queued == sizeof(text) && entries == 1u && usart_entries == 0u && faults == 0u);
+}
+
+// =============================================================================
+// h - the errors
+// =============================================================================
+void th_errors() {
+    using Ch = DmaChannel<1, 5>;
+    Dma<1>::init();
+    (void)Ch::reset();
+    // 0xE000ED00 is the SCB on the core's private bus: no GPDMA master
+    // reaches it (RM0481 2.1.5 lists what they reach).
+    const bool loaded = Ch::load(DmaBlock{.source = 0xE000'ED00u,
+                                          .destination = addr(buf_b),
+                                          .bytes = 16u,
+                                          .source_width = DmaWidth::word,
+                                          .destination_width = DmaWidth::word});
+    Ch::enable();
+    const bool done = wait_until<Ruler>([] { return (Ch::status() & DmaFlag::error) != 0u; }, 1000u);
+    const uint32_t sr = Ch::status();
+    print(serial, "  a source on the core's private bus: SR=", hex(sr), " CCR=", hex(Ch::control()), crlf);
+    bench.verdict("a source no master reaches: DTEF, IDLEF, EN cleared by the hardware (16.4.17)",
+                  loaded && done && (sr & DmaFlag::data_error) != 0u && (sr & DmaFlag::idle) != 0u &&
+                      !Ch::enabled());
+    // 16.4.17: a reset before the next enable; then a good block.
+    const bool reset = Ch::reset();
+    fill_pattern(buf_a, 64u, 0x99u);
+    const bool reload = Ch::load(DmaBlock{.source = addr(buf_a),
+                                          .destination = addr(buf_b),
+                                          .bytes = 64u,
+                                          .source_width = DmaWidth::word,
+                                          .destination_width = DmaWidth::word});
+    Ch::enable();
+    const bool done2 = wait_until<Ruler>([] { return (Ch::status() & DmaFlag::complete) != 0u; }, 1000u);
+    bool same = true;
+    for (uint32_t i = 0; i < 64u; ++i) {
+        same = same && buf_b[i] == buf_a[i];
+    }
+    bench.verdict("after the reset the same channel moves a good block", reset && reload && done2 && same);
+
+    // A setting error: BNDT not a whole number of the source's words.
+    (void)Ch::reset();
+    DMA_Channel_TypeDef& r = Ch::regs();
+    r.CTR1 = (2u << DMA_CTR1_SDW_LOG2_Pos) | (2u << DMA_CTR1_DDW_LOG2_Pos) | DMA_CTR1_SINC | DMA_CTR1_DINC;
+    r.CTR2 = DMA_CTR2_SWREQ;
+    r.CBR1 = 6u;
+    r.CSAR = addr(buf_a);
+    r.CDAR = addr(buf_b);
+    r.CCR = DMA_CCR_EN;
+    const bool use = wait_until<Ruler>([] { return (Ch::status() & DmaFlag::error) != 0u; }, 1000u);
+    const uint32_t sr2 = Ch::status();
+    print(serial, "  BNDT 6 at word beats: SR=", hex(sr2), crlf);
+    bench.verdict("a block of 6 bytes at word beats is a setting error: USEF, the channel disabled",
+                  use && (sr2 & DmaFlag::setting_error) != 0u && !Ch::enabled());
+    // The copy engine through a source it cannot reach: counted, freed.
+    using Copier = DmaCopyEngine<1, 5>;
+    Copier::arm();
+    const uint32_t f0 = Copier::faults();
+    const bool started = Copier::copy(reinterpret_cast<uint32_t*>(buf_b), reinterpret_cast<const uint32_t*>(0xE000'ED00u),
+                                      4u);
+    while (Copier::busy()) {
+    }
+    const bool after = Copier::copy(reinterpret_cast<uint32_t*>(buf_b), reinterpret_cast<const uint32_t*>(buf_a), 16u);
+    while (Copier::busy()) {
+    }
+    bench.verdict("the copy engine counts the error, resets the channel, and copies again",
+                  started && Copier::faults() == f0 + 1u && after && Copier::faults() == f0 + 1u);
+    Dma<1>::reset();
+}
+
+// =============================================================================
+// i - a released requester
+// =============================================================================
+uint32_t stray_moved(uint32_t wait_cycles) {
+    using Ch = DmaChannel<1, 0>;
+    static volatile uint32_t scratch = 0;
+    static const uint8_t cell[4] = {0xA1, 0xB2, 0xC3, 0xD4};
+    (void)Ch::reset();
+    (void)Ch::load(DmaBlock{.source = addr(cell),
+                            .destination = addr(&scratch),
+                            .bytes = 4u,
+                            .source_width = DmaWidth::byte,
+                            .destination_width = DmaWidth::byte,
+                            .destination_increment = false,
+                            .software_request = false,
+                            .request = gpdma_usart_tx_request(3),
+                            .destination_request = true});
+    Ch::enable();
+    const uint32_t t0 = Ruler::now();
+    while (Ruler::now() - t0 < wait_cycles) {
+    }
+    const uint32_t left = Ch::remaining_bytes();
+    (void)Ch::reset();
+    return 4u - left;
+}
+
+void ti_released() {
+    constexpr UsartBusClock bc = usart_bus_clock(3);
+    static_assert(bc.bus == UsartBus::apb1l);
+    Dma<1>::init();
+    // The request staged at register level: USART3 out of reset with UE,
+    // TE and DMAT set - TXFNF stands, so its transmit request does. The
+    // channel writes a scratch word, not TDR, so the request never falls.
+    Rcc::apb1l_clock(bc.mask, true);
+    Rcc::apb1l_reset(bc.mask);
+    USART3->BRR = 25u;
+    USART3->CR3 = USART_CR3_DMAT;
+    USART3->CR1 = USART_CR1_UE | USART_CR1_TE;
+    const uint32_t live = stray_moved(25'000u);
+    // Gated with UE, TE and DMAT standing - what a program that stopped
+    // the block some other way, or a debugger, leaves.
+    Rcc::apb1l_clock(bc.mask, false);
+    const uint32_t gated = stray_moved(25'000u);
+    Rcc::apb1l_clock(bc.mask, true);
+    const uint32_t cr1_reopened = USART3->CR1;
+    const uint32_t cr3_reopened = USART3->CR3;
+    const uint32_t isr_reopened = USART3->ISR;
+    const uint32_t reopened = stray_moved(25'000u);
+    // UE dropped and raised again, ES0565 2.16.2's workaround for a USART
+    // that stopped raising its transmit request.
+    USART3->CR1 = USART_CR1_TE;
+    USART3->CR1 = USART_CR1_UE | USART_CR1_TE;
+    const uint32_t ue_toggled = stray_moved(25'000u);
+    // The pulse init() starts from (docs/design/dma.md, the release contract).
+    Rcc::apb1l_reset(bc.mask);
+    const uint32_t cr3_after = USART3->CR3;
+    const uint32_t after_reset = stray_moved(25'000u);
+    // The task's own release() and init() round trip: release leaves DMAT
+    // and DMAR set behind the closed gate and UE clear.
+    (void)LoopHi::init(clock, 1'000'000u);
+    loop_mode = 1;
+    LoopHi::release();
+    loop_mode = 0;
+    const uint32_t task_released = stray_moved(25'000u);
+    Rcc::apb1l_clock(bc.mask, false);
+    print(serial, "  bytes a channel on usart3_tx took (of 4): the request live ", live, ", gated ", gated,
+          ", reopened without a reset ", reopened, ", after the reset pulse ", after_reset, " (CR3=", hex(cr3_after),
+          "), behind the task's release() ", task_released, crlf);
+    print(serial, "  reopened without a reset: CR1=", hex(cr1_reopened), " CR3=", hex(cr3_reopened), " ISR=",
+          hex(isr_reopened), "; then UE dropped and raised: ", ue_toggled, " bytes", crlf);
+    bench.verdict("the control: with UE, TE and DMAT set the request moves the channel's four bytes", live == 4u);
+    bench.verdict("a gate closed and reopened over UE, TE and DMAT leaves no request (TXFNF set in ISR), and UE "
+                  "dropped and raised brings it back (ES0565 2.16.2's workaround)",
+                  gated == 0u && reopened == 0u && (isr_reopened & USART_ISR_TXE_TXFNF) != 0u && ue_toggled == 4u);
+    bench.verdict("after the reset init() pulses, a channel on the released USART's request moves nothing",
+                  after_reset == 0u && (cr3_after & (USART_CR3_DMAT | USART_CR3_DMAR)) == 0u);
+    Dma<1>::reset();
+}
+
+// =============================================================================
+// j - under contention
+// =============================================================================
+void tj_contention() {
+    constexpr uint32_t n = 16384;
+    constexpr uint32_t baud = 10'000'000u;
+    Copies::prime();
+    Copies::arm(DmaPriority::low_weight_low);
+    if (!drain_console()) {
+        bench.verdict("the console drained before the window", false);
+        return;
+    }
+    const LoopResult r = run_loop<LoopHi>(baud, n, true);
+    const uint32_t blocks = Copies::blocks();
+    const bool copies_ok = Copies::settle_and_check();
+    print(serial, "  ring at its default level (high), thirteen copies at low_weight_low, 10 Mbaud:", crlf);
+    print_loop(r);
+    print(serial, "  copies: ", blocks, " blocks of 2 Kbytes (", blocks * 2u, " Kbytes) while the loop ran", crlf);
+    bench.verdict("every byte arrives, in order, nothing lost or counted lost, under the load", loop_whole(r, n));
+    bench.verdict("two receive interrupts a lap, the laps the bytes over the ring",
+                  r.laps == n / loop_ring && rx_tally.entries == 2u * r.laps);
+    // The load is real: thirteen channels each start a block whenever the
+    // loop finds them idle; 16384 bytes at 10 Mbaud take 16.4 ms, and one
+    // 2-Kbyte block takes some 2 us alone, so even a hundredth of the bus
+    // gives the thirteen together more than a thousand blocks.
+    bench.verdict("the copies ran throughout (more than 1000 blocks) and every last block is exact",
+                  blocks > 1000u && copies_ok);
+
+    // The knob turned down: the ring at low_weight_low, the copies at high.
+    Copies::arm(DmaPriority::high);
+    Copies::prime();
+    if (!drain_console()) {
+        return;
+    }
+    const LoopResult lo = run_loop<LoopLo>(baud, n, true);
+    const bool lo_copies = Copies::settle_and_check();
+    print(serial, "  ring at low_weight_low, copies at high (the knob turned down; printed, not judged):", crlf);
+    print_loop(lo);
+    // The receiver after a starvation, with no kick (Stm32h5Usart's
+    // rx_request_restart is false): a quiet line, then a burst alone.
+    const LoopResult after = run_loop<LoopHi>(baud, 4096u, false);
+    print(serial, "  the receiver after it, no load:", crlf);
+    print_loop(after);
+    bench.verdict("after a starved ring the next burst arrives whole: no wedge without the kick",
+                  loop_whole(after, 4096u) && lo_copies);
+}
+
+// =============================================================================
+// k - the arbiter's weights
+// =============================================================================
+void tk_weights() {
+    using A = DmaChannel<1, 4>;
+    using B = DmaChannel<1, 5>;
+    Dma<1>::init();
+    constexpr uint32_t half = 4096;   // each channel's block
+    struct Pair {
+        DmaPriority a;
+        DmaPriority b;
+        const char* name;
+    };
+    constexpr Pair pairs[] = {{DmaPriority::low_weight_low, DmaPriority::low_weight_low, "0 vs 0"},
+                              {DmaPriority::low_weight_low, DmaPriority::low_weight_mid, "0 vs 1"},
+                              {DmaPriority::low_weight_low, DmaPriority::low_weight_high, "0 vs 2"},
+                              {DmaPriority::low_weight_low, DmaPriority::high, "0 vs 3"}};
+    uint32_t done_a[4] = {};
+    uint32_t done_b[4] = {};
+    bool b_ahead = true;
+    bool equal_share = true;
+    bool weights = false;
+    for (const uint8_t burst : {uint8_t{4}, uint8_t{1}}) {
+    print(serial, "  bursts of ", burst, burst == 4u ? " words (half the FIFO):" : " word (a quarter of half the FIFO):",
+          crlf);
+    for (uint8_t i = 0; i < 4u; ++i) {
+        (void)A::reset();
+        (void)B::reset();
+        // Both channels read SRAM1 over port 0 and write SRAM1 over port 1,
+        // in four-word bursts: one pair of ports, one slave each way.
+        const DmaBlock base{.source = addr(buf_a),
+                            .destination = addr(buf_b),
+                            .bytes = half,
+                            .source_width = DmaWidth::word,
+                            .destination_width = DmaWidth::word,
+                            .source_burst = burst,
+                            .destination_burst = burst};
+        DmaBlock ba = base;
+        ba.priority = pairs[i].a;
+        DmaBlock bb = base;
+        bb.source = addr(buf_a + half);
+        bb.destination = addr(buf_b + half);
+        bb.priority = pairs[i].b;
+        (void)A::load(ba);
+        (void)B::load(bb);
+        DMA_Channel_TypeDef& ra = A::regs();
+        DMA_Channel_TypeDef& rb = B::regs();
+        const uint32_t ca = ra.CCR | DMA_CCR_EN;
+        const uint32_t cb = rb.CCR | DMA_CCR_EN;
+        uint32_t left_a = 0;
+        uint32_t left_b = 0;
+        {
+            InterruptGuard guard;   // two enables two stores apart, the sample 600 cycles on
+            rb.CCR = cb;
+            ra.CCR = ca;
+            const uint32_t t0 = Ruler::now();
+            while (Ruler::now() - t0 < 600u) {
+            }
+            left_a = ra.CBR1 & DMA_CBR1_BNDT_Msk;
+            left_b = rb.CBR1 & DMA_CBR1_BNDT_Msk;
+        }
+        while ((A::status() & (DmaFlag::complete | DmaFlag::error)) == 0u ||
+               (B::status() & (DmaFlag::complete | DmaFlag::error)) == 0u) {
+        }
+        done_a[i] = half - left_a;
+        done_b[i] = half - left_b;
+        print(serial, "  levels ", pairs[i].name, ": 600 cycles in, A read ", done_a[i], " and B ", done_b[i],
+              " bytes", crlf);
+        A::clear(DmaFlag::all);
+        B::clear(DmaFlag::all);
+    }
+    for (uint8_t i = 0; i < 4u; ++i) {
+        b_ahead = b_ahead && done_b[i] + 16u >= done_a[i];
+    }
+    equal_share = equal_share && done_a[0] * 4u >= done_b[0] * 3u && done_b[0] * 4u >= done_a[0] * 3u;
+    if (burst == 1u) {
+        // Single beats: 16.4.11's weights, B/A = 3 at level 1 and 5 at
+        // level 2 (example 1), and fixed priority at level 3, A then held to
+        // what it read before B's first grant (one 16-byte half FIFO). The
+        // counts are whole words; +-10 % covers a word either side of a
+        // couple of hundred and the FIFO's pipelining at the sample.
+        weights = done_a[1] * 27u <= done_b[1] * 10u && done_b[1] * 10u <= done_a[1] * 33u &&
+                  done_a[2] * 45u <= done_b[2] * 10u && done_b[2] * 10u <= done_a[2] * 55u && done_a[3] <= 16u;
+    }
+    }
+    // 16.4.11's example 1 for two requests always active: equal levels
+    // share equally, level 1 takes three times level 0's share, level 2
+    // five times, level 3 all of it. Judged here is what two copies on one
+    // pair of ports show: each level against 0 takes at least what equal
+    // levels did, and B moves at least as much as A at every pair; the
+    // ratios are printed. A burst is 16 bytes either side of the sample.
+    bench.verdict("at every pair of levels and both bursts B, the higher, moved at least as much as A", b_ahead);
+    bench.verdict("equal levels share: the two within a quarter of each other at both bursts", equal_share);
+    bench.verdict("single beats: B/A within 10 % of 3 at level 1 and of 5 at level 2, A held to one half FIFO at "
+                  "level 3 (16.4.11)",
+                  weights);
+    Dma<1>::reset();
+}
+
+void banner() {
+    print(serial, crlf,
+          "test_stm32h5_dma - the GPDMA: the channels, the copy engine, the USART's engines on its own echo, "
+          "under contention",
+          crlf);
+    bench.menu();
+}
+
+} // namespace
+
+extern "C" void USART1_IRQHandler() {
+    if (console_dma) {
+        const uint32_t t0 = brio::CycleCounter::now();
+        (void)ConsoleDma::isr();
+        console_usart_tally.cycles = console_usart_tally.cycles + (brio::CycleCounter::now() - t0);
+        console_usart_tally.entries = console_usart_tally.entries + 1u;
+    } else {
+        (void)Serial::isr();
+    }
+}
+extern "C" void GPDMA2_Channel7_IRQHandler() {
+    const uint32_t t0 = brio::CycleCounter::now();
+    (void)ConsoleDma::dma_isr();
+    console_tx_tally.cycles = console_tx_tally.cycles + (brio::CycleCounter::now() - t0);
+    console_tx_tally.entries = console_tx_tally.entries + 1u;
+}
+template <typename Fn>
+[[gnu::always_inline]] inline void tallied(Tally& t, Fn&& fn) {
+    const uint32_t t0 = brio::CycleCounter::now();
+    fn();
+    t.cycles = t.cycles + (brio::CycleCounter::now() - t0);
+    t.entries = t.entries + 1u;
+}
+extern "C" void GPDMA1_Channel0_IRQHandler() {
+    tallied(tx_tally, [] { (void)(loop_mode == 2u ? LoopLo::dma_isr() : LoopHi::dma_isr()); });
+}
+extern "C" void GPDMA1_Channel1_IRQHandler() {
+    tallied(rx_tally, [] { (void)(loop_mode == 2u ? LoopLo::dma_isr() : LoopHi::dma_isr()); });
+}
+extern "C" void USART3_IRQHandler() {
+    tallied(usart_tally, [] { (void)(loop_mode == 2u ? LoopLo::isr() : LoopHi::isr()); });
+}
+extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
+
+int main() {
+    const bool clock_ok = SysClock::init();
+    (void)brio::CycleCounter::init();
+    const bool serial_ok = Serial::init(clock, 115200);
+    (void)brio::Ticker::init(clock);
+    brio::enable_interrupts();
+
+    bench.letter('a', "the controllers: gates, reset values, a channel's reset", ta_controllers);
+    bench.letter('b', "a block on every channel of both controllers", tb_blocks);
+    bench.letter('c', "the refusals, and that a refusal writes nothing", tc_refusals);
+    bench.letter('d', "the copy engine at every beat and offset, abandon()", td_copy);
+    bench.letter('e', "the throughput ladder", te_ladder);
+    bench.letter('f', "the receive ring and the transmit engine on USART3's echo", tf_loop);
+    bench.letter('g', "the console through the transmit engine", tg_console);
+    bench.letter('h', "a transfer error and a setting error", th_errors);
+    bench.letter('i', "a released requester", ti_released);
+    bench.letter('j', "the loop under thirteen copies (7b)", tj_contention);
+    bench.letter('k', "the arbiter's weights", tk_weights);
+
+    if (serial_ok) {
+        brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", brio::crlf);
+        banner();
+        bench.prompt();
+    }
+    for (;;) {
+        uint8_t c = 0;
+        if (!Serial::read_byte(c) || c == '\r' || c == '\n') {
+            continue;
+        }
+        brio::print(serial, static_cast<char>(c), brio::crlf);
+        if (c == '?') {
+            banner();
+        } else if (!bench.handle(static_cast<char>(c))) {
+            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        }
+        bench.prompt();
+    }
+}
