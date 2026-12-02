@@ -640,6 +640,15 @@ public:
     static bool busy() { return st_.busy; }
     static uint16_t in_flight() { return st_.busy ? st_.in_flight : 0u; }
 
+    /// The bytes of the block the channel has still to read from memory:
+    /// CxBR1.BNDT (16.8.12), one load. It falls as a beat enters the
+    /// channel's FIFO, ahead of the beat's write into the peripheral (16.8.8's
+    /// note on FIFOL), and it stands at the block's length until the first
+    /// request is served, the block's first memory read being gated by it
+    /// (16.4.11). What an owner asks to learn whether the peripheral ever
+    /// asked for a beat.
+    static uint16_t source_left() { return Channel::remaining_bytes(); }
+
     /**
      * Throw away a block the silicon has stopped and free the channel,
      * counted. The channel is reset (16.4.17: after a transfer error "the
@@ -859,6 +868,12 @@ public:
         lli_ = st_.ring_first;
         st_.laps = 0;
     }
+
+    /// The bytes of the one-shot run the channel has still to read from the
+    /// peripheral: CxBR1.BNDT (16.8.12), one load. It falls as a beat is read
+    /// into the channel's FIFO, ahead of the beat's write into memory, which
+    /// take() counts (CxDAR, 16.8.15).
+    static uint16_t source_left() { return Channel::remaining_bytes(); }
 
     /// True while the channel runs no block at all: a filled one-shot run,
     /// a transfer error, a reset, or no start yet. A ring never ends on

@@ -437,10 +437,11 @@ horizon itself, one entry each.
   at compile time on a board file that ties VREF+ to VDDA, as both bench
   boards do), the SPI (host and client on the six instances of both
   FIFO classes, the client's ready pin suspending the host, judged
-  between the two boards) - each with its suite green
-  (docs/stm32h5/README.md). Next, by the user's order: the I2C (not the
-  G0's: the H5's CR1 adds ADDRACLR, STOPFACLR and FMP), then the USB
-  device. The chapters ruled
+  between the two boards), the I2C (controller and target on the four
+  instances, the target's automatic clears and its wake from Stop, both
+  roles across the pair; not the G0's: this CR1 adds ADDRACLR, STOPFACLR
+  and FMP) - each with its suite green (docs/stm32h5/README.md). Next:
+  the USB device. The chapters ruled
   out and the ones born with a first user are the README's lists.
 - **The RP2040 stratum**: `supported` on two boards, every chapter;
   THE SECOND CORE RUNS A KERNEL OF ITS OWN (design/kernel.md section

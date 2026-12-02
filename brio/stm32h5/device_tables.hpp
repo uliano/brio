@@ -2320,4 +2320,194 @@ constexpr bool spi_has_bonded_rdy(uint8_t n) {
     return false;
 }
 
+
+// ---- I2C (RM0481 ch. 53; table 578; table 142; DS14258 tables 15 and 16) -----------------
+//
+// Four instances of one design (table 578: every feature in every column):
+// I2C1 and I2C2 everywhere, I2C3 from the H523/H533 on, I2C4 on the
+// H562/H563/H573 and the H5Ex/H5Fx (its note 2), each with an event line
+// and an error line. The header says which a part has. The chapter, the
+// kernel clocks and the request numbers are RM0481's, so an I2C is refused
+// by name where that manual was not read, as the SPI is.
+
+/// Whether this stratum knows the I2C of the part: the classes RM0481
+/// covers.
+inline constexpr bool i2c_known = rm0481_class;
+
+constexpr bool i2c_present(uint8_t n) {
+    switch (n) {
+#if defined(I2C1_BASE)
+        case 1: return true;
+#endif
+#if defined(I2C2_BASE)
+        case 2: return true;
+#endif
+#if defined(I2C3_BASE)
+        case 3: return true;
+#endif
+#if defined(I2C4_BASE)
+        case 4: return true;
+#endif
+        default: return false;
+    }
+}
+
+constexpr uintptr_t i2c_base(uint8_t n) {
+    switch (n) {
+#if defined(I2C1_BASE)
+        case 1: return I2C1_BASE;
+#endif
+#if defined(I2C2_BASE)
+        case 2: return I2C2_BASE;
+#endif
+#if defined(I2C3_BASE)
+        case 3: return I2C3_BASE;
+#endif
+#if defined(I2C4_BASE)
+        case 4: return I2C4_BASE;
+#endif
+        default: return 0u;
+    }
+}
+
+/// The instance's event line (I2C_EV of table 593: RXNE, TXIS, STOPF, TC,
+/// TCR, ADDR, NACKF); NonMaskableInt_IRQn for an absent one.
+constexpr IRQn_Type i2c_event_irq(uint8_t n) {
+    switch (n) {
+#if defined(I2C1_BASE)
+        case 1: return I2C1_EV_IRQn;
+#endif
+#if defined(I2C2_BASE)
+        case 2: return I2C2_EV_IRQn;
+#endif
+#if defined(I2C3_BASE)
+        case 3: return I2C3_EV_IRQn;
+#endif
+#if defined(I2C4_BASE)
+        case 4: return I2C4_EV_IRQn;
+#endif
+        default: return NonMaskableInt_IRQn;
+    }
+}
+
+/// The instance's error line (I2C_ERR of table 593: BERR, ARLO, OVR,
+/// PECERR, TIMEOUT, ALERT, all behind ERRIE).
+constexpr IRQn_Type i2c_error_irq(uint8_t n) {
+    switch (n) {
+#if defined(I2C1_BASE)
+        case 1: return I2C1_ER_IRQn;
+#endif
+#if defined(I2C2_BASE)
+        case 2: return I2C2_ER_IRQn;
+#endif
+#if defined(I2C3_BASE)
+        case 3: return I2C3_ER_IRQn;
+#endif
+#if defined(I2C4_BASE)
+        case 4: return I2C4_ER_IRQn;
+#endif
+        default: return NonMaskableInt_IRQn;
+    }
+}
+
+/// The clock gate (11.8.29, 11.8.32): I2C1 and I2C2 on APB1's low
+/// register, I2C3 and I2C4 on APB3.
+constexpr UsartBusClock i2c_bus_clock(uint8_t n) {
+    switch (n) {
+#if defined(RCC_APB1LENR_I2C1EN)
+        case 1: return {UsartBus::apb1l, RCC_APB1LENR_I2C1EN};
+#endif
+#if defined(RCC_APB1LENR_I2C2EN)
+        case 2: return {UsartBus::apb1l, RCC_APB1LENR_I2C2EN};
+#endif
+#if defined(RCC_APB3ENR_I2C3EN)
+        case 3: return {UsartBus::apb3, RCC_APB3ENR_I2C3EN};
+#endif
+#if defined(RCC_APB3ENR_I2C4EN)
+        case 4: return {UsartBus::apb3, RCC_APB3ENR_I2C4EN};
+#endif
+        default: return {};
+    }
+}
+
+/// The kernel-clock selector field (11.8.43, RCC_CCIPR4): two bits at
+/// 16 + 2 x (n - 1), I2C1SEL at 17:16 up to I2C4SEL at 23:22.
+constexpr uint8_t i2c_clock_select_pos(uint8_t n) { return static_cast<uint8_t>(16u + 2u * (n - 1u)); }
+
+/// Table 142: i2c1_rx_dma 12 and i2c1_tx_dma 13, I2C2's 15/16, I2C3's
+/// 18/19 (a reserved number after each pair), I2C4's 124/125; 0xFF where
+/// the manual was not read or the instance is absent.
+constexpr uint8_t gpdma_i2c_rx_request(uint8_t n) {
+    if (!gpdma_known || !i2c_present(n)) {
+        return 0xFFu;
+    }
+    return n <= 3u ? static_cast<uint8_t>(9u + 3u * n) : uint8_t{124};
+}
+constexpr uint8_t gpdma_i2c_tx_request(uint8_t n) {
+    const uint8_t rx = gpdma_i2c_rx_request(n);
+    return rx == 0xFFu ? uint8_t{0xFFu} : static_cast<uint8_t>(rx + 1u);
+}
+
+/// Table 157's direct EXTI line of each instance's wake-up from Stop
+/// (18.4.2: the EXTI only wakes the system, the interrupt is the I2C's
+/// own): I2C1 to I2C3 on 21 to 23, I2C4 on 52.
+constexpr uint8_t i2c_exti_line(uint8_t n) { return n <= 3u ? static_cast<uint8_t>(20u + n) : uint8_t{52}; }
+
+/// The three pads an I2C drives or reads (table 579).
+enum class I2cSignal : uint8_t { scl, sda, smba };
+
+/// Whether this stratum has read the I2C's pad map: DS14258's alternate-
+/// function tables 15 and 16, the STM32H562 and H563. Elsewhere a pad is
+/// checked for its bonding alone and its AF number is the program's word.
+#if defined(STM32H562xx) || defined(STM32H563xx)
+inline constexpr bool i2c_pad_map_read = true;
+#else
+inline constexpr bool i2c_pad_map_read = false;
+#endif
+
+/// One cell of DS14258's tables 15 and 16: instance, signal, pad and AF.
+struct I2cPad {
+    uint8_t i2c;
+    I2cSignal signal;
+    char port;
+    uint8_t pin;
+    uint8_t af;
+};
+
+/// Every I2Cn_SCL, _SDA and _SMBA cell of the two tables, 38 cells. Every
+/// SCL and SDA pad among them is an FT_f pad of the datasheet's pin table
+/// (an "I/O, Fm+ capable" structure: FT_f, FT_fa, FT_fh or FT_fhs), so the
+/// 20 mA drive the Fm+ rate needs (5.3.33) exists on every pad an I2C can
+/// take; ports F to I are not bonded on the two packages read, and
+/// pad_bonded() decides that apart.
+inline constexpr I2cPad i2c_pads[] = {
+    {1, I2cSignal::scl, 'B', 6, 4}, {1, I2cSignal::scl, 'B', 8, 4}, {1, I2cSignal::sda, 'B', 7, 4},
+    {1, I2cSignal::sda, 'B', 9, 4}, {1, I2cSignal::smba, 'B', 5, 4}, {2, I2cSignal::scl, 'B', 10, 4},
+    {2, I2cSignal::scl, 'F', 1, 4}, {2, I2cSignal::scl, 'H', 4, 4}, {2, I2cSignal::sda, 'B', 3, 4},
+    {2, I2cSignal::sda, 'B', 11, 4}, {2, I2cSignal::sda, 'B', 12, 4}, {2, I2cSignal::sda, 'F', 0, 4},
+    {2, I2cSignal::sda, 'H', 5, 4}, {2, I2cSignal::smba, 'B', 13, 4}, {2, I2cSignal::smba, 'F', 2, 4},
+    {2, I2cSignal::smba, 'H', 6, 4}, {3, I2cSignal::scl, 'A', 8, 4}, {3, I2cSignal::scl, 'H', 7, 4},
+    {3, I2cSignal::sda, 'C', 9, 4}, {3, I2cSignal::sda, 'H', 8, 4}, {3, I2cSignal::smba, 'A', 9, 4},
+    {3, I2cSignal::smba, 'H', 9, 4}, {4, I2cSignal::scl, 'B', 6, 6}, {4, I2cSignal::scl, 'B', 8, 6},
+    {4, I2cSignal::scl, 'D', 12, 4}, {4, I2cSignal::scl, 'F', 5, 4}, {4, I2cSignal::scl, 'G', 7, 4},
+    {4, I2cSignal::scl, 'H', 11, 4}, {4, I2cSignal::sda, 'B', 7, 6}, {4, I2cSignal::sda, 'B', 9, 6},
+    {4, I2cSignal::sda, 'D', 13, 4}, {4, I2cSignal::sda, 'F', 15, 4}, {4, I2cSignal::sda, 'G', 6, 4},
+    {4, I2cSignal::sda, 'H', 12, 4}, {4, I2cSignal::smba, 'B', 5, 6}, {4, I2cSignal::smba, 'D', 11, 4},
+    {4, I2cSignal::smba, 'F', 13, 4}, {4, I2cSignal::smba, 'H', 10, 4},
+};
+
+/// The AF number signal `s` of I2Cn has on pad P<port><pin>, 0xFF where the
+/// tables give that pad no such function (or the map was not read).
+constexpr uint8_t i2c_pad_function(uint8_t n, I2cSignal s, char port, uint8_t pin) {
+    if (!i2c_pad_map_read) {
+        return 0xFFu;
+    }
+    for (const I2cPad& p : i2c_pads) {
+        if (p.i2c == n && p.signal == s && p.port == port && p.pin == pin) {
+            return p.af;
+        }
+    }
+    return 0xFFu;
+}
+
 } // namespace brio

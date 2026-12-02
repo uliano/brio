@@ -113,6 +113,8 @@ a channel's end disagrees with the wire:
   finds BTF up and a client holds SCL past the bound on its last byte's end;
 - on the STM32G0, when the STOPF entry finds the receive channel's count
   standing over a byte nobody has;
+- on the STM32H5, when the STOPF entry finds the receive channel still
+  running and, after its bound, the bytes it read or landed short of the read;
 - on the DesignWare peripheral, when the STOP's entry finds the receive channel
   still counting and what it moved with what stands in the FIFO short of the
   read, or its abort's poll running out.
@@ -211,7 +213,7 @@ not bench-verified.
 | stm32g0 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32g0/i2c.hpp`, one TIMINGR word) | a byte counter and AUTOEND, no FIFO; two optional engines |
 | stm32f4 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32f4/i2c.hpp`, the F1's event machine with the rise-time register the CH32V00x's has not) | `start()` waits for the last STOP; two speeds; a bus error never ends a tenure |
 | stm32f4 (2) | `FmpI2cHost<n, pins, TxEngine, RxEngine>` over `FmpI2c<n>` (`stm32f4/fmpi2c.hpp`, the second I2C design of this family: the STM32G0's register file under the name FMPI2C1, on the F410, F412, F413/F423 and F446) | three speeds under `FmpI2cSpeed`; `start()` does not wait for the last STOP |
-| stm32h5 | none yet | one of this stratum's next chapters; not the STM32G0's I2C, this family's I2C_CR1 adding ADDRACLR, STOPFACLR and FMP |
+| stm32h5 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`stm32h5/i2c.hpp`, the STM32G0's register file plus STOPFACLR, ADDRACLR and FMP in I2C_CR1, so a driver of its own) | an event line and an error line an instance; a byte counter and AUTOEND, no FIFO; two optional engines on any GPDMA channels |
 | ch32v00x | `I2cHost<1, pins, TxEngine, RxEngine>` over `I2c<1>` (`ch32v00x/i2c.hpp`, the F1's event machine with no rise-time register) | `start()` waits for the last STOP; two speeds; the channels fixed |
 | ch32vx03 | `I2cHost<n, pins, TxEngine, RxEngine>` over `I2c<n>` (`ch32vx03/i2c.hpp`, the F1's event machine with a rise-time register, two instances on PB1) | `start()` waits for the last STOP; the bus clock refused outside 4..60 MHz; the channels fixed per instance |
 | ch32x035 | `I2cHost<1, pins, TxEngine, RxEngine, Placement>` over `I2c<1>` (`ch32x035/i2c.hpp`, the F1's event machine with no rise-time register, one instance, every bus at HCLK) | `start()` waits for the last STOP; the peripheral asked for at `init()`, some lots having none; no open-drain GPIO |
@@ -352,9 +354,9 @@ its own; the halves the engines leave to the pump are:
 
 - on the CH32V303's DMA1, a half whose run crosses a 64 KB boundary, found
   before the half moves;
-- on the STM32G0 and the STM32F4's FMPI2C1, a write's first byte, which
-  goes into TXDR before the START so that a write of one starts no
-  channel, and a half with no buffer;
+- on the STM32G0, the STM32H5 and the STM32F4's FMPI2C1, a write's first
+  byte, which goes into TXDR before the START so that a write of one starts
+  no channel, and a half with no buffer;
 - on the DesignWare peripheral, the read half's first and last commands, the
   probe, a write of one or two bytes and a write before a read, and on the
   RP2040 every write half, its bus fabric landing a byte beat replicated
@@ -432,7 +434,7 @@ how a program that wants the core free for other work during the half
 asks for the engines anyway.
 
 **Which hosts take the field**: every host with engine parameters - the
-STM32G0's, both designs of the STM32F4, the CH32V00x's, the CH32V203's and
+STM32G0's, the STM32H5's, both designs of the STM32F4, the CH32V00x's, the CH32V203's and
 CH32V303's, the CH32X035's, the DesignWare host of the RP2040 and the
 RP2350, and the SAM C21's - on every instantiation, engines bound or
 not. The AVR's host does not carry it: its `has_dma` is false (the AVR
@@ -444,8 +446,8 @@ request that names it does not compile
 
 ## What a host does on the wire
 
-- On any NACK the host still ends the tenure with a STOP. The STM32G0 and
-  the FMPI2C1 report the failure at the STOP's own edge (STOPF), so there
+- On any NACK the host still ends the tenure with a STOP. The STM32G0, the
+  STM32H5 and the FMPI2C1 report the failure at the STOP's own edge (STOPF), so there
   the bus is released first. The F1 lineage, the AVR and the SAM C21's
   pump report when the STOP is requested, and the DesignWare peripheral at
   TX_ABRT, so there the STOP may still be going out when the requester
@@ -457,7 +459,7 @@ request that names it does not compile
   reported. What goes to the wire differs: the AVR forces its bus state
   to idle, the SAM C21 sends nothing, and the three WCH hosts request a
   STOP. On the DesignWare peripheral the same code is any TX_ABRT reason
-  other than a NACK or a lost arbitration. On the STM32G0 and the STM32F4's
+  other than a NACK or a lost arbitration. On the STM32G0, the STM32H5 and the STM32F4's
   two peripherals a controller's bus error flag proves no fault on the wire
   (an erratum's spurious flag): it is counted in `spurious_bus_errors()`
   and the tenure goes on.
@@ -637,6 +639,22 @@ channel's count tells. A tenure's interrupt and DMA
 enables go in one CR1 store each way (`enables()`), so an engined tenure
 leaves no enable behind. `dma` carries a half at any length, a half with no
 buffer staying on the pump.
+
+**STM32H5 (`stm32h5`).** The STM32G0's surface but for two vectors an
+instance, `isr()` for the event line and `error_isr()` for the error line,
+on which a lost arbitration arrives; `init()` takes the kernel clock (the
+HSI by default, the PCLK or the CSI), `kernel_hz()` and `reference_hz()`
+apart, `fast_plus_drive()` the instance's own FMP bit,
+`spurious_bus_errors()` ES0565 2.14.2's counter and `late_reads()` the reads
+whose receive channel was still running at STOPF. The engine is the
+STM32G0's in shape, each choice taken from RM0481's chapter: the first byte
+before the START under either mechanism (for its cost: no erratum asks it
+here), a read's last byte at STOPF, NACKIE down; under `dma` the receive
+channel is asked one load at STOPF, its block's completion. ADDRACLR and
+STOPFACLR are the client's (`auto_clear()`), the host declining both:
+STOPF is its edge. At 250 MHz the PCLK cannot make Sm against the
+standard's worst rise time, so `init()` fails only when no speed at all is
+reachable ([the STM32H5 I2C page](../stm32h5/i2c.md)).
 
 **The F1 lineage: the STM32F4's classic host and the three WCH hosts.**
 These four share an event machine and its consequences:
