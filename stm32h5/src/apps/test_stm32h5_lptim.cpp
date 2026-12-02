@@ -168,10 +168,11 @@ void tb_handshakes() {
     // (30518). DIER's path is not given by the chapter: its figure is
     // measured and printed, and judged against the driver's own bound on
     // every handshake wait (write_spins, 2,000,000 turns of a poll of at
-    // least 4 cycles: 8 ms).
+    // least 4 cycles: at least 32 ms), here a quarter of it: 2,000,000
+    // cycles, 8 ms.
     bench.verdict("ARROK, CMP1OK and REPOK land within four LSE periods (three kernel clocks and the phase)",
                   arr < 30'600u && cmp < 30'600u && rep < 30'600u);
-    bench.verdict("DIEROK lands well inside the driver's handshake bound (8 ms)", dier < 2'000'000u);
+    bench.verdict("DIEROK lands within 8 ms, a quarter of the driver's handshake bound", dier < 2'000'000u);
     // 48.4.7's note: three kernel clocks between CNTSTRT and the counter's
     // start, and the first count one period later: four to five periods.
     bench.verdict("the counter's first count four to five LSE periods after CNTSTRT",
@@ -188,6 +189,25 @@ void tb_handshakes() {
     print(serial, "  ARRM standing ", standing ? "yes" : "no", ", after its enable bit was written ",
           after_write ? "still set" : "cleared", crlf);
     bench.verdict("ES0565 2.11.3 reproduced: writing ARRMIE cleared the standing ARRM flag", standing && !after_write);
+
+    // COUNTRST and RSTARE kept apart (48.4.14's warning: nothing in the
+    // LPTIM does it). The counter runs 0..3 on the LSE.
+    const bool rstare_on = L1::reset_on_read(true);
+    const bool countrst_refused = !L1::reset_count();
+    const bool rstare_off = L1::reset_on_read(false);
+    const bool countrst_taken = L1::reset_count();
+    // COUNTRST stays set until the reset lands, three kernel clocks
+    // (48.7.11): 92 us on the LSE, far longer than the next store.
+    const bool rstare_refused = !L1::reset_on_read(true);
+    const bool countrst_landed =
+        wait_until<Ruler>([] { return !L1::count_reset_pending(); }, 1'000);
+    const bool rstare_after = L1::reset_on_read(true) && L1::reset_on_read(false);
+    print(serial, "  RSTARE on ", rstare_on ? "yes" : "no", ", COUNTRST refused under it ",
+          countrst_refused ? "yes" : "no", "; COUNTRST taken ", countrst_taken ? "yes" : "no",
+          ", RSTARE refused while it is pending ", rstare_refused ? "yes" : "no", crlf);
+    bench.verdict("COUNTRST refused while RSTARE is set (48.4.14)", rstare_on && countrst_refused && rstare_off);
+    bench.verdict("RSTARE refused while a COUNTRST is pending, taken once it has landed (48.7.11)",
+                  countrst_taken && rstare_refused && countrst_landed && rstare_after);
     L1::release();
 }
 
@@ -364,13 +384,29 @@ void te_pwm() {
     falls = 0;
     spin_nops(3'500'000);     // four periods of 3.05 ms
     Nvic::disable(Line4::irq());
-    Line4::release();
     const uint32_t nr = rises, nf = falls;
     // high: a fall after a rise; period: two rises.
     uint32_t high = 0, period = 0;
     if (nr >= 2u && nf >= 1u) {
         period = rise_at[1] - rise_at[0];
         high = static_cast<int32_t>(fall_at[0] - rise_at[0]) > 0 ? fall_at[0] - rise_at[0] : fall_at[1] - rise_at[0];
+    }
+    // A duty of 0: CCR2 = top - 1, one count high a period (48.7.13 keeps
+    // CCRx below ARR).
+    Pwm::duty(0);
+    const uint16_t ccr_zero = L1::compare(1);
+    const uint16_t duty_zero = Pwm::duty();
+    Nvic::enable(Line4::irq());
+    spin_nops(2'000'000);     // the new duty in force
+    rises = 0;
+    falls = 0;
+    spin_nops(3'500'000);
+    Nvic::disable(Line4::irq());
+    Line4::release();
+    const uint32_t zr = rises, zf = falls;
+    uint32_t high0 = 0;
+    if (zr >= 2u && zf >= 1u) {
+        high0 = static_cast<int32_t>(fall_at[0] - rise_at[0]) > 0 ? fall_at[0] - rise_at[0] : fall_at[1] - rise_at[0];
     }
     L1::release();
     LptimPad<ch2>::release();
@@ -390,6 +426,10 @@ void te_pwm() {
     bench.verdict("25 LSE periods high (CNT 75..99: high while CNT > CCR2, low from the ARR match)",
                   high_periods == 25u);
     bench.verdict("100 LSE periods a period (ARR + 1)", period_periods == 100u);
+    const uint32_t high0_periods = static_cast<uint32_t>(high0 / cycles_per_lse + 0.5);
+    print(serial, "  duty 0: CCR2 ", ccr_zero, ", high ", high0, " cycles, ", zr, " rises and ", zf, " falls", crlf);
+    bench.verdict("duty 0 stores CCR2 = ARR - 1 (98), never ARR (48.7.13), and reads back as 1", ccr_zero == 98u && duty_zero == 1u);
+    bench.verdict("and gives one LSE period high a period", zr >= 2u && zf >= 1u && high0_periods == 1u);
 }
 
 // =============================================================================

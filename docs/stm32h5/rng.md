@@ -8,20 +8,30 @@ members standing for the one generator), with the vendor's
 configurations (`RngConfig`), its kernel clock (`RngClock`) and the
 reason a read came back short (`RngError`).
 
-The smallest use (an excerpt: it assumes the program's clock task
-`SysClock` with its tag `clock`):
+The smallest use (a complete function; `board::Clock` is the board's
+clock type, whose `init()` the program has run - the clock task of
+[clock.md](clock.md) - and `clock` an object of it):
 
 ```cpp
+#include <optional>
+#include "board.hpp"
 #include "stm32h5/rng.hpp"
 
-if (!brio::Rng::init(clock)) {
-    // the HSI48 did not start, or no word came: no randomness here
-}
-uint32_t key[4];
-if (brio::Rng::fill_blocking(key) != 4u) {
-    if (brio::Rng::last_error() == brio::RngError::seed_error) {
-        (void)brio::Rng::recover();   // 36.3.7's sequence, then try again
+constexpr board::Clock clock;
+
+std::optional<uint32_t> random_word() {
+    if (!brio::Rng::init(clock)) {
+        return std::nullopt;          // the HSI48 did not start, or no word came
     }
+    uint32_t w[1];
+    if (brio::Rng::fill_blocking(w) == 1u) {
+        return w[0];
+    }
+    if (brio::Rng::last_error() == brio::RngError::seed_error && brio::Rng::recover() &&
+        brio::Rng::fill_blocking(w) == 1u) {
+        return w[0];                  // 36.3.7's recovery, then one more try
+    }
+    return std::nullopt;
 }
 ```
 
@@ -76,26 +86,32 @@ an RCC reset.
   `fill(span)`, `read()`, `fill_blocking(span)`, `last_error()`,
   `recover()`, `isr()`, `release()`.
 
-Contexts: `init()`, `configure()`, `recover()`, `release()` are setup
-verbs with bounded waits (`default_spins` status reads); `fill()` and
-`read()` never wait; `isr()` is the body the program's RNG_IRQHandler
-calls; the words are taken from one context. Nothing masks interrupts.
+Contexts: `init()`, `configure()`, `recover()`, `release()` and
+`fill_blocking()` are called from setup in `main()` or from an active
+object's handler (an active object is a brio task the kernel serves one
+event at a time); `init()` and `recover()` wait for the first words and
+`fill_blocking()` for each set, at most `default_spins` status reads,
+`configure()` for CONDRST to fall, and `release()` waits for nothing.
+`fill()` and `read()` never wait; `isr()` is the body the program's
+RNG_IRQHandler calls; the words are taken from one context. Nothing
+masks interrupts.
 
 ## How to use it
 
-**Words by interrupt, four an entry** (an excerpt; `pool` and `taken`
-are the program's):
+**Words by interrupt, four an entry** (an excerpt; `pool` is the
+program's array of `pool_words` words and `taken` its count):
 
 ```cpp
 extern "C" void RNG_IRQHandler() {
     const brio::RngEvent e = brio::Rng::isr();     // clears SEIS, CEIS
-    if (e.data_ready) {
+    if (e.data_ready && taken + 4u <= pool_words) {
         taken += brio::Rng::fill(std::span<uint32_t>(pool + taken, 4));
     }
 }
 // setup, after init():
-(void)brio::Rng::configure(brio::RngConfig::nist, true);   // IE on
-brio::Nvic::enable(brio::Rng::irq());
+if (brio::Rng::configure(brio::RngConfig::nist, true)) {   // IE on
+    brio::Nvic::enable(brio::Rng::irq());
+}
 ```
 
 **The fastest words** (not NIST-compliant): `configure(RngConfig::fast)`,
@@ -112,31 +128,38 @@ about 4.9 million words a second at 250 MHz.
 | The auto-reset (ARDIS = 0) | yes | every configuration keeps it; `recover()` works either way |
 | CONFIGLOCK | yes | `lock()`, one-way until `release()` |
 | The interrupt | yes | `isr()`, one enable for the three sources |
-| RNGSEL: HSI48, LSE, LSI | yes | the HSI48 by `init()`; the other two trip the clock check |
+| RNGSEL: HSI48, LSE, LSI | yes | the HSI48 by `init()`; the LSE and the LSI are offered to provoke the clock error (at 250 MHz HCLK / 32 is above either, so with the check on they always trip it) |
 | RNGSEL: PLL1Q | no | the clock task keeps PLL1's Q output off |
-| The low-power bit (CONFIG2 bit 13) | no | no low-power program yet |
+| The low-power bit (CONFIG2 bit 13) | no | born with a program that drops RNGEN between sets |
 | A DMA channel draining RNG_DR | no | the RNG has no DMA request on this family |
 
 ## What it costs
 
-At 250 MHz with the HSI48 (letter b, 12 runs): configurations A, C and
-the reset one, 1332..1333 cycles per four words, 750 000 words a second
-- 36.5's 128 x N RNG cycles with N = 2 (1333), the noise source the
-limit since HCLK is above 1.6 x 48 MHz; configuration B, 205 cycles per
-four, 4.86 million words a second, against 36.5's 203 AHB cycles. The
-conditioning reset to the first words: 9887..9905 cycles (39.6 us),
-against table 359's 6176-cycle sum for these clocks and the chapter's
-own "around 40 us" example. `fill()` of four standing words: 115..126
-cycles, where its five loads cost about 20 (four status loads 15
-cycles, four data loads 15) - the rest, the loop's instructions and the
-call, is more than the release disassembly's dozen instructions a word
-explain, and is listed below. The interrupt: one entry per four words
-(256 for 1024), 148..159 cycles an entry with the four words taken.
+At 250 MHz with the HSI48 (letter b): configurations A, C and the
+reset one, 1331..1333 cycles per four words, 750 000 words a second -
+36.5's 128 x N RNG cycles with N = 2 (1333), the noise source the limit
+since HCLK is above 1.6 x 48 MHz; configuration B, 205.9 cycles per four
+on average (4096 words timed whole), 4.86 million words a second,
+against 36.5's 203 AHB cycles. The conditioning reset to the first
+words: 9865..9916 cycles (39.5 us), against table 359's 9928 for these
+clocks (39.7 us, the chapter's own "around 40 us"): with N = 2 and
+CLKDIV's ratio 1, step 1 is max(1227 RNG cycles, 13 x 203 AHB) = 6391
+AHB cycles and step 2 max(640 RNG + 203 AHB, 128 RNG + 6 x 203 AHB) =
+3537. `fill()` of four standing words: 115 cycles, where its loads
+- one status load and four data loads - cost about 20 (four status
+loads measured 15 cycles, four data loads 15); the rest, the loop's
+instructions and the call, is more than the release disassembly's dozen
+instructions a word explain, and is listed below. The interrupt: one
+entry per four words (256 for 1024), 159 cycles an entry with the
+four words taken.
 
 ## Bench findings
 
-Measured on the STM32H562VGT6 (revision X), `test_stm32h5_rng`, `z` 12
-runs of 12 (29 verdicts).
+Measured on both boards - the STM32H562VGT6 and the STM32H562RGT6,
+revision X - by the suite `test_stm32h5_rng` (a menu of single-letter
+tests over the console, `z` running every letter): 10 runs on each,
+every run `ALL: 29 pass, 0 fail`; the cycle figures are the spread over
+both.
 
 - **`init()` leaves the device header's NIST configuration**: CR =
   0x00F00E04 (RNG_CR_NIST_VALUE with RNGEN), NSCR 0x0003AF66, HTCR
@@ -147,16 +170,16 @@ runs of 12 (29 verdicts).
   360's note 4 calls product-independent.
 - **The clock check runs only while a set is made.** With the noise
   source moved to the LSI and both sets standing, CECS stays clear; once
-  the standing words are taken, CECS and CEIS rise within 270 cycles,
+  the standing words are taken, CECS and CEIS rise within 289 cycles,
   `fill()` refuses with `clock_error`, and back on the HSI48 CECS falls
   by itself.
 - **A seed error can be provoked**: the configuration loaded with every
   noise oscillator disabled (RNG_NSCR = 0) raises SECS and SEIS within
-  1184 cycles, DR reads 0, `fill()` refuses with `seed_error`, and
+  1185..1193 cycles, DR reads 0, `fill()` refuses with `seed_error`, and
   `recover()` alone fails while the noise stays off; the NIST
   configuration reloaded, `recover()` brings the words back.
 - **FIPS 140-2's four tests on 20000 bits** (monobit, poker, runs, long
-  run) pass on every run (ones 9894..10148), and 1024 words hold no
+  run) pass on every run (ones 9881..10151 of 20000), and 1024 words hold no
   duplicate and no zero - a smoke, not a proof.
 - **CONFIGLOCK** refuses `configure()` and keeps CR; `release()` and
   `init()` clear it.
@@ -170,15 +193,15 @@ Driver gaps, each with its reason:
 - **PLL1Q as the RNG clock**: the clock task keeps the Q output off;
   born with a clock task that enables it.
 - **The low-power use** (RNGEN dropped between sets, CONFIG2 bit 13):
-  born with the first low-power program.
-- **`fill()`'s unexplained cycles**: about 115 cycles for four words
-  where the loads cost about 20; the suite guards the figure, the cause
-  is not established.
+  born with the first program that needs it.
+- **`fill()`'s unexplained cycles**: 115 cycles for four words
+  where its five loads cost about 20; the suite guards the figure, the
+  cause is not established.
 
 Implemented, not bench-verified, each with what would measure it:
 
 - **The tamper path** (a hardware fault stopping the generator): not
   provokable from software.
-- **The STM32H562RGT6**: the same suite on the 64-pin board.
-- **The H523/533 and H563/573**: compiled from their headers; their
-  NIST values differ (the H523/533's equal configuration C).
+- **The H523/533 and H563/573**: compiled from their headers; the
+  H563/573 carry the H562's NIST values, and the H523/533's equal
+  configuration C (CR 0x00F00D00, HTCR 0xAAC7, no NSCR).

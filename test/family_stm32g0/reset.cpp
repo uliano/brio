@@ -37,6 +37,7 @@ static_assert(wwdg_timeout_us(64'000'000UL, WwdgPrescaler::div8, 0x7F) == 32'768
 static_assert(wwdg_timeout_us(64'000'000UL, WwdgPrescaler::div1, 0x7F) == 4'096);
 // One step from the warning to the reset, at the family's ceiling.
 static_assert(wwdg_timeout_us(64'000'000UL, WwdgPrescaler::div128, 0x40) == 8'192);
+static_assert(wwdg_timeout_us(1'500'000UL, WwdgPrescaler::div1, 0x7F) == 0);   // not whole megahertz: refused
 
 static_assert(wwdg_config_valid(WwdgConfig{}));
 static_assert(!wwdg_config_valid(WwdgConfig{.window = 0x3F}));

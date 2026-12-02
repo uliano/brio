@@ -8,8 +8,9 @@
  *
  *     if (!brio::Rng::init(clock)) { ... }         // the generator did not come up
  *     uint32_t key[4];
- *     if (brio::Rng::fill(key) != 4u) {            // a short count: see last_error()
- *         (void)brio::Rng::recover();
+ *     if (brio::Rng::fill_blocking(key) != 4u &&   // a short count: see last_error()
+ *         brio::Rng::last_error() == brio::RngError::seed_error) {
+ *         (void)brio::Rng::recover();              // then fill again; false: no words
  *     }
  *
  * Chapter 36 is the generator of the H523/533, H562/563 and H573 (its
@@ -20,11 +21,12 @@
  * `Rng` refuses to compile, by name (the reserve's rng_chapter,
  * stm32h5/device_tables.hpp).
  *
- * Who calls what. init(), configure(), recover() and release() are setup
- * verbs, for main or an active object's handler (an active object is a
- * brio task the kernel serves one event at a time), after the clock task:
- * init() and recover() wait for the first words, at most `spins` status
- * reads, and answer false when they never came. read() and fill() do not
+ * Who calls what. init(), configure(), recover(), release() and
+ * fill_blocking() are called from setup in main() or from an active
+ * object's handler (an active object is a brio task the kernel serves one
+ * event at a time), after the clock task: init() and recover() wait for
+ * the first words, fill_blocking() for each set, at most `spins` status
+ * reads, and answer false (or a short count) when they never came. read() and fill() do not
  * wait: they take what the output buffer holds and say how much. isr() is
  * the interrupt body the program's handler for RNG_IRQn calls. The words
  * are taken from one context. Nothing here masks interrupts.
@@ -147,8 +149,8 @@ constexpr RngRegisters rng_registers(RngConfig c) {
         case RngConfig::fast:
             // NISTC = 1, CONFIG1 = 0x18, CONFIG2 = 0, CONFIG3 = 0 (table 360, B).
             // Table 360 prints HTCR 0x0000 for B; with HTCR = 0 the H562
-            // raises a seed error in the first microsecond under EVERY
-            // configuration (measured, docs/stm32h5/rng.md), so B takes
+            // raises a seed error at once under configuration B (measured,
+            // the suite's letter h, docs/stm32h5/rng.md), so B takes
             // 0xAAC7, the value note 4 says "can be fixed in the RNG driver
             // (it does not depend upon the STM32 product)".
             return {(0x18UL << 20) | (1UL << 12), 0x0003FFFFu, 0x0000AAC7u};

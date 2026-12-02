@@ -67,8 +67,8 @@
  * 5. One vector per GPIO line. EXTI0_IRQn .. EXTI15_IRQn are sixteen
  *    separate NVIC lines on every part of the family, so a handler serves
  *    exactly one line and dispatches on nothing; `Exti::isr(lines)` keeps
- *    the mask argument the shared-vector families need, and
- *    `exti_vector_lines()` answers the one bit each vector owns.
+ *    a mask argument, as a family whose lines share a vector needs it,
+ *    and `exti_vector_lines()` answers the one bit each vector owns.
  *
  * 6. The block has no clock gate and no reset in RCC: it runs on the AHB
  *    clock (table 155, hclk), and its edge detection is asynchronous,
@@ -100,9 +100,10 @@
  * the interrupt that reaches the CPU is the peripheral's own; the EXTI
  * only wakes the system. IMR is the one register of this file that
  * touches one, which is why every mask verb is a read-modify-write of one
- * bit: EXTI_IMR1 comes out of reset at 0xFFFE0000 and EXTI_IMR2 at
- * 0x07DBBFFF on this class (18.7.27, 18.7.29), every direct line already
- * unmasked, and a verb that wrote the whole register would turn off a
+ * bit: EXTI_IMR1 comes out of reset at 0xFFFE0000 (18.7.27) and EXTI_IMR2
+ * at 18.7.29's 0x07DBBFFF for the H56x/H573 less the lines the part has
+ * not got (the STM32H562 reads 0x03DBBFFF, docs/stm32h5/exti.md), every
+ * direct line already unmasked, and a verb that wrote the whole register would turn off a
  * wake-up somebody else relies on. One of those reset-unmasked lines is
  * the subject of ES0565 2.2.32 (LPTIM2_CH1 on line 49 can hold a wake
  * request that blocks low-power entry); stm32h5/lptim.hpp acts on it.

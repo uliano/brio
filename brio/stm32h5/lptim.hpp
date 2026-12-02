@@ -31,7 +31,7 @@
  *     using Beat = brio::LptimPeriodicTick<brio::Lptim<1>>;
  *     brio::Lptim<1>::init();
  *     brio::Lptim<1>::kernel_clock(brio::LptimClock::lse);   // the LSE already running
- *     Beat::setup(brio::LptimPrescaler::div32, 1023);        // 1 Hz: 32768 / 32 / 1024
+ *     if (!Beat::setup(brio::LptimPrescaler::div32, 1023)) { ... }   // 1 Hz: 32768 / 32 / 1024
  *     brio::Nvic::enable(brio::Lptim<1>::irq());
  *
  *     extern "C" void LPTIM1_IRQHandler() { (void)brio::Lptim<1>::isr(); }
@@ -95,7 +95,8 @@
  *
  * 6. Six instances, one LPTIM_TypeDef, and a table. Table 527 gives every
  *    instance two channels, capture and the encoder - but LPTIM4, which
- *    has one compare and one output and nothing else; LPTIM3..6 exist on
+ *    has no capture, no encoder and no second channel: one compare and
+ *    one output (it keeps its inputs and triggers); LPTIM3..6 exist on
  *    the H56x/H57x only. The header declares every register for every
  *    instance, so what an instance is comes from the reserve
  *    (stm32h5/device_tables.hpp, the RM0481 classes only), every verb
@@ -120,16 +121,18 @@
  * the system out of low power; channel() masks line 49 whenever it
  * enables LPTIM2's channel-1 output, the sheet's workaround.
  *
- * Errata, ES0565 Rev 9, revision X: 2.11.1 (fact 1), 2.11.2 (start_single
- * and lptim_one_shot_safe()), 2.11.3 (fact 4), 2.11.5 (fact 7) and 2.2.32
+ * Errata, ES0565 Rev 9, revision X: 2.11.1 (fact 1), 2.11.2 (a check the
+ * caller makes with lptim_one_shot_safe() before start_single(), which
+ * does not call it: the verb knows neither clock's rate), 2.11.3 (fact
+ * 4), 2.11.5 (fact 7) and 2.2.32
  * (the wake path) apply and are acted on; 2.11.4 (overcapture stops when
  * CCxOF is cleared at a capture) is marked for revision A only and does
  * not apply to these chips.
  *
  * The pad map is the data sheet's (DS14258 tables 15, 16) and nothing
  * checks it: LptimPad<sel> is the caller's claim, the bench the check.
- * The DMA requests (the update and the two captures) wait for this
- * stratum's GPDMA chapter.
+ * The DMA requests (the update and the two captures) are born with the
+ * GPDMA chapter, which this stratum has not got.
  */
 
 #pragma once
@@ -252,6 +255,18 @@ constexpr bool lptim_one_shot_safe(uint16_t arr, uint16_t cmp, uint8_t rep, uint
     if ((rep & 1u) == 0u || apb_hz >= kernel_hz) return true;
     const uint32_t floor = kernel_hz / (2u * apb_hz);
     return arr >= floor && cmp >= floor;
+}
+
+/// LptimPwm's compare for a duty of `duty` counts out of a period of
+/// `top` + 1 (48.4.19: the output high while CNT > CCRx, low from the ARR
+/// match), so CCRx = top - duty. 48.4.10 and 48.7.13 want ARR strictly
+/// above CCRx, which a duty of 0 (CCRx = top) would break: a duty of 0 is
+/// served as the smallest the rule allows, CCRx = top - 1, one count high
+/// a period.
+constexpr uint16_t lptim_pwm_compare(uint16_t top, uint16_t duty) {
+    if (duty >= top) return 0u;
+    if (duty == 0u) return static_cast<uint16_t>(top - 1u);
+    return static_cast<uint16_t>(top - duty);
 }
 
 #if defined(LPTIM1_BASE)
@@ -582,19 +597,27 @@ public:
     static uint16_t count_raw() { return static_cast<uint16_t>(regs().CNT); }
 
     /// COUNTRST: a synchronous reset three kernel clocks later (48.7.11),
-    /// refused while the previous one is still pending (its caution).
+    /// refused while the previous one is still pending (its caution) and
+    /// while RSTARE is set (48.4.14: "no mechanism inside the LPTIM"
+    /// keeps the two apart, so this verb does).
     static bool reset_count() {
-        if (!enabled() || (regs().CR & LPTIM_CR_COUNTRST) != 0u) return false;
-        regs().CR = regs().CR | LPTIM_CR_COUNTRST;
+        const uint32_t cr = regs().CR;
+        if (!enabled() || (cr & (LPTIM_CR_COUNTRST | LPTIM_CR_RSTARE)) != 0u) return false;
+        regs().CR = cr | LPTIM_CR_COUNTRST;
         return true;
     }
-    /// RSTARE: every CNT read resets the counter (48.4.14 - exclusive of
-    /// COUNTRST, the program's to keep apart).
+    /// RSTARE: every CNT read resets the counter (48.4.14). Setting it is
+    /// refused while a COUNTRST is pending (the same warning); clearing it
+    /// is always taken.
     static bool reset_on_read(bool on) {
-        if (!enabled()) return false;
-        regs().CR = on ? (regs().CR | LPTIM_CR_RSTARE) : (regs().CR & ~LPTIM_CR_RSTARE);
+        const uint32_t cr = regs().CR;
+        if (!enabled() || (on && (cr & LPTIM_CR_COUNTRST) != 0u)) return false;
+        regs().CR = on ? (cr | LPTIM_CR_RSTARE) : (cr & ~LPTIM_CR_RSTARE);
         return true;
     }
+    static bool reset_on_read() { return (regs().CR & LPTIM_CR_RSTARE) != 0u; }
+    /// COUNTRST still set: the reset has not landed yet.
+    static bool count_reset_pending() { return (regs().CR & LPTIM_CR_COUNTRST) != 0u; }
 
     // ---- flags and the interrupt body ---------------------------------------------
 
@@ -619,7 +642,11 @@ public:
     static bool wake_line(bool on) { return Exti::interrupt(exti_line, on); }
     static bool wake_line() { return Exti::interrupt(exti_line); }
 
-    static constexpr uint32_t write_spins = 2'000'000;   // ~8 ms at 250 MHz: three LSI periods with room
+    /// The handshake waits' bound: 2,000,000 polls, each a peripheral load,
+    /// a test, the count and a branch - at least four cycles, so at least
+    /// 32 ms at 250 MHz. The slowest handshake measured, DIEROK on the LSE,
+    /// is seven and a half kernel clocks (0.23 ms; docs/stm32h5/lptim.md).
+    static constexpr uint32_t write_spins = 2'000'000;
     static constexpr uint32_t read_spins = 64;
 
 private:
@@ -654,11 +681,14 @@ bool lptim_bring_up(const LptimConfig& c, uint32_t irq_mask, uint16_t arr,
 }
 
 /**
- * LptimPwm<L, ch, top>: a PwmChannel on channel `ch` (LPTIM4: its one
- * output). The output is high while CNT > CCRx and falls at the ARR match
- * (48.4.19), so a duty of v counts out of `top` is CCRx = top - v; ARR =
- * top. A duty change waits for the previous write's CMPxOK (fact 3), at
- * most three kernel clocks.
+ * LptimPwm<L, ch, top>: a PwmChannel on channel `ch`, counted from 0 (0 is
+ * CH1, 1 is CH2; LPTIM4: its one output, 0). The output is high while CNT
+ * > CCRx and falls at the ARR match (48.4.19), so a duty of v counts in a
+ * period of top + 1 is CCRx = top - v; ARR = top. CCRx must stay strictly
+ * below ARR (48.4.10, 48.7.13): a duty of 0 gives one count high a period
+ * (lptim_pwm_compare()), and the full period is out of reach too, `max`
+ * giving top counts of top + 1. A duty change waits for the previous
+ * write's CMPxOK (fact 3), at most three kernel clocks.
  */
 template <class L, uint8_t ch = 0, uint16_t top = 0xFFFF>
 struct LptimPwm {
@@ -679,7 +709,7 @@ struct LptimPwm {
                                0u, top, c1, c2)) {
             return false;
         }
-        if (!L::set_compare(ch, top) || !L::wait_cmp_ok(ch)) {   // duty 0
+        if (!L::set_compare(ch, lptim_pwm_compare(top, 0u)) || !L::wait_cmp_ok(ch)) {   // duty 0
             return false;
         }
         L::clear_flags(LptimFlag::cmp1ok | LptimFlag::cmp2ok);
@@ -688,7 +718,7 @@ struct LptimPwm {
     static void duty(uint16_t v) {
         (void)L::wait_cmp_ok(ch);
         L::clear_flags(ch == 0 ? LptimFlag::cmp1ok : LptimFlag::cmp2ok);
-        (void)L::set_compare(ch, v >= max ? uint16_t{0} : static_cast<uint16_t>(max - v));
+        (void)L::set_compare(ch, lptim_pwm_compare(top, v));
     }
     static uint16_t duty() {
         const uint16_t c = L::compare(ch);

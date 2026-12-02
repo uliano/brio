@@ -29,16 +29,22 @@
  *   host     SimStWwdg in brio/host/sim_st_wwdg.hpp: one block made of
  *            RAM, for the host suite test_st_wwdg
  *
- * The smallest use, a watchdog with a window, as either family spells it:
+ * The smallest use, a watchdog with a window, as either family spells it
+ * (docs/st_wwdg/README.md derives the timing: at /128 the refresh is
+ * legal from 67 to 134 ms after the last one at the STM32H5's 250 MHz,
+ * from 262 to 524 ms at the STM32G0's 64 MHz):
  *
  *     brio::Wwdg::bus_clock(true);
- *     (void)brio::Wwdg::configure(brio::WwdgConfig{
- *         .prescaler = brio::WwdgPrescaler::div8, .window = 0x5F});
+ *     (void)brio::Wwdg::configure<brio::WwdgConfig{     // checked at compile time
+ *         .prescaler = brio::WwdgPrescaler::div128, .window = 0x5F}>();
  *     brio::Wwdg::start(0x7F);
- *     for (;;) { ...; brio::Wwdg::refresh(); }   // only while the counter <= 0x5F
+ *     for (;;) {
+ *         ...;                                           // a turn under 67 ms
+ *         if (brio::Wwdg::counter() <= 0x5F) brio::Wwdg::refresh();
+ *     }
  *
- * Which context calls what. bus_clock() and configure() are setup's, in
- * main(): read-modify-writes of registers the clock task shares, or
+ * Which context calls what. bus_clock() and configure() are called from
+ * setup, in main(): read-modify-writes of registers the clock task shares, or
  * single stores that a second writer could reorder. start(), refresh()
  * and force_reset() are single stores and may be made from any context -
  * an active object's handler (an active object is a brio task the kernel
@@ -68,10 +74,12 @@
  *    step from 0x40 to 0x3F.
  *
  * 2. It has a bus clock enable that is clear at reset on both families
- *    (the G0's RCC_APBENR1.WWDGEN, the H5's RCC_APB1LENR.WWDGEN), and a
- *    peripheral with no clock does not answer register reads. The
- *    hardware option WWDG_SW = 0 sets the same gate in hardware, which is
- *    how a hardware watchdog runs before any software has said anything.
+ *    (the G0's RCC_APBENR1.WWDGEN, the H5's RCC_APB1LENR.WWDGEN), and
+ *    through the closed gate the registers do not answer with their
+ *    contents: the STM32G0B1RE reads 0, the STM32H562 the reset value
+ *    0x7F (measured, docs/stm32h5/reset.md). The hardware option
+ *    WWDG_SW = 0, which runs the watchdog from reset, is an option byte
+ *    neither family's driver writes (docs/st_wwdg/README.md).
  *
  * 3. WDGA is one-way in software. It is "set by software and only
  *    cleared by hardware after a reset" (29.5.1 / 50.6.1), and so is the
@@ -142,7 +150,7 @@ constexpr uint32_t wwdg_step_cycles(WwdgPrescaler p) {
  */
 constexpr uint32_t wwdg_timeout_us(uint32_t pclk_hz, WwdgPrescaler p, uint8_t t) {
     const uint32_t mhz = pclk_hz / 1'000'000UL;
-    if (mhz == 0u || t <= 0x3Fu) {
+    if (mhz == 0u || pclk_hz % 1'000'000UL != 0u || t <= 0x3Fu) {
         return 0;
     }
     return wwdg_step_cycles(p) * (static_cast<uint32_t>(t) - 0x3FUL) / mhz;

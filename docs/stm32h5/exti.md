@@ -31,9 +31,18 @@ extern "C" void EXTI13_IRQHandler() {
 }
 ```
 
-The verbs answer `false` for a refusal (a direct line has no trigger, a
+The verbs - the driver's functions, each named for what it does -
+answer `false` for a refusal (a direct line has no trigger, a
 port the part has not got has no EXTICR code); the casts above discard
-answers that cannot be false for this pad.
+answers that cannot be false for this pad. `ExtInt`'s `configure()` is
+`Exti::sense()` and its `arm()` is `Exti::interrupt()`, each for the
+pad's own line.
+
+PC13 is the pad ES0565 2.2.1 names on the LQFP packages: toggling it
+may disturb the LSE crystal on the neighbouring pads. A key read now and
+then is not a toggling output, but a program that runs the RTC or the
+LPTIM timebase on the LSE keeps PC13's edges rare (the board file,
+`boards/h562rg/board.hpp`, says the same).
 
 **The prerequisite that decides correctness: a line is one pin number
 shared by every port.** PA3, PB3 .. PI3 all reach line 3, and the last
@@ -41,8 +50,8 @@ write to EXTICR decides which; nothing warns. A program that arms two
 pads with the same pin number states
 `static_assert(brio::exti_lines_distinct<A, B>())` and gets a compile
 error instead of a quiet pad. And an edge sets a pending bit only while
-the line's interrupt is unmasked (fact 4 below): a line cannot be polled
-without being armed.
+the line's interrupt is unmasked (18.4.1, measured below): a line cannot
+be polled without being armed.
 
 ## Documents of record
 
@@ -62,19 +71,22 @@ without being armed.
 
 Sixteen GPIO lines, lines 0..15, each a CONFIGURABLE input (rising and
 falling trigger bits, a software trigger, two pending registers, an
-interrupt mask and an event mask), and on the STM32H562 41 more lines of
-peripherals (table 157): the PVD on 16 (configurable), the RTC and TAMP
-on 17..20, the serial blocks' and I2C's wake-ups, the LPTIMs on 38, 39
-and 54..57, the USB and UCPD, the DTS on 50 and the UVM on 53
-(configurable). Every line above 15 but 16, 46, 50 and 53 is DIRECT: the
-peripheral keeps the flag and raises its own interrupt, and the EXTI only
-wakes the system.
+interrupt mask and an event mask), and on the STM32H562 42 more lines of
+peripherals, 16..57 (table 157): the PVD on 16, the RTC and TAMP on
+17..20, the serial blocks', SPIs' and I2Cs' wake-ups, the LPTIMs on 38,
+39 and 54..57, the Ethernet wake-up on 46, the USB and UCPD, LPTIM2's
+channel 1 on 49, the DTS on 50 and the UVM on 53. On the STM32H562 the
+configurable ones among them are 16, 46, 50 and 53; every other is
+DIRECT: the peripheral keeps the flag and raises its own interrupt, and
+the EXTI only wakes the system. (Line 49 is configurable on the
+H543/H553 alone, table 157's footnote 4, as are 58 and 59.)
 
 The inventory, each feature used or declined:
 
 - **The port multiplexer** (EXTICR, codes 0x00 port A to 0x08 port I):
   used - `Exti::select()`, `ExtInt::select()`; a port the header does not
-  declare is refused at compile time.
+  declare is refused at compile time by `ExtInt` and at run time (false,
+  nothing written) by `Exti::select(line, port)`.
 - **Rising, falling, both** (RTSR, FTSR): used - `ExtiSense`. No level
   sense exists (18.7.1's note).
 - **Two pending registers** (RPR, FPR, write-one-to-clear): used - the ISR
@@ -83,29 +95,36 @@ The inventory, each feature used or declined:
 - **The software trigger** (SWIER): used - `trigger()`, a rising edge that
   pends only an unmasked line.
 - **One vector per GPIO line** (EXTI0_IRQn .. EXTI15_IRQn on every part of
-  the family): used - a handler serves exactly one line;
-  `exti_vector_lines()` keeps the shared-vector families' mask argument
-  meaningful.
-- **The CPU event** (EMR, the EVG to the core's event input): used -
-  `event()`; a `WFE` ends on it with no interrupt and no pending bit.
-  Configurable lines only: EXTI_EMR2 implements only EM46, 49, 50, 53, 58
-  and 59 (18.7.30) - the STM32H562 header's `EXTI_EMR2_EM_Msk`
-  (0x03FFFFFF) says otherwise, and the register description is followed.
+  the family): used - a handler serves exactly one line. `isr(lines)`
+  still takes a mask, as it must on a family whose lines share a vector
+  (the STM32G0's EXTI0_1, for one), and `exti_vector_lines()` gives the
+  one bit each vector owns here.
+- **The CPU event** (EMR, the EVG to the core's event input): EMR is
+  written - `event()`; a `WFE` ends on it with no interrupt and no
+  pending bit (measured below). The `WFE` itself is the program's (the
+  excerpt below) or `stm32h5/pwr.hpp`'s, whose `Pwr::enter()` takes one.
+  Configurable lines only: EXTI_EMR2 implements EM46, 49, 50, 53, 58 and
+  59 across the classes (18.7.30), 49, 58 and 59 being configurable on
+  the H543/H553 alone - the STM32H562 header's `EXTI_EMR2_EM_Msk`
+  (0x03FFFFFF) says otherwise, and the register description is followed:
+  `event()` refuses a line that is not configurable on the part.
 - **Wake from Stop**: used - a GPIO line in interrupt mode with its NVIC
   line enabled ends a Stop at every regulator scale (measured on line 4,
   a pad's edge made by LPTIM1's PWM: [pwr.md](pwr.md)); the Stop is
   `stm32h5/pwr.hpp`'s.
 - **The third register group** (RTSR3 .. EMR3, lines 64..66 of the
   H543/H553 and H5Ex/H5Fx): used where the header declares it, through
-  the reserve's pointer, null elsewhere.
+  the reserve's pointer (the reserve being the family's table of what
+each part has, `stm32h5/device_tables.hpp`), null elsewhere.
 - **The mux outputs to other peripherals** (exti[15:0], 18.4.3: available
   whatever IMR and EMR say): a fact for the peripherals that take them;
   no verb.
 - **Security and privilege** (SECCFGR, PRIVCFGR, LOCKR): declined -
   TrustZone is off on these parts and out of this stratum.
 
-Facts that shape the driver: the block has no clock gate and no reset in
-RCC (it runs on hclk, table 155); EXTI_IMR1 comes out of reset at
+Facts that shape the driver (the header's opening comment states them
+with their sections): the block has no clock gate and no reset in RCC
+(it runs on hclk, table 155); EXTI_IMR1 comes out of reset at
 0xFFFE0000 and EXTI_IMR2 with every direct line unmasked, so every mask
 verb writes one bit and never a whole register; an edge that arrives
 while RTSR or FTSR is being written sets no pending bit (18.7.1's note),
@@ -122,34 +141,46 @@ arming.
   `interrupt()` (IMR), `event()` (EMR), `select()` / `selected()`,
   `isr(lines)`, `release()`, and the reserve's `implemented()`,
   `configurable()`, `irq()`, `vector_lines()`.
-- `ExtInt<Pin>` - the same verbs for one pad's line, plus `claim(pull)`
-  (input with a pull, then the multiplexer) and `release()` (line and pad
-  back to reset).
+- `ExtInt<Pin>` - one pad's line: `select()` (the multiplexer alone),
+  `configure(sense)` (= `sense()`), `arm(on)` (= `interrupt()`),
+  `event(on)`, `trigger()`, `clear()`, the pending reads, `irq()` and
+  `mask`; plus `claim(pull)` (input with a pull, then the multiplexer)
+  and `release()` (the line's sense and masks cleared, the pad back to
+  analog - the reset state of every pad but the debug ones).
 - `exti_lines_distinct<Ints...>()`, the compile-time check of a program's
   set of lines.
 
 Contexts: the configuring verbs are read-modify-writes of registers with
-no set/clear twins, setup's or an active object's; the pending clears and
-the trigger are single stores, any context; `isr()` is the handler's.
-Nothing waits and nothing masks interrupts.
+no set/clear twins, called from setup in `main()` or from an active
+object's handler (an active object being a brio task the kernel serves
+one event at a time), never from an interrupt handler that may
+interrupt another configuring call; the pending clears and the trigger
+are single stores, legal from any context; `isr()` is the interrupt
+handler's. Nothing waits and nothing masks interrupts.
 
 ## How to use it
 
 A pad a peripheral already owns, watched without touching its mode -
 here TIM2's output on PA0 timestamped on both edges (an excerpt; the
-timer is set up elsewhere):
+timer is set up elsewhere, `stm32h5/dwt.hpp` is included and
+`brio::CycleCounter::init()` has run):
 
 ```cpp
 using Wave = brio::ExtInt<brio::Pin<'A', 0>>;
-(void)Wave::select();                           // EXTICR only: PA0 stays in AF1
-(void)Wave::configure(brio::ExtiSense::both);
-(void)Wave::arm(true);
-brio::Nvic::enable(Wave::irq());
+volatile uint32_t last_rise = 0, last_fall = 0;
+
+void wave_setup() {
+    (void)Wave::select();                       // EXTICR only: PA0 stays in AF1
+    (void)Wave::configure(brio::ExtiSense::both);
+    (void)Wave::arm(true);
+    brio::Nvic::enable(Wave::irq());
+}
 
 extern "C" void EXTI0_IRQHandler() {
     const uint32_t t = brio::CycleCounter::now();
     const brio::ExtiPending p = brio::Exti::isr(Wave::mask);
-    // p.rising / p.falling: which edge, stamped t
+    if (p.rising != 0u) last_rise = t;          // which edge, stamped t
+    if (p.falling != 0u) last_fall = t;
 }
 ```
 
@@ -161,7 +192,7 @@ that only the event can end the wait):
 (void)Wave::arm(false);
 (void)Wave::event(true);                        // EXTI_EMR
 {
-    brio::InterruptGuard guard;
+    brio::InterruptGuard guard;                 // stm32h5/nvic.hpp: PRIMASK set for the scope
     __SEV();
     __WFE();                                    // consume the event latch
     // ... start whatever will move the pad ...
@@ -171,10 +202,11 @@ that only the event can end the wait):
 
 ## Bench findings
 
-On the STM32H562RGT6, release build at 250 MHz from flash with the
-instruction cache on, `test_stm32h5_exti` letters a b c d e f l w, 12
-runs with the final image and 18 before it (the latency letter then
-without its warm-up), every run `ALL: 32 pass, 0 fail`.
+On both boards, release build at 250 MHz from flash with the
+instruction cache on, the suite `test_stm32h5_exti` (a menu of
+single-letter tests over the console) with letters a b c d e f l w:
+14 runs on the STM32H562RGT6 and 3 on the STM32H562VGT6, every run
+`ALL: 32 pass, 0 fail`.
 
 - Reset values: IMR1 0xFFFE0000 and EMR1 0, as 18.7.27/28 print; IMR2
   read **0x03DBBFFF**, where 18.7.29 prints 0x07DBBFFF for the H56x/H573 -
@@ -192,17 +224,20 @@ without its warm-up), every run `ALL: 32 pass, 0 fail`.
   pad; lines 4 and 5 each enter only their own vector.
 - **The latency, from the cycle before the store that raises PA4 to the
   third instruction of EXTI4's handler (two literal loads precede the
-  stamp): 27 cycles, 108 ns, on every one of 20 edges in each of 30
-  runs**, with the main loop interrupted in a run of NOPs. The figure contains the core's exception entry
+  stamp): 27 cycles, 108 ns, on every one of 20 edges in each of those
+  runs, on both boards** (the printed samples; the verdict bounds the latency at 40
+  cycles and its spread at 4), with the main loop interrupted in a run
+  of NOPs and the handler entered once before the timed edges. The
+  figure contains the core's exception entry
   (PM0264 2.4.7.1: an eight-word frame stacked while the vector is
   fetched - ARM quotes 12 cycles for the M33, a figure none of the
   documents of record prints), the store's trip to AHB2, the GPIO input's
   sampling on the AHB clock (13.3.8), the EXTI's clocked stage and the
-  NVIC; the parts were not measured apart. A handler whose code is not in the instruction cache enters later:
-  one run of an earlier build saw 27..32, and `test_stm32h5_tim` measured
-  up to 8 cycles more on a first edge after a letter that evicted the
-  handler's lines - a timing that matters to the cycle warms its handler
-  first.
+  NVIC; the parts were not measured apart. A handler whose code is not
+  in the instruction cache enters later: `test_stm32h5_tim` measured up
+  to 8 cycles more on a first edge after a letter that evicted the
+  handler's lines, so a timing that matters to the cycle warms its
+  handler first.
 - A `WFE` with EMR set and interrupts masked ended 25035 cycles after a
   one-pulse timer was started for an edge 25000 counts away, in every run;
   the event left no pending bit.
@@ -218,8 +253,8 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
-- The STM32H562VGT6 (the 100-pin board) and port E: no run on that board
-  in this lane; port E needs the LQFP100.
+- Port E, which only the LQFP100 bonds: the suite on the STM32H562VGT6
+  drives ports A and B; a letter on a port E pad would measure it.
 - The third register group (lines 64..66): exists only on the
   H543/H553/H5Ex/H5Fx, compiled by `brio check stm32h5`, no such chip on
   the desk.

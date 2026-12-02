@@ -16,17 +16,21 @@
 //
 // What is exercised, letter by letter:
 //   a  the block: the reset values once the gate is open, CRC_IDR across a
-//      RESET and a reconfiguration, 19.4.3's three REV_IN examples
+//      RESET and a reconfiguration, 19.4.3's three REV_IN examples, the
+//      narrow accesses under the wider reversals (a byte and a half-word
+//      feeding zero bits, every width)
 //   b  the catalogue's check values over "123456789": CRC-16/CCITT-FALSE,
 //      CRC-32/MPEG-2, CRC-32/ISO-HDLC, CRC-8/SMBUS, CRC-7/MMC
 //   c  EVERY SIZE AND REVERSAL: four widths x four input reversals x two
-//      output reversals, 1027 pseudo-random bytes through feed(span) and,
-//      where the reversal stays inside a byte, through feed(words) too,
-//      each against the generic software CRC
+//      output reversals, 1027 pseudo-random bytes through feed(span) where
+//      bytes are admitted and 256 words through feed(words) under every
+//      reversal, each against the generic software CRC; spans starting off
+//      a word with the unaligned-access trap on
 //   d  what it costs: cycles per byte through feed(span of bytes) (the
-//      word path, big-endian assembly), feed(span of words), the half-word
-//      and the byte path, and util/crc.hpp's bitwise loop, at 250 MHz
-//      beside the unit's own ceiling of one byte per HCLK cycle
+//      word path, big-endian assembly; from a word and from offset 1),
+//      feed(span of words), the half-word and the byte path, and
+//      util/crc.hpp's bitwise loop, at 250 MHz beside the unit's store
+//      rate and RM0481's figure of one byte per HCLK cycle
 //   e  the rules no register enforces: an even polynomial and one wider
 //      than its size refused and nothing written; a swap refused on a part
 //      without RTYPE (19.3)
@@ -44,6 +48,7 @@
 #include "stm32h5/dwt.hpp"
 #include "stm32h5/nvic.hpp"
 #include "stm32h5/platform.hpp"
+#include "stm32h5/reset.hpp"
 #include "stm32h5/ticker.hpp"
 #include "stm32h5/usart.hpp"
 #include "util/crc.hpp"
@@ -224,8 +229,38 @@ void ta_block() {
     print(serial, "  a half-word under REV_IN word feeds ",
           h_word == h_zero ? "sixteen zero bits" : (h_word == h_refl ? "the half-word reflected" : "neither"),
           crlf);
-    bench.verdict("a half-word under REV_IN word is not the half-word reflected (the driver refuses it)",
-                  h_word != h_refl);
+    bench.verdict("a half-word under REV_IN word feeds sixteen zero bits, not the half-word reflected (the "
+                  "driver refuses it)",
+                  h_word == h_zero && h_word != h_refl);
+
+    // Every width: a run of bytes stored raw under REV_IN half-word and word
+    // gives the sum of as many zero bytes fed with no reversal.
+    const CrcConfig widths[4] = {
+        CrcConfig{.polynomial = 0x04C11DB7u, .size = CrcWidth::w32, .init = 0xFFFFFFFFu},
+        CrcConfig{.polynomial = 0x8005u, .size = CrcWidth::w16, .init = 0x1D0Fu},
+        CrcConfig{.polynomial = 0x31u, .size = CrcWidth::w8, .init = 0xFFu},
+        CrcConfig{.polynomial = 0x09u, .size = CrcWidth::w7, .init = 0x5Au},
+    };
+    const auto run_bytes = [&](CrcConfig c, CrcReverse r, bool zeros) {
+        c.reverse_in = r;
+        (void)Crc::configure(c);
+        for (uint8_t i = 0; i < 7u; ++i) {
+            *dr8 = zeros ? uint8_t{0} : static_cast<uint8_t>(0x5Bu + 37u * i);
+        }
+        return Crc::value_masked();
+    };
+    bool zero_streams = true;
+    for (const CrcConfig& c : widths) {
+        const uint32_t z = run_bytes(c, CrcReverse::none, true);
+        const uint32_t h = run_bytes(c, CrcReverse::halfword, false);
+        const uint32_t w = run_bytes(c, CrcReverse::word, false);
+        const uint32_t d = run_bytes(c, CrcReverse::none, false);
+        print(serial, "  width ", crc_width_bits(c.size), ": seven bytes under REV_IN half ", hex(h), " word ",
+              hex(w), " | seven zeros ", hex(z), " the bytes ", hex(d), crlf);
+        zero_streams = zero_streams && h == z && w == z && d != z;
+    }
+    bench.verdict("every width: seven bytes under REV_IN half-word or word give the sum of seven zero bytes",
+                  zero_streams);
 }
 
 // =============================================================================
@@ -320,6 +355,19 @@ void tc_matrix() {
     const uint32_t le = Crc::value();
     bench.verdict("little-endian words under REV_IN word = the reflected CRC-32 of the byte stream",
                   le == soft_bytes(payload, 1024, crc32_ieee_config));
+    // Spans starting off a word, under CCR.UNALIGN_TRP: the feed aligns its
+    // loads (a fault here would end in the crt's HardFault, the board
+    // silent).
+    Faults::unaligned_trap(true);
+    bool offsets = true;
+    for (size_t k = 1; k < 4u; ++k) {
+        for (size_t len : {size_t{2}, size_t{5}, n - k}) {
+            const uint32_t hw = hw_bytes(payload + k, len, crc32_mpeg2_config);
+            offsets = offsets && hw == soft_bytes(payload + k, len, crc32_mpeg2_config);
+        }
+    }
+    Faults::unaligned_trap(false);
+    bench.verdict("spans at offsets 1..3 under UNALIGN_TRP: no fault, the software sum", offsets);
     (void)Crc::configure(crc_ccitt_false_config);
     (void)Crc::feed(std::span<const uint8_t>(payload, sizeof payload));
     const uint32_t big = Crc::value_masked();
@@ -336,6 +384,7 @@ void td_cost() {
     const auto* words = reinterpret_cast<const uint32_t*>(payload);
     uint32_t t0 = 0;
     uint32_t cyc_bytes_word = 0;
+    uint32_t cyc_bytes_offset = 0;
     uint32_t cyc_words = 0;
     uint32_t cyc_half = 0;
     uint32_t cyc_byte = 0;
@@ -348,6 +397,12 @@ void td_cost() {
         (void)Crc::feed(std::span<const uint8_t>(payload, n));
         (void)Crc::value();
         cyc_bytes_word = CycleCounter::now() - t0;
+
+        (void)Crc::configure(crc32_mpeg2_config);
+        t0 = CycleCounter::now();
+        (void)Crc::feed(std::span<const uint8_t>(payload + 1, n - 4u));
+        (void)Crc::value();
+        cyc_bytes_offset = CycleCounter::now() - t0;
 
         (void)Crc::configure(crc32_mpeg2_config);
         t0 = CycleCounter::now();
@@ -393,7 +448,8 @@ void td_cost() {
           "/100 a byte), words ", cyc_words, " (", per100(cyc_words), "), half-words ", cyc_half, " (",
           per100(cyc_half), "), bytes ", cyc_byte, " (", per100(cyc_byte), "), software ", cyc_soft, " (",
           per100(cyc_soft), ")", crlf, "  1024 back-to-back word stores: ", cyc_store, " cycles (",
-          (cyc_store * 100u) / 1024u, "/100 a store)", crlf);
+          (cyc_store * 100u) / 1024u, "/100 a store); 4092 bytes from offset 1: ", cyc_bytes_offset, " cycles",
+          crlf);
     // The unit's ceiling: 4 HCLK per word with the input buffer (19.4.3),
     // one cycle a byte - 4096 cycles. The loop cannot beat it; a CPU feed
     // within 2x of it (8192) is the store rate the bus allows a word loop.
@@ -407,6 +463,11 @@ void td_cost() {
                   cyc_words <= cyc_store + 2u * (n / 4u));
     bench.verdict("the byte stream's word path costs at most the store rate plus 2 cycles a word",
                   cyc_bytes_word <= cyc_store + 2u * (n / 4u));
+    // From offset 1: three head bytes, 1022 words and a byte of tail. The
+    // three byte stores and the alignment test cost a few tens of cycles
+    // over the aligned stream's 4096 bytes less one word; 64 is the bound.
+    bench.verdict("a span off a word costs the aligned stream plus at most 64 cycles",
+                  cyc_bytes_offset <= cyc_bytes_word + 64u);
     bench.verdict("the hardware's word path is at least 20x util's bitwise loop",
                   cyc_bytes_word * 20u <= cyc_soft);
 }

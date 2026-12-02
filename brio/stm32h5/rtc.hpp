@@ -54,7 +54,8 @@
  *
  * 1. Two locks, and the second is narrower than on older STM32s. DBP in
  *    PWR_DBPCR (10.11.8) gates every write into the backup domain -
- *    RCC_BDCR but its bits 27:24 and 16, every RTC and TAMP register, the
+ *    RCC_BDCR but its bits 27:24 (11.8.45 exempts bit 16, VSWRST, too,
+ *    which the bench contradicts: fact 2), every RTC and TAMP register, the
  *    backup registers and the backup SRAM - and is clear after a system
  *    reset. The RTC's own key, 0xCA then 0x53 into RTC_WPR, opens only
  *    what 51.3.11 lists: the INITIALIZATION registers (RTC_TR, RTC_DR,
@@ -62,10 +63,13 @@
  *    CALIBRATION ones (RTC_CALR, RTC_SHIFTR, ADD1H, SUB1H and REFCKON in
  *    RTC_CR). The alarms, the wake-up timer, the timestamp and the
  *    outputs are behind DBP alone. So the verbs of those two groups
- *    bracket themselves with unlock()/lock() and the others do not, and
- *    the verbs whose store could be dropped read the register back and
- *    answer false when it did not land. unlock() and lock() are public
- *    because a suite has to be able to prove the lock.
+ *    bracket themselves with unlock()/lock() and the others do not. DBP
+ *    clear drops a store under the key too: the alarm, wake-up and
+ *    calibration verbs read their register back and answer false when it
+ *    did not land; the shift, the shadow bypass, the daylight flag, the
+ *    timestamp and the output verbs do not read back. unlock() and lock()
+ *    are public because a bench suite has to be able to prove the lock;
+ *    an application never calls them.
  *
  * 2. RTCSEL is one-way, and the way back is a domain reset (11.8.45:
  *    "These bits can be written only one time"). select() answers false
@@ -78,11 +82,13 @@
  *    set ALSO ERASES SRAM2 - measured too. SRAM2 is part of the image's
  *    RAM region (stm32h5/ld/stm32h562rg.ld), holding something only when
  *    .data and .bss pass 256 Kbytes, so a program that keeps data there
- *    resets the domain first, the erratum's own workaround. reset_raw()
- *    is ES0565 2.2.20's literal sequence, the same erase and the LSI's
- *    enable cleared with it.
+ *    resets the domain first and waits for the erase to end, the
+ *    erratum's own workaround - reset() does the waiting (RAMCFG's
+ *    SRAMBUSY). reset_raw() is ES0565 2.2.20's literal sequence, the same
+ *    erase and wait, and the LSI's enable cleared with it.
  *
- * 3. The RTC keeps running under system reset (51.3.13): a system reset
+ * 3. On the LSE or the LSI the RTC keeps running under system reset
+ *    (51.3.13, 11.4.13; an HSE RTCCLK is lost at a pin reset): a system reset
  *    clears the calendar's shadow registers and INIT, INITF and RSF, and
  *    nothing else. INITS says whether the calendar was ever set, and the
  *    backup registers are a legitimate place to leave a note.
@@ -140,10 +146,11 @@
  *    digital mode"); the erratum is the later document, docs/stm32h5/rtc.md
  *    states the contradiction;
  *  - 2.2.14 (a domain reset with DBP set erases SRAM2): reset() needs DBP
- *    and so erases SRAM2, fact 2 says what follows;
+ *    and so erases SRAM2, and waits for the erase (the workaround's step
+ *    3); fact 2 says what follows;
  *  - 2.2.20 (a missed domain reset after a VBAT dip): its workaround is the
  *    application's boot test (a known value in a backup register, then
- *    reset() from a power-on), docs/stm32h5/rtc.md spells it;
+ *    reset_raw() from a power-on), docs/stm32h5/rtc.md spells it;
  *  - 2.2.1 (PC13 toggling disturbs the LSE on LQFP packages): PC13 is
  *    RTC_OUT1, RTC_TS and TAMP_IN1 - the outputs are offered with RTC_OUT2
  *    on PB2 or PI8 as the alternative, and a measurement against the LSE
@@ -165,8 +172,10 @@
  * scope), the secure and privileged protection (RTC_SECCFGR, RTC_PRIVCFGR,
  * TAMP_SECCFGR, TAMP_PRIVCFGR, the backup register zones, the boot hardware
  * key: TrustZone is off on the bench parts and every access is the
- * non-secure privileged core's), the 12-hour format, the ultra-low-power
- * calibration's measurement. The wake from Stop and Standby is this
+ * non-secure privileged core's), the 12-hour format, the DMA and timer
+ * triggers of the alarms and the wake-up timer (the GPDMA chapter and
+ * the timers' trigger inputs), and the H503's and the H5Ex/H5Fx's own
+ * sequences (their manuals were not read). The wake from Stop and Standby is this
  * peripheral's interrupt and stm32h5/pwr.hpp's entry, measured in
  * docs/stm32h5/pwr.md.
  */
@@ -248,18 +257,32 @@ struct RtcDomain {
      * the VSWRST store does nothing at all (measured: RCC_BDCR, the backup
      * registers and the backup SRAM all unchanged), whatever 11.8.45's
      * access note suggests. And so ES0565 2.2.14 applies: a domain reset
-     * made this way ALSO ERASES SRAM2 (measured, the erase over within a
-     * few hundred cycles), the erratum's own workaround being to reset the
-     * domain before anything is kept in SRAM2. On this stratum's images
-     * SRAM2 (0x2004_0000..0x2004_FFFF) holds nothing unless .data and .bss
-     * pass 256 Kbytes (the stack is at the top of SRAM3); a program that
-     * keeps something there calls this first. The pulse is a
+     * made this way ALSO ERASES SRAM2, and the erratum's workaround is to
+     * reset the domain before anything is kept in SRAM2 and to wait for the
+     * erase to end (its step 3). This verb waits: RAMCFG_M2ISR.SRAMBUSY is
+     * set while an SRAM erase runs (RM0481 6.3.4, and the bit's note: the
+     * erase may come from a tamper or a reset too), the erase lasts one AHB
+     * clock per 32-bit word of SRAM2 (6.3.4) - 16384 on the H562/563/573 -
+     * and the bench saw SRAMBUSY set at the first poll after the pulse and
+     * clear 16340 cycles later (docs/stm32h5/rtc.md). The wait is bounded
+     * by sram2_erase_spins and the answer is false when the flag never
+     * fell. A store into SRAM2 made during the erase is lost to it (reads
+     * return zero while it runs, measured), so nothing may be put there
+     * before this returns. The RAMCFG bus clock (RCC_AHB1ENR.RAMCFGEN,
+     * clear at reset) is opened for the poll and put back as it was.
+     *
+     * On this stratum's images SRAM2 (0x2004_0000..0x2004_FFFF on the
+     * H562) holds nothing unless .data and .bss pass 256 Kbytes; the stack
+     * sits at the top of SRAM3 (stm32h5/ld/stm32h562rg.ld). The pulse is a
      * read-modify-write keeping bits 27:24 (the LSI, the LSCO), read back
-     * so that it is long enough (ES0565 2.2.20's read). Returns at once;
-     * the LSE takes its start-up time again before the RTC can run on it.
+     * so that it is long enough (ES0565 2.2.20's read). The LSE takes its
+     * start-up time again before the RTC can run on it. Main context or an
+     * active object's handler; masks nothing; waits about 65 us at 250 MHz
+     * (0.5 ms at the reset clock's 32 MHz).
      */
-    static void reset() {
+    static bool reset() {
         const bool was = unlocked();
+        const Sram2Gate gate;
         unlock(true);
         RCC->BDCR = RCC->BDCR | RCC_BDCR_VSWRST;
         const uint32_t pulse = RCC->BDCR;
@@ -267,19 +290,24 @@ struct RtcDomain {
         RCC->BDCR = RCC->BDCR & ~RCC_BDCR_VSWRST;
         const uint32_t settled = RCC->BDCR;
         (void)settled;
+        const bool erased = sram2_erase_wait();
         if (!was) {
             unlock(false);
         }
+        return erased;
     }
 
     /**
      * ES0565 2.2.20's literal sequence - DBP set, 0x00010000 written whole,
-     * read back, 0 written - which erases SRAM2 as reset() does and also
-     * clears the LSI's enable and the LSCO, outside the domain. The
-     * erratum's boot-time recovery; anything else calls reset(). Leaves
-     * DBP set.
+     * read back, 0 written - which erases SRAM2 as reset() does, waits for
+     * that erase the same way, and also clears the LSI's enable and the
+     * LSCO, outside the domain. Use it at boot for the erratum's case (a
+     * domain whose power-on reset was missed, docs/stm32h5/rtc.md): bits
+     * 27:24 are the ones a missed reset could leave set and reset() keeps.
+     * Anything else calls reset(). Leaves DBP set; the answer is reset()'s.
      */
-    static void reset_raw() {
+    static bool reset_raw() {
+        const Sram2Gate gate;
         unlock(true);
         RCC->BDCR = RCC_BDCR_VSWRST;
         const uint32_t pulse = RCC->BDCR;
@@ -287,7 +315,19 @@ struct RtcDomain {
         RCC->BDCR = 0u;
         const uint32_t settled = RCC->BDCR;
         (void)settled;
+        return sram2_erase_wait();
     }
+
+    /// The bound on reset()'s wait for the SRAM2 erase, in polls of
+    /// RAMCFG_M2ISR: two per 32-bit word of the part's SRAM2 (SRAM2_SIZE
+    /// from the device header). A poll costs more than one AHB clock and
+    /// the erase one AHB clock a word (RM0481 6.3.4), so the bound is at
+    /// least twice the erase.
+    static constexpr uint32_t sram2_erase_spins = static_cast<uint32_t>(SRAM2_SIZE / 2u);
+
+    /// RAMCFG_M2ISR.SRAMBUSY: an erase of SRAM2 is running (RM0481 6.3.4).
+    /// Reads zero while the RAMCFG bus clock is closed.
+    static bool sram2_erasing() { return (RAMCFG_SRAM2->ISR & RAMCFG_ISR_SRAMBUSY) != 0u; }
 
     /// Bounded waits for the LSE and the LSI to report ready, polling with
     /// interrupts on (the oscillators are started by Rcc::lse_enable() and
@@ -394,7 +434,8 @@ struct RtcDomain {
     /**
      * 11.4.13's sequence: DBP, the RTC's APB interface, RTCSEL, RTCEN. False
      * when the source could not be chosen because another one stands -
-     * `wipe` says "reset the domain first if you must", at reset()'s price.
+     * `wipe` says "reset the domain first if you must", at reset()'s price
+     * (SRAM2 erased and waited for), and false too if that wait ran out.
      * Does not start an oscillator: which one, and how long to wait for it,
      * is the application's (Rcc::lse_enable(), Rcc::lsi_enable()); after a
      * wipe the LSE is off and must be started again.
@@ -405,14 +446,37 @@ struct RtcDomain {
             return false;
         }
         apb_clock(true);
-        if (wipe && selected() != s && selected() != RtcClockSource::none) {
-            reset();
+        if (wipe && selected() != s && selected() != RtcClockSource::none && !reset()) {
+            return false;
         }
         if (!select(s)) {
             return false;
         }
         enable(true);
         return enabled();
+    }
+
+private:
+    /// RCC_AHB1ENR.RAMCFGEN opened for a scope and put back as it was.
+    struct Sram2Gate {
+        bool was = Rcc::ahb1_clock(RCC_AHB1ENR_RAMCFGEN);
+        Sram2Gate() { Rcc::ahb1_clock(RCC_AHB1ENR_RAMCFGEN, true); }
+        ~Sram2Gate() {
+            if (!was) {
+                Rcc::ahb1_clock(RCC_AHB1ENR_RAMCFGEN, false);
+            }
+        }
+        Sram2Gate(const Sram2Gate&) = delete;
+        Sram2Gate& operator=(const Sram2Gate&) = delete;
+    };
+
+    static bool sram2_erase_wait() {
+        for (uint32_t i = 0; i < sram2_erase_spins; ++i) {
+            if (!sram2_erasing()) {
+                return true;
+            }
+        }
+        return !sram2_erasing();
     }
 };
 
@@ -910,8 +974,10 @@ struct RtcFlag {
  *
  * A monostate, like every single-instance driver of this stratum. A verb
  * that writes an initialization or calibration register brackets the
- * write with the WPR keys (fact 1); every verb returns false, writing
- * nothing, when the silicon's own precondition is not met; the waits are
+ * write with the WPR keys (fact 1); a verb returns false, writing
+ * nothing, when a precondition it checks is not met (each verb's comment
+ * names them), and the alarm, wake-up and calibration verbs read their
+ * register back and answer false when the store did not land; the waits are
  * bounded by sync_spins. It never writes RCC_BDCR (RtcDomain's) and never
  * enables the NVIC line (the application's, Nvic::enable(Rtc::irq())).
  */
@@ -1009,11 +1075,18 @@ struct Rtc {
      * BCD mode and from 0xFFFFFFFF otherwise. With the shadows in use it
      * then waits up to sync_spins for RSF - 51.3.12 forbids a read before
      * it - and answers false when RSF never rose (the RTC is not counting).
-     * With BYPSHAD set there is nothing to wait for (RSF is held clear).
+     * RSF is cleared by software in the same store that clears INIT (it is
+     * cleared by writing 0, 51.6.4), as the vendor's library clears it
+     * right after the exit: the hardware holds it clear in initialization
+     * mode, but the bench once read the calendar from before the
+     * initialization after an exit that relied on that alone
+     * (docs/stm32h5/rtc.md), so only a copy made after this store ends
+     * the wait. With BYPSHAD set there is nothing to
+     * wait for (RSF is held clear).
      */
     static bool exit_init() {
         unlock();
-        RTC->ICSR = RTC->ICSR & ~RTC_ICSR_INIT;
+        RTC->ICSR = RTC->ICSR & ~(RTC_ICSR_INIT | RTC_ICSR_RSF);
         lock();
         if (bypass_shadow()) {
             return true;
@@ -1414,7 +1487,9 @@ struct Rtc {
      *
      * `reload` is WUT: the flag comes every reload + 1 ticks of ck_wut
      * (rtc_wakeup_period()), the first one "between WUT and (WUT + 2)
-     * ck_wut cycles after WUTE is set" (51.6.6). `auto_clear` is WUTOCLR: 0,
+     * ck_wut cycles after WUTE is set" (51.6.6) - measured up to half a
+     * ck_wut past that, so a first wake is timed to WUT + 3
+     * (docs/stm32h5/rtc.md). `auto_clear` is WUTOCLR: 0,
      * the flag is the software's to clear (isr() does), or the count at
      * which the hardware clears it by itself. False when the setting is
      * impossible, when WUTWF never rose (a stopped RTCCLK), or when RTC_WUTR
@@ -1471,7 +1546,9 @@ struct Rtc {
      * takes effect within three ck_apre. Refused, writing nothing, for a
      * setting rtc_calibration_valid() refuses, and for CALP under a PREDIV_A
      * below 3 (51.3.16: CALP "can not be set to 1" then - the chapter's way
-     * round is a shorter PREDIV_S, the caller's to choose).
+     * round is a shorter PREDIV_S, the caller's to choose). The register is
+     * read back: false when the store did not land, as with DBP clear,
+     * which drops it under the key too (fact 1).
      */
     static bool calibrate(const RtcCalibration& c) {
         if (!rtc_calibration_valid(c)) {
@@ -1500,7 +1577,7 @@ struct Rtc {
         unlock();
         RTC->CALR = v;
         lock();
-        return true;
+        return RTC->CALR == v;   // DBP clear drops the store (fact 1)
     }
 
     /// The same from a CONSTEXPR setting, refused at compile time -
@@ -1660,10 +1737,15 @@ struct Rtc {
      * `on_pb2`, on PB2. PB2 is an ordinary pad and takes RTC_OUT2 as its AF0
      * (DS14258 table 15), which the application selects; PI8 is the RTC's
      * whatever its GPIO setting. False, writing nothing, for `on_pb2` where
-     * the header declares no OUT2_RMP (the H503). Behind DBP.
+     * the header declares no OUT2_RMP (the H503), and for PI8 where the
+     * build's package does not bond it (the LQFP64 and the LQFP100 among
+     * others: pad_bonded()). Behind DBP.
      */
     static bool output2(bool on, bool on_pb2 = false) {
         if (on_pb2 && rtc_out2_remap_bit == 0u) {
+            return false;
+        }
+        if (on && !on_pb2 && !pad_bonded('I', 8)) {
             return false;
         }
         if constexpr (rtc_out2_remap_bit != 0u) {

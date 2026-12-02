@@ -25,24 +25,36 @@ chip without including any of its headers:
 | the STM32H5 | `Stm32h5Wwdg` | `brio/stm32h5/reset.hpp` | `Wwdg`, an alias of `StWwdg<Stm32h5Wwdg>` |
 | the host suite | `SimStWwdg` | `brio/host/sim_st_wwdg.hpp` | none: the suite names the template itself |
 
-The smallest use, a watchdog with a window and its refresh (an excerpt:
-it assumes the family's clock task has run and the program's loop
-refreshes about every 8 ms):
+The smallest use, a watchdog with a window and its refresh (an excerpt
+from `main()`: it assumes the family's clock task has run, so the bus
+clock is the STM32H5's 250 MHz or the STM32G0's 64 MHz):
 
 ```cpp
 #include "stm32h5/reset.hpp"   // or "stm32g0/reset.hpp"
 
 brio::Wwdg::bus_clock(true);
-if (!brio::Wwdg::configure(brio::WwdgConfig{
-        .prescaler = brio::WwdgPrescaler::div128, .window = 0x5F})) {
-    // refused: a window below 0x40 or above 0x7F
-}
+// Checked at compile time, so it cannot be refused at run time.
+(void)brio::Wwdg::configure<brio::WwdgConfig{
+    .prescaler = brio::WwdgPrescaler::div128, .window = 0x5F}>();
 brio::Wwdg::start(0x7F);
 for (;;) {
-    // ... the work, then, once the counter is at or below 0x5F:
-    brio::Wwdg::refresh();
+    // ... the work: one turn of this loop shorter than 67 ms (below) ...
+    if (brio::Wwdg::counter() <= 0x5F) {
+        brio::Wwdg::refresh();   // inside the window: legal
+    }
 }
 ```
+
+The timing, from the formula below: one counter step at /128 is 4096 x
+128 bus cycles, 2.1 ms at 250 MHz (8.2 ms at 64 MHz). The window opens
+32 steps after a refresh, when the counter has come down from 0x7F to
+0x5F, and the reset comes 32 steps later, at the step from 0x40 to 0x3F:
+a refresh is legal from 67 ms to 134 ms after the last one on the
+STM32H5 (262 ms to 524 ms on the STM32G0). The loop tests the counter
+and refreshes only inside the window, so it never refreshes early; it
+must come round at least once inside the window, so a turn longer than
+the window's width - 67 ms on the STM32H5, 262 ms on the STM32G0 -
+lets the reset through.
 
 What decides correctness: the counter counts the bus clock (PCLK)
 through a fixed /4096 and the programmable /2^WDGTB, so the time-out
@@ -54,10 +66,13 @@ above 0x3F. `start()` is one-way until the next reset.
 ## What the stratum is
 
 A directory under `brio/` named for a peripheral design: ST's WWDG, three
-registers (CR, CFR, SR) that ST puts in its STM32 lines bit for bit. It
-sits where a core stratum sits - above `util/`, below the families
+registers (CR, CFR, SR) that ST puts, bit for bit, in the STM32G0 and
+the STM32H5 (not in the STM32F4, below). It sits where a core stratum
+sits in the order of the strata - above `util/`, which it may include,
+and below the families, which include it
 ([../design/overview.md](../design/overview.md), "A core stratum sits
-between util/ and the families that share a core") - and holds the whole
+between util/ and the families that share a core") - although it
+includes nothing of brio at all (below), and holds the whole
 of the block's chapter: the vocabulary (`WwdgPrescaler`, `WwdgConfig`,
 `wwdg_config_valid()`, `wwdg_step_cycles()`, `wwdg_timeout_us()`), the
 register bits (`WwdgBits`) and the resource `StWwdg<Chip>`. It was
@@ -86,20 +101,29 @@ The two chapters and the two device headers (`stm32g0b1xx.h` and
   T[6:0], W[6:0], WDGTB[2:0] at bits 13:11, EWI at bit 9, EWIF) are the
   same macros with the same values; the two headers list them in a
   different order.
-- **The behaviour: identical.** The counter free-runs whether or not
-  WDGA is set (29.3.3 / 50.4.4), EWIF rises at 0x40 whether or not EWI
-  is set (29.5.3 / 50.6.3), WDGA and EWI are set by software and cleared
-  only by a reset (29.5.1-2 / 50.6.1-2), the refresh is legal at or
-  below W and above 0x3F, the T6 note makes a software reset, the
-  time-out formula and its worked example are the same.
+- **The rules: identical in the two chapters.** The counter free-runs
+  whether or not WDGA is set (29.3.3 / 50.4.4), EWIF rises at 0x40
+  whether or not EWI is set (29.5.3 / 50.6.3), WDGA and EWI are set by
+  software and cleared only by a reset (29.5.1-2 / 50.6.1-2), the
+  refresh is legal at or below W and above 0x3F, writing WDGA with T6
+  clear resets at once (the note in 29.3.3 / 50.4.4, which
+  `force_reset()` uses), and the time-out formula and its worked example
+  are the same.
 - **What differs is the family's**: the bus clock gate
   (RCC_APBENR1.WWDGEN on the G0, RCC_APB1LENR.WWDGEN on the H5), the
   interrupt line (WWDG_IRQn, position 0 of both vector tables), the
   debug freeze bit (DBG_APB_FZ1.DBG_WWDG_STOP behind RCC_APBENR1.DBGEN
   on the G0, DBGMCU_APB1LFZR.DBG_WWDG_STOP on the H5), and the rate of
   the bus clock it counts.
-
-No difference is a bit that behaves differently on the two chips.
+- **Two behaviours measured differently on the bench chips**, neither
+  of which the driver depends on: read through the closed gate, WWDG_CR
+  answers 0x7F (its reset value) on the STM32H562 and 0 on the
+  STM32G0B1RE; and a write to WWDG_CR restarts the prescaler on the
+  STM32H562 - the early flag 63 steps after a refresh, exactly, every
+  run - while on the STM32G0B1RE it lands 62 to 63 steps after, the
+  prescaler's phase at the write unknown as RM0444 29.3.3 says
+  ([../stm32h5/reset.md](../stm32h5/reset.md),
+  [../stm32g0/reset.md](../stm32g0/reset.md)).
 
 ## What a family owes: the `StWwdgChip` concept
 
@@ -116,14 +140,16 @@ No difference is a bit that behaves differently on the two chips.
 
 `st_wwdg/wwdg.hpp` includes `<stdint.h>` and `<concepts>` and nothing of
 brio, a vendor or a family; a family's `reset.hpp` includes it after its
-device header and its clock header, and supplies the traits.
+device header (the order is free: the file includes nothing the device
+header defines) and supplies the traits.
 
 ## What the silicon does
 
 Five facts shape the header (its opening comment states each with its
 sections): the counter counts PCLK through /4096 and /2^WDGTB and the
 reset comes when T6 falls, at the step from 0x40 to 0x3F; the block has
-a bus clock gate clear at reset; WDGA and EWI are one-way until a reset;
+a bus clock gate, clear at reset on both families; WDGA and EWI are
+one-way until a reset;
 the counter free-runs and EWIF rises with WDGA clear, so the whole
 timing path is measurable on a disarmed block, and only the interrupt
 needs the watchdog armed; a window below 0x40 can never be served and
@@ -134,20 +160,25 @@ clear).
 
 - `WwdgPrescaler` (`div1`..`div128`), `wwdg_step_cycles(p)`,
   `wwdg_timeout_us(pclk_hz, p, t)` - the formula in 32-bit arithmetic,
-  zero for a counter at or below 0x3F or a rate below 1 MHz.
+  zero for a counter at or below 0x3F and for a rate below 1 MHz or not
+  a whole number of megahertz (refused rather than answered wrongly).
 - `WwdgConfig {prescaler, window, early_wakeup}` and
   `wwdg_config_valid()`.
 - `StWwdg<Chip>`: `bus_clock()`, `irq()`, `cr()`, `cfr()`, `enabled()`,
   `counter()`, `prescaler()`, `window()`, `early_wakeup_enabled()`,
   `configure(cfg)` and its compile-time twin `configure<cfg>()`,
   `refresh(counter)` (T6 always forced), `start(counter)`,
-  `force_reset()`, `flag()`, `clear_flag()` (rc_w0: a written zero),
+  `force_reset()`, `flag()`, `clear_flag()` (the flag is rc_w0 - read,
+  and cleared by writing 0, a written 1 changing nothing),
   `isr()` (the body the program binds to WWDG_IRQHandler: it reports and
   clears the flag and does not refresh), `debug_freeze()`.
 
-Contexts: `bus_clock()` and `configure()` are setup's; `refresh()`,
-`start()` and `force_reset()` are single stores, legal from any
-context; nothing waits, spins or masks interrupts.
+Contexts: `bus_clock()` and `configure()` are called from setup in
+`main()` (each touches a register another writer could reorder);
+`refresh()`, `start()` and `force_reset()` are single stores, legal
+from any context - `main()`, an active object's handler (an active
+object being a brio task the kernel serves one event at a time) or an
+interrupt handler; nothing waits, spins or masks interrupts.
 
 ## The proof that it knows no chip
 
@@ -172,11 +203,14 @@ family's, measured against its own clock:
 ## Bench findings
 
 Each family's page has its own: the STM32G0's (`test_stm32_platform`)
-and the STM32H5's (`test_stm32h5_reset`, letters c and i). Both families
+and the STM32H5's (`test_stm32h5_reset`: letter `c` times the block
+with WDGA clear, letter `i` makes the real resets). Both families
 measured the counter stepping every 4096 x 2^WDGTB bus cycles with WDGA
-clear, EWIF at 0x40 with no interrupt while WDGA is clear, a refresh
-above the window and a time-out each ending in a window watchdog reset,
-and `force_reset()` resetting at once.
+clear, EWIF at 0x40 with WDGA clear, a refresh above the window and a
+time-out each ending in a window watchdog reset, and `force_reset()`
+resetting at once. The STM32G0 also measured that with WDGA clear the
+interrupt is not raised (its letter enables it); the STM32H5's letter
+`c` never enables the interrupt and does not judge that.
 
 ## Not covered yet
 

@@ -6,6 +6,8 @@
 // TU proves is that the file compiles against each of the twelve, that the
 // constexpr arithmetic agrees with RM0481's own numbers, that the facts the
 // reserve derives from the header hold, and that every verb instantiates.
+#include <type_traits>
+
 #include "stm32h5/clock.hpp"
 #include "stm32h5/rtc.hpp"
 
@@ -28,6 +30,13 @@ static_assert(internal_tamper_flag(0) == 0 && internal_tamper_flag(17) == 0);
 static_assert(TampFlag::internal == 0x5DFF0000u);
 static_assert(Rtc::irq() == RTC_IRQn && Tamp::irq() == TAMP_IRQn);
 static_assert(Rtc::exti_line == 17 && Tamp::exti_line == 19);
+
+// ES0565 2.2.14's step 3: reset() waits for the SRAM2 erase, one AHB clock
+// a word (RM0481 6.3.4), and its bound in polls covers every word of the
+// part's SRAM2 at one clock a poll, twice over.
+static_assert(RtcDomain::sram2_erase_spins >= 2u * (SRAM2_SIZE / 4u));
+static_assert(std::is_same_v<decltype(RtcDomain::reset()), bool>);
+static_assert(std::is_same_v<decltype(RtcDomain::reset_raw()), bool>);
 
 // ---- the prescalers and the modes (51.3.6, 51.6.4, 51.6.5) ------------------
 
@@ -171,8 +180,9 @@ void rtc_verbs() {
     RtcDomain::unlock(true);
     (void)RtcDomain::unlocked();
     (void)RtcDomain::bdcr();
-    RtcDomain::reset();
-    RtcDomain::reset_raw();
+    (void)RtcDomain::reset();
+    (void)RtcDomain::reset_raw();
+    (void)RtcDomain::sram2_erasing();
     (void)RtcDomain::lse_wait_ready();
     (void)RtcDomain::lsi_wait_ready(100);
     (void)RtcDomain::lse_css(true);

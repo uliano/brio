@@ -30,14 +30,17 @@
  *                  another with no wire and no CPU), TimPeriodicTick,
  *                  TimOnePulse, TimEncoder.
  *
- * The smallest use, a 10 kHz PWM on PA0 at the board's 250 MHz:
+ * The smallest use, a 10 kHz PWM on PA0 at the board's 250 MHz (`clock`
+ * the board's clock type, board::Clock). Channels are counted from 0 in
+ * every verb and task: 0 is the chapter's CH1.
  *
  *   constexpr brio::PinSel wave{'A', 0, brio::PinFunction::af1};   // TIM2_CH1
  *   using Wave = brio::Tim<2>;
- *   using Lamp = brio::TimPwm<Wave, 0, 999>;                       // 1000 steps
+ *   using Lamp = brio::TimPwm<Wave, 0, 999>;                       // CH1, 1000 steps
  *   Wave::init();                                                  // clock on, reset
  *   brio::TimPad<wave>::claim();
- *   Lamp::setup(Wave::clock_hz(clock) / 1000u / 10'000u - 1u);     // prescaler 24
+ *   // false only for a setting the timer refuses, which this one is not
+ *   (void)Lamp::setup(Wave::clock_hz(clock) / 1000u / 10'000u - 1u);   // prescaler 24
  *   Lamp::duty(250);                                               // a quarter
  *
  * Who calls what, and from where. init(), release(), configure(), the
@@ -51,10 +54,13 @@
  * program's handler for a timer vector calls it, with vector_flags() of
  * that vector on a timer that has four, and it reads and clears in three
  * accesses (DIER and SR loaded, SR stored). set_compare() - and so a
- * task's duty() - set_count(), flags() and clear_flags() are single loads
- * or stores, legal from any context; interrupts(mask, on) is a
- * read-modify-write of DIER, so a handler and the loop that both change
- * enables race on it.
+ * task's duty() - is a load of CR1 (whether dithering is on) and one
+ * store of CCRy, legal from any context, except on TIM1/TIM8's channel 4
+ * (CH5), where it is a read-modify-write of CCR5 that keeps the group
+ * bits and so must not race group_with_channel5(). set_count(), flags()
+ * and clear_flags() are single loads or stores, legal from any context;
+ * interrupts(mask, on) is a read-modify-write of DIER, so a handler and
+ * the loop that both change enables race on it.
  *
  * Seven facts that shape this file.
  *
@@ -93,7 +99,7 @@
  *    reaches the unbuffered behaviour.
  *
  * 5. The counter's clock is HCLK under this stratum's clock task. RM0481
- *    11.8.20 (RCC_CFGR1.TIMPRE): with TIMPRE clear a timer counts rcc_hclk1
+ *    11.8.5 (RCC_CFGR1.TIMPRE): with TIMPRE clear a timer counts rcc_hclk1
  *    while its APB prescaler divides by 1 or 2, twice the APB clock beyond;
  *    stm32h5/clock.hpp's Clock keeps every prescaler at 1 and TIMPRE at
  *    its reset value, so `clock_hz(clock)` is the core's rate, and
@@ -540,9 +546,11 @@ struct TimPad {
  *
  *   using Pwm = brio::Tim<3>;
  *   Pwm::init();                                   // clock on, reset
- *   Pwm::configure({.prescaler = 249, .period = 999});
- *   Pwm::output_channel(0, {.mode = brio::TimOutputMode::pwm1, .compare = 500});
- *   Pwm::enable(true);
+ *   // 250 MHz / 250 = 1 MHz counts, 1000 a period: 1 kHz, half duty on CH1
+ *   if (Pwm::configure({.prescaler = 249, .period = 999}) &&
+ *       Pwm::output_channel(0, {.mode = brio::TimOutputMode::pwm1, .compare = 500})) {
+ *       Pwm::enable(true);
+ *   }
  *
  * Channels are numbered from 0 in every verb (channel 0 is the chapter's
  * CH1; on TIM1/TIM8 channels 4 and 5 are CH5 and CH6, output only). Every
@@ -579,6 +587,11 @@ public:
     static constexpr bool has_trgo2 = tim_has_trgo2(n);
     static constexpr bool has_break = tim_has_break(n);
     static constexpr bool has_break2 = tim_has_break2(n);
+    /// The comparator (and PLAY) sources of the break inputs, tim_brk_cmp1..:
+    /// three on TIM1/TIM8 (table 458: comp1, comp2, play_out1), two on
+    /// TIM15 (table 515), on the H543/H553 only (the reserve's count).
+    static constexpr uint8_t break_comparator_inputs =
+        (n == 15u && tim_break_comparator_inputs > 2u) ? uint8_t{2u} : tim_break_comparator_inputs;
     static constexpr bool has_dtr2 = tim_has_dtr2(n);
     static constexpr uint8_t repetition_bits = tim_repetition_bits(n);
     static constexpr bool has_repetition = repetition_bits != 0u;
@@ -1259,7 +1272,8 @@ public:
 
     /// AF1 (break) or AF2 (break 2): the BKIN pad's enable and polarity and
     /// the comparator inputs - refused on a part whose table 458 has none
-    /// (every class but the H543/H553). Frozen by LOCK level 1.
+    /// (every class but the H543/H553) and past TIM15's two (table 515).
+    /// Frozen by LOCK level 1.
     static bool break_inputs(const TimBreakInputs& c, bool second = false) {
         if constexpr (!has_break) {
             (void)c;
@@ -1267,7 +1281,7 @@ public:
             return false;
         } else {
             if (second && !has_break2) return false;
-            const uint8_t allowed = static_cast<uint8_t>((1u << tim_break_comparator_inputs) - 1u);
+            const uint8_t allowed = static_cast<uint8_t>((1u << break_comparator_inputs) - 1u);
             if ((c.comparators & ~allowed) != 0u || (c.comparators_inverted & ~allowed & 0x0Fu) != 0u) return false;
             volatile uint32_t& r = second ? regs().AF2 : regs().AF1;
             uint32_t v = r & ~0x3FFFu;   // bits 13:0: BKINE, BKCMPxE, BKINP, BKCMPxP
@@ -1669,7 +1683,7 @@ private:
  * external clock mode 1 on an ITR link (43.3.7). With the master's update
  * on TRGO, the count is the master's periods.
  *
- *   TimEventCounter<Tim<3>>::setup(TimTrigger::itr1);   // TIM3 counts TIM2's updates
+ *   if (!TimEventCounter<Tim<3>>::setup(TimTrigger::itr1)) { ... }   // TIM3 counts TIM2's updates
  */
 template <class T>
 struct TimEventCounter {

@@ -18,6 +18,18 @@ static_assert(lptim_capture_offset(LptimPrescaler::div4, LptimFilter::samples8) 
 static_assert(lptim_one_shot_safe(4, 4, 3, 64'000'000u, 250'000'000u));
 static_assert(!lptim_one_shot_safe(4, 4, 3, 64'000'000u, 1'000'000u));
 static_assert(lptim_one_shot_safe(4, 4, 2, 64'000'000u, 1'000'000u));
+
+// LptimPwm's compare: CCRx = top - duty, never ARR itself (48.4.10, 48.7.13),
+// so a duty of 0 is one count high.
+static_assert(lptim_pwm_compare(99, 25) == 74 && lptim_pwm_compare(99, 99) == 0 && lptim_pwm_compare(99, 500) == 0);
+static_assert(lptim_pwm_compare(99, 0) == 98 && lptim_pwm_compare(0xFFFF, 0) == 0xFFFE);
+consteval bool pwm_compare_below_arr(uint16_t top) {
+    for (uint32_t d = 0; d <= top + 1u; ++d) {
+        if (lptim_pwm_compare(top, static_cast<uint16_t>(d)) >= top) return false;
+    }
+    return true;
+}
+static_assert(pwm_compare_below_arr(2) && pwm_compare_below_arr(99) && pwm_compare_below_arr(1000));
 static_assert(lptim_clock_runs_in_stop(LptimClock::lse) && !lptim_clock_runs_in_stop(LptimClock::pclk));
 
 #if !defined(STM32H503xx) && !defined(STM32H5E4xx) && !defined(STM32H5E5xx) && !defined(STM32H5F4xx) && \
@@ -32,6 +44,13 @@ static_assert(PwmChannel<LptimPwm<Lptim<4>, 0, 999>>);
 #endif
 
 using Clk = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>;
+// A stated LSI rate: inside table 47's band, a whole number of ticks a
+// second, at least 32 of them.
+static_assert(lptim_ticker_config_valid(LptimTickerConfig{.source = LptimTickerSource::lsi, .lsi_hz = 33'600}));
+static_assert(!lptim_ticker_config_valid(LptimTickerConfig{.source = LptimTickerSource::lsi, .lsi_hz = 33'000}));
+static_assert(!lptim_ticker_config_valid(
+    LptimTickerConfig{.shift = 10, .source = LptimTickerSource::lsi, .lsi_hz = 29'760}));
+static_assert(lptim_ticker_config_valid(LptimTickerConfig{.shift = 10}));   // 32 ticks a second
 using Tb = LptimTicker<>;
 using TbLsi = LptimTicker<LptimTickerConfig{.instance = 2, .shift = 5, .source = LptimTickerSource::lsi, .lsi_hz = 32'000}>;
 static_assert(Tb::ticks_per_second == 1024 && Tb::lap_ticks == 2048 && TbLsi::ticks_per_second == 1000);
@@ -68,6 +87,8 @@ void resource_verbs() {
     (void)L::count_raw();
     (void)L::reset_count();
     (void)L::reset_on_read(false);
+    (void)L::reset_on_read();
+    (void)L::count_reset_pending();
     (void)L::status();
     L::clear_flags(LptimFlag::all);
     (void)L::isr();

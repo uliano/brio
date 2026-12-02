@@ -39,18 +39,21 @@
  *    feed8() reach one address through three differently-typed volatile
  *    pointers. A word costs 4 HCLK cycles of computation, a half-word 2, a
  *    byte 1, and an input buffer lets the next write land without a
- *    wait-state (19.4.3): the unit's own ceiling is ONE BYTE PER HCLK
- *    CYCLE, whatever the width fed.
+ *    wait-state (19.4.3): one byte per HCLK cycle, whatever the width
+ *    fed, by the manual's figures. Measured, back-to-back word stores
+ *    land one every 5.13 cycles (docs/stm32h5/crc.md: whether the AHB
+ *    path or the unit sets that is not separated).
  *
  * 2. What a write feeds depends on REV_IN, and the narrow accesses do not
  *    survive every reversal. A word is processed most significant byte
  *    first; REV_IN reverses bits by byte, by half-word or across the word
  *    before that happens (19.4.3's 0x1A2B3C4D example, measured). A BYTE
  *    written under REV_IN half-word or word feeds the computation EIGHT
- *    ZERO BITS, not the byte (measured: every width's sum equals the sum
- *    of a run of zero bytes; the chapter does not say, and the STM32G0's
- *    unit reflects the byte instead - docs/stm32h5/crc.md), and a
- *    half-word under REV_IN word is measured the same way by the bench.
+ *    ZERO BITS, not the byte (measured at every width: a run of bytes
+ *    gives the sum of as many zero bytes; the chapter does not say, and
+ *    the STM32G0's unit reflects the byte instead - docs/stm32h5/crc.md),
+ *    and a half-word under REV_IN word feeds sixteen zero bits (measured
+ *    the same way).
  *    So the narrowest access a configuration admits is part of its
  *    state: bytes under none and byte, half-words under half-word, words
  *    under word. feed8() and feed16() refuse below it, and feed(span of
@@ -371,13 +374,17 @@ struct Crc {
     }
 
     /**
-     * A BYTE STREAM, in stream order: words while four bytes remain,
-     * assembled big-endian (fact 2), the tail as bytes - 19.4.3's own
-     * advice to "minimize the number of write accesses". False, nothing
-     * fed, where the configuration admits no byte access (REV_IN
-     * half-word or word, a swapped input): feed words there. The loop is
-     * a load, a byte reverse and a store per word (docs/stm32h5/crc.md,
-     * "What it costs").
+     * A BYTE STREAM, in stream order: the head as bytes up to the first
+     * word-aligned address, then words while four bytes remain, assembled
+     * big-endian (fact 2), the tail as bytes - 19.4.3's own advice to
+     * "minimize the number of write accesses". Every word load is aligned,
+     * so the feed runs under Faults::unaligned_trap(true) (CCR.UNALIGN_TRP,
+     * stm32h5/reset.hpp) and from any memory, at the price of one test per
+     * call and at most three byte stores for a span that does not start on
+     * a word. False, nothing fed, where the configuration admits no byte
+     * access (REV_IN half-word or word, a swapped input): feed words there.
+     * The loop is a load, a byte reverse and a store per word
+     * (docs/stm32h5/crc.md, "What it costs").
      */
     static bool feed(std::span<const uint8_t> data) {
         if (narrowest_ != 1u) {
@@ -386,9 +393,19 @@ struct Crc {
         volatile uint32_t& dr = regs().DR;
         volatile uint8_t* const dr8 = reinterpret_cast<volatile uint8_t*>(CRC_BASE);
         const uint8_t* p = data.data();
-        const uint8_t* const quads_end = p + (data.size() & ~static_cast<size_t>(15u));
-        const uint8_t* const words_end = p + (data.size() & ~static_cast<size_t>(3u));
-        const uint8_t* const end = p + data.size();
+        size_t n = data.size();
+        // The head: bytes until p is word-aligned, at most three.
+        size_t head = (uintptr_t{0} - reinterpret_cast<uintptr_t>(p)) & 3u;
+        if (head > n) {
+            head = n;
+        }
+        for (size_t i = 0; i < head; ++i) {
+            *dr8 = *p++;
+        }
+        n -= head;
+        const uint8_t* const quads_end = p + (n & ~static_cast<size_t>(15u));
+        const uint8_t* const words_end = p + (n & ~static_cast<size_t>(3u));
+        const uint8_t* const end = p + n;
         while (p != quads_end) {   // four words a turn: the branch paid once per 16 bytes
             dr = be_word(p);
             dr = be_word(p + 4);
@@ -446,13 +463,16 @@ struct Crc {
     static uint32_t scratch() { return regs().IDR; }
 
 private:
-    /// Four bytes as a big-endian word: one load (the Cortex-M33 takes an
-    /// unaligned word load from SRAM or flash, PM0264 3.3.5) and one REV.
-    /// Written here rather than through util/wire.hpp's load_be32(), which
-    /// -Os outlines into a call per word inside the unrolled loop.
+    /// Four bytes at a word-aligned address as a big-endian word: one load
+    /// and one REV. The caller aligns p first: the Cortex-M33 takes an
+    /// unaligned LDR from SRAM or flash, but it faults under
+    /// CCR.UNALIGN_TRP and in a region that does not support it (PM0264
+    /// 3.3.5). Written here rather than through util/wire.hpp's
+    /// load_be32(), which -Os outlines into a call per word inside the
+    /// unrolled loop.
     [[gnu::always_inline]] static uint32_t be_word(const uint8_t* p) {
         uint32_t w;
-        __builtin_memcpy(&w, p, 4);
+        __builtin_memcpy(&w, __builtin_assume_aligned(p, 4), 4);
         return __builtin_bswap32(w);
     }
 

@@ -40,7 +40,8 @@
 //   e  the multiplexer: one line, two ports, the pad that goes quiet
 //   f  one vector per line: lines 4 and 5 each served by their own
 //   l  THE LATENCY: from the cycle before the store that raises a pad to
-//      the handler's first instruction, twenty edges, beside the core's
+//      the handler's stamp, its third instruction (two literal loads
+//      precede it), twenty edges, beside the core's
 //      exception entry
 //   w  a CPU EVENT: EMR set and IMR clear, a timer's one pulse on PA0
 //      ends a WFE with no interrupt and no pending bit

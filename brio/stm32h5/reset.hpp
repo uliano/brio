@@ -13,8 +13,10 @@
  *
  *     const uint32_t why = brio::Reset::take_flags();   // once, at boot
  *     if (why & brio::ResetFlag::watchdog) { ... }       // a recovery boot
- *     (void)brio::Iwdg::arm(brio::IwdgConfig{.prescaler = brio::IwdgPrescaler::div16,
- *                                            .reload = 0x07CF});
+ *     if (!brio::Iwdg::arm(brio::IwdgConfig{.prescaler = brio::IwdgPrescaler::div16,
+ *                                           .reload = 0x07CF})) {
+ *         brio::Reset::software();                       // an update did not cross
+ *     }
  *     for (;;) { brio::Iwdg::refresh(); ... }            // about a second of rope
  *
  * Which context calls what. take_flags(), the two configure()s and
@@ -59,8 +61,10 @@
  *    as soon as the IWDG is started" and stays until the IWDG is reset
  *    (49.7.4) - so, unlike the STM32G0's, a program can ask whether it
  *    inherited a running watchdog. "Once started, the IWDG can be stopped
- *    only when it is reset" (49.4.3), and the RCC resets it as part of
- *    the system reset it caused (49.4.3, figure 678's iwdg_in_rst).
+ *    only when it is reset (iwdg_in_rst asserted)" (49.4.3). Its own
+ *    time-out does it (the next boot reads ONF clear, measured); which
+ *    other resets assert iwdg_in_rst the chapter does not say, and
+ *    docs/stm32h5/reset.md lists the question with what would measure it.
  *
  * 3. The IWDG's prescaler goes to /1024 (PR[3:0], codes 8 and above all
  *    /1024, 49.7.2), its counter is twelve bits, and its window and early
@@ -81,11 +85,11 @@
  *    stands returns the old value (49.7.2/3/5/6), and a second write to
  *    the same register must wait for the bit (49.7.4's note). Writing
  *    WINR or EWCR also reloads the counter (49.4.4, 49.6). The update
- *    path is clocked by the LSI the start key turns on; whether it moves
- *    with the watchdog stopped (it does not on the STM32G0) is measured by
- *    the bench suite and stated in docs/stm32h5/reset.md - configure() on
- *    a stopped watchdog is bounded and answers false rather than hanging
- *    if it does not.
+ *    path is clocked by the LSI the start key turns on, and with the
+ *    watchdog stopped PR and RLR cross while WINR and EWCR do not
+ *    (measured, docs/stm32h5/reset.md; on the STM32G0 nothing crosses):
+ *    configure() on a stopped watchdog answers false after its bound, and
+ *    arm() starts the watchdog before it configures.
  *
  * 5. The WWDG is ST's block, the STM32G0's too, so its driver is written
  *    once in the IP stratum (brio/st_wwdg/wwdg.hpp, docs/st_wwdg/README.md)
@@ -670,7 +674,13 @@ private:
 
 /// A panic Reporter that ends the program with a system reset instead of
 /// a spin, so the breadcrumb panic() has already written is reported at
-/// the next boot. panic() writes the record BEFORE any reporter runs.
+/// the next boot. panic() writes the record BEFORE any reporter runs - and
+/// executes its BKPT (P::break_here()) before the reporter too, which with
+/// no debugger halted escalates to HardFault: this reporter is reached
+/// only when a debugger resumes past the BKPT. Without one, the reset
+/// comes from hard_fault_reset() bound to HardFault_Handler, which keeps
+/// the record panic() wrote; a program that gives panic() this reporter
+/// binds that handler too.
 struct ResetReporter {
     static void report(PanicCode, uint8_t) { Reset::software(); }
 };
@@ -692,8 +702,9 @@ struct ResetReporter {
  * from inside HardFault that is a lockup, and a locked-up core does not
  * reach the reset. So this writes the same record panic() would and
  * resets. An existing record is not overwritten: with no debugger
- * attached, panic()'s closing BKPT escalates into exactly this handler,
- * and the code the caller reported is the one to keep.
+ * attached, the BKPT panic() executes before its reporter escalates into
+ * exactly this handler, and the code the caller reported is the one to
+ * keep.
  *
  * The record survives because .noinit is NOLOAD, the crt neither loads
  * nor zeroes it and the bench option bytes keep SRAM across a system

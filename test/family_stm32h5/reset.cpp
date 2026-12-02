@@ -24,6 +24,7 @@ static_assert(Reset::pin_only(ResetFlag::pin));
 static_assert(!Reset::pin_only(ResetFlag::pin | ResetFlag::software));
 static_assert(Reset::power_on(ResetFlag::pin | ResetFlag::brownout));
 static_assert(wwdg_timeout_us(250'000'000u, WwdgPrescaler::div128, 0x7F) == 134217u);
+static_assert(wwdg_timeout_us(1'500'000u, WwdgPrescaler::div1, 0x7F) == 0u);   // not whole megahertz: refused
 
 extern "C" void exercise_reset() {
     volatile uint32_t f = Reset::flags() ^ Reset::take_flags();

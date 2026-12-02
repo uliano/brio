@@ -15,10 +15,18 @@
  * else. What a program gives up is one LPTIM and its vector:
  *
  *     using Tb = brio::LptimTicker<>;                  // LPTIM1 on the LSE, 1024 Hz
- *     using P = brio::Stm32h5Platform<Tb>;
- *     ...
- *     Tb::init(clock);                                 // false: no crystal, no timebase
+ *     using P = brio::Stm32h5Platform<Tb>;             // the kernel's platform
  *     extern "C" void LPTIM1_IRQHandler() { (void)Tb::isr(); }
+ *     ...                                              // in main(), after the clock
+ *     if (!Tb::init(clock)) {                          // no crystal: no kernel time
+ *         brio::panic<P>(brio::PanicCode::assert_failed);
+ *     }
+ *     brio::Tenuto<P, ...>::run();                     // never returns
+ *
+ * Time events count ticks, so a program that writes its durations through
+ * kernel/time.hpp's ticks_from_ms<P>() keeps them when it moves from the
+ * SysTick timebase's 1000 ticks a second to this one's 1024; a duration
+ * written as a raw tick count is 2.3 % shorter here.
  *
  * Who calls what. init() runs once in main(), after the clock task's
  * init() and before interrupts are enabled; it waits, bounded, for the
@@ -32,12 +40,11 @@
  * body. The counters at the bottom are readbacks for a bench. No storage
  * changes hands.
  *
- * Written from RM0481 ch. 48 and ES0565; the surface is the STM32G0's
- * LptimTicker (its arm/park contract), the engine this chip's, and the
- * two differ where the silicon does:
- *  - no erratum restricts a flag clear on this LPTIM, so the store path
- *    clears CMP1OK itself before each write (the G0's sweep-by-handler
- *    detour is not needed here);
+ * Written from RM0481 ch. 48 and ES0565, the surface being the Tickless
+ * concept's (stm32h5/platform.hpp: arm_wake, park). Three facts of this
+ * chip shape the engine:
+ *  - no erratum restricts a flag clear on this LPTIM (ES0565 2.11), so the
+ *    store path clears CMP1OK itself right before each write;
  *  - DIER is written with the timer ENABLED and acknowledged by DIEROK
  *    (48.7.9), once, at init: the two enables never change afterwards, so
  *    ES0565 2.11.3 (a DIER write clears the flag it touches) can only
@@ -57,13 +64,16 @@
  * is a lap of two seconds.
  *
  * The LSI for a board without a crystal: DS14258 table 47 bounds it at
- * 29.76..33.6 kHz, a rate no header can know, so `source = lsi` takes the
- * rate the program states in `lsi_hz`, and the directional rule decides
- * what to state: a tick is a tick, but N ticks of a clock faster than
- * stated are fewer real milliseconds than asked - early, which brio's
- * time contract forbids. So the default is the table's ceiling, 33600
- * (never early, up to 13 % late on a slow part); millis()/secs()/now()
- * then divide instead of shifting.
+ * 29.76..33.6 kHz for a junction at -40..110 C (29.4 kHz is the floor to
+ * 130 C), a rate no header can know, so `source = lsi` takes the rate the
+ * program states in `lsi_hz`, and the directional rule decides what to
+ * state: a tick is a tick, but N ticks of a clock faster than stated are
+ * fewer real milliseconds than asked - early, which brio's time contract
+ * forbids. So the default is the table's ceiling, 33600 (never early, up
+ * to 13 % late on a slow part, 14 % at the 130 C floor), and a stated
+ * rate must be a whole number of ticks a second (a multiple of 2^shift),
+ * or the kernel would convert with a rate slower than the ticks run;
+ * millis()/secs()/now() then divide instead of shifting.
  *
  * SysTick stays on, interrupt-less: cortexm/delay.hpp counts cycles on
  * SysTick's VAL and never needs its interrupt, so init() starts it as
@@ -101,8 +111,7 @@
  *     and the lap's own ARRM re-evaluates. The parked compare is 0xFFFE,
  *     the highest value 48.7.13 allows below ARR = 0xFFFF; its CC1IF rises
  *     at CNT = 0xFFFF, one count before the ARRM of the wrap, so a lap
- *     with nothing armed costs two interrupts 30.5 us apart, where the
- *     STM32G0's compare-equals-ARR parking costs one. A deadline whose
+ *     with nothing armed costs two interrupts 30.5 us apart. A deadline whose
  *     compare would be 0xFFFF (its first count the wrap itself) is parked
  *     the same way: the wake comes one count early and the loop spins that
  *     count through (rule 2), never firing early. The register is
@@ -155,22 +164,27 @@ struct LptimTickerConfig {
 constexpr uint32_t lptim_ticker_count_hz(const LptimTickerConfig& c) {
     return c.source == LptimTickerSource::lse ? 32'768u : c.lsi_hz;
 }
+constexpr uint32_t lptim_ticker_hz(const LptimTickerConfig& c) {
+    return c.shift < 32u ? lptim_ticker_count_hz(c) >> c.shift : 0u;
+}
 /// An instance with a compare channel that exists on this part, a shift
 /// leaving at least 32 ticks a second, and a stated LSI rate inside table
-/// 47's band.
+/// 47's band and a whole number of ticks a second.
 constexpr bool lptim_ticker_config_valid(const LptimTickerConfig& c) {
-    if (!lptim_known || !lptim_present(c.instance) || c.shift > 10u) return false;
-    if (c.source == LptimTickerSource::lsi) return c.lsi_hz >= 29'760u && c.lsi_hz <= 33'600u;
+    if (!lptim_known || !lptim_present(c.instance) || c.shift >= 16u || lptim_ticker_hz(c) < 32u) return false;
+    if (c.source == LptimTickerSource::lsi) {
+        return c.lsi_hz >= 29'760u && c.lsi_hz <= 33'600u && c.lsi_hz % (1u << c.shift) == 0u;
+    }
     return true;
 }
-constexpr uint32_t lptim_ticker_hz(const LptimTickerConfig& c) { return lptim_ticker_count_hz(c) >> c.shift; }
 
 template <LptimTickerConfig cfg = LptimTickerConfig{}>
 class LptimTicker {
     static_assert(lptim_ticker_config_valid(cfg),
                   "brio LptimTicker: the LPTIM instance must exist on this part (and its manual be read), "
                   "the shift must leave at least 32 ticks a second, and a stated LSI rate must sit inside "
-                  "DS14258 table 47's 29.76..33.6 kHz");
+                  "DS14258 table 47's 29.76..33.6 kHz and be a multiple of 2^shift (a whole number of ticks "
+                  "a second)");
 
 public:
     LptimTicker() = delete;

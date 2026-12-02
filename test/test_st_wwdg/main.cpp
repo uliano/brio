@@ -30,6 +30,8 @@ TEST_CASE("the vocabulary: steps, time-outs and the window predicate") {
     CHECK(wwdg_timeout_us(48'000'000u, WwdgPrescaler::div8, 0x7F) == 43690u);
     CHECK(wwdg_timeout_us(48'000'000u, WwdgPrescaler::div8, 0x3F) == 0u);   // T6 clear: no time
     CHECK(wwdg_timeout_us(500'000u, WwdgPrescaler::div8, 0x7F) == 0u);      // below 1 MHz: refused
+    CHECK(wwdg_timeout_us(1'500'000u, WwdgPrescaler::div1, 0x7F) == 0u);   // not whole megahertz: refused
+    CHECK(wwdg_timeout_us(250'000'000u, WwdgPrescaler::div128, 0x7F) == 134217u);   // the H5's rate
     CHECK(wwdg_config_valid(WwdgConfig{}));
     CHECK(wwdg_config_valid(WwdgConfig{.window = 0x40}));
     CHECK_FALSE(wwdg_config_valid(WwdgConfig{.window = 0x3F}));

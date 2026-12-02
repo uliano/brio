@@ -6,7 +6,9 @@ progress, or wants a crash to leave a note the next boot can read. The
 driver is `brio/stm32h5/reset.hpp`: the RCC's reset flags (`Reset`,
 `ResetFlag`), the independent watchdog on the low-speed internal
 oscillator (`Iwdg`), the window watchdog on the bus clock (`Wwdg`, the
-`st_wwdg/` IP stratum over this family's facts), the core's configurable
+`st_wwdg/` IP stratum - a driver for one peripheral design, written once
+for every family that carries it - over this family's facts), the
+core's configurable
 fault switches (`Faults`), and the two ways out that carry a panic or a
 fault across a reset (`ResetReporter`, `hard_fault_reset<P>()`).
 
@@ -25,9 +27,13 @@ int main() {
         // the last run was ended by a watchdog
     }
     // ... clock, console ...
+    // arm() starts the watchdog and then gives it its timing: configure()
+    // alone does not work on a watchdog that was never started (below).
     if (!brio::Iwdg::arm(brio::IwdgConfig{.prescaler = brio::IwdgPrescaler::div16,
                                           .reload = 0x07CF})) {
-        // refused (an impossible setting) or the update did not cross
+        // refused (iwdg_config_valid() says no) or an update did not cross:
+        // the watchdog runs on a mix of old and new values; start again
+        brio::Reset::software();
     }
     for (;;) {
         brio::Iwdg::refresh();   // within (0x7CF + 1) x 16 / f(LSI): about 1 s
@@ -40,7 +46,11 @@ The prerequisite that decides correctness: the flags accumulate until
 they are cleared, and the pin flag is raised by every reset, so the
 reading is a history of everything since the last `take_flags()`, and a
 lone `PINRSTF` is the only reading that names the NRST pin. Once
-started, a watchdog can be stopped only by a reset.
+started, a watchdog can be stopped only by a reset. And the IWDG takes
+its timing only once it runs: on a watchdog never started, the window
+and early-interrupt values never cross into its clock domain, so
+`Iwdg::configure()` answers false there (bench findings); `arm()`
+starts first and then configures.
 
 ## Documents of record
 
@@ -48,7 +58,7 @@ started, a watchdog can be stopped only by a reset.
 |----------|----------|---------------|
 | RM0481, STM32H52x/53x/56x/57x reference manual | Rev 6 | 11.3 (resets, table 118), 11.8.46 (RCC_RSR), ch. 49 IWDG (table 545, 49.4.3 to 49.4.6, table 546, 49.6, 49.7), ch. 50 WWDG (through `st_wwdg/`), 66.12.4 (DBGMCU_APB1LFZR) |
 | PM0264, Cortex-M33 programming manual | Rev 8 | 3.3.5 (unaligned accesses), 4.3.9 (CCR), 4.3.11 to 4.3.15 (SHCSR, CFSR, HFSR, MMFAR, BFAR) |
-| DS14258, STM32H562xx data sheet | Rev 6 | table 47 (the LSI: 31.4..32.6 kHz at 25 C, 29.4..33.6 kHz over the range) |
+| DS14258, STM32H562xx data sheet | Rev 6 | table 47 (the LSI: 31.4..32.6 kHz at 25 C, 29.76..33.6 kHz for a junction at -40..110 C, 29.4..33.6 kHz to 130 C) |
 | ES0565, STM32H562/563/573 errata | Rev 9, revision X | 2.12.1 (the IWDG's early interrupt does not wake from Stop), 2.2.15, 2.2.16 (clearing IWDG_SW, WWDG_SW) |
 | The vendor's library, stm32h5xx_hal_iwdg.c | STM32CubeH5 HAL | read as the oracle of the IWDG's sequence and its acknowledgement |
 
@@ -74,9 +84,13 @@ the counter's domain, up to 6 LSI periods (table 546). It has a
 running flag, ONF (49.7.4), and an early interrupt: EWIF when the
 counter reaches EWIT - 1, line IWDG_IRQn. A refresh is legal while the
 counter is below WIN + 1 and above 1, and the refresh must land before
-the counter reaches 1 (49.7.5, 49.4.3). Once started it stops only at
-its own reset, which the RCC gives it as part of the system reset it
-caused (49.4.3). There is no bus clock gate.
+the counter reaches 1 (49.7.5, 49.4.3). Once started it stops only when
+its reset input is asserted (49.4.3, iwdg_in_rst). Its own time-out
+does that - the next boot finds ONF clear (bench findings) - but the
+chapter does not list which other resets do, and whether a software
+reset, a panic's reset or the NRST pin leaves it running into the next
+boot is not established ("Not covered yet"); `Iwdg::running()` answers
+it at boot. There is no bus clock gate.
 
 **The WWDG** is ST's block, register for register the STM32G0's; its
 facts and the comparison are [../st_wwdg/README.md](../st_wwdg/README.md).
@@ -87,8 +101,12 @@ Stop (table 551).
 **The faults.** The three configurable faults are disabled at reset
 and escalate to HardFault with HFSR.FORCED; `Faults::enable()` gives
 each its own vector. A BKPT with no debugger halted on it escalates
-too, which is why `hard_fault_reset()` does not go through `panic()`:
-taken from inside HardFault that would be a lockup.
+too. `panic()` ends in a BKPT (`P::break_here()`, executed BEFORE the
+reporter it was given runs: brio/kernel/panic.hpp), so with no debugger
+attached a `panic()` lands in the HardFault handler. That is also why
+`hard_fault_reset()` does not go through `panic()`: a BKPT taken from
+inside HardFault would be a lockup, and a locked-up core does not reach
+the reset.
 
 ## Types and verbs
 
@@ -99,24 +117,35 @@ taken from inside HardFault that would be a lockup.
   `iwdg_nominal_ms(p, reload, lsi_hz)` (32-bit arithmetic).
 - `IwdgConfig {prescaler, reload, window, early_wakeup}` and
   `iwdg_config_valid()`: twelve-bit fields, RL and WIN at least 2,
-  EWIT 0 (off) or 2..RL.
+  EWIT 0 (off) or 2..RL. The defaults are the registers' reset values:
+  /4, RL 0xFFF, WIN 0xFFF (a window at or above RL is no window) and no
+  early interrupt.
 - `Iwdg` - `refresh()` (one store, any context), `unlock()`, `lock()`,
   `start()`, `running()` (ONF), `force_reset()`, `status()`, `busy()`,
   `sync()` (bounded: `sync_spin_limit` turns), the readbacks,
-  `configure(cfg)` and `configure<cfg>()` (no start), `arm(cfg)` (start,
-  configure, and - only when the window is off - the closing refresh,
-  after waiting out the refreshes the configuration's own writes started),
+  `configure(cfg)` and `configure<cfg>()` (no start, and on a watchdog
+  never started they answer false: the window and early-interrupt
+  values do not cross until it runs), `arm(cfg)` (start, configure, and
+  - only when the window is off - the closing refresh, after waiting out
+  the refreshes the configuration's own writes started),
   `flag()`, `acknowledge()`, `isr()`, `debug_freeze()`.
 - `Stm32h5Wwdg` and `Wwdg` - the IP's resource; `WwdgConfig`,
   `WwdgPrescaler`, `wwdg_timeout_us()` are the IP's.
 - `FaultRecord`, `Faults` - `enable(mem, bus, usage)`, the two traps,
   `read()`, `clear()`, `take()`.
-- `ResetReporter` - a panic reporter that resets.
-- `hard_fault_reset<P>(context)` - the fault handler body.
+- `ResetReporter` - a panic reporter that resets; with no debugger
+  attached it is not reached (the BKPT before it faults), so the reset
+  then comes from `hard_fault_reset()`.
+- `hard_fault_reset<P>(context = 0)` - the fault handler body; it
+  writes a `kernel_fault` record with `context` unless a valid record
+  stands, and resets.
 
-Contexts: the configuring verbs and `take_flags()` are setup's; the
-refreshes are single stores from any context; `Iwdg::configure()` and
-`arm()` spin, bounded, for the crossings; nothing masks interrupts.
+Contexts: the configuring verbs and `take_flags()` are called from
+setup in `main()`; the refreshes are single stores, legal from any
+context (`main()`, an active object's handler - an active object being
+a brio task the kernel serves one event at a time - or an interrupt
+handler); `Iwdg::configure()` and `arm()` spin, bounded, for the
+crossings; nothing masks interrupts.
 
 ## How to use it
 
@@ -131,9 +160,12 @@ extern "C" void IWDG_IRQHandler() {
         log_event();           // the reset follows on time
     }
 }
-// setup: the line enabled, then
-(void)brio::Iwdg::arm(brio::IwdgConfig{.prescaler = brio::IwdgPrescaler::div64,
-                                       .reload = 0x0FFF, .early_wakeup = 0x0100});
+// setup, in main(): about 8.2 s of rope at 32 kHz, the warning 0x100
+// counter steps (about 0.5 s) before the end
+if (!brio::Iwdg::arm(brio::IwdgConfig{.prescaler = brio::IwdgPrescaler::div64,
+                                      .reload = 0x0FFF, .early_wakeup = 0x0100})) {
+    brio::Reset::software();   // an update did not cross: start again
+}
 brio::Nvic::enable(brio::Iwdg::irq());
 ```
 
@@ -142,8 +174,13 @@ brio::Nvic::enable(brio::Iwdg::irq());
 
 **A crash that leaves a note**: bind `hard_fault_reset<P>()` to
 `HardFault_Handler` (and, after `Faults::enable()`, to the three
-configurable fault vectors), give `panic()` `ResetReporter`, and read
-`take_panic_record<P>()` and `Reset::take_flags()` at the next boot.
+configurable fault vectors), and read `take_panic_record<P>()` (the
+kernel's call that returns the record a `panic()` or a fault left, once,
+and clears it: brio/kernel/panic.hpp) and `Reset::take_flags()` at the
+next boot. The HardFault binding is what resets: `panic()`'s BKPT
+escalates into it with no debugger attached, and it keeps the record
+`panic()` wrote. `ResetReporter`, given to `panic()`, resets only where
+the BKPT returns - with a debugger that resumes past it.
 
 ## The silicon's offer, and what this driver takes
 
@@ -165,29 +202,39 @@ configurable fault vectors), give `panic()` `ResetReporter`, and read
 
 `Iwdg::refresh()` and `Wwdg::refresh()` are one store each.
 `Iwdg::acknowledge()` is a load and a store; `isr()` adds a load and a
-test. `Iwdg::configure()` is five stores and two bounded waits for the
-crossing, which takes up to 6 LSI periods (204 us at the 29.4 kHz
-floor); `sync_spin_limit` (200000 turns, at least 1.6 ms at 250 MHz) is
-the safety net, and on a stopped watchdog it is reached (below).
+test. `Iwdg::configure()` is six stores (the key, PR, RLR, EWCR, WINR
+and the closing lock) and two bounded waits for the crossing, which
+takes up to 6 LSI periods (204 us at table 47's 29.4 kHz floor, the
+floor for a junction up to 130 C);
+`sync_spin_limit` (200000 turns, at least 1.6 ms at 250 MHz) is the
+safety net, and on a stopped watchdog it is reached (below). `arm()`
+adds the start and, with the window off, a spin of 2 Tk + Tp at that
+floor before its refresh (336 us at /8).
 
 ## Bench findings
 
-Measured on the STM32H562VGT6 (revision X) at 250 MHz from the 8 MHz
-crystal, the suite `test_stm32h5_reset`: `z` 12 runs of 12 (17
-verdicts), letter `i` (eight resets, 28 verdicts) 28 runs, of which 27
-judged every verdict passing - seven of them with the console's capture
-cut after the closing tally's arrow, the board answering afterwards -
-and one lost its token (the last finding); after `arm()`'s change below,
-`z` 3 runs and `i` 3 runs on each board, the STM32H562RGT6 included,
-every verdict passing.
+Measured on both boards - the STM32H562VGT6 and the STM32H562RGT6,
+revision X - at 250 MHz from the 8 MHz crystal, by the suite
+`test_stm32h5_reset` (a menu of single-letter tests over the console;
+`z` runs every letter that does not reset the board, and letter `i`
+resets it eight times, resuming from a token in `.noinit`): `z` 12 runs
+on the STM32H562VGT6 (17 verdicts), letter `i` (28 verdicts) 28 runs,
+27 of them with every verdict passing and one that lost its token (the
+last finding); `z` and `i` 3 runs each on both boards with the
+closing refresh as `arm()` makes it today (the finding on the lost
+refresh below), every verdict passing.
 
 - **The flags are table 118's, each alone with PINRSTF**: a software
   reset `SFT PIN`, an IWDG time-out and `Iwdg::force_reset()` `IWDG
   PIN`, a WWDG window violation, time-out and `Wwdg::force_reset()`
-  `WWDG PIN`, the panic and the HardFault legs `SFT PIN`; a board fresh
-  from the probe reads `BOR PIN` until the first `take_flags()`.
+  `WWDG PIN`, the panic and the HardFault legs `SFT PIN`. A board fresh
+  from the probe reads `BOR PIN` until the first `take_flags()`
+  (printed by letter `a`, not judged).
 - **The LSI** weighed against the crystal through SysTick: 31957 to
-  31968 Hz over 1024 periods, inside table 47's 31.4..32.6 kHz.
+  31968 Hz over 1024 periods on the STM32H562VGT6, inside table 47's
+  31.4..32.6 kHz. Each chip's LSI is its own: the STM32H562RGT6's runs
+  at 32328..32336 Hz ([lptim.md](lptim.md)), about 1.2 % faster, inside
+  the same range.
 - **The IWDG reset puts the watchdog away**: ONF 1 after `arm()`, 0 at
   the boot after its time-out, every run.
 - **On a stopped watchdog PR and RLR cross, WINR and EWCR do not**:
@@ -197,15 +244,17 @@ every verdict passing.
   bound, 1.80 million cycles (7.2 ms). The order that works is `arm()`'s,
   start first; the STM32G0's IWDG crosses nothing before the start.
 - **The early interrupt and the time-out are the counter's**: at /4,
-  RL 0x7FF, EWIT 0x400, EWIF came 128211..128225 us (VG, LSI 31982 Hz)
-  and 126734..126743 us (RG, LSI 32355 Hz) after `arm()` returned,
-  against 128064..128076 and 126591..126599 us for 0x400 periods of the
-  LSI weighed a moment before - one period late, the closing refresh's
-  crossing.
+  RL 0x7FF, EWIT 0x400, EWIF came 128211..128225 us (STM32H562VGT6, LSI
+  31982 Hz) and 126734..126743 us (STM32H562RGT6, LSI 32355 Hz) after
+  `arm()` returned, against 128064..128076 and 126591..126599 us for
+  0x400 counter steps (4096 LSI periods at /4) of the LSI weighed a
+  moment before - one counter step late (143 to 149 us), the closing
+  refresh's crossing.
 - **The acknowledgement needs no key, and it does not refresh.** EWIC
   written without 0x5555 lowers EWIF (as the vendor's library
-  acknowledges); the reset then came 128056..128068 us (VG) and 126582..126586 us (RG) after it, the
-  remaining 0x400 periods, with no second EWIF. 49.6's "writing into the
+  acknowledges); the reset then came 128056..128068 us (STM32H562VGT6)
+  and 126582..126586 us (STM32H562RGT6) after it, the remaining 0x400
+  counter steps, with no second EWIF. 49.6's "writing into the
   IWDG_EWCR register also triggers a refresh" did not happen for that
   store. `acknowledge()` is the keyless store, so a handler that logs
   leaves the time-out intact.
@@ -217,11 +266,12 @@ every verdict passing.
   power suite's Standby letter, leg 5, on both boards). The EWCR and WINR
   writes start refreshes of their own, and a refresh sent while one is
   still crossing is ignored (49.4.4's note to figure 680; table 546:
-  TDRefresh up to 2 Tk + Tp). `arm()` now waits out 2 Tk + Tp at the
-  LSI's floor before its refresh (336 us at /8); the early flag then came
-  148.7 ms (RG) and 150.5 ms (VG) after the arm, every run, against
-  601 periods of each board's LSI. This suite's own legs never changed
-  the prescaler from its reset value and never saw it.
+  TDRefresh up to 2 Tk + Tp). `arm()` waits out 2 Tk + Tp at the
+  LSI's floor before its refresh (336 us at /8), and with that wait the
+  early flag came 148.7 ms (STM32H562RGT6) and 150.5 ms (STM32H562VGT6)
+  after the arm, every run, against 601 counter steps of each board's
+  LSI. The reset suite's own legs keep the prescaler at its reset value,
+  where the lost refresh does not show.
 - **The IWDG through Stop**: with the bench option bytes' IWDG_STOP 1 the
   counter runs through a Stop (EWIF standing at the wake), the early
   interrupt does not end the Stop (ES0565 2.12.1), and the reset does
@@ -230,9 +280,10 @@ every verdict passing.
   prescaler**: 32 steps at /1 in 131065..131071 cycles (131072 nominal),
   EWIF 2064390..2064402 cycles after a refresh to 0x7F at /8 (63 steps,
   2064384), WDGA clear throughout; armed at /128 with the early
-  interrupt, the handler ran at T = 0x40 132120 us after `start()` and
-  the reset came 134217 us after it - 63 and 64 steps of 2097.15 us to
-  the microsecond, every run. The chapter's caution about the
+  interrupt, the handler ran with the counter (WWDG_CR.T, the seven-bit
+  field the refresh writes) at 0x40 132120 us after `start()`, and the
+  reset came 134217 us after `start()` - 63 and 64 steps of 2097.15 us
+  to the microsecond, every run. The chapter's caution about the
   prescaler's unknown phase at a write did not show: the write restarts
   it here. The suite's bounds keep the chapter's one-step allowance.
 - **Read through the closed gate, WWDG_CR answers 0x7F**, the reset
@@ -242,20 +293,25 @@ every verdict passing.
   state.
 - **`Iwdg::force_reset()` resets 514 us after the call** (every run; 16
   LSI periods at the floor is the bound, 545 us);
-  **`Wwdg::force_reset()` before the next store** to the elapsed-time
-  word.
-- **The breadcrumb crosses**: `panic(assert_failed, 0x5A)` through
-  `ResetReporter` left that code and context; an undefined instruction
-  with the UsageFault disabled reached `hard_fault_reset()` with CFSR
-  0x10000 (UNDEFINSTR) and HFSR 0x40000000 (FORCED) and left
-  `kernel_fault`.
+  **`Wwdg::force_reset()` resets at once**: the suite's next store,
+  which would have recorded a time, never happened.
+- **The breadcrumb crosses** (the panic record, the code and context a
+  `panic()` or a fault writes into memory the reset keeps):
+  `panic(assert_failed, 0x5A)` left that
+  code and context at the next boot. The reset on that leg is the
+  HardFault handler's: with no debugger halted, `panic()`'s BKPT
+  escalates before `ResetReporter` runs, the suite's `HardFault_Handler`
+  calls `hard_fault_reset()`, and the record survives because
+  `hard_fault_reset()` keeps a valid one. An undefined instruction with
+  the UsageFault disabled reached `hard_fault_reset()` with CFSR 0x10000
+  (UNDEFINSTR) and HFSR 0x40000000 (FORCED) and left `kernel_fault`.
 - **One token lost in 28 runs, not explained.** In the first run after
   a flash, the boot after `Iwdg::force_reset()` found the suite's
-  `.noinit` token invalid and printed the menu instead of resuming; the
-  boot line now prints the token's words and the event has not recurred
-  in 27 runs since. A boot that loses `.noinit` would lose the panic
-  record the same way; the cause (an SRAM erase, a second reset, the
-  write's timing) is not established.
+  `.noinit` token invalid and printed the menu instead of resuming. The
+  boot line prints the token's words, and in the other 27 runs and the
+  six on both boards the token held. A boot that loses `.noinit` would
+  lose the panic record the same way; the cause (an SRAM erase, a
+  second reset, the write's timing) is not established.
 
 ## Not covered yet
 
@@ -278,8 +334,12 @@ Implemented, not bench-verified, each with what would measure it:
   keyed and then WINR, whose own reload makes the question moot there;
   a leg acknowledging after the unlock key would measure it.
 - **`arm()` with a window** (WIN below RL): no closing refresh, the WINR
-  write's own reload; legs with the window off only, since the change
-  above.
+  write's own reload; the suite's legs run with the window off.
+- **Whether a reset the IWDG did not cause stops it** (a software reset,
+  a panic's, the NRST pin): RM0481 49.4.3 names only the IWDG's reset
+  input; a leg of letter `i` that arms the IWDG with a long time-out and
+  resets through `Reset::software()` would read `Iwdg::running()` at the
+  next boot.
 - **`Faults::enable()` taking a fault at its own vector** (MemManage,
   BusFault, UsageFault): a leg that faults with each enabled.
 - **The other classes' parts** (H503, H523/533, H543/553, H5Ex/H5Fx):

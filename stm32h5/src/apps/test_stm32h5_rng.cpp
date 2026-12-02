@@ -118,15 +118,21 @@ void ta_bringup() {
     // Table 359, configuration A or C: max((16 + 11 + 1024 x CLKDIV) RNG
     // cycles, 13 x 203 AHB cycles) + max((1 + 2N) x 128 x CLKDIV RNG
     // cycles + 203 AHB, 128 x CLKDIV RNG + (2N + 2) x 203 AHB). The
-    // table's rows use CLKDIV as the divider's ratio (1 for CLKDIV = 0);
+    // table's rows use CLKDIV as the divider's ratio, 1 for CLKDIV = 0
+    // (36.7.1: "0x0: internal RNG clock after divider is similar to
+    // incoming RNG clock"), which the device header's NIST value sets;
     // wait_noise is 16 cycles at the reset value and 192 under A or C
-    // (footnote 1): with N = 2 at 250 MHz and 48 MHz, step 1 = max(219
-    // RNG = 1141 AHB, 2639 AHB) = 2639, step 2 = max(640 RNG + 203 =
-    // 3537, 128 RNG + 1218 = 1885) = 3537 AHB: 6176 cycles, 24.7 us. The
-    // chapter's own example says "around 40 us" in configuration C. The
-    // verdict is the order of magnitude: the first words within 2.5 x
-    // the larger of the two (100 us, 25000 cycles), and later than the
-    // table's sum minus the HSI48's tolerance.
+    // (footnote 1). With N = 2, the AHB at 250 MHz and the RNG clock at
+    // 48 MHz (an RNG cycle is 5.21 AHB cycles):
+    //   step 1 = max(192 + 11 + 1024 = 1227 RNG = 6391 AHB, 13 x 203 = 2639 AHB) = 6391
+    //   step 2 = max(640 RNG + 203 = 3537 AHB, 128 RNG + 6 x 203 = 1885 AHB) = 3537
+    // 9928 cycles, 39.7 us - the chapter's own "around 40 us" for
+    // configuration C (36.5). Both steps are counted in RNG cycles, so the
+    // HSI48's tolerance moves them: 47.5..48.5 MHz calibrated at 30 C and
+    // -4.5/+4 % over temperature (DS14258 table 44), at most 5.6 % either
+    // way - 9372 to 10484 cycles - and the poll's own latency (a load of
+    // RNG_SR and the DWT read, under 100 cycles) on top: the verdict is
+    // 9370..10600.
     Rng::enable(false);
     (void)Rng::configure(RngConfig::nist);
     const uint32_t t1 = CycleCounter::now();
@@ -134,8 +140,9 @@ void ta_bringup() {
     const uint32_t t_first = first.value_or(0xFFFFFFFFu);
     (void)t1;
     print(serial, "  conditioning reset to DRDY: ", t_first, " cycles (", t_first / 250u, " us)", crlf);
-    bench.verdict("the first words come within 100 us of the conditioning reset (table 359: 25..40 us)",
-                  first.has_value() && t_first <= 25'000u && t_first >= 5'800u);
+    bench.verdict("the first words come 9928 cycles after the conditioning reset (table 359), within the "
+                  "HSI48's 5.6 % and the poll",
+                  first.has_value() && t_first >= 9'370u && t_first <= 10'600u);
 }
 
 // =============================================================================

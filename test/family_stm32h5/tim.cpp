@@ -26,6 +26,14 @@ static_assert(Tim<15>::repetition_bits == 8 && Tim<1>::repetition_bits == 16 && 
 static_assert(Tim<1>::vector_flags(TIM1_CC_IRQn) == 0x1Eu && Tim<3>::vector_flags(TIM3_IRQn) == Tim<3>::interrupt_flags);
 static_assert(PwmChannel<TimPwm<Tim<3>, 0, 999>>);
 static_assert(PwmChannel<TimPairPwm<Tim<1>, 0, 999>>);
+// The break inputs' comparator sources: TIM1/TIM8 three, TIM15 two
+// (tables 458, 515), on the H543/H553 alone.
+#if defined(STM32H543xx) || defined(STM32H553xx)
+static_assert(Tim<1>::break_comparator_inputs == 3 && Tim<8>::break_comparator_inputs == 3);
+static_assert(Tim<15>::break_comparator_inputs == 2);
+#else
+static_assert(Tim<1>::break_comparator_inputs == 0 && Tim<15>::break_comparator_inputs == 0);
+#endif
 #if defined(STM32H562xx)
 static_assert(tim_internal_trigger(2, 12) == tim_usb_sof_source && tim_internal_trigger(3, 12) == 0);
 static_assert(tim_internal_trigger(2, 7) == 13 && tim_internal_trigger_is_oc1(2, 7));

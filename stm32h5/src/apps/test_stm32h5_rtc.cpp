@@ -63,7 +63,9 @@
 //      of backup SRAM, its retention regulator, the monotonic counter,
 //      BKBLOCK with and without RPCFG0
 //   d  the domain reset: RtcDomain::reset() wipes the domain and, DBP set
-//      for the pulse, SRAM2 with it (ES0565 2.2.14); reset_raw(), 2.2.20's
+//      for the pulse, SRAM2 with it (ES0565 2.2.14), returning once the
+//      erase is over (the erratum's step 3: SRAMBUSY clear, the verb's
+//      length the erase's, a store after it kept); reset_raw(), 2.2.20's
 //      sequence, the same; the LSE restarted after
 //
 //   e  (by name only) the ERASE command, BKERASE: the backup registers
@@ -210,8 +212,9 @@ bool domain_ready() {
     RtcDomain::unlock(true);
     RtcDomain::apb_clock(true);
     BackupSram::clock(true);
-    if (RtcDomain::selected() != RtcClockSource::lse && RtcDomain::selected() != RtcClockSource::none) {
-        RtcDomain::reset();
+    if (RtcDomain::selected() != RtcClockSource::lse && RtcDomain::selected() != RtcClockSource::none &&
+        !RtcDomain::reset()) {
+        return false;
     }
     if (!Rcc::lse_enable(LseDrive::medium_high)) {
         return false;
@@ -1086,8 +1089,9 @@ void tp_protection() {
     RtcDomain::enable(true);   // in case the clear landed: the letters after need the RTC's clock
     print(serial, "  with DBP clear: CALR ", hex(Rtc::calr()), ", BKP7R ", hex(Tamp::backup(7)), ", backup SRAM ",
           hex(BackupSram::word(7)), crlf);
-    bench.verdict("DBP clear: the keyed CALR store is dropped (the domain's lock is under the key)",
-                  cal_call && cal_dropped);
+    bench.verdict("DBP clear: the keyed CALR store is dropped (the domain's lock is under the key), and "
+                  "calibrate() answers false (its readback)",
+                  !cal_call && cal_dropped);
     bench.verdict("DBP clear: a backup register store is dropped", bkp_dropped);
     bench.verdict("DBP clear: BackupSram::word() refuses the store (the silicon's answer is a bus error)",
                   sram_dropped);
@@ -1194,19 +1198,43 @@ void td_domain() {
     (void)Tamp::backup(9, 0x99999999u);
     (void)BackupSram::word(9, 0x9A9A9A9Au);
     const bool dbp_before = RtcDomain::unlocked();
-    RtcDomain::reset();
+    // RAMCFG's bus clock held open around the verb, so its SRAMBUSY can be
+    // read after it (reset() puts the clock back as it found it).
+    Rcc::ahb1_clock(RCC_AHB1ENR_RAMCFGEN, true);
+    const uint32_t r0 = CycleCounter::now();
+    const bool reset_ok = RtcDomain::reset();
+    const uint32_t r1 = CycleCounter::now();
+    const bool busy_after = RtcDomain::sram2_erasing();
+    sram2_probe[1] = 0x5A5A5A5Au;   // a store the erase would take if it still ran
     const bool sram_gone = brio::wait_until<Ruler>([] { return BackupSram::word(9) == 0u; }, 50'000);
     bool sram2_kept = true;
-    for (uint32_t i = 0; i < 8u; ++i) {
+    for (uint32_t i = 2; i < 8u; ++i) {
         sram2_kept = sram2_kept && sram2_probe[i] == pattern(i);
     }
+    const uint32_t reset_cycles = r1 - r0;
     print(serial, "  after reset(): RCC_BDCR ", hex(RtcDomain::bdcr()), " BKP9R ", hex(Tamp::backup(9)),
-          " backup SRAM ", hex(BackupSram::word(9)), " SRAM2 probe ", hex(sram2_probe[0]), crlf);
+          " backup SRAM ", hex(BackupSram::word(9)), " SRAM2 probe ", hex(sram2_probe[0]), "; reset() took ",
+          reset_cycles, " cycles", crlf);
     bench.verdict("reset(): RTCSEL none, RTCEN off, the LSE off", RtcDomain::selected() == RtcClockSource::none &&
                                                                       !RtcDomain::enabled() && !Rcc::lse_enabled());
     bench.verdict("reset(): the backup register wiped", Tamp::backup(9) == 0u);
     bench.verdict("reset(): the backup SRAM wiped (6.3.1 table 43)", sram_gone);
     bench.verdict("reset() ERASES SRAM2 - DBP is set for the pulse (ES0565 2.2.14)", !sram2_kept);
+    // ES0565 2.2.14's step 3: reset() returns once the erase is over. The
+    // erase is one AHB clock per word of SRAM2 (RM0481 6.3.4): 16384 cycles
+    // here, begun by the VSWRST store inside the verb. So the verb lasts at
+    // least that, less 64 cycles for the skew of the two DWT reads around
+    // it, and at most 1024 more for the pulse's four RCC accesses, the
+    // gates and one poll of RAMCFG (about 24 cycles while the erase runs).
+    constexpr uint32_t erase_cycles = SRAM2_SIZE / 4u;
+    bench.verdict("reset() answers true and returns with SRAMBUSY clear (ES0565 2.2.14's step 3)",
+                  reset_ok && !busy_after);
+    bench.verdict("reset() lasted the erase: 16384 AHB clocks (RM0481 6.3.4), -64 / +1024",
+                  reset_cycles >= erase_cycles - 64u && reset_cycles <= erase_cycles + 1024u);
+    // A store right after the return outlives the time an erase would have
+    // taken: the erase is not still running behind the verb.
+    brio::spin_us<Ruler>(2u * erase_cycles / (SysClock::hz / 1'000'000u) + 1u);   // two erases
+    bench.verdict("a store into SRAM2 right after reset() is kept", sram2_probe[1] == 0x5A5A5A5Au);
     bench.verdict("reset(): DBP put back as it was", RtcDomain::unlocked() == dbp_before);
 
     // ES0565 2.2.20's literal sequence.
@@ -1214,13 +1242,21 @@ void td_domain() {
         sram2_probe[i] = pattern(i);
     }
     const uint32_t s0 = CycleCounter::now();
-    RtcDomain::reset_raw();
-    const bool erased = brio::wait_until<Ruler>(
-        [] { return sram2_probe[0] == 0u && sram2_probe[7] == 0u; }, 50'000);
+    const bool raw_ok = RtcDomain::reset_raw();
     const uint32_t s1 = CycleCounter::now();
+    const bool raw_busy = RtcDomain::sram2_erasing();
+    sram2_probe[1] = 0xA5A5A5A5u;
+    bool erased = true;
+    for (uint32_t i = 2; i < 8u; ++i) {
+        erased = erased && sram2_probe[i] == 0u;
+    }
+    brio::spin_us<Ruler>(2u * erase_cycles / (SysClock::hz / 1'000'000u) + 1u);   // two erases
     print(serial, "  after reset_raw() with DBP set: SRAM2 probe ", hex(sram2_probe[0]), " (", s1 - s0,
-          " cycles waited)", crlf);
+          " cycles in the verb)", crlf);
     bench.verdict("reset_raw(), 2.2.20's literal sequence, erases SRAM2 as well", erased);
+    bench.verdict("reset_raw() waits for the erase too: true, SRAMBUSY clear, the store after it kept",
+                  raw_ok && !raw_busy && sram2_probe[1] == 0xA5A5A5A5u);
+    Rcc::ahb1_clock(RCC_AHB1ENR_RAMCFGEN, false);
 
     // Back to the suite's domain: the LSE from cold, about 2 s.
     const uint32_t l0 = CycleCounter::now();

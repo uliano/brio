@@ -31,11 +31,12 @@
 //      and resumes from a .noinit token, so it is NOT in z. Run it with
 //          brio run h562v i --app test_stm32h5_reset --expect="fail" --timeout 120
 //      Legs: a software reset; an IWDG time-out with the early interrupt
-//      timed, its acknowledgement measured (with and without the unlock
-//      key; whether it refreshes) and the time-out judged against the LSI
-//      weighed beforehand; a WWDG window violation; a WWDG time-out with
-//      the early interrupt; a panic through ResetReporter; a HardFault
-//      through hard_fault_reset(); Iwdg::force_reset() and
+//      timed, its keyless acknowledgement measured (whether it lowers the
+//      flag and whether it refreshes) and the time-out judged against the
+//      LSI weighed beforehand; a WWDG window violation; a WWDG time-out
+//      with the early interrupt; a panic given ResetReporter (reset, with
+//      no debugger, by the HardFault body its BKPT escalates into); a
+//      HardFault through hard_fault_reset(); Iwdg::force_reset() and
 //      Wwdg::force_reset(), each timed from the call.
 //
 // NOTHING IN z STARTS A WATCHDOG: both are one-way until a reset (RM0481
@@ -432,11 +433,11 @@ void ti_resume() {
     if (leg == 2) {
         const uint32_t lsi = token.lsi_hz;
         // The early interrupt: from the reload to the counter at EWIT - 1,
-        // RL - EWIT + 1 = 0x400 periods of LSI / 4; the time-out from the
-        // acknowledgement's refresh to the reset, RL + 1 = 0x800 periods,
-        // plus up to 2 periods for the refresh's own crossing (table 546:
-        // TDRefresh at most 2 Tk + Tp) and minus one period for the
-        // prescaler's phase. The LSI was weighed against the crystal a
+        // RL - EWIT + 1 = 0x400 periods of LSI / 4; the time-out, RL + 1 =
+        // 0x800 periods from the reload (the acknowledgement does not
+        // refresh), plus up to 2 periods for the reload's own crossing
+        // (table 546: TDRefresh at most 2 Tk + Tp) and minus one period for
+        // the prescaler's phase. The LSI was weighed against the crystal a
         // moment before; its drift over a quarter of a second is far below
         // the one-period quantization (125 us at /4, 32 kHz).
         const uint32_t period_us = lsi != 0u ? (4'000'000u + lsi / 2u) / lsi : 0u;
