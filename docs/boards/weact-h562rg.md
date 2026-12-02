@@ -44,8 +44,9 @@ checked over the debug port before it is trusted to be the same (an
 - **VREF+**: the LQFP64 bonds VREF+ to VDDA inside the package (DS14258
   figure 5's pin 13, VDDA/VREF+), so the converters' reference is the
   3.3 V analog supply and VREFBUF is not available. The board file states
-  it, `board::vref_plus = VrefPlus::tied_to_vdda`, and every buffer mode
-  is refused at compile time, on that word and on the package
+  it, `board::vref_plus = VrefPlus::tied_to_vdda`, and the buffer's two
+  modes (enable and hold) are refused at compile time, on that word and
+  on the package; its pull-down mode is never offered
   ([../stm32h5/vref.md](../stm32h5/vref.md)).
 - **Debug and console**: a 2x4 2.54 mm header, P5 on the schematic:
   pin 8 3.3 V, 7 NRST, 6 SWDIO (PA13), 5 PA9 (USART1's TX), 4 SWCLK

@@ -19,6 +19,8 @@ static_assert(dac_mode_valid(DacMode::pad_buffered) && dac_mode_valid(DacMode::s
 static_assert(dac_mode_buffered(DacMode::sample_hold_buffered) && !dac_mode_buffered(DacMode::pad_unbuffered));
 static_assert(dac_wave_amplitude(0) == 1u && dac_wave_amplitude(11) == 4095u && dac_wave_amplitude(15) == 4095u);
 static_assert(dac_hfsel(250'000'000u) == 2u && dac_hfsel(100'000'000u) == 1u && dac_hfsel(32'000'000u) == 0u);
+// Table 308's ">= 160 MHz" and ">= 80 MHz": the higher code at the boundary.
+static_assert(dac_hfsel(160'000'000u) == 2u && dac_hfsel(80'000'000u) == 1u && dac_hfsel(79'999'999u) == 0u);
 static_assert(dac_update_cycles(250'000'000u) == 7u);
 static_assert(dac_channel_config_valid(DacChannelConfig{}));
 static_assert(!dac_channel_config_valid(DacChannelConfig{.wave = DacWave::triangle}));       // no trigger

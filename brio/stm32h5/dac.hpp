@@ -9,14 +9,22 @@
  * instantiate): DAC1 is the one instance on every RM0481 class, two
  * channels, DAC1_OUT1 on PA4 and DAC1_OUT2 on PA5 (table 303).
  *
- * The smallest use, a voltage on PA4 (`clock` the board's clock task):
+ * The smallest use, a voltage on PA4 - the setup once, then a write per
+ * level (`clock` the board's clock object; docs/stm32h5/dac.md has the
+ * same two functions with the code computed from millivolts):
  *
- *   if (brio::Dac::init(clock)) {                     // the gate, HFSEL
+ *   bool dac_setup() {
+ *       if (!brio::Dac::init(clock)) {                 // the gate, HFSEL
+ *           return false;                              // ES0565 2.2.31's clock
+ *       }
  *       brio::Dac::claim_pad(0);                       // PA4 to analog
- *       (void)brio::Dac::configure(0, {});             // the pad, buffered
- *       (void)brio::Dac::enable(0, true);              // waits DAC1RDY
- *       (void)brio::Dac::write(0, code);               // 0..4095, util/analog.hpp
+ *       return brio::Dac::configure(0, {})             // the pad, buffered
+ *              && brio::Dac::enable(0, true);          // waits DAC1RDY
  *   }
+ *   bool set_code(uint16_t code) { return brio::Dac::write(0, code); }   // 0..4095
+ *
+ * configure() refuses an enabled channel, so the setup is not repeated for
+ * a new level: write() alone changes it, from any context.
  *
  * Which context may call what. init(), release(), configure(), enable(),
  * calibrate(), sample_hold(), hold_clock() and claim_stream() are SETUP
@@ -37,22 +45,25 @@
  *    channel1 / DAC1_OUT1 / PA4, `ch = 1` channel2 / DAC1_OUT2 / PA5 - as
  *    every channel verb of this stratum counts (stm32h5/tim.hpp).
  *
- * 2. THE PAD IS THE ONLY WAY OUT on this part. DAC_MCR.MODEx's codes
- *    001, 011, 101 and 111 - the on-chip connections other STM32 DACs
- *    have - are "Reserved" here (30.7.16), and table 282 wires the DAC's
- *    outputs to ADC3 alone (the H543/553's). So on the H562 the ADC reads
- *    the DAC through the shared pad (ADC1 and ADC2's channels 18 and 19,
- *    DS14258's map), and configure() refuses a reserved mode rather than
- *    write it.
+ * 2. On the H562 and H563 the pad is the only way out. DAC_MCR.MODEx's
+ *    codes 001, 011, 101 and 111 - the on-chip connections other STM32
+ *    DACs have - are "Reserved" in RM0481 (30.7.16), and table 282 wires
+ *    the DAC's outputs only to ADC3, which these parts lack: there the ADC
+ *    reads the DAC through the shared pad (ADC1 and ADC2's channels 18 and
+ *    19, DS14258's map). On the H543/553 ADC3 reads the two outputs on its
+ *    channels 18 and 19; the manual does not say through which MODE code,
+ *    and DS14258 table 98 still lists a code 111 "internal connection
+ *    only" that 30.7.16 reserves - the driver follows the reference
+ *    manual, and configure() refuses a reserved mode rather than write it.
  *
  * 3. The data register is not the output register. A write lands in
  *    DAC_DHRx and reaches DAC_DORx one dac_hclk cycle later with no
  *    trigger, three cycles after a hardware trigger (30.4.6), one after a
  *    software trigger (30.4.8): output() reads DOR, code() what was asked.
  *    And the DOR update rate is limited by the interface (table 308): at
- *    this stratum's 250 MHz HCLK HFSEL must be 10 (above 160 MHz), the
- *    DOR updated at most once in 7 AHB cycles - init() sets HFSEL from
- *    the clock, every time.
+ *    an HCLK of 160 MHz or more HFSEL must be 0b10, the DOR updated at most
+ *    once in 7 AHB cycles (at 250 MHz, the bench's clock) - init() sets
+ *    HFSEL from the clock, every time.
  *
  * 4. A trigger is an edge, and the first datum must precede it (30.4.9):
  *    with DMA "the very first data has to be written to the DAC_DHRx
@@ -76,14 +87,21 @@
  *
  * The reference is stm32h5/vref.hpp's `Ref`: the output is VREF+ x DOR /
  * 4096 (30.4.7), and on both bench boards VREF+ is VDDA. A buffered
- * output swings from 0.2 V to VDDA - 0.2 V (DS14258 table 98), an
- * unbuffered one rail to rail through 13 kOhm.
+ * output swings from 0.2 V to VDDA - 0.2 V (DS14258 table 98); an
+ * unbuffered one reaches the rails but has 10.3 to 16 kOhm of output
+ * impedance (table 98's RO), so it wants a high-impedance load. Each
+ * enabled channel also draws about 170 uA from VREF+ buffered, 160
+ * unbuffered (table 98's IDDV(DAC), typical): on a board that feeds VREF+ through a resistor, the
+ * reference the ADC measures against moves when the DAC is enabled
+ * (docs/stm32h5/adc.md, letter h).
  *
  * Errata, ES0565 Rev 9: no DAC item in its own section; the system's
  * 2.2.31 - "the DAC output voltage might be incorrect when the DAC kernel
- * clock is different from rcc_hclk ... or sys_ck" - is answered in
- * init(): it refuses while RCC_CCIPR5.ADCDACSEL (shared with the ADCs,
- * stm32h5/adc.hpp) names another source. Security and privilege
+ * clock is different from rcc_hclk ... or sys_ck" - is answered from both
+ * sides of RCC_CCIPR5.ADCDACSEL, which the ADCs share: init() refuses
+ * while the field names another source, and stm32h5/adc.hpp's
+ * AdcCommon::clock() refuses another source while a DAC channel is
+ * enabled. Security and privilege
  * attributes are out of this stratum, and the H503 and the H5Ex/H5Fx,
  * whose manuals were not read, refuse the converter by name.
  */
@@ -196,10 +214,12 @@ struct DacFlag {
     static constexpr uint32_t double_b(uint8_t ch) { return ch == 0u ? DAC_SR_DORSTAT1 : DAC_SR_DORSTAT2; }
 };
 
-/// DAC_MCR.HFSEL for an AHB clock (30.7.16, table 308): above 160 MHz 10,
-/// above 80 MHz 01, else 00.
+/// DAC_MCR.HFSEL for an AHB clock: 0b10 from 160 MHz, 0b01 from 80 MHz,
+/// else 0b00. Table 308 says ">= 80 MHz" and ">= 160 MHz" where 30.7.16 says
+/// "> 80" and "> 160": at exactly 80 or 160 MHz the higher code is taken,
+/// the slower update rate, which is legal either way.
 constexpr uint32_t dac_hfsel(uint32_t hclk_hz) {
-    return hclk_hz > 160'000'000u ? 2u : (hclk_hz > 80'000'000u ? 1u : 0u);
+    return hclk_hz >= 160'000'000u ? 2u : (hclk_hz >= 80'000'000u ? 1u : 0u);
 }
 
 /// Table 308: the AHB cycles between two DOR updates at that HFSEL - 3, 5
@@ -518,10 +538,10 @@ public:
      * Give channel ch's request to a GPDMA LOOP engine (stm32h5/dma.hpp's
      * DmaLoopEngine), for good: its channel claimed for dac<ch+1>'s
      * request (util/dma_owner.hpp), the engine bound to DHR12Rx at
-     * `priority`, and the table's LAST sample written to DHR before any
+     * `priority`, and the table's last sample written to DHR before any
      * trigger (fact 4): the first trigger plays it, and the channel's first
-     * write is the table's first sample, so the output is the table's
-     * cycle from its end, no sample twice. The channel must have been
+     * write is the table's first sample, so the output runs last, first,
+     * second, ... - a rotation of the table, no sample repeated. The channel must have been
      * configured with a hardware trigger and `.dma = true` (DMAENx) and be
      * disabled - enable() it after, then the engine's start(table) and the
      * trigger's timer. A table is uint32_t: one sample a word (the DAC's registers

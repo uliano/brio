@@ -1073,11 +1073,15 @@ private:
  * TWO MOMENTS. arm() is the binding (the gate, the channel reset, the
  * request with DREQ - the peripheral is the destination -, the
  * peripheral's register in CxDAR, CxCR's level and enables kept); start()
- * writes the table's block and enables: CxTR1 (the table's beat, the
- * memory increment, memory on port 1 and the peripheral on port 0),
- * CxBR1, CxSAR, CxDAR, CxLBAR, CxLLR, CxFCR, CxCR twice (16.8.9: LAP and
- * the enables written while EN is clear, then EN) - nine stores and no
- * load, once a waveform.
+ * resets the channel (DmaChannel::reset(): on a disabled channel one load
+ * of CxCR and stores of CxCR and CxFCR; on a running one the suspension
+ * first, a store and a bounded poll of CxSR), then writes the table's
+ * block and enables in ten stores: CxTR1 (the table's beat, the memory
+ * increment, memory on port 1 and the peripheral on port 0), CxTR2, CxBR1,
+ * CxSAR, CxDAR, CxLBAR, CxLLR, CxFCR, CxCR twice (16.8.9: LAP and the
+ * enables written while EN is clear, then EN) - besides three loads and
+ * three stores of the engine's own state in SRAM, once a waveform (read in
+ * the release disassembly).
  *
  * THE BEAT IS THE TABLE'S ELEMENT at both ends: equal widths (packing is
  * not offered, as on the transport engines); a DAC wants words (its

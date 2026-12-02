@@ -45,8 +45,11 @@
  * stops a running group first, bounded. Nothing in this file masks
  * interrupts. What is one access and legal from an interrupt handler:
  * start(), start_injected(), result() (which also clears EOC),
- * injected_result(), flags(), clear_flags(), selected(), the watchdog
- * thresholds, and isr(), the body of the converter's vector. A result is
+ * injected_result(), flags(), clear_flags(), selected(), the thresholds
+ * of watchdogs 2 and 3, and isr(), the body of the converter's vector;
+ * watchdog 1's thresholds are a read-modify-write that keeps its filter,
+ * legal from a handler while watchdog1() does not run in another context
+ * (watchdog_thresholds()). A result is
  * a value returned; with a stream armed the ring is the program's,
  * lent to the channel until it stops.
  *
@@ -88,9 +91,13 @@
  *    to the start of a conversion"; CKMODE = 00 takes the kernel clock
  *    RCC_CCIPR5.ADCDACSEL selects (a field the DAC shares) through the
  *    common PRESC. The converter's ceiling is 75 MHz and its floor
- *    1.5 MHz (DS14258 table 95's fadc_ker_ck), and init() judges the rate
- *    against both: at this stratum's 250 MHz HCLK, CKMODE = 11 gives
- *    62.5 MHz, the default.
+ *    1.5 MHz (DS14258 table 95's fadc_ker_ck), and below that the voltage
+ *    scale's: 125, 100, 75 and 50 MHz at VOS0..VOS3 (table 21, whose note
+ *    defers to table 95's 75). init() judges the rate against all three,
+ *    the scale read from the clock task (`Clock::regime`): at 250 MHz HCLK
+ *    (VOS0) CKMODE = 11 gives 62.5 MHz, the default; a clock task at
+ *    100 MHz or less runs at VOS3, where the converter may not exceed
+ *    50 MHz.
  *
  * 5. The oversampler changes the full scale. Up to 256 conversions summed
  *    and shifted right by up to 8 (28.4.29); a sum past 16 bits is
@@ -108,8 +115,11 @@
  *    (28.6.23), which select() and sequence() set whenever channel 0, or
  *    channel 1 differential, is named. A differential channel's negative
  *    input is another channel's pad, which must then never be converted
- *    (28.4.7's caution); adc_config_valid() refuses such a sequence where
- *    the map was read.
+ *    (28.4.7's caution); sequence() and injected_sequence() refuse such a
+ *    channel where the map was read, on the converter whose DIFSEL names
+ *    the differential channel. The caution reaches the other converter
+ *    that shares the pad too, and that converter's sequences are the
+ *    program's to keep clear: they read only their own DIFSEL.
  *
  * 7. VDDA is VREF+ on both bench boards, and the factory values are
  *    measurements taken at 3.3 V: VREFINT_CAL at 0x08FFF810, TS_CAL1 and
@@ -133,9 +143,10 @@
  *    regular simultaneous mode unless both converters overwrite on
  *    overrun (OVRMOD = 1), the first workaround.
  * And the system's 2.2.31 (the DAC's output wrong on a kernel clock other
- * than HCLK or SYSCLK): ADCDACSEL is shared, so a program with the DAC
- * running keeps the ADC's kernel clock on those two (stm32h5/dac.hpp
- * refuses to start otherwise).
+ * than HCLK or SYSCLK): ADCDACSEL is shared, so it is guarded from both
+ * sides - AdcCommon::clock() refuses the HSE, HSI or CSI while a DAC
+ * channel is enabled, and stm32h5/dac.hpp's init() refuses while the field
+ * names one of them.
  *
  * Security and privilege attributes are out of this stratum (TrustZone
  * off), and the H503 (RM0492) and the H5Ex/H5Fx, whose manuals were not
@@ -223,6 +234,21 @@ struct AdcClockConfig {
 inline constexpr uint32_t adc_min_hz = 1'500'000u;
 inline constexpr uint32_t adc_max_hz = 75'000'000u;
 
+/// DS14258 table 21: the converter's clock at most 125, 100, 75 or 50 MHz
+/// at VOS0, VOS1, VOS2 or VOS3 (its note 3: table 95's 75 MHz still
+/// applies). The kernel clock's input before PRESC (table 21's
+/// fadc_ker_ck_input, 250..100 MHz) needs no check of its own: every source
+/// adc_kernel_source_hz() names runs at HCLK, SYSCLK or an oscillator of
+/// 64 MHz at most.
+constexpr uint32_t adc_scale_max_hz(VoltageScale s) {
+    switch (s) {
+        case VoltageScale::vos0: return 125'000'000u;
+        case VoltageScale::vos1: return 100'000'000u;
+        case VoltageScale::vos2: return 75'000'000u;
+        default: return 50'000'000u;
+    }
+}
+
 /// The kernel clock's rate before PRESC, under clock task `Clock`: 0 for a
 /// source this stratum cannot name a rate for (pll2_r, the HSE under a
 /// clock that does not use it).
@@ -254,13 +280,15 @@ constexpr uint32_t adc_clock_hz(const AdcClockConfig& c) {
 }
 
 /// Whether a clock configuration is legal under `Clock`: a rate inside
-/// table 95's band, and HCLK at least a quarter of it (28.4.3's ratio for
+/// table 95's band and under table 21's ceiling for the clock task's
+/// voltage scale, and HCLK at least a quarter of it (28.4.3's ratio for
 /// injected conversions at 12 and 10 bits, kept always: a program does not
 /// know at init() whether an injected group comes later).
 template <typename Clock>
 constexpr bool adc_clock_valid(const AdcClockConfig& c) {
     const uint32_t hz = adc_clock_hz<Clock>(c);
-    return hz >= adc_min_hz && hz <= adc_max_hz && Clock::hclk_hz >= hz / 4u &&
+    return hz >= adc_min_hz && hz <= adc_max_hz && hz <= adc_scale_max_hz(Clock::regime.scale) &&
+           Clock::hclk_hz >= hz / 4u &&
            static_cast<uint8_t>(c.mode) <= 3u && static_cast<uint8_t>(c.source) <= 5u;
 }
 
@@ -282,8 +310,13 @@ enum class AdcInjectedTrigger : uint8_t {
     lptim1_ch1 = 18, lptim2_ch1 = 19, play_out9 = 20,
 };
 
+/// Table 282's regular codes: 17 and 21..31 reserved, 20 PLAY's.
 constexpr bool adc_trigger_code_valid(uint8_t code) {
     return code <= 16u || code == 18u || code == 19u || (code == 20u && play_triggers);
+}
+/// Table 282's injected codes: 16, 17 and 21..31 reserved, 20 PLAY's.
+constexpr bool adc_injected_trigger_code_valid(uint8_t code) {
+    return code <= 15u || code == 18u || code == 19u || (code == 20u && play_triggers);
 }
 
 /// EXTEN / JEXTEN: `none` is the software trigger (ADSTART, JADSTART).
@@ -296,7 +329,10 @@ enum class AdcDma : uint8_t { off = 0, one_shot = 1, circular = 3 };
 
 /// CFGR2.BULB and SMPTRIG (28.4.12): sampling from the trigger after the
 /// programmed time (normal); from the end of the previous conversion
-/// (bulb); or for as long as the trigger is high (trigger_controlled).
+/// (bulb); or for as long as the trigger is high (trigger_controlled, on
+/// a hardware trigger's rising edge only: its software form is CFGR2's
+/// SWTRIG, which this driver does not offer, so adc_config_valid() refuses
+/// it with the software trigger).
 enum class AdcSampling : uint8_t { normal = 0, bulb = 1, trigger_controlled = 2 };
 
 /// CFGR2.OVSR: the oversampler's ratio, 2x .. 256x.
@@ -395,8 +431,11 @@ constexpr bool adc_config_valid(const AdcConfig& c) {
     if (c.sampling != AdcSampling::normal && (c.continuous || c.injected_auto)) {
         return false;   // bulb and trigger-controlled sampling: neither continuous nor injected
     }
-    if (c.sampling == AdcSampling::trigger_controlled && c.edge != AdcEdge::none && c.edge != AdcEdge::rising) {
-        return false;   // SMPTRIG: "EXTEN bit should be set to 01"
+    if (c.sampling == AdcSampling::trigger_controlled && c.edge != AdcEdge::rising) {
+        // SMPTRIG: "EXTEN bit should be set to 01"; with EXTEN = 00 the
+        // sampling is SWTRIG's to start and end (28.6.5), and no verb here
+        // drives SWTRIG - ADSTART alone would never convert.
+        return false;
     }
     const bool ovs = c.oversample || c.oversample_injected;
     if (ovs && c.left_aligned) {
@@ -530,7 +569,8 @@ struct AnalogIn {
  * where the map was read; the channel must be set in AdcConfig.differential
  * (DIFSEL, written while the converter is disabled), and then the channel
  * whose INP is Neg must never be converted (28.4.7's caution, which
- * sequence() enforces). Both inputs should sit near VREF+/2, the common
+ * sequence() enforces on this converter; on the other converter that
+ * reaches the pad it is the program's duty). Both inputs should sit near VREF+/2, the common
  * mode table 95 states (VCMIV, VREF/2 +- 10 %).
  */
 template <class Pos, class Neg, uint8_t ch = adc_default_channel<Pos>()>
@@ -569,6 +609,9 @@ template <uint8_t block>
 struct CommonState {
     static inline uint32_t hz = 0;
     static inline bool slow = false;
+    static inline AdcClockMode mode = AdcClockMode::hclk_div4;
+    static inline AdcKernelClock source = AdcKernelClock::hclk;
+    static inline AdcPresc prescaler = AdcPresc::div4;
 };
 } // namespace adc_detail
 
@@ -612,8 +655,11 @@ public:
     /// The clock: RCC_CCIPR5.ADCDACSEL for the kernel road (shared with the
     /// DAC), then CKMODE and PRESC. False, nothing written, while a
     /// converter of the block is enabled, for a configuration
-    /// adc_clock_valid() refuses, or for a kernel source not running
-    /// (HSIRDY, CSIRDY, HSERDY read). Remembers the rate (adc_hz()).
+    /// adc_clock_valid() refuses, for a kernel source not running (HSIRDY,
+    /// CSIRDY, HSERDY read), or for the HSE, HSI or CSI while a DAC channel
+    /// is enabled (ES0565 2.2.31: the DAC's output is wrong on a kernel
+    /// clock other than HCLK or SYSCLK, and ADCDACSEL is its field too).
+    /// Remembers the configuration and its rate (adc_hz()).
     template <typename Clock>
     static bool clock(Clock, const AdcClockConfig& c) {
         gate();
@@ -624,6 +670,9 @@ public:
             if (!source_running(c.source)) {
                 return false;
             }
+            if (c.source != AdcKernelClock::hclk && c.source != AdcKernelClock::sysclk && dac_running()) {
+                return false;
+            }
             (void)Rcc::kernel_clock(5, RCC_CCIPR5_ADCDACSEL_Pos, 3, static_cast<uint32_t>(c.source));
         }
         ADC_Common_TypeDef& r = regs();
@@ -632,11 +681,31 @@ public:
                 (c.mode == AdcClockMode::kernel ? static_cast<uint32_t>(c.prescaler) << ADC_CCR_PRESC_Pos : 0u);
         State::hz = adc_clock_hz<Clock>(c);
         State::slow = Clock::hclk_hz > 10u * State::hz;
+        State::mode = c.mode;
+        State::source = c.source;
+        State::prescaler = c.prescaler;
         return true;
     }
 
     /// The converters' clock as clock() last set it, 0 before.
     static uint32_t adc_hz() { return State::hz; }
+    /// Whether `c` is the configuration clock() last set: the same road
+    /// and, on the kernel road, the same source and divider.
+    static bool runs(const AdcClockConfig& c) {
+        return State::hz != 0u && c.mode == State::mode &&
+               (c.mode != AdcClockMode::kernel || (c.source == State::source && c.prescaler == State::prescaler));
+    }
+    /// Whether a DAC channel is enabled (DAC_CR's EN1 or EN2, its gate
+    /// open): the state in which ES0565 2.2.31 forbids ADCDACSEL's other
+    /// sources. One load of the gate and one of DAC_CR.
+    static bool dac_running() {
+        if constexpr (dac_present()) {
+            return Rcc::ahb2_clock(RCC_AHB2ENR_DAC1EN) &&
+                   (reinterpret_cast<const DAC_TypeDef*>(dac_base())->CR & (DAC_CR_EN1 | DAC_CR_EN2)) != 0u;
+        } else {
+            return false;
+        }
+    }
     /// Whether HCLK runs above ten times that clock (ES0565 2.7.5's ratio).
     static bool hclk_over_ten() { return State::slow; }
 
@@ -970,13 +1039,14 @@ public:
     /**
      * The whole bring-up, once, from setup: the gate, the common clock
      * (when no converter of the block is enabled yet; otherwise `ck` must be
-     * what the block already runs), the regulator, DIFSEL, the calibrations
-     * (single-ended, and differential where `c.differential` names a
-     * channel), the enable handshake, then configure(). False at the first
-     * step that fails, the converter left disabled. It spends real
-     * microseconds - the regulator's 10, two calibrations of some 130 ADC
-     * cycles each (the data sheet's typical figure is 1335), the enable - each wait
-     * bounded.
+     * the configuration the block already runs, AdcCommon::runs()), the
+     * regulator, DIFSEL, the calibrations (single-ended, and differential
+     * where `c.differential` names a channel), the enable handshake, then
+     * configure(). False at the first step that fails, the converter left
+     * disabled; nothing is said about which. It spends real microseconds -
+     * the regulator's 10, a calibration of some 130 ADC cycles (two with a
+     * differential channel; DS14258 table 95 prints tOFF_CAL as 1335 with no
+     * unit, docs/stm32h5/adc.md), the enable - each wait bounded.
      */
     template <typename Clock>
     static bool init(Clock clock, const AdcConfig& c, const AdcClockConfig& ck = {}) {
@@ -994,7 +1064,7 @@ public:
             if (!Common::clock(clock, ck)) {
                 return false;
             }
-        } else if (Common::adc_hz() != adc_clock_hz<Clock>(ck)) {
+        } else if (!Common::runs(ck)) {
             return false;
         }
         if (!regulator_on(clock) || !differential_ok(c.differential)) {
@@ -1248,7 +1318,7 @@ public:
                                   AdcInjectedTrigger trigger = AdcInjectedTrigger::tim1_trgo,
                                   AdcEdge edge = AdcEdge::none) {
         if (order == nullptr || count == 0u || count > 4u || converting_injected() ||
-            (edge != AdcEdge::none && !adc_trigger_code_valid(static_cast<uint8_t>(trigger)))) {
+            (edge != AdcEdge::none && !adc_injected_trigger_code_valid(static_cast<uint8_t>(trigger)))) {
             return false;
         }
         uint32_t w = static_cast<uint32_t>(count - 1u);
@@ -1366,10 +1436,13 @@ public:
     static bool watchdog2(uint32_t mask, uint8_t low, uint8_t high) { return watchdog_23(false, mask, low, high); }
     static bool watchdog3(uint32_t mask, uint8_t low, uint8_t high) { return watchdog_23(true, mask, low, high); }
 
-    /// The thresholds alone - live, one store, any context (28.4.28: the
-    /// guarded conversion in flight is masked, the new window in force from
-    /// the next). Watchdog 1 takes 12 bits, 2 and 3 take 8. False for a
-    /// watchdog outside 1..3 or a threshold too wide.
+    /// The thresholds alone, live (28.4.28: the guarded conversion in
+    /// flight is masked, the new window in force from the next). Watchdogs 2
+    /// and 3 take 8 bits in one store, any context. Watchdog 1 takes 12 bits
+    /// in a read-modify-write of ADC_TR1 that keeps its filter (AWDFILT):
+    /// legal from an interrupt handler too, as long as watchdog1() does not
+    /// run in another context at the same time. False for a watchdog outside
+    /// 1..3 or a threshold too wide.
     static bool watchdog_thresholds(uint8_t watchdog, uint16_t low, uint16_t high) {
         ADC_TypeDef& r = regs();
         switch (watchdog) {

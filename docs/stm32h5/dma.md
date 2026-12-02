@@ -227,8 +227,11 @@ channel's vector calls `service()` and acts on what it hands back -
 `DmaLoopEngine<n, ch, Elem>`, util/block_stream.hpp's `BlockPlayer`:
 `arm(data, request, priority, irq)` (the binding: the peripheral's
 register, its request with DREQ, `low_weight_high` by default),
-`start(table)` (the table's block, the one-word item holding its first
-address, CxLLR.USA, LAP and EN - nine stores and no load, once a
+`start(table)` (the channel reset - on a disabled channel one load of
+CxCR and stores of CxCR and CxFCR - then the table's block, the one-word
+item holding its first address, CxLLR.USA, LAP and EN in ten stores:
+CxTR1, CxTR2, CxBR1, CxSAR, CxDAR, CxLBAR, CxLLR, CxFCR and CxCR twice,
+besides three loads and three stores of the engine's own state, once a
 waveform), `service()`, `complete()` (a lap counted, nothing re-armed),
 `laps()`, `length()`, `remaining()`, `running()`, `abandon()`,
 `faults()`, `stop()`. The table is lent to the channel until `stop()`.
@@ -582,11 +585,15 @@ figures are those runs', the same on both boards unless a range is given.
   `i` and `j`, `z` ten times and `j` ten more on each board). The loop
   engine played a 26-word table into the DAC at 500 ksps and an ADC's ring
   of 512 half-words took the converter's data at the same pace, every one
-  of 16384 samples in order: the player's vector once a lap (24 cycles an
-  entry with the suite's tally), the ring's twice a lap (23); under
-  fourteen copy engines at `low_weight_low` the same on all 40 runs, the
-  entries 36 and 31 cycles. Ranked at `low_weight_low` below the copies at
-  `high`, neither got a beat in 26 ms.
+  of 16384 samples in order: the player's vector once a lap (24.1 cycles
+  an interrupt with the suite's tally), the ring's twice a lap (23.5 to
+  23.6); under fourteen copy engines at `low_weight_low` the same on all
+  40 runs, the interrupts 36.9 to 37.7 and 30.8 to 32.3 cycles - figures
+  that move with the image's layout ([dac.md](dac.md), "Not covered
+  yet"). Ranked at `low_weight_low` below the copies at `high` (printed,
+  not judged), the player completed no lap and the DAC reported an
+  underrun, and the ring received no sample in 39 of the 40 runs and one
+  in the other, before the run's 26 ms limit.
 - **The reset values and a channel's reset** (letter `a`). The two gates
   read closed out of reset (RCC_AHB1ENR's GPDMA1EN and GPDMA2EN); after
   the RCC's pulse every channel reads 16.8's reset values. CxCR.RESET on a

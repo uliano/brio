@@ -13,10 +13,10 @@
 // share PA4 and PA5 with ADC1/ADC2's channels 18 and 19 (DS14258's map),
 // so the DAC drives the pad and the ADC reads it back; channel 18 in
 // differential mode is PA4 against PA5 (INN18 is PA5). Both pads are
-// unconnected on both boards. When the boards are wired to each other
-// (stage S3, A4..A7 straight across), the OTHER board must hold PA4 and
-// PA5 in analog mode - the console image leaves them at reset, analog -
-// or it loads the loop.
+// unconnected on both boards. When the two boards are wired pad to pad
+// (PA4..PA7 straight across), the OTHER board must hold PA4 and PA5 in
+// analog mode - the console image leaves them at reset, analog - or it
+// loads the loop.
 //
 // VREF+ is VDDA on both boards (the LQFP64 bonds them, the 100-pin board
 // feeds VREF+ from VDDA through 47 Ohm): VREFBUF is never enabled here;
@@ -27,18 +27,21 @@
 //   a  power and calibration: the reset state, the regulator, both
 //      calibrations and their factors written back, the enable; the
 //      factory words; the clock's two roads timed (HCLK / 4 and the HSI
-//      kernel clock through PRESC)
+//      kernel clock through PRESC); a second converter refused on another
+//      clock configuration of the same rate; the HSI kernel road refused
+//      while a DAC channel runs (ES0565 2.2.31)
 //   b  the internal channels: VREFINT to VDDA, the temperature, VBAT/4,
 //      VDDCORE
 //   c  the loop: DAC to ADC through PA4 and PA5, buffered and unbuffered,
-//      DHR against DOR
+//      DHR against DOR; dac.md's smallest use called twice
 //   d  the differential input: channel 18 = PA4 - PA5, its own calibration,
 //      the shadowed channel 19 refused
 //   e  the oversampler: the sum, the shift, the spread
 //   f  the offsets: signed, saturated, positive
 //   g  the watchdogs: AWD1 single channel with its filter, AWD2's mask and
 //      8-bit window, a live threshold change
-//   h  the injected group over a running regular group
+//   h  the injected group over a running regular group; VREFINT in both
+//      groups with the DAC off and on (the DAC's load on VREF+)
 //   i  the stream: TIM2 paces the DAC (a ramp played for ever by the loop
 //      engine) and the ADC (its OC2 falling edge), the ADC's data in a
 //      GPDMA ring; every sample in order, the interrupts a lap, the cycles;
@@ -113,17 +116,28 @@ constexpr uint8_t ch_out2 = Out2::channel;
 
 uint32_t iabs(int32_t v) { return static_cast<uint32_t>(v < 0 ? -v : v); }
 
-// ---- the loop's bound, derived ---------------------------------------------------------
+// ---- the bounds, derived ------------------------------------------------------------------
+// The ADC's noise: ENOB 10.8 bits single-ended and 11.5 differential
+// (DS14258 table 97, typical) is 2^(12 - ENOB) times the ideal quantization
+// noise q / sqrt(12) = 0.29 LSB: 0.66 LSB rms single-ended, 0.41
+// differential; five sigma, 3.3 and 2.0 LSB. Table 97's figures are
+// characterized on BGA packages ("the values for LQFP package can differ",
+// its note 1): both bench chips are LQFP, so every bound below borrows them.
+//
 // A DAC code read back by the ADC through the pad, both against the same
-// VREF+ (= VDDA): the DAC's total unadjusted error, buffered, is +-30 LSB
-// at most (DS14258 table 99), the ADC's +-12 LSB single-ended (table 97's
-// ET), and the ADC's noise at ENOB 10.8 bits is 2^(12-10.8) = 2.3 LSB of
-// quantization-equivalent rms, +-8 LSB at 3.5 sigma: 30 + 12 + 8 = 50.
-constexpr uint32_t loop_bound = 50;
+// VREF+: the DAC's total unadjusted error, buffered, +-30 LSB at most
+// (table 99's TUE), the ADC's +-12 single-ended (table 97's ET), the noise's
+// 3.3: 45.3, so 46.
+constexpr uint32_t loop_bound = 46;
 // Unbuffered: the DAC's TUE +-12 (table 99), the ADC's +-12, the pad's
-// leakage through the 16 kOhm output impedance (table 98's RO, at most
-// 200 nA, table 58's Ilkg, is 3.2 mV = 4 LSB), noise 8: 36, taken as 40.
-constexpr uint32_t loop_bound_unbuffered = 40;
+// leakage through the output impedance (table 58's Ileak, +-200 nA, into
+// table 98's RO, 16 kOhm at most: 3.2 mV, 4 LSB at 0.81 mV a count), the
+// noise's 3.3: 31.3, so 32.
+constexpr uint32_t loop_bound_unbuffered = 32;
+// One input converted twice, single-ended, with nothing changed between:
+// the difference of two readings is sqrt(2) x 0.66 = 0.94 LSB rms, 4.7 at
+// five sigma, so 5.
+constexpr uint32_t repeat_bound = 5;
 
 /// The board's VDDA in millivolts, measured through VREFINT on ADC1 (letter
 /// b's reading), for the conversions to millivolts the letters print.
@@ -154,6 +168,20 @@ bool dac_up(DacMode mode = DacMode::pad_buffered) {
     Dac::claim_pad(1);
     return Dac::configure(0, {.mode = mode}) && Dac::configure(1, {.mode = mode}) && Dac::enable(0, true) &&
            Dac::enable(1, true);
+}
+
+/// docs/stm32h5/dac.md's smallest use as the page prints it: the setup
+/// once, then a level per call - letter c calls set_level() twice.
+bool dac_setup() {
+    if (!brio::Dac::init(clock)) {                    // the gate and HFSEL; false: ES0565 2.2.31's clock
+        return false;
+    }
+    brio::Dac::claim_pad(0);                          // PA4 to analog mode
+    // the pad, buffered: a load of 5 kOhm or more, 0.2 V .. VDDA - 0.2 V
+    return brio::Dac::configure(0, {}) && brio::Dac::enable(0, true);   // enable() waits DAC1RDY, bounded
+}
+bool set_level(uint16_t mv, uint16_t vdda_mv) {
+    return brio::Dac::write(0, brio::dac_code(mv, brio::Dac::steps, vdda_mv));   // one store
 }
 
 /// The DAC's output settled, then one conversion of the pad (the
@@ -222,8 +250,9 @@ void ta_power() {
     // sampling is 653 ADC cycles; at HCLK / 4 (62.5 MHz) that is 2612 core
     // cycles, on the HSI's 32 MHz through PRESC / 1, 5102. Each span adds
     // the trigger latency (tLATR, at most 3.5 ADC cycles, table 95) and the
-    // poll (a few dozen core cycles): the window is +0..+5 ADC cycles plus
-    // 120 core cycles.
+    // poll (a few dozen core cycles): the window is -20 core cycles (the
+    // span starts at the ruler's first read, after the start's store) to
+    // +5 ADC cycles plus 120 core cycles.
     struct Road {
         uint32_t span;
         bool ok;
@@ -256,7 +285,24 @@ void ta_power() {
     A2::release();
     (void)A1::disable();
     const auto sync = timed(62'500'000u);
+    // ADC1 runs on HCLK / 4: ADC2 may join only on that configuration, and
+    // the kernel road through HCLK / 4 - the same 62.5 MHz, another clock -
+    // is refused.
+    const bool same_rate_refused =
+        !A2::init(clock, plain_cfg,
+                  AdcClockConfig{.mode = AdcClockMode::kernel, .source = AdcKernelClock::hclk,
+                                 .prescaler = AdcPresc::div4});
+    A2::release();
     (void)A1::disable();
+    // ES0565 2.2.31 from the ADC's side: with a DAC channel enabled the
+    // HSI kernel road is refused and ADCDACSEL stays on HCLK.
+    Dac::release();
+    const bool dac_on = Dac::init(clock) && Dac::configure(0, {}) && Dac::enable(0, true);
+    const bool hsi_refused = !C12::clock(clock, AdcClockConfig{.mode = AdcClockMode::kernel,
+                                                               .source = AdcKernelClock::hsi,
+                                                               .prescaler = AdcPresc::div1});
+    const uint32_t sel_kept = Rcc::kernel_clock(5, RCC_CCIPR5_ADCDACSEL_Pos, 3);
+    Dac::release();
     const auto kern = timed(32'000'000u);
     const uint32_t sel = Rcc::kernel_clock(5, RCC_CCIPR5_ADCDACSEL_Pos, 3);
     (void)A1::disable();
@@ -276,6 +322,10 @@ void ta_power() {
           " ADC cycles), ", kern.cal, " at 32 MHz (", cal_kern, "); table 95's tOFF_CAL 1335", crlf);
     bench.verdict("the synchronous road: 653 ADC cycles of 4 core cycles each, plus the latency", sync.ok);
     bench.verdict("the kernel road: ADCDACSEL = HSI, PRESC / 1, 32 MHz", kern.ok && sel == 4u);
+    bench.verdict("a second converter is refused on another clock configuration of the same rate",
+                  same_rate_refused);
+    bench.verdict("with a DAC channel enabled the HSI kernel road is refused, ADCDACSEL kept on HCLK (2.2.31)",
+                  dac_on && hsi_refused && sel_kept == 0u);
     bench.verdict("the calibration runs on the ADC clock: the same ADC cycles within a tenth at both rates",
                   cal_sync != 0u && cal_kern * 10u >= cal_sync * 9u && cal_kern * 10u <= cal_sync * 11u);
     A1::release();
@@ -322,7 +372,7 @@ void tb_internal() {
     // 100); the ADC's +-12 LSB at 2 mV/C and 0.8 mV/LSB is +-5 C: 0..60 C.
     bench.verdict("the junction temperature from TS_CAL1/TS_CAL2 is plausible (0..60 C)",
                   centi >= 0 && centi <= 6000);
-    // VDDCORE at VOS0: 1.30..1.40 V (DS14258 table 21's regulator), the
+    // VDDCORE at VOS0: 1.30..1.40 V (DS14258 table 20's regulator), the
     // ADC's +-12 LSB (10 mV) either side.
     bench.verdict("VDDCORE on ADC2 (its OR.OP0) is VOS0's 1.30..1.40 V +-10 mV",
                   core_mv >= 1290u && core_mv <= 1410u);
@@ -358,7 +408,7 @@ void tc_loop() {
     }
     print(serial, "  buffered, codes 300..3800: worst |ADC - code| ", worst1, " (PA4, ADC1 ch18) and ", worst2,
           " (PA5, ADC2 ch19) LSB", crlf);
-    bench.verdict("buffered: every code read back within 50 LSB on both pads (the derived bound)",
+    bench.verdict("buffered: every code read back within 46 LSB on both pads (the derived bound)",
                   worst1 <= loop_bound && worst2 <= loop_bound);
     // Unbuffered: rail to rail through 13 kOhm; the ADC samples 640.5
     // cycles (10.2 us, 80 time constants of 16 kOhm into some 8 pF).
@@ -377,8 +427,23 @@ void tc_loop() {
         worst2 = e2 > worst2 ? e2 : worst2;
     }
     print(serial, "  unbuffered, codes 64..4032: worst ", worst1, " and ", worst2, " LSB", crlf);
-    bench.verdict("unbuffered: every code read back within 40 LSB on both pads", worst1 <= loop_bound_unbuffered &&
+    bench.verdict("unbuffered: every code read back within 32 LSB on both pads", worst1 <= loop_bound_unbuffered &&
                                                                                    worst2 <= loop_bound_unbuffered);
+    // dac.md's smallest use: the setup once, then two levels - the second
+    // call must change the code, which a setup repeated per level could not
+    // (configure() refuses an enabled channel).
+    Dac::release();
+    const bool setup = dac_setup();
+    const bool l1 = set_level(1000, vdda);
+    const uint16_t c1 = Dac::code(0);
+    const bool l2 = set_level(2000, vdda);
+    const uint16_t c2 = Dac::code(0);
+    const bool again = Dac::configure(0, {});
+    print(serial, "  dac.md's smallest use: 1000 mV -> code ", c1, ", 2000 mV -> code ", c2, " (VDDA ", vdda, " mV)",
+          crlf);
+    bench.verdict("dac.md's smallest use: the setup once, then two levels, each code the page's arithmetic",
+                  setup && l1 && l2 && c1 == dac_code(1000, Dac::steps, vdda) && c2 == dac_code(2000, Dac::steps, vdda));
+    bench.verdict("configure() refuses the enabled channel (the setup is not repeated per level)", !again);
     Dac::release();
 }
 
@@ -399,8 +464,9 @@ void td_differential() {
     // DAC1 = 2048 + d, DAC2 = 2048 - d, so VINP - VINN = 2d LSB of 4096,
     // and 28.4.7's transfer function gives 2048 x (1 + 2d/4096) = 2048 + d.
     // The bound: each DAC's TUE (+-30) moves the difference by up to 60
-    // LSB, half of it in differential counts (30); the ADC's differential
-    // ET +-7.5 (table 97) and noise 6 (ENOB 11.5): 44, taken as 45.
+    // single-ended LSB, which 28.4.7's 2048 x (VINP - VINN) / VREF+ makes
+    // 30 differential counts; the ADC's differential ET +-7.5 (table 97)
+    // and its noise's five sigma, 2.0: 39.5, so 40.
     uint32_t worst = 0;
     int32_t at_minus = 0;
     int32_t at_plus = 0;
@@ -416,7 +482,7 @@ void td_differential() {
     }
     print(serial, "  CALFACT_D=", hex(cal_d), "; d = -1000 read ", at_minus, ", d = +1000 read ", at_plus,
           "; worst |ADC - (2048 + d)| ", worst, " LSB", crlf);
-    bench.verdict("channel 18 differential reads 2048 + d within 45 LSB from d = -1000 to +1000", worst <= 45u);
+    bench.verdict("channel 18 differential reads 2048 + d within 40 LSB from d = -1000 to +1000", worst <= 40u);
     bench.verdict("channel 19, whose pad is INN18, is refused while 18 is differential (28.4.7's caution)",
                   !A1::select_channel(ch_out2));
     (void)A1::disable();
@@ -429,6 +495,7 @@ void td_differential() {
 struct Spread {
     uint32_t mean;
     uint32_t span;
+    uint32_t sum;
 };
 Spread spread(uint16_t count) {
     uint32_t sum = 0;
@@ -440,7 +507,7 @@ Spread spread(uint16_t count) {
         lo = v < lo ? v : lo;
         hi = v > hi ? v : hi;
     }
-    return {(sum + count / 2u) / count, hi - lo};
+    return {(sum + count / 2u) / count, hi - lo, sum};
 }
 
 void te_oversampler() {
@@ -466,14 +533,23 @@ void te_oversampler() {
     print(serial, "  plain: mean ", plain.mean, " spread ", plain.span, "; x16 no shift: mean ", sum16.mean,
           " (steps ", steps16, ") spread ", sum16.span, "; x16 >> 4: mean ", avg16.mean, " spread ", avg16.span,
           "; x256 >> 8: mean ", avg256.mean, " spread ", avg256.span, crlf);
-    // The sum of sixteen is sixteen means: within 16 x 3 LSB (the plain
-    // mean's own rounding and drift between the two windows).
-    bench.verdict("x16 unshifted is the 16-bit sum: 16 x the plain mean within 48, result_steps 65536",
-                  c16 && steps16 == 65536u && iabs(static_cast<int32_t>(sum16.mean) -
-                                                   static_cast<int32_t>(16u * plain.mean)) <= 48u);
-    bench.verdict("x16 shifted by 4 and x256 by 8 give the plain mean within 3 LSB",
-                  c16s && c256 && iabs(static_cast<int32_t>(avg16.mean) - static_cast<int32_t>(plain.mean)) <= 3u &&
-                      iabs(static_cast<int32_t>(avg256.mean) - static_cast<int32_t>(plain.mean)) <= 3u);
+    // The sum of sixteen is sixteen times the plain mean, taken unrounded
+    // from the 64 plain conversions' sum (16 x sum / 64 = sum / 4). The
+    // noise: sixteen times a mean of 64 is 16 x 0.66 / 8 = 1.32 counts rms,
+    // the mean of 64 sums of sixteen 4 x 0.66 / 8 = 0.33, together 1.36,
+    // 6.8 at five sigma; the two roundings 0.5 each: 7.8, so 8.
+    const uint32_t sixteen_plain = (plain.sum + 2u) / 4u;
+    print(serial, "  x16 mean ", sum16.mean, " against 16 x the plain mean ", sixteen_plain, crlf);
+    bench.verdict("x16 unshifted is the 16-bit sum: 16 x the plain mean within 8, result_steps 65536",
+                  c16 && steps16 == 65536u &&
+                      iabs(static_cast<int32_t>(sum16.mean) - static_cast<int32_t>(sixteen_plain)) <= 8u);
+    // Shifted back to 12 bits (rounded to nearest, 28.4.29): the plain
+    // mean's rounding 0.5, the shifted mean's 0.5, the shift's own rounding
+    // of each conversion 0.5 at most, the plain mean's noise 0.66 / 8 at
+    // five sigma 0.41: 1.91, so 2.
+    bench.verdict("x16 shifted by 4 and x256 by 8 give the plain mean within 2 LSB",
+                  c16s && c256 && iabs(static_cast<int32_t>(avg16.mean) - static_cast<int32_t>(plain.mean)) <= 2u &&
+                      iabs(static_cast<int32_t>(avg256.mean) - static_cast<int32_t>(plain.mean)) <= 2u);
     // Averaging sixteen uncorrelated samples divides the noise by four:
     // the averaged spread no wider than the plain one.
     bench.verdict("the averaged spread is no wider than the plain one", avg16.span <= plain.span);
@@ -506,7 +582,7 @@ void tf_offsets() {
     (void)A1::offset_off(0);
     print(serial, "  -2048: 1000 -> ", lo, ", 3000 -> ", hi, "; saturated: 1000 -> ", sat_lo, "; +1000 saturated: 3500 -> ",
           sat_hi, ", 2000 -> ", pos, crlf);
-    bench.verdict("a negative offset makes the datum signed (1000 - 2048, 3000 - 2048, within 50)",
+    bench.verdict("a negative offset makes the datum signed (1000 - 2048, 3000 - 2048, within 46)",
                   o1 && iabs(lo + 1048) <= loop_bound && iabs(hi - 952) <= loop_bound);
     bench.verdict("saturated, below the offset reads 0; positive and saturated, above full scale reads 4095",
                   o2 && o3 && sat_lo == 0u && sat_hi == 4095u && iabs(static_cast<int32_t>(pos) - 3000) <= loop_bound);
@@ -571,15 +647,54 @@ void tg_watchdogs() {
 // =============================================================================
 // h - the injected group
 // =============================================================================
+/// The regular group's next datum after the FIFO is drained: a conversion
+/// that ends after this call (with OVRMOD = 0 the FIFO keeps its three
+/// oldest data, so the first read after an injected sequence may be one
+/// taken before it).
+std::optional<uint16_t> regular_fresh() {
+    A1::clear_flags(AdcFlag::overrun);
+    for (uint8_t i = 0; i < 4u && A1::ready(); ++i) {
+        (void)A1::result();
+    }
+    if (!wait_until<Ruler>([] { return A1::ready(); }, 1000u)) {
+        return std::nullopt;
+    }
+    return A1::result();
+}
+
+struct VrefPair {
+    int32_t injected;
+    int32_t regular;
+    bool ok;
+};
+/// VREFINT converted by the injected group over a regular group that
+/// converts VREFINT for ever, then the regular group's next datum: one
+/// input, one sampling time, one load on VREF+, both groups.
+VrefPair vrefint_both_groups() {
+    const uint8_t only[1] = {17};
+    A1::select(AdcInput::vrefint);
+    A1::start();
+    const bool js = A1::injected_sequence(only, 1);
+    A1::clear_flags(AdcFlag::injected_done | AdcFlag::injected_converted);
+    A1::start_injected();
+    const bool jd = wait_until<Ruler>([] { return A1::injected_done(); }, 1000u);
+    const int32_t inj = A1::injected_result(0);
+    const std::optional<uint16_t> reg = regular_fresh();
+    (void)A1::stop();
+    return {inj, reg ? static_cast<int32_t>(*reg) : 0, js && jd && reg.has_value()};
+}
+
 void th_injected() {
-    if (!bring_up(AdcConfig{.continuous = true, .sample = AdcSampleTime::c47_5}) || !dac_up()) {
+    // Every channel at 640.5 cycles (10.2 us), past VREFINT's 4.3 us
+    // minimum (DS14258 table 26), so the converter's pace is the same
+    // whichever channel the regular group converts.
+    if (!bring_up(AdcConfig{.continuous = true, .sample = AdcSampleTime::c640_5}) || !dac_up()) {
         bench.verdict("the converters and the DAC up", false);
         return;
     }
     (void)Dac::write(0, 1000);
     (void)C12::internal(AdcInput::vrefint, true);
-    (void)delay_us(clock, 20);
-    (void)A1::sample_time(17, AdcSampleTime::c640_5);
+    (void)delay_us(clock, 20);   // VREFINT's buffer starts in 4.4 us (table 26)
     A1::select(Out1{});
     A1::start();   // the regular group converts PA4 for ever
     const uint8_t inj[2] = {17, ch_out1};
@@ -589,20 +704,36 @@ void th_injected() {
     const int32_t j1 = A1::injected_result(0);
     const int32_t j2 = A1::injected_result(1);
     // The regular group runs on after the injected one.
-    A1::clear_flags(AdcFlag::converted | AdcFlag::overrun);
-    (void)A1::result();
-    const bool rdone = wait_until<Ruler>([] { return A1::ready(); }, 1000u);
-    const uint16_t reg = A1::result();
+    const std::optional<uint16_t> reg = regular_fresh();
     const bool still = A1::converting();
     (void)A1::stop();
-    const uint16_t vref_direct = static_cast<uint16_t>(
-        (static_cast<uint32_t>(AdcFactory::vrefint_cal()) * AdcFactory::characterization_mv + vdda / 2u) / vdda);
-    print(serial, "  injected: VREFINT ", j1, " (", vref_direct, " expected from VDDA ", vdda, " mV), PA4 ", j2,
-          "; regular after it ", reg, crlf);
-    bench.verdict("the injected sequence over a running regular group: VREFINT and PA4 in JDR1 and JDR2",
-                  js && jdone && iabs(j1 - vref_direct) <= 20u && iabs(j2 - 1000) <= loop_bound);
-    bench.verdict("the regular group resumes after it (28.4.19)", still && rdone && iabs(static_cast<int32_t>(reg) - 1000) <=
-                                                                              loop_bound);
+    // VREFINT in both groups, the DAC's two channels enabled (as above),
+    // then disabled. Each channel draws about 170 uA from VREF+ buffered,
+    // as here (table 98's IDDV(DAC), typical); where the board feeds VREF+ through a resistor
+    // the reference sags by that current times the resistor, and VREFINT's
+    // count rises by the same ratio. After each change 500 us are waited:
+    // seven time constants of the 100-pin board's 47 Ohm into 1.5 uF, the
+    // largest VREF+ capacitor DS14258 table 108 names (the bench boards'
+    // own capacitor is not on this page).
+    (void)delay_us(clock, 500);
+    const VrefPair on = vrefint_both_groups();
+    Dac::release();
+    (void)delay_us(clock, 500);
+    const VrefPair off = vrefint_both_groups();
+    const uint16_t vref_on = A1::vdda_mv(static_cast<uint16_t>(on.regular));
+    const uint16_t vref_off = A1::vdda_mv(static_cast<uint16_t>(off.regular));
+    print(serial, "  injected over PA4: VREFINT ", j1, ", PA4 ", j2, "; regular after it ", reg ? *reg : 0u, crlf);
+    print(serial, "  VREFINT injected / regular: DAC on ", on.injected, " / ", on.regular, ", DAC off ", off.injected, " / ",
+          off.regular, "; VREF+ ", vref_on, " mV with the DAC on, ", vref_off, " mV off (printed)", crlf);
+    bench.verdict("the injected sequence over a running regular group: VREFINT in JDR1 (as the regular group "
+                  "reads it, within 5) and PA4 in JDR2",
+                  js && jdone && on.ok && iabs(j1 - on.regular) <= repeat_bound &&
+                      iabs(j2 - 1000) <= loop_bound);
+    bench.verdict("the regular group resumes after it (28.4.19)",
+                  still && reg.has_value() && iabs(static_cast<int32_t>(*reg) - 1000) <= loop_bound);
+    bench.verdict("VREFINT reads the same in both groups within 5, with the DAC on and off",
+                  on.ok && off.ok && iabs(on.injected - on.regular) <= repeat_bound &&
+                      iabs(off.injected - off.regular) <= repeat_bound);
     (void)C12::internal(AdcInput::vrefint, false);
     (void)A1::disable();
     Dac::release();
@@ -613,8 +744,8 @@ void th_injected() {
 // =============================================================================
 // The ramp the DAC plays: 26 levels 128 codes apart, inside the buffered
 // output's 0.2 V .. VDDA - 0.2 V (248..3848 codes at 3.3 V). 128 is more
-// than twice the loop's bound, so a sample within 50 of one level cannot be
-// within 50 of its neighbour: a gap or a repeat cannot pass for the next.
+// than twice the loop's bound, so a sample within 46 of one level cannot be
+// within 46 of its neighbour: a gap or a repeat cannot pass for the next.
 constexpr uint32_t ramp_len = 26;
 constexpr uint32_t ramp_step = 128;
 constexpr uint32_t ramp_base = 400;
@@ -912,11 +1043,22 @@ void tj_contention() {
     bench.verdict("two ring interrupts a lap and one player interrupt a lap, under the load",
                   (ring_tally.entries == 2u * r.laps || ring_tally.entries == 2u * r.laps + 1u) &&
                       player_tally.entries == r.player_laps);
-    // The load is real: 16384 samples at 500 ksps take 32.8 ms, and one
-    // 2-Kbyte block alone some 2 us: even a hundredth of the bus gives the
-    // fourteen more than a thousand blocks.
-    bench.verdict("the copies ran throughout (more than 1000 blocks) and every last block is exact",
-                  r.copies > 1000u && r.copies_ok);
+    // The load is real. The floor is what the copies move during the
+    // stream (16384 samples at 500 ksps: 32.8 ms, 8.19 M cycles) at the
+    // slowest word-beat rate test_stm32h5_dma's letter e measured for one
+    // copy engine - 1.33 bytes a cycle, a channel with an 8-byte FIFO, as
+    // six of the fourteen are (channels 0..3 of each controller, RM0481
+    // table 140) - times 0.87, the share a copy kept
+    // when the core's polling loop took turns with it at the bus matrix
+    // (2.41 against 2.76 bytes a cycle, the same letter): 8.19 M x 1.33 x
+    // 0.87 / 2048 = 4630 blocks, so 4600. Fourteen engines keep the bus at
+    // least as busy as one, so the floor holds while they run throughout,
+    // and fails for a load that stopped before about three fifths of the
+    // window at the 1.85 bytes a cycle the copies reach here. Each engine
+    // copies one source over one destination again and again: its last
+    // block is checked, with no transfer error counted.
+    bench.verdict("the copies ran throughout (more than 4600 blocks), each engine's last block exact, no fault",
+                  r.copies > 4600u && r.copies_ok);
     // The knob turned down: the ring and the player at low_weight_low, the
     // copies at high (printed, not judged), then the stream alone again.
     if (!drain_console()) {
@@ -1118,7 +1260,7 @@ void tm_dual() {
     (void)A2::disable();
     const bool back = C12::dual(AdcDual::independent);
     print(serial, "  ADC_CDR=", hex(cdr), ": master (PA4) ", m, ", slave (PA5) ", s, crlf);
-    bench.verdict("one start on the master converts both: CDR holds PA4's 1100 low and PA5's 2900 high (within 50)",
+    bench.verdict("one start on the master converts both: CDR holds PA4's 1100 low and PA5's 2900 high (within 46)",
                   d && e && iabs(m - 1100) <= loop_bound && iabs(s - 2900) <= loop_bound);
     bench.verdict("the mode is refused with the converters enabled, written disabled, and back to independent",
                   !while_enabled && back);

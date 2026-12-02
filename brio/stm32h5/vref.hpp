@@ -11,12 +11,13 @@
  * The smallest use leaves the buffer as reset left it (off, VREF+ an
  * input) and measures the rail: the reference is `Ref::external`, and
  * stm32h5/adc.hpp's vdda_mv() gives its value through VREFINT and the
- * factory's measurement. That is the ONLY use on both bench boards
+ * factory's measurement. That is the only use on both bench boards
  * (below).
  *
  * Which context may call what. Everything here is a setup verb: init()
- * and the readbacks are one access each, scale() and disable() one
- * read-modify-write of VREFBUF_CSR, enable() the same and a bounded poll
+ * and the readbacks are one access each, select_scale(), hold() and
+ * disable() one read-modify-write of VREFBUF_CSR, enable() the same and a
+ * bounded poll
  * for VRR with interrupts on - from main() or an active object's handler
  * (an active object is a brio task the kernel serves one event at a
  * time), not from an interrupt handler. Nothing masks interrupts and
@@ -28,16 +29,19 @@
  * to VSSA. On a board that ties VREF+ to VDDA either is a fight with the
  * supply. Where the package bonds VREF+ to VDDA itself (the LQFP64:
  * DS14258 figure 5's pin 13, VDDA/VREF+) "the internal voltage reference
- * buffer is not available and must be kept disabled" (DS14258 3.27 and
- * the pinout's note 2), and a board can do the same on the LQFP100 - the
- * bench's 100-pin board feeds VREF+ from VDDA through 47 Ohm. Nothing
- * inside the chip can tell: a VREF+ at VDDA reads the same either way.
- * So every verb that leaves the reset state takes the BOARD'S WORD as a
- * template argument - `Vref::enable<board::vref_plus>(...)`, the board
- * file stating `VrefPlus::tied_to_vdda` or `VrefPlus::free` - and refuses
- * at compile time on `tied_to_vdda` and on a package without the pad. The
- * reset state (ENVR = 0, HIZ = 1, "external voltage reference mode") is
- * safe, and disable() always returns to it, never to the pull-down.
+ * buffer is not available and must be kept disabled" (DS14258 3.10.1;
+ * 3.27 and the pinout table's note 2 say the same), and a board can do the
+ * same on the LQFP100 - the bench's 100-pin board feeds VREF+ from VDDA
+ * through 47 Ohm. Nothing inside the chip can tell: a VREF+ bonded to VDDA
+ * and a free VREF+ fed 3.3 V look the same to software. So every verb that
+ * turns the buffer on - enable() and hold() - takes the board's word as a
+ * template argument (`Vref::enable<board::vref_plus>(...)`, the board file
+ * stating `VrefPlus::tied_to_vdda` or `VrefPlus::free`) and refuses at
+ * compile time on `tied_to_vdda` and on a package without the pad; the
+ * pull-down mode has no verb at all. select_scale() needs no word: it
+ * changes the level and its trim with the buffer off and drives nothing.
+ * The reset state (ENVR = 0, HIZ = 1, "external voltage reference mode")
+ * is safe, and disable() always returns to it, never to the pull-down.
  *
  * The block sits on APB3 behind RCC_APB3ENR.VREFEN; with the gate closed
  * VREFBUF_CSR reads 0 - table 315's pull-down mode, which it is not - so
@@ -172,11 +176,11 @@ public:
     /**
      * Drive VREF+ from the buffer at `s` (ENVR = 1, HIZ = 0), then wait for
      * VRR at most `spins` reads - tSTART 300..650 us with 0.5..1.5 uF on the
-     * pad (DS14258 table 108). Refused AT COMPILE TIME where the package
+     * pad (DS14258 table 108). Refused at compile time where the package
      * bonds VREF+ to VDDA or the board says it is tied (the rule above);
      * false where VRR never rises, the block left driving - disable()
      * then. VDDA must allow the scale (2.8, 2.4 or 2.1 V at least, table
-     * 108's normal mode).
+     * 108's normal mode): the program's duty, not checked here.
      */
     template <VrefPlus board_pad>
     static bool enable(VrefScale s, uint32_t spins = 0x400000u) {
@@ -203,8 +207,10 @@ public:
     }
 
     /// Hold mode (ENVR = 1, HIZ = 1): the reference on, the pad released,
-    /// its voltage held by the external capacitor. Under the same compile
-    /// time rule as enable(): it is only meaningful after the buffer drove.
+    /// its voltage held by the external capacitor. Refused under the same
+    /// compile-time rule as enable() although it drives nothing itself: it
+    /// is only meaningful after the buffer charged that capacitor, which
+    /// enable() alone does.
     template <VrefPlus board_pad>
     static void hold() {
         static_assert(vref_plus_pad && board_pad == VrefPlus::free,
@@ -213,7 +219,7 @@ public:
     }
 
     /// Back to the reset state - ENVR = 0 and HIZ = 1, external reference
-    /// mode - in one store; never table 315's pull-down. The VREF+
+    /// mode - in one read-modify-write; never table 315's pull-down. The VREF+
     /// capacitor then discharges through the board.
     static void disable() { regs().CSR = (regs().CSR & ~VREFBUF_CSR_ENVR) | VREFBUF_CSR_HIZ; }
 };

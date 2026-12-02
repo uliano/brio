@@ -1903,9 +1903,10 @@ constexpr bool adc_in_pair(uint8_t n) { return (n == 1u || n == 2u) && adc_prese
 
 /// Whether the triggers PLAY drives exist on this part: the regular
 /// trigger 20 (play_out7) and the injected trigger 20 (play_out9) of the
-/// ADC, and the DAC's 14 and 15 (play_out11, play_out12) - "only available
-/// on STM32H543/553" (table 282's and table 306's notes). The header
-/// declares PLAY1 where the block exists.
+/// ADC, and the DAC's 14 and 15 (play_out11, play_out12). Table 282's note
+/// gives them to the STM32H543/553, table 306's note to the STM32H533/543;
+/// the header declares PLAY1 on the H543/553 alone, and that declaration
+/// decides.
 #if defined(PLAY1_BASE)
 inline constexpr bool play_triggers = true;
 #else
@@ -2041,6 +2042,17 @@ constexpr bool vrefbuf_present() {
 #endif
 }
 
+/// DAC1's register block, 0 where the header declares none: what
+/// stm32h5/adc.hpp reads to learn whether a DAC channel runs (ES0565
+/// 2.2.31) without including the DAC's driver.
+constexpr uintptr_t dac_base() {
+#if defined(DAC1_BASE)
+    return DAC1_BASE;
+#else
+    return 0u;
+#endif
+}
+
 /// Table 142: DAC1's two requests, dac1_ch1_dma 2 and dac1_ch2_dma 3.
 constexpr uint8_t gpdma_dac_request(uint8_t ch) {
     return gpdma_known && dac_present() && ch < 2u ? static_cast<uint8_t>(2u + ch) : 0xFFu;
@@ -2049,8 +2061,8 @@ constexpr uint8_t gpdma_dac_request(uint8_t ch) {
 /// Whether the build's package brings VREF+ out on a pad of its own. On the
 /// LQFP64 it is "double-bonded with VDDA" (DS14258 figure 5's pin 13,
 /// VDDA/VREF+), and then "the internal voltage reference buffer is not
-/// available and must be kept disabled" (DS14258 3.27 and the pinout's
-/// note 2). False there; true for the LQFP100, whose VREF+ is a pad, and
+/// available and must be kept disabled" (DS14258 3.10.1; 3.27 and the
+/// pinout table's note 2 say the same). False there; true for the LQFP100, whose VREF+ is a pad, and
 /// where the package was not read (the board then answers).
 inline constexpr bool vref_plus_pad = !(package_pads_read && package == Package::lqfp64);
 

@@ -42,6 +42,19 @@ static_assert(!adc_clock_valid<Fast>(AdcClockConfig{.mode = AdcClockMode::kernel
 static_assert(!adc_clock_valid<Fast>(AdcClockConfig{.mode = AdcClockMode::kernel, .source = AdcKernelClock::hse}));
 static_assert(!adc_clock_valid<Fast>(AdcClockConfig{.mode = AdcClockMode::kernel, .source = AdcKernelClock::csi,
                                                    .prescaler = AdcPresc::div4}));   // 1 MHz, below the floor
+// Table 21's ceiling per voltage scale: a 64 MHz clock task runs at VOS3,
+// where the converter may not exceed 50 MHz - HCLK / 1 and the undivided
+// HSI refused, HCLK / 2 accepted; at VOS0 the HSI's 64 MHz is legal.
+using Mid = Clock<ClockSource::hsi, 64'000'000>;
+static_assert(Mid::regime.scale == VoltageScale::vos3 && Fast::regime.scale == VoltageScale::vos0);
+static_assert(adc_scale_max_hz(VoltageScale::vos0) == 125'000'000u &&
+              adc_scale_max_hz(VoltageScale::vos3) == 50'000'000u);
+static_assert(!adc_clock_valid<Mid>(AdcClockConfig{.mode = AdcClockMode::hclk_div1}));
+static_assert(adc_clock_valid<Mid>(AdcClockConfig{.mode = AdcClockMode::hclk_div2}));
+static_assert(!adc_clock_valid<Mid>(AdcClockConfig{.mode = AdcClockMode::kernel, .source = AdcKernelClock::hsi,
+                                                  .prescaler = AdcPresc::div1}));
+static_assert(adc_clock_valid<Mid>(AdcClockConfig{.mode = AdcClockMode::kernel, .source = AdcKernelClock::hsi,
+                                                 .prescaler = AdcPresc::div2}));
 
 // The configuration rules.
 static_assert(adc_config_valid(AdcConfig{}));
@@ -56,6 +69,16 @@ static_assert(adc_config_valid(AdcConfig{.oversample = true, .triggered_oversamp
 static_assert(!adc_config_valid(AdcConfig{.oversample = true, .oversample_injected = true}));
 static_assert(!adc_config_valid(AdcConfig{.continuous = true, .sampling = AdcSampling::bulb}));
 static_assert(!adc_config_valid(AdcConfig{.edge = AdcEdge::falling, .sampling = AdcSampling::trigger_controlled}));
+// Trigger-controlled sampling on the software trigger is SWTRIG's, which no
+// verb drives: refused; on a rising hardware edge accepted.
+static_assert(!adc_config_valid(AdcConfig{.sampling = AdcSampling::trigger_controlled}));
+static_assert(adc_config_valid(AdcConfig{.trigger = AdcTrigger::tim2_trgo, .edge = AdcEdge::rising,
+                                         .sampling = AdcSampling::trigger_controlled}));
+// Table 282: the injected group's code 16 is reserved, the regular one's
+// is EXTI15.
+static_assert(adc_trigger_code_valid(16) && !adc_injected_trigger_code_valid(16) &&
+              !adc_injected_trigger_code_valid(17) && adc_injected_trigger_code_valid(15) &&
+              adc_injected_trigger_code_valid(18) && adc_injected_trigger_code_valid(20) == play_triggers);
 static_assert(!adc_config_valid(AdcConfig{.trigger = static_cast<AdcTrigger>(17), .edge = AdcEdge::rising}));
 static_assert(adc_config_valid(AdcConfig{.trigger = AdcTrigger::play_out7, .edge = AdcEdge::rising}) ==
               play_triggers);

@@ -45,8 +45,12 @@ checked over the debug port before it is trusted to be the same (an
   VREF+), so the converters' reference is the 3.3 V analog supply and
   VREFBUF must stay off: its buffer, or its pull-down, would fight the
   supply through the resistor. The board file states it,
-  `board::vref_plus = VrefPlus::tied_to_vdda`, and every buffer mode is
-  refused at compile time on that word ([../stm32h5/vref.md](../stm32h5/vref.md)).
+  `board::vref_plus = VrefPlus::tied_to_vdda`, and the buffer's two
+  modes (enable and hold) are refused at compile time on that word, its
+  pull-down mode never offered ([../stm32h5/vref.md](../stm32h5/vref.md)).
+  The resistor also carries what the converters draw from VREF+: the
+  DAC's two channels enabled lower it by 20 mV
+  ([../stm32h5/adc.md](../stm32h5/adc.md), letter `h`).
 - **Debug and console**: a 2x4 2.54 mm header, P5 on the V1.0 schematic:
   pin 8 3.3 V, 7 NRST, 6 SWDIO (PA13), 5 PA9 (USART1's TX), 4 SWCLK
   (PA14), 3 PA10 (USART1's RX), 2 and 1 ground. It takes a WeAct
