@@ -115,11 +115,18 @@
  *    (28.6.23), which select() and sequence() set whenever channel 0, or
  *    channel 1 differential, is named. A differential channel's negative
  *    input is another channel's pad, which must then never be converted
- *    (28.4.7's caution); sequence() and injected_sequence() refuse such a
- *    channel where the map was read, on the converter whose DIFSEL names
- *    the differential channel. The caution reaches the other converter
- *    that shares the pad too, and that converter's sequences are the
- *    program's to keep clear: they read only their own DIFSEL.
+ *    (28.4.7's caution), on that converter or on the other one the map
+ *    lists on the pad: PA5 is INN18 and INP19 on ADC1 and ADC2 alike. Where
+ *    the map was read, the caution is judged at the two writes that can
+ *    break it, in both orders: sequence(), select() and
+ *    injected_sequence() refuse a channel whose pad is the negative input
+ *    of a channel either converter's DIFSEL names; configure() and init()
+ *    refuse a DIFSEL whose differential channel has its negative input on
+ *    the pad of a channel the sequence verbs left in either converter's
+ *    groups. What the verbs never wrote is not judged: out of reset, and
+ *    after release(), each group's rank 1 names channel 0 (PA0, INN1), and
+ *    a group started before a verb set it converts PA0 - the program's to
+ *    keep off while channel 1 is differential on either converter.
  *
  * 7. VDDA is VREF+ on both bench boards, and the factory values are
  *    measurements taken at 3.3 V: VREFINT_CAL at 0x08FFF810, TS_CAL1 and
@@ -568,10 +575,10 @@ struct AnalogIn {
  * INPx and Neg its INNx (28.4.7). The pair is the data sheet's, checked
  * where the map was read; the channel must be set in AdcConfig.differential
  * (DIFSEL, written while the converter is disabled), and then the channel
- * whose INP is Neg must never be converted (28.4.7's caution, which
- * sequence() enforces on this converter; on the other converter that
- * reaches the pad it is the program's duty). Both inputs should sit near VREF+/2, the common
- * mode table 95 states (VCMIV, VREF/2 +- 10 %).
+ * whose INP is Neg must never be converted, on this converter or on the
+ * other one that reaches the pad (28.4.7's caution, judged by the sequence
+ * verbs and the DIFSEL writes of both, fact 6). Both inputs should sit near
+ * VREF+/2, the common mode table 95 states (VCMIV, VREF/2 +- 10 %).
  */
 template <class Pos, class Neg, uint8_t ch = adc_default_channel<Pos>()>
 struct AnalogDiff {
@@ -612,6 +619,21 @@ struct CommonState {
     static inline AdcClockMode mode = AdcClockMode::hclk_div4;
     static inline AdcKernelClock source = AdcKernelClock::hclk;
     static inline AdcPresc prescaler = AdcPresc::div4;
+};
+/// The channels converter n's sequence verbs last wrote, one bit a channel:
+/// the regular group's and the injected group's, cleared by release() and
+/// reset(). A DIFSEL write is judged against them (28.4.7's caution), its
+/// own converter's and its partner's, so they live outside Adc<n>, where
+/// both converters reach them.
+template <uint8_t n>
+struct HeldChannels {
+    static inline uint32_t regular = 0;
+    static inline uint32_t injected = 0;
+    static uint32_t both() { return regular | injected; }
+    static void clear() {
+        regular = 0u;
+        injected = 0u;
+    }
 };
 } // namespace adc_detail
 
@@ -860,6 +882,13 @@ public:
     static constexpr IRQn_Type irq() { return adc_irq(n); }
     static ADC_TypeDef& regs() { return *reinterpret_cast<ADC_TypeDef*>(adc_base(n)); }
 
+    /// Whether 28.4.7's caution is judged here (fact 6): where the pad map
+    /// was read, on ADC1 and ADC2; the check compiles out elsewhere.
+    static constexpr bool judged = adc_pad_map_read && n <= 2u;
+    /// The other converter of the pair (ADC2 for ADC1, ADC1 for ADC2),
+    /// read only where adc_in_pair(n).
+    static constexpr uint8_t partner = n == 1u ? uint8_t{2} : uint8_t{1};
+
     /// Table 142's request and the regular data register, for a stream.
     static constexpr uint8_t dma_request = gpdma_adc_request(n);
     static volatile void* data_address() { return &regs().DR; }
@@ -873,7 +902,15 @@ public:
     /// The RCC's reset pulse: every converter behind the gate, and their
     /// common block, back to reset (Deep-power-down) - a setup verb for a
     /// program that owns them all.
-    static void reset() { Rcc::ahb2_reset(adc_reset_mask(n)); }
+    static void reset() {
+        Rcc::ahb2_reset(adc_reset_mask(n));
+        if constexpr (judged) {   // the sequences back to their reset value, held by no verb
+            Held::clear();
+            if constexpr (adc_in_pair(n)) {
+                adc_detail::HeldChannels<partner>::clear();
+            }
+        }
+    }
 
     // ---- power and calibration (fact 1) ---------------------------------------------
 
@@ -1004,8 +1041,10 @@ public:
     /// false, nothing written, otherwise, or for a configuration
     /// adc_config_valid() refuses, or one whose DIFSEL differs from what
     /// the converter holds while it is enabled (DIFSEL is written disabled:
-    /// disable(), configure(), enable()). The watchdog-1 fields of CFGR are
-    /// kept; JQDIS stays set (fact 3).
+    /// disable(), configure(), enable()), or - disabled - a differential
+    /// channel whose negative input is the pad of a channel a sequence verb
+    /// left in this converter's sequences or its partner's (fact 6). The
+    /// watchdog-1 fields of CFGR are kept; JQDIS stays set (fact 3).
     static bool configure(const AdcConfig& c) {
         ADC_TypeDef& r = regs();
         if (!adc_config_valid(c) || converting() || converting_injected() || !differential_ok(c.differential)) {
@@ -1016,6 +1055,9 @@ public:
                 return false;
             }
         } else {
+            if (!difsel_clear(c.differential)) {
+                return false;
+            }
             r.DIFSEL = c.differential;
         }
         constexpr uint32_t awd = ADC_CFGR_AWD1CH | ADC_CFGR_AWD1EN | ADC_CFGR_JAWD1EN | ADC_CFGR_AWD1SGL;
@@ -1067,7 +1109,7 @@ public:
         } else if (!Common::runs(ck)) {
             return false;
         }
-        if (!regulator_on(clock) || !differential_ok(c.differential)) {
+        if (!regulator_on(clock) || !differential_ok(c.differential) || !difsel_clear(c.differential)) {
             return false;
         }
         regs().DIFSEL = c.differential;
@@ -1084,12 +1126,26 @@ public:
     }
 
     /// Put the converter away: both groups stopped, disabled, back to
-    /// Deep-power-down, its interrupts and DMA request off. The gate stays
-    /// open (its partner may run).
+    /// Deep-power-down, its interrupts and DMA request off; DIFSEL and both
+    /// sequences back to their reset values, so that a released converter
+    /// holds no pad from its partner (fact 6). The gate stays open (its
+    /// partner may run).
     static void release() {
-        regs().IER = 0u;
-        (void)disable();
-        regs().CFGR = ADC_CFGR_JQDIS;
+        ADC_TypeDef& r = regs();
+        r.IER = 0u;
+        const bool off = disable();
+        r.CFGR = ADC_CFGR_JQDIS;
+        if (off) {   // DIFSEL is written disabled, the sequences with both groups idle (fact 2)
+            r.DIFSEL = 0u;
+            r.SQR1 = 0u;
+            r.SQR2 = 0u;
+            r.SQR3 = 0u;
+            r.SQR4 = 0u;
+            r.JSQR = 0u;
+            if constexpr (judged) {
+                Held::clear();
+            }
+        }
         (void)power_down();
     }
 
@@ -1182,21 +1238,26 @@ public:
      * The regular sequence: `count` channels (1..16) converted in the
      * order given, SQR1..SQR4 and L (28.6.11..14). A running regular group
      * is stopped first and restarted after (as select()). False, nothing
-     * written, for a count outside 1..16, a channel past 19, the negative
-     * input of a differential channel (28.4.7's caution, where the map was
-     * read), or a stop that does not end.
+     * written, for a count outside 1..16, a channel past 19, a channel
+     * whose pad is the negative input of a channel differential on this
+     * converter or on its partner (28.4.7's caution, fact 6), or a stop
+     * that does not end.
      */
     static bool sequence(const uint8_t* order, uint8_t count, uint32_t spins = 0x100000u) {
         if (order == nullptr || count == 0u || count > 16u) {
             return false;
         }
-        bool zero = false;
+        uint32_t named = 0;
         for (uint8_t i = 0; i < count; ++i) {
-            if (order[i] >= channels || shadowed(order[i])) {
+            if (order[i] >= channels) {
                 return false;
             }
-            zero = zero || order[i] == 0u;
+            named |= 1u << order[i];
         }
+        if ((named & shadowed()) != 0u) {
+            return false;
+        }
+        const bool zero = (named & 1u) != 0u;
         ADC_TypeDef& r = regs();
         const bool running = converting();
         if (running && !stop_regular(spins)) {
@@ -1214,6 +1275,9 @@ public:
         r.SQR2 = sq[1];
         r.SQR3 = sq[2];
         r.SQR4 = sq[3];
+        if constexpr (judged) {
+            Held::regular = named;
+        }
         if (running) {
             start();
         }
@@ -1312,7 +1376,8 @@ public:
      * The injected sequence: `count` channels (1..4), the trigger and its
      * edge (none = JADSTART), in JSQR (28.6.16), with the injected group
      * idle. The queue of contexts stays disabled (fact 3), so a write is
-     * the whole context. False otherwise or for a reserved trigger.
+     * the whole context. False otherwise, for a reserved trigger, or for a
+     * channel sequence() would refuse (fact 6).
      */
     static bool injected_sequence(const uint8_t* order, uint8_t count,
                                   AdcInjectedTrigger trigger = AdcInjectedTrigger::tim1_trgo,
@@ -1322,15 +1387,18 @@ public:
             return false;
         }
         uint32_t w = static_cast<uint32_t>(count - 1u);
-        bool zero = false;
+        uint32_t named = 0;
         for (uint8_t i = 0; i < count; ++i) {
-            if (order[i] >= channels || shadowed(order[i])) {
+            if (order[i] >= channels) {
                 return false;
             }
-            zero = zero || order[i] == 0u;
+            named |= 1u << order[i];
             w |= static_cast<uint32_t>(order[i]) << (ADC_JSQR_JSQ1_Pos + 6u * i);
         }
-        if (zero) {
+        if ((named & shadowed()) != 0u) {
+            return false;
+        }
+        if ((named & 1u) != 0u) {
             channel0_switch();
         }
         w |= static_cast<uint32_t>(edge) << ADC_JSQR_JEXTEN_Pos;
@@ -1338,6 +1406,9 @@ public:
             w |= static_cast<uint32_t>(trigger) << ADC_JSQR_JEXTSEL_Pos;
         }
         regs().JSQR = w;
+        if constexpr (judged) {
+            Held::injected = named;
+        }
         return true;
     }
 
@@ -1576,24 +1647,60 @@ private:
     /// Reached only by a constant evaluation that must fail (input_code()).
     static uint8_t input_not_on_this_converter() { return 0xFFu; }
 
-    /// Whether channel ch is the negative input of a differential channel
-    /// of this converter's DIFSEL (28.4.7's caution), where the map is read.
-    static bool shadowed(uint8_t ch) {
-        if constexpr (!adc_pad_map_read || n > 2u) {
-            (void)ch;
-            return false;
+    using Held = adc_detail::HeldChannels<n>;
+
+    /// The partner's registers, behind the same gate (RCC_AHB2ENR.ADCEN is
+    /// the block's, so a converter whose own registers answer has a partner
+    /// whose registers answer too).
+    static ADC_TypeDef& partner_regs() { return *reinterpret_cast<ADC_TypeDef*>(adc_base(partner)); }
+
+    /*
+     * 28.4.7's caution, judged at the two writes that can break it (fact 6).
+     *
+     * shadowed(): the channels no sequence of this converter may name - each
+     * channel whose pad is the negative input of a channel differential on
+     * this converter, or on its partner where the map lists both converters
+     * on the pad. One load of each DIFSEL, at any state of the partner: a
+     * DIFSEL bit stays from the configure() or init() that wrote it until
+     * the next one or a release(), which clears it. The pad map is walked
+     * only for a DIFSEL that is not 0.
+     *
+     * difsel_clear(dif): whether a DIFSEL of `dif` leaves clear every
+     * channel the sequence verbs left in this converter's two groups and in
+     * its partner's - the kept masks, no register read. Not the sequence
+     * registers: every value of them names a channel, and out of reset (or
+     * after a release()) each group's rank 1 names channel 0, PA0, the
+     * negative input of channel 1, so judging the registers would refuse
+     * channel 1 differential beside, or on, a converter whose sequences no
+     * program has set yet - init() enables before any verb can set them.
+     *
+     * The caution's one exception, "interleaved mode for ADC master and the
+     * slave", needs no branch: AdcDual's two interleaved modes convert one
+     * channel on both converters, and with it differential on both, each
+     * converts the shared INN pad as that channel's negative input. Neither
+     * check refuses a channel for its own differential twin on the partner,
+     * only a channel whose positive input is the other's negative one.
+     */
+    static uint32_t shadowed() {
+        if constexpr (!judged) {
+            return 0u;
+        } else if constexpr (adc_in_pair(n)) {
+            return adc_shadowed_channels(n, n, regs().DIFSEL) |
+                   adc_shadowed_channels(partner, n, partner_regs().DIFSEL);
         } else {
-            const uint32_t dif = regs().DIFSEL;
-            if (dif == 0u) {
-                return false;
+            return adc_shadowed_channels(n, n, regs().DIFSEL);
+        }
+    }
+    static bool difsel_clear(uint32_t dif) {
+        if constexpr (!judged) {
+            (void)dif;
+            return true;
+        } else {
+            uint32_t clash = adc_shadowed_channels(n, n, dif) & Held::both();
+            if constexpr (adc_in_pair(n)) {
+                clash |= adc_shadowed_channels(n, partner, dif) & adc_detail::HeldChannels<partner>::both();
             }
-            for (const AdcPad& p : adc_pads) {
-                if (p.channel == ch && p.negative_of != 0xFFu && (p.converters & (1u << (n - 1u))) != 0u &&
-                    (dif & (1u << p.negative_of)) != 0u) {
-                    return true;
-                }
-            }
-            return false;
+            return clash == 0u;
         }
     }
 

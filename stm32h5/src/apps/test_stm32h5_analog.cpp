@@ -35,7 +35,8 @@
 //   c  the loop: DAC to ADC through PA4 and PA5, buffered and unbuffered,
 //      DHR against DOR; dac.md's smallest use called twice
 //   d  the differential input: channel 18 = PA4 - PA5, its own calibration,
-//      the shadowed channel 19 refused
+//      the shadowed channel 19 refused on both converters, and channel 18
+//      refused differential while either converter's sequence holds 19 (28.4.7)
 //   e  the oversampler: the sum, the shift, the spread
 //   f  the offsets: signed, saturated, positive
 //   g  the watchdogs: AWD1 single channel with its filter, AWD2's mask and
@@ -453,6 +454,29 @@ void tc_loop() {
 void td_differential() {
     const AdcConfig dif{.sample = AdcSampleTime::c47_5, .differential = 1u << ch_out1};
     (void)A1::disable();
+    (void)A2::disable();
+    // 28.4.7's caution across the converters, the DIFSEL side first. PA5 is
+    // INN18 and INP19 on both converters (DS14258's map): while ADC2's
+    // regular or injected sequence holds channel 19, ADC1's channel 18 may
+    // not be made differential, by init() or by configure() - a refusal
+    // writes nothing, so ADC1's DIFSEL reads what it read before. ADC2's
+    // channel 18 (PA4, INP18) is no negative input and moves ADC2 off PA5.
+    const uint8_t on19[1] = {ch_out2};
+    const uint8_t on18[1] = {ch_out1};
+    const bool a2_up = A2::init(clock, plain_cfg) && A2::select_channel(ch_out2);
+    const uint32_t difsel_before = A1::regs().DIFSEL;
+    const bool init_refused = !A1::init(clock, dif);
+    const bool configure_refused = !A1::configure(dif);
+    const bool difsel_kept = A1::regs().DIFSEL == difsel_before;
+    const bool moved = A2::select_channel(ch_out1) && A2::injected_sequence(on19, 1);
+    const bool injected_refused = !A1::configure(dif);
+    const bool moved_injected = A2::injected_sequence(on18, 1);
+    print(serial, "  ADC2 holding channel 19: ADC1's 18 differential refused by init ", init_refused ? 1 : 0,
+          ", configure ", configure_refused ? 1 : 0, " (DIFSEL kept: ", difsel_kept ? 1 : 0,
+          "); ADC2's injected 19: refused ", injected_refused ? 1 : 0, crlf);
+    bench.verdict("ADC1's channel 18 made differential is refused while ADC2's sequence holds 19, regular or injected",
+                  a2_up && init_refused && configure_refused && difsel_kept && moved && injected_refused &&
+                      moved_injected);
     if (!A1::init(clock, dif) || !dac_up()) {
         bench.verdict("ADC1 up with channel 18 differential, the DAC up", false);
         return;
@@ -485,7 +509,34 @@ void td_differential() {
     bench.verdict("channel 18 differential reads 2048 + d within 40 LSB from d = -1000 to +1000", worst <= 40u);
     bench.verdict("channel 19, whose pad is INN18, is refused while 18 is differential (28.4.7's caution)",
                   !A1::select_channel(ch_out2));
+    // The sequence side: ADC2's channel 19 refused by every sequence verb
+    // while ADC1's DIFSEL names 18 - enabled, then disabled (a DIFSEL bit
+    // stays until a configure() or a release() clears it) - with ADC2's
+    // selection kept on 18 (a refusal writes nothing); accepted once
+    // ADC1's release() has cleared DIFSEL.
+    const uint8_t pair[2] = {ch_out1, ch_out2};
+    const bool a2_refused = !A2::select_channel(ch_out2) && !A2::sequence(pair, 2) &&
+                            !A2::injected_sequence(on19, 1) && !A2::select_sync(Out2{});
+    const bool a2_kept = A2::selected() == ch_out1;
     (void)A1::disable();
+    const bool a2_refused_disabled = !A2::select_channel(ch_out2);
+    A1::release();
+    const bool a2_after = A2::select_channel(ch_out2) && A2::selected() == ch_out2;
+    print(serial, "  ADC1's 18 differential: ADC2's 19 refused ", a2_refused ? 1 : 0, ", ADC1 disabled ",
+          a2_refused_disabled ? 1 : 0, "; after ADC1's release accepted ", a2_after ? 1 : 0, crlf);
+    bench.verdict("ADC2's channel 19 is refused while ADC1's 18 is differential, enabled or disabled, nothing written",
+                  a2_refused && a2_kept && a2_refused_disabled);
+    bench.verdict("ADC1's release() clears DIFSEL: ADC2's channel 19 accepted after it", a2_after);
+    // The DIFSEL side on one converter: ADC1's own sequence holding 19
+    // refuses ADC1's channel 18 differential just the same - ADC2 moved off
+    // PA5 first, so the refusal can only be ADC1's own; DIFSEL stays 0.
+    const bool own_set = A2::select_channel(ch_out1) && A1::init(clock, plain_cfg) && A1::select_channel(ch_out2);
+    (void)A1::disable();
+    const bool own_refused = !A1::configure(dif) && A1::regs().DIFSEL == 0u;
+    A1::release();
+    bench.verdict("ADC1's channel 18 made differential is refused while ADC1's own sequence holds 19",
+                  own_set && own_refused);
+    (void)A2::disable();
     Dac::release();
 }
 

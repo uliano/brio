@@ -191,8 +191,12 @@ against INNi: 2048 x (1 + (VINP - VINN) / VREF+) at 12 bits, both inputs
 differential signal rides on a mid-scale bias, never on ground. The
 channel whose INP is that INN pad must then not be converted at all, on
 this converter or on the other one that reaches the pad (28.4.7's
-caution). PA4 and PA5 are also the DAC's outputs: channel 18
-differential is PA4 against PA5.
+caution): PA5 is INN18 and INP19 on ADC1 and ADC2 alike, so channel 18
+differential on either converter takes channel 19 from both. The
+caution's one exception is the interleaved mode, where master and slave
+convert the same channel - differential on both, each converts the
+shared INN pad as that channel's negative input. PA4 and PA5 are also
+the DAC's outputs: channel 18 differential is PA4 against PA5.
 
 ### The errata, and how they are answered (ES0565 Rev 9)
 
@@ -431,11 +435,25 @@ bool read_pair(int32_t& diff_counts) {
 }
 ```
 
-While channel 18 is differential, channel 19 (PA5, its INN) is refused
-by `sequence()`, `select()` and `injected_sequence()` on this converter;
-the other converter's sequences are the program's to keep off PA5 ("Not
-covered yet"). The reference manual names no sampling time for the INN
-pad's channel, and the driver writes none.
+While channel 18 is differential on either converter, channel 19 (PA5,
+its INN) is refused by `sequence()`, `select()` and
+`injected_sequence()` on both - the verbs read their own converter's
+DIFSEL and their partner's, one load each. The other order is judged
+too: `init()` and `configure()` refuse to make channel 18 differential
+while a sequence verb has left channel 19 in either converter's regular
+or injected group: a partner that holds it is moved off PA5 first -
+`Adc<2>::select_channel(18)`, PA4, for instance, which is nobody's
+negative input. A refusal writes nothing. A DIFSEL bit stays from the
+`init()` or `configure()` that wrote it to the next one or to
+`release()`, which clears DIFSEL and both sequences, so a converter
+merely disabled still takes PA5 from its partner. What the verbs never
+wrote is not judged: out of reset, and after `release()`, each group's
+rank 1 names channel 0 (PA0, INN1), and judging that would refuse
+channel 1 differential beside a converter whose sequences no program has
+set - `init()` enables before any verb can set them. A group started before a verb
+named its channels converts PA0 ("Not covered yet"). The reference
+manual names no sampling time for the INN pad's channel, and the driver
+writes none.
 
 ### A stream into a ring, paced by a timer
 
@@ -550,7 +568,11 @@ beside the verdict.
 - **The differential input** (letter `d`): channel 18 as PA4 against
   PA5, DAC channel 0 at 2048 + d and channel 1 at 2048 - d, read
   2048 + d within 2 LSB from d = -1000 to +1000; channel 19, whose pad is
-  INN18, refused while 18 is differential.
+  INN18, refused on ADC1 while 18 is differential, and on ADC2 by every
+  sequence verb, ADC1 enabled or disabled, until ADC1's `release()`;
+  ADC1's channel 18 refused differential by `init()` and `configure()`
+  while ADC2's regular or injected group held 19, and by `configure()`
+  while ADC1's own sequence held it, DIFSEL left as it was.
 - **The oversampler** (letter `e`): 64 plain conversions of a still
   level spread over 1 or 2 LSB; sixteen summed read 31974..31985, 0 to 4
   counts under sixteen times the plain mean, spread 9 to 18 counts of
@@ -605,11 +627,12 @@ Driver gaps, each with its reason:
   user).
 - **Trigger-controlled sampling on the software trigger (SWTRIG)**:
   refused by `adc_config_valid()`; born with its first user.
-- **28.4.7's caution across converters**: `sequence()`,
-  `select_channel()` and `injected_sequence()` read their own converter's
-  DIFSEL; that a differential channel on ADC1 also makes its INN pad
-  unusable on ADC2 is the program's to keep - not yet written (one load
-  of the partner's DIFSEL).
+- **The reset sequence under 28.4.7's caution**: a group started before
+  a sequence verb named its channels converts channel 0 (PA0, INN1), the
+  reset value of rank 1, unjudged - the program's to keep off while
+  channel 1 is differential on either converter. Judging the registers
+  instead of what the verbs wrote would refuse channel 1 differential
+  beside every converter `init()` has just brought up.
 - **AWDx_OUT to a timer's ETR**: born with its first user, on the
   timer's side.
 - **A threshold watcher and a multi-consumer arbiter in util/**: the

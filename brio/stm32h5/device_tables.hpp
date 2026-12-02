@@ -1976,6 +1976,27 @@ constexpr uint8_t adc_pad_negative_of(uint8_t n, char port, uint8_t pin) {
     return p == nullptr ? 0xFFu : p->negative_of;
 }
 
+/// The channels converter `seer` must not convert while converter
+/// `owner`'s DIFSEL is `dif` (28.4.7's caution), one bit a channel: each
+/// channel whose pad is the INNx of a channel `dif` names, where the map
+/// lists both converters on that pad - PA5, INN18 and INP19 on both, so
+/// ADC1's channel 18 differential takes channel 19 from ADC1 and ADC2
+/// alike, while PF12, INN2 on ADC1 alone, takes nothing from ADC2. 0 where
+/// the map was not read; the pad table is walked only when `dif` is not 0.
+constexpr uint32_t adc_shadowed_channels(uint8_t owner, uint8_t seer, uint32_t dif) {
+    if (!adc_pad_map_read || dif == 0u || owner < 1u || owner > 2u || seer < 1u || seer > 2u) {
+        return 0u;
+    }
+    const uint8_t both = static_cast<uint8_t>((1u << (owner - 1u)) | (1u << (seer - 1u)));
+    uint32_t m = 0;
+    for (const AdcPad& p : adc_pads) {
+        if (p.negative_of != 0xFFu && (dif & (1u << p.negative_of)) != 0u && (p.converters & both) == both) {
+            m |= 1u << p.channel;
+        }
+    }
+    return m;
+}
+
 /// Whether channel `ch` may be differential: DIFSEL bit 0 is read-only
 /// (28.6.21), so channel 0 never is; the internal channels never are
 /// (28.4.7); and a channel with no INNx has no negative input. On a part

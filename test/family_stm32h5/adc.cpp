@@ -109,6 +109,14 @@ static_assert(adc_pad_channel(1, 'F', 11) == 2u && adc_pad_channel(2, 'F', 11) =
               adc_pad_channel(2, 'F', 13) == 2u && adc_pad_channel(1, 'B', 2) == 0xFFu);
 static_assert(adc_channel_differential(1, 18) && adc_channel_differential(1, 1) && !adc_channel_differential(1, 14) &&
               !adc_channel_differential(1, 0));
+// 28.4.7's caution across the converters: PA5 (INN18, INP19 on both)
+// shadows 19 on ADC1 and ADC2; PA0 (INN1, INP0 on both) shadows 0; PF12,
+// ADC1's INN2 alone, shadows ADC1's 6 and nothing on ADC2.
+static_assert(adc_shadowed_channels(1, 2, 1u << 18) == (1u << 19) &&
+              adc_shadowed_channels(2, 1, 1u << 18) == (1u << 19) &&
+              adc_shadowed_channels(1, 1, (1u << 18) | (1u << 1)) == ((1u << 19) | 1u));
+static_assert(adc_shadowed_channels(1, 1, 1u << 2) == (1u << 6) && adc_shadowed_channels(1, 2, 1u << 2) == 0u &&
+              adc_shadowed_channels(2, 2, 1u << 2) == (1u << 6) && adc_shadowed_channels(1, 2, 0u) == 0u);
 static_assert(AnalogIn<Pin<'A', 4>>::channel == 18u && AnalogIn<Pin<'C', 0>>::channel == 10u);
 static_assert(AnalogDiff<Pin<'A', 4>, Pin<'A', 5>>::channel == 18u);
 #endif
