@@ -233,12 +233,28 @@ run on a board: letter j below.
 
 ## The cost
 
-What one 64-byte packet costs the core, counted and not measured: the
-instructions the code executes, which are neither cycles nor a bound on
-them. How they were counted, and the one family where count and cycles
-can be compared, are in [../design/usb.md](../design/usb.md), "What a
-packet costs, and how it is known"; no cycle figure of this class has
-been taken on this controller ("Not covered yet").
+What one 64-byte packet costs the core at 96 MHz, measured by letter v of
+the suite on the STM32F411CE over 23 runs (the vector's body from its first
+instruction to its last, the exception's entry and return left out; the
+masked section timed on the class's own guard by `util/usb/cdc_meter.hpp`):
+
+| per 64-byte packet | cycles |
+|---|---|
+| a bulk IN completion that sends the next packet, mean | 779 to 807 |
+| the bulk OUT interrupts, mean of each | 696 to 724 |
+| the same, for each packet received | 874 to 906 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 388 to 426 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 338 |
+| the whole `write_bulk()` call from idle, its own copy into the ring included, the least of a run | 673 to 730 |
+
+One interrupt an IN packet (45 008 packets a run, 45 008 or 45 009
+interrupts); 1.25 to 1.27 an OUT one, since at the end of each OUT transfer (one
+to eight packets) come its completion entry and the endpoint's own
+interrupt. The measured figures are 1.9 to 2.2 times the instructions
+counted, the flash's and the bus's waits in them. The counts, made before
+the measurement and kept because the next change is compared with them
+([../design/usb.md](../design/usb.md), "What a packet costs, and how it is
+known"):
 
 | per 64-byte packet | instructions |
 |---|---|
@@ -250,10 +266,7 @@ been taken on this controller ("Not covered yet").
 | with interrupts masked, in a write that finds a packet in flight | 4 |
 | with interrupts masked, in a `consume()` that arms eight receptions at once, after a full ring | 330 |
 
-One interrupt a packet each way by the driver's reading, which letter v
-would count, and at the end of each OUT transfer (one to eight packets)
-its completion entry and the endpoint's own interrupt besides. A
-received packet is copied twice, out of the FIFO into the driver's
+A received packet is copied twice, out of the FIFO into the driver's
 buffer and from there into the class's ring; a sent one once, out of the
 ring into the FIFO.
 
@@ -320,9 +333,10 @@ The reference suite is `test_stm32f4_usb` (a bench program; each of its
 tests is a letter, run by that key over its console, the all-key `z` runs
 the ones that need no host program, and a host-assisted letter needs one
 on the PC), green on the STM32F411CE black pill whose USB-C connector is
-the part's OTG FS port: **ALL: 33 pass, 0 fail** in the all-key and eight
-more verdicts in the five host-assisted letters, against a Linux host
-(cdc-acm bound to the port, pyserial as the host end). The same 33 on the
+the part's OTG FS port: **ALL: 33 pass, 0 fail** in the all-key, ten times,
+and ten more verdicts in the six host-assisted letters, each ten to twenty
+times, against a Linux host (cdc-acm bound to the port, pyserial as the
+host end). The same 33 on the
 32F469IDISCOVERY's micro-AB CN13 (the same OTG_FS core on PA11/PA12, the
 part at 168 MHz so that the PLL's Q output is 48 MHz): the host
 configures the device in 399 ms, address 5 after 27 setups and 6 stalls,
@@ -383,17 +397,34 @@ run on the black pill alone.
   back, clears with the data toggle put back, and endpoint zero takes
   one on both directions - the silicon clearing it at the next setup
   token, as chapter 9 wants.
-- ECHO (measured with the CDC class moving its rings a byte at a time,
-  "Not covered yet"): every byte of 201469 sent by the host in chunks of
-  1 to 300 bytes over nine seconds came back byte-exact, no overrun, no
-  packet held for want of FIFO room.
-- THROUGHPUT (measured with the class moving its rings a byte at a time,
-  the device-to-host window opened before the host had opened the port):
-  the device pours **658 KB/s** into the port (548 counted
-  by the host over its own window) and takes **440 KB/s** from it with
-  no overrun. The transmit path never once had to wait for the
-  empty-level interrupt: a transmit FIFO of one packet and one packet in
-  flight means the room is there by construction.
+- ECHO (letter y, ten runs): every byte of some 2.9 Mbytes a run, sent by
+  the host in chunks of 1 to 300 bytes over seven seconds, came back
+  byte-exact at 415 to 425 KB/s round trip, no overrun.
+- THROUGHPUT (letter v, 23 runs): the device pours **960 to 993 KB/s** into
+  the port, from the port's open, and takes **925 to 959 KB/s** from it
+  with no overrun, some 15 packets a millisecond of the 19 the bus can
+  carry. The transmit path never once had to wait for the empty-level
+  interrupt: a transmit FIFO of one packet and one packet in flight means
+  the room is there by construction.
+- THE PORT ON THE HOST'S SIDE (letter v, three runs a port, the suite's
+  image from before the FIFO copies were rewritten). Through a USB hub: 880
+  to 883 KB/s in and 865 to 867 out. Plugged straight into a port of the
+  AMD 500-series chipset's controller: 256 in and 234 out, some four
+  packets a millisecond each way, no byte lost. The cause is not
+  established: that controller's schedule for a full-speed device, or
+  something here that only that port shows. Another family's board on the
+  same port would tell them apart.
+- THE HOST MISSES A SHORT DETACH right after it has configured the device.
+  On that same direct port, a pull-up down for 200 ms that began about 40 ms
+  after the configuration left nothing in the kernel's log, and no bus reset
+  came in the letter's 3 s, in eight of nine all-key runs over three images
+  of the suite; a second later each of ten detaches was seen. The suspend and clock-gating letters wait a second
+  first (`settle_host()`).
+- THE HALTS OVER A RUNNING ECHO (letter j, twenty runs): the host halts and
+  clears both bulk endpoints by control requests with a packet in flight, a
+  queue behind it, the device writing into one halt and reading into
+  another, some 250 rounds and 4 430 requests a run: every byte came back,
+  every halt stood, no request stalled and none failed.
 - THE FIRST TRANSFER OF A FRESHLY CONFIGURED OUT ENDPOINT CARRIES ONE
   PACKET, and every one after it as many as stand armed: the class arms
   its eight credits one call at a time, the first of them finds the
@@ -405,13 +436,14 @@ run on the black pill alone.
 - NAK FLOW CONTROL: with nobody reading, the receive ring takes 1984
   bytes of its 2047 and the endpoint runs out of armed packets; the host
   is NAKed from there on and its writes eventually time out. When the
-  device starts draining, all 1097728 bytes the host wrote arrive with
+  device starts draining, all 3584000 bytes the host wrote arrive with
   **zero breaks** in the counting pattern and no overrun - a NAK costs
   no byte.
-- THE ZERO-LENGTH PACKET: 1024 bytes - sixteen whole packets and not a
-  byte more - go out in 1.3 to 1.5 ms and the host's read returns at
-  once with all of them, which is what the zero-length packet after the
-  last full one is for.
+- THE ZERO-LENGTH PACKET (letter t, twenty runs): 1024 bytes - sixteen
+  whole packets and not a byte more - go out once the host has opened the
+  port, and the host's single read returns in 0.10 s, the 100 ms the letter
+  waits after the open and the bytes, with all of them in order and nothing
+  behind.
 - THE LINE CODING AND DTR: a port set to 19200 7E2 reads back
   19200/7/2/2 through the control data stage, and DTR and RTS lowered
   and raised move the line-state counter.
@@ -453,33 +485,6 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- The FIFO's word copies, `push()` and `pop()`, compiled and counted:
-  letter y of the suite, which echoes runs of every length from 1 to 300
-  bytes, would judge their tails and letter v their cycles.
-- The stack's pass over endpoint zero. A completion taken with a setup
-  packet is settled, dropped or kept
-  ([../design/usb.md](../design/usb.md), "Where it runs"), played on the
-  simulated controller, the STM32H5 alone run; the all-key, letter j and
-  the enumeration of the suite would run it on a board.
-- The CDC class's runs on this controller, their cost in cycles, and one
-  interrupt a packet. The echo and the throughput under "Bench findings"
-  were measured with the class moving its rings a byte at a time, and the
-  suite's letter v measures what "The cost" counts (the vector's entries
-  and cycles a packet, the program side's masked section for a packet in
-  one run and for one that wraps). The all-key, every host-assisted
-  letter and letter v with the PC doing nothing else would measure them.
-- The halts over a running echo. The driver keeps what a halt of the bulk
-  pair found armed and what is submitted while it stands, and the suite's
-  letter j holds it against the host: the PC halts and clears both
-  endpoints by control requests with a packet in flight, a queue behind
-  it, the device writing into one halt and reading into another, and
-  compares every byte. The letter is green on the STM32H5; here it is
-  compiled and not run.
-- The throughput from the port's open. Letter v starts pouring once
-  the host has opened the port (DTR up); the device-to-host rate above
-  is from a window that opened before it, so the host's start may be
-  inside it and the rate a floor. The same run of letter v would measure
-  it.
 - `UsbHs`, the high-speed core through its own full-speed PHY: it
   compiles for every part whose header declares the second base address
   and it is written from the same chapters, but no board here cables

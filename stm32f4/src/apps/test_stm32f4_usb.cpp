@@ -204,6 +204,14 @@ bool wait_host_open() {
     return true;
 }
 
+/// Give the host a second after it has configured the device, before a letter
+/// drops the pull-up for a fraction of one. A host still busy with the
+/// device it has just enumerated can miss so short a detach: on a root port
+/// of an AMD 500-series controller 200 ms begun some 40 ms after the
+/// configuration left no trace in the kernel's log and no bus reset followed,
+/// on most runs; a second later each of ten was seen.
+void settle_host() { spin_us<Ruler>(1'000'000u); }
+
 /// A host letter's clean start: whatever a previous letter left in the
 /// rings is dropped, so the counts are this letter's own.
 void settle_port() {
@@ -404,7 +412,8 @@ void te_frames() {
     const uint32_t t0 = Ruler::now();
     brio::spin_us<Ruler>(100'000);
     const uint32_t span = (Ruler::now() - t0) / cycles_per_us;
-    const uint16_t frames = static_cast<uint16_t>((Usb::frame() - f0) & 0x3FFFu);
+    // Eleven bits at full speed: the count passes from 2047 to 0.
+    const uint16_t frames = static_cast<uint16_t>((Usb::frame() - f0) & 0x7FFu);
     print(serial, "  ", frames, " frames in ", span, " us (", f0, " -> ", Usb::frame(), ")", crlf);
     bench.verdict("the host's start-of-frame counter advances a frame a millisecond",
                   frames >= 95u && frames <= 105u);
@@ -444,6 +453,7 @@ void tg_suspend() {
         bench.verdict("the device is configured (run a first)", false);
         return;
     }
+    settle_host();
     const uint32_t suspends = Device::suspends();
     const uint32_t early = Usb::early_suspends();
     // DETACHED IS NOT SUSPENDED. With the pull-up down the core is off
@@ -509,6 +519,7 @@ void th_gating() {
     // the window between the pull-up going up and the host noticing it,
     // the device is on an idle bus and the core suspends after six
     // milliseconds. The gate goes on there.
+    settle_host();
     Device::stop();
     brio::spin_us<Ruler>(100'000);
     Device::start();
@@ -797,7 +808,8 @@ void tt_zlp() {
     settle_port();
     constexpr uint32_t run = 1024;   // sixteen whole packets and not a byte more
     static_assert(run % 64u == 0u, "the point of this letter is a whole number of full packets");
-    print(serial, "  pouring ", run, " bytes - a whole number of full packets - into the port", crlf);
+    print(serial, "  open the port: ", run, " bytes - a whole number of full packets - go once it is open", crlf);
+    const bool open = wait_host_open();
     const uint32_t tx0 = Port::tx_bytes();
     uint8_t buf[64];
     uint8_t next = 0;
@@ -825,7 +837,7 @@ void tt_zlp() {
     bench.verdict("the whole run went out and the transmitter went idle - the zero-length packet "
                   "after the last full one is what lets the host's read return (the host end "
                   "judges that it did)",
-                  Port::tx_bytes() - tx0 == run && Port::tx_idle());
+                  open && Port::tx_bytes() - tx0 == run && Port::tx_idle());
 }
 
 void banner() {
