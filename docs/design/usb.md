@@ -148,6 +148,27 @@ in the controller at the release is dropped there
 (`deconfigure_endpoints()`), so it does not come back in the next pass
 either. The host test plays both (`test/test_usb`).
 
+Every completion the pass took is served before the handler returns,
+whatever the number of endpoints: the controller cleared their flags when
+it reported them, so one left out would be lost and its endpoint would wait
+for ever. The walk over the endpoint numbers stops at the last that
+reported. A completion that arrives after the report is not in it and is
+not lost: its flag still stands and raises the interrupt again. The host
+test plays two endpoints in one pass, the highest numbers among them.
+
+Endpoint zero has a rule of its own when a setup packet is in the pass. A
+completion of endpoint zero taken with it belongs to the request before,
+because nothing answers the new one until the handler has read it. The
+status that an address request or a data request was waiting for is
+settled first, since it is what makes the address take effect, and it
+sends nothing. Whatever else stands is dropped with the request the host
+has left: given to the new one, it would send the second packet of its
+answer over the first, or pass an empty packet off as its data. It is the
+controller's duty that the rule be true: one whose endpoint zero receives
+again before the stack has armed it ends its pass at endpoint zero, and
+what is left raises the interrupt again (the CH32V203's `Usbd` and
+the CH32V303's `Usbfs`). The host test plays the three cases on `SimUsb`.
+
 ## The control transfer
 
 A setup packet opens a transfer and closes any pending one. A request
@@ -457,16 +478,6 @@ their console on a probe's bridge.
 
 Driver gaps:
 
-- A completion of endpoint zero taken in the same handler pass as the
-  next SETUP is given to the request that follows it. Read in the code
-  and played on `SimUsb`, on no chip: the handler must be held off from
-  the end of one control transfer's status stage to the host's next
-  SETUP, and then the next answer's second packet, if it has one, goes
-  out over the first. It is not the rule of endpoints 1 to 15 again: on
-  the CH32V203 endpoint zero arms itself at the SETUP, so a completion of
-  the same pass may be the new request's own data. `Usbfs` ends its pass
-  at endpoint zero for this reason; the fix is to take the two in the
-  bus's order on every controller.
 - Isochronous endpoints and a double-buffered IN: no class here streams
   audio; the contract admits one IN packet in flight per endpoint by
   decision (an OUT's double buffer is a controller's `out_slots`), and a

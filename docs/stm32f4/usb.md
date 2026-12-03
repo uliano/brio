@@ -242,9 +242,9 @@ been taken on this controller ("Not covered yet").
 
 | per 64-byte packet | instructions |
 |---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 1054 |
+| the vector's body, a bulk IN completion that sends the next packet | 906 |
 | of those, `submit_in()`'s copy and hand-over | 652 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 1339 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 1192 |
 | with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 720 |
 | the longer of the two masked sections when the packet wraps around the ring's end | 682 |
 | with interrupts masked, in a write that finds a packet in flight | 4 |
@@ -261,7 +261,7 @@ The masked section of a launched packet is `submit_in()`'s in the main:
 the copy into the core's FIFO. The driver's own section for ES0287
 2.12.1 lies inside the class's and adds nothing to it.
 
-Of the 402 instructions of an IN interrupt outside `submit_in()`, 82 are
+Of the 254 instructions of an IN interrupt outside `submit_in()`, 82 are
 the class's `in_done()` and the ring's, and the rest `take_events()`'s
 reads of the core's registers and the stack's dispatch.
 

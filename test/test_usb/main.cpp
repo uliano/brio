@@ -947,6 +947,107 @@ TEST_CASE("an IN completion reported together with a bus reset takes nothing out
     CHECK(Cdc::tx_idle());
 }
 
+// ---- endpoint zero's completions taken with the next setup packet ------------------
+
+TEST_CASE("an old status taken in one pass with the next request sends nothing over its answer") {
+    // SimUsb overwrites an armed IN, as the silicon's controllers do.
+    enumerate();
+    SimUsb::overwrites = true;
+    SimUsb::host_setup({0x21, UsbCdcRequest::set_control_line_state, 3, 0, 0});
+    Device::isr();
+    REQUIRE(SimUsb::host_in(0).has_value());   // the status went, its completion not served yet
+    SimUsb::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 255));
+    Device::isr();   // both in one pass
+    const auto& c = Descriptors::configuration;
+    REQUIRE(c.size() > 64u);
+    const auto first = SimUsb::host_in(0);
+    REQUIRE(first.has_value());
+    CHECK(std::equal(first->begin(), first->end(), c.begin(), c.begin() + 64));
+    Device::isr();
+    const auto second = SimUsb::host_in(0);
+    REQUIRE(second.has_value());
+    CHECK(std::equal(second->begin(), second->end(), c.begin() + 64, c.end()));
+    CHECK(SimUsb::double_submits == 0u);
+}
+
+TEST_CASE("the address takes effect although its status is served in one pass with the next request") {
+    fresh();
+    SimUsb::overwrites = true;
+    SimUsb::host_setup({0x00, UsbRequest::set_address, 7, 0, 0});
+    Device::isr();
+    REQUIRE(SimUsb::host_in(0).has_value());
+    SimUsb::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    Device::isr();
+    CHECK(SimUsb::address == 7u);
+    CHECK(Device::address() == 7u);
+    CHECK(Device::state() == UsbDeviceState::addressed);
+    const auto d = SimUsb::host_in(0);
+    REQUIRE(d.has_value());
+    CHECK(d->size() == 18u);
+    CHECK(SimUsb::double_submits == 0u);
+}
+
+TEST_CASE("an old status packet from the host is not taken for the next request's data") {
+    enumerate();
+    SimUsb::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    Device::isr();
+    REQUIRE(SimUsb::host_in(0).has_value());
+    Device::isr();
+    REQUIRE(SimUsb::host_out(0, {}));   // the status stage, its completion not served yet
+    const uint32_t changes = Cdc::coding_changes();
+    const uint8_t coding[7] = {0x00, 0xE1, 0x00, 0x00, 0, 0, 8};   // 57600 8N1
+    SimUsb::host_setup({0x21, UsbCdcRequest::set_line_coding, 0, 0, 7});
+    Device::isr();   // both in one pass
+    REQUIRE(SimUsb::host_out(0, coding));
+    Device::isr();
+    CHECK(Cdc::coding_changes() == changes + 1u);
+    CHECK(Cdc::line_coding().baud == 57600u);
+    const auto status = SimUsb::host_in(0);
+    REQUIRE(status.has_value());
+    CHECK(status->empty());
+}
+
+// ---- the walk over the endpoints that reported --------------------------------------
+
+namespace {
+// The highest numbers there are, 14 and 15, beside the lowest.
+using HighCdc = UsbCdcAcm<SimUsb, P, 0, 1, 14, 256, 256, 15>;
+struct HighDescriptors {
+    static constexpr auto device = Descriptors::device;
+    static constexpr auto configuration = usb_concat(
+        usb_configuration_head(9 + HighCdc::descriptor_bytes, HighCdc::interface_count), HighCdc::descriptors);
+    static std::span<const uint8_t> string(uint8_t index) { return Descriptors::string(index); }
+};
+using HighDevice = UsbDevice<SimUsb, HighDescriptors, HighCdc>;
+}  // namespace
+
+TEST_CASE("every endpoint that completed in one pass is served, the highest numbers with the lowest") {
+    SimUsb::clear();
+    HighDevice::stop();
+    HighCdc::discard();
+    HighDevice::start();
+    SimUsb::host_reset();
+    HighDevice::isr();
+    for (const uint8_t request : {UsbRequest::set_address, UsbRequest::set_configuration}) {
+        SimUsb::host_setup({0x00, request, static_cast<uint16_t>(request == UsbRequest::set_address ? 9 : 1), 0, 0});
+        HighDevice::isr();
+        REQUIRE(SimUsb::host_in(0).has_value());
+        HighDevice::isr();
+    }
+    REQUIRE(HighCdc::configured());
+    uint8_t next = 0;
+    const std::vector<uint8_t> bytes = counting(150, next);
+    REQUIRE(HighCdc::write_bulk(bytes) == 150u);
+    REQUIRE(SimUsb::host_in(15).has_value());   // 0..63 taken
+    const uint8_t hello[3] = {1, 2, 3};
+    REQUIRE(SimUsb::host_out(14, hello));       // and a packet in: both stand, one pass serves them
+    HighDevice::isr();
+    CHECK(HighCdc::read_span().size() == 3u);
+    CHECK(SimUsb::out_armed(14));               // armed again
+    CHECK(SimUsb::in_offered(15));              // the next 64 handed over
+    HighDevice::stop();
+}
+
 // ---- a completion that belongs to endpoints released in the same pass ------------
 
 namespace {

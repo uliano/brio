@@ -533,7 +533,8 @@ struct Usb {
         }
         if ((status & USB_INTS_BUFF_STATUS_BITS) != 0u) {
             const uint32_t done = regs().BUFF_STATUS;
-            for (uint8_t n = 0; n < endpoint_count; ++n) {
+            // Up to the last endpoint that completed: two status bits each.
+            for (uint8_t n = 0; n < endpoint_count && (done >> (2u * n)) != 0u; ++n) {
                 const uint32_t in_bit = 1u << (2u * n);
                 const uint32_t out_bit = 1u << (2u * n + 1u);
                 if ((done & in_bit) != 0u) {

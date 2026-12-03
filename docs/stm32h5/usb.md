@@ -327,10 +327,10 @@ cycles a received packet and three a sent one.
 
 | | cycles an interrupt, mean | worst | interrupts a packet |
 |---|---|---|---|
-| a bulk IN packet (the class hands over the next one) | 761..777 | 1012 | 1 |
-| a bulk OUT packet (the wait, the copy, the class's ring) | 1140..1166 | 1234 | 1 |
-| a bulk IN packet under sixteen GPDMA copies (letter l) | 911..929 | 1348 | 1 |
-| a bulk OUT packet under the same load | 1436..1478 | 1652 | 1 |
+| a bulk IN packet (the class hands over the next one) | 589..605 | 841 | 1 |
+| a bulk OUT packet (the wait, the copy, the class's ring) | 928..929 | 1000 | 1 |
+| a bulk IN packet under sixteen GPDMA copies (letter l) | 801..817 | 1239 | 1 |
+| a bulk OUT packet under the same load | 1249..1299 | 1485 | 1 |
 
 A packet to send goes to `submit_in()` where it lies in the ring, and a
 received one is copied twice: out of the packet memory into the driver's
@@ -339,17 +339,10 @@ buffer, and from there into the ring's free run. So of an IN interrupt
 the erratum's wait is 200 (it also covers the endpoint register's read
 and store), the driver's copy 145, and the ring at most some 145, a
 figure that includes the consuming, which is the program's. The suite's
-glue is some 25 and 30. The rest of each, some 530 and 620 cycles, is the
-driver's event loop, the stack's dispatch (its scan of the sixteen
-endpoint numbers' completion bits), the class's bookkeeping and the
-re-arm, not measured apart, and it is the greatest part of both. The
+glue is some 25 and 30. The rest of each, some 360 and 410 cycles, is the driver's event loop, the stack's dispatch (which stops at the last endpoint that reported), the class's bookkeeping and the re-arm, not measured apart, and it is the greatest part of both. The
 handler's path calls nothing per byte.
 
-The figures belong to the image as much as to the driver: the ten runs in
-a row repeat the quiet OUT interrupt to the cycle (1140), the run among
-the other letters gives 1166, and the same driver in the two images on a
-PLL ("Bench findings") gives 1092 and 1099, and 1387 to 1399 under the
-copies. A difference of some fifty cycles between two builds says nothing
+The figures belong to the image as much as to the driver: the ten runs in a row repeat the quiet OUT interrupt to the cycle (928 or 929), and the same driver in the two images on a PLL ("Bench findings") gives 912, and 888 and 905. A difference of some fifty cycles between two builds says nothing
 about the code they share.
 
 **What the program side masks.** Every `write_bulk()` or `write_byte()`
@@ -387,21 +380,21 @@ instructions each.
 
 Against the bus: full speed carries at most 19 bulk packets of 64 bytes a
 frame, 1216 KB/s. Measured through the bench's hubs (letter v, ten runs on
-each board, the host doing nothing else): **960 to 1012 KB/s device to
-host (1076 in another run of the STM32H562VGT6) and 946 to 968 KB/s host
-to device**, about four fifths of the bus both ways (every run under
-"Bench findings"). The OUT rate is the same single- or double-buffered
-(letter u), and neither rate follows the cycles an interrupt takes (an
-interrupt is a twentieth to a tenth of a packet's time here), so the rest
-of the bus's figure is likely the host's schedule rather than the device's
-NAKs - an inference: no NAK was counted, there being no bus analyser on
-the bench. The other families' pages give lower IN figures, the RP2040's
-559 KB/s ([../rp2040/usb.md](../rp2040/usb.md)) and the STM32F4's 658
-([../stm32f4/usb.md](../stm32f4/usb.md)), from windows that opened before
-the host had opened the port, so they are likely understated by the host's
-start - an inference until their letters, which wait for the open, are run
-on those boards. The STM32F4's OUT figure, 440 KB/s against 907 on the
-RP2040 and the one here, the wait cannot explain, and this page does not.
+each board, the host doing nothing else): **965 to 1081 KB/s device to
+host and 949 to 969 KB/s host to device**, about four fifths of the bus
+both ways (every run under "Bench findings"). The OUT rate is the same
+single- or double-buffered (letter u), and neither rate follows the cycles
+an interrupt takes (an interrupt is a twentieth to a tenth of a packet's
+time here), so the rest of the bus's figure is likely the host's schedule
+rather than the device's NAKs - an inference: no NAK was counted, there
+being no bus analyser on the bench. The other families' pages give lower
+IN figures, the RP2040's 559 KB/s ([../rp2040/usb.md](../rp2040/usb.md))
+and the STM32F4's 658 ([../stm32f4/usb.md](../stm32f4/usb.md)), from
+windows that opened before the host had opened the port, so they are
+likely understated by the host's start - an inference until their letters,
+which wait for the open, are run on those boards. The STM32F4's OUT
+figure, 440 KB/s against 907 on the RP2040 and the one here, the wait
+cannot explain, and this page does not.
 
 ## How to use it
 
@@ -621,12 +614,12 @@ strings (the figures below).
   The echoes decide for the HAL's reading: they run through the
   double-buffered OUT in chunks of 1 to 300 bytes, and a read of the
   other word would return each packet's predecessor with its count.
-- THROUGHPUT (letter v, ten runs in a row): device to host 960, 985, 960,
-  1012, 960, 960, 960, 960, 960 and 960 KB/s on the STM32H562RGT6, 967,
-  981, 979, 979, 967, 967, 968, 965, 967 and 967 on the STM32H562VGT6;
-  host to device 946 to 956 KB/s in all ten runs on the first and 960 to
-  968 in all ten on the second; the host's counting check unbroken in
-  every run; one interrupt a packet both ways.
+- THROUGHPUT (letter v, ten runs in a row): device to host 1076 to 1081
+  KB/s in all ten runs on the STM32H562RGT6 and 965 to 980 in all ten on
+  the STM32H562VGT6, the two on two ports of one hub; host to device 949
+  to 959 KB/s on the first and 960 to 969 on the second; the host's
+  counting check unbroken in every run; one interrupt a packet both
+  ways.
 - WHAT THE DOUBLE BUFFER IS WORTH (letter u): with the bulk pair on one
   number the OUT is single-buffered and still takes **952 to 971 KB/s**,
   as the double-buffered one does unheld (953 to 971). Its re-arm comes
@@ -666,15 +659,15 @@ strings (the figures below).
 - THE LINE CODING AND DTR: 19200 7E2 reads back through the control data
   stage, DTR raised.
 - UNDER THE GPDMA (letters k and l, under the chip's heaviest DMA load):
-  sixteen copy engines - every channel of both controllers at the highest
-  priority, some 230 000 blocks of 2 Kbytes a second while the port
-  echoes - leave the echo byte-exact (417 to 429 KB/s round trip, as
-  without them) and the rates at 960 to 1012 KB/s in and 948 to 970 out,
-  no packet-memory overrun. The block has no DMA and its packet memory is
-  served by its own arbiter on APB2, so the copies slow the USB only
-  through the CPU: the IN interrupt grows from about 770 to 925 cycles
-  and the OUT one from about 1140 to 1440 (the class's rings and the
-  driver's copy of the packet in SRAM share the bus matrix with the
+  sixteen copy engines - every channel of both controllers at the
+  highest priority, some 230 000 blocks of 2 Kbytes a second while the
+  port echoes - leave the echo byte-exact (417 to 429 KB/s round trip,
+  as without them) and the rates at 965 to 1081 KB/s in and 949 to 969
+  out, no packet-memory overrun. The block has no DMA and its packet
+  memory is served by its own arbiter on APB2, so the copies slow the
+  USB only through the CPU: the IN interrupt grows from about 600 to 810
+  cycles and the OUT one from about 930 to 1290 (the class's rings and
+  the driver's copy of the packet in SRAM share the bus matrix with the
   copies), which costs neither direction any of its rate.
 - BUS ERRORS: ISTR.ERR, an error the host retries, is counted on the
   STM32H562RGT6's board when the CRS trims the HSI48 in needless steps,
@@ -736,8 +729,7 @@ strings (the figures below).
   OUT's bytes exact every run (letter o). Letter v, device side, in KB/s:
   in 960 to 1012 and out 947 to 968 on PLL3's Q, in 960 to 996 and out
   950 to 969 on PLL1's Q, in 966 and 1012 and out 953 and 959 on the
-  HSI48; an IN interrupt 775 to 777 cycles, at 250 MHz and at 240, an OUT one
-  1099 on PLL3's Q and 1092 on PLL1's, one run a board. The HSI48 was
+  HSI48; an IN interrupt 604 and 605 cycles on PLL3's Q at 250 MHz, 590 and 602 on PLL1's at 240, an OUT one 912 on PLL3's Q and 888 and 905 on PLL1's, one run a board. The HSI48 was
   run once a board here, so no difference between the sources can be read
   from these figures.
 - RELEASE AND THE CRS (letter r, twenty times on each board on the HSI48

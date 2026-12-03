@@ -176,9 +176,9 @@ been taken on this controller ("Not covered yet").
 
 | per 64-byte packet | instructions |
 |---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 1226 |
+| the vector's body, a bulk IN completion that sends the next packet | 827 |
 | of those, `submit_in()`'s copy and hand-over | 505 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 1111 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 716 |
 | with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 595 |
 | the longer of the two masked sections when the packet wraps around the ring's end | 548 |
 | with interrupts masked, in a write that finds a packet in flight | 5 |
@@ -190,10 +190,10 @@ RAM into the class's ring; a sent one once, the other way. `submit_in()`
 writes that RAM a byte at a time. The masked section of a launched packet
 is that byte copy and the two-step hand-over of the buffer, in the main.
 
-Of the 721 instructions of an IN interrupt outside `submit_in()`, 107
+Of the 322 instructions of an IN interrupt outside `submit_in()`, 107
 are the class's `in_done()` and the ring's, and the rest the driver's
-`take_events()` and the stack's dispatch, which each walk the sixteen
-endpoint numbers.
+`take_events()` and the stack's dispatch, which each stop at the last
+endpoint that reported.
 
 ## How to use it
 

@@ -313,7 +313,13 @@ struct UsbEvents {
  *    included. The class is told of neither.
  *  - set_address(a): the device address, effective at once.
  *  - connect(on): the pull-up that tells the host a device is there.
- *  - take_events(): what happened since the last call, acknowledged.
+ *  - take_events(): what happened since the last call, acknowledged: the
+ *    flags of what it reports are cleared, what it leaves out still raises
+ *    the interrupt. A completion of endpoint zero reported together with a
+ *    setup packet must be the previous request's, so a controller that lets
+ *    endpoint zero receive again before the stack has armed it ends the
+ *    call at endpoint zero, and the setup packet's own data comes in the
+ *    next (ch32vx03/usb.hpp).
  */
 template <typename C>
 concept UsbController = requires(uint8_t address, uint8_t number, UsbEndpointType type, uint16_t max,
@@ -422,7 +428,14 @@ public:
     /// 15 taken with it belong to the endpoints that are gone and are not
     /// routed: a SET_CONFIGURATION repeated has armed fresh ones by now, and
     /// a class told that an old packet went would hand the next one over the
-    /// packet it has just armed.
+    /// packet it has just armed. Endpoint zero's completions taken with a
+    /// setup packet are the previous request's, and close_control() settles
+    /// them before the new one is answered.
+    ///
+    /// Every completion taken is served before the body returns: the
+    /// controller has cleared their flags, so one left out would be lost,
+    /// its endpoint waiting for ever. The walk stops at the last endpoint
+    /// that reported.
     [[gnu::always_inline]] static void isr() {
         UsbEvents ev = Controller::take_events();
         if (ev.reset || ev.setup) {
@@ -431,6 +444,7 @@ public:
                 on_reset();
             }
             if (ev.setup) {
+                close_control(ev);
                 on_setup(Controller::setup());
             }
             if (released_) {
@@ -444,7 +458,8 @@ public:
         if (ev.resume) {
             resumes_ = resumes_ + 1u;
         }
-        for (uint8_t n = 0; n < 16u; ++n) {
+        uint16_t left = static_cast<uint16_t>(ev.in_done | ev.out_done);
+        for (uint8_t n = 0; left != 0u; ++n, left = static_cast<uint16_t>(left >> 1)) {
             if ((ev.in_done & (1u << n)) != 0u) {
                 if (n == 0u) {
                     ep0_in_done();
@@ -495,6 +510,22 @@ private:
         pending_address_ = 0xFF;
         state_ = UsbDeviceState::defaulted;
         stage_ = Stage::idle;
+    }
+
+    /// Inside isr(), a setup packet taken: the completions of endpoint zero
+    /// in the same pass are the request's before it, since nothing answers
+    /// the new one until on_setup() runs (a controller whose endpoint zero
+    /// rearms itself ends its pass there, the contract below). The old
+    /// status of an address or a data request is settled, which sends
+    /// nothing; everything else is dropped with the transfer the host has
+    /// left - given to the new one, it would send the new answer's second
+    /// packet over the first, or pass an empty packet off as its data.
+    static void close_control(UsbEvents& ev) {
+        if (stage_ == Stage::status_in && (ev.in_done & 1u) != 0u) {
+            ep0_in_done();
+        }
+        ev.in_done = static_cast<uint16_t>(ev.in_done & ~1u);
+        ev.out_done = static_cast<uint16_t>(ev.out_done & ~1u);
     }
 
     static void on_setup(const UsbSetup& s) {

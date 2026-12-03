@@ -468,9 +468,9 @@ been taken on this controller ("Not covered yet").
 
 | per 64-byte packet | instructions |
 |---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 1090 |
+| the vector's body, a bulk IN completion that sends the next packet | 980 |
 | of those, `submit_in()`'s copy and hand-over | 517 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 1049 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 939 |
 | with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 598 |
 | the longer of the two masked sections when the packet wraps around the ring's end | 554 |
 | with interrupts masked, in a write that finds a packet in flight | 5 |
@@ -482,10 +482,10 @@ into the driver's buffer and from there into the class's ring; a sent
 one once, a halfword at a time. The masked section of a launched packet
 is that halfword copy and the endpoint's status, in the main.
 
-Of the 573 instructions of an IN interrupt outside `submit_in()`, 98 are
+Of the 463 instructions of an IN interrupt outside `submit_in()`, 98 are
 the class's `in_done()` and the ring's, and the rest the driver's
-`take_events()` and the stack's dispatch, which walks the sixteen
-endpoint numbers.
+`take_events()` and the stack's dispatch, which stops at the last
+endpoint that reported.
 
 ## How to use it
 
@@ -692,6 +692,12 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **The pass that ends at endpoint zero, and the stack's rule for a
+  completion taken with a setup packet.** `take_events()` stops at the
+  first service of endpoint zero and leaves the rest to the next entry of
+  the vector; the rule ([../design/usb.md](../design/usb.md), "Where it
+  runs") is played on the simulated controller, and the all-key, letter j
+  and the enumeration of the suite would run it here.
 - **The CDC class's runs on this controller, their cost in cycles, and
   one interrupt a packet.** The echo and the throughput under "Bench
   findings" were measured with the class moving its rings a byte at a

@@ -323,9 +323,9 @@ Hazard3 after it.
 
 | per 64-byte packet | instructions |
 |---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 960 / 1147 |
+| the vector's body, a bulk IN completion that sends the next packet | 646 / 863 |
 | of those, `submit_in()`'s copy and hand-over | 420 / 559 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 767 / 823 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 456 / 542 |
 | with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 488 / 637 |
 | the longer of the two masked sections when the packet wraps around the ring's end | 450 / 596 |
 | with interrupts masked, in a write that finds a packet in flight | 4 / 5 |
@@ -337,10 +337,10 @@ RAM into the class's ring; a sent one once, the other way. `submit_in()`
 writes that RAM a byte at a time. The masked section of a launched packet
 is that byte copy and the two-step hand-over of the buffer, in the main.
 
-Of the 540 and 588 instructions of an IN interrupt outside
+Of the 226 and 304 instructions of an IN interrupt outside
 `submit_in()`, 83 and 96 are the class's `in_done()` and the ring's, and
 the rest the driver's `take_events()` and the stack's dispatch, which
-each walk the sixteen endpoint numbers.
+each stop at the last endpoint that reported.
 
 ## How to use it
 

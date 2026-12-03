@@ -629,8 +629,9 @@ struct Usbd {
      * handler for ever.
      *
      * Called by the stack's vector body (UsbDevice::isr()) and from
-     * nowhere else: at most 32 turns, nothing masked, and an event
-     * still standing after the last turn left standing in ISTR.
+     * nowhere else: at most 32 turns, ending at the first service of
+     * endpoint zero, nothing masked, and an event still standing after
+     * the last turn left standing in ISTR.
      */
     static UsbEvents take_events() {
         UsbEvents ev;
@@ -688,7 +689,17 @@ struct Usbd {
                 continue;
             }
             if ((istr & istr_ctr) != 0u) {
-                service(static_cast<uint8_t>(istr & istr_ep_mask), ev);
+                const uint8_t n = static_cast<uint8_t>(istr & istr_ep_mask);
+                service(n, ev);
+                if (n == 0u) {
+                    // ENDPOINT ZERO ENDS THE PASS: it rearms itself at each
+                    // reception (service()), so the data of the request a
+                    // SETUP opens can stand here by the next turn, and the
+                    // stack takes a completion of endpoint zero that comes
+                    // with a SETUP for the previous request's. What is left
+                    // keeps CTR raised and is taken at the next entry.
+                    break;
+                }
                 continue;
             }
             break;
