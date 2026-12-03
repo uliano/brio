@@ -538,13 +538,15 @@ strings (the figures below).
   the stack's rules answer with a stall, the device qualifier among them)
   - and reads the eighteen device bytes, the 67 configuration bytes and
   the three strings back; the CDC class's three endpoints take three
-  registers, the bulk OUT double-buffered with its two credits armed. The
-  STM32H562VGT6 takes 0.62 to 0.65 s in most enumerations and 1.8 to 2.7
-  s in the others, most of them with a third bus reset and a fourteenth
-  setup, no bus error or packet-memory overrun counted. The two boards
-  sit behind different hub models on the bench (a 34d1:0609 and a VIA
-  2109:2822); that the spread follows the hub port and not the board is
-  an inference a cable swap would test.
+  registers, the bulk OUT double-buffered with its two credits armed. That
+  is behind a 34d1:0609 hub. Behind a VIA 2109:2822 the same board took
+  0.61 to 0.64 s and the STM32H562VGT6 0.63 to 0.65 s, fifteen
+  enumerations each, every one with a third bus reset and a fourteenth
+  setup, the two boards' cables exchanged with respect to the first
+  figure: the longer time goes with the hub, not with the board or the
+  cable. The STM32H562VGT6 alone behind the VIA took 1.8 to 2.7 s in some
+  other enumerations, not explained. No packet-memory overrun was counted
+  in any; bus errors are the bullet BUS ERRORS below.
 - THE REGISTERS: a bulk OUT alone reads back CHEP 0x2105 (EA 5, bulk,
   EPKIND, receive NAK), its IN twin folds it to 0x2025 (both directions
   NAK, EPKIND clear); with endpoint zero and seven numbers holding the
@@ -566,9 +568,10 @@ strings (the figures below).
   failed: during the resume the host's kernel reset the hub in front of
   the board, and the device behind it with it ("reset high-speed USB
   device" on the hub in the kernel's log), so the configuration was gone
-  when the letter looked. The board is alone on that hub, which suspends
-  with it; the STM32H562RGT6's hub carries the probes as well and stays
-  awake. Every other run was green on both.
+  when the letter looked. The board was alone on that hub, the VIA, which
+  suspends with it; the hub the STM32H562RGT6 was on, the 34d1:0609,
+  carries the probes as well and stays awake. Every other run was green on
+  both.
 - STALLS AND TOGGLES: both directions of the bulk pair stall and read
   back; the release puts the IN at NAK with DTOGTX 0 and the
   double-buffered OUT at VALID with DTOGRX 0 and SW_BUF 1 (its grant);
@@ -589,16 +592,22 @@ strings (the figures below).
   discriminates: built with the driver's tests for a
   halted endpoint taken out, its first round failed - the device's write
   ended the halt, and the echo came back wrong.
-- A REQUEST THE DEVICE NEVER SAW: on the STM32H562VGT6's port three of some
-  345 000 control requests of letter j, each a CLEAR_FEATURE, came back
-  to the host as a STALL while the stack's counts show the request
-  neither received nor stalled; the host script repeats such a request
-  and counts it, and the echo stayed exact. Three more runs there stopped
-  on the same error under a script that did not repeat. None was seen on
-  the STM32H562RGT6. That the hub in front of the board (the VIA, above)
-  answered in the device's place is an inference: there is no bus
-  analyser on the bench, and the two boards' cables and hub ports swapped
-  would tell.
+- A REQUEST THE DEVICE NEVER SAW: behind the VIA hub a CLEAR_FEATURE of
+  letter j now and then comes back to the host as failed while the
+  stack's counts show it neither received nor stalled; the host script
+  repeats such a request and counts it, and the echo stayed exact. Both
+  boards see it there, at about the same rate: four of 338 578 control
+  requests on the STM32H562RGT6 and five of 338 596 on the STM32H562VGT6
+  (sixty runs each, all green, the boards on two ports of one hub), and
+  three of some 345 000 in two other series of the STM32H562VGT6; the
+  errno, read in the first of those, was EPIPE, the kernel's name for a
+  STALL. Three more runs there stopped on the same error under a script
+  that did not repeat. Behind the 34d1:0609, with the other cable, the
+  STM32H562RGT6 had none in 175 113 requests counted and some 375 000
+  more worked out from the rounds of the runs that did not count them.
+  So the failure goes with the VIA hub and not with a board or a cable.
+  That the hub answers in the device's place is still an inference:
+  there is no bus analyser on the bench.
 - ECHO: every byte of 2.9 to 3.0 MB sent by the host in chunks of 1 to
   300 bytes over seven seconds came back byte-exact, 418 to 430 KB/s
   round trip, no overrun; ten runs on each board, twenty byte-exact.
@@ -665,17 +674,28 @@ strings (the figures below).
   and the OUT one from about 1140 to 1440 (the class's rings and the
   driver's copy of the packet in SRAM share the bus matrix with the
   copies), which costs neither direction any of its rate.
-- BUS ERRORS: ISTR.ERR, an error the host retries, is counted now and
-  then on the STM32H562RGT6's board and never on the STM32H562VGT6's: in
-  these runs one in one of its ten echoes, one in one of its ten echoes
-  under the GPDMA load and two in one echo with both boards running, one
-  counted in the console's ERR; other series on the same board showed 1
-  to 5 a letter in a few letters. No byte was lost (every echo
-  byte-exact). Whether the board, its cable or the hub behind it makes
-  them is not established: the boards sit behind different hub models,
-  and the two cables swapped, then the two hub ports, would tell. The
-  suite prints the count and does not judge it; PMAOVR, which "must never
-  occur during normal operations" (61.6.2), stayed at zero in every run.
+- BUS ERRORS: ISTR.ERR, an error the host retries, is counted on the
+  STM32H562RGT6's board while the USB runs on the HSI48, and not while
+  it runs on a PLL from the crystal. Letter y over every series: 42 of
+  130 echoes on the HSI48 with one error or more (67 errors), 0 of 60 on
+  PLL1's Q or PLL3's Q; thirty echoes of each, in blocks of ten that
+  alternated the HSI48 and PLL3 on one board, port and cable, gave 11
+  and 0. Under the GPDMA load (letter k) 7 of 53 and 0 of 10. The errors
+  come in clusters - one of the three HSI48 blocks had none - so one
+  quiet run says little. The STM32H562VGT6, whose image of the suite is
+  the same bytes, counted none in 97 echoes on the HSI48 nor in 30 on a
+  PLL. An enumeration counts one now and then too: one or two in three
+  of the STM32H562RGT6's, on the HSI48, and one in one of the
+  STM32H562VGT6's, on PLL1's Q. The errors stayed with the STM32H562RGT6
+  when it took the other board's cable and the other hub (3 of 20
+  echoes), so neither is the cause. Whether this board's HSI48 itself or
+  the CRS's trimming steps make them is not established: an echo with
+  the trim held still, and the trim's steps counted beside the errors,
+  would tell. No byte was lost (every echo byte-exact); a program that
+  wants none of them takes the 48 MHz from a PLL on the crystal
+  ([clock.md](clock.md)). The suite prints the count and does not judge
+  it; PMAOVR, which "must never occur during normal operations"
+  (61.6.2), stayed at zero in every run.
 - BOTH BOARDS AT ONCE: each on its own by-id name, the all-key green on
   both three times while the other ran it too (both re-enumerating
   several times in each run), the echo byte-exact on both at once in each
