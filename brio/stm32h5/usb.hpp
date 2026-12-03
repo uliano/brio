@@ -134,11 +134,17 @@
  * wait states it has no lower bound on its time.
  *
  * The clock. The block wants 48 MHz on USB_ker_ck and an APB2 clock of
- * 12 MHz at least (61.5.2's note). init()'s second template argument
- * names the source (UsbKernel). The default is the HSI48 (RCC_CCIPR4
- * USBSEL = 11), trimmed to the host's start-of-frame by the CRS
- * (stm32h5/crs.hpp): a crystal-less clock that leaves SYSCLK free; init()
- * starts both. The other is PLL1's or PLL3's Q output (USBSEL 01, 10) at
+ * 12 MHz at least (61.5.2's note). Two sources can feed it (UsbKernel).
+ * The program's Clock type decides which one init<Descriptors>() takes:
+ * a type that runs the HSE takes a PLL's Q output at 48 MHz from it, and
+ * does not compile when it runs none; a type without the HSE takes the
+ * HSI48 (usb_default_kernel()). init<Descriptors, kernel>() names the
+ * source instead, the HSI48 beside a crystal among them.
+ *
+ * The HSI48 (RCC_CCIPR4 USBSEL = 11) is trimmed to the host's
+ * start-of-frame by the CRS (stm32h5/crs.hpp): a crystal-less clock that
+ * leaves SYSCLK free; init() starts both. The other is PLL1's or PLL3's Q
+ * output (USBSEL 01, 10) at
  * exactly 48 MHz, which the program's Clock type runs (PllOutputs,
  * stm32h5/clock.hpp) from the HSE: full speed allows the data rate 0.25 %
  * (2500 ppm, USB 2.0 7.1.11), and the HSI (0.47 % at 30 C, then a drift of
@@ -306,6 +312,23 @@ constexpr PllOutput usb_kernel_pll(UsbKernel k) {
                                                             : PllOutput::pll1_p);
 }
 
+/// The source init<Descriptors>(clock) takes for the Clock type C: without
+/// the HSE, the HSI48; with it, PLL3's Q output (PLL2's on the H543/H553)
+/// or else PLL1's, the one of them the type runs at 48 MHz from the HSE;
+/// and where it runs neither, the HSI48's code, which init() then refuses.
+template <typename C>
+constexpr UsbKernel usb_default_kernel() {
+    if constexpr (C::hse_runs) {
+        for (const UsbKernel k : {UsbKernel::pll3_q, UsbKernel::pll1_q}) {
+            if (pll_output_hz<C>(usb_kernel_pll(k)) == usb_kernel_hz &&
+                pll_output_root<C>(usb_kernel_pll(k)) == PllRoot::hse) {
+                return k;
+            }
+        }
+    }
+    return UsbKernel::hsi48;
+}
+
 // ---- the packet memory, laid out once (61.5.2, 61.7) ---------------------------------
 inline constexpr uint16_t usb_pma_bytes = 2048u;
 inline constexpr uint16_t usb_packet_max = 64u;
@@ -414,9 +437,9 @@ struct UsbOn {
      * out, the interrupts at the block and at the NVIC. The pull-up is not
      * raised: connect() is the stack's.
      *
-     * `kernel` names the 48 MHz (the file header): the HSI48 and the CRS by
-     * default, or a PLL's Q output the Clock type runs - and then the HSI48
-     * and the CRS are left alone.
+     * `kernel` names the 48 MHz (the file header): the HSI48 and the CRS, or
+     * a PLL's Q output the Clock type runs - and then the HSI48 and the CRS
+     * are left alone. The form without it takes the Clock type's own answer.
      *
      * Checked at compile time: the block exists and is known; on the HSI48
      * the part is an STM32H562 or H563 (the CRS's tolerance limit, the file
@@ -427,7 +450,7 @@ struct UsbOn {
      * has no cycle counter for the erratum's wait; the block is then left
      * off. Setup verb, main context, after the clock task's init().
      */
-    template <typename Descriptors, UsbKernel kernel = UsbKernel::hsi48, typename C>
+    template <typename Descriptors, UsbKernel kernel, typename C>
     static bool init(C clock) {
         static_assert(known, "brio Usb: the USB device is RM0481 ch. 61's; this part has no such block "
                              "(the H5Ex/H5Fx carry an OTG core) or its manual was not read (the H503)");
@@ -496,6 +519,19 @@ struct UsbOn {
                       usb_cntr_pmaovrm;
         Nvic::enable(usb_irq);
         return true;
+    }
+
+    /// The same, the 48 MHz taken from the Clock type (usb_default_kernel()):
+    /// the HSI48 only where the type runs no HSE. A type that runs the HSE
+    /// and no 48 MHz output of a PLL on it does not compile here.
+    template <typename Descriptors, typename C>
+    static bool init(C clock) {
+        constexpr UsbKernel kernel = usb_default_kernel<C>();
+        static_assert(!C::hse_runs || kernel != UsbKernel::hsi48,
+                      "brio Usb: the Clock type runs the HSE, so the USB takes its 48 MHz from a PLL on it: give the "
+                      "type brio::PllOutputs{.pll3_q = 48'000'000} (.pll2_q on the H543/H553), or name the "
+                      "HSI48: init<Descriptors, brio::UsbKernel::hsi48>(clock)");
+        return init<Descriptors, kernel>(clock);
     }
 
     /// Give the block back: the pull-up down, the interrupts off, the block

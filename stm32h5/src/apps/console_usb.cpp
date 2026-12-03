@@ -7,7 +7,7 @@
 // the same commands:
 //   HELP | LED ON|OFF|TOG | UPTIME | ERR | USB
 // USB reports the device's state, address, the line coding the host set,
-// DTR, the frame and the CRS's trim.
+// DTR and the frame.
 //
 // The line coding is reported, not obeyed: a virtual port has no baud
 // rate. Between keystrokes the CPU sleeps in WFI, woken by the tick or
@@ -17,9 +17,9 @@
 // identity is the pid.codes test pair 1209:0001, meant for exactly this.
 // No heartbeat: the LED is dark until a command lights it.
 //
-// THE CLOCK IS THE BOARD'S, 250 MHz from the crystal: the block's 48 MHz
-// is the HSI48 trimmed by the CRS to the host's frames, so SYSCLK owes the
-// USB nothing (stm32h5/usb.hpp). The bulk OUT is endpoint 2 and the bulk
+// THE CLOCK IS THE BOARD'S RATE, 250 MHz from the crystal, with PLL3's Q
+// output at 48 MHz from the same crystal for the block: a Clock type that
+// runs the HSE feeds the USB from a PLL (stm32h5/usb.hpp). The bulk OUT is endpoint 2 and the bulk
 // IN endpoint 3, so the controller double-buffers the OUT. Nothing on the
 // board is driven but PA11/PA12 (the USB-C connector) and the LED.
 //
@@ -34,7 +34,6 @@
 #include "kernel/tenuto.hpp"
 #include "kernel/time.hpp"
 #include "stm32h5/clock.hpp"
-#include "stm32h5/crs.hpp"
 #include "stm32h5/nvic.hpp"
 #include "stm32h5/pin.hpp"
 #include "stm32h5/platform.hpp"
@@ -47,7 +46,8 @@
 #include "util/usb/device.hpp"
 
 using P = brio::Stm32h5Platform<>;
-using SysClock = board::Clock;
+using SysClock = brio::Clock<brio::ClockSource::pll_hse, board::Clock::hz, board::hse_hz, brio::HseMode::crystal,
+                             brio::PllOutputs{.pll3_q = 48'000'000}>;
 constexpr SysClock clock;
 
 namespace {
@@ -186,7 +186,7 @@ private:
                     " resets=", Device::resets(), " setups=", Device::setups(), " stalls=", Device::stalls(),
                     " suspends=", Device::suspends(), " line=", c.baud, "/", c.data_bits, "/", c.parity, "/",
                     c.stop_bits, " dtr=", Serial::dtr(), " rts=", Serial::rts(), " frame=", Usb::frame(),
-                    " trim=", brio::Crs::trim(), brio::crlf);
+                    brio::crlf);
     }
 
     static void cmd_err(const Cmd&, Serial s);
@@ -233,6 +233,6 @@ int main() {
         P::idle();
     }
     brio::print(serial, brio::crlf, "STM32H562 brio console over USB on ", board::type.data(), " (clk=", SysClock::hz,
-                " Hz, usb=", usb_ok ? "HSI48 + CRS" : "FAILED", "), type HELP", brio::crlf, "> ");
+                " Hz, usb=", usb_ok ? "PLL3 Q" : "FAILED", "), type HELP", brio::crlf, "> ");
     brio::Tenuto<P, Console, SerialLines, Lamp>::run();
 }

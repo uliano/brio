@@ -118,8 +118,21 @@ static_assert(usb_kernel_pll(UsbKernel::pll3_q) == (pll3_present ? PllOutput::pl
 static_assert(usb_pll2_q<> == UsbKernel::pll3_q);   // elsewhere: neg/usb_pll2_q_absent.cpp
 #endif
 
+// The default source: the Clock type's. With the HSE, the PLL output it
+// runs at 48 MHz; without, the HSI48 (neg/usb_crystal_without_48mhz.cpp).
+static_assert(usb_default_kernel<UsbPllClock>() == UsbKernel::pll3_q);
+static_assert(usb_default_kernel<Clock<ClockSource::hsi, 64'000'000>>() == UsbKernel::hsi48);
+static_assert(usb_default_kernel<Clock<ClockSource::pll_hse, 240'000'000, 8'000'000, HseMode::crystal,
+                                       PllOutputs{.pll1_q = 48'000'000}>>() == UsbKernel::pll1_q);
+
 void verbs() {
-    if (Usb::init<Descriptors>(clock)) {
+    if (Usb::init<Descriptors, UsbKernel::hsi48>(clock)) {
+        Device::start();
+    }
+    if (Usb::init<Descriptors>(UsbPllClock{})) {
+        Device::start();
+    }
+    if (Usb::init<Descriptors>(Clock<ClockSource::hsi, 64'000'000>{})) {
         Device::start();
     }
     // The PLL path: PLL3's Q output (PLL2's on the H543/H553, USBSEL 10)

@@ -47,10 +47,11 @@ outputs, and PLL1 where the type asks for its Q or R and takes the system
 clock from somewhere else.
 
 Most programs need none of this. The SPIs and the I2Cs run on the HSI by
-default, the USARTs and the timers on the bus clock, the USB on the HSI48.
-A PLL output is worth asking for when a peripheral wants the crystal's
-accuracy with the bus clock too fast for it (the USB without the CRS, an
-I2C whose rate must not move with the temperature), when the HSI cannot
+default, the USARTs and the timers on the bus clock. The USB is the
+exception: beside a crystal its driver asks for a PLL output at 48 MHz
+([usb.md](usb.md)). A PLL output is worth asking for when a peripheral
+wants the crystal's accuracy with the bus clock too fast for it (an I2C
+whose rate must not move with the temperature), when the HSI cannot
 divide to the rate (an SCK above 32 MHz, an ADC at its 75 MHz ceiling), or
 when a peripheral's rate must stay put while the system runs from the HSI.
 A program that wants one names its rate in the type's fifth argument,
@@ -509,15 +510,15 @@ int main() {
 ```
 
 **The USB's 48 MHz from the crystal.** An excerpt: the type, which takes
-`board::Clock`'s place in [usb.md](usb.md)'s program, and the one call that
-names the output. PLL1 cannot make 48 MHz beside 250 MHz of system clock
+`board::Clock`'s place, and the one call, which finds the output by itself
+([usb.md](usb.md)). PLL1 cannot make 48 MHz beside 250 MHz of system clock
 (no common VCO), so PLL3 does; on that path the CRS is not started:
 
 ```cpp
 using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, 8'000'000,
                              brio::HseMode::crystal, brio::PllOutputs{.pll3_q = 48'000'000}>;
 // in main(), after SysClock::init():
-//     brio::Usb::init<Descriptors, brio::UsbKernel::pll3_q>(clock)
+//     brio::Usb::init<Descriptors>(clock)
 ```
 
 **A PLL on a root of its own.** An excerpt: the system clock on the HSI at

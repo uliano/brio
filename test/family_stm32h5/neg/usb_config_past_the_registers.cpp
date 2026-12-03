@@ -18,4 +18,4 @@ struct D {
         usb_endpoint_descriptor(usb_ep_in(8), UsbEndpointType::bulk, 64));
     static std::span<const uint8_t> string(uint8_t) { return {}; }
 };
-void f() { (void)Usb::init<D>(Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>{}); }
+void f() { (void)Usb::init<D, UsbKernel::hsi48>(Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>{}); }
