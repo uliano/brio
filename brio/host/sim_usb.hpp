@@ -130,6 +130,7 @@ struct SimUsb {
         return true;
     }
     static std::span<const uint8_t> out_data(uint8_t n) { return {out_[n].data.data(), out_[n].data.size()}; }
+    static void copy_out_data(uint8_t* to, const uint8_t* from, size_t n) { memcpy(to, from, n); }
     static UsbSetup setup() { return last_setup; }
     static UsbEvents take_events() {
         const UsbEvents ev = pending;

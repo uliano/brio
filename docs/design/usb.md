@@ -291,9 +291,14 @@ the moment to tell the reader that bytes wait.
 Between the rings and the controller the class copies nothing a byte at a
 time. A received packet is copied into the receive ring's free run and
 published once, in two copies where that run stops at the end of the
-ring's storage. (The controller's driver has made one copy before it,
-from the packet's hardware storage, except where the controller writes
-the program's RAM itself.) A packet to send is handed to `submit_in()`
+ring's storage, each by the controller's `copy_out_data()` and never by a
+`memcpy` of the class's: `out_data()` may hand back the controller's own
+RAM, and on a core where an unaligned load of Device memory faults, the
+Cortex-M33, a copy that reads its source at any offset faults on it. (The
+controller's driver has made one copy before it, from the packet's
+hardware storage, except where the controller writes the program's RAM
+itself or, on the RP2040 and the RP2350, hands its own RAM out.) A packet
+to send is handed to `submit_in()`
 where it lies in the transmit ring, because the contract has the
 controller copy it before the call returns. The one exception is the
 packet that wraps around the end of the ring's storage, one at most each
@@ -373,6 +378,10 @@ beside the cycles. What a count is:
   RP2040's and the RP2350's twelve-NOP gap is executed and counted. The
   packet is 64 bytes from a word-aligned place in the ring, the wrapped
   one split in the middle by the storage's end.
+- It is no judge of an access either: the emulator's memory takes a load
+  of any width at any address, so an access the silicon refuses, an
+  unaligned load of the RP2350's controller RAM on the Cortex-M33, is
+  counted like any other. The suites run the paths on the chip.
 - It is neither the cycles nor a bound on them. The cycles add the
   flash's wait states or its cache's misses, the second cycle of a load,
   a store or a taken branch, and the peripheral bus; and a core may take

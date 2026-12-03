@@ -104,7 +104,8 @@
  * ring through write_bulk()'s byte loop, interrupts open, longer ones
  * through memcpy: copy_crossover). A received packet is copied into the
  * ring's free run and published once, in two copies when the free run
- * stops at the end of the ring's storage and goes on at its start. A
+ * stops at the end of the ring's storage and goes on at its start, each
+ * by the controller's copy_out_data() (the contract says why not memcpy). A
  * packet to send is handed
  * to the controller where it lies in the ring, because submit_in() copies
  * the bytes into the controller's own storage before it returns (the
@@ -354,9 +355,9 @@ public:
         if (take != 0u) {
             const std::span<uint8_t> run = m_rx.write_span();
             const uint32_t first = take < run.size() ? take : static_cast<uint32_t>(run.size());
-            memcpy(run.data(), data.data(), first);
+            Controller::copy_out_data(run.data(), data.data(), first);
             if (first != take) {
-                memcpy(wrapped(run, rx_size), data.data() + first, take - first);
+                Controller::copy_out_data(wrapped(run, rx_size), data.data() + first, take - first);
             }
             m_rx.publish(static_cast<typename decltype(m_rx)::index_t>(take));
         }

@@ -24,7 +24,7 @@
  * is checked at compile time against erratum RP2350-E12's rule below.
  * The UsbController verbs - connect(), set_address(),
  * configure_endpoint(), stall(), submit_in(), submit_out(), out_data(),
- * setup(), take_events() - are the stack's: it calls them from
+ * copy_out_data(), setup(), take_events() - are the stack's: it calls them from
  * UsbDevice::isr() in the handler the program binds as `isr_usbctrl`
  * (the same name on both architectures), from start() and stop() in main
  * context, and a class's program side calls them only inside the
@@ -35,7 +35,8 @@
  * under way (bounded, some 60 us at most). Storage: submit_in() copies the caller's packet into the
  * controller's RAM, so the span is free when it returns; out_data()
  * hands back the controller's own RAM, valid until the next
- * submit_out() on that endpoint lands there. The readbacks and the
+ * submit_out() on that endpoint lands there, and copy_out_data() copies
+ * out of it with the reads that RAM allows the running core. The readbacks and the
  * diagnostics are register reads - one or two each (endpoint_errors()
  * and since_sof() read two registers), buffers_used() a variable of the
  * driver's - and the take_*() verbs a read of the status and a
@@ -153,6 +154,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <string.h>
 
 #include <span>
 
@@ -494,6 +496,43 @@ struct Usb {
         }
         const uint32_t at = out_buffer_[number] + (out_twin_[number] && out_data_half_[number] != 0u ? 64u : 0u);
         return {const_cast<const uint8_t*>(dpram_bytes_at(at)), out_length_[number]};
+    }
+
+    /// Bytes of a received packet copied out of the controller's RAM. The
+    /// RAM lies in the peripheral region, Device memory to the
+    /// Cortex-M33, where an unaligned load faults (datasheet 3.7.4.3.2),
+    /// and memcpy on that core reads its source at whatever offset the
+    /// destination's word boundary leaves it (brio/rt/rt.cpp) - a packet
+    /// landing at an odd point of a ring took the HardFault. So the Arm
+    /// half reads the RAM on its own boundaries, which takes 8-, 16- and
+    /// 32-bit reads (12.7.1.1.3): bytes up to the first word, the words,
+    /// the bytes after the last, each word stored at whatever offset `to`
+    /// has, one store that the core splits in SRAM (Normal memory). The
+    /// source is volatile so that no byte loop here turns into a memcpy.
+    /// Hazard3 takes memcpy, whose copy across alignments reads aligned
+    /// words, an unaligned access trapping there (3.8.9).
+    static void copy_out_data(uint8_t* to, const uint8_t* from, size_t n) {
+        if constexpr (core_kind == CoreKind::hazard3) {
+            memcpy(to, from, n);
+        } else {
+            const volatile uint8_t* src = from;
+            const volatile uint8_t* const end = src + n;
+            while (src != end && (reinterpret_cast<uintptr_t>(src) & 3u) != 0u) {
+                *to++ = *src++;
+            }
+            size_t words = static_cast<size_t>(end - src) / 4u;
+            if (words != 0u) {
+                do {
+                    const uint32_t word = *reinterpret_cast<const volatile uint32_t*>(src);
+                    memcpy(to, &word, sizeof word);
+                    src += 4;
+                    to += 4;
+                } while (--words != 0u);
+            }
+            while (src != end) {
+                *to++ = *src++;
+            }
+        }
     }
 
     static UsbSetup setup() {

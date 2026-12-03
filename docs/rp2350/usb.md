@@ -256,7 +256,14 @@ design: brio has no host side.
   per endpoint and direction, endpoint zero's restarted at DATA1 by a
   setup packet), `submit_out(number, max)` (the next half in turn on a
   double-buffered endpoint, its own 16-bit control word),
-  `out_data(number)`, `setup()`, `take_events()` (the SIE flags and
+  `out_data(number)` (the bytes where they lie in the RAM),
+  `copy_out_data(to, from, n)` (a copy out of that RAM: on the Cortex-M33
+  half the RAM is read on word boundaries, a byte at a time before the
+  first and after the last, because it lies in the peripheral region,
+  Device memory to that core, where an unaligned load faults
+  (3.7.4.3.2), and `memcpy` there reads its source at any offset; on
+  Hazard3 it is `memcpy`, whose copy across alignments reads aligned
+  words), `setup()`, `take_events()` (the SIE flags and
   BUFF_STATUS read and acknowledged, the completed half and its length
   read first); `out_slots` (two: what a class arms at once).
 - The readbacks: `connected`, `suspended`, `vbus_detected`, `pulled_up`,

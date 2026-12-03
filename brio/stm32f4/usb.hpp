@@ -540,6 +540,10 @@ struct UsbOtg {
         return {out_buf_[number], out_length_[number]};
     }
 
+    /// Bytes of a received packet copied on: out_data() lies in the
+    /// driver's own buffer, in SRAM, which memcpy reads at any alignment.
+    static void copy_out_data(uint8_t* to, const uint8_t* from, size_t n) { memcpy(to, from, n); }
+
     static UsbSetup setup() {
         return UsbSetup{.request_type = static_cast<uint8_t>(setup_words_[0]),
                         .request = static_cast<uint8_t>(setup_words_[0] >> 8),

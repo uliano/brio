@@ -308,6 +308,15 @@ struct UsbEvents {
  *    report of a packet on it, whichever comes first (Usbfs's endpoint
  *    zero, whose buffer the two directions share, also until its next
  *    submit_in).
+ *  - copy_out_data(to, from, n): n bytes lying within out_data()'s span
+ *    copied to `to`, ordinary memory at any alignment - how the stack and
+ *    a class copy a received packet's bytes, never with memcpy of their
+ *    own, because out_data() may hand back the controller's RAM and not
+ *    every copy may read that: it lies among the peripherals, Device
+ *    memory to a Cortex-M33, where an unaligned load faults (the RP2350
+ *    datasheet 3.7.4.3.2), and rt's copy on that core reads its source
+ *    at any offset (rt/rt.cpp). A controller whose out_data() lies in
+ *    SRAM names memcpy.
  *  - setup(): the last setup packet.
  *  - stall(address, on): the halt of one direction; a setup packet
  *    clears the control endpoint's by the specification, the
@@ -330,7 +339,8 @@ struct UsbEvents {
  */
 template <typename C>
 concept UsbController = requires(uint8_t address, uint8_t number, UsbEndpointType type, uint16_t max,
-                                 std::span<const uint8_t> data, bool on) {
+                                 std::span<const uint8_t> data, bool on, uint8_t* to, const uint8_t* from,
+                                 size_t n) {
     { C::connect(on) } -> std::same_as<void>;
     { C::set_address(address) } -> std::same_as<void>;
     { C::configure_endpoint(address, type, max) } -> std::same_as<bool>;
@@ -340,6 +350,7 @@ concept UsbController = requires(uint8_t address, uint8_t number, UsbEndpointTyp
     { C::submit_in(number, data) } -> std::same_as<bool>;
     { C::submit_out(number, max) } -> std::same_as<bool>;
     { C::out_data(number) } -> std::same_as<std::span<const uint8_t>>;
+    { C::copy_out_data(to, from, n) } -> std::same_as<void>;
     { C::setup() } -> std::same_as<UsbSetup>;
     { C::take_events() } -> std::same_as<UsbEvents>;
 };
@@ -639,7 +650,7 @@ private:
         case Stage::out_data: {
             const size_t room = sizeof rx_ - rx_got_;
             const size_t n = data.size() < room ? data.size() : room;
-            memcpy(rx_ + rx_got_, data.data(), n);
+            Controller::copy_out_data(rx_ + rx_got_, data.data(), n);
             rx_got_ += n;
             if (rx_got_ >= rx_expected_ || data.size() < usb_full_speed_packet) {
                 const uint8_t interface = static_cast<uint8_t>(setup_.index);

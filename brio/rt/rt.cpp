@@ -33,12 +33,16 @@
  * manual allows for the other three.
  *
  * THE ONE LEAF OF THE CORTEX-M4 AND THE M33. These cores load a word or a
- * halfword from any address (ARMv7-M ARM A3.2.1, the RP2350 datasheet
- * 3.7.4.3.2 for the M33; LDM, LDRD and the rest still fault, and so does
- * LDR itself if CCR.UNALIGN_TRP is set - no crt of brio's sets it, and a
- * program that sets it to find stray unaligned accesses finds this copy's
- * too, as it finds the compiler's own): the core splits the access into
- * aligned bus accesses, one or two cycles dearer than an aligned one (DDI
+ * halfword from any address of Normal memory (ARMv7-M ARM A3.2.1, the
+ * RP2350 datasheet 3.7.4.3.2 for the M33; LDM, LDRD and the rest still
+ * fault, and so does LDR itself if CCR.UNALIGN_TRP is set - no crt of
+ * brio's sets it, and a program that sets it to find stray unaligned
+ * accesses finds this copy's too, as it finds the compiler's own). Device
+ * memory, the peripheral region, faults an unaligned access whatever the
+ * instruction, so a peripheral's RAM as the source faults this copy
+ * whenever the two ends are not aligned alike - the USB contract's
+ * copy_out_data() exists for that (util/usb/device.hpp). In Normal memory
+ * the core splits the access into aligned bus accesses, one or two cycles dearer than an aligned one (DDI
  * 0439B 3.3.2). So there the copy never asks whether its two ends are
  * aligned alike: it brings the destination to a word boundary and reads
  * the source at whatever offset it has, with the same instructions at

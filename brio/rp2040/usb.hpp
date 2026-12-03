@@ -34,7 +34,7 @@
  * transaction under way (bounded, some 60 us at most). submit_in() copies the caller's packet into the
  * controller's RAM, so the caller's bytes are free when it returns;
  * out_data() hands out the controller's own RAM, valid until the next
- * submit_out() lands there.
+ * submit_out() lands there, and copy_out_data() copies from it.
  *
  * What the block is. A full-speed PHY on DP/DM with its pull-up, a
  * serial engine each way, and 4 KB of dual-port RAM (4.1.2.7) that is
@@ -353,6 +353,12 @@ struct Usb {
         const uint32_t at = out_buffer_[number] + (out_twin_[number] && out_data_half_[number] != 0u ? 64u : 0u);
         return {const_cast<const uint8_t*>(dpram_bytes_at(at)), out_length_[number]};
     }
+
+    /// Bytes of a received packet copied out of the controller's RAM,
+    /// which takes 8-, 16- and 32-bit reads: memcpy, whose copy on
+    /// ARMv6-M reads its source as bytes, halfwords and words each on its
+    /// own boundary (brio/rt/rt.cpp), the core faulting on any other.
+    static void copy_out_data(uint8_t* to, const uint8_t* from, size_t n) { memcpy(to, from, n); }
 
     static UsbSetup setup() {
         const uint32_t low = dpram_word(0);

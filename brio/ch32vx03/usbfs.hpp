@@ -802,6 +802,10 @@ struct Usbfs {
         return {const_cast<const uint8_t*>(&pool_[rx_offset(number)]), out_len_[number]};
     }
 
+    /// Bytes of a received packet copied on: out_data() lies in the
+    /// driver's pool, in SRAM, which memcpy reads at any alignment.
+    static void copy_out_data(uint8_t* to, const uint8_t* from, size_t n) { memcpy(to, from, n); }
+
     static UsbSetup setup() { return setup_; }
 
     /**
