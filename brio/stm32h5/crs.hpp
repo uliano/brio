@@ -9,9 +9,8 @@
  * calibrated in the factory to +-1 % at 30 C (DS14258 table 44: 47.5 to
  * 48.5 MHz) and wanders a further -4.5 to +4 % over temperature, where a
  * full-speed device must hold +-0.25 % (USB 2.0 table 7-9); locked to the
- * host's frames by this loop it holds the error within a trimming step:
- * -47..+52 ticks of 48000 measured, a step being 84 to 90 ticks there, and
- * every SYNC's verdict SYNCOK, the hardware's "under 3 x FELIM", 126 ticks
+ * host's frames by this loop it holds the error under the tolerance limit,
+ * which is 90 ticks of 48000 here (1875 ppm) and a step 84 to 90 ticks
  * (docs/stm32h5/crs.md). Before the host's first frame the loop has no
  * reference and the HSI48 runs at its factory trim.
  * `Crs` is a monostate (a class of static members standing for the one
@@ -51,13 +50,23 @@
  * SYNCMISS). The limits are configured once: CFGR is write-protected while
  * the counter runs (12.7.2).
  *
- * The two numbers, derived and not chosen (12.4.6):
+ * The two numbers (12.4.6), the first derived, the second derived with one
+ * measured term:
  *  - RELOAD = f_target / f_sync - 1: 47999 for 48 MHz against the USB's
  *    1 kHz frames (CFGR's reset value), crs_reload_for() for another sync;
- *  - FELIM = ceil(f_target / f_sync x step / 2), half a trimming step in
- *    ticks: with DS14258's typical step of 0.175 % that is
- *    ceil(48000 x 0.00175 / 2) = 42. CFGR's reset value, 34, is a 0.14 %
- *    step, another product's (12.4.6: "the reset value ... corresponds to
+ *  - FELIM: 12.4.6's formula, ceil(f_target / f_sync x step / 2), is half a
+ *    trimming step in ticks, and at 42 (DS14258's typical 0.175 %) the loop
+ *    steps on noise: over a hundred SYNCs with the trim still the measured
+ *    error swings by up to 55 ticks peak to peak, around a mean that is
+ *    up to half a step off (docs/stm32h5/crs.md), so 42 is inside it,
+ *    and every needless step of the automatic loop has cost a bus error now
+ *    and then on one bench board. The chapter's own remedy is to raise FELIM
+ *    ("the hysteresis can be increased by slightly increasing the FELIM
+ *    value"). crs_usb_felim is half the MAXIMUM step, 0.250 % (60 ticks: the
+ *    loop cannot ping-pong between two trims on any part of the data
+ *    sheet), plus 30 for that swing: 90, under the 120 that are full
+ *    speed's 2500 ppm. CFGR's reset value, 34, is a 0.14 % step, another
+ *    product's (12.4.6: "the reset value ... corresponds to
  *    ... a typical trimming step size of 0.14%"). The step is a data-sheet
  *    figure, so the CRS is known only where that data sheet was read - the
  *    STM32H562 and H563 (stm32h5/device_tables.hpp's crs_known) - and
@@ -123,6 +132,22 @@ constexpr uint8_t crs_felim_for(uint32_t ratio, uint32_t step_ppm) {
     return static_cast<uint8_t>((static_cast<uint64_t>(ratio) * step_ppm + 1'999'999u) / 2'000'000u);
 }
 
+/// The swing of a SYNC's measured error, in ticks either side of its mean,
+/// over a hundred SYNCs: 55 ticks peak to peak at the most, two boards
+/// behind the bench's hubs (docs/stm32h5/crs.md), so 28 either side,
+/// rounded up. Over ten seconds it is 97, but that takes in the oscillator's
+/// own drift, which the loop is there to follow. The program's own host may
+/// be quieter or not.
+inline constexpr uint32_t crs_usb_noise_ticks = 30u;
+/// The tolerance limit against the USB's frames: half the maximum trimming
+/// step and the noise, 60 + 30 = 90 ticks.
+inline constexpr uint8_t crs_usb_felim =
+    static_cast<uint8_t>(crs_felim_for(48'000u, hsi48_trim_step_max_ppm) + crs_usb_noise_ticks);
+/// Full speed's 0.25 % (USB 2.0 7.1.11) in ticks of 48000: the loop's limit
+/// stays under it, checked on every part that has the step.
+inline constexpr uint32_t crs_usb_limit_ticks = 120u;
+static_assert(!crs_known || crs_usb_felim < crs_usb_limit_ticks);
+
 /// What start() writes into CFGR: the source, the divider (a power of two,
 /// 2^divider_log2, 0..7), the edge, and the two limits, by default the
 /// USB's.
@@ -131,7 +156,7 @@ struct CrsConfig {
     uint8_t divider_log2 = 0;
     bool falling_edge = false;
     uint16_t reload = crs_reload_for(1000u);
-    uint8_t felim = crs_felim_for(48'000u, hsi48_trim_step_ppm);
+    uint8_t felim = crs_usb_felim;
     bool autotrim = true;   ///< AUTOTRIMEN: the hardware moves TRIM (false: TRIM stays the caller's)
 };
 

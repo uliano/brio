@@ -355,7 +355,7 @@ us, some 45 us of it the packet's data on the wire.
 |---|---|---|
 | ch32vx03 | `Usbd<pma_bytes>` (`ch32vx03/usb.hpp`), the CH32V203's device controller; `Usbfs<pool_bytes>` (`ch32vx03/usbfs.hpp`), the host/device controller of the CH32V303 and of five CH32V203 parts, in device mode | 48 MHz from the PLL; HCLK at 24 MHz or more for `Usbd`, 12 MHz for `Usbfs`; no sleep while attached |
 | stm32f4 | `UsbOtg<core>` (`stm32f4/usb.hpp`): `UsbFs`, and `UsbHs` through its own full-speed PHY | 48 MHz from the main PLL's Q output |
-| stm32h5 | `Usb` (`stm32h5/usb.hpp`) | 48 MHz from a PLL on the crystal where the `Clock` type runs one, on every part RM0481 covers; from the HSI48 trimmed by the host's frames where it does not, on the STM32H562 and H563; both run on the STM32H562 alone |
+| stm32h5 | `Usb` (`stm32h5/usb.hpp`) | 48 MHz from the HSI48 trimmed by the host's frames on the STM32H562 and H563, or from a PLL on the crystal on every part RM0481 covers; both run on the STM32H562 alone |
 | rp2040 | `Usb` (`rp2040/usb.hpp`) | clk_sys above 48 MHz |
 | rp2350 | `Usb` (`rp2350/usb.hpp`) | clk_sys above 52.8 MHz |
 | host | `SimUsb` (`host/sim_usb.hpp`) | a controller made of RAM, for the host tests |
@@ -419,12 +419,11 @@ What each does beyond the contract, or differently from the others:
   not fit at compile time (`usb_fit`). Every status and toggle is written
   by inversion over a store that changes nothing else. An erratum's 800
   ns is waited on the cycle counter before a received packet is read
-  (ES0565 2.20.1). The 48 MHz follows the program's `Clock` type: with
-  the crystal, PLL3's or PLL1's Q output at exactly 48 MHz from it, and a
-  type that runs no such output does not compile; without, the HSI48
-  trimmed to the host's frames by the CRS, whose tolerance limit is a
-  data-sheet figure read for the STM32H562 and H563 alone. The
-  transceivers' supply is lifted from isolation
+  (ES0565 2.20.1). The 48 MHz is the HSI48 trimmed to the host's frames
+  by the CRS, whose tolerance limit is a data-sheet figure read for the
+  STM32H562 and H563 alone, so SYSCLK owes the USB nothing; or PLL1's or
+  PLL3's Q output at exactly 48 MHz from the crystal, which the program's
+  `Clock` type runs. The transceivers' supply is lifted from isolation
   (PWR_USBSCR) before the block is used.
 - **`Usb` (rp2040)** is the chip's own controller over its dual-port RAM:
   64-byte buffers handed out in the order the classes claim endpoints; a

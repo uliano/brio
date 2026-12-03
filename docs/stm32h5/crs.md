@@ -43,15 +43,15 @@ stays where the loop left it, the oscillator then drifting with
 temperature alone. `Usb::init()` on the HSI48 restarts the loop at the
 reset trim, 32, so every bring-up begins from the factory calibration (a
 USB on a PLL output from the crystal starts neither the HSI48 nor the
-CRS, [usb.md](usb.md)). The host
-resets the bus and sends frames before its first request, and the loop
-corrects up to two steps a SYNC (12.4.5): from the +-1 % edge, some six
-steps of 0.175 %, three or four frames bring the error inside a step.
-Both bench chips were enumerated from that state in every run, and the
-loop holds the error within a step once the frames come (letter d of
-the USB's reference suite, below). The duty this leaves a program is
-none while it uses the USB's frames; with the LSE or a pad it is to
-keep that source running.
+CRS, [usb.md](usb.md)). The host resets the bus and sends frames before
+its first request, and the loop corrects up to two steps a SYNC
+(12.4.5): from the +-1 % edge, some six steps of 0.175 %, a few frames
+bring the error under the tolerance limit. Both bench chips were
+enumerated from that state in every run, and the loop holds the error
+under the limit, 90 ticks, once the frames come (letter d of the USB's
+reference suite, below). The duty this leaves a program is none while it
+uses the USB's frames; with the LSE or a pad it is to keep that source
+running.
 
 ## Documents of record
 
@@ -59,10 +59,11 @@ keep that source running.
 error evaluation and the automatic trimming, 12.4.6 RELOAD and FELIM,
 12.5 the low-power modes, 12.7 the registers), 11.4.4 (the HSI48);
 **DS14258** Rev 6 table 44 (the HSI48: 47.5..48.5 MHz at 30 C, -4.5/+4 %
-over temperature, a trimming step of 0.175 % typical and 0.250 % at most,
-32 steps covering 4.70 % at least); **ES0565** Rev 9 (no CRS erratum for
-the STM32H562/H563). The driver: [`brio/stm32h5/crs.hpp`](../../brio/stm32h5/crs.hpp).
-Its suite is the USB's, `test_stm32h5_usb` letter d.
+over temperature, a trimming step of 0.175 % typical and 0.250 % at
+most, 32 steps covering 4.70 % at least); **ES0565** Rev 9 (no CRS
+erratum for the STM32H562/H563). The driver:
+[`brio/stm32h5/crs.hpp`](../../brio/stm32h5/crs.hpp). Its suite is the
+USB's, `test_stm32h5_usb` letter d.
 
 ## What the silicon does
 
@@ -80,24 +81,33 @@ the error's size:
   came.
 
 The data sheet's coverage figure, 4.70 % at least, is for 32 of those
-steps either way from the middle. CFGR - the source, its divider and edge, FELIM, RELOAD -
-is write-protected while the counter runs. The SYNC source is a pad
-(CRS_SYNC), the LSE or the USB's SOF (table 127); a two-of-three filter
-at 48 MHz takes glitches out. In Stop the registers freeze and the loop
-stops (table 128), and a Stop clears HSI48ON (11.4.9).
+steps either way from the middle. CFGR - the source, its divider and
+edge, FELIM, RELOAD - is write-protected while the counter runs. The
+SYNC source is a pad (CRS_SYNC), the LSE or the USB's SOF (table 127); a
+two-of-three filter at 48 MHz takes glitches out. In Stop the registers
+freeze and the loop stops (table 128), and a Stop clears HSI48ON
+(11.4.9).
 
-The two numbers are derived (12.4.6). RELOAD = 48 MHz / f_sync - 1,
-the counter's period being RELOAD + 1 ticks: 47999 against the USB's
-1 kHz (CFGR's reset value), and for a source that does not divide 48 MHz
-`crs_reload_for()` rounds the ratio to the nearest. FELIM = half a
-trimming step in ticks, rounded up: ceil(48000 x 0.00175 / 2) = 42 with
-DS14258's typical step. CFGR's reset FELIM, 34, corresponds to a 0.14 %
-step (12.4.6, which adds that the step depends on the product), so it
-is not this data sheet's. Because the step is a data-sheet figure, the
-CRS is known only where that data sheet was read - the STM32H562 and
-H563 - and refused by name on every other part, the H573 included,
-which shares the H563's peripheral set (`neg/crs_trim_step_unread.cpp`);
-the USB device, whose clock it trims, with it.
+The two numbers (12.4.6). RELOAD = 48 MHz / f_sync - 1, the counter's
+period being RELOAD + 1 ticks: 47999 against the USB's 1 kHz (CFGR's
+reset value), and for a source that does not divide 48 MHz
+`crs_reload_for()` rounds the ratio to the nearest. FELIM is the
+tolerance limit, and 12.4.6's formula is half a trimming step in ticks,
+rounded up: ceil(48000 x 0.00175 / 2) = 42 with DS14258's typical step.
+The chapter adds that the hysteresis "can be increased by slightly
+increasing the FELIM value", and this driver does, because 42 is inside
+the swing of the measurement and the loop then steps on noise (below).
+`crs_usb_felim` is half the data sheet's MAXIMUM step, 0.250 %, 60
+ticks, which keeps the loop from stepping back and forth between two
+trims on any part of that data sheet, plus 30 ticks for the swing: 90,
+under the 120 ticks that are full speed's 2500 ppm (a compile-time
+check). CFGR's reset FELIM, 34, corresponds to a 0.14 % step (12.4.6,
+which adds that the step depends on the product), so it is not this data
+sheet's. Because the step is a data-sheet figure, the CRS is known only
+where that data sheet was read - the STM32H562 and H563 - and refused by
+name on every other part, the H573 included, which shares the H563's
+peripheral set (`neg/crs_trim_step_unread.cpp`); the USB device, whose
+clock it trims, with it.
 
 ## The silicon's offer, and what this driver takes
 
@@ -123,23 +133,34 @@ the USB device, whose clock it trims, with it.
 ## Bench findings
 
 Letter d of `test_stm32h5_usb`, the host's frames the reference, on both
-boards, ten runs each:
+boards, twenty runs each, the limit at 90 ticks:
 
 - A hundred consecutive SYNCs all SYNCOK under the hardware's trimming,
-  none missed, in every run: the error stayed within -47..+52 ticks
-  (-980..+1080 ppm) on the STM32H562RGT6, at trim 31 or 32, and within
-  -41..+34 ticks (-850..+710 ppm) on the STM32H562VGT6, at trim 32 -
-  inside a step, which is 84 to 90 ticks here, and against the limit of
-  3 x FELIM, 126 ticks.
+  none missed, in every run: the error stayed within -35..+77 ticks
+  (-730..+1600 ppm) on the STM32H562RGT6, at trim 31 or 32, and within
+  -75..+91 ticks (-1560..+1900 ppm) on the STM32H562VGT6, at trim 32 or
+  33 - a step is 84 to 90 ticks here -, against the 120 ticks that are
+  2500 ppm. A hundred SYNCs with the trim unmoved swing by 24 to 55
+  ticks peak to peak, so a SYNC is off by some 28 at most from the mean;
+  over ten seconds with the trim held, 73 to 97, which takes in the
+  oscillator's own drift.
 - The trimming step measured, the trim held by hand four steps above and
-  below where the loop had put it: 1760 to 1843 ppm a step on the
-  STM32H562RGT6, 1807 to 1872 on the STM32H562VGT6. DS14258 gives the step at 0.250 %
-  at most and a coverage of 4.70 % at least over 32 steps, so the mean
-  step is at least 4.70 / 32 = 0.147 %: the bound the suite judges, 1469
-  to 2500 ppm, widened by the count's resolution to 1464..2505.
-- Given back to the hardware four steps high, the loop is SYNCOK again at
-  the second or third SYNC, at the trim it had found to within one (12.4.5:
-  two steps a SYNC while the error is 3 x FELIM or more).
+  below where the loop had put it: 1713 to 1825 ppm a step on the
+  STM32H562RGT6, 1804 to 1861 on the STM32H562VGT6. DS14258 gives the
+  step at 0.250 % at most and a coverage of 4.70 % at least over 32
+  steps, so the mean step is at least 4.70 / 32 = 0.147 %: the bound the
+  suite judges, 1469 to 2500 ppm, widened by the count's resolution to
+  1464..2505.
+- Given back to the hardware four steps high, the trim last moved at the
+  second, third or (once) fourth SYNC and stood at the trim it had found
+  or one above (12.4.5: two steps a SYNC while the error is 3 x FELIM,
+  270 ticks, or more).
+- THE LIMIT, 42 AGAINST 90: the steps of the automatic loop in echoes of
+  ten seconds and the USB's bus errors beside them, on the
+  STM32H562RGT6, are in [usb.md](usb.md)'s BUS ERRORS: 78 steps an echo
+  at 42 and a bus error in about one step in sixty-five, three steps in
+  forty echoes at 90 and no error. The STM32H562VGT6 made 27 steps an
+  echo at 42 and none in twenty echoes at 90.
 - The USB port stayed configured through the excursion.
 
 ## Not covered yet

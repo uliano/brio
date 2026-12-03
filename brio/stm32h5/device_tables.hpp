@@ -2600,11 +2600,14 @@ inline constexpr uint32_t pwr_usb33rdy_bit = 0;
 /// part's data sheet gives it: DS14258 table 44, typical 0.175 %, for the
 /// STM32H562 and H563. The CRS's tolerance limit is derived from it
 /// (RM0481 12.4.6). Zero where the data sheet was not read - every other
-/// class - and the CRS is refused there (stm32h5/crs.hpp).
+/// class - and the CRS is refused there (stm32h5/crs.hpp). `_max` is the
+/// same line's maximum, 0.250 %.
 #if defined(STM32H562xx) || defined(STM32H563xx)
 inline constexpr uint32_t hsi48_trim_step_ppm = 1750u;
+inline constexpr uint32_t hsi48_trim_step_max_ppm = 2500u;
 #else
 inline constexpr uint32_t hsi48_trim_step_ppm = 0u;
+inline constexpr uint32_t hsi48_trim_step_max_ppm = 0u;
 #endif
 
 /// Whether this stratum knows the CRS of the part: the chapter is

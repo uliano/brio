@@ -9,18 +9,16 @@ packets between the block's packet memory and the stack and reports the
 bus's events, while the stack (`util/usb/device.hpp`) answers the host's
 standard requests and the CDC class (`util/usb/cdc.hpp`, the USB class a
 host's serial-port driver binds to) turns two endpoints into a byte
-transport. Its 48 MHz follows the program's `Clock` type. A type that runs
-the HSE (the crystal) feeds the block from a PLL on it - PLL3's Q output,
-or PLL1's beside a system clock that shares a VCO with 48 MHz - and a type
-that runs the HSE with no such output does not compile. A type without the
-HSE uses the internal HSI48 oscillator trimmed to the host's frames (the
-start-of-frame packet a host sends every millisecond) by the clock recovery
-system, [crs.md](crs.md): no crystal is needed and the system clock keeps
-its own rate. A program names the HSI48 beside a crystal only on purpose
-(`UsbKernel::hsi48`). The HSI48 path compiles on the STM32H562 and H563
-only, for a reason the next list gives, the PLL path on every part RM0481
-covers; both have run on the STM32H562 alone, on both bench boards' USB-C
-connectors (an STM32H562RGT6 and an STM32H562VGT6).
+transport. Its 48 MHz comes by default from the internal HSI48 oscillator
+trimmed to the host's frames (the start-of-frame packet a host sends every
+millisecond) by the clock recovery system, [crs.md](crs.md): no crystal
+is needed and the system clock keeps its own rate. A board with a crystal
+may take it from a PLL instead - PLL3's Q output, or PLL1's beside a
+system clock that shares a VCO with 48 MHz - and leave the HSI48 and the
+CRS off. The HSI48 path compiles on the STM32H562 and H563 only, for a
+reason the next list gives, the PLL path on every part RM0481 covers; both
+have run on the STM32H562 alone, on both bench boards' USB-C connectors (an
+STM32H562RGT6 and an STM32H562VGT6).
 
 The smallest use, a CDC ACM port (an excerpt of the complete program
 under "How to use it", which compiles as written; the excerpt assumes
@@ -45,22 +43,10 @@ the last parameter - the bulk IN endpoint 3. `Descriptors` is what the
 device tells the host about itself (the complete program has it).
 `init<Descriptors>()` brings the block, its supply and its clock up with
 the pull-up down, `Device::start()` raises the pull-up, and the program
-binds the block's vector to the stack's interrupt handler body. `clock` is
-a `Clock` from the crystal with PLL3's Q output at 48 MHz, as the complete
-program has it.
+binds the block's vector to the stack's interrupt handler body.
 
 What decides correctness even there:
 
-- **The `Clock` type decides the source, at compile time.** With the HSE
-  in the type, `init<Descriptors>(clock)` takes PLL3's Q output (PLL2's on
-  the H543/H553), or else PLL1's, whichever the type runs at 48 MHz from
-  the HSE; with neither it does not compile, and the message says which
-  `PllOutputs` to add (`neg/usb_crystal_without_48mhz.cpp`). Without the
-  HSE it takes the HSI48. `init<Descriptors, UsbKernel::hsi48>(clock)` (or
-  `pll3_q`, `pll1_q`) overrides the type's answer. The crystal is the
-  default because it needs no host to be accurate, and because the bench
-  counted bus errors with the USB on one board's HSI48 and none in its
-  echoes on a PLL ("Bench findings", BUS ERRORS).
 - **On the HSI48, an STM32H562 or H563.** The block, with its 2048-byte
   packet memory, is on every part RM0481 covers (61.2), and on the HSI48
   its 48 MHz is trimmed by the CRS, whose tolerance limit is the HSI48's
@@ -241,8 +227,8 @@ asks.
 | The SOF pulse on a pad (USB_SOF, PA8) | no | born with its first user; the pad is one that other functions want |
 | STATUS_OUT and STALL-ahead on endpoint zero (61.5.2: an error on a status OUT with data, and the unused direction stalled during a data stage) | no | the contract does not tell the controller which stage a control transfer is in |
 | Isochronous endpoints, THR512 (the 512-byte isochronous threshold) | no | no class streams |
-| The HSI48 trimmed by the CRS as the 48 MHz | yes, the default where the type runs no HSE | no crystal needed, SYSCLK free; [crs.md](crs.md) |
-| PLL1 Q or PLL3 Q as the 48 MHz | yes, the default where the Clock type runs the HSE | from the HSE alone, so at the crystal's accuracy rather than the HSI's or the CSI's, before any host frame and from the PLL's ready flag on ([clock.md](clock.md), "The first milliseconds"); the CRS left off; compiled on every RM0481 part and run on the H562, where the HSI48 path is the H562/H563's |
+| The HSI48 trimmed by the CRS as the 48 MHz | yes | no crystal needed, SYSCLK free; [crs.md](crs.md) |
+| PLL1 Q or PLL3 Q as the 48 MHz | yes, `init()`'s second template argument | from the HSE alone, so at the crystal's accuracy rather than the HSI's or the CSI's, before any host frame and from the PLL's ready flag on ([clock.md](clock.md), "The first milliseconds"); the CRS left off; compiled on every RM0481 part and run on the H562, where the HSI48 path is the H562/H563's |
 | VBUS sensing | none in the block | table 685 lists no VBUS pin; a board that brings VBUS to a pad can read it as a GPIO |
 | DMA | none in the block | the CPU copies, 16 word accesses a packet |
 
@@ -250,10 +236,7 @@ asks.
 
 - `Usb`, a monostate (a type of static members standing for the one
   block): `UsbOn<known>`, a template only so that its verbs are refused
-  where `known` - the block present and its manual read - is false.
-  `init<Descriptors>(clock)` (the source the Clock type gives,
-  `usb_default_kernel<C>()`), `init<Descriptors, kernel>(clock)` (the source
-  named), `release()`;
+  where `known` - the block present and its manual read - is false. `init<Descriptors, kernel = UsbKernel::hsi48>(clock)`, `release()`;
   `UsbKernel::hsi48 | pll1_q | pll3_q` (USBSEL's codes; `usb_pll2_q<>` is
   code 10's name on the H543/H553 and exists there alone,
   `neg/usb_pll2_q_absent.cpp`),
@@ -403,23 +386,22 @@ USB's own handler body masks nothing.
 instructions each.
 
 Against the bus: full speed carries at most 19 bulk packets of 64 bytes a
-frame, 1216 KB/s. Measured through the bench's hubs (letter v, ten runs
-on each board, the host doing nothing else): **960 to 1012 KB/s device to
-host and 946 to 968 KB/s host to device**, about four fifths of the bus
-both ways (every run under "Bench findings"). The OUT rate is the same
-single- or double-buffered (letter u), and neither rate follows the
-cycles an interrupt takes (an interrupt is a twentieth to a tenth of a
-packet's time here), so the rest of the bus's figure is likely the host's
-schedule rather than the device's NAKs - an inference: no NAK was
-counted, there being no bus analyser on the bench. The other families'
-pages give lower IN figures, the RP2040's 559 KB/s
-([../rp2040/usb.md](../rp2040/usb.md)) and the STM32F4's 658
+frame, 1216 KB/s. Measured through the bench's hubs (letter v, ten runs on
+each board, the host doing nothing else): **960 to 1012 KB/s device to
+host (1076 in another run of the STM32H562VGT6) and 946 to 968 KB/s host
+to device**, about four fifths of the bus both ways (every run under
+"Bench findings"). The OUT rate is the same single- or double-buffered
+(letter u), and neither rate follows the cycles an interrupt takes (an
+interrupt is a twentieth to a tenth of a packet's time here), so the rest
+of the bus's figure is likely the host's schedule rather than the device's
+NAKs - an inference: no NAK was counted, there being no bus analyser on
+the bench. The other families' pages give lower IN figures, the RP2040's
+559 KB/s ([../rp2040/usb.md](../rp2040/usb.md)) and the STM32F4's 658
 ([../stm32f4/usb.md](../stm32f4/usb.md)), from windows that opened before
-the host had opened the port, so they are likely understated by the
-host's start - an inference until their letters, which wait for the open,
-are run on those boards. The STM32F4's OUT figure, 440 KB/s against 907
-on the RP2040 and the one here, the wait cannot explain, and this page
-does not.
+the host had opened the port, so they are likely understated by the host's
+start - an inference until their letters, which wait for the open, are run
+on those boards. The STM32F4's OUT figure, 440 KB/s against 907 on the
+RP2040 and the one here, the wait cannot explain, and this page does not.
 
 ## How to use it
 
@@ -440,8 +422,7 @@ ID so two boards on one host are told apart.
 #include "util/usb/device.hpp"
 
 using P = brio::Stm32h5Platform<>;
-using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, board::hse_hz, brio::HseMode::crystal,
-                             brio::PllOutputs{.pll3_q = 48'000'000}>;   // the USB's 48 MHz, from the crystal
+using SysClock = board::Clock;                      // 250 MHz from the crystal
 constexpr SysClock clock;
 
 // interface 0, notification IN 1, bulk OUT 2, rings of 256 bytes, bulk IN 3
@@ -488,7 +469,7 @@ int main() {
         serial_string[2u + 2u * i] = static_cast<uint8_t>(hex[(word >> (28u - 4u * (i % 8u))) & 0xFu]);
         serial_string[3u + 2u * i] = 0;
     }
-    if (!brio::Usb::init<Descriptors>(clock)) {     // VDDUSB did not come up, or no cycle counter
+    if (!brio::Usb::init<Descriptors>(clock)) {     // VDDUSB, the HSI48 or the CRS did not come up
         for (;;) {}
     }
     brio::enable_interrupts();
@@ -504,16 +485,15 @@ int main() {
 }
 ```
 
-**The same program without the crystal** changes the clock type alone;
-`Usb::init<Descriptors>(clock)` then starts the HSI48 and the CRS, and is
-false too where they do not come up:
+**The same program from a PLL** changes two lines, and drops the CRS with
+the HSI48:
 
 ```cpp
-using SysClock = brio::Clock<brio::ClockSource::pll_hsi, 250'000'000>;
+using SysClock = brio::Clock<brio::ClockSource::pll_hse, 250'000'000, board::hse_hz, brio::HseMode::crystal,
+                             brio::PllOutputs{.pll3_q = 48'000'000}>;   // in board::Clock's place
+// in main(), in Usb::init<Descriptors>(clock)'s place:
+//     if (!brio::Usb::init<Descriptors, brio::UsbKernel::pll3_q>(clock)) {
 ```
-
-With the crystal in the type and the HSI48 wanted all the same, the call
-names it: `Usb::init<Descriptors, brio::UsbKernel::hsi48>(clock)`.
 
 **After a Stop** (a program that stops with the port configured, the host's
 bus still running). On a PLL output nothing is owed: once the sleep site's
@@ -697,27 +677,31 @@ strings (the figures below).
   driver's copy of the packet in SRAM share the bus matrix with the
   copies), which costs neither direction any of its rate.
 - BUS ERRORS: ISTR.ERR, an error the host retries, is counted on the
-  STM32H562RGT6's board while the USB runs on the HSI48, and not while
-  it runs on a PLL from the crystal. Letter y over every series: 42 of
-  130 echoes on the HSI48 with one error or more (67 errors), 0 of 60 on
-  PLL1's Q or PLL3's Q; thirty echoes of each, in blocks of ten that
-  alternated the HSI48 and PLL3 on one board, port and cable, gave 11
-  and 0. Under the GPDMA load (letter k) 7 of 53 and 0 of 10. The errors
-  come in clusters - one of the three HSI48 blocks had none - so one
-  quiet run says little. The STM32H562VGT6, whose image of the suite is
-  the same bytes, counted none in 97 echoes on the HSI48 nor in 30 on a
-  PLL. An enumeration counts one now and then too: one or two in three
-  of the STM32H562RGT6's, on the HSI48, and one in one of the
-  STM32H562VGT6's, on PLL1's Q. The errors stayed with the STM32H562RGT6
-  when it took the other board's cable and the other hub (3 of 20
-  echoes), so neither is the cause. Whether this board's HSI48 itself or
-  the CRS's trimming steps make them is not established: an echo with
-  the trim held still, and the trim's steps counted beside the errors,
-  would tell. No byte was lost (every echo byte-exact); a program whose
-  `Clock` type runs the crystal takes the 48 MHz from a PLL, where none
-  was counted in an echo. The suite prints the count and does not judge
-  it; PMAOVR, which "must never occur during normal operations"
-  (61.6.2), stayed at zero in every run.
+  STM32H562RGT6's board when the CRS trims the HSI48 in needless steps,
+  and not otherwise. Letter y, twenty echoes of ten seconds a
+  configuration on that board, the trim counted beside the errors: the
+  automatic loop with its tolerance limit FELIM at 42 ticks (the formula
+  of 12.4.6 with the typical step) made 78 steps an echo and 24 errors
+  in 12 of the 20; at 34, ST's own default, 550 steps and 113 errors in
+  19; at 60, 3 steps an echo and no error; at 90, the driver's, three
+  steps and no error in forty echoes; the trim held still, no step and
+  no error. Every one of the 24 errors of the 42 fell within 100 us
+  after a step, and 107 of the 113 of the 34, so one or two needless
+  steps in a hundred cost a bus error. What the step does to the bus is
+  not established: the same changes of the trim made by hand at each
+  frame, 31 to 32, 32 to 33 and 30 to 31, 30 003 a pair on each of the
+  two boards, gave one error in all, and the STM32H562VGT6, whose
+  automatic loop stepped 266 times in ten echoes at 42, had none. At 42
+  the STM32H562VGT6 counted none in 97 echoes of other series, and on
+  PLL1's Q or PLL3's Q, where no CRS runs, the STM32H562RGT6 counted
+  none in 60 and the STM32H562VGT6 none in 30; the errors had stayed
+  with the STM32H562RGT6 when it took the other board's cable and the
+  other hub. No byte was lost (every echo byte-exact). The limit the
+  driver sets and its arithmetic are in [crs.md](crs.md). An enumeration
+  has counted one error on PLL1's Q of the STM32H562VGT6, where no CRS
+  runs. The suite prints the count and does not judge it; PMAOVR, which
+  "must never occur during normal operations" (61.6.2), stayed at zero
+  in every run.
 - BOTH BOARDS AT ONCE: each on its own by-id name, the all-key green on
   both three times while the other ran it too (both re-enumerating
   several times in each run), the echo byte-exact on both at once in each

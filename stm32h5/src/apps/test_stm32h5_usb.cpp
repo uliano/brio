@@ -683,7 +683,7 @@ void td_crs() {
                       !Crs::running() && !Rcc::hsi48_ready() && Device::configured());
         return;
     }
-    constexpr int32_t felim = 42;   // crs_felim_for(48000, 1750)
+    constexpr int32_t limit = crs_usb_limit_ticks;   // full speed's 0.25 % in ticks, 120
     // A hundred SYNCs under the hardware's trimming.
     uint32_t ok = 0;
     uint32_t warn = 0;
@@ -707,11 +707,13 @@ void td_crs() {
     print(serial, "  100 SYNCs: ok ", ok, " warn ", warn, " error ", err, " missed ", missed, "; error ", lo, "..",
           hi, " ticks of 48000 (", lo * 1'000'000 / 48'000, "..", hi * 1'000'000 / 48'000, " ppm); trim ", home,
           crlf);
-    // SYNCOK is the hardware's own verdict, an error under 3 x FELIM =
-    // 126 ticks (2625 ppm): the loop holds within a step either side.
-    bench.verdict("every one of a hundred SYNCs is SYNCOK - the error under 3 x FELIM (126 ticks) - none "
-                  "missed",
-                  ok == 100u && warn == 0u && err == 0u && missed == 0u && lo > -3 * felim && hi < 3 * felim);
+    // The loop's limit is 90 ticks (crs_usb_felim) and it steps on a SYNC
+    // at or past it, so the error the next SYNCs measure stays under the
+    // 120 ticks that are 2500 ppm, full speed's own: 30 ticks of room for
+    // the one sample taken before the step, the swing of a SYNC.
+    bench.verdict("every one of a hundred SYNCs is SYNCOK and the error is under full speed's 2500 ppm (120 "
+                  "ticks), none missed",
+                  ok == 100u && warn == 0u && err == 0u && missed == 0u && lo > -limit && hi < limit);
 
     // The step, measured: the trim held by hand four steps above and
     // below where the loop put it, the error read at each (the third SYNC
@@ -732,21 +734,27 @@ void td_crs() {
     }
     (void)Crs::set_trim(static_cast<uint8_t>(home + 4));
     (void)next_sync();
-    // Back to the hardware, four steps high: count the SYNCs until one is
-    // SYNCOK again.
+    // Back to the hardware, four steps high: the SYNCs counted until the
+    // trim has stood still for three of them.
     Crs::autotrim(true);
-    uint32_t back_after = 0;
-    for (uint32_t k = 1; k <= 10u; ++k) {
-        const std::optional<SyncSample> s = next_sync();
-        if (s && s->ok) {
-            back_after = k;
-            break;
+    uint32_t moved_last = 0;
+    uint32_t still = 0;
+    uint8_t seen = Crs::trim();
+    for (uint32_t k = 1; k <= 12u && still < 3u; ++k) {
+        (void)next_sync();
+        const uint8_t t = Crs::trim();
+        if (t != seen) {
+            seen = t;
+            moved_last = k;
+            still = 0;
+        } else {
+            ++still;
         }
     }
     const uint8_t trim_back = Crs::trim();
     const int32_t step_ppm = (err_up - err_down) * 1'000'000 / 48'000 / 8;
     print(serial, "  trim ", home, "+4: ", err_up, " ticks, ", home, "-4: ", err_down, " ticks: a step of ", step_ppm,
-          " ppm; given back four steps high, SYNCOK again at SYNC ", back_after, " with the trim at ", trim_back,
+          " ppm; given back four steps high, the trim last moved at SYNC ", moved_last, " and stands at ", trim_back,
           crlf);
     // DS14258 table 44: the step is 0.175 % typical, 0.250 % at most, and
     // 32 steps cover 4.70 % at least, so the mean step is 0.147 % at least:
@@ -754,13 +762,14 @@ void td_crs() {
     // (two readings of 20.8 ppm each, over 8: 5 ppm) -> 1464..2505.
     bench.verdict("the trimming step measured over eight steps is within DS14258's: 1464..2505 ppm",
                   reads && step_ppm >= 1464 && step_ppm <= 2505);
-    // Four steps high is 4 x 1750 ppm = 336 ticks at the typical step:
-    // over 3 x FELIM, so the hardware moves two steps a SYNC (12.4.5); two
-    // SYNCs bring it home and the third reports OK. One more for a step
-    // larger than typical: within four.
-    bench.verdict("given back to the hardware four steps off, the loop is SYNCOK again within four SYNCs, at "
-                  "the trim it had found (+-1)",
-                  back_after != 0u && back_after <= 4u && trim_back + 1u >= home && trim_back <= home + 1u);
+    // Four steps high is at most 4 x 90 = 360 ticks over where the loop had
+    // put the trim, itself within the limit: 450. Each SYNC moves one step,
+    // 84 ticks at least, or two from 3 x FELIM = 270 on, until under 90:
+    // (450 - 90) / 84 = 4.3, so within five SYNCs. Both resting places are
+    // within +-90 ticks, so they are 180 / 84 = 2.1 steps apart at most: two.
+    bench.verdict("given back to the hardware four steps off, the trim settles within five SYNCs, within two steps "
+                  "of where it had been",
+                  still >= 3u && moved_last <= 5u && trim_back + 2u >= home && trim_back <= home + 2u);
     bench.verdict("the port is still configured after the excursion", CdcPort::configured() && Device::configured());
 }
 
