@@ -315,11 +315,12 @@ struct UsbEvents {
  *  - connect(on): the pull-up that tells the host a device is there.
  *  - take_events(): what happened since the last call, acknowledged: the
  *    flags of what it reports are cleared, what it leaves out still raises
- *    the interrupt. A completion of endpoint zero reported together with a
- *    setup packet must be the previous request's, so a controller that lets
- *    endpoint zero receive again before the stack has armed it ends the
- *    call at endpoint zero, and the setup packet's own data comes in the
- *    next (ch32vx03/usb.hpp).
+ *    the interrupt. Of endpoint zero's completions reported together with a
+ *    setup packet, an IN must be the previous request's, and so must an
+ *    empty OUT; an OUT with bytes is taken for the new request's data. A
+ *    controller whose endpoint zero receives again by itself after the
+ *    setup packet ends the call at endpoint zero, so that the next packet
+ *    comes in the next call (ch32vx03/usb.hpp).
  */
 template <typename C>
 concept UsbController = requires(uint8_t address, uint8_t number, UsbEndpointType type, uint16_t max,
@@ -429,10 +430,10 @@ public:
     /// routed: a SET_CONFIGURATION repeated has armed fresh ones by now, and
     /// a class told that an old packet went would hand the next one over the
     /// packet it has just armed. Endpoint zero's completions taken with a
-    /// setup packet are the previous request's, and close_control() settles
-    /// them before the new one is answered.
+    /// setup packet are settled, dropped or kept by close_control(), before
+    /// the request is answered.
     ///
-    /// Every completion taken is served before the body returns: the
+    /// Every other completion taken is served before the body returns: the
     /// controller has cleared their flags, so one left out would be lost,
     /// its endpoint waiting for ever. The walk stops at the last endpoint
     /// that reported.
@@ -512,20 +513,24 @@ private:
         stage_ = Stage::idle;
     }
 
-    /// Inside isr(), a setup packet taken: the completions of endpoint zero
-    /// in the same pass are the request's before it, since nothing answers
-    /// the new one until on_setup() runs (a controller whose endpoint zero
-    /// rearms itself ends its pass there, the contract below). The old
-    /// status of an address or a data request is settled, which sends
-    /// nothing; everything else is dropped with the transfer the host has
-    /// left - given to the new one, it would send the new answer's second
-    /// packet over the first, or pass an empty packet off as its data.
+    /// Inside isr(), a setup packet taken, before it is answered: what
+    /// endpoint zero completed in the same pass. An IN is the request's
+    /// before it, since nothing answers the new one until on_setup() runs:
+    /// the status of an address or a data request is settled, which sends
+    /// nothing, and any other is dropped, or the new answer's second packet
+    /// would go out over the first. An empty OUT is the old request's status
+    /// and is dropped, or it would pass for the new one's data. An OUT with
+    /// bytes is kept for the new request: a controller may have taken its
+    /// data into the buffer an abandoned request left offered (the contract
+    /// above).
     static void close_control(UsbEvents& ev) {
         if (stage_ == Stage::status_in && (ev.in_done & 1u) != 0u) {
             ep0_in_done();
         }
         ev.in_done = static_cast<uint16_t>(ev.in_done & ~1u);
-        ev.out_done = static_cast<uint16_t>(ev.out_done & ~1u);
+        if ((ev.out_done & 1u) != 0u && Controller::out_data(0).empty()) {
+            ev.out_done = static_cast<uint16_t>(ev.out_done & ~1u);
+        }
     }
 
     static void on_setup(const UsbSetup& s) {

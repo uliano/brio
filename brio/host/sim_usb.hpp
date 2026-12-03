@@ -37,7 +37,9 @@
  * script of these: setup, a few host_in, a host_out of zero bytes as
  * the status stage. `overwrites` chooses what a second submit_in() over
  * a packet the host has not taken does: refused (the default), or the
- * packet replaced.
+ * packet replaced. `keeps_offers` chooses what a setup packet does to what
+ * endpoint zero had offered: withdrawn (the default), or left standing, as
+ * the RP2040's and the RP2350's do.
  */
 
 #pragma once
@@ -146,8 +148,10 @@ struct SimUsb {
     static void host_setup(const UsbSetup& s) {
         last_setup = s;
         pending.setup = true;
-        in_[0].offered = false;   // a setup packet closes what was pending on endpoint zero
-        out_[0].offered = false;
+        if (!keeps_offers) {
+            in_[0].offered = false;   // a setup packet closes what was pending on endpoint zero
+            out_[0].offered = false;
+        }
         in_[0].stalled = false;
         out_[0].stalled = false;
     }
@@ -200,6 +204,7 @@ struct SimUsb {
         stalls = naks = host_saw_stalls = double_submits = configured_count = deconfigures = 0;
         refuse_configure = false;
         overwrites = false;
+        keeps_offers = false;
     }
 
     static Endpoint in_[endpoint_count];
@@ -220,6 +225,7 @@ struct SimUsb {
     /// lost, and double_submits counts it either way. A test that wants the
     /// stack's own mistakes to cost what they cost on a chip sets it.
     static inline bool overwrites = false;
+    static inline bool keeps_offers = false;   // the setup packet leaves endpoint zero's offers standing
 };
 
 inline SimUsb::Endpoint SimUsb::in_[SimUsb::endpoint_count]{};

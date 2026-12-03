@@ -269,18 +269,18 @@ LQFP64 and the LQFP100 of DS14258; a pin on a pad the package has not
 got is a compile error.
 
 The frequency ladder and the flash's wait states are the reference
-manual's, one table for every class RM0481 covers (the H523/533,
-H543/553, H562 and H563/573); on the H503 (RM0492) and the H5Ex/H5Fx,
-whose manuals were not read, only the reset state - the HSI at 32 MHz -
-compiles, and any other `Clock` is refused by name, proven by
+manual's, one table for every class RM0481 covers (the H523/533, H543/553,
+H562 and H563/573); on the H503 (RM0492) and the H5Ex/H5Fx, whose manuals
+were not read, only the reset state - the HSI at 32 MHz - compiles, and
+any other `Clock` is refused by name, proven by
 `neg/clock_ladder_unknown.cpp`; the GPDMA's channel classes and request
 map are RM0481's too, so a GPDMA channel is refused there the same way
 (`neg/dma_manual_unread.cpp`), and so are the ADCs, the DAC, the SPI and
 the I2C (`neg/adc_manual_unread.cpp`, `neg/dac_manual_unread.cpp`,
 `neg/spi_manual_unread.cpp`, `neg/i2c_manual_unread.cpp`), and the USB
 device (`neg/usb_manual_unread.cpp`; the block is absent on the
-H5Ex/H5Fx). The CRS, whose tolerance limit is the data sheet's HSI48
-trimming step, is known only for the STM32H562 and H563
+H5Ex/H5Fx). The CRS, whose tolerance limit is derived from the data
+sheet's HSI48 trimming step, is known only for the STM32H562 and H563
 (`neg/crs_trim_step_unread.cpp`), and so is the USB device on the HSI48,
 whose 48 MHz the CRS trims: that path is refused on the H523/H533, the
 H543/H553 and the H573 by a message of its own (`neg/usb_crs_unread.cpp`),
@@ -288,15 +288,13 @@ while the USB on a PLL from the crystal compiles on every RM0481 class
 (run on the H562 alone, its pads read for the H562/H563 alone). The PLL
 windows and the kernel-clock ceilings every RM0481 class is held to are
 DS14258's, the H562's and H563's: the other classes' data sheets were not
-read ([clock.md](clock.md), "Not covered yet").
-The kernel PLLs are RM0481's too (a PLL output on the H503 or the
-H5Ex/H5Fx is refused, `neg/clock_pll_on_unread_class.cpp`), and PLL3 is
-missing on the H543/H553 (11.4.5): a PLL3 output is refused there
-(`neg/clock_pll3_absent.cpp`), and the I2C's and the USB's PLL code names
-the PLL2 output the field gives in its place.
-The bench proves the STM32H562 in two
-packages; for the other eleven headers the sweep is the only check
-there is.
+read ([clock.md](clock.md), "Not covered yet"). The kernel PLLs are
+RM0481's too (a PLL output on the H503 or the H5Ex/H5Fx is refused,
+`neg/clock_pll_on_unread_class.cpp`), and PLL3 is missing on the H543/H553
+(11.4.5): a PLL3 output is refused there (`neg/clock_pll3_absent.cpp`),
+and the I2C's and the USB's PLL code names the PLL2 output the field gives
+in its place. The bench proves the STM32H562 in two packages; for the
+other eleven headers the sweep is the only check there is.
 
 ## What is not in this stratum, and why
 
@@ -350,6 +348,6 @@ document.
 | [pwr.md](pwr.md) | Power control and the sleep sites: Sleep, Stop at three regulator scales with the flash and SRAM prices, Standby, the wake-up pins, the monitors; the plain site and the RTC-backed timed site; what a Stop turns off and what comes back, oscillator by oscillator; measured: every wake latency inside DS14258 table 39, the clock back 0.2 to 1.3 ms after a wake (the crystal's start), LPTIM1 waking a Stop at SVOS4 and SVOS5 against table 108, CSION cleared by a Stop against 11.4.9 |
 | [spi.md](spi.md) | SPI1..SPI6 in two classes (4..32-bit frames over 16-byte FIFOs, 4..16 over 8), the run counted by TSIZE, AFCNTR holding a disabled host's SCK, the select a GPIO; the kernel clock the HSI, a PLL output, or on SPI4..6 the CSI, the HSE or the bus clock; the host polled or on the GPDMA, the client with RDY; measured across the pair: every frame both ways in both roles, the polled loop at the wire's pace up to 32 MHz |
 | [i2c.md](i2c.md) | I2C1..I2C4, the STM32G0's register file plus STOPFACLR, ADDRACLR and FMP, two NVIC lines an instance, the HSI as kernel clock or PLL3's R output (`init()` refuses the 250 MHz PCLK unless told the bus's edges: Sm, a request's default speed, does not fit the standard's worst rise), the pad map checked at compile time on the H562/H563; the host on the interrupt (one entry a byte, the first preloaded, the last read at the STOP) or on the GPDMA (one interrupt a half), the target polled with both automatic clears; measured across the pair: every byte both ways on I2C1 and I2C4 at Sm, Fm and Fm+, the engines cheaper than the pump from two bytes written (the shortest write they carry) and two read at every speed, a 10-bit header nobody answers ending at one NACK (53.4.9 says it loops), a target on the GPDMA alone under ADDRACLR, ES0565 2.14.1 not reproduced at 94 ns of setup |
-| [usb.md](usb.md) | The USB full-speed block in device mode under the stack's CDC port, its 48 MHz the HSI48 trimmed by the CRS (the STM32H562/H563 only) or a PLL's Q output from the crystal (compiled on every RM0481 part, run on the H562 alone); a bulk OUT with its number to itself double-buffered; ES0565 2.20.1's 800 ns waited on the cycle counter; measured on both boards: 960..1080 KB/s in and 897..970 out, every echo byte-exact, both enumerated at once |
-| [crs.md](crs.md) | The clock recovery system trimming the HSI48 to the USB host's frames, FELIM derived from DS14258's 0.175 % step (refused where that data sheet was not read); measured: every SYNC of a hundred SYNCOK, the error within a step, a step of 1760..1872 ppm, back within three SYNCs from four steps off |
+| [usb.md](usb.md) | The USB full-speed block in device mode under the stack's CDC port, its 48 MHz the HSI48 trimmed by the CRS (the STM32H562/H563 only) or a PLL's Q output from the crystal (compiled on every RM0481 part, run on the H562 alone); a bulk OUT with its number to itself double-buffered; ES0565 2.20.1's 800 ns waited on the cycle counter; measured on both boards: 965..1081 KB/s in and 949..969 out, every echo byte-exact, both enumerated at once |
+| [crs.md](crs.md) | The clock recovery system trimming the HSI48 to the USB host's frames, its tolerance limit 90 ticks, half DS14258's 0.250 % step plus the swing of a SYNC (refused where that data sheet was not read); measured: every SYNC of a hundred SYNCOK, the error within -75..+91 ticks, a step of 1763..1864 ppm, under the limit again within a few SYNCs from four steps off |
 | [vendor/README.md](vendor/README.md) | The reference manual, the data sheet, the errata and the core manuals by revision, the vendored cmsis-device-h5 headers and the SVD |

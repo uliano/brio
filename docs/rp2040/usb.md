@@ -283,6 +283,14 @@ the host end) through a hub.
 
 Driver gaps, each with its reason:
 
+- An offer of endpoint zero left standing by a control transfer the host
+  abandoned is not withdrawn at a setup packet or a bus reset: the
+  datasheet does not say that a setup packet clears AVAILABLE. Data of
+  the next request that lands in it is served by the stack (above); an
+  IN left offered can answer the next request's first IN. Read in the
+  chapter and played on the simulated controller, on no board;
+  withdrawing the two control words at a setup packet would close it,
+  and the moment between the packet and the handler would stay open.
 - Host mode (4.1.2.9): brio has no host side, by decision
   (docs/design/usb.md).
 - Isochronous endpoints and a double-buffered IN: no class streams,
@@ -299,6 +307,12 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The stack's pass over endpoint zero. A completion taken with a setup
+  packet is settled, dropped or kept
+  ([../design/usb.md](../design/usb.md), "Where it runs"), with the
+  shortened walk of `take_events()`; played on the simulated controller,
+  the STM32H5 alone run; the all-key, letter j and the enumeration of
+  the suite would run it on a board.
 - The CDC class's runs on this controller, their cost in cycles, and one
   interrupt a packet. The echo and the throughput under "Bench findings"
   were measured with the class moving its rings a byte at a time, and the

@@ -593,10 +593,23 @@ struct Usbd {
     /// fixed by configure_endpoint; what this rewrites is the size
     /// encoding, because the hardware overwrites that halfword with the
     /// COUNT of what arrived. On a halted data endpoint the reception is
-    /// recorded and the halt left standing, the release arming it.
+    /// recorded and the halt left standing, the release arming it. On
+    /// endpoint zero, which service() arms again at every reception, a
+    /// packet that has come since, or the reception already standing, is
+    /// left alone: the size rewritten over the count of a packet that has
+    /// arrived would hand the stack an empty one. That this can happen is
+    /// counted and not run: 315 instructions from service() to here, 13 us
+    /// at the 24 MHz floor, where a seven-byte data stage needs about 11.
     static bool submit_out(uint8_t number, uint16_t max) {
         if (number >= 8u || rx_size_[number] == 0u || max > rx_size_[number]) {
             return false;
+        }
+        if (number == 0u) {
+            const uint16_t epr = regs().EPR[0].R;
+            if ((epr & ep_ctr_rx) != 0u ||
+                (epr & ep_stat_rx) == static_cast<uint16_t>(ep_stat_valid << 12)) {
+                return true;
+            }
         }
         pma(entry(number) + 6u) = usbd_count_rx_for(rx_size_[number]);
         if (number != 0u && halted(number, ep_stat_rx, 12)) {

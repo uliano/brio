@@ -1007,11 +1007,75 @@ TEST_CASE("an old status packet from the host is not taken for the next request'
     CHECK(status->empty());
 }
 
+TEST_CASE("the data of a request, taken with its setup packet into an offer left by an abandoned one, is served") {
+    // The RP2040 and the RP2350: the host leaves a control read before its
+    // status, the offer for that status stands, and the next request's data
+    // lands in it before the handler has run.
+    enumerate();
+    SimUsb::keeps_offers = true;
+    SimUsb::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    Device::isr();
+    REQUIRE(SimUsb::host_in(0).has_value());
+    Device::isr();
+    REQUIRE(SimUsb::out_armed(0));   // the status is waited for, and never comes
+    const uint32_t changes = Cdc::coding_changes();
+    const uint8_t coding[7] = {0x00, 0xE1, 0x00, 0x00, 0, 0, 8};
+    SimUsb::host_setup({0x21, UsbCdcRequest::set_line_coding, 0, 0, 7});
+    REQUIRE(SimUsb::host_out(0, coding));
+    Device::isr();   // the setup packet and the data in one pass
+    const auto status = SimUsb::host_in(0);
+    REQUIRE(status.has_value());
+    CHECK(status->empty());
+    CHECK(Cdc::coding_changes() == changes + 1u);
+    CHECK(Cdc::line_coding().baud == 57600u);
+}
+
+TEST_CASE("the walk serves what completed beside endpoint zero, and across the gaps between the numbers") {
+    // Endpoint zero's data stage beside a bulk packet, no setup packet in the
+    // pass: a walk that stops at endpoint zero loses the bulk one.
+    enumerate();
+    uint8_t next = 0;
+    const std::vector<uint8_t> bytes = counting(150, next);
+    REQUIRE(Cdc::write_bulk(bytes) == 150u);
+    SimUsb::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 255));
+    Device::isr();
+    REQUIRE(SimUsb::host_in(0).has_value());
+    REQUIRE(SimUsb::host_in(2).has_value());
+    Device::isr();
+    CHECK(SimUsb::in_offered(0));   // the descriptor's second packet
+    CHECK(SimUsb::in_offered(2));   // the bulk's next
+}
+
+TEST_CASE("the old answer is not continued over the new request, nor the request dropped by a reset in its pass") {
+    enumerate();
+    SimUsb::overwrites = true;
+    SimUsb::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 255));
+    Device::isr();
+    REQUIRE(SimUsb::host_in(0).has_value());   // the data stage under way, its completion standing
+    SimUsb::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    Device::isr();
+    const auto d = SimUsb::host_in(0);
+    REQUIRE(d.has_value());
+    CHECK(d->size() == 18u);
+    CHECK((*d)[1] == UsbDescriptorType::device);
+    CHECK(SimUsb::double_submits == 0u);
+    SimUsb::host_reset();
+    SimUsb::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 255));
+    Device::isr();   // the reset, then the request
+    CHECK(Device::state() == UsbDeviceState::defaulted);
+    REQUIRE(SimUsb::host_in(0).has_value());
+    Device::isr();
+    const auto rest = SimUsb::host_in(0);
+    REQUIRE(rest.has_value());
+    CHECK(rest->size() == Descriptors::configuration.size() - 64u);
+}
+
 // ---- the walk over the endpoints that reported --------------------------------------
 
 namespace {
-// The highest numbers there are, 14 and 15, beside the lowest.
-using HighCdc = UsbCdcAcm<SimUsb, P, 0, 1, 14, 256, 256, 15>;
+// The bulk OUT on the lowest data number, 1, and the bulk IN on the highest
+// there is, 15, the notifications between them.
+using HighCdc = UsbCdcAcm<SimUsb, P, 0, 3, 1, 256, 256, 15>;
 struct HighDescriptors {
     static constexpr auto device = Descriptors::device;
     static constexpr auto configuration = usb_concat(
@@ -1021,7 +1085,7 @@ struct HighDescriptors {
 using HighDevice = UsbDevice<SimUsb, HighDescriptors, HighCdc>;
 }  // namespace
 
-TEST_CASE("every endpoint that completed in one pass is served, the highest numbers with the lowest") {
+TEST_CASE("every endpoint that completed in one pass is served, the lowest number and the highest") {
     SimUsb::clear();
     HighDevice::stop();
     HighCdc::discard();
@@ -1040,10 +1104,10 @@ TEST_CASE("every endpoint that completed in one pass is served, the highest numb
     REQUIRE(HighCdc::write_bulk(bytes) == 150u);
     REQUIRE(SimUsb::host_in(15).has_value());   // 0..63 taken
     const uint8_t hello[3] = {1, 2, 3};
-    REQUIRE(SimUsb::host_out(14, hello));       // and a packet in: both stand, one pass serves them
+    REQUIRE(SimUsb::host_out(1, hello));       // and a packet in: both stand, one pass serves them
     HighDevice::isr();
     CHECK(HighCdc::read_span().size() == 3u);
-    CHECK(SimUsb::out_armed(14));               // armed again
+    CHECK(SimUsb::out_armed(1));               // armed again
     CHECK(SimUsb::in_offered(15));              // the next 64 handed over
     HighDevice::stop();
 }

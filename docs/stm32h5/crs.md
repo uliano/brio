@@ -36,22 +36,21 @@ if (brio::Crs::start({.sync = brio::CrsSync::lse, .reload = reload, .felim = fel
 
 The prerequisite that decides correctness: the reference must be there.
 With the USB's frames as the source the loop trims only while a host is
-sending them. Before the host's first frame the HSI48 runs at its
-factory calibration (+-1 % at 30 C, DS14258 table 44), outside full
-speed's +-0.25 %; while the bus is suspended no SYNC comes and the trim
-stays where the loop left it, the oscillator then drifting with
-temperature alone. `Usb::init()` on the HSI48 restarts the loop at the
-reset trim, 32, so every bring-up begins from the factory calibration (a
-USB on a PLL output from the crystal starts neither the HSI48 nor the
-CRS, [usb.md](usb.md)). The host resets the bus and sends frames before
-its first request, and the loop corrects up to two steps a SYNC
-(12.4.5): from the +-1 % edge, some six steps of 0.175 %, a few frames
-bring the error under the tolerance limit. Both bench chips were
-enumerated from that state in every run, and the loop holds the error
-under the limit, 90 ticks, once the frames come (letter d of the USB's
-reference suite, below). The duty this leaves a program is none while it
-uses the USB's frames; with the LSE or a pad it is to keep that source
-running.
+sending them. Before the host's first frame the HSI48 runs at its factory
+calibration (+-1 % at 30 C, DS14258 table 44), outside full speed's +-0.25
+%; while the bus is suspended no SYNC comes and the trim stays where the
+loop left it, the oscillator then drifting with temperature alone.
+`Usb::init()` on the HSI48 restarts the loop at the reset trim, 32, so
+every bring-up begins from the factory calibration (a USB on a PLL output
+from the crystal starts neither the HSI48 nor the CRS, [usb.md](usb.md)).
+The host resets the bus and sends frames before its first request, and the
+loop corrects up to two steps a SYNC (12.4.5): from the +-1 % edge, some
+six steps of 0.175 %, a few frames bring the error under the tolerance
+limit. Both bench chips were enumerated from that state in every run, and
+once the frames come the loop corrects an error of 90 ticks or more, one
+or two steps a SYNC (letter d of the USB's reference suite, below). The
+duty this leaves a program is none while it uses the USB's frames; with
+the LSE or a pad it is to keep that source running.
 
 ## Documents of record
 
@@ -95,19 +94,21 @@ reset value), and for a source that does not divide 48 MHz
 tolerance limit, and 12.4.6's formula is half a trimming step in ticks,
 rounded up: ceil(48000 x 0.00175 / 2) = 42 with DS14258's typical step.
 The chapter adds that the hysteresis "can be increased by slightly
-increasing the FELIM value", and this driver does, because 42 is inside
-the swing of the measurement and the loop then steps on noise (below).
-`crs_usb_felim` is half the data sheet's MAXIMUM step, 0.250 %, 60
-ticks, which keeps the loop from stepping back and forth between two
-trims on any part of that data sheet, plus 30 ticks for the swing: 90,
-under the 120 ticks that are full speed's 2500 ppm (a compile-time
-check). CFGR's reset FELIM, 34, corresponds to a 0.14 % step (12.4.6,
-which adds that the step depends on the product), so it is not this data
-sheet's. Because the step is a data-sheet figure, the CRS is known only
-where that data sheet was read - the STM32H562 and H563 - and refused by
-name on every other part, the H573 included, which shares the H563's
-peripheral set (`neg/crs_trim_step_unread.cpp`); the USB device, whose
-clock it trims, with it.
+increasing the FELIM value", and this driver does, because a SYNC's
+error swings by up to 28 ticks either side around a mean that is itself
+up to half a step off, so 42 is inside what the loop sees with nothing
+to correct, and it steps on noise (below). `crs_usb_felim` is half the
+data sheet's MAXIMUM step, 0.250 %, 60 ticks, which keeps the loop from
+stepping back and forth between two trims on any part of that data
+sheet, plus 30 ticks for the swing: 90, under the 120 ticks that are
+full speed's 2500 ppm (a compile-time check). CFGR's reset FELIM, 34,
+corresponds to a 0.14 % step (12.4.6, which adds that the step depends
+on the product), so it is not this data sheet's. Because the step is a
+data-sheet figure, the CRS is known only where that data sheet was read
+- the STM32H562 and H563 - and refused by name on every other part, the
+H573 included, which shares the H563's peripheral set
+(`neg/crs_trim_step_unread.cpp`); the USB device, whose clock it trims,
+with it.
 
 ## The silicon's offer, and what this driver takes
 
@@ -133,28 +134,33 @@ clock it trims, with it.
 ## Bench findings
 
 Letter d of `test_stm32h5_usb`, the host's frames the reference, on both
-boards, twenty runs each, the limit at 90 ticks:
+boards, the limit at 90 ticks, twenty runs each with a first form of the
+letter and forty-five with the one that stands:
 
 - A hundred consecutive SYNCs all SYNCOK under the hardware's trimming,
   none missed, in every run: the error stayed within -35..+77 ticks
   (-730..+1600 ppm) on the STM32H562RGT6, at trim 31 or 32, and within
   -75..+91 ticks (-1560..+1900 ppm) on the STM32H562VGT6, at trim 32 or
-  33 - a step is 84 to 90 ticks here -, against the 120 ticks that are
+  33 - a step is 82 to 90 ticks here -, against the 120 ticks that are
   2500 ppm. A hundred SYNCs with the trim unmoved swing by 24 to 55
-  ticks peak to peak, so a SYNC is off by some 28 at most from the mean;
-  over ten seconds with the trim held, 73 to 97, which takes in the
-  oscillator's own drift.
+  ticks peak to peak, so a SYNC is within 28 of the middle of that
+  swing; over ten seconds with the trim held, 73 to 97, from the
+  extremes of 10 000 SYNCs, the oscillator's drift and the noise not
+  separated. A limit too high corrects late: at 110 ticks, in a trial
+  that was green too, the STM32H562VGT6 rested near 101 and one SYNC
+  read 111, 2312 ppm of the 2500 that full speed allows.
 - The trimming step measured, the trim held by hand four steps above and
-  below where the loop had put it: 1713 to 1825 ppm a step on the
-  STM32H562RGT6, 1804 to 1861 on the STM32H562VGT6. DS14258 gives the
-  step at 0.250 % at most and a coverage of 4.70 % at least over 32
-  steps, so the mean step is at least 4.70 / 32 = 0.147 %: the bound the
-  suite judges, 1469 to 2500 ppm, widened by the count's resolution to
-  1464..2505.
-- Given back to the hardware four steps high, the trim last moved at the
-  second, third or (once) fourth SYNC and stood at the trim it had found
-  or one above (12.4.5: two steps a SYNC while the error is 3 x FELIM,
-  270 ticks, or more).
+  below where the loop had put it: 1763 to 1825 ppm a step on the
+  STM32H562RGT6, 1804 to 1864 on the STM32H562VGT6, the error at each
+  averaged over sixteen SYNCs. DS14258 gives the step at 0.250 % at most
+  and a coverage of 4.70 % at least over 32 steps, so the mean step is
+  at least 4.70 / 32 = 0.147 %: the bound the suite judges, 1469 to 2500
+  ppm (the one a mean of 32 steps, the other a single step's most),
+  widened by the swing of a SYNC to 1323..2646.
+- Given back to the hardware four steps high, the error was under the
+  limit first at the third or fourth SYNC in every run, and after twelve
+  SYNCs the trim stood where it had been found or one above (12.4.5: two
+  steps a SYNC while the error is 3 x FELIM, 270 ticks, or more).
 - THE LIMIT, 42 AGAINST 90: the steps of the automatic loop in echoes of
   ten seconds and the USB's bus errors beside them, on the
   STM32H562RGT6, are in [usb.md](usb.md)'s BUS ERRORS: 78 steps an echo

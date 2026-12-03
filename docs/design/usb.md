@@ -50,7 +50,7 @@ The duties that follow are the program's:
   `tx_drained()`);
 - the port has one writer and one reader (a debug build panics on a
   second writer of a port that a `LineWriter` owns; nothing else checks
-  these three);
+  this duty or the two before it);
 - **`print` over the port waits until every byte is taken, for ever if no
   host takes them.** Before the host has configured the port the class
   refuses every byte; and configured is not opened: a host configures the
@@ -137,37 +137,56 @@ main context and take the guard where they touch what the handler writes:
 the two contexts and one boundary of every brio service.
 
 One pass of the handler takes everything the controller reports and deals
-with a bus reset first, then with a setup packet, then with the completed
-packets. When the reset or the setup packet releases the endpoints (a
-reset, every SET_CONFIGURATION), the completions of endpoints 1 to 15 that
-came in the same pass belong to the endpoints that are gone, and they are
-not given to the classes: after a SET_CONFIGURATION repeated the class has
-armed fresh endpoints by then, and told that an old packet went it would
-hand the next one over the packet just armed. A completion still standing
-in the controller at the release is dropped there
+with a bus reset first, then with a setup packet (endpoint zero's
+completions taken with it settled before it, below), then with the
+completed packets. When the reset or the setup packet releases the
+endpoints (a reset, every SET_CONFIGURATION), the completions of endpoints
+1 to 15 that came in the same pass belong to the endpoints that are gone,
+and they are not given to the classes: after a SET_CONFIGURATION repeated
+the class has armed fresh endpoints by then, and told that an old packet
+went it would hand the next one over the packet just armed. A completion
+still standing in the controller at the release is dropped there
 (`deconfigure_endpoints()`), so it does not come back in the next pass
-either. The host test plays both (`test/test_usb`).
+either (the packets in the STM32F4's receive FIFO excepted, "What a reset
+may drop"). The host test plays both (`test/test_usb`).
 
-Every completion the pass took is served before the handler returns,
-whatever the number of endpoints: the controller cleared their flags when
-it reported them, so one left out would be lost and its endpoint would wait
-for ever. The walk over the endpoint numbers stops at the last that
-reported. A completion that arrives after the report is not in it and is
-not lost: its flag still stands and raises the interrupt again. The host
-test plays two endpoints in one pass, the highest numbers among them.
+Every completion the pass took is dealt with before the handler returns,
+whatever the number of endpoints: served, or, in the two cases here,
+dropped on purpose. The controller cleared their flags when it reported
+them, so one left out would be lost and its endpoint would wait for ever.
+The walk over the endpoint numbers stops at the last that reported. A
+completion that arrives after the report is not in it and is not lost: its
+flag still stands and raises the interrupt again. The host test plays two
+endpoints in one pass, the lowest number and the highest, and endpoint
+zero beside a bulk one.
 
-Endpoint zero has a rule of its own when a setup packet is in the pass. A
-completion of endpoint zero taken with it belongs to the request before,
-because nothing answers the new one until the handler has read it. The
-status that an address request or a data request was waiting for is
-settled first, since it is what makes the address take effect, and it
-sends nothing. Whatever else stands is dropped with the request the host
-has left: given to the new one, it would send the second packet of its
-answer over the first, or pass an empty packet off as its data. It is the
-controller's duty that the rule be true: one whose endpoint zero receives
-again before the stack has armed it ends its pass at endpoint zero, and
-what is left raises the interrupt again (the CH32V203's `Usbd` and
-the CH32V303's `Usbfs`). The host test plays the three cases on `SimUsb`.
+Endpoint zero has a rule of its own when a setup packet is in the pass,
+and it is settled before the request is answered:
+
+- an IN completion is the request's before it, since nothing answers the new
+  one until the handler has read it. The status that an address or a data
+  request was waiting for is settled, because it is what makes the address
+  take effect, and it sends nothing; any other is dropped, since the next
+  packet of the old answer would go out over the new one's first;
+- an empty OUT is the old request's status, and is dropped, or it would pass
+  for the new one's data;
+- an OUT with bytes is the new request's data and is kept. On the RP2040 and
+  the RP2350 a setup packet leaves standing what the previous request had
+  offered, so a host that abandoned that request before its status can put
+  the next one's data there before the handler has run. Data of an abandoned
+  request that the handler had not read either would be taken for the new
+  one's: a double fault, not covered.
+
+The rule is true only where nothing of the new request but its data bytes
+can be in the pass. A controller whose endpoint zero receives again by
+itself after a setup packet ends its pass at endpoint zero, and what is
+left raises the interrupt again: the CH32V203's `Usbd`. The CH32V303's
+`Usbfs`, whose endpoint zero stands at NAK until it is armed, ends its
+pass there for another reason, to keep the order of the transfers. That a
+flag still standing at the handler's return pends the interrupt again is
+stated for the STM32H5 (RM0481 61.6.2) and not in WCH's manual. The host
+test plays each case of the list on `SimUsb`, which can leave endpoint
+zero's offers standing as the RP2040 and the RP2350 do (`keeps_offers`).
 
 ## The control transfer
 
@@ -332,12 +351,13 @@ the guard too, one short section each ([ring.md](ring.md)).
 
 ### What a packet costs, and how it is known
 
-**Measured on the STM32H5 alone** (291 to 412 cycles masked, 1.65 us
-at most at 250 MHz): [its page](../stm32h5/usb.md), "The cost", has the
-interrupts' cycles too. The reference suite's letter v (a suite is a
-bench program for one driver; a letter is one of its tests, run by that
-key) times the class's own guard with the instrument
-`util/usb/cdc_meter.hpp` and the vector's body with the cycle counter.
+**Measured on the STM32H5 alone** (a packet that lies in one run of the
+ring: 291 to 412 cycles masked, 1.65 us at most at 250 MHz): [its
+page](../stm32h5/usb.md), "The cost", has the interrupts' cycles too. The
+reference suite's letter v (a suite is a bench program for one driver; a
+letter is one of its tests, run by that key) times the class's own guard
+with the instrument `util/usb/cdc_meter.hpp` and the vector's body with
+the cycle counter.
 
 **Counted on the other families.** The pages of the STM32F4, the RP2040,
 the RP2350 and the two CH32 controllers have a table of instructions, and

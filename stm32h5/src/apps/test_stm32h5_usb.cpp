@@ -716,8 +716,8 @@ void td_crs() {
                   ok == 100u && warn == 0u && err == 0u && missed == 0u && lo > -limit && hi < limit);
 
     // The step, measured: the trim held by hand four steps above and
-    // below where the loop put it, the error read at each (the third SYNC
-    // after the change, the first two let settle), and the difference
+    // below where the loop put it, the error averaged over sixteen SYNCs at
+    // each (the first two after the change let settle), and the difference
     // over eight steps - the host's own offset cancels in it.
     Crs::autotrim(false);
     int32_t err_up = 0;
@@ -725,51 +725,50 @@ void td_crs() {
     bool reads = true;
     for (int8_t side : {int8_t{4}, int8_t{-4}}) {
         (void)Crs::set_trim(static_cast<uint8_t>(home + side));
-        std::optional<SyncSample> s;
-        for (uint8_t k = 0; k < 3u; ++k) {
-            s = next_sync();
+        (void)next_sync();
+        (void)next_sync();
+        int32_t sum = 0;
+        for (uint8_t k = 0; k < 16u; ++k) {
+            const std::optional<SyncSample> s = next_sync();
+            reads = reads && s.has_value();
+            sum += s ? s->ticks : 0;
         }
-        reads = reads && s.has_value();
-        (side > 0 ? err_up : err_down) = s ? s->ticks : 0;
+        (side > 0 ? err_up : err_down) = sum / 16;
     }
     (void)Crs::set_trim(static_cast<uint8_t>(home + 4));
     (void)next_sync();
-    // Back to the hardware, four steps high: the SYNCs counted until the
-    // trim has stood still for three of them.
+    // Back to the hardware, four steps high: twelve SYNCs, the first whose
+    // error is under the loop's limit counted, and the trim after them.
     Crs::autotrim(true);
-    uint32_t moved_last = 0;
-    uint32_t still = 0;
-    uint8_t seen = Crs::trim();
-    for (uint32_t k = 1; k <= 12u && still < 3u; ++k) {
-        (void)next_sync();
-        const uint8_t t = Crs::trim();
-        if (t != seen) {
-            seen = t;
-            moved_last = k;
-            still = 0;
-        } else {
-            ++still;
+    uint32_t under_at = 0;
+    for (uint32_t k = 1; k <= 12u; ++k) {
+        const std::optional<SyncSample> s = next_sync();
+        if (under_at == 0u && s && s->ticks > -static_cast<int32_t>(crs_usb_felim) &&
+            s->ticks < static_cast<int32_t>(crs_usb_felim)) {
+            under_at = k;
         }
     }
     const uint8_t trim_back = Crs::trim();
     const int32_t step_ppm = (err_up - err_down) * 1'000'000 / 48'000 / 8;
     print(serial, "  trim ", home, "+4: ", err_up, " ticks, ", home, "-4: ", err_down, " ticks: a step of ", step_ppm,
-          " ppm; given back four steps high, the trim last moved at SYNC ", moved_last, " and stands at ", trim_back,
-          crlf);
-    // DS14258 table 44: the step is 0.175 % typical, 0.250 % at most, and
-    // 32 steps cover 4.70 % at least, so the mean step is 0.147 % at least:
-    // 1469..2500 ppm, widened by the count's resolution over eight steps
-    // (two readings of 20.8 ppm each, over 8: 5 ppm) -> 1464..2505.
-    bench.verdict("the trimming step measured over eight steps is within DS14258's: 1464..2505 ppm",
-                  reads && step_ppm >= 1464 && step_ppm <= 2505);
-    // Four steps high is at most 4 x 90 = 360 ticks over where the loop had
-    // put the trim, itself within the limit: 450. Each SYNC moves one step,
-    // 84 ticks at least, or two from 3 x FELIM = 270 on, until under 90:
-    // (450 - 90) / 84 = 4.3, so within five SYNCs. Both resting places are
-    // within +-90 ticks, so they are 180 / 84 = 2.1 steps apart at most: two.
-    bench.verdict("given back to the hardware four steps off, the trim settles within five SYNCs, within two steps "
-                  "of where it had been",
-                  still >= 3u && moved_last <= 5u && trim_back + 2u >= home && trim_back <= home + 2u);
+          " ppm; given back four steps high, under 90 ticks first at SYNC ", under_at, " and the trim stands at ",
+          trim_back, crlf);
+    // DS14258 table 44: the step is 0.250 % at most, and 32 steps cover 4.70 %
+    // at least, so the mean step is 0.147 % at least: 1469..2500 ppm, widened
+    // by the swing of a SYNC: a mean is off by 28 ticks at most (half of the
+    // 55 peak to peak of crs.md, taken whole although sixteen are averaged),
+    // so the step is off by 2 x 28 / 8 = 7 ticks, 146 ppm -> 1323..2646.
+    bench.verdict("the trimming step measured over eight steps is within DS14258's: 1323..2646 ppm",
+                  reads && step_ppm >= 1323 && step_ppm <= 2646);
+    // Four steps high is at most 4 x 120 = 480 ticks (0.250 %) over where the
+    // loop had put the trim, itself within 90 + 28: 598. A SYNC moves one
+    // step, 70 ticks at least (0.147 %), or two from 3 x FELIM = 270 on:
+    // 598, 458, 318, 178, 108, 38 - under 90 at the sixth, and one more for a
+    // swing at the limit: within seven. Both resting places are within 118
+    // of zero, so they are 236 / 70 = 3.4 steps apart at most: three.
+    bench.verdict("given back to the hardware four steps off, the error is under the limit within seven SYNCs, the trim "
+                  "within three steps of where it had been",
+                  under_at != 0u && under_at <= 7u && trim_back + 3u >= home && trim_back <= home + 3u);
     bench.verdict("the port is still configured after the excursion", CdcPort::configured() && Device::configured());
 }
 

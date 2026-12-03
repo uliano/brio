@@ -143,10 +143,13 @@ inline constexpr uint32_t crs_usb_noise_ticks = 30u;
 /// step and the noise, 60 + 30 = 90 ticks.
 inline constexpr uint8_t crs_usb_felim =
     static_cast<uint8_t>(crs_felim_for(48'000u, hsi48_trim_step_max_ppm) + crs_usb_noise_ticks);
-/// Full speed's 0.25 % (USB 2.0 7.1.11) in ticks of 48000: the loop's limit
-/// stays under it, checked on every part that has the step.
+/// Full speed's 0.25 % (USB 2.0 7.1.11) in ticks of 48000, and the 500 ns a
+/// host's 1 ms frame may be off (7.1.12): the loop follows the host, so its
+/// limit and the host's own error stay under the first together, checked on
+/// every part that has the step. The specification was not on the desk.
 inline constexpr uint32_t crs_usb_limit_ticks = 120u;
-static_assert(!crs_known || crs_usb_felim < crs_usb_limit_ticks);
+inline constexpr uint32_t crs_usb_frame_ticks = 24u;
+static_assert(!crs_known || crs_usb_felim + crs_usb_frame_ticks < crs_usb_limit_ticks);
 
 /// What start() writes into CFGR: the source, the divider (a power of two,
 /// 2^divider_log2, 0..7), the edge, and the two limits, by default the

@@ -694,10 +694,12 @@ Implemented but not bench-verified, each with what would measure it:
 
 - **The pass that ends at endpoint zero, and the stack's rule for a
   completion taken with a setup packet.** `take_events()` stops at the
-  first service of endpoint zero and leaves the rest to the next entry of
-  the vector; the rule ([../design/usb.md](../design/usb.md), "Where it
-  runs") is played on the simulated controller, and the all-key, letter j
-  and the enumeration of the suite would run it here.
+  first service of endpoint zero and leaves the rest to the next entry
+  of the vector; the rule ([../design/usb.md](../design/usb.md), "Where
+  it runs") is played on the simulated controller, and the all-key,
+  letter j and the enumeration of the suite would run it here. That a
+  flag left standing pends the interrupt again at the handler's return
+  is not stated in WCH's manual.
 - **The CDC class's runs on this controller, their cost in cycles, and
   one interrupt a packet.** The echo and the throughput under "Bench
   findings" were measured with the class moving its rings a byte at a

@@ -778,6 +778,12 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The stack's pass over endpoint zero. A completion taken with a setup
+  packet is settled, dropped or kept
+  ([../design/usb.md](../design/usb.md), "Where it runs"), and the pass
+  ends at endpoint zero; played on the simulated controller, the STM32H5
+  alone run; the all-key, letter j and the enumeration of the suite
+  would run it on a board.
 - **The CDC class's runs on this controller, their cost in cycles, and
   one interrupt a packet.** The echo and the throughput under "Bench
   findings" were measured with the class moving its rings a byte at a
