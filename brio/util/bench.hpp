@@ -91,7 +91,8 @@
  * idle turn.
  *
  * The counters are read quiescent. bench_counters() reads the idle
- * adapter's and the meters' accumulators with no guard: a bench app
+ * adapter's and the meters' accumulators with no guard (a meter's sums
+ * are volatile, so each read is a load): a bench app
  * reads them before the operation starts and after it has completed,
  * when nothing of the operation is still in flight. On a core whose
  * atomic_width is below 4 the app takes the counters under its
@@ -261,10 +262,10 @@ public:
     [[gnu::always_inline]] void leave() {
         asm volatile("" ::: "memory");
         const uint32_t d = R::now() - t0_;
-        ++count_;
-        cycles_ += d;
+        count_ = count_ + 1u;
+        cycles_ = cycles_ + d;
         if (I::in_idle()) {
-            in_idle_ += d;
+            in_idle_ = in_idle_ + d;
         }
     }
 
@@ -274,10 +275,17 @@ public:
     uint32_t cycles_in_idle() const { return in_idle_; }
 
 private:
+    // The sums are volatile because a handler writes them and main reads
+    // them: a compiler that sees every function main calls between two
+    // reads, and none of them writing a meter the program keeps in an
+    // unnamed namespace, takes the second read for the first and folds
+    // their difference to zero - the RP2040's build did, and its USB
+    // interrupt count read 0. In the handler each is one load and one
+    // store either way.
     uint32_t t0_ = 0;
-    uint32_t count_ = 0;
-    uint32_t cycles_ = 0;
-    uint32_t in_idle_ = 0;
+    volatile uint32_t count_ = 0;
+    volatile uint32_t cycles_ = 0;
+    volatile uint32_t in_idle_ = 0;
 };
 
 /// The accumulators at one instant: the idle adapter's windows and the

@@ -320,31 +320,38 @@ not run on a board: letter j, below.
 
 ## The cost
 
-What one 64-byte packet costs the core, counted and not measured: the
-instructions the code executes, which are neither cycles nor a bound on
-them. How they were counted, and the one family where count and cycles
-can be compared, are in [../design/usb.md](../design/usb.md), "What a
-packet costs, and how it is known"; no cycle figure of this class has
-been taken on this controller ("Not covered yet"). The Cortex-M33 first,
-Hazard3 after it.
+What one 64-byte packet costs the core: the instructions the code
+executes, counted, and the cycles the reference suite's letter v measures
+on the WeAct RP2350A with clk_sys at 150 MHz and the code in flash behind
+the XIP cache, ten runs on each half (the meter reads the system timer,
+which counts clk_sys, one load at each end). How the instructions were
+counted, and why they are neither cycles nor a bound on them, is in
+[../design/usb.md](../design/usb.md), "What a packet costs, and how it is
+known". The Cortex-M33 first, Hazard3 after it.
 
-| per 64-byte packet | instructions |
-|---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 646 / 863 |
-| of those, `submit_in()`'s copy and hand-over | 420 / 559 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 456 / 542 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 488 / 637 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 450 / 596 |
-| with interrupts masked, in a write that finds a packet in flight | 4 / 5 |
-| with interrupts masked, in a `consume()` that arms two receptions at once, after a full ring | 224 / 247 |
+| per 64-byte packet | instructions | cycles |
+|---|---|---|
+| the vector's body, a bulk IN completion that sends the next packet | 646 / 844 | 1021 to 1026 / 1103 to 1117 |
+| of those, `submit_in()`'s copy and hand-over | 420 / 559 | not measured apart |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 470 / 544 | 709 / 637 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 488 / 637 | 759 to 763, at most 1272 in four runs and 3782 in the first after a flash / 849 to 853, at most 972 in one run and 2934 in the first after a flash |
+| the longer of the two masked sections when the packet wraps around the ring's end | 450 / 596 | 703 to 707, at most 961 / 805 to 809, at most 1065 |
+| with interrupts masked, in a write that finds a packet in flight | 4 / 5 | not measured |
+| with interrupts masked, in a `consume()` that arms two receptions at once, after a full ring | 224 / 247 | not measured |
 
-One interrupt a packet each way by the driver's reading, which letter v
-would count. A received packet is copied once, out of the controller's
-RAM into the class's ring; a sent one once, the other way. `submit_in()`
-writes that RAM a byte at a time. The masked section of a launched packet
-is that byte copy and the two-step hand-over of the buffer, in the main.
+One interrupt a packet each way, counted by letter v (45 016 interrupts
+for 45 016 packets out, and as many in as came). The cycles are 1.5 to
+1.6 times the instructions on the Cortex-M33 and 1.2 to 1.4 on Hazard3,
+whose real image is built with the Zb extensions the count leaves out. A
+received packet is copied once, out of the controller's RAM into the
+class's ring, by `copy_out_data()`; a sent one once, the other way.
+`submit_in()` writes that RAM a byte at a time. The masked section of a
+launched packet is that byte copy and the two-step hand-over of the
+buffer, in the main. At the best rate measured, 15 packets a millisecond
+each way, the IN vector takes some 10 per cent of the core on the
+Cortex-M33 and 11 on Hazard3, the OUT vector 7 and 6.
 
-Of the 226 and 304 instructions of an IN interrupt outside
+Of the 226 and 285 instructions of an IN interrupt outside
 `submit_in()`, 83 and 96 are the class's `in_done()` and the ring's, and
 the rest the driver's `take_events()` and the stack's dispatch, which
 each stop at the last endpoint that reported.
@@ -410,7 +417,9 @@ and clk_usb at 48 MHz off the USB PLL, the board's own USB-C into a Linux
 host, on BOTH architectures: `test_rp2350_usb` reports **29 pass, 0 fail**
 on the Cortex-M33 pair and on the Hazard3 pair, from one source, each on
 three flash-and-run cycles, with the three host-assisted letters run
-beside them. Every verdict reads the same on the two halves.
+beside them; and on the WeAct RP2350A (QFN-60, **stepping A4**) ten runs
+on each half, every host-assisted letter ten runs beside them. Every
+verdict reads the same on the two halves.
 
 - **THE CONTROLLER COMES UP IN ABOUT 130 MICROSECONDS**: 133 to 135 us on
   the Cortex-M33 half and 108 to 110 us on the Hazard3 one, with clk_usb
@@ -463,19 +472,26 @@ beside them. Every verdict reads the same on the two halves.
   device's own pull-up, dropped for half a second: **652 to 681 ms** to
   CONFIGURED, three more bus resets, a new address. The isolation raises
   **no SIE error** either way.
-- **THE PORT AS A BYTE TRANSPORT, AGAINST A LINUX HOST** (measured with
-  the CDC class moving its rings a byte at a time, the device-to-host
-  window opened before the host had opened the port: "Not covered yet").
-  Echo, in chunks of 1 to 300 bytes for six seconds: **2 463 024 bytes
-  byte-exact on the Cortex-M33 half and 2 470 356 on the Hazard3 one**,
-  no overrun, no SIE error, no endpoint error - **410.5 and 411.7 KB/s
-  round trip**. Throughput: **675 KB/s device to host on the Cortex-M33
-  half and 673 KB/s on the Hazard3 one** (2.03 and 2.02 MB in three
-  seconds), and **906 and 905 KB/s host to device** (1.81 MB in two
-  seconds) with no overrun. The other Raspberry Pi controller with the
-  same class measured 559 KB/s out and 907 KB/s in: **the double-buffered
-  bulk OUT is the same, and the single-buffered IN is some twenty per
-  cent faster here.**
+- **THE PORT AS A BYTE TRANSPORT, AGAINST A LINUX HOST**, on the WeAct
+  RP2350A (QFN-60, stepping A4) at the same clocks, through a hub, the
+  all-key ten runs green on each half beside it. Echo, in chunks of 1 to
+  300 bytes for seven seconds: **2.97 to 3.00 MB byte-exact on the
+  Cortex-M33 half and 2.97 to 2.99 MB on the Hazard3 one**, no overrun -
+  **424.8 to 428.8 and 424.7 to 427.5 KB/s round trip**, ten runs each.
+  Throughput, letter v, the device's own count over a window that opens
+  once the host has opened the port: **960 to 962 KB/s device to host on
+  both halves**, 15 packets a millisecond, in every run; host to device
+  **646 to 964 KB/s on the Cortex-M33 half and 652 to 961 on the Hazard3
+  one** over twenty runs each, no overrun, the rate changing from run to
+  run while the vector's cost stays the same ("The cost"), as on the
+  other Raspberry Pi controller. That one, with the same class, measured
+  895 KB/s out: **the single-buffered IN is some seven per cent faster
+  here**, its interrupt shorter at a higher clock.
+- **A CONSOLE'S LINES OF ODD LENGTHS** land at every offset of the receive
+  ring: 32 commands of five to nine bytes with their line ends, each one
+  answered, on the Cortex-M33 half - where a copy out of the controller's
+  RAM that read it at any offset would fault (`copy_out_data()`, "Types
+  and verbs").
 - **THE CLASS REQUESTS ARRIVE THROUGH THE CONTROL DATA STAGE.** A host
   opening the port at 19200 7E2 with DTR and RTS up is read back as
   **19200/7/2/2 dtr=1 rts=1**, the coding-change and line-state counters
@@ -492,9 +508,19 @@ beside them. Every verdict reads the same on the two halves.
   interfaces, 125 bytes, the descriptors glued in order - enumerates to
   CONFIGURED in 0.35 to 0.73 s, Linux's cdc-acm binding both as two
   ttyACM (by-id `-if00` and `-if02`, with no interface association
-  descriptor); 8192 bytes written to each, port A echoing them and port
-  B each plus one, both exact at the host with no overrun and no SIE
+  descriptor); ten seconds of chunks of 1 to 200 bytes written to both,
+  1.97 to 2.11 MB each way on each port, port A echoing them and port B
+  each plus one, every chunk exact at the host with no overrun and no SIE
   error; then the one-port device back. Ten runs on each half.
+- **THE HALTS OVER A RUNNING ECHO** (letter j, host-assisted): the PC halts
+  and clears both endpoints of the bulk pair by control requests with a
+  packet in flight, a queue behind it, the device writing into one halt
+  and reading into another - 320 rounds a run, 5644 control requests,
+  none failed, every byte back in order and every halt standing until its
+  clear. Ten runs on each half.
+- **THE STACK'S PASS OVER ENDPOINT ZERO**, with the shortened walk of
+  `take_events()`, ran in every enumeration above and in letter j's
+  control requests.
 
 ## Not covered yet
 
@@ -524,9 +550,10 @@ Driver gaps, each with its reason:
   PHY; born with the first program that has to drive the lines with the
   controller off.
 - **Isochronous endpoints and a double-buffered IN**: no class here
-  streams, and the buffer control's isochronous offset field
-  (table 1305, bits 28:27) goes with them. A second half on the IN would
-  be the first thing a streaming class asks for.
+  streams, the single-buffered IN carrying 960 KB/s, and the buffer
+  control's isochronous offset field (table 1305, bits 28:27) goes with
+  them. A second half on the IN would be the first thing a streaming
+  class asks for.
 - **VBUS detection and overcurrent from a pad** (12.7.3.10, and 9.4's
   VBUS functions on bank 0): the board wires neither, so detection is
   forced in USB_PWR; `SIE_STATUS.VBUS_OVER_CURR` has no verb.
@@ -545,33 +572,11 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- The stack's pass over endpoint zero. A completion taken with a setup
-  packet is settled, dropped or kept
-  ([../design/usb.md](../design/usb.md), "Where it runs"), with the
-  shortened walk of `take_events()`; played on the simulated controller
-  and run on the STM32H5, the STM32F411CE and the two CH32 controllers,
-  not here; the all-key, letter j and the enumeration of
-  the suite would run it on a board.
-- **The CDC class's runs on this controller, their cost in cycles, and
-  one interrupt a packet.** The echo and the throughput under "Bench
-  findings" were measured with the class moving its rings a byte at a
-  time, and the suite's letter v measures what "The cost" counts (the
-  vector's entries and cycles a packet, the program side's masked section
-  for a packet in one run and for one that wraps). The all-key, every
-  host-assisted letter and letter v with the PC doing nothing else would
-  measure them.
-- **The halts over a running echo.** The driver keeps what a halt of the
-  bulk pair found armed and what is submitted while it stands, and the
-  suite's letter j holds it against the host: the PC halts and clears
-  both endpoints by control requests with a packet in flight, a queue
-  behind it, the device writing into one halt and reading into another,
-  and compares every byte. The letter is green on the STM32H5; here it is
-  compiled and not run.
-- **The throughput from the port's open.** Letter v starts pouring
-  once the host has opened the port (DTR up); the device-to-host rate
-  above is from a window that opened before it, so the host's start may
-  be inside it and the rate a floor. The same run of letter v would
-  measure it.
+- **What moves the host-to-device rate between 646 and 964 KB/s from run
+  to run** while the vector's cost stays the same: the host's pace or the
+  endpoint's NAKs. `stall_nak_status` with the endpoint's NAK report
+  armed, counted over letter v's window beside the host's own write
+  times, would tell them apart.
 - **`take_errors` reporting a real error**: a cable pulled mid-packet,
   which 12.7.3.5 says raises them. Every letter above leaves the SIE
   error word at zero, which is the right answer on a clean bus and no

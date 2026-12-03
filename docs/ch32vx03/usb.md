@@ -465,8 +465,11 @@ on the CH32V203C8T6 at 96 MHz, ten runs, on the class's own guard
 `write_bulk()` that launches a packet lying in one run of the ring, 743 to
 744 for the longer of the two sections of a wrapped one, and 1096 to 1198
 cycles for the whole call from idle, its own copy into the ring included,
-the least of a run. The suite's letter v counts no interrupt here, so the
-vector's cycles are not measured. Counted, the instructions the code
+the least of a run. The vector's cycles are not measured: the suite's
+tally around it read zero interrupts in the runs here, the compiler
+folding its two reads into one, which the meter's volatile sums now
+forbid (`util/bench.hpp`).
+Counted, the instructions the code
 executes, which are neither cycles nor a bound on them
 ([../design/usb.md](../design/usb.md), "What a packet costs, and how it is
 known"):
@@ -720,9 +723,9 @@ Implemented but not bench-verified, each with what would measure it:
   manual; the all-key, letter j and the enumeration run green with it,
   which does not show the case where it would matter.
 - **The vector's cycles and one interrupt a packet**: the suite's letter
-  v measures the masked sections ("The cost") and counts no interrupt; a
-  tally around the vector, as the STM32H5's and the STM32F4's suites
-  carry, would measure them.
+  v measures the masked sections ("The cost"), and its tally around the
+  vector read zero for the reason "The cost" gives; letter v run again,
+  the meter's sums volatile, would measure them.
 - **The eight parts other than the CH32V203C8.** The block is a part
   fact only in its presence (`device::has_usbd`), the whole stratum
   compiles for all nine both ways the hardware prologue can be built

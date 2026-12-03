@@ -356,19 +356,23 @@ the guard too, one short section each ([ring.md](ring.md)).
 
 ### What a packet costs, and how it is known
 
-**Measured on four families.** The masked section of a launched packet
+**Measured on six families.** The masked section of a launched packet
 that lies in one run of the ring: 291 to 412 cycles on the STM32H5 at
 250 MHz (1.65 us at most), 388 to 426 on the STM32F411CE at 96 MHz, 803 to
-806 on the CH32V203 and 761 to 792 on the CH32V303, both at 96 MHz. The
-reference suite's letter v (a suite is a bench program for one driver; a
-letter is one of its tests, run by that key) times the class's own guard
-with the instrument `util/usb/cdc_meter.hpp`, and on the STM32H5 and the
-STM32F4 the vector's body with the cycle counter too; the CH32 suites'
-letter v counts no interrupt. Each page's "The cost" has its figures.
+806 on the CH32V203 and 761 to 792 on the CH32V303, both at 96 MHz, 1032
+on the RP2040 at 125 MHz, and 759 to 763 on the RP2350's Cortex-M33 and
+849 to 853 on its Hazard3, at 150 MHz - the three Raspberry Pi figures
+outside the first run after a flash, whose cold cache takes up to 7629,
+3782 and 2934. The reference suite's letter v (a suite is a bench program
+for one driver; a letter is one of its tests, run by that key) times the
+class's own guard with the instrument `util/usb/cdc_meter.hpp`, and,
+except on the two CH32s, the vector's body with the cycle counter too,
+one interrupt a packet each way; the CH32 suites' letter v has not
+counted the vector with the meter as it now reads (`util/bench.hpp`'s
+IsrMeter). Each page's "The cost" has its figures.
 
-**Counted on the RP2040 and the RP2350**, whose suites' letter v has not
-been run on a board with this class; the other pages keep their counts
-beside the cycles. What a count is:
+**Counted on every family too**, each page's count beside its cycles.
+What a count is:
 
 - The instrument is an instruction-set emulator (Unicorn) that steps a
   small program, built with the release preset's compiler and flags from
@@ -386,11 +390,12 @@ beside the cycles. What a count is:
   flash's wait states or its cache's misses, the second cycle of a load,
   a store or a taken branch, and the peripheral bus; and a core may take
   some instructions in no cycle of their own. The masked section of a
-  launched packet gives the size of the gap where both figures exist: 186
-  instructions and 291 to 412 cycles on the STM32H5, 1.6 to 2.2 times as
-  many; 191 and 388 to 426 on the STM32F411CE, 2.0 to 2.2; 598 and 803 to
-  806 on the CH32V203, and 587 and 761 to 792 on the CH32V303, 1.3 to
-  1.35.
+  launched packet gives the size of the gap: 186 instructions and 291 to
+  412 cycles on the STM32H5, 1.6 to 2.2 times as many; 191 and 388 to 426
+  on the STM32F411CE, 2.0 to 2.2; 598 and 803 to 806 on the CH32V203, and
+  587 and 761 to 792 on the CH32V303, 1.3 to 1.35; 595 and 1032 on the
+  RP2040, 1.7; 488 and 759 to 763 on the RP2350's Cortex-M33, 1.6, and
+  637 and 849 to 853 on its Hazard3, 1.3.
 - The RISC-V counts are of a build without the instructions the emulator
   has not: the vendor's compressed ones on the CH32s, which change no
   count on this path (nor does the soft-float ABI the CH32V303's was

@@ -167,30 +167,35 @@ or lost. Read in the chapter and not run on a board: letter j, below.
 
 ## The cost
 
-What one 64-byte packet costs the core, counted and not measured: the
-instructions the code executes, which are neither cycles nor a bound on
-them. How they were counted, and the one family where count and cycles
-can be compared, are in [../design/usb.md](../design/usb.md), "What a
-packet costs, and how it is known"; no cycle figure of this class has
-been taken on this controller ("Not covered yet").
+What one 64-byte packet costs the core: the instructions the code
+executes, counted, and the cycles the reference suite's letter v measures
+with clk_sys at 125 MHz and the code in flash behind the XIP cache, ten
+runs (the meter's two reads of the cycle counter, some tens of cycles,
+inside each figure). How the instructions were counted, and why they are
+neither cycles nor a bound on them, is in
+[../design/usb.md](../design/usb.md), "What a packet costs, and how it is
+known".
 
-| per 64-byte packet | instructions |
-|---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 827 |
-| of those, `submit_in()`'s copy and hand-over | 505 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 716 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 595 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 548 |
-| with interrupts masked, in a write that finds a packet in flight | 5 |
-| with interrupts masked, in a `consume()` that arms two receptions at once, after a full ring | 272 |
+| per 64-byte packet | instructions | cycles |
+|---|---|---|
+| the vector's body, a bulk IN completion that sends the next packet | 834 | 1433 to 1501 |
+| of those, `submit_in()`'s copy and hand-over | 505 | not measured apart |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 727 | 1023 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 595 | 1032; 1219 at most in one run, 7629 in the first after a flash |
+| the longer of the two masked sections when the packet wraps around the ring's end | 548 | 956, 1700 in the first run after a flash |
+| with interrupts masked, in a write that finds a packet in flight | 5 | not measured |
+| with interrupts masked, in a `consume()` that arms two receptions at once, after a full ring | 272 | not measured |
 
-One interrupt a packet each way by the driver's reading, which letter v
-would count. A received packet is copied once, out of the controller's
-RAM into the class's ring; a sent one once, the other way. `submit_in()`
-writes that RAM a byte at a time. The masked section of a launched packet
-is that byte copy and the two-step hand-over of the buffer, in the main.
+One interrupt a packet each way, counted by letter v (42 006 interrupts
+for 42 006 packets out, and as many in as came). The cycles are 1.4 to 1.8
+times the instructions here. A received packet is copied once, out of the
+controller's RAM into the class's ring; a sent one once, the other way.
+`submit_in()` writes that RAM a byte at a time. The masked section of a
+launched packet is that byte copy and the two-step hand-over of the
+buffer, in the main. At the best rate measured, 15 packets a millisecond
+in, the OUT vector takes some 12 per cent of the core.
 
-Of the 322 instructions of an IN interrupt outside `submit_in()`, 107
+Of the 329 instructions of an IN interrupt outside `submit_in()`, 107
 are the class's `in_done()` and the ring's, and the rest the driver's
 `take_events()` and the stack's dispatch, which each stop at the last
 endpoint that reported.
@@ -235,9 +240,9 @@ own.
 ## Bench findings
 
 The reference suite is `test_rp2040_usb`, green on the WeAct board:
-the enumeration and the reconnect in the all-key, the four host
-letters against a Linux host (cdc-acm bound to the port, pyserial as
-the host end) through a hub.
+the enumeration and the reconnect in the all-key (ten runs), and the
+host-assisted letters ten runs each against a Linux host (cdc-acm bound
+to the port, pyserial as the host end) through a hub.
 
 - THE CONTROLLER: init in 125 us with clk_usb counted at 48 MHz, VBUS
   seen, the pull-up down; raised, the host enumerates the device to
@@ -250,20 +255,22 @@ the host end) through a hub.
 - A RECONNECT: the pull-up dropped for half a second detaches the
   device; raised, the host resets the bus three more times and
   enumerates afresh in 710 ms, the port configured again.
-- ECHO: every byte of 2.5 MB sent by the host in chunks of 1 to 300 bytes
-  over ten seconds (measured with the CDC class moving its rings a byte
-  at a time, "Not covered yet") came back byte-exact, no overrun, no SIE
-  error; 300 KB as a stream echoed in 540 ms.
+- ECHO: every byte of 2.88 to 2.90 MB sent by the host in chunks of 1 to
+  300 bytes over seven seconds came back byte-exact, no overrun, no SIE
+  error: 411 to 414 KB/s round trip, ten runs.
 - THE LINE CODING AND DTR: a port opened at 19200 7E2 reads back
   19200/7/2/2 through the control data stage, DTR and RTS raised
   through SET_CONTROL_LINE_STATE.
-- THROUGHPUT (measured with the class moving its rings a byte at a time,
-  the device-to-host window opened before the host had opened the port):
-  the device pours 559 KB/s into the port (479 counted by
-  the host over its window) with the single-buffered bulk IN; the
-  host pours 907 KB/s into the device (648 counted by its own writes)
-  with the double-buffered bulk OUT and no overrun - 85 KB/s before
-  the second half, the frame per NAK behind the hub.
+- THROUGHPUT, letter v, the device's own count over its window, which
+  opens once the host has opened the port: the device pours **895 to
+  896 KB/s** into the port with the single-buffered bulk IN, 14 packets a
+  millisecond, in every run. The host pours **683 to 955 KB/s** into the
+  device with the double-buffered bulk OUT, no overrun, the rate changing
+  from run to run while the vector's cost stays at 1023 cycles a packet
+  in every one ("The cost"): what moves the rate is outside the core's
+  share, the host's pace or the endpoint's NAKs, which the letter does
+  not count. A first series on the same image measured 946 to 958 KB/s
+  in all ten runs. The bus carries at most 1216 KB/s.
 - THE CONSOLE over the port (the USB console app): HELP, UPTIME, LED,
   ERR and USB answered on /dev/ttyACM with no driver installed, the
   banner held until the host raises DTR - on the WeAct board and on
@@ -275,9 +282,19 @@ the host end) through a hub.
   interfaces, 125 bytes, the descriptors glued in order - enumerates to
   CONFIGURED in 0.35 to 0.73 s, Linux's cdc-acm binding both as two
   ttyACM (by-id `-if00` and `-if02`, with no interface association
-  descriptor); 8192 bytes written to each, port A echoing them and port
-  B each plus one, both exact at the host with no overrun and no SIE
-  error; then the one-port device back. Ten runs.
+  descriptor); ten seconds of chunks of 1 to 200 bytes written to both,
+  2.06 MB each way on each port, port A echoing them and port B each plus
+  one, every chunk exact at the host with no overrun and no SIE error;
+  then the one-port device back. Ten runs.
+- THE HALTS OVER A RUNNING ECHO (letter j, host-assisted): the PC halts
+  and clears both endpoints of the bulk pair by control requests with a
+  packet in flight, a queue behind it, the device writing into one halt
+  and reading into another - 318 or 319 rounds a run, 5605 to 5622
+  control requests, none failed, every byte back in order and every halt
+  standing until its clear. Ten runs.
+- THE STACK'S PASS OVER ENDPOINT ZERO, with the shortened walk of
+  `take_events()`, ran in every enumeration above and in letter j's
+  control requests.
 
 ## Not covered yet
 
@@ -294,7 +311,7 @@ Driver gaps, each with its reason:
 - Host mode (4.1.2.9): brio has no host side, by decision
   (docs/design/usb.md).
 - Isochronous endpoints and a double-buffered IN: no class streams,
-  and the bulk IN at 559 KB/s single buffered is not the bottleneck
+  and the bulk IN at 895 KB/s single buffered is not the bottleneck
   of any program here; a second half on the IN would be the first
   thing a streaming class asks.
 - VBUS detection from a pin (2.19's VBUS function on a GPIO) and the
@@ -307,32 +324,10 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- The stack's pass over endpoint zero. A completion taken with a setup
-  packet is settled, dropped or kept
-  ([../design/usb.md](../design/usb.md), "Where it runs"), with the
-  shortened walk of `take_events()`; played on the simulated controller
-  and run on the STM32H5, the STM32F411CE and the two CH32 controllers,
-  not here; the all-key, letter j and the enumeration of
-  the suite would run it on a board.
-- The CDC class's runs on this controller, their cost in cycles, and one
-  interrupt a packet. The echo and the throughput under "Bench findings"
-  were measured with the class moving its rings a byte at a time, and the
-  suite's letter v measures what "The cost" counts (the vector's entries
-  and cycles a packet, the program side's masked section for a packet in
-  one run and for one that wraps). The all-key, every host-assisted
-  letter and letter v with the PC doing nothing else would measure them.
-- The halts over a running echo. The driver keeps what a halt of the bulk
-  pair found armed and what is submitted while it stands, and the suite's
-  letter j holds it against the host: the PC halts and clears both
-  endpoints by control requests with a packet in flight, a queue behind
-  it, the device writing into one halt and reading into another, and
-  compares every byte. The letter is green on the STM32H5; here it is
-  compiled and not run.
-- The throughput from the port's open. Letter v starts pouring once
-  the host has opened the port (DTR up); the device-to-host rate above
-  is from a window that opened before it, so the host's start may be
-  inside it and the rate a floor. The same run of letter v would measure
-  it.
+- What moves the host-to-device rate between 683 and 958 KB/s from run
+  to run while the vector's cost stays the same: the host's pace or the
+  endpoint's NAKs. A count of the NAKs the endpoint gave over letter v's
+  window, beside the host's own write times, would tell them apart.
 - `Usb::take_errors` reporting a real error: a cable pulled mid-packet,
   which the chapter says raises them.
 - The reference suite on a Pico: the console app enumerates and
