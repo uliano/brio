@@ -539,7 +539,10 @@ strings (the figures below).
   - and reads the eighteen device bytes, the 67 configuration bytes and
   the three strings back; the CDC class's three endpoints take three
   registers, the bulk OUT double-buffered with its two credits armed. That
-  is behind a 34d1:0609 hub. Behind a VIA 2109:2822 the same board took
+  is behind a 34d1:0609 hub chip. Hub names on this page are chips as the
+  host enumerates them, not boxes: both of these hang from one upstream VIA
+  2109:2822 chip, and a change of port can change the chip. Behind a second
+  VIA 2109:2822, downstream of the first, the same board took
   0.61 to 0.64 s and the STM32H562VGT6 0.63 to 0.65 s, fifteen
   enumerations each, every one with a third bus reset and a fourteenth
   setup, the two boards' cables exchanged with respect to the first
