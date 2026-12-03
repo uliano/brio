@@ -380,6 +380,9 @@ struct SimStUsart {
     static constexpr uint32_t fixed_kernel_hz(KernelClock c) {
         return c == KernelClock::hsi ? 16'000'000u : 32768u;
     }
+    /// Every source but the bus clock stops when a test says so.
+    static inline bool sources_off = false;
+    static bool kernel_clock_running(KernelClock c) { return c == KernelClock::pclk || !sources_off; }
     static constexpr bool survives_stop(KernelClock c) {
         return c == KernelClock::hsi || c == KernelClock::lse;
     }

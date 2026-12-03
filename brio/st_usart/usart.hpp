@@ -826,6 +826,12 @@ concept StUsartChip =
         { C::core_divisor(clock) } -> std::same_as<uint32_t>;
         { C::fixed_kernel_hz(clock) } -> std::same_as<uint32_t>;
         { C::survives_stop(clock) } -> std::same_as<bool>;
+        /// Whether the source behind a kernel-clock code runs now: init()
+        /// asks it of every code but the bus clock and refuses the port
+        /// when it does not, since a port with no clock sends nothing and
+        /// reports nothing. A family whose sources cannot be found stopped,
+        /// or where that was not measured, answers true.
+        { C::kernel_clock_running(clock) } -> std::same_as<bool>;
         /// The pads: is a pin set legal (two real, different pads), is a
         /// single-wire one (the TX pad alone), is one pad real; the
         /// alternate-function code a pad's selection carries; and the
@@ -2367,8 +2373,11 @@ public:
     /// enabled globally; `clock` is the app's brio::Clock tag, and the
     /// divisor comes from the kernel clock the options name - never from
     /// a second statement of the rate, and never from PCLK by assumption.
-    /// False when the rate cannot be produced at that clock, or when the
-    /// resource refuses the kernel clock or the frame: the caller then
+    /// False when the rate cannot be produced at that clock, when the
+    /// source of a kernel clock other than the bus clock is not running
+    /// (the family's kernel_clock_running(); nothing has been touched
+    /// then), or when the resource refuses the kernel clock or the frame:
+    /// the caller then
     /// knows the transport is not up, rather than printing into a ring
     /// nothing will drain. Waits for nothing beyond the port clocks'
     /// enable readback; keeps nothing of the caller's (`format` is read
@@ -2391,6 +2400,12 @@ public:
                                   : divisor_for(baud_clock_for<Clock>(sys_hz), baud);
         if (!reg) {
             return false;
+        }
+
+        if constexpr (opts.kernel_clock != Chip::KernelClock::pclk) {
+            if (!Chip::kernel_clock_running(opts.kernel_clock)) {
+                return false;
+            }
         }
 
         Chip::Interrupts::disable(S::irq());

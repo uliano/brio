@@ -75,7 +75,9 @@
  *    it. The CSI (4 MHz) and the LSE are fixed rates, and their oscillators
  *    are the program's to keep running: the clock task switches the CSI
  *    off unless something in its type uses it, and never starts the LSE
- *    (Rcc::lse_enable() does). PLL2's and PLL3's Q outputs run where the
+ *    (Rcc::lse_enable() does). init() answers false, and touches nothing,
+ *    when the source it is asked for is not running (the HSI, the CSI, the
+ *    LSE or a PLL): the port would be mute. PLL2's and PLL3's Q outputs run where the
  *    program's Clock type asks for them (PllOutputs, stm32h5/clock.hpp), so
  *    their rate is the type's too: the IP asks it at init() and in the
  *    clock-tag verbs, and refuses at compile time a Q output the type does
@@ -416,6 +418,21 @@ struct Stm32h5Usart {
     }
     static constexpr bool survives_stop(UsartClock c) {
         return c == UsartClock::hsi || c == UsartClock::csi || c == UsartClock::lse;
+    }
+    /// The oscillator's own ready flag, or the PLL's. A port whose source is
+    /// off sends nothing: a USART's request for a kernel clock does not start
+    /// the HSI, the CSI or the LSE in Run mode (measured on both bench chips,
+    /// docs/stm32h5/usart.md), so init() refuses it.
+    static bool kernel_clock_running(UsartClock c) {
+        switch (c) {
+            case UsartClock::pclk: return true;
+            case UsartClock::pll2_q: return Rcc::pll_ready(2);
+            case UsartClock::pll3_q: return Rcc::pll_ready(3);
+            case UsartClock::hsi: return Rcc::hsi_ready();
+            case UsartClock::csi: return Rcc::csi_ready();
+            case UsartClock::lse: return Rcc::lse_ready();
+        }
+        return false;
     }
     template <typename Clock>
     static constexpr uint32_t kernel_clock_hz(UsartClock c) {

@@ -437,6 +437,11 @@ struct Stm32g0Usart {
     static constexpr uint32_t fixed_kernel_hz(UsartClock c) {
         return c == UsartClock::hsi16 ? 16'000'000u : 32768u;
     }
+    /// Not asked of the silicon on this family: whether a port's request for
+    /// a kernel clock starts the HSI16 or the LSE was not measured, and a
+    /// port on an oscillator that is off may be mute (docs/stm32h5/usart.md
+    /// has the STM32H5's, where it is).
+    static constexpr bool kernel_clock_running(UsartClock) { return true; }
     static constexpr bool survives_stop(UsartClock c) {
         return c == UsartClock::hsi16 || c == UsartClock::lse;
     }

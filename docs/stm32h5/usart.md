@@ -68,10 +68,7 @@ speaks at an eighth of the rate asked; the pads' alternate-function
 numbers; the vector bound to `isr()`. `print()` waits while the
 transmit ring is full, so a program that prints into a port whose
 `init()` failed hangs once the 256-byte transmit ring has filled - the
-example checks. A port moved off the default kernel clock adds one
-condition: its source must run, which for the CSI and the LSE is the
-program's business and for a PLL output is the `Clock` type's, which must
-ask for it (both below).
+example checks. A port moved off the default kernel clock adds one condition: its source must run when `init()` is called, or `init()` answers false and touches nothing. For the CSI and the LSE that is the program's business, and for a PLL output the `Clock` type's, which must ask for it (both below).
 
 ## Documents of record
 
@@ -294,6 +291,13 @@ program over the excerpt above, on the STM32H562RGT6:
   prints as the crossover; the traits' `copy_crossover` is 8, the first
   length at which `memcpy` leads by a clear margin (28 cycles) - a
   judgment, not the rule's output.
+- **A port whose oscillator is off is mute, and does not start it**: with
+  no test of the source in `init()`, USART3 on the HSI, the CSI or the LSE,
+  the oscillator turned off first, sent nothing of eight bytes, and the
+  oscillator's ready flag was still clear afterwards; turned on, the eight
+  came back exact (three runs on each board). An I2C starts the CSI by
+  itself ([i2c.md](i2c.md)); a USART does not. `init()` reads the
+  source's ready flag and answers false (letter k of `test_stm32h5_pll`).
 
 ## Not covered yet
 
@@ -313,9 +317,4 @@ Implemented but not bench-verified:
   (or a loop between two instances) would measure them, as the STM32G0's
   serial suite does there.
 - **The HSI, CSI and LSE kernel clocks**: the HSI's divisor under every
-  `hsi` rate is proven in the family fixture, not on a wire; the CSI
-  with CSION clear is not established for a USART - whether its request for
-  a kernel clock starts the CSI in Run mode is not stated in RM0481 11.4.3;
-  an I2C's does on both bench chips (`test_stm32h5_pll` letter g), which no
-  program should lean on - and a suite letter driving a port on the CSI
-  under PLL1, its wire timed, would settle it.
+  `hsi` rate is proven in the family fixture, not on a wire; the bytes of a port on each come back on its own pad (USART3, letter k of `test_stm32h5_pll`), and the rate on the wire was not timed; a letter timing the wire would settle it.

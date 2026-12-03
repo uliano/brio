@@ -392,6 +392,20 @@ TEST_CASE("the LPUART: its own divisor, the idle tail, a clock that does not fol
     CHECK(SimStUsartBench::protected_writes[3] == 0u);
 }
 
+TEST_CASE("a port whose kernel source is off is refused, and nothing is touched") {
+    fresh();
+    Sim::sources_off = true;
+    CHECK_FALSE(LowPower::init(clk, 9600));
+    CHECK(regs(3).CR1.last == 0u);
+    CHECK(regs(3).BRR.last == 0u);
+    CHECK(SimStUsartBench::kernel_clock[3] != static_cast<uint8_t>(SimStUsartClockCode::lse));
+    // The bus clock asks nobody.
+    CHECK(Port::init(clk, 115200));
+    Sim::sources_off = false;
+    CHECK(LowPower::init(clk, 9600));
+    CHECK(regs(3).BRR.last == 874u);
+}
+
 TEST_CASE("the half-duplex wire, the wake from Stop and the release") {
     fresh();
     constexpr Options hd{.half_duplex = true, .tx_speed = SimStUsartSpeed::very_high,

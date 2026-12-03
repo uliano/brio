@@ -66,6 +66,9 @@
 //   i  the first milliseconds of a PLL's output: the counter's own start
 //      told from the output's, and the output counted from its ready flag at
 //      every LSE edge, on a running crystal and on one just started
+//   k  USART3 on the HSI, the CSI and the LSE, each turned off and then on:
+//      init() refuses the port and starts nothing while the oscillator is
+//      off, and with it running eight bytes come back exact
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -377,7 +380,18 @@ using LoopQ3 = Uart<3, loop_pins, 2048, 2048, NoDmaEngine, NoDmaEngine, loop_q3>
 /// The same port on PC10 for letter g, whose I2C has PB10.
 constexpr UartPins stop_pins{.tx = {'C', 10, PinFunction::af7}, .rx = {'C', 10, PinFunction::af7}};
 using LoopStop = Uart<3, stop_pins, 2048, 2048, NoDmaEngine, NoDmaEngine, loop_q2>;
-/// Which task USART3's vector serves: 0 none, 2 LoopQ2, 3 LoopQ3, 4 LoopStop.
+/// The same port on the oscillators the program keeps running (letter k).
+constexpr UartOptions osc_opts(UsartClock k) {
+    return {.kernel_clock = k, .half_duplex = true, .tx_speed = PinSpeed::medium, .single_wire_push_pull = true};
+}
+constexpr UartOptions loop_hsi = osc_opts(UsartClock::hsi);
+constexpr UartOptions loop_csi = osc_opts(UsartClock::csi);
+constexpr UartOptions loop_lse = osc_opts(UsartClock::lse);
+using LoopHsi = Uart<3, loop_pins, 64, 64, NoDmaEngine, NoDmaEngine, loop_hsi>;
+using LoopCsi = Uart<3, loop_pins, 64, 64, NoDmaEngine, NoDmaEngine, loop_csi>;
+using LoopLse = Uart<3, loop_pins, 64, 64, NoDmaEngine, NoDmaEngine, loop_lse>;
+/// Which task USART3's vector serves: 0 none, 2 LoopQ2, 3 LoopQ3, 4 LoopStop,
+/// 5 LoopHsi, 6 LoopCsi, 7 LoopLse.
 volatile uint8_t loop_mode = 0;
 
 constexpr uint32_t loop_baud = 1'000'000u;
@@ -475,6 +489,69 @@ void tc_usart() {
     bench.verdict("USART3 on PLL2's Q (60 MHz): every byte back, 1024 of them at 10 us within the instrument's reach",
                   loop_line<LoopQ2>("PLL2 Q", 2));
     bench.verdict("USART3 on PLL3's Q (40 MHz): the same", loop_line<LoopQ3>("PLL3 Q", 3));
+}
+
+// =============================================================================
+// k - USART3 on the HSI, the CSI and the LSE, each off and on
+// =============================================================================
+/// Eight bytes out of the port and back on its own pad: -1 when init() refused,
+/// else how many landed within `us`.
+template <typename L>
+int32_t osc_try(uint8_t mode, uint32_t baud, uint32_t us) {
+    loop_mode = mode;
+    int32_t landed = -1;
+    if (L::init(clock, baud)) {
+        const uint8_t out[8] = {0x55, 1, 2, 3, 0xAA, 5, 6, 7};
+        (void)L::write_bulk(std::span<const uint8_t>(out, sizeof out));
+        (void)brio::wait_until<Ruler>([] { return L::rx_pending() >= sizeof out; }, us);
+        landed = static_cast<int32_t>(L::rx_pending());
+        uint8_t b = 0;
+        for (uint8_t i = 0; i < sizeof out && L::read_byte(b); ++i) {
+            if (b != out[i]) {
+                landed = -2;
+            }
+        }
+    }
+    L::release();
+    loop_mode = 0;
+    return landed;
+}
+
+void tk_oscillators() {
+    console_drain();
+    Rcc::hsi_enable(false);
+    (void)brio::wait_until<Ruler>([] { return !Rcc::hsi_ready(); }, 10'000u);
+    const bool hsi_off = !Rcc::hsi_ready();
+    const int32_t h0 = osc_try<LoopHsi>(5, 115'200u, 20'000u);
+    const bool hsi_woke = Rcc::hsi_ready();
+    Rcc::hsi_enable(true);
+    (void)brio::wait_until<Ruler>([] { return Rcc::hsi_ready(); }, 10'000u);
+    const int32_t h1 = osc_try<LoopHsi>(5, 115'200u, 20'000u);
+    Rcc::csi_enable(false);
+    (void)brio::wait_until<Ruler>([] { return !Rcc::csi_ready(); }, 10'000u);
+    const bool csi_off = !Rcc::csi_ready();
+    const int32_t c0 = osc_try<LoopCsi>(6, 115'200u, 20'000u);
+    const bool csi_woke = Rcc::csi_ready();
+    Rcc::csi_enable(true);
+    const bool csi_on = Rcc::csi_wait_ready();
+    const int32_t c1 = osc_try<LoopCsi>(6, 115'200u, 20'000u);
+    Rcc::csi_enable(false);
+    Rcc::lse_disable();
+    (void)brio::wait_until<Ruler>([] { return !Rcc::lse_ready(); }, 100'000u);
+    const bool lse_off = !Rcc::lse_ready();
+    const int32_t l0 = osc_try<LoopLse>(7, 1200u, 300'000u);
+    const bool lse_woke = Rcc::lse_ready();
+    (void)Rcc::lse_enable(LseDrive::medium_high);
+    (void)brio::wait_until<Ruler>([] { return Rcc::lse_ready(); }, 5'000'000u);
+    const int32_t l1 = osc_try<LoopLse>(7, 1200u, 300'000u);
+    print(serial, "  bytes back of 8 (-1: init() refused, -2: wrong): HSI off ", h0, " (ready then ", hsi_woke, "), on ", h1,
+          "; CSI off ", c0, " (ready then ", csi_woke, "), on ", c1, "; LSE off ", l0, " (ready then ", lse_woke, "), on ",
+          l1, crlf);
+    bench.verdict("each oscillator was off when the port was asked for", hsi_off && csi_off && lse_off);
+    bench.verdict("init() refuses a port whose oscillator is off, and starts none", h0 == -1 && c0 == -1 && l0 == -1 &&
+                                                                                     !hsi_woke && !csi_woke && !lse_woke);
+    bench.verdict("with the oscillator running the eight bytes come back on each, exact",
+                  csi_on && h1 == 8 && c1 == 8 && l1 == 8);
 }
 
 // =============================================================================
@@ -1402,6 +1479,12 @@ extern "C" void USART3_IRQHandler() {
         (void)LoopQ3::isr();
     } else if (loop_mode == 4u) {
         (void)LoopStop::isr();
+    } else if (loop_mode == 5u) {
+        (void)LoopHsi::isr();
+    } else if (loop_mode == 6u) {
+        (void)LoopCsi::isr();
+    } else if (loop_mode == 7u) {
+        (void)LoopLse::isr();
     }
 }
 extern "C" void I2C2_EV_IRQHandler() {
@@ -1437,6 +1520,7 @@ int main() {
     bench.letter('g', "a Stop and resume_clock(): every PLL back", tg_stop);
     bench.letter('h', "the cost: init() with and without the PLLs, the lock times", th_cost);
     bench.letter('i', "the first milliseconds of a PLL's output", ti_first);
+    bench.letter('k', "USART3 on the HSI, the CSI and the LSE, each off and on", tk_oscillators);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1+PLL2+PLL3" : "FAILED", " tick=",
