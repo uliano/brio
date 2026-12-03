@@ -351,18 +351,19 @@ the guard too, one short section each ([ring.md](ring.md)).
 
 ### What a packet costs, and how it is known
 
-**Measured on the STM32H5 alone** (a packet that lies in one run of the
-ring: 291 to 412 cycles masked, 1.65 us at most at 250 MHz): [its
-page](../stm32h5/usb.md), "The cost", has the interrupts' cycles too. The
+**Measured on four families.** The masked section of a launched packet
+that lies in one run of the ring: 291 to 412 cycles on the STM32H5 at
+250 MHz (1.65 us at most), 388 to 426 on the STM32F411CE at 96 MHz, 803 to
+806 on the CH32V203 and 761 to 792 on the CH32V303, both at 96 MHz. The
 reference suite's letter v (a suite is a bench program for one driver; a
 letter is one of its tests, run by that key) times the class's own guard
-with the instrument `util/usb/cdc_meter.hpp` and the vector's body with
-the cycle counter.
+with the instrument `util/usb/cdc_meter.hpp`, and on the STM32H5 and the
+STM32F4 the vector's body with the cycle counter too; the CH32 suites'
+letter v counts no interrupt. Each page's "The cost" has its figures.
 
-**Counted on the other families.** The pages of the STM32F4, the RP2040,
-the RP2350 and the two CH32 controllers have a table of instructions, and
-letter v of their suites, which would measure the cycles, has not been run
-on a board with this class. What a count is:
+**Counted on the RP2040 and the RP2350**, whose suites' letter v has not
+been run on a board with this class; the other pages keep their counts
+beside the cycles. What a count is:
 
 - The instrument is an instruction-set emulator (Unicorn) that steps a
   small program, built with the release preset's compiler and flags from
@@ -375,10 +376,12 @@ on a board with this class. What a count is:
 - It is neither the cycles nor a bound on them. The cycles add the
   flash's wait states or its cache's misses, the second cycle of a load,
   a store or a taken branch, and the peripheral bus; and a core may take
-  some instructions in no cycle of their own. The one family with both
-  figures gives the size of the gap: on the STM32H5 the masked section of
-  a launched packet is 186 instructions counted and 291 to 412
-  cycles measured, 1.6 to 2.2 times as many.
+  some instructions in no cycle of their own. The masked section of a
+  launched packet gives the size of the gap where both figures exist: 186
+  instructions and 291 to 412 cycles on the STM32H5, 1.6 to 2.2 times as
+  many; 191 and 388 to 426 on the STM32F411CE, 2.0 to 2.2; 598 and 803 to
+  806 on the CH32V203, and 587 and 761 to 792 on the CH32V303, 1.3 to
+  1.35.
 - The RISC-V counts are of a build without the instructions the emulator
   has not: the vendor's compressed ones on the CH32s, which change no
   count on this path (nor does the soft-float ABI the CH32V303's was

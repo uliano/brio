@@ -808,11 +808,16 @@ private:
      * where a healthy one takes ninety thousand, and the counter climbs
      * for as long as the host keeps sending.
      *
-     * So the size encoding is written back for every endpoint that is
-     * still armed. An endpoint the class holds at NAK is left alone
-     * (submit_out writes the field when it arms it), and so is one with
-     * a reception STANDING, whose length is that same halfword and is
-     * the stack's to read.
+     * So the size encoding is written back for every receiver that is
+     * armed or held at NAK, the one with a reception STANDING left alone:
+     * its length is that same halfword and is the stack's to read. NAK
+     * too, because the next packet can come before this repair: it is
+     * then acknowledged into the zero blocks, completes, and the class
+     * may hold the endpoint at NAK with the size still zero - and on
+     * this block every OUT the host retries at that NAK raises the
+     * overflow again (measured: some fifteen a millisecond, an interrupt
+     * each, the endpoint NAK throughout, until the class armed it). An
+     * endpoint stalled or disabled is left as it is.
      */
     static void restore_rx_buffers() {
         for (uint8_t n = 0; n < 8u; ++n) {
@@ -820,7 +825,8 @@ private:
                 continue;
             }
             const uint16_t epr = regs().EPR[n].R;
-            if (((epr & ep_stat_rx) >> 12) != ep_stat_valid || (epr & ep_ctr_rx) != 0u) {
+            const uint16_t stat = static_cast<uint16_t>((epr & ep_stat_rx) >> 12);
+            if ((stat != ep_stat_valid && stat != ep_stat_nak) || (epr & ep_ctr_rx) != 0u) {
                 continue;
             }
             pma(entry(n) + 6u) = usbd_count_rx_for(rx_size_[n]);

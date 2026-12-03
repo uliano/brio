@@ -514,12 +514,17 @@ lives, and `usbfs_min_hclk_hz` the bus floor.
 
 ## The cost
 
-What one 64-byte packet costs the core, counted and not measured: the
-instructions the code executes, which are neither cycles nor a bound on
-them. How they were counted, and the one family where count and cycles
-can be compared, are in [../design/usb.md](../design/usb.md), "What a
-packet costs, and how it is known"; no cycle figure of this class has
-been taken on this controller ("Not covered yet").
+What one 64-byte packet costs the core. Measured by letter v of the suite
+on the CH32V303CBT6 at 96 MHz, ten runs, on the class's own guard
+(`util/usb/cdc_meter.hpp`): interrupts masked for 761 to 792 cycles in a
+`write_bulk()` that launches a packet lying in one run of the ring, 716 to
+736 for the longer of the two sections of a wrapped one, and 1012 to 1127
+cycles for the whole call from idle, its own copy into the ring included,
+the least of a run. The suite's letter v counts no interrupt here, so the
+vector's cycles are not measured. Counted, the instructions the code
+executes, which are neither cycles nor a bound on them
+([../design/usb.md](../design/usb.md), "What a packet costs, and how it is
+known"):
 
 | per 64-byte packet | instructions |
 |---|---|
@@ -531,8 +536,8 @@ been taken on this controller ("Not covered yet").
 | with interrupts masked, in a write that finds a packet in flight | 5 |
 | with interrupts masked, in a `consume()` that arms the reception, after a full ring | 72 |
 
-One interrupt a packet each way by the driver's reading, which letter v
-would count. A received packet is copied once, out of the pool the
+One interrupt a packet each way by the driver's reading, which the suite
+does not count. A received packet is copied once, out of the pool the
 block's DMA wrote into the class's ring; a sent one once, into the pool,
 a byte at a time. The masked section of a launched packet is that byte
 copy and the endpoint's answer, in the main.
@@ -703,15 +708,21 @@ echoing 3.4 MB in nine seconds, byte-exact at the host.
 **The frame counter**: 99 and 100 frames in 100 ms with INT_EN's bit 7
 set, and none in the ten milliseconds after it was cleared.
 
-**As a byte transport** (measured with the CDC class moving its rings a
-byte at a time, "Not covered yet"): 3 039 909 to 3 055 489 bytes echoed
-byte-exact in nine seconds of chunks of 1 to 300 bytes (338 to 340 kB/s
-round trip) with no ring overrun; 768 kB/s out of the device, every byte
-of its counting stream in order at the host, and 564 to 609 kB/s into it
-with no jump; the line coding read back as 19200 7E2 with DTR and RTS
-raised; seven bytes filed under endpoint zero for the one SET_LINE_CODING
-an open made, and the bytes filed under the bulk OUT equal to what the
-class took.
+**As a byte transport** (the CH32V303CBT6, ten runs of each letter):
+some 3.7 MB echoed byte-exact in nine seconds of chunks of 1 to 300 bytes
+(407 to 414 KB/s round trip) with no ring overrun; 902 to 960 KB/s out of
+the device from the port's open, every byte of its counting stream in
+order at the host, and 895 to 898 KB/s into it with no jump and no FIFO
+overflow; the line coding read back as 19200 7E2 with DTR and RTS raised;
+seven bytes filed under endpoint zero for the one SET_LINE_CODING an open
+made, and the bytes filed under the bulk OUT equal to what the class took.
+
+**The halts over a running echo** (letter `j`, the CH32V303CBT6, twenty
+runs): the host halts and clears both bulk endpoints by control requests
+with a packet in flight, a queue behind it, the device writing into one
+halt and reading into another, 328 rounds and 5 785 requests a run:
+every byte came back, every halt stood, no request stalled and none
+failed.
 
 **The toggle**: with the bulk OUT told DATA1 where DATA0 was due, one
 packet dropped by its PID, one jump of 64 bytes in the stream, and
@@ -778,27 +789,10 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- The stack's pass over endpoint zero. A completion taken with a setup
-  packet is settled, dropped or kept
-  ([../design/usb.md](../design/usb.md), "Where it runs"), and the pass
-  ends at endpoint zero; played on the simulated controller, the STM32H5
-  alone run; the all-key, letter j and the enumeration of the suite
-  would run it on a board.
-- **The CDC class's runs on this controller, their cost in cycles, and
-  one interrupt a packet.** The echo and the throughput under "Bench
-  findings" were measured with the class moving its rings a byte at a
-  time, and the suite's letter v measures what "The cost" counts (the
-  vector's entries and cycles a packet, the program side's masked section
-  for a packet in one run and for one that wraps). The all-key, every
-  host-assisted letter and letter v with the PC doing nothing else would
-  measure them.
-- **The halts over a running echo.** The driver keeps what a halt of the
-  bulk pair found armed and what is submitted while it stands, and the
-  suite's letter j holds it against the host: the PC halts and clears
-  both endpoints by control requests with a packet in flight, a queue
-  behind it, the device writing into one halt and reading into another,
-  and compares every byte. The letter is green on the STM32H5; here it is
-  compiled and not run.
+- **The vector's cycles and one interrupt a packet**: the suite's letter
+  v measures the masked sections ("The cost") and counts no interrupt; a
+  tally around the vector, as the STM32H5's and the STM32F4's suites
+  carry, would measure them.
 - **The CH32V203's five parts with this block**: they build (`brio
   check ch32vx03`), and the CH32V203 board brio is tested on carries its
   one USB connector on the device controller's pads, PA11/PA12. What

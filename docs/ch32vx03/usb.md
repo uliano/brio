@@ -459,12 +459,17 @@ Classes...>` is the control-endpoint machine and `UsbCdcAcm<Usbd<>, P,
 
 ## The cost
 
-What one 64-byte packet costs the core, counted and not measured: the
-instructions the code executes, which are neither cycles nor a bound on
-them. How they were counted, and the one family where count and cycles
-can be compared, are in [../design/usb.md](../design/usb.md), "What a
-packet costs, and how it is known"; no cycle figure of this class has
-been taken on this controller ("Not covered yet").
+What one 64-byte packet costs the core. Measured by letter v of the suite
+on the CH32V203C8T6 at 96 MHz, ten runs, on the class's own guard
+(`util/usb/cdc_meter.hpp`): interrupts masked for 803 to 806 cycles in a
+`write_bulk()` that launches a packet lying in one run of the ring, 743 to
+744 for the longer of the two sections of a wrapped one, and 1096 to 1198
+cycles for the whole call from idle, its own copy into the ring included,
+the least of a run. The suite's letter v counts no interrupt here, so the
+vector's cycles are not measured. Counted, the instructions the code
+executes, which are neither cycles nor a bound on them
+([../design/usb.md](../design/usb.md), "What a packet costs, and how it is
+known"):
 
 | per 64-byte packet | instructions |
 |---|---|
@@ -476,8 +481,8 @@ been taken on this controller ("Not covered yet").
 | with interrupts masked, in a write that finds a packet in flight | 5 |
 | with interrupts masked, in a `consume()` that arms the reception, after a full ring | 107 |
 
-One interrupt a packet each way by the driver's reading, which letter v
-would count. A received packet is copied twice, out of the packet memory
+One interrupt a packet each way by the driver's reading, which the suite
+does not count. A received packet is copied twice, out of the packet memory
 into the driver's buffer and from there into the class's ring; a sent
 one once, a halfword at a time. The masked section of a launched packet
 is that halfword copy and the endpoint's status, in the main.
@@ -611,16 +616,22 @@ the platform's WFE idle on command.
   the device is detached; `start()` half a second later brings three
   bus resets and a fresh enumeration in 363 to 586 ms, with the host
   handing back THE SAME address it had given before.
-- **THE PORT AS A BYTE TRANSPORT** (measured with the CDC class moving its
-  rings a byte at a time, the device-to-host window opened before the host
-  had opened the port: "Not covered yet"). Ten seconds of echo carry 2.87
-  million bytes, byte-exact at the host end (chunks of 1 to 300 bytes,
-  319 KB/s round trip), with no ring overrun, no bus error and no
-  overflow. Pouring one way the device sends 2.30 MB in 3 s (767 KB/s,
-  one packet per IN token and no double buffer on this block); draining
-  the other it takes 923 kB in 2 s (461 KB/s) with no ring overrun,
-  because the OUT endpoint is armed only while a whole packet fits and
-  USB's own NAK is the flow control.
+- **THE PORT AS A BYTE TRANSPORT** (ten runs of each letter): some 3.7
+  million bytes echoed in nine seconds, byte-exact at the host end (chunks
+  of 1 to 300 bytes, 406 to 411 KB/s round trip), with no ring overrun, no
+  bus error and no overflow. Pouring one way from the port's open the
+  device sends 956 to 959 KB/s, one packet per IN token and no double
+  buffer on this block; draining the other it takes 876 to 944 KB/s with
+  no ring overrun, because the OUT endpoint is armed only while a whole
+  packet fits and USB's own NAK is the flow control.
+- **THE HALTS OVER A RUNNING ECHO** (letter `j`, twenty runs): the host
+  halts and clears both bulk endpoints by control requests with a packet
+  in flight, a queue behind it, the device writing into one halt and
+  reading into another, 322 rounds and 5 678 requests a run: every byte
+  came back, every halt stood and the device stalled no request. In one
+  run one request failed on the host's side and was sent again (5 679),
+  which the device never saw: the kind of failure the STM32H5 pages put on
+  the hub chip both boards shared.
 - **THE DIVIDER AT 1** (letter `k`, ten runs): the tree rebuilt with the
   PLL at 48 MHz on the crystal writes USBPRE code 00 (/1; /2 at the
   suite's 96 MHz) before the gate opens, and the host enumerates the
@@ -657,15 +668,27 @@ the platform's WFE idle on command.
   and its counters clean on the other side. A suspended controller
   still holds its bus-master count, deliberately: the count is the
   attachment's and not the traffic's.
-- **THE OVERFLOW, STAGED ON PURPOSE.** Under a host pouring at full
-  speed, 50 ms with the core awake carry 22 kB into the port; 50 ms of
-  a bare `wfi` - the instruction the platform's idle path would not
-  have taken, with the count standing - carry NOTHING and count some
-  620 packet-memory overflows. The receive buffer's size halfword reads
-  0x8440 after it, which is the driver's repair standing (0x8400 for a
-  whole 64-byte buffer, and the 64 of the last count under it), and
-  with the core awake again the port takes 95 kB in 200 ms with the
-  overflow counter standing still.
+- **THE OVERFLOW, STAGED ON PURPOSE** (letter `d`, 53 runs). Under a host
+  pouring at full speed, 50 ms with the core awake carry 40 to 44 kB into
+  the port; 50 ms of a bare `wfi` - the instruction the platform's idle
+  path would not have taken, with the count standing - carry 0 to 192
+  bytes and count 709 to 750 packet-memory overflows. The receive buffer's
+  size halfword reads 0x8440 after it, which is the driver's repair
+  standing (0x8400 for a whole 64-byte buffer, and the 64 of the last count
+  under it), and with the core awake again the port takes 163 to 175 kB in
+  200 ms with the overflow counter standing still.
+- **A PACKET THAT COMES BEFORE THE REPAIR.** When the core wakes for an
+  overflow, the next packet can arrive before the repair has written the
+  size back: it is acknowledged into the zero blocks and completes, and
+  when the class then holds the endpoint at NAK, its ring full, the size
+  stays zero. On this block every OUT the host retries at that NAK raises
+  the overflow again: some fifteen a millisecond, an interrupt each, the
+  endpoint NAK all along, until the class arms it - 2 250 in 150 ms, with
+  the endpoint read every few microseconds and never once VALID. A repair
+  that skipped receivers held at NAK left this in 4 of 40 runs of the
+  letter; the repair covers them now (`restore_rx_buffers()`), and 0 of the
+  53 runs above showed it. What such a packet hands the class is not
+  checked: the host's pour in this letter is not a counted stream.
 
 ## Not covered yet
 
@@ -692,34 +715,14 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The pass that ends at endpoint zero, and the stack's rule for a
-  completion taken with a setup packet.** `take_events()` stops at the
-  first service of endpoint zero and leaves the rest to the next entry
-  of the vector; the rule ([../design/usb.md](../design/usb.md), "Where
-  it runs") is played on the simulated controller, and the all-key,
-  letter j and the enumeration of the suite would run it here. That a
-  flag left standing pends the interrupt again at the handler's return
-  is not stated in WCH's manual.
-- **The CDC class's runs on this controller, their cost in cycles, and
-  one interrupt a packet.** The echo and the throughput under "Bench
-  findings" were measured with the class moving its rings a byte at a
-  time, and the suite's letter v measures what "The cost" counts (the
-  vector's entries and cycles a packet, the program side's masked section
-  for a packet in one run and for one that wraps). The all-key, every
-  host-assisted letter and letter v with the PC doing nothing else would
-  measure them.
-- **The halts over a running echo.** The driver keeps what a halt of the
-  bulk pair found armed and what is submitted while it stands, and the
-  suite's letter j holds it against the host: the PC halts and clears
-  both endpoints by control requests with a packet in flight, a queue
-  behind it, the device writing into one halt and reading into another,
-  and compares every byte. The letter is green on the STM32H5; here it is
-  compiled and not run.
-- **The throughput from the port's open.** Letter v starts pouring
-  once the host has opened the port (DTR up); the device-to-host rate
-  above is from a window that opened before it, so the host's start may
-  be inside it and the rate a floor. The same run of letter v would
-  measure it.
+- **The pass that ends at endpoint zero.** That a flag left standing pends
+  the interrupt again at the handler's return is not stated in WCH's
+  manual; the all-key, letter j and the enumeration run green with it,
+  which does not show the case where it would matter.
+- **The vector's cycles and one interrupt a packet**: the suite's letter
+  v measures the masked sections ("The cost") and counts no interrupt; a
+  tally around the vector, as the STM32H5's and the STM32F4's suites
+  carry, would measure them.
 - **The eight parts other than the CH32V203C8.** The block is a part
   fact only in its presence (`device::has_usbd`), the whole stratum
   compiles for all nine both ways the hardware prologue can be built
