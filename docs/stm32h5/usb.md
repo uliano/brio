@@ -321,8 +321,8 @@ the packet memory takes (61.7).
 Letters v and l time the vector's body by the cycle counter, from its
 first instruction to its last, one interrupt per packet in both
 directions. The figure is a mean over the letter's packets, the range
-across the runs (the HSI48; on each board ten in a row and one among the
-other letters), and the worst the largest single interrupt of all of
+across the runs (the HSI48; on each board ten in a row, and among the
+other letters one of v and three of l), and the worst the largest single interrupt of all of
 them. It excludes the core's exception entry
 and return, 18 and 15 cycles on this core ([spi.md](spi.md), letter k of
 its suite). It includes the suite's own glue: the vector's two tests (the
@@ -332,10 +332,10 @@ cycles a received packet and three a sent one.
 
 | | cycles an interrupt, mean | worst | interrupts a packet |
 |---|---|---|---|
-| a bulk IN packet (the class hands over the next one) | 588..605 | 841 | 1 |
-| a bulk OUT packet (the wait, the copy, the class's ring) | 909..929 | 1000 | 1 |
-| a bulk IN packet under sixteen GPDMA copies (letter l) | 789..817 | 1239 | 1 |
-| a bulk OUT packet under the same load | 1249..1299 | 1485 | 1 |
+| a bulk IN packet (the class hands over the next one) | 600..616 | 867 | 1 |
+| a bulk OUT packet (the wait, the copy, the class's ring) | 892..910 | 966 | 1 |
+| a bulk IN packet under sixteen GPDMA copies (letter l) | 741..760 | 1132 | 1 |
+| a bulk OUT packet under the same load | 1096..1175 | 1351 | 1 |
 
 A packet to send goes to `submit_in()` where it lies in the ring, and a
 received one is copied twice: out of the packet memory into the driver's
@@ -344,18 +344,18 @@ buffer, and from there into the ring's free run. So of an IN interrupt
 erratum's wait is 200 (it also covers the endpoint register's read and
 store), the driver's copy 145, and the ring at most some 145, a figure
 that includes the consuming, which is the program's. The suite's glue is
-some 25 and 30. The rest of each, some 360 and 410 cycles, is the driver's
+some 25 and 30. The rest of each, some 370 and 380 cycles, is the driver's
 event loop, the stack's dispatch (which stops at the last endpoint that
 reported), the class's bookkeeping and the re-arm, not measured apart, and
 it is the greatest part of both. The handler's path calls nothing per
 byte.
 
 The figures belong to the image as much as to the driver: the ten runs in
-a row repeat the quiet OUT interrupt to the cycle (928 or 929), a later
-build of the same stack but for a test gives 909 and 929, and the same
-driver in the two images on a PLL ("Bench findings") gives 912, and 888
-and 905. A difference of some fifty cycles between two builds says nothing
-about the code they share.
+a row repeat the quiet OUT interrupt to the cycle (892), the same image
+among the other letters gives 910, builds of the same USB code with
+changes elsewhere gave 909 and 929, and the same driver in the two images
+on a PLL ("Bench findings") 912, and 888 and 905. A difference of some
+fifty cycles between two builds says nothing about the code they share.
 
 **What the program side masks.** Every `write_bulk()` or `write_byte()`
 that queued bytes takes the platform's critical section: for 4
@@ -364,16 +364,15 @@ the hand-over of the first packet, `submit_in()` whole. Measured by
 letters v and l on the class's own guard (`util/usb/cdc_meter.hpp`: the
 cycle counter read just after the mask and just before its restore, so the
 figure leaves out the guard's own three instructions and includes one read
-of the counter), over 64-byte writes from idle, the eleven runs a board
-behind the interrupt table and one more on a later build:
+of the counter), over 64-byte writes from idle, the runs behind the
+interrupt table:
 
 | masked, cycles at 250 MHz | quiet (letter v) | under sixteen GPDMA copies (letter l) |
 |---|---|---|
-| a packet in one run of the ring, the least of a run of the letter / the most | 291 to 307 / 291 to 363 | 291 to 307 / 300 to 396 |
-| a packet that wraps, the longer of its two sections, least / most | 250 / 250 to 285 | 250 / 250 to 285 |
+| a packet in one run of the ring, the least of a run of the letter / the most | 291 to 307 / 307 to 396 | 291 to 307 / 301 to 412 |
+| a packet that wraps, the longer of its two sections, least / most | 250 / 250 to 273 | 250 / 250 to 277 |
 
-So at most 396 cycles, 1.6 us, in those runs, and 412, 1.65 us, in a run
-of letter l on PLL3's Q of another build. Of the 291 to 307 cycles of the
+So at most 412 cycles, 1.65 us. Of the 291 to 307 cycles of the
 least, `submit_in()` is the 172 to 188 above; the rest is the class's
 decision and the ring's consuming, some seventy instructions, and the
 counter's read, with the flash's and the bus's waits in it, not measured
@@ -644,7 +643,7 @@ strings (the figures below).
 - WHAT THE DOUBLE BUFFER IS WORTH (letter u): with the bulk pair on one
   number the OUT is single-buffered and still takes **952 to 971 KB/s**,
   as the double-buffered one does unheld (953 to 971). Its re-arm comes
-  some 4 us after the packet ends (an estimate from the 929 cycles of an
+  some 4 us after the packet ends (an estimate from the 910 cycles of an
   OUT interrupt, not measured), inside the gap the host's schedule
   leaves between packets (a packet every 67 us at this rate, some 45 us
   of it on the wire). Held 20 us in the class at every packet, the
@@ -683,11 +682,11 @@ strings (the figures below).
   sixteen copy engines - every channel of both controllers at the
   highest priority, some 230 000 blocks of 2 Kbytes a second while the
   port echoes - leave the echo byte-exact (417 to 429 KB/s round trip,
-  as without them) and the rates at 965 to 1081 KB/s in and 949 to 969
+  as without them) and the rates at 965 to 994 KB/s in and 957 to 970
   out, no packet-memory overrun. The block has no DMA and its packet
   memory is served by its own arbiter on APB2, so the copies slow the
-  USB only through the CPU: the IN interrupt grows from about 600 to 810
-  cycles and the OUT one from about 930 to 1290 (the class's rings and
+  USB only through the CPU: the IN interrupt grows from about 610 to 750
+  cycles and the OUT one from about 900 to 1100..1175 (the class's rings and
   the driver's copy of the packet in SRAM share the bus matrix with the
   copies), which costs neither direction any of its rate.
 - BUS ERRORS: ISTR.ERR, an error the host retries, has been counted on the

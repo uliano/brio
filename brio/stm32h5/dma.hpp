@@ -59,13 +59,12 @@
  * and reset(), Dma<n>'s init() and reset() - are setup verbs, for main or
  * the owner's setup; DmaChannel::reset(), the engines' stop() and
  * abandon() and the receive ring's start() wait for a running channel to
- * suspend (16.4.4), at most `dma_suspend_spins` reads of GPDMA_CxSR. No
- * block start waits. The transmit engine's start reads no register of the
- * channel: it refuses while the engine's own busy flag says a block is in
- * flight. The receive engine's one-shot start and the copy engine's start
- * read CxCR once, to refuse while the channel runs (the copy's also CxSR
- * when the block before it ended and was never retired by busy()).
- * Nothing here masks
+ * suspend (16.4.4) or to end its block, at most `dma_suspend_spins` turns.
+ * No block start waits. The transmit engine's start reads no register of
+ * the channel: it refuses while the engine's own busy flag says a block is
+ * in flight. The receive engine's one-shot start reads CxCR once and the
+ * copy engine's CxCR and CxSR, to refuse while the channel runs and, for
+ * the copy, to find a transfer error standing. Nothing here masks
  * interrupts; an engine's claim() is the test-and-set a transport with two
  * racing contexts masks itself. The ISR bodies (the engines' service())
  * are called by the program's handler for the channel's own vector - one
@@ -178,12 +177,12 @@ static_assert(DMA_CCR_TCIE == DMA_CSR_TCF && DMA_CCR_HTIE == DMA_CSR_HTF &&
                   DMA_CCR_USEIE == DMA_CSR_USEF,
               "16.8.8/16.8.9: an event's enable sits at its flag's position");
 
-/// The reads of GPDMA_CxSR a suspension may take before reset() gives up:
-/// 16.4.3's suspension waits for "any ongoing GPDMA transfer over its
-/// master ports", at most one burst of sixteen beats on a stalled AHB
-/// slave. A turn of the release build's loop is one CxSR load (about four
-/// cycles, docs/stm32h5/dma.md's letter e) and five instructions with a
-/// taken branch, some ten cycles, so 200 000 reads are some 8 ms at
+/// The turns a stop may wait before reset() gives up: 16.4.3's suspension
+/// waits for "any ongoing GPDMA transfer over its master ports", at most
+/// one burst of sixteen beats on a stalled AHB slave. A turn of the release
+/// build's loop is one CxSR and one CxCR load (about four cycles each,
+/// docs/stm32h5/dma.md's letter e) and seven instructions with a taken
+/// branch, some seventeen cycles, so 200 000 turns are some 14 ms at
 /// 250 MHz, past any burst a working bus can hold.
 inline constexpr uint32_t dma_suspend_spins = 200'000u;
 
@@ -223,30 +222,24 @@ constexpr uint32_t tr1_word(DmaWidth source, bool source_increment, uint8_t sour
 /// longer than BNDT's 65535 bytes.
 template <typename T>
 [[gnu::always_inline]] inline bool run_ok(const volatile T* first, size_t count) {
-    return first != nullptr && count != 0u && count * sizeof(T) <= dma_max_bytes &&
+    return first != nullptr && count != 0u && count <= dma_max_bytes / sizeof(T) &&
            (reinterpret_cast<uintptr_t>(first) & (sizeof(T) - 1u)) == 0u;
 }
 
 /**
- * Which slave of the bus matrix an address is on, as far as a copy's port
+ * Are two addresses on one slave of the bus matrix, as far as a copy's port
  * choice cares: SRAM1, SRAM2 and SRAM3 apart (each its own slave, RM0481
- * 2.1 table 2 and figure 1), anything else by its top byte (the flash,
- * AHB1, the APB bridges). Measured (docs/stm32h5/dma.md, letter e of the
- * suite): a word copy within one SRAM runs at 1.99 bytes a cycle over one
- * port and at 1.77 split over the two, the ports then queuing at one
- * slave; between two SRAMs it runs at 2.89 split and 1.59 over one port.
+ * 2.1 table 2 and figure 1; they follow one another under one top byte, so
+ * two addresses are in one of them when neither boundary falls between
+ * them), anything else by its top byte (the flash, AHB1, the APB bridges).
+ * Measured (docs/stm32h5/dma.md, letter e of the suite): a word copy within
+ * one SRAM runs at 1.99 bytes a cycle over one port and at 1.77 split over
+ * the two, the ports then queuing at one slave; between two SRAMs it runs
+ * at 2.89 split and 1.59 over one port.
  */
-[[gnu::always_inline]] constexpr uint32_t slave_of(uint32_t a) {
-    if ((a >> 28) == 0x2u) {
-        if (sram3_bytes != 0u && a >= sram3_base) {
-            return 3u;
-        }
-        if (sram2_bytes != 0u && a >= sram2_base) {
-            return 2u;
-        }
-        return 1u;
-    }
-    return 0x100u | (a >> 24);
+[[gnu::always_inline]] constexpr bool one_slave(uint32_t a, uint32_t b) {
+    const uint32_t sides = ((a - sram2_base) ^ (b - sram2_base)) | ((a - sram3_base) ^ (b - sram3_base));
+    return (((a ^ b) >> 24) | (sides >> 31)) == 0u;
 }
 
 } // namespace dma_detail
@@ -390,22 +383,27 @@ public:
     /**
      * Stop the channel and leave it reset (16.4.4): a running one
      * suspended first - SUSP, then CxSR.SUSPF, waited for at most `spins`
-     * reads - then CxCR.RESET, which "causes the reset of the FIFO, the
+     * turns - then CxCR.RESET, which "causes the reset of the FIFO, the
      * reset of the channel internal state, the reset of the
      * GPDMA_CxCR.EN bit, and the reset of the GPDMA_CxCR.SUSP bit". A
      * disabled channel is reset at once: the reset "is effective when the
-     * channel is in steady state", suspended or disabled-and-idle. The
-     * flags are cleared after. False, with the channel left suspended or
-     * running, when the suspension never came. A setup verb, and the
-     * error path's; it masks nothing.
+     * channel is in steady state", suspended or disabled-and-idle. A block
+     * close to its end when SUSP is written completes instead: EN clears,
+     * TCF rises and SUSPF never does (measured on a copy, letter m of the
+     * suite), so the wait ends on either. SUSP is written with EN
+     * clear, which 16.8.9 ignores on a running channel, so that a block
+     * that ended since CxCR was read is not enabled again. The flags are
+     * cleared after. False, with the channel left suspended or running,
+     * when neither came. A setup verb, and the error path's; it masks
+     * nothing.
      */
     static bool reset(uint32_t spins = dma_suspend_spins) {
         DMA_Channel_TypeDef& r = regs();
         const uint32_t cr = r.CCR;
         if ((cr & DMA_CCR_EN) != 0u) {
-            r.CCR = cr | DMA_CCR_SUSP;
+            r.CCR = (cr & ~DMA_CCR_EN) | DMA_CCR_SUSP;
             uint32_t i = 0;
-            while ((r.CSR & DMA_CSR_SUSPF) == 0u) {
+            while ((r.CSR & DMA_CSR_SUSPF) == 0u && (r.CCR & DMA_CCR_EN) != 0u) {
                 if (++i >= spins) {
                     return false;
                 }
@@ -1281,17 +1279,24 @@ private:
  * of the bus matrix, so their bursts overlap (two SRAMs: 2.89 bytes a
  * cycle for words, measured, against 1.59 over one port), and over port 0
  * too when they are on one slave, where two ports only queue at it (one
- * SRAM: 1.99 over one port, 1.77 split) - dma_detail::slave_of(), a few
- * compares a block.
+ * SRAM: 1.99 over one port, 1.77 split) - dma_detail::one_slave(), a dozen
+ * instructions and no branch.
  *
- * TWO MOMENTS: arm() resets the channel and keeps CxTR2 and CxCR's word;
- * a block is CxTR1 (its beat, increment and ports are the block's), CxFCR,
- * CxSAR, CxDAR, CxBR1 and CxCR with EN - six stores, after the one load of
- * CxCR its refusal reads. The completion is POLLED: busy() reads CxCR while
- * the block runs, and CxSR once it has ended to retire it; no interrupt is
- * armed, so a program that must not spin polls from a timer or between
- * other work (an interrupt on the completion is born with its first user,
- * docs/stm32h5/dma.md).
+ * TWO MOMENTS: arm() resets the channel and writes CxTR2 and CxCR's level,
+ * which stand from block to block; a block is CxTR1 (its beat, increment
+ * and ports are the block's), CxSAR, CxDAR, CxBR1 and CxCR with EN - five
+ * stores, after one load of CxCR and one of CxSR.
+ *
+ * THE CHANNEL IS THE STATE. The engine keeps no flag of its own in SRAM:
+ * EN, which the hardware clears at the end of a block or at an error
+ * (16.8.9), says whether a block runs, CxSR's error flags whether the last
+ * one failed, and CxCR's own word carries the level back into the enable.
+ * The suite's letter n measured what that rests on: EN reads set from the
+ * start on, and once it reads clear the last element is in memory and the
+ * completion or error flag stands. The completion is POLLED, by busy(); no
+ * interrupt is armed, so a program that must not spin polls from a timer or
+ * between other work (an interrupt on the completion is born with its first
+ * user, docs/stm32h5/dma.md).
  *
  * Which channel to give it: table 140 recommends channels 4 to 7 for
  * transfers "from/to external memories" and demanding peripherals, and
@@ -1325,7 +1330,7 @@ public:
     static constexpr uint8_t burst_bytes = static_cast<uint8_t>(Channel::fifo_bytes / 2u);
 
     /// The binding: the gate, the channel reset, the request word and the
-    /// level kept, the channel's interrupt off (the completion is polled).
+    /// level written, the channel's interrupt off (the completion is polled).
     /// A setup verb. `low_weight_low` by default: no request paces a copy,
     /// it asks for a port at every burst of its block (DmaPriority's rule).
     static void arm(DmaPriority priority = DmaPriority::low_weight_low) {
@@ -1334,10 +1339,8 @@ public:
         DMA_Channel_TypeDef& r = Channel::regs();
         r.CTR2 = DMA_CTR2_SWREQ;
         r.CLLR = 0u;
-        st_.cr = dma_detail::prio_bits(priority);
-        r.CCR = st_.cr;
+        r.CCR = dma_detail::prio_bits(priority);
         Nvic::disable(Channel::irq());
-        st_.busy = false;
     }
 
     /// `count` elements from `src` to `dst`, memcpy's shape (no overlap),
@@ -1348,7 +1351,7 @@ public:
     /// element.
     template <typename T>
         requires beat<T>
-    static bool copy(T* dst, const T* src, uint32_t count) {
+    [[gnu::always_inline]] static bool copy(T* dst, const T* src, uint32_t count) {
         return launch(dst, src, count, DMA_CTR1_SINC);
     }
 
@@ -1356,99 +1359,99 @@ public:
     /// read at every beat: it stays put until busy() answers false.
     template <typename T>
         requires beat<T>
-    static bool fill(T* dst, const T* cell, uint32_t count) {
+    [[gnu::always_inline]] static bool fill(T* dst, const T* cell, uint32_t count) {
         return launch(dst, cell, count, 0u);
     }
 
-    /// True while the last block runs. While it does, one load of CxCR
-    /// (EN still set) and nothing else, inline in the caller: a poll loop
-    /// over busy() touches no SRAM - neither the engine's state nor the
-    /// stack a call would push - where it would compete at the bus matrix
-    /// with the copy it waits for (2.1.7: round robin between masters;
+    /// True while the last block runs: one load of CxCR (EN still set) and
+    /// nothing else, inline in the caller, so a poll loop over busy()
+    /// touches no SRAM - where it would compete at the bus matrix with the
+    /// copy it waits for (2.1.7: round robin between masters;
     /// docs/stm32h5/dma.md's letter e times a copy into SRAM3 under a poll
     /// loop that stores and reloads four stack words a turn there). Once EN
-    /// is clear, retire() reads CxSR and retires the block, a transfer
-    /// error counted in faults(). Every answer once EN reads clear is a
-    /// compiler fence (std::atomic_signal_fence): what the channel wrote
-    /// may be read right after busy() answers false. Waits for nothing: a
-    /// poll loop is the caller's.
+    /// is clear, one load of CxSR: a block a transfer error ended is counted
+    /// in faults() and the channel reset (16.4.17). Answering false is a
+    /// compiler fence (std::atomic_signal_fence): what the channel wrote may
+    /// be read right after. Waits for nothing: a poll loop is the caller's.
     [[gnu::always_inline]] static bool busy() {
-        if ((Channel::regs().CCR & DMA_CCR_EN) != 0u) {
+        if (Channel::enabled()) {
             return true;
         }
-        const bool still = st_.busy && retire();
+        if ((Channel::regs().CSR & DmaFlag::error) != 0u) {
+            failed();
+        }
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        return still;
-    }
-
-    /// Stop a running block where it is (DmaChannel::reset()'s suspension)
-    /// and free the engine; the block is lost and counted in faults().
-    /// False when none ran.
-    static bool abandon() {
-        if (!busy()) {
-            return false;
-        }
-        (void)Channel::reset();
-        Channel::regs().CCR = st_.cr;
-        st_.faults = st_.faults + 1u;
-        st_.busy = false;
-        return true;
-    }
-
-    /// Blocks a transfer error ended or abandon() threw away.
-    static uint32_t faults() { return st_.faults; }
-
-private:
-    /// busy()'s second half, once EN reads clear: the block retired on its
-    /// completion or its error, or still to start (EN not yet read back
-    /// set after the enable). Out of line: once a block.
-    [[gnu::noinline]] static bool retire() {
-        DMA_Channel_TypeDef& r = Channel::regs();
-        const uint32_t f = r.CSR;
-        if ((f & (DmaFlag::complete | DmaFlag::error)) == 0u) {
-            return true;   // EN not yet read back set after the enable
-        }
-        if ((f & DmaFlag::error) != 0u) {
-            st_.faults = st_.faults + 1u;
-            (void)Channel::reset();   // 16.4.17: a reset before the next enable
-            r.CCR = st_.cr;
-        }
-        st_.busy = false;
         return false;
     }
 
+    /// Stop a running block where it is (DmaChannel::reset()'s suspension)
+    /// and free the engine; the block is lost and counted in faults(), one
+    /// that ended by itself while it was being stopped included. False when
+    /// none ran, or when the channel did not stop within reset()'s limit:
+    /// busy() then goes on answering true.
+    static bool abandon() {
+        if (!busy() || !Channel::reset()) {
+            return false;
+        }
+        faults_ = faults_ + 1u;
+        return true;
+    }
+
+    /// Blocks a transfer error ended or abandon() threw away. A block's error
+    /// is counted by the busy() that answers false for it, or by the next
+    /// start.
+    static uint32_t faults() { return faults_; }
+
+private:
+    /// A transfer error standing on a channel it has disabled: counted, and
+    /// the reset it wants before the next enable (16.4.17), which clears the
+    /// flag and keeps CxCR's level.
+    [[gnu::noinline, gnu::cold]] static void failed() {
+        faults_ = faults_ + 1u;
+        (void)Channel::reset();
+    }
+
+    /// The block's start. Everything it asks, it asks the channel: EN says a
+    /// block runs, the error flags that the last one failed, and CxCR's own
+    /// word, read for EN, carries the level arm() wrote. The completion flags
+    /// are left standing: nothing here reads them, no interrupt is enabled on
+    /// them, and 16.4.2's sequence has no clear before an enable. A failed
+    /// block nobody asked about is counted here and the channel reset
+    /// (16.4.17) - the two stores of DmaChannel::reset() on a disabled
+    /// channel, in line so that the start makes no call.
     template <typename T>
     static bool launch(T* dst, const volatile T* src, uint32_t count, uint32_t source_increment) {
         if (!dma_detail::run_ok(src, count) || dst == nullptr ||
-            (reinterpret_cast<uintptr_t>(dst) & (sizeof(T) - 1u)) != 0u || busy()) {
+            (reinterpret_cast<uintptr_t>(dst) & (sizeof(T) - 1u)) != 0u) {
             return false;
+        }
+        DMA_Channel_TypeDef& r = Channel::regs();
+        const uint32_t cr = r.CCR;
+        if ((cr & DMA_CCR_EN) != 0u) {
+            return false;
+        }
+        if ((r.CSR & DmaFlag::error) != 0u) {
+            faults_ = faults_ + 1u;
+            r.CCR = cr | DMA_CCR_RESET;
+            r.CFCR = DmaFlag::all;
         }
         constexpr DmaWidth w = dma_width_of<T>();
         constexpr uint8_t beats = static_cast<uint8_t>(burst_bytes / sizeof(T));
+        constexpr uint32_t one_port = dma_detail::tr1_word(w, false, beats, 0u, w, true, beats, 0u);
         const uint32_t from = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(src));
         const uint32_t to = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dst));
-        const uint8_t port = dma_detail::slave_of(from) == dma_detail::slave_of(to) ? 0u : 1u;
-        DMA_Channel_TypeDef& r = Channel::regs();
-        st_.busy = true;
-        r.CTR1 = dma_detail::tr1_word(w, false, beats, 0u, w, true, beats, port) | source_increment;
-        r.CFCR = DmaFlag::all;
+        r.CTR1 = (dma_detail::one_slave(from, to) ? one_port : one_port | DMA_CTR1_DAP) | source_increment;
         r.CSAR = from;
         r.CDAR = to;
         r.CBR1 = count * static_cast<uint32_t>(sizeof(T));
         // The caller's stores into the source (and the fill's cell) are
         // emitted before the enable that hands the block to the channel.
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        r.CCR = st_.cr | DMA_CCR_EN;
+        r.CCR = cr | DMA_CCR_EN;
         return true;
     }
 
-    /// One object, for the transmit engine's reason.
-    struct State {
-        uint32_t cr;               ///< CxCR's binding word, EN clear
-        volatile uint32_t faults;  ///< read by any context
-        volatile bool busy;
-    };
-    static inline State st_{};
+    static inline volatile uint32_t faults_ = 0;   ///< read by any context
 };
 
 } // namespace brio

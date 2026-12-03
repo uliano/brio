@@ -45,7 +45,7 @@ resets the channel and keeps the channel's level in the arbiter
 block of 1024 elements of the arrays' type and returns at once; it answers
 false, and starts nothing, while a block runs, for an empty block or one
 past 65535 bytes, or for an address not aligned on its element. `busy()`
-stays true until the block has ended, and retires it.
+stays true until the block has ended.
 
 What decides correctness even there. A channel belongs to one owner for
 the whole image: the request it serves, or a TAG - an empty type a
@@ -173,7 +173,7 @@ across Stop does is not measured ("Not covered yet").
 | The four levels | used | the levels by direction ("The priority rule here"); the receive ring's level is `UartOptions::rx_priority` |
 | Half and complete events | used by the transports | the ring's two marks; a transmit block's completion; the error flags armed with them (`DmaIrq`) |
 | A completion interrupt on a copy | not used | the copy engine polls (`busy()`); born with its first user, a program that must learn of a copy's end without polling for it |
-| Suspend and resume | used inside `DmaChannel::reset()` | the chapter's only way to stop a running channel; no verb suspends and resumes, nothing here needs to look at a running channel's steady state |
+| Suspend and resume | used inside `DmaChannel::reset()` | the chapter's only way to stop a running channel, its wait ended by the block's own end too ("Stopping a channel" below); no verb suspends and resumes, nothing here needs to look at a running channel's steady state |
 | Triggers (table 146) and the trigger overrun | not used | born with their first user (a timer-paced transfer, a channel chained to another's completion); ES0565 2.2.2 then applies |
 | Link step mode, a list built at run time, a list item inserted by a second channel | not used | born with a user that needs more than one item |
 | 2D addressing and the repeated block (channels 6 and 7) | not used | born with the display stack's rectangles ([../design/gfx.md](../design/gfx.md)) |
@@ -194,8 +194,9 @@ every channel of it; `bus_clock()` and `pending()`.
 readbacks `enabled()`, `idle()`, `status()`, `flags()`, `fifo_level()`,
 `remaining_bytes()`, `source()`, `destination()`, `control()`;
 `clear(mask)`; `reset(spins)`, 16.4.4's stop, which waits at most
-`dma_suspend_spins` reads for the suspension and answers false, leaving
-the channel suspended or still running, if it never came; `load(const
+`dma_suspend_spins` turns for the suspension or the block's end and
+answers false, leaving the channel suspended or still running, if neither
+came; `load(const
 DmaBlock&)` and `enable()`, the raw block. `DmaBlock` names a block field
 by field (addresses, size, widths, increments, bursts in beats, ports, the
 request and which side it paces, the level), and `dma_block_valid()` is
@@ -247,15 +248,17 @@ Contexts. The bindings (`arm()`, `load()`, `DmaChannel::reset()`,
 `Dma<n>::init()` and `Dma<n>::reset()`) are setup verbs, for main or the
 owner's setup. `DmaChannel::reset()`, and with it the engines' `stop()`
 and `abandon()` and the receive ring's `start()`, waits for a running
-channel's suspension, at most `dma_suspend_spins` (200 000) reads of CxSR:
-a turn of the release build's loop is one CxSR load and five instructions
-with a taken branch, some ten cycles, so some 8 ms at 250 MHz. No block
-start waits. The transmit engine's start reads no register of the
+channel's suspension or for the end of its block, at most
+`dma_suspend_spins` (200 000) turns: a turn of the release build's loop is
+one CxSR and one CxCR load and seven instructions with a taken branch,
+some seventeen cycles, so some 14 ms at 250 MHz - on a bus that no longer
+answers, the one case that takes it. No block start waits. The transmit engine's start reads no register of the
 channel: its own busy flag, taken down by `complete()` in the completion
 interrupt or by `abandon()`, says the register file may be written. The
 receive engine's one-shot start reads CxCR once, refusing a running
-channel, and the copy engine's start reads CxCR once and, when the block
-before it ended unretired, CxSR to retire it. Nothing in this file masks
+channel, and the copy engine's start reads CxCR once, refusing a running
+channel, and CxSR once, for a transfer error the last block left. Nothing
+in this file masks
 interrupts; `claim()` is the test-and-set a transport with two starting
 contexts masks itself (st_usart masks it, the critical section four
 instructions long). `service()` is called from the channel's own vector
@@ -331,19 +334,55 @@ ring starved below copies, then the same receiver with no load, whole -
 no wedge in the 40 starved runs, which shows that this starvation did not
 wedge it, not that no other can ("Not covered yet").
 
-The copy engine's binding keeps CxTR2 (SWREQ, the software request of a
-memory-to-memory transfer) and CxCR's level; a block is CxTR1 (its beat,
-bursts and ports), CxFCR, CxSAR, CxDAR, CxBR1 and CxCR with EN - six
-stores, after the load of CxCR its refusal reads. The burst is half the
-channel's FIFO, the largest the channel issues whole: four bytes on
-channels 0 to 3, sixteen on 4 to 7. The destination port is chosen per
-block: port 1 when source and destination are on different slaves of the
-bus matrix, port 0 like the source when they are on one
-(`dma_detail::slave_of()`, a few compares). The whole start, read in the
-release disassembly, is some sixty instructions behind two calls (`copy()`
-calls the start, which saves ten words on the stack). `busy()` reads CxCR
-while the block runs, inline in the caller's loop, and CxSR once EN has
-cleared, out of line, to retire it: a poll loop touches no SRAM.
+The copy engine's binding writes CxTR2 (SWREQ, the software request of a
+memory-to-memory transfer) and CxCR's level, and both stand from block to
+block; a block is CxTR1 (its beat, bursts and ports), CxSAR, CxDAR, CxBR1
+and CxCR with EN - five stores, after one load of CxCR and one of CxSR.
+The burst is half the channel's FIFO, the largest the channel issues
+whole: four bytes on channels 0 to 3, sixteen on 4 to 7. The destination
+port is chosen per block: port 1 when source and destination are on
+different slaves of the bus matrix, port 0 like the source when they are
+on one (`dma_detail::one_slave()`, a dozen instructions without a branch).
+
+The engine keeps no state of its own but the count of its faults: the
+channel holds the rest. EN, which the hardware clears at the end of a
+block and at an error (16.8.9), says whether a block runs; CxSR's error
+flags say whether the last one failed; CxCR, read for EN, carries the
+level into the next enable. The completion flags are never read, so they
+are never cleared: no interrupt is enabled on them, and 16.4.2's sequence
+has no clear before an enable. Letter `n` measured what this rests on
+("Bench findings"). `busy()` is inline in the caller's loop and reads CxCR
+alone while the block runs, so a poll loop touches no SRAM; once EN is
+clear it reads CxSR for an error. A failed block is counted in `faults()`
+and its channel reset, as 16.4.17 asks before the next enable, by the
+`busy()` that answers false for it or, when nobody asked, by the next
+start.
+
+The start is one call deep and saves five registers, some forty-five
+instructions in the release disassembly: ten check the run and the
+destination, a dozen choose the port, two load the channel and five store
+to it. It takes 67 cycles from the call to its return, and the `busy()`
+that answers false 15 (letter `l`): 82 a block. The vendor's library
+(HAL_DMA_Start and HAL_DMA_PollForTransfer, compiled with the same options
+and run on the same board) takes 56 cycles for its start and 71 to find a
+block ended, 127 a block, its software lock and state included. Its start
+is eleven cycles shorter: it checks no address and keeps the ports the
+program set at its init.
+
+## Stopping a channel
+
+16.4.4's sequence is: write SUSP, wait for CxSR.SUSPF, write RESET. SUSPF
+does not come when SUSP is written close to the block's end: the block
+completes, EN clears, TCF rises, and a wait for SUSPF alone runs to its
+limit (measured on a copy, letter `m`; the chapter does not describe it). `DmaChannel::reset()` therefore ends its wait on
+either, SUSPF or EN clear, the two steady states 16.8.9 names for a
+reset. It also writes SUSP with EN clear in the same store: a 0 into EN is
+ignored on a running channel (16.8.9), where a 1 would enable again a
+channel whose block ended between the load of CxCR and the store. A block
+that ends by itself while `abandon()` stops it is counted as abandoned,
+although its destination may be whole. Letter `m` sweeps `abandon()` across
+a copy's end; a transport's channel, paced by a request, is stopped by the
+same verb and was not swept ("Not covered yet").
 
 ## One owner a channel
 
@@ -580,8 +619,9 @@ if (Ch::reset() && Ch::load(brio::DmaBlock{.source = reinterpret_cast<uintptr_t>
 
 All on the STM32H562RGT6 and the STM32H562VGT6 (revision X) at 250 MHz,
 by `test_stm32h5_dma` (a suite: a menu of single-letter tests over the
-console, `z` running them all), `z` ten times on each board, 42 verdicts
-each time, every one green, and letter `j` ten more times on each; the
+console, `z` running them all), `z` ten times on each board, 48 verdicts
+each time, every one green, and letters `c`, `d`, `h`, `j`, `l`, `m` and
+`n` ten more times on each; the
 figures are those runs', the same on both boards unless a range is given.
 
 - **The player and a converter's ring** (`test_stm32h5_analog`, letters
@@ -615,8 +655,8 @@ figures are those runs', the same on both boards unless a range is given.
   7 elements, across a 1-Kbyte boundary - byte-exact with the guard bytes
   around the destination untouched, on channel 4 (sixteen-byte bursts) and
   channel 2 (four-byte bursts). `abandon()` 200 cycles into an 8192-byte
-  block had copied the first 128 bytes when it stopped the channel, and
-  the next copy on it was exact.
+  block had copied the first 128 or 144 bytes when it stopped the channel,
+  and the next copy on it was exact.
 - **The throughput ladder** (`e`), bytes per core cycle for 8192 bytes,
   channel 4 unless named; every figure the same on all twenty runs but
   two, word single SRAM1 to SRAM3 split at 1.98 once and word INCR16 at
@@ -641,30 +681,77 @@ figures are those runs', the same on both boards unless a range is given.
   cycles where the 32-byte channel moved one every two, single beats and
   bursts alike, two thirds of the rate; the cause is not established - the
   chapter gives the FIFO's size and not its pipelining. The engine itself,
-  from the call to the retired block: 1.94 within SRAM1 and 2.76 from
-  SRAM1 to SRAM3, against the CPU's memcpy at 1.76 both ways (1.74 once
-  into SRAM3); its start took 105 cycles from the call to its return
-  (eight loads of a channel register take 30 cycles, eight stores and a
-  DSB 18). The same copy into SRAM3 waited for by a poll loop that stores
-  and reloads four words of its stack each turn - the stack is in SRAM3 -
-  ran at 2.45, and at 2.41 when the loop also read a word in SRAM1: the
-  core's accesses take turns with the channel's at the bus matrix, which
-  is why `busy()` polls CxCR alone, inline.
+  from the call to the answer that the block is done: 1.96 within SRAM1
+  and 2.82 from SRAM1 to SRAM3, against the CPU's memcpy at 1.75 and 1.76.
+  Eight loads of a channel register take 36 cycles, eight stores and a DSB
+  17 (30 and 15 in an image that differs elsewhere: a few cycles are the
+  code's placement). The same copy into SRAM3 waited for by a poll loop that stores and
+  reloads four words of its stack each turn - the stack is in SRAM3 - ran
+  at 2.48, and at 2.44 when the loop also read a word in SRAM1: the core's accesses take turns with the channel's at the bus
+  matrix, which is why `busy()` polls CxCR alone, inline.
+- **What a copy costs the core** (`l`), in cycles, two reads of the ruler
+  being one apart: the start 67 within SRAM1, to SRAM3 and after a block
+  nobody asked `busy()` about, 68 for a fill; 33 for a start refused over a
+  running block; 15 for the `busy()` that answers false. A whole copy of
+  words on channel 4, from the call to that answer, beside the CPU's
+  memcpy:
+
+  | bytes | engine, within SRAM1 | engine, SRAM1 to SRAM3 | memcpy, within SRAM1 | memcpy, SRAM1 to SRAM3 |
+  |---|---|---|---|---|
+  | 16 | 92 | 94 | 40 | 39 |
+  | 32 | 104 | 100 | 53 | 52 |
+  | 64 | 116 | 112 | 86 | 85 |
+  | 128 | 152 | 130 | 122 | 121 |
+  | 256 | 212 | 178 | 194 | 193 |
+  | 512 | 344 | 262 | 338 | 337 |
+  | 1024 | 596 | 442 | 626 | 625 |
+  | 2048 | 1112 | 790 | 1202 | 1201 |
+
+  The figures are the least of 32 copies a run, the same on all 40 runs
+  (one cell one cycle less, twice); the longest of a run was up to 49
+  cycles more in some rows, and a start took 111 once, the suite's tick
+  interrupt running beside the letter. So a
+  copy waited for is finished sooner than memcpy's from 256 bytes between
+  two SRAMs and from 1024 within one; and the core's own share, the start
+  and the last `busy()`, 82 cycles, is under memcpy's from 64 bytes on,
+  which is what a program gains that has other work meanwhile.
+- **`abandon()` across a block's end** (`m`): 64 words within SRAM1, given
+  up after a wait of 0 to 319 cycles, each in eight phases, 2560 blocks a run: 770
+  to 772 stopped and counted, the others found over and counted as nothing,
+  every channel stopped, the next copy exact. It took 31 cycles
+  when the block was over; the longest of a run was 83 to 276, the suite's
+  tick interrupt running beside the sweep (what lengthened each was not
+  counted). A stop
+  that waits for SUSPF alone, on the same sweep, ran to its limit at every
+  step of a stretch 21 steps long at least (the letter gave up there): CxSR
+  read 0x301, TCF and HTF and IDLEF with no SUSPF, after 2 001 102 cycles.
+- **What `busy()` stands on** (`n`): 16 000 blocks a run of one to 64 words
+  or bytes, to SRAM1 and SRAM3, and as many again with twelve other copy
+  engines at `high` running 2-Kbyte blocks, restarted between the short
+  ones. CxCR read in the first access
+  after the start showed EN set, or the block already over; in the first
+  access after EN read clear, TCF stood (half of the blocks) and the last
+  element was in memory (the other half). And 4000 blocks a run from or to
+  0xE000 ED00, an address no master reaches: the error flag stood once EN
+  read clear, each was counted once, by `busy()` or by the next start, the
+  next copy was exact, and CxCR kept its level (`high`, 0x00C0 0000)
+  throughout. No exception on the 40 runs.
 - **The receive ring and the transmit engine** (`f`), USART3 in
   half duplex on PB10, push-pull, 16384 bytes through a 512-byte ring and
   a 2048-byte transmit ring, at 1 and at 10 Mbaud: every byte, in order,
   32 laps counted, the receive channel's vector 64 times (half and full
   mark of each lap), the transmit channel's 24 times for 79 writes, the
   USART's twice (the line's idle), the ring never stopped. The two DMA
-  vectors together took 612 to 628 cycles per 1024 bytes at 10 Mbaud and
+  vectors together took 615 to 634 cycles per 1024 bytes at 10 Mbaud and
   672 to 673 at 1 Mbaud, about 0.6 cycles a byte, the suite's tallying
   wrapper included; an entry cost on average 108 to 122 cycles on the
   receive channel and 121 to 124 on the transmit one, run to run, and
-  under letter `j`'s copies 171 to 179 and 163 to 170.
+  under letter `j`'s copies 140 to 147 and 173 to 177 (these two move with
+  the image's layout: 171 to 179 and 163 to 170 in another).
 - **The console through the transmit engine** (`g`): 1024 bytes queued
-  in 1112 cycles (the copy into the ring and the block's start); one
-  interrupt, the channel's completion, 100 cycles; no USART entry;
-  `tx_idle()` seen 22 242 347 to 22 242 377 cycles after the write, the
+  in 1113 cycles (the copy into the ring and the block's start); one
+  interrupt, the channel's completion, 78 cycles; no USART entry;
+  `tx_idle()` seen 22 242 325 to 22 242 359 cycles after the write, the
   wire time of 1024 frames at BRR 2170 (115 200 baud from 250 MHz,
   22 220 800 cycles) plus most of the idle frame `init()`'s TE sends ahead
   of them, and the poll that saw it.
@@ -681,15 +768,15 @@ figures are those runs', the same on both boards unless a range is given.
   fourteen other channels of both controllers, all but GPDMA2's channel 7,
   the console's in letter `g`, at `low_weight_low` - ran 2-Kbyte blocks
   back to back: every byte, 32 laps, 64 receive interrupts, no overrun, no
-  fault, in 20 runs on each board, while the copies moved 6046 to 6063
+  fault, in 20 runs on each board, while the copies moved 6177 to 6193
   blocks (some 12 Mbytes) and every last block of each was exact. With the
   knob turned down - the ring at `low_weight_low`, the copies at `high` -
   the transmit engine at `low_weight_high` never completed its first
   block (no transmit interrupt), so of the 2047 bytes its ring took only
-  16 to 47 reached the line before the letter's time limit (165 ms); the
-  ring, starved too, lost one to three of them to the USART's overrun on
-  28 of the 40 runs, the bytes after a loss counted wrong, and its own
-  overrun count stayed 0 (printed, not judged). After it, the same USART
+  42 to 61 came back before the letter's time limit (165 ms); the ring,
+  starved too, saw the USART's overrun one to seven times on 17 of the 40
+  runs, bytes counted wrong after it on one, and its own overrun count
+  stayed 0 (printed, not judged). After it, the same USART
   with no load carried 4096 bytes whole on all 40 runs: without the kick
   the starved receiver did not wedge.
 - **The arbiter's weights** (`k`): two copies of 4096 bytes on channels
@@ -753,6 +840,10 @@ Implemented but not bench-verified:
   transmit buffer ([spi.md](spi.md), letter v); the transmit engine's
   `source_left()` by the I2C host's address NACK under `dma` ([i2c.md](i2c.md),
   letter d).
+- **A transport's channel stopped at the end of its block**: the suites
+  stop transports with a block running and with none, and letter `m` sweeps
+  a copy's end alone; a sweep of a transmit engine's `stop()` across its
+  last beat would measure the paced channel.
 - **The copy's port choice on a part with other SRAM sizes**: it reads
   the SRAM boundaries off the device header; measured on the STM32H562
   alone.

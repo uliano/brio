@@ -50,6 +50,14 @@
 //      ranked below copies at `high`, and the receiver after it
 //   k  the arbiter's weights: two copies of one controller on one pair of
 //      ports at each pair of levels, the share each took
+//   l  what a copy costs the core: the start, the refusal and the last
+//      busy() in cycles, and a whole copy beside the CPU's memcpy from 16 to
+//      2048 bytes (printed; judged is that every start answers as it must)
+//   m  abandon() at every moment of a block and past its end: the time it
+//      takes, what it counts, and the channel after it
+//   n  what busy() stands on: short blocks whose CxCR, CxSR and last
+//      element are read in the next access after the start and after the
+//      end, alone and under twelve copies; and blocks that fail
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -327,7 +335,8 @@ void tc_refusals() {
     auto* w = reinterpret_cast<uint32_t*>(buf_a);
     auto* d = reinterpret_cast<uint32_t*>(buf_b);
     const bool empty = Copier::copy(d, w, 0u);
-    const bool too_long = Copier::copy(d, w, 16384u);   // 65536 bytes
+    const bool too_long = Copier::copy(d, w, 16384u) ||          // 65536 bytes
+                          Copier::copy(d, w, 0x4000'0001u);     // whose bytes, in 32 bits, are 4
     const bool src_odd = Copier::copy(d, reinterpret_cast<const uint32_t*>(buf_a + 2), 4u);
     const bool dst_odd = Copier::copy(reinterpret_cast<uint32_t*>(buf_b + 1), w, 4u);
     const bool half_odd = Copier::copy(reinterpret_cast<uint16_t*>(buf_b + 1), reinterpret_cast<uint16_t*>(buf_a), 4u);
@@ -1191,6 +1200,416 @@ void banner() {
     bench.menu();
 }
 
+// =============================================================================
+// l - what a copy costs the core
+// =============================================================================
+/// The least and the most of a series of cycle counts.
+struct Span {
+    uint32_t least = ~0u;
+    uint32_t most = 0;
+    void take(uint32_t v) {
+        least = v < least ? v : least;
+        most = v > most ? v : most;
+    }
+};
+void print_span(const Span& s) {
+    print(serial, " ", s.least);
+    if (s.most != s.least) {
+        print(serial, "..", s.most);
+    }
+}
+
+void tl_cost() {
+    using Copier = DmaCopyEngine<1, 4>;
+    constexpr uint32_t runs = 32;
+    constexpr uint32_t far_at = 0x2006'0000u;   // in SRAM3, clear of the stack (letter e's check)
+    uint32_t sp = 0;
+    asm volatile("mov %0, sp" : "=r"(sp));
+    if (addr(&__bss_end) > far_at || sp <= far_at + 0x10000u) {
+        bench.skip("the image's RAM reaches the far buffer");
+        return;
+    }
+    Copier::arm();
+    auto* near = reinterpret_cast<uint32_t*>(buf_b);
+    auto* far = reinterpret_cast<uint32_t*>(far_at);
+    const auto* src = reinterpret_cast<const uint32_t*>(buf_a);
+    fill_pattern(buf_a, 8192u, 0x1357u);
+
+    Span ruler{};
+    for (uint32_t i = 0; i < runs; ++i) {
+        const uint32_t t0 = Ruler::now();
+        ruler.take(Ruler::now() - t0);
+    }
+    print(serial, "  two reads of the ruler are");
+    print_span(ruler);
+    print(serial, " cycles apart; every figure below includes them", crlf);
+
+    // The start alone, the block before it retired by busy(), the first run
+    // (the instruction cache cold) thrown away.
+    Span start_near{};
+    Span start_far{};
+    Span start_fill{};
+    Span start_unretired{};
+    Span refused{};
+    Span last_poll{};
+    static uint32_t cell = 0xC311'C311u;
+    const uint32_t f0 = Copier::faults();
+    bool started = true;
+    const auto ended = [] {
+        while (DmaChannel<1, 4>::enabled()) {
+        }
+    };
+    for (uint32_t i = 0; i <= runs; ++i) {
+        const bool keep = i != 0u;
+        uint32_t t0 = Ruler::now();
+        bool ok = Copier::copy(near, src, 64u);
+        uint32_t t = Ruler::now() - t0;
+        if (keep) {
+            start_near.take(t);
+        }
+        started = started && ok;
+        t0 = Ruler::now();
+        ok = Copier::copy(near, src, 64u);   // the block above still runs
+        t = Ruler::now() - t0;
+        if (keep) {
+            refused.take(t);
+        }
+        started = started && !ok;
+        ended();
+        t0 = Ruler::now();
+        ok = Copier::busy();                 // the one answer of a block that retires it
+        t = Ruler::now() - t0;
+        if (keep) {
+            last_poll.take(t);
+        }
+        started = started && !ok;
+
+        t0 = Ruler::now();
+        ok = Copier::copy(far, src, 64u);
+        t = Ruler::now() - t0;
+        if (keep) {
+            start_far.take(t);
+        }
+        started = started && ok;
+        while (Copier::busy()) {
+        }
+
+        t0 = Ruler::now();
+        ok = Copier::fill(near, &cell, 64u);
+        t = Ruler::now() - t0;
+        if (keep) {
+            start_fill.take(t);
+        }
+        started = started && ok;
+        ended();
+        t0 = Ruler::now();
+        ok = Copier::copy(near, src, 64u);   // the block above never asked about
+        t = Ruler::now() - t0;
+        if (keep) {
+            start_unretired.take(t);
+        }
+        started = started && ok;
+        while (Copier::busy()) {
+        }
+    }
+    print(serial, "  start, words within SRAM1:");
+    print_span(start_near);
+    print(serial, "; SRAM1 to SRAM3:");
+    print_span(start_far);
+    print(serial, "; a fill:");
+    print_span(start_fill);
+    print(serial, "; after a block nobody asked about:");
+    print_span(start_unretired);
+    print(serial, crlf, "  a start refused while a block runs:");
+    print_span(refused);
+    print(serial, "; the busy() that answers false:");
+    print_span(last_poll);
+    print(serial, crlf);
+
+    // The whole of a copy and the CPU's own, by length: from the call to the
+    // answer that the block is done.
+    print(serial, "  bytes: the engine within SRAM1, to SRAM3; memcpy within SRAM1, to SRAM3 (cycles)", crlf);
+    uint32_t wins_at = 0;
+    for (uint32_t bytes = 16; bytes <= 2048u; bytes <<= 1) {
+        Span e_near{};
+        Span e_far{};
+        Span m_near{};
+        Span m_far{};
+        for (uint32_t i = 0; i <= runs; ++i) {
+            uint32_t t0 = Ruler::now();
+            started = Copier::copy(near, src, bytes / 4u) && started;
+            while (Copier::busy()) {
+            }
+            const uint32_t a = Ruler::now() - t0;
+            t0 = Ruler::now();
+            started = Copier::copy(far, src, bytes / 4u) && started;
+            while (Copier::busy()) {
+            }
+            const uint32_t b = Ruler::now() - t0;
+            t0 = Ruler::now();
+            __builtin_memcpy(near, src, bytes);
+            asm volatile("" ::: "memory");
+            const uint32_t c = Ruler::now() - t0;
+            t0 = Ruler::now();
+            __builtin_memcpy(far, src, bytes);
+            asm volatile("" ::: "memory");
+            const uint32_t d = Ruler::now() - t0;
+            if (i != 0u) {
+                e_near.take(a);
+                e_far.take(b);
+                m_near.take(c);
+                m_far.take(d);
+            }
+        }
+        print(serial, "  ", bytes, ":");
+        print_span(e_near);
+        print(serial, ",");
+        print_span(e_far);
+        print(serial, ";");
+        print_span(m_near);
+        print(serial, ",");
+        print_span(m_far);
+        print(serial, crlf);
+        if (wins_at == 0u && start_near.most < m_near.least) {
+            wins_at = bytes;
+        }
+    }
+    print(serial, "  the start alone costs the core less than memcpy from ", wins_at, " bytes on", crlf);
+    bench.verdict("every start started, every start over a running block was refused, and no fault was counted",
+                  started && Copier::faults() == f0);
+    Dma<1>::reset();
+}
+
+// =============================================================================
+// m - abandon() swept across a block's end
+// =============================================================================
+/// `n` (0..7) single cycles, for the phase a loop over the ruler has not got.
+[[gnu::noinline]] void few_cycles(uint32_t n) {
+    switch (n) {
+    case 7: asm volatile("nop"); [[fallthrough]];
+    case 6: asm volatile("nop"); [[fallthrough]];
+    case 5: asm volatile("nop"); [[fallthrough]];
+    case 4: asm volatile("nop"); [[fallthrough]];
+    case 3: asm volatile("nop"); [[fallthrough]];
+    case 2: asm volatile("nop"); [[fallthrough]];
+    case 1: asm volatile("nop"); break;
+    default: break;
+    }
+}
+
+void tm_abandon() {
+    using Copier = DmaCopyEngine<1, 4>;
+    Copier::arm();
+    auto* dst = reinterpret_cast<uint32_t*>(buf_b);
+    const auto* src = reinterpret_cast<const uint32_t*>(buf_a);
+    constexpr uint32_t words = 64;
+    fill_pattern(buf_a, words * 4u, 0x2468u);
+    uint32_t stopped = 0;
+    uint32_t over = 0;
+    uint32_t slow = 0;
+    uint32_t slow_first = 0;
+    uint32_t slow_csr = 0;
+    uint32_t slow_ccr = 0;
+    uint32_t miscounted = 0;
+    uint32_t left_running = 0;
+    uint32_t bad_after = 0;
+    Span took{};
+    for (uint32_t wait = 0; wait < 320u; ++wait) {
+        for (uint32_t phase = 0; phase < 8u; ++phase) {
+            const uint32_t f0 = Copier::faults();
+            if (!Copier::copy(dst, src, words)) {
+                ++bad_after;
+                Copier::arm();
+                continue;
+            }
+            const uint32_t t0 = Ruler::now();
+            while (Ruler::now() - t0 < wait) {
+            }
+            few_cycles(phase);
+            const uint32_t a0 = Ruler::now();
+            const bool gave_up = Copier::abandon();
+            const uint32_t t = Ruler::now() - a0;
+            took.take(t);
+            (gave_up ? stopped : over) += 1u;
+            // A suspension waits for the bursts under way, sixteen bytes on
+            // each port, some tens of cycles with the stop's own code; the
+            // limit of a wait for a flag that never comes is 200 000 turns,
+            // millions of cycles. 2000 is far from both.
+            if (t > 2000u) {
+                if (slow == 0u) {
+                    slow_first = wait * 8u + phase;
+                    slow_csr = DmaChannel<1, 4>::status();
+                    slow_ccr = DmaChannel<1, 4>::control();
+                }
+                ++slow;
+            }
+            miscounted += Copier::faults() - f0 == (gave_up ? 1u : 0u) ? 0u : 1u;
+            left_running += DmaChannel<1, 4>::enabled() || Copier::busy() ? 1u : 0u;
+            if (slow > 20u) {
+                break;
+            }
+        }
+        if (slow > 20u) {
+            break;
+        }
+        // The channel as the sweep leaves it copies a block whole.
+        for (uint32_t i = 0; i < words; ++i) {
+            dst[i] = 0;
+        }
+        bool ok = Copier::copy(dst, src, words);
+        while (Copier::busy()) {
+        }
+        for (uint32_t i = 0; ok && i < words; ++i) {
+            ok = dst[i] == src[i];
+        }
+        bad_after += ok ? 0u : 1u;
+    }
+    print(serial, "  ", stopped, " blocks stopped, ", over, " found over; abandon() took");
+    print_span(took);
+    print(serial, " cycles; past 2000: ", slow);
+    if (slow != 0u) {
+        print(serial, " (first at step ", slow_first, ", CxSR ", hex(slow_csr), ", CxCR ", hex(slow_ccr), ")");
+    }
+    print(serial, "; counted wrong ", miscounted, ", left running ", left_running, ", bad copies after ", bad_after,
+          crlf);
+    bench.verdict("abandon() at every moment of a block and past its end answers without waiting for a flag that "
+                  "does not come, and counts what it stopped",
+                  stopped != 0u && over != 0u && slow == 0u && miscounted == 0u);
+    bench.verdict("the channel is stopped after each, and the next copy is exact",
+                  left_running == 0u && bad_after == 0u);
+    Dma<1>::reset();
+}
+
+// =============================================================================
+// n - what busy() stands on
+// =============================================================================
+/// Every copy engine but GPDMA1's channel 4, which the letter drives.
+using OtherCopies = LoadSet<Load<1, 2>, Load<1, 3>, Load<1, 5>, Load<1, 6>, Load<1, 7>, Load<2, 0>, Load<2, 1>,
+                            Load<2, 2>, Load<2, 3>, Load<2, 4>, Load<2, 5>, Load<2, 6>>;
+
+struct EndCounts {
+    uint32_t blocks = 0;
+    uint32_t refused = 0;
+    uint32_t enable_unseen = 0;   // EN clear right after the start, and no flag
+    uint32_t flag_late = 0;       // EN clear, TCF not yet set in the next load
+    uint32_t element_late = 0;    // EN clear, the last element not yet in memory
+};
+
+/// `n` blocks of one to 64 elements of T from buf_a to `to`, their lengths
+/// and first elements drawn, each one's last element read in the very next
+/// access after EN reads clear.
+template <typename T>
+void short_blocks(EndCounts& c, uint32_t n, uint32_t to, bool load) {
+    using Copier = DmaCopyEngine<1, 4>;
+    DMA_Channel_TypeDef& r = DmaChannel<1, 4>::regs();
+    auto* dst = reinterpret_cast<T*>(to);
+    const auto* src = reinterpret_cast<const T*>(buf_a);
+    uint32_t x = 0x0BAD'5EEDu;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (load) {
+            OtherCopies::pump();
+        }
+        const uint32_t count = 1u + (xorshift(x) & 63u);
+        const uint32_t first = (x >> 8) & 255u;
+        const T want = src[first + count - 1u];
+        volatile T* const last = dst + count - 1u;
+        *last = static_cast<T>(~want);
+        const bool ok = Copier::copy(dst, src + first, count);
+        const uint32_t cr = r.CCR;
+        const uint32_t f = r.CSR;
+        while ((r.CCR & DMA_CCR_EN) != 0u) {
+        }
+        if ((i & 1u) != 0u) {
+            c.element_late += *last == want ? 0u : 1u;
+        } else {
+            c.flag_late += (r.CSR & DmaFlag::complete) != 0u ? 0u : 1u;
+        }
+        c.refused += ok ? 0u : 1u;
+        // EN read clear is a block over already: its flags say so.
+        c.enable_unseen += (cr & DMA_CCR_EN) != 0u || (f & DmaFlag::complete) != 0u ? 0u : 1u;
+        r.CFCR = DmaFlag::all;   // the next block's TCF is its own
+        ++c.blocks;
+    }
+}
+
+void tn_ending() {
+    using Copier = DmaCopyEngine<1, 4>;
+    DMA_Channel_TypeDef& r = DmaChannel<1, 4>::regs();
+    constexpr uint32_t far_at = 0x2006'0000u;   // in SRAM3, clear of the stack (letter e's check)
+    uint32_t sp = 0;
+    asm volatile("mov %0, sp" : "=r"(sp));
+    if (addr(&__bss_end) > far_at || sp <= far_at + 0x10000u) {
+        bench.skip("the image's RAM reaches the far buffer");
+        return;
+    }
+    fill_pattern(buf_a, 8192u, 0xE4Du);
+    Copier::arm();
+    for (uint8_t load = 0; load < 2u; ++load) {
+        if (load != 0u) {
+            OtherCopies::arm(DmaPriority::high);
+            OtherCopies::prime();
+        }
+        EndCounts c{};
+        short_blocks<uint32_t>(c, 4000u, addr(buf_b), load != 0u);
+        short_blocks<uint32_t>(c, 4000u, far_at, load != 0u);
+        short_blocks<uint8_t>(c, 4000u, addr(buf_b), load != 0u);
+        short_blocks<uint8_t>(c, 4000u, far_at, load != 0u);
+        const bool others = load == 0u || OtherCopies::settle_and_check();
+        print(serial, load != 0u ? "  under twelve copies at `high`: " : "  alone: ", c.blocks, " short blocks, refused ",
+              c.refused, ", EN not seen after the start ", c.enable_unseen, ", EN clear before TCF ", c.flag_late,
+              ", before the last element ", c.element_late, crlf);
+        bench.verdict("EN reads set from the start on, and once it reads clear TCF stands and the last element is in "
+                      "memory",
+                      c.refused == 0u && c.enable_unseen == 0u && c.flag_late == 0u && c.element_late == 0u && others);
+    }
+
+    // The same of an error: the flag beside EN's clearing, the block counted
+    // by the busy() that answers false, or by the next start when nobody
+    // asked. 0xE000ED00 is letter h's address no master reaches.
+    auto* const bad = reinterpret_cast<uint32_t*>(0xE000'ED00u);
+    auto* const good = reinterpret_cast<uint32_t*>(buf_b);
+    const auto* const src = reinterpret_cast<const uint32_t*>(buf_a);
+    Copier::arm(DmaPriority::high);
+    const uint32_t level = r.CCR;
+    uint32_t late = 0;
+    uint32_t miscounted = 0;
+    uint32_t level_lost = 0;
+    uint32_t wrong = 0;
+    uint32_t x = 0x51DEu;
+    constexpr uint32_t errors = 4000;
+    for (uint32_t i = 0; i < errors; ++i) {
+        const uint32_t f0 = Copier::faults();
+        const uint32_t count = 1u + (xorshift(x) & 15u);
+        const bool from_bad = (i & 1u) != 0u;
+        const bool ok = from_bad ? Copier::copy(good, static_cast<const uint32_t*>(bad), count)
+                                 : Copier::copy(bad, src, count);
+        while ((r.CCR & DMA_CCR_EN) != 0u) {
+        }
+        late += (r.CSR & DmaFlag::error) != 0u ? 0u : 1u;
+        if ((i & 2u) != 0u) {
+            while (Copier::busy()) {
+            }
+            miscounted += Copier::faults() == f0 + 1u ? 0u : 1u;
+        }
+        level_lost += r.CCR == level ? 0u : 1u;
+        good[count - 1u] = ~src[count - 1u];
+        const bool next = Copier::copy(good, src, count);
+        while (Copier::busy()) {
+        }
+        wrong += ok && next && good[0] == src[0] && good[count - 1u] == src[count - 1u] ? 0u : 1u;
+        miscounted += Copier::faults() == f0 + 1u ? 0u : 1u;
+        level_lost += r.CCR == level ? 0u : 1u;
+    }
+    print(serial, "  ", errors, " blocks to or from an address no master reaches: EN clear before the error flag ", late,
+          ", counted wrong ", miscounted, ", the next copy wrong ", wrong, ", CxCR's level lost ", level_lost, " (CxCR ",
+          hex(level), ")", crlf);
+    bench.verdict("an error's flag stands once EN reads clear, each is counted once - by busy() or by the next start - "
+                  "and the next copy is exact at the same level",
+                  late == 0u && miscounted == 0u && wrong == 0u && level_lost == 0u);
+    Dma<1>::reset();
+    Dma<2>::reset();
+}
+
 } // namespace
 
 extern "C" void USART1_IRQHandler() {
@@ -1245,6 +1664,9 @@ int main() {
     bench.letter('i', "a released requester", ti_released);
     bench.letter('j', "the loop under thirteen copies (7b)", tj_contention);
     bench.letter('k', "the arbiter's weights", tk_weights);
+    bench.letter('l', "what a copy costs the core", tl_cost);
+    bench.letter('m', "abandon() swept across a block's end", tm_abandon);
+    bench.letter('n', "what busy() stands on: EN, the flags and the last element", tn_ending);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", brio::crlf);

@@ -41,6 +41,19 @@ static_assert(gpdma_usart_rx_request(1) == 21u && gpdma_usart_tx_request(1) == 2
 static_assert(gpdma_usart_rx_request(12) == 43u && gpdma_usart_tx_request(12) == 44u);
 #endif
 static_assert(DmaCopyEngine<1, 4>::burst_bytes == 16u && DmaCopyEngine<2, 2>::burst_bytes == 4u);
+// The copy's port choice: one slave within an SRAM, two across a boundary of
+// the three, the rest told apart by the top byte.
+static_assert(dma_detail::one_slave(SRAM1_BASE_NS, sram2_base - 1u) &&
+              dma_detail::one_slave(sram2_base, sram3_base - 1u) &&
+              dma_detail::one_slave(sram3_base, sram3_base + sram3_bytes - 1u));
+static_assert(!dma_detail::one_slave(sram2_base - 1u, sram2_base) &&
+              !dma_detail::one_slave(sram2_base, sram2_base - 1u) &&
+              !dma_detail::one_slave(sram3_base - 1u, sram3_base) &&
+              !dma_detail::one_slave(SRAM1_BASE_NS, sram3_base));
+static_assert(!dma_detail::one_slave(FLASH_BASE_NS, SRAM1_BASE_NS) &&
+              !dma_detail::one_slave(SRAM1_BASE_NS, FLASH_BASE_NS) &&
+              !dma_detail::one_slave(FLASH_BASE_NS, sram3_base) &&
+              dma_detail::one_slave(FLASH_BASE_NS, FLASH_BASE_NS + 0x1000u));
 
 template <uint8_t N, uint8_t C>
 void channel_verbs() {
