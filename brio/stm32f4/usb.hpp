@@ -982,32 +982,68 @@ private:
         ctl = 0;
     }
 
-    /// One word into an IN endpoint's FIFO at a time, the tail padded.
-    /// The source may be unaligned (a span into a descriptor), so every
-    /// word is assembled by memcpy and not read as one.
-    static void push(uint8_t n, const uint8_t* p, uint32_t len) {
+    /// `len` bytes into an IN endpoint's FIFO, a 32-bit word a store, the
+    /// tail's missing bytes sent as zeros - XFRSIZ, not the FIFO, is the
+    /// packet's length. The source may be unaligned (a span into a
+    /// descriptor, the ring from any byte on): a four-byte memcpy of a
+    /// constant length is one load, which the Cortex-M4 does from any
+    /// address of normal memory. The whole words go first and the last one
+    /// to three bytes after them, so no length is worked out a word, and the
+    /// loops test at the bottom: one taken branch a word.
+    static void push(uint8_t n, const uint8_t* src, uint32_t len) {
         volatile uint32_t& window = fifo(n);
-        for (uint32_t at = 0; at < len; at += 4u) {
-            const uint32_t left = len - at;
+        const uint8_t* const whole = src + (len & ~3u);
+        uint32_t words = len / 4u;
+        if (words != 0u) {
+            do {
+                uint32_t word;
+                memcpy(&word, src, 4);
+                window = word;
+                src += 4;
+                --words;
+            } while (words != 0u);
+        }
+        uint32_t left = len & 3u;
+        if (left != 0u) {
             uint32_t word = 0;
-            memcpy(&word, p + at, left < 4u ? left : 4u);
+            do {
+                --left;
+                word = (word << 8) | whole[left];
+            } while (left != 0u);
             window = word;
         }
     }
 
     /// `bytes` popped off the shared receive FIFO, the first `room` of
-    /// them kept. The whole packet is always popped, whatever is kept:
-    /// a word left behind would put every later entry out of step.
+    /// them kept at `dst` (null with a `room` of 0). The whole packet is
+    /// always popped, whatever is kept: a word left behind would put every
+    /// later entry out of step.
     static void pop(uint8_t* dst, uint32_t room, uint32_t bytes) {
         volatile uint32_t& window = fifo(0);
-        for (uint32_t at = 0; at < bytes; at += 4u) {
+        const uint32_t kept = bytes < room ? bytes : room;
+        uint32_t dropped = (bytes + 3u) / 4u - (kept + 3u) / 4u;
+        const uint8_t* const whole = dst + (kept & ~3u);
+        if (dst != whole) {
+            do {
+                const uint32_t word = window;
+                memcpy(dst, &word, 4);
+                dst += 4;
+            } while (dst != whole);
+        }
+        uint32_t left = kept & 3u;
+        if (left != 0u) {
+            uint32_t word = window;
+            do {
+                *dst = static_cast<uint8_t>(word);
+                ++dst;
+                word >>= 8;
+                --left;
+            } while (left != 0u);
+        }
+        while (dropped != 0u) {
             const uint32_t word = window;
-            const uint32_t left = bytes - at;
-            const uint32_t take = left < 4u ? left : 4u;
-            if (dst != nullptr && at < room) {
-                const uint32_t keep = (room - at) < take ? (room - at) : take;
-                memcpy(dst + at, &word, keep);
-            }
+            (void)word;   // popped, and kept nowhere
+            --dropped;
         }
     }
 

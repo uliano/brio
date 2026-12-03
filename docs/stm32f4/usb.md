@@ -242,11 +242,11 @@ been taken on this controller ("Not covered yet").
 
 | per 64-byte packet | instructions |
 |---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 906 |
-| of those, `submit_in()`'s copy and hand-over | 652 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 1192 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 720 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 682 |
+| the vector's body, a bulk IN completion that sends the next packet | 377 |
+| of those, `submit_in()`'s copy and hand-over | 123 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 467 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 191 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 153 |
 | with interrupts masked, in a write that finds a packet in flight | 4 |
 | with interrupts masked, in a `consume()` that arms eight receptions at once, after a full ring | 330 |
 
@@ -265,11 +265,11 @@ Of the 254 instructions of an IN interrupt outside `submit_in()`, 82 are
 the class's `in_done()` and the ring's, and the rest `take_events()`'s
 reads of the core's registers and the stack's dispatch.
 
-The FIFO copy is the greatest part of every row a packet's bytes cross:
-`push()` and `pop()` move each 32-bit word through a call to `memcpy`,
-some thirty instructions a word more than a plain load and store would
-take (the STM32H5's driver hands the same packet over in 115, counted the
-same way) - a driver gap, below.
+The FIFO copies, `push()` and `pop()`, are four instructions a 32-bit
+word: a load, a store, a compare and one taken branch, the last one to
+three bytes handled after the whole words. `submit_in()` is 123
+instructions where the STM32H5's driver, counted the same way, hands the
+same packet over in 115.
 
 ## How to use it
 
@@ -426,12 +426,6 @@ run on the black pill alone.
 
 Driver gaps, each with its reason:
 
-- The transmit and receive FIFO's word copies go through `memcpy`:
-  `push()` and `pop()` ask for `min(4, left)` bytes, a length the
-  compiler does not know, so every 32-bit word is a call. A loop of whole
-  words, with the last one to three bytes handled after it, would shorten
-  every packet and the section `submit_in()` masks; it is this driver's
-  own change, to be measured on a board.
 - Host mode and the OTG role switch (22.4, 22.6, 22.17.8): brio has no
   host side, by decision ([../design/usb.md](../design/usb.md)).
 - Isochronous endpoints: refused by `configure_endpoint`. The even/odd
@@ -459,6 +453,9 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The FIFO's word copies, `push()` and `pop()`, compiled and counted:
+  letter y of the suite, which echoes runs of every length from 1 to 300
+  bytes, would judge their tails and letter v their cycles.
 - The stack's pass over endpoint zero. A completion taken with a setup
   packet is settled, dropped or kept
   ([../design/usb.md](../design/usb.md), "Where it runs"), played on the
