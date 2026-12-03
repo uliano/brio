@@ -179,7 +179,7 @@ chapters, which boards, which gaps) is in its guide.
 | SAM C21 (`samc21/`) | ATSAMC21J18A (self-built board) | supported | [docs/samc21/](docs/samc21/README.md) |
 | STM32G0 (`stm32g0/`) | Nucleo-G0B1RE, Nucleo-G071RB, Nucleo-G031K8 | supported; the learning route's family | [docs/stm32g0/](docs/stm32g0/README.md) |
 | STM32F4 (`stm32f4/`) | STM32F429I-DISC1, Nucleo-F446RE, STM32F411CE black pill, 32F469IDISCOVERY | supported | [docs/stm32f4/](docs/stm32f4/README.md) |
-| STM32H5 (`stm32h5/`) | WeAct STM32H562RGT6 and STM32H562VGT6 core boards | in bring-up: every planned driver's test suite passing on both boards, the USB device included; the other H5 parts compiled only | [docs/stm32h5/](docs/stm32h5/README.md) |
+| STM32H5 (`stm32h5/`) | WeAct STM32H562RGT6 and STM32H562VGT6 core boards | supported on the STM32H562, the other H5 parts compiled only; CAN not implemented | [docs/stm32h5/](docs/stm32h5/README.md) |
 | CH32V00x (`ch32v00x/`) | CH32V006K8U6 module, CH32V003F4P6 board | supported; the smallest parts brio runs on (16 KB flash, 2 KB RAM on the CH32V003) | [docs/ch32v00x/](docs/ch32v00x/README.md) |
 | CH32V203 and CH32V303 (`ch32vx03/`) | WeAct CH32V203C8T6, WCH CH32V303 evaluation board | CH32V203 supported; CH32V303 in bring-up; CAN not implemented | [docs/ch32vx03/](docs/ch32vx03/README.md) |
 | CH32X035 (`ch32x035/`) | WCH CH32X035F8U6 evaluation board | in bring-up: platform (both kernels), clock, pins, USARTs, I2C, SPI, timers and DMA | [docs/ch32x035/](docs/ch32x035/README.md) |

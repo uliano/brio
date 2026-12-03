@@ -421,7 +421,7 @@ horizon itself, one entry each.
   the 32F469IDISCOVERY's audio side and card socket (SAI, I2S receive,
   SDIO: no driver, stated on the board's page). Tenuto only; Rubato and
   BASEPRI are another type and another day.
-- **The STM32H5 stratum**: `in bring-up` on two WeAct core boards (the
+- **The STM32H5 stratum**: `supported` on two WeAct core boards (the
   STM32H562RGT6 and the STM32H562VGT6, revision X, TrustZone off): the
   project, the platform (Tenuto), the clock with the instruction cache,
   the pins and the console on the `st_usart/` IP stratum, born at its
