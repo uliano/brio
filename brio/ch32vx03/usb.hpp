@@ -466,14 +466,16 @@ struct Usbd {
         return true;
     }
 
-    /// Every endpoint but zero released, and the memory they held given
-    /// back - the stack's answer to a bus reset and to a configuration
-    /// the host takes away.
+    /// Every endpoint but zero released, the two completion flags of each
+    /// cleared with it (they clear on a zero, 21.3.6, and a later
+    /// configuration would take one left standing for its own), and the
+    /// memory they held given back - the stack's answer to a bus reset and
+    /// to a configuration the host takes away.
     static void deconfigure_endpoints() {
         for (uint8_t n = 1; n < 8u; ++n) {
             set_stat_tx(n, ep_stat_disabled);
             set_stat_rx(n, ep_stat_disabled);
-            write_epr(n, 0);
+            regs().EPR[n].R = 0;   // a zero in every toggle leaves it, in both flags clears them
             tx_addr_[n] = 0;
             rx_addr_[n] = 0;
             rx_size_[n] = 0;
@@ -499,7 +501,15 @@ struct Usbd {
      * - and the toggle left where the halt found it (DATA1 after one
      * packet) made the endpoint drop the host's next DATA0 as a repeat.
      * A packet armed for an IN before the halt is offered again, never
-     * having been taken.
+     * having been taken. A packet or a reception submitted while the halt
+     * stands is recorded and leaves it standing (submit_in(),
+     * submit_out()): only the host's clear ends it.
+     *
+     * The halt's store inverts the status bits it has read, and the block
+     * may end a transaction in between and move VALID to NAK (21.3.6), so it
+     * is made twice, the second inverting nothing when the first landed, and
+     * a completion standing unserved behind them says that the packet the
+     * halt found armed has gone: NAK is what comes back.
      */
     static void stall(uint8_t address, bool on) {
         const uint8_t n = static_cast<uint8_t>(address & 0x0Fu);
@@ -524,10 +534,15 @@ struct Usbd {
             if (now != ep_stat_stall) {
                 kept = static_cast<uint8_t>(now);
             }
-            if (in) {
-                set_stat_tx(n, ep_stat_stall);
-            } else {
-                set_stat_rx(n, ep_stat_stall);
+            for (uint8_t store = 0; store < 2u; ++store) {
+                if (in) {
+                    set_stat_tx(n, ep_stat_stall);
+                } else {
+                    set_stat_rx(n, ep_stat_stall);
+                }
+            }
+            if ((regs().EPR[n].R & (in ? ep_ctr_tx : ep_ctr_rx)) != 0u) {
+                kept = static_cast<uint8_t>(ep_stat_nak);
             }
             return;
         }
@@ -555,13 +570,21 @@ struct Usbd {
 
     /// One packet into the endpoint's buffer, and the endpoint armed to
     /// answer the next IN token with it. An empty span is the
-    /// zero-length packet.
+    /// zero-length packet. False for a number past 7, a packet past 64
+    /// bytes and an endpoint with no transmit buffer, which is one nothing
+    /// has claimed: its offset would be 0, the descriptor table. On a halted
+    /// data endpoint the packet is laid down and the halt left standing, the
+    /// release arming it.
     static bool submit_in(uint8_t number, std::span<const uint8_t> data) {
-        if (number >= 8u || data.size() > max_packet) {
+        if (number >= 8u || data.size() > max_packet || tx_addr_[number] == 0u) {
             return false;
         }
         pma_write(tx_addr_[number], data);
         pma(entry(number) + 2u) = static_cast<uint16_t>(data.size());
+        if (number != 0u && halted(number, ep_stat_tx, 4)) {
+            halted_tx_[number] = static_cast<uint8_t>(ep_stat_valid);
+            return true;
+        }
         set_stat_tx(number, ep_stat_valid);
         return true;
     }
@@ -569,12 +592,17 @@ struct Usbd {
     /// Arm the reception of one packet. The buffer and its size were
     /// fixed by configure_endpoint; what this rewrites is the size
     /// encoding, because the hardware overwrites that halfword with the
-    /// COUNT of what arrived.
+    /// COUNT of what arrived. On a halted data endpoint the reception is
+    /// recorded and the halt left standing, the release arming it.
     static bool submit_out(uint8_t number, uint16_t max) {
         if (number >= 8u || rx_size_[number] == 0u || max > rx_size_[number]) {
             return false;
         }
         pma(entry(number) + 6u) = usbd_count_rx_for(rx_size_[number]);
+        if (number != 0u && halted(number, ep_stat_rx, 12)) {
+            halted_rx_[number] = static_cast<uint8_t>(ep_stat_valid);
+            return true;
+        }
         set_stat_rx(number, ep_stat_valid);
         return true;
     }
@@ -701,6 +729,11 @@ private:
     /// ONE in the two flags (which leaves them too).
     static void write_epr(uint8_t n, uint16_t value) {
         regs().EPR[n].R = static_cast<uint16_t>(value | ep_ctr_rx | ep_ctr_tx);
+    }
+
+    /// The status field at `shift` reads STALL.
+    static bool halted(uint8_t n, uint16_t field, uint8_t shift) {
+        return (regs().EPR[n].R & field) == static_cast<uint16_t>(ep_stat_stall << shift);
     }
 
     /// The transmit status, written by XOR (see the file header).

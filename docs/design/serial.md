@@ -107,23 +107,29 @@ the first byte alone, so the SAM C21 takes one entry more than a print
 has bytes and the STM32G0's FIFO serves the first two bytes one an
 entry before its refills of eight.
 
-**The copy into the ring has a crossover.** `write_bulk()` copies the
-run into the ring's free run with a byte loop up to a length, and with
-the image's `memcpy` above it (the runtime's, [runtime.md](runtime.md);
+**The copy into the ring has a crossover.** `write_bulk()` copies the run
+into the ring's free run with a byte loop up to a length, and with the
+image's `memcpy` above it (the runtime's, [runtime.md](runtime.md);
 avr-libc's on the AVR), where its fixed cost, the call and the bytes up
 to a word boundary, is paid back by its word moves. The run's two ends
 need not share their alignment: the runtime copies words across
-alignments too, and the ring's head is at any offset of its word, so
-the length is set where `memcpy` is ahead with the two ends aligned
-alike and with the destination a byte past a word, the dearest case for
-the copy that merges aligned words (three head bytes) and charged to
-the three offsets in four that are not aligned alike; the Cortex-M4's
-and M33's leaf is dearest with the source a byte past a word instead,
-a case the tables do not time and the transports' pages bound from
-letter m's rows. It is each family's, measured with its benchmark instrument and
-stated in its serial document (the CH32X035's unmeasured, in its gap
-list); below it the byte loop wins, and a console's typical print is
-below it.
+alignments too, and the ring's head is at any offset of its word, so the
+length is set where `memcpy` is ahead with the two ends aligned alike and
+with the destination a byte past a word, the dearest case for the copy
+that merges aligned words (three head bytes) and charged to the three
+offsets in four that are not aligned alike; the Cortex-M4's and M33's
+leaf is dearest with the source a byte past a word instead, a case the
+tables do not time and the transports' pages bound from letter m's rows.
+It is each family's, measured with its benchmark instrument and stated in
+its serial document (the CH32X035's unmeasured, in its gap list); below
+it the byte loop wins, and a console's typical print is below it. The USB
+serial port's class is written once for every family and knows none of
+their figures, so it has one constant, 16 bytes, chosen by counting the
+instructions of its `write_bulk()` both ways on seven targets over every
+pair of alignments of the two ends: the smallest of 12, 16, 24 and 32 at
+which the mean gains on all of them, the worst pair losing ten
+instructions at most (`copy_crossover` in util/usb/cdc.hpp has the
+table).
 
 ### The burst edge comes from a vector
 
@@ -181,8 +187,8 @@ the consumer's index, never waiting. It grows behind the caller's back
 as the transmitter drains, a byte at a time under an interrupt
 transmitter and a whole run at a time where the ring's consumer is an
 engine: a DMA block holds its run in the ring until its completion, and
-the USB serial port gives a packet's 64 bytes up at once, when its
-controller has taken them.
+the USB serial port gives a packet's 64 bytes up at once, as soon as its
+controller has copied them and before the host asks for them.
 `tx_capacity()` is its largest value, the ring's capacity, a constant
 that `LineWriter` keeps its stages within (below).
 `tx_drained()` is the transmit edge: true once each time the transmitter

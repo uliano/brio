@@ -47,9 +47,9 @@
  * the platform's critical section (util/usb/cdc.hpp's write_byte(),
  * write_bulk(), read_byte() and consume()): submit_in() copies up to 64
  * bytes into the packet memory with interrupts masked then, and it is most
- * of what a write that launches a full packet masks - 384 cycles at
- * least and 501 at most at 250 MHz, under 2.1 us, measured
- * (docs/stm32h5/usb.md, "The cost"). Storage: submit_in() copies the
+ * of what a write that launches a full packet masks - 291 to 412 cycles
+ * at 250 MHz in every run measured, 1.65 us at most (docs/stm32h5/usb.md,
+ * "The cost"). Storage: submit_in() copies the
  * caller's span before it returns; out_data() hands out the driver's own
  * copy of the last packet, valid until the next take_events() that
  * reports a packet on that endpoint (with two packets armed on a
@@ -653,7 +653,16 @@ struct UsbOn {
      * back with the data toggle at DATA0, which USB 2.0 9.4.5 asks of every
      * such clear (the host resets its own toggle with the same request); a
      * double-buffered OUT comes back with both buffers free and its grant
-     * as its credits say.
+     * as its credits say. A packet submitted while the halt stands is kept
+     * the same way, STALL staying in the register until the host clears it
+     * (submit_in(), submit_out(), service()).
+     *
+     * The halt's store inverts the status bits it has read, and the hardware
+     * may take a transaction to its end in between and move VALID to NAK
+     * (61.5.2), which would leave neither STALL nor a status to come back
+     * to. So the store is made twice, the second inverting nothing when the
+     * first landed, and a completion standing unserved behind them says that
+     * the packet the halt found armed has gone: NAK is what comes back.
      */
     static void stall(uint8_t address, bool on) {
         const uint8_t n = static_cast<uint8_t>(address & 0x0Fu);
@@ -677,10 +686,15 @@ struct UsbOn {
             if (now != usb_stat_stall) {
                 kept = static_cast<uint8_t>(now);
             }
-            if (in) {
-                set_tx(r, usb_stat_stall, false);
-            } else {
-                set_rx(r, usb_stat_stall, false);
+            for (uint8_t store = 0; store < 2u; ++store) {
+                if (in) {
+                    set_tx(r, usb_stat_stall, false);
+                } else {
+                    set_rx(r, usb_stat_stall, false);
+                }
+            }
+            if ((regs().CHEP[r] & (in ? usb_chep_vttx : usb_chep_vtrx)) != 0u) {
+                kept = usb_stat_nak;
             }
             return;
         }
@@ -718,7 +732,8 @@ struct UsbOn {
     /// One packet into the endpoint's buffer A, its count into the
     /// descriptor, then STATTX to VALID - 61.5.2's order. An empty span is
     /// the zero-length packet. False for an endpoint not claimed or a
-    /// packet past 64 bytes.
+    /// packet past 64 bytes. On a halted data endpoint the packet is laid
+    /// down and STATTX left at STALL: the release of the halt arms it.
     static bool submit_in(uint8_t number, std::span<const uint8_t> data) {
         const uint8_t r = number == 0u ? uint8_t{0} : (number < 16u ? in_reg_[number] : no_register);
         if (r == no_register || data.size() > max_packet) {
@@ -727,7 +742,12 @@ struct UsbOn {
         const uint16_t a = usb_buffer_a(r);
         pma_write(a, data.data(), static_cast<uint32_t>(data.size()));
         bd(r).tx = a | (static_cast<uint32_t>(data.size()) << 16);
-        set_tx(r, usb_stat_valid, false);
+        const uint32_t chep = regs().CHEP[r];
+        if (r != 0u && (chep & usb_chep_stattx) == (usb_stat_stall << 4)) {
+            halted_in_[number] = usb_stat_valid;
+            return true;
+        }
+        regs().CHEP[r] = with_tx(chep, usb_stat_valid);
         return true;
     }
 
@@ -746,7 +766,9 @@ struct UsbOn {
      * refused. A double-buffered OUT counts the call as a credit, two at
      * most, and grants the hardware the next packet - SW_BUF toggled to
      * differ from DTOGRX, STATRX to VALID - when the credit is its first
-     * and no completion stands unserved (the service grants then).
+     * and no completion stands unserved (the service grants then). On a
+     * halted endpoint the call is recorded - a single buffer's one packet, a
+     * double buffer's credit - and STATRX left at STALL: the release arms it.
      */
     static bool submit_out(uint8_t number, uint16_t max) {
         const uint8_t r = number == 0u ? uint8_t{0} : (number < 16u ? out_reg_[number] : no_register);
@@ -754,10 +776,17 @@ struct UsbOn {
             return false;
         }
         const uint32_t chep = regs().CHEP[r];
+        const bool halted = (chep & usb_chep_statrx) == (usb_stat_stall << 12);
         if (!double_out_[r]) {
-            if (r != 0u &&
-                ((chep & usb_chep_vtrx) != 0u || ((chep & usb_chep_statrx) >> 12) == usb_stat_valid)) {
-                return false;
+            if (r != 0u) {
+                const uint32_t stat = halted ? halted_out_[number] : (chep & usb_chep_statrx) >> 12;
+                if ((chep & usb_chep_vtrx) != 0u || stat == usb_stat_valid) {
+                    return false;
+                }
+                if (halted) {
+                    halted_out_[number] = usb_stat_valid;
+                    return true;
+                }
             }
             set_rx(r, usb_stat_valid, false);
             return true;
@@ -766,7 +795,7 @@ struct UsbOn {
             return false;
         }
         out_credits_[r] = static_cast<uint8_t>(out_credits_[r] + 1u);
-        if (out_credits_[r] == 1u && (chep & usb_chep_vtrx) == 0u) {
+        if (out_credits_[r] == 1u && (chep & usb_chep_vtrx) == 0u && !halted) {
             grant(r, chep);
         }
         return true;
@@ -931,6 +960,53 @@ struct UsbOn {
     /// The erratum's wait in cycles (800 ns of the clock type's rate).
     static uint32_t erratum_cycles() { return erratum_cycles_; }
 
+    // ---- the two copies of a packet, public for the suite that times them --------------
+    /// submit_in()'s copy: `n` bytes, 64 at most, into the packet memory at
+    /// `offset`, a word's. That memory takes 32-bit accesses only (61.7):
+    /// four bytes a store, the source read with unaligned word loads (the
+    /// M33 allows them on normal memory), the tail's high bytes sent as
+    /// nothing - COUNT_TX, not the buffer, is the packet's length. The loop
+    /// walks the two pointers, compares one of them with the end and tests at
+    /// the bottom: a load, a store, a compare and one taken branch a word,
+    /// where a byte counter tested at the top compiles to twice as many.
+    static void pma_write(uint16_t offset, const uint8_t* src, uint32_t n) {
+        volatile uint32_t* to = pma(offset);
+        const uint8_t* const whole = src + (n & ~3u);
+        if (src != whole) {
+            do {
+                uint32_t w;
+                memcpy(&w, src, 4);
+                *to = w;
+                ++to;
+                src += 4;
+            } while (src != whole);
+        }
+        uint32_t left = n & 3u;
+        if (left != 0u) {
+            uint32_t w = 0;
+            do {
+                --left;
+                w = (w << 8) | whole[left];
+            } while (left != 0u);
+            *to = w;
+        }
+    }
+    /// The reception's copy, take_events()'s: a whole number of words out of
+    /// the packet memory into the driver's word-aligned buffer. The bytes
+    /// past `n` in the last word are the buffer's leftovers and lie past
+    /// out_data()'s length.
+    static void pma_read(uint16_t offset, uint32_t* dst, uint32_t n) {
+        const volatile uint32_t* from = pma(offset);
+        const uint32_t* const end = dst + (n + 3u) / 4u;
+        if (dst != end) {
+            do {
+                *dst = *from;
+                ++from;
+                ++dst;
+            } while (dst != end);
+        }
+    }
+
 private:
     static constexpr uint8_t no_register = 0xFFu;
     static constexpr uint8_t no_number = 0xFFu;
@@ -952,11 +1028,15 @@ private:
         regs().CHEP[r] = (chep & usb_chep_host_fields) | fields | usb_chep_invariant | (chep & clear);
     }
 
+    /// What a store into CHEPnR must carry to bring STATTX from what `chep`
+    /// read to `stat`, everything else as it is.
+    static uint32_t with_tx(uint32_t chep, uint32_t stat) {
+        return (chep & usb_chep_keep) | usb_chep_invariant | ((chep & usb_chep_stattx) ^ (stat << 4));
+    }
     /// STATTX to `stat`, and DTOGTX to DATA0 with `data0`, in one store.
     static void set_tx(uint8_t r, uint32_t stat, bool data0) {
         const uint32_t chep = regs().CHEP[r];
-        regs().CHEP[r] = (chep & usb_chep_keep) | usb_chep_invariant | ((chep & usb_chep_stattx) ^ (stat << 4)) |
-                         (data0 ? (chep & usb_chep_dtogtx) : 0u);
+        regs().CHEP[r] = with_tx(chep, stat) | (data0 ? (chep & usb_chep_dtogtx) : 0u);
     }
     /// STATRX to `stat`, and DTOGRX to DATA0 with `data0`, in one store.
     static void set_rx(uint8_t r, uint32_t stat, bool data0) {
@@ -980,35 +1060,6 @@ private:
     static void spin(uint32_t cycles) {
         const uint32_t t0 = CycleCounter::now();
         while (CycleCounter::now() - t0 < cycles) {
-        }
-    }
-
-    /// The packet memory takes 32-bit accesses only (61.7): four bytes a
-    /// store, the source read with unaligned word loads (the M33 allows
-    /// them on normal memory), the tail's high bytes sent as nothing -
-    /// COUNT_TX, not the buffer, is the packet's length.
-    static void pma_write(uint16_t offset, const uint8_t* src, uint32_t n) {
-        volatile uint32_t* to = pma(offset);
-        uint32_t i = 0;
-        for (; i + 4u <= n; i += 4u) {
-            uint32_t w;
-            memcpy(&w, src + i, 4);
-            *to++ = w;
-        }
-        if (i < n) {
-            uint32_t w = 0;
-            memcpy(&w, src + i, n - i);
-            *to = w;
-        }
-    }
-    /// A whole number of words out of the packet memory into the driver's
-    /// word-aligned copy: the bytes past `n` in the last word are the
-    /// buffer's leftovers and lie past out_data()'s length.
-    static void pma_read(uint16_t offset, uint32_t* dst, uint32_t n) {
-        const volatile uint32_t* from = pma(offset);
-        const uint32_t words = (n + 3u) / 4u;
-        for (uint32_t i = 0; i < words; ++i) {
-            dst[i] = from[i];
         }
     }
 
@@ -1090,7 +1141,7 @@ private:
                 out_credits_[r] = left;
                 const bool conflict = ((chep & usb_chep_dtogrx) != 0u) == ((chep & usb_chep_dtogtx) != 0u);
                 uint32_t w = ((chep & usb_chep_keep) | usb_chep_invariant) & ~usb_chep_vtrx;
-                if (left != 0u) {
+                if (left != 0u && (chep & usb_chep_statrx) != (usb_stat_stall << 12)) {   // a halted endpoint stays halted
                     w |= (conflict ? usb_chep_dtogtx : 0u) | ((chep & usb_chep_statrx) ^ (usb_stat_valid << 12));
                 }
                 regs().CHEP[r] = w;

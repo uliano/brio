@@ -16,7 +16,8 @@ host's enumeration over the controller, and `UsbCdcAcm` of
 class, a byte transport with a UART's surface, so `print` and a
 `LineReader` run over it unchanged.
 
-The smallest use, the first block of "How to use it" below:
+The smallest use, the first block of "How to use it" below - an excerpt:
+it assumes the includes, `P` and `clock`:
 
 ```cpp
 using Usb = brio::Usbfs<>;                                  // 960 bytes: no claim ever refused
@@ -25,49 +26,52 @@ struct Descriptors { /* the device, the configuration, the strings: design/usb.m
 using Device = brio::UsbDevice<Usb, Descriptors, Port>;
 
 using SysClock = brio::Clock<brio::ClockSource::pll, 96'000'000, 8'000'000>;   // the crystal: 2500 ppm
-Usb::init(clock);
-Device::start();                                             // the pull-up: the host enumerates from here
-
 BRIO_CH32_VECTOR(usbfs_handler) { Device::isr(); }
+
+// in main(), after SysClock::init():
+(void)Usb::init(clock);                                      // always true under a static clock type
+brio::enable_interrupts();
+Device::start();                                             // the pull-up: the host enumerates from here
 ```
 
-Line by line: `Usb` names the controller type with its default pool,
-960 bytes of the program's RAM, a static array that holds endpoint
-zero's buffer and both directions of all seven other endpoint numbers,
-so no claim of the stack's is ever refused for want of memory
-(`Usbfs<256>` is a CDC ACM port's exact need, "How to use it"). `Port`
-is the CDC ACM class over that controller; `P` is the platform
+Line by line: `Usb` names the controller type with its default pool, 960
+bytes of the program's RAM, a static array that holds endpoint zero's
+buffer and both directions of all seven other endpoint numbers, so no
+claim of the stack's is ever refused for want of memory (`Usbfs<256>` is
+a CDC ACM port's exact need, "How to use it"). `Port` is the CDC ACM
+class over that controller; `P` is the platform
 ([platform.md](platform.md), `using P = brio::Ch32vx03Platform<>;`),
-whose critical section guards the class's two rings, and the class's
-template defaults put its communications interface at 0, its
+whose critical section the class's program side takes when it arms an
+endpoint (the two rings need none, each index having one writer), and the
+class's template defaults put its communications interface at 0, its
 notification endpoint at 1 and its bulk pair at 2. `Descriptors` holds
 the bytes the host reads while it enumerates the device, the device
 descriptor, the configuration and the strings; the comment stands for
 them, and [usb.md](usb.md)'s "How to use it" writes them out, the same
-bytes over either controller. `Device` is the stack, the
-control-endpoint machine over the controller with the class it routes
-to. `SysClock` is the clock task's type, the PLL at 96 MHz from the
-board's 8 MHz crystal (the third argument), and `clock` its tag object,
-declared `constexpr SysClock clock;` as in [clock.md](clock.md)'s
-smallest use. `Usb::init(clock)` brings the block up - the part's two
-pads left floating inputs with their port's clock open, the HB gate,
-the protocol engine reset and released, every endpoint parked at NAK,
-endpoint zero laid out, the device's interrupts, the automatic pause,
-the DMA, the transceiver and the vector's PFIC line - with the pull-up
-still down, so the host sees no device yet; under a static clock type
-like this one it answers true (the line discards it). `Device::start()`
-clears the stack's state, resets the class and raises the pull-up: from
-that call the host sees a full-speed device and enumerates it. The
-`BRIO_CH32_VECTOR` line binds the controller's one vector (interrupt 83
-on the CH32V303, 59 on the CH32V203), under the name the crt (the
-startup code that runs before `main()`,
-[startup_ch32vx03.S](../../ch32vx03/src/glue/startup_ch32vx03.S))
-gives it, to `Device::isr()`: the whole stack runs in that interrupt
-body, the enumeration, the class's requests and its packets
-([design/usb.md](../design/usb.md), "Where it runs"), and a program
-whose lines a `LineReader` assembles also posts its `RxActivity` from
-there when `Port::take_rx_edge()` reports the receive ring's
-empty-to-non-empty edge.
+bytes over either controller. `Device` is the stack, the control-endpoint
+machine over the controller with the class it routes to. `SysClock` is
+the clock task's type, the PLL at 96 MHz from the board's 8 MHz crystal
+(the third argument), and `clock` its tag object, declared `constexpr
+SysClock clock;` as in [clock.md](clock.md)'s smallest use.
+`Usb::init(clock)` brings the block up - the part's two pads left
+floating inputs with their port's clock open, the HB gate, the protocol
+engine reset and released, every endpoint parked at NAK, endpoint zero
+laid out, the device's interrupts, the automatic pause, the DMA, the
+transceiver and the vector's PFIC line - with the pull-up still down, so
+the host sees no device yet; under a static clock type like this one it
+answers true (the line discards it). `Device::start()` clears the stack's
+state, resets the class and raises the pull-up: from that call the host
+sees a full-speed device and enumerates it. The `BRIO_CH32_VECTOR` line
+binds the controller's one vector (interrupt 83 on the CH32V303, 59 on
+the CH32V203), under the name the crt (the startup code that runs before
+`main()`,
+[startup_ch32vx03.S](../../ch32vx03/src/glue/startup_ch32vx03.S)) gives
+it, to `Device::isr()`: the whole stack runs in that interrupt body, the
+enumeration, the class's requests and its packets
+([design/usb.md](../design/usb.md), "Where it runs"), and a program whose
+lines a `LineReader` assembles also posts its `RxActivity` from there
+when `Port::take_rx_edge()` reports the receive ring's empty-to-non-empty
+edge.
 
 `init()` and `start()` go in `main()`, after `SysClock::init()`; the
 suite enables interrupts before `Device::start()`. A program then
@@ -141,7 +145,7 @@ data toggle, a SETUP taken whatever endpoint zero answers, the pull-up
 that is the device enable, the pads that need no port clock, the clock
 rate and the floor under the bus, the sleep the controller does not
 survive, suspend and resume with the wake-up line, the one vector); the
-types and verbs; how to use it; the bench findings, on the
+types and verbs; the cost; how to use it; the bench findings, on the
 CH32V303VCT6; and what is not covered.
 
 WCH's own full-speed USB controller - host and device in one block,
@@ -311,7 +315,13 @@ A cleared halt on a data endpoint gives back more than the toggle:
 A reception the class had armed is armed again - released to NAK it was
 lost for good while the class went on counting it armed, the host's next
 packet NAKed until a reconnect (measured) - and a packet armed for an IN
-is offered again, never having been taken.
+is offered again, never having been taken. A packet or a reception
+submitted while the halt stands is recorded and leaves it standing, and
+so does the service of a transfer that ended as the halt came: the
+endpoint answers STALL until the host clears it (letter j, "Not covered
+yet"). `deconfigure_endpoints()` acknowledges a data transfer still
+standing, which after the next configuration would be taken for the fresh
+endpoint's; a SETUP standing is left alone.
 
 ### A SETUP is taken whatever endpoint zero's response says
 
@@ -504,37 +514,33 @@ lives, and `usbfs_min_hclk_hz` the bus floor.
 
 ## The cost
 
-What one 64-byte packet costs the core, counted: the instructions
-executed by the code the release flags give, followed one by one through
-the driver, the stack and the CDC class with the controller's registers
-standing as plain memory, and without the vendor's compressed
-instructions, which change no count. They are a floor for the cycles,
-which add the wait states of the flash and the cycles a load, a store or
-a taken branch takes past one; no cycle figure has been measured here
-("Not covered yet").
+What one 64-byte packet costs the core, counted and not measured: the
+instructions the code executes, which are neither cycles nor a bound on
+them. How they were counted, and the one family where count and cycles
+can be compared, are in [../design/usb.md](../design/usb.md), "What a
+packet costs, and how it is known"; no cycle figure of this class has
+been taken on this controller ("Not covered yet").
 
 | per 64-byte packet | instructions |
 |---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 1071 |
-| of those, `submit_in()`'s copy and hand-over | 501 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 558 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 582 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 538 |
+| the vector's body, a bulk IN completion that sends the next packet | 1068 |
+| of those, `submit_in()`'s copy and hand-over | 506 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 579 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 587 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 543 |
 | with interrupts masked, in a write that finds a packet in flight | 5 |
+| with interrupts masked, in a `consume()` that arms the reception, after a full ring | 72 |
 
-One interrupt a packet each way. The class copies nothing a byte at a
-time (util/usb/cdc.hpp, "Runs, not bytes"): a received packet goes into
-the ring in one copy, two where it wraps, and a packet to send is handed
-to `submit_in()` where it lies in the ring, so what the program side
-masks is the decision and that verb - a byte copy into the pool, and the
-endpoint's answer. The masked window is 6 us at 96 MHz if every
-instruction took one cycle, about a seventh of the some 45 us a full
-packet's data takes on the wire; a full-speed bus carries 19 bulk
-packets of 64 bytes a millisecond, 1216 KB/s, one every 52.6 us. The
-rest of an IN interrupt, some 470 instructions, is the driver's
+One interrupt a packet each way by the driver's reading, which letter v
+would count. A received packet is copied once, out of the pool the
+block's DMA wrote into the class's ring; a sent one once, into the pool,
+a byte at a time. The masked section of a launched packet is that byte
+copy and the endpoint's answer, in the main.
+
+Of the 562 instructions of an IN interrupt outside `submit_in()`, 98 are
+the class's `in_done()` and the ring's, and the rest the driver's
 `take_events()` and the stack's dispatch, which walks the sixteen
-endpoint numbers; the OUT side has no packet memory to copy from, the
-block writing the pool itself.
+endpoint numbers.
 
 ## How to use it
 
@@ -548,10 +554,12 @@ struct Descriptors { /* the device, the configuration, the strings: design/usb.m
 using Device = brio::UsbDevice<Usb, Descriptors, Port>;
 
 using SysClock = brio::Clock<brio::ClockSource::pll, 96'000'000, 8'000'000>;   // the crystal: 2500 ppm
-Usb::init(clock);
-Device::start();                                             // the pull-up: the host enumerates from here
-
 BRIO_CH32_VECTOR(usbfs_handler) { Device::isr(); }
+
+// in main(), after SysClock::init():
+(void)Usb::init(clock);                                      // always true under a static clock type
+brio::enable_interrupts();
+Device::start();                                             // the pull-up: the host enumerates from here
 ```
 
 A program that knows its endpoints gives the pool exactly what they
@@ -695,14 +703,15 @@ echoing 3.4 MB in nine seconds, byte-exact at the host.
 **The frame counter**: 99 and 100 frames in 100 ms with INT_EN's bit 7
 set, and none in the ten milliseconds after it was cleared.
 
-**As a byte transport**: 3 039 909 to 3 055 489 bytes echoed byte-exact
-in nine seconds of chunks of 1 to 300 bytes (338 to 340 kB/s round trip)
-with no ring overrun; 768 kB/s out of the device, every byte of its
-counting stream in order at the host, and 564 to 609 kB/s into it with
-no jump;
-the line coding read back as 19200 7E2 with DTR and RTS raised; seven
-bytes filed under endpoint zero for the one SET_LINE_CODING an open made,
-and the bytes filed under the bulk OUT equal to what the class took.
+**As a byte transport** (measured with the CDC class moving its rings a
+byte at a time, "Not covered yet"): 3 039 909 to 3 055 489 bytes echoed
+byte-exact in nine seconds of chunks of 1 to 300 bytes (338 to 340 kB/s
+round trip) with no ring overrun; 768 kB/s out of the device, every byte
+of its counting stream in order at the host, and 564 to 609 kB/s into it
+with no jump; the line coding read back as 19200 7E2 with DTR and RTS
+raised; seven bytes filed under endpoint zero for the one SET_LINE_CODING
+an open made, and the bytes filed under the bulk OUT equal to what the
+class took.
 
 **The toggle**: with the bulk OUT told DATA1 where DATA0 was due, one
 packet dropped by its PID, one jump of 64 bytes in the stream, and
@@ -769,13 +778,21 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The CDC class's runs on this controller, and their cost in cycles.**
-  The echo and the throughput under "Bench findings" were measured with
-  the class moving its rings a byte at a time, and the suite's letter v
-  measures what "The cost" counts (the vector's entries and cycles a
-  packet, the program side's masked section for a packet in one run and
-  for one that wraps). The all-key, every host-assisted letter and
-  letter v on a quiet host would measure them.
+- **The CDC class's runs on this controller, their cost in cycles, and
+  one interrupt a packet.** The echo and the throughput under "Bench
+  findings" were measured with the class moving its rings a byte at a
+  time, and the suite's letter v measures what "The cost" counts (the
+  vector's entries and cycles a packet, the program side's masked section
+  for a packet in one run and for one that wraps). The all-key, every
+  host-assisted letter and letter v with the PC doing nothing else would
+  measure them.
+- **The halts over a running echo.** The driver keeps what a halt of the
+  bulk pair found armed and what is submitted while it stands, and the
+  suite's letter j holds it against the host: the PC halts and clears
+  both endpoints by control requests with a packet in flight, a queue
+  behind it, the device writing into one halt and reading into another,
+  and compares every byte. The letter is green on the STM32H5; here it is
+  compiled and not run.
 - **The CH32V203's five parts with this block**: they build (`brio
   check ch32vx03`), and the CH32V203 board brio is tested on carries its
   one USB connector on the device controller's pads, PA11/PA12. What

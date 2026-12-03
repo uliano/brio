@@ -24,6 +24,12 @@
 //   y  (HOST-ASSISTED, outside the all-key) ECHO: for ten seconds every
 //      byte the host sends on the port comes back; the host end checks
 //      the echo byte-exact and the letter reports the counts
+//   j  (host-assisted) HALTS AND CLEARS: for twelve seconds every byte the
+//      host sends comes back while the host halts and clears the bulk IN
+//      and OUT by control requests, with a packet in flight and a queue
+//      behind it, the device writing into one halt and reading into
+//      another; the host judges the bytes (none lost, repeated or out of
+//      order), the device counts them and the halts it saw
 //   w  (host-assisted) THE LINE CODING AND DTR: the values as they
 //      stand, ten seconds for the host to change them, the values
 //      again; the verdict is that they moved
@@ -281,6 +287,26 @@ void ty_echo() {
 }
 
 // =============================================================================
+// j - halts and clears over a running echo (host-assisted)
+// =============================================================================
+void tj_halts() {
+    if (!Device::configured()) {
+        bench.verdict("the device is configured (run a first)", false);
+        return;
+    }
+    if (!settle_port()) {
+        bench.verdict("the port falls quiet within a second before the echo starts", false);
+        return;
+    }
+    print(serial, "  echoing for 12 s while the host halts and clears the bulk pair: start the halt script now", crlf);
+    const CdcHaltEcho seen = cdc_halt_echo<Port, Usb, Device, 2, 2, Ruler>(12);
+    print_halt_echo(serial, seen);
+    bench.verdict("every byte received went back through the halts, both directions were seen halted, and the stack "
+                  "stalled no request (the host end judges the bytes)",
+                  seen.whole() && Port::rx_overruns() == 0u);
+}
+
+// =============================================================================
 // w - the line coding and DTR (host-assisted)
 // =============================================================================
 void tw_line() {
@@ -322,10 +348,10 @@ void tv_throughput() {
     uint8_t next = 0;
     const CdcLaunchCosts launch = cdc_launch_costs<Port, CdcPlatform, CycleRulerSys>(next);
     print_launch_costs(serial, launch);
-    bench.verdict("every launching write was taken whole; a packet in one run of the ring takes one guard, a "
-                  "wrapped one two, and both were met",
-                  launch.all_taken && launch.in_run.writes != 0u && launch.wrapped.writes != 0u &&
-                      launch.in_run.writes + launch.wrapped.writes == 32u);
+    bench.verdict("every launching write was taken whole; a packet that lies in one run of the ring took one guard, a "
+                  "wrapped one two, each as the ring's byte position foretold, and both were met",
+                  launch.all_taken && launch.as_placed && launch.in_run.writes != 0u && launch.wrapped.writes == launch.must_wrap &&
+                      launch.wrapped.writes != 0u && launch.in_run.writes + launch.wrapped.writes == 32u);
     const uint32_t tx0 = Port::tx_bytes();
     const uint32_t in_entries0 = usb_meter.count();
     const uint32_t in_cycles0 = usb_meter.cycles();
@@ -502,6 +528,7 @@ int main() {
 
     bench.letter('a', "the controller, and the host enumerating the device", ta_enumerate);
     bench.letter('y', "echo for 10 s (host-assisted)", ty_echo, false);
+    bench.letter('j', "halts and clears over a running echo (host-assisted)", tj_halts, false);
     bench.letter('w', "the line coding and DTR from the host (host-assisted)", tw_line, false);
     bench.letter('v', "throughput both ways (host-assisted)", tv_throughput, false);
     bench.letter('u', "a reconnect: the pull-up dropped and raised", tu_reconnect);

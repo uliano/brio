@@ -11,8 +11,9 @@ of the core's FIFOs and reports the bus's events, while the stack
 class (`util/usb/cdc.hpp`) turns two endpoints into a byte transport.
 It is measured on the WeAct STM32F411CE black pill's own connector.
 
-The smallest use, the "How to use it" block below: a CDC ACM port on the
-full-speed core:
+The smallest use, a CDC ACM port on the full-speed core, the "How to use
+it" block below - an excerpt: it assumes the includes, the platform `P`
+and the clock's tag object `clock`, and leaves `string()` to write:
 
 ```cpp
 using SysClock = brio::Clock<brio::ClockSource::pll_hse, 96'000'000, 25'000'000>;
@@ -30,10 +31,16 @@ struct Descriptors {
 };
 using Device = brio::UsbDevice<Usb, Descriptors, Port>;
 
-Usb::init(clock);
-Device::start();                                            // the pull-up: the host enumerates
 extern "C" void OTG_FS_IRQHandler() { Device::isr(); }
-brio::print(Port{}, "hello", brio::crlf);                   // once the host has configured it
+
+// in main(), after SysClock::init():
+if (!Usb::init(clock)) {
+    for (;;) {}                                             // the core did not answer
+}
+brio::enable_interrupts();
+Device::start();                                            // the pull-up: the host enumerates
+while (!Port::dtr()) {}                                     // configured, and a program has opened the port
+brio::print(Port{}, "hello", brio::crlf);
 ```
 
 Line by line: `SysClock` is the clock task's type ([clock.md](clock.md)),
@@ -41,24 +48,25 @@ Line by line: `SysClock` is the clock task's type ([clock.md](clock.md)),
 core its 48 MHz, and the `static_assert` checks that when the program is
 compiled; `Usb` is the full-speed core; `Port` is the CDC ACM class over
 it with the platform `P` ([platform.md](platform.md)), from interface 0
-(the class takes two, 0 and 1) with endpoints 1 and 2; `Descriptors` is what the device tells the host
-about itself - the device descriptor (the pid.codes test pair 1209:0001,
-class 2, communications), the configuration built from the class's own
-descriptors, and a string function the program writes; `Device` is the
-stack over the core, the descriptors and the one class. `Usb::init()`
-brings the core up with the pull-up still down, `Device::start()`
-raises it, which is when the host starts enumerating, the `extern "C"`
-function is the core's interrupt handler under ST's vector name with
-the stack's body in it, and `print` writes to the port as to any byte
-transport.
+(the class takes two, 0 and 1) with endpoints 1 and 2; `Descriptors` is
+what the device tells the host about itself - the device descriptor (the
+pid.codes test pair 1209:0001, class 2, communications), the
+configuration built from the class's own descriptors, and a string
+function the program writes; `Device` is the stack over the core, the
+descriptors and the one class. `Usb::init()` brings the core up with the
+pull-up still down, `Device::start()` raises it, which is when the host
+starts enumerating, and the `extern "C"` function is the core's interrupt
+handler under ST's vector name with the stack's body in it. DTR, the line
+a host raises when a program opens the port, says that somebody reads it;
+`print` then writes to the port as to any byte transport.
 
-What decides correctness even there. The clock: the core needs exactly
-48 MHz from the PLL's Q output, and `Usb::init()` refuses at compile time
-a clock type that does not give it (`Clock::usb_hz`; 180 MHz gives 45),
-an AHB under 14.2 MHz, and a core the part has not got; the PLL that
-makes those 48 MHz runs only once the clock task's `init()` has, so
-`Usb::init()` comes after it. The vector must be bound by the program,
-as above: `init()` unmasks the core's interrupts at the block and at the
+What decides correctness even there. The clock: the core needs exactly 48
+MHz from the PLL's Q output, and `Usb::init()` refuses at compile time a
+clock type that does not give it (`Clock::usb_hz`; 180 MHz gives 45), an
+AHB under 14.2 MHz, and a core the part has not got; the PLL that makes
+those 48 MHz runs only once the clock task's `init()` has, so
+`Usb::init()` comes after it. The vector must be bound by the program, as
+above: `init()` unmasks the core's interrupts at the block and at the
 NVIC, and the crt's weak `OTG_FS_IRQHandler` is an alias of
 `Default_Handler`'s silent spin. `Usb::init()` is a setup verb that
 waits: at least 25 ms the chapter asks for after device mode is forced,
@@ -66,14 +74,19 @@ plus the core's bounded resets, and false means a step did not answer.
 And the port carries nothing until the host has configured it:
 `write_byte()` and `write_bulk()` refuse until then, so a `print` before
 it waits - in a program with no host attached, for ever (derived from
-`util/usb/cdc.hpp` and `util/print.hpp`'s retry); a program that must not
-wait asks `Port::configured()` first.
+`util/usb/cdc.hpp` and `util/print.hpp`'s retry). Configured is not
+opened: with the port configured and nobody reading it the transmit ring
+fills and a `print` waits again, for as long as that lasts. A program
+that must not wait writes with `write_bulk()`, which takes what fits. And
+no function of the port is called from an interrupt handler, the two
+edges the vector reads after `Device::isr()` apart
+([../design/usb.md](../design/usb.md), the list under its first example).
 
 The rest of this page, in order: the documents of record; what the
-silicon does (the FIFOs, the RAM budget, the clock, the VBUS and ID
-pads, the errata); the types and verbs, with the two things the driver
-does beyond the contract; how to use it, with the VBUS option; the bench
-findings on the black pill; and what is not covered.
+silicon does (the FIFOs, the RAM budget, the clock, the VBUS and ID pads,
+the errata); the types and verbs, with the three things the driver does
+beyond the contract; the cost; how to use it, with the VBUS option; the
+bench findings on the black pill; and what is not covered.
 
 ## Documents of record
 
@@ -185,7 +198,7 @@ the reason `UsbHs` exists here.
   `isr` and its counters, `UsbCdcAcm<UsbFs, P, interface, ep_notify,
   ep_data, rx, tx>` as a byte transport.
 
-### Two things the driver does that the contract does not ask for
+### Three things the driver does that the contract does not ask for
 
 **The OUT side counts packets.** A device that arms one OUT packet at a
 time NAKs the host between packets, and behind a hub a NAK is expensive.
@@ -203,43 +216,60 @@ for every endpoint, and the contract carries one packet per endpoint per
 call, so the drain pops entries up to and including the FIRST data
 packet and leaves the rest where they are. RXFLVL is a level - the FIFO
 is not empty - so the interrupt stands and the next pass takes the next
-packet. Nothing is lost and nothing is copied twice.
+packet. Nothing is lost, and nothing is popped twice.
+
+**A halt keeps the packet in its FIFO.** 22.17.6's stalling sequences
+disable the endpoint beside the STALL bit, and its disable sequence ends
+with the endpoint's FIFO flushed, the packet with it. The contract wants
+the packet to outlast the halt, so `stall()` leaves the transfer
+programmed: it puts a running IN endpoint in NAK (SNAK, then the INEPNE
+flag waited for, bounded), under which the core stops transmitting even
+with data in the FIFO, and sets STALL, which takes priority over NAK; the
+release clears STALL, puts the toggle at DATA0 and lifts the NAK. An OUT
+endpoint needs STALL alone: what came lies in the receive FIFO, and the
+credits are the driver's. What is submitted while the halt stands is
+programmed as ever and waits behind STALL. Read in the chapter and not
+run on a board: letter j below.
 
 ## The cost
 
-What one 64-byte packet costs the core, counted: the instructions
-executed by the code the release flags give, followed one by one through
-the driver, the stack and the CDC class with the controller's registers
-standing as plain memory. They are a floor for the cycles, which add the
-wait states of the flash and the cycles a load, a store or a taken
-branch takes past one; no cycle figure has been measured here ("Not
-covered yet").
+What one 64-byte packet costs the core, counted and not measured: the
+instructions the code executes, which are neither cycles nor a bound on
+them. How they were counted, and the one family where count and cycles
+can be compared, are in [../design/usb.md](../design/usb.md), "What a
+packet costs, and how it is known"; no cycle figure of this class has
+been taken on this controller ("Not covered yet").
 
 | per 64-byte packet | instructions |
 |---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 1051 |
+| the vector's body, a bulk IN completion that sends the next packet | 1054 |
 | of those, `submit_in()`'s copy and hand-over | 652 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 1337 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 684 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 651 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 1339 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 720 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 682 |
 | with interrupts masked, in a write that finds a packet in flight | 4 |
+| with interrupts masked, in a `consume()` that arms eight receptions at once, after a full ring | 330 |
 
-One interrupt a packet each way; the end of an OUT transfer, up to eight
-packets, raises its completion entry and the endpoint's own interrupt
-besides, not counted here. The class copies nothing a byte at a time
-(util/usb/cdc.hpp, "Runs, not bytes"): a received packet goes into the
-ring in one copy, two where it wraps, and a packet to send is handed to
-`submit_in()` where it lies in the ring, so what the program side masks
-is the decision and that verb - the copy into the core's FIFO, and the
-part of it that is this driver's own section for ES0287 2.12.1 besides.
-The masked window is 7 us at 96 MHz if every instruction took one cycle,
-about a sixth of the some 45 us a full packet's data takes on the wire;
-a full-speed bus carries 19 bulk packets of 64 bytes a millisecond, 1216
-KB/s, one every 52.6 us. The FIFO copy is most of it: `push()` and
-`pop()` move each 32-bit word through a call to `memcpy`, some thirty
-instructions a word more than a plain load and store would take (the
-STM32H5's driver hands the same packet over in 190) - a driver gap,
-below.
+One interrupt a packet each way by the driver's reading, which letter v
+would count, and at the end of each OUT transfer (one to eight packets)
+its completion entry and the endpoint's own interrupt besides. A
+received packet is copied twice, out of the FIFO into the driver's
+buffer and from there into the class's ring; a sent one once, out of the
+ring into the FIFO.
+
+The masked section of a launched packet is `submit_in()`'s in the main:
+the copy into the core's FIFO. The driver's own section for ES0287
+2.12.1 lies inside the class's and adds nothing to it.
+
+Of the 402 instructions of an IN interrupt outside `submit_in()`, 82 are
+the class's `in_done()` and the ring's, and the rest `take_events()`'s
+reads of the core's registers and the stack's dispatch.
+
+The FIFO copy is the greatest part of every row a packet's bytes cross:
+`push()` and `pop()` move each 32-bit word through a call to `memcpy`,
+some thirty instructions a word more than a plain load and store would
+take (the STM32H5's driver hands the same packet over in 115, counted the
+same way) - a driver gap, below.
 
 ## How to use it
 
@@ -259,10 +289,16 @@ struct Descriptors {
 };
 using Device = brio::UsbDevice<Usb, Descriptors, Port>;
 
-Usb::init(clock);
-Device::start();                                            // the pull-up: the host enumerates
 extern "C" void OTG_FS_IRQHandler() { Device::isr(); }
-brio::print(Port{}, "hello", brio::crlf);                   // once the host has configured it
+
+// in main(), after SysClock::init():
+if (!Usb::init(clock)) {
+    for (;;) {}                                             // the core did not answer
+}
+brio::enable_interrupts();
+Device::start();                                            // the pull-up: the host enumerates
+while (!Port::dtr()) {}                                     // configured, and a program has opened the port
+brio::print(Port{}, "hello", brio::crlf);
 ```
 
 The port is a `ByteTransport`: a console's LineReader runs over it as
@@ -280,16 +316,18 @@ USART. A board that wires VBUS passes true and gets the comparator.
 
 ## Bench findings
 
-The reference suite is `test_stm32f4_usb`, green on the STM32F411CE
-black pill whose USB-C connector is the part's OTG FS port: **ALL: 33
-pass, 0 fail** in the all-key and eight more verdicts in the five
-host-assisted letters, against a Linux host (cdc-acm bound to the port,
-pyserial as the host end). The same 33 on the 32F469IDISCOVERY's
-micro-AB CN13 (the same OTG_FS core on PA11/PA12, the part at 168 MHz
-so that the PLL's Q output is 48 MHz): the host configures the device
-in 399 ms, address 5 after 27 setups and 6 stalls, and `console_usb`
-answers on its CDC port; the host-assisted letters were run on the
-black pill alone.
+The reference suite is `test_stm32f4_usb` (a bench program; each of its
+tests is a letter, run by that key over its console, the all-key `z` runs
+the ones that need no host program, and a host-assisted letter needs one
+on the PC), green on the STM32F411CE black pill whose USB-C connector is
+the part's OTG FS port: **ALL: 33 pass, 0 fail** in the all-key and eight
+more verdicts in the five host-assisted letters, against a Linux host
+(cdc-acm bound to the port, pyserial as the host end). The same 33 on the
+32F469IDISCOVERY's micro-AB CN13 (the same OTG_FS core on PA11/PA12, the
+part at 168 MHz so that the PLL's Q output is 48 MHz): the host
+configures the device in 399 ms, address 5 after 27 setups and 6 stalls,
+and `console_usb` answers on its CDC port; the host-assisted letters were
+run on the black pill alone.
 
 - THE CONTROLLER: `init` in 34.4 ms - all but 200 us of it the 25 ms the
   chapter asks for after device mode is forced, spent in a counted loop
@@ -345,10 +383,13 @@ black pill alone.
   back, clears with the data toggle put back, and endpoint zero takes
   one on both directions - the silicon clearing it at the next setup
   token, as chapter 9 wants.
-- ECHO: every byte of 201469 sent by the host in chunks of 1 to 300
-  bytes over nine seconds came back byte-exact, no overrun, no packet
-  held for want of FIFO room.
-- THROUGHPUT: the device pours **658 KB/s** into the port (548 counted
+- ECHO (measured with the CDC class moving its rings a byte at a time,
+  "Not covered yet"): every byte of 201469 sent by the host in chunks of
+  1 to 300 bytes over nine seconds came back byte-exact, no overrun, no
+  packet held for want of FIFO room.
+- THROUGHPUT (measured with the class moving its rings a byte at a time,
+  the device-to-host window opened before the host had opened the port):
+  the device pours **658 KB/s** into the port (548 counted
   by the host over its own window) and takes **440 KB/s** from it with
   no overrun. The transmit path never once had to wait for the
   empty-level interrupt: a transmit FIFO of one packet and one packet in
@@ -387,10 +428,10 @@ Driver gaps, each with its reason:
 
 - The transmit and receive FIFO's word copies go through `memcpy`:
   `push()` and `pop()` ask for `min(4, left)` bytes, a length the
-  compiler does not know, so every 32-bit word is a call. A word loop
-  with the tail apart, as a 64-byte packet's sixteen words need, would
-  shorten every packet and the section `submit_in()` masks; it is this
-  driver's own change, to be measured on a board.
+  compiler does not know, so every 32-bit word is a call. A loop of whole
+  words, with the last one to three bytes handled after it, would shorten
+  every packet and the section `submit_in()` masks; it is this driver's
+  own change, to be measured on a board.
 - Host mode and the OTG role switch (22.4, 22.6, 22.17.8): brio has no
   host side, by decision ([../design/usb.md](../design/usb.md)).
 - Isochronous endpoints: refused by `configure_endpoint`. The even/odd
@@ -418,13 +459,20 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- The CDC class's runs on this controller, and their cost in cycles. The
-  echo and the throughput under "Bench findings" were measured with the
-  class moving its rings a byte at a time, and the suite's letter v now
-  measures what "The cost" counts (the vector's entries and cycles a
-  packet, the program side's masked section for a packet in one run and
-  for one that wraps). The all-key, every host-assisted letter and
-  letter v on a quiet host would measure them.
+- The CDC class's runs on this controller, their cost in cycles, and one
+  interrupt a packet. The echo and the throughput under "Bench findings"
+  were measured with the class moving its rings a byte at a time, and the
+  suite's letter v measures what "The cost" counts (the vector's entries
+  and cycles a packet, the program side's masked section for a packet in
+  one run and for one that wraps). The all-key, every host-assisted
+  letter and letter v with the PC doing nothing else would measure them.
+- The halts over a running echo. The driver keeps what a halt of the bulk
+  pair found armed and what is submitted while it stands, and the suite's
+  letter j holds it against the host: the PC halts and clears both
+  endpoints by control requests with a packet in flight, a queue behind
+  it, the device writing into one halt and reading into another, and
+  compares every byte. The letter is green on the STM32H5; here it is
+  compiled and not run.
 - The throughput from the port's open. Letter v starts pouring once
   the host has opened the port (DTR up); the device-to-host rate above
   is from a window that opened before it, so the host's start may be

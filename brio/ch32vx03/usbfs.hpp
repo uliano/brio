@@ -683,8 +683,19 @@ struct Usbfs {
 
     /// Every endpoint but zero released and its memory given back - the
     /// stack's answer to a bus reset and to a configuration the host takes
-    /// away.
+    /// away. A data endpoint's transfer still standing is acknowledged with
+    /// them: after a configuration its number is claimed again and the next
+    /// pass would report it for the fresh endpoint. A SETUP standing is left
+    /// alone, told by its token and not by its endpoint field (the file
+    /// header).
     static void deconfigure_endpoints() {
+        if ((regs().INT_FG & usbfs_uif_transfer) != 0u) {
+            const uint8_t status = regs().INT_ST;
+            const uint8_t token = static_cast<uint8_t>(status & usbfs_uis_token_mask);
+            if ((token == usbfs_uis_token_in || token == usbfs_uis_token_out) && (status & usbfs_uis_endp_mask) != 0u) {
+                regs().INT_FG = usbfs_uif_transfer;
+            }
+        }
         for (uint8_t n = 1; n < endpoint_count; ++n) {
             release_number(n);
         }
@@ -706,7 +717,10 @@ struct Usbfs {
      * the class had armed unarmed for good while the class went on
      * counting it armed - the host's next packet NAKed until a
      * reconnect. A packet armed for an IN before the halt is offered
-     * again, never having been taken.
+     * again, never having been taken. A packet or a reception submitted
+     * while the halt stands is recorded and leaves it standing (submit_in(),
+     * submit_out()), and so does the service of a transfer that completed
+     * as the halt came (service()): only the host's clear ends it.
      */
     static void stall(uint8_t address, bool on) {
         const uint8_t n = usb_ep_number(address);
@@ -742,7 +756,8 @@ struct Usbfs {
     /// One packet copied into the endpoint's buffer, its length written
     /// and the endpoint armed to answer the next IN token with it, with
     /// the PID the register holds. An empty span is the zero-length
-    /// packet.
+    /// packet. On a halted data endpoint the packet is laid down and the
+    /// halt left standing, the release arming it.
     static bool submit_in(uint8_t number, std::span<const uint8_t> data) {
         if (number >= endpoint_count || data.size() > max_packet) {
             return false;
@@ -755,13 +770,14 @@ struct Usbfs {
             dst[i] = data[i];
         }
         regs().UEP[number].T_LEN = static_cast<uint16_t>(data.size());
-        respond(regs().UEP[number].TX_CTRL, usbfs_uep_res_ack);
+        arm(number, regs().UEP[number].TX_CTRL, halted_tx_);
         return true;
     }
 
     /// Arm the reception of one packet of at most `max` - which the
     /// buffer is already large enough for: the endpoint's response set to
-    /// ACK, the expected PID left as the register holds it.
+    /// ACK, the expected PID left as the register holds it - or, on a
+    /// halted data endpoint, recorded for the release.
     static bool submit_out(uint8_t number, uint16_t max) {
         if (number >= endpoint_count) {
             return false;
@@ -770,7 +786,7 @@ struct Usbfs {
         if ((number != 0u && !claimed(number, false)) || max > room) {
             return false;
         }
-        respond(regs().UEP[number].RX_CTRL, usbfs_uep_res_ack);
+        arm(number, regs().UEP[number].RX_CTRL, halted_rx_);
         return true;
     }
 
@@ -1014,9 +1030,27 @@ private:
         return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&pool_[offset]));
     }
 
-    /// The response bits of one control byte, the toggle kept.
-    static void respond(volatile uint8_t& ctrl, uint8_t response) {
-        ctrl = static_cast<uint8_t>((ctrl & usbfs_uep_tog) | response);
+    /// One direction to ACK, or ACK recorded as what a data endpoint's
+    /// halt gives back.
+    static void arm(uint8_t n, volatile uint8_t& ctrl, uint8_t (&kept)[8]) {
+        const uint8_t now = ctrl;
+        if (n != 0u && (now & usbfs_uep_res_mask) == usbfs_uep_res_stall) {
+            kept[n] = usbfs_uep_res_ack;
+            return;
+        }
+        ctrl = static_cast<uint8_t>((now & usbfs_uep_tog) | usbfs_uep_res_ack);
+    }
+
+    /// The answer to a completed data transfer: the toggle flipped and NAK
+    /// - or, when the transfer ended as the host halted the endpoint, the
+    /// halt left standing and NAK recorded for its release.
+    static void answer(uint8_t n, volatile uint8_t& ctrl, uint8_t (&kept)[8]) {
+        const uint8_t now = ctrl;
+        if (n != 0u && (now & usbfs_uep_res_mask) == usbfs_uep_res_stall) {
+            kept[n] = usbfs_uep_res_nak;
+            return;
+        }
+        ctrl = static_cast<uint8_t>(((now ^ usbfs_uep_tog) & usbfs_uep_tog) | usbfs_uep_res_nak);
     }
 
     /// One direction back to NAK with DATA0 - the state of a fresh claim.
@@ -1126,9 +1160,7 @@ private:
                     bump(errors_);
                     return n == 0u;
                 }
-                const uint8_t tx = regs().UEP[n].TX_CTRL;
-                regs().UEP[n].TX_CTRL =
-                    static_cast<uint8_t>(((tx ^ usbfs_uep_tog) & usbfs_uep_tog) | usbfs_uep_res_nak);
+                answer(n, regs().UEP[n].TX_CTRL, halted_tx_);
                 ev.in_done = static_cast<uint16_t>(ev.in_done | (1u << n));
                 return n == 0u;
             }
@@ -1144,9 +1176,7 @@ private:
                     bump(toggle_errors_);
                     return n == 0u;
                 }
-                const uint8_t rx = regs().UEP[n].RX_CTRL;
-                regs().UEP[n].RX_CTRL =
-                    static_cast<uint8_t>(((rx ^ usbfs_uep_tog) & usbfs_uep_tog) | usbfs_uep_res_nak);
+                answer(n, regs().UEP[n].RX_CTRL, halted_rx_);
                 out_len_[n] = static_cast<uint8_t>(length > max_packet ? max_packet : length);
                 received_[n] = received_[n] + out_len_[n];
                 ev.out_done = static_cast<uint16_t>(ev.out_done | (1u << n));

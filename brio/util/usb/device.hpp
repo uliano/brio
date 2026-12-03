@@ -287,12 +287,14 @@ struct UsbEvents {
  * may poll the silicon, bounded: the STM32F4's configure_endpoint() and
  * deconfigure_endpoints() spin on a FIFO flush and on each endpoint's
  * disable, the second inside isr() too, at a bus reset (stm32f4/usb.hpp
- * gives the bound, flag_spins).
+ * gives the bound, flag_spins), and its stall() and the RP2040's and
+ * RP2350's wait for a transaction under way on the endpoint to end.
  *
  *  - configure_endpoint(address, type, max_packet): claim one
  *    direction of one endpoint (control endpoint zero is claimed by
  *    init()). False when the controller cannot (its memory, its
- *    count). deconfigure_endpoints(): every one but zero released.
+ *    count). deconfigure_endpoints(): every one but zero released, and
+ *    a completion standing on one of them dropped.
  *  - submit_in(number, data): one packet, data.size() <= its maximum
  *    (zero for a zero-length packet), copied into the controller's
  *    own storage before this returns; the controller answers the next
@@ -303,7 +305,12 @@ struct UsbEvents {
  *  - setup(): the last setup packet.
  *  - stall(address, on): the halt of one direction; a setup packet
  *    clears the control endpoint's by the specification, the
- *    controller sees to it.
+ *    controller sees to it. On a data endpoint neither the halt nor its
+ *    release loses a packet: what was armed, or is submitted while the
+ *    halt stands (submit_in() and submit_out() take it and leave the halt
+ *    standing), is offered when the host clears the halt, at DATA0, which
+ *    USB 2.0 9.4.5 asks of every such clear, one with no halt before it
+ *    included. The class is told of neither.
  *  - set_address(a): the device address, effective at once.
  *  - connect(on): the pull-up that tells the host a device is there.
  *  - take_events(): what happened since the last call, acknowledged.
@@ -409,13 +416,27 @@ public:
     /// zero's machine or to the class that owns the endpoint. Runs to
     /// completion; the stack waits for nothing, the controller's verbs it
     /// calls for as long as their own bound (the contract above).
+    ///
+    /// When the reset or the setup packet released the endpoints (a bus
+    /// reset, every SET_CONFIGURATION), the completions of endpoints 1 to
+    /// 15 taken with it belong to the endpoints that are gone and are not
+    /// routed: a SET_CONFIGURATION repeated has armed fresh ones by now, and
+    /// a class told that an old packet went would hand the next one over the
+    /// packet it has just armed.
     [[gnu::always_inline]] static void isr() {
-        const UsbEvents ev = Controller::take_events();
-        if (ev.reset) {
-            on_reset();
-        }
-        if (ev.setup) {
-            on_setup(Controller::setup());
+        UsbEvents ev = Controller::take_events();
+        if (ev.reset || ev.setup) {
+            released_ = false;
+            if (ev.reset) {
+                on_reset();
+            }
+            if (ev.setup) {
+                on_setup(Controller::setup());
+            }
+            if (released_) {
+                ev.in_done = static_cast<uint16_t>(ev.in_done & 1u);
+                ev.out_done = static_cast<uint16_t>(ev.out_done & 1u);
+            }
         }
         if (ev.suspend) {
             suspends_ = suspends_ + 1u;
@@ -458,15 +479,22 @@ public:
 private:
     enum class Stage : uint8_t { idle, in_data, in_zlp, status_out, out_data, status_in };
 
+    /// Inside isr(): every endpoint but zero gone, the classes told, and
+    /// the pass's completions on them with it (isr() above).
+    static void release_endpoints() {
+        Controller::deconfigure_endpoints();
+        (Classes::reset(), ...);
+        released_ = true;
+    }
+
     static void on_reset() {
         resets_ = resets_ + 1u;
-        Controller::deconfigure_endpoints();
+        release_endpoints();
         Controller::set_address(0);
         address_ = 0;
         pending_address_ = 0xFF;
         state_ = UsbDeviceState::defaulted;
         stage_ = Stage::idle;
-        (Classes::reset(), ...);
     }
 
     static void on_setup(const UsbSetup& s) {
@@ -603,8 +631,7 @@ private:
             return UsbControlAnswer::ack();
         case UsbRequest::set_configuration:
             if (s.value == 0u) {
-                Controller::deconfigure_endpoints();
-                (Classes::reset(), ...);
+                release_endpoints();
                 state_ = address_ != 0u ? UsbDeviceState::addressed : UsbDeviceState::defaulted;
                 return UsbControlAnswer::ack();
             }
@@ -612,12 +639,11 @@ private:
                 return UsbControlAnswer::stall();
             }
             if (state_ == UsbDeviceState::configured) {
-                Controller::deconfigure_endpoints();
-                (Classes::reset(), ...);
+                release_endpoints();
             }
+            released_ = true;   // nothing taken in this pass is the fresh endpoints'
             if (!(Classes::configure() && ...)) {
-                Controller::deconfigure_endpoints();
-                (Classes::reset(), ...);
+                release_endpoints();
                 return UsbControlAnswer::stall();
             }
             state_ = UsbDeviceState::configured;
@@ -716,6 +742,7 @@ private:
     // waiting for the configured state sees it arrive.
     static inline volatile UsbDeviceState state_ = UsbDeviceState::detached;
     static inline Stage stage_ = Stage::idle;
+    static inline bool released_ = false;   // isr() and what it calls alone: this pass released the endpoints
     static inline UsbSetup setup_{};
     static inline std::span<const uint8_t> tx_{};
     static inline size_t tx_sent_ = 0;

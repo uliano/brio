@@ -140,6 +140,9 @@ void verbs() {
     (void)Usb::submit_out(5, 64);
     (void)Usb::submit_in(5, bytes);
     (void)Usb::out_data(5);
+    static uint32_t words[16];
+    Usb::pma_write(usb_buffer_b(7), bytes, 3);
+    Usb::pma_read(usb_buffer_b(7), words, 3);
     Usb::deconfigure_endpoints();
     Usb::remote_wakeup(false);
     (void)Usb::frame();

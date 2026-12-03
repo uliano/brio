@@ -35,7 +35,9 @@
  * (false = NAK); `host_reset()`. After each, the test runs the
  * stack's isr() as the vector would. A control transfer is then a
  * script of these: setup, a few host_in, a host_out of zero bytes as
- * the status stage.
+ * the status stage. `overwrites` chooses what a second submit_in() over
+ * a packet the host has not taken does: refused (the default), or the
+ * packet replaced.
  */
 
 #pragma once
@@ -104,7 +106,9 @@ struct SimUsb {
         Endpoint& e = in_[n];
         if (e.offered) {
             ++double_submits;
-            return false;
+            if (!overwrites) {
+                return false;
+            }
         }
         e.data.assign(data.begin(), data.end());
         e.offered = true;
@@ -195,6 +199,7 @@ struct SimUsb {
         address = 0;
         stalls = naks = host_saw_stalls = double_submits = configured_count = deconfigures = 0;
         refuse_configure = false;
+        overwrites = false;
     }
 
     static Endpoint in_[endpoint_count];
@@ -210,6 +215,11 @@ struct SimUsb {
     static inline uint32_t configured_count = 0;
     static inline uint32_t deconfigures = 0;
     static inline bool refuse_configure = false;
+    /// An IN already offered is replaced by the next submit_in() instead of
+    /// refusing it, as the silicon's controllers do: the packet in it is
+    /// lost, and double_submits counts it either way. A test that wants the
+    /// stack's own mistakes to cost what they cost on a chip sets it.
+    static inline bool overwrites = false;
 };
 
 inline SimUsb::Endpoint SimUsb::in_[SimUsb::endpoint_count]{};

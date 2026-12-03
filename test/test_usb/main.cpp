@@ -8,6 +8,7 @@
 
 #include <stdint.h>
 
+#include <algorithm>
 #include <vector>
 
 #include "host/platform.hpp"
@@ -881,9 +882,32 @@ TEST_CASE("the program's side gathers a wrapped packet outside its guard: an int
     CHECK(!SimUsb::in_offered(2));
     CHECK(WrapCdc::tx_idle());
 
-    // A bus reset AND a configuration during the gather (or a
-    // SET_CONFIGURATION repeated): configure() leaves the claimed packet to
-    // the program's side, which hands it over on the fresh endpoint.
+    // A SET_CONFIGURATION of 0 during the gather: deconfigured, the same.
+    wrap_tx_at(50);
+    InterruptedPlatform::arm(1, [] { wrap_request(UsbRequest::set_configuration, 0); });
+    next = 0;
+    REQUIRE(WrapCdc::write_bulk(counting(40, next)) == 40u);
+    CHECK(!WrapCdc::configured());
+    CHECK(!SimUsb::in_offered(2));
+    CHECK(!WrapCdc::tx_idle());
+    wrap_request(UsbRequest::set_configuration, 1);
+    check_packet(40);
+    CHECK(WrapCdc::tx_idle());
+
+    // A SET_CONFIGURATION repeated during the gather: a fresh endpoint with
+    // nothing in flight, which takes the packet when the gather is done.
+    wrap_tx_at(50);
+    InterruptedPlatform::arm(1, [] { wrap_request(UsbRequest::set_configuration, 1); });
+    next = 0;
+    REQUIRE(WrapCdc::write_bulk(counting(40, next)) == 40u);
+    CHECK(WrapCdc::configured());
+    check_packet(40);
+    CHECK(!SimUsb::in_offered(2));
+    CHECK(WrapCdc::tx_idle());
+
+    // A bus reset AND a configuration during the gather: configure() leaves
+    // the claimed packet to the program's side, which hands it over on the
+    // fresh endpoint.
     wrap_tx_at(50);
     const uint32_t sent = WrapCdc::tx_bytes();
     InterruptedPlatform::arm(1, [] {
@@ -921,4 +945,340 @@ TEST_CASE("an IN completion reported together with a bus reset takes nothing out
     CHECK((*p)[0] == 'a');
     Device::isr();
     CHECK(Cdc::tx_idle());
+}
+
+// ---- a completion that belongs to endpoints released in the same pass ------------
+
+namespace {
+
+/// The host takes what is offered on the bulk IN until nothing is.
+std::vector<uint8_t> wrap_drain() {
+    std::vector<uint8_t> got;
+    while (const auto p = SimUsb::host_in(2)) {
+        got.insert(got.end(), p->begin(), p->end());
+        WrapDevice::isr();
+    }
+    return got;
+}
+
+std::vector<uint8_t> drain(uint32_t* packets = nullptr) {
+    std::vector<uint8_t> got;
+    uint32_t n = 0;
+    while (const auto p = SimUsb::host_in(2)) {
+        got.insert(got.end(), p->begin(), p->end());
+        Device::isr();
+        ++n;
+    }
+    if (packets != nullptr) {
+        *packets = n;
+    }
+    return got;
+}
+
+}  // namespace
+
+TEST_CASE("an IN completion taken in one pass with a SET_CONFIGURATION repeated sends nothing over the fresh packet") {
+    // SimUsb overwrites an armed IN, as the silicon's controllers do, so a
+    // second hand-over would cost the packet.
+    enumerate();
+    SimUsb::overwrites = true;
+    uint8_t next = 0;
+    const std::vector<uint8_t> bytes = counting(200, next);
+
+    // A queue behind the packet the host has taken: everything after it
+    // leaves the fresh endpoint, once and in order.
+    REQUIRE(Cdc::write_bulk(bytes) == 200u);
+    auto first = SimUsb::host_in(2);   // 0..63, its completion not served yet
+    REQUIRE(first.has_value());
+    REQUIRE(control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    std::vector<uint8_t> got = drain();
+    CHECK(got == std::vector<uint8_t>(bytes.begin() + 64, bytes.end()));
+    CHECK(Cdc::tx_idle());
+
+    // Less than a packet behind it: the fresh packet stays the class's, and
+    // a write that follows queues behind it.
+    REQUIRE(Cdc::write_bulk(std::span<const uint8_t>(bytes).first(74)) == 74u);
+    REQUIRE(SimUsb::host_in(2).has_value());
+    REQUIRE(control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    CHECK(SimUsb::in_offered(2));
+    CHECK(Cdc::in_armed());
+    REQUIRE(Cdc::write_bulk(std::span<const uint8_t>(bytes).subspan(74, 20)) == 20u);
+    got = drain();
+    CHECK(got == std::vector<uint8_t>(bytes.begin() + 64, bytes.begin() + 94));
+
+    // A SET_CONFIGURATION of 0, and a bus reset, the same way: nothing
+    // leaves the ring in the pass, the queue goes at the next configuration.
+    for (int how = 0; how < 2; ++how) {
+        REQUIRE(Cdc::write_bulk(bytes) == 200u);
+        REQUIRE(SimUsb::host_in(2).has_value());
+        if (how == 0) {
+            REQUIRE(control_write({0x00, UsbRequest::set_configuration, 0, 0, 0}));
+        } else {
+            SimUsb::host_reset();
+            Device::isr();
+            REQUIRE(control_write({0x00, UsbRequest::set_address, 5, 0, 0}));
+        }
+        CHECK(!Cdc::configured());
+        CHECK(!SimUsb::in_offered(2));
+        REQUIRE(control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+        got = drain();
+        CHECK(got == std::vector<uint8_t>(bytes.begin() + 64, bytes.end()));
+    }
+    CHECK(SimUsb::double_submits == 0u);
+
+    // A request that releases nothing leaves the pass's completions alone.
+    REQUIRE(Cdc::write_bulk(bytes) == 200u);
+    REQUIRE(SimUsb::host_in(2).has_value());
+    const uint8_t hello[3] = {1, 2, 3};
+    REQUIRE(SimUsb::host_out(2, hello));
+    SimUsb::host_setup({0x80, UsbRequest::get_status, 0, 0, 2});
+    Device::isr();
+    CHECK(Cdc::read_span().size() == 3u);
+    CHECK(SimUsb::in_offered(2));
+    CHECK(drain() == std::vector<uint8_t>(bytes.begin() + 64, bytes.end()));
+    Cdc::consume(3);
+
+    // Received: the packet whose completion came with the reset is dropped.
+    REQUIRE(SimUsb::host_out(2, hello));
+    SimUsb::host_reset();
+    Device::isr();
+    CHECK(Cdc::read_span().empty());
+    CHECK(SimUsb::double_submits == 0u);
+}
+
+TEST_CASE("no completion lands while the program's side gathers a claimed packet, a stale one included") {
+    wrap_enumerate();
+    SimUsb::overwrites = true;
+    uint8_t next = 0;
+    const std::vector<uint8_t> bytes = counting(90, next);
+    REQUIRE(WrapCdc::write_bulk(std::span<const uint8_t>(bytes).first(40)) == 40u);          // in flight
+    REQUIRE(WrapCdc::write_bulk(std::span<const uint8_t>(bytes).subspan(40, 10)) == 10u);    // queued
+    REQUIRE(SimUsb::host_in(2).has_value());                      // taken, its completion not served
+    wrap_request(UsbRequest::set_configuration, 1);               // repeated, in the same pass
+    CHECK(SimUsb::in_offered(2));
+    CHECK(WrapCdc::in_armed());   // the fresh packet, 40..49, is known to be in flight
+    // So a write whose packet would wrap claims nothing; the host taking
+    // 40..49 at the end of its guard is an ordinary completion.
+    InterruptedPlatform::arm(1, [] {
+        REQUIRE(SimUsb::host_in(2).has_value());
+        WrapDevice::isr();
+    });
+    REQUIRE(WrapCdc::write_bulk(std::span<const uint8_t>(bytes).subspan(50, 30)) == 30u);
+    CHECK(InterruptedPlatform::pending == nullptr);
+    CHECK(wrap_drain() == std::vector<uint8_t>(bytes.begin() + 50, bytes.begin() + 80));
+    CHECK(WrapCdc::tx_idle());
+    CHECK(SimUsb::double_submits == 0u);
+    WrapDevice::stop();
+}
+
+TEST_CASE("a halt and a clear of the bulk pair lose nothing in flight, queued or written meanwhile") {
+    enumerate();
+    SimUsb::overwrites = true;
+    uint8_t next = 0;
+    const std::vector<uint8_t> bytes = counting(200, next);
+    const auto feature = [](uint8_t request, uint8_t address) { return control_write({0x02, request, 0, address, 0}); };
+    REQUIRE(Cdc::write_bulk(std::span<const uint8_t>(bytes).first(100)) == 100u);   // 64 in flight, 36 queued
+    REQUIRE(feature(UsbRequest::set_feature, usb_ep_in(2)));
+    CHECK(!SimUsb::host_in(2).has_value());
+    REQUIRE(Cdc::write_bulk(std::span<const uint8_t>(bytes).subspan(100)) == 100u);
+    CHECK(SimUsb::stalled(usb_ep_in(2)));   // the write left the halt standing
+    REQUIRE(feature(UsbRequest::clear_feature, usb_ep_in(2)));
+    CHECK(drain() == bytes);
+    // Written into a halt with nothing in flight.
+    REQUIRE(feature(UsbRequest::set_feature, usb_ep_in(2)));
+    REQUIRE(Cdc::write_bulk(bytes) == 200u);
+    CHECK(SimUsb::stalled(usb_ep_in(2)));
+    CHECK(!SimUsb::host_in(2).has_value());
+    REQUIRE(feature(UsbRequest::clear_feature, usb_ep_in(2)));
+    CHECK(drain() == bytes);
+    // The OUT: refused while halted, armed as before after it.
+    REQUIRE(feature(UsbRequest::set_feature, usb_ep_out(2)));
+    CHECK(!SimUsb::host_out(2, std::span<const uint8_t>(bytes).first(5)));
+    REQUIRE(feature(UsbRequest::clear_feature, usb_ep_out(2)));
+    REQUIRE(SimUsb::host_out(2, std::span<const uint8_t>(bytes).first(5)));
+    Device::isr();
+    CHECK(Cdc::read_span().size() == 5u);
+    Cdc::consume(5);
+    CHECK(SimUsb::double_submits == 0u);
+}
+
+// ---- the same, at random ---------------------------------------------------------
+
+namespace {
+
+/// SimUsb with an eye on what the class submits on the bulk IN: each packet
+/// is the stream's next bytes, whatever the bus did before it.
+struct SpyUsb : SimUsb {
+    static inline std::vector<uint8_t> stream{};   // every byte the ring took, in order
+    static inline uint32_t sent = 0;
+    static inline uint32_t wrong = 0;
+    static bool submit_in(uint8_t n, std::span<const uint8_t> data) {
+        if (!SimUsb::submit_in(n, data)) {
+            return false;
+        }
+        if (n == 2u) {
+            if (sent + data.size() > stream.size() || !std::equal(data.begin(), data.end(), stream.begin() + sent)) {
+                ++wrong;
+            }
+            sent += static_cast<uint32_t>(data.size());
+        }
+        return true;
+    }
+};
+
+/// A platform whose interrupt may land at the end of any outermost guard.
+struct FuzzPlatform : HostPlatform {
+    static inline void (*interrupt)() = nullptr;
+    static inline uint32_t state = 1;
+    static uint32_t random(uint32_t n) {   // xorshift: the same run on every host
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return state % n;
+    }
+    class CriticalSection : public HostPlatform::CriticalSection {
+    public:
+        ~CriticalSection() {
+            if (depth == 1u && interrupt != nullptr && random(3) == 0u) {
+                void (*const f)() = interrupt;
+                interrupt = nullptr;
+                f();
+                interrupt = f;
+            }
+        }
+    };
+};
+
+using FuzzCdc = UsbCdcAcm<SpyUsb, FuzzPlatform, 0, 1, 2, 128, 128>;
+struct FuzzDescriptors {
+    static constexpr auto device = Descriptors::device;
+    static constexpr auto configuration = usb_concat(
+        usb_configuration_head(9 + FuzzCdc::descriptor_bytes, FuzzCdc::interface_count), FuzzCdc::descriptors);
+    static std::span<const uint8_t> string(uint8_t index) { return Descriptors::string(index); }
+};
+using FuzzDevice = UsbDevice<SpyUsb, FuzzDescriptors, FuzzCdc>;
+
+void fuzz_request(uint8_t type, uint8_t request, uint16_t value, uint16_t index = 0) {
+    SimUsb::host_setup({type, request, value, index, 0});
+    FuzzDevice::isr();
+    (void)SimUsb::host_in(0);
+    FuzzDevice::isr();
+}
+void fuzz_configure() {
+    fuzz_request(0x00, UsbRequest::set_address, 5);
+    fuzz_request(0x00, UsbRequest::set_configuration, 1);
+}
+
+/// One event of the bus: the host takes a packet, resets, configures again,
+/// deconfigures, halts or clears, suspends - half the time with the last
+/// packet's completion standing unserved in the same pass.
+void fuzz_event() {
+    const auto r = &FuzzPlatform::random;
+    const bool stale = r(2) == 0u;
+    const auto take = [] { (void)SimUsb::host_in(2); };
+    switch (r(10)) {
+    case 0:
+        if (stale) {
+            take();
+        }
+        SimUsb::host_reset();
+        FuzzDevice::isr();
+        if (r(2) != 0u) {
+            fuzz_configure();
+        }
+        break;
+    case 1:
+        if (FuzzCdc::configured()) {
+            if (stale) {
+                take();
+            }
+            fuzz_request(0x00, UsbRequest::set_configuration, 1);
+        }
+        break;
+    case 2:
+        if (FuzzCdc::configured() && r(2) != 0u) {
+            if (stale) {
+                take();
+            }
+            fuzz_request(0x00, UsbRequest::set_configuration, 0);
+            if (r(2) != 0u) {
+                fuzz_request(0x00, UsbRequest::set_configuration, 1);
+            }
+        }
+        break;
+    case 3:
+        SimUsb::host_suspend();
+        if (r(2) != 0u) {
+            SimUsb::host_resume();
+        }
+        FuzzDevice::isr();
+        break;
+    case 4:
+        if (stale) {
+            take();
+        }
+        fuzz_request(0x02, r(2) != 0u ? UsbRequest::set_feature : UsbRequest::clear_feature, 0, usb_ep_in(2));
+        break;
+    default:
+        take();
+        FuzzDevice::isr();
+    }
+}
+
+}  // namespace
+
+TEST_CASE("the transmit queue at random: resets, configurations, halts and completions wherever a guard ends") {
+    uint64_t bytes = 0;
+    uint32_t stuck = 0;
+    uint32_t seed = 1;
+    for (; seed <= 5000u; ++seed) {
+        FuzzPlatform::interrupt = nullptr;
+        FuzzPlatform::state = seed * 2654435761u | 1u;
+        SimUsb::clear();
+        FuzzDevice::stop();
+        FuzzCdc::discard();
+        FuzzDevice::start();
+        SimUsb::overwrites = true;
+        SpyUsb::stream.clear();
+        SpyUsb::sent = 0;
+        SimUsb::host_reset();
+        FuzzDevice::isr();
+        fuzz_configure();
+        FuzzPlatform::interrupt = fuzz_event;
+        for (int k = 0; k < 200; ++k) {
+            if (FuzzPlatform::random(2) != 0u) {
+                const uint32_t n = 1u + FuzzPlatform::random(100);
+                const size_t had = SpyUsb::stream.size();
+                std::vector<uint8_t> run(n);
+                for (uint8_t& b : run) {
+                    b = static_cast<uint8_t>(FuzzPlatform::random(256));
+                }
+                SpyUsb::stream.insert(SpyUsb::stream.end(), run.begin(), run.end());
+                const uint32_t took = FuzzCdc::write_bulk(run);
+                SpyUsb::stream.resize(had + took);   // a short take: the tail never entered the ring
+            } else {
+                fuzz_event();
+            }
+        }
+        FuzzPlatform::interrupt = nullptr;
+        if (!FuzzCdc::configured()) {
+            SimUsb::host_reset();
+            FuzzDevice::isr();
+            fuzz_configure();
+        }
+        fuzz_request(0x02, UsbRequest::clear_feature, 0, usb_ep_in(2));
+        for (int k = 0; k < 8; ++k) {
+            (void)SimUsb::host_in(2);
+            FuzzDevice::isr();
+        }
+        if (!FuzzCdc::tx_idle() || SpyUsb::sent != SpyUsb::stream.size()) {
+            ++stuck;
+        }
+        bytes += SpyUsb::stream.size();
+        REQUIRE(SimUsb::double_submits == 0u);
+    }
+    CHECK(SpyUsb::wrong == 0u);
+    CHECK(stuck == 0u);
+    CHECK(bytes > 1'000'000u);
+    FuzzDevice::stop();
 }

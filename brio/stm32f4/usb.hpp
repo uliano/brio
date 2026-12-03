@@ -409,33 +409,51 @@ struct UsbOtg {
     /// silicon when the next SETUP token arrives, as chapter 9 wants -
     /// so the setup reception is re-armed here, the stall having
     /// disabled the endpoint.
+    ///
+    /// On a data endpoint the halt is the STALL bit over a transfer left
+    /// programmed, and the release drops it with the toggle at DATA0: a
+    /// packet in the transmit FIFO, or the packets an OUT transfer still has
+    /// room for, go on from there. 22.17.6's stalling sequences disable the
+    /// endpoint too (EPDIS beside STALL), after which the FIFO is flushed and
+    /// the packet with it; here the packet is what must last, so the IN
+    /// endpoint is put in NAK instead (quiet_in()), under which the core
+    /// stops transmitting "even if there are data available in the TxFIFO"
+    /// (22.16.4, NAKSTS) while STALL, which takes priority over NAK, answers
+    /// the tokens. The OUT endpoint needs no NAK of its own: what came lies
+    /// in the receive FIFO and the credits are kept here. EPENA and EPDIS are
+    /// written zero, which leaves them (read/set bits), so a transfer that
+    /// ends meanwhile is not enabled again over an empty count.
     static void stall(uint8_t address, bool on) {
         const uint8_t n = usb_ep_number(address);
         if (n >= endpoint_count) {
             return;
         }
         if (usb_ep_is_in(address)) {
+            if (n != 0u) {
+                quiet_in(n);
+            }
             const uint32_t was = in_ep(n).DIEPCTL;
+            const uint32_t plain = was & ~(USB_OTG_DIEPCTL_EPENA | USB_OTG_DIEPCTL_EPDIS);
             if (on) {
-                // 22.17.6: an enabled IN endpoint is disabled in the same
-                // write that stalls it, the STALL bit taking priority.
-                const bool running = n != 0u && (was & USB_OTG_DIEPCTL_EPENA) != 0u;
-                in_ep(n).DIEPCTL =
-                    was | USB_OTG_DIEPCTL_STALL | (running ? USB_OTG_DIEPCTL_EPDIS : 0u);
+                in_ep(n).DIEPCTL = plain | USB_OTG_DIEPCTL_STALL;
                 stalls_ = stalls_ + 1u;
             } else {
                 // Cleared with the data toggle back to DATA0, which is what
-                // CLEAR_FEATURE(ENDPOINT_HALT) promises the host.
-                in_ep(n).DIEPCTL = (was & ~USB_OTG_DIEPCTL_STALL) |
-                                   (n != 0u ? USB_OTG_DIEPCTL_SD0PID_SEVNFRM : 0u);
+                // CLEAR_FEATURE(ENDPOINT_HALT) promises the host - with or
+                // without a halt before it - and the NAK lifted over a
+                // transfer that still has its packet.
+                const bool armed = n != 0u && (was & USB_OTG_DIEPCTL_EPENA) != 0u;
+                in_ep(n).DIEPCTL = (plain & ~USB_OTG_DIEPCTL_STALL) |
+                                   (n != 0u ? USB_OTG_DIEPCTL_SD0PID_SEVNFRM : 0u) |
+                                   (armed ? USB_OTG_DIEPCTL_CNAK : 0u);
             }
         } else {
-            const uint32_t was = out_ep(n).DOEPCTL;
+            const uint32_t plain = out_ep(n).DOEPCTL & ~(USB_OTG_DOEPCTL_EPENA | USB_OTG_DOEPCTL_EPDIS);
             if (on) {
-                out_ep(n).DOEPCTL = was | USB_OTG_DOEPCTL_STALL;
+                out_ep(n).DOEPCTL = plain | USB_OTG_DOEPCTL_STALL;
                 stalls_ = stalls_ + 1u;
             } else {
-                out_ep(n).DOEPCTL = (was & ~USB_OTG_DOEPCTL_STALL) |
+                out_ep(n).DOEPCTL = (plain & ~USB_OTG_DOEPCTL_STALL) |
                                     (n != 0u ? USB_OTG_DOEPCTL_SD0PID_SEVNFRM : 0u);
             }
         }
@@ -914,6 +932,26 @@ private:
         out_ep(n).DOEPTSIZ = (packets << USB_OTG_DOEPTSIZ_PKTCNT_Pos) | (packets * out_mps_[n]);
         out_ep(n).DOEPCTL |= USB_OTG_DOEPCTL_EPENA | USB_OTG_DOEPCTL_CNAK;
         out_armed_[n] = static_cast<uint8_t>(packets);
+    }
+
+    /// An enabled IN endpoint put in NAK, the packet left in its FIFO, and
+    /// the core's word waited for that it sends nothing more (22.17.6: it may
+    /// still transmit between SNAK and the INEPNE flag). A transfer that ends
+    /// instead clears EPENA, which ends the wait; the bound is flag_spins.
+    /// Inside isr(), at a halt or its release alone.
+    static void quiet_in(uint8_t n) {
+        volatile uint32_t& ctl = in_ep(n).DIEPCTL;
+        const uint32_t was = ctl;
+        if ((was & USB_OTG_DIEPCTL_EPENA) == 0u || (was & USB_OTG_DIEPCTL_NAKSTS) != 0u) {
+            return;
+        }
+        in_ep(n).DIEPINT = USB_OTG_DIEPINT_INEPNE;   // one left by an earlier NAK is not this one's answer
+        ctl = (was & ~(USB_OTG_DIEPCTL_EPENA | USB_OTG_DIEPCTL_EPDIS)) | USB_OTG_DIEPCTL_SNAK;
+        for (uint32_t spins = 0; spins < flag_spins; ++spins) {
+            if ((in_ep(n).DIEPINT & USB_OTG_DIEPINT_INEPNE) != 0u || (ctl & USB_OTG_DIEPCTL_EPENA) == 0u) {
+                break;
+            }
+        }
     }
 
     static void disable_in(uint8_t n) {

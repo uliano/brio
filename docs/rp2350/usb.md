@@ -14,7 +14,9 @@ surface a UART has ([design/usb.md](../design/usb.md)). The same source
 runs on the Cortex-M33 pair and on the Hazard3 pair.
 
 The smallest use, a serial port on the board's USB-C, is the first block
-under "How to use it" below:
+under "How to use it" below - an excerpt: it assumes the includes, the
+platform `P`, the clock's tag object `clock` and the console's
+`SerialLines`, and leaves `string()` to write:
 
 ```cpp
 using SysClock = brio::Clock<brio::ClockSource::pll, 150'000'000UL>;   // E12 wants > 52.8 MHz
@@ -27,13 +29,19 @@ struct Descriptors {
 };
 using Device = brio::UsbDevice<brio::Usb, Descriptors, Port>;
 
-brio::Usb::init(clock);        // clears MAIN_CTRL.PHY_ISO last of all
-Device::start();               // the pull-up: the host enumerates from here
 extern "C" void isr_usbctrl() {
     Device::isr();
     if (Port::take_rx_edge()) { brio::post<SerialLines>(brio::RxActivity{}); }
 }
-brio::print(Port{}, "hello", brio::crlf);   // once the host has configured the port
+
+// in main(), after SysClock::init():
+if (!brio::Usb::init(clock)) {   // clears MAIN_CTRL.PHY_ISO last of all
+    for (;;) {}                  // no PLL lock, or the block did not leave reset
+}
+brio::enable_interrupts();
+Device::start();                 // the pull-up: the host enumerates from here
+while (!Port::dtr()) {}          // configured, and a program has opened the port
+brio::print(Port{}, "hello", brio::crlf);
 ```
 
 Line by line: `SysClock` is the program's clock type, here the system
@@ -59,29 +67,32 @@ served one event at a time by the kernel,
 [docs/learn/introduction.md](../learn/introduction.md)); and `print`
 writes to the port as it would to a UART.
 
-What decides correctness even there. Erratum RP2350-E12 makes the
-system clock's rate part of the contract: clk_sys must run at least ten
-per cent above clk_usb, 52.8 MHz, while the controller is in use, and
-`init()` refuses at compile time a clock type that does not; the
-erratum's own boundary, not a margin brio adds. The PHY comes out of
-reset isolated (MAIN_CTRL.PHY_ISO), and only `init()`'s whole sequence
-lifts it in the order the chapter asks; after a power-down of the
-switched core domain the isolation is back, and the way back is
-`init()` again with the reconnect forced through the pull-up (the
-second block below), since lifting the isolation alone tells the host
-nothing. The port only takes bytes once the host has configured it:
-before that its `write_byte` refuses every byte, so a `print` issued
-earlier waits, in the caller's context, until a host has configured the
-port - with no host attached, for ever. And the program side of the
-class (`write_byte`, `read_byte`, `print` over them) runs in main
-context, an active object's dispatch or `main()`, never in an interrupt
-handler: `Device::isr()` is the ring's other end.
+What decides correctness even there. Erratum RP2350-E12 makes the system
+clock's rate part of the contract: clk_sys must run at least ten per cent
+above clk_usb, 52.8 MHz, while the controller is in use, and `init()`
+refuses at compile time a clock type that does not; the erratum's own
+boundary, not a margin brio adds. The PHY comes out of reset isolated
+(MAIN_CTRL.PHY_ISO), and only `init()`'s whole sequence lifts it in the
+order the chapter asks; after a power-down of the switched core domain
+the isolation is back, and the way back is `init()` again with the
+reconnect forced through the pull-up (the second block below), since
+lifting the isolation alone tells the host nothing. The port only takes
+bytes once the host has configured it: before that its `write_byte`
+refuses every byte, so a `print` issued earlier waits, in the caller's
+context, until a host has configured the port - with no host attached,
+for ever. Configured is not opened: with nobody reading the port the
+transmit ring fills and a `print` waits again; DTR (`Port::dtr()`), which
+a host raises when a program opens the port, says that somebody reads,
+and `write_bulk()` never waits. And the program side of the class
+(`write_byte`, `read_byte`, `print` over them) runs in main context, an
+active object's dispatch or `main()`, never in an interrupt handler:
+`Device::isr()` is the ring's other end.
 
 The rest of this page, in order: the documents of record; what the
-silicon does (the dual-port RAM, the one new duty, the three moved
-reset values, DP and DM as pads, erratum RP2350-E12, LINESTATE_TUNING,
-the diagnostics, the errata fixed); the types and verbs; how to use it;
-the bench findings, against a Linux host on both architectures; and
+silicon does (the dual-port RAM, the one new duty, the three moved reset
+values, DP and DM as pads, erratum RP2350-E12, LINESTATE_TUNING, the
+diagnostics, the errata fixed); the types and verbs; the cost; how to use
+it; the bench findings, against a Linux host on both architectures; and
 what is not covered.
 
 ## Documents of record
@@ -240,14 +251,14 @@ design: brio has no host side.
   `set_address`, `configure_endpoint(address, type, max)` (64-byte
   buffers handed out in claim order; a bulk OUT endpoint gets two
   halves), `deconfigure_endpoints`, `stall` / `stalled` (endpoint zero's
-  armed in EP_STALL_ARM too), `submit_in(number, data)` (the packet
-  copied into the RAM, the PID kept per endpoint and direction, endpoint
-  zero's restarted at DATA1 by a setup packet), `submit_out(number,
-  max)` (the next half in turn on a double-buffered endpoint, its own
-  16-bit control word), `out_data(number)`, `setup()`, `take_events()`
-  (the SIE flags and BUFF_STATUS read and acknowledged, the completed
-  half and its length read first); `out_slots` (two: what a class arms
-  at once).
+  armed in EP_STALL_ARM too; a data endpoint's keeps its packets, below),
+  `submit_in(number, data)` (the packet copied into the RAM, the PID kept
+  per endpoint and direction, endpoint zero's restarted at DATA1 by a
+  setup packet), `submit_out(number, max)` (the next half in turn on a
+  double-buffered endpoint, its own 16-bit control word),
+  `out_data(number)`, `setup()`, `take_events()` (the SIE flags and
+  BUFF_STATUS read and acknowledged, the completed half and its length
+  read first); `out_slots` (two: what a class arms at once).
 - The readbacks: `connected`, `suspended`, `vbus_detected`, `pulled_up`,
   `address`, `frame` (the last start-of-frame number), `sie_status`,
   `line_state`, `take_errors` (CRC, bit stuff, overflow, timeout, data
@@ -282,38 +293,54 @@ design: brio has no host side.
   counters, `UsbCdcAcm<Usb, P, interface, ep_notify, ep_data, rx, tx>`
   as a byte transport.
 
+### A halt keeps the packets
+
+A host's SET_FEATURE(ENDPOINT_HALT) sets the STALL bit of the endpoint's
+buffer control word, the same word that says which buffers the controller
+holds. `stall()` takes back the buffers still AVAILABLE, remembers them
+(the packet's bytes stay in their buffer) and leaves STALL alone in the
+word; a half of the double-buffered OUT that came full and waits for the
+handler keeps its FULL bit and its length. What is submitted while the
+halt stands is remembered too. The release offers them again from DATA0;
+with nothing standing full, the double buffer starts over from half 0
+with RESET_BUFSEL, as after a configuration. The word is the controller's
+while AVAILABLE stands, so the change is made behind EP_ABORT, under
+which the controller ignores the word, once EP_ABORT_DONE says the
+endpoint is idle: at once, or at the end of a transaction under way, some
+60 us; the wait is bounded. The abort is this chip's own verb, `abort()`,
+measured on an idle endpoint ("Bench findings"). Read in the chapter and
+not run on a board: letter j, below.
+
 ## The cost
 
-What one 64-byte packet costs the core, counted: the instructions
-executed by the code the release flags give, followed one by one through
-the driver, the stack and the CDC class with the controller's registers
-standing as plain memory (the Cortex-M33 first, Hazard3 after it;
-Hazard3's count is taken without its Zb extensions). They are a floor
-for the cycles, which add the wait states of the flash cache and the
-cycles a load, a store or a taken branch takes past one; no cycle figure
-has been measured here ("Not covered yet").
+What one 64-byte packet costs the core, counted and not measured: the
+instructions the code executes, which are neither cycles nor a bound on
+them. How they were counted, and the one family where count and cycles
+can be compared, are in [../design/usb.md](../design/usb.md), "What a
+packet costs, and how it is known"; no cycle figure of this class has
+been taken on this controller ("Not covered yet"). The Cortex-M33 first,
+Hazard3 after it.
 
 | per 64-byte packet | instructions |
 |---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 1016 / 1148 |
-| of those, `submit_in()`'s copy and hand-over | 412 / 545 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 840 / 835 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 480 / 623 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 442 / 582 |
+| the vector's body, a bulk IN completion that sends the next packet | 960 / 1147 |
+| of those, `submit_in()`'s copy and hand-over | 420 / 559 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 767 / 823 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 488 / 637 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 450 / 596 |
 | with interrupts masked, in a write that finds a packet in flight | 4 / 5 |
+| with interrupts masked, in a `consume()` that arms two receptions at once, after a full ring | 224 / 247 |
 
-One interrupt a packet each way. The class copies nothing a byte at a
-time (util/usb/cdc.hpp, "Runs, not bytes"): a received packet goes into
-the ring in one copy, two where it wraps, and a packet to send is handed
-to `submit_in()` where it lies in the ring, so what the program side
-masks is the decision and that verb - a byte copy into the controller's
-RAM, and the two-step hand-over of the buffer. The masked window is 3 to
-4 us at 150 MHz if every instruction took one cycle, under a tenth of
-the some 45 us a full packet's data takes on the wire; a full-speed bus
-carries 19 bulk packets of 64 bytes a millisecond, 1216 KB/s, one every
-52.6 us. The rest of an IN interrupt, some 520 and 510 instructions, is
-the driver's `take_events()` and the stack's dispatch, which each walk
-the sixteen endpoint numbers.
+One interrupt a packet each way by the driver's reading, which letter v
+would count. A received packet is copied once, out of the controller's
+RAM into the class's ring; a sent one once, the other way. `submit_in()`
+writes that RAM a byte at a time. The masked section of a launched packet
+is that byte copy and the two-step hand-over of the buffer, in the main.
+
+Of the 540 and 588 instructions of an IN interrupt outside
+`submit_in()`, 83 and 96 are the class's `in_done()` and the ring's, and
+the rest the driver's `take_events()` and the stack's dispatch, which
+each walk the sixteen endpoint numbers.
 
 ## How to use it
 
@@ -328,13 +355,19 @@ struct Descriptors {
 };
 using Device = brio::UsbDevice<brio::Usb, Descriptors, Port>;
 
-brio::Usb::init(clock);        // clears MAIN_CTRL.PHY_ISO last of all
-Device::start();               // the pull-up: the host enumerates from here
 extern "C" void isr_usbctrl() {
     Device::isr();
     if (Port::take_rx_edge()) { brio::post<SerialLines>(brio::RxActivity{}); }
 }
-brio::print(Port{}, "hello", brio::crlf);   // once the host has configured the port
+
+// in main(), after SysClock::init():
+if (!brio::Usb::init(clock)) {   // clears MAIN_CTRL.PHY_ISO last of all
+    for (;;) {}                  // no PLL lock, or the block did not leave reset
+}
+brio::enable_interrupts();
+Device::start();                 // the pull-up: the host enumerates from here
+while (!Port::dtr()) {}          // configured, and a program has opened the port
+brio::print(Port{}, "hello", brio::crlf);
 ```
 
 The port is a `ByteTransport`: a console's `LineReader` runs over it as
@@ -423,17 +456,19 @@ beside them. Every verdict reads the same on the two halves.
   device's own pull-up, dropped for half a second: **652 to 681 ms** to
   CONFIGURED, three more bus resets, a new address. The isolation raises
   **no SIE error** either way.
-- **THE PORT AS A BYTE TRANSPORT, AGAINST A LINUX HOST.** Echo, in chunks
-  of 1 to 300 bytes for six seconds: **2 463 024 bytes byte-exact on the
-  Cortex-M33 half and 2 470 356 on the Hazard3 one**, no overrun, no SIE
-  error, no endpoint error - **410.5 and 411.7 KB/s round trip**.
-  Throughput: **675 KB/s device to host on the Cortex-M33 half and
-  673 KB/s on the Hazard3 one** (2.03 and 2.02 MB in three seconds), and
-  **906 and 905 KB/s host to device** (1.81 MB in two seconds) with no
-  overrun. The other Raspberry Pi controller with the same class
-  measured 559 KB/s out and 907 KB/s in: **the double-buffered bulk OUT
-  is the same, and the single-buffered IN is some twenty per cent
-  faster here.**
+- **THE PORT AS A BYTE TRANSPORT, AGAINST A LINUX HOST** (measured with
+  the CDC class moving its rings a byte at a time, the device-to-host
+  window opened before the host had opened the port: "Not covered yet").
+  Echo, in chunks of 1 to 300 bytes for six seconds: **2 463 024 bytes
+  byte-exact on the Cortex-M33 half and 2 470 356 on the Hazard3 one**,
+  no overrun, no SIE error, no endpoint error - **410.5 and 411.7 KB/s
+  round trip**. Throughput: **675 KB/s device to host on the Cortex-M33
+  half and 673 KB/s on the Hazard3 one** (2.03 and 2.02 MB in three
+  seconds), and **906 and 905 KB/s host to device** (1.81 MB in two
+  seconds) with no overrun. The other Raspberry Pi controller with the
+  same class measured 559 KB/s out and 907 KB/s in: **the double-buffered
+  bulk OUT is the same, and the single-buffered IN is some twenty per
+  cent faster here.**
 - **THE CLASS REQUESTS ARRIVE THROUGH THE CONTROL DATA STAGE.** A host
   opening the port at 19200 7E2 with DTR and RTS up is read back as
   **19200/7/2/2 dtr=1 rts=1**, the coding-change and line-state counters
@@ -495,13 +530,21 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The CDC class's runs on this controller, and their cost in cycles.**
-  The echo and the throughput under "Bench findings" were measured with
-  the class moving its rings a byte at a time, and the suite's letter v
-  measures what "The cost" counts (the vector's entries and cycles a
-  packet, the program side's masked section for a packet in one run and
-  for one that wraps). The all-key, every host-assisted letter and
-  letter v on a quiet host would measure them.
+- **The CDC class's runs on this controller, their cost in cycles, and
+  one interrupt a packet.** The echo and the throughput under "Bench
+  findings" were measured with the class moving its rings a byte at a
+  time, and the suite's letter v measures what "The cost" counts (the
+  vector's entries and cycles a packet, the program side's masked section
+  for a packet in one run and for one that wraps). The all-key, every
+  host-assisted letter and letter v with the PC doing nothing else would
+  measure them.
+- **The halts over a running echo.** The driver keeps what a halt of the
+  bulk pair found armed and what is submitted while it stands, and the
+  suite's letter j holds it against the host: the PC halts and clears
+  both endpoints by control requests with a packet in flight, a queue
+  behind it, the device writing into one halt and reading into another,
+  and compares every byte. The letter is green on the STM32H5; here it is
+  compiled and not run.
 - **The throughput from the port's open.** Letter v starts pouring
   once the host has opened the port (DTR up); the device-to-host rate
   above is from a window that opened before it, so the host's start may

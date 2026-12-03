@@ -89,6 +89,12 @@
 //      arrives against the counting stream, and an enumeration with the
 //      core in wfi between its interrupts
 //   y  (host: y) ECHO: every byte back for ten seconds, the host judging
+//   j  (host: j) HALTS AND CLEARS: for twelve seconds every byte the
+//      host sends comes back while the host halts and clears the bulk IN
+//      and OUT by control requests, with a packet in flight and a queue
+//      behind it, the device writing into one halt and reading into
+//      another; the host judges the bytes (none lost, repeated or out of
+//      order), the device counts them and the halts it saw
 //   w  (host: w) THE LINE CODING AND DTR, as the host sets them
 //   v  (host: v) THROUGHPUT both ways, with the program side's masked
 //      window (util/usb/cdc_meter.hpp) and the vector's entries and cycles
@@ -842,6 +848,25 @@ void ty_echo() {
 }
 
 // =============================================================================
+// j - halts and clears over a running echo (host-assisted)
+// =============================================================================
+void tj_halts() {
+    if (!need_host()) {
+        return;
+    }
+    if (!settle_port()) {
+        skip_pouring();
+        return;
+    }
+    print(serial, "  echoing for 12 s while the host halts and clears the bulk pair: run the script's j now", crlf);
+    const CdcHaltEcho seen = cdc_halt_echo<Port, Usb, Device, data_endpoint, data_endpoint, Ruler>(12);
+    print_halt_echo(serial, seen);
+    bench.verdict("every byte received went back through the halts, both directions were seen halted, and the stack "
+                  "stalled no request (the host end judges the bytes)",
+                  seen.whole() && Port::rx_overruns() == 0u);
+}
+
+// =============================================================================
 // w - the line coding and DTR (host: w)
 // =============================================================================
 void tw_line() {
@@ -1032,10 +1057,10 @@ void tv_throughput() {
     }
 
     print_launch_costs(serial, launch);
-    bench.verdict("every launching write was taken whole; a packet in one run of the ring takes one guard, a "
-                  "wrapped one two, and both were met",
-                  launch.all_taken && launch.in_run.writes != 0u && launch.wrapped.writes != 0u &&
-                      launch.in_run.writes + launch.wrapped.writes == 32u);
+    bench.verdict("every launching write was taken whole; a packet that lies in one run of the ring took one guard, a "
+                  "wrapped one two, each as the ring's byte position foretold, and both were met",
+                  launch.all_taken && launch.as_placed && launch.in_run.writes != 0u && launch.wrapped.writes == launch.must_wrap &&
+                      launch.wrapped.writes != 0u && launch.in_run.writes + launch.wrapped.writes == 32u);
     print_vector_cost(serial, sent, in_entries, in_cycles);
 
     print(serial, "  now the other way: the two seconds count from the host's first byte", crlf);
@@ -1856,6 +1881,7 @@ int main() {
     bench.letter('d', "the FIFO overflow, and the sleep that fills it (host: d)", td_overflow);
     bench.letter('n', "the core asleep: the IN pour and an enumeration (host: r)", tn_asleep, false);
     bench.letter('y', "echo for 10 s (host: y)", ty_echo, false);
+    bench.letter('j', "halts and clears over a running echo (host-assisted: j)", tj_halts, false);
     bench.letter('w', "the line coding and DTR from the host (host: w)", tw_line, false);
     bench.letter('v', "throughput both ways (host: v)", tv_throughput, false);
     bench.letter('l', "the receive length, filed per endpoint (host: y)", tl_lengths, false);

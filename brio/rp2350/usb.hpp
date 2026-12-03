@@ -31,7 +31,8 @@
  * platform's critical section (util/usb/cdc.hpp); none of them takes a
  * guard of its own, so one context at a time is the caller's rule.
  * Nothing in them waits beyond the dozen nop instructions of a buffer
- * hand-over. Storage: submit_in() copies the caller's packet into the
+ * hand-over but stall() on a data endpoint, which waits for a transaction
+ * under way (bounded, some 60 us at most). Storage: submit_in() copies the caller's packet into the
  * controller's RAM, so the span is free when it returns; out_data()
  * hands back the controller's own RAM, valid until the next
  * submit_out() on that endpoint lands there. The readbacks and the
@@ -122,7 +123,8 @@
  * buffer control word, and the silicon clears both when a setup packet
  * arrives, as chapter 9 wants; the other endpoints' stall is the
  * buffer control's bit alone, cleared by the stack's CLEAR_FEATURE
- * with the PID back at DATA0.
+ * with the PID back at DATA0 and whatever the halt found armed, or was
+ * submitted meanwhile, offered again (stall()).
  *
  * The completed half of a double-buffered OUT endpoint is told from the
  * strict alternation of the halves and each half's own FULL bit, not
@@ -273,6 +275,8 @@ struct Usb {
             out_length_[n] = 0;
             out_buffer_[n] = 0;
             in_buffer_[n] = 0;
+            in_held_[n] = false;
+            out_held_[n] = 0;
             out_twin_[n] = false;
             out_fresh_[n] = false;
             out_arm_half_[n] = 0;
@@ -367,6 +371,9 @@ struct Usb {
     /// (the two halves); a class arms that many while its ring has room.
     static constexpr uint8_t out_slots = 2;
 
+    /// Every endpoint but zero released, with whatever stood on it: the
+    /// stack's answer to a bus reset and to a configuration the host takes
+    /// away or repeats.
     static void deconfigure_endpoints() {
         for (uint8_t n = 1; n < endpoint_count; ++n) {
             ep_control(n, true) = 0;
@@ -376,10 +383,36 @@ struct Usb {
             in_buffer_[n] = 0;
             out_buffer_[n] = 0;
             out_twin_[n] = false;
+            in_held_[n] = false;
+            out_held_[n] = 0;
         }
         next_buffer_ = buffers_start;
+        // The completions standing on them go too: taken after the next
+        // configuration they would be the fresh endpoints'. Twice, because
+        // the first clear of a double-buffered endpoint's bit sets it again
+        // for the second half (12.7.3.8.2).
+        for (uint8_t half = 0; half < 2u; ++half) {
+            hw_clear(regs().BUFF_STATUS, ~3u);
+        }
     }
 
+    /**
+     * The halt of one direction. Endpoint zero's is the protocol stall, the
+     * bit in the buffer control and its arm (the file header).
+     *
+     * On a data endpoint neither the halt nor its release loses a packet.
+     * The halt withdraws the buffers the controller still holds (AVAILABLE),
+     * remembers them - the packet's bytes stay in its buffer - and leaves
+     * STALL alone in the word; a half that came full and waits for its
+     * service keeps its FULL bit and its length. What is submitted while the
+     * halt stands is remembered the same way (submit_in(), submit_out()). The
+     * release - the host's CLEAR_FEATURE(ENDPOINT_HALT), with or without a
+     * halt before it - offers the remembered buffers again from DATA0, which
+     * USB 2.0 9.4.5 asks of every such clear.
+     *
+     * The word is the controller's while AVAILABLE stands, so the endpoint is
+     * frozen around the change (freeze()).
+     */
     static void stall(uint8_t address, bool on) {
         const uint8_t n = usb_ep_number(address);
         const bool in = usb_ep_is_in(address);
@@ -387,16 +420,24 @@ struct Usb {
             const uint32_t arm = in ? USB_EP_STALL_ARM_EP0_IN_BITS : USB_EP_STALL_ARM_EP0_OUT_BITS;
             if (on) {
                 hw_set(regs().EP_STALL_ARM, arm);
+                buf_control(0, in) = stall_bit;
             } else {
                 hw_clear(regs().EP_STALL_ARM, arm);
+                buf_control(0, in) = 0;
+                (in ? pid_in_ : pid_out_)[0] = 0;
             }
+            return;
         }
-        if (on) {
-            buf_control(n, in) = USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_STALL_BITS;
+        if ((in ? in_buffer_ : out_buffer_)[n] == 0u) {
+            return;   // nothing claimed it
+        }
+        freeze(address, true);
+        if (in) {
+            halt_in(n, on);
         } else {
-            buf_control(n, in) = 0;
-            (in ? pid_in_ : pid_out_)[n] = 0;
+            halt_out(n, on);
         }
+        freeze(address, false);
     }
 
     static bool stalled(uint8_t address) {
@@ -416,12 +457,13 @@ struct Usb {
         for (size_t i = 0; i < data.size(); ++i) {
             dst[i] = data[i];
         }
-        uint32_t word = static_cast<uint32_t>(data.size()) | USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_FULL_0_BITS;
-        if (pid_in_[number] != 0u) {
-            word |= USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_PID_0_BITS;
+        const uint16_t length = static_cast<uint16_t>(data.size());
+        if (number != 0u && (buf_control(number, true) & stall_bit) != 0u) {
+            in_held_[number] = true;
+            in_length_[number] = length;
+            return true;
         }
-        pid_in_[number] ^= 1u;
-        offer(buf_control(number, true), word);
+        offer_in(number, length);
         return true;
     }
 
@@ -432,29 +474,14 @@ struct Usb {
         if (number >= endpoint_count || max > max_packet || out_buffer_[number] == 0u) {
             return false;
         }
-        uint16_t word = max;
-        if (pid_out_[number] != 0u) {
-            word |= static_cast<uint16_t>(USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_PID_0_BITS);
-        }
-        pid_out_[number] ^= 1u;
-        if (out_twin_[number]) {
-            // One half armed by its own 16-bit control, the other's left
-            // to the controller (a whole-word write could re-arm a half
-            // that completed a moment ago).
-            const uint8_t half = out_arm_half_[number];
-            out_arm_half_[number] ^= 1u;
-            if (out_fresh_[number]) {
-                // The controller's buffer select is internal and keeps its
-                // last value across a reconfigure: the first offer after
-                // one puts it back on buffer 0 (RESET_BUFSEL, cleared by
-                // the transfer).
-                out_fresh_[number] = false;
-                word |= static_cast<uint16_t>(USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_RESET_BITS);
+        if (number != 0u && (buf_control(number, false) & stall_bit) != 0u) {
+            if (out_held_[number] >= (out_twin_[number] ? out_slots : 1u)) {
+                return false;
             }
-            offer_half(buf_control_half(number, false, half), word);
-        } else {
-            offer(buf_control(number, false), word);
+            out_held_[number] = static_cast<uint8_t>(out_held_[number] + 1u);
+            return true;
         }
+        offer_out(number, max);
         return true;
     }
 
@@ -525,6 +552,9 @@ struct Usb {
                         const uint8_t half = out_done_half_[n];
                         const uint32_t mine = half == 0u ? word : (word >> 16);
                         if ((mine & USB_DEVICE_DPRAM_EP0_OUT_BUFFER_CONTROL_FULL_0_BITS) != 0u) {
+                            // Served: the FULL bit off, so that one standing is one
+                            // the stack has not seen (halt_out()); a halt stays.
+                            buf_control_half(n, false, half) = static_cast<uint16_t>(mine & stall_bit);
                             out_data_half_[n] = half;
                             out_done_half_[n] = half ^ 1u;
                             out_length_[n] =
@@ -763,6 +793,132 @@ struct Usb {
     static constexpr IRQn_Type irq() { return irq_line; }
 
 private:
+    /// The buffer control word's bits the halt works with: one half's are the
+    /// low sixteen, the other's the high (12.7.3.7.4); STALL and the buffer
+    /// select's reset are the low half's alone.
+    static constexpr uint16_t stall_bit = static_cast<uint16_t>(USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_STALL_BITS);
+    static constexpr uint16_t available_bit = static_cast<uint16_t>(USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_AVAILABLE_0_BITS);
+    static constexpr uint16_t full_bit = static_cast<uint16_t>(USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_FULL_0_BITS);
+    static constexpr uint16_t length_bits = static_cast<uint16_t>(USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_LENGTH_0_BITS);
+    static constexpr uint16_t reset_bufsel = static_cast<uint16_t>(1u << 12);
+    /// A poll is three instructions at least, so this is past 60 us at any
+    /// legal clk_sys.
+    static constexpr uint32_t freeze_polls = 10'000u;
+
+    /// The endpoint kept off the bus while its buffer control word changes
+    /// hands: abort(), under which the controller ignores the word and NAKs,
+    /// and abort_done(), which says the endpoint is idle - at once, or at the
+    /// end of a transaction under way, some 60 us at most; the wait is bounded
+    /// at freeze_polls. Inside isr(), at a halt or its release alone.
+    static void freeze(uint8_t address, bool on) {
+        abort(address, on);
+        for (uint32_t polls = 0; on && polls < freeze_polls && !abort_done(address); ++polls) {
+        }
+    }
+
+    /// An IN endpoint's halt (the packet the host has not taken remembered,
+    /// its bytes left in the buffer) and its release (that packet, or the one
+    /// submitted meanwhile, offered at DATA0). Frozen.
+    static void halt_in(uint8_t n, bool on) {
+        const uint32_t was = buf_control(n, true);
+        const bool halted = (was & stall_bit) != 0u;
+        if (!halted) {
+            in_held_[n] = (was & available_bit) != 0u;
+            in_length_[n] = static_cast<uint16_t>(was & length_bits);
+        }
+        if (on) {
+            buf_control(n, true) = stall_bit;
+            return;
+        }
+        const bool held = in_held_[n];
+        in_held_[n] = false;
+        buf_control(n, true) = 0;
+        pid_in_[n] = 0;
+        if (held) {
+            offer_in(n, in_length_[n]);
+        }
+    }
+
+    /// An OUT endpoint's halt and release. A half that stands FULL has not
+    /// been served (the service clears the bit) and is left as it is; the
+    /// empty ones are withdrawn and counted, and offered again at the
+    /// release from the half the stack expects next. With nothing standing
+    /// full the two sides start over from half 0 and the controller's select
+    /// is put there, as after a configuration; a packet served in this same
+    /// pass may still lie there unread, and the stack reads it before the
+    /// host, which waits for the request's status stage, can send another.
+    /// Frozen.
+    static void halt_out(uint8_t n, bool on) {
+        const uint8_t halves = out_twin_[n] ? 2u : 1u;
+        uint8_t full = 0;
+        for (uint8_t half = 0; half < halves; ++half) {
+            volatile uint16_t& control = buf_control_half(n, false, half);
+            uint16_t word = control;
+            if ((word & available_bit) != 0u) {
+                out_held_[n] = static_cast<uint8_t>(out_held_[n] + 1u);
+                word = 0;
+            }
+            if ((word & full_bit) != 0u) {
+                ++full;
+            }
+            word = static_cast<uint16_t>(word & ~stall_bit);
+            control = on && half == 0u ? static_cast<uint16_t>(word | stall_bit) : word;
+        }
+        if (on) {
+            return;
+        }
+        pid_out_[n] = 0;
+        if (out_twin_[n]) {
+            if (full == 0u) {
+                out_done_half_[n] = 0;
+                out_fresh_[n] = true;
+            }
+            out_arm_half_[n] = static_cast<uint8_t>(out_done_half_[n] ^ (full & 1u));
+        }
+        const uint8_t held = out_held_[n];
+        out_held_[n] = 0;
+        for (uint8_t k = 0; k < held; ++k) {
+            offer_out(n, max_packet);
+        }
+    }
+
+    /// The IN buffer offered with the PID in turn.
+    static void offer_in(uint8_t number, uint16_t length) {
+        uint32_t word = static_cast<uint32_t>(length) | full_bit;
+        if (pid_in_[number] != 0u) {
+            word |= USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_PID_0_BITS;
+        }
+        pid_in_[number] ^= 1u;
+        offer(buf_control(number, true), word);
+    }
+
+    /// The OUT buffer, or the half in turn, offered for one packet.
+    static void offer_out(uint8_t number, uint16_t max) {
+        uint16_t word = max;
+        if (pid_out_[number] != 0u) {
+            word |= static_cast<uint16_t>(USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_PID_0_BITS);
+        }
+        pid_out_[number] ^= 1u;
+        if (out_twin_[number]) {
+            // One half armed by its own 16-bit control, the other's left
+            // to the controller (a whole-word write could re-arm a half
+            // that completed a moment ago).
+            const uint8_t half = out_arm_half_[number];
+            out_arm_half_[number] ^= 1u;
+            if (out_fresh_[number]) {
+                // The controller's buffer select is internal and keeps its
+                // last value across a reconfigure: the first offer after
+                // one puts it back on buffer 0 (RESET_BUFSEL, cleared by
+                // the transfer).
+                out_fresh_[number] = false;
+                word |= reset_bufsel;
+            }
+            offer_half(buf_control_half(number, false, half), word);
+        } else {
+            offer(buf_control(number, false), word);
+        }
+    }
+
     /// The two-step write of 12.7.3.7.1: the word without AVAILABLE, a
     /// few clk_sys cycles so that at least one clk_usb cycle passes,
     /// then AVAILABLE. `nop` is a mnemonic both of this chip's
@@ -807,6 +963,9 @@ private:
     static inline uint32_t in_buffer_[endpoint_count]{};
     static inline uint32_t out_buffer_[endpoint_count]{};
     static inline uint16_t out_length_[endpoint_count]{};
+    static inline uint16_t in_length_[endpoint_count]{};   // of the packet a halt holds back
+    static inline bool in_held_[endpoint_count]{};         // a packet waits for the halt's release
+    static inline uint8_t out_held_[endpoint_count]{};     // receptions that wait for it
     static inline uint8_t pid_in_[endpoint_count]{};
     static inline uint8_t pid_out_[endpoint_count]{};
 };

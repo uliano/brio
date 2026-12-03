@@ -38,22 +38,32 @@
  *    program's, each index written by one party only (util/ring.hpp's
  *    rule), and a clear from the handler would write the program's index
  *    under a write_bulk() or a consume() in progress. So a bus reset, a
- *    deconfiguration, stop() and start() lose only the one packet the
- *    controller held (at most 64 bytes, which leave the ring once the
- *    controller has taken them and not before): what was queued
- *    behind it leaves when the host configures the port again (configure()
- *    hands the first packet over itself), and what was received stays
- *    readable; a program that wants them emptied calls discard(), main
- *    context, with the device stopped. take_rx_edge() and tx_drained(),
- *    the receive and the transmit edge, belong in the controller's
- *    vector, after Device::isr();
+ *    deconfiguration, a SET_CONFIGURATION repeated, stop() and start()
+ *    lose no byte of either ring: what was queued leaves when the host
+ *    configures the port again (configure() hands the first packet over
+ *    itself), to whichever program opens the port then, and what was
+ *    received stays readable; a program that wants them emptied calls
+ *    discard(), main context, with the device stopped. What they lose is
+ *    the controller's. To send: the one packet handed over and not known
+ *    to be taken, 64 bytes at most (bytes leave the ring once the
+ *    controller has them and not before). Received: the packets the host
+ *    was told had arrived and the vector had not served yet, one packet
+ *    (64 bytes) on the STM32H5 and the CH32s, two (128 bytes) on the
+ *    RP2040 and RP2350, the oldest one on the STM32F4, whose later ones
+ *    may still come out of its FIFO, a hole in the middle
+ *    (docs/design/usb.md, "What a reset may drop"). Nothing counts them;
+ *    a host discards what it sent before a reset anyway. take_rx_edge()
+ *    and tx_drained(), the receive and the transmit edge, belong in the
+ *    controller's vector, after Device::isr();
  *  - the byte transport is the program's, from main context: one
  *    producer of the transmit ring (write_byte, write_bulk, and print
  *    over them, tx_room the room they would find) and one consumer of
  *    the receive ring (read_byte,
  *    read_span/consume, or a LineReader draining it), as util/ring.hpp's
  *    rule asks. None of these verbs waits (a print over them does,
- *    below). Every write_byte or write_bulk that queued bytes takes the
+ *    below), and none may be called from an interrupt handler: the handler
+ *    is the other side of both rings. Every write_byte or write_bulk that
+ *    queued bytes takes the
  *    platform's critical section (interrupts masked) and, when no packet
  *    is in flight, hands the first one to the controller inside it: the
  *    controller's own copy of up to 64 bytes and its few registers ("What
@@ -62,12 +72,19 @@
  *    take it whenever fewer receptions stand armed than the controller
  *    takes at once (out_slots()), and inside it arm receptions up to
  *    that number while the ring has a whole packet's room behind each -
- *    possibly none, the section taken all the same;
+ *    possibly none, the section taken all the same. Under a preemptive
+ *    kernel the transmit ring's producer verbs take the section too, one
+ *    short section a verb (util/ring.hpp, "Under a preemptive kernel"), on
+ *    top of these;
  *  - write_byte and write_bulk refuse everything while the host has not
  *    configured the port, so a print over it (util/print.hpp waits until
  *    every byte is taken) waits until the host configures it, in main
  *    context with the other active objects held, and for ever if no
- *    host does (the USB handler keeps running meanwhile);
+ *    host does. Configured is not opened: a host configures the port when
+ *    the cable goes in, and reads it only while a program has it open
+ *    (dtr()). Once the ring is full a print waits again, for ever if
+ *    nothing ever reads the port, or if the cable is pulled where the
+ *    controller cannot tell; the USB handler keeps running meanwhile;
  *  - the readbacks are snapshots of what the handler wrote, from main
  *    context.
  *
@@ -82,9 +99,13 @@
  * USB's own flow control and costs no byte. `read_byte` and `consume`
  * re-arm the endpoint when they free the room.
  *
- * Runs, not bytes. A received packet is copied into the ring's free run
- * and published once, in two copies when the free run stops at the end of
- * the ring's storage and goes on at its start. A packet to send is handed
+ * Runs, not bytes. Between the rings and the controller the class copies
+ * nothing a byte at a time (the program's short runs enter the transmit
+ * ring through write_bulk()'s byte loop, interrupts open, longer ones
+ * through memcpy: copy_crossover). A received packet is copied into the
+ * ring's free run and published once, in two copies when the free run
+ * stops at the end of the ring's storage and goes on at its start. A
+ * packet to send is handed
  * to the controller where it lies in the ring, because submit_in() copies
  * the bytes into the controller's own storage before it returns (the
  * contract, util/usb/device.hpp, which every controller meets with the
@@ -399,16 +420,20 @@ public:
             }
             const uint32_t want = static_cast<uint32_t>(src.size()) - queued;
             const uint32_t take = want < room.size() ? want : static_cast<uint32_t>(room.size());
-            // Two pointers and no index, and the test at the bottom: a
-            // load, a store, two steps and one branch a byte, where an index
-            // re-adds both bases every byte. `take` is at least one here -
-            // the room is not empty and the run is not done.
             const uint8_t* from = src.data() + queued;
             uint8_t* to = room.data();
-            uint8_t* const end = to + take;
-            do {
-                *to++ = *from++;
-            } while (to != end);
+            if (take >= copy_crossover) {
+                memcpy(to, from, take);
+            } else {
+                // Two pointers and no index, and the test at the bottom: a
+                // load, a store, two steps and one branch a byte, where an
+                // index re-adds both bases every byte. `take` is at least
+                // one here - the room is not empty and the run is not done.
+                uint8_t* const end = to + take;
+                do {
+                    *to++ = *from++;
+                } while (to != end);
+            }
             m_tx.publish(static_cast<typename decltype(m_tx)::index_t>(take));
             queued += take;
         }
@@ -443,8 +468,11 @@ public:
     /// indices of a ring (util/ring.hpp's clear() is not concurrent): main
     /// context, with the controller's handler kept out - the device
     /// stopped (UsbDevice::stop(), the pull-up down, so no configuration
-    /// can arrive and kick the queue) or its line masked. Nothing else
-    /// ever empties them: not a bus reset, not stop() or start().
+    /// can arrive and kick the queue) or its line masked, and with no
+    /// writer inside a write and no reader inside a read - under a kernel
+    /// that preempts, an object that preempts the port's writer does not
+    /// call this. The caller's duty, nothing checks it. Nothing else ever
+    /// empties them: not a bus reset, not stop() or start().
     static void discard() {
         m_rx.clear();
         m_tx.clear();
@@ -477,6 +505,12 @@ public:
     /// with nothing in flight, and at each IN completion after it.
     static uint32_t tx_room() { return configured_ ? static_cast<uint32_t>(m_tx.room()) : 0u; }
 
+    /// The contiguous part of that room: the bytes a run queued now takes
+    /// before the end of the ring's storage. A shorter answer than a packet
+    /// with nothing queued means that a packet written now wraps, which is
+    /// what usb/cdc_meter.hpp asks it for. Main context, the ring's producer.
+    static uint32_t tx_contiguous() { return static_cast<uint32_t>(m_tx.write_span().size()); }
+
     /// The transmit edge, told once (util/stream.hpp's EdgeSink): true
     /// when the room has become the whole ring since the last true, the
     /// read clearing it - an IN completion that finds nothing left to
@@ -504,9 +538,11 @@ public:
     // configured() is true from the host's SET_CONFIGURATION to the next
     // bus reset, deconfiguration or UsbDevice::stop(), and across a
     // SET_CONFIGURATION repeated while configured (the stack resets the
-    // class and configures it again). Each of those loses the one packet
-    // the controller held and no byte of either ring (the file header):
-    // tx_idle() stays false over the queued bytes until a host takes
+    // class and configures it again); an endpoint's halt and a host's
+    // suspend leave it true, a write then filling the ring and waiting
+    // there. What a reset, a deconfiguration or a configuration repeated
+    // may lose is the controller's packets and no byte of either ring (the
+    // file header): tx_idle() stays false over the queued bytes until a host takes
     // them; dtr() and rts() are the control line state the host last set,
     // false again after each.
     static bool configured() { return configured_; }
@@ -523,6 +559,25 @@ public:
     static bool out_armed() { return out_armed_; }
 
 private:
+    /// The run from which write_bulk() copies with memcpy and not with its
+    /// byte loop: one figure for every family, this class knowing none of
+    /// them. Counted, memcpy's whole write_bulk() against the loop's in
+    /// instructions, over the sixteen pairs of alignments of the two ends
+    /// (worst pair / mean of the sixteen):
+    ///
+    ///      bytes   Cortex-M33   Cortex-M4F   Cortex-M0+   Hazard3     QingKe V4
+    ///         12   -12 / -15    -13 / -16    +17 / +11    +17 / +12   +16 / +11
+    ///         16   -26 / -30    -27 / -31    +10 /  -7     +7 /  -4    +6 /  -5
+    ///         24   -48 / -51    -49 / -51    -24 / -44    -19 / -32   -20 / -33
+    ///         32   -74 / -79    -75 / -80    -58 / -81    -43 / -60   -44 / -61
+    ///
+    /// 16 is the smallest at which the mean gains everywhere and the worst
+    /// pair of alignments loses ten instructions at most, of the some 170 of
+    /// the call; 24 would lose nowhere and give up the some 30 to 50 the M4
+    /// and the M33 gain from 16 on. Instructions and not cycles, the copy
+    /// made with interrupts open.
+    static constexpr uint32_t copy_crossover = 16;
+
     using TxIndex = typename Ring<uint8_t, tx_size, P>::index_t;
 
     /// Where a run that stopped at the end of a ring's storage goes on: the
@@ -541,10 +596,12 @@ private:
     /// A packet that lies in one run of the ring goes to the controller
     /// inside the guard. One that wraps is gathered outside it: the guard
     /// then covers the decision alone, a claim, and a second guard covers
-    /// the hand-over. The claim is sound because it is taken with nothing
-    /// in flight, so no IN completion can come while it stands, and the one
-    /// other place of the ISR side that consumes the transmit ring,
-    /// configure(), leaves the ring to a standing claim. The gather only
+    /// the hand-over. The claim is sound because the ISR side consumes the
+    /// transmit ring in two places and neither can run over it: in_done(),
+    /// which needs a packet in flight, and the claim is taken with none - a
+    /// completion of endpoints that a reset or a SET_CONFIGURATION has
+    /// released is not routed here (UsbDevice::isr()) - and configure(),
+    /// which leaves the ring to a standing claim. The gather only
     /// reads the ring: the bytes are consumed under the second guard, with
     /// the hand-over, so whatever the interrupt did in between is judged
     /// there: a bus reset or a deconfiguration leaves the port
@@ -610,8 +667,11 @@ private:
     }
 
     /// ISR side or under the guard: a packet, the ring's oldest bytes, to
-    /// the controller, and those bytes out of the ring once it has them. A
-    /// refusal (an endpoint a reset has just released) leaves them queued.
+    /// the controller, and those bytes out of the ring once it has them.
+    /// Every caller has found the port configured, and no controller refuses
+    /// a packet of at most 64 bytes on an endpoint it has claimed, halted or
+    /// not; a refusal all the same would leave the bytes queued for the next
+    /// write or the next configuration.
     static void hand_over(std::span<const uint8_t> bytes) {
         if (!Controller::submit_in(ep_data_in, bytes)) {
             return;

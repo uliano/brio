@@ -62,9 +62,10 @@
 //      pair stalled and read back, cleared with the toggles at DATA0 and
 //      the double buffer's grant restored; endpoint zero's stall
 //   h  the cost of the block's accesses: a CHEP read, a packet-memory word
-//      read and write, a 64-byte copy each way, and the class's ring (a
-//      packet copied into its free run and published, a packet's run
-//      looked up and consumed), fewest cycles of 64 runs
+//      read and write, the driver's own 64-byte copy each way, submit_in()
+//      whole on a spare endpoint, and the class's ring (a packet copied into
+//      its free run, published and consumed again, a packet's run looked up
+//      and consumed), fewest cycles of 64 runs; the port brought up again
 //
 //   r  release() and the CRS: the driver's own stopped, one the program
 //      started (against the LSE) left running - by a release() with nothing
@@ -76,6 +77,12 @@
 //      up from nothing
 //   y  (HOST-ASSISTED, outside the all-key) ECHO: for ten seconds every
 //      byte the host sends comes back; the host end judges it byte-exact
+//   j  (host-assisted) HALTS AND CLEARS: for twelve seconds every byte the
+//      host sends comes back while the host halts and clears the bulk IN
+//      and OUT by control requests, with a packet in flight and a queue
+//      behind it, the device writing into one halt and reading into
+//      another; the host judges the bytes (none lost, repeated or out of
+//      order), the device counts them and the halts it saw
 //   w  (host-assisted) THE LINE CODING AND DTR from the host
 //   v  (host-assisted) THROUGHPUT both ways, with the interrupt's cost
 //      per packet (entries and cycles, the vector timed by the DWT) and the
@@ -167,7 +174,7 @@ constexpr UartPins console_pins{.tx = board::console_tx, .rx = board::console_rx
 using Serial = Uart<board::console_usart, console_pins>;
 constexpr Serial serial;
 
-TestBench<Serial, 20> bench;
+TestBench<Serial, 21> bench;
 
 // ---- the ruler ----------------------------------------------------------------
 constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
@@ -918,18 +925,20 @@ void th_cost() {
     const uint32_t chep = fewest_cycles([] { (void)Usb::chep(1); }) - empty;
     const uint32_t pma_rd = fewest_cycles([pma] { (void)pma[0]; }) - empty;
     const uint32_t pma_wr = fewest_cycles([pma] { pma[0] = 0x5555'AAAAu; }) - empty;
-    const uint32_t pma_wr16 = fewest_cycles([pma] {
-                                  for (uint32_t i = 0; i < 16u; ++i) {
-                                      uint32_t w;
-                                      memcpy(&w, bytes + 4u * i, 4);
-                                      pma[i] = w;
-                                  }
-                              }) - empty;
-    const uint32_t pma_rd16 = fewest_cycles([pma] {
-                                  for (uint32_t i = 0; i < 16u; ++i) {
-                                      words[i] = pma[i];
-                                  }
-                              }) - empty;
+    // The driver's own copies, on that buffer.
+    const uint32_t pma_wr16 = fewest_cycles([] { Usb::pma_write(usb_buffer_b(7), bytes, 64); }) - empty;
+    const uint32_t pma_rd16 = fewest_cycles([] { Usb::pma_read(usb_buffer_b(7), words, 64); }) - empty;
+    // submit_in() whole, on an endpoint the host does not know (IN 5 is in no
+    // descriptor, so nothing asks it for the packet): 64 bytes from a
+    // word-aligned source and from one a byte past, and the empty packet,
+    // which is the verb without its copy. The port is brought up again at
+    // the letter's end.
+    const bool claimed = Usb::configure_endpoint(usb_ep_in(5), UsbEndpointType::bulk, 64);
+    static uint8_t odd[65];
+    const uint32_t submit64 = fewest_cycles([] { (void)Usb::submit_in(5, std::span<const uint8_t>(bytes, 64)); }) - empty;
+    const uint32_t submit64_odd =
+        fewest_cycles([] { (void)Usb::submit_in(5, std::span<const uint8_t>(odd + 1, 64)); }) - empty;
+    const uint32_t submit0 = fewest_cycles([] { (void)Usb::submit_in(5, {}); }) - empty;
     const uint32_t sram_rd = fewest_cycles([] { (void)*static_cast<volatile uint32_t*>(&words[0]); }) - empty;
     // The class's side of a packet, for the attribution in the document, on
     // a ring of the CDC's own type (util/ring.hpp) and the verbs
@@ -963,11 +972,13 @@ void th_cost() {
                                 asm volatile("" ::: "memory");
                             }) - empty;
     print(serial, "  cycles at 250 MHz (fewest of 64, the counter's own two reads taken off): CHEP read ", chep,
-          ", PMA word read ", pma_rd, ", PMA word write ", pma_wr, ", 64 bytes into the PMA ", pma_wr16,
-          ", 64 bytes out of it ", pma_rd16, ", an SRAM word read ", sram_rd, "; the erratum's wait ",
+          ", PMA word read ", pma_rd, ", PMA word write ", pma_wr, ", the driver's 64 bytes into the PMA ", pma_wr16,
+          ", out of it ", pma_rd16, ", an SRAM word read ", sram_rd, "; the erratum's wait ",
           Usb::erratum_cycles(), crlf);
     print(serial, "  the class's rings: a 64-byte packet into the free run and published ", run_in,
           ", a packet's run looked up and consumed ", run_out, ", a packet gathered in two pieces ", gather, crlf);
+    print(serial, "  submit_in(): 64 bytes from an aligned source ", submit64, ", from one a byte past ", submit64_odd,
+          ", the empty packet ", submit0, claimed ? "" : " - ENDPOINT NOT CLAIMED", crlf);
     // Printed, and judged against a ceiling chosen by eye, not derived: a
     // 64-byte copy is sixteen word accesses, 96 cycles at the 6 a read
     // measured above, and 400 cycles (1.6 us at 250 MHz) is four times
@@ -976,7 +987,10 @@ void th_cost() {
     // half the packet memory's bandwidth, 61.4.5) and nothing finer.
     bench.verdict("a 64-byte copy into or out of the packet memory takes under 400 cycles (a ceiling chosen "
                   "by eye)",
-                  pma_wr16 < 400u && pma_rd16 < 400u);
+                  claimed && pma_wr16 < 400u && pma_rd16 < 400u);
+    const uint32_t took = bring_up(configure_budget_us);
+    print(serial, "  brought up again in ", took, " us", crlf);
+    bench.verdict("the port comes back after the spare endpoint", took != 0u && CdcPort::configured());
 }
 
 // =============================================================================
@@ -1040,6 +1054,22 @@ void ty_echo() { echo(false); }
 void tk_echo_loaded() { echo(true); }
 
 // =============================================================================
+// j - halts and clears over a running echo (host-assisted)
+// =============================================================================
+void tj_halts() {
+    if (!require_configured()) {
+        return;
+    }
+    settle_port();
+    print(serial, "  echoing for 12 s while the host halts and clears the bulk pair: start the halt script now", crlf);
+    const CdcHaltEcho seen = cdc_halt_echo<CdcPort, Usb, Device, ep_out, ep_in, Ruler>(12);
+    print_halt_echo(serial, seen);
+    bench.verdict("every byte received went back through the halts, both directions were seen halted, and the stack "
+                  "stalled no request (the host end judges the bytes)",
+                  seen.whole() && CdcPort::rx_overruns() == 0u);
+}
+
+// =============================================================================
 // w - the line coding and DTR (host-assisted)
 // =============================================================================
 void tw_line() {
@@ -1090,10 +1120,10 @@ void throughput(bool load) {
     // guard, a wrapped one under two with its gather between them.
     const CdcLaunchCosts launch = cdc_launch_costs<CdcPort, CdcPlatform, Ruler>(next);
     print_launch_costs(serial, launch);
-    bench.verdict("every launching write was taken whole; a packet in one run of the ring takes one guard, a "
-                  "wrapped one two, and both were met",
-                  launch.all_taken && launch.in_run.writes != 0u && launch.wrapped.writes != 0u &&
-                      launch.in_run.writes + launch.wrapped.writes == 32u);
+    bench.verdict("every launching write was taken whole; a packet that lies in one run of the ring took one guard, a "
+                  "wrapped one two, each as the ring's byte position foretold, and both were met",
+                  launch.all_taken && launch.as_placed && launch.in_run.writes != 0u && launch.wrapped.writes == launch.must_wrap &&
+                      launch.wrapped.writes != 0u && launch.in_run.writes + launch.wrapped.writes == 32u);
 
     const uint32_t tx0 = CdcPort::tx_bytes();
     usb_tally.reset();
@@ -1680,6 +1710,7 @@ int main() {
     bench.letter('r', "release() and a CRS the program started", tr_release);
     bench.letter('p', "a Stop with the device configured (the host attached, outside the all-key)", tp_stop, false);
     bench.letter('y', "echo for 10 s (host-assisted)", ty_echo, false);
+    bench.letter('j', "halts and clears over a running echo (host-assisted)", tj_halts, false);
     bench.letter('w', "the line coding and DTR from the host (host-assisted)", tw_line, false);
     bench.letter('v', "throughput both ways (host-assisted)", tv_throughput, false);
     bench.letter('x', "NAK flow control (host-assisted)", tx_nak, false);
