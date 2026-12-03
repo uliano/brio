@@ -31,7 +31,10 @@
  *
  *     extern "C" void isr_usbctrl() { Device::isr(); ... }
  *     ...
- *     if (brio::Usb::init(clock)) { Device::start(); }   // in main()
+ *     if (brio::Usb::init(clock)) {   // in main()
+ *         brio::enable_interrupts();  // a kernel's run() does it
+ *         Device::start();
+ *     }
  *
  * Who calls what, and from where:
  *  - the program brings the controller up (its clock, its block: the
@@ -301,7 +304,10 @@ struct UsbEvents {
  *    IN token with it and reports it in UsbEvents::in_done.
  *  - submit_out(number, max): arm the reception of one packet of at
  *    most `max`; reported in out_done, its bytes in out_data(number)
- *    until the next submit_out on that endpoint.
+ *    until the next submit_out on that endpoint or the controller's next
+ *    report of a packet on it, whichever comes first (Usbfs's endpoint
+ *    zero, whose buffer the two directions share, also until its next
+ *    submit_in).
  *  - setup(): the last setup packet.
  *  - stall(address, on): the halt of one direction; a setup packet
  *    clears the control endpoint's by the specification, the

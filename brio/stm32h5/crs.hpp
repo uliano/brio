@@ -9,16 +9,16 @@
  * calibrated in the factory to +-1 % at 30 C (DS14258 table 44: 47.5 to
  * 48.5 MHz) and wanders a further -4.5 to +4 % over temperature, where a
  * full-speed device must hold +-0.25 % (USB 2.0 table 7-9); locked to the
- * host's frames by this loop it holds the error under the tolerance limit,
- * which is 90 ticks of 48000 here (1875 ppm) and a step 84 to 90 ticks
- * (docs/stm32h5/crs.md). Before the host's first frame the loop has no
+ * host's frames by this loop, an error of 90 ticks of 48000 or more (1875
+ * ppm, the tolerance limit) is corrected by one or two steps a SYNC, a step
+ * being 82 to 90 ticks on the bench chips (docs/stm32h5/crs.md). Before the host's first frame the loop has no
  * reference and the HSI48 runs at its factory trim.
  * `Crs` is a monostate (a class of static members standing for the one
  * block).
  *
  *     brio::Rcc::hsi48_enable(true);                  // the oscillator it trims
  *     if (!brio::Rcc::hsi48_wait_ready()) { ... }
- *     brio::Crs::start({});                           // trim it to the USB's frames
+ *     if (!brio::Crs::start({})) { ... }              // trim it to the USB's frames
  *     ...
  *     const brio::CrsStatus s = brio::Crs::status();  // what the last frame measured
  *
@@ -59,8 +59,8 @@
  *    steps on noise: over a hundred SYNCs with the trim still the measured
  *    error swings by up to 55 ticks peak to peak, around a mean that is
  *    up to half a step off (docs/stm32h5/crs.md), so 42 is inside it,
- *    and every needless step of the automatic loop has cost a bus error now
- *    and then on one bench board. The chapter's own remedy is to raise FELIM
+ *    and about one needless step of the automatic loop in sixty-five has
+ *    cost a bus error on one bench board; why is not established. The chapter's own remedy is to raise FELIM
  *    ("the hysteresis can be increased by slightly increasing the FELIM
  *    value"). crs_usb_felim is half the MAXIMUM step, 0.250 % (60 ticks: the
  *    loop cannot ping-pong between two trims on any part of the data
@@ -132,12 +132,12 @@ constexpr uint8_t crs_felim_for(uint32_t ratio, uint32_t step_ppm) {
     return static_cast<uint8_t>((static_cast<uint64_t>(ratio) * step_ppm + 1'999'999u) / 2'000'000u);
 }
 
-/// The swing of a SYNC's measured error, in ticks either side of its mean,
-/// over a hundred SYNCs: 55 ticks peak to peak at the most, two boards
-/// behind the bench's hubs (docs/stm32h5/crs.md), so 28 either side,
-/// rounded up. Over ten seconds it is 97, but that takes in the oscillator's
-/// own drift, which the loop is there to follow. The program's own host may
-/// be quieter or not.
+/// The swing of a SYNC's measured error, in ticks either side of the middle
+/// of its range, over a hundred SYNCs: 55 ticks peak to peak at the most, two
+/// boards behind the bench's hubs (docs/stm32h5/crs.md), so 28 either side,
+/// rounded up. Over ten seconds it is up to 97, the extremes of 10 000
+/// SYNCs, where the oscillator's drift and the noise were not separated. The
+/// program's own host may be quieter or not.
 inline constexpr uint32_t crs_usb_noise_ticks = 30u;
 /// The tolerance limit against the USB's frames: half the maximum trimming
 /// step and the noise, 60 + 30 = 90 ticks.

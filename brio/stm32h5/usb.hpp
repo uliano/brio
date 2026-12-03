@@ -13,7 +13,7 @@
  * WHERE IT RUNS. The block, with its 2048-byte packet memory, is on every
  * part class RM0481 covers (the H523/H533, H543/H553 and H562/H563/H573;
  * 61.2). Its 48 MHz is either the HSI48 trimmed by the CRS, whose tolerance
- * limit is the HSI48's trimming step, a data-sheet figure read for the
+ * limit is derived from the HSI48's trimming step, a data-sheet figure read for the
  * STM32H562 and H563 alone (DS14258 table 44, stm32h5/crs.hpp) - so init()
  * refuses that path on every other part by name - or a PLL output at
  * 48 MHz from the crystal, which compiles on every RM0481 class. Both have
@@ -432,7 +432,7 @@ struct UsbOn {
         static_assert(known, "brio Usb: the USB device is RM0481 ch. 61's; this part has no such block "
                              "(the H5Ex/H5Fx carry an OTG core) or its manual was not read (the H503)");
         static_assert(!known || kernel != UsbKernel::hsi48 || crs_known,
-                      "brio Usb: the 48 MHz is the HSI48 trimmed by the CRS, whose tolerance limit is the HSI48's "
+                      "brio Usb: the 48 MHz is the HSI48 trimmed by the CRS, whose tolerance limit is derived from the HSI48's "
                       "trimming step - read only for the STM32H562/H563 (DS14258 table 44)");
         static_assert(kernel == UsbKernel::hsi48 || pll_output_hz<C>(usb_kernel_pll(kernel)) == usb_kernel_hz,
                       "brio Usb: the USB's kernel clock is 48 MHz (RM0481 61.4.3) - the Clock type must run this "

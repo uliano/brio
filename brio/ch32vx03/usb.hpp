@@ -710,7 +710,9 @@ struct Usbd {
                     // SETUP opens can stand here by the next turn, and the
                     // stack takes a completion of endpoint zero that comes
                     // with a SETUP for the previous request's. What is left
-                    // keeps CTR raised and is taken at the next entry.
+                    // keeps CTR raised; that a flag standing at the return
+                    // pends the interrupt again is not stated in WCH's
+                    // manual.
                     break;
                 }
                 continue;

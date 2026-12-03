@@ -813,9 +813,10 @@ struct Usbfs {
      * toggle flipped) BEFORE its flag is cleared, which is what the
      * automatic pause is for. AND THE LOOP STOPS AT THE FIRST TRANSFER ON
      * ENDPOINT ZERO: the control machine above takes the SETUP before the
-     * completions, so a completion and a SETUP that followed it must not
-     * reach it in one batch - the next pass of the vector brings the
-     * rest, in the order the bus made them.
+     * completions, so a SETUP and the completion that FOLLOWED it must not
+     * reach it in one batch (a completion from before it is settled, dropped
+     * or kept by the stack, util/usb/device.hpp) - the next pass of the
+     * vector brings the rest, in the order the bus made them.
      *
      * Called by the stack's vector body (UsbDevice::isr()) and from
      * nowhere else: at most 16 turns, nothing masked, and a wait of at
