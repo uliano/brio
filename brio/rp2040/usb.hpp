@@ -356,8 +356,8 @@ struct Usb {
 
     /// Bytes of a received packet copied out of the controller's RAM,
     /// which takes 8-, 16- and 32-bit reads: memcpy, whose copy on
-    /// ARMv6-M reads its source as bytes, halfwords and words each on its
-    /// own boundary (brio/rt/rt.cpp), the core faulting on any other.
+    /// ARMv6-M reads its source as bytes and as words on their own
+    /// boundary (brio/rt/rt.cpp), the core faulting on any other.
     static void copy_out_data(uint8_t* to, const uint8_t* from, size_t n) { memcpy(to, from, n); }
 
     static UsbSetup setup() {

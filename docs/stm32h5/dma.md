@@ -655,12 +655,12 @@ figures are those runs', the same on both boards unless a range is given.
   7 elements, across a 1-Kbyte boundary - byte-exact with the guard bytes
   around the destination untouched, on channel 4 (sixteen-byte bursts) and
   channel 2 (four-byte bursts). `abandon()` 200 cycles into an 8192-byte
-  block had copied the first 128 or 144 bytes when it stopped the channel,
-  and the next copy on it was exact.
+  block had copied the first 144 bytes when it stopped the channel, in
+  every run, and the next copy on it was exact.
 - **The throughput ladder** (`e`), bytes per core cycle for 8192 bytes,
   channel 4 unless named; every figure the same on all twenty runs but
-  two, word single SRAM1 to SRAM3 split at 1.98 once and word INCR16 at
-  2.87 twice:
+  two, word single SRAM2 to SRAM3 split at 1.98 three times and word
+  INCR4 SRAM1 to SRAM3 split at 2.87 once:
 
   | beat and burst | SRAM1 to SRAM1, one port | split ports | SRAM1 to SRAM3, one port | split ports |
   |---|---|---|---|---|

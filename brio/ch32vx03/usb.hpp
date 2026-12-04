@@ -116,9 +116,10 @@
  * buffer's size, and raises no completion - so an endpoint left alone
  * after one overflow reads as a buffer of zero blocks and loses every
  * packet after it, for ever. take_events() therefore writes that
- * encoding back for every armed receiver whenever the flag stands
- * (restore_rx_buffers): the counter still climbs for as long as the
- * cause lasts, and the port carries bytes again the moment it stops.
+ * encoding back, whenever the flag stands, for every receiver armed or
+ * held at NAK with no reception standing (restore_rx_buffers): the
+ * counter still climbs for as long as the cause lasts, and the port
+ * carries bytes again the moment it stops.
  *
  * What is not covered yet, each with its reason:
  *  - the double buffer (EP_KIND on a bulk endpoint) and the
@@ -815,13 +816,17 @@ private:
      * So the size encoding is written back for every receiver that is
      * armed or held at NAK, the one with a reception STANDING left alone:
      * its length is that same halfword and is the stack's to read. NAK
-     * too, because the next packet can come before this repair: it is
-     * then acknowledged into the zero blocks, completes, and the class
-     * may hold the endpoint at NAK with the size still zero - and on
-     * this block every OUT the host retries at that NAK raises the
-     * overflow again (measured: some fifteen a millisecond, an interrupt
-     * each, the endpoint NAK throughout, until the class armed it). An
-     * endpoint stalled or disabled is left as it is.
+     * too, because a receiver was measured at NAK over a zero size, the
+     * class holding it there with its ring full. How the size got there
+     * is inferred, not established: a packet that came before this
+     * repair and completed over the zero blocks, or one that completed
+     * whole and lost its size to an overflow while CTR_RX stood (RM
+     * 21.2.2 has a packet longer than its buffer answered STALL, not
+     * completed). Either way, on this block every OUT the host retries
+     * at that NAK raises the overflow again (measured: 150 more flags
+     * between each of fifteen prints, the endpoint NAK throughout, until
+     * the class armed it). An endpoint stalled or disabled is left as it
+     * is.
      */
     static void restore_rx_buffers() {
         for (uint8_t n = 0; n < 8u; ++n) {

@@ -877,7 +877,9 @@ struct Faults {
     /// the trap on, every copy of two bytes or more whose source is not
     /// on the boundary its loads want - a transport's run of 12 bytes or
     /// more into a ring whose head is off a word, three offsets in four -
-    /// is a UsageFault.
+    /// is a UsageFault. So are the OTG driver's FIFO copies (usb.hpp's
+    /// push() and pop()), whose word loads and stores land at whatever
+    /// offset the ring or the driver's own buffer has.
     static void unaligned_trap(bool on) { ccr_bit(SCB_CCR_UNALIGN_TRP_Msk, on); }
     static bool unaligned_trap() { return (SCB->CCR & SCB_CCR_UNALIGN_TRP_Msk) != 0u; }
 

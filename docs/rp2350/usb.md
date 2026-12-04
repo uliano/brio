@@ -323,33 +323,39 @@ not run on a board: letter j, below.
 What one 64-byte packet costs the core: the instructions the code
 executes, counted, and the cycles the reference suite's letter v measures
 on the WeAct RP2350A with clk_sys at 150 MHz and the code in flash behind
-the XIP cache, ten runs on each half (the meter reads the system timer,
-which counts clk_sys, one load at each end). How the instructions were
-counted, and why they are neither cycles nor a bound on them, is in
+the XIP cache, twenty runs on each half over two sessions (the meter reads
+the system timer, which counts clk_sys, by a call of three instructions at
+each end, so some ten cycles of the meter lie inside each figure). A
+vector's figure is each run's mean, its cycles over its interrupts, the
+range across the runs; a masked section's is each run's least across the
+runs, the largest single section named beside it. How the instructions
+were counted, and why they are neither cycles nor a bound on them, is in
 [../design/usb.md](../design/usb.md), "What a packet costs, and how it is
 known". The Cortex-M33 first, Hazard3 after it.
 
 | per 64-byte packet | instructions | cycles |
 |---|---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 646 / 844 | 1021 to 1026 / 1103 to 1117 |
+| the vector's body, a bulk IN completion that sends the next packet | 646 / 844 | 1002 to 1026 / 1103 to 1117 |
 | of those, `submit_in()`'s copy and hand-over | 420 / 559 | not measured apart |
 | the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 470 / 544 | 709 / 637 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 488 / 637 | 759 to 763, at most 1272 in four runs and 3782 in the first after a flash / 849 to 853, at most 972 in one run and 2934 in the first after a flash |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 488 / 637 | 759 to 763, at most 1272 in a later run and 3782 in the first after a flash / 849 to 853, at most 1020 in a later run and 3223 in the first after a flash |
 | the longer of the two masked sections when the packet wraps around the ring's end | 450 / 596 | 703 to 707, at most 961 / 805 to 809, at most 1065 |
 | with interrupts masked, in a write that finds a packet in flight | 4 / 5 | not measured |
 | with interrupts masked, in a `consume()` that arms two receptions at once, after a full ring | 224 / 247 | not measured |
 
-One interrupt a packet each way, counted by letter v (45 016 interrupts
-for 45 016 packets out, and as many in as came). The cycles are 1.5 to
+One interrupt a packet each way, counted by letter v (as many interrupts
+as packets out, 45 015 to 51 005 a run, or one more in three runs of
+forty; as many in as came). The cycles are 1.5 to
 1.6 times the instructions on the Cortex-M33 and 1.2 to 1.4 on Hazard3,
 whose real image is built with the Zb extensions the count leaves out. A
 received packet is copied once, out of the controller's RAM into the
 class's ring, by `copy_out_data()`; a sent one once, the other way.
 `submit_in()` writes that RAM a byte at a time. The masked section of a
 launched packet is that byte copy and the two-step hand-over of the
-buffer, in the main. At the best rate measured, 15 packets a millisecond
-each way, the IN vector takes some 10 per cent of the core on the
-Cortex-M33 and 11 on Hazard3, the OUT vector 7 and 6.
+buffer, in the main. At the best rates measured, 17 packets a millisecond
+out on the Cortex-M33 and 16 on Hazard3, and 15 in on both, the IN vector
+takes some 12 per cent of the core on either half, the OUT vector 7 and
+6.
 
 Of the 226 and 285 instructions of an IN interrupt outside
 `submit_in()`, 83 and 96 are the class's `in_done()` and the ring's, and
@@ -479,19 +485,33 @@ verdict reads the same on the two halves.
   Cortex-M33 half and 2.97 to 2.99 MB on the Hazard3 one**, no overrun -
   **424.8 to 428.8 and 424.7 to 427.5 KB/s round trip**, ten runs each.
   Throughput, letter v, the device's own count over a window that opens
-  once the host has opened the port: **960 to 962 KB/s device to host on
-  both halves**, 15 packets a millisecond, in every run; host to device
-  **646 to 964 KB/s on the Cortex-M33 half and 652 to 961 on the Hazard3
-  one** over twenty runs each, no overrun, the rate changing from run to
-  run while the vector's cost stays the same ("The cost"), as on the
-  other Raspberry Pi controller. That one, with the same class, measured
-  895 KB/s out: **the single-buffered IN is some seven per cent faster
-  here**, its interrupt shorter at a higher clock.
-- **A CONSOLE'S LINES OF ODD LENGTHS** land at every offset of the receive
-  ring: 32 commands of five to nine bytes with their line ends, each one
-  answered, on the Cortex-M33 half - where a copy out of the controller's
-  RAM that read it at any offset would fault (`copy_out_data()`, "Types
-  and verbs").
+  once the host has opened the port: device to host **960 to 962 KB/s on
+  both halves** in one session, 15 packets a millisecond, and in another
+  session with the same images **1052 to 1088 KB/s on the Cortex-M33 half
+  and 1024 to 1026 on the Hazard3 one**, 16 to 17 packets a millisecond,
+  the vectors' cost the same in both ("The cost"). Host to device **646 to
+  964 KB/s on the Cortex-M33 half and 652 to 961 on the Hazard3 one**
+  across the sessions, no overrun, the rate changing from run to run
+  while the vector's cost stays the same. The other Raspberry Pi
+  controller, with the same class, sent 895 to 896 KB/s in a session of
+  its own.
+- **WHAT SETS THE RATES.** Host to device the device is not the limit:
+  on the RP2040, whose controller this is, the bulk OUT's NAK latch never
+  set during the window and was shown to work
+  ([../rp2040/usb.md](../rp2040/usb.md), "Bench findings"). Device to host
+  it is not established. The rate moves between sessions with the same
+  image, so the PC's pace is part of it; and within the second session
+  the half with the longer IN vector (Hazard3, 1103 to 1117 cycles
+  against the Cortex-M33's 1002 to 1026) was the slower, so the
+  turnaround of the single-buffered IN, which answers NAK from a packet's
+  end until the vector has offered the next, is likely part of it too
+  ("Not covered yet").
+- **A CONSOLE'S LINES OF ODD LENGTHS** land at 32 offsets of the receive
+  ring, all four positions within a word among them: 32 commands of five
+  to nine bytes with their line ends, 248 bytes into the 256-byte ring,
+  each of which drew an answer, on the Cortex-M33 half - where a copy out
+  of the controller's RAM that read it at any offset would fault
+  (`copy_out_data()`, "Types and verbs").
 - **THE CLASS REQUESTS ARRIVE THROUGH THE CONTROL DATA STAGE.** A host
   opening the port at 19200 7E2 with DTR and RTS up is read back as
   **19200/7/2/2 dtr=1 rts=1**, the coding-change and line-state counters
@@ -519,8 +539,11 @@ verdict reads the same on the two halves.
   none failed, every byte back in order and every halt standing until its
   clear. Ten runs on each half.
 - **THE STACK'S PASS OVER ENDPOINT ZERO**, with the shortened walk of
-  `take_events()`, ran in every enumeration above and in letter j's
-  control requests.
+  `take_events()`, ran under every enumeration above and letter j's
+  control requests, and all of them completed. That shows the pass does
+  no harm on the common path; whether the case it exists for - a setup
+  packet taken in the same pass as an older endpoint-zero completion -
+  occurred in any of those runs, nothing counted ("Not covered yet").
 
 ## Not covered yet
 
@@ -550,9 +573,9 @@ Driver gaps, each with its reason:
   PHY; born with the first program that has to drive the lines with the
   controller off.
 - **Isochronous endpoints and a double-buffered IN**: no class here
-  streams, the single-buffered IN carrying 960 KB/s, and the buffer
-  control's isochronous offset field (table 1305, bits 28:27) goes with
-  them. A second half on the IN would be the first thing a streaming
+  streams, the single-buffered IN carrying 960 to 1088 KB/s, and the
+  buffer control's isochronous offset field (table 1305, bits 28:27) goes
+  with them. A second half on the IN would be the first thing a streaming
   class asks for.
 - **VBUS detection and overcurrent from a pad** (12.7.3.10, and 9.4's
   VBUS functions on bank 0): the board wires neither, so detection is
@@ -572,11 +595,23 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **What moves the host-to-device rate between 646 and 964 KB/s from run
-  to run** while the vector's cost stays the same: the host's pace or the
-  endpoint's NAKs. `stall_nak_status` with the endpoint's NAK report
-  armed, counted over letter v's window beside the host's own write
-  times, would tell them apart.
+- **What on the PC's side moves the host-to-device rate between 646 and
+  964 KB/s from run to run**: the device refused no packet in the window
+  on the RP2040, its NAK latch read ("What sets the rates"); this chip's
+  latch was not read. The same board on another host, or a bus analyser's
+  view of the OUT tokens a frame, would show the PC's side.
+- **What sets the device-to-host rate, 960 to 1088 KB/s**, under the
+  bus's 1216: the PC's pace and the single-buffered IN's turnaround each
+  likely have a share ("What sets the rates"), neither measured. The bulk
+  IN's NAK latch (EP_STATUS_STALL_NAK, set under IRQ_ON_NAK in the
+  endpoint's control register, which no verb here arms on a data
+  endpoint) armed in a build of the suite and read through the pour, as
+  the RP2040's OUT side was, or a bus analyser, would establish them.
+- **The stack's pass over endpoint zero in the case it exists for**, a
+  setup packet taken in the same pass as an older endpoint-zero
+  completion, which is then settled, dropped or kept: a counter in the
+  stack of the completions that pass handled, read after letter j and an
+  enumeration, would show whether a run reached it.
 - **`take_errors` reporting a real error**: a cable pulled mid-packet,
   which 12.7.3.5 says raises them. Every letter above leaves the SIE
   error word at zero, which is the right answer on a clean bus and no

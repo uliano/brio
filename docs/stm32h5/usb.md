@@ -398,16 +398,16 @@ host and 949 to 969 KB/s host to device**, about four fifths of the bus
 out and four fifths to nine tenths in (the ranges are under "Bench
 findings"). The OUT rate is the same single- or double-buffered (letter
 u), and neither rate follows the cycles an interrupt takes (an interrupt
-is 2.4 to 5.2 us here, a packet 59 to 67), so the rest of the bus's figure
-is likely the host's schedule rather than the device's NAKs - an
-inference: no NAK was counted, there being no bus analyser on the bench.
-The other families' pages give lower IN figures, the RP2040's 559 KB/s
-([../rp2040/usb.md](../rp2040/usb.md)) and the STM32F4's 658
-([../stm32f4/usb.md](../stm32f4/usb.md)), from windows that opened before
-the host had opened the port, so they are likely understated by the host's
-start - an inference until their letters, which wait for the open, are run
-on those boards. The STM32F4's OUT figure, 440 KB/s against 907 on the
-RP2040 and the one here, the wait cannot explain, and this page does not.
+is 2.4 to 5.2 us here, a packet 59 to 67). Host to device, the rest of
+the bus's figure is likely the host's schedule rather than the device's
+NAKs - an inference here, no NAK counted on this board; on the RP2040 the
+OUT endpoint's NAK latch, read through the same letter, never set in the
+window ([../rp2040/usb.md](../rp2040/usb.md), "Bench findings"). Device
+to host the share of each side is not established: every family's rate
+moves between sessions with the same image, and the turnaround of the one
+IN packet in flight may take a part too
+([../design/usb.md](../design/usb.md), "What a packet costs, and how it
+is known").
 
 ## How to use it
 

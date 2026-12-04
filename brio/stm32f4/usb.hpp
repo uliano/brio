@@ -991,7 +991,8 @@ private:
     /// packet's length. The source may be unaligned (a span into a
     /// descriptor, the ring from any byte on): a four-byte memcpy of a
     /// constant length is one load, which the Cortex-M4 does from any
-    /// address of normal memory. The whole words go first and the last one
+    /// address of normal memory while CCR.UNALIGN_TRP is clear (pop()'s
+    /// word stores ask the same). The whole words go first and the last one
     /// to three bytes after them, so no length is worked out a word, and the
     /// loops test at the bottom: one taken branch a word.
     static void push(uint8_t n, const uint8_t* src, uint32_t len) {

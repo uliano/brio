@@ -39,7 +39,7 @@
  * brio's sets it, and a program that sets it to find stray unaligned
  * accesses finds this copy's too, as it finds the compiler's own). Device
  * memory, the peripheral region, faults an unaligned access whatever the
- * instruction, so a peripheral's RAM as the source faults this copy
+ * instruction, so a peripheral's RAM as the source can fault this copy
  * whenever the two ends are not aligned alike - the USB contract's
  * copy_out_data() exists for that (util/usb/device.hpp). In Normal memory
  * the core splits the access into aligned bus accesses, one or two cycles dearer than an aligned one (DDI

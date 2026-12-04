@@ -281,7 +281,8 @@ private:
     // unnamed namespace, takes the second read for the first and folds
     // their difference to zero - the RP2040's build did, and its USB
     // interrupt count read 0. In the handler each is one load and one
-    // store either way.
+    // store either way on a 32-bit core; on the AVR, four byte loads and
+    // four byte stores.
     uint32_t t0_ = 0;
     volatile uint32_t count_ = 0;
     volatile uint32_t cycles_ = 0;

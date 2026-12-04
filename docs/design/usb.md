@@ -360,14 +360,16 @@ the guard too, one short section each ([ring.md](ring.md)).
 that lies in one run of the ring: 291 to 412 cycles on the STM32H5 at
 250 MHz (1.65 us at most), 388 to 426 on the STM32F411CE at 96 MHz, 803 to
 806 on the CH32V203 and 758 to 790 on the CH32V303, both at 96 MHz, 1032
-on the RP2040 at 125 MHz, and 759 to 763 on the RP2350's Cortex-M33 and
-849 to 853 on its Hazard3, at 150 MHz - the three Raspberry Pi figures
-outside the first run after a flash, whose cold cache takes up to 7629,
-3782 and 2934. The reference suite's letter v (a suite is a bench program
-for one driver; a letter is one of its tests, run by that key) times the
-class's own guard with the instrument `util/usb/cdc_meter.hpp`, and the
-vector's body with the cycle counter too, one interrupt a packet each
-way on every family. Each page's "The cost" has its figures.
+to 1219 on the RP2040 at 125 MHz, and 759 to 1272 on the RP2350's
+Cortex-M33 and 849 to 1020 on its Hazard3, at 150 MHz (most runs 1032,
+759 to 763 and 849 to 853) - the three Raspberry Pi figures outside the
+first run after a flash, which takes up to 7629, 3782 and 3223. The
+reference suite's letter v (a suite is a bench program for one driver; a
+letter is one of its tests, run by that key) times the class's own guard
+with the instrument `util/usb/cdc_meter.hpp`, and the vector's body with
+the cycle counter too: one interrupt a packet each way on every family
+but the STM32F4's OUT side, which takes 1.25 to 1.27 (its page). Each
+page's "The cost" has its figures.
 
 **Counted on every family too**, each page's count beside its cycles.
 What a count is:
@@ -378,8 +380,13 @@ What a count is:
   stack and the class; the controller's registers are plain memory set up
   by hand for the event. A wait that reads a register finds it ready; the
   RP2040's and the RP2350's twelve-NOP gap is executed and counted. The
-  packet is 64 bytes from a word-aligned place in the ring, the wrapped
-  one split in the middle by the storage's end.
+  packet is 64 bytes from a word-aligned place in the ring, as in the
+  suites' images. Where the emulator's own link put a ring two bytes off
+  a word (the STM32H5's, the STM32F4's and both Raspberry Pi Arm builds),
+  the rows were counted again with the ring's write position moved by
+  two: only the copy of a received packet into the ring changes, on the
+  RP2040 and the STM32F4, and those rows carry the moved count. The
+  wrapped packet is split in the middle by the storage's end.
 - It is no judge of an access either: the emulator's memory takes a load
   of any width at any address, so an access the silicon refuses, an
   unaligned load of the RP2350's controller RAM on the Cortex-M33, is
@@ -404,6 +411,21 @@ What a count is:
 The bus's own figure, to hold them against: a full-speed bus carries at
 most 19 bulk packets of 64 bytes a millisecond, 1216 KB/s, one every 52.6
 us, some 45 us of it the packet's data on the wire.
+
+Device to host, the rate letter v measures moves, and not with the
+device's code alone: 960 to 993 KB/s on the STM32F411CE, 956 to 959 on
+the CH32V203, 902 to 960 on the CH32V303, 895 to 896 on the RP2040,
+965 to 980 and 1076 to 1081 on the two STM32H562 boards (the faster
+figure went with the hub's port when the boards traded places), and on
+the RP2350 960 to 962 on both halves in one session and, with the same
+images in another, 1052 to 1088 on the Cortex-M33 and 1024 to 1026 on
+Hazard3. So the PC's pace is part of it: the same image changes rate
+between sessions and between ports. The device's turnaround is likely
+part of it too: within one session the RP2350's two halves differ, the
+one with the longer vector the slower, and every controller here sends
+from one IN packet in flight (the contract's decision), so the endpoint
+answers NAK from a packet's end until the vector has offered the next.
+Neither share is established ("Not covered yet").
 
 ## Realizations
 
@@ -528,3 +550,14 @@ Driver gaps:
 - HID and a vendor bulk class: the next two classes over the same
   stack, the second the bench's fastest link; born with their first
   user.
+
+Implemented but not bench-verified:
+
+- What sets the device-to-host rate between 895 and 1088 KB/s, under
+  the bus's 1216 ("What a packet costs, and how it is known"): the PC's
+  pace and the turnaround of the single packet in flight each likely have
+  a share, and neither is measured. The bulk IN endpoint's NAK latch read
+  through letter v's pour, as the RP2040's OUT side was read
+  ([../rp2040/usb.md](../rp2040/usb.md), "Bench findings"), or a bus
+  analyser's count of the IN tokens and NAKs a frame, would establish
+  them.

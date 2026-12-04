@@ -228,8 +228,8 @@ with data in the FIFO, and sets STALL, which takes priority over NAK; the
 release clears STALL, puts the toggle at DATA0 and lifts the NAK. An OUT
 endpoint needs STALL alone: what came lies in the receive FIFO, and the
 credits are the driver's. What is submitted while the halt stands is
-programmed as ever and waits behind STALL. Read in the chapter and not
-run on a board: letter j below.
+programmed as ever and waits behind STALL. Run on the STM32F411CE by
+letter j ("Bench findings").
 
 ## The cost
 
@@ -247,20 +247,20 @@ masked section timed on the class's own guard by `util/usb/cdc_meter.hpp`):
 | the longer of the two masked sections when the packet wraps around the ring's end | 338 |
 | the whole `write_bulk()` call from idle, its own copy into the ring included, the least of a run | 673 to 730 |
 
-One interrupt an IN packet (45 008 packets a run, 45 008 or 45 009
-interrupts); 1.25 to 1.27 an OUT one, since at the end of each OUT transfer (one
-to eight packets) come its completion entry and the endpoint's own
-interrupt. The measured figures are 1.9 to 2.2 times the instructions
-counted, the flash's and the bus's waits in them. The counts, made before
-the measurement and kept because the next change is compared with them
-([../design/usb.md](../design/usb.md), "What a packet costs, and how it is
-known"):
+One interrupt an IN packet (45 007 to 46 576 packets a run, as many
+interrupts or one more); 1.25 to 1.27 an OUT one, since at the end of each
+OUT transfer (one to eight packets) come its completion entry and the
+endpoint's own interrupt. The measured figures are 2.0 to 2.2 times the
+instructions counted, the flash's and the bus's waits in them. The counts,
+made before the measurement and kept because the next change is compared
+with them ([../design/usb.md](../design/usb.md), "What a packet costs, and
+how it is known"):
 
 | per 64-byte packet | instructions |
 |---|---|
 | the vector's body, a bulk IN completion that sends the next packet | 377 |
 | of those, `submit_in()`'s copy and hand-over | 123 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 467 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 438 |
 | with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 191 |
 | the longer of the two masked sections when the packet wraps around the ring's end | 153 |
 | with interrupts masked, in a write that finds a packet in flight | 4 |
@@ -408,17 +408,17 @@ run on the black pill alone.
   the room is there by construction.
 - THE PORT ON THE HOST'S SIDE (letter v, three runs a port, the suite's
   image from before the FIFO copies were rewritten). Through a USB hub: 880
-  to 883 KB/s in and 865 to 867 out. Plugged straight into a port of the
-  AMD 500-series chipset's controller: 256 in and 234 out, some four
-  packets a millisecond each way, no byte lost. The cause is not
-  established: that controller's schedule for a full-speed device, or
-  something here that only that port shows. Another family's board on the
-  same port would tell them apart.
+  to 883 KB/s in and 865 to 867 out. Plugged straight into a port on the
+  PC's front panel: 256 in and 234 out, some four packets a millisecond
+  each way, no byte lost. The cause is not established: the schedule of
+  that port's controller for a full-speed device, or something here that
+  only that port shows. Another family's board on the same port would
+  tell them apart.
 - THE HOST MISSES A SHORT DETACH right after it has configured the device.
-  On that same direct port, a pull-up down for 200 ms that began about 40 ms
-  after the configuration left nothing in the kernel's log, and no bus reset
-  came in the letter's 3 s, in eight of nine all-key runs over three images
-  of the suite; a second later each of ten detaches was seen. The suspend and clock-gating letters wait a second
+  On that same front-panel port, a pull-up down for 200 ms right after the
+  configuration brought no bus reset in the letter's 3 s, in eight of nine
+  all-key runs over three images of the suite; a second later each of ten
+  detaches was seen. The suspend and clock-gating letters wait a second
   first (`settle_host()`).
 - THE HALTS OVER A RUNNING ECHO (letter j, twenty runs): the host halts and
   clears both bulk endpoints by control requests with a packet in flight, a
@@ -433,12 +433,12 @@ run on the black pill alone.
   endpoint reads back one armed packet after the configuration and eight
   from the next transfer on. One NAK window at the start of a
   configuration, and none after it.
-- NAK FLOW CONTROL: with nobody reading, the receive ring takes 1984
-  bytes of its 2047 and the endpoint runs out of armed packets; the host
-  is NAKed from there on and its writes eventually time out. When the
-  device starts draining, all 3584000 bytes the host wrote arrive with
-  **zero breaks** in the counting pattern and no overrun - a NAK costs
-  no byte.
+- NAK FLOW CONTROL: with nobody reading, the receive ring takes 1984 bytes
+  of its 2047 and the endpoint runs out of armed packets; the host is
+  NAKed from there on and its writes eventually time out. When the device
+  starts draining, every byte the host wrote, 2.9 to 4.4 Mbytes a run (ten
+  runs), arrives with **zero breaks** in the counting pattern and no
+  overrun - a NAK costs no byte.
 - THE ZERO-LENGTH PACKET (letter t, twenty runs): 1024 bytes - sixteen
   whole packets and not a byte more - go out once the host has opened the
   port, and the host's single read returns in 0.10 s, the 100 ms the letter

@@ -518,7 +518,11 @@ What one 64-byte packet costs the core: the instructions the code
 executes, counted, and the cycles the suite's letter v measures on the
 CH32V303CBT6 at 96 MHz, ten runs - the vector's body with the interrupt
 meter of `util/bench.hpp`, the masked sections with the class's own guard
-(`util/usb/cdc_meter.hpp`). How the instructions were counted, and why
+(`util/usb/cdc_meter.hpp`). The meter sits inside the handler's body:
+the exception's entry and return, the vector's trampoline and the body's
+own register saves and restores (thirteen stores before, thirteen loads
+after, some 30 cycles) lie outside its figure, and one read of the cycle
+counter inside it. How the instructions were counted, and why
 they are neither cycles nor a bound on them, is in
 [../design/usb.md](../design/usb.md), "What a packet costs, and how it is
 known".
@@ -543,8 +547,9 @@ A received packet is copied once, out of the pool the block's DMA wrote
 into the class's ring; a sent one once, into the pool, a byte at a time.
 The masked section of a launched packet is that byte copy and the
 endpoint's answer, in the main. At the best rates measured, 15 packets a
-millisecond each way, the IN vector takes some 17 per cent of the core
-and the OUT one some 9.
+millisecond each way, the IN vector's metered body takes some 17 per cent
+of the core and the OUT one's some 9, what lies outside the meter adding
+to both.
 
 Of the 439 instructions of an IN interrupt outside `submit_in()`, 98 are
 the class's `in_done()` and the ring's, and the rest the driver's
@@ -712,15 +717,22 @@ echoing 3.4 MB in nine seconds, byte-exact at the host.
 **The frame counter**: 99 and 100 frames in 100 ms with INT_EN's bit 7
 set, and none in the ten milliseconds after it was cleared.
 
-**As a byte transport** (the CH32V303CBT6, ten runs of each letter):
-some 3.7 MB echoed byte-exact in nine seconds of chunks of 1 to 300 bytes
-(407 to 414 KB/s round trip) with no ring overrun; 898 to 960 KB/s out of
-the device from the port's open, every byte of its counting stream in
-order at the host, and 895 to 959 KB/s into it with no jump and no FIFO
-overflow (twenty runs of that letter, in two series of ten: 895 to 898
-and 942 to 959); the line coding read back as 19200 7E2 with DTR and RTS raised;
-seven bytes filed under endpoint zero for the one SET_LINE_CODING an open
-made, and the bytes filed under the bulk OUT equal to what the class took.
+**As a byte transport** (the CH32V303CBT6, ten runs of each letter): some
+3.7 MB echoed byte-exact in nine seconds of chunks of 1 to 300 bytes (407
+to 414 KB/s round trip) with no ring overrun; 898 to 960 KB/s out of the
+device from the port's open, of the bus's 1216 (what sets a device-to-host
+rate is open on every family: [../design/usb.md](../design/usb.md), "Not
+covered yet"), every byte of its counting stream in order at the host, and
+895 to 959 KB/s into it with no jump and no FIFO overflow (twenty runs of
+that letter, in two sessions of ten: 895 to 898 and 942 to 959); the line
+coding read back as 19200 7E2 with DTR and RTS raised; seven bytes filed
+under endpoint zero for the one SET_LINE_CODING an open made, and the
+bytes filed under the bulk OUT equal to what the class took. The OUT
+vector's cost was the same in both sessions, and on the RP2040, against
+the same PC, the device refused no packet in the window with its NAK latch
+read ([../rp2040/usb.md](../rp2040/usb.md), "Bench findings"), so the
+host-to-device rate here is very likely the PC's pace too - an inference:
+this controller's NAKs were not counted.
 
 **The halts over a running echo** (letter `j`, the CH32V303CBT6, twenty
 runs): the host halts and clears both bulk endpoints by control requests
@@ -805,3 +817,7 @@ Implemented but not bench-verified, each with what would measure it:
   half, so no packet has yet crossed a moved pair. What would measure it
   is a class that claims an IN half before its OUT half with another
   claim between, carrying data.
+- **What moves the host-to-device rate between sessions**, 895 to 898
+  KB/s in one and 942 to 959 in another, inferred to be the PC's pace
+  ("Bench findings"): this endpoint's NAKs counted over letter v's
+  window, or a bus analyser, would establish it.

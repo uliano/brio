@@ -370,11 +370,14 @@ one takes ninety thousand, and the overflow counter climbed for as long
 as the host kept sending.
 
 So the packet-memory overflow is not a flag this driver only counts:
-`take_events()` writes the size encoding back for every endpoint that
-is still armed and has no reception standing. The lost packet is still
-lost - a control transfer survives because the host retries it, a bulk
-burst does not - but the port is a port again the moment the cause
-stops.
+`take_events()` writes the size encoding back for every receiver armed
+or held at NAK with no reception standing, and the port is a port again
+the moment the cause stops. Whether the packet itself is lost is the
+host's business: RM 21.3.2 says the host retransmits a packet the block
+did not acknowledge, yet under the vendor's own example a device that
+slept lost bulk bytes the host had written ("Bench findings"); what a
+bulk transfer loses under this driver is not measured, letter d's pour
+not being a counted stream.
 
 ### The suspend is a handshake, and the wake-up is its answer
 
@@ -463,7 +466,10 @@ What one 64-byte packet costs the core: the instructions the code
 executes, counted, and the cycles the suite's letter v measures on the
 CH32V203C8T6 at 96 MHz, ten runs - the vector's body with the interrupt
 meter of `util/bench.hpp`, the masked sections with the class's own guard
-(`util/usb/cdc_meter.hpp`). How the instructions were counted, and why
+(`util/usb/cdc_meter.hpp`). The meter sits inside the handler's body:
+the exception's entry and return, the vector's trampoline and the body's
+own register saves and restores lie outside its figure, and one read of
+the cycle counter inside it. How the instructions were counted, and why
 they are neither cycles nor a bound on them, is in
 [../design/usb.md](../design/usb.md), "What a packet costs, and how it is
 known".
@@ -488,8 +494,9 @@ A received packet is copied twice, out of the packet memory into the
 driver's buffer and from there into the class's ring; a sent one once, a
 halfword at a time. The masked section of a launched packet is that
 halfword copy and the endpoint's status, in the main. At the best rates
-measured, 15 packets a millisecond each way, the IN vector takes some 19
-per cent of the core and the OUT one some 21.
+measured, 15 packets a millisecond each way, the IN vector's metered body
+takes some 19 per cent of the core and the OUT one's some 21, what lies
+outside the meter adding to both.
 
 Of the 463 instructions of an IN interrupt outside `submit_in()`, 98 are
 the class's `in_done()` and the ring's, and the rest the driver's
@@ -624,18 +631,27 @@ the platform's WFE idle on command.
   million bytes echoed in nine seconds, byte-exact at the host end (chunks
   of 1 to 300 bytes, 406 to 411 KB/s round trip), with no ring overrun, no
   bus error and no overflow. Pouring one way from the port's open the
-  device sends 956 to 959 KB/s, one packet per IN token and no double
-  buffer on this block; draining the other it takes 876 to 953 KB/s (twenty
-  runs of that letter) with no ring overrun, because the OUT endpoint is armed only while a whole
-  packet fits and USB's own NAK is the flow control.
+  device sends 956 to 959 KB/s of the bus's 1216, one packet per IN token
+  and no double buffer on this block (what sets a device-to-host rate is
+  open on every family: [../design/usb.md](../design/usb.md), "Not
+  covered yet"); draining the other it takes 876 to 953 KB/s over
+  twenty runs in two sessions, 876 to 895 in nine runs of the first (944
+  in its tenth) and 938 to 953 in the second, with no ring overrun,
+  because the OUT endpoint is armed only while a whole packet fits and
+  USB's own NAK is the flow control. The OUT vector's cost was the same
+  in both sessions, and on the RP2040, against the same PC, the device
+  refused no packet in the window with its NAK latch read
+  ([../rp2040/usb.md](../rp2040/usb.md), "Bench findings"), so the
+  host-to-device rate here is very likely the PC's pace too - an
+  inference: this controller's NAKs were not counted.
 - **THE HALTS OVER A RUNNING ECHO** (letter `j`, twenty runs): the host
   halts and clears both bulk endpoints by control requests with a packet
   in flight, a queue behind it, the device writing into one halt and
   reading into another, 322 rounds and 5 678 requests a run: every byte
   came back, every halt stood and the device stalled no request. In one
   run one request failed on the host's side and was sent again (5 679),
-  which the device never saw: the kind of failure the STM32H5 pages put on
-  the hub chip both boards shared.
+  which the device never saw: the host reported "Other error", and the
+  cause is not established.
 - **THE DIVIDER AT 1** (letter `k`, ten runs): the tree rebuilt with the
   PLL at 48 MHz on the crystal writes USBPRE code 00 (/1; /2 at the
   suite's 96 MHz) before the gate opens, and the host enumerates the
@@ -681,18 +697,26 @@ the platform's WFE idle on command.
   standing (0x8400 for a whole 64-byte buffer, and the 64 of the last count
   under it), and with the core awake again the port takes 163 to 175 kB in
   200 ms with the overflow counter standing still.
-- **A PACKET THAT COMES BEFORE THE REPAIR.** When the core wakes for an
-  overflow, the next packet can arrive before the repair has written the
-  size back: it is acknowledged into the zero blocks and completes, and
-  when the class then holds the endpoint at NAK, its ring full, the size
-  stays zero. On this block every OUT the host retries at that NAK raises
-  the overflow again: some fifteen a millisecond, an interrupt each, the
-  endpoint NAK all along, until the class arms it - 2 250 in 150 ms, with
-  the endpoint read every few microseconds and never once VALID. A repair
-  that skipped receivers held at NAK left this in 4 of 40 runs of the
-  letter; the repair covers them now (`restore_rx_buffers()`), and 0 of the
-  53 runs above showed it. What such a packet hands the class is not
-  checked: the host's pour in this letter is not a counted stream.
+- **A RECEIVER HELD AT NAK OVER A ZERO SIZE.** Under a repair that
+  skipped receivers held at NAK, some runs ended the wfi window with the
+  bulk OUT at NAK, the class holding it there with its ring at 192 bytes,
+  and its COUNTn_RX reading the bare count 0x0040, the size zero. How the
+  size got there is inferred and not established: a packet that arrived
+  after the overflow and before the repair and completed over the zero
+  blocks, or one that completed whole and lost its size to an overflow
+  while CTR_RX stood - RM 21.2.2 has a packet longer than its buffer
+  answered STALL and not completed, against the first. On this
+  block every OUT the host retries at that NAK then raises the overflow
+  again: in an instrumented build the overflow counter climbed by 150
+  between each of fifteen prints, 2 250 in all, the endpoint reading NAK
+  at every print and never seen VALID, until the class armed it. RM
+  21.2.2 says only that a NAKed OUT's data is not written into the
+  buffer; it names no overflow for it. That repair left this in 8 of 65
+  runs of the letter (4 of 25 of the plain image, 4 of 40 of two
+  instrumented ones); the repair covers receivers at NAK now
+  (`restore_rx_buffers()`), and 0 of the 53 runs above showed it, though
+  nothing counts whether any of them reached the state ("Not covered
+  yet").
 
 ## Not covered yet
 
@@ -722,7 +746,9 @@ Implemented but not bench-verified, each with what would measure it:
 - **The pass that ends at endpoint zero.** That a flag left standing pends
   the interrupt again at the handler's return is not stated in WCH's
   manual; the all-key, letter j and the enumeration run green with it,
-  which does not show the case where it would matter.
+  which does not show the case where it would matter. A letter that holds
+  the vector until a second event stands behind an endpoint-zero service,
+  and counts the handler's entry again, would measure it.
 - **The eight parts other than the CH32V203C8.** The block is a part
   fact only in its presence (`device::has_usbd`), the whole stratum
   compiles for all nine both ways the hardware prologue can be built
@@ -730,7 +756,18 @@ Implemented but not bench-verified, each with what would measure it:
   (21572 bytes of the 28672 such a part leaves the linker). What would
   measure them is a board.
 - **WHICH endpoint overflowed.** The status register does not say, so
-  the repair writes the size back for every armed receiver - three of
-  them on a CDC device, the control pair and the bulk OUT. What would
-  measure that walk where it costs something is a device with several
-  classes armed at once.
+  the repair writes the size back for every receiver armed or held at
+  NAK - two on a CDC device, endpoint zero's OUT and the bulk OUT. What
+  would measure that walk where it costs something is a device with
+  several classes armed at once.
+- **What a packet completed over a wiped size hands the class**, and
+  whether the receiver held at NAK over a zero size ("Bench findings")
+  got there by such a packet or by an overflow over a completed one: the
+  instrumented build reading COUNTn_RX and CTR_RX at the overflow and at
+  the service, with letter d's pour made a counted stream the host
+  checks, would decide both; a driver counter of repairs made at NAK,
+  printed by letter d, would show whether a run reached the state.
+- **What moves the host-to-device rate between sessions**, 876 to 895
+  KB/s in one and 938 to 953 in another, inferred to be the PC's pace
+  ("Bench findings"): this endpoint's NAKs counted over letter v's
+  window, or a bus analyser, would establish it.
