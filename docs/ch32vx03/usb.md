@@ -459,36 +459,37 @@ Classes...>` is the control-endpoint machine and `UsbCdcAcm<Usbd<>, P,
 
 ## The cost
 
-What one 64-byte packet costs the core. Measured by letter v of the suite
-on the CH32V203C8T6 at 96 MHz, ten runs, on the class's own guard
-(`util/usb/cdc_meter.hpp`): interrupts masked for 803 to 806 cycles in a
-`write_bulk()` that launches a packet lying in one run of the ring, 743 to
-744 for the longer of the two sections of a wrapped one, and 1096 to 1198
-cycles for the whole call from idle, its own copy into the ring included,
-the least of a run. The vector's cycles are not measured: the suite's
-tally around it read zero interrupts in the runs here, the compiler
-folding its two reads into one, which the meter's volatile sums now
-forbid (`util/bench.hpp`).
-Counted, the instructions the code
-executes, which are neither cycles nor a bound on them
-([../design/usb.md](../design/usb.md), "What a packet costs, and how it is
-known"):
+What one 64-byte packet costs the core: the instructions the code
+executes, counted, and the cycles the suite's letter v measures on the
+CH32V203C8T6 at 96 MHz, ten runs - the vector's body with the interrupt
+meter of `util/bench.hpp`, the masked sections with the class's own guard
+(`util/usb/cdc_meter.hpp`). How the instructions were counted, and why
+they are neither cycles nor a bound on them, is in
+[../design/usb.md](../design/usb.md), "What a packet costs, and how it is
+known".
 
-| per 64-byte packet | instructions |
-|---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 980 |
-| of those, `submit_in()`'s copy and hand-over | 517 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 939 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 598 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 554 |
-| with interrupts masked, in a write that finds a packet in flight | 5 |
-| with interrupts masked, in a `consume()` that arms the reception, after a full ring | 107 |
+| per 64-byte packet | instructions | cycles |
+|---|---|---|
+| the vector's body, a bulk IN completion that sends the next packet | 980 | 1173 to 1201 |
+| of those, `submit_in()`'s copy and hand-over | 517 | not measured apart |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 939 | 1368 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 598 | 803 to 806 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 554 | 743 to 744 |
+| with interrupts masked, in a write that finds a packet in flight | 5 | not measured |
+| with interrupts masked, in a `consume()` that arms the reception, after a full ring | 107 | not measured |
 
-One interrupt a packet each way by the driver's reading, which the suite
-does not count. A received packet is copied twice, out of the packet memory
-into the driver's buffer and from there into the class's ring; a sent
-one once, a halfword at a time. The masked section of a launched packet
-is that halfword copy and the endpoint's status, in the main.
+The whole `write_bulk()` call from idle, its own copy into the ring
+included, takes 1096 to 1198 cycles, the least of a run.
+
+One interrupt a packet each way, counted by letter v (as many interrupts
+as packets out, 44 989 to 44 999 a run, one more in one run of ten; as
+many in as came). The cycles are 1.2 to 1.5 times the instructions here.
+A received packet is copied twice, out of the packet memory into the
+driver's buffer and from there into the class's ring; a sent one once, a
+halfword at a time. The masked section of a launched packet is that
+halfword copy and the endpoint's status, in the main. At the best rates
+measured, 15 packets a millisecond each way, the IN vector takes some 19
+per cent of the core and the OUT one some 21.
 
 Of the 463 instructions of an IN interrupt outside `submit_in()`, 98 are
 the class's `in_done()` and the ring's, and the rest the driver's
@@ -624,8 +625,8 @@ the platform's WFE idle on command.
   of 1 to 300 bytes, 406 to 411 KB/s round trip), with no ring overrun, no
   bus error and no overflow. Pouring one way from the port's open the
   device sends 956 to 959 KB/s, one packet per IN token and no double
-  buffer on this block; draining the other it takes 876 to 944 KB/s with
-  no ring overrun, because the OUT endpoint is armed only while a whole
+  buffer on this block; draining the other it takes 876 to 953 KB/s (twenty
+  runs of that letter) with no ring overrun, because the OUT endpoint is armed only while a whole
   packet fits and USB's own NAK is the flow control.
 - **THE HALTS OVER A RUNNING ECHO** (letter `j`, twenty runs): the host
   halts and clears both bulk endpoints by control requests with a packet
@@ -722,10 +723,6 @@ Implemented but not bench-verified, each with what would measure it:
   the interrupt again at the handler's return is not stated in WCH's
   manual; the all-key, letter j and the enumeration run green with it,
   which does not show the case where it would matter.
-- **The vector's cycles and one interrupt a packet**: the suite's letter
-  v measures the masked sections ("The cost"), and its tally around the
-  vector read zero for the reason "The cost" gives; letter v run again,
-  the meter's sums volatile, would measure them.
 - **The eight parts other than the CH32V203C8.** The block is a part
   fact only in its presence (`device::has_usbd`), the whole stratum
   compiles for all nine both ways the hardware prologue can be built

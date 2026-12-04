@@ -514,36 +514,37 @@ lives, and `usbfs_min_hclk_hz` the bus floor.
 
 ## The cost
 
-What one 64-byte packet costs the core. Measured by letter v of the suite
-on the CH32V303CBT6 at 96 MHz, ten runs, on the class's own guard
-(`util/usb/cdc_meter.hpp`): interrupts masked for 761 to 792 cycles in a
-`write_bulk()` that launches a packet lying in one run of the ring, 716 to
-736 for the longer of the two sections of a wrapped one, and 1012 to 1127
-cycles for the whole call from idle, its own copy into the ring included,
-the least of a run. The vector's cycles are not measured: the suite's
-tally around it read zero interrupts in the runs here, the compiler
-folding its two reads into one, which the meter's volatile sums now
-forbid (`util/bench.hpp`).
-Counted, the instructions the code
-executes, which are neither cycles nor a bound on them
-([../design/usb.md](../design/usb.md), "What a packet costs, and how it is
-known"):
+What one 64-byte packet costs the core: the instructions the code
+executes, counted, and the cycles the suite's letter v measures on the
+CH32V303CBT6 at 96 MHz, ten runs - the vector's body with the interrupt
+meter of `util/bench.hpp`, the masked sections with the class's own guard
+(`util/usb/cdc_meter.hpp`). How the instructions were counted, and why
+they are neither cycles nor a bound on them, is in
+[../design/usb.md](../design/usb.md), "What a packet costs, and how it is
+known".
 
-| per 64-byte packet | instructions |
-|---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 945 |
-| of those, `submit_in()`'s copy and hand-over | 506 |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 456 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 587 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 543 |
-| with interrupts masked, in a write that finds a packet in flight | 5 |
-| with interrupts masked, in a `consume()` that arms the reception, after a full ring | 72 |
+| per 64-byte packet | instructions | cycles |
+|---|---|---|
+| the vector's body, a bulk IN completion that sends the next packet | 945 | 1054 to 1090 |
+| of those, `submit_in()`'s copy and hand-over | 506 | not measured apart |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 456 | 549 to 551 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 587 | 758 to 790 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 543 | 716 to 741 |
+| with interrupts masked, in a write that finds a packet in flight | 5 | not measured |
+| with interrupts masked, in a `consume()` that arms the reception, after a full ring | 72 | not measured |
 
-One interrupt a packet each way by the driver's reading, which the suite
-does not count. A received packet is copied once, out of the pool the
-block's DMA wrote into the class's ring; a sent one once, into the pool,
-a byte at a time. The masked section of a launched packet is that byte
-copy and the endpoint's answer, in the main.
+The whole `write_bulk()` call from idle, its own copy into the ring
+included, takes 1021 to 1127 cycles, the least of a run.
+
+One interrupt a packet each way, counted by letter v (as many interrupts
+as packets out, 42 113 to 44 533 a run, one more in one run of ten; as
+many in as came). The cycles are 1.1 to 1.4 times the instructions here.
+A received packet is copied once, out of the pool the block's DMA wrote
+into the class's ring; a sent one once, into the pool, a byte at a time.
+The masked section of a launched packet is that byte copy and the
+endpoint's answer, in the main. At the best rates measured, 15 packets a
+millisecond each way, the IN vector takes some 17 per cent of the core
+and the OUT one some 9.
 
 Of the 439 instructions of an IN interrupt outside `submit_in()`, 98 are
 the class's `in_done()` and the ring's, and the rest the driver's
@@ -713,10 +714,11 @@ set, and none in the ten milliseconds after it was cleared.
 
 **As a byte transport** (the CH32V303CBT6, ten runs of each letter):
 some 3.7 MB echoed byte-exact in nine seconds of chunks of 1 to 300 bytes
-(407 to 414 KB/s round trip) with no ring overrun; 902 to 960 KB/s out of
+(407 to 414 KB/s round trip) with no ring overrun; 898 to 960 KB/s out of
 the device from the port's open, every byte of its counting stream in
-order at the host, and 895 to 898 KB/s into it with no jump and no FIFO
-overflow; the line coding read back as 19200 7E2 with DTR and RTS raised;
+order at the host, and 895 to 959 KB/s into it with no jump and no FIFO
+overflow (twenty runs of that letter, in two series of ten: 895 to 898
+and 942 to 959); the line coding read back as 19200 7E2 with DTR and RTS raised;
 seven bytes filed under endpoint zero for the one SET_LINE_CODING an open
 made, and the bytes filed under the bulk OUT equal to what the class took.
 
@@ -792,10 +794,6 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The vector's cycles and one interrupt a packet**: the suite's letter
-  v measures the masked sections ("The cost"), and its tally around the
-  vector read zero for the reason "The cost" gives; letter v run again,
-  the meter's sums volatile, would measure them.
 - **The CH32V203's five parts with this block**: they build (`brio
   check ch32vx03`), and the CH32V203 board brio is tested on carries its
   one USB connector on the device controller's pads, PA11/PA12. What
