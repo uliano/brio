@@ -79,7 +79,9 @@
 //      port (DTR up): the program side's masked window
 //      (util/usb/cdc_meter.hpp), the device pouring and then draining as
 //      fast as the host will take and give, the vector's entries and
-//      cycles of each phase beside the rates
+//      cycles of each phase beside the rates, and the entries of each
+//      phase judged against its packets: one a packet at least, a few
+//      more at most (the bounds are derived beside the verdicts)
 //   s  (host-assisted) SUSPEND AND RESUME: the bus idle long enough for
 //      the controller to report a suspend (Linux's autosuspend on the
 //      port's power/control), and the resume that ends it
@@ -629,6 +631,8 @@ void tv_throughput() {
     uint8_t next = 0;
     const CdcLaunchCosts launch = cdc_launch_costs<Port, CdcPlatform, Ruler>(next);
     const uint32_t tx0 = Port::tx_bytes();
+    const uint16_t in_errors0 = Usb::errors();
+    const uint16_t in_overflows0 = Usb::overruns();
     const uint32_t in_entries0 = usb_meter.count();
     const uint32_t in_cycles0 = usb_meter.cycles();
     uint32_t t0 = Ticker::millis();
@@ -643,10 +647,14 @@ void tv_throughput() {
     }
     while (!Port::tx_idle() && Ticker::millis() - t0 < 4000u) {
     }
+    const bool flushed = Port::tx_idle();
     const uint32_t sent = Port::tx_bytes() - tx0;
     const uint32_t in_entries = usb_meter.count() - in_entries0;
     const uint32_t in_cycles = usb_meter.cycles() - in_cycles0;
-    print(serial, "  the device sent ", sent, " bytes in 3 s = ", sent / 3000u, " KB/s", crlf);
+    const uint32_t in_flags = static_cast<uint32_t>(static_cast<uint16_t>(Usb::errors() - in_errors0)) +
+                              static_cast<uint32_t>(static_cast<uint16_t>(Usb::overruns() - in_overflows0));
+    print(serial, "  the device sent ", sent, " bytes in 3 s = ", sent / 3000u, " KB/s",
+          flushed ? "" : "; the host left the last packet untaken", crlf);
     // A host that reads nothing lets one packet out - the one submitted
     // and never collected - and tx_bytes() counts what was handed to the
     // controller (util/usb/cdc.hpp), so more than a packet is a host
@@ -663,6 +671,40 @@ void tv_throughput() {
                   launch.all_taken && launch.as_placed && launch.in_run.writes != 0u && launch.wrapped.writes == launch.must_wrap &&
                       launch.wrapped.writes != 0u && launch.in_run.writes + launch.wrapped.writes == 32u);
     print_vector_cost(serial, sent, in_entries, in_cycles);
+    // THE VECTOR'S COUNT OVER THE POUR, against `in_packets`, the
+    // (sent + 63) / 64 the line above prints: no packet carries more than
+    // 64 bytes, so the pour took that many packets at the least.
+    //
+    // At least one entry a packet - the bound that matters, which a meter
+    // counting nothing fails. take_events() serves the flags in a loop, but
+    // the bulk IN is single buffered, the block leaves it at NAK after each
+    // completion (RM 21.2.2), and the class arms it with its next packet
+    // only once take_events() has returned (ch32vx03/usb.hpp) - in the
+    // stack's dispatch that follows it, or from the program once the port
+    // is idle: no entry can see two completions of it. A 64-byte packet also holds
+    // the wire 45.5 us at the least (546 bit times at 12 Mbit/s: sync, PID,
+    // 512 data bits, CRC16, end of packet) against the body's 12.5 us (1201
+    // cycles at 96 MHz, the highest mean of a run measured), so in practice
+    // no completion even waits behind another. The window opens on an idle
+    // port (cdc_launch_costs() waits for it) and is judged only when it
+    // closed on tx_idle(), the last completion inside it.
+    //
+    // At most 6 more, and one for each error or packet-memory overflow
+    // flag the window raised (an ERR or a PMAOVR served alone takes an
+    // entry; counted). The pour is exactly `in_packets` while the ring
+    // holds a packet at every completion but the last, which it does: the
+    // program refills it 64 bytes at a time, a write_bulk() whose least is
+    // 12.5 us or less (the launch line's 1096 to 1198 cycles), and that
+    // with the body's 12.5 us fits inside a packet's 45.5 us. Then the
+    // zero-length packet that closes a pour ending on a full packet (1), a
+    // launch packet and its zero-length one still in flight at the start
+    // if the host took longer than cdc_launch_costs()'s last wait (2), and
+    // one control transfer a host may send unasked: setup, data and status
+    // (3).
+    const uint32_t in_packets = (sent + 63u) / 64u;
+    bench.verdict("the vector entered once for each packet poured, and at most 6 times more besides the "
+                  "error and overflow flags",
+                  flushed && in_packets != 0u && in_entries >= in_packets && in_entries <= in_packets + 6u + in_flags);
 
     print(serial, "  now the other way: the two seconds count from the host's first byte", crlf);
     if (wait_for_traffic(5000u) == 0u) {
@@ -670,11 +712,15 @@ void tv_throughput() {
                    "measured");
         return;
     }
+    // The meter read before the byte count: an entry between the two is
+    // counted with no bytes, never bytes with no entry.
+    const uint16_t out_errors0 = Usb::errors();
+    const uint16_t out_overflows0 = Usb::overruns();
+    const uint32_t out_entries0 = usb_meter.count();
+    const uint32_t out_cycles0 = usb_meter.cycles();
     const uint32_t rx0 = Port::rx_bytes();
     const uint32_t overruns = Port::rx_overruns();
     uint8_t b = 0;
-    const uint32_t out_entries0 = usb_meter.count();
-    const uint32_t out_cycles0 = usb_meter.cycles();
     uint32_t drained = 0;
     t0 = Ticker::millis();
     while (Ticker::millis() - t0 < 2000u) {
@@ -685,6 +731,8 @@ void tv_throughput() {
     const uint32_t got = Port::rx_bytes() - rx0;
     const uint32_t out_entries = usb_meter.count() - out_entries0;
     const uint32_t out_cycles = usb_meter.cycles() - out_cycles0;
+    const uint32_t out_flags = static_cast<uint32_t>(static_cast<uint16_t>(Usb::errors() - out_errors0)) +
+                               static_cast<uint32_t>(static_cast<uint16_t>(Usb::overruns() - out_overflows0));
     print(serial, "  the device took ", got, " bytes in 2 s = ", got / 2000u, " KB/s, drained ",
           drained, ", overruns ", Port::rx_overruns() - overruns, ", overflows ", Usb::overruns(),
           crlf);
@@ -693,6 +741,31 @@ void tv_throughput() {
                   "endpoint is re-armed only while a whole packet fits, so USB's own NAK is the "
                   "flow control",
                   got > 0u && Port::rx_overruns() == overruns);
+    // THE VECTOR'S COUNT OVER THE DRAIN, against `out_packets`,
+    // (got + 63) / 64, the fewest packets that carry `got`.
+    //
+    // At least one entry a packet: the bulk OUT is single buffered, the
+    // block leaves it at NAK after each completion (RM 21.2.2), and the
+    // class arms it again only in the stack's dispatch after
+    // take_events() has returned, or from the program when the ring has
+    // room - so no entry can see two of its completions; the body's 14.3 us
+    // (1368 cycles at 96 MHz) against a packet's 45.5 us leaves no packet
+    // waiting in practice. The meter is read before rx_bytes() at the
+    // start and after it at the end, so no packet in `got` lacks its
+    // entry.
+    //
+    // At most 5 more, and one for each error or packet-memory overflow
+    // flag the window raised (counted): the entry in the gap between the
+    // two reads at each end, one at each since one buffer stands armed
+    // (2), and one control transfer a host may send unasked (3). This
+    // upper bound takes the host's packets as whole: the host writes
+    // 4096-byte blocks, and every received count of the runs measured is a
+    // multiple of 64 with as many entries as packets; a host that sent
+    // short packets would raise the count above it.
+    const uint32_t out_packets = (got + 63u) / 64u;
+    bench.verdict("the vector entered once for each packet drained, and at most 5 times more besides the "
+                  "error and overflow flags",
+                  out_packets != 0u && out_entries >= out_packets && out_entries <= out_packets + 5u + out_flags);
 }
 
 // =============================================================================
@@ -751,10 +824,11 @@ void td_overflow() {
           P::bus_masters_active(), crlf);
     print(serial, "  the counter saturates rather than wrapping, because a counter that wrapped "
                   "would report a healthy bus; the driver counts the event and re-arms the "
-                  "receiver over a whole buffer, because the lost packet leaves its COUNT where "
-                  "the buffer's SIZE was - the packet itself is gone and nothing is retried, so "
-                  "a control transfer survives because the HOST retries it and a bulk burst "
-                  "does not",
+                  "receiver over a whole buffer, because the overflowed reception leaves its "
+                  "COUNT where the buffer's SIZE was; the packet is not acknowledged, so the "
+                  "host sends it again, a bulk packet as well as a control one (RM 21.3.2: only "
+                  "an isochronous packet is lost) - the counter counts failed attempts, not "
+                  "lost bytes",
           crlf);
     brio::spin_us<Ruler>(100'000u);
     bench.verdict("the packet-memory overflow counter does not move on a device the core stays "

@@ -183,7 +183,7 @@ known".
 |---|---|---|
 | the vector's body, a bulk IN completion that sends the next packet | 834 | 1433 to 1501 |
 | of those, `submit_in()`'s copy and hand-over | 505 | not measured apart |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 583 | 1023 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 583 | 1022 to 1023 |
 | with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 595 | 1032; 1219 at most in one run, 7629 in the first after a flash |
 | the longer of the two masked sections when the packet wraps around the ring's end | 548 | 956, 1700 in the first run after a flash |
 | with interrupts masked, in a write that finds a packet in flight | 5 | not measured |
@@ -268,26 +268,32 @@ to the port, pyserial as the host end) through a hub.
 - THROUGHPUT, letter v, the device's own count over its window, which
   opens once the host has opened the port: the device pours **895 to 896
   KB/s** into the port with the single-buffered bulk IN, 14 packets a
-  millisecond, in every run of one session (what sets that rate is not
+  millisecond, in every run of one session, and 902 to 927 in another
+  (what sets that rate is not
   established: [../design/usb.md](../design/usb.md), "What a packet costs,
   and how it is known"). The host pours **683 to 955 KB/s** into the
   device with the double-buffered bulk OUT over ten runs, no overrun, the
   rate changing from run to run while the vector's cost stays at 1023
   cycles a packet in every one ("The cost"); on another occasion the same
   image took **950 to 962 KB/s** in ten runs, and a series on the image
-  before the meter's fix (the same driver and class) 946 to 958. The bus
+  before the meter's fix (the same driver and class) 946 to 958; the
+  suite with letter v's verdicts on the interrupt count took 787 to 962,
+  the vector at 1022 to 1023 cycles. The bus
   carries at most 1216 KB/s.
 - THE DEVICE DOES NOT HOLD THE HOST BACK: in a build of the suite
   instrumented for it - the bulk OUT's NAK latch (EP_STATUS_STALL_NAK,
   armed by IRQ_ON_NAK in the endpoint's control register) read every 64
   turns of the drain, with the ring's fill - the latch never set during
-  letter v's two-second window in thirty runs, twenty draining byte by
-  byte and ten by runs (`read_span()` and `consume()`), at 912 to 965
-  KB/s, and the ring held at most 128 of its 2048 bytes in the ten runs
-  that read its fill correctly. With the drain then stopped for 300 ms,
-  the ring full (1984 to 2033 bytes) and no buffer armed, the same latch
-  set in each of ten runs. So the latch works, the endpoint refused no
-  packet in the window, and the host-to-device rate is the PC's pace.
+  letter v's two-second window in fifty runs, forty draining byte by
+  byte and ten by runs (`read_span()` and `consume()`), at 631 to 965
+  KB/s: twenty of them came in a session whose rate swung from run to
+  run, six under 760 KB/s, and the slow runs refused no more packets
+  than the fast ones. The ring held at most 128 of its 2048 bytes in the
+  thirty runs that read its fill correctly, one packet in the slow ones.
+  With the drain then stopped for 300 ms, the ring full (1984 to 2043
+  bytes) and no buffer armed, the same latch set in each of thirty runs.
+  So the latch works, the endpoint refused no packet in the window, and
+  the host-to-device rate, slow or fast, is the PC's pace.
 - THE CONSOLE over the port (the USB console app): HELP, UPTIME, LED,
   ERR and USB answered on /dev/ttyACM with no driver installed, the
   banner held until the host raises DTR - on the WeAct board and on

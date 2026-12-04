@@ -60,7 +60,9 @@
 //      up): the program side's masked window (util/usb/cdc_meter.hpp), three
 //      seconds of the device pouring into the port, then two seconds
 //      counting what the host pours in, the vector's entries and cycles of
-//      each phase beside the rates
+//      each phase beside the rates, and the entries of each phase judged
+//      against its packets: one a packet at least, a bounded number more
+//      at most (the bounds are derived beside the verdicts)
 //   x  (host-assisted) NAK FLOW CONTROL: the device stops reading for
 //      two seconds while the host writes a counting pattern, then drains
 //      it and checks every byte followed the last - what the host saw as
@@ -692,6 +694,7 @@ void tv_throughput() {
                   launch.all_taken && launch.as_placed && launch.in_run.writes != 0u && launch.wrapped.writes == launch.must_wrap &&
                       launch.wrapped.writes != 0u && launch.in_run.writes + launch.wrapped.writes == 32u);
     const uint32_t tx0 = Port::tx_bytes();
+    const uint32_t waits0 = Usb::fifo_waits();
     const uint32_t in_entries0 = usb_meter.count();
     const uint32_t in_cycles0 = usb_meter.cycles();
     Stopwatch<Ruler> sw;
@@ -707,13 +710,52 @@ void tv_throughput() {
         }
     }
     // The last packets out, a second more at most; the count judges it.
-    (void)brio::wait_until<Ruler>([] { return Port::tx_idle(); }, 1'000'000);
+    const bool flushed = brio::wait_until<Ruler>([] { return Port::tx_idle(); }, 1'000'000);
     const uint32_t sent = Port::tx_bytes() - tx0;
     const uint32_t in_entries = usb_meter.count() - in_entries0;
     const uint32_t in_cycles = usb_meter.cycles() - in_cycles0;
-    print(serial, "  sent ", sent, " bytes in 3 s: ", sent / 3000u, " KB/s", crlf);
+    const uint32_t waits = Usb::fifo_waits() - waits0;
+    print(serial, "  sent ", sent, " bytes in 3 s: ", sent / 3000u, " KB/s",
+          flushed ? "" : "; the host left the last packet untaken", crlf);
     print_vector_cost(serial, sent, in_entries, in_cycles);
     bench.verdict("the device pours more than 100 KB/s into the port", sent > 300'000u);
+    // THE VECTOR'S COUNT OVER THE POUR, against `in_packets`, the
+    // (sent + 63) / 64 the line above prints: no packet carries more than
+    // 64 bytes, so the pour took that many packets at the least.
+    //
+    // At least one entry a packet - the bound that matters, which a meter
+    // counting nothing fails. submit_in() programs the bulk IN for one
+    // packet a transfer, so each packet ends in its own XFRC, and the class
+    // hands the endpoint its next packet only once take_events() has read
+    // and cleared the last XFRC (stm32f4/usb.hpp) - in the entry that
+    // served it, or from the program once the port is idle: no entry can
+    // see two completions of it. A 64-byte packet also holds
+    // the wire 45.5 us at the least (546 bit times at 12 Mbit/s: sync, PID,
+    // 512 data bits, CRC16, end of packet) against the body's 8.4 us (806
+    // cycles at 96 MHz on the STM32F411CE, the highest mean of a run
+    // measured), so in practice no completion even waits behind another.
+    // The window opens on an idle port (cdc_launch_costs() waits for it)
+    // and is judged only when it closed on tx_idle(), the last completion
+    // inside it.
+    //
+    // At most 6 more, and one for each packet held for FIFO room. The pour
+    // is exactly `in_packets` while the ring holds a packet at every
+    // completion but the last, which it does: the program refills it 64
+    // bytes at a time, a write_bulk() whose least is 7.6 us or less (the
+    // launch line's 673 to 730 cycles on the STM32F411CE), and that with
+    // the body's 8.4 us fits inside a packet's 45.5 us. Then the
+    // zero-length packet that closes a pour ending on a full packet (1), a
+    // launch packet and its zero-length one still in flight at the start
+    // if the host took longer than cdc_launch_costs()'s last wait (2), and
+    // one control transfer a host may send unasked: setup, data and status
+    // (3). A packet submit_in() found no FIFO room for waits for the
+    // FIFO-empty interrupt, one entry more, which fifo_waits() counts; the
+    // endpoint's FIFO is 16 words, a whole packet, and every packet is
+    // submitted after the last one left it, so none is expected.
+    const uint32_t in_packets = (sent + 63u) / 64u;
+    bench.verdict("the vector entered once for each packet poured, and at most 6 times more besides the "
+                  "packets held for FIFO room",
+                  flushed && in_packets != 0u && in_entries >= in_packets && in_entries <= in_packets + 6u + waits);
 
     print(serial, "  host -> device: write the port now, the two seconds count from the first byte",
           crlf);
@@ -721,9 +763,11 @@ void tv_throughput() {
     // Five seconds for the host's first byte; a host that never writes
     // leaves the count the verdict judges at zero.
     (void)brio::wait_until<Ruler>([&b] { return Port::read_byte(b); }, 5'000'000);
-    const uint32_t rx0 = Port::rx_bytes();
+    // The meter read before the byte count: an entry between the two is
+    // counted with no bytes, never bytes with no entry.
     const uint32_t out_entries0 = usb_meter.count();
     const uint32_t out_cycles0 = usb_meter.cycles();
+    const uint32_t rx0 = Port::rx_bytes();
     uint32_t drained = 0;
     sw.start();
     while (sw.elapsed() < brio::us_cycles<Ruler>(2'000'000)) {
@@ -739,6 +783,34 @@ void tv_throughput() {
     print_vector_cost(serial, got, out_entries, out_cycles);
     bench.verdict("the device takes more than 100 KB/s from the port with no overrun",
                   got > 200'000u && Port::rx_overruns() == 0u);
+    // THE VECTOR'S COUNT OVER THE DRAIN, against `out_packets`,
+    // (got + 63) / 64, the fewest packets that carry `got`.
+    //
+    // At least one entry a packet. Several packets may stand in the
+    // receive FIFO at once (a transfer is programmed for as many packets as
+    // the class has armed, up to the ring's room), but drain_receive_fifo()
+    // pops one data packet a pass and returns, and RXFLVL, standing while
+    // an entry is left, brings the next one in an entry of its own
+    // (stm32f4/usb.hpp); the body's 7.5 us
+    // (724 cycles at 96 MHz on the STM32F411CE) against a packet's 45.5 us
+    // leaves no packet waiting in practice. The meter is read before
+    // rx_bytes() at the start and after it at the end, so no packet in
+    // `got` lacks its entry.
+    //
+    // At most three times the packets, and 9 more. Each transfer of k
+    // packets (one or more) ends in its completion word in the FIFO and
+    // the endpoint's XFRC, each of which may take an entry of its own:
+    // k + 2 entries, 3 a packet when every transfer is one packet long
+    // (docs/stm32f4/usb.md gives the 1.25 to 1.27 measured). Then the
+    // entries in the gap between the two reads at each end, a packet, its
+    // completion word and its XFRC at each (6), and one control transfer a
+    // host may send unasked (3). This upper bound takes the host's packets
+    // as whole: the host writes 4096-byte blocks, and every received count
+    // of the runs measured is a multiple of 64.
+    const uint32_t out_packets = (got + 63u) / 64u;
+    bench.verdict("the vector entered once for each packet drained, and at most three times as often and 9 "
+                  "times more",
+                  out_packets != 0u && out_entries >= out_packets && out_entries <= 3u * out_packets + 9u);
 }
 
 // =============================================================================

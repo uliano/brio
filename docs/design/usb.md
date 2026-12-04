@@ -414,11 +414,11 @@ us, some 45 us of it the packet's data on the wire.
 
 Device to host, the rate letter v measures moves, and not with the
 device's code alone: 960 to 993 KB/s on the STM32F411CE, 956 to 959 on
-the CH32V203, 902 to 960 on the CH32V303, 895 to 896 on the RP2040,
+the CH32V203, 902 to 960 on the CH32V303, 895 to 927 on the RP2040,
 965 to 980 and 1076 to 1081 on the two STM32H562 boards (the faster
 figure went with the hub's port when the boards traded places), and on
 the RP2350 960 to 962 on both halves in one session and, with the same
-images in another, 1052 to 1088 on the Cortex-M33 and 1024 to 1026 on
+images in others, 1048 to 1088 on the Cortex-M33 and 1024 to 1026 on
 Hazard3. So the PC's pace is part of it: the same image changes rate
 between sessions and between ports. The device's turnaround is likely
 part of it too: within one session the RP2350's two halves differ, the

@@ -335,9 +335,9 @@ known". The Cortex-M33 first, Hazard3 after it.
 
 | per 64-byte packet | instructions | cycles |
 |---|---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 646 / 844 | 1002 to 1026 / 1103 to 1117 |
+| the vector's body, a bulk IN completion that sends the next packet | 646 / 844 | 1002 to 1026 / 1102 to 1117 |
 | of those, `submit_in()`'s copy and hand-over | 420 / 559 | not measured apart |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 470 / 544 | 709 / 637 |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 470 / 544 | 709 / 636 to 637 |
 | with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 488 / 637 | 759 to 763, at most 1272 in a later run and 3782 in the first after a flash / 849 to 853, at most 1020 in a later run and 3223 in the first after a flash |
 | the longer of the two masked sections when the packet wraps around the ring's end | 450 / 596 | 703 to 707, at most 961 / 805 to 809, at most 1065 |
 | with interrupts masked, in a write that finds a packet in flight | 4 / 5 | not measured |
@@ -486,14 +486,14 @@ verdict reads the same on the two halves.
   **424.8 to 428.8 and 424.7 to 427.5 KB/s round trip**, ten runs each.
   Throughput, letter v, the device's own count over a window that opens
   once the host has opened the port: device to host **960 to 962 KB/s on
-  both halves** in one session, 15 packets a millisecond, and in another
-  session with the same images **1052 to 1088 KB/s on the Cortex-M33 half
+  both halves** in one session, 15 packets a millisecond, and in other
+  sessions with the same images **1048 to 1088 KB/s on the Cortex-M33 half
   and 1024 to 1026 on the Hazard3 one**, 16 to 17 packets a millisecond,
-  the vectors' cost the same in both ("The cost"). Host to device **646 to
+  the vectors' cost the same in all ("The cost"). Host to device **612 to
   964 KB/s on the Cortex-M33 half and 652 to 961 on the Hazard3 one**
   across the sessions, no overrun, the rate changing from run to run
   while the vector's cost stays the same. The other Raspberry Pi
-  controller, with the same class, sent 895 to 896 KB/s in a session of
+  controller, with the same class, sent 895 to 927 KB/s in sessions of
   its own.
 - **WHAT SETS THE RATES.** Host to device the device is not the limit:
   on the RP2040, whose controller this is, the bulk OUT's NAK latch never

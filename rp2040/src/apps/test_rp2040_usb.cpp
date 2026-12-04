@@ -38,7 +38,9 @@
 //      seconds of the device pouring a counting pattern into the port as
 //      fast as the host takes it, then two seconds counting what the host
 //      pours in, the vector's entries and cycles of each phase beside the
-//      rates
+//      rates, and the entries of each phase judged against its packets:
+//      one a packet at least, a few more at most (the bounds are derived
+//      beside the verdicts)
 //   x  (host-assisted) TWO PORTS IN ONE DEVICE: the device restarted with a
 //      second port on interfaces 2 and 3 (endpoints 3 and 4), enumerated
 //      to CONFIGURED; fifteen seconds of port A echoing and port B
@@ -373,13 +375,46 @@ void tv_throughput() {
           flushed ? "" : "; the host left the last packet untaken", crlf);
     print_vector_cost(serial, sent, in_entries, in_cycles);
     bench.verdict("the device pours more than 200 KB/s into the port", sent > 600'000u && flushed);
+    // THE VECTOR'S COUNT OVER THE POUR, against `in_packets`, the
+    // (sent + 63) / 64 the line above prints: no packet carries more than
+    // 64 bytes, so the pour took that many packets at the least.
+    //
+    // At least one entry a packet - the bound that matters, which a meter
+    // counting nothing fails. The bulk IN is single buffered, and the class
+    // hands it its next packet only once take_events() has read and
+    // cleared the last completion in BUFF_STATUS (rp2040/usb.hpp) - in the
+    // entry that served it, or from the program once the port is idle: no
+    // entry can see two completions of it. A 64-byte
+    // packet also holds the wire 45.5 us at the least (546 bit times at
+    // 12 Mbit/s: sync, PID, 512 data bits, CRC16, end of packet) against
+    // the body's 12.0 us (1501 cycles at 125 MHz, the highest mean of a run
+    // measured), so in practice no completion even waits behind another.
+    // The window opens on an idle port (cdc_launch_costs() waits for it)
+    // and is judged only when it closed on tx_idle(), the last completion
+    // inside it.
+    //
+    // At most 6 more. The pour is exactly `in_packets` while the ring holds
+    // a packet at every completion but the last, which it does: the
+    // program refills it 64 bytes at a time, a write_bulk() of 11.4 to
+    // 12.9 us at its least (the launch line's 1425 to 1614 cycles), and
+    // that with the body's 12.0 us fits inside a packet's 45.5 us. Then the
+    // zero-length packet that closes a pour ending on a full packet (1), a
+    // launch packet and its zero-length one still in flight at the start
+    // if the host took longer than cdc_launch_costs()'s last wait (2), and
+    // one control transfer a host may send unasked: setup, data and
+    // status (3).
+    const uint32_t in_packets = (sent + 63u) / 64u;
+    bench.verdict("the vector entered once for each packet poured, and at most 6 times more",
+                  flushed && in_packets != 0u && in_entries >= in_packets && in_entries <= in_packets + 6u);
 
     print(serial, "  host -> device: write the port now, the two seconds count from the first byte", crlf);
     uint8_t b = 0;
     const bool started = brio::wait_until<Ruler>([&b] { return Port::read_byte(b); }, 5'000'000u);
-    const uint32_t rx0 = Port::rx_bytes();
+    // The meter read before the byte count: an entry between the two is
+    // counted with no bytes, never bytes with no entry.
     const uint32_t out_entries0 = usb_meter.count();
     const uint32_t out_cycles0 = usb_meter.cycles();
+    const uint32_t rx0 = Port::rx_bytes();
     uint32_t drained = 0;
     t0 = Ruler::now();
     while (Ruler::now() - t0 < 2'000'000u) {
@@ -395,6 +430,28 @@ void tv_throughput() {
     print_vector_cost(serial, got, out_entries, out_cycles);
     bench.verdict("the device takes more than 200 KB/s from the port with no overrun",
                   started && got > 400'000u && Port::rx_overruns() == 0u);
+    // THE VECTOR'S COUNT OVER THE DRAIN, against `out_packets`,
+    // (got + 63) / 64, the fewest packets that carry `got`.
+    //
+    // At least one entry a packet. The bulk OUT is double buffered, but
+    // take_events() reports one half a pass - the one the controller
+    // filled first, its FULL bit the proof - and when both halves completed
+    // the status bit sets itself again for the second (datasheet
+    // 4.1.2.8.2), which takes an entry of its own; the body's 8.2 us (1023
+    // cycles at 125 MHz) against a packet's 45.5 us leaves no completion
+    // waiting in practice. The meter is read before rx_bytes() at the start
+    // and after it at the end, so no packet in `got` lacks its entry.
+    //
+    // At most 7 more: the entries in the gap between the two reads at each
+    // end, two at each since two halves stand armed (4), and one control
+    // transfer a host may send unasked (3). This upper bound takes the
+    // host's packets as whole: the host writes 4096-byte blocks, and every
+    // received count of the runs measured is a multiple of 64 with as many
+    // entries as packets; a host that sent short packets would raise the
+    // count above it.
+    const uint32_t out_packets = (got + 63u) / 64u;
+    bench.verdict("the vector entered once for each packet drained, and at most 7 times more",
+                  started && out_packets != 0u && out_entries >= out_packets && out_entries <= out_packets + 7u);
 }
 
 // =============================================================================
