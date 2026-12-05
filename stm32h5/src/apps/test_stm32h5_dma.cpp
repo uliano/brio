@@ -52,7 +52,8 @@
 //      ports at each pair of levels, the share each took
 //   l  what a copy costs the core: the start, the refusal and the last
 //      busy() in cycles, and a whole copy beside the CPU's memcpy from 16 to
-//      2048 bytes (printed; judged is that every start answers as it must)
+//      2048 bytes (printed; judged is that every start answers as it must,
+//      the refusal under a mask over a block that outlasts its window)
 //   m  abandon() at every moment of a block and past its end: the time it
 //      takes, what it counts, and the channel after it
 //   n  what busy() stands on: short blocks whose CxCR, CxSR and last
@@ -1259,22 +1260,39 @@ void tl_cost() {
         while (DmaChannel<1, 4>::enabled()) {
         }
     };
+    // THE REFUSAL IS JUDGED UNDER A MASK, OVER A BLOCK THAT OUTLASTS ITS
+    // WINDOW BY CONSTRUCTION. From the first start's enable to the second
+    // start's read of CxCR run the first start's tail, two ruler reads, a
+    // take() and the second start up to its load - under the two spans
+    // printed (start and refusal, some 67 and 33 cycles) and a few more,
+    // so under 120 cycles. The block is 1024 bytes, and no copy moves more
+    // than the 4 bytes a cycle of one 32-bit port (the page's fastest
+    // measured copy is 2.89, 72 % of that), so it runs at least 256 cycles.
+    // What could still end it inside the window is an interrupt longer than
+    // the block's remainder - the tick, the console's transmitter - and the
+    // mask keeps every one out of it.
     for (uint32_t i = 0; i <= runs; ++i) {
         const bool keep = i != 0u;
-        uint32_t t0 = Ruler::now();
-        bool ok = Copier::copy(near, src, 64u);
-        uint32_t t = Ruler::now() - t0;
-        if (keep) {
-            start_near.take(t);
+        uint32_t t0 = 0;
+        uint32_t t = 0;
+        bool ok = false;
+        {
+            InterruptGuard guard;
+            t0 = Ruler::now();
+            ok = Copier::copy(near, src, 256u);
+            t = Ruler::now() - t0;
+            if (keep) {
+                start_near.take(t);
+            }
+            started = started && ok;
+            t0 = Ruler::now();
+            ok = Copier::copy(near, src, 256u);   // the block above still runs
+            t = Ruler::now() - t0;
+            if (keep) {
+                refused.take(t);
+            }
+            started = started && !ok;
         }
-        started = started && ok;
-        t0 = Ruler::now();
-        ok = Copier::copy(near, src, 64u);   // the block above still runs
-        t = Ruler::now() - t0;
-        if (keep) {
-            refused.take(t);
-        }
-        started = started && !ok;
         ended();
         t0 = Ruler::now();
         ok = Copier::busy();                 // the one answer of a block that retires it

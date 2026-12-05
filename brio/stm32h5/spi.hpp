@@ -1847,7 +1847,10 @@ private:
 
     static inline PinRef tenure_cs_{};
     static inline PinRef tenure_dc_{};
-    static inline uint8_t status_ = spi_ok;
+    // Written by finish_dma() in the completion's vector and by start()
+    // from the program, read back by status(): volatile like its two
+    // neighbours, so a status read on either side of a wait is a load.
+    static inline volatile uint8_t status_ = spi_ok;
     static inline volatile bool dma_active_ = false;
     static inline volatile bool reset_owed_ = false;
     static inline uint32_t rx_sink_ = 0;

@@ -721,7 +721,7 @@ private:
         uint32_t data;             ///< CxDAR
         uint32_t armed;            ///< the flags service() reports, at CxSR's positions
         volatile uint32_t faults;  ///< abandon() runs in handlers too; read by the thread
-        uint16_t in_flight;
+        volatile uint16_t in_flight;   ///< complete() zeroes it in the handler; in_flight() reads it
         volatile bool busy;
     };
     static inline State st_{};
@@ -1048,8 +1048,10 @@ private:
         volatile uint32_t laps;
         uint16_t ring_bytes;
         uint16_t ring_length;
-        uint16_t capacity;
-        uint16_t taken;
+        // Rewritten by whichever context takes or restarts (a handler's
+        // abandon() among them), read back by full(), capacity(), taken().
+        volatile uint16_t capacity;
+        volatile uint16_t taken;
         uint8_t ring_shift;
         uint8_t run_shift;
     };
@@ -1242,7 +1244,7 @@ private:
         uint32_t armed;            ///< the flags service() reports
         volatile uint32_t faults;  ///< abandon() runs in handlers too
         volatile uint32_t laps;    ///< written by the handler
-        uint16_t length;
+        volatile uint16_t length;  ///< start() and stop() against length() and progress()
     };
     static inline State st_{};
     /// The recursive item: the table's first address, read into CxSAR at
@@ -1413,7 +1415,8 @@ private:
 
     /// The block's start. Everything it asks, it asks the channel: EN says a
     /// block runs, the error flags that the last one failed, and CxCR's own
-    /// word, read for EN, carries the level arm() wrote. The completion flags
+    /// word, read for EN, carries the level arm() wrote - with SUSP cleared,
+    /// which a stop that timed out may have left set. The completion flags
     /// are left standing: nothing here reads them, no interrupt is enabled on
     /// them, and 16.4.2's sequence has no clear before an enable. A failed
     /// block nobody asked about is counted here and the channel reset
@@ -1432,7 +1435,7 @@ private:
         }
         if ((r.CSR & DmaFlag::error) != 0u) {
             faults_ = faults_ + 1u;
-            r.CCR = cr | DMA_CCR_RESET;
+            r.CCR = (cr & ~DMA_CCR_SUSP) | DMA_CCR_RESET;
             r.CFCR = DmaFlag::all;
         }
         constexpr DmaWidth w = dma_width_of<T>();
@@ -1447,7 +1450,13 @@ private:
         // The caller's stores into the source (and the fill's cell) are
         // emitted before the enable that hands the block to the channel.
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        r.CCR = cr | DMA_CCR_EN;
+        // SUSP CLEARED WITH THE ENABLE. A stop whose suspension never came
+        // within its limit (DmaChannel::reset() answering false) leaves
+        // SUSP set, and only a RESET clears it (RM0481 16.8.9); a block
+        // that then ends by itself clears EN and nothing else, so CxCR
+        // reads idle with SUSP still standing, and enabled from that word
+        // the next copy would suspend at once and read busy for good.
+        r.CCR = (cr & ~DMA_CCR_SUSP) | DMA_CCR_EN;
         return true;
     }
 

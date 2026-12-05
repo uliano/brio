@@ -720,7 +720,7 @@ struct UsbOn {
     static bool stalled(uint8_t address) {
         const uint8_t n = static_cast<uint8_t>(address & 0x0Fu);
         const bool in = (address & 0x80u) != 0u;
-        const uint8_t r = n == 0u ? uint8_t{0} : (in ? in_reg_[n] : out_reg_[n]);
+        const uint8_t r = n == 0u ? uint8_t{0} : shared(in ? in_reg_[n] : out_reg_[n]);
         if (r == no_register) {
             return false;
         }
@@ -919,22 +919,25 @@ struct UsbOn {
     static bool suspended() { return (regs().CNTR & usb_cntr_suspen) != 0u; }
     static bool suspend_effective() { return (regs().CNTR & usb_cntr_susprdy) != 0u; }
     /// The register an endpoint direction holds (0xFF none), and whether it
-    /// is a double-buffered OUT.
+    /// is a double-buffered OUT. The tables these readbacks and stalled()
+    /// look at are rewritten by the vector at every configuration and bus
+    /// reset, so each read is a load (shared()); the vector's own walks
+    /// read them plain.
     static uint8_t register_of(uint8_t address) {
         const uint8_t n = static_cast<uint8_t>(address & 0x0Fu);
         if (n == 0u) {
             return 0;
         }
-        return (address & 0x80u) != 0u ? in_reg_[n] : out_reg_[n];
+        return shared((address & 0x80u) != 0u ? in_reg_[n] : out_reg_[n]);
     }
     static bool double_buffered(uint8_t address) {
         const uint8_t r = register_of(address);
-        return r != no_register && (address & 0x80u) == 0u && double_out_[r];
+        return r != no_register && (address & 0x80u) == 0u && shared(double_out_[r]);
     }
     static uint8_t registers_used() {
         uint8_t k = 1;
         for (uint8_t r = 1; r < usb_registers; ++r) {
-            if (ea_[r] != no_number) {
+            if (shared(ea_[r]) != no_number) {
                 ++k;
             }
         }
@@ -944,11 +947,12 @@ struct UsbOn {
     /// OUT the count of submit_out() calls not yet answered; for a
     /// single-buffered one 1 while it stands VALID.
     static uint8_t out_armed(uint8_t number) {
-        const uint8_t r = number < 16u ? (number == 0u ? uint8_t{0} : out_reg_[number]) : no_register;
+        const uint8_t r =
+            number < 16u ? (number == 0u ? uint8_t{0} : shared(out_reg_[number])) : no_register;
         if (r == no_register) {
             return 0;
         }
-        if (double_out_[r]) {
+        if (shared(double_out_[r])) {
             return out_credits_[r];
         }
         return ((regs().CHEP[r] & usb_chep_statrx) >> 12) == usb_stat_valid ? 1u : 0u;
@@ -1204,6 +1208,12 @@ private:
         if (counter != 0xFFFFu) {
             counter = static_cast<uint16_t>(counter + 1u);
         }
+    }
+
+    /// One entry of a table the vector writes, read with a real load.
+    template <typename T>
+    static T shared(const T& entry) {
+        return *static_cast<const volatile T*>(&entry);
     }
 
     static inline uint8_t ea_[usb_registers]{0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};

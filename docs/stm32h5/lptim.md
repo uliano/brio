@@ -217,7 +217,10 @@ serves one event at a time), never from an interrupt handler; the
 handshake waits are bounded (`write_spins`: 2,000,000 polls of at least
 four cycles, at least 32 ms at 250 MHz); `isr()` and `clear_flags()`
 are single accesses; the ticker's `arm_wake()` and `park()` are the
-platform's alone and never wait.
+platform's alone and never wait. `LptimCounter::count32()` may be called
+from any context: it reads the lap count, ARRM, CNT, ARRM and the lap
+count again, and counts a wrap whose interrupt has not run yet, so it is
+right in another handler and under a mask shorter than half a lap.
 
 ## How to use it
 
@@ -255,9 +258,9 @@ const bool ok = Lse::setup(brio::LptimPrescaler::div16, brio::LptimCapture2Sourc
 
 On both boards at 250 MHz, release build, unless a finding names one.
 The suite `test_stm32h5_lptim` (a menu of single-letter tests over the
-console, `z` running every letter) with letters a b c d e f i: 10 runs
-on each board, every run `ALL: 32 pass, 0 fail`; the figures below are
-the spread over those runs. The tickless timebase is
+console, `z` running every letter) with letters a b c d e f g i: every
+run of `z` `ALL: 34 pass, 0 fail`, and the figures below the spread over
+at least ten runs of each letter on each board. The tickless timebase is
 `test_stm32h5_tickless`'s, the last item.
 
 - **The handshakes on the LSE**: ARROK, CMP1OK and REPOK 22874..22900
@@ -292,6 +295,15 @@ the spread over those runs. The tickless timebase is
   period, every run.
 - **The encoder** on IN1/IN2 walked by their pulls: ten cycles forward 40
   counts (sub-mode 3, x4), ten back home, a direction flag on the way.
+- **THE 32-BIT COUNT ACROSS A WRAP, UNDER A MASK** (letter g, ten runs on
+  each board). `LptimCounter` on LPTIM2, its kernel on PCLK1 /16, read
+  under a mask from the top quarter of a lap to a quarter past the wrap,
+  where the ARRM vector cannot run: 3119 to 3120 readings a run, not one
+  below the one before it, the high word one more at the end while the
+  lap count had not moved; and the count after the unmask, when the vector
+  ran and counted the lap, 29 to 37 counts ahead of the last masked one -
+  the lap counted once. A read of the high word and CNT alone would, by
+  its arithmetic (not run), fall a whole lap, 65536 counts, at that wrap.
 - **The errata as code**: `disable()` leaves nothing configured; LPTIM2's
   channel-1 output masked line 49.
 - **The tickless timebase** (LPTIM1 on the LSE, 1024 ticks a second),
@@ -317,8 +329,9 @@ the spread over those runs. The tickless timebase is
 
 Driver gaps:
 
-- The DMA requests: born with the GPDMA chapter, which this stratum has
-  not got.
+- The DMA requests (the update and the two captures): no task streams
+  its captures or its updates through the GPDMA; born with the first
+  that does.
 
 Implemented, not bench-verified:
 
@@ -326,8 +339,6 @@ Implemented, not bench-verified:
   rows), the timeout function, one-shot and set-once modes, the
   repetition counter's update event, the external clock on IN1: compiled
   on every header, no letter.
-- `LptimCounter` (the 32-bit count carried by ARRM): no letter; one that
-  counts laps against the crystal would measure it.
 - per_ck as a kernel clock, and the encoder's x2 sub-modes (sub-mode 3,
   x4, is the one run): no letter.
 - `LptimTicker` on the LSI or on an instance other than LPTIM1: the

@@ -35,6 +35,9 @@
 //      the pad's EXTI line against the crystal
 //   f  THE ENCODER: LPTIM1 in sub-mode 3, quadrature walked by pulls, x4
 //      both ways, the UP and DOWN flags
+//   g  THE 32-BIT COUNT: LptimCounter on LPTIM2, read under a mask across a
+//      wrap whose interrupt cannot run there - never a step back, the lap
+//      carried, and counted once when the vector runs at the unmask
 //   i  the errata as code: disable() is a reset (2.11.1), LPTIM2's
 //      channel-1 output masks EXTI line 49 (2.2.32)
 //
@@ -510,9 +513,83 @@ void ti_errata() {
                   ok && before && !after);
 }
 
+// =============================================================================
+// g - the 32-bit count across a wrap, under a mask
+// =============================================================================
+using Counter = LptimCounter<L2>;
+
+void tg_count32() {
+    L2::init();
+    L2::kernel_clock(LptimClock::pclk);
+    const bool up = Counter::setup(LptimPrescaler::div16);
+    Nvic::enable(L2::irq());
+    // The top quarter of a lap, with interrupts on: from there the masked
+    // window below crosses the wrap and stops a quarter lap after it, half
+    // a lap in all - the most count32() is specified for, whatever the
+    // kernel clock's rate.
+    const bool top = wait_until<Ruler>([] {
+        const std::optional<uint16_t> c = L2::count();
+        return c.has_value() && *c >= 0xC000u;
+    }, 100'000);
+    uint32_t first = 0;
+    uint32_t last = 0;
+    uint32_t readings = 0;
+    uint32_t back = 0;
+    bool read_ok = up && top;
+    uint32_t laps_in = 0;
+    uint32_t laps_out = 0;
+    if (read_ok) {
+        // THE MASK IS THE POINT: the wrap's ARRM vector cannot run inside
+        // it, so a count that took the high word alone would fall a whole
+        // lap at the wrap. The window is bounded by the cycle counter too,
+        // 20 ms, should the counter stop.
+        InterruptGuard guard;
+        laps_in = Counter::laps();
+        const std::optional<uint32_t> v0 = Counter::count32();
+        read_ok = v0.has_value();
+        first = last = v0.value_or(0u);
+        const uint32_t t0 = CycleCounter::now();
+        while (read_ok && CycleCounter::now() - t0 < SysClock::hz / 50u) {
+            const std::optional<uint32_t> v = Counter::count32();
+            if (!v.has_value()) {
+                read_ok = false;
+                break;
+            }
+            back += *v < last ? 1u : 0u;
+            last = *v;
+            ++readings;
+            const uint32_t low = *v & 0xFFFFu;
+            if (low >= 0x4000u && low < 0x8000u) {
+                break;   // past the wrap, a quarter lap on
+            }
+        }
+        laps_out = Counter::laps();
+    }
+    // The vector runs here, at the unmask, and counts the lap.
+    const std::optional<uint32_t> after = Counter::count32();
+    const uint32_t laps_after = Counter::laps();
+    Nvic::disable(L2::irq());
+    L2::release();
+    print(serial, "  ", readings, " readings under the mask, ", hex(first), " -> ", hex(last), ", ",
+          back, " steps back; laps ", laps_in, " -> ", laps_out, " masked, ", laps_after,
+          " after the unmask; the count then ", hex(after.value_or(0u)), crlf);
+    // Exact, not a tolerance: a count never runs backwards, the window
+    // holds exactly one wrap, and the vector run after it adds the lap the
+    // reads had already counted - so the count after the unmask lies ahead
+    // of the last masked one by less than half a lap, not by one and a half.
+    bench.verdict("under a mask, across the wrap, count32() never steps back and carries the lap "
+                  "whose interrupt has not run",
+                  read_ok && readings >= 2u && back == 0u && (last >> 16) == (first >> 16) + 1u &&
+                      laps_out == laps_in);
+    bench.verdict("the lap's interrupt, run at the unmask, is counted once: the count after it is "
+                  "less than half a lap ahead",
+                  read_ok && after.has_value() && laps_after == laps_out + 1u && *after >= last &&
+                      *after - last < 0x8000u);
+}
+
 void banner() {
     print(serial, crlf, "test_stm32h5_lptim - the STM32H5's LPTIM: the block, the handshakes, the rate, captures "
-          "with no pad, a PWM on its pad, the encoder, the errata", crlf);
+          "with no pad, a PWM on its pad, the encoder, the 32-bit count, the errata", crlf);
     bench.menu();
 }
 
@@ -532,6 +609,7 @@ extern "C" void EXTI4_IRQHandler() {
     }
 }
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
+extern "C" void LPTIM2_IRQHandler() { (void)Counter::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
@@ -548,6 +626,7 @@ int main() {
     bench.letter('d', "captures with no pad: LSE, LSI, HSI/1024", td_capture);
     bench.letter('e', "a PWM on PB4 timed on its pad", te_pwm);
     bench.letter('f', "the encoder on pull-walked inputs", tf_encoder);
+    bench.letter('g', "the 32-bit count across a wrap, under a mask", tg_count32);
     bench.letter('i', "the errata as code", ti_errata);
 
     if (serial_ok) {

@@ -770,13 +770,26 @@ struct LptimCounter {
         c.prescaler = prescaler;
         return lptim_bring_up<L>(c, LptimFlag::arrm, 0xFFFFu) && L::start_continuous();
     }
-    /// The high word and CNT, read so a lap between them cannot tear.
+    /// The high word and CNT as one count: laps, ARRM, CNT, ARRM, laps,
+    /// taken again unless both pairs agree, and a wrap whose interrupt has
+    /// not run yet - ARRM standing with CNT in its low half - counted into
+    /// the high word. So the count is right where the ARRM vector cannot run
+    /// between the reads, in another handler or under a mask shorter than
+    /// half a lap, as well as in the program: the ticker's read_pair()
+    /// (stm32h5/lptim_ticker.hpp) reads its pair the same way. nullopt when
+    /// CNT does not read alike twice, or three brackets disagree.
     static std::optional<uint32_t> count32() {
         for (uint8_t attempt = 0; attempt < 3u; ++attempt) {
-            const uint32_t hi = high_;
+            const uint32_t hi0 = high_;
+            const bool wrapped0 = (L::status() & LptimFlag::arrm) != 0u;
             const std::optional<uint16_t> lo = L::count();
+            const bool wrapped1 = (L::status() & LptimFlag::arrm) != 0u;
+            const uint32_t hi1 = high_;
             if (!lo) return std::nullopt;
-            if (high_ == hi) return (hi << 16) | *lo;
+            if (hi0 == hi1 && wrapped0 == wrapped1) {
+                const uint32_t hi = (wrapped0 && *lo < 0x8000u) ? hi0 + 1u : hi0;
+                return (hi << 16) | *lo;
+            }
         }
         return std::nullopt;
     }

@@ -348,7 +348,11 @@ The engine keeps no state of its own but the count of its faults: the
 channel holds the rest. EN, which the hardware clears at the end of a
 block and at an error (16.8.9), says whether a block runs; CxSR's error
 flags say whether the last one failed; CxCR, read for EN, carries the
-level into the next enable. The completion flags are never read, so they
+level into the next enable, with SUSP cleared in that same store: a stop
+that ran out of turns (`reset()` answering false) leaves SUSP set, which
+only a reset clears (16.8.9), and a block that then ends by itself clears
+EN alone, so the next enable from CxCR's word as read would suspend the
+new block at once and leave `busy()` true for good. The completion flags are never read, so they
 are never cleared: no interrupt is enabled on them, and 16.4.2's sequence
 has no clear before an enable. Letter `n` measured what this rests on
 ("Bench findings"). `busy()` is inline in the caller's loop and reads CxCR
@@ -692,7 +696,13 @@ figures are those runs', the same on both boards unless a range is given.
 - **What a copy costs the core** (`l`), in cycles, two reads of the ruler
   being one apart: the start 67 within SRAM1, to SRAM3 and after a block
   nobody asked `busy()` about, 68 for a fill; 33 for a start refused over a
-  running block; 15 for the `busy()` that answers false. A whole copy of
+  running block; 15 for the `busy()` that answers false. The start and the
+  refusal are timed under a mask, over a 1024-byte block: the refusal's
+  window, from the first start's enable to the second start's read of
+  CxCR, is under 120 cycles, and no copy moves more than the 4 bytes a
+  cycle of one 32-bit port, so the block runs 256 cycles at least and no
+  interrupt can end it inside the window (ten runs of `l` on each board,
+  33 every time). A whole copy of
   words on channel 4, from the call to that answer, beside the CPU's
   memcpy:
 
