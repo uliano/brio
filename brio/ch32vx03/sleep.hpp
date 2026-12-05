@@ -440,7 +440,7 @@ struct Ch32vx03SleepSite {
     }
 
 private:
-    static inline SleepDepth armed_ = SleepDepth::none;
+    static inline volatile SleepDepth armed_ = SleepDepth::none;   // the vector disarms, the program reads it back
 };
 
 static_assert(SleepSite<Ch32vx03SleepSite<Clock<ClockSource::internal, 8'000'000>>>);
@@ -748,11 +748,11 @@ struct Ch32vx03TimedSleepSite {
 
 private:
     static inline bool ready_ = false;
-    static inline bool alarm_armed_ = false;
+    static inline volatile bool alarm_armed_ = false;   // the alarm's vector clears it, the program tests it
     static inline bool resync_armed_ = false;
     static inline uint32_t count_at_arm_ = 0;
     static inline uint32_t tick_at_arm_ = 0;
-    static inline uint32_t last_advance_ = 0;
+    static inline volatile uint32_t last_advance_ = 0;   // written by resync() in the vector, read back
     static inline uint32_t last_counts_ = 0;
 };
 

@@ -862,6 +862,8 @@ void td_overflow() {
         }
     }
     const uint32_t overruns_before = Usb::overruns();
+    const uint32_t repairs_before = Usb::rx_repairs();
+    const uint32_t dropped_before = Usb::rx_dropped();
     const uint32_t rx_before = Port::rx_bytes();
 
     // THEN ASLEEP, WITH THE BARE INSTRUCTION. The platform's idle()
@@ -930,6 +932,14 @@ void td_overflow() {
     }
     print(serial, "  awake again: ", after, " bytes in 200 ms, overflows ", settled, " -> ",
           Usb::overruns(), ", state=", state_name(Device::state()), crlf);
+    // WHICH REPAIR THE RUN REACHED, printed and not judged: how often the
+    // sleeping window leaves a wiped size behind is the die's and the
+    // host's timing, a rate the runs report. A repair is a receiver whose
+    // size field the driver found wiped and wrote back; a drop is a
+    // reception that completed over a wiped field and was not handed on.
+    print(serial, "  the driver's repairs in the window: ", Usb::rx_repairs() - repairs_before,
+          " size fields written back, ", Usb::rx_dropped() - dropped_before,
+          " receptions dropped over a wiped size", crlf);
     bench.verdict("the driver counts the overflow and carries on: with the core awake the port "
                   "takes bytes again, still configured, and the counter stops climbing",
                   after > 0u && Usb::overruns() == settled && Device::configured());

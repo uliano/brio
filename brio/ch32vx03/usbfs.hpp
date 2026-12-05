@@ -253,7 +253,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
+#include <atomic>
 #include <span>
 
 #include "ch32vx03/bus_activity.hpp"
@@ -765,10 +767,15 @@ struct Usbfs {
         if (number != 0u && (!claimed(number, true) || data.size() > max_in_[number])) {
             return false;
         }
-        volatile uint8_t* dst = &pool_[tx_offset(number)];
-        for (size_t i = 0; i < data.size(); ++i) {
-            dst[i] = data[i];
-        }
+        // THE PACKET IS COPIED AS MEMORY, NOT BYTE BY BYTE THROUGH THE
+        // POOL'S VOLATILE. The pool is volatile for the block's writes into
+        // it, which a read must not keep in a register; here the block
+        // reads nothing until the length and the arming stores below, and
+        // what the volatile byte stores gave - the copy emitted before
+        // those stores - one compiler barrier gives as well, the copy
+        // moving words where the two ends allow it.
+        memcpy(const_cast<uint8_t*>(&pool_[tx_offset(number)]), data.data(), data.size());
+        std::atomic_signal_fence(std::memory_order_seq_cst);
         regs().UEP[number].T_LEN = static_cast<uint16_t>(data.size());
         arm(number, regs().UEP[number].TX_CTRL, halted_tx_);
         return true;
@@ -1205,9 +1212,10 @@ private:
     }
 
     /// Saturating: a counter that wraps would report a healthy bus.
-    static void bump(uint16_t& counter) {
-        if (counter != 0xFFFFu) {
-            ++counter;
+    static void bump(volatile uint16_t& counter) {
+        const uint16_t now = counter;
+        if (now != 0xFFFFu) {
+            counter = static_cast<uint16_t>(now + 1u);
         }
     }
 
@@ -1217,20 +1225,23 @@ private:
     static_assert(usbfs_uep_res_nak == 2u);
     static inline uint8_t halted_tx_[8]{2, 2, 2, 2, 2, 2, 2, 2};
     static inline uint8_t halted_rx_[8]{2, 2, 2, 2, 2, 2, 2, 2};
-    static inline uint16_t next_ = usbfs_ep0_bytes;
+    // next_, claimed_, received_, the setup's two readbacks and the three
+    // counters are written by the vector and read back by the program:
+    // volatile, each read a load.
+    static inline volatile uint16_t next_ = usbfs_ep0_bytes;
     static inline uint16_t slot_[endpoint_count]{};
-    static inline uint8_t claimed_[endpoint_count]{};
+    static inline volatile uint8_t claimed_[endpoint_count]{};
     static inline uint8_t max_in_[endpoint_count]{};
     static inline uint8_t max_out_[endpoint_count]{};
     static inline uint8_t out_len_[endpoint_count]{};
-    static inline uint32_t received_[endpoint_count]{};
+    static inline volatile uint32_t received_[endpoint_count]{};
     static inline UsbSetup setup_{};
-    static inline uint16_t setup_length_ = 0;
-    static inline uint8_t setup_status_ = 0;
+    static inline volatile uint16_t setup_length_ = 0;
+    static inline volatile uint8_t setup_status_ = 0;
     static inline bool attached_ = false;
-    static inline uint16_t errors_ = 0;
-    static inline uint16_t overruns_ = 0;
-    static inline uint16_t toggle_errors_ = 0;
+    static inline volatile uint16_t errors_ = 0;
+    static inline volatile uint16_t overruns_ = 0;
+    static inline volatile uint16_t toggle_errors_ = 0;
     static inline volatile uint32_t frames_ = 0;
     static inline volatile uint32_t wakeups_ = 0;
 };

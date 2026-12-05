@@ -158,6 +158,7 @@
 #include <string.h>
 
 #include <array>
+#include <atomic>
 #include <span>
 
 #include "kernel/platform.hpp"
@@ -305,6 +306,8 @@ public:
             coding_.stop_bits = data[4];
             coding_.parity = data[5];
             coding_.data_bits = data[6];
+            // The fields before the count line_coding() reads around them.
+            std::atomic_signal_fence(std::memory_order_seq_cst);
             coding_changes_ = coding_changes_ + 1u;
         }
     }
@@ -491,9 +494,11 @@ public:
     /// way a UART's isr() returns the edge. Call it in the controller's
     /// vector, after Device::isr().
     static bool take_rx_edge() {
-        const bool edge = rx_edge_;
+        if (!rx_edge_) {
+            return false;
+        }
         rx_edge_ = false;
-        return edge;
+        return true;
     }
 
     /// The bytes write_bulk() would take now (util/stream.hpp's
@@ -520,9 +525,11 @@ public:
     /// configuration by the host with the ring empty. ISR glue, like
     /// take_rx_edge(): the controller's vector, after Device::isr().
     static bool tx_drained() {
-        const bool drained = tx_drained_;
+        if (!tx_drained_) {
+            return false;
+        }
         tx_drained_ = false;
-        return drained;
+        return true;
     }
 
     /// How many OUT packets the controller takes at once (its double
@@ -549,7 +556,25 @@ public:
     static bool configured() { return configured_; }
     static bool dtr() { return dtr_; }
     static bool rts() { return rts_; }
-    static UsbLineCoding line_coding() { return coding_; }
+    /// The line coding the host last set, 115200 8N1 until it sets one.
+    /// Seven bytes the controller's vector writes (SET_LINE_CODING), so
+    /// the copy is taken between two reads of the change count and taken
+    /// again when a change landed between them: never half the old coding
+    /// and half the new, and read afresh at every call. Nothing masked;
+    /// it repeats only while changes keep landing under it. From the
+    /// program or the vector of the core that takes the controller's
+    /// vector.
+    static UsbLineCoding line_coding() {
+        for (;;) {
+            const uint32_t before = coding_changes_;
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            const UsbLineCoding coding = coding_;
+            std::atomic_signal_fence(std::memory_order_seq_cst);
+            if (coding_changes_ == before) {
+                return coding;
+            }
+        }
+    }
     static uint32_t coding_changes() { return coding_changes_; }
     static uint32_t line_state_changes() { return line_state_changes_; }
     static uint32_t breaks() { return breaks_; }
@@ -704,15 +729,21 @@ private:
     static inline Ring<uint8_t, tx_size, P> m_tx{};
     static inline uint8_t packet_[usb_full_speed_packet]{};
     static inline uint8_t coding_bytes_[7]{};
+    // Written by the vector (control_data()), read by line_coding() between
+    // two reads of coding_changes_ and behind compiler barriers, which is
+    // what keeps it from being read once and kept.
     static inline UsbLineCoding coding_{};
     static inline volatile bool configured_ = false;
     static inline volatile bool in_armed_ = false;
     static inline volatile bool claimed_ = false;   // the program's side alone writes it (kick())
     static inline volatile bool out_armed_ = false;
     static inline volatile uint8_t outs_armed_ = 0;
-    static inline bool last_full_ = false;
-    static inline bool rx_edge_ = false;
-    static inline bool tx_drained_ = false;
+    // last_full_ is written by reset() from the program too (start()); the
+    // two edges are taken in the vector, and volatile like the UARTs' so
+    // that a take from the program is a load and not a kept value.
+    static inline volatile bool last_full_ = false;
+    static inline volatile bool rx_edge_ = false;
+    static inline volatile bool tx_drained_ = false;
     static inline volatile bool dtr_ = false;
     static inline volatile bool rts_ = false;
     static inline volatile uint32_t coding_changes_ = 0;

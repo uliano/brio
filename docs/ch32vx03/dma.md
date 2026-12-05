@@ -501,7 +501,11 @@ channel's EN takes one count of an active bus master
 back, on either controller - the controller's ledger, one byte a
 channel, saying which channel holds one, because the one thing that
 drops EN behind software's back (a transfer error) would otherwise leave
-a count nobody gives back. The kernel's idle path does not sleep while
+a count nobody gives back. The count is taken before the store that sets
+EN: a one-element block whose request already stands completes within a
+few cycles of that store, its handler giving the count back, and a count
+taken after the store would then stand with the channel off and keep the
+core awake until the channel's next block. The kernel's idle path does not sleep while
 the count stands and a sleep site refuses to arm over it. An engine
 stops its channel at the block's end for the same reason: EN stays set
 after a completed block, and a channel left enabled holds its count. `any_enabled()` is

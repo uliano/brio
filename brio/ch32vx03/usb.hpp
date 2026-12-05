@@ -116,10 +116,13 @@
  * buffer's size, and raises no completion - so an endpoint left alone
  * after one overflow reads as a buffer of zero blocks and loses every
  * packet after it, for ever. take_events() therefore writes that
- * encoding back, whenever the flag stands, for every receiver armed or
- * held at NAK with no reception standing (restore_rx_buffers): the
- * counter still climbs for as long as the cause lasts, and the port
- * carries bytes again the moment it stops.
+ * encoding back, whenever the flag stands, on every claimed receiver
+ * whose size field reads zero and which has no reception standing
+ * (restore_rx_buffers), and service() drops a reception that completes
+ * over a zero size field - its bytes are not the packet's - and arms the
+ * receiver again. The overflow counter still climbs for as long as the
+ * cause lasts, both repairs are counted (rx_repairs(), rx_dropped()), and
+ * the port carries bytes again the moment the cause stops.
  *
  * What is not covered yet, each with its reason:
  *  - the double buffer (EP_KIND on a bulk endpoint) and the
@@ -256,7 +259,10 @@ inline constexpr uint32_t usbd_min_hclk_hz = 24'000'000UL;
 
 /// COUNTn_RX carries the buffer's SIZE as blocks, not as bytes: up to
 /// 62 bytes in blocks of two, 64 and above in blocks of thirty-two
-/// (21.3.10). The received count comes back in the low ten bits.
+/// (21.3.10). The received count comes back in the low ten bits, under
+/// the size field (BL_SIZE and NUM_BLOCK, the top six).
+inline constexpr uint16_t usbd_count_rx_size = 0xFC00U;
+inline constexpr uint16_t usbd_count_rx_count = 0x03FFU;
 constexpr uint16_t usbd_count_rx_for(uint16_t bytes) {
     return bytes <= 62u ? static_cast<uint16_t>((bytes + 1u) / 2u << 10)
                         : static_cast<uint16_t>(0x8000U | (((bytes / 32u) - 1u) << 10));
@@ -460,8 +466,9 @@ struct Usbd {
         } else {
             rx_addr_[n] = buffer;
             rx_size_[n] = size;
+            rx_code_[n] = usbd_count_rx_for(size);
             pma(entry(n) + 4u) = buffer;
-            pma(entry(n) + 6u) = usbd_count_rx_for(size);
+            pma(entry(n) + 6u) = rx_code_[n];
             set_stat_rx(n, ep_stat_nak);
         }
         return true;
@@ -480,6 +487,7 @@ struct Usbd {
             tx_addr_[n] = 0;
             rx_addr_[n] = 0;
             rx_size_[n] = 0;
+            rx_code_[n] = 0;
             out_len_[n] = 0;
             halted_tx_[n] = static_cast<uint8_t>(ep_stat_nak);
             halted_rx_[n] = static_cast<uint8_t>(ep_stat_nak);
@@ -591,9 +599,9 @@ struct Usbd {
     }
 
     /// Arm the reception of one packet. The buffer and its size were
-    /// fixed by configure_endpoint; what this rewrites is the size
-    /// encoding, because the hardware overwrites that halfword with the
-    /// COUNT of what arrived. On a halted data endpoint the reception is
+    /// fixed by configure_endpoint, the size's encoding with them; what
+    /// this rewrites is that encoding, because the hardware overwrites the
+    /// halfword with the COUNT of what arrived. On a halted data endpoint the reception is
     /// recorded and the halt left standing, the release arming it. On
     /// endpoint zero, which service() arms again at every reception, a
     /// packet that has come since, or the reception already standing, is
@@ -612,12 +620,8 @@ struct Usbd {
                 return true;
             }
         }
-        pma(entry(number) + 6u) = usbd_count_rx_for(rx_size_[number]);
-        if (number != 0u && halted(number, ep_stat_rx, 12)) {
-            halted_rx_[number] = static_cast<uint8_t>(ep_stat_valid);
-            return true;
-        }
-        set_stat_rx(number, ep_stat_valid);
+        pma(entry(number) + 6u) = rx_code_[number];
+        arm_rx(number);
         return true;
     }
 
@@ -733,10 +737,18 @@ struct Usbd {
     static bool pulled_up() { return (exten()->CTR & exten_usbd_pullup) != 0u; }
     static uint16_t buffer_used() { return next_buffer_; }
     static uint16_t buffer_free() { return static_cast<uint16_t>(pma_bytes - next_buffer_); }
-    /// Both counters saturate and both count from init(): what THIS
-    /// bring-up of the block has seen.
+    /// The counters saturate and count from init(): what THIS bring-up of
+    /// the block has seen. Written by the controller's vector, read from
+    /// any context. overruns() counts the packet-memory overflows, one per
+    /// failed attempt; rx_repairs() the receivers whose wiped size field
+    /// the repair wrote back (restore_rx_buffers); rx_dropped() the
+    /// receptions that completed over a wiped size field and were dropped,
+    /// their bytes not the packet's (service()) - each a packet the host
+    /// was told it delivered, lost.
     static uint16_t errors() { return errors_; }
     static uint16_t overruns() { return overruns_; }
+    static uint16_t rx_repairs() { return rx_repairs_; }
+    static uint16_t rx_dropped() { return rx_dropped_; }
 
 private:
     /// The buffer description entry of endpoint n, as a PMA offset.
@@ -783,6 +795,16 @@ private:
                                                 ep_ctr_rx | ep_ctr_tx);
     }
 
+    /// A reception armed over the size encoding just written: VALID, or
+    /// on a halted data endpoint recorded for the release.
+    static void arm_rx(uint8_t n) {
+        if (n != 0u && halted(n, ep_stat_rx, 12)) {
+            halted_rx_[n] = static_cast<uint8_t>(ep_stat_valid);
+            return;
+        }
+        set_stat_rx(n, ep_stat_valid);
+    }
+
     /// Clear one of the two completion flags: a zero in the one that
     /// goes, a one in the other, zeros in every toggle.
     static void clear_ctr_rx(uint8_t n) {
@@ -811,34 +833,46 @@ private:
      * BLOCKS, and every packet after it overflows too: measured, an
      * endpoint left alone after one overflow takes 64 bytes in 200 ms
      * where a healthy one takes ninety thousand, and the counter climbs
-     * for as long as the host keeps sending.
-     *
-     * So the size encoding is written back for every receiver that is
-     * armed or held at NAK, the one with a reception STANDING left alone:
-     * its length is that same halfword and is the stack's to read. NAK
-     * too, because a receiver was measured at NAK over a zero size, the
-     * class holding it there with its ring full. How the size got there
-     * is inferred, not established: a packet that came before this
+     * for as long as the host keeps sending. A receiver held at NAK was
+     * measured over a zero size too, the class holding it there with its
+     * ring full, and every OUT the host retries at that NAK raises the
+     * overflow again (150 more flags between each of fifteen prints, the
+     * endpoint NAK throughout, until the class armed it). How the size got
+     * there is inferred, not established: a packet that came before this
      * repair and completed over the zero blocks, or one that completed
      * whole and lost its size to an overflow while CTR_RX stood (RM
      * 21.2.2 has a packet longer than its buffer answered STALL, not
-     * completed). Either way, on this block every OUT the host retries
-     * at that NAK raises the overflow again (measured: 150 more flags
-     * between each of fifteen prints, the endpoint NAK throughout, until
-     * the class armed it). An endpoint stalled or disabled is left as it
-     * is.
+     * completed).
+     *
+     * So the size encoding is written back on every claimed receiver
+     * whose size field reads zero, whatever its status: endpoint zero
+     * takes a SETUP in every state (RM 21.2.2 (4)) and the stack holds it
+     * at STALL after each request it refuses, and a data endpoint halted
+     * over a zero size would overflow at its release. THE FIELD IS READ
+     * FIRST and written only when it reads zero. A receiver whose size
+     * stands is never written, so a packet that completes between the
+     * look and the store - its count landing in this same halfword - is
+     * never written over; the store of a bare size there would hand the
+     * class an empty packet the host was told it delivered. A receiver
+     * with a reception standing is left alone as well: its halfword is
+     * service()'s to read, and service() drops one that completed over a
+     * zero size. What remains is a store into a field already wiped: a
+     * reception completing over that wiped buffer in the instant between
+     * the look and the store reaches the class as an empty packet, never
+     * as bytes the block did not write.
      */
     static void restore_rx_buffers() {
         for (uint8_t n = 0; n < 8u; ++n) {
-            if (rx_size_[n] == 0u) {
+            const uint16_t code = rx_code_[n];
+            if (code == 0u || (regs().EPR[n].R & ep_ctr_rx) != 0u) {
                 continue;
             }
-            const uint16_t epr = regs().EPR[n].R;
-            const uint16_t stat = static_cast<uint16_t>((epr & ep_stat_rx) >> 12);
-            if ((stat != ep_stat_valid && stat != ep_stat_nak) || (epr & ep_ctr_rx) != 0u) {
+            volatile uint16_t& count_rx = pma(entry(n) + 6u);
+            if ((count_rx & usbd_count_rx_size) != 0u) {
                 continue;
             }
-            pma(entry(n) + 6u) = usbd_count_rx_for(rx_size_[n]);
+            count_rx = code;
+            bump(rx_repairs_);
         }
     }
 
@@ -850,30 +884,36 @@ private:
                          : static_cast<uint16_t>(cntr & ~usbd_fsusp);
     }
 
+    // THE COPIES WALK A POINTER. Each halfword of the packet memory sits
+    // in a 32-bit slot of the bus (usbd_pma()), so the walk steps two
+    // halfwords of address per halfword of packet; the offset is turned
+    // into an address once, not rebuilt and zero-extended at every
+    // halfword.
     static void pma_write(uint16_t offset, std::span<const uint8_t> data) {
-        uint16_t o = offset;
-        size_t i = 0;
-        for (; i + 1u < data.size(); i += 2u, o = static_cast<uint16_t>(o + 2u)) {
-            pma(o) = static_cast<uint16_t>(data[i] | (static_cast<uint16_t>(data[i + 1u]) << 8));
+        volatile uint16_t* p = &pma(offset);
+        const uint8_t* in = data.data();
+        const uint8_t* const pairs_end = in + (data.size() & ~static_cast<size_t>(1u));
+        for (; in != pairs_end; in += 2, p += 2) {
+            *p = static_cast<uint16_t>(in[0] | (static_cast<uint16_t>(in[1]) << 8));
         }
-        if (i < data.size()) {
+        if ((data.size() & 1u) != 0u) {
             // The odd tail: the high byte of the halfword is not sent,
             // because COUNTn_TX and not the buffer says how long the
             // packet is.
-            pma(o) = data[i];
+            *p = in[0];
         }
     }
 
     static void pma_read(uint16_t offset, uint8_t* out, uint16_t count) {
-        uint16_t o = offset;
-        uint16_t i = 0;
-        for (; i + 1u < count; i = static_cast<uint16_t>(i + 2u), o = static_cast<uint16_t>(o + 2u)) {
-            const uint16_t w = pma(o);
-            out[i] = static_cast<uint8_t>(w);
-            out[i + 1u] = static_cast<uint8_t>(w >> 8);
+        const volatile uint16_t* p = &pma(offset);
+        uint8_t* const pairs_end = out + (count & ~1u);
+        for (; out != pairs_end; out += 2, p += 2) {
+            const uint16_t w = *p;
+            out[0] = static_cast<uint8_t>(w);
+            out[1] = static_cast<uint8_t>(w >> 8);
         }
-        if (i < count) {
-            out[i] = static_cast<uint8_t>(pma(o));
+        if ((count & 1u) != 0u) {
+            out[0] = static_cast<uint8_t>(*p);
         }
     }
 
@@ -886,6 +926,7 @@ private:
         tx_addr_[0] = buffer_floor;
         rx_addr_[0] = static_cast<uint16_t>(buffer_floor + max_packet);
         rx_size_[0] = max_packet;
+        rx_code_[0] = control_rx_code;
         next_buffer_ = static_cast<uint16_t>(buffer_floor + 2u * max_packet);
 
         // A RECEPTION ALREADY IN THE BUFFER IS NOT DISTURBED. The
@@ -903,7 +944,7 @@ private:
         pma(entry(0) + 2u) = 0;
         pma(entry(0) + 4u) = rx_addr_[0];
         if (!reception_pending) {
-            pma(entry(0) + 6u) = usbd_count_rx_for(max_packet);
+            pma(entry(0) + 6u) = control_rx_code;
         }
 
         write_epr(0, ep_type_control);
@@ -930,6 +971,7 @@ private:
             tx_addr_[n] = 0;
             rx_addr_[n] = 0;
             rx_size_[n] = 0;
+            rx_code_[n] = 0;
             out_len_[n] = 0;
         }
         regs().BTABLE = btable_offset;
@@ -946,13 +988,32 @@ private:
         const uint16_t epr = regs().EPR[n].R;
 
         if ((epr & ep_ctr_rx) != 0u) {
-            const uint16_t count = static_cast<uint16_t>(pma(entry(n) + 6u) & 0x03FFu);
-            const uint16_t len = count > max_packet ? max_packet : count;
-            pma_read(rx_addr_[n], out_buf_[n], len);
-            out_len_[n] = static_cast<uint8_t>(len);
+            // A RECEPTION OVER A WIPED SIZE IS DROPPED. A completed
+            // reception keeps the size field standing (restore_rx_buffers);
+            // one that reads zero there completed over the zero blocks an
+            // overflow left, so the buffer holds what the block did NOT
+            // write - the previous packet's bytes, handed on they would be
+            // a packet duplicated and one lost, with nothing to tell. It
+            // is counted and not handed on, the receiver armed again as
+            // the layer above left it armed (endpoint zero below, as at
+            // every reception). One mask on the halfword already read.
+            const uint16_t count_rx = pma(entry(n) + 6u);
+            const bool wiped = (count_rx & usbd_count_rx_size) == 0u;
             const bool is_setup = (epr & ep_setup) != 0u;
+            if (!wiped) {
+                const uint16_t count = static_cast<uint16_t>(count_rx & usbd_count_rx_count);
+                const uint16_t len = count > max_packet ? max_packet : count;
+                pma_read(rx_addr_[n], out_buf_[n], len);
+                out_len_[n] = static_cast<uint8_t>(len);
+            }
             clear_ctr_rx(n);
-            if (is_setup && n == 0u) {
+            if (wiped) {
+                bump(rx_dropped_);
+                if (n != 0u) {
+                    pma(entry(n) + 6u) = rx_code_[n];
+                    arm_rx(n);
+                }
+            } else if (is_setup && n == 0u) {
                 setup_ = parse_setup(out_buf_[0], out_len_[0]);
                 ev.setup = true;
             } else {
@@ -980,7 +1041,7 @@ private:
                 // bench: an endpoint left as the hardware leaves it
                 // acknowledges the next packet and stores NONE of it,
                 // the count arriving in an otherwise untouched memory).
-                pma(entry(0) + 6u) = usbd_count_rx_for(rx_size_[0]);
+                pma(entry(0) + 6u) = control_rx_code;
                 set_stat_rx(0, ep_stat_valid);
             }
         }
@@ -1001,14 +1062,21 @@ private:
                 static_cast<uint16_t>(b[6] | (static_cast<uint16_t>(b[7]) << 8))};
     }
 
-    /// Saturating: a counter that wraps would report a healthy bus.
-    static void bump(uint16_t& counter) {
-        if (counter != 0xFFFFu) {
-            ++counter;
+    /// Saturating: a counter that wraps would report a healthy bus. The
+    /// vector is the one writer.
+    static void bump(volatile uint16_t& counter) {
+        const uint16_t now = counter;
+        if (now != 0xFFFFu) {
+            counter = static_cast<uint16_t>(now + 1u);
         }
     }
 
-    static inline uint16_t next_buffer_ = buffer_floor;
+    /// Endpoint zero's receive buffer is always the full-speed maximum.
+    static constexpr uint16_t control_rx_code = usbd_count_rx_for(max_packet);
+
+    // Moved by the vector (a configuration, a bus reset), read back by
+    // buffer_used() and buffer_free().
+    static inline volatile uint16_t next_buffer_ = buffer_floor;
     /// The status each data endpoint's halt replaced (stall() above),
     /// NAK - code 2 - when it holds none.
     static_assert(ep_stat_nak == 2u);
@@ -1017,11 +1085,17 @@ private:
     static inline uint16_t tx_addr_[8]{};
     static inline uint16_t rx_addr_[8]{};
     static inline uint16_t rx_size_[8]{};
+    /// rx_size_ as COUNTn_RX encodes it, fixed when the receiver is
+    /// claimed: what every arming and the repair write. Zero: not claimed.
+    static inline uint16_t rx_code_[8]{};
     static inline uint8_t out_len_[8]{};
     static inline uint8_t out_buf_[8][max_packet]{};
     static inline UsbSetup setup_{};
-    static inline uint16_t errors_ = 0;
-    static inline uint16_t overruns_ = 0;
+    // Written by the vector, read by the program (errors() and the rest).
+    static inline volatile uint16_t errors_ = 0;
+    static inline volatile uint16_t overruns_ = 0;
+    static inline volatile uint16_t rx_repairs_ = 0;
+    static inline volatile uint16_t rx_dropped_ = 0;
 };
 
 /// The claim this driver makes - util/usb's controller contract, checked

@@ -794,7 +794,9 @@ private:
     // Read by the program, written by the ISR body: volatile, so a loop
     // waiting for the configured state sees it arrive.
     static inline volatile UsbDeviceState state_ = UsbDeviceState::detached;
-    static inline Stage stage_ = Stage::idle;
+    // stage_ and pending_address_ are the vector's, but start() writes
+    // them from the program: volatile, so those stores are made.
+    static inline volatile Stage stage_ = Stage::idle;
     static inline bool released_ = false;   // isr() and what it calls alone: this pass released the endpoints
     static inline UsbSetup setup_{};
     static inline std::span<const uint8_t> tx_{};
@@ -805,7 +807,7 @@ private:
     static inline size_t rx_got_ = 0;
     static inline uint8_t scratch_[2]{};
     static inline volatile uint8_t address_ = 0;
-    static inline uint8_t pending_address_ = 0xFF;
+    static inline volatile uint8_t pending_address_ = 0xFF;
     static inline volatile uint8_t last_request_ = 0;
     static inline volatile uint32_t resets_ = 0;
     static inline volatile uint32_t setups_ = 0;

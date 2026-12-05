@@ -529,27 +529,44 @@ known".
 
 | per 64-byte packet | instructions | cycles |
 |---|---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 945 | 1054 to 1090 |
-| of those, `submit_in()`'s copy and hand-over | 506 | not measured apart |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 456 | 549 to 551 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 587 | 758 to 790 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 543 | 716 to 741 |
+| the vector's body, a bulk IN completion that sends the next packet | 578 | 546 to 628 |
+| of those, `submit_in()`'s copy and hand-over | 136 | not measured apart |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 458 | 558 to 660 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 217 | 273 to 384 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 173 | 223 to 262 |
 | with interrupts masked, in a write that finds a packet in flight | 5 | not measured |
 | with interrupts masked, in a `consume()` that arms the reception, after a full ring | 72 | not measured |
 
 The whole `write_bulk()` call from idle, its own copy into the ring
-included, takes 1021 to 1127 cycles, the least of a run.
+included, takes 534 to 722 cycles, the least of a run.
 
 One interrupt a packet each way, counted by letter v (as many interrupts
-as packets out, 42 113 to 44 533 a run, one more in one run of ten; as
-many in as came). The cycles are 1.1 to 1.4 times the instructions here.
-A received packet is copied once, out of the pool the block's DMA wrote
-into the class's ring; a sent one once, into the pool, a byte at a time.
-The masked section of a launched packet is that byte copy and the
-endpoint's answer, in the main. At the best rates measured, 15 packets a
-millisecond each way, the IN vector's metered body takes some 17 per cent
-of the core and the OUT one's some 9, what lies outside the meter adding
-to both.
+as packets out, 45 016 to 45 091 a run, one more in two runs of ten; as
+many in as came). The cycles are 0.9 to 1.8 times the instructions here
+(the count is made with the ring on a word boundary and takes in the
+body's own register saves, which the meter leaves out). A received packet
+is copied once, out of the pool the block's DMA wrote into the class's
+ring; a sent one once, into the pool, as memory - in words where the
+ring's position allows it - and not byte by byte through the pool's
+`volatile`, one compiler barrier before the stores that arm the endpoint.
+The masked section of a launched packet is that copy and the endpoint's
+answer, in the main. At the best rates measured, 15 packets a millisecond
+each way, the IN vector's metered body takes some 10 per cent of the core
+and the OUT one's some 10, what lies outside the meter adding to both.
+
+THE RING'S POSITION SETS THE COPIES' COST, and it is why every cycle
+figure above is a range with two clusters. Both copies, into the pool and
+out of it, run through `memcpy`, which moves words when the two ends sit
+alike in their words; the pool's buffers are on word boundaries, so what
+decides is where the class's ring stands. Measured with an instrumented
+build whose letter v printed the class's byte counts modulo 64 at its two
+windows, v alternated with the echo letter y, whose writes of 1 to 300
+bytes leave the positions anywhere: in eight runs each way, a position on
+a word boundary cost 550 to 566 cycles an OUT packet and 561 to 566 an IN
+one, any other 668 to 674 and 640 to 647. A position 28 or 56 bytes past
+a multiple of 64 costs as little as one on it, so the packet's crossing of
+the ring's end is not what decides. A program that writes and reads in runs
+of whole words keeps to the lower figures.
 
 Of the 439 instructions of an IN interrupt outside `submit_in()`, 98 are
 the class's `in_done()` and the ring's, and the rest the driver's
@@ -719,16 +736,18 @@ set, and none in the ten milliseconds after it was cleared.
 
 **As a byte transport** (the CH32V303CBT6, ten runs of each letter): some
 3.7 MB echoed byte-exact in nine seconds of chunks of 1 to 300 bytes (407
-to 414 KB/s round trip) with no ring overrun; 898 to 960 KB/s out of the
+to 414 KB/s round trip) with no ring overrun; 898 to 961 KB/s out of the
 device from the port's open, of the bus's 1216 (what sets a device-to-host
 rate is open on every family: [../design/usb.md](../design/usb.md), "Not
 covered yet"), every byte of its counting stream in order at the host, and
-895 to 959 KB/s into it with no jump and no FIFO overflow (twenty runs of
-that letter, in two sessions of ten: 895 to 898 and 942 to 959); the line
+895 to 959 KB/s into it with no jump and no FIFO overflow (thirty runs of
+that letter, in three sessions of ten: 895 to 898, 942 to 959 and 949 to
+959); the line
 coding read back as 19200 7E2 with DTR and RTS raised; seven bytes filed
 under endpoint zero for the one SET_LINE_CODING an open made, and the
 bytes filed under the bulk OUT equal to what the class took. The OUT
-vector's cost was the same in both sessions, and on the RP2040, against
+vector's cost, at a given alignment of the ring's position, was the same
+in every session, and on the RP2040, against
 the same PC, the device refused no packet in the window with its NAK latch
 read ([../rp2040/usb.md](../rp2040/usb.md), "Bench findings"), so the
 host-to-device rate here is very likely the PC's pace too - an inference:
@@ -818,6 +837,6 @@ Implemented but not bench-verified, each with what would measure it:
   is a class that claims an IN half before its OUT half with another
   claim between, carrying data.
 - **What moves the host-to-device rate between sessions**, 895 to 898
-  KB/s in one and 942 to 959 in another, inferred to be the PC's pace
+  KB/s in one and 942 to 959 and 949 to 959 in two others, inferred to be the PC's pace
   ("Bench findings"): this endpoint's NAKs counted over letter v's
   window, or a bus analyser, would establish it.

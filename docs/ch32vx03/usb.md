@@ -369,10 +369,19 @@ left alone after one overflow took 64 bytes in 200 ms where a healthy
 one takes ninety thousand, and the overflow counter climbed for as long
 as the host kept sending.
 
-So the packet-memory overflow is not a flag this driver only counts:
-`take_events()` writes the size encoding back for every receiver armed
-or held at NAK with no reception standing, and the port is a port again
-the moment the cause stops. Whether the packet itself is lost is the
+So the packet-memory overflow is not a flag this driver only counts.
+`take_events()` writes the size encoding back on every claimed receiver
+whose size field reads zero and that has no reception standing, whatever
+its status: endpoint zero takes a SETUP in every state (RM 21.2.2 (4)),
+STALL included, which the stack leaves it in after every request it
+refuses, and a data endpoint halted over a zero size would overflow at
+its release. The field is read before it is written, so a receiver whose
+size stands is never written, and a packet completing between the look
+and the store keeps the count it wrote there. `service()` drops a
+reception that completed over a zero size field - the buffer then holds
+what the block did not write, the previous packet's bytes - and arms the
+receiver again. Both repairs are counted, `rx_repairs()` and
+`rx_dropped()`, and the port is a port again the moment the cause stops. Whether the packet itself is lost is the
 host's business: RM 21.3.2 says the host retransmits a packet the block
 did not acknowledge, yet under the vendor's own example a device that
 slept lost bulk bytes the host had written ("Bench findings"); what a
@@ -445,9 +454,12 @@ suspend, and the receive buffers' size written back on an overflow.
 The readbacks are what a program and a suite ask: `frame()` (the
 host's start-of-frame number), `address()`, `pulled_up()`,
 `buffer_used()` / `buffer_free()` (the shared memory spent and left),
-`errors()` (the block's error flag, counted) and `overruns()` (the
-packet-memory overflow, counted). Both counters saturate - a counter
-that wrapped would report a healthy bus - and both count from `init()`,
+`errors()` (the block's error flag, counted), `overruns()` (the
+packet-memory overflow, counted), `rx_repairs()` (the receivers whose
+wiped size the repair wrote back) and `rx_dropped()` (the receptions
+dropped because they completed over a wiped size, each a packet the host
+was told it delivered, lost). The counters saturate - a counter
+that wrapped would report a healthy bus - and all count from `init()`,
 so what they carry is what this bring-up of the block has seen and not
 what the last one did.
 
@@ -476,27 +488,35 @@ known".
 
 | per 64-byte packet | instructions | cycles |
 |---|---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 980 | 1173 to 1201 |
-| of those, `submit_in()`'s copy and hand-over | 517 | not measured apart |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 939 | 1368 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 598 | 803 to 806 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 554 | 743 to 744 |
+| the vector's body, a bulk IN completion that sends the next packet | 824 | 1064 to 1090 |
+| of those, `submit_in()`'s copy and hand-over | 357 | not measured apart |
+| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 780 | 1304 to 1314 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 438 | 676 to 677 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 394 | 616 to 617 |
 | with interrupts masked, in a write that finds a packet in flight | 5 | not measured |
-| with interrupts masked, in a `consume()` that arms the reception, after a full ring | 107 | not measured |
+| with interrupts masked, in a `consume()` that arms the reception, after a full ring | 98 | not measured |
 
 The whole `write_bulk()` call from idle, its own copy into the ring
-included, takes 1096 to 1198 cycles, the least of a run.
+included, takes 970 to 1072 cycles, the least of a run.
 
 One interrupt a packet each way, counted by letter v (as many interrupts
-as packets out, 44 989 to 44 999 a run, one more in one run of ten; as
-many in as came). The cycles are 1.2 to 1.5 times the instructions here.
-A received packet is copied twice, out of the packet memory into the
-driver's buffer and from there into the class's ring; a sent one once, a
-halfword at a time. The masked section of a launched packet is that
-halfword copy and the endpoint's status, in the main. At the best rates
-measured, 15 packets a millisecond each way, the IN vector's metered body
-takes some 19 per cent of the core and the OUT one's some 21, what lies
-outside the meter adding to both.
+as packets out, 41 992 to 42 004 a run, one more in one run of ten; as
+many in as came). The cycles are 1.3 to 1.7 times the instructions here,
+the most on the OUT side, whose 32 loads of the packet memory cross the
+peripheral bus. A received packet is copied twice, out of the packet
+memory into the driver's buffer and from there into the class's ring; a
+sent one once, a halfword at a time. The two copies of the packet memory
+walk a pointer, 8 instructions a received halfword and 9 a sent one, and
+the size's encoding a reception arms is computed once, when the receiver
+is claimed. The masked section of a launched packet is that halfword
+copy and the endpoint's status, in the main. Two clusters show in the
+runs - 1064 or 1089 cycles an IN interrupt, 970 or 1070 a whole call -
+which on the CH32V303, measured, is the class's ring position on a word
+boundary or not ([usbfs.md](usbfs.md), "The cost"); on this part that is
+inferred and not measured. At the best rates measured, 15 packets a
+millisecond each way, the IN vector's metered body takes some 17 per cent
+of the core and the OUT one's some 21, what lies outside the meter adding
+to both.
 
 Of the 463 instructions of an IN interrupt outside `submit_in()`, 98 are
 the class's `in_done()` and the ring's, and the rest the driver's
@@ -631,7 +651,8 @@ the platform's WFE idle on command.
   million bytes echoed in nine seconds, byte-exact at the host end (chunks
   of 1 to 300 bytes, 406 to 411 KB/s round trip), with no ring overrun, no
   bus error and no overflow. Pouring one way from the port's open the
-  device sends 956 to 959 KB/s of the bus's 1216, one packet per IN token
+  device sends 956 to 959 KB/s of the bus's 1216 in one session and 895 to
+896 in another, one packet per IN token
   and no double buffer on this block (what sets a device-to-host rate is
   open on every family: [../design/usb.md](../design/usb.md), "Not
   covered yet"); draining the other it takes 876 to 953 KB/s over
@@ -688,7 +709,7 @@ the platform's WFE idle on command.
   and its counters clean on the other side. A suspended controller
   still holds its bus-master count, deliberately: the count is the
   attachment's and not the traffic's.
-- **THE OVERFLOW, STAGED ON PURPOSE** (letter `d`, 53 runs). Under a host
+- **THE OVERFLOW, STAGED ON PURPOSE** (letter `d`, 73 runs). Under a host
   pouring at full speed, 50 ms with the core awake carry 40 to 44 kB into
   the port; 50 ms of a bare `wfi` - the instruction the platform's idle
   path would not have taken, with the count standing - carry 0 to 192
@@ -696,7 +717,10 @@ the platform's WFE idle on command.
   size halfword reads 0x8440 after it, which is the driver's repair
   standing (0x8400 for a whole 64-byte buffer, and the 64 of the last count
   under it), and with the core awake again the port takes 163 to 175 kB in
-  200 ms with the overflow counter standing still.
+  200 ms with the overflow counter standing still. In the last twenty runs
+  the driver's counters were printed: the repair wrote a wiped size back
+  747 to 765 times a window, once for each overflow counted (747 to 764),
+  and dropped no reception over a wiped size.
 - **A RECEIVER HELD AT NAK OVER A ZERO SIZE.** Under a repair that
   skipped receivers held at NAK, some runs ended the wfi window with the
   bulk OUT at NAK, the class holding it there with its ring at 192 bytes,
@@ -714,9 +738,9 @@ the platform's WFE idle on command.
   buffer; it names no overflow for it. That repair left this in 8 of 65
   runs of the letter (4 of 25 of the plain image, 4 of 40 of two
   instrumented ones); the repair covers receivers at NAK now
-  (`restore_rx_buffers()`), and 0 of the 53 runs above showed it, though
-  nothing counts whether any of them reached the state ("Not covered
-  yet").
+  (`restore_rx_buffers()`), and 0 of the 73 runs above showed it; the
+  repair counter of the last twenty says each of them reached a wiped
+  size some 750 times.
 
 ## Not covered yet
 
@@ -752,22 +776,24 @@ Implemented but not bench-verified, each with what would measure it:
 - **The eight parts other than the CH32V203C8.** The block is a part
   fact only in its presence (`device::has_usbd`), the whole stratum
   compiles for all nine both ways the hardware prologue can be built
-  (`brio check ch32vx03`), and the suite links whole for the 32 KB tier
-  (21572 bytes of the 28672 such a part leaves the linker). What would
-  measure them is a board.
+  (`brio check ch32vx03`), and the suite links for the 32 KB tier in its
+  two groups (25 900 and 26 136 bytes of flash of the 28672 such a part
+  leaves the linker). What would measure them is a board.
 - **WHICH endpoint overflowed.** The status register does not say, so
-  the repair writes the size back for every receiver armed or held at
-  NAK - two on a CDC device, endpoint zero's OUT and the bulk OUT. What
+  the repair looks at every claimed receiver - two on a CDC device,
+  endpoint zero's OUT and the bulk OUT - and writes the wiped ones. What
   would measure that walk where it costs something is a device with
   several classes armed at once.
-- **What a packet completed over a wiped size hands the class**, and
-  whether the receiver held at NAK over a zero size ("Bench findings")
-  got there by such a packet or by an overflow over a completed one: the
-  instrumented build reading COUNTn_RX and CTR_RX at the overflow and at
-  the service, with letter d's pour made a counted stream the host
-  checks, would decide both; a driver counter of repairs made at NAK,
-  printed by letter d, would show whether a run reached the state.
-- **What moves the host-to-device rate between sessions**, 876 to 895
-  KB/s in one and 938 to 953 in another, inferred to be the PC's pace
+- **The drop of a reception completed over a wiped size.** `service()`
+  drops it and counts it in `rx_dropped()`, but twenty runs of letter d,
+  some 15 000 overflows, counted none: whether this block ever completes
+  a reception over a zero size field is not shown, so the drop has not
+  run, and how the receiver held at NAK got its zero size ("Bench
+  findings") is still open. The instrumented build reading COUNTn_RX and
+  CTR_RX at the overflow and at the service, with letter d's pour made a
+  counted stream the host checks, would decide both.
+- **What moves the host-to-device rate between sessions and runs**, 876
+  to 895 KB/s in one session, 938 to 953 in another and 658 to 871 from
+  run to run in a third, inferred to be the PC's pace
   ("Bench findings"): this endpoint's NAKs counted over letter v's
   window, or a bus analyser, would establish it.

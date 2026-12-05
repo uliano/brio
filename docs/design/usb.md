@@ -228,7 +228,10 @@ connector unchanged. Its flow control is USB's own: the OUT endpoint
 is re-armed only while a whole packet fits in the receive ring, and
 the host is answered NAK meanwhile, losing no byte. The line coding and
 the control line state are received and reported, not obeyed: a virtual
-port has no baud rate.
+port has no baud rate. The coding's seven bytes are written by the
+controller's vector, so `line_coding()` copies them between two reads of
+the change count and copies again when a change landed between them:
+never half of one coding and half of the next.
 
 ### What a reset may drop
 
@@ -358,8 +361,8 @@ the guard too, one short section each ([ring.md](ring.md)).
 
 **Measured on six families.** The masked section of a launched packet
 that lies in one run of the ring: 291 to 412 cycles on the STM32H5 at
-250 MHz (1.65 us at most), 388 to 426 on the STM32F411CE at 96 MHz, 803 to
-806 on the CH32V203 and 758 to 790 on the CH32V303, both at 96 MHz, 1032
+250 MHz (1.65 us at most), 388 to 426 on the STM32F411CE at 96 MHz, 676 to
+677 on the CH32V203 and 273 to 384 on the CH32V303, both at 96 MHz, 1032
 to 1219 on the RP2040 at 125 MHz, and 759 to 1272 on the RP2350's
 Cortex-M33 and 849 to 1020 on its Hazard3, at 150 MHz (most runs 1032,
 759 to 763 and 849 to 853) - the three Raspberry Pi figures outside the
@@ -397,8 +400,10 @@ What a count is:
   some instructions in no cycle of their own. The masked section of a
   launched packet gives the size of the gap: 186 instructions and 291 to
   412 cycles on the STM32H5, 1.6 to 2.2 times as many; 191 and 388 to 426
-  on the STM32F411CE, 2.0 to 2.2; 598 and 803 to 806 on the CH32V203, and
-  587 and 758 to 790 on the CH32V303, 1.3 to 1.35; 595 and 1032 on the
+  on the STM32F411CE, 2.0 to 2.2; 438 and 676 to 677 on the CH32V203,
+  1.5, and 217 and 273 to 384 on the CH32V303, 1.3 to 1.8, the class's
+  ring position on a word boundary or not deciding the spread there
+  ([../ch32vx03/usbfs.md](../ch32vx03/usbfs.md), "The cost"); 595 and 1032 on the
   RP2040, 1.7; 488 and 759 to 763 on the RP2350's Cortex-M33, 1.6, and
   637 and 849 to 853 on its Hazard3, 1.3.
 - The RISC-V counts are of a build without the instructions the emulator
@@ -414,7 +419,8 @@ us, some 45 us of it the packet's data on the wire.
 
 Device to host, the rate letter v measures moves, and not with the
 device's code alone: 960 to 993 KB/s on the STM32F411CE, 956 to 959 on
-the CH32V203, 902 to 960 on the CH32V303, 895 to 927 on the RP2040,
+the CH32V203 in one session and 895 to 896 in another, 902 to 961 on the
+CH32V303, 895 to 927 on the RP2040,
 965 to 980 and 1076 to 1081 on the two STM32H562 boards (the faster
 figure went with the hub's port when the boards traded places), and on
 the RP2350 960 to 962 on both halves in one session and, with the same

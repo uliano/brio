@@ -1229,7 +1229,10 @@ private:
 
     static inline uint32_t hz_ = rate_hz_[0];
     static inline uint8_t idx_ = 0;
-    static inline bool switching_ = false;
+    // Set by the program across a switch, read by the wake vector's
+    // restore(): volatile, so the store that opens the switch is never a
+    // dead store the compiler may drop before the one that closes it.
+    static inline volatile bool switching_ = false;
 };
 
 } // namespace brio

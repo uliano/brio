@@ -651,12 +651,14 @@ public:
     /// forbids a sleep of any depth here (ch32vx03/bus_activity.hpp), so
     /// every verb that sets or clears EN keeps the controller's ledger
     /// (`Dma<c>::count`): the TRANSITION is counted, never the store,
-    /// which would count an idempotent enable twice.
+    /// which would count an idempotent enable twice. The count is taken
+    /// before the enable, so a block that completes at once gives back a
+    /// count that is already there (DmaBinding::go()).
     static void enable(bool on) {
         Controller::open();
         if (on) {
-            regs().CFGR |= dma_cfgr_en;
             Controller::count(ch);
+            regs().CFGR |= dma_cfgr_en;
         } else {
             regs().CFGR &= ~dma_cfgr_en;
             Controller::uncount(ch);
@@ -948,14 +950,20 @@ struct DmaBinding {
     }
 
     /// A block on a channel whose EN is CLEAR: MADDR, CNTR, the flags,
-    /// CFGR whole with EN. The ledger's count is taken after the enable.
+    /// CFGR whole with EN. THE LEDGER'S COUNT IS TAKEN BEFORE THE ENABLE: a
+    /// block that completes at once - one element whose request already
+    /// stands - runs its vector, and halt()'s give-back, within a few
+    /// cycles of the store that sets EN, and a count taken after that store
+    /// would stand with the channel off and keep the core from sleeping
+    /// until the channel's next block. BusActivity::entered() masks, so the
+    /// count's own store is emitted before the enable.
     [[gnu::always_inline]] static void go(uint32_t memory, uint16_t count, uint32_t cfgr) {
         DmaChannelRegs& r = Channel::regs();
         r.MADDR = memory;
         r.CNTR = count;
         clear_register() = flag_bits;
-        r.CFGR = cfgr | dma_cfgr_en;
         Dma<c>::count(ch);
+        r.CFGR = cfgr | dma_cfgr_en;
     }
 
     /// The same on a channel whose EN may still stand - a completed block
@@ -1226,7 +1234,7 @@ private:
 
     static inline uint32_t cfg_ = 0;
     static inline uint8_t armed_ = 0;
-    static inline uint16_t in_flight_ = 0;
+    static inline volatile uint16_t in_flight_ = 0;   // the vector rewrites it, the program reads it back
     static inline volatile uint32_t faults_ = 0;
     // Set in the thread, cleared in the completion handler.
     static inline volatile bool busy_ = false;
@@ -1544,8 +1552,10 @@ private:
 
     static inline uint32_t cfg_ = 0;
     static inline uint8_t armed_ = 0;
-    static inline uint16_t capacity_ = 0;
-    static inline uint16_t taken_ = 0;
+    // Rewritten by whichever context takes or relaunches, read back by the
+    // program (harvest(), full(), capacity(), taken()).
+    static inline volatile uint16_t capacity_ = 0;
+    static inline volatile uint16_t taken_ = 0;
     static inline volatile uint32_t faults_ = 0;
     // The ring the circular arm() bound: its address, its length (zero:
     // none) and its word.
