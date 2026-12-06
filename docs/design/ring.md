@@ -260,6 +260,11 @@ runs: `HardwareRing`'s skip, for a producer that stores its index
   look makes one skip at most, so the width is never in its way.
 - `clear()` forgets a drop not yet skipped, keeps `skips()`, and like
   Ring's is not concurrent.
+- `gap_pending()` is the producer's look at whether a drop stands that no
+  look has skipped yet - the two bytes compared, nothing moved - for a
+  producer that would rather not take what the consumer's next look
+  discards with the rest: the USB serial port arms no reception while one
+  stands ([usb.md](usb.md), "The device as an active object").
 
 ### What a skip costs the stream
 

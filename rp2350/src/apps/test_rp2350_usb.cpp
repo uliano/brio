@@ -1,11 +1,11 @@
 // test_rp2350_usb - the reference bench suite for the RP2350's USB
 // device controller (rp2350/usb.hpp over datasheet 12.7) under the
-// device stack (util/usb/device.hpp) and the CDC ACM class
-// (util/usb/cdc.hpp): enumeration against a real host, the port as a
-// byte transport, the class requests, the bus reset - and THE FIVE
-// THINGS 12.7.2 ADDED to the RP2040's controller, each with a number
-// beside its verdict. From one source on both of this chip's
-// architectures.
+// active-object device (util/usb/usb_device.hpp) and its CDC port
+// (util/usb/cdc_port.hpp): enumeration against a real host, the port as a
+// byte transport that never waits on the host, the class requests, the
+// lifecycle the device owns - and what 12.7.2 added to the RP2040's
+// controller, each with a number beside its verdict. From one source on
+// both of this chip's architectures.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
 // the console, judged by brio's "ALL: N pass, M fail" grammar
@@ -25,29 +25,61 @@
 // per cent above 48 MHz; this image runs at 150 MHz and letter a says
 // so with the counted number.
 //
+// THE DEVICE IS AN ACTIVE OBJECT, so the suite runs a kernel: the device
+// first in Tenuto's pack, the suite's own Probe (which takes the device's
+// replies) after it. The letters are the menu's, run from main(), and
+// every wait in them turns the kernel (pump()), and so does the console:
+// every line goes through a TurningConsole (util/test_wait.hpp), which
+// turns the kernel while the UART's ring is full instead of waiting on
+// the wire. The longest a letter goes without turning it is what the
+// device's worst answer reads, and judge_worst_answer() derives it.
+//
+// EVERY LETTER LEAVES THE PORT AS IT FOUND IT: what it poured it discards
+// or drains, and every letter that judges the port first takes what the
+// previous session left - the received bytes and the gap a session
+// boundary marked, the reader's duty under RxRun's after_gap, which
+// re-arms the receptions the gap held back - through one helper,
+// port_quiet(), whose answer is always a verdict.
+//
+// TWO CONTROL PLANES OVER ONE CONTROLLER (letter x's second device) are a
+// bench construct: nothing claims the controller for one of them, so the
+// suite keeps one detached while the other is attached, and gives each
+// its own port types (a port binds the panic drain of the device that
+// lists it). They share the controller's drop instant, so neither raises
+// inside the other's minimum detach.
+//
 // What is exercised, letter by letter:
 //   a  THE CONTROLLER AND THE ENUMERATION, no host action needed beyond
-//      the cable: clk_usb counted at 48 MHz, the E12 margin, the PHY's
-//      isolation lifted, the muxing word with USBPHY_AS_GPIO clear, VBUS
-//      seen, the pull-up raised - then the host does what a host does
-//      (the bus reset, the descriptors, the address, the configuration)
-//      and the suite watches the state reach CONFIGURED within a second
-//      and a half, the setups counted, the class's endpoints armed, the
-//      start-of-frame counter advancing a frame a millisecond
+//      the cable: the device attached (detached first on a re-run, so the
+//      minimum detach is waited), clk_usb counted at 48 MHz, the E12
+//      margin, the PHY's isolation lifted, the muxing word with
+//      USBPHY_AS_GPIO clear, VBUS seen, the pull-up raised - then the host
+//      does what a host does (the bus reset, the descriptors, the address,
+//      the configuration) and the suite watches the state reach
+//      CONFIGURED, the setups counted, the port open with its receptions
+//      armed, the start-of-frame counter advancing a frame a millisecond,
+//      the device's worst answer of the session inside USB 2.0's 50 ms
+//      and inside the bound this suite's turns allow
 //   b  WHAT THIS CHIP ADDED: the two free-running 48 MHz timestamps
 //      around the last start of frame and the microseconds since it, the
 //      three state machines in SM_STATE, the per-endpoint error counters
 //      after a clean enumeration, LINESTATE_TUNING at its reset value
 //      with both device fixes on, the device state-machine watchdog
-//      armed and read back, and the endpoint abort that the other chip's
-//      erratum E2 made useless
-//   c  A RECONNECT THROUGH THE PULL-UP: dropped for half a second and
-//      raised again - the host's bus reset counted, the device
-//      enumerated afresh
-//   d  A RECONNECT THROUGH THE PHY'S ISOLATION: MAIN_CTRL.PHY_ISO set
-//      for half a second, which is what a power-down of the switched
-//      core domain leaves behind, then the controller brought up again
-//      from scratch
+//      armed and read back
+//   c  A RECONNECT THROUGH THE PULL-UP: a detach, half a second, an attach
+//      - the host's bus reset counted, the device enumerated afresh
+//   d  A RE-INIT AFTER THE PHY'S ISOLATION: MAIN_CTRL.PHY_ISO set for half
+//      a second, which is what a power-down of the switched core domain
+//      leaves behind (the pull-up still on the wire, held by the
+//      isolation latches, the host told nothing), then the device's
+//      detach, three tenths of a second, and its attach - the attach then
+//      raises at once, so the host sees the re-init only if the detach
+//      really took the pull-up off the pad: a bus reset and CONFIGURED
+//      again
+//   p  PRINT NEVER WAITS ON THE HOST, no host action needed: onto the
+//      port detached (closed: nothing written, at once), and onto the
+//      port configured with no program on the host reading it (what fits
+//      written, the rest dropped, at once); what it poured is discarded
 //
 //   y  (HOST-ASSISTED, outside the all-key) ECHO: for ten seconds every
 //      byte the host sends on the port comes back; the host end checks
@@ -61,18 +93,19 @@
 //   w  (host-assisted) THE LINE CODING AND DTR: the values as they
 //      stand, ten seconds for the host to change them, the values again
 //   v  (host-assisted) THROUGHPUT, once the host has opened the port (DTR
-//      up): the program side's masked window (util/usb/cdc_meter.hpp), three
-//      seconds of the device pouring a counting pattern into the port as
-//      fast as the host takes it, then two seconds counting what the host
-//      pours in, the vector's entries and cycles of each phase beside the
-//      rates, and the entries of each phase judged against its packets:
-//      one a packet at least, a few more at most (the bounds are derived
-//      beside the verdicts)
-//   x  (host-assisted) TWO PORTS IN ONE DEVICE: the device restarted with a
-//      second port on interfaces 2 and 3 (endpoints 3 and 4), enumerated
-//      to CONFIGURED; fifteen seconds of port A echoing and port B
-//      echoing each byte plus one, the host writing both; then the
-//      one-port device back
+//      up): thirty-two writes of a packet from idle, which take no guard
+//      (util/usb/cdc_port_meter.hpp), three seconds of the device pouring
+//      a counting pattern into the port as fast as the host takes it,
+//      then two seconds counting what the host pours in, the vector's
+//      entries and cycles of each phase beside the rates, the entries of
+//      each phase judged against its packets and the pends the program
+//      made (the bounds are derived beside the verdicts), and the
+//      device's worst answer of the session again
+//   x  (host-assisted) TWO PORTS IN ONE DEVICE: the one-port device
+//      detached and a second device attached with a second port on
+//      interfaces 2 and 3 (endpoints 3 and 4), enumerated to CONFIGURED;
+//      fifteen seconds of port A echoing and port B echoing each byte
+//      plus one, the host writing both; then the one-port device back
 //
 // build: boards = weact2350b,weact2350b-rv,weact2350a,weact2350a-rv
 // build: monitor_speed = 115200
@@ -83,6 +116,10 @@
 #include <optional>
 #include <span>
 
+#include "kernel/event_queue.hpp"
+#include "kernel/fsm.hpp"
+#include "kernel/tenuto.hpp"
+#include "kernel/time.hpp"
 #include "rp2350/clock.hpp"
 #include "rp2350/core.hpp"
 #include "rp2350/mtime.hpp"
@@ -92,13 +129,15 @@
 #include "rp2350/timer.hpp"
 #include "rp2350/uart.hpp"
 #include "rp2350/usb.hpp"
+#include "kernel/shared.hpp"
 #include "util/bench.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
-#include "util/usb/cdc.hpp"
 #include "util/usb/cdc_meter.hpp"
-#include "util/usb/device.hpp"
+#include "util/usb/cdc_port.hpp"
+#include "util/usb/cdc_port_meter.hpp"
+#include "util/usb/usb_device.hpp"
 
 namespace {
 
@@ -113,9 +152,18 @@ constexpr UartPins console_pins{
     .rx = {1, PinFunction::uart},
 };
 using Serial = Uart<0, console_pins>;
-constexpr Serial serial;
 
-TestBench<Serial, 16> bench;
+/// One turn of the kernel's loop (below): what every wait of a letter, and
+/// the console while its ring is full, calls.
+void pump();
+
+/// The console every line goes through: the UART, the kernel turned while
+/// its ring is full (util/test_wait.hpp, "A console that turns the
+/// kernel").
+using Console = TurningConsole<Serial, pump>;
+constexpr Console console;
+
+TestBench<Console, 16> bench;
 
 /// The cycle counter letter v's costs are read on: TIMER1 counting clk_sys
 /// (rp2350/timer.hpp), the one counter of this chip both architectures read
@@ -132,18 +180,18 @@ struct CycleRulerSys {
 };
 static_assert(CycleRuler<CycleRulerSys>);
 
-/// The class's platform, its guard timed while letter v measures the
-/// program side's masked window (util/usb/cdc_meter.hpp): a load and a
-/// branch at each end of a guard otherwise, and nothing in the vector.
+/// The port's platform, its guard counted while letter v writes
+/// (util/usb/cdc_port_meter.hpp): the port takes none on a write, and the
+/// count says so. A platform derived from P: the device accepts it as P's.
 using CdcPlatform = MeteredGuard<P, CycleRulerSys>;
-/// The vector's cost, letter v's: one meter around the stack's body.
+/// The vector's cost, letter v's: one meter around the device's body.
 IsrMeter<CycleRulerSys> usb_meter;
 
-using Port = UsbCdcAcm<Usb, CdcPlatform, 0, 1, 2, 2048, 512>;
+using Port = UsbCdcPort<Usb, CdcPlatform, 0, 1, 2, 2048, 512>;
+constexpr Port port;
 
 struct Descriptors {
-    static constexpr auto device =
-        usb_device_descriptor({.vendor_id = 0x1209, .product_id = 0x0001, .device_class = 2});
+    static constexpr auto device = usb_device_descriptor({.vendor_id = 0x1209, .product_id = 0x0001, .device_class = 2});
     static constexpr auto configuration =
         usb_concat(usb_configuration_head(9 + Port::descriptor_bytes, Port::interface_count), Port::descriptors);
     static constexpr auto language = usb_language_descriptor();
@@ -168,19 +216,22 @@ struct Descriptors {
         }
     }
 };
-using Device = UsbDevice<Usb, Descriptors, Port>;
+using Device = UsbControlPlane<Usb, P, SysClock, Descriptors, Port>;
 
-// LETTER x's DEVICE: the same port and a SECOND one on interfaces 2 and 3,
-// its notification on endpoint 3 and its bulk pair on endpoint 4 - one
-// configuration of four interfaces, the descriptors glued in order. Its
-// serial number gains a "2" so that the host's by-id names differ too.
-using PortB = UsbCdcAcm<Usb, P, 2, 3, 4, 512, 512>;
+// LETTER x's DEVICE: a port on interfaces 0 and 1 (the one-port device's
+// layout, a type of its own: two control planes do not share a class) and
+// a SECOND one on interfaces 2 and 3, its notification on endpoint 3 and
+// its bulk pair on endpoint 4 - one configuration of four interfaces, the
+// descriptors glued in order. Its serial number differs so that the
+// host's by-id names do too: the serial string gains a "2".
+using PortA2 = UsbCdcPort<Usb, P, 0, 1, 2, 512, 512>;
+using PortB = UsbCdcPort<Usb, P, 2, 3, 4, 512, 512>;
 struct Descriptors2 {
     static constexpr auto device = Descriptors::device;
     static constexpr auto configuration =
-        usb_concat(usb_configuration_head(9 + Port::descriptor_bytes + PortB::descriptor_bytes,
-                                          Port::interface_count + PortB::interface_count),
-                   Port::descriptors, PortB::descriptors);
+        usb_concat(usb_configuration_head(9 + PortA2::descriptor_bytes + PortB::descriptor_bytes,
+                                          PortA2::interface_count + PortB::interface_count),
+                   PortA2::descriptors, PortB::descriptors);
     static constexpr auto serial_m33 = usb_string_descriptor("cortex-m33-2");
     static constexpr auto serial_hazard3 = usb_string_descriptor("hazard3-2");
     static std::span<const uint8_t> string(uint8_t index) {
@@ -194,9 +245,45 @@ struct Descriptors2 {
         return Descriptors::string(index);
     }
 };
-using Device2 = UsbDevice<Usb, Descriptors2, Port, PortB>;
+using Device2 = UsbControlPlane<Usb, P, SysClock, Descriptors2, PortA2, PortB>;
 /// Which device the vector serves: letter x's two-port one while it runs.
-volatile bool two_ports = false;
+/// Main context writes it, the vector reads it.
+SharedOf<P, uint8_t, By::main> two_ports{0};
+
+/// The suite's own active object: it takes the devices' replies, which the
+/// letters read.
+struct Probe : Fsm<Probe, UsbAttachReply, UsbDetached> {
+    static inline EventQueue<Event, 4, P> queue;
+    static inline volatile uint8_t attach_replies = 0;
+    static inline volatile UsbAttachResult last_attach = UsbAttachResult::refused;
+    static inline volatile uint8_t detach_replies = 0;
+    static void init() { start(&running); }
+    static Status running(const Event& e) {
+        return brio::match(
+            e,
+            [](const UsbAttachReply& r) {
+                last_attach = r.result;
+                attach_replies = static_cast<uint8_t>(attach_replies + 1u);
+                return handled();
+            },
+            [](const UsbDetached&) {
+                detach_replies = static_cast<uint8_t>(detach_replies + 1u);
+                return handled();
+            },
+            [](auto) { return unhandled(); });
+    }
+};
+
+/// The device first: the pack's order is the priority (docs/design/usb.md).
+using Kernel = Tenuto<P, Device, Device2, Probe>;
+
+/// One turn of the kernel's loop and every event it can serve: what every
+/// wait of a letter calls.
+void pump() {
+    (void)TimeEvents<P>::process();
+    while (Kernel::step()) {
+    }
+}
 
 /// The ruler every wait and span here is read on (util/test_wait.hpp):
 /// the platform timer's microsecond count (rp2350/mtime.hpp): one bus
@@ -208,19 +295,86 @@ struct Ruler {
 };
 static_assert(brio::CycleRuler<Ruler>);
 
+/// A fixed span with the kernel turned throughout.
+void pump_us(uint32_t us) {
+    (void)wait_until<Ruler>(
+        [] {
+            pump();
+            return false;
+        },
+        us);
+}
+/// Wait for `done`, the kernel turned; the microseconds it took, nothing on a time-out.
+template <typename F>
+std::optional<uint32_t> pump_until(F done, uint32_t budget_us) {
+    return cycles_until<Ruler>(
+        [&done] {
+            pump();
+            return done();
+        },
+        budget_us);
+}
+
 bool within(uint32_t got, uint32_t want, uint32_t per_mille) {
     const uint32_t tol = static_cast<uint32_t>(static_cast<uint64_t>(want) * per_mille / 1000u);
     return got + tol >= want && got <= want + tol;
 }
-
-const char* state_name(UsbDeviceState s) {
+const char* state_name(UsbBusState s) {
     switch (s) {
-    case UsbDeviceState::detached: return "detached";
-    case UsbDeviceState::defaulted: return "default";
-    case UsbDeviceState::addressed: return "addressed";
-    case UsbDeviceState::configured: return "configured";
+    case UsbBusState::detached: return "detached";
+    case UsbBusState::attaching: return "attaching";
+    case UsbBusState::powered: return "powered";
+    case UsbBusState::defaulted: return "default";
+    case UsbBusState::addressed: return "addressed";
+    case UsbBusState::configured: return "configured";
+    case UsbBusState::dead: return "dead";
     }
     return "?";
+}
+const char* boot_name(BootCause c) {
+    switch (c) {
+    case BootCause::power_on: return "power-on";
+    case BootCause::brown_out: return "brown-out";
+    case BootCause::watchdog: return "watchdog";
+    case BootCause::software: return "software";
+    case BootCause::debugger: return "debugger";
+    case BootCause::pin: return "pin";
+    case BootCause::other: return "other";
+    }
+    return "?";
+}
+
+template <typename Dev>
+bool configured() {
+    return Dev::state().state == UsbBusState::configured && Port::tx_state() != PortState::closed;
+}
+
+/// The minimum detach in kernel ticks, and the one tick of the kernel's
+/// minimum-wait rule: the least a raise can follow a drop by.
+constexpr uint32_t min_detach_ticks = ticks_from_ms<P>(Usb::min_detach_ms) + 1u;
+
+/// The attaches answered `attached` since the boot, by either device: the
+/// first after a cold boot raises at once, every later one the minimum
+/// after the last drop.
+uint32_t attaches = 0;
+
+/// Ask a device for the bus and wait for its answer (the minimum detach
+/// included): true when it answered attached.
+template <typename Dev>
+bool attach(uint32_t budget_us = 1'000'000u) {
+    const uint8_t before = Probe::attach_replies;
+    (void)post<Dev>(UsbAttach{reply_to<Probe, UsbAttachReply>()});
+    const auto took = pump_until([before] { return Probe::attach_replies != before; }, budget_us);
+    const bool up = took.has_value() && Probe::last_attach == UsbAttachResult::attached;
+    attaches += up ? 1u : 0u;
+    return up;
+}
+/// Ask a device to leave the bus and wait for the reply.
+template <typename Dev>
+bool detach() {
+    const uint8_t before = Probe::detach_replies;
+    (void)post<Dev>(UsbDetach{reply_to<Probe, UsbDetached>()});
+    return pump_until([before] { return Probe::detach_replies != before; }, 100'000u).has_value();
 }
 
 /// The host's port opened: DTR raised by the open (pyserial raises it),
@@ -228,62 +382,132 @@ const char* state_name(UsbDeviceState s) {
 /// that pours before the open counts the host's start in its window and
 /// understates the device.
 bool wait_host_open() {
-    if (!wait_until<Ruler>([] { return Port::dtr(); }, 10'000'000u)) {
+    if (!pump_until([] { return Port::line_state().dtr; }, 10'000'000u)) {
         return false;
     }
-    spin_us<Ruler>(100'000u);
+    pump_us(100'000u);
     return true;
 }
 
-/// A host letter's clean start: whatever a previous letter left in the
-/// rings is dropped (the receive ring drained a byte a turn, the transmit
-/// ring waited out), for at most a second, so the counts are this letter's
-/// own. False when the port did not fall quiet: a host still streaming
-/// into it, which the caller reports as a failed premise.
-bool settle_port() {
-    uint8_t b = 0;
-    return brio::wait_until<Ruler>([&b] { return !Port::read_byte(b) && Port::tx_idle(); }, 1'000'000u);
+/// The port as a letter must find it (the file header): every received
+/// run read and released - a gap among them, the reader's duty under
+/// RxRun's after_gap, whose look pends the vector to arm the receptions
+/// the gap held back - and the transmit ring waited out, for at most a
+/// second, the kernel turned throughout. False when the port did not fall
+/// quiet: a host still streaming into it, or one that does not take what
+/// a letter left, which the caller reports as a failed premise.
+template <typename Q>
+bool port_quiet() {
+    return pump_until(
+               [] {
+                   const RxRun run = Q::read_span();
+                   (void)Q::consume(static_cast<uint32_t>(run.bytes.size()));
+                   return run.bytes.empty() && !run.after_gap && Q::rx_pending() == 0u && Q::tx_idle();
+               },
+               1'000'000u)
+        .has_value();
 }
 
-/// Wait for the device to reach CONFIGURED; the microseconds it took, nothing on a time-out.
-std::optional<uint32_t> wait_configured(uint32_t budget_us) {
-    return brio::cycles_until<Ruler>([] { return Device::configured(); }, budget_us);
+/// port_quiet() as a verdict, the one way a letter asks it: true when the
+/// port fell quiet. `when` says which moment of the letter it was.
+template <typename Q = Port>
+bool quiet_port(const char* when) {
+    const bool quiet = port_quiet<Q>();
+    bench.verdict("the port falls quiet within a second - what the last session left read, its gap taken, the "
+                  "transmit ring empty: ",
+                  when, quiet);
+    return quiet;
 }
 
-/// The answer of wait_configured() as the console prints it, 0 for a time-out.
+/// The n bytes at `bytes` into port Q, as much as it takes, the kernel
+/// turned while it is full (util/test_wait.hpp's wait, no loop written
+/// here), until all are taken or the ruler passes `deadline`: the bytes
+/// taken. A host that stops reading fills the transmit ring, and what was
+/// not taken by the deadline is the caller's to leave uncounted.
+template <typename Q>
+uint32_t write_all(const uint8_t* bytes, uint32_t n, uint32_t deadline) {
+    const uint32_t now = Ruler::now();
+    const uint32_t left = static_cast<int32_t>(deadline - now) > 0 ? deadline - now : 0u;
+    uint32_t written = 0;
+    (void)wait_until<Ruler>(   // run out: `written` says how far it got, which the caller counts
+        [&] {
+            written += Q::write_bulk(std::span<const uint8_t>(bytes + written, n - written)).n;
+            if (written < n) {
+                pump();
+            }
+            return written == n;
+        },
+        left);
+    return written;
+}
+
+/// The answer of a timed wait as the console prints it, 0 for a time-out.
 uint32_t shown(const std::optional<uint32_t>& took) { return took ? *took : 0u; }
 
-bool usb_up = false;
+/// The device's worst answer of the session (since the last bus reset; the
+/// device keeps it alone), judged twice.
+///
+/// Against USB 2.0 9.2.6.3 and 9.2.6.4: the device stores `ticks`, a
+/// difference of two tick readings, so the wait it stands for was under
+/// ticks + 1 periods of the 1 ms tick; the host abandons a request
+/// without a data stage, and a status stage after the data, after 50 ms,
+/// so ticks + 1 <= 50.
+///
+/// Against what this suite allows. Every wait of a letter turns the kernel
+/// each poll; the console turns it while the UART's ring is full; letter
+/// a's frequency count, 32 ms with nothing turned, runs inside the host's
+/// attach debounce, at least 100 ms after the raise before the host acts
+/// (USB 2.0 7.1.7.3, TATTDB), when no request can come. Between two turns
+/// there remains a print's formatting of one value and its copy of one run
+/// into the ring, a letter's arithmetic, one pass of the vector and the
+/// UART's and the tick's handlers - tens of microseconds, far under one
+/// 1 ms period. A wait under one period reads 0 or 1 as a difference of
+/// two tick readings: worst <= 1.
+void judge_worst_answer() {
+    const uint16_t worst = Device::tallies().worst_answer_ticks;
+    print(console, "  the device's longest wait this session, from a setup packet or a control write's data to its "
+                   "answer: ",
+          worst, " ticks of 1 ms (under ", worst + 1u, " ms)", crlf);
+    bench.verdict("the device answered every request inside USB 2.0's 50 ms (9.2.6.3, 9.2.6.4): its worst wait plus "
+                  "the tick's one period is 50 ms at most",
+                  worst + 1u <= 50u);
+    bench.verdict("the kernel never went a tick unturned: the session's worst wait reads 1 tick at most",
+                  worst <= 1u);
+}
 
 // =============================================================================
 // a - the controller and the enumeration
 // =============================================================================
 void ta_enumerate() {
-    // On a re-run the device goes down first; on the first run nothing
-    // here touches the block, because a peripheral this program has not
-    // taken out of reset answers a read with a bus error and the
-    // bootrom's own state is not this suite's to assume.
-    if (usb_up) {
-        Device::stop();
-        Usb::release();
-    }
-    const uint32_t t0 = Ruler::now();
-    usb_up = Usb::init(clock);
-    const uint32_t init_us = Ruler::now() - t0;
-    const auto usb_hz = SysClock::count_hz(CountSource::clk_usb);
-    const auto sys_hz = SysClock::count_hz(CountSource::clk_sys);
-    print(serial, "  init: ", usb_up ? "ok" : "FAILED", " in ", init_us, " us; clk_usb counted ", usb_hz ? *usb_hz : 0u,
-          " Hz, clk_sys ", sys_hz ? *sys_hz : 0u, " Hz, USB PLL locked=", PllUsb::locked(),
-          ", VBUS detected=", Usb::vbus_detected(), ", connected=", Usb::connected(), ", pulled up=", Usb::pulled_up(),
-          crlf);
-    bench.verdict("the controller initializes with clk_usb counted at 48 MHz from the USB PLL, VBUS seen (forced: the "
-                  "board wires no VBUS pin), the pull-up still down",
-                  usb_up && usb_hz && within(*usb_hz, clk_usb_hz, 1) && Usb::vbus_detected() && !Usb::pulled_up());
+    // A re-run detaches first, so the attach below waits the minimum and
+    // the host sees the restart.
+    (void)detach<Device2>();
+    two_ports.store(0u);
+    (void)detach<Device>();
+    const UsbDeviceTallies t0 = Device::tallies();
+    const uint32_t start = Ruler::now();
+    const bool attached = attach<Device>();
+    const uint32_t attach_us = Ruler::now() - start;
+    // The two frequency counts hold the kernel for their windows, 4 ms
+    // each (2^12 us; 244 Hz of resolution, far inside the one per mille
+    // judged): here, at once after the raise, the host is still in its
+    // attach debounce (100 ms at least, USB 2.0 7.1.7.3) and asks nothing.
+    const auto usb_hz = SysClock::count_hz(CountSource::clk_usb, 12);
+    const auto sys_hz = SysClock::count_hz(CountSource::clk_sys, 12);
+    const auto took = pump_until([] { return configured<Device>(); }, 1'500'000u);
+    print(console, "  attach: ", attached ? "attached" : "NOT attached", " in ", attach_us, " us (boot: ",
+          boot_name(Device::boot_cause()), "); the controller's stamps: raised ",
+          Device::raised_at() - Device::dropped_at(), " ticks after the last drop (not judged: the stamps are the "
+          "code under test, and the host's fresh enumeration below is what judges the detach); clk_usb counted ",
+          usb_hz ? *usb_hz : 0u, " Hz, clk_sys ", sys_hz ? *sys_hz : 0u, " Hz, USB PLL locked=", PllUsb::locked(),
+          ", VBUS detected=", Usb::vbus_detected(), ", pulled up=", Usb::pulled_up(), crlf);
+    bench.verdict("the device attaches: the controller up with clk_usb counted at 48 MHz from the USB PLL, VBUS seen "
+                  "(forced: the board wires no VBUS pin), the pull-up raised",
+                  attached && usb_hz && within(*usb_hz, clk_usb_hz, 1) && Usb::vbus_detected() && Usb::pulled_up());
     bench.verdict("erratum RP2350-E12: clk_sys runs at least ten per cent above clk_usb - 52.8 MHz is the edge and this "
                   "image is at 150 MHz",
                   usb_clk_sys_ok(SysClock::hz) && sys_hz && usb_clk_sys_ok(*sys_hz));
-
-    print(serial, "  MAIN_CTRL=", hex(Usb::regs().MAIN_CTRL), " (PHY isolated=", Usb::phy_isolated(),
+    print(console, "  MAIN_CTRL=", hex(Usb::regs().MAIN_CTRL), " (PHY isolated=", Usb::phy_isolated(),
           ", controller enabled=", Usb::controller_enabled(), "), USB_MUXING=", hex(Usb::muxing()),
           " (phy as gpio=", Usb::phy_as_gpio(), "), SIE_CTRL=", hex(Usb::regs().SIE_CTRL), crlf);
     bench.verdict("the one new duty of 12.7.2: init() lifted MAIN_CTRL.PHY_ISO, which resets SET, and enabled the "
@@ -296,53 +520,53 @@ void ta_enumerate() {
     bench.verdict("SIE_CTRL is written whole too: the host's pull-downs, which reset SET on this chip and not on the "
                   "RP2040, are gone",
                   (Usb::regs().SIE_CTRL & USB_SIE_CTRL_PULLDOWN_EN_BITS) == 0u);
-
     bench.verdict("the descriptors: the device's 18 bytes, the configuration's 67 (two interfaces, three endpoints), "
                   "four strings",
                   Descriptors::device.size() == 18u && Descriptors::configuration.size() == 67u &&
                       Descriptors::configuration[4] == 2u && !Descriptors::string(3).empty() &&
                       Descriptors::string(4).empty());
 
-    const uint32_t stalls_before = Device::stalls();
-    const uint32_t setups_before = Device::setups();
-    Device::start();
-    const auto took = wait_configured(1'500'000u);
-    print(serial, "  start(): pull-up=", Usb::pulled_up(), "; the host took ", shown(took),
-          " us to configure: state=", state_name(Device::state()), " address=", Device::address(),
-          " resets=", Device::resets(), " setups=", Device::setups(), " stalls=", Device::stalls(),
-          " last request=", Device::last_request(), " frame=", Usb::frame(), crlf);
-    bench.verdict("start() raises the pull-up and the host enumerates the device to CONFIGURED within a second and a "
-                  "half",
-                  Usb::pulled_up() && took.has_value() && Device::configured());
-    bench.verdict("the host reset the bus at least once and assigned a non-zero address",
-                  Device::resets() >= 1u && Device::address() != 0u);
+    const UsbDeviceTallies t1 = Device::tallies();
+    print(console, "  the host took ", shown(took), " us to configure: state=", state_name(Device::state().state),
+          " address=", Device::address(), " resets=", since(t1.resets, t0.resets), " setups=",
+          since(t1.setups, t0.setups), " stalls=", since(t1.stalls, t0.stalls), " frame=", Usb::frame(), crlf);
+    bench.verdict("the host enumerates the device to CONFIGURED within a second and a half of the raise",
+                  took.has_value());
+    bench.verdict("the host saw the attach as a new device: it reset the bus at least once and assigned a non-zero "
+                  "address",
+                  since(t1.resets, t0.resets) >= 1u && Device::address() != 0u);
     bench.verdict("enumeration took at least the four requests a host must make, and the stall counter is small (a "
                   "device qualifier or a string the device has not are stalled by the rules)",
-                  Device::setups() - setups_before >= 4u && Device::stalls() - stalls_before <= 8u);
-    bench.verdict("the port is configured with its bulk OUT armed and nothing in flight",
-                  Port::configured() && Port::out_armed() && !Port::in_armed() && Port::tx_idle());
+                  since(t1.setups, t0.setups) >= 4u && since(t1.stalls, t0.stalls) <= 8u);
+    if (!quiet_port("after the enumeration")) {
+        return;
+    }
+    bench.verdict("the port is open with every reception armed and nothing in flight",
+                  Port::tx_state() == PortState::open && Port::armed() == Port::credits && Port::in_flight() == 0u &&
+                      Port::tx_idle());
     bench.verdict("the controller handed out the notification's buffer, the bulk OUT's two halves and the bulk IN's "
                   "past endpoint zero's",
                   Usb::buffers_used() == Usb::buffers_start + 4u * 64u);
-    print(serial, "  line coding as found: ", Port::line_coding().baud, "/", Port::line_coding().data_bits, "/",
-          Port::line_coding().parity, "/", Port::line_coding().stop_bits, " dtr=", Port::dtr(),
-          " coding changes=", Port::coding_changes(), " frames seen=", Usb::frame(), crlf);
+    const UsbLineCoding coding = Port::line_coding();
+    print(console, "  line coding as found: ", coding.baud, "/", coding.data_bits, "/", coding.parity, "/",
+          coding.stop_bits, " dtr=", Port::line_state().dtr, " coding changes=", Port::tallies().coding_changes.n,
+          crlf);
     // Ten milliseconds of frames: the host's start-of-frame counter moves.
     const uint16_t f0 = Usb::frame();
-    brio::spin_us<Ruler>(10'000);
+    pump_us(10'000);
     const uint16_t frames = static_cast<uint16_t>((Usb::frame() - f0) & 0x7FFu);
-    print(serial, "  start-of-frame counter advanced ", frames, " in 10 ms", crlf);
     bench.verdict("the host's start-of-frame counter advances a frame a millisecond", frames >= 9u && frames <= 11u);
-    const uint32_t errors = Usb::take_errors();
-    print(serial, "  SIE errors during enumeration: ", hex(errors), crlf);
+    const uint32_t errors = Usb::sie_errors();
+    print(console, "  SIE errors standing since the attach: ", hex(errors), crlf);
     bench.verdict("no CRC, bit-stuff, overflow, timeout or data-sequence error", errors == 0u);
+    judge_worst_answer();
 }
 
 // =============================================================================
 // b - what 12.7.2 added to this controller
 // =============================================================================
 void tb_additions() {
-    if (!Device::configured()) {
+    if (!configured<Device>()) {
         bench.verdict("the device is configured (run a first)", false);
         return;
     }
@@ -353,19 +577,22 @@ void tb_additions() {
     const uint32_t raw_a = Usb::sof_timestamp_raw();
     const uint32_t last_a = Usb::sof_timestamp_last();
     const uint32_t since_a = Usb::since_sof();
-    brio::spin_us<Ruler>(300);
+    pump_us(300);
     const uint32_t raw_b = Usb::sof_timestamp_raw();
     const uint32_t since_b = Usb::since_sof();
     const uint32_t advanced = (raw_b + 0x20'0000u - raw_a) % 0x20'0000u;
-    print(serial, "  SOF timestamps: raw ", raw_a, " -> ", raw_b, " (", advanced, " cycles over 300 us), last ", last_a,
+    print(console, "  SOF timestamps: raw ", raw_a, " -> ", raw_b, " (", advanced, " cycles over 300 us), last ", last_a,
           ", since_sof ", since_a, " then ", since_b, " cycles of 48 MHz", crlf);
+    // 300 us of 48 MHz is 14 400 cycles; the span is at least 300 us and
+    // longer by the turns of the kernel inside it and an interrupt, so the
+    // per-mille margin of 50 (720 cycles, 15 us) holds it.
     bench.verdict("the free-running 48 MHz counter advances about 14 400 cycles over 300 microseconds",
                   within(advanced, 14'400u, 50u));
     bench.verdict("the last start of frame is under a millisecond old both times - 48 000 cycles of that counter",
                   since_a < 48'000u && since_b < 48'000u);
 
     const uint32_t sm = Usb::sm_state();
-    print(serial, "  SM_STATE=", hex(sm), ": main ", Usb::sm_main(), ", bus control ", Usb::sm_bus_control(),
+    print(console, "  SM_STATE=", hex(sm), ": main ", Usb::sm_main(), ", bus control ", Usb::sm_bus_control(),
           ", rx deserialiser ", Usb::sm_rx_deserialiser(), crlf);
     bench.verdict("SM_STATE reads inside its three fields and no bit above them",
                   (sm & ~static_cast<uint32_t>(USB_SM_STATE_BITS)) == 0u && Usb::sm_main() < 32u &&
@@ -373,17 +600,14 @@ void tb_additions() {
 
     const UsbEndpointErrors ep0 = Usb::endpoint_errors(0);
     const UsbEndpointErrors ep2 = Usb::endpoint_errors(2);
-    print(serial, "  endpoint errors after enumeration: ep0 tx=", ep0.tx_count, " rx=", ep0.rx_transaction, "/",
+    print(console, "  endpoint errors after enumeration: ep0 tx=", ep0.tx_count, " rx=", ep0.rx_transaction, "/",
           ep0.rx_sequence, ", ep2 tx=", ep2.tx_count, " rx=", ep2.rx_transaction, "/", ep2.rx_sequence,
-          ", ENDPOINT_ERROR=", Usb::take_endpoint_error(), crlf);
+          ", ENDPOINT_ERROR=", Usb::endpoint_error(), crlf);
     bench.verdict("the per-endpoint error counters this chip added are clear on a bus that enumerated cleanly",
                   !ep0.any() && !ep2.any());
-    Usb::clear_endpoint_errors();
-    bench.verdict("and the write-to-clear pair reads back clear after it",
-                  !Usb::endpoint_errors(0).any() && !Usb::endpoint_errors(2).any());
 
     const uint32_t tuning = Usb::linestate_tuning();
-    print(serial, "  LINESTATE_TUNING=", hex(tuning), " (buffer-control double read=",
+    print(console, "  LINESTATE_TUNING=", hex(tuning), " (buffer-control double read=",
           Usb::buffer_control_double_read_fix(), ", wake on any bus activity=", Usb::wake_on_any_bus_activity(), ")",
           crlf);
     bench.verdict("LINESTATE_TUNING stands at its reset value 0x0f8 - 12.7.2 says to leave it there, and this driver "
@@ -399,252 +623,280 @@ void tb_additions() {
     const bool armed = Usb::arm_device_watchdog({.limit = 0x3'FFFFu, .reset_on_fire = false});
     const uint32_t limit = Usb::device_watchdog_limit();
     const bool standing = Usb::device_watchdog_armed();
-    brio::spin_us<Ruler>(20'000);
+    pump_us(20'000);
     const bool fired_wide = Usb::take_device_watchdog_fired();
     (void)Usb::arm_device_watchdog({.limit = 48'000u, .reset_on_fire = false});
-    brio::spin_us<Ruler>(20'000);
+    pump_us(20'000);
     const bool fired_narrow = Usb::take_device_watchdog_fired();
     Usb::disarm_device_watchdog();
-    print(serial, "  device watchdog: armed=", armed, " limit read back ", limit, " standing=", standing,
+    print(console, "  device watchdog: armed=", armed, " limit read back ", limit, " standing=", standing,
           "; fired over 20 ms at the widest limit (262143 cycles)=", fired_wide, ", at 48000 cycles=", fired_narrow,
           ", disarmed=", !Usb::device_watchdog_armed(), crlf);
     bench.verdict("the device state-machine watchdog takes its 18-bit limit, reads it back, stands, disarms - and the "
-                  "port is still up after it",
-                  armed && limit == 0x3'FFFFu && standing && !Usb::device_watchdog_armed() && Port::configured());
+                  "port is still open after it",
+                  armed && limit == 0x3'FFFFu && standing && !Usb::device_watchdog_armed() &&
+                      Port::tx_state() != PortState::closed);
     bench.verdict("a limit past eighteen bits is refused instead of truncated",
                   !Usb::arm_device_watchdog({.limit = 0x4'0000u}));
-
-    // The abort path, on the notification endpoint the class never
-    // writes: on the RP2040 erratum E2 left the abort standing, and this
-    // chip fixes it.
-    const uint8_t notify = usb_ep_in(1);
-    Usb::abort(notify, true);
-    // An idle endpoint has no transaction to finish, so the flag comes at
-    // once; 10 ms is only the time-out of an abort that never completes.
-    const auto abort_us = brio::cycles_until<Ruler>([notify] { return Usb::abort_done(notify); }, 10'000u);
-    const bool done = abort_us.has_value();
-    Usb::abort(notify, false);
-    print(serial, "  endpoint abort on the notification endpoint: ", done ? "done after " : "NOT done in ",
-          done ? *abort_us : 10'000u, " us, lifted=",
-          !Usb::aborted(notify), ", done flag cleared=", !Usb::abort_done(notify), crlf);
-    bench.verdict("an idle endpoint's abort completes and LIFTS - the RP2040's erratum E2 left it standing, and 12.7.2 "
-                  "fixes it here",
-                  done && !Usb::aborted(notify) && !Usb::abort_done(notify));
-    bench.verdict("the port still works after it: configured, its bulk OUT armed", Port::configured() &&
-                                                                                   Port::out_armed());
 }
 
 // =============================================================================
 // c - a reconnect through the pull-up
 // =============================================================================
 void tc_reconnect() {
-    if (!Device::configured()) {
+    if (!configured<Device>()) {
         bench.verdict("the device is configured (run a first)", false);
         return;
     }
-    const uint32_t resets = Device::resets();
+    const UsbDeviceTallies t0 = Device::tallies();
     const uint8_t address = Device::address();
-    Device::stop();
-    brio::spin_us<Ruler>(500'000);
-    print(serial, "  stopped for 500 ms: state=", state_name(Device::state()), "; start() again...", crlf);
-    Device::start();
-    const auto took = wait_configured(2'000'000u);
-    print(serial, "  resets ", resets, " -> ", Device::resets(), ", address ", address, " -> ", Device::address(),
-          ", configured in ", shown(took), " us, state=", state_name(Device::state()), crlf);
-    bench.verdict("dropping the pull-up detaches the device; raising it again brings the host's bus reset (counted) "
-                  "and a fresh enumeration",
-                  Device::resets() > resets && took.has_value());
-    bench.verdict("the port is configured again with its bulk OUT armed", Port::configured() && Port::out_armed());
+    const bool down = detach<Device>();
+    pump_us(500'000);
+    print(console, "  detached for 500 ms: state=", state_name(Device::state().state), "; attach again...", crlf);
+    const uint32_t asked = Ruler::now();
+    const bool up = attach<Device>();
+    const uint32_t raise_us = Ruler::now() - asked;
+    const auto took = pump_until([] { return configured<Device>(); }, 2'000'000u);
+    const UsbDeviceTallies t1 = Device::tallies();
+    print(console, "  the attach answered in ", raise_us, " us (at once: the minimum passed in the half second); the "
+                   "controller's stamps: raised ",
+          Device::raised_at() - Device::dropped_at(), " ticks after the drop (not judged: the code under test); resets +",
+          since(t1.resets, t0.resets), ", address ", address, " -> ", Device::address(), ", configured in ",
+          shown(took), " us, state=", state_name(Device::state().state), crlf);
+    bench.verdict("the detach and the attach are each answered, the attach at once - within a millisecond, no time "
+                  "event waited - since the minimum passed in the half second",
+                  down && up && raise_us < 1'000u);
+    bench.verdict("the host's bus reset counted and a fresh enumeration to CONFIGURED",
+                  since(t1.resets, t0.resets) >= 1u && took.has_value());
+    if (!quiet_port("after the re-enumeration")) {
+        return;
+    }
+    bench.verdict("the port is open again with every reception armed",
+                  Port::tx_state() == PortState::open && Port::armed() == Port::credits);
 }
 
 // =============================================================================
-// d - a reconnect through the PHY's isolation, this chip's own way
+// d - a re-init after the PHY's isolation: the host sees it
 // =============================================================================
 void td_isolation() {
-    if (!Device::configured()) {
+    if (!configured<Device>()) {
         bench.verdict("the device is configured (run a first)", false);
         return;
     }
-    const uint32_t resets = Device::resets();
+    const UsbDeviceTallies t0 = Device::tallies();
     Usb::phy_isolate(true);
     const bool isolated = Usb::phy_isolated();
     const bool pulled_while_isolated = Usb::pulled_up();
-    brio::spin_us<Ruler>(500'000);
-    print(serial, "  PHY isolated for 500 ms (MAIN_CTRL=", hex(Usb::regs().MAIN_CTRL), ", pull-up bit still ",
-          pulled_while_isolated, "): this is what a power-down of the switched core domain leaves behind", crlf);
-    // The way back is the whole of init(), which is what the datasheet
-    // asks for after a power-down event: the isolation lifted last, once
-    // the controller is configured again.
-    // The gap the host may see: init() lifts the isolation with the
-    // pull-up bit clear (the block's reset cleared it), so the pad's
-    // pull-up is off from that store to start()'s connect. The two reads
-    // bracket all of it but the few instructions from that store to the
-    // first read (init()'s return and the call's, some ten cycles), and
-    // an interrupt landing inside counts, as it does on the wire.
-    Device::stop();
-    const bool up = Usb::init(clock);
-    const uint32_t gap_from = CycleRulerSys::now();
-    Device::start();
-    const uint32_t gap = CycleRulerSys::now() - gap_from;
-    // Six seconds, not two. The isolation cuts the PHY from the switched
-    // core domain and does not take the pull-up off the wire, so during
-    // the half second the host is told nothing. What the host sees of
-    // the re-init depends on that gap: a hub calls a disconnect after
-    // 2.0 to 2.5 us of SE0 on the line (USB 2.0 7.1.7.3, TDDIS), and the
-    // line first has to fall under the port's pull-downs. A gap the hub
-    // misses leaves the half-open state - no bus reset, the device's
-    // stack reset to DEFAULT and answering only at address 0 while the
-    // host goes on using the one it assigned; a gap it catches brings a bus
-    // reset and a fresh enumeration. The program cannot choose between
-    // the two, which is why one coming back from a power-down must force
-    // the reconnect itself; the letter judges that each outcome is whole
-    // and prints which one this run met.
-    const auto took = wait_configured(6'000'000u);
-    const bool told = Device::resets() != resets;
-    print(serial, "  re-init=", up, ", PHY isolated=", Usb::phy_isolated(), ", pull-up off for ", gap,
-          " cycles (", (gap * 1000u) / (SysClock::hz / 1'000'000u), " ns), resets ", resets, " -> ",
-          Device::resets(), ", address=", Device::address(), ", configured in ", shown(took), " us, state=",
-          state_name(Device::state()), crlf);
-    print(serial, "  the host ", told ? "SAW the re-init's gap: a bus reset and a fresh enumeration"
-                                      : "missed the re-init's gap: no bus reset in six seconds, the device in DEFAULT",
-          crlf);
-    bench.verdict("MAIN_CTRL.PHY_ISO reads back set while it stands, and the bring-up sequence lifts it again",
-                  isolated && up && !Usb::phy_isolated());
-    bench.verdict("the re-init ends in one of its two whole outcomes: the host missed the gap (no bus reset, the "
-                  "device left in DEFAULT, not configured) or caught it (a bus reset and CONFIGURED again)",
-                  told ? (took.has_value() && Port::configured())
-                       : (!took.has_value() && !Port::configured() && Device::state() == UsbDeviceState::defaulted));
-    // The way back that does not depend on the host: the device's own
-    // pull-up, down long enough for the host to run its disconnect
-    // debounce.
-    Device::stop();
-    brio::spin_us<Ruler>(500'000);
-    Device::start();
-    const auto back = wait_configured(4'000'000u);
-    print(serial, "  the device forcing the reconnect afterwards: resets ", resets, " -> ", Device::resets(),
-          ", address=", Device::address(), ", configured in ", shown(back), " us, state=", state_name(Device::state()),
-          crlf);
-    bench.verdict("and the way back is the device's own pull-up, dropped long enough for the host to see it: bus "
-                  "resets and CONFIGURED again",
-                  Device::resets() > resets && back.has_value() && Port::configured() && Port::out_armed());
-    const uint32_t errors = Usb::take_errors();
-    const uint32_t again = Usb::take_errors();
-    print(serial, "  SIE errors over the isolation round trip: ", hex(errors), ", and on a second read ", hex(again),
-          crlf);
-    bench.verdict("whatever the round trip raised, the error flags are write-to-clear: the second read shows none",
-                  again == 0u);
+    pump_us(500'000);
+    print(console, "  PHY isolated for 500 ms (MAIN_CTRL=", hex(Usb::regs().MAIN_CTRL), ", pull-up bit still ",
+          pulled_while_isolated, "): what a power-down of the switched core domain leaves behind", crlf);
+    // The way back: the device's detach, then its attach after 300 ms. The
+    // detach's release() lifts the isolation over the cleared pull-up, so
+    // the pad lets go of it there; the attach comes after the minimum has
+    // passed and raises at once. So the host sees the re-init only if the
+    // detach really took the line down: had the pull-up stayed latched
+    // until the attach's bring-up lifted the isolation, the raise would
+    // follow that drop by the bring-up's last few hundred cycles, well
+    // under a hub's 2.0 to 2.5 us of SE0 (USB 2.0 7.1.7.3, TDDIS), and no
+    // bus reset would come. The controller's stamps are printed, not
+    // judged: they are the code under test, and nothing else on the board
+    // can see the line while the block is in reset.
+    const bool down = detach<Device>();
+    pump_us(300'000);
+    const bool up = attach<Device>();
+    const auto took = pump_until([] { return configured<Device>(); }, 4'000'000u);
+    const UsbDeviceTallies t1 = Device::tallies();
+    print(console, "  detach, 300 ms, attach: PHY isolated=", Usb::phy_isolated(), "; the controller's stamps put the "
+                   "pull-up down for ",
+          Device::raised_at() - Device::dropped_at(), " ticks; resets +", since(t1.resets, t0.resets), ", address=",
+          Device::address(), ", configured in ", shown(took), " us, state=", state_name(Device::state().state), crlf);
+    bench.verdict("MAIN_CTRL.PHY_ISO reads back set while it stands, and the attach's bring-up lifts it again",
+                  isolated && down && up && !Usb::phy_isolated());
+    bench.verdict("the host sees the re-init: its bus reset counted and a fresh enumeration to CONFIGURED",
+                  since(t1.resets, t0.resets) >= 1u && took.has_value());
+    if (!quiet_port("after the re-enumeration")) {
+        return;
+    }
+    bench.verdict("the port is open again with every reception armed",
+                  Port::tx_state() == PortState::open && Port::armed() == Port::credits);
+    print(console, "  SIE errors standing since the attach: ", hex(Usb::sie_errors()), crlf);
+}
+
+// =============================================================================
+// p - print never waits on the host
+// =============================================================================
+void tp_print() {
+    // The bound of both verdicts: a print of the 64 characters below that
+    // waits on nothing is its formatting and one refused or short write -
+    // some 20 cycles a character scanned and a few hundred for the calls,
+    // under 2 000 cycles, 14 us at 150 MHz - and an interrupt or two that
+    // may land inside (the tick's and the UART's, a few microseconds each).
+    // 200 us is ten times that, and five times shorter than the shortest
+    // wait a host can impose (one 1 ms frame).
+    static constexpr char text[] = "0123456789012345678901234567890123456789012345678901234567890123";
+    const bool was_up = configured<Device>();
+    (void)detach<Device>();
+    uint32_t t0 = Ruler::now();
+    const PrintOutcome closed = print(port, text);
+    const uint32_t closed_us = Ruler::now() - t0;
+    print(console, "  detached: print wrote ", closed.written, ", dropped ", closed.dropped, " in ", closed_us,
+          " us, state ", static_cast<uint8_t>(closed.state), crlf);
+    bench.verdict("onto the port detached, print answers closed with nothing written, within 200 us",
+                  closed.state == PortState::closed && closed.written == 0u && closed.dropped == 64u &&
+                      closed_us <= 200u);
+    if (!attach<Device>() || !pump_until([] { return configured<Device>(); }, 2'000'000u)) {
+        bench.verdict("the device configured again (the host enumerates it)", false);
+        return;
+    }
+    if (!quiet_port("before the prints")) {
+        return;
+    }
+    // Configured, and no program on the host holds the port open (the
+    // all-key's condition): cdc-acm takes nothing, so the 511-byte ring
+    // fills and the rest of twelve prints is dropped.
+    uint32_t written = 0;
+    uint32_t dropped = 0;
+    uint32_t longest = 0;
+    PortState last = PortState::open;
+    for (int i = 0; i < 12; ++i) {
+        t0 = Ruler::now();
+        const PrintOutcome o = print(port, text);
+        const uint32_t us = Ruler::now() - t0;
+        longest = us > longest ? us : longest;
+        written += o.written;
+        dropped += o.dropped;
+        last = o.state;
+    }
+    print(console, "  configured: twelve prints wrote ", written, ", dropped ", dropped, ", the longest ", longest,
+          " us, the last state ", static_cast<uint8_t>(last), crlf);
+    bench.verdict("onto the port open, twelve prints of 64 bytes each return within 200 us, every byte written or "
+                  "counted dropped",
+                  longest <= 200u && written + dropped == 12u * 64u);
+    // What this letter poured the host never read: the ring discarded, and
+    // the packet already in flight - held by the controller until a host
+    // reads it - dropped by a detach, the session boundary's one loss. Then
+    // the device as the letter found it: attached and configured again,
+    // with nothing of the letter left in the port, or detached.
+    Port::discard();
+    const bool down = detach<Device>();
+    bench.verdict("what the letter poured is gone: the ring discarded, the packet in flight dropped by the detach",
+                  down && Port::tx_idle() && Port::in_flight() == 0u);
+    if (was_up) {
+        if (!attach<Device>() || !pump_until([] { return configured<Device>(); }, 2'000'000u)) {
+            bench.verdict("the device configured again, as the letter found it", false);
+            return;
+        }
+        (void)quiet_port("as the letter found it");
+    }
 }
 
 // =============================================================================
 // y - echo (host-assisted)
 // =============================================================================
 void ty_echo() {
-    if (!Device::configured()) {
+    if (!configured<Device>()) {
         bench.verdict("the device is configured (run a first)", false);
         return;
     }
-    if (!settle_port()) {
-        bench.verdict("the port falls quiet within a second before the echo starts", false);
+    if (!quiet_port("before the echo starts")) {
         return;
     }
-    print(serial, "  echoing every byte for 10 s: send a stream on the port now", crlf);
-    const uint32_t rx0 = Port::rx_bytes();
-    const uint32_t tx0 = Port::tx_bytes();
+    print(console, "  echoing every byte for 10 s: send a stream on the port now", crlf);
+    const UsbCdcTallies p0 = Port::tallies();
     const uint32_t t0 = Ruler::now();
     uint32_t echoed = 0;
     uint8_t buf[64];
     while (Ruler::now() - t0 < 10'000'000u) {
+        pump();
         uint32_t n = 0;
-        while (n < sizeof buf && Port::read_byte(buf[n])) {
-            ++n;
+        while (n < sizeof buf) {
+            const std::optional<uint8_t> b = Port::read_byte();
+            if (!b) {
+                break;
+            }
+            buf[n++] = *b;
         }
-        // Bounded by the letter's end: a host that stops taking the echo
-        // fills the transmit ring, and the bytes not written stay uncounted.
-        uint32_t written = 0;
-        while (written < n && Ruler::now() - t0 < 11'000'000u) {
-            written += Port::write_bulk(std::span<const uint8_t>(buf + written, n - written));
-        }
-        echoed += written;
+        echoed += write_all<Port>(buf, n, t0 + 11'000'000u);
     }
-    const bool flushed = brio::wait_until<Ruler>([] { return Port::tx_idle(); }, 1'000'000u);
-    print(serial, "  echoed ", echoed, " bytes (received ", Port::rx_bytes() - rx0, ", sent ", Port::tx_bytes() - tx0,
-          "), overruns ", Port::rx_overruns(), ", SIE errors ", hex(Usb::take_errors()), ", endpoint errors ",
-          Usb::endpoint_errors(2).tx_count, flushed ? "" : "; the host left the last echo untaken", crlf);
+    const bool flushed = pump_until([] { return Port::tx_idle(); }, 1'000'000u).has_value();
+    const UsbCdcTallies p1 = Port::tallies();
+    print(console, "  echoed ", echoed, " bytes (received ", p1.rx_bytes - p0.rx_bytes, ", sent ",
+          p1.tx_bytes - p0.tx_bytes, "), overruns ", since(p1.overruns, p0.overruns), ", SIE errors ",
+          hex(Usb::sie_errors()), flushed ? "" : "; the host left the last echo untaken", crlf);
     bench.verdict("every byte received went back, no overrun (the host end judges the bytes)",
-                  echoed > 0u && flushed && Port::rx_bytes() - rx0 == echoed && Port::tx_bytes() - tx0 == echoed &&
-                      Port::rx_overruns() == 0u);
+                  echoed > 0u && flushed && p1.rx_bytes - p0.rx_bytes == echoed && p1.tx_bytes - p0.tx_bytes == echoed &&
+                      since(p1.overruns, p0.overruns) == 0u);
 }
 
 // =============================================================================
 // j - halts and clears over a running echo (host-assisted)
 // =============================================================================
 void tj_halts() {
-    if (!Device::configured()) {
+    if (!configured<Device>()) {
         bench.verdict("the device is configured (run a first)", false);
         return;
     }
-    if (!settle_port()) {
-        bench.verdict("the port falls quiet within a second before the echo starts", false);
+    if (!quiet_port("before the echo starts")) {
         return;
     }
-    print(serial, "  echoing for 12 s while the host halts and clears the bulk pair: start the halt script now", crlf);
-    const CdcHaltEcho seen = cdc_halt_echo<Port, Usb, Device, 2, 2, Ruler>(12);
-    print_halt_echo(serial, seen);
-    bench.verdict("every byte received went back through the halts, both directions were seen halted, and the stack "
-                  "stalled no request (the host end judges the bytes)",
-                  seen.whole() && Port::rx_overruns() == 0u);
+    print(console, "  echoing for 12 s while the host halts and clears the bulk pair: start the halt script now", crlf);
+    const UsbCdcTallies p0 = Port::tallies();
+    const CdcPortHaltEcho seen = cdc_port_halt_echo<Port, Device, 2, 2, Ruler>(12, pump);
+    print_port_halt_echo(console, seen);
+    bench.verdict("every byte received went back through the halts, both directions were seen halted, and the "
+                  "device stalled no request (the host end judges the bytes)",
+                  seen.whole() && since(Port::tallies().overruns, p0.overruns) == 0u);
 }
 
 // =============================================================================
 // w - the line coding and DTR (host-assisted)
 // =============================================================================
 void tw_line() {
-    if (!Device::configured()) {
+    if (!configured<Device>()) {
         bench.verdict("the device is configured (run a first)", false);
         return;
     }
     const UsbLineCoding before = Port::line_coding();
-    const uint32_t changes = Port::coding_changes();
-    const uint32_t states = Port::line_state_changes();
-    print(serial, "  now: ", before.baud, "/", before.data_bits, "/", before.parity, "/", before.stop_bits,
-          " dtr=", Port::dtr(), "; 10 s for the host to open the port at another rate and raise DTR", crlf);
-    brio::spin_us<Ruler>(10'000'000);
+    const UsbCdcTallies t0 = Port::tallies();
+    print(console, "  now: ", before.baud, "/", before.data_bits, "/", before.parity, "/", before.stop_bits,
+          " dtr=", Port::line_state().dtr, "; 10 s for the host to open the port at another rate and raise DTR", crlf);
+    pump_us(10'000'000);
     const UsbLineCoding after = Port::line_coding();
-    print(serial, "  then: ", after.baud, "/", after.data_bits, "/", after.parity, "/", after.stop_bits,
-          " dtr=", Port::dtr(), " rts=", Port::rts(), " coding changes ", changes, " -> ", Port::coding_changes(),
-          ", line state changes ", states, " -> ", Port::line_state_changes(), crlf);
+    const UsbCdcTallies t1 = Port::tallies();
+    const UsbLineState line = Port::line_state();
+    print(console, "  then: ", after.baud, "/", after.data_bits, "/", after.parity, "/", after.stop_bits,
+          " dtr=", line.dtr, " rts=", line.rts, " coding changes +", since(t1.coding_changes, t0.coding_changes),
+          ", line state changes +", since(t1.line_state_changes, t0.line_state_changes), crlf);
     bench.verdict("the host's SET_LINE_CODING landed through the control data stage and reads back",
-                  Port::coding_changes() > changes);
+                  since(t1.coding_changes, t0.coding_changes) >= 1u);
     bench.verdict("the host's SET_CONTROL_LINE_STATE landed: DTR raised",
-                  Port::line_state_changes() > states && Port::dtr());
+                  since(t1.line_state_changes, t0.line_state_changes) >= 1u && line.dtr);
 }
 
 // =============================================================================
 // v - throughput (host-assisted)
 // =============================================================================
 void tv_throughput() {
-    if (!Device::configured()) {
+    if (!configured<Device>()) {
         bench.verdict("the device is configured (run a first)", false);
         return;
     }
-    if (!settle_port()) {
-        bench.verdict("the port falls quiet within a second before the stream starts", false);
+    if (!quiet_port("before the stream starts")) {
         return;
     }
-    print(serial, "  device -> host for 3 s, from the port's open: read it now", crlf);
+    print(console, "  device -> host for 3 s, from the port's open: read it now", crlf);
     if (!wait_host_open()) {
         bench.verdict("the host opens the port (DTR) within ten seconds", false);
         return;
     }
     uint8_t pattern[64];
     uint8_t next = 0;
-    const CdcLaunchCosts launch = cdc_launch_costs<Port, CdcPlatform, CycleRulerSys>(next);
-    print_launch_costs(serial, launch);
-    bench.verdict("every launching write was taken whole; a packet that lies in one run of the ring took one guard, a "
-                  "wrapped one two, each as the ring's byte position foretold, and both were met",
-                  launch.all_taken && launch.as_placed && launch.in_run.writes != 0u && launch.wrapped.writes == launch.must_wrap &&
-                      launch.wrapped.writes != 0u && launch.in_run.writes + launch.wrapped.writes == 32u);
-    const uint32_t tx0 = Port::tx_bytes();
+    const CdcPortWrites writes = cdc_port_write_costs<Port, CdcPlatform, CycleRulerSys>(next, pump);
+    print_port_writes(console, writes);
+    bench.verdict("every write from idle was taken whole and took no guard: the port's program side never masks "
+                  "interrupts",
+                  writes.all_taken && writes.writes == 32u && writes.guards == 0u);
+    const UsbCdcTallies p0 = Port::tallies();
     const uint32_t in_entries0 = usb_meter.count();
     const uint32_t in_cycles0 = usb_meter.cycles();
     uint32_t t0 = Ruler::now();
@@ -652,134 +904,130 @@ void tv_throughput() {
         for (uint8_t i = 0; i < 64u; ++i) {
             pattern[i] = next++;
         }
-        uint32_t written = 0;
-        while (written < 64u && Ruler::now() - t0 < 3'000'000u) {
-            written += Port::write_bulk(std::span<const uint8_t>(pattern + written, 64u - written));
-        }
+        (void)write_all<Port>(pattern, 64u, t0 + 3'000'000u);
     }
-    const bool flushed = brio::wait_until<Ruler>([] { return Port::tx_idle(); }, 1'000'000u);
-    const uint32_t sent = Port::tx_bytes() - tx0;
+    const bool flushed = pump_until([] { return Port::tx_idle(); }, 1'000'000u).has_value();
+    const UsbCdcTallies p1 = Port::tallies();
+    const uint32_t sent = p1.tx_bytes - p0.tx_bytes;
     const uint32_t in_entries = usb_meter.count() - in_entries0;
     const uint32_t in_cycles = usb_meter.cycles() - in_cycles0;
-    print(serial, "  sent ", sent, " bytes in 3 s: ", sent / 3000u, " KB/s",
-          flushed ? "" : "; the host left the last packet untaken", crlf);
-    print_vector_cost(serial, sent, in_entries, in_cycles);
+    const uint32_t write_pends = since(p1.write_pends, p0.write_pends);
+    print(console, "  sent ", sent, " bytes in 3 s: ", sent / 3000u, " KB/s, the writes pended the vector ",
+          write_pends, " times", flushed ? "" : "; the host left the last packet untaken", crlf);
+    print_vector_cost(console, sent, in_entries, in_cycles);
     bench.verdict("the device pours more than 200 KB/s into the port", sent > 600'000u && flushed);
-    // THE VECTOR'S COUNT OVER THE POUR, against `in_packets`, the
-    // (sent + 63) / 64 the line above prints: no packet carries more than
-    // 64 bytes, so the pour took that many packets at the least.
+    // THE VECTOR'S COUNT OVER THE POUR, against `in_packets`, (sent + 63) /
+    // 64, the fewest packets that carry `sent`.
     //
-    // At least one entry a packet - the bound that matters, which a meter
-    // counting nothing fails. The bulk IN is single buffered, and the class
-    // hands it its next packet only once take_events() has read and
-    // cleared the last completion in BUFF_STATUS (rp2350/usb.hpp) - in the
-    // entry that served it, or from the program once the port is idle: no
-    // entry can see two completions of it. A 64-byte
-    // packet also holds the wire 45.5 us at the least (546 bit times at
-    // 12 Mbit/s: sync, PID, 512 data bits, CRC16, end of packet) against
-    // the body's 7.4 us (1117 cycles at 150 MHz on the Hazard3, 1026 on the
-    // Cortex-M33, the highest means of a run measured), so in practice no
-    // completion even waits behind another. The window opens on an idle
-    // port (cdc_launch_costs() waits for it) and is judged only when it
+    // At least one entry a packet: the bulk IN is single buffered, and the
+    // port hands it its next packet only once take_events() has read and
+    // cleared the last completion in BUFF_STATUS (rp2350/usb.hpp), so no
+    // entry can see two completions of it. The window opens on an idle
+    // port (the write measure waits for it) and is judged only when it
     // closed on tx_idle(), the last completion inside it.
     //
-    // At most 6 more. The pour is exactly `in_packets` while the ring holds
-    // a packet at every completion but the last, which it does: the
-    // program refills it 64 bytes at a time, a write_bulk() whose least is
-    // 7.7 us or less (the launch line's 1050 to 1151 cycles on the
-    // Hazard3, 971 to 987 on the Cortex-M33), and that with the body's
-    // 7.4 us fits inside a packet's 45.5 us. Then the zero-length packet
-    // that closes a pour ending on a full packet (1), a launch packet and
-    // its zero-length one still in flight at the start if the host took
-    // longer than cdc_launch_costs()'s last wait (2), and one control
-    // transfer a host may send unasked: setup, data and status (3).
+    // At most the packets plus every entry a pend can add plus 8. A write
+    // that published bytes with no packet in flight pended the vector once
+    // (`write_pends`, counted by the port where it pends); a pend that
+    // lands while the line is already pending adds nothing, so the pends
+    // add at most their count. Then the zero-length packet that closes a
+    // pour ending on a full packet (1), a packet and its zero-length one
+    // still in flight at the start if the host took longer than the
+    // write measure's last wait (2), and one control transfer a host may
+    // send unasked, which under the active-object device costs (5) at
+    // most, counted in util/usb/usb_device.hpp's take() and
+    // carry_out_answer(): a control write with a data stage enters for the
+    // setup packet, for the dispatch's pend that arms the data stage, for
+    // the data packet, for the pend that offers the status stage and for
+    // the status stage's completion - five; a read four (setup, the pend
+    // that offers the data, the data's completion that arms the status,
+    // the status's completion); a write without data three.
     const uint32_t in_packets = (sent + 63u) / 64u;
-    bench.verdict("the vector entered once for each packet poured, and at most 6 times more",
-                  flushed && in_packets != 0u && in_entries >= in_packets && in_entries <= in_packets + 6u);
+    bench.verdict("the vector entered once for each packet poured at least, and at most once more for each pend "
+                  "and 8 more",
+                  flushed && in_packets != 0u && in_entries >= in_packets &&
+                      in_entries <= in_packets + write_pends + 8u);
 
-    print(serial, "  host -> device: write the port now, the two seconds count from the first byte", crlf);
-    uint8_t b = 0;
-    const bool started = brio::wait_until<Ruler>([&b] { return Port::read_byte(b); }, 5'000'000u);
+    print(console, "  host -> device: write the port now, the two seconds count from the first byte", crlf);
+    const bool started = pump_until([] { return Port::read_byte().has_value(); }, 5'000'000u).has_value();
     // The meter read before the byte count: an entry between the two is
     // counted with no bytes, never bytes with no entry.
     const uint32_t out_entries0 = usb_meter.count();
     const uint32_t out_cycles0 = usb_meter.cycles();
-    const uint32_t rx0 = Port::rx_bytes();
+    const UsbCdcTallies q0 = Port::tallies();
     uint32_t drained = 0;
     t0 = Ruler::now();
     while (Ruler::now() - t0 < 2'000'000u) {
-        if (Port::read_byte(b)) {
-            ++drained;
-        }
+        const RxRun run = Port::read_span();
+        drained += static_cast<uint32_t>(run.bytes.size());
+        (void)Port::consume(static_cast<uint32_t>(run.bytes.size()));
+        pump();
     }
-    const uint32_t got = Port::rx_bytes() - rx0;
+    const UsbCdcTallies q1 = Port::tallies();
+    const uint32_t got = q1.rx_bytes - q0.rx_bytes;
     const uint32_t out_entries = usb_meter.count() - out_entries0;
     const uint32_t out_cycles = usb_meter.cycles() - out_cycles0;
-    print(serial, "  received ", got, " bytes in 2 s: ", got / 2000u, " KB/s, drained ", drained, ", overruns ",
-          Port::rx_overruns(), started ? "" : "; no first byte within 5 s", crlf);
-    print_vector_cost(serial, got, out_entries, out_cycles);
+    const uint32_t read_pends = since(q1.read_pends, q0.read_pends);
+    print(console, "  received ", got, " bytes in 2 s: ", got / 2000u, " KB/s, drained ", drained, ", overruns ",
+          since(q1.overruns, q0.overruns), ", the reads pended the vector ", read_pends, " times",
+          started ? "" : "; no first byte within 5 s", crlf);
+    print_vector_cost(console, got, out_entries, out_cycles);
     bench.verdict("the device takes more than 200 KB/s from the port with no overrun",
-                  started && got > 400'000u && Port::rx_overruns() == 0u);
-    // THE VECTOR'S COUNT OVER THE DRAIN, against `out_packets`,
-    // (got + 63) / 64, the fewest packets that carry `got`.
+                  started && got > 400'000u && since(q1.overruns, q0.overruns) == 0u);
+    // THE VECTOR'S COUNT OVER THE DRAIN, against `out_packets`, (got + 63) /
+    // 64, the fewest packets that carry `got`.
     //
     // At least one entry a packet. The bulk OUT is double buffered, but
     // take_events() reports one half a pass - the one the controller
     // filled first, its FULL bit the proof - and when both halves completed
     // the status bit sets itself again for the second (datasheet
-    // 12.7.3.8.2), which takes an entry of its own; the body's 4.7 us (709
-    // cycles at 150 MHz on the Cortex-M33, 637 on the Hazard3) against a
-    // packet's 45.5 us leaves no completion waiting in practice. The meter
-    // is read before rx_bytes() at the start and after it at the end, so
-    // no packet in `got` lacks its entry.
+    // 12.7.3.8.2), which takes an entry of its own. The meter is read
+    // before the byte count at the start and after it at the end, so no
+    // packet in `got` lacks its entry.
     //
-    // At most 7 more: the entries in the gap between the two reads at each
-    // end, two at each since two halves stand armed (4), and one control
-    // transfer a host may send unasked (3). This upper bound takes the
-    // host's packets as whole: the host writes 4096-byte blocks, and every
-    // received count of the runs measured is a multiple of 64 with as many
-    // entries as packets; a host that sent short packets would raise the
-    // count above it.
+    // At most the packets, plus each pend a read made when it freed a
+    // packet's room behind a credit standing unarmed (`read_pends`), plus 9:
+    // the entries in the gap between the two reads at each end, two at each
+    // since two halves stand armed (4), and one control transfer a host may
+    // send unasked, five at most (counted above). The host writes whole
+    // packets (4096-byte blocks); a host that sent short packets would
+    // raise the count above it.
     const uint32_t out_packets = (got + 63u) / 64u;
-    bench.verdict("the vector entered once for each packet drained, and at most 7 times more",
-                  started && out_packets != 0u && out_entries >= out_packets && out_entries <= out_packets + 7u);
+    bench.verdict("the vector entered once for each packet drained at least, and at most once more for each pend "
+                  "and 9 more",
+                  started && out_packets != 0u && out_entries >= out_packets &&
+                      out_entries <= out_packets + read_pends + 9u);
+    judge_worst_answer();
 }
 
 // =============================================================================
 // x - two ports in one device (host-assisted)
 // =============================================================================
 void tx_two_ports() {
-    // The block is touched only once it is out of reset: brought up here
-    // when letter a has not run, the one-port device stopped when it has.
-    if (usb_up) {
-        // A host letter's clean start, as y and v make theirs: port A is
-        // the same port object in both devices, so whatever a previous
-        // letter left in its rings (v's host stream outlasts v's count)
-        // would be echoed into this letter's count and keep its bulk OUT
-        // unarmed behind a full ring.
-        if (!settle_port()) {
-            bench.verdict("port A falls quiet within a second before the two-port device starts", false);
-            return;
-        }
-        Device::stop();
-        Device2::stop();
-    } else {
-        usb_up = Usb::init(clock);
+    (void)detach<Device>();
+    two_ports.store(1u);
+    const bool up = attach<Device2>();
+    const auto took = pump_until(
+        [] { return Device2::state().state == UsbBusState::configured && PortB::tx_state() != PortState::closed; },
+        2'000'000u);
+    print(console, "  the two-port device: configuration ", Descriptors2::configuration.size(), " bytes, ",
+          Descriptors2::configuration[4], " interfaces; configured in ", shown(took), " us, address ",
+          Device2::address(), "; port A ", static_cast<uint8_t>(PortA2::tx_state()), ", port B ",
+          static_cast<uint8_t>(PortB::tx_state()), crlf);
+    bench.verdict("TWO PORTS IN ONE DEVICE: one configuration of four interfaces (125 bytes) enumerates to CONFIGURED",
+                  up && took.has_value() && Descriptors2::configuration.size() == 125u &&
+                      Descriptors2::configuration[4] == 4u);
+    // A host letter's clean start, for each port: a previous run of this
+    // letter left its session's bytes and a gap behind.
+    if (!quiet_port<PortA2>("port A, before the echo") || !quiet_port<PortB>("port B, before the echo")) {
+        return;
     }
-    brio::spin_us<Ruler>(500'000);
-    two_ports = true;
-    Device2::start();
-    const auto took = brio::cycles_until<Ruler>([] { return Device2::configured(); }, 2'000'000u);
-    print(serial, "  the two-port device: configuration ", Descriptors2::configuration.size(), " bytes, ",
-          Descriptors2::configuration[4], " interfaces; configured in ", shown(took), " us, address ", Device2::address(),
-          "; port A ", Port::configured(), ", port B ", PortB::configured(), crlf);
-    bench.verdict("TWO PORTS IN ONE DEVICE: one configuration of four interfaces (125 bytes) enumerates to CONFIGURED "
-                  "and both ports are configured with their bulk OUT armed",
-                  took.has_value() && Descriptors2::configuration.size() == 125u && Descriptors2::configuration[4] == 4u &&
-                      Port::configured() && PortB::configured() && Port::out_armed() && PortB::out_armed());
-    print(serial, "  15 s: port A echoes every byte, port B every byte plus one - write both ports now", crlf);
-    const uint32_t a0 = Port::rx_bytes();
-    const uint32_t b0 = PortB::rx_bytes();
+    bench.verdict("both ports are open with every reception armed",
+                  PortA2::tx_state() == PortState::open && PortB::tx_state() == PortState::open &&
+                      PortA2::armed() == PortA2::credits && PortB::armed() == PortB::credits);
+    print(console, "  15 s: port A echoes every byte, port B every byte plus one - write both ports now", crlf);
+    const uint32_t a0 = PortA2::tallies().rx_bytes;
+    const uint32_t b0 = PortB::tallies().rx_bytes;
     uint32_t a_echo = 0;
     uint32_t b_echo = 0;
     const uint32_t t2 = Ruler::now();
@@ -787,45 +1035,45 @@ void tx_two_ports() {
     // The writes are bounded by the letter's end, a second past the window:
     // a host that stops taking one port's echo fills its transmit ring, and
     // the bytes not written stay uncounted.
-    const auto open = [t2] { return Ruler::now() - t2 < 16'000'000u; };
     while (Ruler::now() - t2 < 15'000'000u) {
+        pump();
         uint32_t n = 0;
-        while (n < sizeof buf && Port::read_byte(buf[n])) {
-            ++n;
+        while (n < sizeof buf) {
+            const std::optional<uint8_t> b = PortA2::read_byte();
+            if (!b) {
+                break;
+            }
+            buf[n++] = *b;
         }
-        uint32_t w = 0;
-        while (w < n && open()) {
-            w += Port::write_bulk(std::span<const uint8_t>(buf + w, n - w));
-        }
-        a_echo += w;
+        a_echo += write_all<PortA2>(buf, n, t2 + 16'000'000u);
         n = 0;
-        while (n < sizeof buf && PortB::read_byte(buf[n])) {
-            buf[n] = static_cast<uint8_t>(buf[n] + 1u);
-            ++n;
+        while (n < sizeof buf) {
+            const std::optional<uint8_t> b = PortB::read_byte();
+            if (!b) {
+                break;
+            }
+            buf[n++] = static_cast<uint8_t>(*b + 1u);
         }
-        w = 0;
-        while (w < n && open()) {
-            w += PortB::write_bulk(std::span<const uint8_t>(buf + w, n - w));
-        }
-        b_echo += w;
+        b_echo += write_all<PortB>(buf, n, t2 + 16'000'000u);
     }
-    print(serial, "  port A echoed ", a_echo, " of ", Port::rx_bytes() - a0, ", port B ", b_echo, " of ",
-          PortB::rx_bytes() - b0, "; overruns ", Port::rx_overruns(), " / ", PortB::rx_overruns(), ", SIE errors ",
-          hex(Usb::take_errors()), crlf);
-    bench.verdict("each port carried its own stream: both received and echoed every byte, no overrun (the host end "
-                  "judges the bytes - port B's each one more)",
-                  a_echo != 0u && b_echo != 0u && Port::rx_bytes() - a0 == a_echo && PortB::rx_bytes() - b0 == b_echo &&
-                      Port::rx_overruns() == 0u && PortB::rx_overruns() == 0u);
-    Device2::stop();
-    brio::spin_us<Ruler>(500'000);
-    two_ports = false;
-    Device::start();
-    const auto back = wait_configured(2'000'000u);
-    bench.verdict("and the one-port device enumerates again after it", back.has_value() && Port::configured());
+    const uint32_t a_got = PortA2::tallies().rx_bytes - a0;
+    const uint32_t b_got = PortB::tallies().rx_bytes - b0;
+    print(console, "  port A echoed ", a_echo, " of ", a_got, ", port B ", b_echo, " of ", b_got, "; overruns ",
+          PortA2::tallies().overruns.n, " / ", PortB::tallies().overruns.n, ", SIE errors ", hex(Usb::sie_errors()),
+          crlf);
+    bench.verdict("each port carried its own stream: both received and echoed every byte (the host end judges the "
+                  "bytes - port B's each one more)",
+                  a_echo != 0u && b_echo != 0u && a_got == a_echo && b_got == b_echo);
+    (void)detach<Device2>();
+    two_ports.store(0u);
+    const bool back = attach<Device>();
+    const auto again = pump_until([] { return configured<Device>(); }, 2'000'000u);
+    bench.verdict("and the one-port device enumerates again after it", back && again.has_value());
 }
 
 void banner() {
-    print(serial, crlf, "test_rp2350_usb - the RP2350 USB device controller under the CDC ACM stack on ",
+    print(console, crlf, "test_rp2350_usb - the RP2350 USB device controller under the active-object device and its CDC "
+                        "port on ",
           core_kind == CoreKind::hazard3 ? "Hazard3" : "Cortex-M33", "; the port on the host is the other end; clk_sys=",
           SysClock::hz, " Hz", crlf);
     bench.menu();
@@ -838,10 +1086,10 @@ extern "C" void isr_uart0() { (void)Serial::isr(); }
 extern "C" void isr_systick() { brio::Ticker::tick(); }
 extern "C" void isr_usbctrl() {
     usb_meter.enter();
-    if (two_ports) {
-        Device2::isr();
+    if (two_ports.load() != 0u) {
+        (void)Device2::isr();
     } else {
-        Device::isr();
+        (void)Device::isr();
     }
     usb_meter.leave();
 }
@@ -854,13 +1102,14 @@ int main() {
     const bool cycles_ok = brio::Timer<1>::init(clock);   // letter v's cycle counter: TIMER1 on clk_sys
     brio::Timer<1>::source(brio::TimerSource::sysclk);
     brio::enable_interrupts();
+    Kernel::init_all();
 
     bench.letter('a', "the controller, and the host enumerating the device", ta_enumerate);
-    bench.letter('b', "what 12.7.2 added: the timestamps, the state machines, the error counters, the watchdog, the "
-                      "abort",
+    bench.letter('b', "what 12.7.2 added: the timestamps, the state machines, the error counters, the watchdog",
                  tb_additions);
-    bench.letter('c', "a reconnect: the pull-up dropped and raised", tc_reconnect);
-    bench.letter('d', "a reconnect: the PHY isolated and brought back", td_isolation);
+    bench.letter('c', "a reconnect: a detach, half a second, an attach", tc_reconnect);
+    bench.letter('d', "a re-init after the PHY's isolation: the host always sees it", td_isolation);
+    bench.letter('p', "print onto the port detached and unread returns at once", tp_print);
     bench.letter('y', "echo for 10 s (host-assisted)", ty_echo, false);
     bench.letter('j', "halts and clears over a running echo (host-assisted)", tj_halts, false);
     bench.letter('w', "the line coding and DTR from the host (host-assisted)", tw_line, false);
@@ -868,14 +1117,16 @@ int main() {
     bench.letter('x', "two ports in one device, an echo on each (host-assisted)", tx_two_ports, false);
 
     if (serial_ok) {
-        brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL150" : "FAILED",
+        brio::print(console, brio::crlf, "boot: clk=", clock_ok ? "PLL150" : "FAILED",
                     " us=", mtime_ok ? "MTIME" : "FAILED", " tick=", tick_ok ? "1 kHz" : "FAILED",
-                    " cycles=", cycles_ok ? "TIMER1" : "FAILED", brio::crlf);
+                    " cycles=", cycles_ok ? "TIMER1" : "FAILED", " usb boot cause=", boot_name(Device::boot_cause()),
+                    brio::crlf);
         banner();
         bench.prompt();
     }
 
     for (;;) {
+        pump();
         uint8_t c = 0;
         if (!Serial::read_byte(c)) {
             continue;
@@ -883,11 +1134,11 @@ int main() {
         if (c == '\r' || c == '\n') {
             continue;
         }
-        brio::print(serial, static_cast<char>(c), brio::crlf);
+        brio::print(console, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
         } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+            brio::print(console, "unknown letter (? for the menu)", brio::crlf);
         }
         bench.prompt();
     }

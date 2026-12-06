@@ -60,6 +60,15 @@ namespace brio {
 /// verb - there are two, one per M33, and a line reaches both.
 using Irq = Nvic;
 
+/// What follows a line's disable when the next instructions rely on it
+/// (a driver's scope that keeps its own vector out): the architecture's
+/// DSB and ISB, so that the NVIC's ICER store has taken effect before the
+/// scope's first store.
+[[gnu::always_inline]] inline void after_line_disable() {
+    __DSB();
+    __ISB();
+}
+
 /// Sleep until an interrupt is pending: the platform's idle path, called
 /// with interrupts masked (rp2350/platform.hpp). PRIMASK does not stop a
 /// pending interrupt from waking the core (it only stops the handler from

@@ -559,6 +559,18 @@ public:
     /// last run before a drop and the first after it. Consumer side.
     uint32_t skips() const { return seen_; }
 
+    /// Whether a drop stands that the consumer's looks have not skipped
+    /// yet: the producer's look, from the producer's side (a receive
+    /// vector deciding whether to take more: what it took now would be
+    /// discarded with the rest at the consumer's next look). Two loads,
+    /// moves nothing; from the consumer's side it is the same answer.
+    [[gnu::always_inline]] bool gap_pending() const {
+        return *const_cast<const volatile uint8_t*>(&epoch_) != *const_cast<const volatile uint8_t*>(&seen_);
+    }
+
+    /// The producer's free count, as Ring's room(): producer side.
+    [[gnu::always_inline]] index_t room() const { return ring_.room(); }
+
     /// Reset to empty and forget a drop not yet skipped. Not concurrent,
     /// as Ring's; skips() is kept.
     void clear() {

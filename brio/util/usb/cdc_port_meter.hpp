@@ -1,0 +1,184 @@
+/*
+ * usb/cdc_port_meter.hpp
+ *
+ * The instruments the RP pair's USB bench suites (test_rp2040_usb,
+ * test_rp2350_usb) share over the CDC port of util/usb/cdc_port.hpp, the
+ * twin of util/usb/cdc_meter.hpp, which measures the class of
+ * util/usb/cdc.hpp: what a write to the port costs - its cycles, and the
+ * guards it takes, which are none (the port's program side never masks
+ * interrupts) - and the device's half of the halt letter. It is for a
+ * test suite, not for a program: the suite types the port on a
+ * MeteredGuard (util/usb/cdc_meter.hpp) over its platform, so every guard
+ * the port takes is counted, and calls these from its letters with a pump
+ * - the function that turns its kernel (the device is an active object,
+ * and a letter that waits turns it, or the device answers nothing).
+ *
+ *     using CdcPlatform = brio::MeteredGuard<P, Ruler>;
+ *     using Port = brio::UsbCdcPort<brio::Usb, CdcPlatform>;
+ *     const auto w = brio::cdc_port_write_costs<Port, CdcPlatform, Ruler>(next, pump);
+ *
+ * Main context, interrupts enabled; each write waits for the port to be
+ * idle, a tenth of a second at most, turning the kernel meanwhile, so the
+ * measure ends with no host: `all_taken` is false then, and the figures
+ * are not to be used.
+ */
+
+#pragma once
+
+#include <stdint.h>
+
+#include <span>
+
+#include "util/bench.hpp"
+#include "util/print.hpp"
+#include "util/stream.hpp"
+#include "util/test_wait.hpp"
+#include "util/usb/cdc_port.hpp"
+
+namespace brio {
+
+/// Thirty-two writes of one full packet from idle: the guards they took
+/// (counted by the port's MeteredGuard platform) and the whole
+/// write_bulk() call at its least and its most, in the ruler's cycles.
+struct CdcPortWrites {
+    uint8_t writes = 0;
+    uint32_t guards = 0;
+    uint32_t call_least = 0xFFFF'FFFFu;
+    uint32_t call_most = 0;
+    bool all_taken = true;   ///< every write was taken whole, the port idle before it
+};
+
+template <typename Port, typename Guarded, CycleRuler R, typename Pump>
+CdcPortWrites cdc_port_write_costs(uint8_t& next, Pump pump) {
+    CdcPortWrites w;
+    uint8_t bytes[Port::packet];
+    for (uint8_t k = 0; k < 32u; ++k) {
+        for (uint32_t i = 0; i < Port::packet; ++i) {
+            bytes[i] = next++;
+        }
+        const bool idle = wait_until<R>(
+            [&pump] {
+                pump();
+                return Port::tx_idle();
+            },
+            100'000u);
+        Guarded::entries = 0;
+        Guarded::on = true;
+        const uint32_t t0 = R::now();
+        const Taken taken = Port::write_bulk(std::span<const uint8_t>(bytes, Port::packet));
+        const uint32_t call = R::now() - t0;
+        Guarded::on = false;
+        w.all_taken = w.all_taken && idle && taken.n == Port::packet;
+        w.guards += Guarded::entries;
+        w.writes = static_cast<uint8_t>(w.writes + 1u);
+        w.call_least = call < w.call_least ? call : w.call_least;
+        w.call_most = call > w.call_most ? call : w.call_most;
+    }
+    (void)wait_until<R>(
+        [&pump] {
+            pump();
+            return Port::tx_idle();
+        },
+        100'000u);
+    return w;
+}
+
+template <ByteSink S>
+void print_port_writes(S s, const CdcPortWrites& w) {
+    print(s, "  ", w.writes, " writes of a 64-byte packet from idle: ", w.guards, " guards taken, the call ",
+          w.writes != 0u ? w.call_least : 0u, "..", w.call_most, " cycles; all taken=", w.all_taken, crlf);
+}
+
+/// What the device saw while a host halted and cleared its bulk pair over a
+/// running echo: the bytes each way, the halts its looks caught (a lower
+/// bound: a halt shorter than a turn of the loop is not seen), and the
+/// requests the device counted and stalled.
+struct CdcPortHaltEcho {
+    uint32_t received = 0;
+    uint32_t sent = 0;
+    uint32_t echoed = 0;
+    uint32_t halts_in = 0;
+    uint32_t halts_out = 0;
+    uint32_t setups = 0;
+    uint32_t stalled = 0;
+    bool flushed = false;   ///< the last of the echo left within a second of the window's end
+
+    /// Every byte that came went back, both directions were seen halted, and
+    /// the device stalled no request (the letter's host end asks for nothing
+    /// the device refuses; a quiet host is the letter's condition).
+    bool whole() const {
+        return flushed && echoed != 0u && received == echoed && sent == echoed && halts_in != 0u && halts_out != 0u &&
+               stalled == 0u;
+    }
+};
+
+/// The device's half of the halt letter: for `seconds` every byte that
+/// arrives goes back, while the host's end halts and clears the two bulk
+/// endpoints by control requests. The halts are looked at through the
+/// device's halted(), one load of the word the vector writes when it
+/// applies a halt or its clear - no controller verb is called from here.
+/// Main context, interrupts enabled, the kernel turned by `pump` on every
+/// turn of the loop.
+template <typename Port, typename Device, uint8_t out_number, uint8_t in_number, CycleRuler R, typename Pump>
+CdcPortHaltEcho cdc_port_halt_echo(uint32_t seconds, Pump pump) {
+    CdcPortHaltEcho seen;
+    const UsbDeviceTallies d0 = Device::tallies();
+    const UsbCdcTallies p0 = Port::tallies();
+    bool in_was = false;
+    bool out_was = false;
+    uint8_t buf[64];
+    uint32_t n = 0;
+    uint32_t written = 0;
+    uint32_t t0 = R::now();
+    while (seconds != 0u) {
+        pump();
+        if (R::now() - t0 >= us_cycles<R>(1'000'000u)) {
+            t0 += us_cycles<R>(1'000'000u);
+            --seconds;
+        }
+        if (written == n) {
+            n = 0;
+            written = 0;
+            while (n < sizeof buf) {
+                const std::optional<uint8_t> b = Port::read_byte();
+                if (!b) {
+                    break;
+                }
+                buf[n++] = *b;
+            }
+        }
+        if (written != n) {
+            const Taken took = Port::write_bulk(std::span<const uint8_t>(buf + written, n - written));
+            written += took.n;
+            seen.echoed += took.n;
+        }
+        const bool in_now = Device::halted(usb_ep_in(in_number));
+        const bool out_now = Device::halted(usb_ep_out(out_number));
+        seen.halts_in += in_now && !in_was ? 1u : 0u;
+        seen.halts_out += out_now && !out_was ? 1u : 0u;
+        in_was = in_now;
+        out_was = out_now;
+    }
+    seen.flushed = wait_until<R>(
+        [&pump] {
+            pump();
+            return Port::tx_idle();
+        },
+        1'000'000u);
+    const UsbDeviceTallies d1 = Device::tallies();
+    const UsbCdcTallies p1 = Port::tallies();
+    seen.received = p1.rx_bytes - p0.rx_bytes;
+    seen.sent = p1.tx_bytes - p0.tx_bytes;
+    seen.setups = since(d1.setups, d0.setups);
+    seen.stalled = since(d1.stalls, d0.stalls);
+    return seen;
+}
+
+template <ByteSink S>
+void print_port_halt_echo(S s, const CdcPortHaltEcho& e) {
+    print(s, "  echoed ", e.echoed, " bytes (received ", e.received, ", sent ", e.sent, "), halts seen: IN ", e.halts_in,
+          ", OUT ", e.halts_out, "; requests ", e.setups, ", stalled ", e.stalled,
+          e.flushed ? "" : "; the host left the last of the echo untaken", crlf);
+}
+
+} // namespace brio

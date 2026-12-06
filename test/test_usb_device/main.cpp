@@ -1,0 +1,1656 @@
+// Host tests for the USB device as an active object (util/usb/usb_device.hpp)
+// and its CDC port (util/usb/cdc_port.hpp) over the scripted controller
+// (host/sim_usb_controller.hpp): the test plays the host one packet at a
+// time, runs the controller's vector when the simulated line is pending
+// and enabled, and turns the kernel (Tenuto's step() and the time events)
+// until everything is quiet - in TWO OPPOSITE CONTROLLER SHAPES, the
+// one-deep one and the deep one (the gate of docs/design/usb.md). Last, an
+// INTERLEAVING EXPLORER (test/test_shared's) runs the vector, or another
+// object's dispatch, at every access of a shared word inside a
+// program-side operation, a dispatch or a vector pass: the doorbell, the
+// answer against a new setup packet, the transmit wake-up, the receive
+// credits, the gap at a session boundary, a detach against a writer, a
+// discard against the vector's serve, the line coding and state() read by
+// an object that preempts the device.
+// Run with: ctest --preset host (or ctest --preset host -R test_usb_device)
+
+#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
+#include <doctest.h>
+
+#include <stdint.h>
+
+#include <algorithm>
+#include <vector>
+
+#include "host/platform.hpp"
+#include "host/sim_usb_controller.hpp"
+#include "kernel/tenuto.hpp"
+#include "kernel/time_event.hpp"
+#include "util/line_reader.hpp"
+#include "util/print.hpp"
+#include "util/usb/cdc_port.hpp"
+#include "util/usb/usb_device.hpp"
+
+using namespace brio;
+
+namespace {
+
+// ---- the explorer: the vector at the k-th shared-word access ---------------------
+
+struct Explorer {
+    static inline uint32_t point = 0;
+    static inline std::vector<uint32_t> inject;
+    static inline void (*handler)() = nullptr;
+    static inline bool in_handler = false;
+    static inline uint32_t ran = 0;
+
+    static void at() {
+        const uint32_t here = point++;
+        if (in_handler || handler == nullptr || HostPlatform::CriticalSection::depth != 0) {
+            return;
+        }
+        for (uint32_t k : inject) {
+            if (k == here) {
+                in_handler = true;
+                handler();
+                ++ran;
+                in_handler = false;
+                return;
+            }
+        }
+    }
+    static void reset(std::vector<uint32_t> at_points = {}, void (*h)() = nullptr) {
+        point = 0;
+        inject = std::move(at_points);
+        handler = h;
+        in_handler = false;
+        ran = 0;
+    }
+};
+
+struct XP : HostPlatform {
+    static void interleave_point() { Explorer::at(); }
+};
+static_assert(Platform<XP>);
+
+struct TestClock {
+    static constexpr uint32_t hz = 48'000'000;
+};
+
+constexpr SimUsbShape one_deep{.out_slots = 1, .address_before_status = false, .keeps_offers = false,
+                               .queues = false, .memory = 1024};
+constexpr SimUsbShape deep{.out_slots = 8, .address_before_status = true, .keeps_offers = true, .queues = true,
+                           .memory = 1024};
+
+constexpr UsbSetup get_descriptor(uint8_t type, uint8_t index, uint16_t length) {
+    return {0x80, UsbRequest::get_descriptor, static_cast<uint16_t>((type << 8) | index), 0, length};
+}
+
+/// One rig: a controller shape, a port and a device over it, the test's
+/// own active object for the replies, the kernel over the two.
+template <SimUsbShape shape, uint32_t rx_size = 256, uint32_t tx_size = 256>
+struct Rig {
+    using Sim = SimUsbController<XP, shape>;
+    using Port = UsbCdcPort<Sim, XP, 0, 1, 2, rx_size, tx_size>;
+
+    struct Descriptors {
+        static constexpr auto device =
+            usb_device_descriptor({.vendor_id = 0x1209, .product_id = 0x0001, .device_class = 2});
+        static constexpr auto configuration =
+            usb_concat(usb_configuration_head(9 + Port::descriptor_bytes, Port::interface_count), Port::descriptors);
+        static constexpr auto language = usb_language_descriptor();
+        static constexpr auto product = usb_string_descriptor("host test");
+        static std::span<const uint8_t> string(uint8_t index) {
+            switch (index) {
+            case 0: return language;
+            case 2: return product;
+            default: return {};
+            }
+        }
+    };
+    using Device = UsbControlPlane<Sim, XP, TestClock, Descriptors, Port>;
+
+    struct App : Fsm<App, UsbAttachReply, UsbDetached> {
+        using Base = Fsm<App, UsbAttachReply, UsbDetached>;
+        static inline EventQueue<typename Base::Event, 8, XP> queue;
+        static inline std::vector<UsbAttachResult> replies;
+        static inline uint32_t detached = 0;
+        static void init() {
+            replies.clear();
+            detached = 0;
+            Base::start(&running);
+        }
+        static typename Base::Status running(const typename Base::Event& e) {
+            return brio::match(
+                e,
+                [](const UsbAttachReply& r) {
+                    replies.push_back(r.result);
+                    return Base::handled();
+                },
+                [](const UsbDetached&) {
+                    ++detached;
+                    return Base::handled();
+                },
+                [](auto) { return Base::unhandled(); });
+        }
+    };
+    using Kernel = Tenuto<XP, Device, App>;
+
+    static inline UsbEdges<Port> edges{};
+    static inline uint32_t vector_runs = 0;
+
+    /// The controller's vector, as the core would run it.
+    static void vector() {
+        Sim::pended = false;
+        Sim::in_vector = true;
+        XP::in_isr = true;
+        const UsbEdges<Port> e = Device::isr();
+        XP::in_isr = false;
+        Sim::in_vector = false;
+        edges.rx = static_cast<uint8_t>(edges.rx | e.rx);
+        edges.tx_drained = static_cast<uint8_t>(edges.tx_drained | e.tx_drained);
+        edges.fault = static_cast<uint8_t>(edges.fault | e.fault);
+        ++vector_runs;
+    }
+    /// The explorer's handler: the vector, where the core would take it.
+    static void vector_if_due() {
+        if (Sim::would_run() && !Sim::in_vector) {
+            vector();
+        }
+    }
+
+    /// The vector when due, the time events, one dispatch - until nothing
+    /// moves.
+    static void settle() {
+        for (int i = 0; i < 500; ++i) {
+            bool any = false;
+            if (Sim::would_run()) {
+                vector();
+                any = true;
+            }
+            (void)TimeEvents<XP>::process();
+            any = Kernel::step() || any;
+            if (!any) {
+                return;
+            }
+        }
+        FAIL("the rig did not settle");
+    }
+
+    static void fresh(BootCause boot = BootCause::power_on) {
+        Explorer::reset();
+        TimeEvents<XP>::clear_all();
+        while (Device::queue.pop()) {
+        }
+        while (App::queue.pop()) {
+        }
+        Port::discard();   // taken at the next configuration (the class's rule)
+        Sim::clear();
+        XP::reset();
+        Sim::boot = boot;
+        edges = {};
+        vector_runs = 0;
+        Kernel::init_all();
+        settle();
+    }
+
+    static void attach() {
+        REQUIRE(post<Device>(UsbAttach{reply_to<App, UsbAttachReply>()}));
+        settle();
+    }
+    static void detach() {
+        REQUIRE(post<Device>(UsbDetach{reply_to<App, UsbDetached>()}));
+        settle();
+    }
+
+    static std::vector<uint8_t> control_read(const UsbSetup& s, uint32_t* tokens = nullptr) {
+        Sim::host_setup(s);
+        settle();
+        std::vector<uint8_t> got;
+        uint32_t n = 0;
+        for (;;) {
+            const auto p = Sim::host_in(0);
+            ++n;
+            if (!p) {
+                break;
+            }
+            settle();
+            got.insert(got.end(), p->begin(), p->end());
+            if (p->size() < 64u || got.size() >= s.length) {
+                break;
+            }
+        }
+        (void)Sim::host_out(0, {});
+        settle();
+        if (tokens != nullptr) {
+            *tokens = n;
+        }
+        return got;
+    }
+    static bool control_write(const UsbSetup& s, std::span<const uint8_t> data = {}) {
+        Sim::host_setup(s);
+        settle();
+        if (!data.empty()) {
+            if (!Sim::host_out(0, data)) {
+                return false;
+            }
+            settle();
+        }
+        const auto status = Sim::host_in(0);
+        settle();
+        return status.has_value() && status->empty();
+    }
+
+    /// Attach (a cold boot raises at once), the host's reset and the whole
+    /// enumeration as Linux makes it, up to configured; then any gap a
+    /// previous case left is looked at, so the port starts clean.
+    static void enumerate() {
+        fresh();
+        attach();
+        Sim::host_reset();
+        settle();
+        (void)control_read(get_descriptor(UsbDescriptorType::device, 0, 64));
+        REQUIRE(control_write({0x00, UsbRequest::set_address, 7, 0, 0}));
+        (void)control_read(get_descriptor(UsbDescriptorType::configuration, 0, 255));
+        REQUIRE(control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+        (void)Port::read_span();
+        settle();
+    }
+
+    /// Everything the host is offered on the bulk IN, the device served
+    /// between packets.
+    static std::vector<uint8_t> host_drain_in() {
+        std::vector<uint8_t> got;
+        for (int i = 0; i < 1000; ++i) {
+            const auto p = Sim::host_in(2);
+            if (!p) {
+                break;
+            }
+            got.insert(got.end(), p->begin(), p->end());
+            settle();
+        }
+        return got;
+    }
+};
+
+using One = Rig<one_deep>;
+using Deep = Rig<deep>;
+
+}  // namespace
+
+// =============================================================================
+// the lifecycle: attach, the minimum detach, detach
+// =============================================================================
+
+TEST_CASE_TEMPLATE("a cold boot's first attach raises the pull-up at once", R, One, Deep) {
+    R::fresh(BootCause::power_on);
+    CHECK(R::Device::state().state == UsbBusState::detached);
+    CHECK(R::Device::boot_cause() == BootCause::power_on);
+    R::attach();
+    CHECK(R::Sim::pulled_up);
+    CHECK(R::Sim::inits == 1u);
+    CHECK(R::Device::state().state == UsbBusState::powered);
+    REQUIRE(R::App::replies.size() == 1u);
+    CHECK(R::App::replies[0] == UsbAttachResult::attached);
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("a warm boot's first attach waits the minimum detach, plus one tick, from the device's init", R, One,
+                   Deep) {
+    R::fresh(BootCause::watchdog);
+    XP::ticks = 30;   // the kernel ran 30 ticks before the program asked
+    R::attach();
+    CHECK_FALSE(R::Sim::pulled_up);
+    CHECK(R::Device::state().state == UsbBusState::attaching);
+    CHECK(R::App::replies.empty());
+    // init() kept tick 0 as the drop: the raise is due at 0 + 100 + 1.
+    XP::ticks = 100;
+    R::settle();
+    CHECK_FALSE(R::Sim::pulled_up);
+    XP::ticks = 101;
+    R::settle();
+    CHECK(R::Sim::pulled_up);
+    CHECK(R::Device::raised_at() - R::Device::dropped_at() >= 101u);
+    REQUIRE(R::App::replies.size() == 1u);
+    CHECK(R::App::replies[0] == UsbAttachResult::attached);
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("a re-attach waits the minimum after the last drop; attach while attaching or attached answers at once",
+                   R, One, Deep) {
+    R::fresh();
+    R::attach();
+    REQUIRE(R::Sim::pulled_up);
+    XP::ticks = 500;
+    R::detach();
+    CHECK_FALSE(R::Sim::pulled_up);
+    CHECK(R::Device::dropped_at() == 500u);
+    CHECK(R::Sim::releases == 1u);
+    R::attach();
+    R::attach();   // a second attach while the first waits
+    CHECK_FALSE(R::Sim::pulled_up);
+    REQUIRE(R::App::replies.size() == 2u);
+    CHECK(R::App::replies[1] == UsbAttachResult::attaching);
+    XP::ticks = 600;   // 100 ticks after the drop: one short
+    R::settle();
+    CHECK_FALSE(R::Sim::pulled_up);
+    XP::ticks = 601;
+    R::settle();
+    CHECK(R::Sim::pulled_up);
+    REQUIRE(R::App::replies.size() == 3u);
+    CHECK(R::App::replies[2] == UsbAttachResult::attached);
+    R::attach();   // attached: answered at once, nothing done
+    REQUIRE(R::App::replies.size() == 4u);
+    CHECK(R::App::replies[3] == UsbAttachResult::attached);
+    CHECK(R::Sim::inits == 2u);
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("a detach before the raise answers the attach detached, and a late firing is dropped by its stamp", R,
+                   One, Deep) {
+    R::fresh(BootCause::software);
+    R::attach();
+    CHECK(R::Device::state().state == UsbBusState::attaching);
+    // The detach is queued, then the raise matures behind it: the detach's
+    // disarm comes too late to take the event back, and its stamp tells it.
+    REQUIRE(post<typename R::Device>(UsbDetach{reply_to<typename R::App, UsbDetached>()}));
+    XP::ticks = 101;
+    (void)TimeEvents<XP>::process();   // UsbRaise queued behind the detach
+    CHECK(R::Device::queue.size() == 2u);
+    R::settle();
+    CHECK_FALSE(R::Sim::pulled_up);
+    CHECK(R::Sim::connects == 0u);   // the pull-up never rose
+    REQUIRE(R::App::replies.size() == 1u);
+    CHECK(R::App::replies[0] == UsbAttachResult::detached);
+    CHECK(R::Device::state().state == UsbBusState::detached);
+    CHECK(R::App::detached == 1u);
+    CHECK(R::Sim::violations == 0u);
+}
+
+TEST_CASE_TEMPLATE("a detach while attaching, with the event not yet due, answers detached and leaves nothing on", R, One,
+                   Deep) {
+    R::fresh(BootCause::pin);
+    R::attach();
+    R::detach();
+    REQUIRE(R::App::replies.size() == 1u);
+    CHECK(R::App::replies[0] == UsbAttachResult::detached);
+    CHECK(R::App::detached == 1u);
+    CHECK_FALSE(R::Sim::block_up);
+    XP::ticks = 1000;
+    R::settle();
+    CHECK_FALSE(R::Sim::pulled_up);
+    R::detach();   // detached: answered at once, nothing touched
+    CHECK(R::App::detached == 2u);
+    CHECK(R::Sim::releases == 1u);
+}
+
+TEST_CASE_TEMPLATE("a block that does not come up is refused and leaves nothing on", R, One, Deep) {
+    R::fresh();
+    R::Sim::refuse_init = true;
+    R::attach();
+    REQUIRE(R::App::replies.size() == 1u);
+    CHECK(R::App::replies[0] == UsbAttachResult::refused);
+    CHECK(R::Device::state().state == UsbBusState::detached);
+    CHECK_FALSE(R::Sim::pulled_up);
+}
+
+// =============================================================================
+// enumeration, the control transfer, the two address timings
+// =============================================================================
+
+TEST_CASE_TEMPLATE("the device enumerates to configured, the address written at the controller's moment", R, One, Deep) {
+    R::fresh();
+    R::attach();
+    R::Sim::host_reset();
+    R::settle();
+    CHECK(R::Device::state().state == UsbBusState::defaulted);
+    uint32_t tokens = 0;
+    const auto d = R::control_read(get_descriptor(UsbDescriptorType::device, 0, 64), &tokens);
+    CHECK(d.size() == 18u);
+    CHECK(d[4] == 2u);
+    CHECK(tokens == 1u);
+    R::Sim::host_setup({0x00, UsbRequest::set_address, 7, 0, 0});
+    R::settle();
+    if constexpr (R::Sim::address_before_status) {
+        CHECK(R::Sim::address == 7u);   // the Synopsys way: before the status stage
+    } else {
+        CHECK(R::Sim::address == 0u);   // not yet: the status travels at the old address
+    }
+    const auto status = R::Sim::host_in(0);
+    REQUIRE(status.has_value());
+    CHECK(status->empty());
+    R::settle();
+    CHECK(R::Sim::address == 7u);
+    CHECK(R::Device::address() == 7u);
+    CHECK(R::Device::state().state == UsbBusState::addressed);
+    const auto c = R::control_read(get_descriptor(UsbDescriptorType::configuration, 0, 255), &tokens);
+    CHECK(c.size() == 67u);
+    CHECK(tokens == 2u);
+    CHECK(R::Port::tx_state() == PortState::closed);
+    REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    CHECK(R::Device::state().state == UsbBusState::configured);
+    CHECK(R::Port::tx_state() == PortState::open);
+    CHECK(R::Port::armed() == R::Port::credits);
+    CHECK(R::Sim::violations == 0u);
+    CHECK(R::Device::tallies().worst_answer_ticks == 0u);
+    R::detach();
+}
+
+TEST_CASE("a data stage ending on a packet boundary short of the request gets its zero-length packet") {
+    One::fresh();
+    One::attach();
+    One::Sim::host_reset();
+    One::settle();
+    // The configuration (67 bytes) asked with 64: one full packet, no ZLP.
+    One::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 64));
+    One::settle();
+    auto p = One::Sim::host_in(0);
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 64u);
+    One::settle();
+    CHECK_FALSE(One::Sim::in_offered(0));
+    CHECK(One::Sim::out_armed(0) == 1u);   // the status stage awaited
+    CHECK(One::Sim::host_out(0, {}));
+    One::settle();
+    One::detach();
+}
+
+TEST_CASE_TEMPLATE("an endpoint the host names that no class claimed is stalled and reaches no controller verb", R, One,
+                   Deep) {
+    R::enumerate();
+    R::Sim::stall_calls.clear();
+    const uint32_t stalls = R::Device::tallies().stalls.n;
+    // GET_STATUS, SET_FEATURE and CLEAR_FEATURE(ENDPOINT_HALT) on endpoint 5.
+    R::Sim::host_setup({0x82, UsbRequest::get_status, 0, 0x85, 2});
+    R::settle();
+    CHECK_FALSE(R::Sim::host_in(0).has_value());
+    CHECK(R::Sim::host_saw_stalls >= 1u);
+    CHECK_FALSE(R::control_write({0x02, UsbRequest::set_feature, 0, 0x05, 0}));
+    CHECK_FALSE(R::control_write({0x02, UsbRequest::clear_feature, 0, 0x85, 0}));
+    for (const uint8_t a : R::Sim::stall_calls) {
+        CHECK(usb_ep_number(a) == 0u);   // only endpoint zero's protocol stall
+    }
+    CHECK(R::Device::tallies().stalls.n == stalls + 3u);
+    // SET_ADDRESS above 127, and while configured: stalled.
+    CHECK_FALSE(R::control_write({0x00, UsbRequest::set_address, 130, 0, 0}));
+    CHECK_FALSE(R::control_write({0x00, UsbRequest::set_address, 9, 0, 0}));
+    CHECK(R::Device::address() == 7u);
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("a claimed endpoint's halt holds what was submitted, and the clear offers it at DATA0", R, One, Deep) {
+    R::enumerate();
+    REQUIRE(R::control_write({0x02, UsbRequest::set_feature, 0, 0x82, 0}));   // halt the bulk IN
+    CHECK(R::Device::halted(0x82));    // the device's readback of what the vector applied
+    CHECK_FALSE(R::Device::halted(0x02));
+    R::Sim::host_setup({0x82, UsbRequest::get_status, 0, 0x82, 2});
+    R::settle();
+    const auto st = R::Sim::host_in(0);
+    REQUIRE(st.has_value());
+    CHECK((*st)[0] == 1u);
+    (void)R::Sim::host_out(0, {});
+    R::settle();
+    const uint8_t text[] = {'h', 'i'};
+    CHECK(R::Port::write_bulk(text).n == 2u);
+    R::settle();
+    CHECK(R::Sim::in_held(2));
+    CHECK_FALSE(R::Sim::host_in(2).has_value());   // the host sees STALL
+    const uint32_t data0 = R::Sim::cleared_to_data0;
+    REQUIRE(R::control_write({0x02, UsbRequest::clear_feature, 0, 0x82, 0}));
+    CHECK(R::Sim::cleared_to_data0 == data0 + 1u);
+    CHECK_FALSE(R::Device::halted(0x82));
+    const auto got = R::host_drain_in();
+    CHECK(got == std::vector<uint8_t>{'h', 'i'});
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("the line coding and the control lines are received through the control plane", R, One, Deep) {
+    R::enumerate();
+    const uint8_t coding[7] = {0x00, 0xC2, 0x01, 0x00, 0, 0, 8};   // 115200 -> 0x1C200
+    const uint8_t fast[7] = {0x40, 0x42, 0x0F, 0x00, 0, 2, 7};     // 1000000 even 7
+    REQUIRE(R::control_write({0x21, UsbCdcRequest::set_line_coding, 0, 0, 7}, fast));
+    CHECK(R::Port::line_coding().baud == 1'000'000u);
+    CHECK(R::Port::line_coding().parity == 2u);
+    CHECK(R::Port::line_coding().data_bits == 7u);
+    const auto back = R::control_read({0xA1, UsbCdcRequest::get_line_coding, 0, 0, 7});
+    CHECK(back == std::vector<uint8_t>(fast, fast + 7));
+    REQUIRE(R::control_write({0x21, UsbCdcRequest::set_control_line_state, 3, 0, 0}));
+    CHECK(R::Port::line_state().dtr);
+    CHECK(R::Port::line_state().rts);
+    const UsbCdcTallies t = R::Port::tallies();
+    CHECK(t.line_state_changes.n >= 1u);
+    CHECK(t.coding_changes.n >= 1u);
+    (void)coding;
+    // A bus reset drops the control lines.
+    R::Sim::host_reset();
+    R::settle();
+    CHECK_FALSE(R::Port::line_state().dtr);
+    R::detach();
+}
+
+// =============================================================================
+// the control plane's timing
+// =============================================================================
+
+TEST_CASE_TEMPLATE("the longest wait from a setup packet to its answer is kept in kernel ticks", R, One, Deep) {
+    R::enumerate();
+    // The vector records the setup packet; the dispatch comes 7 ticks later
+    // (another object's long dispatch, played by the clock).
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::vector();
+    XP::ticks += 7;
+    R::settle();
+    CHECK(R::Device::tallies().worst_answer_ticks == 7u);
+    const auto p = R::Sim::host_in(0);
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 18u);
+    R::settle();
+    (void)R::Sim::host_out(0, {});
+    R::settle();
+    // A later prompt answer does not lower the mark.
+    (void)R::control_read(get_descriptor(UsbDescriptorType::device, 0, 18));
+    CHECK(R::Device::tallies().worst_answer_ticks == 7u);
+    // USB 2.0 9.2.6.3/9.2.6.4: 50 ms. The rig answers far inside it.
+    CHECK(R::Device::tallies().worst_answer_ticks < 50u);
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("a bus reset over a request pending in the device's queue: zero at once, the answer dropped and counted",
+                   R, One, Deep) {
+    R::enumerate();
+    REQUIRE(R::Sim::address == 7u);
+    R::Sim::host_setup({0x00, UsbRequest::set_address, 9, 0, 0});
+    R::vector();   // recorded, news posted, not dispatched
+    R::Sim::host_reset();
+    R::vector();   // the reset in the vector at once
+    CHECK(R::Sim::address == 0u);
+    CHECK(R::Port::tx_state() == PortState::closed);
+    R::settle();
+    // The dispatch sees the reset after the setup packet: the request is
+    // closed, and nothing answers it.
+    CHECK(R::Sim::address == 0u);
+    CHECK(R::Device::state().state == UsbBusState::defaulted);
+    CHECK(R::Device::address() == 0u);
+    // The other order: the answer published, the reset before the vector
+    // carried it out - dropped there, and counted.
+    REQUIRE(R::control_write({0x00, UsbRequest::set_address, 5, 0, 0}));
+    R::Sim::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    R::vector();
+    (void)R::Kernel::step();   // the dispatch answers ACK with the configuration and pends
+    R::Sim::host_reset();
+    const uint16_t stale = R::Device::tallies().stale_answers.n;
+    R::vector();   // the reset first, then the answer: overtaken
+    CHECK(R::Device::tallies().stale_answers.n == stale + 1u);
+    CHECK(R::Port::tx_state() == PortState::closed);
+    R::settle();
+    CHECK(R::Device::state().state == UsbBusState::defaulted);
+    const auto d = R::control_read(get_descriptor(UsbDescriptorType::device, 0, 18));
+    CHECK(d.size() == 18u);
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("the doorbell: a device queue full of requests loses no news, and holds one news event at most", R, One,
+                   Deep) {
+    R::enumerate();
+    // Fill the device's queue with program requests (attach while attached:
+    // each answered at once).
+    uint32_t queued = 0;
+    while (post<typename R::Device>(UsbAttach{})) {
+        ++queued;
+    }
+    CHECK(queued >= 1u);
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::vector();   // the news post is refused: the queue is full
+    R::Sim::host_suspend();
+    R::vector();
+    R::settle();
+    CHECK(R::Device::state().suspended);
+    const auto p = R::Sim::host_in(0);
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 18u);
+    R::settle();
+    (void)R::Sim::host_out(0, {});
+    R::Sim::host_resume();
+    R::settle();
+    CHECK_FALSE(R::Device::state().suspended);
+    // At most one news event in the queue at any time: three events moved
+    // the words with no dispatch between them.
+    R::Sim::host_suspend();
+    R::vector();
+    R::Sim::host_resume();
+    R::vector();
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::vector();
+    CHECK(R::Device::queue.size() == 1u);
+    R::settle();
+    (void)R::Sim::host_in(0);
+    R::settle();
+    (void)R::Sim::host_out(0, {});
+    R::settle();
+    R::detach();
+}
+
+// =============================================================================
+// the port: closed, open, print never waits
+// =============================================================================
+
+TEST_CASE_TEMPLATE("the port is closed until configured, after a bus reset, while suspended and detached", R, One, Deep) {
+    R::fresh();
+    CHECK(R::Port::tx_state() == PortState::closed);
+    CHECK(R::Port::write_byte('x') == PortState::closed);
+    PrintOutcome out = print(typename R::Port{}, "hello", crlf);
+    CHECK(out.state == PortState::closed);
+    CHECK(out.written == 0u);
+    CHECK(out.dropped == 7u);
+    R::enumerate();
+    CHECK(R::Port::tx_state() == PortState::open);
+    R::Sim::host_suspend();
+    R::settle();
+    CHECK(R::Port::tx_state() == PortState::closed);
+    CHECK(R::Port::write_bulk(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>("ab"), 2)).state ==
+          PortState::closed);
+    R::Sim::host_resume();
+    R::settle();
+    CHECK(R::Port::tx_state() == PortState::open);
+    R::Sim::host_reset();
+    R::settle();
+    CHECK(R::Port::tx_state() == PortState::closed);
+    REQUIRE(R::control_write({0x00, UsbRequest::set_address, 3, 0, 0}));
+    REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    CHECK(R::Port::tx_state() == PortState::open);
+    REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 0, 0, 0}));
+    CHECK(R::Port::tx_state() == PortState::closed);
+    REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    CHECK(R::Port::tx_state() == PortState::open);
+    R::detach();
+    CHECK(R::Port::tx_state() == PortState::closed);
+    CHECK(R::Device::state().state == UsbBusState::detached);
+}
+
+TEST_CASE_TEMPLATE("print on an open port the host does not read writes what fits, drops the rest and returns", R, One,
+                   Deep) {
+    R::enumerate();
+    const uint16_t drops = R::Port::tallies().print_drops.n;
+    std::vector<char> text(600, 'a');
+    text.back() = '\0';
+    const PrintOutcome out = print(typename R::Port{}, text.data());
+    CHECK(out.state == PortState::full);
+    // The ring's 255 bytes, plus the 64 the first packet took out of it
+    // when the write pended the vector... which runs only at the next
+    // settle: the ring alone here.
+    CHECK(out.written == R::Port::tx_capacity());
+    CHECK(out.written + out.dropped == 599u);
+    CHECK(R::Port::tallies().print_drops.n == drops + 1u);
+    // Nothing more of a call is written once it was cut.
+    R::settle();
+    const PrintOutcome two = print(typename R::Port{}, "x", 12345u, "y");
+    CHECK(two.written + two.dropped == 7u);
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("bytes written go out in packets and a run of full ones ends with a zero-length packet", R, One,
+                   Deep) {
+    R::enumerate();
+    std::vector<uint8_t> bytes(128);
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        bytes[i] = static_cast<uint8_t>(i);
+    }
+    CHECK(R::Port::write_bulk(bytes).n == 128u);
+    R::settle();
+    std::vector<uint8_t> got;
+    uint32_t packets = 0;
+    uint32_t zlps = 0;
+    for (int i = 0; i < 10; ++i) {
+        const auto p = R::Sim::host_in(2);
+        if (!p) {
+            break;
+        }
+        ++packets;
+        zlps += p->empty() ? 1u : 0u;
+        got.insert(got.end(), p->begin(), p->end());
+        R::settle();
+    }
+    CHECK(got == bytes);
+    CHECK(packets == 3u);
+    CHECK(zlps == 1u);
+    CHECK(R::Port::tx_idle());
+    CHECK((R::edges.tx_drained & 1u) != 0u);
+    R::detach();
+}
+
+// =============================================================================
+// the received stream: credits, gaps
+// =============================================================================
+
+TEST_CASE("the receive credits fit the ring: eight offered, a 256-byte ring arms three, a 1024-byte ring eight") {
+    using Small = Rig<deep, 256, 256>;
+    using Large = Rig<deep, 1024, 256>;
+    static_assert(Small::Port::credits == 3u);
+    static_assert(Large::Port::credits == 8u);
+    static_assert(One::Port::credits == 1u);
+    Small::enumerate();
+    CHECK(Small::Port::armed() == 3u);
+    CHECK(Small::Sim::out_armed(2) == 3u);
+    Small::detach();
+}
+
+TEST_CASE_TEMPLATE("reads take no guard, and pend the vector only for a credit they free", R, One, Deep) {
+    R::enumerate();
+    const uint8_t chunk[64] = {};
+    REQUIRE(R::Sim::host_out(2, chunk));
+    R::settle();
+    REQUIRE(R::Port::rx_pending() == 64u);
+    const uint16_t pends = R::Port::tallies().read_pends.n;
+    const uint32_t guards = HostPlatform::CriticalSection::entries;
+    for (int i = 0; i < 64; ++i) {
+        REQUIRE(R::Port::read_byte().has_value());
+        R::vector_if_due();   // a pend is taken at once, as on a core
+    }
+    CHECK(HostPlatform::CriticalSection::entries == guards);
+    // One credit stood unarmed behind the packet (the deep controller's
+    // third, whose packet of room the 64 bytes held): the read that freed
+    // that room pended once, the vector armed it, and no read pended again.
+    // The one-deep controller's single credit stood armed throughout.
+    const uint16_t pended = static_cast<uint16_t>(R::Port::tallies().read_pends.n - pends);
+    CHECK(pended == (R::Port::credits > 2u ? 1u : 0u));
+    CHECK(R::Port::armed() == R::Port::credits);
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("a session boundary is a gap: the old session's bytes go, the first run says so, nothing new is lost", R,
+                   One, Deep) {
+    R::enumerate();
+    const uint8_t old_bytes[3] = {'o', 'l', 'd'};
+    REQUIRE(R::Sim::host_out(2, old_bytes));
+    R::settle();
+    REQUIRE(R::Port::rx_pending() == 3u);
+    R::Sim::host_reset();
+    R::settle();
+    CHECK((R::edges.rx & 1u) != 0u);
+    REQUIRE(R::control_write({0x00, UsbRequest::set_address, 3, 0, 0}));
+    REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    // No reception is armed while the gap stands unseen.
+    CHECK(R::Port::armed() == 0u);
+    const uint8_t new_bytes[3] = {'n', 'e', 'w'};
+    CHECK_FALSE(R::Sim::host_out(2, new_bytes));   // NAK
+    const RxRun gap = R::Port::read_span();
+    CHECK(gap.after_gap);
+    CHECK(gap.bytes.empty());
+    R::settle();   // the look pended the vector: armed now
+    CHECK(R::Port::armed() == R::Port::credits);
+    REQUIRE(R::Sim::host_out(2, new_bytes));
+    R::settle();
+    const RxRun run = R::Port::read_span();
+    CHECK_FALSE(run.after_gap);
+    REQUIRE(run.bytes.size() == 3u);
+    CHECK(run.bytes[0] == 'n');
+    CHECK(R::Port::consume(3));
+    R::detach();
+}
+
+TEST_CASE("a packet the controller reports lost is a gap, and a LineReader never splices across it") {
+    Deep::enumerate();
+    const uint8_t first[] = {'h', 'e', 'l'};
+    REQUIRE(Deep::Sim::host_out(2, first));
+    Deep::settle();
+    Deep::Sim::lose_next_out[2] = true;
+    const uint8_t lost[] = {'X', 'X'};
+    REQUIRE(Deep::Sim::host_out(2, lost));
+    Deep::settle();
+    CHECK(Deep::Port::tallies().lost.n == 1u);
+    const RxRun r = Deep::Port::read_span();
+    CHECK(r.after_gap);
+    CHECK(r.bytes.empty());
+    Deep::settle();
+    const uint8_t next[] = {'o', 'k', '\n'};
+    REQUIRE(Deep::Sim::host_out(2, next));
+    Deep::settle();
+    const RxRun r2 = Deep::Port::read_span();
+    CHECK_FALSE(r2.after_gap);
+    CHECK(r2.bytes.size() == 3u);
+    CHECK(Deep::Port::consume(3));
+    Deep::detach();
+}
+
+TEST_CASE("the deep controller's queued completions are taken in one interrupt, up to out_slots reports") {
+    Deep::enumerate();
+    const uint8_t a[64] = {1};
+    const uint8_t b[64] = {2};
+    REQUIRE(Deep::Sim::host_out(2, a));
+    REQUIRE(Deep::Sim::host_out(2, b));
+    const uint32_t runs = Deep::vector_runs;
+    Deep::vector();
+    CHECK(Deep::vector_runs == runs + 1u);
+    CHECK(Deep::Port::rx_pending() == 128u);
+    Deep::settle();
+    Deep::detach();
+}
+
+// =============================================================================
+// sleep, the panic drain, the fault, the supply
+// =============================================================================
+
+TEST_CASE_TEMPLATE("the holder's look: no restriction detached or dead, the attached and suspended ceilings between", R,
+                   One, Deep) {
+    R::fresh();
+    CHECK(R::Device::sleep_ceiling() == SleepDepth::deep);
+    R::enumerate();
+    CHECK(R::Device::sleep_ceiling() == SleepDepth::light);
+    R::Sim::host_suspend();
+    R::settle();
+    CHECK(R::Device::sleep_ceiling() == SleepDepth::standby);
+    R::Sim::host_resume();
+    R::settle();
+    CHECK(R::Device::sleep_ceiling() == SleepDepth::light);
+    R::detach();
+    CHECK(R::Device::sleep_ceiling() == SleepDepth::deep);
+}
+
+TEST_CASE("the panic drain runs the vector by hand, and answers false inside the vector") {
+    One::enumerate();
+    const uint8_t bytes[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    // The write pends; nothing runs the vector (interrupts masked by a panic).
+    CHECK(One::Port::write_bulk(bytes).n == 10u);
+    One::Sim::in_vector = true;   // the polled body is the vector's context
+    CHECK_FALSE(One::Port::poll_tx());   // the packet goes out on this pass: no completion yet
+    One::Sim::in_vector = false;
+    const auto p = One::Sim::host_in(2);
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 10u);
+    One::Sim::in_vector = true;
+    CHECK(One::Port::poll_tx());   // the completion taken by hand
+    One::Sim::in_vector = false;
+    One::settle();
+    CHECK(One::Port::tx_idle());
+    One::detach();
+}
+
+TEST_CASE("the panic drain called from inside the vector answers false: the vector is not re-entered") {
+    One::enumerate();
+    const uint8_t bytes[4] = {1, 2, 3, 4};
+    CHECK(One::Port::write_bulk(bytes).n == 4u);
+    // A panic raised inside the vector: poll_tx() at every shared-word
+    // access of the pass.
+    static uint32_t asked;
+    static uint32_t answered_true;
+    asked = 0;
+    answered_true = 0;
+    Explorer::reset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, [] {
+        if (One::Sim::in_vector) {
+            ++asked;
+            answered_true += One::Port::poll_tx() ? 1u : 0u;
+        }
+    });
+    One::vector();
+    Explorer::reset();
+    CHECK(asked != 0u);
+    CHECK(answered_true == 0u);
+    One::settle();
+    CHECK(One::host_drain_in().size() == 4u);
+    One::detach();
+}
+
+TEST_CASE_TEMPLATE("a fault ends the session: dead, the ports closed, the requester told once, an attach revives", R, One,
+                   Deep) {
+    R::enumerate();
+    R::Sim::fault();
+    R::settle();
+    CHECK(R::Device::state().state == UsbBusState::dead);
+    CHECK(R::Port::tx_state() == PortState::closed);
+    CHECK((R::edges.fault & 1u) != 0u);
+    CHECK_FALSE(R::Sim::pulled_up);
+    CHECK_FALSE(R::Sim::block_up);
+    REQUIRE(R::App::replies.size() == 2u);
+    CHECK(R::App::replies[1] == UsbAttachResult::dead);
+    CHECK(R::Device::tallies().faults.n >= 1u);
+    CHECK(R::Device::sleep_ceiling() == SleepDepth::deep);
+    XP::ticks += 200;
+    R::attach();
+    CHECK(R::Sim::pulled_up);
+    CHECK(R::Device::state().state == UsbBusState::powered);
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("the cable's supply gone drops the pull-up; its return raises it again after the minimum", R, One,
+                   Deep) {
+    R::enumerate();
+    XP::ticks = 1000;
+    R::Sim::supply_lost();
+    R::settle();
+    CHECK_FALSE(R::Sim::pulled_up);
+    CHECK(R::Device::state().state == UsbBusState::attaching);
+    CHECK(R::Port::tx_state() == PortState::closed);
+    CHECK(R::Device::tallies().supply_losses.n == 1u);
+    XP::ticks = 1050;
+    R::Sim::supply_back();
+    R::settle();
+    CHECK_FALSE(R::Sim::pulled_up);   // 50 ticks after the drop: the minimum not yet
+    XP::ticks = 1101;
+    R::settle();
+    CHECK(R::Sim::pulled_up);
+    CHECK(R::Device::state().state == UsbBusState::powered);
+    R::detach();
+}
+
+namespace {
+using TwoSim = SimUsbController<XP, one_deep>;
+using PortA = UsbCdcPort<TwoSim, XP, 0, 1, 2, 256, 256>;
+using PortB = UsbCdcPort<TwoSim, XP, 2, 3, 4, 256, 256>;
+struct D2 {
+    static constexpr auto device = usb_device_descriptor({.vendor_id = 1, .product_id = 2, .device_class = 0xEF});
+    static constexpr auto configuration =
+        usb_concat(usb_configuration_head(9 + PortA::descriptor_bytes + PortB::descriptor_bytes, 4),
+                   PortA::descriptors, PortB::descriptors);
+    static std::span<const uint8_t> string(uint8_t) { return {}; }
+};
+}  // namespace
+
+TEST_CASE("two ports in one device: each its own endpoints and its own edges") {
+    using Dev = UsbControlPlane<TwoSim, XP, TestClock, D2, PortA, PortB>;
+    static_assert(UsbEdges<PortA, PortB>::index<PortB>() == 1u);
+    UsbEdges<PortA, PortB> e{};
+    e.rx = 0x02;
+    CHECK_FALSE(e.of<PortA>().rx);
+    CHECK(e.of<PortB>().rx);
+    static_assert(D2::configuration.size() == 125u);
+    (void)sizeof(Dev);
+}
+
+// =============================================================================
+// the interleavings at the shared words
+// =============================================================================
+
+namespace {
+
+/// Points a program-side operation passes, nothing injected.
+template <typename F>
+uint32_t points_of(F&& op) {
+    Explorer::reset();
+    op();
+    return Explorer::point;
+}
+
+}  // namespace
+
+TEST_CASE_TEMPLATE("a write's publish, its look and its pend against a completion: no burst left with nothing in flight",
+                   R, One, Deep) {
+    std::vector<uint8_t> second(40);
+    for (size_t i = 0; i < second.size(); ++i) {
+        second[i] = static_cast<uint8_t>(100 + i);
+    }
+    const auto setup = [] {
+        R::enumerate();
+        const uint8_t first[64] = {7};
+        REQUIRE(R::Port::write_bulk(first).n == 64u);
+        R::settle();   // the first packet in flight, offered to the host
+        REQUIRE(R::Port::in_flight() == 1u);
+    };
+    setup();
+    const uint32_t points = points_of([&] { (void)R::Port::write_bulk(second); });
+    R::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        setup();
+        // At point k the host takes the packet in flight and the vector runs.
+        static std::vector<uint8_t> taken;
+        taken.clear();
+        Explorer::reset({k}, [] {
+            if (const auto p = R::Sim::host_in(2)) {
+                taken.insert(taken.end(), p->begin(), p->end());
+            }
+            R::vector_if_due();
+        });
+        CHECK(R::Port::write_bulk(second).n == 40u);
+        Explorer::reset();
+        R::settle();
+        std::vector<uint8_t> rest = R::host_drain_in();
+        taken.insert(taken.end(), rest.begin(), rest.end());
+        INFO("point " << k);
+        REQUIRE(taken.size() == 104u);
+        CHECK(std::equal(second.begin(), second.end(), taken.begin() + 64));
+        CHECK(R::Port::tx_idle());
+        R::detach();
+    }
+}
+
+TEST_CASE_TEMPLATE("a read's look against a reception: never a reception left unarmed with room and a credit free", R,
+                   One, Deep) {
+    using P8 = Rig<R::Sim::out_slots == 1u ? one_deep : deep, 256, 256>;
+    const auto setup = [] {
+        P8::enumerate();
+        // Fill the ring until the credits stop: the ring's room short of a
+        // packet behind those armed.
+        const uint8_t chunk[64] = {};
+        for (int i = 0; i < 8 && P8::Sim::host_out(2, chunk); ++i) {
+            P8::settle();
+        }
+        REQUIRE(P8::Port::rx_pending() >= 64u);
+    };
+    setup();
+    const uint32_t points = points_of([] {
+        const RxRun r = P8::Port::read_span();
+        (void)P8::Port::consume(static_cast<uint32_t>(r.bytes.size()));
+    });
+    P8::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        setup();
+        Explorer::reset({k}, [] {
+            const uint8_t more[64] = {};
+            (void)P8::Sim::host_out(2, more);
+            P8::vector_if_due();
+        });
+        const RxRun r = P8::Port::read_span();
+        (void)P8::Port::consume(static_cast<uint32_t>(r.bytes.size()));
+        Explorer::reset();
+        P8::settle();
+        const uint32_t free = P8::Port::rx_capacity() - P8::Port::rx_pending();
+        const uint32_t can = std::min<uint32_t>(P8::Port::credits, free / 64u);
+        INFO("point " << k);
+        CHECK(P8::Port::armed() >= std::min<uint32_t>(can, P8::Port::credits));
+        P8::detach();
+    }
+}
+
+TEST_CASE_TEMPLATE("the doorbell and the answer against a new setup: no news left unread, no stale answer carried out", R,
+                   One, Deep) {
+    const auto setup = [] {
+        R::enumerate();
+        R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+        R::vector();   // recorded and rung; the dispatch not yet run
+    };
+    setup();
+    const uint32_t points = points_of([] { R::settle(); });
+    R::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        setup();
+        // At point k of the dispatch, or of a vector pass the dispatch's
+        // pend brought, the host abandons the request and asks for the
+        // configuration's head instead. A setup packet landing inside a
+        // pass - after its report, before the late answer's offer - is the
+        // window the controller's refusal closes (UsbSubmit::overtaken on
+        // the deep shape, the RP pair's); the vector runs again after the
+        // pass, as the line the setup packet raised would run it.
+        static bool asked;
+        asked = false;
+        Explorer::reset({k}, [] {
+            if (!asked) {
+                asked = true;
+                R::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
+            }
+            if (!R::Sim::in_vector) {
+                R::vector_if_due();
+            }
+        });
+        R::settle();
+        Explorer::reset();
+        R::settle();
+        const auto p = R::Sim::host_in(0);
+        INFO("point " << k);
+        REQUIRE(p.has_value());
+        CHECK(p->size() == (asked ? 9u : 18u));   // never the abandoned request's answer
+        R::settle();
+        (void)R::Sim::host_out(0, {});
+        R::settle();
+        CHECK(R::Sim::violations == 0u);
+        R::detach();
+    }
+}
+
+TEST_CASE_TEMPLATE("the reader's look against a session boundary: nothing after the look discarded, no old byte after the gap",
+                   R, One, Deep) {
+    const auto setup = [] {
+        R::enumerate();
+        const uint8_t old_bytes[4] = {'o', 'o', 'o', 'o'};
+        REQUIRE(R::Sim::host_out(2, old_bytes));
+        R::settle();
+    };
+    setup();
+    const uint32_t points = points_of([] {
+        const RxRun r = R::Port::read_span();
+        (void)R::Port::consume(static_cast<uint32_t>(r.bytes.size()));
+    });
+    R::detach();
+    // k past the last point: the reset after the whole look.
+    for (uint32_t k = 0; k <= points + 1u; ++k) {
+        setup();
+        Explorer::reset({k}, [] {
+            if (R::Sim::in_vector) {
+                return;
+            }
+            R::Sim::host_reset();
+            R::vector_if_due();
+        });
+        const RxRun first = R::Port::read_span();
+        // Either the old run before the gap, whole, or the gap with nothing.
+        INFO("point " << k);
+        CHECK(((!first.after_gap && first.bytes.size() == 4u) || (first.after_gap && first.bytes.empty())));
+        CHECK(R::Port::consume(static_cast<uint32_t>(first.bytes.size())));
+        const bool reset_ran = Explorer::ran != 0u;
+        Explorer::reset();
+        if (!reset_ran) {
+            R::Sim::host_reset();
+        }
+        R::settle();
+        REQUIRE(R::control_write({0x00, UsbRequest::set_address, 3, 0, 0}));
+        REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+        RxRun look = R::Port::read_span();   // the gap, if not seen yet
+        R::settle();
+        const uint8_t fresh_bytes[3] = {'n', 'e', 'w'};
+        REQUIRE(R::Sim::host_out(2, fresh_bytes));
+        R::settle();
+        look = R::Port::read_span();
+        CHECK_FALSE(look.after_gap);
+        REQUIRE(look.bytes.size() == 3u);
+        CHECK(look.bytes[0] == 'n');
+        CHECK(R::Port::consume(3));
+        R::detach();
+    }
+}
+
+TEST_CASE("a LineReader over the port drops the line a session boundary cut") {
+    // The port meets the stream concepts LineReader asks.
+    static_assert(SpanSource<One::Port> && SkippingSource<One::Port> && ByteSink<One::Port> && PortSink<One::Port>);
+    static_assert(!EdgeSink<One::Port>);
+    One::enumerate();
+    const uint8_t half[] = {'a', 'b'};
+    REQUIRE(One::Sim::host_out(2, half));
+    One::settle();
+    const uint32_t skips = One::Port::rx_skips();
+    One::Sim::host_reset();
+    One::settle();
+    (void)One::Port::read_span();
+    CHECK(One::Port::rx_skips() != skips);
+    One::detach();
+}
+
+// =============================================================================
+// endpoint zero between a setup packet and its answer
+// =============================================================================
+
+TEST_CASE_TEMPLATE("a late answer's packet left offered never reaches the host after a new setup packet or a bus reset",
+                   R, One, Deep) {
+    R::enumerate();
+    // The device's answer is offered; the host, having given up on it,
+    // sends a new setup packet instead of the IN token. On the deep shape
+    // (the RP silicon) the offer still stands when the vector takes the
+    // setup packet: withdrawn in that entry, the host NAKed until the
+    // dispatch answers the new request.
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::settle();
+    REQUIRE(R::Sim::in_offered(0));
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
+    R::vector();
+    CHECK_FALSE(R::Sim::in_offered(0));
+    CHECK_FALSE(R::Sim::host_in(0).has_value());   // NAK: the dispatch has not answered yet
+    R::settle();
+    auto p = R::Sim::host_in(0);
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 9u);
+    R::settle();
+    (void)R::Sim::host_out(0, {});
+    R::settle();
+
+    // The same over a bus reset.
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::settle();
+    REQUIRE(R::Sim::in_offered(0));
+    R::Sim::host_reset();
+    R::vector();
+    CHECK_FALSE(R::Sim::in_offered(0));
+    CHECK_FALSE(R::Sim::host_in(0).has_value());
+    R::settle();
+    CHECK(R::Device::state().state == UsbBusState::defaulted);
+    CHECK(R::control_read(get_descriptor(UsbDescriptorType::device, 0, 18)).size() == 18u);
+
+    // An OUT: the status stage's buffer armed, and a new request with a data
+    // stage in its place: the host's data NAKed until the RECEIVE, then taken.
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::settle();
+    p = R::Sim::host_in(0);
+    REQUIRE(p.has_value());
+    R::settle();
+    REQUIRE(R::Sim::out_armed(0) == 1u);   // the status stage awaited
+    const uint8_t coding[7] = {0x80, 0x25, 0x00, 0x00, 0, 0, 8};   // 9600 8N1
+    R::Sim::host_setup({0x21, UsbCdcRequest::set_line_coding, 0, 0, 7});
+    R::vector();
+    CHECK(R::Sim::out_armed(0) == 0u);
+    CHECK_FALSE(R::Sim::host_out(0, coding));   // NAK
+    R::settle();
+    REQUIRE(R::Sim::host_out(0, coding));
+    R::settle();
+    const auto status = R::Sim::host_in(0);
+    REQUIRE(status.has_value());
+    CHECK(status->empty());
+    R::settle();
+    CHECK(R::Port::line_coding().baud == 9600u);
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+}
+
+TEST_CASE("an offer on endpoint zero while an unreported setup packet stands is refused as overtaken") {
+    // The deep shape's controller refuses it (the RP pair's check of
+    // SETUP_REC around the offer): the window between a new setup packet's
+    // arrival and its report, where a late answer would otherwise be
+    // offered over it.
+    Deep::enumerate();
+    Deep::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    Deep::vector();                 // recorded, news rung
+    (void)Deep::Kernel::step();     // the dispatch answers and pends
+    // The vector's pass for the answer begins; the new setup packet lands
+    // after the pass's report: played by injecting it at every shared-word
+    // point of the pass.
+    const uint32_t points = points_of([] { Deep::vector(); });
+    Deep::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        Deep::enumerate();
+        Deep::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+        Deep::vector();
+        (void)Deep::Kernel::step();
+        static bool landed;
+        static bool offered_before;
+        landed = false;
+        offered_before = false;
+        Explorer::reset({k}, [] {
+            if (!landed) {
+                landed = true;
+                offered_before = Deep::Sim::in_offered(0);
+                Deep::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
+            }
+        });
+        Deep::vector();
+        Explorer::reset();
+        INFO("point " << k);
+        // A setup packet that landed before the late answer's offer leaves no
+        // offer standing at the end of the pass: the host's IN token, which
+        // can follow the setup packet within microseconds, finds NAK. (One
+        // that landed after the offer finds it standing - an offer made
+        // before the setup packet existed, which the next entry withdraws.)
+        if (landed && !offered_before) {
+            CHECK_FALSE(Deep::Sim::in_offered(0));
+        }
+        if (!landed) {
+            Deep::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
+        }
+        Deep::settle();
+        const auto p = Deep::Sim::host_in(0);
+        REQUIRE(p.has_value());
+        CHECK(p->size() == 9u);   // never the abandoned request's 18
+        Deep::settle();
+        (void)Deep::Sim::host_out(0, {});
+        Deep::settle();
+        CHECK(Deep::Sim::violations == 0u);
+        Deep::detach();
+    }
+}
+
+// =============================================================================
+// the doorbell, the worst wait, the detach's rest
+// =============================================================================
+
+TEST_CASE_TEMPLATE("a request dispatched ahead of a queued news event does not ring a second one", R, One, Deep) {
+    R::enumerate();
+    REQUIRE(post<typename R::Device>(UsbAttach{}));   // attached: answered at once when dispatched
+    R::Sim::host_suspend();
+    R::vector();   // the news rung behind the request
+    REQUIRE(R::Device::queue.size() == 2u);
+    (void)R::Kernel::step();   // the request: it reads the words, and leaves the doorbell shut
+    CHECK(R::Device::state().suspended);
+    R::Sim::host_resume();
+    R::vector();   // a word moved while the news event is still queued: no second one
+    CHECK(R::Device::queue.size() == 1u);
+    R::settle();
+    CHECK_FALSE(R::Device::state().suspended);
+    // The news event dispatched opened the doorbell again: the next word rings.
+    R::Sim::host_suspend();
+    R::vector();
+    CHECK(R::Device::queue.size() == 1u);
+    R::settle();
+    R::Sim::host_resume();
+    R::settle();
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("a request's dispatch against the vector at every point: one news event queued at most", R, One,
+                   Deep) {
+    const auto setup = [] {
+        R::enumerate();
+        REQUIRE(post<typename R::Device>(UsbAttach{}));
+        R::Sim::host_suspend();
+        R::vector();   // [request, news]
+        REQUIRE(R::Device::queue.size() == 2u);
+    };
+    setup();
+    const uint32_t points = points_of([] { (void)R::Kernel::step(); });
+    R::settle();
+    R::Sim::host_resume();
+    R::settle();
+    R::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        setup();
+        static bool toggled;
+        toggled = false;
+        Explorer::reset({k}, [] {
+            if (R::Sim::in_vector) {
+                return;
+            }
+            toggled = true;
+            R::Sim::host_resume();
+            R::vector_if_due();
+        });
+        (void)R::Kernel::step();   // the request's dispatch
+        Explorer::reset();
+        if (!toggled) {
+            R::Sim::host_resume();
+            R::vector();
+        }
+        INFO("point " << k);
+        CHECK(R::Device::queue.size() == 1u);   // the first news event, and no second
+        R::settle();
+        CHECK_FALSE(R::Device::state().suspended);
+        R::detach();
+    }
+}
+
+TEST_CASE_TEMPLATE("the worst wait is the session's: zero at a bus reset, and a control write's data phase counts", R, One,
+                   Deep) {
+    R::enumerate();
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::vector();
+    XP::ticks += 7;
+    R::settle();
+    CHECK(R::Device::tallies().worst_answer_ticks == 7u);
+    (void)R::Sim::host_in(0);
+    R::settle();
+    (void)R::Sim::host_out(0, {});
+    R::settle();
+    R::Sim::host_reset();
+    R::settle();
+    CHECK(R::Device::tallies().worst_answer_ticks == 0u);   // a new session
+    // The data phase: the setup answered at once, the data waits 5 ticks for
+    // the dispatch that lets the status stage go.
+    R::Sim::host_setup({0x21, UsbCdcRequest::set_line_coding, 0, 0, 7});
+    R::settle();
+    const uint8_t coding[7] = {0x00, 0x96, 0x00, 0x00, 0, 0, 8};   // 38400
+    REQUIRE(R::Sim::host_out(0, coding));
+    R::vector();
+    XP::ticks += 5;
+    R::settle();
+    CHECK(R::Device::tallies().worst_answer_ticks == 5u);
+    const auto status = R::Sim::host_in(0);
+    REQUIRE(status.has_value());
+    R::settle();
+    CHECK(R::Port::line_coding().baud == 38400u);
+    R::detach();
+    R::attach();   // an attach starts the count over too
+    CHECK(R::Device::tallies().worst_answer_ticks == 0u);
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("a detach puts every class at rest: nothing in flight or armed, the gap marked, the port idle", R, One,
+                   Deep) {
+    R::enumerate();
+    const uint8_t old_bytes[3] = {'o', 'l', 'd'};
+    REQUIRE(R::Sim::host_out(2, old_bytes));
+    R::settle();
+    const uint8_t out_bytes[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    REQUIRE(R::Port::write_bulk(out_bytes).n == 10u);
+    R::settle();
+    REQUIRE(R::Port::in_flight() == 1u);
+    const uint32_t skips = R::Port::rx_skips();
+    R::detach();
+    CHECK(R::Port::in_flight() == 0u);
+    CHECK(R::Port::armed() == 0u);
+    CHECK(R::Port::tx_idle());   // the packet in flight dropped, nothing queued
+    CHECK(R::Port::tx_state() == PortState::closed);
+    // The gap is the detach's: the reader's next look sees it, whatever the
+    // next session brings.
+    const RxRun gap = R::Port::read_span();
+    CHECK(gap.after_gap);
+    CHECK(gap.bytes.empty());
+    CHECK(R::Port::rx_skips() != skips);
+    // The next session starts clean: configured with every credit armed.
+    XP::ticks += 200;
+    R::attach();
+    R::Sim::host_reset();
+    R::settle();
+    REQUIRE(R::control_write({0x00, UsbRequest::set_address, 4, 0, 0}));
+    REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    CHECK(R::Port::armed() == R::Port::credits);
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+}
+
+// =============================================================================
+// the drop instant is the controller's
+// =============================================================================
+
+TEST_CASE_TEMPLATE("a warm boot takes the line down at the device's init; two control planes read one drop instant", R,
+                   One, Deep) {
+    R::fresh(BootCause::software);
+    CHECK(R::Sim::line_downs == 1u);   // the device's init(), before any event
+    CHECK_FALSE(R::Sim::pulled_up);
+    CHECK(R::Device::dropped_at() == R::Sim::dropped_at());
+    XP::ticks = 500;   // the program asks long after: the minimum has passed since the drop
+    R::attach();
+    CHECK(R::Sim::pulled_up);   // at once
+    CHECK(R::Device::raised_at() == 500u);
+    // A drop stamped by the controller (another control plane's detach,
+    // played by the verb) holds this device's next raise back too.
+    R::detach();
+    XP::ticks = 650;
+    {
+        R::Sim::in_vector = false;
+        typename R::Sim::LineGuard line;
+        const uint8_t saved = dispatching<XP>;
+        dispatching<XP> = 0;   // the other device's dispatch
+        R::Sim::template connect<XP>(false);
+        dispatching<XP> = saved;
+    }
+    R::attach();
+    CHECK_FALSE(R::Sim::pulled_up);
+    XP::ticks = 650 + 101;
+    R::settle();
+    CHECK(R::Sim::pulled_up);
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+}
+
+// =============================================================================
+// the four interleavings the device's dispatch adds
+// =============================================================================
+
+namespace {
+/// A re-attach and a fresh enumeration, without fresh()'s clear: what the
+/// rings hold survives (the session boundary's rules).
+template <typename R>
+void reenumerate() {
+    XP::ticks += 200;
+    R::attach();
+    R::Sim::host_reset();
+    R::settle();
+    REQUIRE(R::control_write({0x00, UsbRequest::set_address, 6, 0, 0}));
+    REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    const RxRun gap = R::Port::read_span();   // the reader's duty: a gap the detach left
+    (void)gap;
+    R::settle();
+}
+}  // namespace
+
+TEST_CASE_TEMPLATE("a detach against a writer: the write answers closed or what it took, and what it took leaves whole",
+                   R, One, Deep) {
+    std::vector<uint8_t> second(40);
+    for (size_t i = 0; i < second.size(); ++i) {
+        second[i] = static_cast<uint8_t>(50 + i);
+    }
+    const auto setup = [] {
+        R::enumerate();
+        const uint8_t first[64] = {9};
+        REQUIRE(R::Port::write_bulk(first).n == 64u);
+        R::settle();   // the first packet in flight
+        REQUIRE(R::Port::in_flight() == 1u);
+    };
+    setup();
+    const uint32_t points = points_of([&] { (void)R::Port::write_bulk(second); });
+    R::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        setup();
+        // At point k the device's dispatch of a UsbDetach preempts the
+        // writer, as an object listed before the writer's would under Rubato.
+        Explorer::reset({k}, [] {
+            if (R::Sim::in_vector) {
+                return;
+            }
+            (void)post<typename R::Device>(UsbDetach{});
+            while (R::Kernel::step()) {
+            }
+        });
+        const Taken t = R::Port::write_bulk(second);
+        const bool ran = Explorer::ran != 0u;
+        Explorer::reset();
+        if (!ran) {
+            (void)post<typename R::Device>(UsbDetach{});
+        }
+        R::settle();
+        INFO("point " << k);
+        CHECK(R::Device::state().state == UsbBusState::detached);
+        CHECK(R::Port::in_flight() == 0u);
+        CHECK(((t.state == PortState::closed && t.n == 0u) || t.n == 40u));
+        // What the write took leaves whole in the next session; the packet in
+        // flight at the detach is the one a session boundary loses.
+        reenumerate<R>();
+        const std::vector<uint8_t> got = R::host_drain_in();
+        CHECK(got.size() == t.n);
+        CHECK(std::equal(got.begin(), got.end(), second.begin()));
+        R::detach();
+    }
+}
+
+TEST_CASE_TEMPLATE("a discard against the vector's serve: the ring emptied, never a packet cut or sent twice", R, One,
+                   Deep) {
+    std::vector<uint8_t> second(40);
+    for (size_t i = 0; i < second.size(); ++i) {
+        second[i] = static_cast<uint8_t>(150 + i);
+    }
+    const auto setup = [&second] {
+        R::enumerate();
+        const uint8_t first[64] = {3};
+        REQUIRE(R::Port::write_bulk(first).n == 64u);
+        R::settle();
+        REQUIRE(R::Port::in_flight() == 1u);
+        REQUIRE(R::Port::write_bulk(second).n == 40u);   // queued behind the packet in flight
+    };
+    setup();
+    const uint32_t points = points_of([] { R::Port::discard(); });
+    R::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        setup();
+        static std::vector<uint8_t> taken;
+        taken.clear();
+        // At point k the host takes the packet in flight and the vector runs,
+        // its serve() launching what the ring holds if the discard has not
+        // been published yet.
+        Explorer::reset({k}, [] {
+            if (const auto p = R::Sim::host_in(2)) {
+                taken.insert(taken.end(), p->begin(), p->end());
+            }
+            R::vector_if_due();
+        });
+        R::Port::discard();
+        Explorer::reset();
+        R::settle();
+        const std::vector<uint8_t> rest = R::host_drain_in();
+        taken.insert(taken.end(), rest.begin(), rest.end());
+        INFO("point " << k);
+        // The first packet, then either the whole second run or nothing of it.
+        REQUIRE(taken.size() >= 64u);
+        CHECK(((taken.size() == 64u) ||
+               (taken.size() == 104u && std::equal(second.begin(), second.end(), taken.begin() + 64))));
+        CHECK(R::Port::tx_idle());
+        R::detach();
+    }
+}
+
+TEST_CASE_TEMPLATE("the line coding read by an object that preempts the dispatch writing it: one coding, never two halves",
+                   R, One, Deep) {
+    const uint8_t a[7] = {0x00, 0xC2, 0x01, 0x00, 0, 0, 8};   // 115200 none 8
+    const uint8_t b[7] = {0x40, 0x42, 0x0F, 0x00, 2, 2, 7};   // 1000000 even 7, two stop bits
+    const auto setup = [&] {
+        R::enumerate();
+        REQUIRE(R::control_write({0x21, UsbCdcRequest::set_line_coding, 0, 0, 7}, a));
+        R::Sim::host_setup({0x21, UsbCdcRequest::set_line_coding, 0, 0, 7});
+        R::settle();   // the RECEIVE armed
+        REQUIRE(R::Sim::host_out(0, b));
+        R::vector();   // the data handed over, news rung; the dispatch not yet run
+    };
+    setup();
+    const uint32_t points = points_of([] { (void)R::Kernel::step(); });
+    R::settle();
+    R::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        setup();
+        static UsbLineCoding seen;
+        static bool read;
+        read = false;
+        Explorer::reset({k}, [] {
+            if (R::Sim::in_vector) {
+                return;
+            }
+            seen = R::Port::line_coding();   // the reader, preempting the dispatch
+            read = true;
+        });
+        (void)R::Kernel::step();   // the dispatch that writes the coding
+        Explorer::reset();
+        if (!read) {
+            seen = R::Port::line_coding();
+        }
+        INFO("point " << k);
+        const bool is_a = seen.baud == 115200u && seen.parity == 0u && seen.data_bits == 8u && seen.stop_bits == 0u;
+        const bool is_b = seen.baud == 1'000'000u && seen.parity == 2u && seen.data_bits == 7u && seen.stop_bits == 2u;
+        CHECK((is_a || is_b));
+        R::settle();
+        (void)R::Sim::host_in(0);
+        R::settle();
+        CHECK(R::Port::line_coding().baud == 1'000'000u);
+        R::detach();
+    }
+}
+
+TEST_CASE_TEMPLATE("state() read by an object that preempts the dispatch of a bus reset: one state, never a third", R,
+                   One, Deep) {
+    const auto setup = [] {
+        R::enumerate();
+        R::Sim::host_reset();
+        R::vector();   // the reset in the vector; the dispatch not yet run
+    };
+    setup();
+    const uint32_t points = points_of([] { (void)R::Kernel::step(); });
+    R::settle();
+    R::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        setup();
+        static UsbDeviceStatus seen;
+        static bool read;
+        read = false;
+        Explorer::reset({k}, [] {
+            if (R::Sim::in_vector) {
+                return;
+            }
+            seen = R::Device::state();
+            read = true;
+        });
+        (void)R::Kernel::step();
+        Explorer::reset();
+        if (!read) {
+            seen = R::Device::state();
+        }
+        INFO("point " << k);
+        CHECK((seen.state == UsbBusState::configured || seen.state == UsbBusState::defaulted));
+        CHECK_FALSE(seen.suspended);
+        R::settle();
+        CHECK(R::Device::state().state == UsbBusState::defaulted);
+        R::detach();
+    }
+}

@@ -1,6 +1,7 @@
 // USB family smoke TU: every verb of the device controller
-// (rp2350/usb.hpp over datasheet 12.7), the `UsbController` contract it
-// realizes, the stack and the CDC ACM class instantiated over it, and
+// (rp2350/usb.hpp over datasheet 12.7), the `UsbEndpointController`
+// contract it realizes, the active-object device and the CDC port
+// instantiated over it, and
 // the compile-time rules - erratum RP2350-E12's clock margin, the
 // endpoint bit arithmetic of the four registers laid out per endpoint
 // and direction, and the DPRAM map. Compiled for both packages and both
@@ -8,9 +9,11 @@
 // builds prove is that one source serves both instruction sets.
 #include <span>
 
+#include "kernel/tenuto.hpp"
 #include "rp2350/usb.hpp"
-#include "util/usb/cdc.hpp"
-#include "util/usb/device.hpp"
+#include "util/print.hpp"
+#include "util/usb/cdc_port.hpp"
+#include "util/usb/usb_device.hpp"
 
 #include "rp2350/platform.hpp"
 
@@ -18,7 +21,7 @@ using namespace brio;
 
 // ---- the contract ------------------------------------------------------------
 
-static_assert(UsbController<Usb>);
+static_assert(UsbEndpointController<Usb>);
 
 // ---- the two regions and the map of 12.7.3.7.2 -------------------------------
 
@@ -94,10 +97,11 @@ static_assert(UsbEndpointErrors{.tx_count = 1}.any());
 static_assert(UsbEndpointErrors{.rx_transaction = true}.any());
 static_assert(UsbEndpointErrors{.rx_sequence = true}.any());
 
-// ---- the stack and the class over this controller ---------------------------------
+// ---- the device and the port over this controller ---------------------------------
 
 using P = Rp2350Platform<>;
-using Port = UsbCdcAcm<Usb, P>;
+using SysClock = Clock<ClockSource::pll, 150'000'000UL>;
+using Port = UsbCdcPort<Usb, P>;
 
 struct Descriptors {
     static constexpr auto device =
@@ -114,27 +118,40 @@ struct Descriptors {
         }
     }
 };
-using Device = UsbDevice<Usb, Descriptors, Port>;
+using Device = UsbControlPlane<Usb, P, SysClock, Descriptors, Port>;
 
-static_assert(UsbClass<Port>);
+static_assert(UsbDeviceClass<Port>);
 static_assert(UsbDeviceDescriptors<Descriptors>);
+static_assert(ActiveObject<Device>);
+static_assert(PortSink<Port> && SpanSource<Port> && SkippingSource<Port>);
 static_assert(Port::interface_count == 2u);
 static_assert(Descriptors::device.size() == 18u);
 static_assert(Descriptors::configuration.size() == 67u);
-// The class asks the controller how many OUT packets it may arm, and
-// this controller answers with its two halves.
-static_assert(Port::out_slots() == 2u);
+static_assert(Usb::fits(std::span<const uint8_t>(Descriptors::configuration)));
+// The port arms as many OUT packets as the controller's two halves and its
+// ring both allow.
+static_assert(Port::credits == 2u);
 
 // ---- every verb ---------------------------------------------------------------------
 
 void usb_verbs() {
-    constexpr Clock<ClockSource::pll, 150'000'000UL> clock;
-    (void)Usb::init(clock);
-    Usb::release();
+    constexpr SysClock clock;
+    (void)Usb::init<P>(clock);
+    Usb::release<P>();
 
-    // the controller contract
-    Usb::connect(true);
-    Usb::connect(false);
+    // the contract: the dispatch's three, the pend, the vector's
+    {
+        Usb::LineGuard line;
+        Usb::connect<P>(true);
+        Usb::connect<P>(false);
+    }
+    Usb::pend();
+    (void)Usb::line_down<P>(clock);
+    Usb::withdraw_control();
+    (void)Usb::dropped_at();
+    (void)Usb::raised_at();
+    Usb::quiet();
+    (void)Usb::boot_cause();
     Usb::set_address(7);
     (void)Usb::configure_endpoint(usb_ep_in(1), UsbEndpointType::interrupt, 8);
     (void)Usb::configure_endpoint(usb_ep_out(2), UsbEndpointType::bulk, 64);
@@ -170,7 +187,7 @@ void usb_verbs() {
     (void)Usb::frame();
     (void)Usb::sie_status();
     (void)Usb::line_state();
-    (void)Usb::take_errors();
+    (void)Usb::sie_errors();
     (void)Usb::buffers_used();
 
     // the PHY's isolation, this chip's one new duty
@@ -186,15 +203,12 @@ void usb_verbs() {
     (void)Usb::buffer_control_double_read_fix();
     (void)Usb::wake_on_any_bus_activity();
 
-    // the diagnostics of 12.7.2.2.4
+    // the diagnostics of 12.7.2.2.4, read
     (void)Usb::endpoint_errors(0);
     (void)Usb::endpoint_errors(15);
     (void)Usb::endpoint_errors(16);   // out of range: an empty record, never a read past the field
-    Usb::clear_endpoint_errors();
-    (void)Usb::take_endpoint_error();
-    (void)Usb::take_short_packet();
-    Usb::ep0_stop_on_short_packet(true);
-    Usb::ep0_stop_on_short_packet(false);
+    (void)Usb::endpoint_error();
+    (void)Usb::short_packet();
     (void)Usb::sof_timestamp_raw();
     (void)Usb::sof_timestamp_last();
     (void)Usb::since_sof();
@@ -209,69 +223,52 @@ void usb_verbs() {
     (void)Usb::take_device_watchdog_fired();
     Usb::disarm_device_watchdog();
 
-    // the abort path
-    Usb::abort(usb_ep_out(2), true);
-    (void)Usb::aborted(usb_ep_out(2));
-    (void)Usb::abort_done(usb_ep_out(2));
-    Usb::abort(usb_ep_out(2), false);
-
-    // the stall and NAK reporting
-    (void)Usb::stall_nak_status();
-    Usb::clear_stall_nak(0xFFFF'FFFFu);
-    Usb::ep0_report(true, false);
-    Usb::ep0_report(false, false);
-    (void)Usb::buff_cpu_should_handle();
-    (void)Usb::buff_status();
-
-    // the remote wakeup
-    Usb::remote_wakeup();
-
-    // the interrupt surface
-    Usb::interrupt_enable(USB_INTS_BUFF_STATUS_BITS);
+    // the interrupt surface's readbacks
     (void)Usb::interrupt_enable();
     (void)Usb::interrupt_raw();
     (void)Usb::interrupt_status();
-    Usb::force_interrupt(0);
-    (void)Usb::forced_interrupts();
+    (void)Usb::stall_nak_status();
+    (void)Usb::buff_cpu_should_handle();
+    (void)Usb::buff_status();
+    (void)Reset::boot_cause();
 }
 
-// ---- the stack's verbs over it ---------------------------------------------------
+// ---- the device's and the port's verbs over it ---------------------------------------
 
 void usb_stack_verbs() {
-    Device::start();
-    Device::isr();
+    Device::init();
+    Device::dispatch(UsbAttach{});
+    Device::dispatch(UsbDetach{});
+    const UsbEdges<Port> e = Device::isr();
+    (void)e.of<Port>();
     (void)Device::state();
-    (void)Device::configured();
     (void)Device::address();
-    (void)Device::resets();
-    (void)Device::setups();
-    (void)Device::stalls();
-    (void)Device::suspends();
-    (void)Device::resumes();
-    (void)Device::last_request();
-    Device::stop();
+    (void)Device::tallies();
+    (void)Device::sleep_ceiling();
+    (void)Device::boot_cause();
+    (void)Device::dropped_at();
+    (void)Device::halted(usb_ep_in(2));
+    (void)Device::raised_at();
 
-    static_assert(BulkSink<Port> && EdgeSink<Port> && SpanSource<Port>);
     (void)Port::tx_room();
-    (void)Port::tx_drained();
+    (void)Port::tx_state();
     (void)Port::write_byte('x');
+    (void)Port::read_byte();
     uint8_t b = 0;
-    (void)Port::read_byte(b);
     (void)Port::write_bulk(std::span<const uint8_t>(&b, 1));
-    (void)Port::read_span();
-    Port::consume(1);
+    const RxRun run = Port::read_span();
+    (void)Port::consume(static_cast<uint32_t>(run.bytes.size()));
+    (void)Port::rx_pending();
+    (void)Port::rx_skips();
     (void)Port::tx_idle();
-    (void)Port::take_rx_edge();
-    (void)Port::configured();
-    (void)Port::dtr();
-    (void)Port::rts();
+    (void)Port::poll_tx();
+    (void)Port::line_state();
     (void)Port::line_coding();
-    (void)Port::coding_changes();
-    (void)Port::line_state_changes();
-    (void)Port::breaks();
-    (void)Port::rx_bytes();
-    (void)Port::tx_bytes();
-    (void)Port::rx_overruns();
-    (void)Port::in_armed();
-    (void)Port::out_armed();
+    (void)Port::tallies();
+    (void)Port::in_flight();
+    (void)Port::armed();
+    Port::discard();
+    (void)print(Port{}, "x", 1u, crlf);
 }
+
+[[noreturn]] void usb_kernel() { Tenuto<P, Device>::run(); }

@@ -15,7 +15,10 @@
 // and its DELIVERY: a sink with the byte verb alone is fed a byte at a
 // time, a BulkSink a run at a time - a C string's first byte through the
 // byte verb before anything is measured - through refusals and short
-// takes, with the same text either way. The host's `long` is 64 bits, so here
+// takes, with the same text either way; and onto a PORT (a sink whose
+// writes answer its state): no wait where it states no drain bound, a wait
+// bounded by its bound where it states one, a stop at once on closed, and
+// the call cut at its end, never holed. The host's `long` is 64 bits, so here
 // every 64-bit type - long included - takes the explicit-width path the
 // 32-bit targets and the AVR take for int64_t. Run with: ctest --preset
 // host (or ctest --preset host -R test_print)
@@ -29,6 +32,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -710,4 +714,113 @@ TEST_CASE("print routes fixed(), sci() and a bare float through the two conversi
     CHECK(printed(brio::fixed(-std::numeric_limits<float>::max(), 0, 18)).size() ==
           brio::print_fixed_text - 1u);   // the widest text there is fills the buffer
     CHECK(printed(brio::sci(1.0, 12)) == "+1.0000000e+00");
+}
+
+// ---- onto a port --------------------------------------------------------------
+
+namespace {
+
+/// A scripted port: `room` bytes of room, `state` as it answers, a drain
+/// bound or none; the platform's clock moves `step` ticks a look while the
+/// writer waits, and `drain_at` ticks into a wait the room comes back.
+struct PortClock {
+    static inline uint32_t ticks = 0;
+    static inline uint32_t step = 1;
+    static uint32_t now() { return ticks += step; }
+};
+struct ScriptedPort {
+    using Platform = PortClock;
+    static inline std::string got;
+    static inline uint32_t room = 0;
+    static inline brio::PortState state = brio::PortState::open;
+    static inline std::optional<uint32_t> bound;
+    static inline uint32_t drain_at = 0;   // ticks after which `room` refills; 0 never
+    static inline uint32_t refill = 0;
+    static inline uint16_t drops = 0;
+    static brio::PortState write_byte(uint8_t b) {
+        const brio::Taken t = write_bulk(std::span<const uint8_t>(&b, 1));
+        return t.n == 1u ? brio::PortState::open : t.state;
+    }
+    static brio::Taken write_bulk(std::span<const uint8_t> run) {
+        if (state == brio::PortState::closed) {
+            return {0, brio::PortState::closed};
+        }
+        const uint32_t take = run.size() < room ? static_cast<uint32_t>(run.size()) : room;
+        got.append(reinterpret_cast<const char*>(run.data()), take);
+        room -= take;
+        return {static_cast<uint16_t>(take), take == run.size() ? brio::PortState::open : brio::PortState::full};
+    }
+    static uint32_t tx_room() {
+        if (drain_at != 0u && PortClock::ticks >= drain_at && room == 0u) {
+            room = refill;
+        }
+        return state == brio::PortState::closed ? 0u : room;
+    }
+    static brio::PortState tx_state() { return state; }
+    static std::optional<uint32_t> drain_bound() { return bound; }
+    static void note_drop() { ++drops; }
+    static void reset(uint32_t r, std::optional<uint32_t> b) {
+        got.clear();
+        room = r;
+        state = brio::PortState::open;
+        bound = b;
+        drain_at = 0;
+        refill = 0;
+        drops = 0;
+        PortClock::ticks = 0;
+        PortClock::step = 1;
+    }
+};
+static_assert(brio::PortSink<ScriptedPort> && brio::RoomSink<ScriptedPort>);
+
+}  // namespace
+
+TEST_CASE("onto a port with no drain bound print writes what fits, drops the rest and never waits") {
+    ScriptedPort::reset(5, std::nullopt);
+    const brio::PrintOutcome o = brio::print(ScriptedPort{}, "hello world", 42u, brio::crlf);
+    CHECK(ScriptedPort::got == "hello");
+    CHECK(o.written == 5u);
+    CHECK(o.dropped == 6u + 2u + 2u);
+    CHECK(o.state == brio::PortState::full);
+    CHECK(ScriptedPort::drops == 1u);
+    CHECK(PortClock::ticks == 0u);   // the clock was never read: no wait
+    // A call that fits is whole, and not counted as a drop.
+    ScriptedPort::reset(100, std::nullopt);
+    const brio::PrintOutcome w = brio::print(ScriptedPort{}, "a", 7, 'b');
+    CHECK(ScriptedPort::got == "a7b");
+    CHECK(w.state == brio::PortState::open);
+    CHECK(w.dropped == 0u);
+    CHECK(ScriptedPort::drops == 0u);
+}
+
+TEST_CASE("onto a closed port print stops at once and writes nothing more of the call") {
+    ScriptedPort::reset(100, 10u);
+    ScriptedPort::state = brio::PortState::closed;
+    const brio::PrintOutcome o = brio::print(ScriptedPort{}, "abc", 123u);
+    CHECK(ScriptedPort::got.empty());
+    CHECK(o.state == brio::PortState::closed);
+    CHECK(o.written == 0u);
+    CHECK(o.dropped == 6u);
+    CHECK(PortClock::ticks == 0u);
+}
+
+TEST_CASE("onto a port with a drain bound print waits for room, at most the bound each time") {
+    // The room comes back four ticks into the wait: the text goes whole.
+    ScriptedPort::reset(3, 10u);
+    ScriptedPort::drain_at = 4;
+    ScriptedPort::refill = 100;
+    const brio::PrintOutcome o = brio::print(ScriptedPort{}, "abcdef");
+    CHECK(ScriptedPort::got == "abcdef");
+    CHECK(o.state == brio::PortState::open);
+    CHECK(o.dropped == 0u);
+    // A transmitter that never drains: the wait gives up at the bound (a
+    // difference of tick readings reaching 10), and the rest is dropped -
+    // the second value's bytes too, never written after the cut.
+    ScriptedPort::reset(3, 10u);
+    const brio::PrintOutcome g = brio::print(ScriptedPort{}, "abcdef", "gh");
+    CHECK(ScriptedPort::got == "abc");
+    CHECK(g.state == brio::PortState::full);
+    CHECK(g.dropped == 5u);
+    CHECK(PortClock::ticks >= 10u);
+    CHECK(PortClock::ticks <= 12u);
 }

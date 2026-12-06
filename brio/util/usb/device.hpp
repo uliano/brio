@@ -10,13 +10,16 @@
  * (`UsbClass`), and `UsbDevice`, the control-endpoint machine that
  * enumerates the device and routes everything else to its classes. The
  * design is docs/design/usb.md; the controllers that realize the
- * contract are its "Realizations" table.
+ * contract are its "Realizations" table: the STM32F4's, the STM32H5's and
+ * the two WCH controllers. The RP2040's and the RP2350's run the
+ * active-object device of util/usb/usb_device.hpp, which shares this
+ * file's chapter 9 vocabulary and descriptor builders.
  *
- * The smallest use, a serial port over the RP2040's own controller: the
- * program states its descriptors, names the device over the controller
- * and its classes, binds the controller's vector to the stack's
- * interrupt handler body and raises the pull-up once the controller is
- * up.
+ * The smallest use, a serial port over the STM32H5's own controller
+ * (docs/stm32h5/usb.md writes out the program): the program states its
+ * descriptors, names the device over the controller and its classes,
+ * binds the controller's vector to the stack's interrupt handler body
+ * and raises the pull-up once the controller is up.
  *
  *     using Serial = brio::UsbCdcAcm<brio::Usb, P>;
  *     struct Descriptors {
@@ -29,9 +32,9 @@
  *     };
  *     using Device = brio::UsbDevice<brio::Usb, Descriptors, Serial>;
  *
- *     extern "C" void isr_usbctrl() { Device::isr(); ... }
+ *     extern "C" void USB_DRD_FS_IRQHandler() { Device::isr(); ... }
  *     ...
- *     if (brio::Usb::init(clock)) {   // in main()
+ *     if (brio::Usb::init<Descriptors>(clock)) {   // in main()
  *         brio::enable_interrupts();  // a kernel's run() does it
  *         Device::start();
  *     }
@@ -58,9 +61,9 @@
  *    new setup packet ends it at the latest), so it stays unchanged
  *    until then.
  *
- * Why a stack in util. Every controller brio meets - the RP2040's own,
+ * Why a stack in util. Every controller brio meets - ST's device block,
  * a Synopsys OTG, ST's device block under WCH's names, WCH's own -
- * differs in how a packet is handed over (a dual-port RAM, a FIFO, a
+ * differs in how a packet is handed over (a packet memory, a FIFO, a
  * table of buffers in main memory) and agrees on everything the host
  * can see: endpoint zero takes eight-byte setup packets and answers them
  * in stages, the other endpoints move packets of at most their maximum
@@ -290,8 +293,8 @@ struct UsbEvents {
  * may poll the silicon, bounded: the STM32F4's configure_endpoint() and
  * deconfigure_endpoints() spin on a FIFO flush and on each endpoint's
  * disable, the second inside isr() too, at a bus reset (stm32f4/usb.hpp
- * gives the bound, flag_spins), and its stall() and the RP2040's and
- * RP2350's wait for a transaction under way on the endpoint to end.
+ * gives the bound, flag_spins), and its stall() waits for a transaction
+ * under way on the endpoint to end.
  *
  *  - configure_endpoint(address, type, max_packet): claim one
  *    direction of one endpoint (control endpoint zero is claimed by

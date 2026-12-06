@@ -72,6 +72,24 @@
  * write_byte(). The caller's text is copied and is free again when
  * print() returns.
  *
+ * Onto a port (util/stream.hpp's PortSink: a transport whose writes
+ * answer the port's state - today the USB serial port of
+ * util/usb/cdc_port.hpp) the policy is the port's drain bound's, because
+ * no dispatch waits on a party outside the chip
+ * (docs/design/serial.md, "Output policy: whole or refused, counted"). A
+ * port whose drain is paced by its own clock states the bound in ticks,
+ * and print waits for room at most that long each time the ring is full;
+ * a port whose other end decides the pace (a USB host) states none, and
+ * print never waits: it writes what fits, and drops the rest. On
+ * `closed` it stops at once. Once it stops, it writes nothing more of
+ * that call - the remaining values are formatted and their bytes counted
+ * as dropped - so the text on the wire is cut at its end and never has a
+ * hole. print returns a PrintOutcome there (written, dropped, the state
+ * it stopped on), which a program may ignore, and a call that dropped
+ * bytes is counted once in the port's own tally where it offers
+ * note_drop(). Every other sink keeps the wait above, and print returns
+ * nothing.
+ *
  * Number-to-text conversion goes through functions under avr-libc's
  * names and call shapes: ltoa, ultoa, dtostrf, dtostre and the float
  * twins ftostrf, ftostre (<charconv> is not part of this freestanding
@@ -795,6 +813,74 @@ inline void write_blocking([[maybe_unused]] S s, std::span<const uint8_t> run) {
     }
 }
 
+// ---- delivery onto a port: what fits, and no wait on the outside ------------
+
+/// The print() under way onto port S, one per port type: what it wrote,
+/// what it dropped and the state it stopped on. A port's write verbs are
+/// main context and have one producer (util/stream.hpp), so one print()
+/// onto a port runs at a time and a static holds its outcome.
+template <typename S>
+struct PortPrint {
+    static inline PrintOutcome outcome{};
+};
+
+/// Wait for room on a port that states a drain bound, at most that bound
+/// in its platform's ticks (the header): true when room came, false when
+/// the port has no bound, closed meanwhile, or the bound ran out - which
+/// no correct transport reaches, its transmitter draining the ring in
+/// that time. The bound is a difference of two tick readings, so a wait
+/// that gives up at `bound` ticks lasted at least `bound - 1` of them.
+template <PortSink S>
+inline bool wait_for_room() {
+    if constexpr (RoomSink<S> && requires { S::Platform::now(); }) {
+        const std::optional<uint32_t> bound = S::drain_bound();
+        if (!bound.has_value()) {
+            return false;
+        }
+        const uint32_t t0 = S::Platform::now();
+        while (S::tx_room() == 0u) {
+            if (S::tx_state() == PortState::closed ||
+                static_cast<uint32_t>(S::Platform::now() - t0) >= *bound) {
+                return false;
+            }
+        }
+        return true;
+    } else {
+        return false;   // a port that cannot be asked for its room is treated as unbounded
+    }
+}
+
+/// A run onto a port: as much as it takes, then, while the port is full,
+/// the wait its drain bound allows, else the rest dropped (the header).
+/// Never waits on a port without a bound; nothing more of the call is
+/// written once a run was cut.
+template <PortSink S>
+inline void write_blocking(S, std::span<const uint8_t> run) {
+    PrintOutcome& o = PortPrint<S>::outcome;
+    if (o.state != PortState::open) {
+        o.dropped += static_cast<uint32_t>(run.size());
+        return;
+    }
+    for (;;) {
+        const Taken t = S::write_bulk(run);
+        o.written += t.n;
+        run = run.subspan(t.n);
+        if (run.empty()) {
+            return;
+        }
+        if (t.state == PortState::closed || !wait_for_room<S>()) {
+            o.state = t.state == PortState::closed ? PortState::closed : PortState::full;
+            o.dropped += static_cast<uint32_t>(run.size());
+            return;
+        }
+    }
+}
+
+template <PortSink S>
+inline void write_blocking(S s, uint8_t b) {
+    write_blocking(s, std::span<const uint8_t>(&b, 1));
+}
+
 // ---- single-value writers (the ADL extension point) -------------------------
 
 template <ByteSink S>
@@ -988,6 +1074,22 @@ inline void print_one(S s, const TimeStamp &t) {
 template <ByteSink S, typename... Args>
 inline void print(S s, const Args &...args) {
     (print_one(s, args), ...);
+}
+
+/// The same onto a port: what it wrote, what it dropped and the state it
+/// stopped on (the header's policy for ports: no wait on a port without a
+/// drain bound, a stop at once on closed). Main context only.
+template <PortSink S, typename... Args>
+inline PrintOutcome print(S s, const Args &...args) {
+    PortPrint<S>::outcome = PrintOutcome{};
+    (print_one(s, args), ...);
+    const PrintOutcome o = PortPrint<S>::outcome;
+    if constexpr (requires { S::note_drop(); }) {
+        if (o.dropped != 0u) {
+            S::note_drop();
+        }
+    }
+    return o;
 }
 
 } // namespace brio

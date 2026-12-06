@@ -3,38 +3,73 @@
  *
  * The RP2040's USB controller in device mode (datasheet 4.1), for a
  * program that shows up on a host through the chip's own connector -
- * a CDC ACM serial port, for one. `Usb` is the endpoint controller
- * util/usb/device.hpp's stack runs on: a monostate (a type whose state
- * and functions are all static; the chip has one controller and one PHY
- * on its own two pins), realizing the `UsbController` contract at the
- * packet. A program does not call the packet verbs itself: it brings
- * the controller up and hands it to `UsbDevice` and its classes
+ * a CDC ACM serial port, for one. `Usb` is the endpoint controller the
+ * active-object device of util/usb/usb_device.hpp runs on: a monostate (a
+ * type whose state and functions are all static; the chip has one
+ * controller and one PHY on its own two pins), realizing the
+ * `UsbEndpointController` contract at the packet. A program does not
+ * call its verbs: it names it under the device and its classes, lists
+ * the device in its kernel and asks the device for the bus with an event
  * (docs/rp2040/usb.md, "How to use it"):
  *
- *     using Port = brio::UsbCdcAcm<brio::Usb, P>;
- *     using Device = brio::UsbDevice<brio::Usb, Descriptors, Port>;
+ *     using Port = brio::UsbCdcPort<brio::Usb, P>;
+ *     using Device = brio::UsbControlPlane<brio::Usb, P, SysClock, Descriptors, Port>;
+ *     extern "C" void isr_usbctrl() { (void)Device::isr(); }
+ *     brio::post<Device>(brio::UsbAttach{brio::reply_to<Console, brio::UsbAttachReply>()});
  *
- *     extern "C" void isr_usbctrl() { Device::isr(); }
- *     brio::Usb::init(clock);
- *     Device::start();               // the pull-up: the host enumerates from here
+ * Which context calls what. The device's dispatch calls init<P>(),
+ * release<P>() and connect<P>(); init() waits, bounded, for the USB PLL's
+ * lock and the block's reset, starts the system timer if nothing has
+ * (freeze()'s ruler), enables the controller's line in the calling core's
+ * NVIC, last, and in a debug build panics when that core is not P's;
+ * release() disables the line first; connect() runs inside a LineGuard
+ * (the line disabled at this core's NVIC, every other interrupt open).
+ * The device's init() calls line_down<P>() after a warm boot, before the
+ * kernel dispatches anything. pend() is the NVIC's set-pending register
+ * for the line, legal in every state of the block, which it never
+ * touches; a port's program side calls it. Every other verb is the
+ * vector's, called from inside UsbControlPlane::isr(), the body the
+ * program's `isr_usbctrl` calls. init() writes the vector's own state
+ * with the line disabled, so the vector cannot run meanwhile, and enables
+ * the line last: the one hand-over of those words. No verb masks
+ * interrupts but init()'s one guarded store; none waits beyond the
+ * twelve-NOP gap of the two-step offer below but stall() on a data
+ * endpoint and withdraw_control(), which wait for a transaction under way
+ * (bounded in time on the system timer, freeze() below). submit_in()
+ * copies the caller's packet into the controller's RAM, so the caller's
+ * bytes are free when it returns; out_data() hands out the controller's
+ * own RAM, valid until the next submit_out() lands there, and
+ * copy_out_data() copies from it. The readbacks (connected(),
+ * sie_errors(), frame() ...) are register reads that change nothing;
+ * dropped_at() and raised_at() are loads of the stamps below.
  *
- * init() answers false when the USB PLL did not lock or the block did
- * not come out of reset.
+ * The drop instant (util/usb/usb_device.hpp, the controller's contract):
+ * the kernel tick at which the pull-up last left the wire, stamped by the
+ * verb that takes it off - connect(false), release(), line_down() - and by
+ * init() when the line was not known to be down already: after a warm
+ * reset the block may still be out of reset with its pull-up on (a core
+ * reset, SYSRESETREQ, leave the peripherals as they were), and init()'s
+ * reset cycle is then what drops it. This chip has no isolation latch on
+ * the PHY, so holding the block in reset is enough to take the pull-up off
+ * the wire (SIE_CTRL, PULLUP_EN among it, back to its reset value).
  *
- * Which context calls what. init() and release() are setup verbs in
- * main(); init() waits, bounded, for the USB PLL's lock and the block's
- * reset, and enables the controller's line in the calling core's NVIC,
- * so that core serves the device. The UsbController verbs are the
- * stack's: it calls them inside `UsbDevice::isr()`, the body the
- * program's `isr_usbctrl` calls, and a class's main-context side calls
- * the packet verbs under the platform's critical section
- * (util/usb/device.hpp, "Where it runs"; util/usb/cdc.hpp). No packet
- * verb masks interrupts, and none waits beyond the twelve-NOP gap of the
- * two-step offer below but stall() on a data endpoint, which waits for a
- * transaction under way (bounded, some 60 us at most). submit_in() copies the caller's packet into the
- * controller's RAM, so the caller's bytes are free when it returns;
- * out_data() hands out the controller's own RAM, valid until the next
- * submit_out() lands there, and copy_out_data() copies from it.
+ * Endpoint zero between a setup packet and its answer. A setup packet
+ * clears only endpoint zero's stall arm (4.1.2.8.1) and a bus reset
+ * nothing in the dual-port RAM; the controller clears AVAILABLE only when
+ * it has used the buffer (4.1.2.7.1). So whatever the previous request
+ * left offered still stands when the stack takes the setup packet, and
+ * withdraw_control() takes it back under EP_ABORT (4.1.4: the buffer
+ * control ignored and every access NAKed until the abort is lifted,
+ * EP_ABORT_DONE saying when the word is safe to change). And an answer
+ * the vector offers on endpoint zero while a newer setup packet stands
+ * unreported (SIE_STATUS.SETUP_REC) would go out as that request's data:
+ * submit_in() and submit_out() read SETUP_REC before the offer and again
+ * after its AVAILABLE store, withdraw the offer when it rose, and answer
+ * `overtaken`. The second read follows the AVAILABLE store by a few
+ * instructions; SETUP_REC rises only after the device's handshake of the
+ * setup packet, and the host's next IN token takes an inter-packet gap and
+ * a whole token, some 37 bit times or 3 us at 12 Mb/s (USB 2.0 7.1.18,
+ * 8.4.1), so no IN token can take an offer the second read withdraws.
  *
  * What the block is. A full-speed PHY on DP/DM with its pull-up, a
  * serial engine each way, and 4 KB of dual-port RAM (4.1.2.7) that is
@@ -75,8 +110,10 @@
  * The two errata of the device controller (E2, E5) are fixed on the
  * B2 silicon of every board on the bench. For E2, the endpoint abort that
  * never clears on the B0 and B1 steppings, this driver does not use the
- * abort there (freeze(), the stepping read by init()); for E5 it carries
- * no workaround.
+ * abort there (freeze() and withdraw_control(), the stepping read by
+ * init()): the word is changed without it, and a transaction the
+ * controller is making in those few cycles may be lost or offered twice;
+ * for E5 it carries no workaround.
  */
 
 #pragma once
@@ -89,9 +126,14 @@
 #include "rp2040/clock.hpp"
 #include "rp2040/device.hpp"
 #include "rp2040/nvic.hpp"
+#include "rp2040/reset.hpp"
 #include "rp2040/resets.hpp"
 #include "rp2040/sysinfo.hpp"
-#include "util/usb/device.hpp"
+#include "rp2040/timer.hpp"
+#include "rp2040/watchdog.hpp"
+#include "kernel/panic.hpp"
+#include "kernel/shared.hpp"
+#include "util/usb/usb_device.hpp"
 
 namespace brio {
 
@@ -129,18 +171,29 @@ struct Usb {
 
     /**
      * clk_usb from the USB PLL at 48 MHz (brought up if it is not
-     * already at that rate), the block out of reset, its RAM cleared,
-     * the PHY muxed in, VBUS detection forced (the boards do not wire
-     * VBUS to a pin), device mode, the interrupts of a device (a
-     * buffer done, a bus reset, a setup packet, suspend, resume)
-     * enabled at the block and at this core's NVIC. The pull-up stays
-     * down: the stack raises it when it is ready to answer. False when
-     * the USB PLL did not lock or the block did not come out of reset;
-     * setup's verb, its waits bounded.
+     * already at that rate), the system timer started if nothing has
+     * (freeze()'s microsecond ruler, rp2040/timer.hpp), the block out of
+     * reset, its RAM cleared, the PHY muxed in, VBUS detection forced (the
+     * boards do not wire VBUS to a pin), device mode, the interrupts of a
+     * device (a buffer done, a bus reset, a setup packet, suspend, resume)
+     * enabled at the block and, last, at this core's NVIC. The pull-up
+     * stays down: the device raises it (connect()). False when the USB
+     * PLL did not lock, the timer or the block did not come out of reset.
+     * The device's dispatch calls it, with the line disabled (released or
+     * never enabled); its waits are bounded. The reset cycle drops a
+     * pull-up a warm reset left on, so the drop instant is stamped here
+     * when the line was not known down (the file header). In a debug build
+     * a call on the core that is not P's panics: the line would be enabled
+     * on the wrong NVIC, and P's guard and pend() would not reach it.
      */
-    template <typename Clock>
+    template <Platform P, typename Clock>
     static bool init(Clock) {
         static_assert(Clock::hz > usb_clk_hz, "brio Usb: clk_sys must run above 48 MHz (erratum E16)");
+        if constexpr (debug_checks) {
+            if (!P::on_own_core()) {
+                panic<P>(PanicCode::assert_failed);
+            }
+        }
         constexpr PllConfig cfg = pll_config_for(Clock::xtal_hz, usb_clk_hz);
         static_assert(cfg.valid(), "brio Usb: no exact USB PLL ratio to 48 MHz from this crystal");
         if (!PllUsb::locked() || !(PllUsb::config() == cfg)) {
@@ -148,15 +201,24 @@ struct Usb {
                 return false;
             }
         }
+        if (!Resets::released(ResetBlock::timer) || !WatchdogTick::running()) {
+            if (!Timer::init(Clock{})) {
+                return false;
+            }
+        }
         Clocks::usb_select(UsbAux::pll_usb, 1);
         if (!Resets::cycle(ResetBlock::usbctrl)) {
             return false;
         }
+        stamp_drop_unless_safe<P>();
         for (uint32_t off = 0; off < dpram_bytes; off += 4u) {
             dpram_word(off) = 0;
         }
-        can_abort_ = ChipId::read().revision >= 2u;   // erratum E2: fixed by B2
-        next_buffer_ = buffers_start;
+        can_abort_.store(ChipId::read().revision >= 2u ? 1u : 0u);   // erratum E2: fixed by B2
+        // The vector's fault flag, cleared while the line is off (the file
+        // header's hand-over): one a freeze() left unreported before a
+        // detach is not the next session's.
+        fault_.store(0u);
         for (uint8_t n = 0; n < endpoint_count; ++n) {
             pid_in_[n] = 0;
             pid_out_[n] = 0;
@@ -182,17 +244,135 @@ struct Usb {
         return true;
     }
 
-    /// The block back into reset, the line released.
+    /// The line disabled first, the pull-up down, the block back into
+    /// reset; the drop stamped if the line was not down already. The
+    /// device's dispatch, after init().
+    template <Platform P>
     static void release() {
         Nvic::disable(irq_line);
-        connect(false);
+        __DSB();
+        __ISB();
+        hw_clear(reg(USB_SIE_CTRL_OFFSET), USB_SIE_CTRL_PULLUP_EN_BITS);
+        stamp_drop_unless_safe<P>();
         reg(USB_INTE_OFFSET) = 0;
         Resets::hold(ResetBlock::usbctrl);
     }
 
-    // ---- the UsbController contract ---------------------------------------------------
+    /// The line taken down at once, from whatever state a warm reset left
+    /// the block in: the line disabled at this core's NVIC, the block held
+    /// in reset (which takes the pull-up off the wire: no clock is needed
+    /// to enter reset, and nothing here reads the block), the instant
+    /// stamped. Always true on this chip. The device's init(), main
+    /// context, before the kernel dispatches; the clock is unused here (the
+    /// RP2350's twin needs it).
+    template <Platform P, typename Clock>
+    static bool line_down(Clock) {
+        Nvic::disable(irq_line);
+        __DSB();
+        __ISB();
+        Resets::hold(ResetBlock::usbctrl);
+        stamp_drop<P>();
+        return true;
+    }
+
+    // ---- the UsbEndpointController contract ----------------------------------------
+    /// The pull-up on DP: one alias store into SIE_CTRL, and the instant
+    /// stamped. The device's dispatch, inside a LineGuard.
+    template <Platform P>
     static void connect(bool on) {
-        if (on) { hw_set(reg(USB_SIE_CTRL_OFFSET), USB_SIE_CTRL_PULLUP_EN_BITS); } else { hw_clear(reg(USB_SIE_CTRL_OFFSET), USB_SIE_CTRL_PULLUP_EN_BITS); }
+        if (on) {
+            hw_set(reg(USB_SIE_CTRL_OFFSET), USB_SIE_CTRL_PULLUP_EN_BITS);
+            raised_at_.store(P::now());
+            line_safe_ = false;
+        } else {
+            hw_clear(reg(USB_SIE_CTRL_OFFSET), USB_SIE_CTRL_PULLUP_EN_BITS);
+            stamp_drop<P>();
+        }
+    }
+
+    /// The kernel tick at which the pull-up last left the wire, and last
+    /// rose (the file header): one load each, main context.
+    static uint32_t dropped_at() { return dropped_at_.load(); }
+    static uint32_t raised_at() { return raised_at_.load(); }
+
+    /// The controller's line disabled at this core's NVIC for the scope,
+    /// and enabled again at its end if it was: the vector cannot run inside
+    /// it, every other interrupt can. The barriers make the disable take
+    /// effect before the scope's first store (the Cortex-M0+'s NVIC write
+    /// is a store like any other, and the ARMv6-M architecture asks for
+    /// DSB and ISB before code that relies on it).
+    class LineGuard {
+    public:
+        LineGuard() : was_(Nvic::enabled(irq_line)) {
+            Nvic::disable(irq_line);
+            __DSB();
+            __ISB();
+        }
+        ~LineGuard() {
+            if (was_) {
+                Nvic::enable(irq_line);
+            }
+        }
+        LineGuard(const LineGuard&) = delete;
+        LineGuard& operator=(const LineGuard&) = delete;
+
+    private:
+        bool was_;
+    };
+
+    /// The vector raised in software: the line's bit in this core's NVIC
+    /// ISPR, one store. Not INTF: that is a block register, and a store to
+    /// a block held in reset is not this verb's to make; the NVIC's bit is
+    /// legal in every state, and a pend while the line is disabled stands
+    /// until it is enabled. Any main context of the controller's core.
+    static void pend() { Nvic::set_pending(irq_line); }
+
+    /// The vector's own line off, from inside it (a fault): one NVIC ICER
+    /// store, nothing read.
+    static void quiet() { Nvic::disable(irq_line); }
+
+    /// Why the chip last reset (rp2040/reset.hpp).
+    static BootCause boot_cause() { return Reset::boot_cause(); }
+
+    /// One packet in, one packet to send at a time on each endpoint; the
+    /// address written after its status stage; 100 ms of pull-up down
+    /// between two attaches (docs/design/usb.md, "Attach, detach and the
+    /// session"); the controller kept clocked by `light`, the rung that
+    /// keeps clk_usb (rp2040/sleep.hpp), attached or suspended.
+    static constexpr uint8_t in_slots = 1;
+    static constexpr bool address_before_status = false;
+    static constexpr uint16_t min_detach_ms = 100;
+    static constexpr SleepDepth attached_ceiling = SleepDepth::light;
+    static constexpr SleepDepth suspended_ceiling = SleepDepth::light;
+
+    /// Whether a configuration descriptor's endpoints fit: each a number
+    /// of 1..15 with a packet of 64 bytes at most, a bulk OUT taking two
+    /// 64-byte halves of the DPRAM and every other endpoint one, all of
+    /// them within the 3712 bytes from 0x180 (configure_endpoint()'s own
+    /// arithmetic). A compile-time verdict UsbControlPlane asserts.
+    static constexpr bool fits(std::span<const uint8_t> configuration) {
+        uint32_t bytes = 0;
+        size_t at = 0;
+        while (at + 1u < configuration.size()) {
+            const uint8_t length = configuration[at];
+            if (length < 2u || at + length > configuration.size()) {
+                return false;
+            }
+            if (configuration[at + 1u] == UsbDescriptorType::endpoint) {
+                if (length < 7u) {
+                    return false;
+                }
+                const uint8_t address = configuration[at + 2u];
+                const uint8_t type = static_cast<uint8_t>(configuration[at + 3u] & 0x03u);
+                const uint16_t max = static_cast<uint16_t>(configuration[at + 4u] | (configuration[at + 5u] << 8));
+                if (usb_ep_number(address) == 0u || max > max_packet || type == 0u) {
+                    return false;
+                }
+                bytes += !usb_ep_is_in(address) && type == static_cast<uint8_t>(UsbEndpointType::bulk) ? 128u : 64u;
+            }
+            at += length;
+        }
+        return bytes <= dpram_bytes - buffers_start;
     }
 
     static void set_address(uint8_t address) { reg(USB_ADDR_ENDP_OFFSET) = address & 0x7Fu; }
@@ -208,12 +388,12 @@ struct Usb {
         const bool in = usb_ep_is_in(address);
         const bool twin = !in && type == UsbEndpointType::bulk;
         const uint32_t bytes = twin ? 128u : 64u;
+        const uint32_t buffer = next_buffer_.load();
         if (n == 0u || n >= endpoint_count || max > max_packet || type == UsbEndpointType::control ||
-            next_buffer_ + bytes > dpram_bytes) {
+            buffer + bytes > dpram_bytes) {
             return false;
         }
-        const uint32_t buffer = next_buffer_;
-        next_buffer_ += bytes;
+        next_buffer_.store(buffer + bytes);
         (in ? in_buffer_ : out_buffer_)[n] = buffer;
         (in ? pid_in_ : pid_out_)[n] = 0;
         if (!in) {   // the OUT direction's state alone: the IN of the same number is another endpoint
@@ -247,7 +427,7 @@ struct Usb {
             in_held_[n] = false;
             out_held_[n] = 0;
         }
-        next_buffer_ = buffers_start;
+        next_buffer_.store(buffers_start);
         // The completions standing on them go too: taken after the next
         // configuration they would be the fresh endpoints'. Twice, because
         // the first clear of a double-buffered endpoint's bit sets it again
@@ -305,42 +485,88 @@ struct Usb {
         return (buf_control(usb_ep_number(address), usb_ep_is_in(address)) & USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_STALL_BITS) != 0u;
     }
 
+    /**
+     * Endpoint zero's offers taken back, both directions, at a setup packet
+     * and at a bus reset (the file header): under EP_ABORT for the two,
+     * EP_ABORT_DONE awaited (bounded, abort_wait()), each word cleared only
+     * if it still stands AVAILABLE or STALL - a reception the controller
+     * completed meanwhile keeps its FULL and its length for the report that
+     * comes - then the abort lifted. On B0 and B1 (erratum E2) the words are
+     * changed with no abort. The vector's.
+     */
+    static void withdraw_control() {
+        constexpr uint32_t both = USB_EP_ABORT_EP0_IN_BITS | USB_EP_ABORT_EP0_OUT_BITS;
+        const bool abort = can_abort_.load() != 0u;
+        if (abort) {
+            hw_set(reg(USB_EP_ABORT_OFFSET), both);
+            (void)abort_wait(both);   // run out: the fault is recorded; the words are cleared all the same
+        }
+        for (uint8_t in = 0; in < 2u; ++in) {
+            volatile uint32_t& control = buf_control(0, in != 0u);
+            if ((control & (available_bit | stall_bit)) != 0u) {
+                control = 0;
+            }
+        }
+        if (abort) {
+            hw_clear(reg(USB_EP_ABORT_OFFSET), both);
+            hw_clear(reg(USB_EP_ABORT_DONE_OFFSET), both);
+        }
+    }
+
     /// One packet copied into the endpoint's buffer and offered: the
-    /// controller answers the next IN token with it.
-    static bool submit_in(uint8_t number, std::span<const uint8_t> data) {
+    /// controller answers the next IN token with it (offered), or, on a
+    /// halted endpoint, remembered for the clear (held). Refused for an
+    /// endpoint never claimed or a packet past 64 bytes, which the stack
+    /// never asks. On endpoint zero, `overtaken` when a setup packet the
+    /// vector has not taken stands, before the copy or after the offer (the
+    /// file header).
+    static UsbSubmit submit_in(uint8_t number, std::span<const uint8_t> data) {
         if (number >= endpoint_count || data.size() > max_packet || in_buffer_[number] == 0u) {
-            return false;
+            return UsbSubmit::refused;
         }
-        volatile uint8_t* dst = dpram_bytes_at(in_buffer_[number]);
-        for (size_t i = 0; i < data.size(); ++i) {
-            dst[i] = data[i];
+        if (number == 0u && setup_standing()) {
+            return UsbSubmit::overtaken;
         }
+        copy_in(in_buffer_[number], data);
         const uint16_t length = static_cast<uint16_t>(data.size());
         if (number != 0u && (buf_control(number, true) & stall_bit) != 0u) {
             in_held_[number] = true;
             in_length_[number] = length;
-            return true;
+            return UsbSubmit::held;
         }
         offer_in(number, length);
-        return true;
+        if (number == 0u && setup_standing()) {
+            buf_control(0, true) = 0;   // no IN token can have taken it yet (the file header)
+            return UsbSubmit::overtaken;
+        }
+        return UsbSubmit::offered;
     }
 
     /// The endpoint's buffer offered for one packet of at most `max`: on
     /// a double-buffered endpoint the next half in turn, its 16-bit
-    /// control written alone so the other half's stays as it is.
-    static bool submit_out(uint8_t number, uint16_t max) {
+    /// control written alone so the other half's stays as it is; on a
+    /// halted one counted for the clear (held). Refused past the
+    /// endpoint's halves, which the class's credits never ask.
+    static UsbSubmit submit_out(uint8_t number, uint16_t max) {
         if (number >= endpoint_count || max > max_packet || out_buffer_[number] == 0u) {
-            return false;
+            return UsbSubmit::refused;
+        }
+        if (number == 0u && setup_standing()) {
+            return UsbSubmit::overtaken;
         }
         if (number != 0u && (buf_control(number, false) & stall_bit) != 0u) {
             if (out_held_[number] >= (out_twin_[number] ? out_slots : 1u)) {
-                return false;
+                return UsbSubmit::refused;
             }
             out_held_[number] = static_cast<uint8_t>(out_held_[number] + 1u);
-            return true;
+            return UsbSubmit::held;
         }
         offer_out(number, max);
-        return true;
+        if (number == 0u && setup_standing()) {
+            buf_control(0, false) = 0;
+            return UsbSubmit::overtaken;
+        }
+        return UsbSubmit::offered;
     }
 
     /// The last packet that came on the endpoint: the bytes in the
@@ -373,9 +599,21 @@ struct Usb {
     /// What happened since the last call, acknowledged: the SIE flags
     /// cleared, BUFF_STATUS cleared bit by bit with the length of each
     /// completed OUT packet read first. A setup packet restarts
-    /// endpoint zero's PIDs at DATA1 both ways.
-    static UsbEvents take_events() {
-        UsbEvents ev{};
+    /// endpoint zero's PIDs at DATA1 both ways. `fault` once when a
+    /// freeze() ran out (the block is not trusted after it); `more` is
+    /// never set - one read of BUFF_STATUS reports every endpoint, and a
+    /// double-buffered endpoint's second half sets its bit again, which
+    /// raises the line again; `out_lost` is never set - a buffer is given
+    /// to the controller only when it is free, so a packet the host was
+    /// told arrived is never dropped; the cable's supply is not reported -
+    /// the boards wire no VBUS pin, so VBUS_DETECTED is forced.
+    static UsbReport take_events() {
+        UsbReport ev{};
+        if (fault_.load() != 0u) {
+            fault_.store(0u);
+            ev.fault = true;
+            return ev;
+        }
         const uint32_t status = reg(USB_INTS_OFFSET);
         if ((status & USB_INTS_BUS_RESET_BITS) != 0u) {
             hw_clear(reg(USB_SIE_STATUS_OFFSET), USB_SIE_STATUS_BUS_RESET_BITS);
@@ -445,20 +683,18 @@ struct Usb {
     /// The last start-of-frame number seen (a frame a millisecond while the host is awake).
     static uint16_t frame() { return static_cast<uint16_t>(reg(USB_SOF_RD_OFFSET) & 0x7FFu); }
     static uint32_t sie_status() { return reg(USB_SIE_STATUS_OFFSET); }
-    /// The error flags of the SIE (CRC, bit stuff, overflow, timeout, data sequence), read and cleared.
-    static uint32_t take_errors() {
+    /// The error flags of the SIE (CRC, bit stuff, overflow, timeout,
+    /// data sequence) standing since init(): read, never cleared here (a
+    /// read changes nothing, and no program-side verb writes the block).
+    static uint32_t sie_errors() {
         constexpr uint32_t errors = USB_SIE_STATUS_DATA_SEQ_ERROR_BITS | USB_SIE_STATUS_RX_TIMEOUT_BITS |
                                     USB_SIE_STATUS_RX_OVERFLOW_BITS | USB_SIE_STATUS_BIT_STUFF_ERROR_BITS |
                                     USB_SIE_STATUS_CRC_ERROR_BITS;
-        const uint32_t seen = reg(USB_SIE_STATUS_OFFSET) & errors;
-        if (seen != 0u) {
-            hw_clear(reg(USB_SIE_STATUS_OFFSET), seen);
-        }
-        return seen;
+        return reg(USB_SIE_STATUS_OFFSET) & errors;
     }
     /// The controller memory claimed so far; the vector moves it (a
-    /// configuration, a bus reset), so the read is a load.
-    static uint32_t buffers_used() { return *const_cast<const volatile uint32_t*>(&next_buffer_); }
+    /// configuration, a bus reset): one load of its word.
+    static uint32_t buffers_used() { return next_buffer_.load(); }
 
 private:
     /// The buffer control word's bits the halt works with: one half's are the
@@ -469,20 +705,52 @@ private:
     static constexpr uint16_t full_bit = static_cast<uint16_t>(USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_FULL_0_BITS);
     static constexpr uint16_t length_bits = static_cast<uint16_t>(USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_LENGTH_0_BITS);
     static constexpr uint16_t reset_bufsel = static_cast<uint16_t>(1u << 12);
-    /// A poll is three instructions at least, so this is past 60 us at any
-    /// legal clk_sys.
-    static constexpr uint32_t freeze_polls = 10'000u;
+
+    /// The longest an abort waits for EP_ABORT_DONE, on the system timer.
+    /// EP_ABORT_DONE rises at once on an idle endpoint and otherwise at the
+    /// end of the transaction under way (4.1.4 gives no figure), so the
+    /// bound is the longest full-speed transaction, counted in bit times
+    /// at 12 Mb/s (USB 2.0 8.4, 7.1.18): a token of 35 bits, a turnaround
+    /// of at most 18, a 64-byte data packet of 547 bits plus 89 of worst-
+    /// case bit stuffing (one in six of the 536 between SYNC and EOP), a
+    /// turnaround of 18 and a 19-bit handshake - 726 bit times, 60.5 us.
+    /// The timer counts whole microseconds, so a difference of two reads
+    /// is short of the time by less than one: a wait that gives up past
+    /// freeze_us lasted more than freeze_us - 1. 200 us is three times the
+    /// transaction, the margin for a turnaround a hub stretches.
+    static constexpr uint32_t freeze_us = 200u;
+
+    /// Whether a setup packet the vector has not taken stands (SIE_STATUS's
+    /// SETUP_REC, cleared by take_events() when it reports it). One load.
+    static bool setup_standing() { return (reg(USB_SIE_STATUS_OFFSET) & USB_SIE_STATUS_SETUP_REC_BITS) != 0u; }
+
+    /// EP_ABORT_DONE awaited for every bit of `bits` (EP_ABORT already set),
+    /// bounded at freeze_us on the system timer: false when it ran out,
+    /// which is a fault the next report carries, the line pended so that it
+    /// comes. The vector's.
+    static bool abort_wait(uint32_t bits) {
+        const uint32_t t0 = Timer::now_low();
+        while ((reg(USB_EP_ABORT_DONE_OFFSET) & bits) != bits) {
+            if (Timer::now_low() - t0 > freeze_us) {
+                fault_.store(1u);
+                pend();
+                return false;
+            }
+        }
+        return true;
+    }
 
     /// The endpoint kept off the bus while its buffer control word changes
     /// hands: EP_ABORT, under which the controller ignores the word and NAKs,
     /// and EP_ABORT_DONE, which says the endpoint is idle (4.1.4's register
-    /// list) - at once, or at the end of a transaction under way, some 60 us
-    /// at most; the wait is bounded at freeze_polls. Inside isr(), at a halt
-    /// or its release alone. Erratum E2 makes EP_ABORT a trap on the B0 and B1
-    /// steppings ("do not use"), so there the word is written with no freeze,
-    /// and a packet taken in those few cycles may be offered twice or lost.
+    /// list) - at once, or at the end of a transaction under way, the wait
+    /// bounded in time (abort_wait()). Inside isr(), at a halt or its
+    /// release alone. Erratum E2 makes EP_ABORT a trap on the B0 and B1
+    /// steppings ("do not use"), so there the word is written with no
+    /// freeze, and a packet taken in those few cycles may be offered twice
+    /// or lost.
     static void freeze(uint8_t address, bool on) {
-        if (!can_abort_) {
+        if (can_abort_.load() == 0u) {
             return;
         }
         const uint32_t bit = 1u << (2u * usb_ep_number(address) + (usb_ep_is_in(address) ? 0u : 1u));
@@ -492,7 +760,52 @@ private:
             return;
         }
         hw_set(reg(USB_EP_ABORT_OFFSET), bit);
-        for (uint32_t polls = 0; polls < freeze_polls && (reg(USB_EP_ABORT_DONE_OFFSET) & bit) == 0u; ++polls) {
+        (void)abort_wait(bit);   // run out: the fault is recorded and pended
+    }
+
+    /**
+     * A packet into the endpoint's buffer, which takes 8-, 16- and 32-bit
+     * stores (4.1.2.7): whole words while four bytes remain, the rest as
+     * bytes. The buffer is 64-byte aligned; the source is wherever the
+     * caller's packet lies (a ring's run starts at any byte), so an aligned
+     * source is read a word a load and any other a byte a load, the four
+     * bytes assembled into the word in a register - the Cortex-M0+ faults
+     * on an unaligned word load (ARMv6-M). The stores are volatile, so they
+     * stay before the buffer control word's that offers them.
+     */
+    static void copy_in(uint32_t offset, std::span<const uint8_t> data) {
+        volatile uint32_t* to = &dpram_word(offset);
+        const uint8_t* from = data.data();
+        size_t words = data.size() / 4u;
+        const size_t tail = data.size() % 4u;
+        if ((reinterpret_cast<uintptr_t>(from) & 3u) == 0u) {
+            for (; words != 0u; --words, from += 4) {
+                uint32_t w;
+                memcpy(&w, __builtin_assume_aligned(from, 4), sizeof w);
+                *to++ = w;
+            }
+        } else {
+            for (; words != 0u; --words, from += 4) {
+                *to++ = static_cast<uint32_t>(from[0]) | (static_cast<uint32_t>(from[1]) << 8) |
+                        (static_cast<uint32_t>(from[2]) << 16) | (static_cast<uint32_t>(from[3]) << 24);
+            }
+        }
+        volatile uint8_t* rest = reinterpret_cast<volatile uint8_t*>(to);
+        for (size_t i = 0; i < tail; ++i) {
+            rest[i] = from[i];
+        }
+    }
+
+    /// The drop instant (the file header), in P's ticks.
+    template <Platform P>
+    static void stamp_drop() {
+        dropped_at_.store(P::now());
+        line_safe_ = true;
+    }
+    template <Platform P>
+    static void stamp_drop_unless_safe() {
+        if (!line_safe_) {
+            stamp_drop<P>();
         }
     }
 
@@ -623,8 +936,24 @@ private:
         control = static_cast<uint16_t>(word | USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_AVAILABLE_0_BITS);
     }
 
-    static inline uint32_t next_buffer_ = buffers_start;
-    static inline bool can_abort_ = false;
+    /// The core's single-copy atomic width, rp2040/platform.hpp's
+    /// atomic_width: the width of every shared word here.
+    template <typename T, By by>
+    using Word = SharedWord<T, by, 4>;
+    // the vector's (a configuration, a bus reset), read by buffers_used()
+    static inline Word<uint32_t, By::isr> next_buffer_{buffers_start};
+    // the dispatch's (init()), read by the vector: the abort is usable
+    static inline Word<uint8_t, By::main> can_abort_{0};
+    // the vector's (a freeze() ran out: the next report says so), cleared
+    // by init() while the line is off (the file header's hand-over)
+    static inline Word<uint8_t, By::isr> fault_{0};
+    // the drop instant and the raise, in the device's kernel ticks: the
+    // dispatch's (and the device's init()), read by any main context
+    static inline Word<uint32_t, By::main> dropped_at_{0};
+    static inline Word<uint32_t, By::main> raised_at_{0};
+    // main context alone (the lifecycle verbs): the pull-up is known off
+    // the wire since the last stamp; false at boot, which cannot vouch
+    static inline bool line_safe_ = false;
     static inline bool out_twin_[endpoint_count]{};
     static inline bool out_fresh_[endpoint_count]{};
     static inline uint8_t out_arm_half_[endpoint_count]{};
@@ -640,6 +969,6 @@ private:
     static inline uint8_t pid_out_[endpoint_count]{};
 };
 
-static_assert(UsbController<Usb>);
+static_assert(UsbEndpointController<Usb>);
 
 } // namespace brio

@@ -43,6 +43,19 @@
  * edge, the mirror of the receive edge a transport's isr() returns).
  * Every serial transport of every family is both.
  *
+ * A PORT says more than "not yet" (PortSink below). Its write verbs
+ * answer the port's state - open, full, or closed: never brought up,
+ * taken down, or, on a USB serial port, not configured by a host - and
+ * it states its drain bound, the time its transmit ring takes to empty
+ * at its own pace, or that it has none because the other end decides
+ * (a USB host fetches when it chooses). print.hpp never waits on a port
+ * with no bound (docs/design/serial.md, "Output policy: whole or refused,
+ * counted"). Its received runs carry the gap before them (RxRun), and
+ * its interrupt body returns its edges (PortEdges) instead of leaving
+ * them for the glue to read. The USB serial port of util/usb/cdc_port.hpp
+ * is the one port today; every other transport keeps the try-semantics
+ * shapes, which the concepts below accept beside it.
+ *
  * Monostate transports (all-static classes such as Uart<n>, with no
  * per-instance data) are passed around as empty tag instances:
  * `constexpr Uart<2> serial;` costs nothing and lets call sites read
@@ -53,22 +66,73 @@
 
 #include <stdint.h>
 #include <concepts>
+#include <optional>
 #include <span>
 
 namespace brio {
 
+// ---- a port's answers -------------------------------------------------------
+
+/// A port's state, as its write verbs and tx_state() answer it: `open`
+/// takes bytes; `full` has no room now (try again as the transmitter
+/// drains); `closed` takes nothing until the port is opened again (by the
+/// program's bring-up, or on a USB serial port by its host): stop writing.
+enum class PortState : uint8_t { open, full, closed };
+
+/// What a port's write_bulk() took and why it stopped: `n` bytes, the
+/// oldest of the run, and the state it found - `open` when the whole run
+/// went, `full` when the room ran out, `closed` with nothing taken.
+struct Taken {
+    uint16_t n;
+    PortState state;
+};
+
+/// A port's interrupt body's result, for the glue to post on: `rx` the
+/// receive edge (bytes the reader has not been told of, or a gap),
+/// `tx_drained` the transmit edge (the ring ran dry), `fault` the port
+/// closed by a fault. Each is told once.
+struct PortEdges {
+    bool rx = false;
+    bool tx_drained = false;
+    bool fault = false;
+};
+
+/// A received run lent in place, and whether the stream it starts is not
+/// the continuation of the run handed out before it (`after_gap`). An
+/// empty run with `after_gap` says the stream jumped and nothing after
+/// the jump has come yet.
+struct RxRun {
+    std::span<const uint8_t> bytes;
+    bool after_gap = false;
+};
+
+/// What a print() onto a port wrote (util/print.hpp): the bytes the port
+/// took, the bytes of the text it did not, and the state it stopped on.
+struct PrintOutcome {
+    uint32_t written = 0;
+    uint32_t dropped = 0;
+    PortState state = PortState::open;
+};
+
+namespace detail {
+template <typename T, typename... U>
+concept one_of = (std::same_as<T, U> || ...);
+}  // namespace detail
+
 /// A sink accepts bytes: write_byte() queues one byte and returns false,
-/// writing nothing, when it cannot yet (the transmit ring is full). It
-/// never waits; print.hpp's write_blocking() is the wait, built on it.
+/// writing nothing, when it cannot yet (the transmit ring is full) - or,
+/// on a port (PortSink), answers the port's state, `open` when it took
+/// the byte. It never waits; print.hpp's write_blocking() is the wait,
+/// built on it, and makes none on a port without a drain bound.
 template <typename S>
 concept ByteSink = requires(uint8_t b) {
-    { S::write_byte(b) } -> std::same_as<bool>;
+    { S::write_byte(b) } -> detail::one_of<bool, PortState>;
 };
 
 /// A sink that takes a run: write_bulk() queues as many of the bytes as
 /// fit, oldest first, never waits, and returns how many it took, short
 /// of the run's length when the room ran out and zero when there was
-/// none. The caller's buffer is copied and is free again when the call
+/// none (a port answers a Taken, the count with the state it found). The caller's buffer is copied and is free again when the call
 /// returns. Where the transmitter starts on a byte, it is started on the
 /// run's first byte and the rest queued behind it, with at most two
 /// nudges a run: a transport whose interrupt drains a ring pushes the
@@ -83,7 +147,23 @@ concept ByteSink = requires(uint8_t b) {
 /// nobody drains, and nothing more.
 template <typename S>
 concept BulkSink = ByteSink<S> && requires(std::span<const uint8_t> run) {
-    { S::write_bulk(run) } -> std::same_as<uint32_t>;
+    { S::write_bulk(run) } -> detail::one_of<uint32_t, Taken>;
+};
+
+/// A port (the header): write_byte() answers the port's state, `open`
+/// when it took the byte; write_bulk() answers what it took and why it
+/// stopped (Taken); tx_state() answers the state without writing, from
+/// any context; drain_bound() answers how many kernel ticks the whole
+/// transmit ring takes to empty at the port's own pace, or nothing when
+/// the other end decides the pace (a USB serial port, a UART waiting on
+/// its peer's CTS) - and print() never waits on a port without one.
+/// None of these waits.
+template <typename S>
+concept PortSink = BulkSink<S> && requires(uint8_t b, std::span<const uint8_t> run) {
+    { S::write_byte(b) } -> std::same_as<PortState>;
+    { S::write_bulk(run) } -> std::same_as<Taken>;
+    { S::tx_state() } -> std::same_as<PortState>;
+    { S::drain_bound() } -> std::same_as<std::optional<uint32_t>>;
 };
 
 /// A sink that tells its free room: tx_room() is the number of bytes
@@ -134,7 +214,8 @@ concept ByteSource = requires(uint8_t &b) {
 
 /// A source that lends its received bytes in place: read_span() is the
 /// contiguous run ready to be read (it never wraps; the rest of a
-/// wrapped ring comes on the next call) and consume(n) releases the
+/// wrapped ring comes on the next call; a port hands it out as an RxRun,
+/// with the gap before it, which run_bytes() unwraps) and consume(n) releases the
 /// first n of it, oldest first, clamped to what is queued. These are the
 /// consumer half of util/ring.hpp under the ring's own names, and the
 /// ring's rules hold: consumer side only, and a run valid until the
@@ -146,9 +227,14 @@ concept ByteSource = requires(uint8_t &b) {
 /// that answer. Over a plain Ring consume() answers nothing.
 template <typename S>
 concept SpanSource = requires(uint32_t n) {
-    { S::read_span() } -> std::convertible_to<std::span<const uint8_t>>;
+    requires std::convertible_to<decltype(S::read_span()), std::span<const uint8_t>> ||
+                 std::same_as<decltype(S::read_span()), RxRun>;
     S::consume(n);
 };
+
+/// The bytes of a run, as either shape of SpanSource hands it out.
+constexpr std::span<const uint8_t> run_bytes(std::span<const uint8_t> run) { return run; }
+constexpr std::span<const uint8_t> run_bytes(const RxRun& run) { return run.bytes; }
 
 /// A SpanSource that reports the gaps in its stream: rx_skips() is an
 /// epoch, a counter whose value means nothing and whose change means

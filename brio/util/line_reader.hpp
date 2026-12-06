@@ -263,7 +263,9 @@ private:
             // clean. Over Ring the run cannot move - only this side's
             // consume() frees its slots - and the release never refuses.
             while (in_flight_ < 2) {
-                const std::span<const uint8_t> run = Transport::read_span();
+                // A port hands its run out as an RxRun; its gap is read
+                // here from the epoch, like every other transport's.
+                const std::span<const uint8_t> run = run_bytes(Transport::read_span());
                 if (run.empty()) {
                     if constexpr (SkippingSource<Transport>) {
                         if (resync_ || static_cast<uint32_t>(Transport::rx_skips()) != seen_skips_)

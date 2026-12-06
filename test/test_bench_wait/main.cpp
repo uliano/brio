@@ -12,10 +12,12 @@
 
 #include <cstdint>
 #include <regex>
+#include <span>
 #include <string>
 
 #include "kernel/platform.hpp"
 #include "util/test_wait.hpp"
+#include "util/print.hpp"
 #include "util/testbench.hpp"
 
 namespace {
@@ -288,6 +290,52 @@ TEST_CASE("console_drain: true once the console says idle, false on the budget")
 }
 
 // ---- the witness ----------------------------------------------------------------
+
+namespace {
+/// A UART-like console with a ring of four bytes, drained only by the
+/// pump: what TurningConsole must wait on.
+struct TinyUart {
+    static inline std::string wire;
+    static inline std::string ring;
+    static bool write_byte(uint8_t b) {
+        if (ring.size() >= 4u) {
+            return false;
+        }
+        ring.push_back(static_cast<char>(b));
+        return true;
+    }
+    static uint32_t write_bulk(std::span<const uint8_t> run) {
+        uint32_t n = 0;
+        while (n < run.size() && ring.size() < 4u) {
+            ring.push_back(static_cast<char>(run[n++]));
+        }
+        return n;
+    }
+    static bool tx_idle() { return ring.empty(); }
+};
+uint32_t pumps = 0;
+/// The suite's kernel turn, played: one byte leaves the ring for the wire.
+void pump_one() {
+    ++pumps;
+    if (!TinyUart::ring.empty()) {
+        TinyUart::wire.push_back(TinyUart::ring.front());
+        TinyUart::ring.erase(0, 1);
+    }
+}
+}  // namespace
+
+TEST_CASE("TurningConsole: every byte taken, in order, the kernel turned while the ring is full") {
+    using Console = brio::TurningConsole<TinyUart, pump_one>;
+    static_assert(brio::BulkSink<Console> && brio::TxIdleSink<Console>);
+    TinyUart::wire.clear();
+    TinyUart::ring.clear();
+    pumps = 0;
+    brio::print(Console{}, "0123456789", 42u);
+    CHECK(TinyUart::wire + TinyUart::ring == "012345678942");
+    CHECK(pumps == 8u);   // twelve bytes through a ring of four: eight waited a turn each
+    CHECK(Console::write_byte('x'));
+    CHECK_FALSE(Console::tx_idle());
+}
 
 TEST_CASE("TickWitness: quiet with no tick, the count with some, restart") {
     FakePlatform::reset(100, true);

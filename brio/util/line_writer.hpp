@@ -200,6 +200,10 @@ class LineWriter {
     static_assert(BulkSink<Transport> && RoomSink<Transport>,
                   "a LineWriter's transport takes a run and tells its room: write_bulk() and "
                   "tx_room() (util/stream.hpp)");
+    static_assert(!PortSink<Transport>,
+                  "a LineWriter over a port whose writes answer its state (util/stream.hpp's "
+                  "PortSink, the USB serial port) is not written yet: its waiting sources wait for "
+                  "room, which a closed port never gives");
     static_assert(requires { { Transport::tx_capacity() } -> std::convertible_to<uint32_t>; },
                   "a LineWriter's transport tells its transmit ring's capacity: tx_capacity()");
     static_assert(HandlerAware<P>,

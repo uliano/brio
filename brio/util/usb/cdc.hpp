@@ -12,8 +12,9 @@
  * console or a LineReader runs over the chip's own connector with
  * nothing above it changed.
  *
- * The smallest use, a serial port over the RP2040's own controller:
- * the class over the controller, a LineReader over the class, and the
+ * The smallest use, a serial port over the STM32H5's own controller
+ * (the RP2040's and the RP2350's run util/usb/cdc_port.hpp's port
+ * instead): the class over the controller, a LineReader over the class, and the
  * receive edge posted from the controller's vector after the stack has
  * run (usb/device.hpp shows the descriptors and the device around it;
  * a tag object is an empty value that stands for its type in a call,
@@ -23,7 +24,7 @@
  *     constexpr Serial serial;                         // the tag object print() takes
  *     using SerialLines = brio::LineReader<Serial, P, Console, 80>;
  *
- *     extern "C" void isr_usbctrl() {
+ *     extern "C" void USB_DRD_FS_IRQHandler() {
  *         Device::isr();
  *         if (Serial::take_rx_edge()) { brio::post<SerialLines>(brio::RxActivity{}); }
  *     }
@@ -48,8 +49,8 @@
  *    to be taken, 64 bytes at most (bytes leave the ring once the
  *    controller has them and not before). Received: the packets the host
  *    was told had arrived and the vector had not served yet, one packet
- *    (64 bytes) on the STM32H5 and the CH32s, two (128 bytes) on the
- *    RP2040 and RP2350, the oldest one on the STM32F4, whose later ones
+ *    (64 bytes) on the STM32H5 and the CH32s, the oldest one on the
+ *    STM32F4, whose later ones
  *    may still come out of its FIFO, a hole in the middle
  *    (docs/design/usb.md, "What a reset may drop"). Nothing counts them;
  *    a host discards what it sent before a reset anyway. take_rx_edge()

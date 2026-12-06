@@ -294,6 +294,13 @@ private:
     }
 };
 
+/// What follows a line's disable when the next instructions rely on it,
+/// the Cortex-M33 half's DSB and ISB: nothing but a compiler barrier here.
+/// A hart takes or declines an interrupt between two instructions against
+/// its enables as they stand then, and the MEIEA write is one CSR
+/// instruction, so the line is off from the instruction after it.
+[[gnu::always_inline]] inline void after_line_disable() { __asm__ volatile("" ::: "memory"); }
+
 /// Sleep until an interrupt is pending: the platform's idle path, called
 /// with interrupts masked (rp2350/platform.hpp). mstatus.MIE is ignored
 /// by this instruction and every other interrupt control is respected

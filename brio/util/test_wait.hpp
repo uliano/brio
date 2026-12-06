@@ -95,6 +95,18 @@
  * the RP2040 and the RP2350 (BUSY), each with its transmit engine's busy
  * flag where it has one; and the USB CDC port (util/usb/cdc.hpp), where
  * idle means the host has taken the last packet.
+ *
+ * A console that turns the kernel. A print onto a UART console waits for
+ * room in its transmit ring, the wire's own time, and turns nothing: a
+ * 2000-character report through a 255-byte ring at 115200 baud holds the
+ * caller some 150 ms. A suite whose kernel runs an object with a deadline
+ * of its own - the USB device answers a host within 50 ms (USB 2.0
+ * 9.2.6.3, 9.2.6.4) - prints through TurningConsole<Console, pump>
+ * instead: the same text, the same order, and while the ring is full the
+ * suite's pump(), the function that turns its kernel, runs between two
+ * tries. The longest the kernel then goes unturned inside a print is the
+ * formatting of one value and the copy of one run into the ring - tens of
+ * microseconds - never the wire's drain.
  */
 
 #pragma once
@@ -102,10 +114,12 @@
 #include <stdint.h>
 #include <concepts>
 #include <optional>
+#include <span>
 #include <type_traits>
 
 #include "kernel/platform.hpp"
 #include "util/bench.hpp"
+#include "util/stream.hpp"
 
 namespace brio {
 
@@ -119,6 +133,42 @@ inline constexpr uint32_t half_wrap = 0x8000'0000UL;
 template <typename C>
 concept TxIdleSink = requires {
     { C::tx_idle() } -> std::same_as<bool>;
+};
+
+/**
+ * A console sink that turns the kernel while it waits for room (the file
+ * header, "A console that turns the kernel"): write_byte() and
+ * write_bulk() take everything they are given, calling `Pump` between two
+ * tries while Console's transmit ring is full, and tx_idle() is
+ * Console's. A tag type, used as `constexpr TurningConsole<Serial, pump>
+ * console;` and passed to print() and to a TestBench as the console is.
+ * Main context only, never from inside a dispatch the pump would re-enter
+ * (a letter, the suite's loop); it waits as long as the console's wire
+ * takes to make room, which its own clock bounds, and masks nothing.
+ */
+template <ByteSink Console, void (*Pump)()>
+struct TurningConsole {
+    static bool write_byte(uint8_t b) {
+        while (!Console::write_byte(b)) {
+            Pump();
+        }
+        return true;
+    }
+    static uint32_t write_bulk(std::span<const uint8_t> run)
+        requires BulkSink<Console>
+    {
+        size_t taken = Console::write_bulk(run);
+        while (taken < run.size()) {
+            Pump();
+            taken += Console::write_bulk(run.subspan(taken));
+        }
+        return static_cast<uint32_t>(run.size());
+    }
+    static bool tx_idle()
+        requires TxIdleSink<Console>
+    {
+        return Console::tx_idle();
+    }
 };
 
 namespace test_wait_detail {

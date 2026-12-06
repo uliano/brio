@@ -722,6 +722,22 @@ direction:
   object that cannot preempt it - every object under the cooperative
   kernel. Straight into a transport, `print` waits (above).
 
+**Onto a port that states its drain, the drain decides.** A port
+(util/stream.hpp's `PortSink`: a transport whose writes answer its state,
+open, full or closed) states its drain bound: the kernel ticks its
+transmit ring takes to empty at its own pace, or none where the other end
+decides the pace. Today the one port is the USB serial port of the RP2040
+and the RP2350 (util/usb/cdc_port.hpp), whose host fetches when it
+chooses, so it states none, and `print` onto it never waits: it writes
+what fits, drops the rest, stops at once on closed - writing nothing more
+of that call, so the text is cut at its end and never holed - and returns
+a `PrintOutcome` (written, dropped, the state it stopped on), a call that
+dropped counted once in the port's own tally. A port with a bound would
+have `print` wait for room at most that bound each time its ring is full.
+No dispatch waits on a party outside the chip. A `LineWriter` over such a
+port is refused at compile time until its waiting sources stop polling
+the room a closed port never gives.
+
 ## Numbers as text (`util/print.hpp`)
 
 `print` formats on top of any `ByteSink` through conversions under

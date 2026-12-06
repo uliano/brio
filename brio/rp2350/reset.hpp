@@ -101,6 +101,7 @@
 #include "kernel/platform.hpp"
 #include "rp2350/core.hpp"
 #include "rp2350/watchdog.hpp"
+#include "util/reset_cause.hpp"
 
 namespace brio {
 
@@ -205,6 +206,39 @@ public:
         return (POWMAN->CHIP_RESET & POWMAN_CHIP_RESET_DOUBLE_TAP_BITS) != 0u;
     }
 
+    /**
+     * Why this boot happened, in util/reset_cause.hpp's vocabulary, read
+     * at the first call and kept for the run. Main context.
+     *
+     * Two facts together. CHIP_RESET names the last chip-level reset, and
+     * a reboot leaves it alone (the file header), so it cannot say whether
+     * this boot was that reset or a reboot after it. A two-word mark in
+     * .noinit, written at the first call and checked at the next boot,
+     * says the second: the SRAM keeps it through a reboot and through
+     * every chip-level reset that keeps the supply, and loses it when the
+     * supply goes (or the switched core domain powers down with its SRAM).
+     * So a mark that does not read back whole, with HAD_POR or HAD_BOR
+     * standing, is a cold boot - `power_on` or `brown_out`; a missing mark
+     * with any other chip-level latch standing names that reset, a warm
+     * one (a switched-core power-down: the PHY's isolation kept the
+     * pull-up on the wire through it, so the host saw no disconnect); and
+     * a mark that reads back is a warm boot named from REASON (a
+     * debugger's warm reset clears it, the file header), else from the
+     * chip-level latch, else `other`. A power-on that leaves the mark and
+     * its complement in the two words by chance reads warm; at random
+     * contents that is one boot in 2^64. A program that never asks leaves
+     * no mark.
+     */
+    static BootCause boot_cause() {
+        if (!boot_read_) {
+            boot_ = decode_boot();
+            boot_read_ = true;
+            warm_mark_[0] = warm_magic;
+            warm_mark_[1] = ~warm_magic;
+        }
+        return boot_;
+    }
+
     /// Reboot the system: the watchdog's trigger under the power-on state
     /// machine's selection (the file header) - both cores through the
     /// bootrom, the oscillators kept, the SRAM and the scratch registers
@@ -239,6 +273,47 @@ public:
         for (;;) {
         }
     }
+
+private:
+    static constexpr uint32_t warm_magic = 0xB007'5EEDu;
+
+    /// The chip-level latch as a cause (boot_cause()'s fallback order).
+    static BootCause chip_level_cause(uint32_t c) {
+        if ((c & ResetCause::power_on) != 0u) { return BootCause::power_on; }
+        if ((c & ResetCause::brown_out) != 0u) { return BootCause::brown_out; }
+        if ((c & ResetCause::run_pin) != 0u) { return BootCause::pin; }
+        if ((c & (ResetCause::debug_port | ResetCause::rescue | ResetCause::hazard3_sys_reset)) != 0u) {
+            return BootCause::debugger;
+        }
+        if ((c & (ResetCause::watchdog_powman_async | ResetCause::watchdog_powman | ResetCause::watchdog_swcore |
+                  ResetCause::watchdog_psm)) != 0u) {
+            return BootCause::watchdog;
+        }
+        return BootCause::other;
+    }
+
+    static BootCause decode_boot() {
+        const uint32_t c = causes();
+        if (warm_mark_[0] != warm_magic || warm_mark_[1] != ~warm_magic) {
+            const BootCause chip = chip_level_cause(c);
+            // No mark and no chip-level latch at all reads as the supply
+            // gone: nothing kept the SRAM.
+            return chip == BootCause::other ? BootCause::power_on : chip;
+        }
+        if ((c & ResetCause::watchdog_timer) != 0u) { return BootCause::watchdog; }
+        if ((c & ResetCause::watchdog_force) != 0u) { return BootCause::software; }
+        const BootCause chip = chip_level_cause(c);
+        // The mark survived, so the supply did: a supply latch standing is
+        // an earlier event's, and this boot was a restart after it.
+        return cold(chip) ? BootCause::other : chip;
+    }
+
+    static inline BootCause boot_ = BootCause::power_on;
+    static inline bool boot_read_ = false;
+    // gcc 16 emits the COMDAT section for an inline variable with a
+    // custom section attribute as `"awG"` without the group name and gas
+    // warns; harmless in an image of one translation unit (kernel/panic.hpp).
+    [[gnu::section(".noinit")]] static inline uint32_t warm_mark_[2];
 };
 
 /// A panic Reporter that ends the program with a reboot, so the

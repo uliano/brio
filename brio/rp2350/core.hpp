@@ -46,6 +46,8 @@
  *                           device header's IRQn_Type: enable, disable,
  *                           enabled, set_pending, clear_pending, pending
  *   irq_priority_levels     sixteen on both, and used by neither
+ *   after_line_disable()    what follows Irq::disable() when the next
+ *                           instructions rely on the line being off
  *   wait_for_interrupt()    the idle path's sleep
  *   debug_break()           a breakpoint instruction
  *   core_id()               which core is running this
