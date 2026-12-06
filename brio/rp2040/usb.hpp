@@ -53,6 +53,17 @@
  * the PHY, so holding the block in reset is enough to take the pull-up off
  * the wire (SIE_CTRL, PULLUP_EN among it, back to its reset value).
  *
+ * The cold line (cold_line()): whether the pull-up has not risen since a
+ * boot that proves it was off the wire for the whole outage, so that the
+ * first raise needs no minimum detach. Like the drop instant it is a fact
+ * of the wire, so it is the controller's, whichever control plane raises
+ * first. Read once, at the first call (the device's init(), before
+ * anything brings the block up): a cold boot by rp2040/reset.hpp's record
+ * AND the block found held in reset - a block a previous program took out
+ * of reset and a core reset left running (SYSRESETREQ resets the core
+ * alone, 2.4.2) may still hold its pull-up up, and reads warm whatever the
+ * record says. connect(true) ends it.
+ *
  * Endpoint zero between a setup packet and its answer. A setup packet
  * clears only endpoint zero's stall arm (4.1.2.8.1) and a bus reset
  * nothing in the dual-port RAM; the controller clears AVAILABLE only when
@@ -62,14 +73,26 @@
  * control ignored and every access NAKed until the abort is lifted,
  * EP_ABORT_DONE saying when the word is safe to change). And an answer
  * the vector offers on endpoint zero while a newer setup packet stands
- * unreported (SIE_STATUS.SETUP_REC) would go out as that request's data:
- * submit_in() and submit_out() read SETUP_REC before the offer and again
- * after its AVAILABLE store, withdraw the offer when it rose, and answer
- * `overtaken`. The second read follows the AVAILABLE store by a few
- * instructions; SETUP_REC rises only after the device's handshake of the
- * setup packet, and the host's next IN token takes an inter-packet gap and
- * a whole token, some 37 bit times or 3 us at 12 Mb/s (USB 2.0 7.1.18,
- * 8.4.1), so no IN token can take an offer the second read withdraws.
+ * unreported (SIE_STATUS.SETUP_REC) would go out as that request's data,
+ * and a stall would stall it: submit_in(), submit_out() and stall_control()
+ * read SETUP_REC, make the hand-over (the AVAILABLE store, or the stall),
+ * read SETUP_REC again, take the hand-over back when it rose, and answer
+ * `overtaken`. The bound that makes the second read enough: SETUP_REC
+ * rises when the device takes the setup packet, and the host's next token
+ * on endpoint zero follows at least an inter-packet gap and a whole token
+ * later, some 37 bit times or 3.08 us at 12 Mb/s (USB 2.0 7.1.18, 8.4.1).
+ * A setup packet that landed after the first read is caught by the second
+ * if the first read and the take-back lie less than that apart. So the
+ * packet's copy into the buffer comes BEFORE the first read (64 bytes of a
+ * descriptor in flash may miss the XIP cache eight times, some 400 cycles),
+ * and the sequence from the first read to the take-back runs from SRAM
+ * (`.ram_text.brio`, hand_over_control()), never waiting on a cache line:
+ * a few dozen cycles, well under a microsecond at 125 MHz. A setup packet
+ * that lands after the second read finds the hand-over standing; the
+ * device re-checks with withdraw_if_overtaken() at the end of every pass
+ * while an offer stands on endpoint zero, and withdraws first in the entry
+ * that reports the setup packet (docs/rp2040/usb.md, "Endpoint zero's
+ * windows", states the time that remains).
  *
  * What the block is. A full-speed PHY on DP/DM with its pull-up, a
  * serial engine each way, and 4 KB of dual-port RAM (4.1.2.7) that is
@@ -281,9 +304,11 @@ struct Usb {
     template <Platform P>
     static void connect(bool on) {
         if (on) {
+            (void)cold_line();   // read before it ends: the first call's reading is the boot's
             hw_set(reg(USB_SIE_CTRL_OFFSET), USB_SIE_CTRL_PULLUP_EN_BITS);
             raised_at_.store(P::now());
             line_safe_ = false;
+            boot_line_ = BootLine::raised;
         } else {
             hw_clear(reg(USB_SIE_CTRL_OFFSET), USB_SIE_CTRL_PULLUP_EN_BITS);
             stamp_drop<P>();
@@ -333,6 +358,19 @@ struct Usb {
 
     /// Why the chip last reset (rp2040/reset.hpp).
     static BootCause boot_cause() { return Reset::boot_cause(); }
+
+    /// The cold line (the file header): true while the pull-up has not
+    /// risen since a cold boot that found the block held in reset. Read at
+    /// the first call - the device's init(), before anything brings the
+    /// block up - and ended by connect(true). Main context; one load after
+    /// the first call, which reads the reset record and RESETS.
+    static bool cold_line() {
+        if (boot_line_ == BootLine::unread) {
+            boot_line_ = cold(Reset::boot_cause()) && Resets::held(ResetBlock::usbctrl) ? BootLine::cold
+                                                                                      : BootLine::raised;
+        }
+        return boot_line_ == BootLine::cold;
+    }
 
     /// One packet in, one packet to send at a time on each endpoint; the
     /// address written after its status stage; 100 ms of pull-up down
@@ -491,8 +529,10 @@ struct Usb {
      * EP_ABORT_DONE awaited (bounded, abort_wait()), each word cleared only
      * if it still stands AVAILABLE or STALL - a reception the controller
      * completed meanwhile keeps its FULL and its length for the report that
-     * comes - then the abort lifted. On B0 and B1 (erratum E2) the words are
-     * changed with no abort. The vector's.
+     * comes - and the stall arm cleared (a setup packet clears it,
+     * 4.1.2.8.1, a bus reset is not said to), then the abort lifted. On B0
+     * and B1 (erratum E2) the words are changed with no abort. The
+     * vector's.
      */
     static void withdraw_control() {
         constexpr uint32_t both = USB_EP_ABORT_EP0_IN_BITS | USB_EP_ABORT_EP0_OUT_BITS;
@@ -507,38 +547,57 @@ struct Usb {
                 control = 0;
             }
         }
+        hw_clear(reg(USB_EP_STALL_ARM_OFFSET), USB_EP_STALL_ARM_EP0_IN_BITS | USB_EP_STALL_ARM_EP0_OUT_BITS);
         if (abort) {
             hw_clear(reg(USB_EP_ABORT_OFFSET), both);
             hw_clear(reg(USB_EP_ABORT_DONE_OFFSET), both);
         }
     }
 
+    /// Endpoint zero's offers taken back when a setup packet the vector has
+    /// not taken stands (SETUP_REC): withdraw_control(), true; else
+    /// nothing, false. One register read when none stands. The vector's,
+    /// at the end of a pass while an offer stands on endpoint zero (the
+    /// file header).
+    static bool withdraw_if_overtaken() {
+        if (!setup_standing()) {
+            return false;
+        }
+        withdraw_control();
+        return true;
+    }
+
+    /// Both directions of endpoint zero stalled - the arm and the buffer
+    /// control's STALL, both of which the controller wants (4.1.2.8.1) -
+    /// `offered` when the stall stands; `overtaken`, nothing left stalled,
+    /// when a setup packet the vector has not taken stands before the stall
+    /// or after it (the file header: the same window as an offer's, from
+    /// SRAM). The vector's.
+    static UsbSubmit stall_control() { return stall_control_in_ram(); }
+
     /// One packet copied into the endpoint's buffer and offered: the
     /// controller answers the next IN token with it (offered), or, on a
     /// halted endpoint, remembered for the clear (held). Refused for an
     /// endpoint never claimed or a packet past 64 bytes, which the stack
-    /// never asks. On endpoint zero, `overtaken` when a setup packet the
-    /// vector has not taken stands, before the copy or after the offer (the
-    /// file header).
+    /// never asks. On endpoint zero the copy comes first and the offer is
+    /// made inside the window of the file header: `overtaken` when a setup
+    /// packet the vector has not taken stands before the offer or after it,
+    /// nothing left offered.
     static UsbSubmit submit_in(uint8_t number, std::span<const uint8_t> data) {
         if (number >= endpoint_count || data.size() > max_packet || in_buffer_[number] == 0u) {
             return UsbSubmit::refused;
         }
-        if (number == 0u && setup_standing()) {
-            return UsbSubmit::overtaken;
-        }
         copy_in(in_buffer_[number], data);
         const uint16_t length = static_cast<uint16_t>(data.size());
-        if (number != 0u && (buf_control(number, true) & stall_bit) != 0u) {
+        if (number == 0u) {
+            return hand_over_control(buf_control(0, true), in_word(0, length), available_bit);
+        }
+        if ((buf_control(number, true) & stall_bit) != 0u) {
             in_held_[number] = true;
             in_length_[number] = length;
             return UsbSubmit::held;
         }
         offer_in(number, length);
-        if (number == 0u && setup_standing()) {
-            buf_control(0, true) = 0;   // no IN token can have taken it yet (the file header)
-            return UsbSubmit::overtaken;
-        }
         return UsbSubmit::offered;
     }
 
@@ -546,15 +605,17 @@ struct Usb {
     /// a double-buffered endpoint the next half in turn, its 16-bit
     /// control written alone so the other half's stays as it is; on a
     /// halted one counted for the clear (held). Refused past the
-    /// endpoint's halves, which the class's credits never ask.
+    /// endpoint's halves, which the class's credits never ask. On endpoint
+    /// zero the offer is made inside the window of the file header, as
+    /// submit_in()'s.
     static UsbSubmit submit_out(uint8_t number, uint16_t max) {
         if (number >= endpoint_count || max > max_packet || out_buffer_[number] == 0u) {
             return UsbSubmit::refused;
         }
-        if (number == 0u && setup_standing()) {
-            return UsbSubmit::overtaken;
+        if (number == 0u) {
+            return hand_over_control(buf_control(0, false), out_word(0, max), available_bit);
         }
-        if (number != 0u && (buf_control(number, false) & stall_bit) != 0u) {
+        if ((buf_control(number, false) & stall_bit) != 0u) {
             if (out_held_[number] >= (out_twin_[number] ? out_slots : 1u)) {
                 return UsbSubmit::refused;
             }
@@ -562,10 +623,6 @@ struct Usb {
             return UsbSubmit::held;
         }
         offer_out(number, max);
-        if (number == 0u && setup_standing()) {
-            buf_control(0, false) = 0;
-            return UsbSubmit::overtaken;
-        }
         return UsbSubmit::offered;
     }
 
@@ -875,23 +932,33 @@ private:
         }
     }
 
-    /// The IN buffer offered with the PID in turn.
-    static void offer_in(uint8_t number, uint16_t length) {
+    /// An IN buffer's control word without AVAILABLE - the length, FULL,
+    /// the PID in turn, which it advances.
+    static uint32_t in_word(uint8_t number, uint16_t length) {
         uint32_t word = static_cast<uint32_t>(length) | full_bit;
         if (pid_in_[number] != 0u) {
             word |= USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_PID_0_BITS;
         }
         pid_in_[number] ^= 1u;
-        offer(buf_control(number, true), word);
+        return word;
     }
-
-    /// The OUT buffer, or the half in turn, offered for one packet.
-    static void offer_out(uint8_t number, uint16_t max) {
+    /// An OUT buffer's control word without AVAILABLE - the most it takes,
+    /// the PID in turn, which it advances.
+    static uint16_t out_word(uint8_t number, uint16_t max) {
         uint16_t word = max;
         if (pid_out_[number] != 0u) {
             word |= static_cast<uint16_t>(USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_PID_0_BITS);
         }
         pid_out_[number] ^= 1u;
+        return word;
+    }
+
+    /// The IN buffer offered with the PID in turn.
+    static void offer_in(uint8_t number, uint16_t length) { offer(buf_control(number, true), in_word(number, length)); }
+
+    /// The OUT buffer, or the half in turn, offered for one packet.
+    static void offer_out(uint8_t number, uint16_t max) {
+        uint16_t word = out_word(number, max);
         if (out_twin_[number]) {
             // One half armed by its own 16-bit control, the other's left
             // to the controller (a whole-word write could re-arm a half
@@ -920,6 +987,54 @@ private:
             __NOP();
         }
         control = word | USB_DEVICE_DPRAM_EP0_IN_BUFFER_CONTROL_AVAILABLE_0_BITS;
+    }
+
+    // ----- endpoint zero's window, from SRAM (the file header) -------------
+    // Each function below runs from .ram_text, not inlined into a caller in
+    // flash and flattened so that nothing it calls is a call into flash: the
+    // time from its first read of SETUP_REC to its take-back is its own
+    // instructions at the SRAM's pace, never a cache line's fill. The
+    // section is spelled `.ram_text.brio` and nothing is cloned, for the
+    // COMDAT reason rp2040/flash.hpp gives for its own engine.
+
+    /// Endpoint zero's hand-over: SETUP_REC read; `word` stored, a few
+    /// clk_usb periods, `word | last` (4.1.2.7.1's two steps; `last` is
+    /// AVAILABLE); SETUP_REC read again and the word cleared if it rose.
+    [[gnu::section(".ram_text.brio"), gnu::noinline, gnu::noclone, gnu::flatten]]
+    static UsbSubmit hand_over_control(volatile uint32_t& control, uint32_t word, uint32_t last) {
+        if (setup_standing()) {
+            return UsbSubmit::overtaken;
+        }
+        control = word;
+        for (uint8_t spins = 0; spins < 12u; ++spins) {
+            __NOP();
+        }
+        control = word | last;
+        if (setup_standing()) {
+            control = 0;   // no token can have taken it yet (the file header)
+            return UsbSubmit::overtaken;
+        }
+        return UsbSubmit::offered;
+    }
+
+    /// stall_control()'s body: SETUP_REC read; the arm and both STALL bits;
+    /// SETUP_REC read again and all three cleared if it rose.
+    [[gnu::section(".ram_text.brio"), gnu::noinline, gnu::noclone, gnu::flatten]]
+    static UsbSubmit stall_control_in_ram() {
+        constexpr uint32_t arms = USB_EP_STALL_ARM_EP0_IN_BITS | USB_EP_STALL_ARM_EP0_OUT_BITS;
+        if (setup_standing()) {
+            return UsbSubmit::overtaken;
+        }
+        hw_set(reg(USB_EP_STALL_ARM_OFFSET), arms);
+        buf_control(0, true) = stall_bit;
+        buf_control(0, false) = stall_bit;
+        if (setup_standing()) {
+            buf_control(0, true) = 0;
+            buf_control(0, false) = 0;
+            hw_clear(reg(USB_EP_STALL_ARM_OFFSET), arms);
+            return UsbSubmit::overtaken;
+        }
+        return UsbSubmit::offered;
     }
 
     /// One half of a double-buffered endpoint's control word (the RAM
@@ -954,6 +1069,10 @@ private:
     // main context alone (the lifecycle verbs): the pull-up is known off
     // the wire since the last stamp; false at boot, which cannot vouch
     static inline bool line_safe_ = false;
+    // main context alone: the cold line (the file header), read at the
+    // first cold_line(), ended by connect(true)
+    enum class BootLine : uint8_t { unread, cold, raised };
+    static inline BootLine boot_line_ = BootLine::unread;
     static inline bool out_twin_[endpoint_count]{};
     static inline bool out_fresh_[endpoint_count]{};
     static inline uint8_t out_arm_half_[endpoint_count]{};

@@ -45,7 +45,9 @@
  *    SRAM"). Rp2350Platform says `places_fast_text` because of this
  *    statement;
  *  - `.ram_text`, code that MUST: the flash chapter's engine
- *    (`.ram_text.brio`), which runs with the flash disconnected.
+ *    (`.ram_text.brio`), which runs with the flash disconnected, and
+ *    brio/rp2350/usb.hpp's endpoint-zero hand-over, whose two reads of
+ *    the setup flag must lie closer than a cache line's fill allows.
  *
  * THE ORDER OF THE OUTPUT SECTIONS: .data is listed BEFORE the code, and
  * since an output section's load address follows the same order within
@@ -99,7 +101,8 @@ SECTIONS
         __data_start = .;
         /* What MAY run from SRAM, for speed (util/placement.hpp's InRam
            instances in .fast_text.brio, a program's own .fast_text), then
-           what MUST - the flash engine's window (.ram_text.brio). */
+           what MUST - the flash engine's window and the USB
+           controller's endpoint-zero hand-over (.ram_text.brio). */
         *(.fast_text .fast_text.*)
         *(.ram_text .ram_text.*)
         . = ALIGN(4);

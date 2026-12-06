@@ -165,6 +165,40 @@ ordinarily reads false even after a rescue and `ResetCause::rescue` is
 what answers the question; DOUBLE_TAP is the bootrom's alternate-boot
 request.
 
+`Reset::boot_cause()` answers the one question a program usually has,
+in [util/reset_cause.hpp](../../brio/util/reset_cause.hpp)'s vocabulary:
+was this boot cold - did the supply go away - or warm? The rule is that
+only a record proving a loss of supply, and proving that this boot
+followed it, reads cold; anything else reads warm, because a wrong warm
+reading costs a USB device's first attach a 100 ms wait, and a wrong
+cold one skips the disconnect the host must see. Table 560 (7.3.1) says
+which chip-level reset takes the supply; the reading, in order:
+
+| what stands at boot | answer | why (datasheet) |
+|---|---|---|
+| WATCHDOG.REASON.TIMER | `watchdog` (warm) | every chip-level reset clears the watchdog (7.3.1), so a watchdog reboot came after the last one |
+| WATCHDOG.REASON.FORCE | `software` (warm) | the same |
+| HAD_POR or HAD_BOR, the .noinit mark lost | `power_on`, `brown_out` (cold) | the power-on reset and the brown-out detector on DVDD (7.3.3), and nothing kept the SRAM since |
+| HAD_POR or HAD_BOR, the mark whole | `other` (warm) | the latch stands until the next chip-level reset: a reset that sets none came after it |
+| HAD_RUN_LOW | `pin` (warm) | the RUN pin keeps the supply (table 560) |
+| HAD_DP_RESET_REQ, HAD_RESCUE, HAD_HZD_SYS_RESET_REQ | `debugger` (warm) | the debuggers' resets keep it (table 560, 7.3.3) |
+| the four HAD_WATCHDOG_* | `watchdog` (warm) | a watchdog event selected in a WDSEL register (6.4) |
+| HAD_SWCORE_PD | `other` (warm) | a power-down of the switched core domain (6.2): the always-on domain kept its supply, and the PHY's isolation may have held the USB pull-up on the wire through it |
+| HAD_GLITCH_DETECT | `other` (warm) | a glitch on the core supply (10.9) that resets the power-on state machine and "does not change the power state" (6.4) |
+| no latch | `other` (warm) | nothing proves a loss of supply |
+
+The mark is two words in .noinit that the first call writes. A power-on
+that leaves them holding the mark by chance reads warm (one boot in
+2^64). What still reads cold wrongly: a reset that sets no latch and
+leaves REASON clear - the Cortex-M33's SYSRESETREQ, "only the core on
+which it is asserted" (3.7.5), or a debugger's warm reset, which clears
+REASON (12.9) - after a program that left no mark (one that never
+asked, or an image whose .noinit lies elsewhere), the last chip-level
+reset having been a supply event. The USB device closes that case for
+itself by reading the block: a controller found out of reset at boot
+reads warm whatever the record says ([usb.md](usb.md), "The cold
+line").
+
 ## Types and verbs
 
 - `ResetCause`: `power_on`, `brown_out`, `run_pin`, `debug_port`,
@@ -176,6 +210,8 @@ request.
   which a processor's own reset clears).
 - `Reset::causes()` (both registers as one word, read-only and unchanged
   by reading), `rescue_flag()`, `double_tap()`.
+- `Reset::boot_cause()` - this boot cold or warm, and why, read at the
+  first call and kept (the table above).
 - `Reset::software()` - the reboot both halves have, never returns.
 - `Reset::core()` - the processor's own reset request, the Cortex-M33
   half's alone; `Reset::core<CoreKind::hazard3>()` is refused by both
@@ -288,6 +324,12 @@ Driver gaps, each with its reason:
   suite.
 
 Implemented but not bench-verified, each with what would measure it:
+
+- `Reset::boot_cause()`'s reading of each row of its table: a letter
+  that prints it across a power cycle (cold), a `software()` reboot and
+  a watchdog time-out (warm), a `core()` reset after a first boot that
+  asked (`other`), and the power chapter's switched-core power-down
+  (`other`).
 
 - The decoded latches for brown-out, the glitch detector, the RUN pin
   and the debug port: each is read and reported and none has been

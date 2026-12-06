@@ -268,19 +268,32 @@ minimum. The device raises the pull-up no sooner than the controller's
 `min_detach_ms` (100 ms, a figure far above the floor) and one tick after
 that instant (the kernel's minimum-wait rule, [kernel.md](kernel.md)), on
 an ordinary time event that posts `UsbRaise` to the device, stamped so
-that a firing a detach disarmed too late is dropped. The first attach
-after a cold boot (the supply gone: `util/reset_cause.hpp`'s `cold()`,
-from the family's `Reset::boot_cause()`) raises at once, since USB 2.0
-7.1.7.3 gives a bus-powered device under 100 ms from the supply to its
-attach (TSIGATT). After any other reset the pull-up may still be on the
-wire from before it - a block a core reset left running, an isolation
-latch holding the pad - so the device's `init()`, which the kernel runs
-before the first event, takes the line down at once (`line_down()`: the
-block back in reset) and the first attach waits the minimum from that
-instant: a restart is a disconnect the host sees, at once and always.
+that a firing a detach disarmed too late is dropped. The first raise
+after a cold boot is made at once, since USB 2.0 7.1.7.3 gives a
+bus-powered device under 100 ms from the supply to its attach (TSIGATT).
+Cold is decided by one rule: only a reset record that proves the supply
+went away, and that this boot followed it, reads cold
+(`util/reset_cause.hpp`'s `cold()`, from the family's
+`Reset::boot_cause()`, whose page maps every cause its silicon records);
+anything the record does not prove - a switched-core power-down, a
+glitch reset, a core reset after a program that left no trace - reads
+warm, because a wrong warm reading only delays a first attach by the
+minimum, and a wrong cold one skips the disconnect. Whether the pull-up
+has risen since that boot is, like the drop instant, a fact of the wire,
+so it is the controller's too (`cold_line()`, which also reads a block
+found out of reset at boot as warm): a second control plane over the same
+controller waits the minimum after the first one's drop. After any other
+boot the pull-up may still be on the wire from before it - a block a core
+reset left running, an isolation latch holding the pad - so the device's
+`init()`, which the kernel runs before the first event, takes the line
+down at once (`line_down()`: the block back in reset) and the first
+attach waits the minimum from that instant: a restart is a disconnect
+the host sees.
 `state()` answers the device's view (`detached`, `attaching`, `powered`,
 `defaulted`, `addressed`, `configured`, `dead`, and whether the bus is
-suspended), updated at the device's dispatch.
+suspended), updated at the device's dispatch; a bus reset, a detach and
+the cable's supply lost end a suspend (a controller reports the idle bus
+before the host's first reset as one).
 
 **The vector tells the device with one event, and keeps the facts in
 words.** A reset, a setup packet, a control data packet, a suspend or a
@@ -317,21 +330,34 @@ writer.
 waits for a dispatch, so endpoint zero must not keep offering what the
 abandoned request left: on the RP2040 and the RP2350 a setup packet clears
 only the stall and a bus reset nothing in the buffers. The vector
-withdraws endpoint zero's offers in both directions (`withdraw_control()`)
-in the entry that reports the setup packet or the bus reset, drops an
-address that waited for a status stage that never went, and keeps the
-bytes of a data stage that arrived before the answer; the controller
-answers the host NAK until the answer is carried out. A late answer the
-vector would offer after a newer setup packet arrived and before its
-report is refused by the controller (`UsbSubmit::overtaken`, counted with
-the stale answers), which reads its setup flag before the offer and again
-after it. What the old stack had for free by answering inside the vector,
-each kept: the abandoned request's packets overwritten (now withdrawn),
-its status buffer not taking the next request's data (withdrawn, or the
-bytes kept as that data), the address applied within 2 ms of its status
-stage and the configuration before it (still the vector's), and no answer
-ever made for a request the host had left (the tag and the controller's
-refusal).
+withdraws endpoint zero's offers and its stall in both directions
+(`withdraw_control()`) first thing in the entry that reports the setup
+packet or the bus reset, drops an address that waited for a status stage
+that never went, and keeps the bytes of a data stage that arrived before
+the answer; the controller answers the host NAK until the answer is
+carried out. Between a newer setup packet's arrival and its report the
+controller refuses every hand-over on endpoint zero - an offer or a stall
+- reading its setup flag before the hand-over and again after it, and
+taking it back when it rose (`UsbSubmit::overtaken`, counted with the
+stale answers); and as the last thing of every pass while an offer stands
+on endpoint zero the vector asks once more (`withdraw_if_overtaken()`).
+None of this closes the window entirely. The host's next token follows a
+setup packet by at least 3.08 us (37 bit times, USB 2.0 7.1.18, 8.4.1),
+and an offer of the abandoned request still standing when the vector
+reaches the new setup packet later than that - a long path to the next
+look, another handler running, interrupts masked - can be taken by the
+new request's first IN token. Each controller's page counts that path in
+its listing; it matters only to a host that abandons a control transfer
+and sends the next setup packet and its token within those microseconds,
+a root port's host (behind a hub the transaction translator spaces them
+by 125 us microframes). What the old stack had for free by answering
+inside the vector, each kept or bounded: the abandoned request's packets
+overwritten (now withdrawn, within the window above), its status buffer
+not taking the next request's data (withdrawn, or the bytes kept as that
+data), the address applied within 2 ms of its status stage and the
+configuration before it (still the vector's), and no answer made for a
+request the host had left (the tag, and the controller's refusal within
+the window above).
 
 **Each register has one context that writes it.** The block's registers
 are the vector's, but for `init()`, `release()` and `connect()`, which the
@@ -369,12 +395,13 @@ packet fits behind those armed.
 stack's at the packet, with these differences: `submit_in` and
 `submit_out` answer `offered`, `held` (the endpoint halted, recorded for
 the clear), `refused` (a defect, counted) or, on endpoint zero,
-`overtaken`; `take_events()` reports `more`, `out_lost`, the cable's
+`overtaken`, which `stall_control()` answers too; `take_events()` reports `more`, `out_lost`, the cable's
 supply and a `fault` beside the events; `init<P>()`, `release<P>()`,
 `connect<P>()`, `line_down<P>()` and `LineGuard` are the device's, each
 lifecycle verb stamping the drop instant `dropped_at()` reads (and
-`connect(true)` the raise, `raised_at()`); `withdraw_control()` the
-vector's at a setup packet and a bus reset; `pend()` and `quiet()` (the
+`connect(true)` the raise, `raised_at()`) and `cold_line()` the
+controller's; `withdraw_control()` the vector's at a setup packet and a
+bus reset, `withdraw_if_overtaken()` at the end of a pass; `pend()` and `quiet()` (the
 vector's own line off after a fault); a wait the controller makes on the
 silicon is bounded on the family's microsecond timer; the
 constants `in_slots` (one), `address_before_status`, `min_detach_ms`, the
@@ -712,8 +739,9 @@ What each does beyond the contract, or differently from the others:
   PIDs kept per endpoint and direction, endpoint zero's restarted at
   DATA1 by a setup packet; a halted endpoint's buffers, and endpoint
   zero's offers at a setup packet or a bus reset, withdrawn behind
-  EP_ABORT, the wait bounded on the system timer; a packet copied in by
-  words; the pull-up's drop stamped where it happens, holding the block in
+  EP_ABORT, the wait bounded on the system timer; endpoint zero's
+  hand-over between two reads of the setup flag run from SRAM; a packet
+  copied in by words; the pull-up's drop stamped where it happens, holding the block in
   reset enough to drop it; clk_usb at 48 MHz from the USB PLL the
   converter shares.
 - **`Usb` (rp2350)** is the same controller, and one new duty: the PHY
@@ -734,9 +762,10 @@ What each does beyond the contract, or differently from the others:
   per type - one reception per endpoint, the address after the status
   stage and one completion a report, or eight receptions, the address
   before the status stage, endpoint zero's offers left standing over a
-  setup packet and a bus reset as the RP silicon leaves them, an offer
-  refused as overtaken while a setup packet stands, and queued
-  completions with `more` - with credits, the drop instant, the halt that holds
+  setup packet and a bus reset as the RP silicon leaves them, and queued
+  completions with `more` - endpoint zero's hand-overs in both shapes as
+  the RP controllers make them, step by step, so a test lands a setup
+  packet inside the copy or between the hand-over and the second read, with credits, the drop instant, the halt that holds
   what was submitted, a loss after the host was told, the cable's supply,
   a fault, and a count of every verb called from the wrong context
   (`test/test_usb_device`, which also runs the vector, or another

@@ -47,7 +47,9 @@
  *    handler in SRAM"). `.ram_text` is code that MUST: brio/rp2040/
  *    flash.hpp's engine (`.ram_text.brio`) calls the bootrom's flash
  *    functions from there, because while a sector is erased or a page
- *    programmed the XIP window is not there to fetch from.
+ *    programmed the XIP window is not there to fetch from; and
+ *    brio/rp2040/usb.hpp's endpoint-zero hand-over, whose two reads of
+ *    the setup flag must lie closer than a cache line's fill allows.
  *    Rp2040Platform says `places_fast_text` because of this statement.
  *
  *  - THE ORDER OF THE OUTPUT SECTIONS: .data is listed BEFORE the code,
@@ -101,7 +103,8 @@ SECTIONS
         __data_start = .;
         /* What MAY run from SRAM, for speed (util/placement.hpp's InRam
            instances in .fast_text.brio, a program's own .fast_text), then
-           what MUST - the flash engine's window (.ram_text.brio). */
+           what MUST - the flash engine's window and the USB
+           controller's endpoint-zero hand-over (.ram_text.brio). */
         *(.fast_text .fast_text.*)
         *(.ram_text .ram_text.*)
         . = ALIGN(4);

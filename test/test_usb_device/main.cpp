@@ -8,8 +8,9 @@
 // INTERLEAVING EXPLORER (test/test_shared's) runs the vector, or another
 // object's dispatch, at every access of a shared word inside a
 // program-side operation, a dispatch or a vector pass: the doorbell, the
-// answer against a new setup packet, the transmit wake-up, the receive
-// credits, the gap at a session boundary, a detach against a writer, a
+// answer against a new setup packet (at the simulated controller's own
+// steps around an endpoint-zero hand-over too), the stall against a new
+// setup packet, the transmit wake-up, the receive credits, the gap at a session boundary, a detach against a writer, a
 // discard against the vector's serve, the line coding and state() read by
 // an object that preempts the device.
 // Run with: ctest --preset host (or ctest --preset host -R test_usb_device)
@@ -1230,59 +1231,175 @@ TEST_CASE_TEMPLATE("a late answer's packet left offered never reaches the host a
     R::detach();
 }
 
-TEST_CASE("an offer on endpoint zero while an unreported setup packet stands is refused as overtaken") {
-    // The deep shape's controller refuses it (the RP pair's check of
-    // SETUP_REC around the offer): the window between a new setup packet's
-    // arrival and its report, where a late answer would otherwise be
-    // offered over it.
-    Deep::enumerate();
-    Deep::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
-    Deep::vector();                 // recorded, news rung
-    (void)Deep::Kernel::step();     // the dispatch answers and pends
-    // The vector's pass for the answer begins; the new setup packet lands
-    // after the pass's report: played by injecting it at every shared-word
-    // point of the pass.
-    const uint32_t points = points_of([] { Deep::vector(); });
-    Deep::detach();
+TEST_CASE_TEMPLATE("a setup packet that lands anywhere in the pass carrying a late answer out leaves no offer standing",
+                   R, One, Deep) {
+    // The window between a new setup packet's arrival and its report: at
+    // the controller's two reads around the offer (UsbSubmit::overtaken)
+    // and, after the second, the pass's last look (withdraw_if_overtaken()).
+    // The new setup packet is injected at every interleave point of the
+    // pass that carries the late answer out - the device's shared words and
+    // the controller's own steps around its hand-over.
+    R::enumerate();
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::vector();                 // recorded, news rung
+    (void)R::Kernel::step();     // the dispatch answers and pends
+    const uint32_t points = points_of([] { R::vector(); });
+    R::detach();
     for (uint32_t k = 0; k <= points; ++k) {
-        Deep::enumerate();
-        Deep::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
-        Deep::vector();
-        (void)Deep::Kernel::step();
+        R::enumerate();
+        R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+        R::vector();
+        (void)R::Kernel::step();
         static bool landed;
-        static bool offered_before;
         landed = false;
-        offered_before = false;
         Explorer::reset({k}, [] {
             if (!landed) {
                 landed = true;
-                offered_before = Deep::Sim::in_offered(0);
-                Deep::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
+                R::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
             }
         });
-        Deep::vector();
+        R::vector();
         Explorer::reset();
         INFO("point " << k);
-        // A setup packet that landed before the late answer's offer leaves no
-        // offer standing at the end of the pass: the host's IN token, which
-        // can follow the setup packet within microseconds, finds NAK. (One
-        // that landed after the offer finds it standing - an offer made
-        // before the setup packet existed, which the next entry withdraws.)
-        if (landed && !offered_before) {
-            CHECK_FALSE(Deep::Sim::in_offered(0));
+        // Wherever it landed, no offer stands at the end of the pass while
+        // the setup packet waits for its report: the host's IN token, which
+        // can follow the setup packet within microseconds, finds NAK.
+        if (landed) {
+            CHECK_FALSE(R::Sim::in_offered(0));
+        } else {
+            R::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
         }
-        if (!landed) {
-            Deep::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
-        }
-        Deep::settle();
-        const auto p = Deep::Sim::host_in(0);
+        R::settle();
+        const auto p = R::Sim::host_in(0);
         REQUIRE(p.has_value());
         CHECK(p->size() == 9u);   // never the abandoned request's 18
-        Deep::settle();
-        (void)Deep::Sim::host_out(0, {});
-        Deep::settle();
-        CHECK(Deep::Sim::violations == 0u);
-        Deep::detach();
+        R::settle();
+        (void)R::Sim::host_out(0, {});
+        R::settle();
+        CHECK(R::Sim::violations == 0u);
+        R::detach();
+    }
+}
+
+TEST_CASE_TEMPLATE("a setup packet that lands during the late answer's copy is seen before the offer, not after it", R,
+                   One, Deep) {
+    // The controller copies the packet first and reads the setup flag after
+    // the copy: a copy from flash may outlast the host's 3 us between a
+    // setup packet and its next token, so a setup packet landing inside it
+    // must be caught before anything is offered. Played on the simulated
+    // controller's steps: the setup packet lands inside the copy, and the
+    // host's IN token is tried between the offer and the second read.
+    R::enumerate();
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::vector();
+    (void)R::Kernel::step();
+    static bool landed;
+    static bool stale;
+    landed = false;
+    stale = false;
+    std::vector<uint32_t> every(2000);
+    for (uint32_t i = 0; i < every.size(); ++i) {
+        every[i] = i;
+    }
+    Explorer::reset(every, [] {
+        if (R::Sim::step == R::Sim::SimStep::copying && !landed) {
+            landed = true;
+            R::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
+        } else if (R::Sim::step == R::Sim::SimStep::handed_over && landed && R::Sim::host_in(0).has_value()) {
+            stale = true;
+        }
+    });
+    R::vector();
+    Explorer::reset();
+    CHECK(landed);
+    CHECK_FALSE(stale);
+    CHECK_FALSE(R::Sim::in_offered(0));
+    R::settle();
+    const auto p = R::Sim::host_in(0);
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 9u);
+    R::settle();
+    (void)R::Sim::host_out(0, {});
+    R::settle();
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+}
+
+namespace {
+/// Run the pass that carries out an answer already published, a new setup
+/// packet landing at point k (the explorer); then the controller must
+/// leave endpoint zero unstalled while that setup packet waits for its
+/// report, and the new request is answered.
+template <typename R>
+void stall_against_setup_at(uint32_t k) {
+    static bool landed;
+    landed = false;
+    Explorer::reset({k}, [] {
+        if (!landed) {
+            landed = true;
+            R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+        }
+    });
+    R::vector();
+    Explorer::reset();
+    INFO("point " << k);
+    if (landed) {
+        CHECK_FALSE(R::Sim::ep0_stalled());
+    } else {
+        R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    }
+    R::settle();
+    const auto p = R::Sim::host_in(0);
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 18u);
+    R::settle();
+    (void)R::Sim::host_out(0, {});
+    R::settle();
+    CHECK(R::Sim::violations == 0u);
+}
+}  // namespace
+
+TEST_CASE_TEMPLATE("a stall the device answers never stalls a newer setup packet's request", R, One, Deep) {
+    // A device qualifier, which a full-speed device stalls (9.4.3): the
+    // stall, carried out in the vector, goes through the controller's
+    // overtaken check like an offer.
+    const auto setup = [] {
+        R::enumerate();
+        R::Sim::host_setup(get_descriptor(6, 0, 10));
+        R::vector();
+        (void)R::Kernel::step();   // STALL published, the vector pended
+    };
+    setup();
+    const uint32_t points = points_of([] { R::vector(); });
+    R::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        setup();
+        stall_against_setup_at<R>(k);
+        R::detach();
+    }
+}
+
+TEST_CASE_TEMPLATE("the configuration a class refuses stalls endpoint zero, never a newer setup packet's request", R,
+                   One, Deep) {
+    const auto setup = [] {
+        R::fresh();
+        R::attach();
+        R::Sim::host_reset();
+        R::settle();
+        REQUIRE(R::control_write({0x00, UsbRequest::set_address, 7, 0, 0}));
+        R::Sim::refuse_configure = true;
+        R::Sim::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+        R::vector();
+        (void)R::Kernel::step();   // ACK(configure) published; the vector's configure fails and stalls
+    };
+    setup();
+    const uint32_t points = points_of([] { R::vector(); });
+    R::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        setup();
+        stall_against_setup_at<R>(k);
+        CHECK(R::Device::tallies().refusals.n >= 1u);
+        R::detach();
     }
 }
 
@@ -1454,6 +1571,133 @@ TEST_CASE_TEMPLATE("a warm boot takes the line down at the device's init; two co
     XP::ticks = 650 + 101;
     R::settle();
     CHECK(R::Sim::pulled_up);
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+}
+
+namespace {
+/// A second control plane over the one-deep rig's controller, with a port
+/// type of its own (two control planes never share a class), and a kernel
+/// over both devices: the controller's cold line and drop instant are the
+/// controller's, shared by the two.
+using Port2 = UsbCdcPort<One::Sim, XP, 0, 1, 2, 128, 128>;
+struct Descriptors2 {
+    static constexpr auto device =
+        usb_device_descriptor({.vendor_id = 0x1209, .product_id = 0x0002, .device_class = 2});
+    static constexpr auto configuration =
+        usb_concat(usb_configuration_head(9 + Port2::descriptor_bytes, Port2::interface_count), Port2::descriptors);
+    static std::span<const uint8_t> string(uint8_t) { return {}; }
+};
+using Device2 = UsbControlPlane<One::Sim, XP, TestClock, Descriptors2, Port2>;
+using Kernel2 = Tenuto<XP, One::Device, Device2, One::App>;
+
+void settle2() {
+    for (int i = 0; i < 500; ++i) {
+        bool any = false;
+        if (One::Sim::would_run()) {
+            One::Sim::pended = false;
+            One::Sim::in_vector = true;
+            XP::in_isr = true;
+            (void)One::Device::isr();
+            (void)Device2::isr();
+            XP::in_isr = false;
+            One::Sim::in_vector = false;
+            any = true;
+        }
+        (void)TimeEvents<XP>::process();
+        any = Kernel2::step() || any;
+        if (!any) {
+            return;
+        }
+    }
+    FAIL("the two-plane rig did not settle");
+}
+}  // namespace
+
+TEST_CASE("a cold boot's free raise is the controller's: the second control plane waits the minimum after the first's drop") {
+    Explorer::reset();
+    TimeEvents<XP>::clear_all();
+    while (One::Device::queue.pop()) {
+    }
+    while (Device2::queue.pop()) {
+    }
+    while (One::App::queue.pop()) {
+    }
+    One::Sim::clear();
+    XP::reset();
+    One::Sim::boot = BootCause::power_on;
+    Kernel2::init_all();
+    settle2();
+    CHECK(One::Sim::line_downs == 0u);   // a cold line: neither device's init() took it down
+    REQUIRE(post<One::Device>(UsbAttach{reply_to<One::App, UsbAttachReply>()}));
+    settle2();
+    CHECK(One::Sim::pulled_up);   // the first raise since the cold boot: at once
+    REQUIRE(post<One::Device>(UsbDetach{reply_to<One::App, UsbDetached>()}));
+    settle2();
+    CHECK_FALSE(One::Sim::pulled_up);
+    const uint32_t drop = One::Sim::dropped_at();
+    XP::ticks += 10;
+    REQUIRE(post<Device2>(UsbAttach{reply_to<One::App, UsbAttachReply>()}));
+    settle2();
+    CHECK_FALSE(One::Sim::pulled_up);   // the line has risen since the boot: the minimum from the drop
+    CHECK(Device2::state().state == UsbBusState::attaching);
+    XP::ticks = drop + ticks_from_ms<XP>(One::Sim::min_detach_ms);
+    settle2();
+    CHECK_FALSE(One::Sim::pulled_up);   // one tick short (the minimum-wait rule)
+    XP::ticks = drop + ticks_from_ms<XP>(One::Sim::min_detach_ms) + 1u;
+    settle2();
+    CHECK(One::Sim::pulled_up);
+    CHECK(One::Sim::violations == 0u);
+    REQUIRE(post<Device2>(UsbDetach{reply_to<One::App, UsbDetached>()}));
+    settle2();
+}
+
+// =============================================================================
+// a bus reset and a detach end a suspend
+// =============================================================================
+
+TEST_CASE_TEMPLATE("a bus reset, a detach and a supply's loss end a suspend: the device reads not suspended", R, One,
+                   Deep) {
+    R::fresh();
+    R::attach();
+    // The bus idle between the raise and the host's first reset is reported
+    // as a suspend; the reset that follows ends it.
+    R::Sim::host_suspend();
+    R::settle();
+    CHECK(R::Device::state().suspended);
+    CHECK(R::Device::sleep_ceiling() == SleepDepth{R::Sim::suspended_ceiling});
+    R::Sim::host_reset();
+    R::settle();
+    CHECK_FALSE(R::Device::state().suspended);
+    CHECK(R::Device::sleep_ceiling() == SleepDepth{R::Sim::attached_ceiling});
+    // The two in one report: the reset came after the suspend and ended it.
+    R::Sim::host_suspend();
+    R::Sim::host_reset();
+    R::settle();
+    CHECK_FALSE(R::Device::state().suspended);
+    REQUIRE(R::control_write({0x00, UsbRequest::set_address, 7, 0, 0}));
+    REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    CHECK(R::Port::tx_state() == PortState::open);
+    // A suspend while configured, then a detach: the next session starts
+    // not suspended, its address zero until the host gives one.
+    R::Sim::host_suspend();
+    R::settle();
+    CHECK(R::Device::state().suspended);
+    CHECK(R::Port::tx_state() == PortState::closed);   // closed while suspended
+    R::detach();
+    CHECK_FALSE(R::Device::state().suspended);
+    CHECK(R::Device::address() == 0u);
+    XP::ticks += 200;
+    R::attach();
+    CHECK_FALSE(R::Device::state().suspended);
+    CHECK(R::Device::sleep_ceiling() == SleepDepth{R::Sim::attached_ceiling});
+    // A suspend, then the cable's supply gone: the session ends there too.
+    R::Sim::host_suspend();
+    R::settle();
+    REQUIRE(R::Device::state().suspended);
+    R::Sim::supply_lost();
+    R::settle();
+    CHECK_FALSE(R::Device::state().suspended);
     CHECK(R::Sim::violations == 0u);
     R::detach();
 }

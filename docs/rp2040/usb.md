@@ -158,16 +158,21 @@ What this chip offers that bears on cost, each used or declined:
   inside a `LineGuard` (the line disabled at this core's NVIC for the
   scope, with the DSB and ISB that make the disable take effect, every
   other interrupt open). `pend()` writes the line's NVIC set-pending bit;
-  `boot_cause()` forwards `Reset::boot_cause()`. The vector's verbs:
+  `boot_cause()` forwards `Reset::boot_cause()`; `cold_line()` says
+  whether the pull-up has not risen since a cold boot that found the
+  block in reset ("The pull-up's drop instant"). The vector's verbs:
   `set_address`, `configure_endpoint(address, type, max)` (64-byte
   buffers handed out in claim order; a bulk OUT endpoint gets two
   halves), `deconfigure_endpoints`, `stall` / `stalled` (endpoint zero's
   armed in EP_STALL_ARM too; a data endpoint's keeps its packets, below),
+  `withdraw_control()`, `withdraw_if_overtaken()` and `stall_control()`
+  (endpoint zero's, below),
   `submit_in(number, data)` (the packet copied into the RAM, the PID kept
   per endpoint and direction, endpoint zero's restarted at DATA1 by a
   setup packet), `submit_out(number, max)` (the next half in turn on a
   double-buffered endpoint, its own 16-bit control word), each answering
-  `offered`, `held` (the endpoint halted) or `refused`, `out_data(number)`,
+  `offered`, `held` (the endpoint halted), `refused` or, on endpoint
+  zero, `overtaken`, `out_data(number)`,
   `copy_out_data`, `setup()`, `take_events()` (the SIE flags and
   BUFF_STATUS read and acknowledged, the completed half and its length
   read first; `fault` when a freeze ran out, below), `quiet()` (the line
@@ -227,20 +232,59 @@ reset nothing in the dual-port RAM, and the controller clears AVAILABLE
 only when it has used the buffer (4.1.2.7.1). The active-object device
 answers in a dispatch, so whatever the abandoned request left offered
 would still stand while the host asks the new one. `withdraw_control()`
-takes endpoint zero's two words back in the entry that reports the setup
-packet or the bus reset, behind EP_ABORT as a halt does, clearing a word
-only while it still stands AVAILABLE or STALL, so a reception the
-controller completed meanwhile keeps its length for the report that
-comes and its bytes are kept as the new request's data. And a late answer
-offered after a newer setup packet arrived and before its report would go
-out as that request's data: `submit_in()` and `submit_out()` on endpoint
-zero read SIE_STATUS.SETUP_REC before the offer and again after its
-AVAILABLE store, take the offer back when it rose and answer `overtaken`.
-The second read follows the store by a few instructions, while the host's
-IN token after a setup packet takes an inter-packet gap and a whole token,
-some 37 bit times or 3 us (USB 2.0 7.1.18, 8.4.1), and SETUP_REC rises
-only after the device's handshake of the setup packet: no IN token can
-take an offer the second read withdraws.
+takes endpoint zero's two words back, and its stall arm, first thing in
+the entry that reports the setup packet or the bus reset, behind
+EP_ABORT as a halt does, clearing a word only while it still stands
+AVAILABLE or STALL, so a reception the controller completed meanwhile
+keeps its length for the report that comes and its bytes are kept as the
+new request's data. A late answer handed over after a newer setup packet
+arrived and before its report would go out as that request's data, or
+stall it: `submit_in()`, `submit_out()` and `stall_control()` on endpoint
+zero read SIE_STATUS.SETUP_REC, make the hand-over, read it again, take
+the hand-over back when it rose and answer `overtaken`.
+
+### Endpoint zero's windows
+
+The host's next token on endpoint zero follows a setup packet by at
+least an inter-packet gap and a whole token, some 37 bit times, 3.08 us
+at 12 Mb/s (USB 2.0 7.1.18, 8.4.1); SETUP_REC rises when the device takes
+the setup packet. So an offer the abandoned request left is harmless if
+it is taken back within 3.08 us of the new setup packet's arrival, and
+each look at SETUP_REC is worth what lies between it and the take-back.
+
+- Between the two reads of a hand-over. The packet's copy into the
+  buffer comes before the first read (a descriptor in flash may miss the
+  XIP cache on each of its eight lines, some fifty cycles each), and the
+  sequence from the first read to the take-back runs from SRAM
+  (`.ram_text.brio`, `hand_over_control()`), never on a cache line: in
+  the release listing eleven instructions around the twelve turns of the
+  two-step store's spin (five instructions a turn), some 90 cycles,
+  0.7 us at 125 MHz; the stall's, `stall_control()`, twenty instructions.
+  A setup packet that lands there is caught by the second read.
+- After the second read. The device asks the controller once more
+  (`withdraw_if_overtaken()`, one register read) as the last thing of
+  every pass while an offer stands on endpoint zero, and withdraws first
+  in the next entry. From that last read to the next entry's EP_ABORT
+  store lie about 120 instructions in the listing - the pass's return,
+  the core's exception exit and entry, the report's read (with its
+  fourteen-byte `memset`), the withdraw's opening - some 250 cycles, 2 us
+  at 125 MHz, while the path is in the XIP cache. That is under 3.08 us.
+  It is not when the path is not: about thirty of its eight-byte lines,
+  some fifty cycles each from flash, make a cold path some 14 us.
+- Before the vector runs. A setup packet that lands while the vector
+  cannot run - another handler running (no interrupt nests over another),
+  interrupts masked - waits that long before any look.
+
+What remains, then: a setup packet that arrives while an offer of the
+abandoned request stands, and that the vector does not reach within
+3.08 us - a cold cache, another handler, a masked section - leaves that
+offer to be taken by the new request's first IN token, which the host
+then reads as that request's data (or its status). It can matter only
+for a host that abandons a control transfer and sends the next setup
+packet and its IN token within those microseconds, which is a root
+port's host scheduling both in one frame; behind a hub the transaction
+translator spaces them by microframes of 125 us. The bench's hosts do
+not abandon transfers ("Not covered yet").
 
 ### The pull-up's drop instant
 
@@ -254,6 +298,17 @@ which disables the line and holds the block in reset - on this chip that
 takes the pull-up off the wire, the PHY having no isolation latch, and
 needs no clock - and the first attach waits the minimum from that
 instant.
+
+The controller also keeps the cold line, `cold_line()`: whether the
+pull-up has not risen since a boot that proves it was off the wire for
+the whole outage, so that the first raise needs no minimum. It is read
+once, at the device's `init()`, before anything brings the block up: a
+cold boot by `Reset::boot_cause()` ([reset.md](reset.md): a power-on
+with nothing kept since) AND the block found held in reset; a block out
+of reset at boot was left running by a previous program and a reset that
+spared it, and reads warm whatever the record says. `connect(true)` ends
+the cold line, so every later raise, by either of two devices over this
+controller, waits the minimum after the last drop.
 
 ## The cost
 
@@ -271,10 +326,13 @@ cache); the cycles and the interrupts a packet are letter v's to measure
   the compare and two branches), 80 for 64 bytes; from any other the four
   bytes loaded and assembled in a register, sixteen a word, 256 for 64
   bytes (the byte loop it replaced took six a byte, 384); then the
-  two-step hand-over, and on endpoint zero the setup flag read before and
-  after it; the copy of a packet
+  two-step hand-over, and on endpoint zero the call into SRAM that reads
+  the setup flag before and after it ("Endpoint zero's windows"); the
+  copy of a packet
   received: `memcpy` from the RAM into the port's ring, in one piece, or
   two where the ring's storage ends;
+- the pass's last look while an offer stands on endpoint zero: one call
+  and one register read; none while nothing is offered there;
 - the doorbell: six instructions when a news event is already queued
   (the two counts loaded and compared); when it rings, the queue's push
   and, when the push queued, the count's increment, three more;
@@ -332,14 +390,14 @@ not lose a line keeps it until the port's transmit edge (`tx_drained`,
 returned by `Device::isr()`) says there is room. To re-initialize the
 controller - a power-down, a clock change - a program posts `UsbDetach`
 and then `UsbAttach`: the device keeps the pull-up down at least the
-minimum detach between the two, so the host always sees the restart. A
-cold boot's first attach raises the pull-up at once; after any other
-reset the device's `init()` takes the line down before the kernel's first
-event, and the first attach waits the minimum from that instant. Two
-devices over this one controller (a bench suite's two configurations)
-share that instant; nothing claims the controller for one of them, so the
-program keeps one detached while the other is attached and gives each its
-own port types.
+minimum detach between the two, so the host always sees the restart. The
+first raise after a cold boot is made at once; after any other boot the
+device's `init()` takes the line down before the kernel's first event,
+and the first attach waits the minimum from that instant. Two devices
+over this one controller (a bench suite's two configurations) share that
+instant and the cold line; nothing claims the controller for one of
+them, so the program keeps one detached while the other is attached and
+gives each its own port types.
 
 ## Bench findings
 
@@ -384,13 +442,18 @@ Implemented but not bench-verified, each with what would measure it:
   against the bus's 1216 KB/s, and the device's worst answer against 50
   ms - letter v.
 - The first attach after a power cycle at once and after any other reset
-  the minimum after the device's `init()` took the line down: a power
-  cycle of the hub's port and a watchdog reset under a configured
-  session, the host's disconnect at the reset and its connect timed.
-- Endpoint zero's withdraw at a setup packet and the `overtaken` refusal
-  (played on the simulated controller at every point of a pass): a host
-  that abandons a transfer mid-data-stage, which the bench's hosts do not,
-  driven by a host script.
+  the minimum after the device's `init()` took the line down, and the
+  cold line read warm after a SYSRESETREQ that left the block running: a
+  power cycle of the hub's port, a watchdog reset and a core reset under
+  a configured session, the host's disconnect at the reset and its
+  connect timed.
+- Endpoint zero's withdraw at a setup packet, the `overtaken` refusal of
+  an offer and of a stall, and the pass's last look (played on the
+  simulated controller at every point of a pass and between the steps of
+  a hand-over); the windows' figures above are counted in the listing,
+  not timed: a host that abandons a transfer mid-data-stage, which the
+  bench's hosts do not, driven by a host script, and the hand-over and
+  the path to the next withdraw timed on a pin against the bus.
 - A freeze that runs out ending the session `dead`: no run has made the
   controller hold an endpoint past 200 us.
 - `Usb::sie_errors` reporting a real error: a cable pulled mid-packet,

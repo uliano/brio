@@ -34,8 +34,9 @@
 // bench construct: nothing claims the controller for one of them, so the
 // suite keeps one detached while the other is attached, and gives each
 // its own port types (a port binds the panic drain of the device that
-// lists it). They share the controller's drop instant, so neither raises
-// inside the other's minimum detach.
+// lists it). They share the controller's drop instant and its cold line,
+// so neither raises inside the other's minimum detach, after a cold boot
+// either.
 //
 // What is exercised, letter by letter:
 //   a  the controller and the enumeration, no host action needed: the
@@ -44,8 +45,8 @@
 //      48 MHz, VBUS seen, the pull-up raised, then the host does what a
 //      host does - the bus reset, the descriptors, the address, the
 //      configuration - and the suite watches the state reach CONFIGURED,
-//      the address non-zero, the setups counted, the port open with its
-//      receptions armed, the device's worst answer of the session inside
+//      the address non-zero, the setups counted, the device not
+//      suspended, the port open with its receptions armed, the device's worst answer of the session inside
 //      USB 2.0's 50 ms and inside the bound this suite's turns allow
 //   u  A RE-ATTACH, no host action needed: a detach and an attach at once
 //      - the device waits the minimum detach (100 ms and a tick) between
@@ -467,9 +468,22 @@ void ta_enumerate() {
     bench.verdict("the host saw the attach as a new device: it reset the bus at least once and assigned a non-zero "
                   "address",
                   since(t1.resets, t0.resets) >= 1u && Device::address() != 0u);
-    bench.verdict("enumeration took at least the four requests a host must make, and the stall counter is small (a "
-                  "device qualifier or a string the device has not are stalled by the rules)",
-                  since(t1.setups, t0.setups) >= 4u && since(t1.stalls, t0.stalls) <= 8u);
+    // What the board controls of the host's requests: the device reaches
+    // CONFIGURED with a non-zero address only through SET_ADDRESS (from
+    // DEFAULT to ADDRESSED) and SET_CONFIGURATION (from ADDRESSED), its
+    // own state machine's two edges - so two setup packets at least. How
+    // many more the host sends, and which of them the rules stall (a
+    // device qualifier, a string the device has not, a vendor's probe), is
+    // the host's choice: the stalls are printed above and not judged.
+    bench.verdict("the device counted the setup packets of the two requests that alone take it to CONFIGURED at a "
+                  "non-zero address (SET_ADDRESS, SET_CONFIGURATION)",
+                  since(t1.setups, t0.setups) >= 2u);
+    // The bus idle between the raise and the host's first reset reads as a
+    // suspend; the bus reset ends it, and a configured device talking to
+    // its host is not suspended.
+    bench.verdict("after the enumeration the device does not read suspended, and the idle path's look is the "
+                  "attached ceiling",
+                  !Device::state().suspended && Device::sleep_ceiling() == SleepDepth{Usb::attached_ceiling});
     if (!quiet_port("after the enumeration")) {
         return;
     }
@@ -607,18 +621,21 @@ void ty_echo() {
     const uint32_t t0 = Ruler::now();
     uint32_t echoed = 0;
     uint8_t buf[64];
-    while (Ruler::now() - t0 < 10'000'000u) {
-        pump();
-        uint32_t n = 0;
-        while (n < sizeof buf) {
-            const std::optional<uint8_t> b = Port::read_byte();
-            if (!b) {
-                break;
+    (void)wait_until<Ruler>(   // the window's end is the time-out: the condition is never true
+        [&] {
+            pump();
+            uint32_t n = 0;
+            while (n < sizeof buf) {
+                const std::optional<uint8_t> b = Port::read_byte();
+                if (!b) {
+                    break;
+                }
+                buf[n++] = *b;
             }
-            buf[n++] = *b;
-        }
-        echoed += write_all<Port>(buf, n, t0 + 11'000'000u);
-    }
+            echoed += write_all<Port>(buf, n, t0 + 11'000'000u);
+            return false;
+        },
+        10'000'000u);
     const bool flushed = pump_until([] { return Port::tx_idle(); }, 1'000'000u).has_value();
     const UsbCdcTallies p1 = Port::tallies();
     print(console, "  echoed ", echoed, " bytes (received ", p1.rx_bytes - p0.rx_bytes, ", sent ",
@@ -700,13 +717,16 @@ void tv_throughput() {
     const UsbCdcTallies p0 = Port::tallies();
     const uint32_t in_entries0 = usb_meter.count();
     const uint32_t in_cycles0 = usb_meter.cycles();
-    uint32_t t0 = Ruler::now();
-    while (Ruler::now() - t0 < 3'000'000u) {
-        for (uint8_t i = 0; i < 64u; ++i) {
-            pattern[i] = next++;
-        }
-        (void)write_all<Port>(pattern, 64u, t0 + 3'000'000u);
-    }
+    const uint32_t t0 = Ruler::now();
+    (void)wait_until<Ruler>(   // the window's end is the time-out: the condition is never true
+        [&] {
+            for (uint8_t i = 0; i < 64u; ++i) {
+                pattern[i] = next++;
+            }
+            (void)write_all<Port>(pattern, 64u, t0 + 3'000'000u);   // what the deadline cut is not counted: sent is the tally's
+            return false;
+        },
+        3'000'000u);
     const bool flushed = pump_until([] { return Port::tx_idle(); }, 1'000'000u).has_value();
     const UsbCdcTallies p1 = Port::tallies();
     const uint32_t sent = p1.tx_bytes - p0.tx_bytes;
@@ -757,13 +777,15 @@ void tv_throughput() {
     const uint32_t out_cycles0 = usb_meter.cycles();
     const UsbCdcTallies q0 = Port::tallies();
     uint32_t drained = 0;
-    t0 = Ruler::now();
-    while (Ruler::now() - t0 < 2'000'000u) {
-        const RxRun run = Port::read_span();
-        drained += static_cast<uint32_t>(run.bytes.size());
-        (void)Port::consume(static_cast<uint32_t>(run.bytes.size()));
-        pump();
-    }
+    (void)wait_until<Ruler>(   // the window's end is the time-out: the condition is never true
+        [&] {
+            const RxRun run = Port::read_span();
+            drained += static_cast<uint32_t>(run.bytes.size());
+            (void)Port::consume(static_cast<uint32_t>(run.bytes.size()));
+            pump();
+            return false;
+        },
+        2'000'000u);
     const UsbCdcTallies q1 = Port::tallies();
     const uint32_t got = q1.rx_bytes - q0.rx_bytes;
     const uint32_t out_entries = usb_meter.count() - out_entries0;
@@ -836,27 +858,30 @@ void tx_two_ports() {
     // The writes are bounded by the letter's end, a second past the window:
     // a host that stops taking one port's echo fills its transmit ring, and
     // the bytes not written stay uncounted.
-    while (Ruler::now() - t2 < 15'000'000u) {
-        pump();
-        uint32_t n = 0;
-        while (n < sizeof buf) {
-            const std::optional<uint8_t> b = PortA2::read_byte();
-            if (!b) {
-                break;
+    (void)wait_until<Ruler>(   // the window's end is the time-out: the condition is never true
+        [&] {
+            pump();
+            uint32_t n = 0;
+            while (n < sizeof buf) {
+                const std::optional<uint8_t> b = PortA2::read_byte();
+                if (!b) {
+                    break;
+                }
+                buf[n++] = *b;
             }
-            buf[n++] = *b;
-        }
-        a_echo += write_all<PortA2>(buf, n, t2 + 16'000'000u);
-        n = 0;
-        while (n < sizeof buf) {
-            const std::optional<uint8_t> b = PortB::read_byte();
-            if (!b) {
-                break;
+            a_echo += write_all<PortA2>(buf, n, t2 + 16'000'000u);
+            n = 0;
+            while (n < sizeof buf) {
+                const std::optional<uint8_t> b = PortB::read_byte();
+                if (!b) {
+                    break;
+                }
+                buf[n++] = static_cast<uint8_t>(*b + 1u);
             }
-            buf[n++] = static_cast<uint8_t>(*b + 1u);
-        }
-        b_echo += write_all<PortB>(buf, n, t2 + 16'000'000u);
-    }
+            b_echo += write_all<PortB>(buf, n, t2 + 16'000'000u);
+            return false;
+        },
+        15'000'000u);
     const uint32_t a_got = PortA2::tallies().rx_bytes - a0;
     const uint32_t b_got = PortB::tallies().rx_bytes - b0;
     print(console, "  port A echoed ", a_echo, " of ", a_got, ", port B ", b_echo, " of ", b_got, "; overruns ",

@@ -70,15 +70,19 @@
  * (plus the one tick of the kernel's minimum-wait rule,
  * kernel/time_event.hpp) after that instant, waiting on an ordinary time
  * event that posts UsbRaise to itself, stamped so that a firing a detach
- * disarmed too late is dropped. The first attach after a cold boot
- * (util/reset_cause.hpp: the supply went away) raises at once, since
- * USB 2.0 7.1.7.3 gives a bus-powered device under 100 ms from the supply
- * to its attach. After any other reset the pull-up may still be on the
- * wire from before it (a block a core reset left running, an isolation
- * latch holding the pad), so the device's init(), which the kernel runs
- * before the first event, takes the line down at once (line_down(): the
- * block back in reset) and the first attach waits the minimum from that
- * instant: a restart is a disconnect the host sees, at once.
+ * disarmed too late is dropped. The first raise after a cold boot raises
+ * at once, since USB 2.0 7.1.7.3 gives a bus-powered device under 100 ms
+ * from the supply to its attach - and whether the pull-up has risen since
+ * that boot is a fact of the wire, so it is the controller's too
+ * (`cold_line()`: a cold boot by util/reset_cause.hpp's rule, only a cause
+ * that proves the supply went away, and the block found in reset), and a
+ * second control plane over the same controller waits the minimum after
+ * the first one's drop. After any other boot the pull-up may still be on
+ * the wire from before it (a block a core reset left running, an
+ * isolation latch holding the pad), so the device's init(), which the
+ * kernel runs before the first event, takes the line down at once
+ * (line_down(): the block back in reset) and the first attach waits the
+ * minimum from that instant: a restart is a disconnect the host sees.
  *
  * The vector tells the device with one event and keeps the facts in
  * words: a reset, a setup packet, a control data packet, a suspend or a
@@ -102,10 +106,20 @@
  * so an answer to a request the host has abandoned, or one a bus reset
  * overtook, is dropped and counted. Endpoint zero stays unarmed from the
  * setup packet to its answer: the vector withdraws whatever the abandoned
- * request had offered in the same entry that reports the setup packet
- * (or the bus reset), so the controller answers the host NAK, never a
- * stale packet, and a controller refuses an offer on endpoint zero while
- * a setup packet the vector has not taken stands (UsbSubmit::overtaken).
+ * request had offered first thing in the entry that reports the setup
+ * packet (or the bus reset), so the controller answers the host NAK; a
+ * controller refuses an offer or a stall on endpoint zero while a setup
+ * packet the vector has not taken stands (UsbSubmit::overtaken); and at
+ * the end of every pass while an offer stands on endpoint zero the vector
+ * asks the controller once more (withdraw_if_overtaken()). What remains:
+ * a setup packet that the vector reaches later than the host's next token
+ * can follow it, 3.08 us (a cold path from the last look to the next
+ * entry's withdraw, another handler running, interrupts masked), finds
+ * the abandoned request's offer standing, and the new request's first IN
+ * token can take it - which only a host that abandons a request and sends
+ * the next setup packet and its token within those microseconds can meet,
+ * a root port's host (docs/design/usb.md, "Endpoint zero between a setup
+ * packet and its answer"; each controller's page counts its path).
  * The vector writes the new address when the controller wants it
  * (`address_before_status`) and applies a configuration (the classes'
  * endpoints claimed and armed) before the status stage, so the classes'
@@ -113,8 +127,10 @@
  *
  * Cost: the vector's pass is one call (pass(), shared with the panic
  * drain's polled body); per pass, one load of `up_`, the controller's
- * report, a load of the answer's tag, each class's serve(); per packet,
- * the controller's copy. The control plane costs per request one news
+ * report, a load of the answer's tag, each class's serve(), and while an
+ * offer stands on endpoint zero the last look (one register read on the
+ * RP pair); per packet, the controller's copy. The control plane costs
+ * per request one news
  * event, one dispatch, one pend and one more vector entry per answer,
  * none of it on the bulk path. Nothing here masks interrupts but
  * tallies()'s copy; connect() runs with the controller's line disabled
@@ -122,7 +138,7 @@
  *
  * One device per controller. Two control planes over one controller
  * compile (a bench suite swaps between two configurations), and share the
- * controller's drop instant; nothing claims the controller for one of
+ * controller's drop instant and its cold line; nothing claims the controller for one of
  * them, so a program keeps one detached while the other is attached, and
  * gives each its own class types (a class binds the panic drain of the
  * device that lists it).
@@ -179,12 +195,13 @@ struct UsbReport {
 };
 
 /// A submit's answer: `offered` (the controller holds the packet or the
-/// buffer for the host), `held` (the endpoint is halted: recorded, offered
-/// when the host clears the halt), `refused` (not taken: a defect of the
-/// controller, since the stack validates first and counts its credits),
-/// `overtaken` (endpoint zero only: a setup packet the vector has not
-/// taken yet stands in the controller, so nothing is left offered; the
-/// next report carries the setup packet).
+/// buffer for the host; for stall_control(), the stall stands), `held`
+/// (the endpoint is halted: recorded, offered when the host clears the
+/// halt), `refused` (not taken: a defect of the controller, since the
+/// stack validates first and counts its credits), `overtaken` (endpoint
+/// zero only: a setup packet the vector has not taken yet stands in the
+/// controller, so nothing is left offered or stalled; the next report
+/// carries the setup packet).
 enum class UsbSubmit : uint8_t { offered, held, refused, overtaken };
 
 /**
@@ -210,14 +227,22 @@ enum class UsbSubmit : uint8_t { offered, held, refused, overtaken };
  * or may have (a bring-up that resets a block whose pull-up the
  * controller cannot vouch for), stores P::now() where it happens;
  * `dropped_at()` and `raised_at()` read the stamps, main context.
- * `boot_cause()` forwards the family's reset driver. `pend()` raises the
- * line in software (the core's pending bit, legal in every state of the
- * block) from any main context of the controller's core. Every other verb
- * is the vector's: `quiet()` (the line disabled from inside the vector,
- * after a fault), `withdraw_control()` (endpoint zero's offers in both
- * directions taken back, the bytes of a reception already made kept: a
- * setup packet, a bus reset), the endpoint verbs, the submits and the
- * report. The constants: `out_slots` (receptions an endpoint may hold at
+ * `boot_cause()` forwards the family's reset driver; `cold_line()`,
+ * main context, says whether the pull-up has not risen since a cold boot
+ * (util/reset_cause.hpp) that left the line provably down, read at its
+ * first call (the device's init(), before any bring-up) and ended by
+ * connect(true): the first raise after a cold boot needs no minimum,
+ * whichever control plane makes it. `pend()` raises the line in software
+ * (the core's pending bit, legal in every state of the block) from any
+ * main context of the controller's core. Every other verb is the
+ * vector's: `quiet()` (the line disabled from inside the vector, after a
+ * fault), `withdraw_control()` (endpoint zero's offers and its stall in
+ * both directions taken back, the bytes of a reception already made kept:
+ * a setup packet, a bus reset), `withdraw_if_overtaken()` (the same, only
+ * when a setup packet the vector has not taken stands; true when it
+ * withdrew), `stall_control()` (endpoint zero stalled both ways, or
+ * `overtaken` with nothing left stalled, as an offer is), the endpoint
+ * verbs, the submits and the report. The constants: `out_slots` (receptions an endpoint may hold at
  * once), `in_slots` (packets to send, one on every controller),
  * `address_before_status` (when the new address is written),
  * `min_detach_ms`, the two sleep ceilings, and `fits()`, a compile-time
@@ -229,11 +254,14 @@ concept UsbEndpointController =
              bool on, uint8_t* to, const uint8_t* from, size_t n) {
         typename C::LineGuard;
         { C::boot_cause() } -> std::same_as<BootCause>;
+        { C::cold_line() } -> std::same_as<bool>;
         { C::dropped_at() } -> std::same_as<uint32_t>;
         { C::raised_at() } -> std::same_as<uint32_t>;
         { C::pend() } -> std::same_as<void>;
         { C::quiet() } -> std::same_as<void>;
         { C::withdraw_control() } -> std::same_as<void>;
+        { C::withdraw_if_overtaken() } -> std::same_as<bool>;
+        { C::stall_control() } -> std::same_as<UsbSubmit>;
         { C::set_address(address) } -> std::same_as<void>;
         { C::configure_endpoint(address, type, max) } -> std::same_as<bool>;
         { C::deconfigure_endpoints() } -> std::same_as<void>;
@@ -265,7 +293,8 @@ concept UsbEndpointController =
  * fault). The data half runs in the vector: `configure()` (claim and arm
  * the endpoints; false refuses the configuration), `reset()` (the data
  * side dropped, the endpoints gone, every word of the data half back at
- * rest), `suspend(on)`, the completions, `out_lost(number)`, and
+ * rest, a suspend among them: a bus reset and a detach end one),
+ * `suspend(on)`, the completions, `out_lost(number)`, and
  * `serve()` (what the program published since the last pass). One
  * hand-over: a detach (and a fault's end) runs `reset()` from the
  * device's dispatch, after release() has disabled the controller's line
@@ -420,8 +449,8 @@ public:
     static inline EventQueue<Event, 4, P> queue;
 
     /// The kernel's: every word of the dispatch back to its first value,
-    /// the reset's cause read (the first attach's rule, the header), after
-    /// a warm boot the line taken down at once (the controller stamps that
+    /// the reset's cause read, and unless the controller's line is cold
+    /// (the header) the line taken down at once (the controller stamps that
     /// instant, and the first attach waits the minimum from it), the panic
     /// drain's body handed to the classes that drain. A host test calls it
     /// again between cases, the device detached.
@@ -433,11 +462,10 @@ public:
         worst_.store(0u);
         heard_.store(rung_.load());
         boot_ = Controller::boot_cause();
-        first_free_ = cold(boot_);
-        if (!first_free_) {
-            // A restart: the pull-up may still be on the wire from before it.
-            // A false answer leaves the drop to the attach's bring-up, which
-            // the controller then stamps itself (the concept).
+        if (!Controller::cold_line()) {
+            // Not a line proven down since a cold boot: the pull-up may still
+            // be on the wire. A false answer leaves the drop to the attach's
+            // bring-up, which the controller then stamps itself (the concept).
             (void)Controller::template line_down<P>(Clock{});
         }
         capsule_ = {};
@@ -693,14 +721,14 @@ private:
     }
 
     /// The pull-up now, or the time event armed for the minimum's end
-    /// (the header): `min_detach_ms` in ticks, rounded up, plus one tick,
-    /// counted from the controller's drop instant - which init() may just
-    /// have moved, when it brought up a block whose line it could not
-    /// vouch for.
+    /// (the header): at once on the controller's cold line, else
+    /// `min_detach_ms` in ticks, rounded up, plus one tick, counted from the
+    /// controller's drop instant - which init() may just have moved, when
+    /// it brought up a block whose line it could not vouch for.
     static void attach_when_due() {
         constexpr uint32_t need = ticks_from_ms<P>(Controller::min_detach_ms) + 1u;
         const uint32_t elapsed = static_cast<uint32_t>(P::now() - Controller::dropped_at());
-        if (first_free_ || elapsed >= need) {
+        if (Controller::cold_line() || elapsed >= need) {
             raise();
         } else {
             raise_.arm(need - elapsed);
@@ -713,7 +741,6 @@ private:
             Controller::template connect<P>(true);
         }
         session_.store(1u);
-        first_free_ = false;
         state_.store(UsbBusState::powered);
         (void)capsule_.send(UsbAttachReply{UsbAttachResult::attached});
     }
@@ -756,19 +783,23 @@ private:
         Controller::template release<P>();
         up_.store(0u);
         rest();
-        first_free_ = false;
+        address_.store(0u);
         awaiting_data_ = false;
     }
 
     /// The vector's words at rest, from the dispatch, the vector off (the
     /// line disabled by release(), the block in reset, up_ down): the one
-    /// hand-over of their writer, which the line's disable makes safe.
+    /// hand-over of their writer, which the line's disable makes safe. A
+    /// detach ends a suspend as a bus reset does: the flag down, and each
+    /// class's reset() puts its own suspend at rest (the class contract).
     static void rest() {
         stage_ = Stage::idle;
         early_ = no_early;
         pending_address_ = no_address;
+        ep0_offer_ = false;
         applied_tag_ = ans_tag_.load();   // an answer published and never carried out is not the next session's
         halted_.store(0u);
+        suspended_.store(0u);
         (Classes::reset(), ...);
     }
 
@@ -792,6 +823,7 @@ private:
             Controller::template connect<P>(false);
         }
         (Classes::control_reset(), ...);
+        address_.store(0u);
         const UsbBusState s = state_.load();
         if (s != UsbBusState::detached && s != UsbBusState::dead) {
             state_.store(UsbBusState::attaching);
@@ -1077,6 +1109,12 @@ private:
         if (faulted) {
             out.edges.fault = static_cast<uint8_t>((1u << sizeof...(Classes)) - 1u);
         }
+        // The pass's last look, last of all (the header): an offer standing
+        // on endpoint zero is withdrawn if a setup packet landed since its
+        // hand-over; the next entry reports that setup packet.
+        if (ep0_offer_ && session && !faulted && Controller::withdraw_if_overtaken()) {
+            ep0_offer_ = false;
+        }
         inside_ = false;
         return out;
     }
@@ -1106,18 +1144,27 @@ private:
     static bool take(UsbReport& r) {
         bool moved = false;
         bool released = false;
+        if (r.reset || r.setup) {
+            // First of all: endpoint zero's offers withdrawn, so the time a
+            // standing offer of the abandoned request can be taken ends here
+            // (the header). A bus reset clears nothing in the buffers on the
+            // controllers in view, and a setup packet only the stall.
+            Controller::withdraw_control();
+            ep0_offer_ = false;
+        }
         if (r.reset) {
-            // A bus reset clears the address register and nothing in the
-            // endpoints' buffers on the controllers in view: endpoint zero's
-            // offers are withdrawn here, with endpoints 1 to 15.
+            // A bus reset clears the address register: the endpoints 1 to 15
+            // released, and every word of the session at rest - a suspend
+            // the bus reset ended among them (the classes' reset() puts
+            // theirs at rest).
             Controller::set_address(0);
             Controller::deconfigure_endpoints();
-            Controller::withdraw_control();
             (Classes::reset(), ...);
             pending_address_ = no_address;
             stage_ = Stage::idle;
             early_ = no_early;
             halted_.store(0u);
+            suspended_.store(0u);
             reset_count_.store(static_cast<uint8_t>(reset_count_.load() + 1u));
             t_resets_.store(static_cast<uint16_t>(t_resets_.load() + 1u));
             released = true;
@@ -1125,11 +1172,10 @@ private:
         }
         if (r.setup) {
             close_control(r);
-            // Endpoint zero unarmed until the dispatch answers: the host is
-            // answered NAK, never a packet the abandoned request offered;
-            // and an address that request was waiting to apply is dropped
-            // (its status stage never went).
-            Controller::withdraw_control();
+            // Endpoint zero unarmed until the dispatch answers (withdrawn
+            // above): the host is answered NAK; and an address the abandoned
+            // request was waiting to apply is dropped (its status stage
+            // never went).
             pending_address_ = no_address;
             const UsbSetup s = Controller::setup();
             setup_lo_.store(static_cast<uint32_t>(s.request_type) | (static_cast<uint32_t>(s.request) << 8) |
@@ -1148,8 +1194,14 @@ private:
             r.out_lost = 0u;
         }
         if (r.suspend) {
-            suspended_.store(1u);
-            (Classes::suspend(true), ...);
+            // A bus reset in the same report came after the suspend and
+            // ended it: the other order needs 3 ms of idle bus after the
+            // reset (USB 2.0 7.1.7.6) with the vector held off all that
+            // time, which no device that answers its host can afford.
+            if (!r.reset) {
+                suspended_.store(1u);
+                (Classes::suspend(true), ...);
+            }
             t_suspends_.store(static_cast<uint16_t>(t_suspends_.load() + 1u));
             moved = true;
         }
@@ -1160,6 +1212,7 @@ private:
             moved = true;
         }
         if (r.supply_lost) {
+            suspended_.store(0u);   // the session ended, as at a detach
             (Classes::reset(), ...);
             supply_lost_count_.store(static_cast<uint8_t>(supply_lost_count_.load() + 1u));
             t_supply_losses_.store(static_cast<uint16_t>(t_supply_losses_.load() + 1u));
@@ -1170,6 +1223,7 @@ private:
             const uint16_t bit = static_cast<uint16_t>(1u << n);
             if ((r.in_done & bit) != 0u) {
                 if (n == 0u) {
+                    ep0_offer_ = false;   // taken; ep0_in_done() notes the next offer
                     ep0_in_done();
                 } else {
                     (deliver_in<Classes>(n) || ...);
@@ -1178,6 +1232,7 @@ private:
             if ((r.out_done & bit) != 0u) {
                 const std::span<const uint8_t> data = Controller::out_data(n);
                 if (n == 0u) {
+                    ep0_offer_ = false;
                     moved = ep0_out_done(data) || moved;
                 } else {
                     (deliver_out<Classes>(n, data) || ...);
@@ -1264,7 +1319,7 @@ private:
                 return data_complete();
             }
             stage_ = Stage::out_data;
-            count_refusal(Controller::submit_out(0, usb_full_speed_packet));
+            ep0_submitted(Controller::submit_out(0, usb_full_speed_packet));
             return false;
         case Kind::ack:
             switch (action) {
@@ -1282,9 +1337,14 @@ private:
                 break;
             case Action::halt_set:
             case Action::halt_clear: {
-                const bool on = action == Action::halt_set;
-                Controller::stall(value, on);
+                // Endpoint zero's halt is taken and not acted on: USB 2.0
+                // 9.4.5 neither requires nor recommends it for the default
+                // pipe, and a stall written there here, outside the
+                // controller's overtaken check, could stall a newer
+                // request's data stage.
                 if (usb_ep_number(value) != 0u) {
+                    const bool on = action == Action::halt_set;
+                    Controller::stall(value, on);
                     const uint32_t bits = halted_.load();
                     halted_.store(on ? (bits | halt_bit(value)) : (bits & ~halt_bit(value)));
                 }
@@ -1294,7 +1354,7 @@ private:
                 break;
             }
             stage_ = Stage::status_in;
-            count_refusal(Controller::submit_in(0, {}));
+            ep0_submitted(Controller::submit_in(0, {}));
             return false;
         case Kind::stall:
         case Kind::none:
@@ -1327,18 +1387,26 @@ private:
         return false;
     }
 
+    /// Endpoint zero stalled both ways, through the controller's overtaken
+    /// check like every hand-over on endpoint zero: counted a stall when it
+    /// stands, a stale answer when a newer setup packet overtook it.
     static void stall_control() {
-        Controller::stall(usb_ep_in(0), true);
-        Controller::stall(usb_ep_out(0), true);
-        t_stalls_.store(static_cast<uint16_t>(t_stalls_.load() + 1u));
+        if (Controller::stall_control() == UsbSubmit::overtaken) {
+            t_stale_.store(static_cast<uint16_t>(t_stale_.load() + 1u));
+        } else {
+            t_stalls_.store(static_cast<uint16_t>(t_stalls_.load() + 1u));
+        }
         stage_ = Stage::idle;
     }
 
-    /// A submit on endpoint zero that did not offer: a refusal (a
-    /// controller's defect) counted as one; an overtaken one (a newer setup
-    /// packet stands, its report next) counted with the stale answers.
-    static void count_refusal(UsbSubmit s) {
-        if (s == UsbSubmit::refused) {
+    /// A submit on endpoint zero: an offer noted (the pass's last look,
+    /// pass()); a refusal (a controller's defect) counted as one; an
+    /// overtaken one (a newer setup packet stands, its report next) counted
+    /// with the stale answers.
+    static void ep0_submitted(UsbSubmit s) {
+        if (s == UsbSubmit::offered) {
+            ep0_offer_ = true;
+        } else if (s == UsbSubmit::refused) {
             t_refusals_.store(static_cast<uint16_t>(t_refusals_.load() + 1u));
         } else if (s == UsbSubmit::overtaken) {
             t_stale_.store(static_cast<uint16_t>(t_stale_.load() + 1u));
@@ -1348,7 +1416,7 @@ private:
     static void send_chunk() {
         const uint16_t left = static_cast<uint16_t>(tx_length_ - tx_sent_);
         const uint16_t n = left < usb_full_speed_packet ? left : usb_full_speed_packet;
-        count_refusal(Controller::submit_in(0, std::span<const uint8_t>(tx_ + tx_sent_, n)));
+        ep0_submitted(Controller::submit_in(0, std::span<const uint8_t>(tx_ + tx_sent_, n)));
         tx_sent_ = static_cast<uint16_t>(tx_sent_ + n);
     }
 
@@ -1360,15 +1428,15 @@ private:
             } else if (tx_zlp_) {
                 tx_zlp_ = false;
                 stage_ = Stage::in_zlp;
-                count_refusal(Controller::submit_in(0, {}));
+                ep0_submitted(Controller::submit_in(0, {}));
             } else {
                 stage_ = Stage::status_out;
-                count_refusal(Controller::submit_out(0, usb_full_speed_packet));
+                ep0_submitted(Controller::submit_out(0, usb_full_speed_packet));
             }
             return;
         case Stage::in_zlp:
             stage_ = Stage::status_out;
-            count_refusal(Controller::submit_out(0, usb_full_speed_packet));
+            ep0_submitted(Controller::submit_out(0, usb_full_speed_packet));
             return;
         case Stage::status_in:
             // The status of an OUT request went: an address waiting for it
@@ -1395,7 +1463,7 @@ private:
             if (rx_got_ >= rx_expected_ || data.size() < usb_full_speed_packet) {
                 return data_complete();
             }
-            count_refusal(Controller::submit_out(0, usb_full_speed_packet));
+            ep0_submitted(Controller::submit_out(0, usb_full_speed_packet));
             return false;
         }
         case Stage::status_out:
@@ -1488,7 +1556,6 @@ private:
     static inline uint8_t back_seen_ = 0;
     static inline uint8_t refused_seen_ = 0;
     static inline bool awaiting_data_ = false;
-    static inline bool first_free_ = false;
     static inline bool supply_ok_ = true;
     static inline BootCause boot_ = BootCause::power_on;
     static inline ReplyTo<UsbAttachReply> capsule_{};
@@ -1536,6 +1603,7 @@ private:
     static inline uint8_t rx_got_ = 0;
     static inline uint8_t early_ = no_early;
     static inline uint8_t pending_address_ = no_address;
+    static inline bool ep0_offer_ = false;   // an offer stands on endpoint zero, made and not taken or withdrawn
     static inline uint8_t status_[2]{};
     // A pass is running: the vector's, read by polled() with interrupts
     // masked, the only other reader; volatile so that read is made.

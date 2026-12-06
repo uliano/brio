@@ -210,24 +210,51 @@ public:
      * Why this boot happened, in util/reset_cause.hpp's vocabulary, read
      * at the first call and kept for the run. Main context.
      *
-     * Two facts together. CHIP_RESET names the last chip-level reset, and
-     * a reboot leaves it alone (the file header), so it cannot say whether
-     * this boot was that reset or a reboot after it. A two-word mark in
-     * .noinit, written at the first call and checked at the next boot,
-     * says the second: the SRAM keeps it through a reboot and through
-     * every chip-level reset that keeps the supply, and loses it when the
-     * supply goes (or the switched core domain powers down with its SRAM).
-     * So a mark that does not read back whole, with HAD_POR or HAD_BOR
-     * standing, is a cold boot - `power_on` or `brown_out`; a missing mark
-     * with any other chip-level latch standing names that reset, a warm
-     * one (a switched-core power-down: the PHY's isolation kept the
-     * pull-up on the wire through it, so the host saw no disconnect); and
-     * a mark that reads back is a warm boot named from REASON (a
-     * debugger's warm reset clears it, the file header), else from the
-     * chip-level latch, else `other`. A power-on that leaves the mark and
-     * its complement in the two words by chance reads warm; at random
-     * contents that is one boot in 2^64. A program that never asks leaves
-     * no mark.
+     * The rule is the vocabulary's: cold (`power_on`, `brown_out`) only
+     * when the record proves that the supply went away AND that this boot
+     * is the one that followed; every other boot is warm, since a warm
+     * reading costs a first attach no more than a wait and a cold one
+     * wrongly read skips a disconnect. Three facts together:
+     *
+     *  - WATCHDOG.REASON standing (TIMER or FORCE) proves a watchdog
+     *    reboot after the last chip-level reset, which clears the watchdog
+     *    whatever its source (7.3.1, under table 560). Warm, whatever else
+     *    stands: `watchdog` or `software`. (A debugger's warm reset of a
+     *    core clears REASON too, 12.9; that reset then reads by the rest.)
+     *  - CHIP_RESET names the last chip-level reset (6.4's table, each
+     *    HAD_* "last reset was ..."), and table 560 says which of them
+     *    takes the supply: only HAD_POR and HAD_BOR (the power-on reset
+     *    and the brown-out detector on DVDD, 7.3.3). Every other one keeps
+     *    it and is warm: HAD_RUN_LOW the RUN pin (`pin`); HAD_DP_RESET_REQ,
+     *    HAD_RESCUE and HAD_HZD_SYS_RESET_REQ the debuggers (`debugger`);
+     *    the four HAD_WATCHDOG_* (`watchdog`); HAD_SWCORE_PD, a power-down
+     *    of the switched core domain (6.2), and HAD_GLITCH_DETECT, a glitch
+     *    on the core supply (10.9) that resets the power-on state machine
+     *    and "does not change the power state" (6.4) - both `other`, both
+     *    warm: the always-on domain kept its supply, and the PHY's
+     *    isolation latches may have held the pull-up on the wire through
+     *    the power-down (rp2350/usb.hpp). No latch at all reads `other`.
+     *  - A latch stands until the next chip-level reset, and a reboot
+     *    leaves it alone (the file header), so HAD_POR or HAD_BOR on its
+     *    own cannot say whether this boot followed it. A two-word mark in
+     *    .noinit, written at the first call and checked at the next boot,
+     *    says it: the SRAM keeps the mark through a reboot and through
+     *    every reset that keeps its supply. HAD_POR or HAD_BOR with the
+     *    mark lost reads cold; with the mark whole, `other` (a core's own
+     *    reset after it, which sets no latch).
+     *
+     * What still reads cold that was not: a reset that sets no latch and
+     * leaves REASON clear - a core's own SYSRESETREQ, which "resets only
+     * the core on which it is asserted" (the Cortex-M33's AIRCR, 3.7.5),
+     * or a debugger's warm reset, which clears REASON (12.9) - after a
+     * program that left no mark here (an image that never asked, or one
+     * built with its .noinit elsewhere), the last chip-level reset having
+     * been a supply event. A device whose pull-up such a program left on
+     * the wire reads the block itself (rp2350/usb.hpp's cold_line(): a
+     * block out of reset at boot is warm), which closes that case for the
+     * USB. A power-on that leaves the two words holding the mark and its
+     * complement by chance reads warm; at random contents that is one
+     * boot in 2^64. A program that never asks leaves no mark.
      */
     static BootCause boot_cause() {
         if (!boot_read_) {
@@ -277,7 +304,8 @@ public:
 private:
     static constexpr uint32_t warm_magic = 0xB007'5EEDu;
 
-    /// The chip-level latch as a cause (boot_cause()'s fallback order).
+    /// The chip-level latch as a cause, the supply's two first (the
+    /// boot_cause() comment: what each latch takes, table 560).
     static BootCause chip_level_cause(uint32_t c) {
         if ((c & ResetCause::power_on) != 0u) { return BootCause::power_on; }
         if ((c & ResetCause::brown_out) != 0u) { return BootCause::brown_out; }
@@ -289,23 +317,19 @@ private:
                   ResetCause::watchdog_psm)) != 0u) {
             return BootCause::watchdog;
         }
+        // HAD_SWCORE_PD, HAD_GLITCH_DETECT, or no latch: the supply kept.
         return BootCause::other;
     }
 
     static BootCause decode_boot() {
         const uint32_t c = causes();
-        if (warm_mark_[0] != warm_magic || warm_mark_[1] != ~warm_magic) {
-            const BootCause chip = chip_level_cause(c);
-            // No mark and no chip-level latch at all reads as the supply
-            // gone: nothing kept the SRAM.
-            return chip == BootCause::other ? BootCause::power_on : chip;
-        }
         if ((c & ResetCause::watchdog_timer) != 0u) { return BootCause::watchdog; }
         if ((c & ResetCause::watchdog_force) != 0u) { return BootCause::software; }
         const BootCause chip = chip_level_cause(c);
-        // The mark survived, so the supply did: a supply latch standing is
-        // an earlier event's, and this boot was a restart after it.
-        return cold(chip) ? BootCause::other : chip;
+        const bool marked = warm_mark_[0] == warm_magic && warm_mark_[1] == ~warm_magic;
+        // A supply latch with the mark whole is an earlier event's: this
+        // boot was a restart after it that set no latch.
+        return cold(chip) && marked ? BootCause::other : chip;
     }
 
     static inline BootCause boot_ = BootCause::power_on;

@@ -27,15 +27,28 @@
  * with `more`, and endpoint zero as the RP2040's and the RP2350's
  * silicon has it: a setup packet clears only the stall (RP2040 datasheet
  * 4.1.2.8.1, RP2350 12.7.3.8.1) and a bus reset nothing in the buffers,
- * so an offer stands until the stack withdraws it, and an offer on
- * endpoint zero while a setup packet stands unreported is refused as
- * overtaken, the RP controllers' check).
+ * so an offer stands until the stack withdraws it).
+ *
+ * Endpoint zero's hand-overs, in both shapes, are the RP controllers'
+ * sequence step by step, so that a test can land a setup packet between
+ * the steps as the silicon can: submit_in() copies the packet (`step` =
+ * copying, an interleave point: the copy takes long enough for the host's
+ * next token to follow a setup packet that lands inside it), reads the
+ * setup flag, offers, reaches a second point (`step` = handed_over), reads
+ * the flag again and takes the offer back if it rose; submit_out() and
+ * stall_control() the same without the copy. `overtaken` when the flag
+ * stood at either read. withdraw_if_overtaken() withdraws only while a
+ * setup packet stands unreported. The points are the platform's
+ * interleave_point() (the explorer of test/test_shared), on endpoint zero
+ * alone.
  *
  * The drop instant. connect(false), release() and line_down() stamp the
  * platform's tick in `dropped`; init() stamps it too when the line was
  * not known down (`line_safe`, false at the start: the RP controllers'
  * rule for a block a warm reset may have left with its pull-up on);
- * connect(true) stamps `raised_tick`.
+ * connect(true) stamps `raised_tick`. cold_line() is `boot` cold and no
+ * connect(true) since clear(): the controller's, shared by every control
+ * plane over it.
  *
  * The context checks. The device's dispatch alone may call init(),
  * release() and connect() (the kernel's dispatching<P> is read), and
@@ -171,6 +184,7 @@ struct SimUsbController {
         if (on) {
             raised_tick = Platform::now();
             line_safe = false;
+            raised_since_boot = true;
         } else {
             dropped = Platform::now();
             line_safe = true;
@@ -209,6 +223,7 @@ struct SimUsbController {
         bool was_;
     };
     static BootCause boot_cause() { return boot; }
+    static bool cold_line() { return cold(boot) && !raised_since_boot; }
     static void pend() {
         pended = true;
         ++pends;
@@ -228,6 +243,37 @@ struct SimUsbController {
         in_[0].stalled = false;
         out_[0].armed = 0;
         out_[0].stalled = false;
+    }
+    /// withdraw_control() while a setup packet stands unreported.
+    static bool withdraw_if_overtaken() {
+        check_vector();
+        ++rechecks;
+        if (!flags.setup) {
+            return false;
+        }
+        withdraw_control();
+        return true;
+    }
+    /// Endpoint zero stalled both ways, or `overtaken` (the header's steps).
+    static UsbSubmit stall_control() {
+        check_vector();
+        if (flags.setup) {
+            ++overtaken;
+            return UsbSubmit::overtaken;
+        }
+        in_[0].stalled = true;
+        out_[0].stalled = true;
+        step = SimStep::handed_over;
+        point();
+        step = SimStep::none;
+        if (flags.setup) {
+            in_[0].stalled = false;
+            out_[0].stalled = false;
+            ++overtaken;
+            return UsbSubmit::overtaken;
+        }
+        ++control_stalls;
+        return UsbSubmit::offered;
     }
     static void set_address(uint8_t a) {
         check_vector();
@@ -308,10 +354,6 @@ struct SimUsbController {
     }
     static UsbSubmit submit_in(uint8_t n, std::span<const uint8_t> data) {
         check_vector();
-        if (n == 0u && shape.keeps_offers && flags.setup) {
-            ++overtaken;
-            return UsbSubmit::overtaken;
-        }
         In& e = in_[n];
         // Endpoint zero's standing offer is overwritten where a setup packet
         // leaves it standing (the RP pair's buffer is simply offered again).
@@ -320,23 +362,40 @@ struct SimUsbController {
             ++refusals;
             return UsbSubmit::refused;
         }
+        if (n == 0u) {
+            step = SimStep::copying;   // the copy, before the first read (the header)
+            point();
+            step = SimStep::none;
+        }
         e.data.assign(data.begin(), data.end());
+        if (n == 0u && flags.setup) {
+            ++overtaken;
+            return UsbSubmit::overtaken;
+        }
         if (n != 0u && e.stalled) {
             e.held = true;
             return UsbSubmit::held;
         }
         e.offered = true;
+        if (n == 0u && second_read_overtaken()) {
+            e.offered = false;
+            return UsbSubmit::overtaken;
+        }
         return UsbSubmit::offered;
     }
     static UsbSubmit submit_out(uint8_t n, uint16_t max) {
         check_vector();
-        if (n == 0u && shape.keeps_offers && flags.setup) {
+        if (n == 0u && flags.setup) {
             ++overtaken;
             return UsbSubmit::overtaken;
         }
         Out& e = out_[n];
         const uint8_t slots = n == 0u ? 1u : out_slots;
         if (n == 0u && shape.keeps_offers && e.armed != 0u) {
+            if (second_read_overtaken()) {
+                e.armed = 0;
+                return UsbSubmit::overtaken;
+            }
             return UsbSubmit::offered;   // the standing buffer offered again
         }
         if (n >= endpoint_count || (n != 0u && !e.configured) || max > 64u ||
@@ -349,6 +408,10 @@ struct SimUsbController {
             return UsbSubmit::held;
         }
         ++e.armed;
+        if (n == 0u && second_read_overtaken()) {
+            e.armed = 0;
+            return UsbSubmit::overtaken;
+        }
         return UsbSubmit::offered;
     }
     static std::span<const uint8_t> out_data(uint8_t n) {
@@ -475,8 +538,12 @@ struct SimUsbController {
     static uint8_t out_armed(uint8_t n) { return out_[n].armed; }
     static bool in_held(uint8_t n) { return in_[n].held; }
     static uint8_t out_held(uint8_t n) { return out_[n].held; }
+    static bool ep0_stalled() { return in_[0].stalled || out_[0].stalled; }
 
     static void clear() {
+        step = SimStep::none;
+        raised_since_boot = false;
+        rechecks = control_stalls = 0;
         reset_block();
         block_up = false;
         line_enabled = false;
@@ -527,6 +594,13 @@ struct SimUsbController {
     static inline uint32_t dropped = 0;
     static inline uint32_t raised_tick = 0;
     static inline bool line_safe = false;
+    static inline bool raised_since_boot = false;
+    /// Where an endpoint-zero hand-over stands at an interleave point (the
+    /// header): inside the copy, or between the hand-over and the second read.
+    enum class SimStep : uint8_t { none, copying, handed_over };
+    static inline SimStep step = SimStep::none;
+    static inline uint32_t rechecks = 0;
+    static inline uint32_t control_stalls = 0;
     static inline bool refuse_init = false;
     static inline bool refuse_configure = false;
     static inline BootCause boot = BootCause::power_on;
@@ -534,6 +608,23 @@ struct SimUsbController {
     static inline bool lose_next_out[endpoint_count]{};
 
 private:
+    /// The platform's interleave point, where it offers one.
+    static void point() {
+        if constexpr (requires { P::interleave_point(); }) {
+            P::interleave_point();
+        }
+    }
+    /// The point between a hand-over and the second read, then the read.
+    static bool second_read_overtaken() {
+        step = SimStep::handed_over;
+        point();
+        step = SimStep::none;
+        if (flags.setup) {
+            ++overtaken;
+            return true;
+        }
+        return false;
+    }
     static void reset_block() {
         for (uint8_t n = 0; n < endpoint_count; ++n) {
             in_[n] = In{};

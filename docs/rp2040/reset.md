@@ -83,12 +83,40 @@ So the causes word is a history, not a cause, and "what caused THIS
 boot" is a comparison with the word the previous life saw - which is
 how the bench suite reads it, through a scratch register.
 
+`Reset::boot_cause()` answers the one question a program usually has,
+in [util/reset_cause.hpp](../../brio/util/reset_cause.hpp)'s vocabulary:
+was this boot cold - did the supply go away - or warm? The rule is that
+only a record proving a loss of supply, and proving that this boot
+followed it, reads cold; anything else reads warm, because a wrong warm
+reading costs a USB device's first attach a 100 ms wait, and a wrong
+cold one skips the disconnect the host must see. The reading, in order:
+
+| what stands at boot | answer | why (datasheet) |
+|---|---|---|
+| WATCHDOG.REASON.TIMER | `watchdog` (warm) | REASON is cleared only by a chip-level reset (2.13.1, the watchdog on rst_n_run; 4.7, "both bits are zero for the case of a hardware reset"), so a watchdog reboot came after the last one |
+| WATCHDOG.REASON.FORCE | `software` (warm) | the same |
+| CHIP_RESET.HAD_RUN | `pin` (warm) | the RUN pin (2.12.5) keeps the supply |
+| CHIP_RESET.HAD_PSM_RESTART | `debugger` (warm) | the rescue debug port (2.12.6) keeps the supply |
+| HAD_POR, the .noinit mark lost | `power_on` (cold) | a power-on or a brown-out (2.12.7), and nothing kept the SRAM since |
+| HAD_POR, the mark whole | `other` (warm) | HAD_POR stands for the life of the supply: a reset that sets no flag (SYSRESETREQ, 2.4.2) came after it |
+| no flag | `other` (warm) | nothing proves a loss of supply |
+
+The mark is two words in .noinit that the first call writes. A power-on
+that leaves them holding the mark by chance reads warm (one boot in
+2^64). What still reads cold wrongly: a SYSRESETREQ after a program that
+left no mark (one that never asked, or an image whose .noinit lies
+elsewhere), the last chip-level reset having been a power-on. The USB
+device closes that case for itself by reading the block: a controller
+found out of reset at boot reads warm whatever the record says
+([usb.md](usb.md), "The pull-up's drop instant").
+
 ## Types and verbs
 
 - `ResetCause`: `power_on`, `run_pin`, `rescue`, `watchdog_timer`,
   `watchdog_force`, `all`.
 - `Reset::causes()` (the history as one word, read-only, unchanged by
-  reading), `Reset::software()` (the chip's reboot: the watchdog's
+  reading), `Reset::boot_cause()` (this boot cold or warm, and why, read
+  at the first call and kept: the table above), `Reset::software()` (the chip's reboot: the watchdog's
   trigger, never returns), `Reset::core()` (SYSRESETREQ: this core
   alone, never returns - the verb for a program that means exactly
   that).
@@ -144,3 +172,10 @@ Driver gaps, each with its reason:
   with the first suite that runs them.
 - Brown-out detection (VREG_AND_CHIP_RESET.BOD): a supply to lower;
   the chapter of the regulator, when written.
+
+Implemented but not bench-verified, each with what would measure it:
+
+- `Reset::boot_cause()`'s reading of each row of its table: a letter
+  that prints it across a power cycle of the board (cold), a
+  `software()` reboot and a watchdog time-out (warm), and a `core()`
+  reset after a first boot that asked (`other`).

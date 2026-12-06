@@ -117,26 +117,41 @@ struct Reset {
      * Why this boot happened, in util/reset_cause.hpp's vocabulary, read
      * at the first call and kept for the run. Main context.
      *
-     * The registers keep a history (the file header), so the one fact
-     * that needs no history - did the supply go away? - is read from the
-     * SRAM instead: a two-word mark in .noinit, written at the first call
-     * and checked at the next boot. The SRAM keeps its contents through
-     * every reset this chip has but a loss of supply (2.13: the resets
-     * restart the power-on state machine and leave the SRAM powered), so
-     * a mark that reads back whole means the supply stayed, and one that
-     * does not means it went: cold, `power_on` (this chip's HAD_POR is
-     * the power-on and the brown-out alike, 2.12.7) - unless the
-     * chip-level flag names a reset that keeps the supply (HAD_RUN,
-     * HAD_PSM_RESTART, which replace HAD_POR), a program before this one
-     * having left no mark: then `pin` or `debugger`. A power-on that
-     * leaves the two words holding the mark and its complement by chance
-     * reads warm; at random contents that is one boot in 2^64. A warm
-     * boot is named from the flags as they stand: REASON's TIMER or FORCE
-     * (cleared by every chip-level reset, so one that stands came after
-     * it), else the chip-level flag of the last chip-level reset (HAD_RUN
-     * the reset pin, HAD_PSM_RESTART the rescue debug port), else `other`
-     * (a core's own reset, which sets no flag). A program that never asks
-     * leaves no mark, and its next boot reads cold.
+     * The rule is the vocabulary's: `power_on` (the one cold answer; this
+     * chip's HAD_POR is the power-on and the brown-out alike, 2.12.7) only
+     * when the record proves that the supply went away AND that this boot
+     * is the one that followed; every other boot is warm. Three facts
+     * together, each the strongest reading the silicon gives:
+     *
+     *  - WATCHDOG.REASON standing (TIMER or FORCE) proves a watchdog
+     *    reboot after the last chip-level reset: the watchdog is among the
+     *    blocks only a chip-level reset clears (2.13.1, its rst_n_run;
+     *    4.7's REASON, "both bits are zero for the case of a hardware
+     *    reset"). Warm, whatever else stands: `watchdog` or `software`.
+     *  - CHIP_RESET names the last chip-level reset (2.12.7, one field at
+     *    a time): HAD_RUN the RUN pin (`pin`) and HAD_PSM_RESTART the
+     *    rescue debug port (`debugger`) keep the supply - warm. HAD_POR is
+     *    a supply event, but it stands for the life of the supply (the
+     *    file header), so on its own it cannot say whether this boot
+     *    followed it or a reset that sets no flag came after it.
+     *  - A two-word mark in .noinit, written at the first call and checked
+     *    at the next boot, says the second: the SRAM keeps it through
+     *    every reset that keeps the supply (2.13: they restart the
+     *    power-on state machine and leave the SRAM powered). So HAD_POR
+     *    standing with the mark lost reads `power_on`; with the mark whole
+     *    it reads `other` (a core's own reset after it, which sets no
+     *    flag). No field at all reads `other`.
+     *
+     * What still reads cold that was not: a reset that sets no flag and
+     * clears none - a core's own SYSRESETREQ (2.4.2) - after a program
+     * that left no mark here (an image that never asked, or one built
+     * with its .noinit elsewhere), the last chip-level reset having been
+     * a power-on. A device whose pull-up such a program left on the wire
+     * reads the block itself (rp2040/usb.hpp's cold_line(): a block out
+     * of reset at boot is warm), which closes that case for the USB. A
+     * power-on that leaves the two words holding the mark and its
+     * complement by chance reads warm; at random contents that is one
+     * boot in 2^64.
      */
     static BootCause boot_cause() {
         if (!boot_read_) {
@@ -171,18 +186,14 @@ private:
 
     static BootCause decode_boot() {
         const uint32_t c = causes();
-        if (warm_mark_[0] != warm_magic || warm_mark_[1] != ~warm_magic) {
-            // No mark: the supply went, unless the last chip-level reset
-            // was one that keeps it (a program before this one left no
-            // mark): HAD_RUN or HAD_PSM_RESTART, which replace HAD_POR.
-            if ((c & ResetCause::run_pin) != 0u) { return BootCause::pin; }
-            if ((c & ResetCause::rescue) != 0u) { return BootCause::debugger; }
-            return BootCause::power_on;
-        }
         if ((c & ResetCause::watchdog_timer) != 0u) { return BootCause::watchdog; }
         if ((c & ResetCause::watchdog_force) != 0u) { return BootCause::software; }
         if ((c & ResetCause::run_pin) != 0u) { return BootCause::pin; }
         if ((c & ResetCause::rescue) != 0u) { return BootCause::debugger; }
+        const bool marked = warm_mark_[0] == warm_magic && warm_mark_[1] == ~warm_magic;
+        if ((c & ResetCause::power_on) != 0u && !marked) {
+            return BootCause::power_on;
+        }
         return BootCause::other;
     }
 
