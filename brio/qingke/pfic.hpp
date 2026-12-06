@@ -375,6 +375,9 @@ inline void disable_interrupts() {
  */
 class InterruptGuard {
 public:
+    /// A guard type for kernel/shared.hpp: it masks interrupts for its lifetime.
+    static constexpr bool masks_interrupts = true;
+
     [[gnu::always_inline]] InterruptGuard() {
         __asm__ volatile("csrrci %0, mstatus, 8" : "=r"(saved_) :: "memory");
     }

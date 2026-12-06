@@ -260,7 +260,7 @@ void util_verbs() {
     (void)Record::store(Settings{417, 128});
     (void)Record::valid();
     (void)Record::clear();
-    Panics::report(PanicCode::queue_overflow, 3);
+    Panics::persist(PanicCode::queue_overflow, 3);
     (void)Panics::peek();
     (void)Panics::take();
     (void)heap.mount();

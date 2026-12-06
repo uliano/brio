@@ -709,18 +709,20 @@ inline void print_one(LineWriter<T, P, o>, flush_line_t) {
 /// A panic reporter that drains a writer into its transport first
 /// (drain_to_port()), calling `pump` while the ring is short - with the
 /// interrupts masked for good, the transport's interrupt body run by
-/// hand - then hands over to `Then`. It runs where panic()'s reporter
-/// runs, after break_here() (kernel/panic.hpp says where that returns).
+/// hand - then hands over to `Then`. The drain is its persisting half,
+/// run before break_here() so the last lines reach the wire with no
+/// debugger attached too (kernel/panic.hpp); report() hands over.
 template <typename Writer, void (*pump)() = nullptr, typename Then = HaltReporter>
 struct LineWriterReporter {
-    static void report(PanicCode code, uint8_t context) {
+    static void persist(PanicCode code, uint8_t context) {
         Writer::drain_to_port([] {
             if constexpr (pump != nullptr) {
                 pump();
             }
         });
-        Then::report(code, context);
+        panic_persist<Then>(code, context);
     }
+    static void report(PanicCode code, uint8_t context) { Then::report(code, context); }
 };
 
 } // namespace brio

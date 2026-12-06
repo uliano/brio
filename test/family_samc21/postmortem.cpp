@@ -60,6 +60,7 @@ void verbs() {
     Trace::clear();
     Trace::disarm();
 
+    brio::panic_persist<QuietReporter>(PanicCode::assert_failed, 0);
     QuietReporter::report(PanicCode::assert_failed, 0);
 }
 

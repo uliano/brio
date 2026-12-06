@@ -273,16 +273,17 @@ public:
     /// of the queue's own type is copied into it. Full queue (every slot
     /// waiting or outstanding): drop + count, never block. A push from a
     /// core that is not the queue's (a platform that can tell): dropped
-    /// and counted as a mispost, the queue untouched.
+    /// and counted as a mispost, the queue untouched. True when the event
+    /// was queued.
     template <typename Ev>
         requires std::constructible_from<E, const Ev&>
-    void push(const Ev& ev) {
+    bool push(const Ev& ev) {
         if constexpr (CoreAware<Plat>) {
             if (!Plat::on_own_core()) {
                 if (this->misposts_ != UINT16_MAX) {
                     ++this->misposts_;
                 }
-                return;
+                return false;
             }
         }
         typename Plat::CriticalSection cs;
@@ -292,10 +293,11 @@ public:
             if (overflows_ != UINT16_MAX) {   // saturate: never lie by wrapping
                 ++overflows_;
             }
-            return;
+            return false;
         }
         build(slot(static_cast<uint8_t>(ring_[n] ^ n)), ev);   // position a lives at n
         store_shared(alloc_, n);              // the advance IS the publish
+        return true;
     }
 
     /// The oldest waiting event's slot number, or `none` when nothing

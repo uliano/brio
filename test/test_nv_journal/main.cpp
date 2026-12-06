@@ -484,7 +484,7 @@ TEST_CASE_TEMPLATE("the panic reporter writes through the reserve and the boot "
     CHECK(!Panic::pending());
 
     const uint32_t erases = M::total_erases();
-    Panic::report(PanicCode::kernel_fault, 0x2A);
+    Panic::persist(PanicCode::kernel_fault, 0x2A);   // the writing half, before the breakpoint
     CHECK(M::total_erases() == erases);   // the panic path never erases
     CHECK(Panic::pending());
 

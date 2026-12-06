@@ -70,6 +70,9 @@ namespace brio {
 struct AvrPlatform {
     class CriticalSection {
     public:
+        /// A guard type for kernel/shared.hpp: it masks interrupts for its lifetime.
+        static constexpr bool masks_interrupts = true;
+
         [[gnu::always_inline]] CriticalSection() : saved_sreg_(SREG) { cli(); }
         [[gnu::always_inline]] ~CriticalSection() {
             __asm__ __volatile__("" ::: "memory");

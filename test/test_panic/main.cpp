@@ -83,3 +83,61 @@ TEST_CASE("garbage in the record does not masquerade as a panic") {
 
     CHECK_FALSE(brio::take_panic_record<HostPlatform>().has_value());
 }
+
+namespace {
+
+struct PersistingReporter {
+    static inline bool persisted_before_break = false;
+    static inline bool persisted = false;
+    static inline bool reported_after_break = false;
+
+    static void persist(PanicCode, uint8_t) {
+        persisted = true;
+        persisted_before_break = HostPlatform::break_calls == 0u &&
+                                 HostPlatform::panic_record().magic == brio::panic_magic;
+    }
+    static void report(PanicCode, uint8_t) {
+        reported_after_break = HostPlatform::break_calls == 1u;
+        throw Escape{};
+    }
+};
+
+struct Chained {
+    static void persist(PanicCode code, uint8_t context) { brio::panic_persist<PersistingReporter>(code, context); }
+    static void report(PanicCode code, uint8_t context) { PersistingReporter::report(code, context); }
+};
+
+} // namespace
+
+TEST_CASE("panic runs the reporter's persist() before the breakpoint, its report() after") {
+    HostPlatform::reset();
+    PersistingReporter::persisted = false;
+    try {
+        brio::panic<HostPlatform, PersistingReporter>(PanicCode::assert_failed, 3);
+    } catch (Escape&) {
+    }
+    CHECK(PersistingReporter::persisted);
+    CHECK(PersistingReporter::persisted_before_break);
+    CHECK(PersistingReporter::reported_after_break);
+}
+
+TEST_CASE("a chaining reporter runs the next one's persisting half in its own") {
+    HostPlatform::reset();
+    PersistingReporter::persisted = false;
+    try {
+        brio::panic<HostPlatform, Chained>(PanicCode::kernel_fault, 9);
+    } catch (Escape&) {
+    }
+    CHECK(PersistingReporter::persisted);
+    CHECK(PersistingReporter::persisted_before_break);
+}
+
+TEST_CASE("a reporter without persist() is handed over to as before") {
+    HostPlatform::reset();
+    ThrowingReporter::break_came_first = false;
+    try {
+        brio::panic<HostPlatform, ThrowingReporter>(PanicCode::queue_overflow, 1);
+    } catch (Escape&) {
+    }
+    CHECK(ThrowingReporter::break_came_first);
+}

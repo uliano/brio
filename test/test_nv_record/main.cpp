@@ -282,7 +282,7 @@ TEST_CASE("a panic record survives in the store and is taken once") {
     CHECK(!Panic::pending());
     CHECK(!Panic::take().has_value());
 
-    Panic::report(PanicCode::assert_failed, 0x5A);
+    Panic::persist(PanicCode::assert_failed, 0x5A);   // the writing half, before the breakpoint
     CHECK(Panic::pending());
     const std::optional<PanicRecord> r = Panic::take();
     REQUIRE(r.has_value());
@@ -301,6 +301,7 @@ TEST_CASE("panic() through the persistent reporter leaves both breadcrumbs") {
     // kernel calls it plus the record write the kernel does first.
     HostPlatform::panic_record() =
         PanicRecord{panic_magic, static_cast<uint8_t>(PanicCode::kernel_fault), 9};
+    brio::panic_persist<Panic>(PanicCode::kernel_fault, 9);   // what panic() runs before the breakpoint
     Panic::report(PanicCode::kernel_fault, 9);
 
     const std::optional<PanicRecord> ram = take_panic_record<HostPlatform>();
@@ -784,8 +785,8 @@ TEST_CASE("the panic record on a run store is one operation, and is taken "
     using BytePanic = PersistentPanic<FakeStore, 0>;
     Store::reset();
     FakeStore::reset();
-    Panic::report(PanicCode::assert_failed, 0x5A);
-    BytePanic::report(PanicCode::assert_failed, 0x5A);
+    Panic::persist(PanicCode::assert_failed, 0x5A);   // the writing half, before the breakpoint
+    BytePanic::persist(PanicCode::assert_failed, 0x5A);
     CHECK(Store::run_ops == 1);
     CHECK(FakeStore::writes == nv_record_size<PanicRecord>);   // eight, one each
     for (uint16_t i = 0; i < 8; ++i) {
@@ -801,7 +802,7 @@ TEST_CASE("the panic record on a run store is one operation, and is taken "
     // Off a unit boundary the eight bytes straddle two units: two runs.
     using Straddling = PersistentPanic<Store, 12>;
     Store::reset();
-    Straddling::report(PanicCode::kernel_fault, 1);
+    Straddling::persist(PanicCode::kernel_fault, 1);
     CHECK(Store::run_ops == 2);
     CHECK(Straddling::pending());
 }

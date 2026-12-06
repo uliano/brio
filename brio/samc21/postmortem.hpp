@@ -296,10 +296,13 @@ private:
 template <typename Store, uint8_t source = trace_from_panic,
           typename Next = ResetReporter>
 struct TracingReporter {
-    static void report(PanicCode code, uint8_t context) {
+    /// Before the breakpoint (kernel/panic.hpp): the trace, then the
+    /// next reporter's persisting half.
+    static void persist(PanicCode code, uint8_t context) {
         (void)Store::capture(source);
-        Next::report(code, context);
+        panic_persist<Next>(code, context);
     }
+    static void report(PanicCode code, uint8_t context) { Next::report(code, context); }
 };
 
 /**

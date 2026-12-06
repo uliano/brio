@@ -98,15 +98,17 @@ struct PersistentPanic {
     static constexpr uint16_t begin = Record::begin;
     static constexpr uint16_t end = Record::end;
 
-    /// The panic Reporter interface (kernel/panic.hpp): write the record
-    /// and return, so a further reporter in the chain (a reset, a
-    /// blinker) can do its own part. Interrupts are already masked by
-    /// panic() when this runs. The store's answer is not checked here:
-    /// there is nobody left to tell.
-    static void report(PanicCode code, uint8_t context) {
+    /// The panic Reporter interface (kernel/panic.hpp): persist() writes
+    /// the record before the breakpoint, so it is written with no
+    /// debugger attached too, and returns; report() then has nothing
+    /// left to do. Interrupts are already masked by panic() when this
+    /// runs. The store's answer is not checked here: there is nobody
+    /// left to tell.
+    static void persist(PanicCode code, uint8_t context) {
         (void)Record::store(PanicRecord{panic_magic,
                                         static_cast<uint8_t>(code), context});
     }
+    static void report(PanicCode, uint8_t) {}
 
     /// Store a record that was not produced by panic() - the breadcrumb
     /// a boot found in SRAM, on its way to somewhere it will still be

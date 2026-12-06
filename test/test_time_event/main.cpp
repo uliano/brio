@@ -278,3 +278,91 @@ TEST_CASE("deadlines survive the 32-bit counter wrap") {
     CHECK(fired_at.size() == 1);
     CHECK(HostPlatform::ticks == 6);        // we are past the wrap indeed
 }
+
+namespace {
+
+// An event that carries the generation of the arming that fired it.
+struct Timeout {
+    uint8_t id;
+    brio::TimerStamp stamp;
+};
+
+struct Watcher : brio::Fsm<Watcher, Timeout> {
+    static inline brio::EventQueue<Event, 8, HostPlatform> queue;
+    static void init() { start(&only); }
+    static Status only(const Event& e) {
+        return brio::match(e, [](brio::Entry) { return handled(); }, [](auto) { return unhandled(); });
+    }
+};
+
+void drain_watcher() {
+    while (Watcher::queue.pop().has_value()) {
+    }
+}
+
+std::optional<Timeout> next_timeout() {
+    auto e = Watcher::queue.pop();
+    if (!e) {
+        return std::nullopt;
+    }
+    return std::get<Timeout>(*e);
+}
+
+} // namespace
+
+TEST_CASE("a cancelled or re-armed timeout is told apart from the present arming") {
+    reset();
+    drain_watcher();
+    brio::TimeEvent<HostPlatform, Watcher, Timeout> te{Timeout{1, {}}};
+
+    // Fired and still current: nothing touched the timer since.
+    te.arm(2);
+    HostPlatform::ticks += 2;
+    TE::process();
+    auto first = next_timeout();
+    REQUIRE(first.has_value());
+    CHECK(te.current(*first));
+
+    // Matured on the same turn as a disarm: the event is queued, then the
+    // owner cancels - the event it takes afterwards is stale.
+    te.arm(1);
+    HostPlatform::ticks += 1;
+    TE::process();
+    te.disarm();
+    auto cancelled = next_timeout();
+    REQUIRE(cancelled.has_value());
+    CHECK_FALSE(te.current(*cancelled));
+
+    // Re-armed after firing: the old event is stale, the new arming's is not.
+    te.arm(1);
+    HostPlatform::ticks += 1;
+    TE::process();
+    te.arm(3);
+    auto old = next_timeout();
+    REQUIRE(old.has_value());
+    CHECK_FALSE(te.current(*old));
+    HostPlatform::ticks += 3;
+    TE::process();
+    auto fresh = next_timeout();
+    REQUIRE(fresh.has_value());
+    CHECK(te.current(*fresh));
+
+    // A periodic timer's events are all current until it is re-armed.
+    te.arm_every(2);
+    HostPlatform::ticks += 2;
+    TE::process();
+    HostPlatform::ticks += 2;
+    TE::process();
+    auto p1 = next_timeout();
+    auto p2 = next_timeout();
+    REQUIRE((p1.has_value() && p2.has_value()));
+    CHECK(te.current(*p1));
+    CHECK(te.current(*p2));
+    te.disarm();
+}
+
+TEST_CASE("process() answers the tick it judged maturity by") {
+    reset();
+    HostPlatform::ticks = 41;
+    CHECK(TE::process() == 41u);
+}

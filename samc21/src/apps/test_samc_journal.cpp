@@ -881,30 +881,30 @@ void tv_survivors() {
 // =============================================================================
 //
 // The reporter that panic() is given writes the breadcrumb into the
-// journal through the RESERVE and then resets. What actually happens on
-// this board is worth knowing and the token records it: panic() calls
-// break_here() BEFORE the reporter, break_here() is a BKPT, and with
-// DHCSR.C_DEBUGEN cleared - which is what bench.py does as the last step
-// of every SAM flash - a BKPT escalates to HardFault. So the fault body
-// below is the path that runs, and it does exactly what the reporter
-// would have: the reserve, then the reset. Both are bound, because which
-// one runs is a property of the debug state and not of the program.
+// journal through the RESERVE (its persist(), run by panic() BEFORE the
+// breakpoint) and then resets (its report()). What happens on this board
+// is worth knowing and the token records it: break_here() is a BKPT, and
+// with DHCSR.C_DEBUGEN cleared - which is what bench.py does as the last
+// step of every SAM flash - a BKPT escalates to HardFault before
+// report() is reached. The record is already written by then; the fault
+// body below writes one only where none stands, and resets. Both are
+// bound, because which one runs is a property of the debug state and not
+// of the program.
 
 constexpr uint8_t panic_context = 0x5A;
 using Panic = JournalPanic<journal, id_panic>;
 
 void write_breadcrumb(PanicCode code, uint8_t context, uint8_t path) {
     token.path = path;
-    Panic::report(code, context);
+    Panic::persist(code, context);
 }
 
-/// The panic Reporter: the journal, then the reset. Two reporters
-/// chained, which is the composition kernel/panic.hpp describes.
+/// The panic Reporter: the journal before the breakpoint, then the reset.
+/// Two reporters chained, which is the composition kernel/panic.hpp
+/// describes.
 struct JournalThenReset {
-    static void report(PanicCode code, uint8_t context) {
-        write_breadcrumb(code, context, 1);
-        ResetReporter::report(code, context);
-    }
+    static void persist(PanicCode code, uint8_t context) { write_breadcrumb(code, context, 1); }
+    static void report(PanicCode code, uint8_t context) { ResetReporter::report(code, context); }
 };
 
 void tp_panic() {
@@ -946,9 +946,12 @@ void tp_resume() {
     print_mount(r);
     print(serial, "  reset cause=", static_cast<uint8_t>(cause),
           ", the breadcrumb was written by ",
-          token.path == 2u ? "the HardFault body (BKPT escalated)"
-                           : "the reporter itself",
+          token.path == 2u ? "the HardFault body (no record stood)"
+                           : "the reporter's persist(), before the breakpoint",
           crlf);
+    bench.verdict("the breadcrumb was written by the reporter's persist(), before the "
+                  "breakpoint, and not left to the fault body",
+                  token.path == 1u);
 
     bench.verdict("the board came back from a system reset request",
                   cause == ResetCause::system_request);
@@ -991,15 +994,15 @@ void banner() {
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 extern "C" void SERCOM5_Handler() { (void)Serial::isr(); }
 
-/// The other end of letter p. panic() writes the SRAM breadcrumb BEFORE
-/// break_here(), so by the time a BKPT escalates to here the code and
-/// context are already known - and this body finishes what the reporter
-/// was going to do. It refuses to act on anything that is not a valid
-/// record, so a fault from somewhere else still resets but writes no
-/// breadcrumb it cannot vouch for.
+/// The other end of letter p. panic() writes the SRAM breadcrumb and runs
+/// the reporter's persist() BEFORE break_here(), so by the time a BKPT
+/// escalates to here the journal record is written. This body writes one
+/// only where none stands, and resets. It refuses to act on anything that
+/// is not a valid record, so a fault from somewhere else still resets but
+/// writes no breadcrumb it cannot vouch for.
 extern "C" void HardFault_Handler() {
     const brio::PanicRecord& r = brio::SamPlatform::panic_record();
-    if (r.magic == brio::panic_magic && token.magic == token_magic) {
+    if (r.magic == brio::panic_magic && token.magic == token_magic && !Panic::pending()) {
         write_breadcrumb(static_cast<brio::PanicCode>(r.code), r.context, 2);
     }
     brio::Reset::software();

@@ -70,6 +70,9 @@ inline constexpr uint8_t irq_priority_levels = 1u << __NVIC_PRIO_BITS;
  */
 class InterruptGuard {
 public:
+    /// A guard type for kernel/shared.hpp: it masks interrupts for its lifetime.
+    static constexpr bool masks_interrupts = true;
+
     [[gnu::always_inline]] InterruptGuard() : saved_(__get_PRIMASK()) { __disable_irq(); }
     [[gnu::always_inline]] ~InterruptGuard() { __set_PRIMASK(saved_); }
 

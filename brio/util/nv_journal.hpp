@@ -856,13 +856,16 @@ template <auto& Journal, uint8_t id = 0>
 struct JournalPanic {
     JournalPanic() = delete;
 
-    /// The panic Reporter interface (kernel/panic.hpp): save_reserved(),
-    /// one bounded program, no erase; its answer is not checked, there
-    /// being nobody left to tell.
-    static void report(PanicCode code, uint8_t context) {
+    /// The panic Reporter interface (kernel/panic.hpp): persist() is
+    /// save_reserved(), one bounded program, no erase, run before the
+    /// breakpoint so it runs with no debugger attached too; its answer is
+    /// not checked, there being nobody left to tell. report() has nothing
+    /// left to do.
+    static void persist(PanicCode code, uint8_t context) {
         (void)Journal.save_reserved(
             id, PanicRecord{panic_magic, static_cast<uint8_t>(code), context});
     }
+    static void report(PanicCode, uint8_t) {}
 
     /// Store a record that was not produced by panic() - the breadcrumb
     /// a boot found in SRAM, on its way somewhere it will still be

@@ -69,6 +69,21 @@
  * and counts. Re-arming a running timer restarts it: the next expiry is
  * one delay from the re-arm.
  *
+ * A cancelled timeout does not arrive. An event that matured on the same
+ * turn is already in the owner's queue when the owner calls disarm() or
+ * arms the timer again, and nothing can take it back. So every arming
+ * and every disarm moves the timer's generation, a byte, and an event
+ * type with a `stamp` member of type TimerStamp gets the generation of
+ * the arming that fired it written there; `timer.current(ev)` then
+ * answers whether the event belongs to the timer's present arming, and a
+ * handler drops the one that does not. The generation is taken under the
+ * walk's guard at the decision to fire, so a re-arm landing between the
+ * decision and the post (a preemptive kernel) leaves the event marked
+ * stale. An event type without the member is posted exactly as before. A
+ * byte wraps after 256 armings: an event left queued across 256 armings
+ * of its own timer would read current again, which a program that arms
+ * from the owner's dispatch cannot reach.
+ *
  * Limits of the deadline arithmetic. process(), ticks_to_next() and
  * next_deadline() all measure a deadline's distance from now() as a
  * signed 32-bit difference, which survives the counter's wrap (about
@@ -92,6 +107,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <concepts>
 #include <optional>
 #include <type_traits>
 
@@ -102,6 +118,13 @@
 namespace brio {
 
 /// The armed-list manager for platform P (monostate).
+/// The generation of the arming that fired a time event (the file
+/// header's "A cancelled timeout does not arrive"): an event type that
+/// has a member `TimerStamp stamp` gets it filled at fire time.
+struct TimerStamp {
+    uint8_t gen = 0;
+};
+
 template <Platform P>
 class TimeEvents {
 public:
@@ -114,11 +137,18 @@ public:
     protected:
         constexpr explicit Base(void (*fire)(Base&)) : fire_(fire) {}
 
+        /// The present arming's generation, and the one taken when this
+        /// event was last decided due.
+        uint8_t generation() const { return gen_; }
+        uint8_t fired_generation() const { return fired_gen_; }
+
     private:
         Base* next_ = nullptr;
         uint32_t deadline_ = 0;
         uint32_t period_ = 0;   // 0 = one-shot
         bool armed_ = false;
+        uint8_t gen_ = 0;       // moved by every arm() and disarm()
+        uint8_t fired_gen_ = 0; // gen_ at the decision to fire
         void (*fire_)(Base&);
     };
 
@@ -129,6 +159,7 @@ public:
         if constexpr (Preemptive<P>) {
             typename P::CriticalSection cs;   // the one guard: unlink and link in it
             unlink(te);
+            te.gen_ = static_cast<uint8_t>(te.gen_ + 1u);
             te.deadline_ = P::now() + delay_ticks;
             te.period_ = period_ticks;
             te.armed_ = true;
@@ -139,6 +170,7 @@ public:
             }
         } else {
             disarm(te);
+            te.gen_ = static_cast<uint8_t>(te.gen_ + 1u);
             te.deadline_ = P::now() + delay_ticks;
             te.period_ = period_ticks;
             te.armed_ = true;
@@ -151,7 +183,9 @@ public:
         if constexpr (Preemptive<P>) {
             typename P::CriticalSection cs;
             unlink(te);
+            te.gen_ = static_cast<uint8_t>(te.gen_ + 1u);
         } else {
+            te.gen_ = static_cast<uint8_t>(te.gen_ + 1u);
             for (Base** link = &head_; *link != nullptr; link = &(*link)->next_) {
                 if (*link == &te) {
                     *link = te.next_;
@@ -166,9 +200,11 @@ public:
     static bool armed(const Base& te) { return te.armed_; }
 
     /// Called by the kernel loop once per turn: post every matured event.
-    static void process() {
+    /// Answers the tick it judged maturity by, which the loop compares
+    /// under the idle's mask (kernel/tenuto.hpp, idle_if_empty(seen)).
+    static uint32_t process() {
         if constexpr (Preemptive<P>) {
-            process_guarded();
+            return process_guarded();
         } else {
             const uint32_t now = P::now();
             Base** link = &head_;
@@ -183,11 +219,13 @@ public:
                         te.next_ = nullptr;           // so fire may re-arm freely
                         te.armed_ = false;
                     }
+                    te.fired_gen_ = te.gen_;
                     te.fire_(te);
                 } else {
                     link = &te.next_;
                 }
             }
+            return now;
         }
     }
 
@@ -309,6 +347,7 @@ private:
                     te.next_ = nullptr;
                     te.armed_ = false;
                 }
+                te.fired_gen_ = te.gen_;          // under the guard: a re-arm after it marks the event stale
                 return &te;
             }
             walk_ = &te.next_;
@@ -321,7 +360,7 @@ private:
     /// the guard, each fire with the guard dropped, the walk's place read
     /// again under the guard after it. One guard per process() and one
     /// more per fire.
-    static void process_guarded() {
+    static uint32_t process_guarded() {
         const uint32_t now = P::now();
         Base* due;
         {
@@ -337,6 +376,7 @@ private:
             typename P::CriticalSection cs;
             due = next_due(now);
         }
+        return now;
     }
 };
 
@@ -358,6 +398,11 @@ class TimeEvent : public TimeEvents<P>::Base {
                   "a TimeEvent posts to an AO of its own platform: on a chip with two "
                   "cores a timer of one core cannot feed an AO of the other "
                   "(kernel/active_object.hpp)");
+
+    /// Whether Ev carries a `TimerStamp stamp` (the file header).
+    static constexpr bool stamped = requires(Ev e) {
+        { e.stamp } -> std::same_as<TimerStamp&>;
+    };
 
 public:
     constexpr explicit TimeEvent(const Ev& payload)
@@ -386,14 +431,32 @@ public:
         TimeEvents<P>::arm(*this, period_ticks, period_ticks);
     }
 
-    /// Cancel: a disarmed event posts nothing. Harmless when not armed.
+    /// Cancel: a disarmed event posts nothing more. Harmless when not
+    /// armed. One already queued stays queued: current() tells it.
     void disarm() { TimeEvents<P>::disarm(*this); }
     /// Whether the event is armed (a one-shot disarms itself when it fires).
     bool armed() const { return TimeEvents<P>::armed(*this); }
 
+    /// Whether `ev` (an event this timer posted) belongs to the timer's
+    /// present arming: false once the timer was disarmed or armed again
+    /// after firing it (the file header's "A cancelled timeout does not
+    /// arrive"). Only for an event type with a `TimerStamp stamp` member.
+    bool current(const Ev& ev) const
+        requires stamped
+    {
+        return ev.stamp.gen == this->generation();
+    }
+
 private:
     static void do_fire(Base& b) {
-        post<Ao>(static_cast<TimeEvent&>(b).payload_);
+        TimeEvent& self = static_cast<TimeEvent&>(b);
+        if constexpr (stamped) {
+            Ev e = self.payload_;
+            e.stamp = TimerStamp{self.fired_generation()};
+            (void)post<Ao>(e);   // a drop is counted by the queue; nothing else to do here
+        } else {
+            (void)post<Ao>(self.payload_);
+        }
     }
 
     Ev payload_;

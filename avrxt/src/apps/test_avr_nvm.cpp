@@ -273,10 +273,8 @@ std::optional<PanicRecord> boot_nv_record;
 /// A reporter that stores the breadcrumb where a power cycle cannot
 /// reach it, and then ends the panic in a software reset.
 struct SaveAndResetReporter {
-    [[noreturn]] static void report(PanicCode code, uint8_t context) {
-        Panic::report(code, context);
-        Reset::software();
-    }
+    static void persist(PanicCode code, uint8_t context) { Panic::persist(code, context); }
+    [[noreturn]] static void report(PanicCode, uint8_t) { Reset::software(); }
 };
 
 // ---- tiny test harness --------------------------------------------------------
@@ -1469,7 +1467,7 @@ void tc_services() {
         (void)Nvm::wait_eeprom();
         t_ref = Ruler::now() - t0;
         t0 = Ruler::now();
-        Panic::report(PanicCode::assert_failed, 0x3C);
+        Panic::persist(PanicCode::assert_failed, 0x3C);
         t_run = Ruler::now() - t0;
     }
     {
@@ -1482,7 +1480,7 @@ void tc_services() {
         (void)Nvm::eeprom_erase(0, EepromErase::bytes8);
         (void)Nvm::wait_eeprom();
         const uint32_t t0 = Ruler::now();
-        BytePanic::report(PanicCode::assert_failed, 0x3C);
+        BytePanic::persist(PanicCode::assert_failed, 0x3C);
         t_byte = Ruler::now() - t0;
     }
     {

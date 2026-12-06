@@ -157,13 +157,23 @@ public:
     static void idle_if_empty() {
         typename P::CriticalSection cs;
         if ((Aos::queue.empty() && ...)) {
-            if constexpr (requires {
-                              { P::idle_until(std::optional<uint32_t>{}) } -> std::same_as<void>;
-                          }) {
-                P::idle_until(TimeEvents<P>::next_deadline());
-            } else {
-                P::idle();   // re-enables interrupts, then sleeps: race-free
-            }
+            sleep_until_next();
+        }
+    }
+
+    /// The loop's idle: idle_if_empty(), and before sleeping, under the
+    /// same mask, the tick compared with the one the turn's process()
+    /// judged maturity by (`seen`). A tick that landed between the two
+    /// may have matured a deadline the walk did not see; the loop then
+    /// turns again instead of sleeping, so no deadline waits a whole tick
+    /// for the next interrupt. One read of now() and a compare per idle.
+    static void idle_if_empty(uint32_t seen) {
+        typename P::CriticalSection cs;
+        if (P::now() != seen) {
+            return;
+        }
+        if ((Aos::queue.empty() && ...)) {
+            sleep_until_next();
         }
     }
 
@@ -173,14 +183,27 @@ public:
     [[noreturn]] static void run() {
         init_all();
         for (;;) {
-            TimeEvents<P>::process();
+            const uint32_t seen = TimeEvents<P>::process();
             if (!step()) {
-                idle_if_empty();
+                idle_if_empty(seen);
             }
         }
     }
 
 private:
+    /// The sleep itself, under the caller's mask: idle_until() with the
+    /// nearest armed deadline where the platform has it, idle() otherwise
+    /// (the other branch is not compiled at all).
+    static void sleep_until_next() {
+        if constexpr (requires {
+                          { P::idle_until(std::optional<uint32_t>{}) } -> std::same_as<void>;
+                      }) {
+            P::idle_until(TimeEvents<P>::next_deadline());
+        } else {
+            P::idle();   // re-enables interrupts, then sleeps: race-free
+        }
+    }
+
     template <typename Ao>
     static bool try_one() {
         constexpr uint8_t index = static_cast<uint8_t>(Pack<Aos...>::template index<Ao>());

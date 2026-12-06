@@ -108,7 +108,7 @@ void use() {
         (void)journal.entry(0);
     }
 
-    Panic::report(PanicCode::assert_failed, 1);
+    Panic::persist(PanicCode::assert_failed, 1);
     (void)Panic::peek();
     (void)Panic::pending();
     (void)Panic::take();

@@ -4,8 +4,12 @@
  * panic(): what a program calls when it cannot continue. It never
  * returns. In order, it masks interrupts for good, writes a breadcrumb
  * (the code and a byte of context) into storage the platform keeps
- * across a reset, executes the platform's break_here(), and hands over
- * to a Reporter the application chooses:
+ * across a reset, runs the Reporter's persist() if it has one (the part
+ * that must happen whether or not a debugger is attached: a record into
+ * flash or EEPROM, a trace, a console drained - bounded), executes the
+ * platform's break_here(), and hands over to the Reporter's report()
+ * (the part that may wait for the breakpoint: a reset, a blinker). The
+ * Reporter the application chooses:
  *
  *  - HaltReporter, the default defined here: report() returns and
  *    panic() spins forever with interrupts masked;
@@ -21,10 +25,10 @@
  * What break_here() does with no debugger attached is the core's
  * business, not promised here (kernel/platform.hpp): a no-op on the AVR,
  * a HardFault on the Cortex-M families, a breakpoint exception on the
- * QingKe cores. A reporter that must run without a debugger is reached
- * only where the instruction returns; where it faults, the fault handler
- * is the path that runs, and the target's reset header says what it does
- * with the breadcrumb.
+ * QingKe cores. That is why persist() runs before it: report() is
+ * reached only where the instruction returns; where it faults, the
+ * fault handler is the path that runs, and the target's reset header
+ * says what it does with the breadcrumb.
  *
  * At boot the application calls take_panic_record<P>(): a valid record
  * is returned once and cleared. The target's reset-cause register tells
@@ -72,14 +76,24 @@ struct HaltReporter {
     static void report(PanicCode, uint8_t) {}
 };
 
-/// Unrecoverable failure: breadcrumb, then break_here(), then the
-/// reporter. Never returns; interrupts stay masked from here on. Any
-/// context.
+/// A reporter's persisting half, when it has one: what a chaining
+/// reporter calls for the reporter it hands over to.
+template <typename Reporter>
+[[gnu::always_inline]] inline void panic_persist(PanicCode code, uint8_t context) {
+    if constexpr (requires { Reporter::persist(code, context); }) {
+        Reporter::persist(code, context);
+    }
+}
+
+/// Unrecoverable failure: breadcrumb, the reporter's persist(), then
+/// break_here(), then its report(). Never returns; interrupts stay masked
+/// from here on. Any context.
 template <Platform P, typename Reporter = HaltReporter>
 [[noreturn]] void panic(PanicCode code, uint8_t context = 0) {
     typename P::CriticalSection cs;  // masked for good: never destroyed
     P::panic_record() = PanicRecord{
         panic_magic, static_cast<uint8_t>(code), context};
+    panic_persist<Reporter>(code, context);
     P::break_here();
     Reporter::report(code, context);
     for (;;) {

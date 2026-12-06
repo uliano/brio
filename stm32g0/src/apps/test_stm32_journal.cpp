@@ -749,12 +749,13 @@ void tp_resume() {
                   pending.has_value());
     // WHICH PATH WROTE IT is the finding, not an implementation detail.
     // On this board panic()'s BKPT escalates into HardFault before the
-    // Reporter is called, so an application that wants a flash
-    // breadcrumb has to bind the fault body.
-    bench.verdict("and it was the FAULT BODY that wrote it, not the Reporter: "
-                  "with C_DEBUGEN cleared, panic()'s BKPT escalates before "
-                  "Reporter::report() is ever reached",
-                  token.via_fault != 0u);
+    // Reporter's report() is called, which is why panic() runs the
+    // Reporter's persist() BEFORE the breakpoint (kernel/panic.hpp): the
+    // journal record is written there, and the fault body finds it.
+    bench.verdict("and it was the Reporter's persist() that wrote it, before the "
+                  "breakpoint: the fault body, which BKPT reaches with C_DEBUGEN "
+                  "cleared, found the record already in the journal",
+                  token.via_fault == 0u);
     bench.verdict("its code is the one panic() was given",
                   pending && pending->code == token.code);
     bench.verdict("and its context byte came through untouched",
@@ -828,23 +829,19 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 /// THE PANIC PATH ON THIS BOARD IS THE FAULT PATH, and this body is the
 /// one piece of application glue that follows from it.
 ///
-/// panic() writes the SRAM breadcrumb and then executes break_here() - a
-/// BKPT - which on a core whose C_DEBUGEN bin/brio has cleared
-/// ESCALATES INTO HardFault before the Reporter is ever called. Measured:
-/// with only kernel/panic.hpp's own composition, JournalPanic::report()
-/// never runs and the journal comes up empty after the reset. So the
-/// fault body carries the record into flash itself, through the SAME
-/// bounded, erase-free path the reporter would have used
-/// (save_reserved(), one program into cells the last ordinary save left
-/// ready) - which is exactly what makes it legal here, with interrupts
-/// masked for good and the board about to reset.
-///
-/// It refuses to write a second record over a standing one, the way
+/// panic() writes the SRAM breadcrumb, runs the Reporter's persist() -
+/// JournalPanic's save_reserved(), one bounded, erase-free program - and
+/// then executes break_here(), a BKPT, which on a core whose C_DEBUGEN
+/// bin/brio has cleared ESCALATES INTO HardFault before the Reporter's
+/// report() is called. So the record is in flash by the time this body
+/// runs. The body carries the record into flash itself only where it is
+/// not there (a reporter without persist()), through the same path, and
+/// it refuses to write a second record over a standing one, the way
 /// hard_fault_reset() refuses to overwrite the SRAM breadcrumb.
 extern "C" void HardFault_Handler() {
     const brio::PanicRecord& r = brio::Stm32g0Platform<>::panic_record();
     if (r.magic == brio::panic_magic && !Panic::pending()) {
-        Panic::report(static_cast<brio::PanicCode>(r.code), r.context);
+        Panic::persist(static_cast<brio::PanicCode>(r.code), r.context);
         if (token.magic == token_magic) {
             token.via_fault = 1;
         }

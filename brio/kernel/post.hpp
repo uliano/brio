@@ -62,13 +62,15 @@ namespace brio {
 /// context; never waits; a full queue drops and counts. On a preemptive
 /// platform, then ask for the scheduler when Ao is above the ceiling, and
 /// count the post as quiet (quiet_posts, kernel/platform.hpp) when not.
+/// True when the event was queued; a poster with nothing to do on a drop
+/// ignores it (the drop is already counted by the queue).
 template <typename Ao, typename Ev>
     requires std::constructible_from<typename Ao::Event, Ev>
-void post(const Ev& e) {
+bool post(const Ev& e) {
     static_assert(!std::same_as<Ev, Entry> && !std::same_as<Ev, Exit>,
                   "Entry/Exit are reserved for the transition machinery "
                   "and cannot be posted");
-    Ao::queue.push(e);
+    const bool queued = Ao::queue.push(e);
     using Q = std::remove_cvref_t<decltype(Ao::queue)>;
     if constexpr (requires { requires Preemptive<typename Q::Platform>; }) {
         using Plat = typename Q::Platform;
@@ -78,6 +80,7 @@ void post(const Ev& e) {
             ++quiet_posts<Plat>;   // what Rubato's choice and the platform's exit compare
         }
     }
+    return queued;
 }
 
 /// A compile-time subscriber list for publish().
@@ -87,10 +90,14 @@ struct Subscribers {};
 /// Post one notification to every listed subscriber: one copy per
 /// subscriber, in list order, each a post() with post()'s rules. Each
 /// subscriber's Event variant must accept the notification type; a
-/// subscription that cannot be received does not compile.
+/// subscription that cannot be received does not compile. The answer is
+/// how many subscribers queued it.
 template <typename... Aos, typename Ev>
-void publish(Subscribers<Aos...>, const Ev& e) {
-    (post<Aos>(e), ...);
+uint8_t publish(Subscribers<Aos...>, const Ev& e) {
+    uint8_t queued = 0;
+    // A comma fold: left to right, so the copies go in list order.
+    ((queued = static_cast<uint8_t>(queued + (post<Aos>(e) ? 1u : 0u))), ...);
+    return queued;
 }
 
 /**
@@ -117,22 +124,25 @@ void publish(Subscribers<Aos...>, const Ev& e) {
  *   req.reply.send(SpiDone{status});
  *
  * send() has post()'s rules: any context, never waits, a full queue
- * drops and counts. A requester whose Event variant cannot hold Payload
+ * drops and counts; it answers false only when a reply was due and was
+ * dropped (a fire-and-forget capsule answers true: nothing was due). A
+ * requester whose Event variant cannot hold Payload
  * fails to compile at the reply_to<>() call. A static function generated
  * per requester is the same device TimeEvent and the state machine use
  * where another design would use a virtual call.
  */
 template <typename Payload>
 class ReplyTo {
-    using Thunk = void (*)(const Payload&);
+    using Thunk = bool (*)(const Payload&);
 
 public:
     constexpr ReplyTo() = default;                 // null: fire and forget
 
-    void send(const Payload& p) const {
+    bool send(const Payload& p) const {
         if (thunk_ != nullptr) {
-            thunk_(p);
+            return thunk_(p);
         }
+        return true;
     }
 
     constexpr explicit operator bool() const { return thunk_ != nullptr; }
@@ -145,8 +155,8 @@ public:
     /// A capsule around a forwarding function of the caller's own, for a
     /// reply that does not travel by post<Ao>(): util/inbox.hpp's
     /// send_reply_to builds the capsule that crosses to the requester's
-    /// core.
-    template <void (*fn)(const Payload&)>
+    /// core. The function answers whether the reply was queued.
+    template <bool (*fn)(const Payload&)>
     static constexpr ReplyTo through() {
         return ReplyTo{fn};
     }
@@ -155,8 +165,8 @@ private:
     constexpr explicit ReplyTo(Thunk t) : thunk_(t) {}
 
     template <typename Ao>
-    static void thunk_for(const Payload& p) {
-        post<Ao>(p);
+    static bool thunk_for(const Payload& p) {
+        return post<Ao>(p);
     }
 
     Thunk thunk_ = nullptr;

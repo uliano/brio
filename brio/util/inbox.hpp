@@ -51,8 +51,8 @@
  *    core that executes it. The mask covers the copy of the event, the
  *    index store and the ring of the bell; send() never waits. A full inbox
  *    drops the event and counts it in Inbox<Ao>::overflows(), a counter
- *    the sending core writes; send<Ao>() itself answers nothing, and
- *    Inbox<Ao>::send() is the same call with the answer (false: dropped);
+ *    the sending core writes; send<Ao>() answers whether the event was
+ *    queued (false: dropped), as post<Ao>() does;
  *  - Inboxes<...>::isr() runs on the receiving core, in the vector its
  *    doorbell raises; it pops the bells, then posts each event locally,
  *    and the receiving kernel dispatches it as any other. An active
@@ -266,11 +266,11 @@ private:
 
 /// The crossing verb: `ev` to `Ao` on the other core, from any context
 /// of the sending core. Drop + count on a full inbox, like post on a
-/// full queue; never blocks.
+/// full queue; never blocks. True when the event was queued.
 template <typename Ao, typename Ev>
     requires std::constructible_from<typename Ao::Event, Ev>
-void send(const Ev& ev) {
-    (void)Inbox<Ao>::send(ev);
+bool send(const Ev& ev) {
+    return Inbox<Ao>::send(ev);
 }
 
 /// The receiving core's side, over every active object of that core
@@ -304,8 +304,8 @@ struct Inboxes {
 
 /// The thunk a crossing reply takes.
 template <typename Ao, typename Payload>
-void send_thunk(const Payload& p) {
-    send<Ao>(p);
+bool send_thunk(const Payload& p) {
+    return send<Ao>(p);
 }
 
 /// The return channel of a request that crosses: the reply comes back to

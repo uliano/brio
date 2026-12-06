@@ -62,6 +62,9 @@ struct MeteredGuard : P {
 
     class CriticalSection {
     public:
+        /// A guard type for kernel/shared.hpp: it masks interrupts for its lifetime.
+        static constexpr bool masks_interrupts = true;
+
         [[gnu::always_inline]] CriticalSection() : t0_(on ? R::now() : 0u) {}
         [[gnu::always_inline]] ~CriticalSection() {
             if (on) {

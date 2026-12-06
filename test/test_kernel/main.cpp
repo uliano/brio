@@ -576,3 +576,37 @@ TEST_CASE("dispatching<P> is the object's list index during its dispatch and no_
     HostPlatform::in_isr = false;
     CHECK_FALSE(HostPlatform::in_handler());
 }
+
+TEST_CASE("the loop's idle turns again when a tick landed after the walk") {
+    reset();
+    K::init_all();
+    HostPlatform::ticks = 100;
+    const uint32_t seen = brio::TimeEvents<HostPlatform>::process();
+    HostPlatform::ticks = 101;                // a tick between the walk and the idle
+    K::idle_if_empty(seen);
+    CHECK(HostPlatform::idle_calls == 0);     // no sleep: the loop turns again
+    const uint32_t seen2 = brio::TimeEvents<HostPlatform>::process();
+    K::idle_if_empty(seen2);                  // nothing moved: it sleeps
+    CHECK(HostPlatform::idle_calls == 1);
+    CHECK(HostPlatform::CriticalSection::depth == 0);
+}
+
+TEST_CASE("post() and publish() answer whether the event was queued") {
+    reset();
+    K::init_all();
+    // Low's queue: fill it, then one more is refused and answered false.
+    uint32_t accepted = 0;
+    while (brio::post<Low>(Hit{1})) {
+        ++accepted;
+        REQUIRE(accepted < 100u);
+    }
+    CHECK(accepted > 0u);
+    CHECK_FALSE(brio::post<Low>(Hit{2}));
+    // publish counts the subscribers that took it: High has room, Low not.
+    CHECK(brio::publish(brio::Subscribers<High, Low>{}, Hit{3}) == 1u);
+    while (K::step()) {
+    }
+    CHECK(brio::publish(brio::Subscribers<High, Low>{}, Hit{4}) == 2u);
+    while (K::step()) {
+    }
+}

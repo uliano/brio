@@ -130,6 +130,49 @@ of types at compile time, shown in
 [delivery](#7-delivery-kernelposthpp)) instead of walking a table of
 pointers at run time.
 
+### What a handler shares with the program (`kernel/shared.hpp`)
+
+A word that an interrupt handler and main context both touch is
+correct only if every access is a real access, in program order, and
+if it is known which side writes it. A plain static gives neither: the
+compiler may keep it in a register across a loop, or move it past the
+accesses around it, and nothing in the declaration says who writes it.
+`kernel/shared.hpp` is the vocabulary that says both.
+
+- `SharedWord<T, by, W>` is one scalar word whose writer is named by
+  `by`: `By::isr` (the handler writes, the program reads), `By::main`
+  (the program writes, handlers read), `By::both`. Every load and store
+  is a volatile access; there is no assignment, no conversion and no
+  increment, so a read-modify-write is written as a load and a store and
+  its context shows at the call. On `By::both` the program's store takes
+  the guard object it holds (`store(v, guard)`): the argument is the
+  compiler's evidence that interrupts are masked, and only a type that
+  declares `masks_interrupts` - every platform's `CriticalSection` - is
+  accepted. A word wider than `W`, the platform's single-copy atomic
+  width, is read and written only under the guard (a 16-bit word on the
+  AVR). Code that has the platform type names `SharedOf<P, T, by>`,
+  which takes `W` from `P::atomic_width`.
+- `InFlight<State>` is an operation that two contexts can each end: the
+  handler completes it, the program abandons it. `begin()` answers
+  `begun`, `busy` or `closed`; `end()` (the handler's, bare) and
+  `end(guard)` (the program's) answer true to exactly one of their
+  callers, which alone reports the outcome. `close()` and `reopen()`
+  mark an engine a transfer error stopped.
+- `Recovery` and `Recovered<Count>` are what a `recover()` found: it
+  ended the operation, the handler had already ended it, or the hardware
+  did not come back.
+- `Tally` is a diagnostic counter with one writer, sixteen bits,
+  wrapping and never cleared; `since()` takes the difference of two
+  readings across the wrap.
+
+On the host the platform's optional `interleave_point()` (the hook the
+event queue already calls) is called at every access of a `SharedOf`
+word, so a test runs a scripted handler body at any access and
+enumerates the interleavings off the bench (test/test_shared). On a
+target the hook compiles to nothing, and a word costs what a volatile
+access costs. Which words of which header use this vocabulary is that
+header's business.
+
 ## 2. The AO contract (`kernel/active_object.hpp`)
 
 The kernel does not derive active objects from a base class: a
@@ -795,11 +838,13 @@ Three primitives, one rule each:
   constructed from `ev`'s type; `Entry` and `Exit` are refused by a
   `static_assert`. Safe from interrupt handlers and from the loop
   alike, and it never waits: a full queue drops the event and counts
+  it. It answers whether the event was queued; a poster with nothing
+  to do on a drop ignores the answer, since the queue already counts
   it.
 - `publish(Subscribers<A, B...>{}, ev)`: **facts are published**. One
   `post` per listed subscriber, in list order, with `post`'s rules and
-  from any context of the core the subscribers live on. The subscriber
-  list is
+  from any context of the core the subscribers live on; it answers how
+  many subscribers queued it. The subscriber list is
   a type built where the publisher is declared, so a subscription that
   cannot be received (the subscriber's variant lacks the struct) fails
   to compile at that line.
@@ -807,8 +852,10 @@ Three primitives, one rule each:
   function pointer, trivially copyable, that travels inside the
   request event, built at compile time by `reply_to<RequesterAo,
   Payload>()`. The service calls `req.reply.send(payload)` without
-  knowing who asked. A default-constructed capsule is null and
-  `send()` does nothing, so a fire-and-forget request costs nothing. A
+  knowing who asked, and `send()` answers whether the reply was
+  queued. A default-constructed capsule is null and `send()` does
+  nothing and answers true (no reply was due), so a fire-and-forget
+  request costs nothing. A
   requester whose variant cannot hold `Payload` fails to compile at the
   `reply_to` site. This is the return channel of every bus active
   object, whose request queue doubles as the bus arbiter.
@@ -818,17 +865,19 @@ crossing function of a two-core chip
 ([two cores](#12-two-cores-two-kernels-and-a-bridge-utilinboxhpp)): an
 event to an active object that lives on the other core, through its
 inbox and a doorbell, callable from the loop or an interrupt handler
-of the sending core. `send_reply_to<Ao, Payload>()` builds the capsule
+of the sending core, answering whether the inbox took it.
+`send_reply_to<Ao, Payload>()` builds the capsule
 of a request that crosses, whose reply crosses back the same way.
 
-**C++ note: fold expressions and thunks.** `publish` is one line,
-`(post<Aos>(e), ...);`, a C++17 fold over the parameter pack with the
-comma operator, expanding to `post<A>(e), post<B>(e), ...` at compile
-time; there is no loop and no table. `Tenuto::step()` uses the same
+**C++ note: fold expressions and thunks.** `publish` is a C++17 fold
+over the parameter pack with the comma operator, expanding to one
+`post<A>(e)`, then one `post<B>(e)`, ... at compile time, each adding
+its answer to the count; the comma sequences them in list order, and
+there is no loop and no table. `Tenuto::step()` uses the same
 device with `||` (`(try_one<Aos>() || ...)`), which is what makes
 priority equal to list order: the fold stops at the first non-empty
 queue. `ReplyTo` stores a pointer to a thunk, a static function
-template `thunk_for<Ao>` whose only body is `post<Ao>(p)`;
+template `thunk_for<Ao>` whose only body is `return post<Ao>(p)`;
 instantiating it for a given active object bakes the destination into
 the code, so the capsule needs no data beyond the pointer. (A thunk
 is a function that exists only to forward a call to a destination
@@ -877,8 +926,14 @@ The loop (`run()`), one turn:
    handler reads the index of the dispatch it interrupted, which is why
    a service that handlers may call asks the platform's `in_handler()`
    first ([the platform](#11-platform-what-the-machine-provides-kernelplatformhpp)).
-3. If `step()` found nothing, `idle_if_empty()`: re-check every queue
-   with interrupts masked and, if still empty, call `P::idle()`, which
+3. If `step()` found nothing, `idle_if_empty(seen)`: with interrupts
+   masked, first compare the tick with the one this turn's
+   `TimeEvents::process()` judged maturity by (`seen`, its answer); if
+   a tick landed between the two, a deadline may have matured that the
+   walk did not see, and the loop turns again instead of sleeping, so
+   no deadline waits a whole tick for the next interrupt (one read of
+   `now()` and a compare per idle). Otherwise re-check every queue and,
+   if still empty, call `P::idle()`, which
    re-enables interrupts and sleeps in a way that leaves no window for
    a lost wake-up (a promise every platform's suite measures, with the
    one measured exception stated with the platform's promises in
@@ -1352,6 +1407,20 @@ precision, since a posted event waits for the current dispatch anyway.
   queue's business, since every post has `post()`'s rules and a queue
   that fills during the catch-up drops and counts. Re-arming a running
   timer restarts it.
+- **A cancelled timeout does not arrive.** An event that matured on
+  the same turn is already in the owner's queue when the owner calls
+  `disarm()` or arms the timer again, and nothing can take it back. So
+  every arming and every disarm moves the timer's generation, a byte,
+  and an event type with a member `TimerStamp stamp` gets the
+  generation of the arming that fired it written there:
+  `timer.current(ev)` answers whether the event belongs to the timer's
+  present arming, and the handler drops the one that does not. The
+  generation is taken under the walk's guard at the decision to fire,
+  so a re-arm landing between the decision and the post (under Rubato)
+  leaves the event marked stale. An event type without the member is
+  posted exactly as before. A byte wraps after 256 armings, which a
+  program that arms from the owner's dispatch cannot reach with an
+  event still queued.
 - **When a timer matures.** `arm()` stores the deadline as `P::now()`
   plus the delay, and `now()` is a whole number of ticks: the fraction
   of the current tick already elapsed at the arming instant is not
@@ -1456,12 +1525,20 @@ Overflow is the queue's counter
 for unrecoverable failures. `panic<P, Reporter>(code, ctx)` never
 returns. In order, it masks interrupts for good, writes the breadcrumb
 (`PanicRecord{magic, code, context}`) into the platform's
-reset-surviving storage, executes `P::break_here()`, and hands over to
-the application-chosen `Reporter`. `break_here()` stops the debugger
-if one is attached; with none it does what the core does with a
+reset-surviving storage, runs the application-chosen `Reporter`'s
+`persist()` if it has one, executes `P::break_here()`, and hands over
+to the `Reporter`'s `report()`. `break_here()` stops the debugger if
+one is attached; with none it does what the core does with a
 breakpoint instruction, which is nothing on the AVR, a HardFault on
 the Cortex-M strata and a breakpoint exception on the QingKe ones,
-where the fault handler is then the path that runs (the table below).
+where the fault handler is then the path that runs (the table below)
+and `report()` is never reached. That is why the work that must
+happen with no debugger attached - a record written into flash or
+EEPROM, a trace kept, the console's last lines drained, each bounded -
+is the reporter's `persist()`, and `report()` keeps what may follow
+the breakpoint (a reset, a blinker). A reporter that hands over to
+another runs the other's persisting half in its own
+(`panic_persist<Next>()`).
 The kernel knows no LED: `HaltReporter` (interrupts masked, a forever
 loop) is the stock default; blinkers, watchdog resetters and their
 compositions are target or application code. Because the breadcrumb
@@ -1479,7 +1556,7 @@ reporters the stratum adds.
 | stratum | realization | beyond the contract |
 |---|---|---|
 | avrxt | `AvrPlatform::break_here()` = BREAK, a NOP with no on-chip debugger attached, so the reporter always runs | `PersistentPanic<Store>` (`util/persistent_panic.hpp` over `EepromStore`): the record in the EEPROM, which a power loss does not erase; no `ResetReporter` in this stratum |
-| samc21 | `SamPlatform::break_here()` = BKPT, a HardFault with DHCSR.C_DEBUGEN clear (the reporter never runs; `bin/brio` clears the bit after every flash) | `ResetReporter` and `hard_fault_reset<P>()` (`samc21/reset.hpp`: the record written, then a reset so it is read at the next boot, the fault body refusing to overwrite a record `panic()` wrote); `TracingReporter` / `hard_fault_trace_reset<P, Store>()` (`samc21/postmortem.hpp`: the MTB's last packets beside the record); `JournalPanic` over `RwweeJournalZone` (the record in flash, through a power loss) |
+| samc21 | `SamPlatform::break_here()` = BKPT, a HardFault with DHCSR.C_DEBUGEN clear (the reporter's `report()` is never reached, its `persist()` runs before the breakpoint; `bin/brio` clears the bit after every flash) | `ResetReporter` and `hard_fault_reset<P>()` (`samc21/reset.hpp`: the record written, then a reset so it is read at the next boot, the fault body refusing to overwrite a record `panic()` wrote); `TracingReporter` / `hard_fault_trace_reset<P, Store>()` (`samc21/postmortem.hpp`: the MTB's last packets beside the record); `JournalPanic` over `RwweeJournalZone` (the record in flash, through a power loss) |
 | stm32g0 | `Stm32g0Platform::break_here()`, the same BKPT and the same escalation | `ResetReporter` and `hard_fault_reset<P>()` (`stm32g0/reset.hpp`); `JournalPanic` over `MainFlashJournalZone`; no trace unit on this core |
 | stm32f4 | `Stm32f4Platform::break_here()`, the same BKPT and the same escalation | `ResetReporter` and `hard_fault_reset<P>()` (`stm32f4/reset.hpp`: the record written, then a reset so it is read at the next boot, the fault body refusing to overwrite a record `panic()` wrote, and serving the three configurable fault vectors too where a program enables them); `Faults::read()` gathers CFSR/HFSR/MMFAR/BFAR into a twelve-byte record the application banks, the driver owning no storage; no trace unit on this core |
 | stm32h5 | `Stm32h5Platform::break_here()`, the same BKPT, escalating with no debugger to the startup code's `HardFault_Handler`, a weak spin of its own so the wreck is legible in a backtrace | `ResetReporter` and `hard_fault_reset<P>()` (`stm32h5/reset.hpp`: the record written, then SYSRESETREQ), with `Faults` to give the three configurable faults their own vectors and bank their status; both measured across a real reset; no journal, flash programming waiting for the NV stack's review |

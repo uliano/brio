@@ -43,6 +43,9 @@ namespace brio {
 struct HostPlatform {
     class CriticalSection {
     public:
+        /// A guard type for kernel/shared.hpp: it masks interrupts for its lifetime.
+        static constexpr bool masks_interrupts = true;
+
         CriticalSection() {
             ++depth;
             ++entries;
