@@ -647,7 +647,12 @@ struct Usb {
     // ---- the PHY's isolation, this chip's one new duty ---------------------------------
     /// MAIN_CTRL.PHY_ISO: set at reset and after a power down of the
     /// switched core domain, and the PHY answers nothing while it
-    /// stands. init() clears it; release() puts it back.
+    /// stands. init() clears it; release() puts it back. The isolation
+    /// keeps the pad's pull-up as it was, but a re-init leaves it off
+    /// from init()'s lift to start()'s connect, a gap a host may or may
+    /// not see (docs/rp2350/usb.md): a program coming back from a
+    /// power-down forces the reconnect, stop() and start() half a second
+    /// apart.
     static bool phy_isolated() { return (regs().MAIN_CTRL & USB_MAIN_CTRL_PHY_ISO_BITS) != 0u; }
     static void phy_isolate(bool on) {
         if (on) {

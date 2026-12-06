@@ -158,8 +158,9 @@ The inventory, each feature used or declined:
 - **The wake line** (table 157: 38, 39, 54..57, direct): `wake_line()`;
   ES0565 2.2.32 - `channel()` masks EXTI line 49 whenever it enables
   LPTIM2's channel-1 output.
-- **DMA requests** (update, two captures): declined until the GPDMA
-  chapter, which this stratum has not got.
+- **DMA requests** (update, two captures): not used; born with the
+  first task that streams its captures or its updates through the GPDMA
+  ("Not covered yet").
 
 ## The tickless timebase
 

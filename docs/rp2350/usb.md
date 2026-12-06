@@ -76,8 +76,9 @@ boundary, not a margin brio adds. The PHY comes out of reset isolated
 order the chapter asks; after a power-down of the switched core domain
 the isolation is back, and the way back is `init()` again with the
 reconnect forced through the pull-up (the second block below), since
-lifting the isolation alone tells the host nothing. The port only takes
-bytes once the host has configured it: before that its `write_byte`
+whether the host notices the re-init is not the program's to choose.
+The port only takes bytes once the host has configured it: before that its
+`write_byte`
 refuses every byte, so a `print` issued earlier waits, in the caller's
 context, until a host has configured the port - with no host attached,
 for ever. Configured is not opened: with nobody reading the port the
@@ -160,15 +161,24 @@ controller", and which leaves the chapter's register order otherwise
 exactly as it stands.
 
 **And it is not a disconnect.** Isolating the PHY cuts it from the
-switched core domain; it does not take the pull-up off the wire, and the
-host is told nothing. Measured: with PHY_ISO set for half a second and
-the whole bring-up run afterwards, **no bus reset arrives in six
-seconds** - the host goes on addressing the address it assigned, while
-the device's own stack has been reset to DEFAULT and answers at none.
-A program coming back from a power-down must therefore force the
+switched core domain; it does not take the pull-up off the wire, and
+while it stands the host is told nothing. The re-init afterwards is
+another matter. The block's reset clears the pull-up bit, `init()` lifts
+the isolation with the bit still clear, and `Device::start()` sets it
+again: between the two stores the pad's pull-up is off. A hub calls a
+disconnect after 2.0 to 2.5 us of SE0 on the line (USB 2.0 7.1.7.3),
+and the line first has to fall under the pull-downs of the port the
+device is plugged into. Measured, that gap is 38 to 300 cycles at
+150 MHz, 0.25 to 2.0 us, varying from run to run; usually the host
+misses it - **no bus reset arrives in six seconds**, the host goes on
+addressing the address it assigned, while the device's own stack has
+been reset to DEFAULT and answers only at address 0 - and sometimes it
+catches it and enumerates the device afresh. A program coming back
+from a power-down cannot choose between the two, so it must force the
 reconnect: drop the pull-up long enough for the host to run its
-disconnect debounce, then raise it. `Device::stop()`, half a second,
-`Device::start()` is that, and it is the only way back.
+disconnect debounce, then raise it.
+`Device::stop()`, half a second, `Device::start()` is that, and it is
+the only way back that does not depend on the host.
 
 **Three reset values moved**, and all three are answered by writing the
 register whole rather than setting bits into it:
@@ -397,13 +407,18 @@ not a product; a product states its own.
 
 After a power-down of the switched core domain the PHY comes back
 isolated, so the way back is the whole of `init()` again - not a poke at
-one bit:
+one bit - and then the reconnect forced, since the host may or may not
+have noticed the re-init (an excerpt; the half second is the program's
+own wait, a time event in an active object):
 
 ```cpp
 brio::Usb::phy_isolate(true);     // what a power-down leaves behind
 Device::stop();
 brio::Usb::init(clock);           // the isolation lifted last, once everything is configured again
-Device::start();
+Device::start();                  // back on the bus, which the host may or may not have noticed,
+Device::stop();                   // so the reconnect is forced: the pull-up down...
+// ... half a second later, long enough for the host's disconnect debounce:
+Device::start();                  // ...and up again: bus resets and a fresh enumeration
 ```
 
 The diagnostics are a report and not a path. A console command that says
@@ -470,14 +485,23 @@ verdict reads the same on the two halves.
 - **A RECONNECT THROUGH THE PULL-UP** takes **528 to 553 ms** from the
   raise to CONFIGURED, with the host's bus reset counted (2 -> 5: three
   more) and a fresh address.
-- **A RECONNECT THROUGH THE PHY'S ISOLATION DOES NOT HAPPEN.** With
+- **A RECONNECT THROUGH THE PHY'S ISOLATION IS NOT DEPENDABLE.** With
   PHY_ISO set for half a second and the whole bring-up run afterwards,
-  the pull-up bit still reading 1 while the isolation stood: **no bus
-  reset in six seconds**, resets 5 -> 5, the device left in DEFAULT while
-  the host goes on addressing what it assigned. The way back is the
-  device's own pull-up, dropped for half a second: **652 to 681 ms** to
-  CONFIGURED, three more bus resets, a new address. The isolation raises
-  **no SIE error** either way.
+  the pull-up bit still reading 1 while the isolation stood, the pad's
+  pull-up is off for **38 to 300 cycles (0.25 to 2.0 us)** between
+  `init()`'s lift and `start()`'s connect, against a hub's 2.0 to 2.5 us
+  disconnect detection. In 36 runs over both halves with the gap
+  measured, the host missed it every time - **no bus reset in six
+  seconds**, the device left in DEFAULT while the host goes on addressing
+  what it assigned. In six more, the gap not measured, it caught it once,
+  the first run after a flash: a disconnect reported a quarter of a
+  second after the re-init (the hub reports its ports every 256 ms; none
+  at the isolation's start), two bus resets and CONFIGURED in 551 ms. The
+  suite judges that each outcome is whole and prints which one it met.
+  The way back that does not depend on the host is the device's own
+  pull-up, dropped for half a second: **395 to 400 ms** to CONFIGURED,
+  three more bus resets, 36 runs.
+  The isolation raises **no SIE error** either way.
 - **THE PORT AS A BYTE TRANSPORT, AGAINST A LINUX HOST**, on the WeAct
   RP2350A (QFN-60, stepping A4) at the same clocks, through a hub, the
   all-key ten runs green on each half beside it. Echo, in chunks of 1 to

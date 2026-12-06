@@ -475,30 +475,48 @@ void td_isolation() {
     // The way back is the whole of init(), which is what the datasheet
     // asks for after a power-down event: the isolation lifted last, once
     // the controller is configured again.
+    // The gap the host may see: init() lifts the isolation with the
+    // pull-up bit clear (the block's reset cleared it), so the pad's
+    // pull-up is off from that store to start()'s connect. The two reads
+    // bracket all of it but the few instructions from that store to the
+    // first read (init()'s return and the call's, some ten cycles), and
+    // an interrupt landing inside counts, as it does on the wire.
     Device::stop();
     const bool up = Usb::init(clock);
+    const uint32_t gap_from = CycleRulerSys::now();
     Device::start();
-    // AND THE HOST IS NOT TOLD. Six seconds, not two, and the answer is
-    // the same: no bus reset arrives. The isolation cuts the PHY from
-    // the switched core domain, it does not take the pull-up off the
-    // wire, so from the host's side nothing happened and there is
-    // nothing to enumerate - while the device's own stack has been
-    // reset to DEFAULT and no longer answers at the address the host is
-    // still using. That silent half-open state is the finding, and the
-    // reason a program coming back from a power-down must force the
-    // reconnect itself.
+    const uint32_t gap = CycleRulerSys::now() - gap_from;
+    // Six seconds, not two. The isolation cuts the PHY from the switched
+    // core domain and does not take the pull-up off the wire, so during
+    // the half second the host is told nothing. What the host sees of
+    // the re-init depends on that gap: a hub calls a disconnect after
+    // 2.0 to 2.5 us of SE0 on the line (USB 2.0 7.1.7.3, TDDIS), and the
+    // line first has to fall under the port's pull-downs. A gap the hub
+    // misses leaves the half-open state - no bus reset, the device's
+    // stack reset to DEFAULT and answering only at address 0 while the
+    // host goes on using the one it assigned; a gap it catches brings a bus
+    // reset and a fresh enumeration. The program cannot choose between
+    // the two, which is why one coming back from a power-down must force
+    // the reconnect itself; the letter judges that each outcome is whole
+    // and prints which one this run met.
     const auto took = wait_configured(6'000'000u);
-    print(serial, "  re-init=", up, ", PHY isolated=", Usb::phy_isolated(), ", resets ", resets, " -> ",
+    const bool told = Device::resets() != resets;
+    print(serial, "  re-init=", up, ", PHY isolated=", Usb::phy_isolated(), ", pull-up off for ", gap,
+          " cycles (", (gap * 1000u) / (SysClock::hz / 1'000'000u), " ns), resets ", resets, " -> ",
           Device::resets(), ", address=", Device::address(), ", configured in ", shown(took), " us, state=",
           state_name(Device::state()), crlf);
+    print(serial, "  the host ", told ? "SAW the re-init's gap: a bus reset and a fresh enumeration"
+                                      : "missed the re-init's gap: no bus reset in six seconds, the device in DEFAULT",
+          crlf);
     bench.verdict("MAIN_CTRL.PHY_ISO reads back set while it stands, and the bring-up sequence lifts it again",
                   isolated && up && !Usb::phy_isolated());
-    bench.verdict("BUT THE ISOLATION IS INVISIBLE TO THE HOST: no bus reset arrives in six seconds and the device "
-                  "is left in DEFAULT while the host goes on addressing the address it assigned, because isolating "
-                  "the PHY does not take the pull-up off the wire",
-                  Device::resets() == resets && !took.has_value() && !Port::configured());
-    // The way back, and the only one: the device's own pull-up, down
-    // long enough for the host to run its disconnect debounce.
+    bench.verdict("the re-init ends in one of its two whole outcomes: the host missed the gap (no bus reset, the "
+                  "device left in DEFAULT, not configured) or caught it (a bus reset and CONFIGURED again)",
+                  told ? (took.has_value() && Port::configured())
+                       : (!took.has_value() && !Port::configured() && Device::state() == UsbDeviceState::defaulted));
+    // The way back that does not depend on the host: the device's own
+    // pull-up, down long enough for the host to run its disconnect
+    // debounce.
     Device::stop();
     brio::spin_us<Ruler>(500'000);
     Device::start();
@@ -506,8 +524,8 @@ void td_isolation() {
     print(serial, "  the device forcing the reconnect afterwards: resets ", resets, " -> ", Device::resets(),
           ", address=", Device::address(), ", configured in ", shown(back), " us, state=", state_name(Device::state()),
           crlf);
-    bench.verdict("and the way back is the device's own pull-up, dropped long enough for the host to see it: a bus "
-                  "reset, a new address and CONFIGURED again",
+    bench.verdict("and the way back is the device's own pull-up, dropped long enough for the host to see it: bus "
+                  "resets and CONFIGURED again",
                   Device::resets() > resets && back.has_value() && Port::configured() && Port::out_armed());
     const uint32_t errors = Usb::take_errors();
     const uint32_t again = Usb::take_errors();

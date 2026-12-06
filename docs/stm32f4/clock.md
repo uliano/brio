@@ -379,6 +379,20 @@ HSI dominating both directions. No APB was ever left above its ceiling, and the
 console spoke at every rate - the verdict lines themselves are that
 evidence.
 
+**On the black pill's STM32F411CE the HSI runs 4 % slow.** The same
+letter, over that part's pack of four rates (100, 84 and 48 MHz from the
+25 MHz crystal, then the HSI), finds the crystal-rooted rates within
+250 ppm of the LSE and the HSI's 100 ticks **39 420 to 42 480 ppm long**
+over fifteen runs - the oscillator 3.8 to 4.1 % below 16 MHz - with
+HSITRIM at its reset value 16 and HSICAL reading 0x6F: outside the data
+sheet's +-1 % at 25 C, at the edge of its +-4 % from -10 to 85 C, inside
+the -8 to +4.5 % over -40 to 105 C (DS10314 table 39, which adds -8 to
++5.5 % from -40 to 125 C for the parts graded to 125 C; the other three
+parts' data sheets give the same first three rows). The -40 to 105 C row
+is the band the letter judges an HSI-rooted rate by, since a test cannot
+know the die's temperature; a program that needs the HSI within a percent on this part
+trims it (RCC_CR.HSITRIM, a gap below).
+
 **THE ART ACCELERATOR'S SWITCHES, EACH TIMED** (`test_stm32f4_flash`
 letter `m`, 180 MHz, 5 WS, interrupts masked): a flash-resident loop of
 2048 rotate-and-xor rounds over a 32-word table in the flash costs 21656

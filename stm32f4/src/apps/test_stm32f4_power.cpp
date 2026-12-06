@@ -887,10 +887,29 @@ void tf_ladder() {
                              SysClock::pclk2_hz() > ladder.apb2_max_hz)) {
             every_bus_in_range = false;
         }
-        // A loose band: it catches a rate that is WRONG (a missed PLL, a
-        // stale prescaler) and says nothing about this crystal's own
-        // accuracy. The HSI is an RC oscillator and gets the wider one.
-        if (ppm > (hsi_rooted ? 40'000u : 5'000u)) {
+        // The bands catch a rate that is WRONG (a missed PLL, a stale
+        // prescaler: an error of a factor) and say nothing about an
+        // oscillator's own accuracy. What a right rate may spend: one step
+        // of the wall at each end (ck_apre is RTCCLK itself under
+        // PREDIV_A 0: 30.5 us on the LSE, at most 59 us on the F429's LSI
+        // at its 17 kHz floor, DocID024030 table 42 - so 610 to 1180 ppm
+        // of the 100 ms), the LSI's weighing against the core where it is
+        // the wall (500 ppm, weigh_wall()) and the crystals' own
+        // tolerance, tens of ppm: under 1800, inside the 5000 of an
+        // HSE-rooted rate. An HSI-rooted one adds the RC's
+        // factory-calibrated accuracy over -40 to 105 C, -8 to +4.5 % on
+        // all four parts (DS10314 table 39, DS10693 table 41, DocID024030
+        // table 41, DS11189 table 39): an HSI 8 % slow stretches 100 ms by
+        // 1/0.92 - 1 = 86957 ppm, one 4.5 % fast shortens it by
+        // 1 - 1/1.045 = 43063 ppm, each with the wall's 1800 on top. The
+        // test cannot know the die's temperature, so that row is the
+        // bound (DS10314 adds -8 to +5.5 % to 125 C for the F411s graded
+        // so); the 25 C row (+-1 %) is a finding to print, not a verdict.
+        constexpr uint32_t hse_band_ppm = 5'000u;
+        constexpr uint32_t hsi_slow_ppm = 86'957u + 1'800u;
+        constexpr uint32_t hsi_fast_ppm = 43'063u + 1'800u;
+        const uint32_t band = !hsi_rooted ? hse_band_ppm : (err > 0 ? hsi_slow_ppm : hsi_fast_ppm);
+        if (ppm > band) {
             worst_ppm_ok = false;
         }
     }
