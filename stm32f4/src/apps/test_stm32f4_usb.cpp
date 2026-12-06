@@ -36,7 +36,8 @@
 //      read back (ES0287 2.12.6)
 //   d  the control endpoint's tally: the descriptors' own sizes, the
 //      setups the enumeration took, the stalls the rules ask for
-//   e  the start-of-frame counter: a frame a millisecond, measured
+//   e  the start-of-frame counter: a frame a millisecond, within the
+//      host's and the crystal's tolerance and a frame of quantization
 //   f  a reconnect through the soft disconnect: the pull-up dropped and
 //      raised, the host's reset counted, the port configured again
 //   g  suspend and resume: with the pull-up down there is no activity on
@@ -68,8 +69,10 @@
 //      it and checks every byte followed the last - what the host saw as
 //      NAKs cost no byte
 //   t  (host-assisted) THE ZERO-LENGTH PACKET: exactly 1024 bytes - a
-//      whole number of full packets - poured out, which the host's read
-//      only returns from because a zero-length packet closes the run
+//      whole number of full packets - poured out; the device judges its
+//      side (the run handed over, the transmitter idle after the
+//      zero-length packet), the host's script the run arriving whole and in
+//      order inside its time-out
 //
 // build: boards = f411ce,f469ni
 // build: monitor_speed = 115200
@@ -416,9 +419,20 @@ void te_frames() {
     const uint32_t span = (Ruler::now() - t0) / cycles_per_us;
     // Eleven bits at full speed: the count passes from 2047 to 0.
     const uint16_t frames = static_cast<uint16_t>((Usb::frame() - f0) & 0x7FFu);
-    print(serial, "  ", frames, " frames in ", span, " us (", f0, " -> ", Usb::frame(), ")", crlf);
-    bench.verdict("the host's start-of-frame counter advances a frame a millisecond",
-                  frames >= 95u && frames <= 105u);
+    // THE BOUND, DERIVED. The host starts a frame every 1 ms within 500 ppm
+    // (USB 2.0 7.1.12); the ruler counts this chip's crystal, which the
+    // device's own 12 Mb/s holds within 2500 ppm (7.1.11). So over the
+    // measured span the frames are span / 1000 within 0.3 %, and the two
+    // reads of the counter, each anywhere inside its frame, add one frame
+    // either way: 98 to 102 over 100 000 us.
+    const uint32_t lo = static_cast<uint32_t>((static_cast<uint64_t>(span) * 997u) / 1'000'000u) - 1u;
+    const uint32_t hi =
+        static_cast<uint32_t>((static_cast<uint64_t>(span) * 1003u + 999'999u) / 1'000'000u) + 1u;
+    print(serial, "  ", frames, " frames in ", span, " us (", f0, " -> ", Usb::frame(), "), ", lo,
+          " to ", hi, " allowed", crlf);
+    bench.verdict("the host's start-of-frame counter advances a frame a millisecond, within the "
+                  "two clocks' tolerance and a frame of quantization",
+                  frames >= lo && frames <= hi);
 }
 
 // =============================================================================
@@ -906,9 +920,11 @@ void tt_zlp() {
     const uint32_t took = sw.elapsed() / cycles_per_us;
     print(serial, "  sent ", Port::tx_bytes() - tx0, " bytes in ", took,
           " us, transmitter idle=", Port::tx_idle(), crlf);
-    bench.verdict("the whole run went out and the transmitter went idle - the zero-length packet "
-                  "after the last full one is what lets the host's read return (the host end "
-                  "judges that it did)",
+    // What the device can see is its own side: the bytes handed over and
+    // the transmitter idle. Whether the host's read returned with the run
+    // whole is the host end's verdict ("zlp verdict:" in its log), which the
+    // turn counts beside this one.
+    bench.verdict("the whole run went out and the transmitter went idle",
                   open && Port::tx_bytes() - tx0 == run && Port::tx_idle());
 }
 

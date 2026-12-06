@@ -640,7 +640,9 @@ struct Usb {
         }
         return seen;
     }
-    static uint32_t buffers_used() { return next_buffer_; }
+    /// The controller memory claimed so far; the vector moves it (a
+    /// configuration, a bus reset), so the read is a load.
+    static uint32_t buffers_used() { return *const_cast<const volatile uint32_t*>(&next_buffer_); }
 
     // ---- the PHY's isolation, this chip's one new duty ---------------------------------
     /// MAIN_CTRL.PHY_ISO: set at reset and after a power down of the

@@ -256,7 +256,7 @@ struct Echo : Fsm<Echo, Ping, Halt, CopyOn1, CopyDone, Fold, ClockRace, WalkOn1>
 struct Beat : Fsm<Beat, Beating, Tick> {
     static inline EventQueue<Event, 8, P1> queue;
     static inline TimeEvent<P1, Beat, Tick> metronome{Tick{}};
-    static inline uint32_t sent = 0;
+    static inline volatile uint32_t sent = 0;   // core 1 counts, core 0 subtracts
     static void init() { start(&only); }
     static Status only(const Event& e) {
         return match(e,
@@ -269,7 +269,7 @@ struct Beat : Fsm<Beat, Beating, Tick> {
                 }
                 return handled();
             },
-            [](Tick) { send<Origin>(Tick{}); ++sent; return handled(); },
+            [](Tick) { send<Origin>(Tick{}); sent = sent + 1u; return handled(); },
             [](auto) { return unhandled(); });
     }
 };

@@ -234,24 +234,24 @@ letter j ("Bench findings").
 ## The cost
 
 What one 64-byte packet costs the core at 96 MHz, measured by letter v of
-the suite on the STM32F411CE over 23 runs (the vector's body from its first
+the suite on the STM32F411CE over 10 runs (the vector's body from its first
 instruction to its last, the exception's entry and return left out; the
 masked section timed on the class's own guard by `util/usb/cdc_meter.hpp`):
 
 | per 64-byte packet | cycles |
 |---|---|
-| a bulk IN completion that sends the next packet, mean | 779 to 807 |
-| the bulk OUT interrupts, mean of each | 696 to 724 |
-| the same, for each packet received | 874 to 906 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 388 to 426 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 338 |
-| the whole `write_bulk()` call from idle, its own copy into the ring included, the least of a run | 673 to 730 |
+| a bulk IN completion that sends the next packet, mean | 783 to 815 |
+| the bulk OUT interrupts, mean of each | 680 to 703 |
+| the same, for each packet received | 851 to 880 |
+| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 389 to 422 |
+| the longer of the two masked sections when the packet wraps around the ring's end | 325 to 326 |
+| the whole `write_bulk()` call from idle, its own copy into the ring included, the least of a run | 664 to 723 |
 
-One interrupt an IN packet (45 007 to 46 576 packets a run, as many
-interrupts or one more); 1.25 to 1.27 an OUT one, since at the end of each
+One interrupt an IN packet (46 270 to 46 520 packets a run, as many
+interrupts or one more); 1.25 an OUT one, since at the end of each
 OUT transfer (one to eight packets) come its completion entry and the
-endpoint's own interrupt. The measured figures are 2.0 to 2.2 times the
-instructions counted, the flash's and the bus's waits in them. The counts,
+endpoint's own interrupt. The measured figures are 1.9 to 2.2 times the
+instructions counted (the OUT side's taken per packet received), the flash's and the bus's waits in them. The counts,
 made before the measurement and kept because the next change is compared
 with them ([../design/usb.md](../design/usb.md), "What a packet costs, and
 how it is known"):
@@ -280,7 +280,14 @@ reads of the core's registers and the stack's dispatch.
 
 The FIFO copies, `push()` and `pop()`, are four instructions a 32-bit
 word: a load, a store, a compare and one taken branch, the last one to
-three bytes handled after the whole words. `submit_in()` is 123
+three bytes handled after the whole words. The driver's own packet
+buffers sit on word boundaries, so `pop()`'s words into the receive
+buffer, and `push()`'s out of the transmit buffer when a packet waited
+for FIFO room, are aligned word accesses; a byte array is otherwise
+placed wherever the linker puts it, a byte off its word as easily as
+on it. `push()` straight from
+the class's ring reads at the ring's position, whatever its alignment.
+`submit_in()` is 123
 instructions where the STM32H5's driver, counted the same way, hands the
 same packet over in 115.
 

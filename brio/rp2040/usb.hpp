@@ -456,7 +456,9 @@ struct Usb {
         }
         return seen;
     }
-    static uint32_t buffers_used() { return next_buffer_; }
+    /// The controller memory claimed so far; the vector moves it (a
+    /// configuration, a bus reset), so the read is a load.
+    static uint32_t buffers_used() { return *const_cast<const volatile uint32_t*>(&next_buffer_); }
 
 private:
     /// The buffer control word's bits the halt works with: one half's are the

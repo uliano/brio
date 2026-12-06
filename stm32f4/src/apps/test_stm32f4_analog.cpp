@@ -1975,7 +1975,9 @@ struct Collector {
 
 using AnalogKernel = Tenuto<P, Collector, Sampler>;
 
-bool kernel_mode = false;
+// Set by the letter around its kernel's run, read by ADC_IRQHandler:
+// volatile, so the store that opens the run is never a dead store.
+volatile bool kernel_mode = false;
 
 void tp_sampler() {
     if (!adc_up(base_config())) {

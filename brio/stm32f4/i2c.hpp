@@ -1973,8 +1973,8 @@ private:
         volatile uint8_t status;   ///< written by the vectors, read by the thread
         volatile Phase phase;
         bool dma;             ///< the Request named I2cEngine::dma
-        bool tx_dma;          ///< the write phase's stream started (the ADDR entry)
-        bool rx_dma;          ///< the read phase's stream started (launch_rx())
+        volatile bool tx_dma;   ///< the write phase's stream started (the ADDR entry); recover() reads it
+        volatile bool rx_dma;   ///< the read phase's stream started (launch_rx()); recover() reads it
     };
     static inline Tenure t_{nullptr, nullptr, 0, 0, 0, 0, 0, i2c_ok, Phase::idle, false, false, false};
     // The configuration.

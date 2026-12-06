@@ -1826,7 +1826,7 @@ private:
     /// literal-pool load from the flash at every use).
     struct State {
         Tenure t{};
-        uint8_t status = spi_ok;
+        volatile uint8_t status = spi_ok;   ///< written by the stream vectors and start(), read by status()
         volatile bool dma_active = false;
         volatile bool reset_owed = false;   ///< a transfer error's reset, for the next start()
         uint8_t ceiling_code = 0;   ///< the ceiling as a BR code; 0 (div2) is none

@@ -652,9 +652,10 @@ struct Stm32f4TimedSleepSite {
         const uint32_t span = static_cast<uint32_t>(
             (static_cast<uint64_t>(wall_ms) * P::ticks_per_second) / 1000u);
         const uint32_t awake = P::Timebase::ticks() - tick_at_arm_;   // wrap-safe
-        last_advance_ = span > awake ? span - awake : 0u;
-        if (last_advance_ != 0u) {
-            P::Timebase::advance(last_advance_);
+        const uint32_t advance = span > awake ? span - awake : 0u;
+        last_advance_ = advance;
+        if (advance != 0u) {
+            P::Timebase::advance(advance);
         }
     }
 
@@ -674,12 +675,15 @@ struct Stm32f4TimedSleepSite {
 
 private:
     static inline bool ready_ = false;
-    static inline bool alarm_armed_ = false;
+    // alarm_armed_ is cleared by the RTC's vector and tested by the
+    // program; last_advance_ is written by resync() in either and read
+    // back: both volatile, so a readback is a load.
+    static inline volatile bool alarm_armed_ = false;
     static inline bool resync_armed_ = false;
     static inline bool last_fast_ = true;
     static inline uint32_t rtc_at_arm_ = 0;
     static inline uint32_t tick_at_arm_ = 0;
-    static inline uint32_t last_advance_ = 0;
+    static inline volatile uint32_t last_advance_ = 0;
     static inline uint32_t last_reload_ = 0;
 };
 

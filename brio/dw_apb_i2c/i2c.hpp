@@ -213,6 +213,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <atomic>
 #include <concepts>
 #include <optional>
 #include <type_traits>
@@ -1250,7 +1251,10 @@ private:
         // engine's completion, a recover): a block whose last tenure
         // ended on STOP_DET is idle, both FIFOs empty and nothing
         // standing that this tenure would read as its own.
-        if (!addressed_ || r.addr != target_ || r.speed != applied_) {
+        // A load, not a value kept from the last start(): the handlers
+        // write addressed_ between two tenures.
+        if (!*const_cast<const volatile bool*>(&addressed_) || r.addr != target_ ||
+            r.speed != applied_) {
             // A finished tenure leaves the block able to disable at once
             // (its last entry carried STOP). The disable flushes both
             // FIFOs and holds them so until the enable.
@@ -1289,6 +1293,10 @@ private:
             mask |= I2cInterrupt::tx_empty;
             tx_armed_ = true;
         }
+        // The tenure's bookkeeping - issued_, the arms - emitted before the
+        // store that unmasks: TX_EMPTY usually stands already, and its
+        // handler reads them a few instructions after that store.
+        std::atomic_signal_fence(std::memory_order_seq_cst);
         S::interrupts_only(mask);
         // THE DMA LINE CAN RUN INSIDE THE FILL. A transmit block short enough to end before
         // the store above (a read or a write of seventeen is fifteen beats) finds the FIFO
@@ -1299,7 +1307,7 @@ private:
         // lose it from then on, its own set being one atomic write. Seen and staged on the
         // RP2350 (test_rp2350_i2c's letter s), TX_CMD_BLOCK holding the first entry.
         if constexpr (has_engines) {
-            if ((mask & I2cInterrupt::tx_empty) == 0u && tx_armed_) {
+            if ((mask & I2cInterrupt::tx_empty) == 0u && *const_cast<const volatile bool*>(&tx_armed_)) {
                 S::interrupts(I2cInterrupt::tx_empty, true);
             }
         }

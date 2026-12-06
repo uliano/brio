@@ -1860,7 +1860,7 @@ volatile I2cMode i2c_mode = I2cMode::none;
 volatile bool i2c_done = false;
 volatile uint8_t i2c_status = 0;
 IsrMeter<Ruler, Idle> i2c_meter;    // I2C0's vector: the host
-uint32_t i2c_isr_sum = 0;            // the meter's sum after the last entry, for the longest one
+volatile uint32_t i2c_isr_sum = 0;            // the meter's sum after the last entry, for the longest one
 volatile uint32_t i2c_isr_max = 0;   // the longest host entry since the op began (stamps included)
 
 uint8_t i2c_out[256];

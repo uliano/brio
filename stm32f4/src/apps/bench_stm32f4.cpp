@@ -1842,13 +1842,14 @@ uint32_t i2c_bad = 0;
 volatile uint8_t i2c_owner = 0;
 /// The longest single entry of each vector over the letter, in cycles of
 /// the body between two ruler reads of its own (R5's figure).
-uint32_t i2c_ev_max = 0;
-uint32_t i2c_er_max = 0;
-uint32_t i2c_dma_max = 0;
+/// Raised by the vectors, zeroed and printed by the program: volatile.
+volatile uint32_t i2c_ev_max = 0;
+volatile uint32_t i2c_er_max = 0;
+volatile uint32_t i2c_dma_max = 0;
 /// Watched in a pass of its own: its two extra ruler reads are inside
 /// the meters' stamps, and every other line reads the bodies without them.
 volatile bool i2c_watching = false;
-[[gnu::always_inline]] inline void i2c_longest(uint32_t& max, uint32_t t0) {
+[[gnu::always_inline]] inline void i2c_longest(volatile uint32_t& max, uint32_t t0) {
     const uint32_t d = Ruler::now() - t0;
     if (d > max) {
         max = d;

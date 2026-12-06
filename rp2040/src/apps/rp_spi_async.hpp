@@ -593,6 +593,7 @@ WireEnd wire_once(const uint8_t* cmd, uint8_t cmd_len, const uint8_t* tx, uint8_
         e.status = DmaHost::status();
     } else {
         const bool done = brio::wait_until<Ruler>([] { return transfer_done; }, 200'000u);
+        std::atomic_signal_fence(std::memory_order_seq_cst);   // the vector's struct read after the wait
         e = wire_probe;
         e.status = done ? transfer_status : 0xFEu;
     }

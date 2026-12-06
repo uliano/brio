@@ -544,6 +544,9 @@ struct UsbOtg {
     /// driver's own buffer, in SRAM, which memcpy reads at any alignment.
     static void copy_out_data(uint8_t* to, const uint8_t* from, size_t n) { memcpy(to, from, n); }
 
+    /// The last SETUP's eight bytes, as the vector popped them: the stack
+    /// reads it in the vector. Read from the program it is two words a
+    /// SETUP arriving between them can take from two requests.
     static UsbSetup setup() {
         return UsbSetup{.request_type = static_cast<uint8_t>(setup_words_[0]),
                         .request = static_cast<uint8_t>(setup_words_[0] >> 8),
@@ -1175,10 +1178,14 @@ private:
         }
     }
 
-    static inline uint16_t next_fifo_ = static_cast<uint16_t>(rx_words + ep0_tx_words);
+    // Moved by the vector (a configuration, a bus reset), read back by
+    // fifo_words_used(): volatile, each read a load.
+    static inline volatile uint16_t next_fifo_ = static_cast<uint16_t>(rx_words + ep0_tx_words);
     static inline uint32_t setup_words_[2]{};
-    static inline uint8_t out_buf_[endpoint_count][max_packet]{};
-    static inline uint8_t in_buf_[endpoint_count][max_packet]{};
+    // ON WORD BOUNDARIES: the FIFO is moved a word at a time, and a buffer
+    // a byte off its word makes every word an unaligned access.
+    alignas(4) static inline uint8_t out_buf_[endpoint_count][max_packet]{};
+    alignas(4) static inline uint8_t in_buf_[endpoint_count][max_packet]{};
     static inline uint16_t out_length_[endpoint_count]{};
     static inline uint16_t in_pending_[endpoint_count]{};
     static inline uint16_t in_mps_[endpoint_count]{};

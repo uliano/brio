@@ -1317,7 +1317,10 @@ private:
         uint32_t control;          ///< SxCR's binding word, EN and the beat clear
         volatile void* data;       ///< SxPAR
         volatile uint32_t faults;  ///< abandon() runs in handlers too; read by the thread
-        uint16_t in_flight;
+        // complete() returns it from the stream's vector, in_flight() reads
+        // it back; volatile also pins launch()'s store of it before the
+        // store that sets EN, a one-element block completing at once.
+        volatile uint16_t in_flight;
         uint8_t irq_flags;         ///< what service() reports
         volatile bool busy;
     };

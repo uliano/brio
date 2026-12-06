@@ -1586,6 +1586,7 @@ void tl_roles() {
     client_window(400);
     // The verdict judges the bytes and the one STOP waited for here.
     (void)brio::wait_until<Ruler>([] { return client_stops != 0u; }, 300'000u);
+    std::atomic_signal_fence(std::memory_order_seq_cst);   // the client vector's bytes read after the wait
     const uint8_t mism = pattern_mismatches(client_heard, 6, c.seed, 0);
     const uint16_t heard = client_count;
     const uint16_t stops = client_stops;

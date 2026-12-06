@@ -188,7 +188,7 @@ volatile uint32_t spi0_isr_entries = 0;
 volatile uint32_t dma_isr_entries = 0;
 volatile bool transfer_done = false;
 volatile uint8_t transfer_status = 0;
-bool bus_ao_live = false;
+volatile bool bus_ao_live = false;   // set around the work the DMA vector tests it in
 
 /// The ruler every wait and span here is read on (util/test_wait.hpp):
 /// the system timer's microsecond count (rp2040/timer.hpp): one bus read,
