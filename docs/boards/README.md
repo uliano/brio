@@ -23,6 +23,7 @@ architectural layer, and a target's stratum is its family's driver set
 | a self-built AVR128DB48 board | AVR128DB48 | `db48` | [avr128db48.md](avr128db48.md) |
 | a self-built 48-pin board, REV 1.2 of a DA/DB/EA design, fitted with an AVR128DA48 | AVR128DA48 | `da48` | [avr128da48.md](avr128da48.md) |
 | the same REV 1.2 board fitted with an AVR64EA48 | AVR64EA48 | `ea48` | [avr64ea48.md](avr64ea48.md) |
+| a self-built 64-pin board, REV 1.3 of a DA/DB design, fitted with an AVR128DB64 | AVR128DB64 | `db64` | [avr128db64.md](avr128db64.md) |
 | a self-built ATSAMC21J18A board | ATSAMC21J18A | `c21j` | [samc21j.md](samc21j.md) |
 | ST Nucleo-G0B1RE | STM32G0B1RE | `g0b1re` | [nucleo-g0b1re.md](nucleo-g0b1re.md) |
 | ST Nucleo-G071RB | STM32G071RB | `g071rb` | [nucleo-g071rb.md](nucleo-g071rb.md) |

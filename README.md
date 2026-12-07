@@ -175,7 +175,7 @@ chapters, which boards, which gaps) is in its guide.
 
 | Family | Verified boards | Status | Guide |
 |---|---|---|---|
-| AVR DA, DB and EA (`avrxt/`) | AVR128DB48, AVR128DA48, AVR64EA48 (self-built boards) | supported | [docs/avrxt/](docs/avrxt/README.md) |
+| AVR DA, DB and EA (`avrxt/`) | AVR128DB48, AVR128DB64, AVR128DA48, AVR64EA48 (self-built boards) | supported | [docs/avrxt/](docs/avrxt/README.md) |
 | SAM C21 (`samc21/`) | ATSAMC21J18A (self-built board) | supported | [docs/samc21/](docs/samc21/README.md) |
 | STM32G0 (`stm32g0/`) | Nucleo-G0B1RE, Nucleo-G071RB, Nucleo-G031K8 | supported; the learning route's family | [docs/stm32g0/](docs/stm32g0/README.md) |
 | STM32F4 (`stm32f4/`) | STM32F429I-DISC1, Nucleo-F446RE, STM32F411CE black pill, 32F469IDISCOVERY | supported | [docs/stm32f4/](docs/stm32f4/README.md) |

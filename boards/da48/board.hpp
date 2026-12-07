@@ -65,6 +65,10 @@ inline constexpr bool wave_crystal_pins = true;
 /// No PC-PE jumpers: PC4..PC7 and PE0..PE3 are separate pads.
 inline constexpr bool pc_pe_jumpers = false;
 
+/// The board's LED on PF2 and its button on PF3 (to ground, the pin
+/// pulled up): the pin-check tool proves each joint by the other.
+inline constexpr bool pf2_led_pf3_button = true;
+
 /// THE ANALOG NET: PD1, PD6 (the DAC's output) and PD7 (VREFA) wired
 /// together, one net for the DAC-to-ADC and DAC-to-AC loops; a program
 /// that drives one of the three drives the net, and a leg that needs one

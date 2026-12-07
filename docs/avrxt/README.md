@@ -1,7 +1,7 @@
 # Target: AVR DA, DB and EA (`avrxt/`)
 
 The operational page of brio's AVR target, for a programmer who has one
-of the three AVR boards on the desk and wants to build, flash and debug
+of the four AVR boards on the desk and wants to build, flash and debug
 a brio program on it, and then find the document of the peripheral the
 program needs. It says what the stratum is, which boards and parts it
 is proven on, how the build, the upload, the debugger and the console
@@ -51,10 +51,11 @@ compiled, not run.
 
 ## The boards
 
-Three self-built boards, one per part, each with a page of its own
+Four self-built boards, one per part, each with a page of its own
 under [../boards/](../boards/README.md) with its connectors and its
-probe. All three are programmed and debugged with an Atmel-ICE over
-UPDI, at firmware 1.46 or later for the EA: 1.41 acknowledges every
+probe. All four are programmed and debugged over UPDI, with an
+Atmel-ICE or a PICkit 4 in its AVR mode, the Atmel-ICE at firmware 1.46
+or later for the EA: 1.41 acknowledges every
 write over UPDI to an AVR64EA (fuses, flash, a chip erase) and loses it
 ([../probes/atmel-ice.md](../probes/atmel-ice.md)).
 
@@ -63,6 +64,7 @@ write over UPDI to an AVR64EA (fuses, flash, a chip erase) and loses it
 | [an AVR128DB48 board](../boards/avr128db48.md), the bench board | AVR128DB48, 48 pins | 128 KB flash, 16 KB SRAM | a 24 MHz crystal on PA0/PA1, no 32 kHz crystal | USART2 ALT1, PF4/PF5, a CH340 at 460800 | PF2 through a solder jumper, bridged on this board |
 | [an AVR128DA48 board](../boards/avr128da48.md) | AVR128DA48, the same memories, no crystal oscillator and no MVIO | 128 KB flash, 16 KB SRAM | a 24 MHz external clock into PA0, a 32.768 kHz crystal on PF0/PF1 | the same pads, an isolated CH340B | PF2, a button on PF3 |
 | [an AVR64EA48 board](../boards/avr64ea48.md) | AVR64EA48: OSCHF at the rate its OSCCFG fuse chooses, no PLL, no TCD, no OPAMP, NVM version 3, a differential ADC | 64 KB flash, 6 KB SRAM, 512 B EEPROM | a 20 MHz crystal on PA0/PA1, a 32.768 kHz crystal that does not start | the same pads, an isolated CH340B | PF2, a button on PF3 |
+| [an AVR128DB64 board](../boards/avr128db64.md) | AVR128DB64, 64 pins: PORTG and the upper halves of PORTB and PORTE besides | 128 KB flash, 16 KB SRAM | a 24 MHz crystal on PA0/PA1, a 32.768 kHz crystal on PF0/PF1 | the same pads, an isolated CH340B | none on PF2/PF3, which carry TWI1 to an I2C EEPROM |
 
 The bench board's crystal is the clock type every app of this project
 states: `Clock<ClockSource::crystal, 24'000'000>`, PA0 and PA1 therefore
@@ -114,10 +116,11 @@ maintained example.
   ever produced: the clock rate is `brio::Clock<...>::hz` ("Clock, delay
   and timebase" below).
 - **The presets.** `CMakePresets.json` has one configure and build
-  preset pair per bench package and build type: the AVR128DB's three
+  preset pair per bench package and build type: the AVR128DB's four
   packages, the AVR128DA48 and the AVR64EA48 (`avr128db48-release`,
   `avr128db48-debug`, `avr128db28-release`, `avr128db32-release`,
-  `avr128da48-release`, `avr64ea48-release` and their `-debug` twins;
+  `avr128db64-release`, `avr128da48-release`, `avr64ea48-release` and
+  their `-debug` twins;
   CMake Tools shows them as `AVR128DB48 (release, -Os)` and `AVR128DB48
   (debug, -Og -g3, PyAvrOCD)`). Each points `AVR_MCU` and the toolchain
   file at that package. The Atmel-ICE upload is a per-app `<app>-upload`
@@ -482,7 +485,7 @@ manage the relevant fuses), `-d` the MCU (`pyavrocd -d '?'` lists
 them), `-i updi`, `-t` the probe kind, and `-P` the UPDI programming
 clock in kHz. With more than one probe attached add `-u <serial>`. The
 entry is the AVR128DB48's: for another board duplicate it with its
-`-d` (`avr128db28`, `avr128db32`, `avr128da48`, `avr64ea48`), and note
+`-d` (`avr128db28`, `avr128db32`, `avr128db64`, `avr128da48`, `avr64ea48`), and note
 that `avrxt/svd/` holds the AVR128DB48's SVD alone, so on another part
 the Peripheral Viewer has no register map to read. The server is
 launched through `/usr/bin/env` with

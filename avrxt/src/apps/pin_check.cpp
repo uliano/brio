@@ -1,5 +1,6 @@
-// pin_check - the solder-joint check of a self-built AVR-Dx 48-pin board,
-// the AVR128DB48 boards and the REV 1.2 board with an AVR128DA48: every
+// pin_check - the solder-joint check of a self-built AVR-Dx board, the
+// AVR128DB48 boards, the REV 1.2 48-pin board with an AVR128DA48 or an
+// AVR64EA48 and the 64-pin board with an AVR128DB64: every
 // GPIO the package bonds out that the board gives no other job carries a
 // 100 Hz square wave, so each pin can be visited with a scope probe (a
 // joint that is open or bridged shows at once); the clocks are tested
@@ -28,6 +29,14 @@
 // so a probe on either end of a pair shows the PC pin's wave (the board
 // file's board::wave_crystal_pins and board::pc_pe_jumpers).
 //
+// THE 64-PIN BOARD (the REV 1.3 PCB with an AVR128DB64) never drives
+// either crystal's pins either, and its PF2/PF3 are TWI1's bus to the
+// on-board EEPROM, not the LED and the button (board::pf2_led_pf3_button):
+// they stay inputs with no pull, and the LED and button part of the check
+// is left out. On that board no PORTF pin waves at all - PF0/PF1 the
+// 32 kHz crystal, PF2/PF3 the EEPROM's bus, PF4/PF5 the console, PF6
+// RESET.
+//
 // It stays a tool with no kernel, no timer interrupt and no verdict
 // grammar: a board that says nothing and waves nowhere is a board for
 // the debugger, not for a message it could not deliver. The clock is
@@ -49,8 +58,9 @@
 // started within its wait, PF0/PF1 toggle with the rest. The banner says
 // which happened, so the pins only confirm it.
 //
-// What toggles: PA0..7, PB0..5, PC0..7, PD0..7, PE0..3 - the clock pins
-// as above. On a DB, PORTC is the MVIO domain: its eight pins toggle
+// What toggles: PA0..7, PB0..5, PC0..7, PD0..7, PE0..3 on 48 pins, and
+// on 64 pins PB6..7, PE4..7 and PG0..7 besides - the clock pins as
+// above. On a DB, PORTC is the MVIO domain: its eight pins toggle
 // only when VDDIO2 is powered, so a flat PORTC with a live rest of the
 // board is a VDDIO2 finding; on a DA, PORTC runs from VDD like the rest.
 //
@@ -71,7 +81,7 @@
 // (an LED with ~330 ohm to GND still tells a live pin from a dead one,
 // at half brightness).
 
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -118,8 +128,26 @@ constexpr uint8_t led_half_steps[] = {100, 50, 20, 10};
 /// The pins driven, port by port (bit n = pin n). Built once in main()
 /// from the two crystal verdicts, then never changed.
 struct Wave {
-    uint8_t a, b, c, d, e, f;
+    uint8_t a, b, c, d, e, f, g;
 };
+
+/// The 64-pin packages' PORTG: Port<'G'> exists only there, so the call
+/// sits in a template's discarded branch on the smaller packages.
+template <char L>
+void toggle_if_bonded(uint8_t mask) {
+    if constexpr (port_exists(L)) {
+        Port<L>::out_toggle(mask);
+    }
+}
+
+template <char L>
+void drive_if_bonded(uint8_t mask) {
+    if constexpr (port_exists(L)) {
+        Port<L>::dir_set(mask);
+    }
+}
+
+constexpr bool pins64 = package_pins == 64;
 
 Wave wave{};
 bool on_hf = false;
@@ -138,6 +166,7 @@ void toggle_all() {
     Port<'D'>::out_toggle(wave.d);
     Port<'E'>::out_toggle(wave.e);
     Port<'F'>::out_toggle(wave.f);
+    toggle_if_bonded<'G'>(wave.g);
 }
 
 void banner() {
@@ -156,7 +185,9 @@ void banner() {
     } else if constexpr (has_xoschf) {
         print(serial, "main clock: 24 MHz from ",
               on_hf ? "the crystal (PA0/PA1 held)"
-                    : "OSCHF - THE CRYSTAL DID NOT START (PA0/PA1 waving)",
+                    : (board::wave_crystal_pins
+                           ? "OSCHF - THE CRYSTAL DID NOT START (PA0/PA1 waving)"
+                           : "OSCHF - THE CRYSTAL DID NOT START (PA0/PA1 never driven)"),
               crlf);
     } else {
         print(serial, "main clock: 24 MHz from ",
@@ -179,14 +210,25 @@ void banner() {
     }
     print(serial, "wave 100 Hz, bit = pin: PA=", hex(wave.a), " PB=", hex(wave.b),
           " PC=", hex(wave.c), " PD=", hex(wave.d), " PE=", hex(wave.e),
-          " PF=", hex(wave.f), crlf);
-    print(serial, "not driven: PF2 (LED), PF3 (button), PF4/PF5 (this console), "
-                  "PF6 (RESET), UPDI", crlf);
+          " PF=", hex(wave.f));
+    if constexpr (pins64) {
+        print(serial, " PG=", hex(wave.g));
+    }
+    print(serial, crlf);
+    if constexpr (board::pf2_led_pf3_button) {
+        print(serial, "not driven: PF2 (LED), PF3 (button), PF4/PF5 (this console), "
+                      "PF6 (RESET), UPDI", crlf);
+    } else {
+        print(serial, "not driven: PF2/PF3 (TWI1, the EEPROM's bus), PF4/PF5 (this console), "
+                      "PF6 (RESET), UPDI", crlf);
+    }
     if constexpr (has_mvio) {
         print(serial, "PORTC is MVIO: flat PORTC with the rest alive = VDDIO2", crlf);
     }
-    print(serial, "LED PF2 at ", led_rates_hz[led_rate], " Hz; button PF3 pressed ", presses,
-          " time(s) - each press moves the LED to the next rate", crlf);
+    if constexpr (board::pf2_led_pf3_button) {
+        print(serial, "LED PF2 at ", led_rates_hz[led_rate], " Hz; button PF3 pressed ", presses,
+              " time(s) - each press moves the LED to the next rate", crlf);
+    }
     print(serial, "rx errors: frame ", Serial::frame_errors(), " parity ",
           Serial::parity_errors(), " hw-overrun ", Serial::hw_overruns(),
           " ring-overrun ", Serial::rx_overruns(), crlf);
@@ -276,13 +318,14 @@ int main() {
         // outputs fighting. A DB's crystal pins are passive and may wave.
         .a = static_cast<uint8_t>(0xFF & ~(on_hf || !has_xoschf || !board::wave_crystal_pins
                                                ? hf_pins : 0)),
-        .b = 0x3F,
+        .b = pins64 ? 0xFF : 0x3F,
         .c = 0xFF,
         .d = 0xFF,
-        .e = board::pc_pe_jumpers ? 0x00 : 0x0F,
+        .e = board::pc_pe_jumpers ? 0x00 : (pins64 ? 0xFF : 0x0F),
         .f = static_cast<uint8_t>(0x7F & ~reset_pin & ~console_pins & ~led_pin &
                                   ~button_pin & ~(on_xosc32k || !board::wave_crystal_pins
                                                   ? xosc32k_pins : 0)),
+        .g = pins64 ? 0xFF : 0x00,
     };
 
     Port<'A'>::dir_set(wave.a);
@@ -291,14 +334,19 @@ int main() {
     Port<'D'>::dir_set(wave.d);
     Port<'E'>::dir_set(wave.e);
     Port<'F'>::dir_set(wave.f);
-    Led::output();
-    Button::input(PinPull::up);
+    drive_if_bonded<'G'>(wave.g);
+    if constexpr (board::pf2_led_pf3_button) {
+        Led::output();
+        Button::input(PinPull::up);
+    }
 
     banner();
 
     for (;;) {
         toggle_all();
-        step_led_and_button();
+        if constexpr (board::pf2_led_pf3_button) {
+            step_led_and_button();
+        }
         // Half a period, sliced so the console is answered promptly.
         // The RX ring holds 1.4 ms of full-rate traffic, so nothing is
         // lost between two polls whatever arrives.

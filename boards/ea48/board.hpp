@@ -69,6 +69,10 @@ inline constexpr bool wave_crystal_pins = false;
 /// partner board; so no program drives both pins of a pair.
 inline constexpr bool pc_pe_jumpers = true;
 
+/// The board's LED on PF2 and its button on PF3 (to ground, the pin
+/// pulled up): the pin-check tool proves each joint by the other.
+inline constexpr bool pf2_led_pf3_button = true;
+
 /// THE ANALOG NET: PD1, PD6 (the DAC's output) and PD7 (VREFA) wired
 /// together, one net for the DAC-to-ADC and DAC-to-AC loops; a program
 /// that drives one of the three drives the net, and a leg that needs one

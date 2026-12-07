@@ -36,6 +36,9 @@ BOARD_TYPES = {
              "mcu": "avr128db32", "flash": "avrdude"},
     "db48": {"project": "avrxt", "preset": "avr128db48-release",
              "mcu": "avr128db48", "flash": "avrdude"},
+    # The 64-pin PCB fitted with an AVR128DB64 (docs/boards/avr128db64.md).
+    "db64": {"project": "avrxt", "preset": "avr128db64-release",
+             "mcu": "avr128db64", "flash": "avrdude"},
     "da48": {"project": "avrxt", "preset": "avr128da48-release",
              "mcu": "avr128da48", "flash": "avrdude"},
     # The REV 1.2 PCB fitted with an AVR64EA48 (docs/boards/avr64ea48.md):

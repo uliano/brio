@@ -19,7 +19,7 @@
 // Between keystrokes the CPU sleeps in IDLE, woken by the PIT tick or
 // the USART interrupts. No polling anywhere.
 
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 
 #include <avr/interrupt.h>
 #include <stdint.h>

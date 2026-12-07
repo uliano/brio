@@ -13,12 +13,13 @@
 set(AVR_MCU_db28 avr128db28)  # 28-pin
 set(AVR_MCU_db32 avr128db32)  # 32-pin
 set(AVR_MCU_db48 avr128db48)  # 48-pin (the DB bench board)
+set(AVR_MCU_db64 avr128db64)  # 64-pin (the 64-pin PCB with an AVR128DB64)
 set(AVR_MCU_da48 avr128da48)  # 48-pin DA (the REV 1.2 board with an AVR128DA48)
 set(AVR_MCU_ea28 avr64ea28)   # 28-pin EA (no board: the package's name)
 set(AVR_MCU_ea32 avr64ea32)   # 32-pin EA (no board: the package's name)
 set(AVR_MCU_ea48 avr64ea48)   # 48-pin EA (the REV 1.2 board with an AVR64EA48)
 
-set(AVR_KNOWN_BOARDS db28 db32 db48 da48 ea28 ea32 ea48)
+set(AVR_KNOWN_BOARDS db28 db32 db48 db64 da48 ea28 ea32 ea48)
 
 # avr_short_board(<mcu> <out_var>) - inverse lookup, "avr128db48" -> "db48".
 # Used by the app-discovery loop to test an app's board allow-list against

@@ -24,6 +24,28 @@
             }
         },
         {
+            "name": "avr128db64-release",
+            "displayName": "AVR128DB64 (release, -Os)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/avr128db64-release",
+            "toolchainFile": "${sourceDir}/cmake/toolchain-avr.cmake",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "AVR_MCU": "avr128db64"
+            }
+        },
+        {
+            "name": "avr128db64-debug",
+            "displayName": "AVR128DB64 (debug, -Og -g3, PyAvrOCD)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/../build-cmake/avr128db64-debug",
+            "toolchainFile": "${sourceDir}/cmake/toolchain-avr.cmake",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "AVR_MCU": "avr128db64"
+            }
+        },
+        {
             "name": "avr128db28-release",
             "displayName": "AVR128DB28 (release, -Os)",
             "generator": "Ninja",
@@ -120,6 +142,14 @@
         {
             "name": "avr128db48-debug",
             "configurePreset": "avr128db48-debug"
+        },
+        {
+            "name": "avr128db64-release",
+            "configurePreset": "avr128db64-release"
+        },
+        {
+            "name": "avr128db64-debug",
+            "configurePreset": "avr128db64-debug"
         },
         {
             "name": "avr128db28-release",
