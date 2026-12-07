@@ -95,11 +95,27 @@ def run_opening(text, command):
     return None if m is None else m.end()
 
 
+def ended_on_purpose(run):
+    """Whether the run holds a letter's deliberate end
+    (TestBench::deliberate_end()) on a whole line: the letter ended the
+    boot for good - a stop the desk resets, a halt for a probe - and the
+    board says nothing more in it, so no prompt is coming. A leg's
+    declaration (", resumed at the next boot") is not one: the next boot
+    goes on."""
+    for line in run.split("\n")[:-1]:
+        m = DELIBERATE_RE.match(line.strip())
+        if m and m.group(2) is None:
+            return True
+    return False
+
+
 def capture(ser, marker, timeout, echo=True, command=""):
     """Read until the run of `command` has opened (run_opening()), the
     marker has been seen after that opening, AND the prompt is back alone
-    on its line (at_prompt), or the time-out. An earlier run's tail before
-    the opening - its tally, its ALL: line, its prompt - neither shows the
+    on its line (at_prompt), or the time-out; or until a letter of the run
+    declared a deliberate end (ended_on_purpose()), after which the board
+    prints no prompt in this boot. An earlier run's tail before the
+    opening - its tally, its ALL: line, its prompt - neither shows the
     marker nor stops the capture. Any marker is safe, "->" included: a
     tally line is read to its end, "-> N pass, M fail", before the capture
     can stop, since the prompt only ever follows a line's end."""
@@ -123,6 +139,8 @@ def capture(ser, marker, timeout, echo=True, command=""):
         if marker and marker in text[opened:]:
             seen = True
         if seen and at_prompt(text):
+            return text, True
+        if ended_on_purpose(text[opened:]):
             return text, True
     return text, False
 

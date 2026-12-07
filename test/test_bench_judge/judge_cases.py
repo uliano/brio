@@ -88,6 +88,22 @@ class StaleTail(unittest.TestCase):
         self.assertIn("earlier run's tail, not judged", said)
         self.assertNotIn("31 pass", said)
 
+    def test_a_deliberate_end_completes_the_capture(self):
+        # A letter that stops the board for good prints no prompt after it.
+        run = ("x" + L + "-- [x] a Stop with no wake source" + L +
+               "!! DELIBERATE  letter x: the board stays here until brio flash" + L)
+        text, complete = console.capture(FakeSerial([run]), "fail", 0.5, echo=False, command="x")
+        self.assertTrue(complete)
+        status, said = judged(text, marker="fail", command="x")
+        self.assertEqual(status, "ok")
+        self.assertIn("a deliberate end", said)
+
+    def test_a_leg_does_not_complete_the_capture(self):
+        run = ("i" + L + "-- [i] a real reset" + L +
+               "!! DELIBERATE  letter i, resumed at the next boot: the leg's reset" + L)
+        text, complete = console.capture(FakeSerial([run]), "fail", 0.3, echo=False, command="i")
+        self.assertFalse(complete)
+
     def test_a_stale_tail_alone_is_no_run_seen(self):
         ser = FakeSerial([STALE_TAIL])
         text, complete = console.capture(ser, "ALL:", 0.3, echo=False, command="z")

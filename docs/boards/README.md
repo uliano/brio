@@ -413,10 +413,12 @@ resumed at the next boot: <how>`, and the boot goes on with
 when the reset took the RAM. `brio run` fails a run in which a letter
 opened and printed no tally - the board booted, stopped or hung inside
 it, or a leg it declared was not resumed by the boot after - unless that
-letter declared a deliberate end, which it reports. Its capture stops only on the prompt standing alone on its line,
-so a tally is read to its end, `-> N pass, M fail`, whatever `--expect`
-names; a capture that times out inside a letter is reported as that
-time-out, never as a reset. No watchdog is started per letter: a hang
+letter declared a deliberate end, which it reports. Its capture stops
+on the prompt standing alone on its line, so a tally is read to its
+end, `-> N pass, M fail`, whatever `--expect` names, or on a deliberate
+end's line, after which the board prints no prompt in that boot; a
+capture that times out inside a letter is reported as that time-out,
+never as a reset. No watchdog is started per letter: a hang
 that nothing resets is reported when something does - a debugger, or a
 reflash through a programmer that keeps the RAM
 ([../probes/README.md](../probes/README.md), "What survives a flash").
