@@ -152,26 +152,33 @@
  * still move the status is the host's next token on endpoint zero, which
  * a stale VALID or STALL answers, and the host sends it no sooner than an
  * inter-packet gap and a whole token after the setup packet's handshake,
- * some 37 bit times, 3.08 us at 12 Mb/s (USB 2.0 7.1.18, 8.4.1;
- * `usb_host_gap_ns`). So the hand-over closes the race exactly when its
- * WINDOW - from the first read to the corrective store - is shorter than
- * that, and the window is a figure of the program's clock:
- * `handover_window_ns<Clock>()` computes it at compile time from the
- * longest path's instructions and register accesses as the release listing
+ * 37 bit times, 3075 ns at the fastest rate full speed allows (USB 2.0
+ * 7.1.11, 7.1.18, 8.4.1; `usb_host_gap_ns`). So the hand-over closes the
+ * race exactly when its WINDOW - from the first read to the corrective
+ * store - is shorter than that, and the window is a figure of the
+ * program's clock and of the other bus masters running beside the core:
+ * `handover_window_ns<Clock>(contention)` computes it at compile time from
+ * the longest path's instructions and accesses as the release listing
  * counts them (`usb_handover_longest`, docs/stm32h5/usb.md, "Endpoint zero
- * at a setup packet") and the cost model usb_path_ns() states, 432 ns
- * at 250 MHz and 9.0 us at the 12 MHz init() accepts; `handover_closed<
- * Clock>()` says whether it is under the host's gap, which it is from
- * 36 MHz up. Below that the clock compiles - a refusal would forbid a
- * low-power program the block's own floor allows - and the residual window
- * is the RP controllers' kind (docs/design/usb.md, "Endpoint zero between a
- * setup packet and its answer"): a host that abandons a request and sends
- * the next setup packet and its token within the window can meet the stale
- * status. Those reads and stores run from SRAM (`.ram_text.brio`,
- * hand_over_control()), never waiting on the flash - a fetch from a bank
- * under erase would stall there for the erase. The packet's copy into
- * buffer A comes before the first read and is outside the window: a setup
- * packet lands in buffer B.
+ * at a setup packet") and the cost model usb_path_ns() states. With the
+ * core alone on its buses (`usb_alone`) it is 432 ns at 250 MHz, 3001 ns at
+ * 36 MHz - 74 ns under the host's gap, the least clock that closes it - and
+ * 9.0 us at the 12 MHz init() accepts. Every other master that fetches from
+ * the same SRAM or reaches the same bridge adds its longest transfer before
+ * each of the core's accesses (UsbContention): under the worst the GPDMA can
+ * bring (`usb_gpdma_worst`, its four ports each with a burst of 16 bytes)
+ * the window is 19.4 us at 250 MHz, open at every clock. `handover_closed<
+ * Clock>(contention)` says whether it is under the host's gap. An open
+ * window compiles - a refusal would forbid a low-power program the block's
+ * own floor allows, and every program that runs the GPDMA - and what it
+ * leaves is the RP controllers' kind of residual window (docs/design/usb.md,
+ * "Endpoint zero between a setup packet and its answer"): a host that
+ * abandons a request and sends the next setup packet and its token within
+ * the window can meet the stale status. Those reads and stores run from
+ * SRAM (`.ram_text.brio`, hand_over_control()), never waiting on the flash
+ * - a fetch from a bank under erase would stall there for the erase. The
+ * packet's copy into buffer A comes before the first read and is outside
+ * the window: a setup packet lands in buffer B.
  *
  * THE DROP INSTANT (util/usb/usb_device.hpp, the controller's contract):
  * the kernel tick at which the pull-up last left the wire. The pull-up is
@@ -367,15 +374,84 @@ inline constexpr uint32_t usb_stat_stall = 1u;
 inline constexpr uint32_t usb_stat_nak = 2u;
 inline constexpr uint32_t usb_stat_valid = 3u;
 
+/// What a store does to CHEPnR (61.6.7): STATRX, STATTX, DTOGRX and DTOGTX
+/// invert where the store has a one, VTRX, VTTX and the host flags clear
+/// where it has a zero, SETUP is read-only and the rest takes the value
+/// stored. The register's own rule, for the checks that a store computed
+/// from one read does what it should on whatever the hardware made of the
+/// register since (test/family_stm32h5/usb.cpp).
+constexpr uint32_t usb_chep_stored(uint32_t now, uint32_t store) {
+    constexpr uint32_t toggles = usb_chep_statrx | usb_chep_stattx | usb_chep_dtogrx | usb_chep_dtogtx;
+    return ((now ^ store) & toggles) | (now & store & usb_chep_invariant) | (store & usb_chep_keep) |
+           (now & usb_chep_setup);
+}
+
+/// The store that changes nothing, from the read `chep`, before the one
+/// change a verb ORs in.
+constexpr uint32_t usb_chep_base(uint32_t chep) { return (chep & usb_chep_keep) | usb_chep_invariant; }
+
+/// A halt's release on a transmit direction (UsbOn::stall()), one store
+/// from the read `chep`: DTOGTX to DATA0 (USB 2.0 9.4.5), and, from STALL -
+/// which no transaction moves - STATTX to `back`; from any other status the
+/// status's bits are written zero, so a transaction that ends between the
+/// read and the store keeps the NAK it left.
+constexpr uint32_t usb_release_tx(uint32_t chep, uint32_t back) {
+    const bool halted = (chep & usb_chep_stattx) == (usb_stat_stall << 4);
+    return usb_chep_base(chep) | (chep & usb_chep_dtogtx) |
+           (halted ? ((chep & usb_chep_stattx) ^ (back << 4)) : 0u);
+}
+/// The same on a single-buffered receive direction: from STALL, VALID when
+/// the class holds a `credit` and no completion stands unserved (VTRX,
+/// which cannot rise under STALL), NAK otherwise; from any other status,
+/// DTOGRX alone.
+constexpr uint32_t usb_release_rx(uint32_t chep, bool credit) {
+    const bool halted = (chep & usb_chep_statrx) == (usb_stat_stall << 12);
+    const uint32_t back = credit && (chep & usb_chep_vtrx) == 0u ? usb_stat_valid : usb_stat_nak;
+    return usb_chep_base(chep) | (chep & usb_chep_dtogrx) |
+           (halted ? ((chep & usb_chep_statrx) ^ (back << 12)) : 0u);
+}
+/// The same on a double-buffered receive direction (61.5.3): DTOGRX to
+/// DATA0 and SW_BUF (DTOGTX) set opposite it - a grant - or equal to it - a
+/// buffer conflict, nothing taken. From STALL the grant is a `credit` with
+/// no completion standing, and STATRX comes back to VALID with it or to NAK
+/// without. From any other status the grant is the one the read shows
+/// (DTOGRX and SW_BUF apart) and STATRX's bits are written zero; a read in
+/// conflict - every completion leaves one - is a register no transaction
+/// moves.
+constexpr uint32_t usb_release_double(uint32_t chep, bool credit) {
+    const bool halted = (chep & usb_chep_statrx) == (usb_stat_stall << 12);
+    const bool granted = ((chep & usb_chep_dtogrx) != 0u) != ((chep & usb_chep_dtogtx) != 0u);
+    const bool grant = halted ? (credit && (chep & usb_chep_vtrx) == 0u) : granted;
+    const uint32_t back = grant ? usb_stat_valid : usb_stat_nak;
+    return usb_chep_base(chep) | (chep & usb_chep_dtogrx) |
+           ((chep & usb_chep_dtogtx) ^ (grant ? usb_chep_dtogtx : 0u)) |
+           (halted ? ((chep & usb_chep_statrx) ^ (back << 12)) : 0u);
+}
+
 /// The kernel clock and the bus floor (61.4.3, 61.5.2's note).
 inline constexpr uint32_t usb_kernel_hz = 48'000'000u;
 inline constexpr uint32_t usb_min_pclk_hz = 12'000'000u;
 
 // ---- endpoint zero's hand-over window (the file header) ------------------------------
 /// The least time from a setup packet's handshake to the host's next token
-/// on endpoint zero: an inter-packet gap and a whole token, some 37 bit
-/// times at 12 Mb/s (USB 2.0 7.1.18, 8.4.1), 3083 ns, rounded down.
-inline constexpr uint32_t usb_host_gap_ns = 3'080u;
+/// on endpoint zero: an inter-packet gap of 2 bit times and a whole token
+/// of 35 (USB 2.0 7.1.18, 8.4.1) - 37 bit times, 3083 ns at 12 Mb/s and
+/// 3075 ns at the fastest data rate full speed allows, 0.25 % above it
+/// (7.1.11).
+inline constexpr uint32_t usb_host_gap_ns = 3'075u;
+static_assert(37ull * 1'000'000'000ull / 12'030'000ull == usb_host_gap_ns);
+
+/// The longest transaction full speed carries on a bulk or interrupt
+/// endpoint of this block, from its token to its handshake, in bit times:
+/// the token (32 bits, at most 4 stuffed - one in six past the SYNC - and
+/// the 3 of its end), the longest turn-around (18, USB 2.0 7.1.18), a data
+/// packet of 64 bytes (544 bits, at most 90 stuffed, 3), the turn-around
+/// again and the handshake (16 bits, 2 stuffed, 3) - 733 bit times, 61.2 us
+/// at the slowest data rate full speed allows (7.1.11), used as 62 us.
+/// deconfigure_endpoints() waits it out before a register it disabled is
+/// laid out again.
+inline constexpr uint32_t usb_transaction_max_ns = 62'000u;
+static_assert((39ull + 18u + 637u + 18u + 21u) * 1'000'000'000ull / 11'970'000ull < usb_transaction_max_ns);
 
 /// A path through the driver's code as the release listing counts it -
 /// every instruction, and among them the taken branches (a call and a
@@ -434,9 +510,59 @@ constexpr uint32_t usb_path_ns(UsbPath p, uint32_t hclk_hz, uint32_t pclk_hz) {
 }
 static_assert(usb_path_ns(usb_handover_longest, 250'000'000u, 250'000'000u) == 432u);
 static_assert(usb_path_ns(usb_handover_longest, usb_min_pclk_hz, usb_min_pclk_hz) == 9'001u);
-static_assert(usb_path_ns(usb_handover_longest, 36'000'000u, 36'000'000u) < usb_host_gap_ns &&
+static_assert(usb_path_ns(usb_handover_longest, 36'000'000u, 36'000'000u) + 74u == usb_host_gap_ns &&
               usb_path_ns(usb_handover_longest, 35'000'000u, 35'000'000u) >= usb_host_gap_ns,
-              "the file header's threshold: the window closes from 36 MHz up");
+              "the file header's threshold: alone on its buses, the window closes from 36 MHz up, 74 ns to spare");
+
+/// ANOTHER BUS MASTER. The cost model counts the core alone. Each access
+/// the core makes to a slave of the bus matrix - an instruction fetch or a
+/// literal load from the SRAM the hand-over runs from, a store to the stack,
+/// an access to the block behind the AHB1 bridge - can first wait for one
+/// transfer of every other master requesting that slave: the matrix
+/// arbitrates by round robin (RM0481 2.1.7). The other masters a brio
+/// program runs are the two GPDMAs' four master ports (2.1.5). A GPDMA
+/// transfer is a single or a burst of at most half its channel's FIFO, 16
+/// bytes on channels 4 to 7 (16.4.10): 16 cycles at byte beats on an SRAM,
+/// which the matrix serves with no wait state (2.1.3's note), 4 at word
+/// beats; a transfer to a peripheral holds the bridge for the 4 HCLK and 2
+/// PCLK2 cycles of the core's own access, 6 cycles with every bus of this
+/// stratum at the system clock. The core's accesses in a path: for every
+/// instruction a fetch (a 32-bit fetch holds one or two) and at most one
+/// data transfer (a literal, the stack, the block), two more fetches per
+/// taken branch (the target's word, and a word fetched past the branch
+/// before it was taken - fetches may be speculative, PM0264 2.3.6, and the
+/// core's manuals give no depth, so this one word is the model's
+/// assumption, which letter h of test_stm32h5_usb checks under sixteen
+/// copies), and every register a multiple transfer moves beyond its first.
+/// The SDMMCs and the Ethernet MAC, masters too, have no brio driver and
+/// are not counted.
+struct UsbContention {
+    uint8_t masters;           ///< other masters requesting the same slaves
+    uint8_t transfer_cycles;   ///< the longest transfer one of them makes, in system clock cycles
+};
+/// The core alone on its buses: the cost model as it stands.
+inline constexpr UsbContention usb_alone{0u, 0u};
+/// The worst brio's own DMA can bring: the four GPDMA ports, each with a
+/// 16-beat burst of bytes.
+inline constexpr UsbContention usb_gpdma_worst{4u, 16u};
+
+/// The core's accesses to the bus matrix along a path (above).
+constexpr uint32_t usb_path_accesses(UsbPath p) {
+    return 2u * p.instructions + 2u * p.taken_branches + p.extra_registers;
+}
+/// What `c` adds to a path at most, in system clock cycles.
+constexpr uint32_t usb_contention_cycles(UsbPath p, UsbContention c) {
+    return usb_path_accesses(p) * c.masters * c.transfer_cycles;
+}
+/// A path's figure in nanoseconds with every bus at `hz`, under `c`.
+constexpr uint32_t usb_path_ns(UsbPath p, uint32_t hz, UsbContention c) {
+    const UsbPathCycles k = usb_path_cycles(p);
+    const uint64_t cycles = uint64_t{k.hclk} + k.pclk + usb_contention_cycles(p, c);
+    return static_cast<uint32_t>((cycles * 1'000'000'000ull + hz - 1u) / hz);
+}
+static_assert(usb_path_accesses(usb_handover_longest) == 74u);
+static_assert(usb_path_ns(usb_handover_longest, 250'000'000u, usb_gpdma_worst) == 19'376u,
+              "the file header: under the GPDMA's worst the window is open at every clock");
 
 /// USB_ker_ck's source, RCC_CCIPR4.USBSEL (11.8.43), the enumerator's value
 /// the field's code: the HSI48 trimmed by the CRS, or a PLL output at 48 MHz
@@ -588,17 +714,19 @@ struct UsbOn {
     /// Endpoint zero's hand-over window at the clock type `C` (the file
     /// header): the longest path from the first read of CHEP0R to the
     /// corrective store, an upper bound in nanoseconds from the cost model
-    /// (usb_path_ns()) at C's HCLK and PCLK2. A compile-time figure.
+    /// at C's clock, with the core alone on its buses or under the other
+    /// masters `c` names (UsbContention). A compile-time figure.
     template <typename C>
-    static constexpr uint32_t handover_window_ns() {
-        return usb_path_ns(usb_handover_longest, C::hz, apb_hz(C{}, ApbBus::apb2));
+    static constexpr uint32_t handover_window_ns(UsbContention c = usb_alone) {
+        static_assert(apb_hz(C{}, ApbBus::apb2) == C::hz, "brio Usb: the model adds HCLK and PCLK2 cycles");
+        return usb_path_ns(usb_handover_longest, C::hz, c);
     }
     /// Whether that window is shorter than the host's least gap before its
-    /// next token (usb_host_gap_ns): the clocks at which the hand-over's
-    /// second read leaves no stale status a host can meet.
+    /// next token (usb_host_gap_ns): the clocks, and the bus loads, at which
+    /// the hand-over's second read leaves no stale status a host can meet.
     template <typename C>
-    static constexpr bool handover_closed() {
-        return handover_window_ns<C>() < usb_host_gap_ns;
+    static constexpr bool handover_closed(UsbContention c = usb_alone) {
+        return handover_window_ns<C>(c) < usb_host_gap_ns;
     }
 
     // ---- the dispatch's verbs ---------------------------------------------------------
@@ -652,6 +780,7 @@ struct UsbOn {
         }
         erratum_cycles_ = static_cast<uint32_t>((static_cast<uint64_t>(C::hz) * 4u + 4'999'999u) / 5'000'000u);
         startup_cycles_ = C::hz / 1'000'000u + 1u;
+        drain_cycles_ = static_cast<uint32_t>((uint64_t{C::hz} * usb_transaction_max_ns + 999'999'999u) / 1'000'000'000u);
 
         // A refusal past this point gives back what init() started, and only
         // that: a supply or an HSI48 found running belongs to someone else
@@ -868,6 +997,7 @@ struct UsbOn {
             type == UsbEndpointType::isochronous) {
             return false;
         }
+        settle();
         const uint32_t utype = type == UsbEndpointType::bulk ? usb_utype_bulk : usb_utype_interrupt;
         uint8_t& mine = in ? in_reg_[n] : out_reg_[n];
         const uint8_t twin = in ? out_reg_[n] : in_reg_[n];
@@ -936,22 +1066,59 @@ struct UsbOn {
         return true;
     }
 
-    /// Every endpoint but zero released - status disabled, toggles cleared,
-    /// any completion standing on them dropped - and the registers given
-    /// back: the device's answer to a bus reset and to a configuration the
-    /// host takes away or repeats. Each register is disabled before its
-    /// fields are cleared, so traffic on it cannot leave it enabled with
-    /// another number (free_register()).
+    /**
+     * Every endpoint but zero released - status disabled, toggles cleared,
+     * any completion standing on them dropped - and the registers given
+     * back: the device's answer to a bus reset and to a configuration the
+     * host takes away or repeats.
+     *
+     * A TRANSFER IN FLIGHT. Each register is disabled first, its statuses
+     * read back until they are (disable_register()). RM0481 does not say
+     * what the block does with a transaction it took before that store and
+     * ends after it: 61.5.2 asks that an enabled register be left alone
+     * until the CTR of its transfer, and 61.6.7 says of host mode alone
+     * that a transaction aborted by a disable is "regularly terminated on
+     * the USB" with no VTRX. If the device-mode block completes it the
+     * same way, it writes NAK and VTRX or VTTX and flips the toggle of a
+     * register already disabled (61.5.2): with its EA and UTYPE cleared, a
+     * second enabled register on endpoint zero's number, which 61.6.7
+     * forbids; laid out again for the next configuration, the old
+     * configuration's completion and toggle on the new endpoint. So a
+     * register found enabled keeps its fields, the EA among them, and is
+     * DRAINING until no transaction it took can still be under way - the
+     * longest a full-speed transaction lasts from its token,
+     * usb_transaction_max_ns, after the disable - and only then is it
+     * cleared: by the next configure_endpoint(), which waits out the rest
+     * of that time first (settle()), or by the service of the late
+     * completion itself, after which nothing of that register is in
+     * flight. A bus reset ends every transaction and clears the register
+     * file (61.5.2): nothing drains past one. A register found disabled is
+     * cleared at once. The cost: when a configuration is replaced while its
+     * endpoints are enabled - a repeated SET_CONFIGURATION, or one that
+     * follows SET_CONFIGURATION(0) within 62 us - the vector waits up to
+     * 62 us at the first claim, every other interrupt held off with it.
+     */
     static void deconfigure_endpoints() {
+        uint8_t found = 0;
         for (uint8_t r = 1; r < usb_registers; ++r) {
-            free_register(r);
+            if (disable_register(r)) {
+                found = static_cast<uint8_t>(found | (1u << r));
+            } else if ((draining_ & (1u << r)) == 0u) {
+                clear_register(r);
+            }
             forget(r);
+        }
+        if (found != 0u) {
+            draining_ = static_cast<uint8_t>(draining_ | found);
+            drain_from_ = CycleCounter::now();
         }
         for (uint8_t n = 1; n < 16u; ++n) {
             in_reg_[n] = no_register;
             out_reg_[n] = no_register;
             halted_in_[n] = usb_stat_nak;
         }
+        halt_in_ = 0;
+        halt_out_ = 0;
     }
 
     /**
@@ -959,29 +1126,52 @@ struct UsbOn {
      * endpoint zero's halt and does not act on it, so n is 1..15 here). The
      * halt keeps what was armed and the release - the host's
      * CLEAR_FEATURE(ENDPOINT_HALT) - offers it again with the data toggle at
-     * DATA0, which USB 2.0 9.4.5 asks of every such clear (the host resets
-     * its own toggle with the same request). An IN keeps the status it
-     * replaced; an OUT keeps its credits, and the release grants the first
-     * of them unless a completion stands unserved, whose service then grants
-     * it. What is submitted while the halt stands is kept the same way,
-     * STALL staying in the register until the host clears it.
+     * DATA0, which USB 2.0 9.4.5 asks of every such clear, halted or not
+     * (the host resets its own toggle with the same request). An IN keeps
+     * the status it replaced; an OUT keeps its credits, and the release
+     * grants the first of them unless a completion stands unserved, whose
+     * service then grants it. What is submitted while the halt stands is
+     * kept the same way, STALL staying in the register until the host
+     * clears it.
      *
-     * The halt's store inverts the status bits it has read, and the hardware
-     * may take a transaction to its end in between and move VALID to NAK
-     * (61.5.2): VALID's bits inverted over NAK leave DISABLED, neither STALL
-     * nor a status to come back to. So the store is made twice, the second
-     * inverting nothing when the first landed; the second cannot be raced,
-     * since after the first the status is STALL or DISABLED, which no
-     * transaction moves. On an IN a completion standing unserved behind
-     * them says that the packet the halt found armed has gone: NAK is what
-     * comes back. The release's store starts from STALL, which the hardware
-     * never moves, so one store is exact. A double-buffered OUT released
-     * with a completion standing unserved has its DTOGRX brought to DATA0
-     * all the same, and DTOGRX is what names the filled buffer to the
-     * service: the release records that buffer first (`standing_`), and the
-     * service reads it from there and grants the next packet only after
-     * its copy, since with DTOGRX at DATA0 the hardware's next buffer may
-     * be the one still holding the packet. The vector's.
+     * THE STATUS IS WRITTEN ONLY FROM A STATUS NO TRANSACTION MOVES. A store
+     * inverts the status and toggle bits it carries (61.6.7), and the
+     * hardware moves them between a read and the store by ending a
+     * transaction: VALID to NAK and the data toggle flipped (61.5.2). STALL,
+     * NAK and DISABLED it never moves on a data endpoint. So:
+     *  - the halt's store, computed from VALID, can land on NAK and leave
+     *    DISABLED; it is made twice, the second inverting nothing when the
+     *    first landed and computed from STALL or DISABLED otherwise. On an IN
+     *    a completion standing unserved behind them says that the packet the
+     *    halt found armed has gone: NAK is what comes back;
+     *  - the release, from STALL, brings the status back and the toggle to
+     *    DATA0 in one exact store (usb_release_tx(), usb_release_rx(),
+     *    usb_release_double());
+     *  - the release of a direction that is not halted - the host clears
+     *    the halt of every endpoint it opens, halted or not - writes the
+     *    toggle alone, the status's bits zero, so a transaction that ends
+     *    between the read and the store keeps the NAK it left: neither the
+     *    packet the host has just taken offered again nor VALID granted over
+     *    a completion standing unserved. What remains there is the toggle's
+     *    own race: a transaction ending in that window flips the toggle the
+     *    store resets as it read it, and the endpoint's next packet carries
+     *    the wrong one. Only a host that clears the halt of an endpoint while
+     *    a transfer on it is under way reaches it; Linux's usb_clear_halt()
+     *    asks that none be.
+     *
+     * A TRANSACTION IN FLIGHT ACROSS THE HALT. A transaction the block took
+     * before the halt's store ends after it: the block then writes NAK over
+     * STALL (61.5.2, the status set at a correct transfer). The halt is kept
+     * in the driver too (`halt_in_`, `halt_out_`), and the service of that
+     * completion reports it - its packet went - and writes STALL again, from
+     * the NAK no transaction moves; submits made meanwhile are held.
+     *
+     * A double-buffered OUT released with a completion standing unserved has
+     * its DTOGRX brought to DATA0 all the same, and DTOGRX is what names the
+     * filled buffer to the service: the release records that buffer first
+     * (`standing_`), and the service reads it from there and grants the next
+     * packet only after its copy, since with DTOGRX at DATA0 the hardware's
+     * next buffer may be the one still holding the packet. The vector's.
      */
     static void stall(uint8_t address, bool on) {
         const uint8_t n = static_cast<uint8_t>(address & 0x0Fu);
@@ -993,6 +1183,7 @@ struct UsbOn {
         if (r == no_register) {
             return;
         }
+        const uint16_t bit = static_cast<uint16_t>(1u << n);
         const uint32_t chep = regs().CHEP[r];
         if (in) {
             const uint32_t now = (chep & usb_chep_stattx) >> 4;
@@ -1000,6 +1191,7 @@ struct UsbOn {
                 if (now != usb_stat_stall) {
                     halted_in_[n] = static_cast<uint8_t>(now);
                 }
+                halt_in_ = static_cast<uint16_t>(halt_in_ | bit);
                 set_tx(r, usb_stat_stall, false);
                 set_tx(r, usb_stat_stall, false);
                 if ((regs().CHEP[r] & usb_chep_vttx) != 0u) {
@@ -1007,45 +1199,46 @@ struct UsbOn {
                 }
                 return;
             }
-            const uint32_t back = now == usb_stat_stall ? halted_in_[n] : now;
+            regs().CHEP[r] = usb_release_tx(chep, halted_in_[n]);
             halted_in_[n] = usb_stat_nak;
-            set_tx(r, back, true);
+            halt_in_ = static_cast<uint16_t>(halt_in_ & ~bit);
             return;
         }
         if (on) {
+            halt_out_ = static_cast<uint16_t>(halt_out_ | bit);
             set_rx(r, usb_stat_stall, false);
             set_rx(r, usb_stat_stall, false);
             return;
         }
-        // Released: VALID with the first credit, unless the service of a
-        // completion still standing grants it after its copy; NAK with none.
-        const uint32_t now = regs().CHEP[r];
-        const bool grant = out_credits_[r] != 0u && (now & usb_chep_vtrx) == 0u;
-        const uint32_t back = grant ? usb_stat_valid : usb_stat_nak;
-        if (double_out_[r]) {
-            // DTOGRX at DATA0; SW_BUF opposite it - a grant - when the class
-            // holds a credit and no completion stands, equal to it otherwise
-            // (a buffer conflict: nothing taken). A completion standing
-            // unserved sits in the buffer DTOGRX names now, recorded before
-            // the store moves DTOGRX (the comment above); a second release
-            // over the same completion keeps the first record.
-            if ((now & usb_chep_vtrx) != 0u && standing_[r] == 0u) {
-                standing_[r] = (now & usb_chep_dtogrx) != 0u ? standing_a : standing_b;
-            }
-            const uint32_t want_sw = grant ? usb_chep_dtogtx : 0u;
-            regs().CHEP[r] = (now & usb_chep_keep) | usb_chep_invariant | (now & usb_chep_dtogrx) |
-                             ((now & usb_chep_dtogtx) ^ want_sw) | ((now & usb_chep_statrx) ^ (back << 12));
+        halt_out_ = static_cast<uint16_t>(halt_out_ & ~bit);
+        if (!double_out_[r]) {
+            regs().CHEP[r] = usb_release_rx(chep, out_credits_[r] != 0u);
             return;
         }
-        set_rx(r, back, true);
+        // A completion standing unserved sits in the buffer DTOGRX names
+        // now, recorded before the store moves DTOGRX (the comment above);
+        // a second release over the same completion keeps the first record.
+        // No transaction moves this register while it stands: a completion
+        // leaves DTOGRX equal to SW_BUF, the buffer conflict that answers NAK
+        // (61.5.3).
+        if ((chep & usb_chep_vtrx) != 0u && standing_[r] == 0u) {
+            standing_[r] = (chep & usb_chep_dtogrx) != 0u ? standing_a : standing_b;
+        }
+        regs().CHEP[r] = usb_release_double(chep, out_credits_[r] != 0u);
     }
 
+    /// Whether a direction of an endpoint is halted: STALL in its register,
+    /// or the halt the driver keeps while a transaction the block took
+    /// before the halt's store has turned the status to NAK (stall()).
     static bool stalled(uint8_t address) {
         const uint8_t n = static_cast<uint8_t>(address & 0x0Fu);
         const bool in = (address & 0x80u) != 0u;
         const uint8_t r = n == 0u ? uint8_t{0} : shared(in ? in_reg_[n] : out_reg_[n]);
         if (r == no_register) {
             return false;
+        }
+        if (n != 0u && (shared(in ? halt_in_ : halt_out_) & (1u << n)) != 0u) {
+            return true;
         }
         const uint32_t chep = regs().CHEP[r];
         return in ? ((chep & usb_chep_stattx) >> 4) == usb_stat_stall
@@ -1072,8 +1265,11 @@ struct UsbOn {
         if (r == 0u) {
             return hand_over_control(offer_tx);
         }
+        // Only from NAK, which no transaction moves: the stack hands one IN
+        // packet at a time (in_slots), so the last one's completion has set
+        // NAK; a halt read in the register or kept by the driver holds it.
         const uint32_t chep = regs().CHEP[r];
-        if ((chep & usb_chep_stattx) == (usb_stat_stall << 4)) {
+        if ((chep & usb_chep_stattx) == (usb_stat_stall << 4) || (halt_in_ & (1u << number)) != 0u) {
             halted_in_[number] = usb_stat_valid;
             return UsbSubmit::held;
         }
@@ -1108,9 +1304,11 @@ struct UsbOn {
         }
         out_credits_[r] = static_cast<uint8_t>(out_credits_[r] + 1u);
         const uint32_t chep = regs().CHEP[r];
-        if ((chep & usb_chep_statrx) == (usb_stat_stall << 12)) {
+        if ((chep & usb_chep_statrx) == (usb_stat_stall << 12) || (halt_out_ & (1u << number)) != 0u) {
             return UsbSubmit::held;
         }
+        // The first credit finds no grant standing: a single buffer at NAK, a
+        // double buffer in its conflict - neither moved by any transaction.
         if (out_credits_[r] == 1u && (chep & usb_chep_vtrx) == 0u) {
             if (double_out_[r]) {
                 grant(r, chep);
@@ -1160,7 +1358,12 @@ struct UsbOn {
      * local of the pass, which service() - out of line - fills through a
      * reference, so it lives on the pass's stack, its eight bytes cleared
      * by one doubleword store per entry (a strd in the release listing),
-     * and is never returned through memory or cleared by a call.
+     * and is never returned through memory or cleared by a call. That is
+     * the report alone: a pass that serves completions calls no memset,
+     * but the two rare moments that rewrite the driver's tables - a bus
+     * reset's lay-out of endpoint zero and a configuration's
+     * deconfigure_endpoints() - fill three 16-byte tables each with calls
+     * to memset (the release listing), a few dozen cycles apiece.
      */
     [[gnu::always_inline]] static UsbReport take_events() {
         UsbReport ev{};
@@ -1295,6 +1498,10 @@ struct UsbOn {
     static UsbBlockTallies tallies() { return UsbBlockTallies{Tally{errors_.load()}, Tally{overruns_.load()}}; }
     /// The erratum's wait in cycles (800 ns of the clock type's rate).
     static uint32_t erratum_cycles() { return erratum_cycles_; }
+    /// The drain in cycles (usb_transaction_max_ns at the clock type's
+    /// rate): what a claim after a deconfiguration with enabled registers
+    /// waits out at most (deconfigure_endpoints()).
+    static uint32_t drain_cycles() { return drain_cycles_; }
 
     // ---- the two copies of a packet, public for the suite that times them --------------
     /// submit_in()'s copy: `n` bytes, 64 at most, into the packet memory at
@@ -1452,7 +1659,9 @@ private:
     /// completions of every register dropped. The reception stands VALID
     /// for no request: the block takes a setup packet at any status
     /// (61.5.2), and an OUT the host sends before a setup is reported and
-    /// dropped by the device's machine at rest.
+    /// dropped by the device's machine at rest. Both moments end every
+    /// transaction - a block just out of reset, a bus reset (61.5.2) - so
+    /// every register is freed at once and nothing is left draining.
     static void lay_out_endpoint_zero() {
         for (uint8_t r = 1; r < usb_registers; ++r) {
             forget(r);
@@ -1462,6 +1671,9 @@ private:
             out_reg_[n] = no_register;
             halted_in_[n] = usb_stat_nak;
         }
+        halt_in_ = 0;
+        halt_out_ = 0;
+        draining_ = 0;
         ea_[0] = 0;
         out_len_[0] = 0;
         bd(0).tx = usb_buffer_a(0);
@@ -1484,37 +1696,74 @@ private:
     }
 
     /**
-     * Register r given back: both statuses brought to DISABLED and read back
-     * until they are, then the data toggles, the completion flags and the
-     * plain fields (EA, UTYPE, EP_KIND) cleared.
+     * Register r's statuses brought to DISABLED and read back until they
+     * are, every other field left as it is; true when either was enabled.
      *
-     * Why two steps and a loop. A store inverts the status and toggle bits
-     * it has read (61.6.7), and the hardware moves them between a read and
-     * a store only by ending a transaction: VALID to NAK and a data toggle
-     * flipped at a completion, or both of a control register's statuses to
-     * NAK at a setup packet (61.5.2). One store computed from one read can
-     * therefore land on a moved register and leave it enabled - VALID's bits
-     * inverted over NAK make STALL - with EA and UTYPE zeroed: a second
-     * enabled register answering endpoint zero's number, the case 61.6.7
-     * forbids. So the statuses go first, alone: a pass reads the register
-     * and inverts what it found. STALL and NAK no transaction on a data
-     * endpoint moves, and a control register takes no second setup packet
-     * while the first one's VTRX stands, so the status moves at most once
-     * under the loop and the third pass reads DISABLED. Disabled, the
-     * register takes no transaction at all (tables 693 and 696), so the
-     * second step's one store, computed from one read, cannot be raced.
+     * Why a loop. A store inverts the status bits it has read (61.6.7), and
+     * the hardware moves them between a read and a store only by ending a
+     * transaction: VALID to NAK at a completion, or both of a control
+     * register's statuses to NAK at a setup packet (61.5.2). A pass's store
+     * computed from VALID that lands on NAK leaves STALL; the next pass
+     * reads that and inverts it. STALL and NAK no transaction on a data
+     * endpoint moves, a register takes one transaction at a time, and a
+     * control register takes no second setup packet while the first one's
+     * VTRX stands, so the status moves at most once under the loop and the
+     * third pass reads DISABLED. The STALL of that one case stands from a
+     * pass's store to the next one's, a few register accesses, against the
+     * host's next token on that endpoint after the completion that made it,
+     * an inter-packet gap and a token later (usb_host_gap_ns) - the kind of
+     * window endpoint zero's hand-over has (the file header).
      */
-    static void free_register(uint8_t r) {
+    static bool disable_register(uint8_t r) {
+        bool found = false;
         for (uint8_t pass = 0; pass < 3u; ++pass) {
             const uint32_t c = regs().CHEP[r];
             const uint32_t stat = c & (usb_chep_statrx | usb_chep_stattx);
             if (stat == 0u) {
                 break;
             }
-            regs().CHEP[r] = (c & usb_chep_keep) | usb_chep_invariant | stat;
+            found = true;
+            regs().CHEP[r] = usb_chep_base(c) | stat;
         }
+        return found;
+    }
+
+    /// Register r's data toggles, completion flags and plain fields (EA,
+    /// UTYPE, EP_KIND) cleared: one store from one read, for a register
+    /// disabled with no transaction of it in flight (deconfigure_endpoints()),
+    /// whose fields nothing then moves.
+    static void clear_register(uint8_t r) {
         const uint32_t c = regs().CHEP[r];
         regs().CHEP[r] = usb_chep_host_flags | (c & (usb_chep_dtogrx | usb_chep_dtogtx));
+    }
+
+    /// Register r given back where no transaction of it can be in flight:
+    /// disabled, then cleared.
+    static void free_register(uint8_t r) {
+        (void)disable_register(r);
+        clear_register(r);
+    }
+
+    /// The draining registers (deconfigure_endpoints()) laid to rest once
+    /// none of them can have a transaction under way: the rest of
+    /// usb_transaction_max_ns since they were disabled waited out on the
+    /// cycle counter, then each freed - a late completion's NAK disabled,
+    /// its flags and toggle cleared with the fields. configure_endpoint()'s
+    /// first step; one load and a branch when nothing drains. The counter
+    /// wraps in 17 s at 250 MHz: a claim that late may wait the 62 us again,
+    /// never less than it must.
+    static void settle() {
+        if (draining_ == 0u) {
+            return;
+        }
+        while (CycleCounter::now() - drain_from_ < drain_cycles_) {
+        }
+        for (uint8_t r = 1; r < usb_registers; ++r) {
+            if ((draining_ & (1u << r)) != 0u) {
+                free_register(r);
+            }
+        }
+        draining_ = 0;
     }
 
     /// A bus reset (61.5.2): the hardware has disabled every endpoint
@@ -1533,6 +1782,15 @@ private:
         if (r >= usb_registers) {
             return;
         }
+        if (r != 0u && ea_[r] == no_number) {
+            // A completion on a register no claim holds: a transaction the
+            // block took before deconfigure_endpoints() disabled it, ended
+            // now. Nothing of that register is in flight any more: freed,
+            // the completion dropped, the drain over for it.
+            free_register(r);
+            draining_ = static_cast<uint8_t>(draining_ & ~(1u << r));
+            return;
+        }
         const uint32_t t0 = CycleCounter::now();
         const uint32_t chep = regs().CHEP[r];
         const uint8_t n = ea_[r];
@@ -1543,7 +1801,11 @@ private:
             if (r != 0u && out_credits_[r] != 0u) {
                 out_credits_[r] = static_cast<uint8_t>(out_credits_[r] - 1u);
             }
-            const bool halted = (chep & usb_chep_statrx) == (usb_stat_stall << 12);   // a halted endpoint stays halted
+            // A halted endpoint stays halted: STALL read, or the halt kept by
+            // the driver when this completion's transaction was taken before
+            // the halt's store and has written NAK over it (stall()).
+            const bool kept = r != 0u && (halt_out_ & (1u << n)) != 0u;
+            const bool halted = kept || (chep & usb_chep_statrx) == (usb_stat_stall << 12);
             bool late_grant = false;   // a double buffer granted after its copy (a released halt's standing packet)
             if (double_out_[r] && standing_[r] != 0u) {
                 // A completion a halt's release found standing (stall()): its
@@ -1608,6 +1870,14 @@ private:
                 // In a buffer conflict at NAK, which no transaction moves.
                 grant(r, regs().CHEP[r]);
             }
+            if (kept) {
+                // The halt written again over the completion's NAK - or a
+                // double buffer's conflict, which no transaction moves either.
+                const uint32_t c = regs().CHEP[r];
+                if ((c & usb_chep_statrx) != (usb_stat_stall << 12)) {
+                    regs().CHEP[r] = usb_chep_base(c) | ((c & usb_chep_statrx) ^ (usb_stat_stall << 12));
+                }
+            }
             if (r == 0u && (chep & usb_chep_setup) != 0u) {
                 // SETUP stays frozen while VTRX stands (61.6.7): read from
                 // the value taken before the clear.
@@ -1627,6 +1897,16 @@ private:
         }
         if ((chep & usb_chep_vttx) != 0u) {
             regs().CHEP[r] = ((regs().CHEP[r] & usb_chep_keep) | usb_chep_invariant) & ~usb_chep_vttx;
+            if (r != 0u && (halt_in_ & (1u << n)) != 0u) {
+                // A packet the block took before the halt's store, gone: the
+                // halt comes back with NAK behind it, from the completion's
+                // NAK, which no transaction moves (stall()).
+                const uint32_t c = regs().CHEP[r];
+                if ((c & usb_chep_stattx) != (usb_stat_stall << 4)) {
+                    halted_in_[n] = usb_stat_nak;
+                    regs().CHEP[r] = with_tx(c, usb_stat_stall);
+                }
+            }
             if (n != no_number) {
                 ev.in_done = static_cast<uint16_t>(ev.in_done | (1u << n));
             }
@@ -1682,11 +1962,21 @@ private:
     static constexpr uint8_t standing_a = 1u;
     static constexpr uint8_t standing_b = 2u;
     static inline uint8_t standing_[usb_registers]{};
+    // the halts the vector set (stall()), one bit per endpoint number and
+    // direction: kept across a completion that turns a halt's STALL to NAK
+    static inline uint16_t halt_in_ = 0;
+    static inline uint16_t halt_out_ = 0;
+    // the registers disabled while a transaction of theirs may be under way,
+    // and the cycle counter's reading when the last of them was
+    // (deconfigure_endpoints(), settle())
+    static inline uint8_t draining_ = 0;
+    static inline uint32_t drain_from_ = 0;
     static inline uint32_t out_buf_[usb_registers][usb_packet_max / 4u]{};
     static inline UsbSetup setup_{};
     // init()'s, with the line disabled; read by the vector
     static inline uint32_t erratum_cycles_ = 200;
     static inline uint32_t startup_cycles_ = 251;
+    static inline uint32_t drain_cycles_ = 15'500;
     template <typename T, By by>
     using Word = SharedWord<T, by, 4>;
     // the vector's counters (tallies())

@@ -281,10 +281,14 @@ asks.
   `configure_endpoint(address, type, max)` (a register; refused past the
   seventh, for endpoint zero, a control or isochronous type, a packet of
   0 or past 64, a direction claimed twice, a twin of another type),
-  `deconfigure_endpoints`, `stall` / `stalled` (the halt keeps what was
-  armed, and what is submitted while it stands, and only the host's clear
-  ends it; the release arms it all with the data toggle at DATA0, USB 2.0
-  9.4.5), `submit_in(number, data)` and `submit_out(number, max)`
+  `deconfigure_endpoints` (each register disabled and read back; one
+  found enabled keeps its fields until no transaction it took can still
+  end, 62 us, the next claim waiting out the rest - "A transfer in flight",
+  below), `stall` / `stalled` (the halt keeps what was armed, and what is
+  submitted while it stands, and only the host's clear ends it; the
+  release arms it all with the data toggle at DATA0, USB 2.0 9.4.5, and
+  on a direction not halted writes the toggle alone), `submit_in(number,
+  data)` and `submit_out(number, max)`
   answering `offered`, `held` (halted), `refused` or, on endpoint zero,
   `overtaken`, `out_data(number)`, `copy_out_data`, `setup()`,
   `take_events()`, `quiet()`. The constants: `out_slots` 2, `in_slots` 1,
@@ -292,11 +296,13 @@ asks.
   `attached_ceiling` and `suspended_ceiling` both `light` (Sleep: a Stop
   turns the HSI48 and the PLLs off, RM0481 11.4.9), and `fits()`.
 - Endpoint zero's hand-over window at a clock type, computed at compile
-  time: `handover_window_ns<Clock>()` and `handover_closed<Clock>()`
-  (shorter than `usb_host_gap_ns`, 3080), from `usb_handover_longest` (the
-  longest path as the release listing counts it) and the cost model
-  `usb_path_cycles(path)` / `usb_path_ns(path, hclk, pclk)` over a
-  `UsbPath` ("Endpoint zero at a setup packet", below).
+  time: `handover_window_ns<Clock>(contention)` and
+  `handover_closed<Clock>(contention)` (shorter than `usb_host_gap_ns`,
+  3075), from `usb_handover_longest` (the longest path as the release
+  listing counts it), the cost model `usb_path_cycles(path)` /
+  `usb_path_ns(path, ...)` over a `UsbPath`, and the other bus masters a
+  `UsbContention` names (`usb_alone`, the default; `usb_gpdma_worst`;
+  `usb_contention_cycles()`) ("Endpoint zero at a setup packet", below).
 - **Credits.** A credit is one `submit_out()` the driver has not yet
   answered with a completion; the port keeps two. On a double-buffered
   OUT the service's first store grants the hardware the next packet when
@@ -323,7 +329,8 @@ asks.
   `suspend_effective` (SUSPRDY), `register_of(address)`,
   `double_buffered(address)`, `registers_used`, `out_armed(number)` (the
   credits), `chep(r)`, `tallies()` (`UsbBlockTallies`: ERR and PMAOVR,
-  16-bit counts that wrap and are never cleared), and `erratum_cycles`.
+  16-bit counts that wrap and are never cleared), `erratum_cycles` and
+  `drain_cycles`.
 - `usb_fit(configuration)` and `UsbFit`, the compile-time judgement
   `fits()` applies; `usb_buffer_a(r)`, `usb_buffer_b(r)`, the layout;
   `pma_write`, `pma_read`, the two copies, public for the suite that
@@ -371,12 +378,13 @@ refuses one while the first one's VTRX stands - but the stale status
 stands from the first store to the corrective one, and the host's next
 token on endpoint zero would meet it. The host sends that token no sooner
 than an inter-packet gap and a whole token after the setup packet's
-handshake, some 37 bit times or 3.08 us at 12 Mb/s (USB 2.0 7.1.18,
+handshake: 37 bit times, 3083 ns at 12 Mb/s and 3075 ns at the fastest
+data rate full speed allows, 0.25 % above it (USB 2.0 7.1.11, 7.1.18,
 8.4.1; `usb_host_gap_ns`). So the second read closes the race exactly
 when the WINDOW, from the first read to the corrective store, is shorter
-than 3.08 us - and that is a figure of the program's clock, which the
-controller computes at compile time from the clock type:
-`handover_window_ns<Clock>()`.
+than 3075 ns - and that is a figure of the program's clock and of what
+else runs on the chip's buses, which the controller computes at compile
+time: `handover_window_ns<Clock>(contention)`.
 
 The sequence runs from SRAM (`.ram_text.brio`, `hand_over_control()`,
 flattened so that it calls nothing in flash): a fetch from a flash bank
@@ -391,30 +399,122 @@ more a literal load, one more for each register a multiple load or store
 moves beyond its first, and for each access to the block four HCLK
 cycles and two PCLK2 cycles (the bridge's AHB side, the APB's setup and
 access phases); every bus of this stratum runs at the system clock
-([clock.md](clock.md)), so the longest path is at most 108 cycles:
+([clock.md](clock.md)), so the longest path, with the core alone on its
+buses, is at most 108 cycles:
 
-| system clock | window | against 3.08 us |
+| system clock | window, the core alone | against 3075 ns |
 |---|---|---|
 | 250 MHz | 432 ns | closed |
-| 36 MHz | 3001 ns | closed |
+| 36 MHz | 3001 ns | closed, 74 ns to spare |
 | 35 MHz | 3087 ns | open |
 | 12 MHz, the least `init()` accepts | 9001 ns | open |
 
-A clock below 36 MHz compiles: refusing it would forbid a low-power
-program the block's own floor (an APB2 clock of 12 MHz) allows, and what
-it leaves is the same kind of residual window as the RP2040's and the
-RP2350's ([design/usb.md](../design/usb.md), "Endpoint zero between a
-setup packet and its answer"): a host that abandons a control transfer
-and sends the next setup packet and its token within the window can meet
-the stale status - a root port's host; behind a hub the transaction
+The 74 ns at 36 MHz are under three cycles of that clock: the threshold
+holds only as long as the model's counts do, and the listing that gave
+them is the one to recount when the hand-over's code changes.
+
+ANOTHER BUS MASTER lengthens the window. The hand-over is fetched from
+the SRAM it runs from, and every access the core makes to a slave of the
+bus matrix - a fetch, a literal, a store to the stack, an access to the
+block behind the AHB1 bridge - can first wait for one transfer of every
+other master requesting the same slave, the matrix arbitrating by round
+robin (RM0481 2.1.7). The masters a brio program runs are the GPDMAs'
+four master ports (2.1.5), whose longest transfer is a burst of half the
+channel's FIFO, 16 bytes on channels 4 to 7 (16.4.10): 16 cycles at byte
+beats on an SRAM, which the matrix serves with no wait state, 4 at word
+beats. The model counts the core's accesses as a fetch and at most one
+data transfer (a literal, the stack, the block) per instruction, two more
+fetches per taken branch (the target's word and one word fetched past
+the branch - the core's manuals give no prefetch depth, so the one word is
+an assumption, which letter h checks under load), and every register a
+multiple transfer moves beyond its first: 74 on the longest path. The
+term is `usb_contention_cycles()`, 74 x masters x the longest transfer:
+
+| load beside the hand-over, at 250 MHz | window | against 3075 ns |
+|---|---|---|
+| the core alone (`usb_alone`) | 432 ns | closed |
+| four ports copying words, letter k's sixteen copies | 5168 ns | open |
+| two ports copying words (source and destination on one SRAM) | 2800 ns | closed |
+| four ports, bursts of 16 bytes (`usb_gpdma_worst`) | 19376 ns | open |
+
+So the window is closed from 36 MHz up only with no DMA on the SRAM the
+hand-over runs from: SRAM1, where `.data` carries `.ram_text`
+(stm32h5/ld/) and a small image keeps its buffers too. A
+program's DMA load, and a clock below 36 MHz, compile: refusing them
+would forbid every program that runs the GPDMA and a low-power program
+the block's own floor (an APB2 clock of 12 MHz) allows. What they leave
+is the same kind of residual window as the RP2040's and the RP2350's
+([design/usb.md](../design/usb.md), "Endpoint zero between a setup
+packet and its answer"): a host that abandons a control transfer and
+sends the next setup packet and its token within the window can meet the
+stale status - a root port's host; behind a hub the transaction
 translator spaces them by 125 us microframes. Letter h times endpoint
 zero's empty packet and its stall with the pull-up down, where no host
-can send a token, and judges each run under the cost model's figure for
-its path, so the window's figure is a bound on the chip as measured, and
-judges the window closed at the suite's clock. The race itself no letter
-can provoke; the host test plays it (`test/test_usb_device`, the
-STM32H5's simulated shape, a setup packet landing between the read and
-the store).
+can send a token, first alone and then under letter k's sixteen copies,
+and judges the slowest of 64 runs of each under the cost model's figure
+for its path - plus, under the copies, the contention term for four
+ports of word bursts - so each figure is a bound on the chip as
+measured; it prints the window at the suite's clock, alone and under
+load. The race itself no letter can provoke; the host test plays it
+(`test/test_usb_device`, the STM32H5's simulated shape, a setup packet
+landing between the read and the store).
+
+## A transfer in flight
+
+Every store into an endpoint register is computed from a read of it, and
+the hardware changes that register between the two only by ending a
+transaction: a single buffer's VALID turned to NAK, its data toggle
+flipped, its completion flag set (61.5.2); STALL, NAK and DISABLED it
+never moves on a data endpoint. The controller's rule: a store writes a
+status only from a status no transaction moves, or through a read-back.
+The halt is made by two stores, the second computed from STALL or
+DISABLED; the halt's release writes the status from STALL alone, and on
+a direction that is not halted - every CLEAR_FEATURE(ENDPOINT_HALT)
+resets the data toggle, halted or not (USB 2.0 9.4.5) - writes the
+toggle alone with the status's bits zero, so an IN or OUT that ends in
+between keeps its NAK. `test/family_stm32h5/usb.cpp` applies each
+release store, by the register's own rule (`usb_chep_stored()`), to the
+register as read and to what such a transaction makes of it, over every
+status, toggle and flag. What remains is the toggle's own race on a
+direction not halted: a transaction ending between the read and the
+store flips the toggle the store resets as it read it. Only a host that
+clears the halt of an endpoint while a transfer on it is under way
+reaches it; Linux's `usb_clear_halt()` asks that none be.
+
+A transaction the block took BEFORE a store and ends after it is the
+other case. RM0481 does not decide what the device-mode block does with
+one whose register has been disabled or stalled meanwhile: 61.5.2 asks
+that an enabled register be left alone until the CTR of its transfer,
+and 61.6.7 says, of host mode alone, that a transaction aborted by a
+disable "is regularly terminated on the USB but the relative VTRX
+interrupt is not generated". The controller is built so that a
+completion there cannot lose:
+
+- the halt is kept by the driver as well as in the register; a
+  completion that writes NAK over the halt's STALL is reported - its
+  packet went - and its service writes STALL again, from the NAK no
+  transaction moves; submits made meanwhile are held;
+- `deconfigure_endpoints()` disables each register and reads it back,
+  but a register it found enabled keeps its fields - its endpoint number
+  among them, since a register at NAK with a cleared number would be a
+  second register on endpoint zero, which 61.6.7 forbids - until the
+  longest transaction full speed carries has passed since the disable:
+  733 bit times from the token, 61.2 us at the slowest rate allowed,
+  `usb_transaction_max_ns` 62 us. The next `configure_endpoint()` waits
+  out the rest of that time on the cycle counter and then clears them; a
+  late completion that comes first is dropped by its own service, which
+  clears that register. A bus reset ends every transaction and clears the
+  register file (61.5.2), so nothing drains past one.
+
+The cost is the wait: when a configuration is replaced while its
+endpoints are enabled - a repeated SET_CONFIGURATION, or one following
+SET_CONFIGURATION(0) within 62 us - the vector spins up to 62 us at the
+first claim (15 500 cycles at 250 MHz), every other interrupt held off
+with it; the first configuration after a bus reset, the one a host makes
+at every enumeration, finds nothing draining and waits nothing. A host
+that changes the configuration with transfers still queued would be the
+one to reach a late completion at all; Linux disables the endpoints and
+kills their transfers before it sends the request.
 
 ## The drop instant and the boot cause
 
@@ -460,7 +560,8 @@ reads warm.
 ## The cost
 
 Measured by letter h (fewest cycles of 64 runs at 250 MHz, interrupts
-masked), the block's accesses and the driver's two copies:
+masked, each run after an untimed one that warms the instruction cache),
+the block's accesses and the driver's two copies:
 
 | | cycles |
 |---|---|
@@ -472,18 +573,25 @@ masked), the block's accesses and the driver's two copies:
 
 The two copies are word loops of four instructions, a load, a store, a
 compare and one taken branch a word, over 32-bit accesses, which are all
-the packet memory takes (61.7). Letter h judges each copy, and endpoint
-zero's empty packet and stall, under the cost model's figure for its path
-as the listing counts it ("Endpoint zero at a setup packet"), the
-packet-memory words at two accesses each for the arbiter's share
-(61.4.5). Counted in the listing between the cycle counter's two reads:
+the packet memory takes (61.7). Letter h judges the slowest of 64 runs of
+each copy, and of endpoint zero's empty packet and stall, under the cost
+model's figure for its path as the listing counts it ("Endpoint zero at a
+setup packet"), the packet-memory words at two accesses each for the
+arbiter's share (61.4.5); the two hand-over paths again under letter k's
+sixteen copies, against the figure plus the contention term for four
+ports of word bursts. Counted in the listing between the cycle counter's
+two reads:
 
-| timed path | instructions, taken branches, literals, block accesses, extra registers | the model's bound, cycles |
-|---|---|---|
-| `pma_write()`, 64 bytes | 65, 15, 1, 32, 0 | 369 |
-| `pma_read()`, 64 bytes | 65, 15, 1, 32, 0 | 369 |
-| endpoint zero's empty packet, `submit_in(0)` whole | 59, 12, 5, 5, 18 | 212 |
-| endpoint zero's stall, `stall_control()` whole | 33, 9, 5, 3, 4 | 125 |
+| timed path | instructions, taken branches, literals, block accesses, extra registers | the model's bound, cycles | under the copies |
+|---|---|---|---|
+| `pma_write()`, 64 bytes, called | 77, 18, 0, 32, 6 | 406 | - |
+| `pma_read()`, 64 bytes, inlined | 66, 15, 2, 32, 0 | 373 | - |
+| endpoint zero's empty packet, `submit_in(0)` whole | 69, 17, 5, 5, 27 | 256 | 3440 |
+| endpoint zero's stall, `stall_control()` whole | 35, 11, 5, 3, 6 | 137 | 1705 |
+
+The measured figures of the table above are fewest runs; the slowest
+runs, which the verdicts judge, and every figure under the copies are
+not yet measured on the boards ("Not covered yet").
 
 Counted in the release listing of `test_stm32h5_usb` on the
 stm32h562rg-release and stm32h562vg-release presets (the same code on
@@ -491,10 +599,22 @@ both), the paths a packet takes in the driver:
 
 | path | instructions |
 |---|---|
-| a bulk OUT packet's service, double-buffered, a credit beyond it: the register read, the store that clears VTRX and grants the next packet, the count, the report's bit (`service()`) | 90, plus the copy's 64 and the erratum's spin |
-| a bulk IN packet handed over, 64 bytes from a word boundary, endpoint not halted (`submit_in()`) | 45, plus the copy's 64 |
+| a bulk OUT packet's service, double-buffered, a credit beyond it: the register read, the store that clears VTRX and grants the next packet, the count, the report's bit (`service()`) | 109 at most (108 for buffer A), plus the copy's 64 and the erratum's spin |
+| a bulk IN packet handed over, 64 bytes from a word boundary, endpoint not halted (`submit_in()`) | 55, plus the copy's 64 |
 | endpoint zero's hand-over, from the first CHEP0R read to the corrective store, the longest path (`hand_over_control()`) | 33 |
 | the doorbell, per control request and never on the bulk path: the device's test of its two words, the queue's push (19 of its instructions with interrupts masked, the queue's own guard) and the count's store | 37 |
+
+What the two first rows carry beyond the bare packet: the service tests
+that the register is claimed (a late completion on a drained register is
+dropped there) and the halt the driver keeps, five instructions of it,
+and calls the erratum's spin out of line; `submit_in()` calls the copy
+out of line and tests the kept halt too ("A transfer in flight"). That
+is some twenty of the service's instructions and ten of `submit_in()`'s,
+under 100 cycles a packet between them, against a packet every 52.6 us
+(13 150 cycles at 250 MHz). The per-entry pass clears its report with one doubleword
+store and calls no memset; a bus reset's lay-out and a configuration's
+`deconfigure_endpoints()` fill the driver's tables with three calls to
+memset each.
 
 The program's side of the port takes no guard: a write publishes its
 bytes and pends the vector when no packet is in flight, a read pends it
@@ -701,8 +821,10 @@ letters would establish of them is under "Not covered yet".
 - THE REGISTERS: a bulk OUT alone reads back CHEP 0x2105 (EA 5, bulk,
   EPKIND, receive NAK), its IN twin folds it to 0x2025 (both directions
   NAK, EPKIND clear); with endpoint zero and seven numbers holding the
-  eight registers, a further claim is refused; `deconfigure_endpoints()`
-  leaves registers 1 to 7 at zero.
+  eight registers, a further claim is refused. Letter b's judgement of
+  the deconfiguration - every status disabled at once, the fields kept
+  while the registers drain, the next claim clearing them after the
+  drain - has not run on the boards ("Not covered yet").
 - THE FRAMES: 100 frame numbers in 100 ms, FNR locked.
 - SUSPEND IN THE ATTACH WINDOW: the pull-up up, the host not yet talking
   (its debounce), SUSP comes **3002 to 3008 us** later on both boards - the
@@ -869,17 +991,26 @@ Implemented but not bench-verified, each with what would measure it:
   at each boot; a power cycle of the hub's port, the reset pin and a
   Standby's wake would establish each reading.
 - The hand-over's window: computed from the listing's counts and the cost
-  model, the model judged against the timed paths by letter h (not yet
-  run on the boards since the paths were moved to an endpoint zero the
-  host cannot reach); the race itself needs a host that abandons a
+  model, the model and its contention term judged against the slowest of
+  the timed paths, alone and under letter k's sixteen copies, by letter h
+  (not yet run on the boards in this form); the race itself needs a host that abandons a
   control transfer within microseconds, which no bench host does - a
   protocol analyser's generator would.
-- `deconfigure_endpoints()` and the bus reset's lay-out disabling each
-  register before clearing its fields, the status read back until it
-  reads disabled: the loop's second and third passes run only when a
-  transaction ends between a read and a store, which needs a host that
-  sends SET_CONFIGURATION with a packet in flight on a data endpoint - a
-  protocol analyser's generator would.
+- `deconfigure_endpoints()` and the drain ("A transfer in flight"):
+  letter b judges every status disabled at once, the fields kept, and the
+  next claim returning no sooner than the drain and clearing the rest; it
+  has not run on the boards in this form. The read-back loop's second and
+  third passes and a late completion dropped by its service need a host
+  that sends SET_CONFIGURATION with a packet in flight on a data endpoint
+  - a protocol analyser's generator would.
+- A halt that a transaction taken before it turns to NAK, written again
+  by that completion's service: needs a SET_FEATURE(ENDPOINT_HALT) landing
+  inside a transfer's last packet, which letter j's host sends only by
+  chance; a protocol analyser's generator would.
+- The halt's release on a direction not halted, the status untouched:
+  letter j's host clears the bulk IN with no halt before it, over a packet
+  in flight, and judges the bytes; the letter has not run on the boards
+  since the release took this form.
 - A double-buffered OUT's halt released over a completion standing
   unserved, the buffer recorded at the release and the grant made after
   the copy: the device never reaches it - no packet completes on a

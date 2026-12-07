@@ -30,6 +30,141 @@ static_assert(UsbEndpointController<UsbOn<UsbKernel::pll3_q>>);
 static_assert(BootCauseSource<Reset>);
 static_assert(!crs_config_ok(CrsConfig{.felim = 0}) && !crs_config_ok(CrsConfig{.reload = 5000, .felim = 42}));
 
+// ---- the halt's release against the register's own rule (stm32h5/usb.hpp) ----
+// Each release store is computed from one read; usb_chep_stored() applies it
+// to the register as it reads at the store, either the read itself or what a
+// transaction ending in between made of it (61.5.2: a single buffer's VALID
+// turned to NAK, its toggle flipped, its completion flag set). Every status,
+// toggle and flag combination of the direction released, the other
+// direction's fields and a register's plain fields beside them.
+namespace release_check {
+
+constexpr uint32_t plain = 5u | usb_utype_bulk;   // EA 5, bulk
+constexpr uint32_t field(uint32_t chep, uint32_t mask) { return chep & mask; }
+constexpr uint32_t tx_stat(uint32_t chep) { return (chep & usb_chep_stattx) >> 4; }
+constexpr uint32_t rx_stat(uint32_t chep) { return (chep & usb_chep_statrx) >> 12; }
+/// A transmit transaction's end on a register read VALID: NAK, DTOGTX flipped, VTTX.
+constexpr uint32_t tx_done(uint32_t chep) {
+    return ((chep & ~usb_chep_stattx) | (usb_stat_nak << 4) | usb_chep_vttx) ^ usb_chep_dtogtx;
+}
+constexpr uint32_t rx_done(uint32_t chep) {
+    return ((chep & ~usb_chep_statrx) | (usb_stat_nak << 12) | usb_chep_vtrx) ^ usb_chep_dtogrx;
+}
+/// What the release leaves of the other direction and the plain fields.
+constexpr bool rest_kept(uint32_t before, uint32_t after, uint32_t mine) {
+    const uint32_t other = ~(mine | usb_chep_setup);
+    return (before & other) == (after & other);
+}
+
+constexpr bool tx_release_exact() {
+    const uint32_t mine = usb_chep_stattx | usb_chep_dtogtx | usb_chep_vttx;
+    for (uint32_t stat = 1; stat <= 3u; ++stat) {
+        for (uint32_t bits = 0; bits < 8u; ++bits) {
+            const uint32_t chep = plain | (stat << 4) | ((bits & 1u) != 0u ? usb_chep_dtogtx : 0u) |
+                                  ((bits & 2u) != 0u ? usb_chep_vttx : 0u) |
+                                  ((bits & 4u) != 0u ? (usb_stat_valid << 12) | usb_chep_dtogrx : 0u);
+            for (uint32_t back = 2; back <= 3u; ++back) {
+                const uint32_t store = usb_release_tx(chep, back);
+                const uint32_t after = usb_chep_stored(chep, store);
+                const uint32_t want = stat == usb_stat_stall ? back : stat;
+                if (tx_stat(after) != want || field(after, usb_chep_dtogtx) != 0u ||
+                    field(after, usb_chep_vttx) != field(chep, usb_chep_vttx) || !rest_kept(chep, after, mine)) {
+                    return false;
+                }
+                if (stat == usb_stat_valid) {
+                    // the IN ends between the read and the store: NAK stays,
+                    // the taken packet is not offered again
+                    const uint32_t raced = usb_chep_stored(tx_done(chep), store);
+                    if (tx_stat(raced) != usb_stat_nak || field(raced, usb_chep_vttx) == 0u ||
+                        !rest_kept(chep, raced, mine)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+constexpr bool rx_release_exact() {
+    const uint32_t mine = usb_chep_statrx | usb_chep_dtogrx | usb_chep_vtrx;
+    for (uint32_t stat = 1; stat <= 3u; ++stat) {
+        for (uint32_t bits = 0; bits < 8u; ++bits) {
+            const uint32_t chep = plain | (stat << 12) | ((bits & 1u) != 0u ? usb_chep_dtogrx : 0u) |
+                                  ((bits & 2u) != 0u ? usb_chep_vtrx : 0u) |
+                                  ((bits & 4u) != 0u ? (usb_stat_valid << 4) | usb_chep_dtogtx : 0u);
+            for (uint32_t credit = 0; credit < 2u; ++credit) {
+                const uint32_t store = usb_release_rx(chep, credit != 0u);
+                const uint32_t after = usb_chep_stored(chep, store);
+                const bool vtrx = field(chep, usb_chep_vtrx) != 0u;
+                const uint32_t want =
+                    stat == usb_stat_stall ? (credit != 0u && !vtrx ? usb_stat_valid : usb_stat_nak) : stat;
+                if (rx_stat(after) != want || field(after, usb_chep_dtogrx) != 0u ||
+                    field(after, usb_chep_vtrx) != field(chep, usb_chep_vtrx) || !rest_kept(chep, after, mine)) {
+                    return false;
+                }
+                if (stat == usb_stat_valid) {
+                    // the OUT ends between the read and the store: NAK stays,
+                    // no VALID over the completion standing unserved
+                    const uint32_t raced = usb_chep_stored(rx_done(chep), store);
+                    if (rx_stat(raced) != usb_stat_nak || field(raced, usb_chep_vtrx) == 0u ||
+                        !rest_kept(chep, raced, mine)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/// A double-buffered OUT (61.5.3): DTOGRX the hardware's buffer, DTOGTX the
+/// driver's SW_BUF, a grant when they differ. Not halted, a read with no
+/// completion standing in a grant keeps the grant; any other read is a
+/// conflict, which no transaction moves, and stays one. From STALL, the
+/// grant is a credit with no completion standing.
+constexpr bool double_release_exact() {
+    const uint32_t mine = usb_chep_statrx | usb_chep_dtogrx | usb_chep_dtogtx | usb_chep_vtrx;
+    for (uint32_t stat = 1; stat <= 3u; ++stat) {
+        for (uint32_t bits = 0; bits < 8u; ++bits) {
+            const bool d = (bits & 1u) != 0u;
+            const bool sw = (bits & 2u) != 0u;
+            const bool vtrx = (bits & 4u) != 0u;
+            if (stat != usb_stat_stall && vtrx && d != sw) {
+                continue;   // a completion always leaves the conflict
+            }
+            const uint32_t chep = plain | usb_chep_kind | (stat << 12) | (d ? usb_chep_dtogrx : 0u) |
+                                  (sw ? usb_chep_dtogtx : 0u) | (vtrx ? usb_chep_vtrx : 0u);
+            for (uint32_t credit = 0; credit < 2u; ++credit) {
+                const uint32_t after = usb_chep_stored(chep, usb_release_double(chep, credit != 0u));
+                const bool grant = stat == usb_stat_stall ? (credit != 0u && !vtrx) : d != sw;
+                const uint32_t want = stat == usb_stat_stall ? (grant ? usb_stat_valid : usb_stat_nak) : stat;
+                if (rx_stat(after) != want || field(after, usb_chep_dtogrx) != 0u ||
+                    (field(after, usb_chep_dtogtx) != 0u) != grant ||
+                    field(after, usb_chep_vtrx) != field(chep, usb_chep_vtrx) || !rest_kept(chep, after, mine)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+static_assert(tx_release_exact(), "the IN release: status from STALL alone, DTOGTX at DATA0, a race keeps NAK");
+static_assert(rx_release_exact(), "the OUT release: status from STALL alone, DTOGRX at DATA0, a race keeps NAK");
+static_assert(double_release_exact(), "the double buffer's release: DTOGRX at DATA0, the grant kept or given");
+// The release as it stood before: the status to restore taken from a first
+// read (VALID, not halted), the store computed from a second read made after
+// the IN ended - the NAK inverted back into VALID, the taken packet offered
+// again. The check above is what refuses that shape.
+constexpr uint32_t old_first = plain | (usb_stat_valid << 4);
+constexpr uint32_t old_second = tx_done(old_first);
+static_assert(tx_stat(usb_chep_stored(old_second, usb_chep_base(old_second) |
+                                                      ((old_second & usb_chep_stattx) ^ (usb_stat_valid << 4)) |
+                                                      (old_second & usb_chep_dtogtx))) == usb_stat_valid);
+
+}   // namespace release_check
+
 #if defined(USB_DRD_BASE)
 // The register file written from RM0481 61.6.8 against the vendor's type,
 // and the bit positions against the vendor's names.

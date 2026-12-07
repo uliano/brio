@@ -81,8 +81,10 @@
 //      twice, the two directions of a number with two types, a claim past
 //      the seven registers after endpoint zero's; a bulk OUT alone
 //      double-buffered, its IN twin folding it; endpoint zero's stall on
-//      both directions - all with the block brought up by hand, the
-//      pull-up down, so the board alone controls every endpoint
+//      both directions; the deconfiguration disabling every register at
+//      once and the next claim waiting out the drain before it clears them
+//      - all with the block brought up by hand, the pull-up down, so the
+//      board alone controls every endpoint
 //   c  the frame counter (a frame a millisecond), FNR's lock, the address
 //      and the pull-up read back, no packet-memory overrun over the letter
 //      (the bus errors, ISTR.ERR, printed and not judged: the host retries
@@ -105,12 +107,14 @@
 //   h  the cost of the block's accesses: a CHEP read, a packet-memory word
 //      read and write, the driver's own 64-byte copy each way, submit_in()
 //      whole on a spare endpoint and the port's ring, fewest cycles of 64
-//      runs; then, the device detached and the block brought up by hand
-//      with the pull-up down, endpoint zero's empty packet and stall
-//      through the hand-over from SRAM; each copy and each hand-over judged
-//      under the driver's cost model for its path (the bound derived from
-//      the listing's counts), the hand-over's window at this clock judged
-//      under the host's 3.08 us; the port re-enumerated
+//      warm runs; then, the device detached and the block brought up by
+//      hand with the pull-up down, endpoint zero's empty packet and stall
+//      through the hand-over from SRAM, alone and under letter k's sixteen
+//      copies; the slowest run of each copy and each hand-over judged under
+//      the driver's cost model for its path (the bound derived from the
+//      listing's counts), plus, under the copies, the model's contention
+//      term; the hand-over's window at this clock printed, alone and under
+//      load, beside the host's gap; the port re-enumerated
 //   r  release() and the CRS: the driver's own stopped, one the program
 //      started (against the LSE) left running - by a release() with nothing
 //      to give back, and, on a PLL kernel, by one after a whole bring-up
@@ -575,7 +579,7 @@ uint32_t shown(const std::optional<uint32_t>& took) { return took ? *took : 0u; 
 /// Against what this suite allows. Every wait of a letter turns the kernel
 /// each poll; the console turns it while the UART's ring is full. What
 /// holds the kernel for longer than a poll: letter h's timed runs (64 runs
-/// of tens of cycles each, interrupts masked for a run), letters b and g
+/// of a few hundred cycles each, interrupts masked for a run and its warm-up), letters b and g
 /// (the block's line disabled for a few register accesses), letter p's Stop
 /// (5 ms, the tick paused - and letter p's session judges no worst answer),
 /// and the holds of letters u and o (in the vector, 20 and 100 us a packet,
@@ -825,14 +829,39 @@ void tb_claims() {
     const bool ep0 = UsbBlock::stall_control() == UsbSubmit::offered && UsbBlock::stalled(usb_ep_in(0)) &&
                      UsbBlock::stalled(usb_ep_out(0));
     bench.verdict("endpoint zero takes the protocol stall on both directions", ep0);
+    // The deconfiguration: every register disabled at once, those found
+    // enabled - all seven, at NAK - keeping their fields while they drain
+    // (stm32h5/usb.hpp, deconfigure_endpoints()); the next claim waits out
+    // the drain, which began inside deconfigure_endpoints(), so at least
+    // drain_cycles() after `t_start`, and then clears every register but
+    // the one it takes: IN 1, interrupt, at NAK - 0x0621.
+    const uint32_t t_start = Ruler::now();
     UsbBlock::deconfigure_endpoints();
-    bool all_zero = true;
+    bool disabled = true;
+    bool kept = true;
     for (uint8_t r = 1; r < usb_registers; ++r) {
+        disabled = disabled && (UsbBlock::chep(r) & (usb_chep_statrx | usb_chep_stattx)) == 0u;
+        kept = kept && (UsbBlock::chep(r) & usb_chep_ea) != 0u;
+    }
+    const bool rest = UsbBlock::registers_used() == at_rest;
+    const bool claim1 = UsbBlock::configure_endpoint(usb_ep_in(1), UsbEndpointType::interrupt, 8);
+    const uint32_t waited = Ruler::now() - t_start;
+    bool all_zero = true;
+    for (uint8_t r = 2; r < usb_registers; ++r) {
         all_zero = all_zero && UsbBlock::chep(r) == 0u;
     }
-    bench.verdict("deconfigure_endpoints gives every register back, registers 1 to 7 read zero (fields, "
-                  "status and toggles)",
-                  UsbBlock::registers_used() == at_rest && all_zero);
+    const uint32_t chep1 = UsbBlock::chep(1);
+    UsbBlock::deconfigure_endpoints();
+    print(console, "  deconfigured: every status disabled=", disabled, ", fields kept while draining=", kept,
+          "; the next claim returned ", waited / cycles_per_us, " us after the deconfiguration began (the drain ",
+          UsbBlock::drain_cycles() / cycles_per_us, " us), registers 2 to 7 zero=", all_zero, ", register 1 CHEP ",
+          hex(chep1), crlf);
+    bench.verdict("deconfigure_endpoints disables every register at once and gives them back, the registers found "
+                  "enabled keeping their fields while they drain",
+                  disabled && kept && rest);
+    bench.verdict("the next claim waits out the drain (at least its 62 us from the deconfiguration's start), then "
+                  "clears every register it does not take",
+                  claim1 && waited >= UsbBlock::drain_cycles() && all_zero && (chep1 & 0xFFFFu) == 0x0621u);
     UsbBlock::release<P>();
 
     const bool back = back_on_the_bus();
@@ -1193,43 +1222,79 @@ void tg_stall() {
 // =============================================================================
 // h - the cost of the block's accesses
 // =============================================================================
-/// The fewest cycles of 64 runs of `f` (a run timed alone, the cycle
-/// counter's two reads included and subtracted with an empty run's).
-template <typename F>
-uint32_t fewest_cycles(F&& f) {
-    uint32_t best = 0xFFFF'FFFFu;
+/// The fewest and the most cycles of 64 runs of `f`. Each run is timed
+/// alone with interrupts masked, after an untimed run of `f` inside the same
+/// masked section: the cost model's figures are for a warm instruction
+/// cache (stm32h5/usb.hpp), and the untimed run is what warms it, with no
+/// handler between it and the timed one to evict a line. The cycle
+/// counter's two reads are in each figure (the caller takes off the empty
+/// run's fewest). `between` runs before each masked section, interrupts
+/// open: the DMA load's pump, for the runs made under it.
+struct Spread {
+    uint32_t fewest;
+    uint32_t slowest;
+};
+template <typename F, typename B>
+Spread timed_runs(F&& f, B&& between) {
+    Spread s{0xFFFF'FFFFu, 0u};
     for (uint8_t i = 0; i < 64u; ++i) {
+        between();
         InterruptGuard guard;   // a run is tens of cycles; the tick and the USB kept out of it
+        f();
         const uint32_t t0 = CycleCounter::now();
         f();
         const uint32_t d = CycleCounter::now() - t0;
-        best = d < best ? d : best;
+        s.fewest = d < s.fewest ? d : s.fewest;
+        s.slowest = d > s.slowest ? d : s.slowest;
     }
-    return best;
+    return s;
+}
+template <typename F>
+Spread timed_runs(F&& f) {
+    return timed_runs(static_cast<F&&>(f), [] {});
 }
 
 /// The paths letter h times, as this image's release listing counts them
 /// between the cycle counter's two reads (the empty run's own two reads are
-/// what fewest_cycles() takes off), for the cost model's bound
+/// what the empty run's fewest takes off), for the cost model's bound
 /// (stm32h5/usb.hpp's UsbPath: instructions, taken branches, literal loads,
 /// accesses to the block, extra registers of multiple transfers);
 /// stm32h562rg-release, the same code on the VG.
-///  - a 64-byte copy into the packet memory: a literal and 16 turns of a
-///    load, a store into the packet memory, a compare and a branch taken
-///    15 times; 16 packet-memory words, two accesses each;
-///  - the copy out of it: the same shape, the load from the packet memory;
-///  - endpoint zero's empty packet: the call into submit_in() (its push of
-///    eight registers, the descriptor word's store into the packet memory,
-///    two accesses), the veneer into SRAM (a literal into pc), the
-///    hand-over's offer path to its return (four literals, two CHEP0R reads
-///    and a store) and the returns;
-///  - endpoint zero's stall: the veneer, the hand-over's stall path without
-///    the corrective store (four literals, two reads and a store), the
-///    return.
-constexpr UsbPath copy_in_path{65u, 15u, 1u, 32u, 0u};
-constexpr UsbPath copy_out_path{65u, 15u, 1u, 32u, 0u};
-constexpr UsbPath offer0_path{59u, 12u, 5u, 5u, 18u};
-constexpr UsbPath stall0_path{33u, 9u, 5u, 3u, 4u};
+///  - a 64-byte copy into the packet memory: the call into pma_write(), its
+///    eight instructions of set-up (a push of four registers among them),
+///    16 turns of a load, a store into the packet memory, a compare and a
+///    branch taken 15 times, three instructions of tail (its test taken
+///    past) and the pop of four; 16 packet-memory words, two accesses each;
+///  - the copy out of it, inlined: two literals and the same 16 turns, the
+///    load from the packet memory;
+///  - endpoint zero's empty packet: the lambda's call (its push of four
+///    registers and the span's doubleword store and load), submit_in() (its
+///    push of eight registers, pma_write() called with no bytes, the
+///    descriptor word's store into the packet memory, two accesses), the
+///    veneer into SRAM (a literal into pc), the hand-over's offer path to
+///    its return (four literals, two CHEP0R reads and a store) and the
+///    returns;
+///  - endpoint zero's stall: the call into stall_control(), the veneer, the
+///    hand-over's stall path without the corrective store (four literals,
+///    two reads and a store), the returns.
+constexpr UsbPath copy_in_path{77u, 18u, 0u, 32u, 6u};
+constexpr UsbPath copy_out_path{66u, 15u, 2u, 32u, 0u};
+constexpr UsbPath offer0_path{69u, 17u, 5u, 5u, 27u};
+constexpr UsbPath stall0_path{35u, 11u, 5u, 3u, 6u};
+
+/// The load letter h times endpoint zero's hand-over under: the sixteen
+/// copies of letters k and l (Copies), every channel of both GPDMAs at the
+/// highest priority, copying words - a single word on channels 0 to 3, a
+/// burst of four on 4 to 7, half their FIFOs (stm32h5/dma.hpp's
+/// DmaCopyEngine) - over any of the four master ports: four masters whose
+/// longest transfer holds an SRAM four cycles (stm32h5/usb.hpp,
+/// UsbContention).
+constexpr UsbContention copies_contention{4u, 4u};
+
+// The suite's clock closes the hand-over's window with the core alone on
+// its buses (stm32h5/usb.hpp's threshold, 36 MHz): a fact of the build, not
+// a verdict of the run.
+static_assert(UsbBlock::handover_closed<SysClock>(), "test_stm32h5_usb runs at a clock that closes the window");
 
 void th_cost() {
     if (!require_configured()) {
@@ -1239,13 +1304,13 @@ void th_cost() {
     volatile uint32_t* const pma = reinterpret_cast<volatile uint32_t*>(usb_pma_base + usb_buffer_b(7));
     alignas(4) static uint8_t bytes[64];
     static uint32_t words[16];
-    const uint32_t empty = fewest_cycles([] {});
-    const uint32_t chep = fewest_cycles([] { (void)UsbBlock::chep(1); }) - empty;
-    const uint32_t pma_rd = fewest_cycles([pma] { (void)pma[0]; }) - empty;
-    const uint32_t pma_wr = fewest_cycles([pma] { pma[0] = 0x5555'AAAAu; }) - empty;
+    const uint32_t empty = timed_runs([] {}).fewest;
+    const uint32_t chep = timed_runs([] { (void)UsbBlock::chep(1); }).fewest - empty;
+    const uint32_t pma_rd = timed_runs([pma] { (void)pma[0]; }).fewest - empty;
+    const uint32_t pma_wr = timed_runs([pma] { pma[0] = 0x5555'AAAAu; }).fewest - empty;
     // The driver's own copies, on that buffer.
-    const uint32_t pma_wr16 = fewest_cycles([] { UsbBlock::pma_write(usb_buffer_b(7), bytes, 64); }) - empty;
-    const uint32_t pma_rd16 = fewest_cycles([] { UsbBlock::pma_read(usb_buffer_b(7), words, 64); }) - empty;
+    const Spread pma_wr16 = timed_runs([] { UsbBlock::pma_write(usb_buffer_b(7), bytes, 64); });
+    const Spread pma_rd16 = timed_runs([] { UsbBlock::pma_read(usb_buffer_b(7), words, 64); });
     // submit_in() whole, on an endpoint the host does not know (IN 5 is in no
     // descriptor, so nothing asks it for the packet), claimed with the
     // vector held off: 64 bytes from a word-aligned source and from one a byte
@@ -1259,11 +1324,11 @@ void th_cost() {
     }
     static uint8_t odd[65];
     const uint32_t submit64 =
-        fewest_cycles([] { (void)UsbBlock::submit_in(5, std::span<const uint8_t>(bytes, 64)); }) - empty;
+        timed_runs([] { (void)UsbBlock::submit_in(5, std::span<const uint8_t>(bytes, 64)); }).fewest - empty;
     const uint32_t submit64_odd =
-        fewest_cycles([] { (void)UsbBlock::submit_in(5, std::span<const uint8_t>(odd + 1, 64)); }) - empty;
-    const uint32_t submit0 = fewest_cycles([] { (void)UsbBlock::submit_in(5, {}); }) - empty;
-    const uint32_t sram_rd = fewest_cycles([] { (void)*static_cast<volatile uint32_t*>(&words[0]); }) - empty;
+        timed_runs([] { (void)UsbBlock::submit_in(5, std::span<const uint8_t>(odd + 1, 64)); }).fewest - empty;
+    const uint32_t submit0 = timed_runs([] { (void)UsbBlock::submit_in(5, {}); }).fewest - empty;
+    const uint32_t sram_rd = timed_runs([] { (void)*static_cast<volatile uint32_t*>(&words[0]); }).fewest - empty;
     // The port's side of a packet, for the attribution in the document, on a
     // ring of the port's own type (util/ring.hpp): a received one's 64 bytes
     // copied into the free run and published, a sent one's run looked up
@@ -1272,32 +1337,38 @@ void th_cost() {
     // gathered in two pieces of 32.
     static Ring<uint8_t, 2048, P> ring;
     static uint8_t gathered[64];
-    const uint32_t run_in = fewest_cycles([] {
+    const uint32_t run_in = timed_runs([] {
                                 const std::span<uint8_t> run = ring.write_span();
                                 if (run.size() >= 64u) {
                                     memcpy(run.data(), bytes, 64);
                                     ring.publish(64);
                                 }
                                 ring.consume(64);
-                            }) - empty;
+                            }).fewest -
+                            empty;
     for (uint32_t i = 0; i < 64u; ++i) {
         (void)ring.push(0);
     }
-    const uint32_t run_out = fewest_cycles([] {
+    const uint32_t run_out = timed_runs([] {
                                  const uint32_t queued = ring.count();
                                  const std::span<const uint8_t> run = ring.read_span();
                                  ring.consume(static_cast<uint16_t>(queued < run.size() ? 0u : run.size() - queued));
-                             }) - empty;
-    const uint32_t gather = fewest_cycles([] {
+                             }).fewest -
+                             empty;
+    const uint32_t gather = timed_runs([] {
                                 memcpy(gathered, words, 32);
                                 asm volatile("" ::: "memory");
                                 memcpy(gathered + 32, words + 8, 32);
                                 asm volatile("" ::: "memory");
-                            }) - empty;
+                            }).fewest -
+                            empty;
     print(console, "  cycles at ", SysClock::hz / 1'000'000u,
           " MHz (fewest of 64, the counter's own two reads taken off): CHEP read ", chep, ", PMA word read ", pma_rd,
-          ", PMA word write ", pma_wr, ", the driver's 64 bytes into the PMA ", pma_wr16, ", out of it ", pma_rd16,
-          ", an SRAM word read ", sram_rd, "; the erratum's wait ", UsbBlock::erratum_cycles(), crlf);
+          ", PMA word write ", pma_wr, ", an SRAM word read ", sram_rd, "; the erratum's wait ",
+          UsbBlock::erratum_cycles(), crlf);
+    print(console, "  the driver's 64 bytes into the PMA ", pma_wr16.fewest - empty, " to ", pma_wr16.slowest - empty,
+          ", out of it ", pma_rd16.fewest - empty, " to ", pma_rd16.slowest - empty, " (fewest to slowest of 64)",
+          crlf);
     print(console, "  the port's rings: a 64-byte packet into the free run and published ", run_in,
           ", a packet's run looked up and consumed ", run_out, ", a packet gathered in two pieces ", gather, crlf);
     print(console, "  submit_in(): 64 bytes from an aligned source ", submit64, ", from one a byte past ", submit64_odd,
@@ -1310,7 +1381,9 @@ void th_cost() {
     // packet (submit_in(0) with no bytes: its descriptor word and the offer's
     // path through the hand-over) and its stall (stall_control(): the
     // longest path's instructions but the corrective store's, which runs only
-    // when a setup packet overtakes the hand-over).
+    // when a setup packet overtakes the hand-over) - first with the core
+    // alone on its buses, then under the sixteen copies, which fetch and
+    // store in the SRAMs the hand-over is fetched from.
     (void)detach<Device>();
     bool up = false;
     {
@@ -1319,35 +1392,56 @@ void th_cost() {
         Nvic::disable(UsbBlock::irq_line);
     }
     const bool alone = up && !UsbBlock::pulled_up();
-    const uint32_t offer0 = fewest_cycles([] { (void)UsbBlock::submit_in(0, {}); }) - empty;
-    const uint32_t stall0 = fewest_cycles([] { (void)UsbBlock::stall_control(); }) - empty;
+    const Spread offer0 = timed_runs([] { (void)UsbBlock::submit_in(0, {}); });
+    const Spread stall0 = timed_runs([] { (void)UsbBlock::stall_control(); });
+    Copies::arm(DmaPriority::high);
+    Copies::prime();
+    const Spread offer0_loaded = timed_runs([] { (void)UsbBlock::submit_in(0, {}); }, [] { Copies::pump(); });
+    const Spread stall0_loaded = timed_runs([] { (void)UsbBlock::stall_control(); }, [] { Copies::pump(); });
+    const uint32_t blocks = Copies::blocks();
+    const bool copies_ok = Copies::settle_and_check();
     UsbBlock::release<P>();
-    print(console, "  endpoint zero, the pull-up down: the empty packet offered ", offer0, ", the stall ", stall0,
-          "; the hand-over's window at this clock ", UsbBlock::handover_window_ns<SysClock>(),
-          " ns against the host's ", usb_host_gap_ns, " (", UsbBlock::handover_closed<SysClock>() ? "closed" : "OPEN",
-          ")", crlf);
+    print(console, "  endpoint zero, the pull-up down (fewest to slowest of 64): the empty packet offered ",
+          offer0.fewest - empty, " to ", offer0.slowest - empty, ", the stall ", stall0.fewest - empty, " to ",
+          stall0.slowest - empty, crlf);
+    print(console, "  under sixteen copies (", blocks, " blocks of 2 Kbytes): the empty packet ",
+          offer0_loaded.fewest - empty, " to ", offer0_loaded.slowest - empty, ", the stall ",
+          stall0_loaded.fewest - empty, " to ", stall0_loaded.slowest - empty, crlf);
+    print(console, "  the hand-over's window at this clock: ", UsbBlock::handover_window_ns<SysClock>(),
+          " ns alone, ", UsbBlock::handover_window_ns<SysClock>(copies_contention), " ns under these copies, ",
+          UsbBlock::handover_window_ns<SysClock>(usb_gpdma_worst), " ns under the GPDMA's worst, against the host's ",
+          usb_host_gap_ns, crlf);
 
-    // THE VERDICTS: each timed path under the cost model's figure for that
-    // path (stm32h5/usb.hpp's usb_path_cycles()), its instructions counted in
-    // this image's release listing on the stm32h562rg-release preset (the
-    // same on the VG; the counts beside each path below, and in
-    // docs/stm32h5/usb.md). Every bus of this stratum runs at SysClock::hz
-    // (stm32h5/clock.hpp), so the model's HCLK and PCLK2 cycles add. A path
-    // over its figure says the model under-counts this chip - and then the
-    // hand-over's window, the same model over the longest path, is no bound.
+    // THE VERDICTS: the slowest run of each timed path under the cost model's
+    // figure for that path (stm32h5/usb.hpp's usb_path_cycles()), its
+    // instructions counted in this image's release listing on the
+    // stm32h562rg-release preset (the same on the VG; the counts beside each
+    // path above, and in docs/stm32h5/usb.md); under the copies, the figure
+    // plus the contention term for their four masters (usb_contention_cycles()).
+    // Every bus of this stratum runs at SysClock::hz (stm32h5/clock.hpp), so
+    // the model's HCLK and PCLK2 cycles add. The counter's two reads stay in
+    // each run but for the empty run's fewest, which only lengthens what is
+    // judged. A run over its figure says the model under-counts this chip -
+    // and then the hand-over's window, the same model over the longest path,
+    // is no bound.
     static_assert(apb_hz(SysClock{}, ApbBus::apb2) == SysClock::hz);
-    constexpr auto bound = [](UsbPath p) {
-        const UsbPathCycles c = usb_path_cycles(p);
-        return c.hclk + c.pclk;
+    constexpr auto bound = [](UsbPath p, UsbContention c) {
+        const UsbPathCycles k = usb_path_cycles(p);
+        return k.hclk + k.pclk + usb_contention_cycles(p, c);
     };
-    bench.verdict("each 64-byte copy into and out of the packet memory runs within the cost model's figure for its "
-                  "path (bounds derived from the listing's counts)",
-                  claimed && pma_wr16 <= bound(copy_in_path) && pma_rd16 <= bound(copy_out_path));
-    bench.verdict("endpoint zero's empty packet and stall, timed with the pull-up down, run within the model's figure "
-                  "for their paths: the hand-over's window figure is a bound at this clock",
-                  alone && offer0 <= bound(offer0_path) && stall0 <= bound(stall0_path));
-    bench.verdict("at this clock the hand-over's window is under the host's 3.08 us (36 MHz and up)",
-                  UsbBlock::handover_closed<SysClock>());
+    bench.verdict("each 64-byte copy into and out of the packet memory, at its slowest of 64 runs, within the cost "
+                  "model's figure for its path (bounds derived from the listing's counts)",
+                  claimed && pma_wr16.slowest - empty <= bound(copy_in_path, usb_alone) &&
+                      pma_rd16.slowest - empty <= bound(copy_out_path, usb_alone));
+    bench.verdict("endpoint zero's empty packet and stall, timed with the pull-up down, at their slowest of 64 runs "
+                  "within the model's figure for their paths: the hand-over's window figure is a bound at this clock",
+                  alone && offer0.slowest - empty <= bound(offer0_path, usb_alone) &&
+                      stall0.slowest - empty <= bound(stall0_path, usb_alone));
+    bench.verdict("under the sixteen copies, the same paths at their slowest within the figure plus the contention "
+                  "term for four masters of four-cycle transfers, and every copy exact",
+                  alone && blocks >= Copies::count && copies_ok &&
+                      offer0_loaded.slowest - empty <= bound(offer0_path, copies_contention) &&
+                      stall0_loaded.slowest - empty <= bound(stall0_path, copies_contention));
     // The spare IN 5 given back, and the device back, by a fresh enumeration.
     const bool back = back_on_the_bus();
     bench.verdict("the device attaches and the host configures it again after the spare endpoint and endpoint "
@@ -1598,6 +1692,16 @@ void throughput(bool load) {
     // for the setup packet, the pend that arms the data stage, the data
     // packet, the pend that offers the status stage and the status stage's
     // completion).
+    //
+    // `write_pends` is the difference of two readings of a 16-bit tally
+    // (kernel/shared.hpp's since(), modulo 65536), true while fewer than
+    // 65536 pends fall between them. A write pends only with no packet in
+    // flight, and the vector it raises puts the bytes just published in
+    // flight, so between two pends a packet completes: pends <= packets + 1.
+    // Writes publish only inside the 3 s window - the flush after it writes
+    // nothing - and 3 s span at most 3001 frames of at most 19 bulk packets
+    // of 64 bytes (the bus's figure above): 57 019 packets, 57 020 pends,
+    // under 65 536.
     const uint32_t in_packets = (sent + 63u) / 64u;
     bench.verdict("the vector entered once for each packet poured at least, and at most once more for each pend "
                   "and 8 more",
@@ -1662,6 +1766,13 @@ void throughput(bool load) {
     // send unasked, five at most (counted above). The host writes whole
     // packets (4096-byte blocks); a host that sent short packets would raise
     // the count above it.
+    //
+    // `read_pends`, like `write_pends`, is a 16-bit tally's difference, true
+    // under 65536. A read pends only while a credit stands unarmed, and the
+    // vector it raises arms it, so between two pends a packet completes and
+    // takes a credit: pends <= packets + 1. The window is 2 s, at most 2001
+    // frames of at most 19 packets: 38 019 packets, 38 020 pends, under
+    // 65 536.
     const uint32_t out_packets = (got + 63u) / 64u;
     bench.verdict("the vector entered at least once for every two packets drained, and at most once for each "
                   "packet, once more for each pend and 9 more",

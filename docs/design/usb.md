@@ -336,10 +336,13 @@ so there the controller's withdraw does nothing and its last look answers
 false - what remains is the race of its toggle-field store against a
 setup packet landing between the read the store is computed from and the
 store itself, which its second read closes when the hand-over, from its
-first read to its corrective store, runs in less than the host's 3.08 us
-below: a figure of the program's clock, 432 ns at 250 MHz and 9 us at the
-12 MHz the block accepts, closed from 36 MHz up (the controller computes
-it from its clock type, [the STM32H5's page](../stm32h5/usb.md)). The vector
+first read to its corrective store, runs in less than the host's gap
+below: a figure of the program's clock and of the DMA beside the core,
+432 ns at 250 MHz and 9 us at the 12 MHz the block accepts with the core
+alone on its buses, closed from 36 MHz up only so, and open at every
+clock under the worst the GPDMA can bring (the controller computes it
+from its clock type and the load it is told of, [the STM32H5's
+page](../stm32h5/usb.md)). The vector
 withdraws endpoint zero's offers and its stall in both directions
 (`withdraw_control()`) first thing in the entry that reports the setup
 packet or the bus reset, drops an address that waited for a status stage
@@ -352,7 +355,8 @@ taking it back when it rose (`UsbSubmit::overtaken`, counted with the
 stale answers); and as the last thing of every pass while an offer stands
 on endpoint zero the vector asks once more (`withdraw_if_overtaken()`).
 None of this closes the window entirely. The host's next token follows a
-setup packet by at least 3.08 us (37 bit times, USB 2.0 7.1.18, 8.4.1),
+setup packet by at least 37 bit times (USB 2.0 7.1.18, 8.4.1), 3.08 us at
+12 Mb/s and 3.075 us at the fastest data rate full speed allows (7.1.11),
 and an offer of the abandoned request still standing when the vector
 reaches the new setup packet later than that - a long path to the next
 look, another handler running, interrupts masked - can be taken by the
