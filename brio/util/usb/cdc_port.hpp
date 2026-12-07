@@ -44,7 +44,9 @@
  *    interrupts, and none calls the controller but pend(): a write that
  *    queued bytes looks, after publishing them, whether a packet is in
  *    flight and pends the vector when none is; a read that freed room for
- *    a reception the class would arm pends it once. tx_state(),
+ *    a reception the class would arm pends it once; each pend follows a
+ *    step of the port's epoch, the one word that tells the vector's
+ *    serve() the program asked (serve()). tx_state(),
  *    rx_pending() and tx_idle() are looks from any context;
  *  - the control half (control, control_data, control_reset, close) is
  *    the device's dispatch's; the data half (configure, reset, suspend,
@@ -283,14 +285,28 @@ public:
     /// The gaps as an epoch (util/stream.hpp's SkippingSource). Main context.
     static uint32_t rx_skips() { return rx_.skips(); }
 
-    /// Both rings emptied, no condition (the header): the receive ring by
-    /// the program, its consumer, the transmit ring by the vector, its
-    /// consumer, which this asks for. Main context, the ring's consumer and
-    /// producer; the bytes already handed to the controller still go.
+    /// Both rings emptied, whatever the port's state (the header): the
+    /// receive ring by the program, its consumer, the transmit ring by the
+    /// vector, its consumer, which this asks for. Main context, the ring's
+    /// consumer and producer. Its use is with the device stopped
+    /// (docs/design/usb.md, "What a reset may drop"): nothing is then in
+    /// flight, and the ask is honoured when the host next configures the
+    /// port (configure()). On a running device the packet already handed
+    /// to the controller still goes, and so may one packet more, up to 64
+    /// bytes from the ring's head: in_done() relaunches from the ring
+    /// before serve() honours the discard, so a completion reported in the
+    /// pass that honours it - landing between this call and the pass its
+    /// pend raises, or anywhere while the vector is held off across it -
+    /// takes that packet out first. Nothing past it leaves. Honouring the
+    /// discard in in_done() too would cost every bulk IN packet nine
+    /// instructions as the compiler builds it (a call into
+    /// honour_discard(), two loads of the epochs, a compare: the STM32H5's
+    /// and the RP2040's release listings), for a call the contract places
+    /// with the device stopped.
     static void discard() {
         rx_.consume(static_cast<typename RxRing::index_t>(RxRing::capacity()));
         discard_.store(static_cast<uint8_t>(discard_.load() + 1u));
-        Controller::pend();
+        ask();
     }
 
     /// The panic drain: the device's vector body by hand. Interrupts masked
@@ -331,7 +347,8 @@ public:
 
     // ---- the UsbDeviceClass contract: the control half (the dispatch) ----------------
     static bool owns_interface(uint8_t i) { return i == comm_interface || i == data_interface; }
-    static bool owns_endpoint(uint8_t address) {
+    /// Inline: the vector asks it at every completion it delivers.
+    [[gnu::always_inline]] static bool owns_endpoint(uint8_t address) {
         return address == usb_ep_in(ep_notify) || address == usb_ep_in(ep_data_in) || address == usb_ep_out(ep_data);
     }
 
@@ -442,9 +459,16 @@ public:
         }
     }
 
+    /// A suspend closes the port; a resume opens it again and launches
+    /// what the ring held meanwhile: the program's writes were refused
+    /// while the port was closed, so no ask of the program's is left to
+    /// do it (serve()).
     static void suspend(bool on) {
         const uint8_t now = port_.load();
         port_.store(on ? static_cast<uint8_t>(now | suspended_bit) : static_cast<uint8_t>(now & ~suspended_bit));
+        if (!on && open() && in_flight_.load() == 0u && !tx_.empty()) {
+            send_packet();
+        }
     }
 
     /// An IN packet went: the next one, the zero-length packet that closes
@@ -518,14 +542,27 @@ public:
         rx_edge_ = true;
     }
 
-    /// What the program published since the last pass: a discard honoured,
-    /// a packet launched, receptions armed.
-    static void serve() {
-        honour_discard();
-        if (open() && in_flight_.load() == 0u && !tx_.empty()) {
-            send_packet();
+    /// What the program asked for since the last pass: a discard honoured,
+    /// a packet launched, receptions armed - only when the program's epoch
+    /// (`asked_`) moved since the pass before, so a pass the program did
+    /// not ask for pays one load and a compare here. No ask is lost: the
+    /// program moves the epoch AFTER publishing what it asks about and
+    /// BEFORE pending the vector (ask()), and a pass runs whole between two
+    /// of the program's instructions or not at all; a pass that reads the
+    /// old epoch is followed by the pass the pend raises, which reads the
+    /// new one, and a pass that reads the new epoch finds published
+    /// everything the ask was about. The epoch is a 32-bit word because
+    /// the comparison cannot tell an epoch from one 2^32 steps later: a
+    /// byte would hide the 256th ask the program makes while the vector is
+    /// held off (writes of one byte each into a ring of 512, interrupts
+    /// masked), and 2^32 asks take minutes with the vector held off all
+    /// that time.
+    [[gnu::always_inline]] static void serve() {
+        const uint32_t asked = asked_.load();
+        if (asked != asked_seen_) {
+            asked_seen_ = asked;
+            serve_asked();
         }
-        arm_out();
     }
 
     /// This pass's edges, told once.
@@ -549,13 +586,20 @@ private:
         w.store(static_cast<uint16_t>(w.load() + 1u));
     }
 
-    /// After publishing: the vector pended when no packet is in flight. The
+    /// The program's ask: its epoch moved, then the vector pended (serve()).
+    /// Main context, after the program has published what it asks about.
+    [[gnu::always_inline]] static void ask() {
+        asked_.store(asked_.load() + 1u);
+        Controller::pend();
+    }
+
+    /// After publishing: the vector asked when no packet is in flight. The
     /// look follows the publish, so a completion between the two either saw
     /// the bytes and launched them or left nothing in flight to find.
     [[gnu::always_inline]] static void nudge() {
         if (in_flight_.load() < Controller::in_slots) {
             bump(write_pends_);
-            Controller::pend();
+            ask();
         }
     }
 
@@ -572,8 +616,17 @@ private:
         if (free >= static_cast<uint32_t>(packet) * (armed + 1u) && !rx_.gap_pending() &&
             (port_.load() & configured_bit) != 0u) {
             bump(read_pends_);
-            Controller::pend();
+            ask();
         }
+    }
+
+    /// The vector's, serve()'s work once the program asked.
+    static void serve_asked() {
+        honour_discard();
+        if (open() && in_flight_.load() == 0u && !tx_.empty()) {
+            send_packet();
+        }
+        arm_out();
     }
 
     /// The vector's: receptions armed while a credit is free, a whole
@@ -630,8 +683,15 @@ private:
         tx_.consume(static_cast<typename TxRing::index_t>(bytes.size()));
     }
 
-    static inline RxRing rx_{};
-    static inline TxRing tx_{};
+    // The rings on a word boundary, their slots at the object's head: a
+    // full packet's run then starts at a multiple of 64 bytes from a word,
+    // and a controller's copy of it - memcpy into or out of the ring, the
+    // RP pair's copy into its buffer RAM - goes a word a load. On a
+    // halfword boundary (what the indices alone ask) the same run is
+    // copied by bytes assembled into words on the Cortex-M0+, three times
+    // the instructions a packet (the RP2040's listing).
+    alignas(4) static inline RxRing rx_{};
+    alignas(4) static inline TxRing tx_{};
     template <typename T, By by>
     using Word = SharedOf<P, T, by>;
     // the open bits: the vector stores bare, the dispatch's close() under the guard
@@ -640,6 +700,7 @@ private:
     static inline Word<uint8_t, By::isr> armed_{0};
     static inline Word<uint8_t, By::main> line_{0};
     static inline Word<uint8_t, By::main> discard_{0};
+    static inline Word<uint32_t, By::main> asked_{0};   // the program's epoch: moved at every ask (serve())
     static inline Word<uint16_t, By::main> line_state_changes_{0};
     static inline Word<uint16_t, By::main> coding_changes_{0};
     static inline Word<uint16_t, By::main> breaks_{0};
@@ -659,11 +720,12 @@ private:
     static inline uint32_t reported_skips_ = 0;
     // the vector's alone
     static inline uint8_t discard_seen_ = 0;
+    static inline uint32_t asked_seen_ = 0;
     static inline bool last_full_ = false;
     static inline bool rx_edge_ = false;
     static inline bool tx_edge_ = false;
     static inline bool got_since_boundary_ = false;
-    static inline uint8_t packet_[usb_full_speed_packet]{};
+    alignas(4) static inline uint8_t packet_[usb_full_speed_packet]{};   // a wrapped packet gathered, copied by words
 };
 
 } // namespace brio

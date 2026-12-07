@@ -22,6 +22,12 @@ ARMv6-M, ARMv7-M and ARMv8-M architectures.
   global enable, disable and readback verbs, `in_handler()` (IPSR's
   exception number, zero in thread mode: the platforms' answer to the
   kernel's optional question), `Nvic` and `irq_priority_levels`.
+  `Nvic::disable()` is off from the next instruction and
+  `Nvic::enable_now()` lets a vector pending on the line run before the
+  next instruction, each by the DSB and ISB behind its NVIC store that
+  Arm's memory-barrier guide for M-profile (DAI 0321A, 3.3, 4.5 and 4.6)
+  gives as the architecture's requirement; `Nvic::enable()` is the bare
+  store, for code that relies on nothing after it.
 - **`cortexm/ticker.hpp`**: the SysTick timebase. `BasicTicker`, the
   kernel's ticker, whose `cycles()` composes a cycle count from five
   reads in `util/cycle_count.hpp`'s order (the tick count, the

@@ -70,8 +70,10 @@
 //      stand, ten seconds for the host to change them, the values
 //      again; the verdict is that they moved
 //   v  (host-assisted) THROUGHPUT, once the host has opened the port (DTR
-//      up): thirty-two writes of a packet from idle, which take no guard
-//      (util/usb/cdc_port_meter.hpp), three seconds of the device pouring
+//      up): thirty-two writes of a packet from idle, which take no guard,
+//      each timed alone with the controller's line held and the pass its
+//      pend raises timed apart by the vector's meter when the line is let
+//      go (util/usb/cdc_port_meter.hpp), three seconds of the device pouring
 //      a counting pattern into the port as fast as the host takes it,
 //      then two seconds counting what the host pours in, the vector's
 //      entries and cycles of each phase beside the rates, the entries of
@@ -152,7 +154,10 @@ static_assert(CycleRuler<CycleRulerSys>);
 /// (util/usb/cdc_port_meter.hpp): the port takes none on a write, and the
 /// count says so. A platform derived from P: the device accepts it as P's.
 using CdcPlatform = MeteredGuard<P, CycleRulerSys>;
-/// The vector's cost, letter v's: one meter around the device's body.
+/// The vector's cost, letter v's: one meter around the device's body, the
+/// call into the device's pass inside it - that call's frame (the branch,
+/// the registers the pass saves and restores, the return) is in every
+/// interval; the core's exception entry and exit are not.
 IsrMeter<CycleRulerSys> usb_meter;
 
 using Port = UsbCdcPort<Usb, CdcPlatform, 0, 1, 2, 2048, 512>;
@@ -709,11 +714,34 @@ void tv_throughput() {
     }
     uint8_t pattern[64];
     uint8_t next = 0;
-    const CdcPortWrites writes = cdc_port_write_costs<Port, CdcPlatform, CycleRulerSys>(next, pump);
+    const CdcPortWrites writes =
+        cdc_port_write_costs<Port, CdcPlatform, CycleRulerSys, Usb::LineGuard>(next, usb_meter, pump);
     print_port_writes(console, writes);
     bench.verdict("every write from idle was taken whole and took no guard: the port's program side never masks "
                   "interrupts",
                   writes.all_taken && writes.writes == 32u && writes.guards == 0u);
+    // THE PASS EACH WRITE'S PEND RAISED, judged so that the split figures
+    // above stand on passes that ran. `unpassed` must be 0: each write from
+    // idle pends (nothing in flight once tx_idle() held, util/usb/
+    // cdc_port.hpp's nudge()), the pend waits behind the LineGuard, and the
+    // guard's end takes the vector before the next instruction (the ISER
+    // store, a DSB and an ISB: rp2040/usb.hpp's LineGuard), ahead of the
+    // meter's two reads. At most 5 entries beyond one a window
+    // (`passes` <= writes + 5): the IN completion of the packet a pass hands
+    // over needs that packet on the wire, 64 bytes at 12 Mbit/s, over 42 us,
+    // while the window closes the few instructions after the pass - later
+    // only by the other handlers that run there, which would need over
+    // 5000 cycles at 125 MHz to let the completion in - so only an entry the
+    // host raises unasked lands in a window: one control transfer, five
+    // entries at most (the count over the pour below). And a pass that ran
+    // handed the 64 bytes to the controller: at least sixteen word loads
+    // from the ring and sixteen word stores into the controller's memory, a
+    // cycle each at the least, so `pass_least` >= 32 over the windows that
+    // saw exactly one entry - at least 27 of the 32 by the bound just given.
+    bench.verdict("every write's pend raised its pass before the window closed, at most 5 entries more, and each "
+                  "single pass handed the packet over (32 cycles at least)",
+                  writes.writes == 32u && writes.unpassed == 0u && writes.passes <= 32u + 5u &&
+                      writes.pass_most != 0u && writes.pass_least >= 32u);
     const UsbCdcTallies p0 = Port::tallies();
     const uint32_t in_entries0 = usb_meter.count();
     const uint32_t in_cycles0 = usb_meter.cycles();
@@ -756,9 +784,10 @@ void tv_throughput() {
     // still in flight at the start if the host took longer than the
     // write measure's last wait (2), and one control transfer a host may
     // send unasked, which under the active-object device costs (5) at
-    // most, counted in util/usb/usb_device.hpp's take() and
-    // carry_out_answer(): a control write with a data stage enters for the
-    // setup packet, for the dispatch's pend that arms the data stage, for
+    // most, counted in util/usb/usb_device.hpp's take_bus(),
+    // take_completions() and carry_out_answer(): a control write with a
+    // data stage enters for the setup packet, for the dispatch's pend that
+    // arms the data stage, for
     // the data packet, for the pend that offers the status stage and for
     // the status stage's completion - five; a read four (setup, the pend
     // that offers the data, the data's completion that arms the status,
@@ -916,9 +945,9 @@ extern "C" void isr_systick() { brio::Ticker::tick(); }
 extern "C" void isr_usbctrl() {
     usb_meter.enter();
     if (two_ports.load() != 0u) {
-        (void)Device2::isr();
+        Device2::isr_without_edges();
     } else {
-        (void)Device::isr();
+        Device::isr_without_edges();
     }
     usb_meter.leave();
 }

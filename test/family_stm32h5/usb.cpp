@@ -269,7 +269,7 @@ void verbs() {
     Kernel::init_all();
     (void)post<Device>(UsbAttach{});
     (void)post<Device>(UsbDetach{});
-    (void)Device::isr();
+    Device::isr_without_edges();
     (void)PllDevice::isr();
     (void)Device::state();
     (void)Device::tallies();

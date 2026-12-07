@@ -381,7 +381,12 @@ are the vector's, but for `init()`, `release()` and `connect()`, which the
 device's dispatch calls: `init()` with the line disabled, enabling it
 last; `release()` disabling it first; `connect()` inside the controller's
 `LineGuard`, a scope that disables the controller's line at the core's
-interrupt controller and lets every other interrupt run. The program's
+interrupt controller and lets every other interrupt run. Both of its edges
+are exact: the line is off from the scope's first instruction, and at the
+scope's end a vector left pending runs before the next instruction, unless
+interrupts are masked or another handler runs - on the Cortex-M cores by
+the DSB and ISB the architecture asks after an NVIC write that later code
+relies on, on Hazard3 by the CSR write itself. The program's
 side of a port never calls the controller but `pend()`, the core's
 set-pending bit for the line, legal in every state of the block: a write
 that published bytes with no packet in flight pends the vector, and a read
@@ -427,7 +432,21 @@ two sleep ceilings the device's `sleep_ceiling()` answers from, and
 compile time. A class (`UsbDeviceClass`) has a control half the device's
 dispatch calls (`control`, `control_data`, `control_reset`, `close`) and a
 data half the vector calls (`configure`, `reset`, `suspend`, the
-completions, `out_lost`, `serve`, `edges`).
+completions, `out_lost`, `serve`, `edges`). `serve` runs on every pass of
+a session, the bulk path's included, so it costs a load and a compare
+when the program asked for nothing: the class keeps an epoch its program
+side alone moves, after publishing what it asks about and before it
+pends the vector, and does the work only when the epoch moved since the
+pass before - a pass that reads the old epoch is followed by the one the
+pend raises, so no ask is lost (the host test runs the vector at every
+shared-word access of a write, a read and a discard and between the
+epoch's step and the pend, bound as `isr()` and as `isr_without_edges()`).
+What the vector's
+own events make due - a configuration, a resume, a completion - the data
+half does at that event, never left for `serve`. `edges` is read by
+`isr()` after the pass; a vector that posts no edge binds
+`isr_without_edges()`, which reads none, and the edges stay latched in
+the class.
 
 **One device per controller.** Two control planes over one controller
 compile, share the controller's drop instant and, with one detached while
@@ -499,7 +518,10 @@ follow. The next program to open the port, or the next host, receives the
 old session's text first, with no mark between the two; and a program that
 does not want that calls `discard()`, which empties both rings, main
 context, with the device stopped and no write or read of the port in
-progress.
+progress. Called on a running device, it lets the packet already handed
+to the controller go, and one packet more from the ring's head when the
+completion of the one in flight is reported in the pass that honours the
+discard; nothing past that packet leaves.
 
 What those events may drop is what the controller holds, and nothing
 counts it:

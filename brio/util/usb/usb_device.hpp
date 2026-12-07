@@ -54,7 +54,8 @@
  *    all in its dispatch; the program calls no controller verb;
  *  - isr() is the body the program binds to the controller's vector, and
  *    nowhere else; it returns the classes' edges (UsbEdges) for the glue
- *    to post. Every other controller verb is called from inside it;
+ *    to post, and isr_without_edges() is the same body for a vector that
+ *    posts none. Every other controller verb is called from inside them;
  *  - state(), address(), halted(), tallies(), boot_cause(), dropped_at(),
  *    raised_at(): readbacks from main context, plain loads of words the
  *    dispatch, the vector or the controller writes; tallies() is a
@@ -134,13 +135,18 @@
  * data words keep one writer.
  *
  * Cost: the vector's pass is one call (pass(), shared with the panic
- * drain's polled body); per pass, one load of `up_`, the controller's
- * report, a load of the answer's tag, each class's serve(), and while an
+ * drain's polled body), its answer one byte; per pass, one load of
+ * `up_`, the controller's report, one test of the report's rare events
+ * (UsbReport::rare: a bus event, the supply, a fault), a load of the
+ * answer's tag, each class's serve() - one load and a compare when its
+ * program side asked for nothing since the pass before -, and while an
  * offer stands on endpoint zero the last look (one register read on the
- * RP pair); per packet, the controller's copy. The control plane costs
- * per request one news
- * event, one dispatch, one pend and one more vector entry per answer,
- * none of it on the bulk path. Nothing here masks interrupts but
+ * RP pair); per completion, one turn of a walk over the report's set
+ * bits and the class's delivery; per packet, the controller's copy. A
+ * vector that posts no edge binds isr_without_edges(), which reads no
+ * class's edges. The control plane costs per request one news event, one
+ * dispatch, one pend and one more vector entry per answer, none of it on
+ * the bulk path. Nothing here masks interrupts but
  * tallies()'s copy; connect() runs with the controller's line disabled
  * (the controller's LineGuard), every other interrupt open.
  *
@@ -158,6 +164,7 @@
 #include <string.h>
 
 #include <atomic>
+#include <bit>
 #include <concepts>
 #include <optional>
 #include <span>
@@ -179,6 +186,21 @@ namespace brio {
 
 // ---- the controller's contract ------------------------------------------------
 
+/// The events of one report (UsbReport::events), a bit each. `more`: the
+/// controller has more to report on this entry (the device asks again);
+/// `supply_lost` and `supply_back`: the cable's supply gone and valid
+/// again, where the silicon reports it.
+enum class UsbEvent : uint8_t {
+    reset = 0x01,
+    setup = 0x02,
+    suspend = 0x04,
+    resume = 0x08,
+    supply_lost = 0x10,
+    supply_back = 0x20,
+    more = 0x40,
+    fault = 0x80,
+};
+
 /// What a controller completed since the last report (take_events()),
 /// each event reported once: the bus events, one bit per endpoint and
 /// direction for the completions, one bit per OUT endpoint for a packet
@@ -189,25 +211,28 @@ namespace brio {
 /// which order (docs/design/usb.md, "What one report can and cannot
 /// order").
 ///
-/// Eight bytes on a word boundary: the eight flags are one-bit fields of
-/// one byte, so the `UsbReport ev{};` a controller makes on every entry of
-/// the vector costs two word stores at most - one doubleword store in the
-/// STM32H5's listing, none where the compiler keeps the fields as locals of
-/// the pass (the RP pair's listings). Eight plain bools beside the three masks
-/// made fourteen bytes on a halfword boundary, which GCC at -Os cleared
-/// with a call to memset on every entry (the RP2040's listing).
+/// The events are bits of one byte, `events`, one UsbEvent each, so the
+/// device tests the whole of `rare` - every event but `more` - with one
+/// instruction on a pass that carries completions alone, the bulk path.
+/// Eight bytes on a word boundary: the `UsbReport ev{};` a controller
+/// makes on every entry of the vector costs two word stores at most, none
+/// where the compiler keeps the fields in registers, which it can because
+/// no controller takes the report's address (each is a local of the
+/// device's pass). Eight plain bools beside the three masks made fourteen
+/// bytes on a halfword boundary, which GCC at -Os cleared with a call to
+/// memset on every entry (the RP2040's listing).
 struct alignas(4) UsbReport {
-    bool reset : 1 = false;
-    bool setup : 1 = false;
-    bool suspend : 1 = false;
-    bool resume : 1 = false;
-    bool supply_lost : 1 = false;   ///< the cable's supply gone, where the silicon reports it
-    bool supply_back : 1 = false;   ///< the cable's supply valid again, where the silicon reports it
-    bool more : 1 = false;
-    bool fault : 1 = false;
+    uint8_t events = 0;         ///< the bus events, one bit each (UsbEvent)
     uint16_t in_done = 0;       ///< bit n: endpoint n's IN packet taken by the host
     uint16_t out_done = 0;      ///< bit n: endpoint n's OUT packet arrived (out_data(n))
     uint16_t out_lost = 0;      ///< bit n: a packet endpoint n acknowledged was then dropped
+
+    /// Every event that is not a completion's: the device's one test
+    /// before its branches for them.
+    static constexpr uint8_t rare = static_cast<uint8_t>(~static_cast<uint8_t>(UsbEvent::more));
+
+    constexpr bool has(UsbEvent e) const { return (events & static_cast<uint8_t>(e)) != 0u; }
+    constexpr void raise(UsbEvent e) { events = static_cast<uint8_t>(events | static_cast<uint8_t>(e)); }
 };
 static_assert(sizeof(UsbReport) == 8u, "brio UsbReport: two words, cleared by two stores");
 
@@ -235,7 +260,11 @@ enum class UsbSubmit : uint8_t { offered, held, refused, overtaken };
  * down, the block back in reset, its clock gated) and `connect<P>(on)`
  * (the pull-up), the last inside a `LineGuard`, an RAII scope that
  * disables the controller's line at the core's interrupt controller and
- * enables it again on exit if it was enabled. The device's init(), run by
+ * enables it again on exit if it was enabled - both edges exact: the line
+ * off from the scope's first instruction, and a vector the scope left
+ * pending run before the first instruction after it unless interrupts are
+ * masked or another handler runs (each controller's guard says by which
+ * barrier its core asks). The device's init(), run by
  * the kernel before any event, calls `line_down<P>(clock)` after a warm
  * boot: the line disabled and the pull-up taken off the wire at once, the
  * block left in reset (false when the controller could not reach the
@@ -312,7 +341,13 @@ concept UsbEndpointController =
  * side dropped, the endpoints gone, every word of the data half back at
  * rest, a suspend among them: a bus reset and a detach end one),
  * `suspend(on)`, the completions, `out_lost(number)`, and
- * `serve()` (what the program published since the last pass). One
+ * `serve()` (what the program asked for since the last pass). serve() is
+ * called on every pass of a session and must cost next to nothing when
+ * the program asked for nothing: a class keeps an epoch its program side
+ * alone moves, where it pends the vector, and does the work only when the
+ * epoch moved since the pass before (util/usb/cdc_port.hpp). What the
+ * vector's own events make due - a configuration, a resume, a completion -
+ * the data half does at that event, never left for serve(). One
  * hand-over: a detach (and a fault's end) runs `reset()` from the
  * device's dispatch, after release() has disabled the controller's line
  * and put the block in reset, so the vector cannot run while it does - a
@@ -413,6 +448,28 @@ struct UsbEdges {
 };
 
 namespace detail {
+/// The number of the lowest set bit of a non-zero word, for the device's
+/// walk over a report's completions (UsbControlPlane::take_completions()).
+/// Where the core counts trailing zeros in hardware - rbit and clz on the
+/// Cortex-M3 and up, ctz under RISC-V's Zbb (Hazard3), the host's - the
+/// compiler's builtin, two instructions or one. Where it does not - the
+/// Cortex-M0+ (ARMv6-M has no clz), a RISC-V core without Zbb - the
+/// builtin is a call into libgcc's routine (some twenty instructions,
+/// once per completion, the RP2040's listing), so the bit is isolated and
+/// named by a multiply with a de Bruijn sequence and a 32-byte table:
+/// five instructions and a load, the multiply one cycle on the RP2040.
+/// Only the preprocessor can ask the compiler which of the two it has;
+/// the question is the instruction set's, never a chip's.
+[[gnu::always_inline]] inline uint8_t lowest_set_bit(uint32_t x) {
+#if (defined(__arm__) && !defined(__ARM_FEATURE_CLZ)) || (defined(__riscv) && !defined(__riscv_zbb))
+    static constexpr uint8_t named[32] = {0,  1,  28, 2,  29, 14, 24, 3, 30, 22, 20, 15, 25, 17, 4,  8,
+                                          31, 27, 13, 23, 21, 19, 16, 7, 26, 12, 18, 6,  11, 5,  10, 9};
+    return named[((x & (0u - x)) * 0x077C'B531u) >> 27];
+#else
+    return static_cast<uint8_t>(std::countr_zero(x));
+#endif
+}
+
 /// A class typed on the device's platform, or on one derived from it (a
 /// test's metered guard over the same core's platform).
 template <typename K, typename P>
@@ -498,7 +555,24 @@ public:
 
     /// The body the program binds to the controller's vector, and nothing
     /// else (the header); the classes' edges for the glue to post.
-    [[gnu::always_inline]] static UsbEdges<Classes...> isr() { return pass().edges; }
+    /// The edges are read here, in the vector, after the pass: a vector
+    /// that posts none binds isr_without_edges() and pays nothing for them.
+    [[gnu::always_inline]] static UsbEdges<Classes...> isr() {
+        const uint8_t w = pass();
+        UsbEdges<Classes...> e{};
+        if ((w & pass_ran) != 0u) {
+            (collect<Classes>(e), ...);
+            if ((w & pass_faulted) != 0u) {
+                e.fault = static_cast<uint8_t>((1u << sizeof...(Classes)) - 1u);
+            }
+        }
+        return e;
+    }
+    /// The same body for a vector that posts no edge: no class's edges are
+    /// read, and they stay latched in the class until a vector that keeps
+    /// them reads them, so nothing is lost by switching. What a program
+    /// binds when it would discard isr()'s answer.
+    [[gnu::always_inline]] static void isr_without_edges() { (void)pass(); }
 
     // ---- readbacks, main context ------------------------------------------------
     /// The dispatch's view and the vector's suspend flag: two loads.
@@ -564,10 +638,13 @@ private:
     /// a RECEIVE's bytes handed to the dispatch, its second answer awaited.
     enum class Stage : uint8_t { idle, waiting, in_data, in_zlp, status_out, out_data, data_answer, status_in };
 
-    struct Pass {
-        UsbEdges<Classes...> edges;
-        bool took;
-    };
+    /// A pass's answer, one byte: `pass_ran`, the device was up and the
+    /// pass read the controller (the classes' edges are due to a vector
+    /// that keeps them); `pass_took`, a packet completed; `pass_faulted`,
+    /// the controller faulted, every class's port closed.
+    static constexpr uint8_t pass_ran = 0x01;
+    static constexpr uint8_t pass_took = 0x02;
+    static constexpr uint8_t pass_faulted = 0x04;
 
     template <typename T, By by>
     using Word = SharedOf<P, T, by>;
@@ -1071,44 +1148,57 @@ private:
     }
 
     // ---- the vector -----------------------------------------------------------------------
-    /// One pass (the header): out of line, shared by isr() and the panic
-    /// drain's polled body. True in `took` when a completion was served.
-    [[gnu::noinline]] static Pass pass() {
-        Pass out{};
+    /// One pass (the header): out of line, shared by isr(), by
+    /// isr_without_edges() and by the panic drain's polled body; its answer
+    /// one byte (pass_ran), returned in a register.
+    ///
+    /// The bulk path is short by construction: one test of the report's
+    /// rare events (UsbReport::rare) before every branch for them, the
+    /// completions walked by their set bits alone, each class's serve() one
+    /// comparison when its program side asked for nothing, the answer's tag
+    /// one comparison, the doorbell one test of `moved`.
+    [[gnu::noinline]] static uint8_t pass() {
         if (up_.load() == 0u) {
-            return out;   // never attached, or released: no register of the block is touched
+            return 0u;   // never attached, or released: no register of the block is touched
         }
         inside_ = true;
+        uint8_t out = pass_ran;
         bool moved = false;
         bool faulted = false;
         const bool session = session_.load() != 0u;
         for (uint8_t k = 0; k < Controller::out_slots; ++k) {
             UsbReport r = Controller::take_events();
-            if (r.fault) {
-                Controller::quiet();
-                fault_count_.store(static_cast<uint8_t>(fault_count_.load() + 1u));
-                t_faults_.store(static_cast<uint16_t>(t_faults_.load() + 1u));
-                (Classes::reset(), ...);
-                faulted = true;
-                moved = true;
-                break;
-            }
-            if (r.supply_back) {
-                supply_back_count_.store(static_cast<uint8_t>(supply_back_count_.load() + 1u));
-                moved = true;
+            if ((r.events & UsbReport::rare) != 0u) [[unlikely]] {
+                if (r.has(UsbEvent::fault)) {
+                    Controller::quiet();
+                    fault_count_.store(static_cast<uint8_t>(fault_count_.load() + 1u));
+                    t_faults_.store(static_cast<uint16_t>(t_faults_.load() + 1u));
+                    (Classes::reset(), ...);
+                    faulted = true;
+                    moved = true;
+                    break;
+                }
+                if (r.has(UsbEvent::supply_back)) {
+                    supply_back_count_.store(static_cast<uint8_t>(supply_back_count_.load() + 1u));
+                    moved = true;
+                }
+                if (session) {
+                    moved = take_bus(r) || moved;
+                }
             }
             if (!session) {
                 // Outside a session (the pull-up down) the controller's
                 // events are no host's: dropped, but for the fault and the
                 // supply's return above.
-                if (!r.more) {
+                if (!r.has(UsbEvent::more)) {
                     break;
                 }
                 continue;
             }
-            moved = take(r) || moved;
-            out.took = out.took || r.in_done != 0u || r.out_done != 0u;
-            if (!r.more) {
+            if (take_completions(r, moved)) {
+                out = static_cast<uint8_t>(out | pass_took);
+            }
+            if (!r.has(UsbEvent::more)) {
                 break;
             }
         }
@@ -1122,9 +1212,8 @@ private:
         if (moved && rung_.load() == heard_.load() && post<Self>(UsbNews{})) {
             rung_.store(static_cast<uint8_t>(rung_.load() + 1u));
         }
-        (collect<Classes>(out.edges), ...);
         if (faulted) {
-            out.edges.fault = static_cast<uint8_t>((1u << sizeof...(Classes)) - 1u);
+            out = static_cast<uint8_t>(out | pass_faulted);
         }
         // The pass's last look, last of all (the header): an offer standing
         // on endpoint zero is withdrawn if a setup packet landed since its
@@ -1137,16 +1226,17 @@ private:
     }
 
     /// The panic drain's body (a class's poll_tx()): a pass by hand, false
-    /// when it would re-enter a pass the panic interrupted.
+    /// when it would re-enter a pass the panic interrupted. The edges stay
+    /// latched for the vector's next pass.
     static bool polled() {
         if (inside_) {
             return false;
         }
-        return pass().took;
+        return (pass() & pass_took) != 0u;
     }
 
     template <typename K>
-    static void collect(UsbEdges<Classes...>& edges) {
+    [[gnu::always_inline]] static void collect(UsbEdges<Classes...>& edges) {
         if constexpr (requires { { K::edges() } -> std::same_as<PortEdges>; }) {
             const PortEdges e = K::edges();
             constexpr uint8_t bit = static_cast<uint8_t>(1u << UsbEdges<Classes...>::template index<K>());
@@ -1156,18 +1246,18 @@ private:
         }
     }
 
-    /// One report, in a session (docs/design/usb.md, "What one report can
-    /// and cannot order"). True when a news word moved. Inlined into pass(),
-    /// its one caller, with close_control() and the controller's
-    /// take_events(), so the report is a local of the pass and never an
-    /// object returned through memory: where a controller fills it out of
-    /// line through a reference (the STM32H5's service()) it lives on the
-    /// pass's stack, its eight bytes cleared by one doubleword store (the
-    /// listing's strd); nowhere is it cleared by a call (UsbReport).
-    [[gnu::always_inline]] static bool take(UsbReport& r) {
+    /// A report's bus events, in a session (docs/design/usb.md, "What one
+    /// report can and cannot order"): what is not a completion's, the
+    /// fault and the supply's return aside (pass()). True when a news word
+    /// moved. Inlined into pass(), its one caller, with close_control() and
+    /// the controller's take_events(), so the report is a local of the
+    /// pass whose address never escapes - its fields in registers - and
+    /// never an object returned through memory; nowhere is it cleared by a
+    /// call (UsbReport).
+    [[gnu::always_inline]] static bool take_bus(UsbReport& r) {
         bool moved = false;
         bool released = false;
-        if (r.reset || r.setup) {
+        if (r.has(UsbEvent::reset) || r.has(UsbEvent::setup)) {
             // First of all: endpoint zero's offers withdrawn, so the time a
             // standing offer of the abandoned request can be taken ends here
             // (the header). A bus reset clears nothing in the buffers on the
@@ -1175,7 +1265,7 @@ private:
             Controller::withdraw_control();
             ep0_offer_ = false;
         }
-        if (r.reset) {
+        if (r.has(UsbEvent::reset)) {
             // A bus reset clears the address register: the endpoints 1 to 15
             // released, and every word of the session at rest - a suspend
             // the bus reset ended among them (the classes' reset() puts
@@ -1193,7 +1283,7 @@ private:
             released = true;
             moved = true;
         }
-        if (r.setup) {
+        if (r.has(UsbEvent::setup)) {
             close_control(r);
             // Endpoint zero unarmed until the dispatch answers (withdrawn
             // above): the host is answered NAK; and an address the abandoned
@@ -1216,35 +1306,55 @@ private:
             r.out_done = static_cast<uint16_t>(r.out_done & 1u);
             r.out_lost = 0u;
         }
-        if (r.suspend) {
+        if (r.has(UsbEvent::suspend)) {
             // A bus reset in the same report came after the suspend and
             // ended it: the other order needs 3 ms of idle bus after the
             // reset (USB 2.0 7.1.7.6) with the vector held off all that
             // time, which no device that answers its host can afford.
-            if (!r.reset) {
+            if (!released) {
                 suspended_.store(1u);
                 (Classes::suspend(true), ...);
             }
             t_suspends_.store(static_cast<uint16_t>(t_suspends_.load() + 1u));
             moved = true;
         }
-        if (r.resume) {
+        if (r.has(UsbEvent::resume)) {
             suspended_.store(0u);
             (Classes::suspend(false), ...);
             t_resumes_.store(static_cast<uint16_t>(t_resumes_.load() + 1u));
             moved = true;
         }
-        if (r.supply_lost) {
+        if (r.has(UsbEvent::supply_lost)) {
             suspended_.store(0u);   // the session ended, as at a detach
             (Classes::reset(), ...);
             supply_lost_count_.store(static_cast<uint8_t>(supply_lost_count_.load() + 1u));
             t_supply_losses_.store(static_cast<uint16_t>(t_supply_losses_.load() + 1u));
             moved = true;
         }
-        uint16_t left = static_cast<uint16_t>(r.in_done | r.out_done | r.out_lost);
-        for (uint8_t n = 0; left != 0u; ++n, left = static_cast<uint16_t>(left >> 1)) {
-            const uint16_t bit = static_cast<uint16_t>(1u << n);
-            if ((r.in_done & bit) != 0u) {
+        return moved;
+    }
+
+    /// A report's completions, in a session: each set bit of the three
+    /// masks visited once, lowest endpoint first, named by
+    /// detail::lowest_set_bit() (rbit and clz on the Cortex-M33, ctz on
+    /// Hazard3, a de Bruijn multiply on the Cortex-M0+), so an endpoint
+    /// costs its own work and nothing for the numbers below it. True when a packet completed, either way (a loss
+    /// alone is none: the panic drain's progress); `moved` set when a news
+    /// word moved (a control write's data handed over). Inlined into
+    /// pass(), its one caller.
+    [[gnu::always_inline]] static bool take_completions(const UsbReport& r, bool& moved) {
+        const uint32_t in = r.in_done;
+        const uint32_t done = r.out_done;
+        const uint32_t lost = r.out_lost;
+        uint32_t left = in | done | lost;
+        if (left == 0u) {
+            return false;
+        }
+        do {
+            const uint8_t n = detail::lowest_set_bit(left);
+            const uint32_t bit = uint32_t{1} << n;
+            left &= left - 1u;
+            if ((in & bit) != 0u) {
                 if (n == 0u) {
                     ep0_offer_ = false;   // taken; ep0_in_done() notes the next offer
                     ep0_in_done();
@@ -1252,7 +1362,7 @@ private:
                     (deliver_in<Classes>(n) || ...);
                 }
             }
-            if ((r.out_done & bit) != 0u) {
+            if ((done & bit) != 0u) {
                 const std::span<const uint8_t> data = Controller::out_data(n);
                 if (n == 0u) {
                     ep0_offer_ = false;
@@ -1261,11 +1371,11 @@ private:
                     (deliver_out<Classes>(n, data) || ...);
                 }
             }
-            if ((r.out_lost & bit) != 0u && n != 0u) {
+            if ((lost & bit) != 0u && n != 0u) {
                 (deliver_lost<Classes>(n) || ...);
             }
-        }
-        return moved;
+        } while (left != 0u);
+        return (in | done) != 0u;
     }
 
     /// A setup packet taken: what endpoint zero completed in the same
@@ -1295,11 +1405,14 @@ private:
     /// The dispatch's answer, if one is new: carried out when it names the
     /// newest setup packet and endpoint zero waits for that phase of it,
     /// dropped and counted otherwise. True when a news word moved.
-    static bool carry_out_answer() {
+    [[gnu::always_inline]] static bool carry_out_answer() {
         const uint16_t tag = ans_tag_.load();
         if (tag == applied_tag_) {
-            return false;
+            return false;   // the pass's common case: one load and a compare, inline
         }
+        return carry_out(tag);
+    }
+    static bool carry_out(uint16_t tag) {
         applied_tag_ = tag;
         std::atomic_signal_fence(std::memory_order_acquire);   // the words, then the bytes they lend
         const uint8_t phase = static_cast<uint8_t>(tag);

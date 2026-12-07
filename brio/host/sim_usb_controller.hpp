@@ -52,7 +52,8 @@
  * a controller without the second read, to show a case catches its
  * absence. withdraw_if_overtaken() withdraws only while a setup packet
  * stands unreported. The points are the platform's interleave_point()
- * (the explorer of test/test_shared), on endpoint zero alone.
+ * (the explorer of test/test_shared), on endpoint zero alone - and one
+ * more at the head of pend(), before the line is raised.
  *
  * The drop instant. connect(false), release() and line_down() stamp the
  * platform's tick in `dropped`; init() stamps it too when the line was
@@ -239,7 +240,11 @@ struct SimUsbController {
     };
     static BootCause boot_cause() { return boot; }
     static bool cold_line() { return cold(boot) && !raised_since_boot; }
+    /// The line raised; an interleave point first, so that a test can run
+    /// the vector between the caller's last store and the pend (a port's
+    /// epoch stepped and the vector not yet pending).
     static void pend() {
+        point();
         pended = true;
         ++pends;
     }
@@ -266,7 +271,7 @@ struct SimUsbController {
     static bool withdraw_if_overtaken() {
         check_vector();
         ++rechecks;
-        if (shape.withdraws_itself || !flags.setup) {
+        if (shape.withdraws_itself || !flags.has(UsbEvent::setup)) {
             return false;
         }
         withdraw_control();
@@ -275,7 +280,7 @@ struct SimUsbController {
     /// Endpoint zero stalled both ways, or `overtaken` (the header's steps).
     static UsbSubmit stall_control() {
         check_vector();
-        if (flags.setup) {
+        if (flags.has(UsbEvent::setup)) {
             ++overtaken;
             return UsbSubmit::overtaken;
         }
@@ -285,7 +290,7 @@ struct SimUsbController {
         step = SimStep::handed_over;
         point();
         step = SimStep::none;
-        if (!skip_second_read && flags.setup) {
+        if (!skip_second_read && flags.has(UsbEvent::setup)) {
             in_[0].stalled = false;
             out_[0].stalled = false;
             ++overtaken;
@@ -387,7 +392,7 @@ struct SimUsbController {
             step = SimStep::none;
         }
         e.data.assign(data.begin(), data.end());
-        if (n == 0u && flags.setup) {
+        if (n == 0u && flags.has(UsbEvent::setup)) {
             ++overtaken;
             return UsbSubmit::overtaken;
         }
@@ -407,7 +412,7 @@ struct SimUsbController {
     }
     static UsbSubmit submit_out(uint8_t n, uint16_t max) {
         check_vector();
-        if (n == 0u && flags.setup) {
+        if (n == 0u && flags.has(UsbEvent::setup)) {
             ++overtaken;
             return UsbSubmit::overtaken;
         }
@@ -471,7 +476,9 @@ struct SimUsbController {
             }
             more = more || !e.done.empty() || e.lost != 0u;
         }
-        r.more = shape.queues && more;
+        if (shape.queues && more) {
+            r.raise(UsbEvent::more);
+        }
         return r;
     }
 
@@ -480,7 +487,7 @@ struct SimUsbController {
     /// itself; the deep one, as the RP silicon, touches no buffer (the
     /// stack withdraws them).
     static void host_reset() {
-        flags.reset = true;
+        flags.raise(UsbEvent::reset);
         if (!shape.keeps_offers) {
             for (uint8_t n = 0; n < endpoint_count; ++n) {
                 in_[n].offered = false;
@@ -490,7 +497,7 @@ struct SimUsbController {
     }
     static void host_setup(const UsbSetup& s) {
         last_setup = s;
-        flags.setup = true;
+        flags.raise(UsbEvent::setup);
         if (!shape.keeps_offers) {
             in_[0].offered = false;
             out_[0].armed = 0;
@@ -534,19 +541,18 @@ struct SimUsbController {
         e.done.emplace_back(bytes.begin(), bytes.end());
         return true;
     }
-    static void host_suspend() { flags.suspend = true; }
-    static void host_resume() { flags.resume = true; }
-    static void supply_lost() { flags.supply_lost = true; }
-    static void supply_back() { flags.supply_back = true; }
-    static void fault() { flags.fault = true; }
+    static void host_suspend() { flags.raise(UsbEvent::suspend); }
+    static void host_resume() { flags.raise(UsbEvent::resume); }
+    static void supply_lost() { flags.raise(UsbEvent::supply_lost); }
+    static void supply_back() { flags.raise(UsbEvent::supply_back); }
+    static void fault() { flags.raise(UsbEvent::fault); }
 
     /// Whether the block raises its line: an event or a completion stands.
     static bool raised() {
         if (!block_up) {
             return false;
         }
-        const UsbReport& f = flags;
-        if (f.reset || f.setup || f.suspend || f.resume || f.supply_lost || f.supply_back || f.fault) {
+        if ((flags.events & UsbReport::rare) != 0u) {
             return true;
         }
         for (uint8_t n = 0; n < endpoint_count; ++n) {
@@ -652,7 +658,7 @@ private:
         step = SimStep::handed_over;
         point();
         step = SimStep::none;
-        if (!skip_second_read && flags.setup) {
+        if (!skip_second_read && flags.has(UsbEvent::setup)) {
             ++overtaken;
             return true;
         }

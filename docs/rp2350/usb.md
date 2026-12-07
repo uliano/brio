@@ -303,9 +303,11 @@ design: brio has no host side.
   `release` (the line disabled first, the pull-up down, the PHY isolated
   again, the block back into reset) and `connect(on)` (the pull-up, one
   alias store), inside a `LineGuard` (the line disabled at this core's
-  interrupt controller for the scope, `after_line_disable()` of
-  rp2350/core.hpp making the disable take effect, every other interrupt
-  open). `pend()` raises the line at this core's controller;
+  interrupt controller for the scope, every other interrupt open; off
+  from the scope's first instruction, and a vector the scope left pending
+  run before the first instruction after it - rp2350/core.hpp's `Irq`:
+  on the Cortex-M33 the DSB and ISB behind each NVIC store, on Hazard3
+  the CSR write itself, Privileged Architecture 20211203 3.1.9). `pend()` raises the line at this core's controller;
   `boot_cause()` forwards `Reset::boot_cause()`; `cold_line()` says
   whether the pull-up has not risen since a cold boot that found the
   block in reset ("The cold line", above). The vector's verbs:
@@ -430,21 +432,22 @@ each look at SETUP_REC is worth what lies between it and the take-back.
   (`withdraw_if_overtaken()`, one register read) as the last thing of
   every pass while an offer stands on endpoint zero, and withdraws first
   in the next entry. From that last read to the next entry's EP_ABORT
-  store lie, in the release listings of `test_rp2350_usb`, 86
+  store lie, in the release listings of `test_rp2350_usb`, 74
   instructions of the device's and the controller's on the Cortex-M33
-  and 68 on Hazard3 - the last look's return, the pass's end, the next
+  and 50 on Hazard3 - the last look's return, the pass's end, the next
   pass up to its report (whose fields are locals of the pass, in
   registers and stack slots, with no call to clear them), the report read
-  as a setup packet and the withdraw's opening - and the program's own two
-  or three around `Device::isr()`; beside them the exception's exit and
-  entry, the core's own on the Cortex-M33 and 44 instructions of the
-  crt's trap on Hazard3 (its sixteen restores and `mret`, then its sixteen
-  saves and the dispatch). Some 180 cycles on the Cortex-M33 and 230 on
-  Hazard3, 1.2 and 1.5 us at 150 MHz, while the path is in the XIP cache.
+  as a setup packet (one test of its rare events, then the setup branch)
+  and the withdraw's opening - and the program's own two or three around
+  `Device::isr()`; beside them the exception's exit and entry, the core's
+  own on the Cortex-M33 and 44 instructions of the crt's trap on Hazard3
+  (its sixteen restores and `mret`, then its sixteen saves and the
+  dispatch). Some 160 cycles on the Cortex-M33 and 195 on Hazard3, 1.1
+  and 1.3 us at 150 MHz, while the path is in the XIP cache.
   That is under 3.08 us. It is not when the path is not: some
-  thirty-five of its eight-byte lines on the Cortex-M33 and some
-  forty-five on Hazard3, 66 to 82 cycles each from flash, make a cold path
-  some 17 and 22 us.
+  twenty-eight of its eight-byte lines on the Cortex-M33 and some forty
+  on Hazard3, 66 to 82 cycles each from flash, make a cold path some 14
+  and 20 us.
 - Before the vector runs. A setup packet that lands while the vector
   cannot run - another handler running (no interrupt nests over another),
   interrupts masked - waits that long before any look.
@@ -465,11 +468,36 @@ not abandon transfers ("Not covered yet").
 What the code executes, counted in the release listings of
 `test_rp2350_usb`, the Cortex-M33 first and Hazard3 after it; the cycles
 and the interrupts a packet are letter v's to measure ("Not covered
-yet"):
+yet"). Letter v times the vector between its meter's two stamps - the
+call into the device's pass and the registers the pass saves inside that
+interval, the exception's entry and exit outside it - and a write from
+idle in two figures: the write alone, run with the controller's line
+disabled (its LineGuard, which masks no other interrupt) so that its
+pend leaves the vector pending, and the pass that pend raises, metered
+when the line is enabled again - the guard's end takes the vector before
+the next instruction, and the letter judges that every write's window saw
+its pass and that each pass handed the packet over.
 
-- the vector's entry while the device is down: one load of the device's
-  word deciding it, the call and the empty edges returned around it; no
+- the vector's entry while the device is down: the pass's nine
+  instructions on the Cortex-M33 and five on Hazard3, one load of the
+  device's word deciding it, the call around them and, in `isr()`, one
+  test of the pass's answer before the empty edges are returned; no
   register of the block read;
+- the vector's body per packet, walked through the listings by an
+  emulator of each core over a model of the block, the program's own
+  handler aside (in `test_rp2350_usb` the meter's two stamps and the
+  choice between two devices): a bulk IN completion with the next 64-byte
+  packet handed over from the ring, 426 and 393 instructions; a bulk OUT
+  completion, the packet copied into the ring and the next reception
+  granted, 493 and 437; the pass a write's pend raises, the packet handed
+  over, 352 and 329. Around each packet's own work the device's pass adds
+  the call and the registers it saves, one test of the report's rare
+  events before every branch for them, one turn of the walk over the
+  report's set bits (the bit's number by rbit and clz on the Cortex-M33,
+  ctz on Hazard3), the port's `serve()` one load and a compare when the
+  program asked for nothing since the pass before, and the answer's tag
+  one load and a compare. The port's rings sit on a word boundary, so a
+  full packet's run in them starts on one;
 - the copy of a packet sent, inside `submit_in()`: by words, the RAM
   taking 32-bit stores (12.7.3.7) - on the Cortex-M33 five instructions
   a word whatever the source's alignment (a load and a store that each
@@ -487,10 +515,11 @@ yet"):
 - the doorbell: six instructions when a news event is already queued;
   when it rings, the queue's push and, when it queued, the count's
   increment;
-- a 64-byte `write_bulk()` from idle: the function is 85 and 71
+- a 64-byte `write_bulk()` from idle: the function is 89 and 74
   instructions long around its `memcpy` into the ring, the port's state
-  one load, the look at the packet in flight one load, the pend one store
-  (Cortex-M33) or one CSR write (Hazard3); no guard, which letter v counts
+  one load, the look at the packet in flight one load, the port's epoch a
+  load and a store, the pend one store (Cortex-M33) or one CSR write
+  (Hazard3); no guard, which letter v counts
   (zero guards over thirty-two writes);
 - a read: one load and a compare while every reception stands armed, and
   one pend per reception it frees.
@@ -659,9 +688,10 @@ Implemented but not bench-verified, each with what would measure it:
   once onto a closed and an unread port (letter p), the echo, the halts,
   the line coding, the two ports, ten runs each.
 - **The cost on the wire**: interrupts a packet each way against the
-  packets and the pends the program made, the vector's cycles a pass, the
-  rates against the bus's 1216 KB/s, the device's worst answer against
-  50 ms - letter v. What sets the device-to-host rate under the bus's
+  packets and the pends the program made, the vector's cycles a pass
+  against the counts of "The cost", the write from idle's two figures,
+  the rates against the bus's 1216 KB/s, the device's worst answer
+  against 50 ms - letter v. What sets the device-to-host rate under the bus's
   figure (the PC's pace and the single-buffered IN's turnaround) would be
   read through the bulk IN's NAK latch (EP_STATUS_STALL_NAK under
   IRQ_ON_NAK) in a build of the suite, or a bus analyser.

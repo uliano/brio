@@ -37,7 +37,7 @@ that owns the port):
 ```cpp
 using Port = brio::UsbCdcPort<brio::Usb, P, 0, 1, 2, 256, 256, 3>;   // bulk OUT 2, bulk IN 3
 using Device = brio::UsbControlPlane<brio::Usb, P, SysClock, Descriptors, Port>;
-extern "C" void USB_DRD_FS_IRQHandler() { (void)Device::isr(); }
+extern "C" void USB_DRD_FS_IRQHandler() { Device::isr_without_edges(); }   // no edge posted
 
 // in Echo's initial transition: ask for the bus, the answer comes as an event
 (void)brio::post<Device>(brio::UsbAttach{brio::reply_to<Echo, brio::UsbAttachReply>()});
@@ -272,7 +272,10 @@ asks.
   it - USBSEL at 11 is what says so - USBSEL back at no clock, the pads to
   analog), `connect<P>(on)` (BCDR.DPPU, inside the `LineGuard`), and,
   from the device's `init()` after a warm boot, `line_down<P>(clock)`.
-  `LineGuard`, the block's line disabled at the NVIC for a scope.
+  `LineGuard`, the block's line disabled at the NVIC for a scope, off
+  from its first instruction, and a vector it left pending run before the
+  first instruction after it (the DSB and ISB behind each NVIC store,
+  Arm's DAI 0321A 4.5 and 4.6).
   `pend()`, the line raised at the NVIC. `boot_cause()` (the reset
   driver's), `cold_line()`, `dropped_at()`, `raised_at()`.
 - The vector's verbs, called from inside `Device::isr()`:
@@ -599,30 +602,67 @@ both), the paths a packet takes in the driver:
 
 | path | instructions |
 |---|---|
-| a bulk OUT packet's service, double-buffered, a credit beyond it: the register read, the store that clears VTRX and grants the next packet, the count, the report's bit (`service()`) | 109 at most (108 for buffer A), plus the copy's 64 and the erratum's spin |
-| a bulk IN packet handed over, 64 bytes from a word boundary, endpoint not halted (`submit_in()`) | 55, plus the copy's 64 |
+| a bulk OUT packet's service, double-buffered, a credit beyond it: the register read, the store that clears VTRX and grants the next packet, the count, the report's bit (`service()`) | 105 at most (104 for buffer A), plus the copy's 64 and the erratum's spin |
+| a bulk IN packet handed over, 64 bytes from a word boundary, endpoint not halted (`submit_in()`) | 54, plus the copy's 64 |
 | endpoint zero's hand-over, from the first CHEP0R read to the corrective store, the longest path (`hand_over_control()`) | 33 |
 | the doorbell, per control request and never on the bulk path: the device's test of its two words, the queue's push (19 of its instructions with interrupts masked, the queue's own guard) and the count's store | 37 |
 
 What the two first rows carry beyond the bare packet: the service tests
 that the register is claimed (a late completion on a drained register is
-dropped there) and the halt the driver keeps, five instructions of it,
-and calls the erratum's spin out of line; `submit_in()` calls the copy
-out of line and tests the kept halt too ("A transfer in flight"). That
-is some twenty of the service's instructions and ten of `submit_in()`'s,
-under 100 cycles a packet between them, against a packet every 52.6 us
-(13 150 cycles at 250 MHz). The per-entry pass clears its report with one doubleword
-store and calls no memset; a bus reset's lay-out and a configuration's
-`deconfigure_endpoints()` fill the driver's tables with three calls to
-memset each.
+dropped there) and the halt the driver keeps, both from the one byte it
+loads anyway for the endpoint's number (`ea_`, the halts its bits 4 and
+5), a compare and a test, and calls the erratum's spin out of line;
+`submit_in()` calls the copy out of line and tests the kept halt too ("A
+transfer in flight"). That is some twenty of the service's instructions
+and ten of `submit_in()`'s, under 100 cycles a packet between them,
+against a packet every 52.6 us (13 150 cycles at 250 MHz). The per-entry
+pass never clears its report in memory and calls no memset: no verb
+takes the report's address (`service()` returns what it adds), so its
+fields live in registers and the pass's few stack slots; a bus reset's
+lay-out and a configuration's `deconfigure_endpoints()` fill the
+driver's tables with three calls to memset each.
 
 The program's side of the port takes no guard: a write publishes its
 bytes and pends the vector when no packet is in flight, a read pends it
 once per credit it frees, and neither masks interrupts (letter v counts
-the guards a write from idle takes, zero by the port's design). The
-vector's whole body per packet - the device's pass, the report, the port's
-ring - is letter v's to time; it has not run on the boards yet ("Not
-covered yet").
+the guards a write from idle takes, zero by the port's design).
+
+The vector's whole body per packet - the device's pass, the controller's
+report, the port's ring - walked through the same listing by an
+emulator of the core over a model of the block (one cycle an
+instruction, one more for a taken branch, for a call and for a load whose
+value the next instruction uses, n + 1 for a load or store of n
+registers; the flash's wait states and the instruction cache's misses
+left out), from the vector meter's first cycle-counter read to its last,
+as letter v times it:
+
+| path | instructions | the model's cycles |
+|---|---|---|
+| a bulk IN completion, the next 64-byte packet handed over from the ring | 380 | 586 |
+| a bulk OUT completion, double-buffered: the packet into the ring, the next reception granted, the erratum's 200-cycle wait among them | 616 | 895 |
+| a 64-byte `write_bulk()` from idle, the write alone: the copy into the ring, the look at the packet in flight, the port's epoch, the pend | 129 | 201 |
+| the vector's pass that pend raises: the packet handed over | 307 | 496 |
+
+What the device's pass adds to a packet: the call into `pass()` and its
+nine saved registers (some 25 cycles; the pass is out of line, shared
+with the panic drain, so the call is inside the meter's interval), one
+test of the report's rare events before every branch for them, one turn
+of the walk over the report's set bits, the port's `serve()` one load and
+a compare when the program asked for nothing since the pass before, the
+answer's tag one load and a compare. A vector that posts no edge binds
+`isr_without_edges()` and reads no class's edges.
+
+Letter v times the vector between its meter's two cycle-counter reads:
+the call into the pass and the pass's register saves are inside that
+interval, the core's exception entry and exit outside it. It times a
+write from idle in two figures, the write alone and the pass its pend
+raises: the write runs with the block's line disabled at the NVIC (its
+LineGuard, which masks no other interrupt), so the pend leaves the vector
+pending, and the vector runs, metered, when the line is enabled again -
+before the next instruction, by the guard's barrier - and the letter
+judges that every write's window saw its pass and that each pass handed
+the packet over.
+None of it has run on the boards yet ("Not covered yet").
 
 Against the bus: full speed carries at most 19 bulk packets of 64 bytes a
 frame, 1216 KB/s, one every 52.6 us.
@@ -976,9 +1016,11 @@ Implemented but not bench-verified, each with what would measure it:
   that sees the pull-up's bit clear (letter e); the suspend in the attach
   window and its end at the host's reset (letter f); print onto a closed
   and an unread port returning within 200 us (letter n); a write from idle
-  taking no guard, and the vector's entries against the packets and the
-  pends, at least one for every two packets in (the second report of a
-  pass) and one a packet out (letter v); the echo, the halts, the line
+  taking no guard, the write's two figures and the vector's cycles a
+  packet against the counts of "The cost", and the vector's entries
+  against the packets and the pends, at least one for every two packets
+  in (the second report of a pass) and one a packet out (letter v); the
+  echo, the halts, the line
   coding, the NAK flow control, the zero-length packet, the host's suspend
   and the remote wake-up, the two buffers' worth with the port held 20 us
   a packet - both now re-granting before the port runs - and the

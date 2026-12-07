@@ -80,7 +80,9 @@ OUT handling, suspend and resume -, 4.1.3 the programmer's model, 4.1.4
 the registers), 2.12 and 2.13 (the chip-level resets and the power-on
 state machine, which the reset's cause is read from), the errata E2 and
 E5 (the B0 and B1 steppings); the ARMv6-M architecture's NVIC (the
-set-pending register `pend()` writes, the barriers after a disable);
+set-pending register `pend()` writes) and Arm's memory-barrier guide
+for M-profile, DAI 0321A (3.3, 4.5 and 4.6: the barriers after an NVIC
+enable and disable);
 docs/design/usb.md for the device and the contracts. The driver:
 `brio/rp2040/usb.hpp` (`Usb`, the endpoint controller) over `clock.hpp`
 (`Clocks::usb_select`, the USB PLL), `resets.hpp` and `reset.hpp`
@@ -156,8 +158,9 @@ What this chip offers that bears on cost, each used or declined:
   not P's), `release` (the line disabled first, the pull-up down, the
   block back in reset) and `connect(on)` (the pull-up, one alias store),
   inside a `LineGuard` (the line disabled at this core's NVIC for the
-  scope, with the DSB and ISB that make the disable take effect, every
-  other interrupt open). `pend()` writes the line's NVIC set-pending bit;
+  scope, every other interrupt open; the DSB and ISB behind each NVIC
+  store put the line off from the scope's first instruction and run a
+  vector the scope left pending before the first instruction after it). `pend()` writes the line's NVIC set-pending bit;
   `boot_cause()` forwards `Reset::boot_cause()`; `cold_line()` says
   whether the pull-up has not risen since a cold boot that found the
   block in reset ("The pull-up's drop instant"). The vector's verbs:
@@ -266,17 +269,19 @@ each look at SETUP_REC is worth what lies between it and the take-back.
   (`withdraw_if_overtaken()`, one register read) as the last thing of
   every pass while an offer stands on endpoint zero, and withdraws first
   in the next entry. From that last read to the next entry's EP_ABORT
-  store lie 95 instructions of the device's and the controller's in the
-  release listing of `test_rp2040_usb` - the last look's return (5), the
-  pass's end (25), the next pass through the controller's report (47:
-  the report's fields are locals of the pass, in registers and stack
-  slots, with no call to clear them), the report read as a setup packet
-  and the withdraw's opening (18) - and the program's own two or three around
-  `Device::isr()`, beside the core's exception exit and entry: some 200
-  cycles, 1.6 us at 125 MHz, while the path is in the XIP cache. That is
-  under 3.08 us. It is not when the path is not: some thirty-five of its
+  store lie 75 instructions of the device's and the controller's,
+  counted in the release listing of `test_rp2040_usb` - the last look's
+  return (4), the pass's end (8), the next pass through the controller's
+  report (44: the report's fields are locals of the pass, in registers
+  and stack slots, with no call to clear them), the report read as a
+  setup packet and the withdraw's opening up to the store (19: one test
+  of its rare events, the session's, the setup branch's, the call, and
+  the withdraw's eight) - and the program's own two or three around
+  `Device::isr()`, beside the core's exception exit and entry: some 170
+  cycles, 1.4 us at 125 MHz, while the path is in the XIP cache. That is
+  under 3.08 us. It is not when the path is not: some twenty-seven of its
   eight-byte lines, some fifty cycles each from flash, make a cold path
-  some 14 us.
+  some 11 us.
 - Before the vector runs. A setup packet that lands while the vector
   cannot run - another handler running (no interrupt nests over another),
   interrupts masked - waits that long before any look.
@@ -321,11 +326,37 @@ controller, waits the minimum after the last drop.
 What the code executes, counted in the release listing of
 `test_rp2040_usb` (clk_sys at 125 MHz, the code in flash behind the XIP
 cache); the cycles and the interrupts a packet are letter v's to measure
-("Not covered yet"):
+("Not covered yet"). Letter v times the vector between its meter's two
+stamps - the call into the device's pass and the registers the pass
+saves inside that interval, the core's exception entry and exit outside
+it - and a write from idle in two figures: the write alone, run with the
+controller's line disabled at the NVIC (its LineGuard, which masks no
+other interrupt) so that its pend leaves the vector pending, and the pass
+that pend raises, metered when the line is enabled again - the guard's
+end takes the vector before the next instruction, and the letter judges
+that every write's window saw its pass and that each pass handed the
+packet over.
 
-- the vector's entry while the device is down: twenty instructions, the
-  call's own and the empty edges built for the return among them, one
-  load of the device's word deciding it; no register of the block read;
+- the vector's entry while the device is down: the pass's ten
+  instructions, one load of the device's word deciding it, the call
+  around them and, in `isr()`, one test of the pass's answer before the
+  empty edges are returned; no register of the block read;
+- the vector's body per packet, walked through the listing by an
+  emulator of the core over a model of the block, the program's own
+  handler aside (in `test_rp2040_usb` the meter's two stamps and the
+  choice between two devices): a bulk IN completion with the next 64-byte
+  packet handed over from the ring, 509 instructions; a bulk OUT
+  completion, the packet copied into the ring and the next reception
+  granted, 557; the pass a write's pend raises, the packet handed over,
+  408. Around each packet's own work the device's pass adds the call and
+  the registers it saves, one test of the report's rare events before
+  every branch for them, one turn of the walk over the report's set bits
+  (the bit's number by a multiply with a de Bruijn sequence: the
+  Cortex-M0+ has no instruction that counts zeros, and the compiler's
+  routine is a call), the port's `serve()` one load and a compare when
+  the program asked for nothing since the pass before, and the answer's
+  tag one load and a compare. The port's rings sit on a word boundary, so
+  a full packet's run in them starts on one and is copied by words;
 - the copy of a packet sent, inside `submit_in()`: by words, the RAM
   taking 32-bit stores (4.1.2.7) - from a source on a word boundary five
   instructions a word (a load and a store that each step their pointer,
@@ -342,9 +373,11 @@ cache); the cycles and the interrupts a packet are letter v's to measure
 - the doorbell: six instructions when a news event is already queued
   (the two counts loaded and compared); when it rings, the queue's push
   and, when the push queued, the count's increment, three more;
-- a 64-byte `write_bulk()` from idle: some 80 instructions around the
-  `memcpy` into the ring, the port's state one load, the look at the
-  packet in flight one load, and the pend one store to the NVIC; no
+- a 64-byte `write_bulk()` from idle: 94 instructions around the
+  `memcpy` into the ring, counted in the release listing of
+  `test_rp2040_usb` (the port letter v writes through), the port's state one load, the look at the
+  packet in flight one load, the port's epoch a load and a store, and the
+  pend one store to the NVIC; no
   guard, which letter v counts (zero guards over thirty-two writes);
 - a read: one load and a compare while every reception stands armed, and
   a store to the NVIC once per reception it frees.
@@ -444,7 +477,8 @@ Implemented but not bench-verified, each with what would measure it:
   at once onto a closed and an unread port (letter p), the echo, the
   halts, the line coding, the two ports, ten runs each.
 - The cost on the wire: interrupts a packet each way against the packets
-  and the pends the program made, the vector's cycles a pass, the rates
+  and the pends the program made, the vector's cycles a pass against the
+  counts of "The cost", the write from idle's two figures, the rates
   against the bus's 1216 KB/s, and the device's worst answer against 50
   ms - letter v.
 - The first attach after a power cycle at once and after any other reset

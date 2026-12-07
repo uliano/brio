@@ -4,18 +4,20 @@
  * The instruments the RP pair's USB bench suites (test_rp2040_usb,
  * test_rp2350_usb) share over the CDC port of util/usb/cdc_port.hpp, the
  * twin of util/usb/cdc_meter.hpp, which measures the class of
- * util/usb/cdc.hpp: what a write to the port costs - its cycles, and the
- * guards it takes, which are none (the port's program side never masks
- * interrupts) - and the device's half of the halt letter. It is for a
- * test suite, not for a program: the suite types the port on a
- * MeteredGuard (util/usb/cdc_meter.hpp) over its platform, so every guard
- * the port takes is counted, and calls these from its letters with a pump
- * - the function that turns its kernel (the device is an active object,
- * and a letter that waits turns it, or the device answers nothing).
+ * util/usb/cdc.hpp: what a write to the port costs - its own cycles, the
+ * vector's pass its pend raises, apart, and the guards it takes, which
+ * are none (the port's program side never masks interrupts) - and the
+ * device's half of the halt letter. It is for a test suite, not for a
+ * program: the suite types the port on a MeteredGuard
+ * (util/usb/cdc_meter.hpp) over its platform, so every guard the port
+ * takes is counted, meters the controller's vector with an IsrMeter
+ * (util/bench.hpp), and calls these from its letters with a pump - the
+ * function that turns its kernel (the device is an active object, and a
+ * letter that waits turns it, or the device answers nothing).
  *
  *     using CdcPlatform = brio::MeteredGuard<P, Ruler>;
  *     using Port = brio::UsbCdcPort<brio::Usb, CdcPlatform>;
- *     const auto w = brio::cdc_port_write_costs<Port, CdcPlatform, Ruler>(next, pump);
+ *     const auto w = brio::cdc_port_write_costs<Port, CdcPlatform, Ruler, brio::Usb::LineGuard>(next, usb_meter, pump);
  *
  * Main context, interrupts enabled; each write waits for the port to be
  * idle, a tenth of a second at most, turning the kernel meanwhile, so the
@@ -38,18 +40,44 @@
 namespace brio {
 
 /// Thirty-two writes of one full packet from idle: the guards they took
-/// (counted by the port's MeteredGuard platform) and the whole
-/// write_bulk() call at its least and its most, in the ruler's cycles.
+/// (counted by the port's MeteredGuard platform, the pass each pend
+/// raised included), the write_bulk() call alone at its least and its
+/// most, and the vector's pass its pend raised at its least and its most,
+/// each in the ruler's cycles, over the writes whose window saw exactly
+/// one entry. `passes` the vector's entries in the thirty-two windows -
+/// one a write when nothing else wanted the vector - `unpassed` the
+/// windows that saw none (the pend's pass had not run when the window
+/// closed: a guard whose end does not take the vector at once, or a pend
+/// lost) and `crowded` the windows that saw more than one.
 struct CdcPortWrites {
     uint8_t writes = 0;
     uint32_t guards = 0;
     uint32_t call_least = 0xFFFF'FFFFu;
     uint32_t call_most = 0;
+    uint32_t pass_least = 0xFFFF'FFFFu;
+    uint32_t pass_most = 0;
+    uint32_t passes = 0;
+    uint8_t unpassed = 0;
+    uint8_t crowded = 0;
     bool all_taken = true;   ///< every write was taken whole, the port idle before it
 };
 
-template <typename Port, typename Guarded, CycleRuler R, typename Pump>
-CdcPortWrites cdc_port_write_costs(uint8_t& next, Pump pump) {
+/// The write's own work and its pend's pass, timed apart: the write runs
+/// with the controller's line disabled at the core's interrupt controller
+/// (`Line`, the controller's LineGuard, which masks no other interrupt and
+/// is no guard of the port's), so its pend leaves the vector pending and
+/// the call's interval holds the write alone - the copy into the ring,
+/// the look at the packet in flight, the epoch's step and the pend's store.
+/// The guard's end takes the vector before the next instruction (each
+/// controller's LineGuard: the barrier its core asks after the enable),
+/// so the meter's reads that follow it see the pass, and `meter`, the
+/// suite's IsrMeter around the vector's body, gives that pass: the bytes
+/// handed to the controller and the device's pass around them.
+/// The core's exception entry and exit, and the meter's own stamps, are in
+/// neither figure. Without the line held, the pend takes the vector inside
+/// the call and the interval holds both, with the exception between.
+template <typename Port, typename Guarded, CycleRuler R, typename Line, typename Meter, typename Pump>
+CdcPortWrites cdc_port_write_costs(uint8_t& next, const Meter& meter, Pump pump) {
     CdcPortWrites w;
     uint8_t bytes[Port::packet];
     for (uint8_t k = 0; k < 32u; ++k) {
@@ -64,15 +92,36 @@ CdcPortWrites cdc_port_write_costs(uint8_t& next, Pump pump) {
             100'000u);
         Guarded::entries = 0;
         Guarded::on = true;
-        const uint32_t t0 = R::now();
-        const Taken taken = Port::write_bulk(std::span<const uint8_t>(bytes, Port::packet));
-        const uint32_t call = R::now() - t0;
+        uint32_t call = 0;
+        uint32_t entries0 = 0;
+        uint32_t cycles0 = 0;
+        Taken taken{};
+        {
+            Line line;
+            entries0 = meter.count();
+            cycles0 = meter.cycles();
+            const uint32_t t0 = R::now();
+            taken = Port::write_bulk(std::span<const uint8_t>(bytes, Port::packet));
+            call = R::now() - t0;
+        }   // the line enabled: the pend's pass runs here
+        const uint32_t pass = meter.cycles() - cycles0;
+        const uint32_t entries = meter.count() - entries0;
         Guarded::on = false;
         w.all_taken = w.all_taken && idle && taken.n == Port::packet;
         w.guards += Guarded::entries;
         w.writes = static_cast<uint8_t>(w.writes + 1u);
+        w.passes += entries;
+        if (entries == 0u) {
+            w.unpassed = static_cast<uint8_t>(w.unpassed + 1u);
+        } else if (entries > 1u) {
+            w.crowded = static_cast<uint8_t>(w.crowded + 1u);
+        }
         w.call_least = call < w.call_least ? call : w.call_least;
         w.call_most = call > w.call_most ? call : w.call_most;
+        if (entries == 1u) {
+            w.pass_least = pass < w.pass_least ? pass : w.pass_least;
+            w.pass_most = pass > w.pass_most ? pass : w.pass_most;
+        }
     }
     (void)wait_until<R>(
         [&pump] {
@@ -85,8 +134,10 @@ CdcPortWrites cdc_port_write_costs(uint8_t& next, Pump pump) {
 
 template <ByteSink S>
 void print_port_writes(S s, const CdcPortWrites& w) {
-    print(s, "  ", w.writes, " writes of a 64-byte packet from idle: ", w.guards, " guards taken, the call ",
-          w.writes != 0u ? w.call_least : 0u, "..", w.call_most, " cycles; all taken=", w.all_taken, crlf);
+    print(s, "  ", w.writes, " writes of a 64-byte packet from idle: ", w.guards, " guards taken, the write alone ",
+          w.writes != 0u ? w.call_least : 0u, "..", w.call_most, " cycles, the pass its pend raised ",
+          w.pass_most != 0u ? w.pass_least : 0u, "..", w.pass_most, " (", w.passes, " passes; ", w.unpassed,
+          " windows with none, ", w.crowded, " with more than one); all taken=", w.all_taken, crlf);
 }
 
 /// What the device saw while a host halted and cleared its bulk pair over a

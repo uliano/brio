@@ -20,7 +20,7 @@
  *
  *     using Port = brio::UsbCdcPort<brio::Usb, P, 0, 1, 2, 256, 256, 3>;   // bulk OUT 2, bulk IN 3
  *     using Device = brio::UsbControlPlane<brio::Usb, P, SysClock, Descriptors, Port>;
- *     extern "C" void USB_DRD_FS_IRQHandler() { (void)Device::isr(); }
+ *     extern "C" void USB_DRD_FS_IRQHandler() { Device::isr_without_edges(); }   // no edge posted
  *     brio::post<Device>(brio::UsbAttach{brio::reply_to<Console, brio::UsbAttachReply>()});
  *
  * WHERE IT RUNS. The block, with its 2048-byte packet memory, is on every
@@ -911,15 +911,20 @@ struct UsbOn {
 
     /// The block's line disabled at the NVIC for the scope, enabled again at
     /// its end if it was: the vector cannot run inside it, every other
-    /// interrupt can. NVIC_DisableIRQ ends with the DSB and ISB that make
-    /// the disable take effect before the next instruction (CMSIS-Core,
-    /// PM0264 4.2.2).
+    /// interrupt can. Both edges are exact, each by the DSB and ISB the
+    /// architecture asks of an NVIC write that later code relies on
+    /// (cortexm/nvic.hpp, after Arm's DAI 0321A 3.3, 4.5 and 4.6):
+    /// Nvic::disable() puts them behind the ICER store, so the line is off
+    /// from the scope's first instruction, and Nvic::enable_now() behind
+    /// the ISER store, so a vector the scope left pending runs before the
+    /// first instruction after it, unless interrupts are masked or another
+    /// handler runs - code after the scope may read what that pass did.
     class LineGuard {
     public:
         LineGuard() : was_(Nvic::enabled(usb_irq)) { Nvic::disable(usb_irq); }
         ~LineGuard() {
             if (was_) {
-                Nvic::enable(usb_irq);
+                Nvic::enable_now(usb_irq);
             }
         }
         LineGuard(const LineGuard&) = delete;
@@ -1117,8 +1122,6 @@ struct UsbOn {
             out_reg_[n] = no_register;
             halted_in_[n] = usb_stat_nak;
         }
-        halt_in_ = 0;
-        halt_out_ = 0;
     }
 
     /**
@@ -1162,7 +1165,8 @@ struct UsbOn {
      * A TRANSACTION IN FLIGHT ACROSS THE HALT. A transaction the block took
      * before the halt's store ends after it: the block then writes NAK over
      * STALL (61.5.2, the status set at a correct transfer). The halt is kept
-     * in the driver too (`halt_in_`, `halt_out_`), and the service of that
+     * in the driver too (the register's `ea_halt_in` and `ea_halt_out`
+     * bits, beside its endpoint number in `ea_`), and the service of that
      * completion reports it - its packet went - and writes STALL again, from
      * the NAK no transaction moves; submits made meanwhile are held.
      *
@@ -1183,7 +1187,6 @@ struct UsbOn {
         if (r == no_register) {
             return;
         }
-        const uint16_t bit = static_cast<uint16_t>(1u << n);
         const uint32_t chep = regs().CHEP[r];
         if (in) {
             const uint32_t now = (chep & usb_chep_stattx) >> 4;
@@ -1191,7 +1194,7 @@ struct UsbOn {
                 if (now != usb_stat_stall) {
                     halted_in_[n] = static_cast<uint8_t>(now);
                 }
-                halt_in_ = static_cast<uint16_t>(halt_in_ | bit);
+                ea_[r] = static_cast<uint8_t>(ea_[r] | ea_halt_in);
                 set_tx(r, usb_stat_stall, false);
                 set_tx(r, usb_stat_stall, false);
                 if ((regs().CHEP[r] & usb_chep_vttx) != 0u) {
@@ -1201,16 +1204,16 @@ struct UsbOn {
             }
             regs().CHEP[r] = usb_release_tx(chep, halted_in_[n]);
             halted_in_[n] = usb_stat_nak;
-            halt_in_ = static_cast<uint16_t>(halt_in_ & ~bit);
+            ea_[r] = static_cast<uint8_t>(ea_[r] & ~ea_halt_in);
             return;
         }
         if (on) {
-            halt_out_ = static_cast<uint16_t>(halt_out_ | bit);
+            ea_[r] = static_cast<uint8_t>(ea_[r] | ea_halt_out);
             set_rx(r, usb_stat_stall, false);
             set_rx(r, usb_stat_stall, false);
             return;
         }
-        halt_out_ = static_cast<uint16_t>(halt_out_ & ~bit);
+        ea_[r] = static_cast<uint8_t>(ea_[r] & ~ea_halt_out);
         if (!double_out_[r]) {
             regs().CHEP[r] = usb_release_rx(chep, out_credits_[r] != 0u);
             return;
@@ -1237,7 +1240,7 @@ struct UsbOn {
         if (r == no_register) {
             return false;
         }
-        if (n != 0u && (shared(in ? halt_in_ : halt_out_) & (1u << n)) != 0u) {
+        if (n != 0u && (shared(ea_[r]) & (in ? ea_halt_in : ea_halt_out)) != 0u) {
             return true;
         }
         const uint32_t chep = regs().CHEP[r];
@@ -1269,7 +1272,7 @@ struct UsbOn {
         // packet at a time (in_slots), so the last one's completion has set
         // NAK; a halt read in the register or kept by the driver holds it.
         const uint32_t chep = regs().CHEP[r];
-        if ((chep & usb_chep_stattx) == (usb_stat_stall << 4) || (halt_in_ & (1u << number)) != 0u) {
+        if ((chep & usb_chep_stattx) == (usb_stat_stall << 4) || (ea_[r] & ea_halt_in) != 0u) {
             halted_in_[number] = usb_stat_valid;
             return UsbSubmit::held;
         }
@@ -1304,7 +1307,7 @@ struct UsbOn {
         }
         out_credits_[r] = static_cast<uint8_t>(out_credits_[r] + 1u);
         const uint32_t chep = regs().CHEP[r];
-        if ((chep & usb_chep_statrx) == (usb_stat_stall << 12) || (halt_out_ & (1u << number)) != 0u) {
+        if ((chep & usb_chep_statrx) == (usb_stat_stall << 12) || (ea_[r] & ea_halt_out) != 0u) {
             return UsbSubmit::held;
         }
         // The first credit finds no grant standing: a single buffer at NAK, a
@@ -1355,11 +1358,11 @@ struct UsbOn {
      * (PMAOVR withholds the handshake, 61.6.2: counted in tallies(), the
      * host retries) and a fault (no verb here waits on the silicon).
      * Inlined into the device's pass, its one caller: the report is a
-     * local of the pass, which service() - out of line - fills through a
-     * reference, so it lives on the pass's stack, its eight bytes cleared
-     * by one doubleword store per entry (a strd in the release listing),
-     * and is never returned through memory or cleared by a call. That is
-     * the report alone: a pass that serves completions calls no memset,
+     * local of the pass, and service() - out of line - returns what it
+     * adds as one value instead of filling the report through a
+     * reference, so the report's address never escapes and its fields stay
+     * in registers, never returned through memory or cleared by a call.
+     * That is the report alone: a pass that serves completions calls no memset,
      * but the two rare moments that rewrite the driver's tables - a bus
      * reset's lay-out of endpoint zero and a configuration's
      * deconfigure_endpoints() - fill three 16-byte tables each with calls
@@ -1367,23 +1370,24 @@ struct UsbOn {
      */
     [[gnu::always_inline]] static UsbReport take_events() {
         UsbReport ev{};
+        uint64_t added = 0u;   // service()'s answers: the completions low, the setup packet high
         uint8_t served = 0;
         for (uint8_t turn = 0; turn < 32u; ++turn) {
             const uint32_t istr = regs().ISTR;
             if ((istr & usb_istr_ctr) != 0u) {
                 const uint8_t r = static_cast<uint8_t>(istr & usb_istr_idn);
                 if ((served & (1u << r)) != 0u) {
-                    ev.more = true;
+                    ev.raise(UsbEvent::more);
                     break;
                 }
                 served = static_cast<uint8_t>(served | (1u << r));
-                service(r, ev);
+                added |= service(r);
                 continue;
             }
             if ((istr & usb_istr_rst_dcon) != 0u) {
                 clear_istr(usb_istr_rst_dcon);
                 on_bus_reset();
-                ev.reset = true;
+                ev.raise(UsbEvent::reset);
                 continue;
             }
             if ((istr & usb_istr_susp) != 0u) {
@@ -1391,7 +1395,7 @@ struct UsbOn {
                 // suspend detector raising SUSP again, then the flag.
                 regs().CNTR = regs().CNTR | usb_cntr_suspen;
                 clear_istr(usb_istr_susp);
-                ev.suspend = true;
+                ev.raise(UsbEvent::suspend);
                 continue;
             }
             if ((istr & usb_istr_wkup) != 0u) {
@@ -1399,7 +1403,7 @@ struct UsbOn {
                 // the resume procedure clears it again, harmlessly.
                 regs().CNTR = regs().CNTR & ~usb_cntr_suspen;
                 clear_istr(usb_istr_wkup);
-                ev.resume = true;
+                ev.raise(UsbEvent::resume);
                 continue;
             }
             if ((istr & usb_istr_err) != 0u) {
@@ -1419,6 +1423,9 @@ struct UsbOn {
             }
             break;
         }
+        ev.events = static_cast<uint8_t>(ev.events | static_cast<uint8_t>(added >> 32));
+        ev.in_done = static_cast<uint16_t>(added);
+        ev.out_done = static_cast<uint16_t>(added >> 16);
         return ev;
     }
 
@@ -1552,6 +1559,16 @@ struct UsbOn {
 
 private:
     static constexpr uint8_t no_register = 0xFFu;
+    /// ea_[r]: the endpoint number the register answers in the low four
+    /// bits, the halts the vector set on its two directions above them
+    /// (stall()), kept across a completion that turns a halt's STALL to NAK;
+    /// `no_number` a register no claim holds - free, or draining
+    /// (deconfigure_endpoints()). One byte, so the service of a completion
+    /// learns the number, the halts and whether the register is claimed
+    /// from the one load it makes anyway.
+    static constexpr uint8_t ea_number = 0x0Fu;
+    static constexpr uint8_t ea_halt_in = 0x10u;
+    static constexpr uint8_t ea_halt_out = 0x20u;
     static constexpr uint8_t no_number = 0xFFu;
 
     struct Descriptor {
@@ -1671,8 +1688,6 @@ private:
             out_reg_[n] = no_register;
             halted_in_[n] = usb_stat_nak;
         }
-        halt_in_ = 0;
-        halt_out_ = 0;
         draining_ = 0;
         ea_[0] = 0;
         out_len_[0] = 0;
@@ -1777,23 +1792,29 @@ private:
     }
 
     /// One register's completions: the reception first, so a SETUP that
-    /// arrives while an IN completes is seen.
-    static void service(uint8_t r, UsbReport& ev) {
+    /// arrives while an IN completes is seen. What it adds to the report
+    /// comes back as one value, never through a reference, so the report
+    /// stays a local of the pass whose address never escapes: the
+    /// completions in the low word (served_in(n), served_out(n)), a setup
+    /// packet as UsbEvent::setup in the high word.
+    static uint64_t service(uint8_t r) {
         if (r >= usb_registers) {
-            return;
+            return 0u;
         }
-        if (r != 0u && ea_[r] == no_number) {
+        const uint8_t ea = ea_[r];   // endpoint zero's register is always claimed: ea_[0] is 0
+        if (ea == no_number) {
             // A completion on a register no claim holds: a transaction the
             // block took before deconfigure_endpoints() disabled it, ended
             // now. Nothing of that register is in flight any more: freed,
             // the completion dropped, the drain over for it.
             free_register(r);
             draining_ = static_cast<uint8_t>(draining_ & ~(1u << r));
-            return;
+            return 0u;
         }
+        uint64_t added = 0u;
         const uint32_t t0 = CycleCounter::now();
         const uint32_t chep = regs().CHEP[r];
-        const uint8_t n = ea_[r];
+        const uint8_t n = static_cast<uint8_t>(ea & ea_number);
         if ((chep & usb_chep_vtrx) != 0u) {
             uint16_t buffer;
             uint32_t count_word;
@@ -1804,7 +1825,7 @@ private:
             // A halted endpoint stays halted: STALL read, or the halt kept by
             // the driver when this completion's transaction was taken before
             // the halt's store and has written NAK over it (stall()).
-            const bool kept = r != 0u && (halt_out_ & (1u << n)) != 0u;
+            const bool kept = (ea & ea_halt_out) != 0u;
             const bool halted = kept || (chep & usb_chep_statrx) == (usb_stat_stall << 12);
             bool late_grant = false;   // a double buffer granted after its copy (a released halt's standing packet)
             if (double_out_[r] && standing_[r] != 0u) {
@@ -1883,7 +1904,7 @@ private:
                 // the value taken before the clear.
                 if (count == 8u) {
                     setup_ = parse_setup(reinterpret_cast<const uint8_t*>(out_buf_[0]));
-                    ev.setup = true;
+                    added |= uint64_t{static_cast<uint8_t>(UsbEvent::setup)} << 32;
                 } else {
                     // No host sends one: both directions stalled until the
                     // next setup packet, which clears them (61.5.2). VTRX was
@@ -1891,13 +1912,13 @@ private:
                     // the store: the hand-over's window takes care of it.
                     (void)hand_over_control(stall_both);
                 }
-            } else if (n != no_number) {
-                ev.out_done = static_cast<uint16_t>(ev.out_done | (1u << n));
+            } else {
+                added |= served_out(n);
             }
         }
         if ((chep & usb_chep_vttx) != 0u) {
             regs().CHEP[r] = ((regs().CHEP[r] & usb_chep_keep) | usb_chep_invariant) & ~usb_chep_vttx;
-            if (r != 0u && (halt_in_ & (1u << n)) != 0u) {
+            if ((ea & ea_halt_in) != 0u) {
                 // A packet the block took before the halt's store, gone: the
                 // halt comes back with NAK behind it, from the completion's
                 // NAK, which no transaction moves (stall()).
@@ -1907,11 +1928,12 @@ private:
                     regs().CHEP[r] = with_tx(c, usb_stat_stall);
                 }
             }
-            if (n != no_number) {
-                ev.in_done = static_cast<uint16_t>(ev.in_done | (1u << n));
-            }
+            added |= served_in(n);
         }
+        return added;
     }
+    static constexpr uint64_t served_in(uint8_t n) { return uint64_t{1} << n; }
+    static constexpr uint64_t served_out(uint8_t n) { return uint64_t{1} << (16u + n); }
 
     /// The rest of ES0565 2.20.1's 800 ns, counted from `t0`.
     static void spin_from(uint32_t t0) {
@@ -1962,10 +1984,6 @@ private:
     static constexpr uint8_t standing_a = 1u;
     static constexpr uint8_t standing_b = 2u;
     static inline uint8_t standing_[usb_registers]{};
-    // the halts the vector set (stall()), one bit per endpoint number and
-    // direction: kept across a completion that turns a halt's STALL to NAK
-    static inline uint16_t halt_in_ = 0;
-    static inline uint16_t halt_out_ = 0;
     // the registers disabled while a transaction of theirs may be under way,
     // and the cycle counter's reading when the last of them was
     // (deconfigure_endpoints(), settle())

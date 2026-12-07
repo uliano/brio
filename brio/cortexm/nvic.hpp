@@ -116,7 +116,32 @@ inline bool in_handler() { return __get_IPSR() != 0u; }
 struct Nvic {
     Nvic() = delete;
 
+    /// Enable a line: one ISER store. A vector already pending on it is
+    /// taken some instructions later - up to two on the cores in view
+    /// (Arm's memory-barrier guide for M-profile, DAI 0321A, 4.5) - so code
+    /// that relies on that vector having run calls enable_now().
     static void enable(IRQn_Type irq) { NVIC_EnableIRQ(irq); }
+
+    /// Enable a line and let a vector pending on it run before the next
+    /// instruction, when nothing masks or outranks it: the ISER store, then
+    /// a DSB, so that the store has completed (an SCS write takes effect
+    /// when it completes), then an ISB, so that the next instruction is
+    /// fetched after the pending interrupt is recognised. That pair is
+    /// what the architecture asks when the instructions after the enable
+    /// depend on the pended interrupt's result (DAI 0321A, 3.3 and 4.5).
+    /// For a scope that held the line off and whose next code reads what
+    /// the vector did.
+    static void enable_now(IRQn_Type irq) {
+        NVIC_EnableIRQ(irq);
+        __DSB();
+        __ISB();
+    }
+
+    /// Disable a line: the ICER store, then a DSB and an ISB (the body of
+    /// CMSIS's NVIC_DisableIRQ, third_party/cmsis-core), so the line is off
+    /// from the next instruction - the architecture's requirement when no
+    /// interrupt may follow the disable (DAI 0321A, 4.6). A caller adds no
+    /// barrier of its own.
     static void disable(IRQn_Type irq) { NVIC_DisableIRQ(irq); }
     static bool enabled(IRQn_Type irq) { return NVIC_GetEnableIRQ(irq) != 0u; }
 

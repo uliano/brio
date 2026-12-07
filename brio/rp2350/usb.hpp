@@ -14,7 +14,7 @@
  *
  *     using Port = brio::UsbCdcPort<brio::Usb, P>;
  *     using Device = brio::UsbControlPlane<brio::Usb, P, SysClock, Descriptors, Port>;
- *     extern "C" void isr_usbctrl() { (void)Device::isr(); }
+ *     extern "C" void isr_usbctrl() { Device::isr_without_edges(); }   // no edge posted
  *     brio::post<Device>(brio::UsbAttach{brio::reply_to<Console, brio::UsbAttachReply>()});
  *
  * Who calls what. The device's dispatch calls init<P>(), release<P>()
@@ -414,7 +414,6 @@ struct Usb {
     template <Platform P>
     static void release() {
         Irq::disable(irq_line);
-        after_line_disable();
         hw_clear(regs().SIE_CTRL, USB_SIE_CTRL_PULLUP_EN_BITS);
         regs().INTE = 0;
         set_isolation(false);
@@ -441,7 +440,6 @@ struct Usb {
     template <Platform P, typename Clock>
     static bool line_down(Clock) {
         Irq::disable(irq_line);
-        after_line_disable();
         constexpr PllConfig cfg = pll_config_for(Clock::xtal_hz, clk_usb_hz);
         if (!PllUsb::locked() || !(PllUsb::config() == cfg)) {
             if (!PllUsb::init(cfg)) {
@@ -489,17 +487,17 @@ struct Usb {
 
     /// The controller's line disabled at this core's interrupt controller
     /// for the scope, enabled again at its end if it was: the vector cannot
-    /// run inside it, every other interrupt can (after_line_disable(),
-    /// rp2350/core.hpp, says when the disable has taken effect).
+    /// run inside it, every other interrupt can. Both edges are exact
+    /// (rp2350/core.hpp's Irq): the line is off from the scope's first
+    /// instruction, and a vector the scope left pending runs before the
+    /// first instruction after it, unless interrupts are masked or another
+    /// handler runs - so code after the scope may read what that pass did.
     class LineGuard {
     public:
-        LineGuard() : was_(Irq::enabled(irq_line)) {
-            Irq::disable(irq_line);
-            after_line_disable();
-        }
+        LineGuard() : was_(Irq::enabled(irq_line)) { Irq::disable(irq_line); }
         ~LineGuard() {
             if (was_) {
-                Irq::enable(irq_line);
+                Irq::enable_now(irq_line);
             }
         }
         LineGuard(const LineGuard&) = delete;
@@ -863,27 +861,27 @@ struct Usb {
         UsbReport ev{};
         if (fault_.load() != 0u) {
             fault_.store(0u);
-            ev.fault = true;
+            ev.raise(UsbEvent::fault);
             return ev;
         }
         const uint32_t status = regs().INTS;
         if ((status & USB_INTS_BUS_RESET_BITS) != 0u) {
             hw_clear(regs().SIE_STATUS, USB_SIE_STATUS_BUS_RESET_BITS);
-            ev.reset = true;
+            ev.raise(UsbEvent::reset);
         }
         if ((status & USB_INTS_SETUP_REQ_BITS) != 0u) {
             hw_clear(regs().SIE_STATUS, USB_SIE_STATUS_SETUP_REC_BITS);
             pid_in_[0] = 1;
             pid_out_[0] = 1;
-            ev.setup = true;
+            ev.raise(UsbEvent::setup);
         }
         if ((status & USB_INTS_DEV_SUSPEND_BITS) != 0u) {
             hw_clear(regs().SIE_STATUS, USB_SIE_STATUS_SUSPENDED_BITS);
-            ev.suspend = true;
+            ev.raise(UsbEvent::suspend);
         }
         if ((status & USB_INTS_DEV_RESUME_FROM_HOST_BITS) != 0u) {
             hw_clear(regs().SIE_STATUS, USB_SIE_STATUS_RESUME_BITS);
-            ev.resume = true;
+            ev.raise(UsbEvent::resume);
         }
         if ((status & USB_INTS_BUFF_STATUS_BITS) != 0u) {
             const uint32_t done = regs().BUFF_STATUS;

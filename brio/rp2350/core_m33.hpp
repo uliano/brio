@@ -57,17 +57,12 @@ namespace brio {
 
 /// The per-line interrupt controller, under the name both architectures
 /// answer to. On this half it is the NVIC of the core that runs the
-/// verb - there are two, one per M33, and a line reaches both.
+/// verb - there are two, one per M33, and a line reaches both. Its
+/// disable() is off from the next instruction (the DSB and ISB behind the
+/// ICER store), its enable_now() lets a vector pending on the line run
+/// before the next instruction (the ISER store, a DSB and an ISB):
+/// cortexm/nvic.hpp, after Arm's DAI 0321A 3.3, 4.5 and 4.6.
 using Irq = Nvic;
-
-/// What follows a line's disable when the next instructions rely on it
-/// (a driver's scope that keeps its own vector out): the architecture's
-/// DSB and ISB, so that the NVIC's ICER store has taken effect before the
-/// scope's first store.
-[[gnu::always_inline]] inline void after_line_disable() {
-    __DSB();
-    __ISB();
-}
 
 /// Sleep until an interrupt is pending: the platform's idle path, called
 /// with interrupts masked (rp2350/platform.hpp). PRIMASK does not stop a

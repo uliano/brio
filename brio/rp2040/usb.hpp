@@ -14,7 +14,7 @@
  *
  *     using Port = brio::UsbCdcPort<brio::Usb, P>;
  *     using Device = brio::UsbControlPlane<brio::Usb, P, SysClock, Descriptors, Port>;
- *     extern "C" void isr_usbctrl() { (void)Device::isr(); }
+ *     extern "C" void isr_usbctrl() { Device::isr_without_edges(); }   // no edge posted
  *     brio::post<Device>(brio::UsbAttach{brio::reply_to<Console, brio::UsbAttachReply>()});
  *
  * Which context calls what. The device's dispatch calls init<P>(),
@@ -322,20 +322,21 @@ struct Usb {
 
     /// The controller's line disabled at this core's NVIC for the scope,
     /// and enabled again at its end if it was: the vector cannot run inside
-    /// it, every other interrupt can. The barriers make the disable take
-    /// effect before the scope's first store (the Cortex-M0+'s NVIC write
-    /// is a store like any other, and the ARMv6-M architecture asks for
-    /// DSB and ISB before code that relies on it).
+    /// it, every other interrupt can. Both edges are exact, each by the DSB
+    /// and ISB the architecture asks of an NVIC write that later code
+    /// relies on (cortexm/nvic.hpp, after Arm's DAI 0321A 3.3, 4.5 and
+    /// 4.6): Nvic::disable() puts them behind the ICER store, so the line
+    /// is off from the scope's first instruction, and Nvic::enable_now()
+    /// behind the ISER store, so a vector the scope left pending runs
+    /// before the first instruction after it, unless interrupts are masked
+    /// or another handler runs - code after the scope may read what that
+    /// pass did.
     class LineGuard {
     public:
-        LineGuard() : was_(Nvic::enabled(irq_line)) {
-            Nvic::disable(irq_line);
-            __DSB();
-            __ISB();
-        }
+        LineGuard() : was_(Nvic::enabled(irq_line)) { Nvic::disable(irq_line); }
         ~LineGuard() {
             if (was_) {
-                Nvic::enable(irq_line);
+                Nvic::enable_now(irq_line);
             }
         }
         LineGuard(const LineGuard&) = delete;
@@ -673,27 +674,27 @@ struct Usb {
         UsbReport ev{};
         if (fault_.load() != 0u) {
             fault_.store(0u);
-            ev.fault = true;
+            ev.raise(UsbEvent::fault);
             return ev;
         }
         const uint32_t status = reg(USB_INTS_OFFSET);
         if ((status & USB_INTS_BUS_RESET_BITS) != 0u) {
             hw_clear(reg(USB_SIE_STATUS_OFFSET), USB_SIE_STATUS_BUS_RESET_BITS);
-            ev.reset = true;
+            ev.raise(UsbEvent::reset);
         }
         if ((status & USB_INTS_SETUP_REQ_BITS) != 0u) {
             hw_clear(reg(USB_SIE_STATUS_OFFSET), USB_SIE_STATUS_SETUP_REC_BITS);
             pid_in_[0] = 1;
             pid_out_[0] = 1;
-            ev.setup = true;
+            ev.raise(UsbEvent::setup);
         }
         if ((status & USB_INTS_DEV_SUSPEND_BITS) != 0u) {
             hw_clear(reg(USB_SIE_STATUS_OFFSET), USB_SIE_STATUS_SUSPENDED_BITS);
-            ev.suspend = true;
+            ev.raise(UsbEvent::suspend);
         }
         if ((status & USB_INTS_DEV_RESUME_FROM_HOST_BITS) != 0u) {
             hw_clear(reg(USB_SIE_STATUS_OFFSET), USB_SIE_STATUS_RESUME_BITS);
-            ev.resume = true;
+            ev.raise(UsbEvent::resume);
         }
         if ((status & USB_INTS_BUFF_STATUS_BITS) != 0u) {
             const uint32_t done = reg(USB_BUFF_STATUS_OFFSET);

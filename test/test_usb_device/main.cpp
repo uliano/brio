@@ -9,12 +9,16 @@
 // endpoint zero itself at a setup packet. Last, an
 // INTERLEAVING EXPLORER (test/test_shared's) runs the vector, or another
 // object's dispatch, at every access of a shared word inside a
-// program-side operation, a dispatch or a vector pass: the doorbell, the
-// answer against a new setup packet (at the simulated controller's own
-// steps around an endpoint-zero hand-over too), the stall against a new
-// setup packet, the transmit wake-up, the receive credits, the gap at a session boundary, a detach against a writer, a
+// program-side operation, a dispatch or a vector pass, and at the
+// controller's pend: the doorbell, the answer against a new setup packet
+// (at the simulated controller's own steps around an endpoint-zero
+// hand-over too), the stall against a new setup packet, the transmit
+// wake-up, the program's ask against a pass it did not raise, the receive
+// credits, the gap at a session boundary, a detach against a writer, a
 // discard against the vector's serve, the line coding and state() read by
-// an object that preempts the device.
+// an object that preempts the device. The cases of the port's data path
+// run twice, the vector bound as isr() and as isr_without_edges()
+// (both_vectors()).
 // Run with: ctest --preset host (or ctest --preset host -R test_usb_device)
 
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
@@ -148,12 +152,22 @@ struct Rig {
 
     static inline UsbEdges<Port> edges{};
     static inline uint32_t vector_runs = 0;
+    /// The vector bound as isr_without_edges(), the body all three bench
+    /// suites bind, in place of isr() (both_vectors()).
+    static inline bool without_edges = false;
 
     /// The controller's vector, as the core would run it.
     static void vector() {
         Sim::pended = false;
         Sim::in_vector = true;
         XP::in_isr = true;
+        if (without_edges) {
+            Device::isr_without_edges();
+            XP::in_isr = false;
+            Sim::in_vector = false;
+            ++vector_runs;
+            return;
+        }
         const UsbEdges<Port> e = Device::isr();
         XP::in_isr = false;
         Sim::in_vector = false;
@@ -286,6 +300,20 @@ struct Rig {
 using One = Rig<one_deep>;
 using Deep = Rig<deep>;
 using H5 = Rig<h5_like>;
+
+/// A case run twice over one rig: the vector bound as isr(), which reads
+/// the classes' edges after the pass, then as isr_without_edges(), which
+/// reads none and which the bench suites bind - the two bodies share the
+/// pass, and a case that holds for one must hold for the other.
+template <typename R, typename F>
+void both_vectors(F&& body) {
+    for (const bool quiet : {false, true}) {
+        CAPTURE(quiet);
+        R::without_edges = quiet;
+        body();
+    }
+    R::without_edges = false;
+}
 
 }  // namespace
 
@@ -989,80 +1017,282 @@ uint32_t points_of(F&& op) {
 
 TEST_CASE_TEMPLATE("a write's publish, its look and its pend against a completion: no burst left with nothing in flight",
                    R, One, Deep) {
-    std::vector<uint8_t> second(40);
-    for (size_t i = 0; i < second.size(); ++i) {
-        second[i] = static_cast<uint8_t>(100 + i);
-    }
-    const auto setup = [] {
-        R::enumerate();
-        const uint8_t first[64] = {7};
-        REQUIRE(R::Port::write_bulk(first).n == 64u);
-        R::settle();   // the first packet in flight, offered to the host
-        REQUIRE(R::Port::in_flight() == 1u);
-    };
-    setup();
-    const uint32_t points = points_of([&] { (void)R::Port::write_bulk(second); });
-    R::detach();
-    for (uint32_t k = 0; k <= points; ++k) {
+    both_vectors<R>([&] {
+        std::vector<uint8_t> second(40);
+        for (size_t i = 0; i < second.size(); ++i) {
+            second[i] = static_cast<uint8_t>(100 + i);
+        }
+        const auto setup = [] {
+            R::enumerate();
+            const uint8_t first[64] = {7};
+            REQUIRE(R::Port::write_bulk(first).n == 64u);
+            R::settle();   // the first packet in flight, offered to the host
+            REQUIRE(R::Port::in_flight() == 1u);
+        };
         setup();
-        // At point k the host takes the packet in flight and the vector runs.
-        static std::vector<uint8_t> taken;
-        taken.clear();
-        Explorer::reset({k}, [] {
-            if (const auto p = R::Sim::host_in(2)) {
-                taken.insert(taken.end(), p->begin(), p->end());
-            }
-            R::vector_if_due();
-        });
-        CHECK(R::Port::write_bulk(second).n == 40u);
-        Explorer::reset();
-        R::settle();
-        std::vector<uint8_t> rest = R::host_drain_in();
-        taken.insert(taken.end(), rest.begin(), rest.end());
-        INFO("point " << k);
-        REQUIRE(taken.size() == 104u);
-        CHECK(std::equal(second.begin(), second.end(), taken.begin() + 64));
-        CHECK(R::Port::tx_idle());
+        const uint32_t points = points_of([&] { (void)R::Port::write_bulk(second); });
         R::detach();
-    }
+        for (uint32_t k = 0; k <= points; ++k) {
+            setup();
+            // At point k the host takes the packet in flight and the vector runs.
+            static std::vector<uint8_t> taken;
+            taken.clear();
+            Explorer::reset({k}, [] {
+                if (const auto p = R::Sim::host_in(2)) {
+                    taken.insert(taken.end(), p->begin(), p->end());
+                }
+                R::vector_if_due();
+            });
+            CHECK(R::Port::write_bulk(second).n == 40u);
+            Explorer::reset();
+            R::settle();
+            std::vector<uint8_t> rest = R::host_drain_in();
+            taken.insert(taken.end(), rest.begin(), rest.end());
+            INFO("point " << k);
+            REQUIRE(taken.size() == 104u);
+            CHECK(std::equal(second.begin(), second.end(), taken.begin() + 64));
+            CHECK(R::Port::tx_idle());
+            R::detach();
+        }
+    });
+}
+
+// The port's serve() works only when the program's epoch moved (cdc_port.hpp's
+// ask(): the epoch's step after the publish, the pend after the step). A
+// vector pass the program did not raise - another endpoint's completion, a
+// bus event - runs at every shared-word access of a write, a read and a
+// discard, the epoch's load and store among them: whichever side of the step
+// it falls, what the program asked for is served, by that pass or by the one
+// the pend raises after it.
+TEST_CASE_TEMPLATE("the program's ask against a pass it did not raise: a write, a read and a discard each served", R,
+                   One, Deep, H5) {
+    both_vectors<R>([&] {
+        std::vector<uint8_t> run(40);
+        for (size_t i = 0; i < run.size(); ++i) {
+            run[i] = static_cast<uint8_t>(40 + i);
+        }
+        // A write from idle: nothing in flight, so only serve() can launch it.
+        {
+            const auto setup = [] {
+                R::enumerate();
+                REQUIRE(R::Port::tx_idle());
+            };
+            setup();
+            const uint32_t points = points_of([&] { (void)R::Port::write_bulk(run); });
+            R::detach();
+            for (uint32_t k = 0; k <= points; ++k) {
+                setup();
+                Explorer::reset({k}, [] { R::vector(); });
+                CHECK(R::Port::write_bulk(run).n == 40u);
+                Explorer::reset();
+                R::settle();
+                const std::vector<uint8_t> got = R::host_drain_in();
+                INFO("write, point " << k);
+                CHECK(got == run);
+                CHECK(R::Port::tx_idle());
+                R::detach();
+            }
+        }
+        // A read that frees a credit's room: only serve() can arm it.
+        {
+            const auto setup = [] {
+                R::enumerate();
+                const uint8_t chunk[64] = {};
+                for (int i = 0; i < 8 && R::Sim::host_out(2, chunk); ++i) {
+                    R::settle();
+                }
+                REQUIRE(R::Port::rx_pending() >= 64u);
+            };
+            const auto read = [] {
+                const RxRun r = R::Port::read_span();
+                (void)R::Port::consume(static_cast<uint32_t>(r.bytes.size()));
+            };
+            setup();
+            const uint32_t points = points_of(read);
+            R::detach();
+            for (uint32_t k = 0; k <= points; ++k) {
+                setup();
+                Explorer::reset({k}, [] { R::vector(); });
+                read();
+                Explorer::reset();
+                R::settle();
+                const uint32_t free = R::Port::rx_capacity() - R::Port::rx_pending();
+                INFO("read, point " << k);
+                CHECK(R::Port::armed() >= std::min<uint32_t>(R::Port::credits, free / 64u));
+                R::detach();
+            }
+        }
+        // A discard behind a packet in flight the host holds: only serve()
+        // empties the ring, and with no completion in the pass that honours
+        // the discard, nothing the ring held follows the packet out.
+        {
+            const auto setup = [&run] {
+                R::enumerate();
+                const uint8_t first[64] = {9};
+                REQUIRE(R::Port::write_bulk(first).n == 64u);
+                R::settle();
+                REQUIRE(R::Port::in_flight() == 1u);
+                REQUIRE(R::Port::write_bulk(run).n == 40u);
+            };
+            setup();
+            const uint32_t points = points_of([] { R::Port::discard(); });
+            R::detach();
+            for (uint32_t k = 0; k <= points; ++k) {
+                setup();
+                Explorer::reset({k}, [] { R::vector(); });
+                R::Port::discard();
+                Explorer::reset();
+                R::settle();
+                const std::vector<uint8_t> got = R::host_drain_in();
+                INFO("discard, point " << k);
+                CHECK(got.size() == 64u);
+                CHECK(R::Port::tx_idle());
+                R::detach();
+            }
+        }
+        // The same discard with the host taking the packet in flight at
+        // each point, the vector running at once - and, past the last
+        // point, after discard() returned and before its pass ran, so the
+        // completion is reported in the pass that honours the discard.
+        // in_done() relaunches from the ring before serve() empties it
+        // (util/usb/cdc_port.hpp's discard(): the window a running device
+        // leaves), so one packet of what the ring held, from its head, may
+        // follow the packet out; never a second, and never a byte past it.
+        {
+            static std::vector<uint8_t> long_run;
+            long_run.resize(150);
+            for (size_t i = 0; i < long_run.size(); ++i) {
+                long_run[i] = static_cast<uint8_t>(200 + i);
+            }
+            const auto setup = [] {
+                R::enumerate();
+                const uint8_t first[64] = {9};
+                REQUIRE(R::Port::write_bulk(first).n == 64u);
+                R::settle();
+                REQUIRE(R::Port::in_flight() == 1u);
+                REQUIRE(R::Port::write_bulk(long_run).n == 150u);
+            };
+            setup();
+            const uint32_t points = points_of([] { R::Port::discard(); });
+            R::detach();
+            for (uint32_t k = 0; k <= points; ++k) {
+                setup();
+                static std::vector<uint8_t> taken;
+                taken.clear();
+                const auto take = [] {
+                    if (const auto p = R::Sim::host_in(2)) {
+                        taken.insert(taken.end(), p->begin(), p->end());
+                    }
+                };
+                Explorer::reset({k}, [] {
+                    if (const auto p = R::Sim::host_in(2)) {
+                        taken.insert(taken.end(), p->begin(), p->end());
+                    }
+                    R::vector_if_due();
+                });
+                R::Port::discard();
+                const uint32_t ran = Explorer::ran;
+                Explorer::reset();
+                if (ran == 0u) {
+                    take();   // past the last point: the completion shares the discard's pass
+                }
+                R::settle();
+                const std::vector<uint8_t> rest = R::host_drain_in();
+                taken.insert(taken.end(), rest.begin(), rest.end());
+                INFO("discard with the packet taken, point " << k);
+                REQUIRE((taken.size() == 64u || taken.size() == 128u));
+                CHECK(taken[0] == 9u);
+                if (taken.size() == 128u) {
+                    CHECK(std::equal(long_run.begin(), long_run.begin() + 64, taken.begin() + 64));
+                }
+                CHECK(R::Port::tx_idle());
+                R::detach();
+            }
+        }
+    });
+}
+
+// What the vector's own events make due is done at that event, never left
+// for serve() (util/usb/usb_device.hpp, the class contract): a suspend that
+// lands at any shared-word access of a write, its pass serving the write's
+// ask while the port is closed, leaves the bytes the write took in the ring,
+// and the resume launches them - no ask of the program's is left to do it.
+TEST_CASE_TEMPLATE("a write against a suspend: what the write took leaves at the resume", R, One, Deep, H5) {
+    both_vectors<R>([&] {
+        std::vector<uint8_t> run(40);
+        for (size_t i = 0; i < run.size(); ++i) {
+            run[i] = static_cast<uint8_t>(90 + i);
+        }
+        const auto setup = [] {
+            R::enumerate();
+            REQUIRE(R::Port::tx_idle());
+        };
+        setup();
+        const uint32_t points = points_of([&] { (void)R::Port::write_bulk(run); });
+        R::detach();
+        for (uint32_t k = 0; k <= points; ++k) {
+            setup();
+            Explorer::reset({k}, [] {
+                R::Sim::host_suspend();
+                R::vector();
+            });
+            const uint16_t took = R::Port::write_bulk(run).n;
+            const uint32_t ran = Explorer::ran;
+            Explorer::reset();
+            if (ran == 0u) {
+                R::Sim::host_suspend();   // past the last point: the suspend after the write
+            }
+            R::settle();
+            REQUIRE(R::Device::state().suspended);
+            R::Sim::host_resume();
+            R::settle();
+            const std::vector<uint8_t> got = R::host_drain_in();
+            INFO("point " << k << ", the write took " << took);
+            CHECK(got == std::vector<uint8_t>(run.begin(), run.begin() + took));
+            CHECK(R::Port::tx_idle());
+            R::detach();
+        }
+    });
 }
 
 TEST_CASE_TEMPLATE("a read's look against a reception: never a reception left unarmed with room and a credit free", R,
                    One, Deep) {
-    using P8 = Rig<R::Sim::out_slots == 1u ? one_deep : deep, 256, 256>;
-    const auto setup = [] {
-        P8::enumerate();
-        // Fill the ring until the credits stop: the ring's room short of a
-        // packet behind those armed.
-        const uint8_t chunk[64] = {};
-        for (int i = 0; i < 8 && P8::Sim::host_out(2, chunk); ++i) {
-            P8::settle();
-        }
-        REQUIRE(P8::Port::rx_pending() >= 64u);
-    };
-    setup();
-    const uint32_t points = points_of([] {
-        const RxRun r = P8::Port::read_span();
-        (void)P8::Port::consume(static_cast<uint32_t>(r.bytes.size()));
-    });
-    P8::detach();
-    for (uint32_t k = 0; k <= points; ++k) {
+    both_vectors<R>([&] {
+        using P8 = Rig<R::Sim::out_slots == 1u ? one_deep : deep, 256, 256>;
+        const auto setup = [] {
+            P8::enumerate();
+            // Fill the ring until the credits stop: the ring's room short of a
+            // packet behind those armed.
+            const uint8_t chunk[64] = {};
+            for (int i = 0; i < 8 && P8::Sim::host_out(2, chunk); ++i) {
+                P8::settle();
+            }
+            REQUIRE(P8::Port::rx_pending() >= 64u);
+        };
         setup();
-        Explorer::reset({k}, [] {
-            const uint8_t more[64] = {};
-            (void)P8::Sim::host_out(2, more);
-            P8::vector_if_due();
+        const uint32_t points = points_of([] {
+            const RxRun r = P8::Port::read_span();
+            (void)P8::Port::consume(static_cast<uint32_t>(r.bytes.size()));
         });
-        const RxRun r = P8::Port::read_span();
-        (void)P8::Port::consume(static_cast<uint32_t>(r.bytes.size()));
-        Explorer::reset();
-        P8::settle();
-        const uint32_t free = P8::Port::rx_capacity() - P8::Port::rx_pending();
-        const uint32_t can = std::min<uint32_t>(P8::Port::credits, free / 64u);
-        INFO("point " << k);
-        CHECK(P8::Port::armed() >= std::min<uint32_t>(can, P8::Port::credits));
         P8::detach();
-    }
+        for (uint32_t k = 0; k <= points; ++k) {
+            setup();
+            Explorer::reset({k}, [] {
+                const uint8_t more[64] = {};
+                (void)P8::Sim::host_out(2, more);
+                P8::vector_if_due();
+            });
+            const RxRun r = P8::Port::read_span();
+            (void)P8::Port::consume(static_cast<uint32_t>(r.bytes.size()));
+            Explorer::reset();
+            P8::settle();
+            const uint32_t free = P8::Port::rx_capacity() - P8::Port::rx_pending();
+            const uint32_t can = std::min<uint32_t>(P8::Port::credits, free / 64u);
+            INFO("point " << k);
+            CHECK(P8::Port::armed() >= std::min<uint32_t>(can, P8::Port::credits));
+            P8::detach();
+        }
+    });
 }
 
 TEST_CASE_TEMPLATE("the doorbell and the answer against a new setup: no news left unread, no stale answer carried out", R,
@@ -1112,53 +1342,55 @@ TEST_CASE_TEMPLATE("the doorbell and the answer against a new setup: no news lef
 
 TEST_CASE_TEMPLATE("the reader's look against a session boundary: nothing after the look discarded, no old byte after the gap",
                    R, One, Deep) {
-    const auto setup = [] {
-        R::enumerate();
-        const uint8_t old_bytes[4] = {'o', 'o', 'o', 'o'};
-        REQUIRE(R::Sim::host_out(2, old_bytes));
-        R::settle();
-    };
-    setup();
-    const uint32_t points = points_of([] {
-        const RxRun r = R::Port::read_span();
-        (void)R::Port::consume(static_cast<uint32_t>(r.bytes.size()));
-    });
-    R::detach();
-    // k past the last point: the reset after the whole look.
-    for (uint32_t k = 0; k <= points + 1u; ++k) {
+    both_vectors<R>([&] {
+        const auto setup = [] {
+            R::enumerate();
+            const uint8_t old_bytes[4] = {'o', 'o', 'o', 'o'};
+            REQUIRE(R::Sim::host_out(2, old_bytes));
+            R::settle();
+        };
         setup();
-        Explorer::reset({k}, [] {
-            if (R::Sim::in_vector) {
-                return;
-            }
-            R::Sim::host_reset();
-            R::vector_if_due();
+        const uint32_t points = points_of([] {
+            const RxRun r = R::Port::read_span();
+            (void)R::Port::consume(static_cast<uint32_t>(r.bytes.size()));
         });
-        const RxRun first = R::Port::read_span();
-        // Either the old run before the gap, whole, or the gap with nothing.
-        INFO("point " << k);
-        CHECK(((!first.after_gap && first.bytes.size() == 4u) || (first.after_gap && first.bytes.empty())));
-        CHECK(R::Port::consume(static_cast<uint32_t>(first.bytes.size())));
-        const bool reset_ran = Explorer::ran != 0u;
-        Explorer::reset();
-        if (!reset_ran) {
-            R::Sim::host_reset();
-        }
-        R::settle();
-        REQUIRE(R::control_write({0x00, UsbRequest::set_address, 3, 0, 0}));
-        REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
-        RxRun look = R::Port::read_span();   // the gap, if not seen yet
-        R::settle();
-        const uint8_t fresh_bytes[3] = {'n', 'e', 'w'};
-        REQUIRE(R::Sim::host_out(2, fresh_bytes));
-        R::settle();
-        look = R::Port::read_span();
-        CHECK_FALSE(look.after_gap);
-        REQUIRE(look.bytes.size() == 3u);
-        CHECK(look.bytes[0] == 'n');
-        CHECK(R::Port::consume(3));
         R::detach();
-    }
+        // k past the last point: the reset after the whole look.
+        for (uint32_t k = 0; k <= points + 1u; ++k) {
+            setup();
+            Explorer::reset({k}, [] {
+                if (R::Sim::in_vector) {
+                    return;
+                }
+                R::Sim::host_reset();
+                R::vector_if_due();
+            });
+            const RxRun first = R::Port::read_span();
+            // Either the old run before the gap, whole, or the gap with nothing.
+            INFO("point " << k);
+            CHECK(((!first.after_gap && first.bytes.size() == 4u) || (first.after_gap && first.bytes.empty())));
+            CHECK(R::Port::consume(static_cast<uint32_t>(first.bytes.size())));
+            const bool reset_ran = Explorer::ran != 0u;
+            Explorer::reset();
+            if (!reset_ran) {
+                R::Sim::host_reset();
+            }
+            R::settle();
+            REQUIRE(R::control_write({0x00, UsbRequest::set_address, 3, 0, 0}));
+            REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+            RxRun look = R::Port::read_span();   // the gap, if not seen yet
+            R::settle();
+            const uint8_t fresh_bytes[3] = {'n', 'e', 'w'};
+            REQUIRE(R::Sim::host_out(2, fresh_bytes));
+            R::settle();
+            look = R::Port::read_span();
+            CHECK_FALSE(look.after_gap);
+            REQUIRE(look.bytes.size() == 3u);
+            CHECK(look.bytes[0] == 'n');
+            CHECK(R::Port::consume(3));
+            R::detach();
+        }
+    });
 }
 
 TEST_CASE("a LineReader over the port drops the line a session boundary cut") {
@@ -1899,96 +2131,100 @@ void reenumerate() {
 
 TEST_CASE_TEMPLATE("a detach against a writer: the write answers closed or what it took, and what it took leaves whole",
                    R, One, Deep) {
-    std::vector<uint8_t> second(40);
-    for (size_t i = 0; i < second.size(); ++i) {
-        second[i] = static_cast<uint8_t>(50 + i);
-    }
-    const auto setup = [] {
-        R::enumerate();
-        const uint8_t first[64] = {9};
-        REQUIRE(R::Port::write_bulk(first).n == 64u);
-        R::settle();   // the first packet in flight
-        REQUIRE(R::Port::in_flight() == 1u);
-    };
-    setup();
-    const uint32_t points = points_of([&] { (void)R::Port::write_bulk(second); });
-    R::detach();
-    for (uint32_t k = 0; k <= points; ++k) {
-        setup();
-        // At point k the device's dispatch of a UsbDetach preempts the
-        // writer, as an object listed before the writer's would under Rubato.
-        Explorer::reset({k}, [] {
-            if (R::Sim::in_vector) {
-                return;
-            }
-            (void)post<typename R::Device>(UsbDetach{});
-            while (R::Kernel::step()) {
-            }
-        });
-        const Taken t = R::Port::write_bulk(second);
-        const bool ran = Explorer::ran != 0u;
-        Explorer::reset();
-        if (!ran) {
-            (void)post<typename R::Device>(UsbDetach{});
+    both_vectors<R>([&] {
+        std::vector<uint8_t> second(40);
+        for (size_t i = 0; i < second.size(); ++i) {
+            second[i] = static_cast<uint8_t>(50 + i);
         }
-        R::settle();
-        INFO("point " << k);
-        CHECK(R::Device::state().state == UsbBusState::detached);
-        CHECK(R::Port::in_flight() == 0u);
-        CHECK(((t.state == PortState::closed && t.n == 0u) || t.n == 40u));
-        // What the write took leaves whole in the next session; the packet in
-        // flight at the detach is the one a session boundary loses.
-        reenumerate<R>();
-        const std::vector<uint8_t> got = R::host_drain_in();
-        CHECK(got.size() == t.n);
-        CHECK(std::equal(got.begin(), got.end(), second.begin()));
+        const auto setup = [] {
+            R::enumerate();
+            const uint8_t first[64] = {9};
+            REQUIRE(R::Port::write_bulk(first).n == 64u);
+            R::settle();   // the first packet in flight
+            REQUIRE(R::Port::in_flight() == 1u);
+        };
+        setup();
+        const uint32_t points = points_of([&] { (void)R::Port::write_bulk(second); });
         R::detach();
-    }
+        for (uint32_t k = 0; k <= points; ++k) {
+            setup();
+            // At point k the device's dispatch of a UsbDetach preempts the
+            // writer, as an object listed before the writer's would under Rubato.
+            Explorer::reset({k}, [] {
+                if (R::Sim::in_vector) {
+                    return;
+                }
+                (void)post<typename R::Device>(UsbDetach{});
+                while (R::Kernel::step()) {
+                }
+            });
+            const Taken t = R::Port::write_bulk(second);
+            const bool ran = Explorer::ran != 0u;
+            Explorer::reset();
+            if (!ran) {
+                (void)post<typename R::Device>(UsbDetach{});
+            }
+            R::settle();
+            INFO("point " << k);
+            CHECK(R::Device::state().state == UsbBusState::detached);
+            CHECK(R::Port::in_flight() == 0u);
+            CHECK(((t.state == PortState::closed && t.n == 0u) || t.n == 40u));
+            // What the write took leaves whole in the next session; the packet in
+            // flight at the detach is the one a session boundary loses.
+            reenumerate<R>();
+            const std::vector<uint8_t> got = R::host_drain_in();
+            CHECK(got.size() == t.n);
+            CHECK(std::equal(got.begin(), got.end(), second.begin()));
+            R::detach();
+        }
+    });
 }
 
 TEST_CASE_TEMPLATE("a discard against the vector's serve: the ring emptied, never a packet cut or sent twice", R, One,
                    Deep) {
-    std::vector<uint8_t> second(40);
-    for (size_t i = 0; i < second.size(); ++i) {
-        second[i] = static_cast<uint8_t>(150 + i);
-    }
-    const auto setup = [&second] {
-        R::enumerate();
-        const uint8_t first[64] = {3};
-        REQUIRE(R::Port::write_bulk(first).n == 64u);
-        R::settle();
-        REQUIRE(R::Port::in_flight() == 1u);
-        REQUIRE(R::Port::write_bulk(second).n == 40u);   // queued behind the packet in flight
-    };
-    setup();
-    const uint32_t points = points_of([] { R::Port::discard(); });
-    R::detach();
-    for (uint32_t k = 0; k <= points; ++k) {
+    both_vectors<R>([&] {
+        std::vector<uint8_t> second(40);
+        for (size_t i = 0; i < second.size(); ++i) {
+            second[i] = static_cast<uint8_t>(150 + i);
+        }
+        const auto setup = [&second] {
+            R::enumerate();
+            const uint8_t first[64] = {3};
+            REQUIRE(R::Port::write_bulk(first).n == 64u);
+            R::settle();
+            REQUIRE(R::Port::in_flight() == 1u);
+            REQUIRE(R::Port::write_bulk(second).n == 40u);   // queued behind the packet in flight
+        };
         setup();
-        static std::vector<uint8_t> taken;
-        taken.clear();
-        // At point k the host takes the packet in flight and the vector runs,
-        // its serve() launching what the ring holds if the discard has not
-        // been published yet.
-        Explorer::reset({k}, [] {
-            if (const auto p = R::Sim::host_in(2)) {
-                taken.insert(taken.end(), p->begin(), p->end());
-            }
-            R::vector_if_due();
-        });
-        R::Port::discard();
-        Explorer::reset();
-        R::settle();
-        const std::vector<uint8_t> rest = R::host_drain_in();
-        taken.insert(taken.end(), rest.begin(), rest.end());
-        INFO("point " << k);
-        // The first packet, then either the whole second run or nothing of it.
-        REQUIRE(taken.size() >= 64u);
-        CHECK(((taken.size() == 64u) ||
-               (taken.size() == 104u && std::equal(second.begin(), second.end(), taken.begin() + 64))));
-        CHECK(R::Port::tx_idle());
+        const uint32_t points = points_of([] { R::Port::discard(); });
         R::detach();
-    }
+        for (uint32_t k = 0; k <= points; ++k) {
+            setup();
+            static std::vector<uint8_t> taken;
+            taken.clear();
+            // At point k the host takes the packet in flight and the vector runs,
+            // its serve() launching what the ring holds if the discard has not
+            // been published yet.
+            Explorer::reset({k}, [] {
+                if (const auto p = R::Sim::host_in(2)) {
+                    taken.insert(taken.end(), p->begin(), p->end());
+                }
+                R::vector_if_due();
+            });
+            R::Port::discard();
+            Explorer::reset();
+            R::settle();
+            const std::vector<uint8_t> rest = R::host_drain_in();
+            taken.insert(taken.end(), rest.begin(), rest.end());
+            INFO("point " << k);
+            // The first packet, then either the whole second run or nothing of it.
+            REQUIRE(taken.size() >= 64u);
+            CHECK(((taken.size() == 64u) ||
+                   (taken.size() == 104u && std::equal(second.begin(), second.end(), taken.begin() + 64))));
+            CHECK(R::Port::tx_idle());
+            R::detach();
+        }
+    });
 }
 
 TEST_CASE_TEMPLATE("the line coding read by an object that preempts the dispatch writing it: one coding, never two halves",

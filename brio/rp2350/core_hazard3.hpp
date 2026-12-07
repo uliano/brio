@@ -233,8 +233,27 @@ struct Irq {
         machine_external_interrupt(true);
     }
 
-    /// Disable a line. mie.MEIE is left as it is: the per-line enable is
-    /// the gate, and the other lines are not this one's business.
+    /// Enable a line and let a vector pending on it run before the next
+    /// instruction, when nothing masks or outranks it: enable() itself.
+    /// Its last instruction writes mie, and the privileged architecture
+    /// (Privileged Architecture 20211203, 3.1.9, the version datasheet
+    /// 3.8.1.1 names) evaluates the conditions for an interrupt trap
+    /// "immediately following ... an explicit write to a CSR on which these
+    /// interrupt trap conditions expressly depend (including mip, mie,
+    /// mstatus, and mideleg)"; Xh3irq drives mip.MEIP from the arrays and
+    /// keeps every standard rule (3.8.6.1). No barrier instruction is
+    /// asked; the CSR writes' memory clobbers keep the compiler from moving
+    /// a load of what the vector writes above them. The Cortex-M33 half's
+    /// verb of the same name adds a DSB and an ISB.
+    static void enable_now(IRQn_Type irq) { enable(irq); }
+
+    /// Disable a line, off from the next instruction: the MEIEA clear is
+    /// one CSR write, and a hart takes or declines an interrupt between two
+    /// instructions against its enables as they stand then (the
+    /// privileged rule above), so a caller adds no barrier; the write's
+    /// memory clobber orders the compiler. mie.MEIE is left as it is: the
+    /// per-line enable is the gate, and the other lines are not this one's
+    /// business.
     static void disable(IRQn_Type irq) {
         if (!valid(irq)) {
             return;
@@ -293,13 +312,6 @@ private:
         return (value >> 16) & (1UL << (n & 15u));
     }
 };
-
-/// What follows a line's disable when the next instructions rely on it,
-/// the Cortex-M33 half's DSB and ISB: nothing but a compiler barrier here.
-/// A hart takes or declines an interrupt between two instructions against
-/// its enables as they stand then, and the MEIEA write is one CSR
-/// instruction, so the line is off from the instruction after it.
-[[gnu::always_inline]] inline void after_line_disable() { __asm__ volatile("" ::: "memory"); }
 
 /// Sleep until an interrupt is pending: the platform's idle path, called
 /// with interrupts masked (rp2350/platform.hpp). mstatus.MIE is ignored

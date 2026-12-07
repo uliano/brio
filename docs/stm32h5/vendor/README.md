@@ -24,6 +24,7 @@ shared with the H563 and H573), in two packages.
 | STM32H562xx/563xx/573xx device errata | **ES0565 Rev 9** | `es0565.pdf` | table 2: REV_ID 0x1000 = A, 0x1001 = Z, 0x1007 = X, 0x100F = W and 4; 2.2.22 (1 MB parts configured as 2 MB before date code week 35/2023, told apart by the byte at 0x0BF9FAFE: 0xE4 affected, 0xE5 correct; what it means for an upload is [../README.md](../README.md)'s, "Upload") |
 | STM32 Cortex-M33 MCUs and MPUs programming manual | **PM0264 Rev 8** | `pm0264.pdf` | the core as ST integrates it: the NVIC, SysTick, the MPU, the SAU, the FPU |
 | Arm Cortex-M33 Processor Technical Reference Manual | Arm 100230, revision r1p0, issue 08 | `arm_cortex_m33_trm_100230_08_en.pdf` | the bench parts report r0p4 in CPUID (OpenOCD prints it at every attach, on both boards): a timing or feature statement taken from this r1p0 issue is checked against the r0p4 it runs on |
+| ARM Cortex-M Programming Guide to Memory Barrier Instructions (application note 321) | ARM DAI 0321A | - | 3.3, 4.5 and 4.6: the DSB and ISB after an NVIC enable whose pended interrupt the next instructions rely on, and after a disable no interrupt may follow (`cortexm/nvic.hpp`, the USB block's `LineGuard`) |
 | Getting started with STM32H5 MCU hardware development | **AN5711 Rev 5** | `an5711.pdf` | supplies, reset, clocks, boot configuration, debug connector |
 
 Canonical URLs (redirect to the current revision):

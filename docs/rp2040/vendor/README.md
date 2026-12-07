@@ -8,6 +8,7 @@ pages move between builds, section numbers do not.
 | Document | Build | What brio takes from it |
 |----------|-------|-------------------------|
 | RP2040 Datasheet | build-version 3184e62-clean | THE document of record: the chip whole - 2.1 bus fabric and the atomic register aliases (2.1.2), 2.3 the processor subsystem (SIO, the two NVICs, table 2.3.2's lines), 2.7/2.8 boot sequence and bootrom, 2.14 subsystem resets, 2.15 clocks, 2.16 XOSC, 2.17 ROSC, 2.18 PLL, 2.19 GPIO (table 279, the function select), 2.20 sysinfo, 4.2 UART - and Appendix B, the errata, in the same book |
+| ARM Cortex-M Programming Guide to Memory Barrier Instructions (application note 321) | ARM DAI 0321A | 3.3 (an SCS write takes effect when it completes; a DSB, then an ISB, before instructions that rely on it), 4.5 and 4.6 (the barriers after an NVIC enable whose pended interrupt the next instructions rely on, and after a disable that no interrupt may follow): `cortexm/nvic.hpp`'s `Nvic::enable_now()` and `Nvic::disable()`, which the USB controller's `LineGuard` rides on |
 | Raspberry Pi Pico Datasheet | the 2024 build (Pico and Pico H) | the reference board: schematic (appendix B), the pinout, what sits on GP23/24/25/29, the 12 MHz crystal, the flash |
 | Hardware design with RP2040 | the 2024 build | the minimal design example every board here derives from: the crystal circuit, the flash, the decoupling, the 3-pin debug port |
 | Getting started with Raspberry Pi Pico | the 2024 build | the Debug Probe wiring and OpenOCD usage, as Raspberry Pi describes them |
