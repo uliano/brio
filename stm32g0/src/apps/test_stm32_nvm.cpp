@@ -1059,9 +1059,14 @@ void ti_heap() {
 // =============================================================================
 constexpr uint8_t misstep_count = 4;
 
+/// Bank the next leg and reset, the reset declared first
+/// (TestBench::deliberate_leg()): the next boot resumes the leg only after
+/// this declaration (TestBench::resumes()), never after a hang and a
+/// reflash.
 void leg_reset(uint8_t next_leg) {
     token.leg = next_leg;
     print(serial, "  resetting...", crlf);
+    bench.deliberate_leg("the leg's reset");
     console_drain();
     Reset::software();
     for (;;) {
@@ -1109,7 +1114,7 @@ void ts_missteps() {
 }
 
 void ts_resume() {
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('s', token.pass, token.fail);
     const uint8_t leg = token.leg;
 
     // Report the misstep the previous boot staged.
@@ -1295,7 +1300,14 @@ int main() {
                  false);
 
     // A pending token means a leg of letter s is waiting to be judged:
-    // resume it instead of printing a banner nobody asked for.
+    // resume it instead of printing a banner nobody asked for - only
+    // after the reset the leg declared; a token found after a hang and a
+    // reflash that kept the RAM is dropped, and the first letter run
+    // reports the hang.
+    if (token.magic == token_magic && token.leg != 0 && !bench.resumes('s')) {
+        token.magic = 0;
+        token.leg = 0;
+    }
     if (serial_ok && token.magic == token_magic && token.leg != 0) {
         ts_resume();
         bench.prompt();

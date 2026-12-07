@@ -124,7 +124,7 @@ TEST_CASE("one letter prints its title, its verdicts and its own tally") {
     CHECK(t->fail == 1);
     CHECK(order == "b");
     CHECK(Capture::text ==
-          "-- the second thing\r\n"
+          "-- [b] the second thing\r\n"
           "  PASS  beta one\r\n"
           "  FAIL  beta two\r\n"
           "  PASS  beta three\r\n"
@@ -243,7 +243,7 @@ TEST_CASE("a refused registration leaves the original letter running") {
     CHECK(!b.letter('a', "an impostor", tb));
     (void)b.handle('a');
     CHECK(order == "a");                        // ta ran, not tb
-    CHECK(contains(Capture::text, "-- the first thing\r\n"));
+    CHECK(contains(Capture::text, "-- [a] the first thing\r\n"));
 }
 
 TEST_CASE("a letter registration refused fails every all-key run, and says so") {
@@ -313,7 +313,7 @@ TEST_CASE("a by-name letter runs when asked and is not counted in the "
     CHECK(t->pass == 1);
     CHECK(t->fail == 0);
     CHECK(order == "d");
-    CHECK(contains(Capture::text, "-- the expensive thing\r\n"));
+    CHECK(contains(Capture::text, "-- [d] the expensive thing\r\n"));
 }
 
 TEST_CASE("end_letter can be driven by hand, which is what a test that "
@@ -408,7 +408,9 @@ TEST_CASE("a bench without a second set pays nothing for the possibility") {
     // The empty member of the default bench: its size is that of the same
     // table with no mask at all, which the explicit NUL argument spells.
     static_assert(sizeof(brio::TestBench<Capture>) == sizeof(brio::TestBench<Capture, 24, '\0'>));
-    static_assert(sizeof(brio::TestBench<Capture>) < sizeof(brio::TwoKeyTestBench<Capture, 'y'>));
+    // The second set's mask is a member of its own; on this host the
+    // object's padding to a pointer's alignment may absorb its four bytes.
+    static_assert(sizeof(brio::TestBench<Capture>) <= sizeof(brio::TwoKeyTestBench<Capture, 'y'>));
     CHECK(true);
 }
 
@@ -436,7 +438,7 @@ TEST_CASE("the second all-key runs its set alone, in registration order, "
     CHECK(order == "jk");
     CHECK(t->pass == 2);
     CHECK(t->fail == 1);
-    CHECK(contains(Capture::text, "-- peer j\r\n"));
+    CHECK(contains(Capture::text, "-- [j] peer j\r\n"));
     CHECK(contains(Capture::text, "  -> 2 pass, 0 fail\r\n"));
     CHECK(contains(Capture::text, "  -> 0 pass, 1 fail\r\n"));
     const std::string marked = find_marked(Capture::text, "ALL:");

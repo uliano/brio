@@ -194,11 +194,18 @@ function(sam_add_app name)
             VERBATIM
         )
     else()
+        brio_end_legs(_legs_prepare _legs_args ${name} $<TARGET_FILE:${name}>)
         add_custom_target(${name}-upload
+            COMMAND ${_legs_prepare}
             COMMAND ${SAMC21_OPENOCD}
                 ${SAMC21_INTERFACE}
                 -f target/at91samdXX.cfg
-                -c "program $<TARGET_FILE:${name}> verify reset exit"
+                -c "[target current] configure -work-area-backup 1"   # keep the RAM: docs/probes/README.md, "What survives a flash"
+                ${_legs_args}
+                -c "program $<TARGET_FILE:${name}> verify"
+                -c "brio_end_legs"   # a flash ends every leg: cmake/end_legs.tcl
+                -c "reset run"
+                -c "exit"
             DEPENDS ${name}
             VERBATIM
         )

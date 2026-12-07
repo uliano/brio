@@ -544,12 +544,24 @@ void tc_walk() {
 // =============================================================================
 // Letter f - a REAL HardFault, across a real reset (outside z)
 // =============================================================================
+/// Bank a leg: what the next boot resumes it with.
 void bank(uint8_t leg) {
     token.magic = token_magic;
     token.leg = leg;
     token.path = 0;
     token.pass = bench.passed();
     token.fail = bench.failed();
+}
+
+/// Declare the leg's reset (TestBench::deliberate_leg()) and drain the
+/// console so that the line leaves before the reset: the last act before
+/// the reset is triggered, so that nothing the leg does before it is
+/// covered by the declaration and a hang there is reported as one. The
+/// next boot resumes the leg only after this declaration
+/// (TestBench::resumes()); a flash ends it (cmake/end_legs.tcl).
+void declare() {
+    bench.deliberate_leg("the leg's reset");
+    (void)console_drain();   // a wedged console loses the line; the leg runs regardless
 }
 
 void tf_fault() {
@@ -567,6 +579,7 @@ void tf_fault() {
         return;
     }
     bank(1);
+    declare();
 
     (void)Trace::arm();
     dying_chain();
@@ -581,7 +594,7 @@ void tf_fault() {
 }
 
 void tf_resume() {
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('f', token.pass, token.fail);
     print(serial, crlf, "f (continued after the fault reset)", crlf);
 
     const ResetCause cause = Reset::cause();
@@ -705,6 +718,7 @@ void tp_panic() {
     bank(2);
     token.code = static_cast<uint8_t>(PanicCode::assert_failed);
     token.context = panic_context;
+    declare();
 
     (void)Trace::arm();
     chain();
@@ -713,7 +727,7 @@ void tp_panic() {
 }
 
 void tp_resume() {
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('p', token.pass, token.fail);
     print(serial, crlf, "p (continued after the panic reset)", crlf);
 
     const ResetCause cause = Reset::cause();
@@ -837,6 +851,13 @@ int main() {
     bench.letter('f', "a REAL HardFault across a reset", tf_fault, false);
     bench.letter('p', "an orderly panic() across a reset", tp_panic, false);
 
+    // Letter f's leg 1 and letter p's leg 2 resume only after the reset
+    // their leg declared; a token found after a hang and a reflash that
+    // kept the RAM is dropped.
+    if (token.magic == token_magic && !bench.resumes(token.leg == 2u ? 'p' : 'f')) {
+        token.magic = 0;
+        token.leg = 0;
+    }
     const bool resuming = token.magic == token_magic;
     const uint8_t leg = resuming ? token.leg : 0u;
 

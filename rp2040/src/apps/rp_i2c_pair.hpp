@@ -2961,6 +2961,7 @@ void ts_late_stage() {
 // x - the hand-made window, traced (diagnostics, outside z)
 // =============================================================================
 void tx_window() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     host_ready();
     Raw::clear_all();
     const bool sda0 = SdaPin::read();

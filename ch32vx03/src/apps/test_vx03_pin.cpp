@@ -1059,7 +1059,7 @@ void ti_ports() {
         ++walked;
     }
     if (walked == 0u) {
-        print(serial, "  this package bonds no free pad of ports C, D or E: nothing to walk", crlf);
+        bench.skip("this package bonds no free pad of ports C, D or E: nothing to walk");
     }
 
     // A LINE OF PORT E: the multiplexer's fifth code (0100, 10.3.2.3),
@@ -1243,6 +1243,7 @@ void te_lock() {
 // ===========================================================================
 
 void tk_key() {
+    bench.figures_only("the levels a finger made, for a person to read");
     all_off();
     KeyPad::input();
     print(serial, "  press and release the KEY twice in the next ten seconds; the pad is read "

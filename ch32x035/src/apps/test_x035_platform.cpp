@@ -702,6 +702,7 @@ void tf_corecfgr() {
 // g - the tick against the host's clock
 // ---------------------------------------------------------------------------
 void tg_bracket() {
+    bench.figures_only("a bracket for a host to time: the host judges it");
     constexpr uint32_t span = 5000;
     print(serial, "  bracket ", span, " ticks: the host's time between this line and "
                   "the next is the tick's rate against the HSI's", crlf);

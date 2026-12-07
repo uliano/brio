@@ -144,15 +144,16 @@
 // `--timeout 400`.
 //
 // build: boards = v006k8,v006f8,v003f4
-// build: groups = ai,bcw,d,e,fk,g,q,r,l
+// build: groups = ai,bcw,d,e,fk,g,q,l
 // build: groups.v006k8 = abcdefgikrwv,hjpq,nlu,ty
 // build: groups.v006f8 = abcdefgikrwv,hjpq,nlu,ty
 // (the kernel letter h, the two-host letters j and v, the dead-channel
-// letter p, the engine letter n, the standing BUSY's letter u, the bounds'
-// letter t and the starved channels' letter y are in no group of the CH32V003
-// build: h, j, n and u each alone are over the part's 15 KB and their prose is
-// not for shortening, v, p, t and y are born with the part's return to the desk
-// - they run on the CH32V006.
+// letter p, the engine letter n, the standing BUSY's letter u, the repeated
+// START's letter r, the bounds' letter t and the starved channels' letter y are
+// in no group of the CH32V003 build: h, j, n, u and r each alone are over the
+// part's 15 KB (r by 264 bytes) and their prose is not for shortening, v, p,
+// t and y are born with the part's return to the desk - they run on the
+// CH32V006.
 // There the suite whole is over the 40 KB of program flash, so it builds
 // as four images: the single-host wire letters with the client from its
 // vectors; the kernel with the two-host, the dead-channel and the raw letters;
@@ -749,6 +750,7 @@ void ta_block() {
 /// the other end's own reading says whether the wire reaches it - a
 /// peer's console, a meter, a scope. No verdict.
 void tw_wire_probe() {
+    bench.figures_only("levels for the other end to read: it judges them");
     print(serial, "  holding SDA low for 500 ms...", crlf);
     console_drain();
     SdaPin::output(false, PinDrive::open_drain);

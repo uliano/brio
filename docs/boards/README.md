@@ -300,10 +300,36 @@ with its own README.
 ## How a suite's letters wait and decline
 
 A test suite prints its letters through one grammar, `util/testbench.hpp`'s
-`TestBench`: each letter is a command key whose checks print `PASS` or
-`FAIL` lines, close with the letter's tally and, under the all-key, with
-the `ALL:` line `brio run` judges. Two things in it serve the letters'
+`TestBench`: each letter opens with its banner, `-- [<key>] <title>`,
+its checks print `PASS` or `FAIL` lines, and it closes with the
+letter's tally and, under the all-key, with the `ALL:` line `brio run`
+judges. The banner's bracketed key is the one line `brio run` opens a
+letter on: whatever else a suite prints, a benchmark's own `-- 100 kHz`
+heading among them, is text, and `brio check` refuses the form `-- [`
+in a string of any source but the bench's header, so that no suite can
+print it of its own. Several things in the grammar serve the letters'
 honesty rather than their bookkeeping.
+
+**A run is judged from its own opening.** Every suite echoes the key it
+reads on a line of its own, after the prompt it was waiting at, and
+`brio run` judges only what follows that echo: a board still printing an
+earlier run answers the new key only after that run's tail, its tally
+and its `ALL:` line, and none of it is read as the new run's. Before it
+sends the key the verb makes the board idle - what the board says ends
+on the prompt alone on its line, or it says nothing - and gives up
+without sending when the board is still printing after the run's
+time-out. A capture with no echo of the key, or from a suite that opens
+its letters with the banner, no banner after the echo, is reported as
+"no run seen", never as a pass; one whose letters open with
+`-- <title>`, the banner of an image built before the key entered it,
+is reported as an image that predates this tree's banner and must be
+reflashed. The help key `?` runs no letter: what answers it is
+TestBench's menu, whose all-key line (`  z  every letter above`) stands
+for the banner, and `brio check` refuses a suite that holds a
+`TestBench` and never calls its `menu()`, or a string of its own holding
+that line. The suite is the one `--app` names, else the one `brio flash`
+last wrote to the board; a board whose suite the verb cannot name is
+held to the banner.
 
 **A check that cannot run is skipped, not passed.** Where the board or
 the desk does not give a check its premise - no peer wired, a part
@@ -313,6 +339,17 @@ skip apart from passes and fails. A tally whose letter skipped checks
 ends with the count, `-> N pass, M fail, K skipped`, and so does the
 `ALL:` line; with no skips the line is unchanged. `brio run` reads N and
 M as always, fails nothing for K, and prints the count.
+
+**A letter that judges nothing fails, unless it says so.** A letter whose
+tally counts no pass, no fail and no skip passes whatever the board did,
+so `brio run` fails it. A letter that has no verdict to give by design -
+a diagnostic, a table a person reads, a bracket a host times - says so
+first with `bench.figures_only(what)`, which prints `  FIGURES  <what>`
+and counts nothing; `brio check` refuses that form in a string of any
+source but the bench's header, as it refuses the banner's. The rule is
+the judge's and costs no image a byte;
+it holds the seven suites without `TestBench` below to the same tally,
+their letters delimited by their tallies.
 
 **Waits are times, and timed windows are quiet.** `util/test_wait.hpp`
 holds the waits every suite shares, over a ruler the suite names (a
@@ -329,3 +366,104 @@ landed inside the span - and the other runs are printed with their
 figures, not judged. The header's comment states each verb's context
 and limits, among them the longest budget a ruler can time (half its
 32-bit range, about 44 s at 48 MHz).
+
+**A window is judged only when it opened quiet.** The header's `TimedWindow`
+puts the drain and the witness together: it drains the console, keeps
+the drain's own answer, and starts the tick witness, so that its state
+after the span is `quiet` (judge the run), `lengthened` (a tick landed:
+print the figure, do not judge it) or `not_judged` (the drain ran out
+of budget). A drain that ran out says only that the console had not
+finished sending when the span opened; it never counts as quiet.
+`WindowTally` counts a letter's runs by state, for the line that says
+on how many quiet runs a verdict was judged.
+
+**A number is judged with its bound on the line.** Beside the boolean
+`verdict()`, which stays for what is truly boolean, a letter judges a
+number with `bench.within(name, value, lo, hi, unit)`, `at_least`,
+`at_most` or `equals`, and the line carries the number and the bound on
+a pass as on a failure, `  PASS  <name> = <value> <unit>, bound [<lo>,
+<hi>]` (the header's comment holds the whole grammar). The comparison
+is exact whatever the widths and the signedness of the value and its
+bounds, and each prints as given. The typed verbs take integers only, so that no image of a core without an FPU pulls in
+the soft-float formatter: a fraction is judged in a smaller unit, ppm
+rather than per cent. `brio run` prints these verdicts as a table with
+the margin of each, and `brio run --json PATH` writes them, the summary
+and any hang report to a file.
+
+**A letter says what it owes, and where it stopped.** A letter may
+declare with `bench.owes(n)` how many verdicts it gives when it runs
+whole; ending with fewer counts the shortfall as failures. A `skip()`
+stands for the one check it skipped, and a letter that cannot run the
+rest of its checks says so with `bench.skip_rest(reason)`, which counts
+every verdict still owed as skipped. While a letter runs, its key and
+its count of verdicts sit in a record a reset keeps; a board that hung,
+faulted or panicked inside a letter prints, at the first letter after
+the reset that brings it back, `!! HUNG  letter <key> after <N>
+verdicts`, and `brio run` reports it. A letter that ends the boot on
+purpose says so first, in one of two words. One that ends there for good
+- a stop the desk resets, a halt for a probe - calls
+`bench.deliberate_end(how)`, which prints `!! DELIBERATE  letter <key>:
+<how>`. One whose next boot resumes it - a leg: a software reset, a
+watchdog's, a power-down whose wake is a boot - calls
+`bench.deliberate_leg(how)`, which prints `!! DELIBERATE  letter <key>,
+resumed at the next boot: <how>`, and the boot goes on with
+`bench.resume_letter(key, pass, fail)`, which re-arms the record even
+when the reset took the RAM. `brio run` fails a run in which a letter
+opened and printed no tally - the board booted, stopped or hung inside
+it, or a leg it declared was not resumed by the boot after - unless that
+letter declared a deliberate end, which it reports. Its capture stops only on the prompt standing alone on its line,
+so a tally is read to its end, `-> N pass, M fail`, whatever `--expect`
+names; a capture that times out inside a letter is reported as that
+time-out, never as a reset. No watchdog is started per letter: a hang
+that nothing resets is reported when something does - a debugger, or a
+reflash through a programmer that keeps the RAM
+([../probes/README.md](../probes/README.md), "What survives a flash").
+
+**A leg resumes only after the reset it asked for.** A suite that spans
+resets banks its leg in storage the reset keeps, and declares the reset
+with `bench.deliberate_leg(how)` as the last act before triggering it,
+the console drained after the line. A flash ends every leg: each
+OpenOCD session that programs an image, through `brio flash` or an
+`-upload` target, and the gdb session of a Black Magic Probe clear a
+deliberate letter record after programming and before the reset that
+starts the image, and keep a running one, the record of a hang
+([../probes/README.md](../probes/README.md), "What survives a flash").
+So a leg whose reset keeps the RAM resumes when `bench.resumes(key)`
+says the last boot ended with that letter's declaration, and its
+verdicts on the reset cause can fail. A leg whose reset loses the RAM -
+a Standby, a power-down - banks where that reset cannot reach (backup
+registers, the always-on domain) and resumes on that token and on the
+wake the part's manual documents (a Standby flag, a power-down's mark),
+each cited at the suite's gate; what such a gate admits is no verdict of
+the resumed half, since it could not fail, and the judge's rule on a leg
+no boot resumed is that check. Any other token is dropped: after a hang
+the first letter run reports the hang that left it, and after a reset
+that came by another way the leg is never resumed and `brio run` fails
+it. Two flash paths cannot end a leg, avrdude and the ST-LINK's drive
+(the probes page says why): the AVR suites resume their legs only on
+the reset cause they asked for, which the UPDI reset never raises, and
+a leg of an STM32G0 board flashed through its drive survives that
+flash, a declared gap.
+
+**Seven AVR suites stand outside the grammar.** `test_avr_platform`,
+`test_avr_nvm`, `test_avr_nvheap`, `test_avr_tcd`, `test_avr_rtc`,
+`test_avr_clock` and `test_avr_pin` print their letters in a grammar of
+their own, with no `TestBench`: their letters carry no bracketed key, so
+`brio run` sees no letter boundary in them and judges them by their
+tallies alone - a letter that resets, stops or hangs there is not
+reported as an open letter - and they leave no letter record. `brio run`
+knows them by name (the suite `--app` names, or the last one flashed),
+and judges them after the echo like any other. Moving them
+onto `TestBench` rewrites their letters and the reset legs three of them
+carry, a change of its own; meanwhile those three resume a leg only on
+the reset cause it asked for, which the programmer's UPDI reset never
+is.
+
+**The suites' verdicts can be counted.** `brio census verdicts
+[stratum]` reads a stratum's suites and prints, per suite and letter,
+the verdicts whose numeric bound has no arithmetic written beside it,
+the verdicts that cannot fail and the waits written by hand instead of
+through `util/test_wait.hpp`. It reads text by heuristics its help
+states, changes nothing, and its list is one to read, not a verdict:
+it does not see a bound computed in another function, and it cannot
+tell whether the arithmetic it finds is right.

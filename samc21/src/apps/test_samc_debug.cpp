@@ -723,11 +723,23 @@ void tb_pac_map() {
 // instead of failing.
 constexpr uint16_t lock_victim = 75;   // ID_TCC2
 
+/// Bank a leg: what the next boot resumes it with.
 void bank(uint8_t leg) {
     token.magic = token_magic;
     token.leg = leg;
     token.pass = bench.passed();
     token.fail = bench.failed();
+}
+
+/// Declare the leg's reset (TestBench::deliberate_leg()) and drain the
+/// console so that the line leaves before the reset: the last act before
+/// the reset is triggered, so that nothing the leg does before it is
+/// covered by the declaration and a hang there is reported as one. The
+/// next boot resumes the leg only after this declaration
+/// (TestBench::resumes()); a flash ends it (cmake/end_legs.tcl).
+void declare() {
+    bench.deliberate_leg("the leg's reset");
+    (void)console_drain();   // a wedged console loses the line; the leg runs regardless
 }
 
 /// Announce a leg's wait, get the words out, and wait a hundred
@@ -749,8 +761,7 @@ void leg_system_reset() {
     bank(1);
     print(serial, "  leg 1: a SYSTEM reset (SYSRESETREQ) with the lock "
                   "standing ...", crlf);
-    // A wedged console loses the line; the leg runs regardless.
-    (void)console_drain();
+    declare();
     Reset::software();
     await_reset("(waiting for it to land)");
 }
@@ -759,8 +770,7 @@ void leg_watchdog_reset() {
     bank(2);
     print(serial, "  leg 2: a WATCHDOG reset with the lock re-applied ...",
           crlf);
-    // A wedged console loses the line; the leg runs regardless.
-    (void)console_drain();
+    declare();
     Watchdog::force_reset();
     await_reset("(waiting for it to land - CLEAR is synchronized)");
 }
@@ -800,7 +810,7 @@ void tc_lock() {
 
 /// Everything after a reset letter c caused.
 void tc_resume() {
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('c', token.pass, token.fail);
     const uint8_t leg = token.leg;
     token.leg = 0;
 
@@ -2047,6 +2057,12 @@ int main() {
     bench.letter('k', "MTB: AUTOHALT and HALTREQ with no debugger",
                  tk_mtb_halt, false);
 
+    // Letter c resumes only after the reset its leg declared; a token
+    // found after a hang and a reflash that kept the RAM is dropped.
+    if (token.magic == token_magic && token.leg != 0u && !bench.resumes('c')) {
+        token.magic = 0;
+        token.leg = 0;
+    }
     const bool resuming = token.magic == token_magic && token.leg != 0u;
 
     if (serial_ok) {

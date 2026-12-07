@@ -21,6 +21,12 @@ port fails quietly: Vtarget reads about 1.7 V and the sign-on answers
 EDBG-class probe runs at it (`UPDI_CLOCK` in `cli/bench/flash.py` says
 why).
 
+**What survives a flash.** UPDI programs the flash through the NVM
+controller and writes no RAM, so the records an image keeps in its
+`.noinit` (the panic record, the bench's letter record) are not written
+by the flash; whether the reset that ends the session keeps the RAM is
+not measured ([README.md](README.md), "What survives a flash").
+
 ### Three erase regimes
 
 These parts' flash is rated for 1k erase/write cycles (DS40002247B
@@ -81,6 +87,13 @@ line breakpoints need `-fno-inline`, hence the debug preset's flags.
 and `target/at91samdXX.cfg` (the at91samd flash driver probes the
 geometry from the DSU DID), `adapter serial <serial>`, and `program
 <app>.elf verify reset exit`.
+
+**What survives a flash.** `target/at91samdXX.cfg` runs OpenOCD's loader
+in 2 KB at the bottom of SRAM, where a small image keeps its `.noinit`,
+and keeps no copy of it; `brio flash` and the `-upload` target turn the
+work area's backup on, so the RAM is as the last boot left it after the
+flash (configured, not measured: [README.md](README.md), "What survives
+a flash").
 
 **`cmsis_dap_backend hid` on every invocation.** The default usb_bulk
 transport desynchronizes by one packet under sustained traffic behind a

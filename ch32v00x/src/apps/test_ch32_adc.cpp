@@ -919,6 +919,9 @@ void tr_watchdog_reset() {
     Reset::clear_flags();
     print(serial, "  VREFINT ", vref, "; watchdog 0 armed with AWD0_RST_EN and its window above the reading: the "
           "next conversion resets the board", crlf);
+    // The reset declared (TestBench::deliberate_leg()): the next boot
+    // resumes only after it (TestBench::resumes()).
+    bench.deliberate_leg("the leg's reset");
     for (uint32_t i = 0; i < 8'000'000UL && !Serial::tx_idle(); ++i) {
     }
     (void)delay_us(clock, 500);
@@ -947,8 +950,7 @@ void judge(const char* what, bool ok) {
 void resume_after_reset() {
     const uint8_t leg = token.leg;
     token.leg = 0;
-    bench.reset_tally();
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('r', token.pass, token.fail);
     print(serial, crlf, "-> back from letter r leg ", leg, ": flags=", hex(boot_flags), crlf);
     judge("the ADC's watchdog RESET the board: ADCRSTF stands, nothing else does",
           (boot_flags & ResetFlag::adc) != 0u && (boot_flags & (ResetFlag::software | ResetFlag::watchdog)) == 0u);
@@ -962,6 +964,7 @@ void resume_after_reset() {
 // ===========================================================================
 
 void tx_watchdog_probe() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     (void)adc_ready(code_div8);
     Adc::sample_time_all(adc_sample_longest);
     // Channel 2 (PC4) pulled up = 4095, channel 1 (PA1) pulled up = 4095,
@@ -1153,6 +1156,7 @@ bool one_interrupt_run(uint16_t n) {
 }
 
 void ty_stall_hunt() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     struct Variant {
         const char* name;
         bool dma_first;
@@ -1242,6 +1246,11 @@ int main() {
     }
     bench.letter('y', "the triggered stall hunted, six arrangements of 100 runs (no verdict)", ty_stall_hunt, false);
 
+    // A leg resumes only after the reset it declared: a token found after
+    // a hang and a reflash that kept the RAM is dropped.
+    if (token.magic == token_magic && !bench.resumes('r')) {
+        token.magic = 0;
+    }
     if (serial_ok && token.magic == token_magic && token.leg != 0) {
         resume_after_reset();
         bench.prompt();

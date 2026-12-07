@@ -49,6 +49,9 @@
 //      empty heap.
 //
 // build: boards = v006k8,v006f8,v003f4
+// build: groups = abcdw,ef
+// (on the CH32V003 alone, where the whole is over 95 % of the part's 15 KB:
+// two images, the engine's letters and the journal's; elsewhere one image)
 // build: monitor_speed = 115200
 
 #include <stdint.h>

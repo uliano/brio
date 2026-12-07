@@ -1309,6 +1309,10 @@ void tv_reset() {
     (void)Tamp::backup(1, (static_cast<uint32_t>(bench.passed()) << 16) | bench.failed());
     (void)Tamp::backup(0, token_magic | 1u);
     print(serial, "  resetting through Reset::software() ...", crlf);
+    // The reset declared (TestBench::deliberate_leg()): the next boot
+    // resumes only after it (TestBench::resumes()); the record lives in
+    // SRAM, which a software reset keeps.
+    bench.deliberate_leg("a software reset");
     console_drain();
     Reset::software();
 }
@@ -1316,7 +1320,7 @@ void tv_reset() {
 /// After the reset: called from main() instead of the banner.
 void tv_resume() {
     const uint32_t tally = Tamp::backup(1);
-    bench.resume_tally(static_cast<uint16_t>(tally >> 16), static_cast<uint16_t>(tally & 0xFFFFu));
+    bench.resume_letter('v', static_cast<uint16_t>(tally >> 16), static_cast<uint16_t>(tally & 0xFFFFu));
     print(serial, crlf, "v (continued after the reset)", crlf);
     print(serial, "  at this boot: RCC_BDCR ", hex(boot_bdcr), " DBP ", boot_dbp ? 1 : 0, " LSERDY ",
           boot_lse_ready ? 1 : 0, " reset flags ", hex(boot_flags), crlf);
@@ -1432,7 +1436,14 @@ int main() {
     bench.letter('e', "the erase command BKERASE (erases SRAM2 too; by name)", te_erase, false);
     bench.letter('v', "A REAL RESET: what survives it (reboots the board; by name)", tv_reset, false);
 
-    // A pending token means letter v reset the board: resume it.
+    // A pending token means letter v reset the board: resume it - only
+    // after the reset it declared; a token found after a hang and a
+    // programmer's reset is dropped, and the first letter run reports the
+    // hang.
+    if ((brio::Tamp::backup(0) & token_mask) == token_magic && !bench.resumes('v')) {
+        brio::RtcDomain::unlock(true);
+        (void)brio::Tamp::backup(0, 0u);
+    }
     const bool pending = (brio::Tamp::backup(0) & token_mask) == token_magic;
     if (serial_ok && pending) {
         tv_resume();

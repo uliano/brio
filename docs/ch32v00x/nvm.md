@@ -159,7 +159,8 @@ same turn as a save, and kernel time runs slow across one.
 
 The reference suite is `test_ch32_nvm` (45 verdicts in `z`; letter `w`
 wipes the partition) on the CH32V006K8U6 at 48 MHz, and 36 on the
-CH32V003F4P6 - one source: no heap letter there, the page letters on
+CH32V003F4P6, where it builds as two images (`test_ch32_nvm-1`, letters
+a to d and w; `-2`, letter f) - one source: no heap letter there, the page letters on
 the attic's pages, the sector letter erasing the attic itself, the
 journal at eight cells a half. Every time is read on TIM2 counting
 microseconds: an operation stalls the core longer than a tick period,

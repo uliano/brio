@@ -973,6 +973,10 @@ void tv_across_reset() {
     const uint32_t count = Rtc::count();
     print(serial, "  ", Bkp::count, " registers written from ", hex(token.wrote),
           ", the counter at ", hex(count), ", rebooting...", crlf);
+    // The reset declared (TestBench::deliberate_leg()): the next boot
+    // resumes only after it (TestBench::resumes()).
+    bench.deliberate_leg("a software reset");
+    (void)brio::console_drain<Ruler, Serial>();   // the line leaves before the reset
     Reset::software();
 }
 
@@ -1214,10 +1218,11 @@ int main() {
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL96 on the crystal" : "FAILED",
                     " tick=", tick_ok ? "STK" : "FAILED", brio::crlf);
-        if (token.magic == token_magic && token.letter == 'v') {
+        // Letter v resumes only after the reset it declared; a token found
+        // after a hang and a reflash that kept the RAM is dropped.
+        if (token.magic == token_magic && token.letter == 'v' && bench.resumes('v')) {
             token.letter = '\0';
-            bench.reset_tally();
-            bench.resume_tally(token.pass, token.fail);
+            bench.resume_letter('v', token.pass, token.fail);
             tv_resume();
         } else {
             banner();

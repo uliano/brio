@@ -43,6 +43,12 @@ Atmel-ICE's `hid` is the manifest's default, this probe's entry says
 <app>.elf verify`, `reset run` and the DHCSR write that clears
 C_DEBUGEN.
 
+**What survives a flash.** The RP2040's and the RP2350's target scripts
+place OpenOCD's work area at 0x20010000 and back it up themselves, so
+the loader leaves the RAM as it found it; whether the rescue reset that
+precedes the programming keeps the RAM is not measured
+([README.md](README.md), "What survives a flash").
+
 **Multidrop SWD** (an RP2040's two debug ports) needs the probe's
 DAP_SWD_Sequence command (CMSIS-DAP 1.20 / 2.00): this firmware has it;
 an older CMSIS-DAP probe fails the select with "CMSIS-DAP command

@@ -1,0 +1,321 @@
+"""Host cases for the bench's judge (cli/bench/console.py) and for the
+flash's end of a declared leg (cli/bench/flash.py, cmake/end_legs.tcl):
+a stale tail never judged, a run that never opened reported as no run
+seen, a letter that judges nothing failed unless it says so, the board
+made idle before the send, and a declared leg ended by the flash while a
+hang's record is kept. Registered with ctest by test/CMakeLists.txt; run
+alone with: python3 -I test/test_bench_judge/judge_cases.py"""
+
+import contextlib
+import io
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+
+try:
+    from cli.bench import console  # noqa: E402
+    from cli.bench import flash  # noqa: E402
+except SystemExit as missing:      # the bench's modules need pyserial
+    print("judge_cases: not run on this host: %s" % missing.code)
+    sys.exit(0)
+
+L = "\r\n"
+
+
+class FakeSerial:
+    """A console that answers with the chunks it was given, one per read,
+    then silence."""
+
+    def __init__(self, chunks):
+        self.chunks = [c.encode("ascii") for c in chunks]
+        self.written = b""
+
+    @property
+    def in_waiting(self):
+        return len(self.chunks[0]) if self.chunks else 0
+
+    def read(self, n):
+        if not self.chunks:
+            return b""
+        return self.chunks.pop(0)
+
+    def write(self, data):
+        self.written += data
+
+    def flush(self):
+        pass
+
+    def reset_input_buffer(self):
+        pass
+
+
+def judged(text, marker="ALL:", command="z", banners=True):
+    """('ok' or the verb's last words, what it printed)."""
+    out = io.StringIO()
+    status = "ok"
+    with contextlib.redirect_stdout(out):
+        try:
+            console.judge(text, marker, False, "B", command, banners)
+        except SystemExit as e:
+            status = str(e.code)
+    return status, out.getvalue()
+
+
+STALE_TAIL = ("  PASS  the last check of the earlier run" + L + "  -> 6 pass, 0 fail" + L + L +
+              "ALL: 31 pass, 0 fail" + L + "> ")
+NEW_RUN = ("z" + L + "-- [a] the first letter" + L + "  PASS  one" + L +
+           "  FAIL  two" + L + "  -> 1 pass, 1 fail" + L + L + "ALL: 1 pass, 1 fail" + L + "> ")
+
+
+class StaleTail(unittest.TestCase):
+    def test_the_capture_does_not_stop_at_an_earlier_runs_prompt(self):
+        ser = FakeSerial([STALE_TAIL, NEW_RUN])
+        text, complete = console.capture(ser, "ALL:", 0.5, echo=False, command="z")
+        self.assertTrue(complete)
+        self.assertTrue(text.endswith(NEW_RUN))
+
+    def test_the_earlier_tally_is_never_judged(self):
+        status, said = judged(STALE_TAIL + NEW_RUN)
+        self.assertIn("reported 1 failure", status)
+        self.assertIn("earlier run's tail, not judged", said)
+        self.assertNotIn("31 pass", said)
+
+    def test_a_stale_tail_alone_is_no_run_seen(self):
+        ser = FakeSerial([STALE_TAIL])
+        text, complete = console.capture(ser, "ALL:", 0.3, echo=False, command="z")
+        self.assertFalse(complete)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
+            console.timed_out(text, "B", "z", "ALL:", 0.3)
+        self.assertIn("no run seen", out.getvalue())
+        self.assertIn("timed out", str(e.exception.code))
+
+    def test_the_echo_after_an_idle_prompt_opens_the_run(self):
+        self.assertEqual(console.run_opening("z" + L + "-- [a] x", "z"), 3)
+        self.assertEqual(console.run_opening("> > z" + L + "-- [a] x", "z"), 7)
+        self.assertIsNone(console.run_opening("  -> 8 pass, 0z" + L, "z"))
+
+
+class NoRunSeen(unittest.TestCase):
+    def test_no_echo_is_no_run_seen(self):
+        status, _ = judged("ALL: 31 pass, 0 fail" + L + "> ")
+        self.assertIn("no run seen", status)
+
+    def test_a_testbench_suite_with_no_banner_after_the_echo_is_no_run_seen(self):
+        status, _ = judged("z" + L + "  -> 3 pass, 0 fail" + L + L + "ALL: 3 pass, 0 fail" + L + "> ")
+        self.assertIn("no run seen", status)
+        self.assertIn("banner", status)
+
+    def test_a_suite_without_testbench_is_judged_by_its_tallies(self):
+        text = "z" + L + "a delay" + L + "  PASS  x" + L + "  -> 1 pass, 0 fail" + L + L + \
+               "ALL: 1 pass, 0 fail" + L + "> "
+        self.assertEqual(judged(text, banners=False)[0], "ok")
+
+    def test_the_suites_without_a_banner_are_named(self):
+        self.assertFalse(console.suite_has_banner("B", "test_avr_nvm-2"))
+        self.assertTrue(console.suite_has_banner("B", "test_avr_spi"))
+        self.assertTrue(console.suite_has_banner("B", "bench_stm32"))
+        self.assertFalse(console.suite_has_banner("B", "twi_peer"))   # an instrument's console
+
+    def test_an_older_image_is_named_and_owed_a_reflash(self):
+        text = ("z" + L + "-- the first letter" + L + "  PASS  one" + L + "  -> 1 pass, 0 fail" +
+                L + L + "ALL: 1 pass, 0 fail" + L + "> ")
+        status, _ = judged(text)
+        self.assertEqual(status, "bench: board B: the image predates this tree's banner and "
+                                 "must be reflashed (its letters open with \"-- <title>\", no key)")
+        self.assertNotIn("without TestBench", status)
+        self.assertIn("predates this tree's banner",
+                      judged(text.replace("z" + L, "a" + L, 1), command="a")[0])
+
+    def test_a_benchmarks_own_heading_inside_a_keyed_letter_is_text(self):
+        text = ("z" + L + "-- [a] rates" + L + "-- 100 kHz: 12 us" + L + "  PASS  one" + L +
+                "  -> 1 pass, 0 fail" + L + L + "ALL: 1 pass, 0 fail" + L + "> ")
+        self.assertEqual(judged(text)[0], "ok")
+
+    def test_the_help_key_is_answered_by_the_menu(self):
+        menu = "?" + L + "  a  the first" + L + "  z  every letter above" + L + "> "
+        self.assertEqual(judged(menu, marker="", command="?")[0], "ok")
+        self.assertIn("no menu", judged("?" + L + "> ", marker="", command="?")[0])
+
+
+class HelpKey(unittest.TestCase):
+    """'?' is answered by TestBench's menu on every suite: one rule."""
+
+    def test_testbenchs_menu_with_letters_outside_z_answers(self):
+        menu = ("?" + L + L + "test_stm32_dma - DMA + DMAMUX (RM0444 ch. 10, 11)" + L +
+                "  a  the block: geometry, vectors, the boot state, refusals" + L +
+                "  w  the two rungs ABOVE the ceiling, judged by nothing   (by name only, not "
+                "in z)" + L + "  z  every letter above" + L + "> ")
+        self.assertEqual(judged(menu, marker="", command="?")[0], "ok")
+
+    def test_a_hand_written_menu_is_no_menu(self):
+        menu = ("?" + L + "  a  the block" + L + "  w  the two rungs above that ceiling - "
+                "OUTSIDE z" + L + "  z  every letter but p, q, u and w" + L + "> ")
+        self.assertIn("no menu", judged(menu, marker="", command="?")[0])
+
+    def test_brio_check_refuses_a_testbench_that_never_prints_its_menu(self):
+        from cli import check
+        with tempfile.TemporaryDirectory() as d:
+            apps = os.path.join(d, "stm32g0", "src", "apps")
+            os.makedirs(apps)
+            with open(os.path.join(apps, "test_x.cpp"), "w") as f:
+                f.write("TestBench<Serial, 21> bench;\nvoid banner() { print(serial, \"  z  "
+                        "every letter but w\"); }\n")
+            with open(os.path.join(apps, "test_y.cpp"), "w") as f:
+                f.write("TestBench<Serial> bench;\nint main() { bench.menu(); }\n")
+            with open(os.path.join(apps, "test_v.cpp"), "w") as f:
+                f.write('void m() { print(serial, "  z  every letter above"); }\n')
+            saved = check.ROOT
+            check.ROOT = d
+            out = io.StringIO()
+            try:
+                with contextlib.redirect_stdout(out):
+                    status = check.banner_guard()
+            finally:
+                check.ROOT = saved
+        said = out.getvalue()
+        self.assertEqual(status, 1)
+        self.assertIn("test_x.cpp holds a TestBench and never calls its menu()", said)
+        self.assertNotIn("test_y.cpp", said)
+        self.assertIn("test_v.cpp:1 prints \"every letter above\"", said)
+
+
+class JudgesNothing(unittest.TestCase):
+    def run_of(self, body):
+        return ("a" + L + "-- [a] figures" + L + body + "  -> 0 pass, 0 fail" + L + L + "> ")
+
+    def test_an_empty_tally_fails(self):
+        status, said = judged(self.run_of("  a figure: 12 us" + L), marker="fail", command="a")
+        self.assertIn("judged nothing", status)
+        self.assertIn("[a] 'figures'", said)
+
+    def test_a_letter_that_says_it_judges_nothing_passes(self):
+        body = "  FIGURES  for a person to read" + L + "  a figure: 12 us" + L
+        self.assertEqual(judged(self.run_of(body), marker="fail", command="a")[0], "ok")
+
+    def test_a_skip_is_not_nothing(self):
+        text = ("a" + L + "-- [a] x" + L + "  SKIP  no peer" + L + "  -> 0 pass, 0 fail, 1 skipped" +
+                L + L + "> ")
+        self.assertEqual(judged(text, marker="fail", command="a")[0], "ok")
+
+    def test_a_suite_without_testbench_is_held_to_it_too(self):
+        text = "z" + L + "a x" + L + "  -> 0 pass, 0 fail" + L + L + "ALL: 0 pass, 0 fail" + L + "> "
+        self.assertIn("judged nothing", judged(text, banners=False)[0])
+
+
+class Idle(unittest.TestCase):
+    def test_a_board_at_its_prompt_is_idle(self):
+        ser = FakeSerial(["...the menu" + L + "> "])
+        self.assertTrue(console.wake(ser, 1.0, settle=0.05).endswith("> "))
+
+    def test_a_silent_board_is_idle(self):
+        self.assertEqual(console.wake(FakeSerial([]), 1.0, settle=0.05), "")
+
+    def test_a_board_still_printing_a_run_is_refused(self):
+        ser = FakeSerial(["  PASS  a check of an earlier run" + L] + ["  more" + L] * 40)
+        with self.assertRaises(SystemExit) as e:
+            console.wake(ser, 0.2, settle=0.05)
+        self.assertIn("not idle", str(e.exception.code))
+
+
+def tiny_elf(symbols):
+    """A 32-bit little-endian ELF holding a symbol table and nothing else."""
+    strtab = b"\0"
+    syms = struct.pack("<IIIBBH", 0, 0, 0, 0, 0, 0)
+    for name, value in symbols:
+        syms += struct.pack("<IIIBBH", len(strtab), value, 4, 0x21, 0, 1)
+        strtab += name.encode("ascii") + b"\0"
+    shstr = b"\0.symtab\0.strtab\0"
+    data = syms + strtab + shstr
+    shoff = 52 + len(data)
+    header = (b"\x7fELF\x01\x01\x01" + bytes(9) +
+              struct.pack("<HHIIIIIHHHHHH", 2, 40, 1, 0, 0, shoff, 0, 52, 0, 0, 40, 4, 3))
+    sec = struct.pack("<IIIIIIIIII", *[0] * 10)
+    sec += struct.pack("<IIIIIIIIII", 1, 2, 0, 0, 52, len(syms), 2, 1, 4, 16)
+    sec += struct.pack("<IIIIIIIIII", 9, 3, 0, 0, 52 + len(syms), len(strtab), 0, 0, 1, 0)
+    sec += struct.pack("<IIIIIIIIII", 17, 3, 0, 0, 52 + len(syms) + len(strtab), len(shstr), 0, 0,
+                       1, 0)
+    return header + data + sec
+
+
+class FlashEndsLegs(unittest.TestCase):
+    def test_the_record_is_found_in_the_image(self):
+        with tempfile.TemporaryDirectory() as d:
+            with_record = os.path.join(d, "suite.elf")
+            with open(with_record, "wb") as f:
+                f.write(tiny_elf([("main", 0x8000101), (flash.LETTER_CRUMB_SYMBOL, 0x20000544)]))
+            without = os.path.join(d, "blink.elf")
+            with open(without, "wb") as f:
+                f.write(tiny_elf([("main", 0x8000101)]))
+            self.assertEqual(flash.elf_symbol(with_record, flash.LETTER_CRUMB_SYMBOL), 0x20000544)
+            self.assertIsNone(flash.elf_symbol(without, flash.LETTER_CRUMB_SYMBOL))
+            setup = flash.end_legs_setup(with_record)
+            self.assertIn('set BRIO_LETTER_CRUMB "0x20000544"', setup)
+            self.assertIn('set BRIO_LETTER_CRUMB ""', flash.end_legs_setup(without))
+
+    def openocd(self):
+        for path in (getattr(flash.manifest, "OPENOCD", None), shutil.which("openocd")):
+            if path and os.path.isfile(path):
+                return path
+        return None
+
+    READ = "proc read_memory {a w n} {return {%s}}"
+    WRITE = 'proc write_memory {a w d} {echo "WRITE $a $w $d"}'
+    FAILS = 'proc %s {args} {error "Failed to read memory\nat 0x20000544"}'
+
+    def end_legs_run(self, read, write):
+        """OpenOCD's exit status and what it printed, running brio_end_legs
+        with its memory commands played by the procedures `read` and
+        `write`, then a command standing for the flash's starting reset."""
+        argv = [self.openocd(), "-c", read, "-c", write,
+                "-c", "set BRIO_LETTER_CRUMB 0x20000544", "-f", flash.END_LEGS_TCL,
+                "-c", "brio_end_legs", "-c", "echo {THE STARTING RESET}", "-c", "shutdown"]
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+        return out.returncode, out.stdout + out.stderr
+
+    def end_legs(self, magic_bytes):
+        """What brio_end_legs writes over a record holding `magic_bytes`."""
+        return self.end_legs_run(self.READ % magic_bytes, self.WRITE)[1]
+
+    def test_a_declared_leg_is_ended_and_a_hang_is_kept(self):
+        if self.openocd() is None:
+            print("judge_cases: no OpenOCD on this host, the Tcl case is not run")
+            return
+        self.assertIn("WRITE 0x20000544 8 0 0", self.end_legs("0xde 0xb7"))
+        self.assertNotIn("WRITE", self.end_legs("0xc1 0xb7"))
+        self.assertNotIn("WRITE", self.end_legs("0x00 0x00"))
+
+    def test_a_failing_read_is_reported_and_the_flash_goes_on(self):
+        if self.openocd() is None:
+            print("judge_cases: no OpenOCD on this host, the Tcl case is not run")
+            return
+        status, said = self.end_legs_run(self.FAILS % "read_memory", self.WRITE)
+        self.assertEqual(status, 0, said)
+        self.assertIn("brio: the letter record at 0x20000544 could not be read (Failed to read "
+                      "memory at 0x20000544): a leg it declared, if any, is not ended by this "
+                      "flash\n", said)
+        self.assertNotIn("WRITE", said)
+        self.assertIn("THE STARTING RESET", said)
+
+    def test_a_failing_write_is_reported_and_the_flash_goes_on(self):
+        if self.openocd() is None:
+            print("judge_cases: no OpenOCD on this host, the Tcl case is not run")
+            return
+        status, said = self.end_legs_run(self.READ % "0xde 0xb7", self.FAILS % "write_memory")
+        self.assertEqual(status, 0, said)
+        self.assertIn("brio: the letter record at 0x20000544 held a declared leg and could not "
+                      "be cleared (Failed to read memory at 0x20000544): the new image may "
+                      "resume that leg\n", said)
+        self.assertNotIn("ended by the flash", said)
+        self.assertIn("THE STARTING RESET", said)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

@@ -1467,21 +1467,27 @@ void tj_pll_range2() {
 // x - the durations, broken down (outside z)
 // =============================================================================
 void tx_durations() {
+    // The durations are figures for a person to read; that every step was
+    // taken - the premise of each figure - is judged.
     static const uint8_t from[10] = {r_fast, r_mid, r_slow, r_fast, r_slow, r_mid, r_fast, r_pll16, r_slow, r_pll16};
     static const uint8_t to[10] = {r_mid, r_slow, r_fast, r_slow, r_mid, r_fast, r_pll16, r_fast, r_pll16, r_slow};
     static const char* const names[4] = {"fast", "mid", "slow", "pll16"};
+    uint8_t refused = 0;
     for (uint8_t i = 0; i < 10; ++i) {
-        (void)go(from[i]);
+        refused = static_cast<uint8_t>(refused + (go(from[i]).ok ? 0u : 1u));
         uint32_t lo = 0xFFFFFFFFu, hi = 0;
         for (uint8_t k = 0; k < 8; ++k) {
-            (void)go(from[i]);
+            refused = static_cast<uint8_t>(refused + (go(from[i]).ok ? 0u : 1u));
             const Switch s = go(to[i]);
+            refused = static_cast<uint8_t>(refused + (s.ok ? 0u : 1u));
             if (s.us < lo) lo = s.us;
             if (s.us > hi) hi = s.us;
         }
         print(serial, "  ", names[from[i]], " -> ", names[to[i]], ": ", lo, "..", hi, " us over 8", crlf);
     }
-    (void)go(r_fast);
+    // Ten pairs, each a start and eight round trips: 10 x (1 + 16) = 170.
+    (void)bench.equals("ladder steps that did not land, of 170", refused, 0, "steps");
+    bench.verdict("and back to 64 MHz", go(r_fast).ok);
 }
 
 void banner() {

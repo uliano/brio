@@ -46,6 +46,72 @@ USB but the Atmel-ICE, whose own it is.
   happen.** A failed program leaves a partly erased image that may
   still print another app's banner, or nothing.
 
+## What survives a flash
+
+Three records live in RAM the startup code neither loads nor zeroes,
+the NOLOAD `.noinit` every linker script brio builds with places after
+`.data` and `.bss` (first in the region on the STM32H5): the panic
+record (`kernel/panic.hpp`), the bench's letter record, which names the
+letter a board hung in (`util/testbench.hpp`, "The breadcrumb"), and a
+suite's tally banked across a reset of its own; on the STM32H5 the boot
+cause's mark too. A reflash keeps them only when the programmer writes
+no RAM over them and the reset it ends with keeps the RAM. OpenOCD's
+`program` runs its loader and its verify checksum in a work area the
+target script places, and on four targets the script places it at the
+bottom of SRAM without a backup; `brio flash` and every `-upload`
+target that runs OpenOCD on those targets turn the backup on
+(`-work-area-backup 1`), so OpenOCD reads the area before its loader
+runs and writes it back after, at the cost of one read and one write of
+the area over the probe. Each row is configured, not measured on a
+board: no letter yet flashes a board and reads its record back.
+
+| Target | Flasher | RAM the flasher uses | After a flash |
+|--------|---------|----------------------|---------------|
+| AVR DA, DB, EA | avrdude over UPDI | none: the probe writes the flash through the NVM controller | the RAM is not written; whether the reset that ends the session keeps it is not measured |
+| SAM C21 | OpenOCD, `target/at91samdXX.cfg` | 2 KB at 0x20000000, where `.noinit` lies in a small image | kept: the backup |
+| STM32G0 | OpenOCD, `target/stm32g0x.cfg` | 4 KB at 0x20000000, over `.noinit` in most images | kept: the backup |
+| STM32G0 | the ST-LINK's mass-storage flasher (`stlink_msd`) | the probe firmware's own choice, not documented | not established |
+| STM32F4 | OpenOCD, `target/stm32f4x.cfg` | 32 KB at 0x20000000, over `.noinit` in most images | kept: the backup |
+| STM32H5 | the STM32H5 OpenOCD build, `target/st/stm32h5x.cfg` | 32 KB at 0x20000000, over `.noinit` in every image | kept: the backup |
+| RP2040, RP2350 | OpenOCD, `target/rp2040.cfg` and `target/rp2350.cfg` | 64 KB at 0x20010000, backed up by the scripts themselves | the work area is kept; whether the rescue reset before the programming keeps the RAM is not measured |
+| CH32V00x, CH32V203, CH32V303, CH32X035 | WCH's OpenOCD fork, `wch-riscv.cfg` | OpenOCD's own area at 0x20000000, backed up by the script; what the WCH-Link's firmware itself writes while it programs is not documented | not established |
+| any SWD target | a Black Magic Probe, through gdb's `load` | the probe firmware's flash driver, not documented here | not established |
+
+A record a flash overwrote checks only by chance (its magic half is
+sixteen bits wide), so the next boot then almost always reports nothing
+rather than something false.
+
+A flash ends every leg a letter declared. A letter that resets the board
+on purpose marks the letter record deliberate, and the next boot resumes
+the letter's leg on that mark
+([../boards/README.md](../boards/README.md), "A leg resumes only after
+the reset it asked for"); kept through a flash, the mark would let the
+new image resume a leg nobody asked for. So every OpenOCD session that
+programs an image - `brio flash` on each target above and each family's
+`-upload` target - sources `cmake/end_legs.tcl` and, after `program` and
+before the reset that starts the image, with the core halted, reads the
+record's two magic bytes at the address the image's symbol gives
+(`cli/bench/flash.py` reads it from the ELF, an `-upload` target through
+`cmake/end_legs.cmake`): the deliberate magic is cleared, a running
+record - a letter that hung - is left for the next letter run to report.
+A read or a write that fails there never fails the flash, which has
+programmed and verified the image by then: the session prints one line,
+`brio: the letter record at <address> could not be read (<error>): a leg
+it declared, if any, is not ended by this flash`, or, for the write,
+`... held a declared leg and could not be cleared (<error>): the new
+image may resume that leg`, and goes on to the reset that starts the
+image. The gdb session of a Black Magic Probe does the same in one expression
+before its `kill`. Two paths cannot: avrdude reads nothing before the
+reset that closes its session, so the AVR suites resume a leg only on
+the reset cause it asked for, a software or a watchdog reset, which the
+UPDI reset never raises (it sets UPDIRF, DS40002247B 14.5.1); and the
+ST-LINK's drive reads nothing at all, so a leg of an STM32G0 board
+flashed through it survives the flash - a declared gap. Configured, not
+measured on a board: the Tcl was run in each of the five OpenOCD builds
+with its two memory commands played by procedures, answering and
+failing, and no letter yet
+flashes a board between a declaration and its reset.
+
 ## Which OpenOCD
 
 Which OpenOCD build drives a board is a property of the target, not of

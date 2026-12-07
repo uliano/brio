@@ -210,13 +210,36 @@ function(brio_probe_openocd out)
     set(${out} ${_args} PARENT_SCOPE)
 endfunction()
 
+# brio_end_legs(<prepare> <args> <name> <elf>)
+#
+# A flash ends every leg of a bench letter (cmake/end_legs.tcl says why).
+# Sets <prepare> to the command an OpenOCD <app>-upload target runs before
+# OpenOCD - cmake/end_legs.cmake, writing <name>.legs.tcl in the build
+# directory with the address of <elf>'s letter record - and <args> to the
+# two files the OpenOCD command line sources before its `program`; the
+# command line then calls `brio_end_legs` after `program` and before the
+# reset that starts the image. <elf> is passed through as given (a
+# generator expression).
+set(BRIO_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}")
+function(brio_end_legs prepare args name elf)
+    set(_out "${CMAKE_CURRENT_BINARY_DIR}/${name}.legs.tcl")
+    set(${prepare}
+        ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DELF=${elf} -DOUT=${_out}
+            -P ${BRIO_CMAKE_DIR}/end_legs.cmake
+        PARENT_SCOPE)
+    set(${args} -f ${_out} -f ${BRIO_CMAKE_DIR}/end_legs.tcl PARENT_SCOPE)
+endfunction()
+
 # brio_probe_bmp(<out> <gdb> <elf>)
 #
 # Sets <out> to the whole command that loads <elf> through a Black Magic
 # Probe on BRIO_PROBE_PORT: <gdb> connects to the probe's own gdb server,
 # scans the SWD port, attaches to the first target found, loads the image,
-# compares every loaded section with the target's memory and ends the
-# session with `kill`. <elf> is passed through as given (a generator
+# compares every loaded section with the target's memory, ends a declared
+# leg of a bench letter (cmake/end_legs.tcl says why: the letter record's
+# magic cleared when it is the deliberate one, in one expression; an image
+# with no record has no such symbol, and gdb reports it and goes on) and
+# ends the session with `kill`. <elf> is passed through as given (a generator
 # expression).
 # This is the sequence the probe's own documentation gives for a scripted
 # load. gdb's exit status tells the last command only (measured, gdb
@@ -232,6 +255,7 @@ function(brio_probe_bmp out gdb elf)
             -ex "attach 1"
             -ex "load"
             -ex "compare-sections"
+            -ex "set var *(unsigned short *) &'brio::letter_crumb' = *(unsigned short *) &'brio::letter_crumb' == 0xb7de ? 0 : *(unsigned short *) &'brio::letter_crumb'"
             -ex "kill"
             ${elf}
         PARENT_SCOPE)

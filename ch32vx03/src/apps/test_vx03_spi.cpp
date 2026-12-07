@@ -5924,6 +5924,7 @@ void to_rebase() {
 /// of exchanges not exact printed per cell. No verdict: the instrument
 /// behind letter d's matrix.
 void tx_slips() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     if (!need_peer()) {
         return;
     }

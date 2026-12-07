@@ -567,6 +567,13 @@ Driver gaps:
   number here is TIME and none of them is microamperes.
 
 Implemented, not bench-verified:
+- What ended the Standby: the Standby letter's resumed half judges the
+  RTC's wake against the suite's independent watchdog, whose reset is an
+  exit of Standby too (RM0090 table 31) - the Standby's length on the
+  calendar from the entry to the boot (at most 2050 thousandths of a
+  calendar second; the watchdog's reset comes after 22.3) and IWDGRSTF
+  clear, the reset flags cleared before the entry. A run of the letter on
+  each board would measure both.
 - The under-drive variant's own wake cost as a NUMBER: it engaged
   (UDRDY) and cost the same as the plain low-power Stop to within a
   microsecond, where the datasheet promises one more - on the STM32F446

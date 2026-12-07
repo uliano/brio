@@ -1391,6 +1391,7 @@ void tn_priorities() {
 // i - six real resets (outside z: it reboots the board)
 // =============================================================================
 
+/// Bank a leg: what the next boot resumes it with.
 void bank(uint8_t leg) {
     token.quiet = 0u;
     token.magic = token_magic;
@@ -1399,6 +1400,17 @@ void bank(uint8_t leg) {
     token.pass = bench.passed();
     token.fail = bench.failed();
     token.flags_before = Reset::flags();
+}
+
+/// Declare the leg's reset (TestBench::deliberate_leg()) and drain the
+/// console so that the line leaves before the reset: the last act before
+/// the reset is triggered, so that nothing the leg does before it is
+/// covered by the declaration and a hang there is reported as one. The
+/// next boot resumes the leg only after this declaration
+/// (TestBench::resumes()); a flash ends it (cmake/end_legs.tcl).
+void declare() {
+    bench.deliberate_leg("the leg's reset");
+    console_drain();
 }
 
 /// Announce a leg, get the words out, and never come back.
@@ -1416,7 +1428,7 @@ void bank(uint8_t leg) {
     bank(1);
     print(serial, "  leg 1: Reset::software() with the flags cleared first ...",
           crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     token.flags_before = 0;
     Reset::software();
@@ -1439,7 +1451,7 @@ void bank(uint8_t leg) {
     bank(2);
     print(serial, "  leg 2: the IWDG at /8 with reload 0xEEE (955 ms "
           "nominal, against 512 unconfigured), flags left standing ...", crlf);
-    console_drain();
+    declare();
 
     token.elapsed_ms = 0;
     token.armed_ok = Iwdg::arm(IwdgConfig{
@@ -1466,7 +1478,7 @@ void bank(uint8_t leg) {
     bank(3);
     print(serial, "  leg 3: the WWDG refreshed ABOVE its window, flags "
           "cleared first ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     token.flags_before = 0;
 
@@ -1486,7 +1498,7 @@ void bank(uint8_t leg) {
     bank(4);
     print(serial, "  leg 4: panic() through ResetReporter, flags cleared "
           "first ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     token.flags_before = 0;
     panic<Stm32g0Platform<>, ResetReporter>(PanicCode::assert_failed, 0x5A);
@@ -1504,7 +1516,7 @@ void bank(uint8_t leg) {
     token.context = 0x77;
     bank(5);
     print(serial, "  leg 5: UDF -> HardFault -> hard_fault_reset() ...", crlf);
-    console_drain();
+    declare();
     __asm__ volatile("udf #0");
     await_reset("(the undefined instruction did not fault)");
 }
@@ -1516,7 +1528,7 @@ void bank(uint8_t leg) {
     token.ewi_counter = 0;
     print(serial, "  leg 6: the WWDG activated, its EARLY WARNING armed, and "
           "never refreshed ...", crlf);
-    console_drain();
+    declare();
     Wwdg::bus_clock(true);
     Wwdg::clear_flag();
     Nvic::clear_pending(Wwdg::irq());
@@ -1549,7 +1561,7 @@ void ti_resets() {
 /// and it either starts the next leg (never returning) or closes the
 /// letter.
 void ti_resume() {
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('i', token.pass, token.fail);
 
     const uint8_t leg = token.leg;
     print(serial, crlf, "i (continued after reset ", leg, " of 6)", crlf);
@@ -1771,7 +1783,7 @@ void bank_j(uint8_t leg) {
     bank_j(7);
     print(serial, "  leg 7: Iwdg::arm() at /4 with a reload of 7, the LSI "
           "stopped, flags cleared first ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     token.flags_before = 0;
     token.lsi_ready = Rcc::lsi_ready() ? 1u : 0u;
@@ -1792,7 +1804,7 @@ void bank_j(uint8_t leg) {
     bank_j(8);
     print(serial, "  leg 8: Iwdg::force_reset() on a watchdog running at "
           "/256 (a 32 s time-out), flags cleared first ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     token.flags_before = 0;
     token.armed_ok = Iwdg::arm(IwdgConfig{.prescaler = IwdgPrescaler::div256,
@@ -1811,7 +1823,7 @@ void bank_j(uint8_t leg) {
     bank_j(9);
     print(serial, "  leg 9: Iwdg::force_reset() on a STOPPED watchdog, "
           "flags cleared first ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     token.flags_before = 0;
     const uint32_t t0 = Ruler::now();
@@ -1856,7 +1868,7 @@ void until_ms(uint32_t t0, uint32_t ms) {
     print(serial, "  leg 10: the IWDG with a live window (/32, RL 999, WIN "
           "499), refreshed three times at 700 ms, re-timed to /16 on the "
           "run, refreshed at 350 ms, then at 20 ms ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     token.flags_before = 0;
     volatile uint8_t* const refreshes = &token.refreshes;
@@ -1892,7 +1904,7 @@ void until_ms(uint32_t t0, uint32_t ms) {
 [[noreturn]] void leg_wwdg_force() {
     bank_j(11);
     print(serial, "  leg 11: Wwdg::force_reset(), flags cleared first ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     token.flags_before = 0;
     Wwdg::bus_clock(true);   // the write lands nowhere with the gate shut
@@ -1912,7 +1924,7 @@ constexpr uint8_t ewi_recoveries = 5;
     token.ewi_counter = 0;
     print(serial, "  leg 12: the WWDG activated, its early warning REFRESHING "
           "it five times, then not ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     token.flags_before = 0;
     Wwdg::bus_clock(true);
@@ -1934,7 +1946,7 @@ void tj_resets() {
 
 /// The boots of letter j, as ti_resume() is letter i's.
 void tj_resume() {
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('j', token.pass, token.fail);
 
     const uint8_t leg = token.leg;
     print(serial, crlf, "j (continued after reset ", leg - 6u, " of 6)", crlf);
@@ -2216,8 +2228,16 @@ int main() {
                  "window (reboots the board)", tj_resets, false);
     bench.letter('t', "the runtime's seven functions at every alignment (rt/rt.cpp)", tt_runtime);
 
-    // A pending token means a leg of letter i is waiting to be judged:
-    // resume it instead of printing a banner nobody asked for.
+    // A pending token means a leg of letter i or j is waiting to be
+    // judged: resume it instead of printing a banner nobody asked for -
+    // only after the reset the leg declared; a token found after a hang
+    // and a reflash that kept the RAM is dropped, and the first letter
+    // run reports the hang.
+    if (token.magic == token_magic && token.leg != 0 &&
+        !bench.resumes(token.leg >= 7u ? 'j' : 'i')) {
+        token.magic = 0;
+        token.leg = 0;
+    }
     if (serial_ok && token.magic == token_magic && token.leg != 0) {
         if (token.leg >= 7u) {
             tj_resume();

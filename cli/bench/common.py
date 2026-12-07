@@ -188,6 +188,11 @@ def board_type(btype):
     return spec
 
 PROMPT = "> "
+# The line a capture stops on: the prompt alone at the start of a line -
+# once, or repeated where a console answered an empty line with another -
+# so that a line ending in "> " mid-text (a tally's "  -> " cut by a read
+# boundary) never stops it.
+PROMPT_LINE_RE = re.compile(r"\r?(?:> )+")
 DEFAULT_TIMEOUT = 60.0
 SUMMARY_RE = re.compile(r"(\d+)\s+pass,\s*(\d+)\s+fail")
 # The optional field a tally carries when the suite prints through a
@@ -202,6 +207,51 @@ SKIP_RE = re.compile(r"(\d+)\s+pass,\s*(\d+)\s+fail(?:,\s*\d+\s+lost)?,\s*(\d+)\
 # same tag at both ends; "#count N" says how many the run printed.
 MARKED_RE = re.compile(r"#<(\w+)\b.*:\1>#")
 MARK_COUNT_RE = re.compile(r"#count\s+(\d+)")
+# A typed verdict (TestBench::within, at_least, at_most, equals;
+# util/testbench.hpp, "Typed verdicts"): the name up to its last " = ",
+# the value, the unit (no comma), then the bound - [lo, hi] or one of
+# >=, <=, == and a number. test/test_bench_instruments mirrors it.
+TYPED_RE = re.compile(r"^\s+(PASS|FAIL)\s+(.*) = (-?\d+)(?: ([^,]+))?, bound "
+                      r"(?:\[(-?\d+), (-?\d+)\]|(>=|<=|==) (-?\d+))\s*$")
+# A letter's first line, which the typed verdicts after it belong to: its
+# key in brackets after "-- ", then its title (TestBench's banner,
+# util/testbench.hpp). Only this form opens a letter; a suite's own "-- "
+# heading (a benchmark's "-- 100 kHz: ...") is text, and `brio check`
+# refuses the form in any source but the bench's header.
+LETTER_RE = re.compile(r"^-- \[(\S)\] (.*?)\s*$")
+# The banner an image built before the key entered it printed for each
+# letter: "-- <title>", no bracketed key. A run of this tree's TestBench
+# opens with the keyed banner before any heading of its own, so this form
+# with no keyed banner in the run marks an older image.
+UNKEYED_BANNER_RE = re.compile(r"^-- (?!\[)\S")
+# The record a letter that never ended left for the next boot
+# (util/testbench.hpp, "The breadcrumb").
+HANG_RE = re.compile(r"^!! HUNG\s+letter (\S) after (\d+) verdicts")
+# A letter that ends the boot on purpose says so first: for good
+# (TestBench::deliberate_end(), its tally never comes), or a leg whose
+# next boot resumes the letter (deliberate_leg(), ", resumed at the next
+# boot", its tally after the boot).
+DELIBERATE_RE = re.compile(r"^!! DELIBERATE\s+letter (\S)(, resumed at the next boot)?: (.*)$")
+# A letter's tally, which closes it (TestBench::end_letter()).
+TALLY_RE = re.compile(r"^\s+-> \d+ pass, \d+ fail")
+# A FAIL line of any verdict, plain or typed.
+FAIL_LINE_RE = re.compile(r"^\s+FAIL\s")
+# A letter's tally that counts nothing: no pass, no fail and no skip (the
+# skip field absent; a writer's lost field may stand).
+EMPTY_TALLY_RE = re.compile(r"^\s+-> 0 pass, 0 fail(?:, \d+ lost)?\s*$")
+# The line of a letter that prints figures and judges nothing, and says so
+# (TestBench::figures_only()): the one thing that excuses an empty tally.
+FIGURES_RE = re.compile(r"^\s+FIGURES\s")
+# The suites of the AVR stratum that print their letters in a grammar of
+# their own and keep no TestBench (util/testbench.hpp names them): no
+# banner opens their letters, so the judge reads their tallies alone. Any
+# other suite, or one the verb cannot name, prints a banner for every
+# letter it runs.
+NO_TESTBENCH_SUITES = ("test_avr_platform", "test_avr_nvm", "test_avr_nvheap", "test_avr_tcd",
+                       "test_avr_rtc", "test_avr_clock", "test_avr_pin")
+# The menu's all-key line, which a suite prints at its boot
+# (TestBench::menu()): a sign the board booted.
+MENU_ALL_RE = re.compile(r"^\s+\S\s+every letter above\s*$")
 
 
 def die(msg):

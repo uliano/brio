@@ -426,7 +426,7 @@ TEST_CASE("skip: a SKIP line, counted apart, the tally carrying the count last")
     CHECK(t->fail == 1);
     CHECK(b.skipped() == 2);
     CHECK(Capture::text ==
-          "-- mixed\r\n"
+          "-- [a] mixed\r\n"
           "  PASS  ran and held\r\n"
           "  SKIP  needs the peer board\r\n"
           "  FAIL  ran and failed\r\n"
@@ -449,7 +449,7 @@ TEST_CASE("skip: a letter with none prints the tally it always printed") {
     const auto t = b.handle('a');
     REQUIRE(t.has_value());
     CHECK(b.skipped() == 0);
-    CHECK(Capture::text == "-- plain\r\n  PASS  only verdicts\r\n  -> 1 pass, 0 fail\r\n\r\n");
+    CHECK(Capture::text == "-- [a] plain\r\n  PASS  only verdicts\r\n  -> 1 pass, 0 fail\r\n\r\n");
 }
 
 TEST_CASE("skip: the ALL line sums the letters' skips, and a run with none keeps its line") {
@@ -487,14 +487,14 @@ TEST_CASE("skip: the count is cleared with the tally and restored with it") {
     CHECK(b.skipped() == 2);
     (void)b.handle('b');                               // a new letter starts at zero
     CHECK(b.skipped() == 0);
-    b.resume_tally(3, 1, 4);                           // banked across a reset
+    b.resume_letter('a', 3, 1, 4);                     // banked across a reset
     CHECK(b.skipped() == 4);
     Capture::text.clear();
     b.end_letter();
     CHECK(Capture::text == "  -> 3 pass, 1 fail, 4 skipped\r\n\r\n");
     b.reset_tally();
     CHECK(b.skipped() == 0);
-    b.resume_tally(2, 0);                              // the two-argument form
+    b.resume_letter('a', 2, 0);                        // no skips banked
     CHECK(b.skipped() == 0);
 }
 

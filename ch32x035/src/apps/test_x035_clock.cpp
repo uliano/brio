@@ -492,7 +492,7 @@ void tg_reset_flags() {
 void tr_software_reset() {
     Rcc::clear_reset_flags();
     trail = ResetTrail{trail_magic, armed_software};
-    print(serial, "  the flags cleared, PFIC_CFGR's SYSRST next: send g after the boot", crlf);
+    bench.deliberate_end("the flags cleared, PFIC_CFGR's SYSRST next: send g after the boot");
     console_drain();
     pfic()->CFGR = 0xBEEF'0000u | (1u << 7);
     for (;;) {

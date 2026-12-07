@@ -21,6 +21,15 @@ STM32F4 a write of DHCSR that clears C_DEBUGEN ends the session, so
 that a `panic()`'s breakpoint faults instead of halting the core
 ([../stm32f4/README.md](../stm32f4/README.md), "Upload").
 
+**What survives a flash.** Both target scripts run OpenOCD's loader at
+the bottom of SRAM - 4 KB on the STM32G0, 32 KB on the STM32F4 - over
+the `.noinit` most images keep there, with no copy of it; `brio flash`
+and the `-upload` targets turn the work area's backup on, so the RAM is
+as the last boot left it after the flash (configured, not measured).
+The mass-storage flasher is the probe firmware's own, and what it does
+to the RAM is not established ([README.md](README.md), "What survives a
+flash").
+
 **OpenOCD's `stm32g0x.cfg` writes DBGMCU_CR.DBG_STOP at every
 examination**, which keeps HCLK and SysTick running inside a Stop and
 survives every reset but a power-on, so a board that was ever examined

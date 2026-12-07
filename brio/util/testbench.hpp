@@ -66,10 +66,11 @@
  * machine-read grammar copied into every suite is one chance to drift
  * per copy, so the grammar lives here and nowhere else:
  *
- *     -- <title>                       (one letter starts)
+ *     -- [<key>] <title>               (one letter starts)
  *       PASS  <name>                   (verdict, two spaces of indent)
  *       FAIL  <name>
  *       SKIP  <reason>                 (a check that did not run)
+ *       FIGURES  <what>                (a letter that judges nothing)
  *       -> N pass, M fail              (that letter's tally, blank line)
  *     ALL: N pass, M fail              (the all-key's total)
  *     >                                (the prompt bin/brio waits for)
@@ -86,15 +87,173 @@
  * while a tally with none reads exactly as above. The judge reads N and
  * M as before, fails nothing for K, and reports it.
  *
+ * A letter that judges nothing. A letter whose tally counts no pass, no
+ * fail and no skip passes whatever the board did - a print where a
+ * verdict belongs - so the judge fails it, unless the letter said first
+ * that it prints figures and judges nothing (a diagnostic, a table read
+ * by a person, a bracket a host times), with figures_only(what):
+ *
+ *       FIGURES  <what>
+ *
+ * The rule lives in the judge (cli/bench/console.py), not here: it costs
+ * no image a byte, and a suite pays for the line only in the letters that
+ * print it. `brio check` refuses the line's form in a string of any source
+ * but this header, as it refuses the banner's.
+ *
  * A suite prints its own measurements between verdicts with plain
  * print(): the bench is about the scaffolding, not about what a test has
- * to say.
+ * to say. Its lines are text to the judge, whatever they look like - a
+ * benchmark's own "-- 100 kHz" heading among them: only the bracketed key
+ * after "-- " opens a letter, a form no suite prints of its own (`brio
+ * check` refuses the two characters "-- [" in a string of any source but
+ * this header), and only a tally line closes one.
+ *
+ * Typed verdicts. A verdict that judges a number against a bound says
+ * the number and the bound on its own line, on PASS and on FAIL alike,
+ * so that a red run says what it measured and a green one by how much:
+ *
+ *       PASS  <name> = <value> <unit>, bound [<lo>, <hi>]     within()
+ *       FAIL  <name> = <value> <unit>, bound >= <lo>          at_least()
+ *       PASS  <name> = <value> <unit>, bound <= <hi>          at_most()
+ *       PASS  <name> = <value> <unit>, bound == <expected>    equals()
+ *
+ * The value and each bound print in decimal as given, each in its own
+ * type, a minus sign where that type is signed and the number negative,
+ * and the comparison is exact across widths and signedness (C++20's
+ * std::cmp_less and kin): an 8-bit value against a bound of 256, an
+ * unsigned value against a negative bound, a signed value against an
+ * unsigned one - each judged as the two integers compare, never after a
+ * conversion of one to the other's type. The unit is a short word with
+ * no comma ("us", "cycles", "ppm", "bytes"), and an empty unit leaves the
+ * value alone before the comma. The judge reads the line from its end -
+ * the bound, then the value after the name's last " = " - so a name may
+ * hold any text but a line break. The typed verbs take integers only: a
+ * float would pull the soft-float formatter into the images of the
+ * 8-bit cores and of the cores without an FPU, so a quantity with a
+ * fraction is judged in a smaller unit (ppm, not per cent; ns, not us),
+ * and a float, a bool or a character argument is refused at compile
+ * time. The bool verdict() stays for what is truly boolean: a flag, a
+ * refusal, a sequence that happened or did not.
+ *
+ * What a letter owes. A letter may declare, with owes(n), how many
+ * verdicts it gives from that point on when it runs whole. When the
+ * letter ends with fewer - an early return, a forgotten branch - the
+ * shortfall counts as that many failures, on one line in the typed
+ * grammar:
+ *
+ *       FAIL  verdicts the letter gave = 3, bound >= 5
+ *
+ * A skip() stands for the one verdict it did not run, and nothing more.
+ * A letter that cannot run the rest of its checks says so with
+ * skip_rest(reason), which counts every verdict still owed as skipped,
+ * on its SKIP line:
+ *
+ *       SKIP  no peer wired (3 verdicts)
+ *
+ * so a skip excuses exactly the verdicts it names, and a later shortfall
+ * still fails. The one rule: what a letter gave is counted from its owes()
+ * on, in a sixteen-bit count of its own - every verdict and every verdict
+ * a skip names - which nothing but the letter's end and a later owes()
+ * touches: reset_tally() clears the tally and not this count,
+ * resume_letter() restores the tally and not this count (so a resumed
+ * half that declares, before or after the resume, is compared with what
+ * it alone gave), and the tally's own skip figure saturating at 255 never
+ * shortens it. A letter that declares nothing is not checked.
+ *
+ * The breadcrumb. While a letter runs, its key and the count of verdicts
+ * it has given so far sit in a four-byte record a reset keeps
+ * (`letter_crumb`, placed in the NOLOAD .noinit as each platform's panic
+ * record is, so the startup code neither loads nor zeroes it); the
+ * letter's end clears it. A board that hung inside a letter, faulted or
+ * panicked keeps the record, and after the reset that brings it back - a
+ * debugger's, a watchdog's, a reflash of the same image through a
+ * programmer that keeps the target's RAM (docs/probes/README.md says
+ * which do) - the first letter run prints, before its own title,
+ *
+ *     !! HUNG  letter <key> after <N> verdicts
+ *
+ * - the record of the boot before this one, naming the letter and how
+ * far it got (the verdict lines already on the wire said how far, but
+ * not that nothing followed); N saturates at 255. A record whose magic
+ * half does not check (a cold power-on, RAM a programmer overwrote) is
+ * no record; such RAM matches one of the two sixteen-bit magics once in
+ * 32768 boots.
+ *
+ * A letter that ends the boot on purpose says so first, in one of two
+ * words. One whose end is final - a stop the desk resets, a halt for a
+ * probe, a reset after which the desk sends the next letter - calls
+ * deliberate_end(how), which prints
+ *
+ *     !! DELIBERATE  letter <key>: <how>
+ *
+ * One whose next boot resumes it - a leg: a software reset, a watchdog's,
+ * a power-down whose wake is a boot - calls deliberate_leg(how), which
+ * prints
+ *
+ *     !! DELIBERATE  letter <key>, resumed at the next boot: <how>
+ *
+ * Both mark the record deliberate: the next boot reports nothing, and
+ * the judge knows the missing tally was meant - for good after an end,
+ * and after a leg until the boot that follows, whose resumed half must
+ * close the letter: a leg the next boot did not resume fails the run
+ * (cli/bench/console.py). A letter that goes on after the boot calls
+ * resume_letter(key, pass, fail, skipped) before its resumed half, which
+ * re-arms the record for that letter with the restored count whatever
+ * the reset left of the RAM - so a resumed half that hangs is reported
+ * too. end_letter() closes the letter as handle() does.
+ *
+ * A leg resumes only after the reset it asked for. A suite's own banked
+ * leg survives what the letter record survives - a reset that keeps the
+ * RAM, and a reflash through a programmer that keeps it - so a token
+ * alone would let a reflashed image resume a leg by itself. Each leg
+ * therefore declares its reset with deliberate_leg() as the last act
+ * before triggering it, and a flash ends every declared leg: each
+ * OpenOCD session that programs an image and the gdb session of a Black
+ * Magic Probe clear a deliberate record after programming and before
+ * the reset that starts the image, and keep a running one
+ * (cmake/end_legs.tcl). A leg whose reset keeps the RAM then resumes
+ * when resumes(key) says the last boot ended with that letter's
+ * declaration, and its resumed half's verdicts on the reset cause can
+ * fail. A leg whose reset loses the RAM (a Standby, a power-down) banks
+ * in storage that reset keeps and resumes on that token and on the wake
+ * its part's manual documents, cited at the gate; a verdict the gate
+ * makes unable to fail is not given, and the judge's rule on a leg no
+ * boot resumed - the run fails - is that check. A token neither admits
+ * is dropped: after a hang the record was left running, and the first
+ * letter run reports it; after a reset that came by another way the
+ * letter never gets its resumed half, and the judge fails the run on
+ * the leg's declaration. Two flash paths cannot end a leg - avrdude,
+ * which reads nothing before the reset that closes its session, and the
+ * ST-LINK's drive, which reads nothing at all (docs/probes/README.md):
+ * on the AVR a leg resumes only on the reset cause it asked for, which
+ * the UPDI reset never raises, and a leg of a board flashed through the
+ * drive survives that flash, a declared gap.
+ *
+ * The record costs a saturating increment per verdict, three stores when
+ * a letter starts and one when it ends. The bench offers no watchdog
+ * per letter: no util/ verb starts and kicks a watchdog on every family
+ * yet (the watchdogs are each target's own, under different contracts),
+ * so a hang that nothing resets is reported only when something does.
+ *
+ * Seven suites of the AVR stratum print their letters in a grammar of
+ * their own and keep no TestBench (test_avr_platform, test_avr_nvm,
+ * test_avr_nvheap, test_avr_tcd, test_avr_rtc, test_avr_clock,
+ * test_avr_pin): their letters open with no bracketed key, so the judge
+ * sees no letter boundary in them - a letter that resets, stops or hangs
+ * there is judged by the tallies alone, never as an open letter - and they
+ * leave no letter record. A declared gap: moving them onto TestBench
+ * rewrites their letters and the reset legs of three of them (platform,
+ * nvm and nvheap carry a tally across their resets in a token of their
+ * own), a lineage of its own rather than a change to this header; those
+ * three resume a leg only on the reset cause it asked for, which the
+ * programmer's UPDI reset never is.
  *
  * Counters. The pass, fail and skip counts are reset at the start of
  * each letter, so a test never inherits the previous one's tally; the
  * all-key accumulates the letters' totals separately. A test that spans
- * a reset (the reset suites bank their tally in .noinit and resume)
- * drives end_letter() by hand - which is why it is public.
+ * a reset (the reset suites bank their tally in storage the reset keeps
+ * and resume) hands it back with resume_letter() and drives end_letter()
+ * by hand - which is why both are public.
  *
  * A second set. A suite whose letters fall into two classes that must
  * never run under one key - the single-board letters, runnable with the
@@ -117,6 +276,7 @@
 #include <concepts>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 #include "util/print.hpp"
 #include "util/stream.hpp"
@@ -268,9 +428,59 @@ concept LosesLines = requires {
     { S::lost() } -> std::same_as<uint16_t>;
 };
 
+/// The running letter's record, kept across a reset (the file header,
+/// "The breadcrumb"): four bytes, so that a 2 KB part pays four. `magic`
+/// says what the record is - letter_crumb_running, letter_crumb_deliberate
+/// or anything else for no record (zero after a letter ends); `key` names
+/// the letter; `verdicts` counts its passes and fails, saturating at 255.
+struct LetterCrumb {
+    uint16_t magic;
+    char key;
+    uint8_t verdicts;
+};
+
+/// The magic of a record whose letter is running: a hang if the next boot
+/// finds it.
+inline constexpr uint16_t letter_crumb_running = 0xB7C1;
+/// The magic of a record whose letter ended the boot on purpose
+/// (deliberate_end(), deliberate_leg()): the next boot reports nothing.
+inline constexpr uint16_t letter_crumb_deliberate = 0xB7DE;
+
+/// The one record of an image, in a subsection of .noinit that every
+/// linker script brio builds with places in its NOLOAD .noinit: neither
+/// loaded nor zeroed by the startup code, so it holds what the last boot
+/// left. A subsection of its own, because a suite's own .noinit word is
+/// sometimes an inline variable and sometimes not, and WCH's gcc refuses
+/// the two kinds in one section of one image ("section type conflict");
+/// the assembler notes the name's type ("setting incorrect section type")
+/// as it notes the panic record's group (kernel/panic.hpp), and the
+/// record is placed right. Main context, written by the bench alone.
+[[gnu::section(".noinit.brio_crumb")]] inline volatile LetterCrumb letter_crumb;
+
+/// What a typed verdict accepts, as a value or as a bound: an integer
+/// that prints as a number and that std::cmp_less compares exactly. A
+/// bool is a verdict(), and the character types print as characters.
+template <typename V>
+concept BoundValue =
+    std::integral<V> && !std::same_as<std::remove_cv_t<V>, bool> &&
+    !std::same_as<std::remove_cv_t<V>, char> && !std::same_as<std::remove_cv_t<V>, wchar_t> &&
+    !std::same_as<std::remove_cv_t<V>, char8_t> && !std::same_as<std::remove_cv_t<V>, char16_t> &&
+    !std::same_as<std::remove_cv_t<V>, char32_t>;
+
 namespace detail {
 /// The second set's mask in a bench that has no second set.
 struct NoSecondSet {};
+
+/// The width a typed verdict prints in: 32 bits, or 64 for a 64-bit
+/// value, with the value's signedness - so that a suite pays for one
+/// line printer per width it uses, not one per integer type.
+template <typename V>
+using BoundWord = std::conditional_t<
+    (sizeof(V) > 4u), std::conditional_t<std::is_signed_v<V>, int64_t, uint64_t>,
+    std::conditional_t<std::is_signed_v<V>, int32_t, uint32_t>>;
+
+/// The shape of a typed verdict's bound.
+enum class BoundShape : uint8_t { within, at_least, at_most, equals };
 
 /// The writer's count of refused lines as a letter and a run started, in
 /// a bench that prints through a LineWriter (the header's "Through a
@@ -365,7 +575,10 @@ public:
     }
 
     /// The letter list, one per line, with the all-key last. A suite
-    /// prints its own headline before calling this.
+    /// prints its own headline before calling this. Every suite answers
+    /// '?' with it: bin/brio's judge takes the all-key line as that
+    /// answer, and `brio check` refuses a suite that holds a TestBench
+    /// and never calls menu().
     void menu() const {
         for (uint8_t i = 0; i < count_; ++i) {
             if (letters_[i].in_all) {
@@ -402,6 +615,74 @@ public:
         print(Sink{}, "  ", ok ? "PASS" : "FAIL", "  ", name, suffix, crlf);
     }
 
+    /**
+     * A typed verdict (the file header, "Typed verdicts"): PASS when `lo`
+     * <= `value` <= `hi`, the line carrying the value, the unit and the
+     * bound either way. Each bound keeps its own type: the comparison is
+     * exact whatever the widths and the signedness of the three, and each
+     * prints as given. Integers only: a float, a bool or a character is
+     * refused at compile time. Returns whether it passed, for a letter
+     * that stops on a failure. From the running test, in main context.
+     */
+    template <typename V, typename L, typename H>
+    bool within(const char* name, V value, L lo, H hi, const char* unit = "") {
+        static_assert(BoundValue<V> && BoundValue<L> && BoundValue<H>,
+                      "brio TestBench: a typed verdict takes an integer value and integer bounds "
+                      "(no float, bool or character): judge a fraction in a smaller unit");
+        const bool ok = !std::cmp_less(value, lo) && !std::cmp_greater(value, hi);
+        bound_line(name, ok, word(value), unit, detail::BoundShape::within, word(lo), word(hi));
+        return ok;
+    }
+
+    /// PASS when `value` >= `lo`; the same line and the same rules as
+    /// within().
+    template <typename V, typename L>
+    bool at_least(const char* name, V value, L lo, const char* unit = "") {
+        static_assert(BoundValue<V> && BoundValue<L>,
+                      "brio TestBench: a typed verdict takes an integer value and integer bounds "
+                      "(no float, bool or character): judge a fraction in a smaller unit");
+        const bool ok = std::cmp_greater_equal(value, lo);
+        bound_line(name, ok, word(value), unit, detail::BoundShape::at_least, word(lo), word(lo));
+        return ok;
+    }
+
+    /// PASS when `value` <= `hi`; the same line and the same rules as
+    /// within().
+    template <typename V, typename H>
+    bool at_most(const char* name, V value, H hi, const char* unit = "") {
+        static_assert(BoundValue<V> && BoundValue<H>,
+                      "brio TestBench: a typed verdict takes an integer value and integer bounds "
+                      "(no float, bool or character): judge a fraction in a smaller unit");
+        const bool ok = std::cmp_less_equal(value, hi);
+        bound_line(name, ok, word(value), unit, detail::BoundShape::at_most, word(hi), word(hi));
+        return ok;
+    }
+
+    /// PASS when `value` == `expected`; the same line and the same rules
+    /// as within().
+    template <typename V, typename E>
+    bool equals(const char* name, V value, E expected, const char* unit = "") {
+        static_assert(BoundValue<V> && BoundValue<E>,
+                      "brio TestBench: a typed verdict takes an integer value and integer bounds "
+                      "(no float, bool or character): judge a fraction in a smaller unit");
+        const bool ok = std::cmp_equal(value, expected);
+        bound_line(name, ok, word(value), unit, detail::BoundShape::equals, word(expected),
+                   word(expected));
+        return ok;
+    }
+
+    /// The verdicts the running letter gives from here on when it runs
+    /// whole (the file header, "What a letter owes"): settled when the
+    /// letter ends, a shortfall counted as failures. What the letter gave
+    /// is counted from this call, apart from the tally. Called once, early
+    /// in the letter or in its resumed half; a later call starts the count
+    /// again. From the running test, in main context.
+    void owes(uint16_t verdicts) {
+        owed_ = verdicts;
+        counted_ = 0;
+        settle_ = &settle_owed;
+    }
+
     /// A check that did not run, and why: one SKIP line, and one tick on
     /// the letter's skip count (saturating at 255), apart from passes
     /// and fails (the file header's grammar). For a check whose premise
@@ -419,11 +700,75 @@ public:
         print(Sink{}, "  SKIP  ", reason, suffix, crlf);
     }
 
-    /// Close a letter: its tally and a blank line. handle() calls this;
-    /// a test that spans a reset calls it itself when it resumes. The
-    /// tally carries the letter's skips when there were any and, through
-    /// a writer, the lines the writer lost during the letter.
+    /// The rest of the letter's checks cannot run: one SKIP line, which
+    /// counts every verdict the letter still owes (owes()) as skipped - one
+    /// when it declared none or has given them all. For a letter that
+    /// returns early because its premise is missing; a skip() excuses its
+    /// one verdict alone (the file header, "What a letter owes"). From the
+    /// running test, in main context.
+    void skip_rest(const char* reason) {
+        const uint16_t rest =
+            owed_ > counted_ ? static_cast<uint16_t>(owed_ - counted_) : uint16_t{1};
+        counted_ = saturating_sum(counted_, rest);
+        const uint16_t skips = saturating_sum(skipped_, rest);
+        skipped_ = skips > UINT8_MAX ? uint8_t{UINT8_MAX} : static_cast<uint8_t>(skips);
+        print(Sink{}, "  SKIP  ", reason, " (", rest, " verdicts)", crlf);
+    }
+
+    /// The running letter prints figures and judges nothing, and says so
+    /// (the file header, "A letter that judges nothing"): one line,
+    ///
+    ///       FIGURES  <what>
+    ///
+    /// which counts nothing and excuses the empty tally the judge would
+    /// otherwise fail. For a letter that has no verdict to give by design,
+    /// never for one whose checks did not run (that is skip_rest()). From
+    /// the running test, in main context.
+    void figures_only(const char* what) { print(Sink{}, "  FIGURES  ", what, crlf); }
+
+    /// The running letter ends this boot on purpose, for good - a stop the
+    /// desk resets, a halt for a probe, a reset after which the desk sends
+    /// the next letter - and says so first (the file header, "The
+    /// breadcrumb"): one line,
+    ///
+    ///     !! DELIBERATE  letter <key>: <how>
+    ///
+    /// and the record marked deliberate, so that the next boot reports no
+    /// hang and the judge knows the missing tally was meant. A letter whose
+    /// next boot resumes it declares with deliberate_leg() instead. Call it
+    /// as close before the reset or the stop as the letter allows: what
+    /// runs between the two is not covered by a hang report. A letter that
+    /// comes back without the reset (the reset never came) carries on and
+    /// ends as any other. From the running test, in main context, or from
+    /// a helper it calls.
+    void deliberate_end(const char* how) { declare(": ", how); }
+
+    /// A leg of the running letter ends this boot on purpose and the next
+    /// boot resumes the letter (resume_letter(), where resumes() or the
+    /// reset cause the leg asked for allows it): one line,
+    ///
+    ///     !! DELIBERATE  letter <key>, resumed at the next boot: <how>
+    ///
+    /// and the record marked deliberate, as deliberate_end() marks it. The
+    /// judge accepts the missing tally only until the boot after: a letter
+    /// whose leg the next boot did not resume fails the run. Call it as
+    /// the last act before the leg's reset is triggered, and drain the
+    /// console after it so the line leaves: what runs between the two is
+    /// not covered by a hang report. From the running test, in main
+    /// context, or from a helper it calls.
+    void deliberate_leg(const char* how) { declare(", resumed at the next boot: ", how); }
+
+    /// Close a letter: what it owed settled, its tally and a blank line.
+    /// handle() calls this; a test that spans a reset calls it itself when
+    /// it resumes. The tally carries the letter's skips when there were
+    /// any and, through a writer, the lines the writer lost during the
+    /// letter. The breadcrumb is cleared: the letter ended.
     void end_letter() {
+        booted_ = true;
+        if (settle_ != nullptr) {
+            settle_(*this);
+        }
+        letter_crumb.magic = 0;
         tally("  -> ", passed_, failed_, skipped_, letter_lost());
         print(Sink{}, crlf, crlf);
     }
@@ -442,7 +787,9 @@ public:
      * the second set the same way and closes with its own ALL: line.
      *
      * Nothing at all is printed for an unregistered key: what to say
-     * about it is the app's business.
+     * about it is the app's business. The first letter a boot runs is
+     * preceded by the "!! HUNG" line when the last boot left a letter
+     * that never ended (the file header, "The breadcrumb").
      */
     std::optional<Totals> handle(char c) {
         if (is_all_key(c)) {
@@ -501,22 +848,48 @@ public:
     uint16_t failed() const { return failed_; }
     uint8_t skipped() const { return skipped_; }
 
-    /// Clear the tally by hand - the counters a resuming test resets
-    /// before it prints its half of the verdicts.
+    /// Clear the tally by hand, the letter going on: its counters back to
+    /// zero, nothing else touched (the breadcrumb, what the letter owes and
+    /// what it has given toward that stay as they are).
     void reset_tally() {
         passed_ = failed_ = 0;
         skipped_ = 0;
     }
 
-    /// Restore a tally banked before a reset. The other half of
-    /// end_letter()'s reason to be public: a test that reboots the board
-    /// keeps its counts in reset-surviving storage and hands them back
-    /// here when it resumes, so the letter's closing line counts the
-    /// verdicts from before the reset as well as after.
-    void resume_tally(uint16_t pass, uint16_t fail, uint8_t skipped = 0) {
+    /**
+     * Letter `key` goes on after a reset it caused on purpose (the file
+     * header, "The breadcrumb"): restore the tally it banked before the
+     * reset in storage the reset keeps, so that its closing line counts
+     * the verdicts from before the reset as well as after, and re-arm the
+     * breadcrumb for it with the restored count - whether or not the RAM
+     * kept the record, so a resumed half that hangs is reported at the
+     * boot after. The other half of end_letter()'s reason to be public.
+     * Called once per boot, before the resumed half's first verdict and
+     * before any letter runs, and only when resumes(key) or the reset
+     * cause the leg asked for allowed it (the file header, "A leg resumes
+     * only after the reset it asked for"). What the letter owes() is counted apart
+     * from the tally, so the restore never counts toward it. From main
+     * context.
+     */
+    void resume_letter(char key, uint16_t pass, uint16_t fail, uint8_t skipped = 0) {
         passed_ = pass;
         failed_ = fail;
         skipped_ = skipped;
+        booted_ = true;
+        arm(key, saturating_sum(pass, fail));
+    }
+
+    /**
+     * Whether the last boot ended with letter `key`'s deliberate leg or
+     * end - the one boot in which a leg of that letter may resume (the
+     * file header, "A leg resumes only after the reset it asked for").
+     * False after a hang (the record was left running), after a cold
+     * power-on and after a reset that lost the RAM (no record), and for
+     * another letter's end. Reads the record and changes nothing: call it
+     * at boot, before any letter runs or resumes. From main context.
+     */
+    static bool resumes(char key) {
+        return letter_crumb.magic == letter_crumb_deliberate && letter_crumb.key == key;
     }
 
     /// How many letters are registered, and whether one is.
@@ -595,11 +968,122 @@ private:
         if (n != UINT16_MAX) {
             ++n;
         }
+        if (counted_ != UINT16_MAX) {
+            ++counted_;
+        }
+        const uint8_t v = letter_crumb.verdicts;
+        if (v != UINT8_MAX) {
+            letter_crumb.verdicts = static_cast<uint8_t>(v + 1u);
+        }
+    }
+
+    /// A value or a bound in the width it prints in: 32 bits, or 64 for a
+    /// 64-bit type, with the type's signedness - so that a suite pays for
+    /// one number printer per width it uses, not one per integer type. The
+    /// conversion widens and never changes the number.
+    template <typename V>
+    static constexpr detail::BoundWord<V> word(V v) {
+        return static_cast<detail::BoundWord<V>>(v);
+    }
+
+    static constexpr uint16_t saturating_sum(uint16_t a, uint16_t b) {
+        const uint32_t sum = uint32_t{a} + b;
+        return sum > UINT16_MAX ? uint16_t{UINT16_MAX} : static_cast<uint16_t>(sum);
+    }
+
+    /// One typed verdict's line (the file header's grammar), counted.
+    template <typename W, typename B, typename C>
+    void bound_line(const char* name, bool ok, W value, const char* unit, detail::BoundShape shape,
+                    B first, C second) {
+        count_verdict(ok);
+        print(Sink{}, "  ", ok ? "PASS" : "FAIL", "  ", name);
+        value_and_bound(value, unit, shape, first, second);
+        print(Sink{}, crlf);
+    }
+
+    /// " = <value> <unit>, bound <bound>": the tail every typed line ends
+    /// with, the owed-verdicts line's too.
+    template <typename W, typename B, typename C>
+    static void value_and_bound(W value, const char* unit, detail::BoundShape shape, B first,
+                                C second) {
+        print(Sink{}, " = ", value);
+        if (*unit != '\0') {
+            print(Sink{}, ' ', unit);
+        }
+        switch (shape) {
+        case detail::BoundShape::within:
+            print(Sink{}, ", bound [", first, ", ", second, "]");
+            break;
+        case detail::BoundShape::at_least:
+            print(Sink{}, ", bound >= ", first);
+            break;
+        case detail::BoundShape::at_most:
+            print(Sink{}, ", bound <= ", first);
+            break;
+        case detail::BoundShape::equals:
+            print(Sink{}, ", bound == ", first);
+            break;
+        }
+    }
+
+    /// The letter's owed verdicts against those it gave (the file header,
+    /// "What a letter owes"): a shortfall added to the fails, whatever
+    /// the letter skipped - a skip counts as the verdicts it names, and
+    /// no more. Reached through settle_, which owes() sets: an image whose
+    /// letters owe nothing never takes its address, and the linker drops
+    /// it.
+    static void settle_owed(TestBench& b) { b.settle(); }
+    void settle() {
+        const uint16_t owed = owed_;
+        owed_ = 0;
+        const uint16_t done = counted_;
+        if (done >= owed) {
+            return;
+        }
+        print(Sink{}, "  FAIL  verdicts the letter gave");
+        value_and_bound(done, "", detail::BoundShape::at_least, owed, owed);
+        print(Sink{}, crlf);
+        failed_ = saturating_sum(failed_, static_cast<uint16_t>(owed - done));
+    }
+
+    /// The deliberate line - "!! DELIBERATE  letter <key><joint><how>" -
+    /// and the record marked deliberate (deliberate_end(), deliberate_leg()).
+    static void declare(const char* joint, const char* how) {
+        print(Sink{}, "!! DELIBERATE  letter ", static_cast<char>(letter_crumb.key), joint, how,
+              crlf);
+        letter_crumb.magic = letter_crumb_deliberate;
+    }
+
+    /// Arm the record for letter `key`, its count at `verdicts`.
+    static void arm(char key, uint16_t verdicts) {
+        letter_crumb.key = key;
+        letter_crumb.verdicts =
+            verdicts > UINT8_MAX ? uint8_t{UINT8_MAX} : static_cast<uint8_t>(verdicts);
+        letter_crumb.magic = letter_crumb_running;
+    }
+
+    /// The first letter this boot runs: the last boot's record reported
+    /// when it names a letter that was running - not one that ended the
+    /// boot on purpose - then the record armed for the letter about to
+    /// run.
+    void arm_crumb(char key) {
+        if (!booted_) {
+            booted_ = true;
+            if (letter_crumb.magic == letter_crumb_running) {
+                // The count printed through the tally's own 16-bit printer.
+                print(Sink{}, "!! HUNG  letter ", static_cast<char>(letter_crumb.key), " after ",
+                      static_cast<uint16_t>(letter_crumb.verdicts), " verdicts", crlf);
+            }
+        }
+        arm(key, 0);
     }
 
     void count_skip() {
         if (skipped_ != UINT8_MAX) {
             ++skipped_;
+        }
+        if (counted_ != UINT16_MAX) {
+            ++counted_;
         }
     }
 
@@ -613,10 +1097,11 @@ private:
     void run(const Entry& e) {
         passed_ = failed_ = 0;
         skipped_ = 0;
+        arm_crumb(e.key);
         if constexpr (through_writer) {
             marks_.letter_lost = Sink::lost();
         }
-        print(Sink{}, "-- ", e.title, crlf);
+        print(Sink{}, "-- [", e.key, "] ", e.title, crlf);
         e.fn();
         end_letter();
     }
@@ -678,6 +1163,17 @@ private:
     uint16_t failed_ = 0;
     char all_key_ = 'z';
     uint8_t skipped_ = 0;
+    /// Whether this boot has run, resumed or ended a letter: the last
+    /// boot's breadcrumb is read once, at the first.
+    bool booted_ = false;
+    /// The verdicts the running letter declared it owes (owes()), and the
+    /// settlement end_letter() runs once a letter has declared any.
+    uint16_t owed_ = 0;
+    /// What the running letter has given since its owes(): each verdict
+    /// and each verdict a skip names, saturating at UINT16_MAX; read only
+    /// by the settlement.
+    uint16_t counted_ = 0;
+    void (*settle_)(TestBench&) = nullptr;
     /// The second set as one bit per registered letter.
     [[no_unique_address]] std::conditional_t<has_second_set, SecondMask, detail::NoSecondSet> second_{};
     /// The writer's count of refused lines at the letter's and the run's

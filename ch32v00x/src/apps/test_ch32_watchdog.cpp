@@ -354,8 +354,12 @@ void tj_iwdg_alive() {
 // ===========================================================================
 
 /// The console drained FIRST, so the stopwatch starts at the return and
-/// not under a line still leaving the ring.
+/// not under a line still leaving the ring - after the reset is declared
+/// (TestBench::deliberate_leg()): the next boot resumes the leg only after
+/// this declaration (TestBench::resumes()), never after a hang and a
+/// reflash.
 void arm_token(uint8_t letter, uint8_t leg, uint32_t expected_ms) {
+    bench.deliberate_leg("the leg's reset");
     console_drain();
     token.magic = token_magic;
     token.letter = letter;
@@ -367,13 +371,16 @@ void arm_token(uint8_t letter, uint8_t leg, uint32_t expected_ms) {
 
 /// Spin, writing the millisecond into the token, until the reset takes
 /// the board. Bounded by a generous limit so a dog that never bites
-/// is reported rather than hung on.
+/// fails the letter rather than hanging it: reached only when the reset
+/// never came, the leg's one claim, so it is a verdict that fails, and
+/// the token is dropped so that no later boot resumes the leg.
 void wait_for_the_bite(uint32_t limit_ms) {
     for (;;) {
         token.last_seen = Ticker::millis();
         if (token.last_seen - token.armed_at > limit_ms) {
-            print(serial, "  NO RESET after ", limit_ms, " ms - the dog did not bite", crlf);
             token.leg = 0;
+            token.magic = 0;
+            bench.verdict("the dog bit before the generous limit", false);
             return;
         }
     }
@@ -426,8 +433,7 @@ void resume_after_reset() {
     const uint8_t letter = token.letter;
     const uint8_t leg = token.leg;
     token.leg = 0;
-    bench.reset_tally();
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter(static_cast<char>(letter), token.pass, token.fail);
     const uint32_t elapsed = token.last_seen - token.armed_at;
     print(serial, crlf, "-> back from letter ", static_cast<char>(letter), " leg ", leg, ": flags=",
           hex(boot_flags), " elapsed ", elapsed, " ms (expected ", token.expected_ms, ")", crlf);
@@ -469,6 +475,7 @@ void resume_after_reset() {
         Wwdg::start(0x7F);
         Wwdg::refresh(0x7F);   // above 0x50: the second reset condition
         wait_for_the_bite(500);
+        bench.end_letter();    // reached only when leg 2's reset never came
         return;
     }
     if (letter == 'w' && leg == 2) {
@@ -515,6 +522,12 @@ int main() {
     bench.letter('i', "THE IWDG RESET (reboots the board)", ti_iwdg_reset, false);
     bench.letter('w', "THE WWDG RESET, two legs (reboots the board twice)", tw_wwdg_reset, false);
 
+    // A leg resumes only after the reset it declared: a token found after
+    // a hang and a reflash that kept the RAM is dropped, and the first
+    // letter run reports the hang.
+    if (token.magic == token_magic && !bench.resumes(static_cast<char>(token.letter))) {
+        token.magic = 0;
+    }
     if (serial_ok && token.magic == token_magic && token.leg != 0) {
         resume_after_reset();
         bench.prompt();

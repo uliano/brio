@@ -722,10 +722,16 @@ void tg_rate() {
 // ---------------------------------------------------------------------------
 // i - three real resets
 // ---------------------------------------------------------------------------
+/// Bank a leg and declare its reset (TestBench::deliberate_leg()), the
+/// console drained so that the line leaves first: called right before
+/// the trigger, the declaration its last act. The next boot resumes the
+/// leg only after this declaration (TestBench::resumes()); a flash ends
+/// it (cmake/end_legs.tcl).
 void ti_leg_start(uint8_t leg) {
     token.magic = token_magic;
     token.leg = leg;
     token.vector = 0;
+    bench.deliberate_leg("the leg's reset");
     console_drain();
 }
 
@@ -746,8 +752,7 @@ void ti_judge(const char* what, bool ok) {
 void ti_resume() {
     const uint8_t leg = token.leg;
     token.leg = 0;
-    bench.reset_tally();
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('i', token.pass, token.fail);
     print(serial, crlf, "-> back from leg ", leg, ": flags=", hex(boot_flags), crlf);
     print_flags(boot_flags);
 
@@ -1118,6 +1123,8 @@ void tk_fpu_storm() {
         bench.verdict("every one of the twenty accumulators is exact after the loop",
                       rotted == 0u);
         bench.verdict("and every handler computed its own sum exactly", storm.bad == 0u);
+    } else {
+        bench.skip_rest("the storm's timer, TIM6, is not on this part");
     }
 }
 
@@ -2018,6 +2025,12 @@ int main() {
     bench.letter('i', "THREE REAL RESETS (reboots the board)", ti_resets, false);
     bench.letter('t', "the runtime's seven functions at every alignment (rt/rt.cpp)", tt_runtime);
 
+    // A leg resumes only after the reset it declared: a token found after
+    // a hang and a reflash that kept the RAM is dropped, and the first
+    // letter run reports the hang.
+    if (token.magic == token_magic && !bench.resumes('i')) {
+        token.magic = 0;
+    }
     if (serial_ok && token.magic == token_magic && token.leg != 0) {
         ti_resume();
         bench.prompt();

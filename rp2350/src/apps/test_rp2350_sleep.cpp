@@ -1323,6 +1323,9 @@ void token_clear() {
     const bool clear = clear_debug_block();
     print(serial, "  the debug port ", clear ? "is out of the way" : "STILL BLOCKS THIS",
           crlf);
+    // The declaration (TestBench::deliberate_leg()) the last act before
+    // the power-down, the console drained after it so the line leaves.
+    bench.deliberate_leg("a power-down whose wake is a boot");
     drain_before_power_down();
 
     AonTimer::interrupt(false);
@@ -1377,17 +1380,16 @@ void tq_resume() {
     const uint8_t leg = boot_powman_alive ? powman_leg()
                                           : (boot_noinit_alive ? noinit_leg() : watchdog_leg());
     const uint32_t tally = boot_powman_alive ? Powman::scratch(1) : noinit_token.tally;
-    bench.resume_tally(static_cast<uint16_t>(tally >> 16), static_cast<uint16_t>(tally & 0xFFFFu));
+    bench.resume_letter(leg == 2u ? 'r' : 'q', static_cast<uint16_t>(tally >> 16), static_cast<uint16_t>(tally & 0xFFFFu));
     print(serial, crlf, leg == 2u ? "r" : "q", " (continued after the power-down into P1.",
           leg == 2u ? 7 : 0, ")", crlf);
     report_boot();
 
-    bench.verdict("THE ALWAYS-ON BLOCK'S SCRATCH WORDS CROSSED A POWER-DOWN OF THE "
-                  "SWITCHED CORE - which is what they are for, and the only state of this "
-                  "program that did",
-                  boot_powman_alive);
-    bench.verdict("AND THE WATCHDOG'S DID NOT: those four registers live in the switched "
-                  "core, which had no supply at all",
+    // The always-on block's scratch words crossed the power-down and the
+    // chip names it (HAD_SWCORE_PD): the gate in main() resumed on both,
+    // so neither is a verdict here (main() says why).
+    bench.verdict("THE WATCHDOG'S SCRATCH WORDS DID NOT cross it: those four registers "
+                  "live in the switched core, which had no supply at all",
                   !boot_scratch_alive);
     if (leg == 2u) {
         bench.verdict("AND NEITHER DID THE SRAM: P1.7 leaves both memory domains unpowered, "
@@ -1402,9 +1404,6 @@ void tq_resume() {
     }
     bench.verdict("the power manager names the alarm as what powered the core back up",
                   boot_last_pwrup == pwrup_bit(PowerUpSource::alarm));
-    bench.verdict("and the chip-level record names the power-down as the reset's source, "
-                  "which is 7.3's own HAD_SWCORE_PD",
-                  (boot_causes & ResetCause::swcore_powerdown) != 0u);
     bench.verdict("the power state is P0.0 again: the sequencer powered every memory domain "
                   "back up on the way, SEQ_CFG saying so",
                   Powman::current_state() == PowerState::p0_0);
@@ -1443,6 +1442,7 @@ void tv_rescue_power_down() {
     token_set(9);
     const bool clear = clear_debug_block();
     print(serial, "  the debug port ", clear ? "is out of the way" : "STILL BLOCKS THIS", crlf);
+    bench.deliberate_leg("a power-down whose wake is a boot");
     drain_before_power_down();
     AonTimer::interrupt(false);
     Irq::disable(AonTimer::irq());
@@ -1455,15 +1455,25 @@ void tv_rescue_power_down() {
     await_wake("(the sequencer did not take the core down)");
 }
 
-/// The rescue net's own resume: leg 9 is not one of q's, and it says
-/// only what it set out to say.
+/// The rescue net's own resume: leg 9 is not one of q's, and it judges
+/// only what it set out to: the chip came back by one of the net's two
+/// ways - the sixty-second alarm, or the debug port (its power-up request
+/// or a rescue) - which a boot by any other way fails.
+bool rescue_net_way() {
+    return boot_last_pwrup == pwrup_bit(PowerUpSource::alarm) ||
+           boot_last_pwrup == pwrup_bit(PowerUpSource::coresight) ||
+           (boot_causes & ResetCause::rescue) != 0u;
+}
+
 void tv_resume() {
+    bench.resume_letter('v', 0, 0);
     print(serial, crlf, "v (continued: the chip came back from P1.0)", crlf);
     report_boot();
-    print(serial, "  THE RESCUE NET HELD: the board is answering again, whether the rescue "
-          "was run against it or the sixty-second alarm was what booted it - the power "
-          "manager's own LAST_SWCORE_PWRUP above says which", crlf);
+    bench.verdict("THE RESCUE NET HELD: the chip came back from P1.0 by the alarm or by "
+                  "the debug port (LAST_SWCORE_PWRUP, or CHIP_RESET's HAD_RESCUE)",
+                  rescue_net_way());
     token_clear();
+    bench.end_letter();
 }
 
 void banner() {
@@ -1536,6 +1546,30 @@ int main() {
     bench.letter('x', "dormant until the partner's wave: four events, the ring, pad and alarm",
                  tx_dormant_partner, false);
 
+    // Letters q and r bank their leg in POWMAN's scratch words, which a
+    // power-down of the switched core keeps (datasheet 7.3.1, table 560's
+    // "AON Scratch" column), and resume on that token and on the reset the
+    // leg asked for: a power-down of the switched core, which CHIP_RESET
+    // names (HAD_SWCORE_PD, 6.4), the register holding the source of the
+    // LAST chip-level reset (7.3.3) - so a rescue, a flash's first step,
+    // replaces it (HAD_RESCUE). That gate is why the resumed half gives no
+    // verdict on the scratch words or on HAD_SWCORE_PD: neither could
+    // fail, and the judge's rule on a leg no boot resumed - the run fails -
+    // is that check. Letter v resumes on the alarm's way the same, and on
+    // its net's other way, the debug port (rescue_net_way()), only with the
+    // record of its declaration (TestBench::resumes(), in the SRAM a P1.0
+    // keeps): a rescue by hand keeps the record, a flash ends it
+    // (cmake/end_legs.tcl). A token found after any other boot is dropped.
+    const bool powered_down = (boot_causes & brio::ResetCause::swcore_powerdown) != 0u;
+    const uint8_t pending_leg = boot_powman_alive ? powman_leg() : noinit_leg();
+    const bool resumable =
+        boot_powman_alive &&
+        (powered_down || (pending_leg == 9u && rescue_net_way() && bench.resumes('v')));
+    if ((boot_powman_alive || boot_noinit_alive) && !resumable) {
+        token_clear();
+        boot_powman_alive = false;
+        boot_noinit_alive = false;
+    }
     if (serial_ok && (boot_powman_alive || boot_noinit_alive) && powman_leg() == 9u) {
         banner();
         tv_resume();

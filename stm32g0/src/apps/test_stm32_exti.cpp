@@ -1078,8 +1078,8 @@ void th_kernel() {
 // =============================================================================
 void tp_port_d() {
     if constexpr (!port_d_bonded) {
-        print(serial, "  SKIP: this package bonds no port-D pad (DS12992 table "
-              "12); ExtInt<Pin<'D', n>> compiles here and has no pad to walk", crlf);
+        bench.skip_rest("this package bonds no port-D pad (DS12992 table 12); "
+                        "ExtInt<Pin<'D', n>> compiles here and has no pad to walk");
         return;
     } else {
         quiet_everything();

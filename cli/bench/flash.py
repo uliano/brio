@@ -19,6 +19,81 @@ import sys
 import time
 
 from cli.bench.common import *   # noqa: F401,F403
+import struct
+
+
+# ---------------------------------------------------------------------------
+#  A flash ends every leg
+#
+#  A bench letter that resets the board on purpose marks the letter record
+#  in RAM deliberate, and the next boot resumes the letter's leg on that
+#  mark (util/testbench.hpp, "The breadcrumb"). The RAM survives a flash
+#  (docs/probes/README.md, "What survives a flash"), so every OpenOCD
+#  session below ends a declared leg after `program` and before the reset
+#  that starts the image - cmake/end_legs.tcl's brio_end_legs, which
+#  clears a deliberate record and keeps a running one (a hang, to be
+#  reported) - and the gdb session of a Black Magic Probe does the same in
+#  one expression. avrdude reads nothing before the session's closing
+#  reset, and the ST-LINK's drive reads nothing at all: those two paths
+#  leave the record as it was, a declared gap (docs/probes/README.md).
+# ---------------------------------------------------------------------------
+
+LETTER_CRUMB_SYMBOL = "_ZN4brio12letter_crumbE"
+END_LEGS_TCL = os.path.join(ROOT, "cmake", "end_legs.tcl")
+# After `program`, the core halted, before the reset that starts the image.
+END_LEGS = ["-c", "brio_end_legs"]
+
+
+def elf_symbol(path, name):
+    """The value of the symbol `name` in the ELF file at `path` (32 or 64
+    bits, either byte order), or None when the file has no such symbol."""
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:4] != b"\x7fELF":
+        die("%s is not an ELF file" % path)
+    wide = data[4] == 2
+    end = "<" if data[5] == 1 else ">"
+    if wide:
+        shoff, = struct.unpack_from(end + "Q", data, 0x28)
+        shentsize, shnum = struct.unpack_from(end + "HH", data, 0x3A)
+    else:
+        shoff, = struct.unpack_from(end + "I", data, 0x20)
+        shentsize, shnum = struct.unpack_from(end + "HH", data, 0x2E)
+
+    def section(i):
+        at = shoff + i * shentsize
+        if wide:
+            _, kind, _, _, off, size, link, _, _, entsize = struct.unpack_from(
+                end + "IIQQQQIIQQ", data, at)
+        else:
+            _, kind, _, _, off, size, link, _, _, entsize = struct.unpack_from(
+                end + "IIIIIIIIII", data, at)
+        return kind, off, size, link, entsize
+
+    want = name.encode("ascii")
+    for i in range(shnum):
+        kind, off, size, link, entsize = section(i)
+        if kind != 2 or not entsize:      # SHT_SYMTAB
+            continue
+        _, stroff, _, _, _ = section(link)
+        for at in range(off, off + size, entsize):
+            if wide:
+                st_name, _, _, _, value, _ = struct.unpack_from(end + "IBBHQQ", data, at)
+            else:
+                st_name, value, _, _, _, _ = struct.unpack_from(end + "IIIBBH", data, at)
+            start = stroff + st_name
+            if data[start:data.index(b"\0", start)] == want:
+                return value
+    return None
+
+
+def end_legs_setup(elffile):
+    """The arguments that give an OpenOCD session brio_end_legs and the
+    letter record's address in `elffile` (nothing for an image that keeps
+    no record): placed before `program`, with END_LEGS after it."""
+    address = elf_symbol(os.path.join(ROOT, elffile), LETTER_CRUMB_SYMBOL)
+    value = "" if address is None else "0x%x" % address
+    return ["-c", "set BRIO_LETTER_CRUMB \"%s\"" % value, "-f", END_LEGS_TCL]
 
 
 def avrdude_args(prog, mcu, hexfile, chip_erase=False):
@@ -111,6 +186,17 @@ def openocd_args(prog, elffile, target_cfg):
         # never touches core 1, and nothing enables its debug.
         argv += ["-c", "set USE_CORE 0"]
     argv += ["-f", target_cfg]
+    # THE TARGET'S RAM IS KEPT. `program` runs its loader and its verify
+    # checksum in the target script's work area, and the scripts of the
+    # SAM C21, the STM32G0, the STM32F4 and the STM32H5 place it at the
+    # bottom of SRAM (0x20000000; 2, 4, 32 and 32 KB) with no backup, over
+    # the .noinit those images keep there - the panic record, the bench's
+    # letter record, a suite's banked tally. With the backup OpenOCD reads
+    # the area before the loader runs and writes it back after, so a
+    # reflash leaves the RAM as the last boot left it; the cost is one read
+    # and one write of the area over the probe. The RP2040's script keeps
+    # its area already. docs/probes/README.md, "What survives a flash".
+    argv += ["-c", "[target current] configure -work-area-backup 1"]
     if "rp2040" in target_cfg:
         # Multidrop SWD at a rate the Debug Probe sustains; the 0.12.0
         # target script sets none.
@@ -125,7 +211,8 @@ def openocd_args(prog, elffile, target_cfg):
         # opened with the core held in reset and no program running -
         # the same connection whatever state the last image left.
         argv += ["-c", "reset_config srst_only srst_nogate connect_assert_srst"]
-    argv += ["-c", "program %s verify" % elffile]
+    argv += end_legs_setup(elffile)
+    argv += ["-c", "program %s verify" % elffile] + END_LEGS
     if "stm32g0" in target_cfg:
         # AND THE DEBUG-IN-STOP BITS ARE TAKEN BACK DOWN, AFTER THE LAST
         # RESET. OpenOCD's own target/stm32g0x.cfg sets DBGMCU_CR.DBG_STOP
@@ -227,8 +314,8 @@ def wch_openocd_args(prog, elffile):
     argv = [openocd]
     if prog.get("serial"):
         argv += ["-c", "adapter serial %s" % prog["serial"]]
-    return argv + NO_SERVER_PORTS + ["-f", cfg,
-                   "-c", "program %s verify" % elffile,
+    return argv + NO_SERVER_PORTS + ["-f", cfg] + end_legs_setup(elffile) + [
+                   "-c", "program %s verify" % elffile] + END_LEGS + [
                    "-c", "reset halt",
                    "-c", "resume",
                    "-c", "exit"]
@@ -286,7 +373,9 @@ def rp2350_openocd_argvs(prog, elffile, arm):
         "-c", "set USE_CORE cm0",
         "-c", "adapter speed 5000",
         "-f", "target/rp2350.cfg",
+    ] + end_legs_setup(elffile) + [
         "-c", "program %s verify" % elffile,
+    ] + END_LEGS + [
         "-c", "reset run",
     ]
     if arm:
@@ -376,6 +465,16 @@ def openocd_interface(prog):
     return argv + NO_SERVER_PORTS
 
 
+# A flash ends every leg, through gdb: the letter record's magic cleared
+# when it is the deliberate one (0xB7DE) and written back as it was
+# otherwise, in one expression over the symbol (cmake/end_legs.tcl says
+# why; cmake/probe.cmake's brio_probe_bmp carries the same line). An image
+# with no record has no such symbol: gdb reports it and goes on.
+BMP_END_LEGS = ("set var *(unsigned short *) &'brio::letter_crumb' = "
+                "*(unsigned short *) &'brio::letter_crumb' == 0xb7de ? 0 : "
+                "*(unsigned short *) &'brio::letter_crumb'")
+
+
 def bmp_args(prog, elffile):
     """A Black Magic Probe (programmer type "bmp"): the probe runs a gdb
     server of its own on its first serial port, so no OpenOCD takes part
@@ -383,8 +482,9 @@ def bmp_args(prog, elffile):
     the entry's "port" - the same command cmake/probe.cmake's
     brio_probe_bmp() gives an <app>-upload target. gdb connects, scans
     the SWD port, attaches to the first target found, loads the image,
-    compares every loaded section with the target's memory and ends the
-    session with `kill`. This is the sequence the probe's own
+    compares every loaded section with the target's memory, ends a
+    declared leg (BMP_END_LEGS) and ends the session with `kill`. This is
+    the sequence the probe's own
     documentation gives for a scripted load. gdb's exit status tells the
     last command only, so what it prints - compare-sections' "matched" or
     "MIS-MATCHED" for each section - is the verdict, which bmp_flash()
@@ -402,6 +502,7 @@ def bmp_args(prog, elffile):
             "-ex", "attach 1",
             "-ex", "load",
             "-ex", "compare-sections",
+            "-ex", BMP_END_LEGS,
             "-ex", "kill",
             elffile]
 

@@ -1369,6 +1369,7 @@ void tw_enter(uint8_t leg) {
           leg == 1u ? "an interrupt" : (leg == 2u ? "an EVENT alone"
                                                   : "the backstop, with PA0's line as an EVENT"),
           ", the first RAM bank's retention bit set, entering Standby...", crlf);
+    bench.deliberate_leg("a Standby whose wake may be a boot");
     console_drain();
     // THE TICK WOULD END IT BEFORE IT BEGAN, and here the platform's
     // idle path is not the one stopping the core: this is the
@@ -1410,10 +1411,10 @@ void tw_judge(uint8_t leg, bool returned, uint32_t flags, uint32_t csr) {
         print(serial, "  STANDBY'S EXIT IS A RESET, which is why it is off the ladder: the "
               "program did not resume after the instruction, it came back through the reset "
               "vector", crlf);
-        bench.verdict("and SBF is how the boot path knows where it came from: PWR_CSR "
-                      "survives a Standby wake where every other bit of the block's "
-                      "registers does not",
-                      (csr & pwr_sbf) != 0u);
+        // SBF is how the boot path knows where it came from - PWR_CSR
+        // survives a Standby wake where every other bit of the block's
+        // registers does not - and this half runs only on it (main()'s
+        // gate), so it is printed above and no verdict.
         if (leg == 3u && ms < two_s_alarm_earliest_ms) {
             bench.verdict("A PAD'S LINE ARMED AS AN EVENT ENDS A STANDBY TOO - an exit "
                           "2.3.4 does not list: the machine came back on an edge, before "
@@ -1523,6 +1524,7 @@ void tg_iwdg() {
     token.rtc_at_wake = 0;
     print(serial, "  the independent watchdog armed for about 200 ms of its own LSI, and "
           "a Stop asked for two seconds: whichever arrives first is the answer", crlf);
+    bench.deliberate_leg("the watchdog's reset");
     console_drain();
     alarm_hits = 0;
     (void)Iwdg::arm(IwdgConfig{.prescaler = IwdgPrescaler::div32, .reload = 249});
@@ -2089,6 +2091,7 @@ void tr_enter(uint8_t leg) {
         print(serial, "  leg ", leg, " (the control): ", paint_words, " words painted from ",
               hex(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(&kept.paint[0]))),
               ", then a SOFTWARE reset, which keeps SRAM whole...", crlf);
+        bench.deliberate_leg("a software reset");
         console_drain();
         Reset::software();
     }
@@ -2107,6 +2110,7 @@ void tr_enter(uint8_t leg) {
           hex(pwr_ctlr_kept), " and carries it in every store), the alarm two seconds out; "
           "entering Standby...",
           crlf);
+    bench.deliberate_leg("a Standby whose wake is a boot");
     enter_standby_now();
     // A return is a finding too; the boot path is where a reset lands.
     (void)Bkp::data(r_bkp_magic, 0);
@@ -2143,10 +2147,11 @@ void tr_resume() {
                           t.kept[2] == t.words[2] && (boot_flags & ResetFlag::software) != 0u);
     } else {
         print(serial, "  ", ms, " ms after the alarm was placed", crlf);
+        // SBF and WUF standing at the boot are main()'s gate for this leg,
+        // printed above and no verdict.
         bench.verdict("the alarm ended the Standby through a reset, no sooner than the two "
-                      "seconds it was placed, with SBF and WUF standing at the boot",
-                      ms >= two_s_alarm_earliest_ms && (boot_csr & pwr_sbf) != 0u &&
-                          (boot_csr & pwr_wuf) != 0u);
+                      "seconds it was placed",
+                      ms >= two_s_alarm_earliest_ms);
     }
     if (!l.control) {
         const bool first_ok = l.first ? t.kept[0] == t.words[0] : t.kept[0] == 0u;
@@ -2158,7 +2163,7 @@ void tr_resume() {
     }
     Pwr::clear_flags();
     if (leg < r_leg_count) {
-        bench.resume_tally(bench.passed(), bench.failed(), bench.skipped());
+        bench.resume_letter('r', bench.passed(), bench.failed(), bench.skipped());
         tr_enter(static_cast<uint8_t>(leg + 1u));
         return;
     }
@@ -2202,6 +2207,7 @@ void tx_iwdg_standby() {
     print(serial, "  the alarm two seconds out; now the independent watchdog at about 200 ms "
                   "(div32, reload 249); entering Standby - whichever ends it is the answer",
           crlf);
+    bench.deliberate_leg("a Standby whose end is a boot");
     console_drain();
     (void)Iwdg::arm(IwdgConfig{.prescaler = IwdgPrescaler::div32, .reload = 249});
     Iwdg::refresh();
@@ -2349,24 +2355,58 @@ int main() {
                     brio::crlf);
         // A resume path is compiled only into an image that carries its
         // letter, so a group image does not pay for another group's.
-        const uint16_t bkp_magic =
+        uint16_t bkp_magic =
             site_ready && brio::Bkp::open() ? brio::Bkp::data(r_bkp_magic).value_or(0) : 0u;
+        // A leg resumes only after the reset it asked for. A leg whose
+        // reset keeps the SRAM - g's watchdog or software reset, r's
+        // control, a software reset - resumes on the letter record alone
+        // (TestBench::resumes(); a flash ends a declared leg,
+        // cmake/end_legs.tcl), so its verdicts on the reset flags can
+        // fail. A leg that ends in a Standby resumes on its token, in
+        // storage the Standby keeps (w's retained SRAM bank, r's and x's
+        // backup registers), and on the exit RM 2.4.2 documents: SBF, set
+        // on entering Standby and cleared only by CSBF, with PWR_CSR
+        // "unchanged after woken up from Standby" - w by any exit, r by
+        // the alarm's (WUF beside SBF, the wake-up or alarm event's flag,
+        // cleared only by CWUF), x by that exit or by the independent
+        // watchdog's reset (IWDGRSTF). Every leg clears the two flags
+        // before it, so neither stands after a reset no Standby preceded,
+        // as a programmer's is. What a gate admits is no verdict of the
+        // resumed half: the judge's rule on a leg no boot resumed - the
+        // run fails - is that check. A token found after any other reset -
+        // a wake that never came, a hang, then a reflash - is dropped.
+        const bool sbf = (boot_csr & pwr_sbf) != 0u;
+        const bool alarm_exit = sbf && (boot_csr & pwr_wuf) != 0u;
+        const bool iwdg = (boot_flags & brio::ResetFlag::independent_watchdog) != 0u;
+        if (token.magic == token_magic &&
+            ((token.letter == 'w' && !sbf) || (token.letter == 'g' && !bench.resumes('g')))) {
+            token.letter = '\0';
+        }
+        if (brio::test_letter_carried('r') && bkp_magic == r_magic) {
+            const bool control = r_leg(static_cast<uint8_t>(
+                                     brio::Bkp::data(r_bkp_leg).value_or(0))).control;
+            if (control ? !bench.resumes('r') : !alarm_exit) {
+                (void)brio::Bkp::data(r_bkp_magic, 0);
+                bkp_magic = 0;
+            }
+        } else if (brio::test_letter_carried('x') && bkp_magic == x_magic &&
+                   !(iwdg || alarm_exit)) {
+            (void)brio::Bkp::data(r_bkp_magic, 0);
+            bkp_magic = 0;
+        }
         if (brio::test_letter_carried('w') && token.magic == token_magic && token.letter == 'w') {
-            bench.reset_tally();
-            bench.resume_tally(token.pass, token.fail, token.skipped);
+            bench.resume_letter('w', token.pass, token.fail, token.skipped);
             tw_resume();
         } else if (brio::test_letter_carried('g') && token.magic == token_magic &&
                    token.letter == 'g') {
-            bench.reset_tally();
-            bench.resume_tally(token.pass, token.fail, token.skipped);
+            bench.resume_letter('g', token.pass, token.fail, token.skipped);
             tg_resume();
         } else if (brio::test_letter_carried('r') && bkp_magic == r_magic) {
-            bench.reset_tally();
-            bench.resume_tally(brio::Bkp::data(r_bkp_pass).value_or(0),
-                               brio::Bkp::data(r_bkp_fail).value_or(0));
+            bench.resume_letter('r', brio::Bkp::data(r_bkp_pass).value_or(0),
+                                brio::Bkp::data(r_bkp_fail).value_or(0));
             tr_resume();
         } else if (brio::test_letter_carried('x') && bkp_magic == x_magic) {
-            bench.reset_tally();
+            bench.resume_letter('x', 0, 0);
             tx_resume();
         } else {
             banner();

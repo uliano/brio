@@ -1055,6 +1055,7 @@ uint32_t bkpsram_mismatches(uint32_t seed) {
     save(token::magic, token::magic_word);
     save(token::armed_at, wall());
     print(serial, "  -> Standby (leg ", leg, ")", crlf);
+    bench.deliberate_leg("a Standby whose wake is a boot");
     console_drain();
     Ticker::pause();
     SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
@@ -1152,6 +1153,7 @@ void leg5() {
     save(token::leg, 5);
     save(token::magic, token::magic_word);
     (void)Rtc::set_wakeup(RtcWakeupClock::ck_spre, 1u, true);   // 1 .. 3 s
+    bench.deliberate_leg("an IWDG reset in a Stop");
     console_drain();
     Ticker::pause();
     SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
@@ -1175,9 +1177,27 @@ void ts_standby() {
     leg1();
 }
 
+/// Whether this boot may resume leg `leg` of letter s. Legs 1 to 4 bank
+/// in the TAMP backup registers a Standby keeps, and resume on that token
+/// and on the wake the manual documents: PWR_PMSR.SBF, "set by hardware
+/// and cleared only by a POR or by setting the CSSF bit" (RM0481
+/// 10.11.4), cleared before every leg - so it stands only after a Standby
+/// entered since, which no programmer's reset is. That gate is why the
+/// resumed half of those legs gives no verdict on SBF: it could not fail,
+/// and the judge's rule on a leg no boot resumed - the run fails - is that
+/// check. Leg 5 keeps the SRAM (an IWDG reset), and resumes on the letter
+/// record alone (TestBench::resumes(); a flash ends a declared leg,
+/// cmake/end_legs.tcl), so its verdict on IWDGRSTF can fail.
+bool resumable(uint8_t leg) {
+    if (leg == 5u) {
+        return bench.resumes('s');
+    }
+    return boot_sbf;
+}
+
 void ts_resume() {
     const uint8_t leg = static_cast<uint8_t>(load(token::leg));
-    bench.resume_tally(static_cast<uint16_t>(load(token::pass)), static_cast<uint16_t>(load(token::fail)));
+    bench.resume_letter('s', static_cast<uint16_t>(load(token::pass)), static_cast<uint16_t>(load(token::fail)));
     save(token::magic, 0u);
     print(serial, crlf, "s (continued after the wake from leg ", leg, "): SBF ", boot_sbf, ", STOPF ", boot_stopf,
           ", RCC_RSR ", hex(boot_flags), ", WUSR ", hex(boot_wusr), ", HSI at boot ", boot_hsi_hz / 1000u, " kHz", crlf);
@@ -1192,11 +1212,12 @@ void ts_resume() {
         const uint32_t bad = bkpsram_mismatches(0x0BADF00Du);
         print(serial, "  the binary alarm to main(): ", static_cast<int32_t>(ns / 1000), " us (DS14258 table 39: tWUSTBY ",
               "506 us typical, 653.6 max, then the boot); backup SRAM retained: ", bad, " of 256 words changed", crlf);
-        bench.verdict("leg 1: the chip came back from Standby (SBF set, STOPF clear: a reset cleared it)",
-                      boot_sbf && !boot_stopf);
+        bench.verdict("leg 1: the wake from Standby was a reset (STOPF clear: any reset clears it, 10.11.4)",
+                      !boot_stopf);
         bench.verdict("leg 1: the retention regulator came up (BRRDY) and the backup SRAM survived intact",
                       load(token::extra) == 1u && bad == 0u);
-        bench.verdict("leg 1: the backup registers survived (this token)", true);
+        // That the backup registers survived is no verdict: this boot
+        // resumed on the token they hold (resumable()).
         // tWUSTBY max 653.6 us, plus the crt (a few thousand cycles at
         // 32 MHz: copying .data, zeroing .bss - under 300 us here) and the
         // method's resolution: 0 .. 1000 us.
@@ -1210,7 +1231,7 @@ void ts_resume() {
         print(serial, "  the wake-up timer after ", since_arm_us, " us; backup SRAM without retention: ", bad,
               " of 256 words changed", crlf);
         bench.verdict("leg 2: Standby again, woken by the wake-up timer (100 .. 102 ms after the arm)",
-                      boot_sbf && within(since_arm_us, 99'000u, 103'000u));
+                      within(since_arm_us, 99'000u, 103'000u));
         bench.verdict("leg 2: the backup SRAM with BREN clear lost its content (10.11.7)",
                       load(token::extra) == 1u && bad > 128u);
         Pwr::clear_mode_flags();
@@ -1220,7 +1241,7 @@ void ts_resume() {
         print(serial, "  woke ", since_arm_us, " us after the arm; WUF1 ", boot_wusr & 1u, crlf);
         bench.verdict("leg 3: a wake-up pin held at its active level does not wake a Standby - an edge does, and alarm B "
                       "at 1 s ended it (995 .. 1005 ms)",
-                      boot_sbf && (boot_wusr & 1u) == 0u && within(since_arm_us, 995'000u, 1'005'000u));
+                      (boot_wusr & 1u) == 0u && within(since_arm_us, 995'000u, 1'005'000u));
         Rtc::clear_alarm(RtcAlarmId::b);
         (void)Pwr::wakeup_pin<1>(false);
         Pwr::clear_wakeup_flags();
@@ -1270,7 +1291,7 @@ void ts_resume() {
 // x - a Stop nothing wakes
 // =============================================================================
 void tx_forever() {
-    print(serial, "  a Stop with no wake source: the board stays here until brio flash reprograms it", crlf);
+    bench.deliberate_end("a Stop with no wake source: the board stays here until brio flash reprograms it");
     console_drain();
     Ticker::pause();
     SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
@@ -1397,6 +1418,18 @@ int main() {
     bench.letter('s', "STANDBY, five legs, each a reset (by name only)", ts_standby, false);
     bench.letter('x', "a Stop with no wake source: recover with brio flash (by name only)", tx_forever, false);
 
+    // Letter s resumes only after the reset its leg asked for
+    // (resumable() says how each leg knows it). A token found after any
+    // other reset - a wake that never came, then a programmer's reset - is
+    // dropped.
+    if (brio::Tamp::backup(token::magic) == token::magic_word &&
+        !resumable(static_cast<uint8_t>(brio::Tamp::backup(token::leg)))) {
+        (void)brio::Tamp::backup(token::magic, 0u);
+        if (serial_ok) {
+            brio::print(serial, brio::crlf, "boot: letter s's token after a reset its leg did not ask for (RCC_RSR ",
+                        brio::hex(boot_flags), ", SBF ", boot_sbf, "): dropped", brio::crlf);
+        }
+    }
     if (serial_ok && wall_ok && brio::Tamp::backup(token::magic) == token::magic_word) {
         ts_resume();
         bench.prompt();

@@ -706,6 +706,9 @@ void tp_panic() {
     token.free_before = journal.free_cells();
     print(serial, "  reserve ", journal.reserve_intact() ? "intact" : "SPENT",
           ", ", token.free_before, " free cells; panicking now", crlf);
+    // The panic's reset declared (TestBench::deliberate_leg()): the next
+    // boot resumes only after it (TestBench::resumes()).
+    bench.deliberate_leg("a panic's reset");
     console_drain();
 
     token.leg = 1;
@@ -720,7 +723,7 @@ void tp_panic() {
 }
 
 void tp_resume() {
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('p', token.pass, token.fail);
     const Journal::MountReport& r = remount();
     print_mount(r);
 
@@ -869,6 +872,13 @@ int main() {
     bench.letter('v', "the survivors, after a reflash (not in z)", tv_verify,
                  false);
 
+    // Letter p resumes only after the panic it declared: a token found
+    // after a hang and a reflash that kept the RAM is dropped, and the
+    // first letter run reports the hang.
+    if (token.magic == token_magic && token.leg != 0 && !bench.resumes('p')) {
+        token.magic = 0;
+        token.leg = 0;
+    }
     if (serial_ok && token.magic == token_magic && token.leg != 0) {
         tp_resume();
         bench.prompt();

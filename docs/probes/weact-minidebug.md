@@ -74,6 +74,13 @@ chip's side). Measured on the two STM32H562 boards: an image of 36 KB
 is erased, written and verified in 1.4 s at the target script's 3.3 MHz
 SWD clock.
 
+**What survives a flash.** `target/st/stm32h5x.cfg` runs OpenOCD's loader
+in 32 KB at 0x20000000, where every STM32H5 image keeps its `.noinit`
+(the linker script places it first), with no copy of it; `brio flash`
+and the `-upload` target turn the work area's backup on, so the RAM is
+as the last boot left it after the flash (configured, not measured:
+[README.md](README.md), "What survives a flash").
+
 **The console** is the probe's own CDC port, bridged to the target's
 UART at the rate the host opens it with; the STM32H5 apps run it at
 115200. The connector's SWO line is read by nothing in brio, and the

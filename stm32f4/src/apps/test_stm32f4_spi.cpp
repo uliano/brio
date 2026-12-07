@@ -1959,8 +1959,7 @@ void tx_peer_slips() {
     }
     print(serial, "  -> ", dma_slips, " of ", dma_slip_rounds, crlf);
     (void)link_command_mode();
-    print(serial, "  the command channel afterwards: ", command(Op::ping) ? "answers" : "DEAD",
-          crlf);
+    bench.verdict("the command channel survives the letter", command(Op::ping));
 }
 
 // =============================================================================
@@ -2694,6 +2693,7 @@ void print_crc(const char* label, SpiClock rate, const Crc& c) {
 // past the last frame's end and no CRC frame was clocked).
 
 void tt_crc_window() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     if (!need_peer()) {
         return;
     }
@@ -4917,8 +4917,8 @@ int main() {
                  tj_count);
     bench.letter('t', "THE CRCNEXT WINDOW and the receive CRC at PCLK1/2, no verdict",
                  tt_crc_window, false);
-    bench.letter('x', "SLIP STATISTICS against the peer: each mode ten times, no verdict",
-                 tx_peer_slips, false);
+    bench.letter('x', "SLIP STATISTICS against the peer: each mode ten times", tx_peer_slips,
+                 false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL 180 MHz" : "FAILED",

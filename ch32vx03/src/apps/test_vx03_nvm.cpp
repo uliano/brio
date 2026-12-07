@@ -210,6 +210,16 @@ struct Ruler {
     static constexpr uint32_t hz() { return Work::hz; }
 };
 
+/// Declare the leg's reset (TestBench::deliberate_leg()) and drain the
+/// console so that the line leaves before the reset: the last act before
+/// the reset is triggered. The next boot resumes the letter only after
+/// this declaration (TestBench::resumes()); a flash ends it
+/// (cmake/end_legs.tcl).
+void declare() {
+    bench.deliberate_leg("the leg's reset");
+    (void)brio::console_drain<Ruler, Serial>();
+}
+
 /// THE RULER FOR A MILLISECOND-LONG OPERATION, and the reason there are
 /// two of them in this file. The core's ruler composes the kernel tick
 /// with STK's position, so it is right only while the tick handler runs
@@ -962,6 +972,7 @@ void tq_second_pass() {
     bank_tally();
     token.mark = now;
     print(serial, "  rebooting...", crlf);
+    declare();
     Reset::software();
 }
 
@@ -1122,6 +1133,7 @@ void tx_media() {
     bank_tally();
     token.mark = mark;
     print(serial, "  the cell's first word is ", hex(mark), ", rebooting...", crlf);
+    declare();
     Reset::software();
 }
 
@@ -1162,6 +1174,7 @@ void ty_wrong_key() {
     // written FIRST so that either outcome is reported.
     Flash::lock();
     print(serial, "  writing a wrong key pair into KEYR...", crlf);
+    declare();   // a bus error here is the leg's reset; the software reset below is too
     token.mark = 1;
     Flash::regs().KEYR = flash_key1;
     Flash::regs().KEYR = 0x00000000u;   // not KEY2
@@ -1183,6 +1196,7 @@ void ty_wrong_key() {
                   !reopen && erase != 0u);
     bank_tally();
     print(serial, "  rebooting to prove the way back...", crlf);
+    (void)brio::console_drain<Ruler, Serial>();
     Reset::software();
 }
 
@@ -1721,11 +1735,17 @@ int main() {
                         brio::fault_cause_name(boot_record->context), " (context ",
                         brio::hex(boot_record->context), ")", brio::crlf);
         }
+        // A leg resumes only after the reset it declared: a token found
+        // after a hang and a reflash that kept the RAM is dropped, and the
+        // first letter run reports the hang.
+        if (token.magic == token_magic && token.letter != '\0' &&
+            !bench.resumes(token.letter)) {
+            token.letter = '\0';
+        }
         if (token.magic == token_magic && token.letter != '\0') {
             const char letter = token.letter;
             token.letter = '\0';
-            bench.reset_tally();
-            bench.resume_tally(token.pass, token.fail, token.skipped);
+            bench.resume_letter(letter, token.pass, token.fail, token.skipped);
             if (letter == 'x') {
                 tx_resume();
             } else if (letter == 'q') {

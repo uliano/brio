@@ -313,6 +313,29 @@ void util_verbs() {
     static_assert(span_fits<24>(1000) && since_clamped(5, 3) == 2);
     bench.skip("no peer here");
 
+    // the typed verdicts, what a letter owes, the record's verbs and the
+    // timed window (util/testbench.hpp, util/test_wait.hpp)
+    {
+        TestBench<Serial, 8> typed;
+        typed.owes(6);
+        (void)typed.within("a span", uint32_t{150}, 100, 200, "us");
+        (void)typed.at_least("a count", uint8_t{7}, 256);
+        (void)typed.at_most("a drift", int16_t{-2}, 3u, "ppm");
+        (void)typed.equals("entries", uint16_t{4}, -1);
+        typed.skip_rest("no peer here");
+        if (decltype(typed)::resumes('a')) {
+            typed.resume_letter('a', 1, 0);
+        }
+        typed.deliberate_end("a reset");
+        typed.deliberate_leg("a leg's reset");
+        auto window = TimedWindow<StkRuler, Serial, P>::open();
+        WindowTally runs;
+        (void)runs.add(window.state());
+        window.reopen();
+        (void)window.ticks();
+        typed.end_letter();
+    }
+
     // the benchmark grammar
     Stopwatch<StkRuler> sw;
     sw.start();

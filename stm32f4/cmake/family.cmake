@@ -185,11 +185,16 @@ function(stm32_add_app name)
             VERBATIM
         )
     else()
+        brio_end_legs(_legs_prepare _legs_args ${name} $<TARGET_FILE:${name}>)
         add_custom_target(${name}-upload
+            COMMAND ${_legs_prepare}
             COMMAND ${STM32F4_OPENOCD}
                 ${STM32F4_INTERFACE}
                 -f target/stm32f4x.cfg
+                -c "[target current] configure -work-area-backup 1"   # keep the RAM: docs/probes/README.md, "What survives a flash"
+                ${_legs_args}
                 -c "program $<TARGET_FILE:${name}> verify"
+                -c "brio_end_legs"   # a flash ends every leg: cmake/end_legs.tcl
                 -c "reset run"
                 -c "mww 0xE000EDF0 0xA05F0000"
                 -c "exit"

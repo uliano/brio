@@ -126,6 +126,7 @@ std::optional<PanicRecord> boot_record;
 void console_drain() { (void)brio::console_drain<Ruler, Serial>(); }
 
 
+/// Bank a leg: what the next boot resumes it with.
 void bank(uint8_t leg) {
     token.magic = token_magic;
     token.canary = token_canary;
@@ -133,6 +134,18 @@ void bank(uint8_t leg) {
     token.pass = bench.passed();
     token.fail = bench.failed();
     token.elapsed_us = 0;
+}
+
+/// Declare the leg's reset (TestBench::deliberate_leg()) and drain the
+/// console so that the line leaves before the reset: the last act before
+/// the reset is triggered, so that nothing a leg does before it - a
+/// measurement, a print - is covered by the declaration and a hang there
+/// is reported as one. The next boot resumes the leg only after this
+/// declaration (TestBench::resumes()); a flash ends it
+/// (cmake/end_legs.tcl).
+void declare() {
+    bench.deliberate_leg("the leg's reset");
+    console_drain();
 }
 
 void print_flags(uint32_t f) {
@@ -291,7 +304,7 @@ constexpr IwdgConfig leg_iwdg{.prescaler = IwdgPrescaler::div4, .reload = 0x7FF,
 [[noreturn]] void leg_software() {
     bank(1);
     print(serial, "  leg 1: Reset::software() with the flags cleared ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     Reset::software();
 }
@@ -303,7 +316,7 @@ constexpr IwdgConfig leg_iwdg{.prescaler = IwdgPrescaler::div4, .reload = 0x7FF,
     const uint32_t c = LseRuler::cycles_over(2048, SysTickClock::lsi);
     token.lsi_hz = c != 0u ? static_cast<uint32_t>((2048ULL * SysClock::hz) / c) : 0u;
     print(serial, "  leg 2: LSI ", token.lsi_hz, " Hz; the IWDG at /4, RL 0x7FF, EWIT 0x400 ...", crlf);
-    console_drain();
+    declare();
     InterruptGuard g;   // the tick off: nothing but this leg runs until the reset
     Reset::clear_flags();
     const uint32_t t0 = CycleCounter::now();
@@ -342,7 +355,7 @@ constexpr IwdgConfig leg_iwdg{.prescaler = IwdgPrescaler::div4, .reload = 0x7FF,
 [[noreturn]] void leg_wwdg_window() {
     bank(3);
     print(serial, "  leg 3: the WWDG with W = 0x50, started, refreshed at once (counter 0x7F) ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     Wwdg::bus_clock(true);
     (void)Wwdg::configure(WwdgConfig{.prescaler = WwdgPrescaler::div8, .window = 0x50});
@@ -356,7 +369,7 @@ volatile uint32_t wwdg_t0 = 0;
 [[noreturn]] void leg_wwdg_timeout() {
     bank(4);
     print(serial, "  leg 4: the WWDG at /128 with the early interrupt, never refreshed ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     token.ewi_fired = 0;
     token.ewi_us = 0;
@@ -372,7 +385,7 @@ volatile uint32_t wwdg_t0 = 0;
 [[noreturn]] void leg_panic() {
     bank(5);
     print(serial, "  leg 5: panic(assert_failed, 0x5A) through ResetReporter ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     panic<P, ResetReporter>(PanicCode::assert_failed, 0x5A);
 }
@@ -382,7 +395,7 @@ volatile uint32_t wwdg_t0 = 0;
     token.cfsr = 0;
     token.hfsr = 0;
     print(serial, "  leg 6: an undefined instruction, the UsageFault disabled: HardFault ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     (void)take_panic_record<P>();
     __builtin_trap();
@@ -391,7 +404,7 @@ volatile uint32_t wwdg_t0 = 0;
 [[noreturn]] void leg_iwdg_force() {
     bank(7);
     print(serial, "  leg 7: Iwdg::force_reset() timed ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     const uint32_t t0 = CycleCounter::now();
     Iwdg::force_reset();
@@ -401,7 +414,7 @@ volatile uint32_t wwdg_t0 = 0;
 [[noreturn]] void leg_wwdg_force() {
     bank(8);
     print(serial, "  leg 8: Wwdg::force_reset() timed ...", crlf);
-    console_drain();
+    declare();
     Reset::clear_flags();
     Wwdg::bus_clock(true);
     const uint32_t t0 = CycleCounter::now();
@@ -418,7 +431,7 @@ void ti_resets() {
 bool only(uint32_t want) { return (boot_flags & ResetFlag::all) == want; }
 
 void ti_resume() {
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('i', token.pass, token.fail);
     const uint8_t leg = token.leg;
     print(serial, crlf, "i (continued after reset ", leg, " of 8): flags ");
     print_flags(boot_flags);
@@ -577,6 +590,13 @@ int main() {
     bench.letter('d', "the fault switches", td_faults);
     bench.letter('i', "EIGHT REAL RESETS (by name only)", ti_resets, false);
 
+    // A leg resumes only after the reset it declared: a token found after
+    // a hang and a reflash that kept the RAM is dropped, and the first
+    // letter run reports the hang.
+    if (token.magic == token_magic && token.leg != 0 && !bench.resumes('i')) {
+        token.magic = 0;
+        token.leg = 0;
+    }
     if (serial_ok && token.magic == token_magic && token.leg != 0) {
         ti_resume();
         bench.prompt();

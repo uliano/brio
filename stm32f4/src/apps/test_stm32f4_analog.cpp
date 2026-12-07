@@ -1765,6 +1765,7 @@ void tm_erratum() {
 // n - the flash accelerator against the converter's spread
 // =============================================================================
 void tn_noise() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     if (!adc_up(base_config())) {
         bench.verdict("the converter came up", false);
         return;

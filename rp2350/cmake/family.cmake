@@ -292,19 +292,23 @@ function(rp2350_add_app name)
             -c "rp2350.dap apreg 0x80000 0 0x80000000"
             -c "rp2350.dap apreg 0x80000 0 0"
             -c "shutdown")
+    brio_end_legs(_legs_prepare _legs_args ${name} $<TARGET_FILE:${name}>)
     set(_program
         ${RP2350_OPENOCD}
             ${RP2350_INTERFACE}
             -c "set USE_CORE cm0"
             -c "adapter speed 5000"
             -f target/rp2350.cfg
+            ${_legs_args}
             -c "program $<TARGET_FILE:${name}> verify"
+            -c "brio_end_legs"   # a flash ends every leg: cmake/end_legs.tcl
             -c "reset run")
     if(RP2350_ARCH STREQUAL "arm")
         list(APPEND _program -c "mww 0xE000EDF0 0xA05F0000")
     endif()
     list(APPEND _program -c "exit")
     add_custom_target(${name}-upload
+        COMMAND ${_legs_prepare}
         COMMAND ${_rescue}
         COMMAND ${_program}
         DEPENDS ${name}

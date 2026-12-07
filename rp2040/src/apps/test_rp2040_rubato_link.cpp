@@ -345,8 +345,9 @@ void x_off(const XMode& m) {
 }
 
 void tx_xip() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     if (!spi_up()) {
-        print(serial, "  SPI1 did not come up", crlf);
+        bench.verdict("SPI1 up on the link's pads", false);
         spi_down();
         return;
     }

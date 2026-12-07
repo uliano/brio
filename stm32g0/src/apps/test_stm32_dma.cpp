@@ -2896,6 +2896,7 @@ void tu_stress() {
 // these rungs too unless it is asked for them (--beyond-vcp), so running
 // this letter without that flag measures the SOURCE direction alone.
 void tw_beyond() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     print(serial, "  the rungs ABOVE the ceiling. Run the script as", crlf,
           "  brio stress --port <the console> --letters w "
           "--beyond-vcp", crlf,
@@ -2918,33 +2919,14 @@ void tw_beyond() {
 }
 
 // ---- the menu ------------------------------------------------------------------
+//
+// The menu is TestBench's own (bench.menu()): every letter this image
+// carries, the four outside z (p, q, u and w) marked as run by name
+// only, and the all-key line the judge reads as the answer to '?'.
 
 void banner() {
-    print(serial, crlf, "test_stm32_dma - DMA + DMAMUX (RM0444 ch. 10, 11)", crlf,
-          "  a  the block: geometry, the vector map, the boot state, refusals",
-          crlf,
-          "  b  memory to memory: widths, increments, table 51, throughput", crlf,
-          "  c  arbitration: the four levels, and the index as the tie-break", crlf,
-          "  d  the three shared vectors: each body answers for its own", crlf,
-          "  e  a transfer error: the hardware disable, and ES0548 2.4.1", crlf,
-          "  f  the DMAMUX: the request generator, and a channel event pacing "
-          "another", crlf,
-          "  g  THE FIXED POINT: what circular mode gives, and what it cannot",
-          crlf,
-          "  h  the USART engines: a request is a LEVEL, and the console proves it",
-          crlf,
-          "  i  the timer round trip: a duty table played, a capture streamed",
-          crlf,
-          "  j  BlockRelay inside a real kernel", crlf,
-          "  r  a released requester, and the release contract", crlf,
-          "  p  the receive ring at its level beside two copies - OUTSIDE z", crlf,
-          "  q  the ring ranked low beside two copies: the FIFO's kick - "
-          "OUTSIDE z", crlf,
-          "  u  the host peer (brio stress), to the VCP's ceiling - "
-          "OUTSIDE z", crlf,
-          "  w  the two rungs above that ceiling, judged by nothing - "
-          "OUTSIDE z", crlf,
-          "  z  every letter but p, q, u and w", crlf);
+    print(serial, crlf, "test_stm32_dma - DMA + DMAMUX (RM0444 ch. 10, 11)", crlf);
+    bench.menu();
 }
 
 

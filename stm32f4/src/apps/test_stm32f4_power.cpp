@@ -354,6 +354,10 @@ bool dbg_standby_at_boot = false;
 bool sbf_at_boot = false;
 bool wuf_at_boot = false;
 uint32_t reset_flags_at_boot = 0;
+/// The calendar's place in its day at the first lines of main(), before
+/// TimedSite::init() touches the domain (standby_day_ticks()): letter s's
+/// stopwatch across a Standby.
+uint32_t day_ticks_at_boot = 0xFFFFFFFFu;
 
 /// True while a Tenuto is the thing being pumped: the RTC handler posts
 /// the wake into it only then (letters g and h), and never while a letter
@@ -1467,6 +1471,46 @@ void ti_surface() {
 // =============================================================================
 constexpr uint32_t standby_token = 0x5B0DDBEEu;
 constexpr uint8_t standby_slot = 3;
+/// The backup register holding the calendar's place at the entry.
+constexpr uint8_t standby_entry_slot = 4;
+
+/// The calendar's place in its day, in sub-second ticks (PREDIV_S + 1 to
+/// a calendar second), or 0xFFFFFFFF when it could not be read
+/// coherently. The calendar lives in the backup domain, which neither a
+/// Standby nor its exit resets (RM0090 6.1.2 "except the Backup domain",
+/// 26.3.7: the calendar counters, RTC_CR and RTC_PRER are not affected
+/// by a system reset), and the suite runs it with BYPSHAD set
+/// (TimedSite::init()), so at the boot a Standby ended the counters read
+/// live, with no wait for a shadow synchronization.
+uint32_t standby_day_ticks() {
+    RtcReading r{};
+    if (!Rtc::read(r)) {
+        return 0xFFFFFFFFu;
+    }
+    const uint32_t per = wall_ticks_per_second();
+    const uint32_t second = (static_cast<uint32_t>(r.time.hour) * 60u + r.time.minute) * 60u +
+                            r.time.second;
+    return second * per + (per - 1u - r.subsecond);
+}
+
+/// Letter s's resumed half: the Standby's length on the calendar, from the
+/// reading just before the wake-up timer was armed to the boot's first
+/// lines, in thousandths of a calendar second; UINT32_MAX when either
+/// reading failed. One calendar second is one ck_spre period whatever
+/// RTCCLK really runs at, and so is one count of the wake-up timer this
+/// letter arms (WUCKSEL = ck_spre): the length is counted in the timer's
+/// own unit.
+uint32_t standby_length_ms() {
+    const uint32_t entry = Rtc::backup(standby_entry_slot);
+    if (entry == 0xFFFFFFFFu || day_ticks_at_boot == 0xFFFFFFFFu) {
+        return 0xFFFFFFFFu;
+    }
+    const uint32_t per = wall_ticks_per_second();
+    const uint32_t day = 86'400u * per;   // at most 86400 x 32768, under 2^32
+    const uint32_t ticks = day_ticks_at_boot >= entry ? day_ticks_at_boot - entry
+                                                      : day - entry + day_ticks_at_boot;
+    return static_cast<uint32_t>((static_cast<uint64_t>(ticks) * 1000ULL) / per);
+}
 
 void ts_standby() {
     feed();
@@ -1477,16 +1521,24 @@ void ts_standby() {
     print(serial, "  writing the token, arming the RTC 2 s out and entering "
                   "STANDBY: the 1.2 V domain goes off and the wake is a RESET. "
                   "The banner after it is the answer.", crlf);
-    console_drain();
-
     (void)Rtc::backup(standby_slot, standby_token);
+    // The reset flags down, so that IWDGRSTF at the boot after can only be
+    // this Standby's (RM0090 6.3.21: set by an IWDG reset, cleared by RMVF).
+    Reset::clear_flags();
     // 5.3.7's safe sequence, and ES0298 2.2.4's on top of it: the RTC's
     // own flag down and its interrupt re-enabled around the PWR flag's
     // clear, then every wake-up source re-armed, then the entry.
     Rtc::clear_wakeup();
     Pwr::clear_wakeup_flags();
+    // The calendar's place the last thing before the timer starts: what
+    // the resumed half measures from.
+    (void)Rtc::backup(standby_entry_slot, standby_day_ticks());
     (void)Rtc::set_wakeup(RtcWakeupClock::ck_spre, 1u, true);
     Nvic::enable(Rtc::wakeup_irq());
+    // The declaration the last act before the entry, the console drained
+    // after it so the line leaves.
+    bench.deliberate_leg("a Standby whose wake is a boot");
+    console_drain();
     Pwr::enter(PwrMode::standby);
 
     // Only reached when the entry did not happen (fact 3 of pwr.hpp: a
@@ -1543,6 +1595,9 @@ int main() {
     brio::Pwr::bus_clock(true);
     sbf_at_boot = brio::Pwr::standby_flag();
     wuf_at_boot = brio::Pwr::wakeup_flag();
+    // Before the clock and the timed site: the calendar as a Standby left
+    // it (letter s), read at the HSI's 16 MHz.
+    day_ticks_at_boot = standby_day_ticks();
 
     const bool clock_ok = SysClock::init();
     (void)brio::CycleCounter::init();   // every Cortex-M4F here implements CYCCNT (DWT_CTRL.NOCYCCNT reads 0)
@@ -1579,21 +1634,76 @@ int main() {
                     SysClock::hz(), " Hz tick=", tick_ok ? "SysTick" : "FAILED",
                     " rtc=", rtc_ok ? "up" : "FAILED",
                     " wdt=", feed_iwdg ? "IWDG" : "FAILED", brio::crlf);
+        // Letter s resumes on the wake the manual documents: PWR_CSR.SBF,
+        // "set by hardware and cleared only by a POR/PDR or by setting the
+        // CSBF bit" (RM0090 and RM0383 5.4.2, RM0390 5.4.2, RM0386 5.6.2),
+        // which every boot clears here - so it stands only after a Standby
+        // entered since, which no programmer's reset enters. WUF is
+        // printed and not asked: its own description has it "cleared ...
+        // by a system reset", the exit from Standby is a power reset
+        // (RM0090 6.1.2), and no section says whether WUF outlives one. A
+        // Standby ended by NRST rather than the alarm is a wake from
+        // Standby all the same (5.3.7's exits), and what the verdict below
+        // claims holds of it. That gate is why SBF itself is no verdict:
+        // the judge's rule on a leg no boot resumed - the run fails - is
+        // that check.
+        //
+        // The gate admits every exit table 31 lists, and the suite's IWDG
+        // (32.8 s nominal) runs through the Standby: its reset is an exit
+        // too, and the one that ends a Standby whose RTC wake never came.
+        // So the resumed half judges which exit it was, twice:
+        //  - the Standby's length on the calendar, counted in the wake-up
+        //    timer's own unit (standby_length_ms()). WUT = 1 sets WUTF
+        //    "every (WUT + 1) ck_wut cycles" (RM0090 26.6.6, RM0390
+        //    22.6.6, RM0383 17.6.6, RM0386 28.6.6), the first period after
+        //    the enable partial: at most 2000 thousandths after the
+        //    entry's reading. Then the exit: tWUSTDBY at most 412 us (the
+        //    F429's table 36, the largest of the four datasheets: F446
+        //    400, F411 407, F469 371), the crt's copy and zeroing over at
+        //    most the largest part's 384 KB of SRAM (the F469's) at one
+        //    word per eight cycles of the 16 MHz HSI, 49.2 ms, the first
+        //    lines of main() before the reading (a few register reads),
+        //    and the two readings' quantization, one sub-second tick each,
+        //    under 0.1 ms: 49.7 ms, a calendar second being one real
+        //    second or longer (the crystal, or the F429's LSI at or under
+        //    its stated 47 kHz). Bound 2000 + 50 = 2050. The
+        //    IWDG's reset comes 4096 x 256 LSI periods after the feed
+        //    that opens the letter, at least 22.3 s at the LSI's 47 kHz
+        //    ceiling (DS fLSI 17 .. 47 kHz) - and on the F429, whose
+        //    calendar runs on that same LSI split for 47 kHz, exactly
+        //    1048576 / 47000 = 22.3 calendar seconds whatever the LSI
+        //    does: ten times the bound on every part.
+        //  - RCC_CSR.IWDGRSTF, "set by hardware when an independent
+        //    watchdog reset from VDD domain occurs", cleared by RMVF
+        //    (RM0090 6.3.21, RM0390 6.3.21, RM0383 6.3.18, RM0386 6.3.21),
+        //    which letter s sets before the entry: standing now, it is this
+        //    Standby's watchdog. No section says whether the flags outlive
+        //    the power reset a Standby exit is (6.1.2; RCC_CSR's flags are
+        //    "reset by power reset only"), so this verdict alone cannot
+        //    hold the exit to the RTC's - the length above does - and it
+        //    cannot fail a wake the RTC ended.
         if (sbf_at_boot) {
             // Letter s's verdict, judged at the boot its Standby caused and
             // tallied like a letter's, so `brio run` reads it.
             const uint32_t token = brio::Rtc::backup(standby_slot);
             brio::print(serial, "standby: SBF was set at boot and the backup "
                                 "register reads ",
-                        brio::hex(token), brio::crlf);
-            bench.reset_tally();
-            bench.verdict("THE WAKE FROM STANDBY IS A RESET: SBF stood at boot and the "
-                          "token in the backup register survived it",
+                        brio::hex(token), ", the reset flags ",
+                        brio::hex(reset_flags_at_boot), brio::crlf);
+            bench.resume_letter('s', 0, 0);
+            bench.verdict("THE WAKE FROM STANDBY IS A RESET, and the token in the "
+                          "backup register survived it",
                           token == standby_token);
+            (void)bench.at_most("the RTC's wake ended it: the Standby's length on the "
+                                "calendar, the entry to this boot",
+                                standby_length_ms(), 2050u, "ms");
+            bench.verdict("and the independent watchdog's reset did not (IWDGRSTF clear)",
+                          (reset_flags_at_boot & brio::ResetFlag::independent_watchdog) == 0u);
             bench.end_letter();
             brio::Pwr::clear_standby_flag();
             brio::Pwr::clear_wakeup_flag();
             (void)brio::Rtc::backup(standby_slot, 0u);
+            (void)brio::Rtc::backup(standby_entry_slot, 0xFFFFFFFFu);
         }
         banner();
         bench.prompt();

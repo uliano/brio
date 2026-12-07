@@ -465,9 +465,10 @@ PB3, which its I2C images drive high. On this part the suite is four
 images (`test_ch32_i2c-1`, the single-host wire letters and letter v; `-2`, the
 kernel, the two-host, the dead-channel and the raw letters; `-3`, letters
 n, l and u; `-4`, letters t and y), the whole being over the 40 KB of program flash. On the
-CH32V003F4P6 it builds as nine group images under the part's 15 KB, and no
+CH32V003F4P6 it builds as eight group images under the part's 15 KB, and no
 group holds the kernel, the two-host, the client-from-its-vectors, the
-dead-channel, the n, the u, the t or the y letters ("Not covered yet").
+dead-channel, the n, the u, the repeated-START r, the t or the y letters
+("Not covered yet").
 
 - **The reset values are table 15-1's**, and both speeds resolve exactly
   at 48 MHz (CCR 240 and 40).
@@ -1134,8 +1135,9 @@ Implemented but not bench-verified, each with what would measure it:
   between 50 and 100 kHz, and this peripheral at 400 kHz under any of them, 100 kHz
   included, are unmeasured; a letter sweeping them would.
 - The kernel letter, the two-host letters j and v, the dead-channel
-  letter p, the standing BUSY's letter u, the bounds' letter t and the starved channels' letter y on the CH32V003, which no group image of the part holds (the
-  suite's header says which letters each image carries): the arbiter over
+  letter p, the standing BUSY's letter u, the repeated START's letter r, the bounds' letter t and the starved channels' letter y on the CH32V003, which no group image of the part holds (the
+  suite's header says which letters each image carries; letter r in an
+  image of its own links to 15624 bytes, 264 over the part's 15360): the arbiter over
   the host, the client against another chip's controller and the dead
   channel's guards are proven on the CH32V006, and that run stands for
   both parts by decision - the peripheral, the host and the arbiter are the
@@ -1144,7 +1146,7 @@ Implemented but not bench-verified, each with what would measure it:
 - What a START into a live tenure puts on the wire: at 100 kHz the flags and
   the peer's report measure it (held until the STOP, the peer undisturbed);
   the edges themselves want a logic analyser on the two lines.
-- Letters r, q and l on the CH32V003: their own group images, the board's
+- Letters q and l on the CH32V003: their own group images, the board's
   pads reaching no peer (the host is the CH32V006's, the same code on the
   same registers).
 - The first bytes when the one read of STAR1 finds TxE down: the buffer vector

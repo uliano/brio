@@ -163,6 +163,15 @@ for that reason, never through an OpenOCD line of one's own - and a tool
 that closes the port on a timer rather than on the prompt should send it
 too before the next capture is trusted.
 
+## What survives a flash
+
+WCH's `wch-riscv.cfg` places OpenOCD's own work area at 0x20000000, over
+the `.noinit` the CH32 images keep after their `.data` and `.bss`, and
+backs it up. What the WCH-Link's firmware writes into the chip's RAM
+while it programs the flash is not documented and not measured, so
+whether a reflash keeps the panic record and the bench's letter record
+is not established ([README.md](README.md), "What survives a flash").
+
 ## Two more rules of a session
 
 - **A WCH-LinkE cannot be opened by WCH's OpenOCD fork while its serial

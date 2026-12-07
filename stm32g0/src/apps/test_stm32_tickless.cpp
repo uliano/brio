@@ -1687,7 +1687,12 @@ void ti_lap_wakes() {
 // x - the compare's own latencies at the ticker's prescaler (diagnostic)
 // =============================================================================
 void tx_latency() {
+    // The latencies are figures for a person to read; that each store
+    // landed and each match interrupted - the premise of each figure - is
+    // judged.
     feed();
+    uint8_t never_landed = 0;
+    uint8_t never_fired = 0;
     console_drain();
     Nvic::set_pending(Tb::irq());
     brio::spin_us<Ruler>(400);
@@ -1702,6 +1707,7 @@ void tx_latency() {
         // Two to three counts of the 32 kHz root land a store (about
         // 100 us); the budget is 10 ms.
         const bool landed = brio::wait_until<Ruler>([] { return L1::cmp_ok(); }, 10'000);
+        never_landed = static_cast<uint8_t>(never_landed + (landed ? 0u : 1u));
         const uint32_t us = t2_us(t2() - c0);
         print(serial, "    ISR before 0x", hex(before), ": store -> CMPOK in ", us, " us (",
               (us * 32768u + 500'000u) / 1'000'000u, " counts)",
@@ -1721,8 +1727,7 @@ void tx_latency() {
         clear_counters();
         // The next count edge (31 us on the crystal; 1 ms of budget), then
         // the match: forty counts at most (1.2 ms), a whole lap (2 s) if
-        // the store came too late - 3 s of budget. A diagnostic without
-        // verdicts: the line printed says what happened.
+        // the store came too late - 3 s of budget.
         const uint32_t c_sync = Tb::count();
         (void)brio::wait_until<Ruler>([c_sync] { return Tb::count() != c_sync; }, 1'000);
         const uint32_t now = Tb::count();
@@ -1735,6 +1740,7 @@ void tx_latency() {
                 return lptim_irqs != 0u;
             },
             3'000'000);
+        never_fired = static_cast<uint8_t>(never_fired + (fired ? 0u : 1u));
         const uint32_t us = t2_us(lptim_t2_at - c0);
         print(serial, "    k=", ks[i], ": CMP ", cmp, " stored at CNT ", now & 0xFFFFu,
               " -> irq at CNT ", lptim_cnt_at, " after ", us, " us (",
@@ -1744,6 +1750,11 @@ void tx_latency() {
     }
     Nvic::set_pending(Tb::irq());
     brio::spin_us<Ruler>(400);
+    // The budgets above: 10 ms against two to three counts of the 32 kHz
+    // root for a store, 3 s against a whole lap of the 16-bit counter
+    // (2 s) for a match whose store came too late.
+    (void)bench.equals("compare stores CMPOK never acknowledged inside 10 ms, of 5", never_landed, 0, "stores");
+    (void)bench.equals("matches that raised no interrupt inside 3 s, of 7", never_fired, 0, "matches");
 }
 
 // ---------------------------------------------------------------------------

@@ -1697,7 +1697,7 @@ void tx_slips() {
               " of 40 with another window count", crlf);
     }
     (void)link_command_mode();
-    print(serial, "  the command channel afterwards: ", command(Op::ping) ? "answers" : "DEAD", crlf);
+    bench.verdict("the command channel is back", command(Op::ping));
     pair_release();
 }
 

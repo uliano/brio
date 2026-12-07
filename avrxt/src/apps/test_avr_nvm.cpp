@@ -2105,7 +2105,8 @@ void tf_resume() {
     report_boot();
 
     if (phase == 1) {
-        verdict("RSTFR names a SOFTWARE reset", boot_reset.software);
+        verdict("RSTFR names a SOFTWARE reset and nothing else",
+                boot_reset.raw == RSTCTRL_SWRF_bm);
         verdict("the RAM breadcrumb survived", boot_record.has_value());
         verdict("and so did the EEPROM one", boot_nv_record.has_value());
         verdict("both carry the code panic() was given",
@@ -2198,7 +2199,8 @@ void tf_resume() {
                 Nvm::eeprom_erase(page_f) && Nvm::wait_eeprom() &&
                     Nvm::eeprom_read(page_f) == 0xFFu);
         Nvm::clear_command();
-        verdict("RSTFR names a SOFTWARE reset", boot_reset.software);
+        verdict("RSTFR names a SOFTWARE reset and nothing else",
+                boot_reset.raw == RSTCTRL_SWRF_bm);
         verdict("no breadcrumb is left anywhere",
                 !boot_record.has_value() && !boot_nv_record.has_value());
         verdict("the .noinit token crossed both resets intact",
@@ -2234,7 +2236,8 @@ void tf_resume() {
 
     // phase 3: the last boot.
     verdict("a reset cleared BOOTRP", !Nvm::boot_read_protected());
-    verdict("RSTFR names a SOFTWARE reset", boot_reset.software);
+    verdict("RSTFR names a SOFTWARE reset and nothing else",
+            boot_reset.raw == RSTCTRL_SWRF_bm);
     verdict("no breadcrumb is left anywhere",
             !boot_record.has_value() && !boot_nv_record.has_value());
     verdict("the .noinit token crossed all three resets intact",
@@ -2633,7 +2636,17 @@ int main() {
     stopwatch_init();
     sei();
 
-    if (token.magic == token_magic && token.phase != 0) {
+    // A leg resumes only on the reset it asked for - a software reset,
+    // RSTFR.SWRF - never on the programmer's UPDI reset, which raises
+    // UPDIRF instead (DS40002247B 14.5.1) and which a token left by a hang
+    // and a reflash would otherwise meet: that token is dropped. avrdude
+    // cannot end a declared leg in the RAM before its closing reset
+    // (cli/bench/flash.py), so the cause is this path's gate. The flags
+    // were taken at this boot's start, so they name this boot's reset
+    // alone; the gate makes SWRF a given, and each leg's verdict judges
+    // only what it does not - that SWRF stands alone. A leg no boot resumed
+    // never reaches the ALL: line, and the run times out.
+    if (token.magic == token_magic && token.phase != 0 && boot_reset.software) {
         tf_resume();
     } else {
         token.magic = 0;

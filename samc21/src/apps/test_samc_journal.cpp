@@ -929,6 +929,9 @@ void tp_panic() {
     token.skipped = bench.skipped();
 
     print(serial, "  panic() through JournalPanic, then a reset ...", crlf);
+    // The panic's reset declared (TestBench::deliberate_leg()): the next
+    // boot resumes only after it (TestBench::resumes()).
+    bench.deliberate_leg("a panic's reset");
     // Not a timed window: a wedged console only loses this line, and the
     // panic goes ahead either way.
     (void)console_drain();
@@ -938,7 +941,7 @@ void tp_panic() {
 
 /// Everything after the reset. main() calls this instead of the banner.
 void tp_resume() {
-    bench.resume_tally(token.pass, token.fail, token.skipped);
+    bench.resume_letter('p', token.pass, token.fail, token.skipped);
     print(serial, crlf, "p (continued after the panic reset)", crlf);
 
     const ResetCause cause = Reset::cause();
@@ -1030,6 +1033,12 @@ int main() {
     bench.letter('p', "a real panic into the journal, across a reset",
                  tp_panic, false);
 
+    // Letter p resumes only after the panic it declared; a token found
+    // after a hang and a reflash that kept the RAM is dropped.
+    if (token.magic == token_magic && token.leg == 1 && !bench.resumes('p')) {
+        token.magic = 0;
+        token.leg = 0;
+    }
     const bool resuming = token.magic == token_magic && token.leg == 1;
     (void)journal.mount();
 

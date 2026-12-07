@@ -2821,7 +2821,7 @@ void tv_survival() {
     if (token.magic == token_magic && token.leg == 1u) {
         // SECOND HALF: we are the boot after the software reset.
         token.leg = 0;
-        bench.resume_tally(token.pass, token.fail);
+        bench.resume_letter('v', token.pass, token.fail);
         print(serial, "  came back from a software reset; RCC_CSR flags=",
               hex(boot_flags), crlf);
         bench.verdict("the reset really happened (SFTRSTF stands)",
@@ -2879,6 +2879,9 @@ void tv_survival() {
     token.fail = bench.failed();
     print(serial, "  resetting the board now; the second half resumes here",
           crlf);
+    // The reset declared (TestBench::deliberate_leg()): the next boot
+    // resumes only after it (TestBench::resumes()).
+    bench.deliberate_leg("a software reset");
     console_drain();
     Reset::software();
 }
@@ -2926,6 +2929,11 @@ int main() {
     const bool tick_ok = brio::Ticker::init(clock);
     brio::enable_interrupts();
 
+    // Letter v resumes only after the reset it declared; a token found
+    // after a hang and a reflash that kept the RAM is dropped.
+    if (token.magic == token_magic && token.leg == 1u && !bench.resumes('v')) {
+        token.leg = 0;
+    }
     const bool resuming = token.magic == token_magic && token.leg == 1u;
 
     bench.letter('a', "the domain: DBP, the WPR keys, one-way RTCSEL, BDRST",

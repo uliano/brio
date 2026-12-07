@@ -702,10 +702,16 @@ void tu_usart_trip() {
 // ---------------------------------------------------------------------------
 // i - three real resets
 // ---------------------------------------------------------------------------
+/// Bank a leg and declare its reset (TestBench::deliberate_leg()), the
+/// console drained so that the line leaves first: called right before
+/// the trigger, the declaration its last act. The next boot resumes the
+/// leg only after this declaration (TestBench::resumes()); a flash ends
+/// it (cmake/end_legs.tcl).
 void ti_leg_start(uint8_t leg) {
     token.magic = token_magic;
     token.leg = leg;
     token.flags_before = boot_flags;
+    bench.deliberate_leg("the leg's reset");
     console_drain();
 }
 
@@ -726,8 +732,7 @@ void ti_judge(const char* what, bool ok) {
 void ti_resume() {
     const uint8_t leg = token.leg;
     token.leg = 0;
-    bench.reset_tally();
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('i', token.pass, token.fail);
     print(serial, crlf, "-> back from leg ", leg, ": flags=", hex(boot_flags), crlf);
 
     switch (leg) {
@@ -848,6 +853,12 @@ int main() {
     // record is fetch-and-clear and must be taken exactly once.
     boot_flags = brio::Reset::flags();
     boot_record = brio::take_panic_record<P>();
+    // A leg resumes only after the reset it declared: a token found after
+    // a hang and a reflash that kept the RAM is dropped, and the first
+    // letter run reports the hang.
+    if (token.magic == token_magic && !bench.resumes('i')) {
+        token.magic = 0;
+    }
     boot_after_fault_leg = token.magic == token_magic && token.leg == 3u;
 
     const bool clock_ok = SysClock::init();

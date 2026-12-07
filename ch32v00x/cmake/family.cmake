@@ -248,11 +248,15 @@ function(ch32_add_app name)
         VERBATIM
     )
 
+    brio_end_legs(_legs_prepare _legs_args ${name} $<TARGET_FILE:${name}>)
     add_custom_target(${name}-upload
+        COMMAND ${_legs_prepare}
         COMMAND ${CH32V00X_OPENOCD}
             ${CH32V00X_INTERFACE}
             -f ${CH32V00X_OPENOCD_CFG}
+            ${_legs_args}
             -c "program $<TARGET_FILE:${name}> verify"
+            -c "brio_end_legs"   # a flash ends every leg: cmake/end_legs.tcl
             -c "reset run"
             -c "exit"
         DEPENDS ${name}

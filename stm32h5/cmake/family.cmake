@@ -207,12 +207,17 @@ function(stm32h5_add_app name)
             VERBATIM
         )
     else()
+        brio_end_legs(_legs_prepare _legs_args ${name} $<TARGET_FILE:${name}>)
         add_custom_target(${name}-upload
+            COMMAND ${_legs_prepare}
             COMMAND ${STM32H5_OPENOCD}
                 ${STM32H5_INTERFACE}
                 -f target/st/stm32h5x.cfg
+                -c "[target current] configure -work-area-backup 1"   # keep the RAM: docs/probes/README.md, "What survives a flash"
                 -c "reset_config srst_only srst_nogate connect_assert_srst"
+                ${_legs_args}
                 -c "program $<TARGET_FILE:${name}> verify"
+                -c "brio_end_legs"   # a flash ends every leg: cmake/end_legs.tcl
                 -c "reset halt"
                 -c "stm32h5x.ap0 mww 0xE0044004 0"
                 -c "stm32h5x.ap0 mww 0xE0044008 0"

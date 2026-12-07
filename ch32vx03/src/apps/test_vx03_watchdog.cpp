@@ -511,7 +511,8 @@ void td_arithmetic() {
 // ===========================================================================
 // w - the independent watchdog's reset, by name
 // ===========================================================================
-void mark_leg(char letter, uint8_t leg) {
+/// Bank a leg of `letter`: what the next boot resumes it with.
+void bank_leg(char letter, uint8_t leg) {
     token.magic = token_magic;
     token.letter = letter;
     token.leg = leg;
@@ -519,9 +520,25 @@ void mark_leg(char letter, uint8_t leg) {
     token.marks = 0;
     token.handler_calls = 0;
     token.refreshes = 0;
-    // The console must be empty before the board goes: a byte still in
-    // the transmit register is a byte lost.
+}
+
+/// Declare the leg's reset (TestBench::deliberate_leg()) and drain the
+/// console - a byte still in the transmit register is a byte lost - as
+/// the last act before the reset is triggered, so that nothing the leg
+/// does before it is covered by the declaration and a hang there is
+/// reported as one. The next boot resumes the leg only after this
+/// declaration (TestBench::resumes()); a flash ends it
+/// (cmake/end_legs.tcl).
+void declare() {
+    bench.deliberate_leg("the leg's reset");
     console_drain();
+}
+
+/// Bank a leg of `letter` and declare its reset, right before the
+/// trigger.
+void mark_leg(char letter, uint8_t leg) {
+    bank_leg(letter, leg);
+    declare();
 }
 
 void judge(const char* what, bool ok) {
@@ -702,7 +719,7 @@ void tw_iwdg_reset() {
     Reset::clear_flags();
     // The token first, so a reset during the refreshes comes back to the
     // resume with the count it reached.
-    mark_leg('w', 1);
+    bank_leg('w', 1);
     (void)Iwdg::arm({.prescaler = IwdgPrescaler::div32, .reload = 249});
     // Ten refreshes at a tenth of the nominal time-out, to prove the
     // refresh is what keeps the board alive; each one survived is
@@ -716,7 +733,7 @@ void tw_iwdg_reset() {
     // THE LAST REFRESH GOES AFTER THE CONSOLE IS DRAINED: a line at
     // 115200 is seven milliseconds, and what is being measured is the
     // span from a refresh to the reset.
-    console_drain();
+    declare();
     Iwdg::refresh();
     spin_until_reset();
 }
@@ -926,11 +943,17 @@ int main() {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL144" : "FAILED",
                     " tick=", tick_ok ? "STK" : "FAILED", brio::crlf);
         print_flags(boot_flags);
+        // A leg resumes only after the reset it declared: a token found
+        // after a hang and a reflash that kept the RAM is dropped, and the
+        // first letter run reports the hang.
+        if (token.magic == token_magic && token.letter != '\0' &&
+            !bench.resumes(token.letter)) {
+            token.letter = '\0';
+        }
         if (token.magic == token_magic && token.letter != '\0') {
             const char letter = token.letter;
             token.letter = '\0';
-            bench.reset_tally();
-            bench.resume_tally(token.pass, token.fail);
+            bench.resume_letter(letter, token.pass, token.fail);
             if (letter == 'w') {
                 tw_resume();
             } else if (letter == 'p') {

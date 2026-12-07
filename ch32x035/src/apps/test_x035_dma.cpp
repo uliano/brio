@@ -986,37 +986,65 @@ void tk_sleep() {
 // ---------------------------------------------------------------------------
 BenchCounters counters() { return bench_counters<Plat>(tick_meter, usart_meter, dma_meter); }
 
+/// One block's measurement and what the board decided about it: whether
+/// the engine took the block (its start verb's answer) and whether the
+/// block's completion came inside the budget.
+struct DmaRun {
+    BenchSample sample;
+    bool started;
+    bool ended;
+};
+
+/// The engine's verdicts over a series of blocks: how many were launched,
+/// taken and ended.
+struct RunCount {
+    uint16_t runs = 0;
+    uint16_t started = 0;
+    uint16_t ended = 0;
+    RunCount& operator+=(const RunCount& o) {
+        runs = static_cast<uint16_t>(runs + o.runs);
+        started = static_cast<uint16_t>(started + o.started);
+        ended = static_cast<uint16_t>(ended + o.ended);
+        return *this;
+    }
+};
+
+/// The completion budget, on the kernel tick: 50 ms. The longest block
+/// here, 1024 bytes paced at 1 Mbaud, takes 10.24 ms; the longest copy,
+/// 4096 bytes in word beats, some 6000 cycles of the 48 MHz core. The wait
+/// counts whole ticks, so it lasts at least 49 ms: a block not ended by
+/// then never ends, and its wall is the budget.
 template <typename Launch>
-BenchSample dma_sample(volatile bool& done, Launch launch) {
+DmaRun dma_sample(volatile bool& done, Launch launch) {
     done = false;
     const BenchCounters before = counters();
     Stopwatch<Ruler> sw;
     sw.start();
-    launch();
-    // On the kernel tick, 50 ms: the longest block here, 1024 bytes paced
-    // at 1 Mbaud, takes 10.24 ms. A block that never ended prints the budget
-    // as its wall.
-    (void)brio::wait_ticks<P>(
-        [&done] {
-            Plat::CriticalSection cs;
-            if (done) {
-                return true;
-            }
-            Plat::idle();
-            return false;
-        },
-        brio::ticks_from_ms<P>(50));
+    const bool started = launch();
+    const bool ended = started && brio::wait_ticks<P>(
+                                      [&done] {
+                                          Plat::CriticalSection cs;
+                                          if (done) {
+                                              return true;
+                                          }
+                                          Plat::idle();
+                                          return false;
+                                      },
+                                      brio::ticks_from_ms<P>(50));
     const uint32_t wall = sw.elapsed();
-    return bench_sample(wall, before, counters());
+    return DmaRun{bench_sample(wall, before, counters()), started, ended};
 }
 
 template <typename Launch>
-BenchSample dma_best(uint8_t runs, volatile bool& done, Launch launch) {
+BenchSample dma_best(uint8_t runs, volatile bool& done, RunCount& count, Launch launch) {
     BenchSample best{0xFFFF'FFFFu, 0, 0, 0};
     for (uint8_t run = 0; run < runs; ++run) {
-        const BenchSample s = dma_sample(done, launch);
-        if (s.wall < best.wall) {
-            best = s;
+        const DmaRun r = dma_sample(done, launch);
+        count.runs = static_cast<uint16_t>(count.runs + 1u);
+        count.started = static_cast<uint16_t>(count.started + (r.started ? 1u : 0u));
+        count.ended = static_cast<uint16_t>(count.ended + (r.ended ? 1u : 0u));
+        if (r.sample.wall < best.wall) {
+            best = r.sample;
         }
     }
     return best;
@@ -1025,29 +1053,31 @@ BenchSample dma_best(uint8_t runs, volatile bool& done, Launch launch) {
 enum class BlockOp : uint8_t { copy, copy_flash, fill };
 
 template <BlockOp op>
-BenchSample block_run(uint32_t n) {
+BenchSample block_run(uint32_t n, RunCount& count) {
     const uint32_t words = n / 4u;
     // The cell IN SRAM: a const one would sit in the flash, and the fill
     // would be copy.flash's rate.
     static uint32_t fill_cell = 0xA5A5'5A5Au;
-    return dma_best(8, copy_done, [words] {
+    return dma_best(8, copy_done, count, [words] {
         if constexpr (op == BlockOp::copy) {
-            (void)CopyEngine::copy(reinterpret_cast<uint32_t*>(big_b), reinterpret_cast<const uint32_t*>(big_a), words);
+            return CopyEngine::copy(reinterpret_cast<uint32_t*>(big_b), reinterpret_cast<const uint32_t*>(big_a),
+                                    words);
         } else if constexpr (op == BlockOp::copy_flash) {
-            (void)CopyEngine::copy(reinterpret_cast<uint32_t*>(big_b),
-                                   reinterpret_cast<const uint32_t*>(flash_array_base), words);
+            return CopyEngine::copy(reinterpret_cast<uint32_t*>(big_b),
+                                    reinterpret_cast<const uint32_t*>(flash_array_base), words);
         } else {
-            (void)CopyEngine::fill(reinterpret_cast<uint32_t*>(big_b), &fill_cell, words);
+            return CopyEngine::fill(reinterpret_cast<uint32_t*>(big_b), &fill_cell, words);
         }
     });
 }
 
 template <BlockOp op>
-void block_lines(const char* name) {
+RunCount block_lines(const char* name) {
     constexpr uint32_t wire = 4u * Ruler::hz();   // one word item a cycle
-    const BenchSample s16 = block_run<op>(16);
-    const BenchSample s256 = block_run<op>(256);
-    const BenchSample sbig = block_run<op>(big_bytes);
+    RunCount count{};
+    const BenchSample s16 = block_run<op>(16, count);
+    const BenchSample s256 = block_run<op>(256, count);
+    const BenchSample sbig = block_run<op>(big_bytes, count);
     bench_line(serial, name, 16, s16, Ruler::hz(), wire);
     bench_line(serial, name, 256, s256, Ruler::hz(), wire);
     bench_line(serial, name, big_bytes, sbig, Ruler::hz(), wire);
@@ -1057,9 +1087,13 @@ void block_lines(const char* name) {
     print(serial, "  ", name, ": ", tenths / 10u, '.', tenths % 10u, " cycles an item of 4 bytes, fixed ", fixed,
           " cycles a block (the instrument inside)", crlf);
     console_drain();
+    return count;
 }
 
 void tm_bench() {
+    // The rates are figures (docs/design/benchmark.md: lines, no bound);
+    // what the board decides about each block - taken, ended, faulted -
+    // is judged.
     for (uint32_t i = 0; i < big_bytes; ++i) {
         big_a[i] = static_cast<uint8_t>(i * 7u + 1u);
     }
@@ -1069,10 +1103,20 @@ void tm_bench() {
     print(serial, "  every line to the completion interrupt, the core idling through the platform; wire = one "
                   "word item a cycle", crlf);
     console_drain();
-    block_lines<BlockOp::copy>("copy");
-    block_lines<BlockOp::copy_flash>("copy.flash");
-    block_lines<BlockOp::fill>("fill");
-    print(serial, "  copy faults: ", CopyEngine::faults(), crlf);
+    const uint32_t copy_faults_before = CopyEngine::faults();
+    RunCount blocks{};
+    blocks += block_lines<BlockOp::copy>("copy");
+    blocks += block_lines<BlockOp::copy_flash>("copy.flash");
+    blocks += block_lines<BlockOp::fill>("fill");
+    // Every block is word-aligned, of 4 to 1024 words, on an idle engine
+    // (the one before it ended, or the verdict below fails): nothing in
+    // copy()'s refusals applies, and a refused block is a defect.
+    (void)bench.equals("blocks the copy engine refused, of 72 (three shapes, three sizes, eight runs)",
+                       blocks.runs - blocks.started, 0, "blocks");
+    (void)bench.equals("blocks that did not end inside the 50 ms budget", blocks.started - blocks.ended, 0,
+                       "blocks");
+    (void)bench.equals("transfer faults the copy engine counted over them", CopyEngine::faults() - copy_faults_before,
+                       0u, "faults");
 
     // Paced: 1024 bytes into USART3's DATAR at 1 Mbaud - one byte a frame of
     // ten bits, 100 000 B/s.
@@ -1081,14 +1125,17 @@ void tm_bench() {
     pacer_open(1'000'000);
     U3::dma_transmit(true);
     console_drain();
-    const BenchSample s = dma_sample(paced_done, [] { (void)Paced::start(std::span<const uint8_t>(big_a, 1024)); });
+    const uint32_t paced_faults_before = Paced::faults();
+    const DmaRun p = dma_sample(paced_done, [] { return Paced::start(std::span<const uint8_t>(big_a, 1024)); });
     U3::dma_transmit(false);
     pacer_drain();
     pacer_close();
     Paced::stop();
-    bench_line(serial, "paced", 1024, s, Ruler::hz(), 100'000);
-    // The benchmark row is a measurement (docs/design/benchmark.md): lines,
-    // no verdict.
+    bench_line(serial, "paced", 1024, p.sample, Ruler::hz(), 100'000);
+    bench.verdict("the paced block was taken, and ended inside the 50 ms budget (10.24 ms of wire)",
+                  p.started && p.ended);
+    (void)bench.equals("transfer faults the paced engine counted", Paced::faults() - paced_faults_before, 0u,
+                       "faults");
     role2 = Role::count;
     role5 = Role::count;
 }

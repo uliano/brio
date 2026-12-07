@@ -1255,6 +1255,19 @@ constexpr uint32_t token_magic = 0x51EE0000u;
 constexpr uint8_t token_reg = 4;      ///< BKP4R: leg + tally
 constexpr uint8_t token_reg2 = 3;     ///< BKP3R: the wall stamp at entry
 
+/// Whether this boot is the wake of a deep leg - the reset cause the leg
+/// asked for, which no programmer's reset raises: PWR_SR1.SBF standing
+/// with no reset flag in RCC_CSR, or PWRRSTF (the two dies of the family
+/// leave one or the other: the verdicts below). A programmer's reset
+/// raises SFTRSTF or PINRSTF alone, so a token found after one - a deep
+/// leg whose wake never came, then a reflash - is dropped, not resumed.
+bool deep_wake() {
+    const uint32_t named = boot_flags & ResetFlag::all;
+    return ((boot_sr1 & PWR_SR1_SBF) != 0u && named == 0u) ||
+           (named & ResetFlag::power) != 0u;
+}
+
+
 void deep_leg(PwrMode mode, const char* name, uint8_t leg_id) {
     feed();
     timed_round = false;
@@ -1263,7 +1276,7 @@ void deep_leg(PwrMode mode, const char* name, uint8_t leg_id) {
         static_cast<uint8_t>(token >> 8) == leg_id) {
         // SECOND HALF: this is the boot that followed the sleep.
         (void)Tamp::backup(token_reg, 0);
-        bench.resume_tally(static_cast<uint16_t>(token & 0xFFu), 0);
+        bench.resume_letter(leg_id == 1u ? 's' : 'u', static_cast<uint16_t>(token & 0xFFu), 0);
         print(serial, "  came back from ", name, "; RCC_CSR flags=",
               hex(boot_flags), " PWR_SR1 at boot=", hex(boot_sr1), crlf);
         // 4.3.8: "program execution restarts in the same way as after a
@@ -1292,10 +1305,11 @@ void deep_leg(PwrMode mode, const char* name, uint8_t leg_id) {
               sbf ? "STANDS" : "clear", ", RCC_CSR reset flags ", hex(named),
               " (power=", (named & ResetFlag::power) != 0u,
               " pin=", (named & ResetFlag::pin) != 0u, ")", crlf);
-        bench.verdict("THE BOOT CAN TELL A DEEP-MODE WAKE FROM A PLAIN "
-                      "RESET: something is left behind - PWR_SR1.SBF, which "
-                      "4.4.5 promises, or the reset RCC_CSR names",
-                      sbf || named != 0u);
+        // That the boot can tell a deep-mode wake from a plain reset -
+        // SBF, which 4.4.5 promises, or the reset RCC_CSR names - is no
+        // verdict here: this half runs only on that evidence (deep_wake()),
+        // so the check could not fail. The judge's rule on a leg no boot
+        // resumed - the run fails - is that check.
         // AND THE TWO DIES OF THIS FAMILY LEAVE DIFFERENT EVIDENCE, which
         // is why this is an EXCLUSIVE OR and not two claims. One leaves
         // SBF standing with RCC_CSR empty - so a deep wake is invisible
@@ -1368,6 +1382,7 @@ void deep_leg(PwrMode mode, const char* name, uint8_t leg_id) {
     print(serial, "  entering ", name,
           " now; the RTC wakes it, and the board reboots into the second "
           "half", crlf);
+    bench.deliberate_leg("a deep sleep whose wake is a boot");
     console_drain();
     // The chapter's own preconditions (tables 33 and 34): the wake-up
     // flags clear, and the RTC flag that will do the waking clear too.
@@ -1484,8 +1499,21 @@ int main() {
     bench.letter('u', "SHUTDOWN: the same, one rung deeper", tu_shutdown,
                  false);
 
-    // A boot that follows one of the two deep legs finishes it and stops.
-    const uint32_t token = brio::Tamp::backup(token_reg);
+    // A boot that follows one of the two deep legs finishes it and stops
+    // - only after the wake the leg asked for, on the token in the TAMP
+    // register both modes keep and on the wake's own evidence
+    // (deep_wake()); the letter record lives in an SRAM the two modes do
+    // not keep, and is not asked. A token found after any other reset is
+    // dropped.
+    uint32_t token = brio::Tamp::backup(token_reg);
+    if ((token & 0xFFFF0000u) == token_magic && !deep_wake()) {
+        (void)brio::Tamp::backup(token_reg, 0);
+        token = 0;
+        if (serial_ok) {
+            print(serial, crlf, "boot: a deep leg's token after a reset that was no wake "
+                  "from it (flags ", hex(boot_flags), "): dropped", crlf);
+        }
+    }
     const bool resuming = (token & 0xFFFF0000u) == token_magic;
     if (resuming && serial_ok) {
         print(serial, crlf, "boot: resuming a deep-sleep letter", crlf);

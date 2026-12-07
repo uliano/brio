@@ -2810,7 +2810,10 @@ uint32_t block_at_div2(uint16_t n, bool quiet) {
 }
 
 void ts_bus_share() {
+    // The frame's share of the wire is a figure; that every block ended -
+    // the premise of each figure - is judged.
     dma_ready<FlashDmaHost>();
+    uint16_t unended = 0;
     fill_pattern(tx_buf, 512, 0x3C);
     console_drain();
     for (uint8_t way = 0; way < 2u; ++way) {
@@ -2820,6 +2823,7 @@ void ts_bus_share() {
             for (uint8_t j = 0; j < 3u; ++j) {
                 const uint32_t b = block_at_div2(256, way != 0u);
                 const uint32_t s = block_at_div2(32, way != 0u);
+                unended = static_cast<uint16_t>(unended + (b == 0u ? 1u : 0u) + (s == 0u ? 1u : 0u));
                 big = b < big ? b : big;
                 small = s < small ? s : small;
             }
@@ -2837,6 +2841,9 @@ void ts_bus_share() {
     }
     // Both waits see the end sooner than the one letter b's bound is drawn
     // for (await_done()'s turn): the lines are a measurement, judged nowhere.
+    // A block that never ended reads 0 (block_at_div2(), its budgets 10 ms
+    // and 300 ms against 85 us): two waits, twenty runs, three pairs.
+    (void)bench.equals("blocks that never ended, of 240", unended, 0, "blocks");
     FlashDmaHost::release();
     host_ready<Host>();
 }
@@ -2965,6 +2972,7 @@ struct WitnessRun {
 }
 
 void td_witness() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     constexpr uint16_t frames_a_run = 32;
     constexpr uint8_t runs = 4;
     const SpiClock rates[6] = {SpiClock::div8,  SpiClock::div16,  SpiClock::div32,
@@ -5068,7 +5076,7 @@ void tx_peer_slips() {
     }
     print(serial, "  ", total, " of 40 bursts slipped (a probe: no verdict)", crlf);
     (void)link_command_mode();
-    print(serial, "  the command channel afterwards: ", command(Op::ping) ? "answers" : "DEAD", crlf);
+    bench.verdict("the command channel is back after the letter", command(Op::ping));
 }
 
 bool supply_ok = true;
@@ -5233,7 +5241,7 @@ int main() {
                         th_handler_gap);
     bench.second_letter('m', "MODF from a second chip, and ODEN's NSS on its pull-up", tm_peer_modf);
     bench.second_letter('w', "THE WAVEFORMS: this chip as the analyser of both chips' SCK and data edges", tw_waveforms);
-    bench.letter('x', "slip statistics against the peer: each mode ten times (no verdict)", tx_peer_slips, false);
+    bench.letter('x', "slip statistics against the peer: each mode ten times", tx_peer_slips, false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "HSI48" : "FAILED", " tick=",

@@ -1079,6 +1079,9 @@ void tk_turns() {
 // =============================================================================
 // i - five real resets (by name only)
 // =============================================================================
+/// Bank a leg: what the next boot resumes it with. The letter record that
+/// declare() marks lives in the SRAM every leg's reset keeps (each leg's
+/// verdict on the .noinit word says so).
 void bank(uint8_t leg, uint8_t code = 0, uint8_t context = 0) {
     noinit_canary = canary_value;
     token_set(leg, code, context);
@@ -1088,6 +1091,17 @@ void bank(uint8_t leg, uint8_t code = 0, uint8_t context = 0) {
 /// tally is banked already, nothing is timed, and a verdict printed here
 /// would not cross the reset.
 void drain_before_reset() { (void)brio::console_drain<Ruler, Serial>(); }
+
+/// Declare the leg's reset (TestBench::deliberate_leg()) and drain the
+/// console so that the line leaves before the reset: the last act before
+/// the reset is triggered, so that nothing the leg does before it is
+/// covered by the declaration and a hang there is reported as one. The
+/// next boot resumes the leg only after this declaration
+/// (TestBench::resumes()); a flash ends it (cmake/end_legs.tcl).
+void declare() {
+    bench.deliberate_leg("the leg's reset");
+    drain_before_reset();
+}
 
 /// A leg whose reset did not come: after 3 s, the watchdog stopped, the
 /// token cleared (no later boot resumes this run), a failed verdict and
@@ -1105,32 +1119,32 @@ void await_reset(const char* what) {
 [[noreturn]] void leg_software() {
     bank(1);
     print(serial, "  leg 1: Reset::core() - SYSRESETREQ, this core alone ...", crlf);
-    drain_before_reset();
+    declare();
     Reset::core();
 }
 [[noreturn]] void leg_force() {
     bank(2);
     print(serial, "  leg 2: Reset::software() - the chip through the watchdog's trigger ...", crlf);
-    drain_before_reset();
+    declare();
     Watchdog::force_reset();
 }
 void leg_timeout() {
     bank(3);
     print(serial, "  leg 3: the watchdog started at 100 ms and never kicked ...", crlf);
-    drain_before_reset();
+    declare();
     Watchdog::start(100'000u);
     await_reset("(the watchdog did not fire)");
 }
 [[noreturn]] void leg_panic() {
     bank(4, static_cast<uint8_t>(PanicCode::queue_overflow), 0x33);
     print(serial, "  leg 4: panic<P, ResetReporter>(queue_overflow, 0x33) ...", crlf);
-    drain_before_reset();
+    declare();
     panic<P, ResetReporter>(PanicCode::queue_overflow, 0x33);
 }
 void leg_fault() {
     bank(5, static_cast<uint8_t>(PanicCode::kernel_fault), 0x77);
     print(serial, "  leg 5: UDF, HardFault, fault_reset() ...", crlf);
-    drain_before_reset();
+    declare();
     __asm__ volatile("udf #0");
     await_reset("(the undefined instruction did not fault)");
 }
@@ -1150,7 +1164,7 @@ void ti_resume() {
     const uint32_t expect = Scratch<2>::read();
     const uint32_t before = Scratch<3>::read();
     constexpr uint32_t chip_level = ResetCause::power_on | ResetCause::run_pin | ResetCause::rescue;
-    bench.resume_tally(static_cast<uint16_t>(tally >> 16), static_cast<uint16_t>(tally & 0xFFFFu));
+    bench.resume_letter('i', static_cast<uint16_t>(tally >> 16), static_cast<uint16_t>(tally & 0xFFFFu));
     print(serial, crlf, "i (continued after reset ", leg, " of 5)", crlf);
     report_boot();
     // main() calls this only when the token's magic is there, so what can
@@ -1167,7 +1181,10 @@ void ti_resume() {
         bench.verdict("a core reset leaves the causes word EXACTLY as it was: SYSRESETREQ "
                       "sets no flag and clears none",
                       boot_causes == before);
-        bench.verdict("the .noinit word survived a core reset", boot_canary_alive);
+        // That the .noinit word survived is no verdict here: this boot
+        // resumed on the letter record, which lives in the same SRAM, so
+        // the check could not fail. The judge's rule on a leg no boot
+        // resumed - the run fails - is that check.
         leg_force();
     }
     if (leg == 2) {
@@ -1178,14 +1195,20 @@ void ti_resume() {
         bench.verdict("the chip-level flags stand as they were (HAD_POR is the "
                       "power-on's, for the life of the supply)",
                       (boot_causes & chip_level) == (before & chip_level));
-        bench.verdict("the .noinit word survived a watchdog reset", boot_canary_alive);
+        // That the .noinit word survived is no verdict here: this boot
+        // resumed on the letter record, which lives in the same SRAM, so
+        // the check could not fail. The judge's rule on a leg no boot
+        // resumed - the run fails - is that check.
         leg_timeout();
     }
     if (leg == 3) {
         bench.verdict("a watchdog time-out names itself: REASON.TIMER, FORCE gone",
                       (boot_causes & ResetCause::watchdog_timer) != 0u &&
                           (boot_causes & ResetCause::watchdog_force) == 0u);
-        bench.verdict("the .noinit word survived it too", boot_canary_alive);
+        // That the .noinit word survived is no verdict here: this boot
+        // resumed on the letter record, which lives in the same SRAM, so
+        // the check could not fail. The judge's rule on a leg no boot
+        // resumed - the run fails - is that check.
         leg_panic();
     }
     if (leg == 4) {
@@ -1297,6 +1320,16 @@ int main() {
     bench.letter('i', "FIVE REAL RESETS (reboots the board)", ti_resets, false);
     bench.letter('t', "the runtime's seven functions at every alignment (rt/rt.cpp)", tt_runtime);
 
+    // Letter i resumes only after the reset its leg declared, on the
+    // letter record alone (a flash ends a declared leg, cmake/
+    // end_legs.tcl); a token found after a hang and any other reset is
+    // dropped, and the first letter run reports the hang. The record lives
+    // in the .noinit SRAM, so a resumed half's verdict on that SRAM could
+    // not fail and is not given: the judge's rule on a leg no boot resumed
+    // - the run fails - is that check.
+    if (token_leg() != 0u && !bench.resumes('i')) {
+        token_clear();
+    }
     if (serial_ok && token_leg() != 0u) {
         ti_resume();
         bench.prompt();

@@ -1674,7 +1674,16 @@ int main() {
     stopwatch_init();
     sei();
 
-    if (token.magic == token_magic && token.phase != 0) {
+    // A leg resumes only on the reset it asked for - a software or a
+    // watchdog reset, RSTFR.SWRF or WDRF - never on the programmer's UPDI
+    // reset, which raises UPDIRF instead (DS40002247B 14.5.1) and which a
+    // token left by a hang and a reflash would otherwise meet: that token
+    // is dropped. avrdude cannot end a declared leg in the RAM before its
+    // closing reset (cli/bench/flash.py), so the cause is this path's
+    // gate; each phase's verdict names the one of the two it asked for,
+    // which the gate leaves open.
+    if (token.magic == token_magic && token.phase != 0 &&
+        (boot_reset.software || boot_reset.watchdog)) {
         ti_resume();
     } else {
         token.magic = 0;

@@ -212,13 +212,17 @@ function(rp2040_add_app name)
             VERBATIM
         )
     else()
+        brio_end_legs(_legs_prepare _legs_args ${name} $<TARGET_FILE:${name}>)
         add_custom_target(${name}-upload
+            COMMAND ${_legs_prepare}
             COMMAND ${RP2040_OPENOCD}
                 ${RP2040_INTERFACE}
                 -c "set USE_CORE 0"
                 -c "adapter speed 5000"
                 -f target/rp2040.cfg
+                ${_legs_args}
                 -c "program $<TARGET_FILE:${name}> verify"
+                -c "brio_end_legs"   # a flash ends every leg: cmake/end_legs.tcl
                 -c "reset run"
                 -c "mww 0xE000EDF0 0xA05F0000"
                 -c "exit"

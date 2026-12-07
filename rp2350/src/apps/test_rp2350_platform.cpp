@@ -1329,7 +1329,8 @@ void tr_across_reset() {
 void tx_break() {
     print(serial, "  break_here(): this halts under a probe with halting debug on, and "
           "faults without one. Either way the console stops here.", crlf);
-    (void)console_drain();   // only so the line above leaves; nothing is timed after it
+    bench.deliberate_end("break_here(): a halt under a probe, a fault without one");
+    (void)console_drain();   // only so the lines above leave; nothing is timed after it
     P::break_here();
     print(serial, "  ... and it came back, which means neither happened", crlf);
     bench.verdict("break_here() returned instead of halting or faulting", false);

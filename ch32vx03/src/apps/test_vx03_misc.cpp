@@ -424,6 +424,10 @@ void tw_across_reset() {
     Crc::scratch(token.wrote);
     Crc::feed(0xCAFEBABEu);
     print(serial, "  scratch written ", hex(token.wrote), ", rebooting...", crlf);
+    // The reset declared (TestBench::deliberate_leg()): the next boot
+    // resumes only after it (TestBench::resumes()).
+    bench.deliberate_leg("a software reset");
+    console_drain();   // the line leaves before the reset
     Reset::software();
 }
 
@@ -481,10 +485,11 @@ int main() {
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL96" : "FAILED",
                     " tick=", tick_ok ? "STK" : "FAILED", brio::crlf);
-        if (token.magic == token_magic && token.letter == 'w') {
+        // Letter w resumes only after the reset it declared; a token found
+        // after a hang and a reflash that kept the RAM is dropped.
+        if (token.magic == token_magic && token.letter == 'w' && bench.resumes('w')) {
             token.letter = '\0';
-            bench.reset_tally();
-            bench.resume_tally(token.pass, token.fail);
+            bench.resume_letter('w', token.pass, token.fail);
             tw_resume();
         } else {
             banner();

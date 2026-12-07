@@ -235,11 +235,15 @@ function(ch32vx03_add_app name)
     # hundred milliseconds later - so an image flashed that way is in
     # the chip and NOT running, and the board looks dead until something
     # else resumes it. `reset halt` followed by `resume` starts it.
+    brio_end_legs(_legs_prepare _legs_args ${name} $<TARGET_FILE:${name}>)
     add_custom_target(${name}-upload
+        COMMAND ${_legs_prepare}
         COMMAND ${CH32VX03_OPENOCD}
             ${CH32VX03_INTERFACE}
             -f ${CH32VX03_OPENOCD_CFG}
+            ${_legs_args}
             -c "program $<TARGET_FILE:${name}> verify"
+            -c "brio_end_legs"   # a flash ends every leg: cmake/end_legs.tcl
             -c "reset halt"
             -c "resume"
             -c "exit"

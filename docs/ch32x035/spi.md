@@ -485,7 +485,8 @@ ten runs each, `j` ten on its image. `y` on the second against the CH32V006
 running `spi_peer` from its HSI's PLL (its board fits no crystal), commanded in band through spi_link: 48
 verdicts, three runs green, `t` and `h` ten runs each, the kernel letter `q` fifteen. Letter `d`, run by
 its own key on the first image and not in `z`, prints a table and judges nothing: the witness of
-what the silicon does at a frame's end, above; letter `s`, the same, prints the core's share of the bus.
+what the silicon does at a frame's end, above; letter `s`, by name, prints the core's share of the bus
+as figures and judges only that each of its 240 blocks ended.
 The rate bounds are derived, not chosen: SCK and the ruler are both HCLK, so the HSI's tolerance
 cancels, and a frame is judged to the instrument's excess in cycles - the ruler's reads, the
 completion seen up to a turn of the suite's wait late, the vector held by the instruction in flight
@@ -970,6 +971,9 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **Letter s's verdict that every block ended** and letter x's that the
+  command channel answers after the slips: a run of each letter would
+  judge them.
 - **The last 11 thousandths of the engines' frame at /2**: letter b
   reads 997 to 1011 with the console quiet, and the same rung measured
   5 000 times over in a scratch letter 998 to 1002, so the engines hold the

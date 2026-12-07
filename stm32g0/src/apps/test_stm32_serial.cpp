@@ -7426,6 +7426,7 @@ void t5_shapes() {
 // digits; a dash where the glitch would leave the stop bit. No verdict.
 
 void tW_glitch_map() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     if (!ensure_link()) {
         bench.verdict("the peer is reachable", false);
         link_release();

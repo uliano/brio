@@ -699,6 +699,7 @@ void ti_break() {
 
 #if BRIO_CH32_HAS_TIM3
 void tx_tim3_dma_probe() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     all_off();
     static const uint32_t source = 0xC0FFEE01u;
     static volatile uint32_t sink = 0;

@@ -12,8 +12,9 @@
 #  array (a project picker in the status bar, no multi-root workspace
 #  needed).
 #
-#  One executable + one ctest entry per test/test_*/main.cpp (22 suites
-#  today), auto-discovered the same way the AVR side discovers apps.
+#  One executable + one ctest entry per test/test_*/main.cpp,
+#  auto-discovered the same way the AVR side discovers apps; and one entry,
+#  test_bench_judge, for the bench judge's Python host cases.
 #  Flags match the removed [env:native] exactly: the UBSan list is an
 #  EXPLICIT check set rather than -fsanitize=undefined, because the
 #  umbrella's null/nonnull checks make gcc refuse to fold
@@ -69,6 +70,15 @@ foreach(_main IN LISTS SUITE_MAINS)
 
     add_test(NAME ${_suite} COMMAND ${_suite})
 endforeach()
+
+# The bench's judge, in Python (cli/bench/console.py and the flash's end
+# of a declared leg, cli/bench/flash.py): one ctest entry over its host
+# cases, run by the interpreter the bench itself uses.
+find_program(BRIO_PYTHON3 python3)
+if(BRIO_PYTHON3)
+    add_test(NAME test_bench_judge
+        COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_bench_judge/judge_cases.py)
+endif()
 
 # A suite's refusals: every test_*/neg/*.cpp is a TU that must FAIL to
 # compile, and for the reason its "// refused: <text>" line names - the

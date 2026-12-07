@@ -26,6 +26,29 @@ must save the twenty and fcsr, any other binding but the crt's default
 handler fails, and a trampoline whose body is a leaf is reported as a
 candidate for the leaf form.
 
+THEN THE SHARED-WORD LINT, when no filter is given (cli/shared_lint.py,
+whose help states its heuristics): over the stratum's headers and the
+core and IP strata they include, each printed once per check, the
+static words a vector body reaches that are neither a SharedWord, a
+ring, an event queue nor a constant, the vector bodies'
+read-modify-writes of a shared block's register (a clock gate, a pad,
+power, the interrupt or system control), and the stores of a By::isr
+word in a function no vector body reaches. A REPORT: its lines and
+counts fail nothing. `brio check all` ends with the same report over
+kernel/, util/ and devices/.
+
+AND THE BANNER GUARD, once per run whatever the filter: the bench's
+judge (cli/bench/console.py) opens a letter on TestBench's banner alone,
+"-- [<key>] <title>", and excuses a letter's empty tally on TestBench's
+"  FIGURES  <what>" line alone, and takes the menu's all-key line
+("  z  every letter above") as the answer to '?', so no source may print
+any of the three forms of its own: a string literal holding "-- [",
+"FIGURES  " or "every letter above" in any C or C++ source of brio/, of
+a build project's src/, of experiments/ or of host/ - every one but
+brio/util/testbench.hpp, which prints them - fails the check by file and
+line; and a source among them that declares a TestBench and never calls
+its menu() fails it by file.
+
 LAST, THE EXTERNAL GUARD, when no filter is given: the fixture
 test/external_app/ - a project written as an application kept outside
 brio's tree, built through cmake/brio.cmake - builds one app of the
@@ -175,6 +198,85 @@ def external_guard(project):
     return 1 if failed or not same else 0
 
 
+# The forms only TestBench prints (util/testbench.hpp): the banner, the
+# line of a letter that judges nothing, and the menu's all-key line.
+BANNER = "-- ["
+BANNER_FORMS = (BANNER, "FIGURES  ", "every letter above")
+# A suite holding a TestBench prints TestBench's menu (TestBench::menu()):
+# the judge reads its all-key line as the answer to '?'.
+TESTBENCH_DECL = "TestBench<"
+MENU_CALL = ".menu()"
+BANNER_OWNER = os.path.join("brio", "util", "testbench.hpp")
+BANNER_ROOTS = ["brio", "experiments", "host"] + sorted(SCRIPTS)
+
+
+def in_string(line, at):
+    """Whether column `at` of a C++ source line lies inside a double-quoted
+    string literal: an odd count of unescaped quotes before it, outside a
+    // comment and a character literal's quote."""
+    quotes = 0
+    i = 0
+    while i < at:
+        c = line[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'" and quotes % 2 == 0:
+            close = line.find("'", i + 1 + (line[i + 1:i + 2] == "\\"))
+            i = close + 1 if close > 0 else i + 1
+            continue
+        if c == "/" and line[i + 1:i + 2] == "/" and quotes % 2 == 0:
+            return False
+        if c == '"':
+            quotes += 1
+        i += 1
+    return quotes % 2 == 1
+
+
+def banner_guard():
+    """Every string literal holding one of TestBench's forms outside the
+    bench's header, by file and line, and every source holding a
+    TestBench that never prints its menu: 1 when there is one, else 0."""
+    found = []
+    for root in BANNER_ROOTS:
+        top = os.path.join(ROOT, root)
+        if root in SCRIPTS:
+            top = os.path.join(top, "src")
+        for dirpath, dirnames, filenames in os.walk(top):
+            dirnames[:] = [d for d in dirnames if not d.startswith("build")]
+            for fn in sorted(filenames):
+                if not fn.endswith((".cpp", ".hpp", ".h", ".c", ".cc")):
+                    continue
+                path = os.path.join(dirpath, fn)
+                rel = os.path.relpath(path, ROOT)
+                if rel == BANNER_OWNER:
+                    continue
+                with open(path, encoding="ascii", errors="replace") as f:
+                    source = f.read()
+                if TESTBENCH_DECL in source and MENU_CALL not in source:
+                    found.append(("%s" % rel, MENU_CALL))
+                for no, line in enumerate(source.splitlines(), 1):
+                    for form in BANNER_FORMS:
+                        at = line.find(form)
+                        while at >= 0:
+                            if in_string(line, at):
+                                found.append(("%s:%d" % (rel, no), form))
+                                break
+                            at = line.find(form, at + 1)
+    for where, form in found:
+        if form == MENU_CALL:
+            print("brio check: banner guard: %s holds a TestBench and never calls its menu(): "
+                  "cli/bench/console.py answers '?' by TestBench's all-key line alone" % where)
+        else:
+            print("brio check: banner guard: %s prints \"%s\", a form only TestBench may print "
+                  "(cli/bench/console.py reads it as TestBench's)" % (where, form))
+    print("brio check: banner guard: %s" % ("%d source line(s) refused" % len(found) if found
+                                            else "OK, no source prints the banner's, the figures "
+                                                 "line's or the menu's all-key form, and every "
+                                                 "TestBench prints its menu"))
+    return 1 if found else 0
+
+
 def main(argv):
     rest = argv[1:]
     if rest and rest[0] in ("-h", "--help"):
@@ -182,19 +284,29 @@ def main(argv):
         return 0
     which = rest[0] if rest else "all"
     names = list(SCRIPTS) if which == "all" else [which]
-    status = 0
     for n in names:
         if n not in SCRIPTS:
             print("brio check: unknown stratum %r (one of %s, all)" % (n, ", ".join(SCRIPTS)))
             return 2
+    status = banner_guard()
+    sys.stdout.flush()
+    linted = set()
+    for n in names:
         status |= subprocess.call([os.path.join(ROOT, "cli", "checks", SCRIPTS[n])] + rest[1:])
         if not rest[1:]:
             from cli import fit
             status |= fit.run([n], quiet=True)
             if n in GUARDED:
                 status |= vector_guard(n)
+            from cli import shared_lint
+            strata = [s for s in shared_lint.strata_of(n) if s not in linted]
+            linted.update(strata)
+            shared_lint.lint(strata)   # a report: its counts fail nothing
             status |= external_guard(n)
             sys.stdout.flush()   # before the next script writes to the same stream
+    if which == "all" and not rest[1:]:
+        from cli import shared_lint
+        shared_lint.lint(["kernel", "util", "devices"])
     return status
 
 

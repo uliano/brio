@@ -473,14 +473,16 @@ void td_reset() {
 
 /// The other half of test d, entered from main() when the token says a
 /// reset is pending.
-void td_resume() {
+void td_resume(ResetFlags flags) {
     passed = token.d_pass;
     failed = token.d_fail;
     in_all_run = token.in_all != 0;
     print(serial, crlf, "d (continued after the reset)", crlf);
 
-    const ResetFlags flags = Reset::take_flags();
-    verdict("the boot really came from a software reset", flags.software);
+    // That the boot came from a software reset is the gate main() resumed
+    // on, so only "nothing else" is judged: RSTFR holds SWRF alone.
+    verdict("the boot came from a software reset and nothing else",
+            flags.raw == RSTCTRL_SWRF_bm);
     verdict("the .noinit token crossed the reset intact",
             token.canary == token_canary);
 
@@ -620,12 +622,24 @@ ISR(USART2_RXC_vect) { (void)Serial::rxc(); }
 ISR(USART2_DRE_vect) { Serial::dre(); }
 
 int main() {
+    // FIRST: RSTFR accumulates until someone clears it, so it is taken
+    // (read and cleared) at every boot, and names this boot's reset alone.
+    const ResetFlags boot_reset = Reset::take_flags();
     const bool xtal = SysClock::init();
     Serial::init(clock, 460800);
     sei();
 
-    if (token.magic == token_magic && token.phase == 1) {
-        td_resume();
+    // Letter d resumes only on the reset it asked for - a software reset,
+    // RSTFR.SWRF - never on the programmer's UPDI reset, which raises
+    // UPDIRF instead (DS40002247B 14.5.1) and which a token left by a hang
+    // and a reflash would otherwise meet: that token is dropped. avrdude
+    // cannot end a declared leg in the RAM before its closing reset
+    // (cli/bench/flash.py), so the cause is this path's gate; the resumed
+    // half judges only what the gate does not: that SWRF stands alone. A
+    // leg no boot resumed never reaches the ALL: line, and the run times
+    // out.
+    if (token.magic == token_magic && token.phase == 1 && boot_reset.software) {
+        td_resume(boot_reset);
     } else {
         token.magic = 0;
         auto board = board_id();

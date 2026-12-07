@@ -4054,6 +4054,7 @@ bool joined() {
 /// (f floating, l a GPIO low, h a GPIO high). First the wires: no two of
 /// the link's pads joined, and the MISO wire's load, the peer dark.
 void ts_peer_ceiling() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     if (!need_peer()) {
         return;
     }
@@ -4142,7 +4143,7 @@ void tx_peer_slips() {
     }
     print(serial, "  ", total, " of ", 4u * slip_rounds, " bursts slipped (a probe: no verdict)", crlf);
     (void)link_command_mode();
-    print(serial, "  the command channel afterwards: ", command(Op::ping) ? "answers" : "DEAD", crlf);
+    bench.verdict("the command channel is back after the letter", command(Op::ping));
 }
 
 void banner() {
@@ -4273,7 +4274,7 @@ int main() {
     bench.letter('m', "MODF from a second chip", tm_peer_modf);
     bench.letter('s', "what bounds the foreign client's rate: its MISO, the mode, the width (no verdict)",
                  ts_peer_ceiling, false);
-    bench.letter('x', "slip statistics against the peer: each mode ten times (no verdict)", tx_peer_slips, false);
+    bench.letter('x', "slip statistics against the peer: each mode ten times", tx_peer_slips, false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL48" : "FAILED",

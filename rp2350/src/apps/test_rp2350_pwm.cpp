@@ -1206,6 +1206,12 @@ void tk_stream() {
 // y - the instruments (diagnostics, outside z)
 // =============================================================================
 void ty_probe() {
+    // The readings are figures for a person to read; that the slice
+    // counted - the premise of each reading - is judged: every wait on its
+    // counter below gives 5 ms to a value the counter passes once a period
+    // of 1000 counts at the /256 divider, about 2 ms, and holds for one
+    // count of about 2 us, far longer than a turn of the poll.
+    uint8_t stalls = 0;
     using S6 = PwmSlice<6>;
     Pwm::stop(Pwm::all_slices);
 
@@ -1224,10 +1230,11 @@ void ty_probe() {
         uint32_t total = 0;
         uint16_t first_low_at = 0xFFFF;
         uint16_t first_high_at = 0xFFFF;
-        // The period's start; a slice not counting is printed and the case
-        // left (a diagnostic, no verdict).
+        // The period's start; a slice not counting is printed, counted for
+        // the verdict at the end, and the case left.
         if (!brio::wait_until<Ruler>([] { return S6::counter() == 0u; }, 5'000u)) {
             print(serial, "  ", c.name, ": the counter never read 0 in 5 ms", crlf);
+            stalls = static_cast<uint8_t>(stalls + 1u);
             continue;
         }
         for (;;) {
@@ -1297,6 +1304,7 @@ void ty_probe() {
             },
             5'000u)) {
         print(serial, "  the counter never stood in 200..300 in 5 ms", crlf);
+        stalls = static_cast<uint8_t>(stalls + 1u);
     }
     const uint16_t at_write = S6::counter();
     const bool before = Pin<15>::read();
@@ -1319,6 +1327,7 @@ void ty_probe() {
     Out6B::release();
     (void)Pin<15>::release();
     Pwm::stop(Pwm::all_slices);
+    (void)bench.equals("waits on the slice's counter that ran out, of 5", stalls, 0, "waits");
 }
 
 const char* arch_name() { return core_kind == CoreKind::hazard3 ? "Hazard3" : "Cortex-M33"; }

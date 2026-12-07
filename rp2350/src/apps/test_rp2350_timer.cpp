@@ -723,7 +723,25 @@ void tn_breadcrumb() {
 // =============================================================================
 // i - the real resets (by name only)
 // =============================================================================
-void bank(uint8_t leg, uint8_t code = 0, uint8_t context = 0) { token_set(leg, code, context); }
+/// Bank a leg: what the next boot resumes it with. The letter record that
+/// declare() marks lives in the .noinit SRAM, which every leg's reset
+/// keeps (measured on both halves, docs/rp2350/watchdog.md); a reset that
+/// lost it would drop the token at its boot, and the judge would fail the
+/// leg that no resumed half closed.
+void bank(uint8_t leg, uint8_t code = 0, uint8_t context = 0) {
+    token_set(leg, code, context);
+}
+
+/// Declare the leg's reset (TestBench::deliberate_leg()) and drain the
+/// console so that the line leaves before the reset: the last act before
+/// the reset is triggered, so that nothing the leg does before it is
+/// covered by the declaration and a hang there is reported as one. The
+/// next boot resumes the leg only after this declaration
+/// (TestBench::resumes()); a flash ends it (cmake/end_legs.tcl).
+void declare() {
+    bench.deliberate_leg("the leg's reset");
+    drain_before_reset();
+}
 
 /// A leg whose reset did not come: after 3 s, the watchdog stopped, the
 /// token cleared (no later boot resumes this run), a failed verdict and
@@ -755,13 +773,13 @@ template <CoreKind k>
     bank(1);
     print(serial, "  leg 1: Reset::software() - the watchdog's trigger under the "
           "power-on state machine ...", crlf);
-    drain_before_reset();
+    declare();
     Reset::software();
 }
 void leg_timeout() {
     bank(2);
     print(serial, "  leg 2: the watchdog started at 100 ms and never kicked ...", crlf);
-    drain_before_reset();
+    declare();
     (void)Watchdog::init(clock);
     Watchdog::start(100'000u);
     await_reset("(the watchdog did not fire)");
@@ -769,21 +787,21 @@ void leg_timeout() {
 [[noreturn]] void leg_panic() {
     bank(3, static_cast<uint8_t>(PanicCode::queue_overflow), 0x33);
     print(serial, "  leg 3: panic<P, ResetReporter>(queue_overflow, 0x33) ...", crlf);
-    drain_before_reset();
+    declare();
     panic<P, ResetReporter>(PanicCode::queue_overflow, 0x33);
 }
 void leg_fault() {
     bank(4, static_cast<uint8_t>(PanicCode::kernel_fault), 0x77);
     print(serial, "  leg 4: a breakpoint instruction with no debugger attached - a "
           "HardFault on one half, the crt's exception trap on the other ...", crlf);
-    drain_before_reset();
+    declare();
     P::break_here();
     await_reset("(the breakpoint did not fault: a probe has left halting debug enabled)");
 }
 [[noreturn]] void leg_core() {
     bank(5);
     print(serial, "  leg 5: Reset::core() - this processor's own reset request ...", crlf);
-    drain_before_reset();
+    declare();
     request_core_reset<core_kind>();
 }
 
@@ -808,7 +826,7 @@ void ti_resume() {
     const uint32_t tally = boot_scratch_alive ? Scratch<1>::read() : noinit_token.tally;
     const uint32_t expect = boot_scratch_alive ? Scratch<2>::read() : noinit_token.expect;
     const uint32_t before = boot_scratch_alive ? Scratch<3>::read() : noinit_token.before;
-    bench.resume_tally(static_cast<uint16_t>(tally >> 16), static_cast<uint16_t>(tally & 0xFFFFu));
+    bench.resume_letter('i', static_cast<uint16_t>(tally >> 16), static_cast<uint16_t>(tally & 0xFFFFu));
     print(serial, crlf, "i (continued after reset ", leg, ")", crlf);
     report_boot();
     // THE TWO SURVIVORS, EACH ITS OWN VERDICT: a failure here is the
@@ -817,8 +835,11 @@ void ti_resume() {
     bench.verdict("the watchdog's scratch registers crossed this reset - which is 7.2's "
                   "note and not 7.3.1's table",
                   boot_scratch_alive);
-    bench.verdict("the .noinit SRAM crossed it too, a fact the datasheet promises nowhere",
-                  boot_noinit_alive);
+    // That the .noinit SRAM crossed it too, a fact the datasheet promises
+    // nowhere, is printed by report_boot() and is no verdict: this boot
+    // resumed on the letter record, which lives in that SRAM, so the check
+    // could not fail. The judge's rule on a leg no boot resumed - the run
+    // fails - is that check.
     bench.verdict("and where both crossed they carry the same leg",
                   !(boot_scratch_alive && boot_noinit_alive) || scratch_leg() == noinit_leg());
     if (leg == 0u) {
@@ -1005,6 +1026,17 @@ int main() {
     bench.letter('n', "the panic breadcrumb, no reset", tn_breadcrumb);
     bench.letter('i', "THE REAL RESETS (reboots the board)", ti_resets, false);
 
+    // Letter i resumes only after the reset its leg declared, on the
+    // letter record alone (a flash ends a declared leg, cmake/
+    // end_legs.tcl); a token found after a hang is dropped, and the first
+    // letter run reports the hang. The record lives in the .noinit SRAM:
+    // the judge's rule on a leg no boot resumed - the run fails - is the
+    // check that the SRAM crossed.
+    if ((boot_scratch_alive || boot_noinit_alive) && !bench.resumes('i')) {
+        token_clear();
+        boot_scratch_alive = false;
+        boot_noinit_alive = false;
+    }
     if (serial_ok && (boot_scratch_alive || boot_noinit_alive)) {
         ti_resume();
         bench.prompt();

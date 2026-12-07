@@ -573,10 +573,19 @@ brio check all                  # every stratum above, in a row; after its fixtu
                                 # EXTERNAL GUARD: test/external_app/ builds the family's blink
                                 # (else console) through cmake/brio.cmake for every release
                                 # preset that builds it in the tree, under fit/external-<preset>,
-                                # an image not byte-identical to the in-tree one fatal
+                                # an image not byte-identical to the in-tree one fatal; and it
+                                # prints the SHARED-WORD LINT (cli/shared_lint.py), a report
+                                # that fails nothing: the static words a vector body reaches
+                                # that are no SharedWord, ring, queue or constant, its
+                                # read-modify-writes of a shared block's register, and the
+                                # stores of a handler-written word outside every vector body
 brio fit [stratum|all]          # that build alone, and the census: each image's flash and
                                 # RAM against its linker script's regions (or the smaller
                                 # tier its project holds it to), by margin
+brio census verdicts [stratum|all]   # the verdict census: per suite and letter, the
+                                # numeric bounds with no arithmetic beside them, the verdicts
+                                # that cannot fail, the waits written by hand (heuristics in
+                                # its help); reads, changes nothing
 brio prose [paths...]           # the prose net: no dates/process words/Doxygen tags in
                                 # comments and docs, every cited path exists, ASCII only;
                                 # "review" lines are claims of absence to re-read, not errors
@@ -630,7 +639,8 @@ brio flash gb1 console     # ... or OpenOCD/ST-LINK (a Nucleo in the example man
 brio flash w203 --elf PATH # an ELF kept outside the tree as it is, no build, the same
                            # programmer path and resets (never a bare OpenOCD line: a
                            # WCH-Link left unreset garbles its console, docs/probes/wch-link.md)
-brio run sc21.1 z          # drive the console, judge "ALL: N pass, M fail"
+brio run sc21.1 z          # drive the console, judge "ALL: N pass, M fail" (--json PATH:
+                           # the typed verdicts' values and bounds and the hang reports)
 brio run r2350.rv.u a      # a VIEW: the same board built for Hazard3, its USB console
 brio console adb.1         # device path + speed, for your own monitor
 brio duo adb.1:a adb.2:script.txt  # instrument peer scripted, then the DUT
@@ -756,7 +766,7 @@ part, the AVR64EA48) and
 | `rp2040/` | the RP2040 project: the boot stage checked in as bytes, its own crt, `ld/` with `.ram_text` carried by `.data` (the flash engine and the PL022 host's hot path); the WeAct board's flash wants the OpenOCD built from git |
 | `rp2350/` | THE ONLY PROJECT WHOSE AXIS IS THE COMPILER: `cmake/toolchain-arm.cmake` and `cmake/toolchain-riscv.cmake` are two configures of the same sources, each setting `RP2350_ARCH`; a flash geometry and a PACKAGE (QFN-60 or QFN-80, a pad the package has not got a compile error) per configure; two crts binding the same handler names, each placing the IMAGE_DEF block - there is no second stage; the `-upload` target a rescue over the debug port, then programming as core 0 of the Arm pair, then a reset |
 | `host/` | the host's own programs, which RUN rather than run and exit (first: `supply_panel`); the same `// build:` grammar, nothing registered with ctest; flags identical to `test/`'s |
-| `test/` | the host test project (native g++, non-recovering UBSan): one executable and ctest entry per `test_*/main.cpp` - the kernel, util, gfx, devices and IP strata against their simulated chips, the runtime's cases (`test_rt`); and the family compile fixtures `family_<stratum>/` with their `neg/` TUs (`brio check`) - every fixture directory of a family with an SpiHost compiles the DCS link and the panel over that host; `external_app/`, a project written as an application outside the tree, which `brio check` builds through `cmake/brio.cmake` and compares byte for byte with the in-tree image |
+| `test/` | the host test project (native g++, non-recovering UBSan): one executable and ctest entry per `test_*/main.cpp` - the kernel, util, gfx, devices and IP strata against their simulated chips, the runtime's cases (`test_rt`) - and one ctest entry for the bench judge's Python cases (`test_bench_judge/judge_cases.py`); and the family compile fixtures `family_<stratum>/` with their `neg/` TUs (`brio check`) - every fixture directory of a family with an SpiHost compiles the DCS link and the panel over that host; `external_app/`, a project written as an application outside the tree, which `brio check` builds through `cmake/brio.cmake` and compares byte for byte with the in-tree image |
 | `third_party/` | vendored, licensed: doctest, the SAM C21 DFP, ST's cmsis-device-g0 and -f4, ARM's CMSIS-Core, the pico-sdk's device descriptions in TWO include roots (the RP2040's and the RP2350's, same file names) with a stub core header for the RISC-V build - never the SDK runtime |
 | `bin/brio`, `cli/` | THE ONE COMMAND of the bench and the repository, dispatching on its verb: `gate.py` (the byte-identity gate over the images and the token-identity check over sources), `prose.py` (the prose net), `vector_guard.py` (the CH32V303's naked vectors kept float-free), `check.py` over `cli/checks/` (the family compile fixtures as shell scripts, each 32-bit one ending with the runtime's checks); `cli/bench/` the verbs that need a board - `verbs.py`, `common.py` (BOARD_TYPES: a board type -> its project, preset, mcu and flash mechanism; the app rosters `build-cmake/apps_<project>.json`), `manifest.py` (private/bench_boards.py before the public example), `bench_boards.py`, `flash.py` (build, then avrdude / OpenOCD / the ST-LINK by board type, the RP2350's two sessions), `fuses.py`, `console.py` (the suites' console protocol: run, console, duo), `stress.py` (the host end of the UART suites) |
 | `experiments/` | one self-contained directory per cross-cutting bench experiment (app halves per architecture globbed by the projects, the wire protocol, its own README, a python driver, logs git-ignored); `docs/` never references one |

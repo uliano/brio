@@ -805,6 +805,7 @@ void tp_ladders() {
 /// table of which width, path and rate a long gap between two frames
 /// breaks, for the document.
 void tx_gaps() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     struct Shape {
         const char* name;
         SpiClock rate;

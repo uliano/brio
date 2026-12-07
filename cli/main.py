@@ -11,6 +11,8 @@
     brio check [stratum|all] [filter]   the family compile fixtures, then the link guard
     brio fit [stratum|all]         every app built on every preset: its flash and RAM margins
     brio prose [paths...]          the prose net (comments and documents)
+    brio census verdicts [stratum|all]   the suites' bounds without arithmetic, verdicts
+                                   that cannot fail, waits written by hand
     brio view <name>               watch a framebuffer a host program publishes
     brio gate [--against REF] [--preset P]...   images byte-identical to REF? (movers named)
     brio gate --tokens [--strings] FILE...      sources token-identical to REF?
@@ -36,6 +38,9 @@ def main(argv):
     if verb == "prose":
         from cli import prose
         return prose.main([prog] + rest)
+    if verb == "census":
+        from cli import census
+        return census.main([prog] + rest)
     if verb == "gate":
         from cli import gate
         return gate.main([prog] + rest)

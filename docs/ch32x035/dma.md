@@ -511,6 +511,9 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The benchmark row's verdicts (letter `m`): that each of its 72 copies
+  and fills and its paced block was taken, ended inside a 50 ms budget,
+  and raised no transfer error. A run of the letter would judge them.
 - The six parts other than the CH32X035F8U6: the request table's rows by
   part are compiled for all seven (`brio check ch32x035`); a board of each
   package would measure the USART1 rows the QFN20 does not offer.

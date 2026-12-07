@@ -416,4 +416,105 @@ constexpr bool span_fits(uint32_t budget_counts) {
     return budget_counts <= (uint32_t{1} << (Bits - 1u));
 }
 
+/// What a TimedWindow found about the run it framed (TimedWindow below).
+enum class WindowState : uint8_t {
+    quiet,        ///< the drain finished and no tick landed: judge the run
+    lengthened,   ///< the drain finished, a tick landed: report, do not judge
+    not_judged    ///< the drain ran out of budget: the window never opened quiet
+};
+
+/**
+ * A timed window, opened the way the file header's rules say one opens:
+ * the console drained first, the drain's own answer kept, and the kernel
+ * ticks inside the span witnessed. A letter that times a span opens a
+ * TimedWindow right before the span, reads state() right after it and before
+ * anything prints, and judges the derived bound only when the state is
+ * quiet. A window whose drain ran out of budget is `not_judged`, never
+ * quiet: a console still sending when the span opened puts its transmit
+ * interrupts inside the span, and the time-out only says the drain did
+ * not finish, not that the line went still. The other two states are
+ * TickWitness's: a run a tick lengthened is reported with its figure and
+ * left out of the judgement. A tick is the one interruption the window
+ * sees; a suite keeps its own counters beside it for the others it knows
+ * of, as it does beside a TickWitness.
+ *
+ *     auto w = brio::TimedWindow<Ruler, Serial, P>::open();
+ *     const uint32_t t0 = Ruler::now();
+ *     ...the span...
+ *     const uint32_t span = Ruler::now() - t0;
+ *     const brio::WindowState state = w.state();
+ *     if (state == brio::WindowState::quiet) {
+ *         bench.at_most("the span", span, bound, "cycles");
+ *     } else {
+ *         print(serial, "  run not judged: ", span, " cycles", crlf);
+ *     }
+ *
+ * Main context with interrupts enabled (the tick must run for the witness,
+ * and the drain's ruler may be built on it); masks nothing of its own.
+ * open() waits for the console as console_drain() does, at most its
+ * budget; state() and the other reads are one P::now() each.
+ */
+template <CycleRuler R, TxIdleSink Console, Platform P>
+class TimedWindow {
+public:
+    /// Drain the console for at most `drain_budget_us` (console_drain()'s
+    /// default: a 2 KB ring at 115200 baud), keep whether it finished,
+    /// then start the witness. Waits up to the budget plus one turn.
+    [[nodiscard, gnu::always_inline]] static TimedWindow open(uint32_t drain_budget_us = 200'000u) {
+        const bool drained = console_drain<R, Console>(drain_budget_us);
+        return TimedWindow(drained);
+    }
+
+    /// Drain again and restart the witness, for the next run.
+    [[gnu::always_inline]] void reopen(uint32_t drain_budget_us = 200'000u) {
+        drained_ = console_drain<R, Console>(drain_budget_us);
+        witness_.restart();
+    }
+
+    /// The run's state, read right after the span closes.
+    [[gnu::always_inline]] WindowState state() const {
+        if (!drained_) {
+            return WindowState::not_judged;
+        }
+        return witness_.quiet() ? WindowState::quiet : WindowState::lengthened;
+    }
+
+    /// Whether the run may be judged: the drain finished and no tick
+    /// landed.
+    [[gnu::always_inline]] bool quiet() const { return state() == WindowState::quiet; }
+
+    /// Whether the drain before the span finished inside its budget.
+    [[gnu::always_inline]] bool drained() const { return drained_; }
+
+    /// The kernel ticks since the window opened.
+    [[gnu::always_inline]] uint32_t ticks() const { return witness_.ticks(); }
+
+private:
+    [[gnu::always_inline]] explicit TimedWindow(bool drained) : drained_(drained) {}
+
+    bool drained_;
+    TickWitness<P> witness_;
+};
+
+/// The runs of a letter that times several, counted by the state their
+/// window found: what the letter prints beside its verdict, so that a
+/// verdict judged on few quiet runs says so. Any context that owns it;
+/// pure counting, saturating at 65535.
+struct WindowTally {
+    uint16_t quiet = 0;
+    uint16_t lengthened = 0;
+    uint16_t not_judged = 0;
+
+    /// Count one run; true when it may be judged.
+    constexpr bool add(WindowState s) {
+        uint16_t& n = s == WindowState::quiet        ? quiet
+                      : s == WindowState::lengthened ? lengthened
+                                                     : not_judged;
+        if (n != UINT16_MAX) {
+            ++n;
+        }
+        return s == WindowState::quiet;
+    }
+};
+
 } // namespace brio

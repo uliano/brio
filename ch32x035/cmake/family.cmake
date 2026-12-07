@@ -253,11 +253,15 @@ function(ch32x035_add_app name scheduler)
     # vector after `reset run` (docs/ch32vx03/README.md). Whether it does
     # the same on this part is not measured; the verb that starts the
     # program on both is the one written here.
+    brio_end_legs(_legs_prepare _legs_args ${name} $<TARGET_FILE:${name}>)
     add_custom_target(${name}-upload
+        COMMAND ${_legs_prepare}
         COMMAND ${CH32X035_OPENOCD}
             ${CH32X035_INTERFACE}
             -f ${CH32X035_OPENOCD_CFG}
+            ${_legs_args}
             -c "program $<TARGET_FILE:${name}> verify"
+            -c "brio_end_legs"   # a flash ends every leg: cmake/end_legs.tcl
             -c "reset halt"
             -c "resume"
             -c "exit"

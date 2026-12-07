@@ -308,6 +308,7 @@ void th_hse_sysclk() {
 /// rate against its own clock (NTP-disciplined), to the arrival jitter of
 /// the probe's bridge over 30 s.
 void tk_bracket() {
+    bench.figures_only("a bracket for a host to time: the host judges it");
     constexpr uint32_t span = 30'000;
     print(serial, "  bracket ", span, " ticks at ", Boot::hz / 1'000'000u, " MHz: the host's time between this "
                   "line and the next", crlf);

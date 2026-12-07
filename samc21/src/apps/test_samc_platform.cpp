@@ -500,12 +500,24 @@ void tc_oscillator() {
 // reset that never comes fails a verdict and ends the letter, the token
 // withdrawn, instead of leaving the board spinning mute.
 
+/// Bank a leg: what the next boot resumes it with.
 void bank(uint8_t leg) {
     token.magic = token_magic;
     token.canary = token_canary;
     token.leg = leg;
     token.pass = bench.passed();
     token.fail = bench.failed();
+}
+
+/// Declare the leg's reset (TestBench::deliberate_leg()) and drain the
+/// console so that the line leaves before the reset: the last act before
+/// the reset is triggered, so that nothing the leg does before it is
+/// covered by the declaration and a hang there is reported as one. The
+/// next boot resumes the leg only after this declaration
+/// (TestBench::resumes()); a flash ends it (cmake/end_legs.tcl).
+void declare() {
+    bench.deliberate_leg("the leg's reset");
+    (void)console_drain();   // a wedged console loses the line; the leg runs regardless
 }
 
 /// How long a leg waits for its reset: a hundred milliseconds. The
@@ -543,8 +555,7 @@ void leg_bad_key(uint8_t leg, bool watchdog_running) {
     }
     print(serial, "  leg ", leg, ": a wrong key written to CLEAR, watchdog ",
           watchdog_running ? "RUNNING" : "STOPPED", " ...", crlf);
-    // A wedged console loses the line; the leg runs regardless.
-    (void)console_drain();
+    declare();
     Watchdog::force_reset();
     await_reset("(waiting for it to land - the write is synchronized)");
 }
@@ -556,8 +567,7 @@ void leg_bad_key(uint8_t leg, bool watchdog_running) {
     token.context = 0x5A;
     bank(3);
     print(serial, "  leg 3: panic() through ResetReporter ...", crlf);
-    // A wedged console loses the line; the leg runs regardless.
-    (void)console_drain();
+    declare();
     panic<SamPlatform, ResetReporter>(PanicCode::assert_failed, 0x5A);
 }
 
@@ -574,8 +584,7 @@ void leg_fault() {
     token.context = 0x77;
     bank(4);
     print(serial, "  leg 4: UDF -> HardFault -> hard_fault_reset() ...", crlf);
-    // A wedged console loses the line; the leg runs regardless.
-    (void)console_drain();
+    declare();
     __asm__ volatile("udf #0");
     await_reset("(the undefined instruction did not fault)");
 }
@@ -584,8 +593,7 @@ void leg_fault() {
 void leg_timeout() {
     bank(5);
     print(serial, "  leg 5: watchdog at ~8 ms with nothing to feed it ...", crlf);
-    // A wedged console loses the line; the leg runs regardless.
-    (void)console_drain();
+    declare();
     (void)Watchdog::arm(WdtConfig{.period = WdtCycles::cyc8});
     await_reset("(waiting for the time-out)");
 }
@@ -595,8 +603,7 @@ void leg_window() {
     bank(6);
     print(serial, "  leg 6: window mode, cleared INSIDE the closed window ...",
           crlf);
-    // A wedged console loses the line; the leg runs regardless.
-    (void)console_drain();
+    declare();
     (void)Watchdog::arm(WdtConfig{
         .period = WdtCycles::cyc16384,
         .window_mode = true,
@@ -625,7 +632,7 @@ void ti_resets() {
 /// and it either starts the next leg (never returning) or closes the
 /// letter.
 void ti_resume() {
-    bench.resume_tally(token.pass, token.fail);
+    bench.resume_letter('i', token.pass, token.fail);
 
     const uint8_t leg = token.leg;
     print(serial, crlf, "i (continued after reset ", leg, " of 6)", crlf);
@@ -1621,7 +1628,14 @@ int main() {
     bench.letter('t', "the runtime's seven functions at every alignment (rt/rt.cpp)", tt_runtime);
 
     // A pending token means a leg of letter i is waiting to be judged:
-    // resume it instead of printing a banner nobody asked for.
+    // resume it instead of printing a banner nobody asked for - only
+    // after the reset the leg declared; a token found after a hang and a
+    // reflash that kept the RAM is dropped, and the first letter run
+    // reports the hang.
+    if (token.magic == token_magic && token.leg != 0 && !bench.resumes('i')) {
+        token.magic = 0;
+        token.leg = 0;
+    }
     if (serial_ok && token.magic == token_magic && token.leg != 0) {
         ti_resume();
         bench.prompt();

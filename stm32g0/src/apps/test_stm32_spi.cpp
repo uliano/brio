@@ -4630,8 +4630,9 @@ void tr_peer_client() {
 // Letter o runs each transfer mode ONCE; this letter runs each of them
 // `slip_rounds` times with the seeds moved every round, counts the bursts
 // that were not byte-exact and prints where each one broke at both ends.
-// No verdict: it is the instrument that measures the falling-edge slip
-// (spi.md), not a claim about it.
+// No verdict on the slips: it is the instrument that measures the
+// falling-edge slip (spi.md), not a claim about it; the command channel
+// answering afterwards is judged.
 
 constexpr uint8_t slip_rounds = 10;
 constexpr uint8_t b2b_rounds = 30;
@@ -4693,8 +4694,7 @@ void tx_peer_slips() {
     }
     peer_mosi_speed = keep;
     (void)link_command_mode();
-    print(serial, "  the command channel afterwards: ",
-          command(Op::ping) ? "answers" : "DEAD", crlf);
+    bench.verdict("the command channel survives the letter", command(Op::ping));
 }
 
 // =============================================================================
@@ -5388,6 +5388,7 @@ void print_crc(const char* label, SpiClock rate, bool above, const Crc& c) {
 // not - f where the store came past the last frame's end and no CRC frame
 // was clocked). No verdict.
 void tt_crcnext_walk() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     if (!need_peer()) {
         return;
     }
@@ -7691,8 +7692,8 @@ int main() {
     bench.letter('B', "THE RECEIVE CHANNEL'S FIRST BLOCK BEHIND POLLED FRAMES against the peer", tB_stray);
     bench.letter('t', "THE CRCNEXT WINDOW against the peer: the walk, no verdict",
                  tt_crcnext_walk, false);
-    bench.letter('x', "SLIP STATISTICS against the peer: each mode ten times, no "
-                      "verdict", tx_peer_slips, false);
+    bench.letter('x', "SLIP STATISTICS against the peer: each mode ten times", tx_peer_slips,
+                 false);
 
     if (serial_ok) {
         const auto idcode = brio::DeviceIdcode::read();

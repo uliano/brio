@@ -959,6 +959,7 @@ volatile uint32_t x_period = 0;
 /// span between two of its entries and the spans past one and a half
 /// periods printed. No verdict.
 void tx_ticks() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     struct Shape {
         const char* name;
         SpiClock rate;
@@ -969,7 +970,11 @@ void tx_ticks() {
         {"polled loop, BAUD 11 (2 MHz)", 11},
     };
     constexpr uint16_t windows = 40;
-    if (!spi_up() || !sl::need_peer()) {
+    if (!spi_up()) {
+        bench.verdict("SERCOM1 comes up as the SPI host", false);
+        return;
+    }
+    if (!sl::need_peer()) {
         spi_down();
         return;
     }
@@ -1197,6 +1202,7 @@ constexpr Pace v_pace{.gap_bits = echo_gap_bits, .burst = 2, .char_us = echo_cha
 /// them and then with the characters `gap` bit times apart, the pressure
 /// silent - what the peer counted and lost, what the sink took.
 void tq_pace() {
+    bench.figures_only("figures for a person to read: no bound judges them");
     static const uint8_t gaps[] = {12, 14, 16, 18, 20, 24, 32};
     if (!ul::ensure(false)) {
         ul::release();
