@@ -29,18 +29,20 @@ def open_console_at(name, speed):
 
 
 def wake(ser, limit, settle=0.4):
-    """Make sure the board is idle before the run is sent: a board still
-    printing an earlier run (a time-out, an aborted verb) answers the new
-    command only after that run's tail, which must never be read as the
-    new run's. A newline, then every byte the board says is read: when it
-    says nothing for `settle` seconds, or what it said ends on the prompt
-    alone on its line (at_prompt) and then nothing more for as long, it is
-    idle; when it goes quiet anywhere else - inside a letter, between two
-    lines of a run - it is still running, and the wait goes on, bounded by
-    `limit` seconds, after which the verb gives up without sending. A
-    board that says nothing at all may still be inside a run that is quiet
-    for longer than `settle`; the run's opening (run_opening()) covers
-    that case. Returns what was heard, which is never judged."""
+    """Make sure the board has stopped talking before the run is sent: a
+    newline, then every byte the board says is read and thrown away, until
+    it says nothing for `settle` seconds. What it said is never judged,
+    and whether it ended on the prompt is not asked: a probe's serial
+    bridge may hold the first part of what a board printed while no host
+    had the port open and drop the rest - the STM32H5 boards' DAPLink kept
+    the first 512 bytes of a boot's menu and lost the prompt after them -
+    so a board idle at its prompt can look cut off mid-line. The run's
+    opening (run_opening()) is what keeps an earlier run out of the
+    verdict: a board still inside a run that is quiet for longer than
+    `settle` answers the key only after that run's tail and its prompt,
+    and only what follows the echo is read. Bounded by `limit` seconds: a
+    board that never stops talking is not sent the run. Returns what was
+    heard."""
     ser.reset_input_buffer()
     ser.write(b"\n")
     ser.flush()
@@ -53,12 +55,12 @@ def wake(ser, limit, settle=0.4):
         if chunk:
             heard += chunk.decode("ascii", "replace")
             quiet_from = now
-        elif now - quiet_from >= settle and (not heard or at_prompt(heard)):
+        elif now - quiet_from >= settle:
             return heard
         if now - start >= limit:
-            die("the board was still printing an earlier run after %.0f s, and its last "
-                "line was not the prompt: not idle, so the command was not sent (%d "
-                "byte(s) heard)" % (limit, len(heard)))
+            die("the board was still printing after %.0f s, never silent for %.1f s: not "
+                "idle, so the command was not sent (%d byte(s) heard)"
+                % (limit, settle, len(heard)))
 
 
 def at_prompt(text):

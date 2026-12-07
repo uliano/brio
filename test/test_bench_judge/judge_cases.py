@@ -14,6 +14,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -218,10 +219,19 @@ class Idle(unittest.TestCase):
     def test_a_silent_board_is_idle(self):
         self.assertEqual(console.wake(FakeSerial([]), 1.0, settle=0.05), "")
 
-    def test_a_board_still_printing_a_run_is_refused(self):
-        ser = FakeSerial(["  PASS  a check of an earlier run" + L] + ["  more" + L] * 40)
+    def test_a_boot_cut_by_the_bridge_is_idle(self):
+        # A probe's bridge kept the first part of the boot's menu and lost
+        # the prompt: the board is silent, and silence is idle.
+        ser = FakeSerial(["boot: clk=PLL1" + L + "  a  the boot story" + L + "  t  the run"])
+        self.assertTrue(console.wake(ser, 1.0, settle=0.05).endswith("the run"))
+
+    def test_a_board_that_never_stops_talking_is_refused(self):
+        class Chatty(FakeSerial):
+            def read(self, n):
+                time.sleep(0.01)
+                return ("  PASS  a check of an earlier run" + L).encode("ascii")
         with self.assertRaises(SystemExit) as e:
-            console.wake(ser, 0.2, settle=0.05)
+            console.wake(Chatty([]), 0.2, settle=0.05)
         self.assertIn("not idle", str(e.exception.code))
 
 

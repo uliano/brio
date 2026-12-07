@@ -315,10 +315,12 @@ reads on a line of its own, after the prompt it was waiting at, and
 `brio run` judges only what follows that echo: a board still printing an
 earlier run answers the new key only after that run's tail, its tally
 and its `ALL:` line, and none of it is read as the new run's. Before it
-sends the key the verb makes the board idle - what the board says ends
-on the prompt alone on its line, or it says nothing - and gives up
-without sending when the board is still printing after the run's
-time-out. A capture with no echo of the key, or from a suite that opens
+sends the key the verb reads until the board says nothing for a moment
+and throws what it heard away, without asking that it ended on the
+prompt: a probe's serial bridge may keep the first part of what a board
+printed while no host had the port open and drop the rest, the prompt
+with it. It gives up without sending when the board is still printing
+after the run's time-out. A capture with no echo of the key, or from a suite that opens
 its letters with the banner, no banner after the echo, is reported as
 "no run seen", never as a pass; one whose letters open with
 `-- <title>`, the banner of an image built before the key entered it,
