@@ -1,11 +1,12 @@
-// USB family smoke TU: the Usb device controller under util/usb's stack
-// and the CDC ACM class, the CRS, and the transceivers' supply. The block
-// is absent on the H5Ex/H5Fx and its chapter unread for the H503, and the
-// CRS's tolerance limit is a data-sheet figure read for the H562/H563
-// alone, so the verbs are compiled where the reserve knows both
+// USB family smoke TU: the Usb device controller under the active-object
+// device (util/usb/usb_device.hpp) and its CDC port (util/usb/cdc_port.hpp),
+// the reset cause it reads, the CRS, and the transceivers' supply. The
+// block is absent on the H5Ex/H5Fx and its chapter unread for the H503,
+// and the CRS's tolerance limit is a data-sheet figure read for the
+// H562/H563 alone, so the verbs are compiled where the reserve knows both
 // (neg/usb_manual_unread.cpp, neg/usb_crs_unread.cpp,
-// neg/crs_trim_step_unread.cpp); the contract
-// claim and the layout compile everywhere.
+// neg/crs_trim_step_unread.cpp); the contract claim and the layout
+// compile everywhere.
 #include <stddef.h>
 
 #include <span>
@@ -16,13 +17,17 @@
 #include "stm32h5/crs.hpp"
 #include "stm32h5/platform.hpp"
 #include "stm32h5/pwr.hpp"
+#include "stm32h5/reset.hpp"
 #include "stm32h5/usb.hpp"
-#include "util/usb/cdc.hpp"
-#include "util/usb/device.hpp"
+#include "util/reset_cause.hpp"
+#include "util/usb/cdc_port.hpp"
+#include "util/usb/usb_device.hpp"
 
 using namespace brio;
 
-static_assert(UsbController<Usb>);
+static_assert(UsbEndpointController<Usb>);
+static_assert(UsbEndpointController<UsbOn<UsbKernel::pll3_q>>);
+static_assert(BootCauseSource<Reset>);
 static_assert(!crs_config_ok(CrsConfig{.felim = 0}) && !crs_config_ok(CrsConfig{.reload = 5000, .felim = 42}));
 
 #if defined(USB_DRD_BASE)
@@ -65,8 +70,8 @@ static_assert(!usb_present && !usb_known);
 
 // usb_fit() over configurations it must take and must refuse.
 using P = Stm32h5Platform<>;
-using CdcPort = UsbCdcAcm<Usb, P, 0, 1, 2, 256, 256, 3>;
-using Shared = UsbCdcAcm<Usb, P>;
+using CdcPort = UsbCdcPort<Usb, P, 0, 1, 2, 256, 256, 3>;
+using Shared = UsbCdcPort<Usb, P>;
 static_assert(usb_fit(usb_concat(usb_configuration_head(9 + CdcPort::descriptor_bytes, 2), CdcPort::descriptors)) ==
               UsbFit::ok);
 static_assert(usb_fit(usb_concat(usb_configuration_head(9 + Shared::descriptor_bytes, 2), Shared::descriptors)) ==
@@ -107,31 +112,43 @@ struct Descriptors {
         return index == 0u ? std::span<const uint8_t>(language) : std::span<const uint8_t>{};
     }
 };
-using Device = UsbDevice<Usb, Descriptors, CdcPort>;
-
 using SysClock = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>;
-constexpr SysClock clock{};
+using Device = UsbControlPlane<Usb, P, SysClock, Descriptors, CdcPort>;
+static_assert(Usb::fits(std::span<const uint8_t>(Descriptors::configuration)));
+
 using UsbPllClock = Clock<ClockSource::pll_hse, 250'000'000, 8'000'000, HseMode::crystal,
                           (pll3_present ? PllOutputs{.pll3_q = 48'000'000} : PllOutputs{.pll2_q = 48'000'000})>;
 static_assert(usb_kernel_pll(UsbKernel::pll3_q) == (pll3_present ? PllOutput::pll3_q : PllOutput::pll2_q));
 #if defined(STM32H543xx) || defined(STM32H553xx)
 static_assert(usb_pll2_q<> == UsbKernel::pll3_q);   // elsewhere: neg/usb_pll2_q_absent.cpp
 #endif
+// The PLL path: PLL3's Q output (PLL2's on the H543/H553, USBSEL 10) at
+// 48 MHz from the crystal, the controller's own type with ports of its own.
+using UsbPll = UsbOn<UsbKernel::pll3_q>;
+using PllPort = UsbCdcPort<UsbPll, P, 0, 1, 2, 256, 256, 3>;
+using PllDevice = UsbControlPlane<UsbPll, P, UsbPllClock, Descriptors, PllPort>;
+
+using Kernel = Tenuto<P, Device, PllDevice>;
 
 void verbs() {
-    if (Usb::init<Descriptors>(clock)) {
-        Device::start();
-    }
-    // The PLL path: PLL3's Q output (PLL2's on the H543/H553, USBSEL 10)
-    // at 48 MHz from the crystal.
-    if (Usb::init<Descriptors, UsbKernel::pll3_q>(UsbPllClock{})) {
-        Device::start();
-    }
-    Device::isr();
+    Kernel::init_all();
+    (void)post<Device>(UsbAttach{});
+    (void)post<Device>(UsbDetach{});
+    (void)Device::isr();
+    (void)PllDevice::isr();
+    (void)Device::state();
+    (void)Device::tallies();
+    (void)Device::sleep_ceiling();
+    (void)Device::boot_cause();
     static const uint8_t bytes[3] = {1, 2, 3};
     (void)CdcPort::write_bulk(bytes);
-    uint8_t b = 0;
-    (void)CdcPort::read_byte(b);
+    (void)CdcPort::read_byte();
+    (void)CdcPort::read_span();
+    (void)CdcPort::tx_state();
+    (void)CdcPort::line_state();
+    (void)CdcPort::tallies();
+    // The vector's verbs, called here only to compile them: a program calls
+    // none (the device's vector does).
     (void)Usb::configure_endpoint(usb_ep_out(5), UsbEndpointType::bulk, 64);
     (void)Usb::configure_endpoint(usb_ep_in(5), UsbEndpointType::bulk, 64);
     Usb::stall(usb_ep_out(5), true);
@@ -139,6 +156,8 @@ void verbs() {
     (void)Usb::stalled(usb_ep_in(5));
     (void)Usb::submit_out(5, 64);
     (void)Usb::submit_in(5, bytes);
+    (void)Usb::submit_in(0, bytes);
+    (void)Usb::stall_control();
     (void)Usb::out_data(5);
     static uint32_t words[16];
     Usb::pma_write(usb_buffer_b(7), bytes, 3);
@@ -150,16 +169,17 @@ void verbs() {
     (void)Usb::line_state();
     (void)Usb::address();
     (void)Usb::pulled_up();
+    (void)Usb::clocked();
     (void)Usb::suspended();
     (void)Usb::suspend_effective();
     (void)Usb::double_buffered(usb_ep_out(2));
     (void)Usb::registers_used();
     (void)Usb::out_armed(2);
-    (void)Usb::errors();
-    (void)Usb::overruns();
+    (void)Usb::tallies();
     (void)Usb::erratum_cycles();
-    Device::stop();
-    Usb::release();
+    (void)Usb::cold_line();
+    (void)Usb::dropped_at();
+    (void)Reset::boot_cause();
 
     (void)Crs::start({.sync = CrsSync::lse, .reload = crs_reload_for(32768u),
                       .felim = crs_felim_for(1465u, hsi48_trim_step_ppm)});

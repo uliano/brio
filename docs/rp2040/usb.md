@@ -189,8 +189,9 @@ What this chip offers that bears on cost, each used or declined:
   util/reset_cause.hpp's vocabulary. The chip's reset registers keep a
   history, not a cause, so the one fact the device needs - did the supply
   go away? - is read from the SRAM: a two-word mark in `.noinit`, written
-  at the first call and found whole at the next boot unless the supply
-  went (the reset.hpp comment has the decode).
+  at the image's start and found whole at the next boot unless the supply
+  went (the reset.hpp comment has the decode, [reset.md](reset.md) the
+  map).
 - `clock.hpp` has `Clocks::usb_select(aux, div)`, `usb_stop`,
   `usb_enabled`, `usb_source` with `UsbAux`.
 - The device and the port are docs/design/usb.md's:
@@ -265,12 +266,17 @@ each look at SETUP_REC is worth what lies between it and the take-back.
   (`withdraw_if_overtaken()`, one register read) as the last thing of
   every pass while an offer stands on endpoint zero, and withdraws first
   in the next entry. From that last read to the next entry's EP_ABORT
-  store lie about 120 instructions in the listing - the pass's return,
-  the core's exception exit and entry, the report's read (with its
-  fourteen-byte `memset`), the withdraw's opening - some 250 cycles, 2 us
-  at 125 MHz, while the path is in the XIP cache. That is under 3.08 us.
-  It is not when the path is not: about thirty of its eight-byte lines,
-  some fifty cycles each from flash, make a cold path some 14 us.
+  store lie 95 instructions of the device's and the controller's in the
+  release listing of `test_rp2040_usb` - the last look's return (5), the
+  pass's end (25), the next pass through the controller's report (47:
+  the report's fields are locals of the pass, in registers and stack
+  slots, with no call to clear them), the report read as a setup packet
+  and the withdraw's opening (18) - and the program's own two or three around
+  `Device::isr()`, beside the core's exception exit and entry: some 200
+  cycles, 1.6 us at 125 MHz, while the path is in the XIP cache. That is
+  under 3.08 us. It is not when the path is not: some thirty-five of its
+  eight-byte lines, some fifty cycles each from flash, make a cold path
+  some 14 us.
 - Before the vector runs. A setup packet that lands while the vector
   cannot run - another handler running (no interrupt nests over another),
   interrupts masked - waits that long before any look.

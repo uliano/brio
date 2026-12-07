@@ -9,10 +9,10 @@
  * PLANE - the bus reset's urgent part, every packet copy, the classes'
  * bulk data - in the controller's interrupt handler. The design is
  * docs/design/usb.md; the controllers that realize this header's
- * contract today are the RP2040's and the RP2350's (rp2040/usb.hpp,
- * rp2350/usb.hpp). The other families still run the stack of
- * util/usb/device.hpp, whose chapter 9 vocabulary and descriptor
- * builders this header shares.
+ * contract today are the RP2040's, the RP2350's and the STM32H5's
+ * (rp2040/usb.hpp, rp2350/usb.hpp, stm32h5/usb.hpp). The other families
+ * still run the stack of util/usb/device.hpp, whose chapter 9 vocabulary
+ * and descriptor builders this header shares.
  *
  * The smallest use, a serial port on the chip's own connector (the
  * RP2040's names; `Console` is the program's active object that owns
@@ -119,7 +119,15 @@
  * token can take it - which only a host that abandons a request and sends
  * the next setup packet and its token within those microseconds can meet,
  * a root port's host (docs/design/usb.md, "Endpoint zero between a setup
- * packet and its answer"; each controller's page counts its path).
+ * packet and its answer"; each controller's page counts its path). On a
+ * controller whose block withdraws endpoint zero itself as it takes a
+ * setup packet (the STM32H5's), no offer outlives the setup packet and its
+ * withdraw verbs do nothing; what remains is its hand-over's own race - a
+ * store computed from a read the setup packet overtook - which its second
+ * read closes only while the hand-over runs in less than the host's
+ * 3.08 us, a figure of the program's clock the controller states
+ * (stm32h5/usb.hpp's handover_window_ns()); at a slower clock a window of
+ * the same kind remains.
  * The vector writes the new address when the controller wants it
  * (`address_before_status`) and applies a configuration (the classes'
  * endpoints claimed and armed) before the status stage, so the classes'
@@ -180,19 +188,28 @@ namespace brio {
 /// happened, up to one completion per endpoint and direction, and not in
 /// which order (docs/design/usb.md, "What one report can and cannot
 /// order").
-struct UsbReport {
-    bool reset = false;
-    bool setup = false;
-    bool suspend = false;
-    bool resume = false;
-    bool supply_lost = false;   ///< the cable's supply gone, where the silicon reports it
-    bool supply_back = false;   ///< the cable's supply valid again, where the silicon reports it
-    bool more = false;
-    bool fault = false;
+///
+/// Eight bytes on a word boundary: the eight flags are one-bit fields of
+/// one byte, so the `UsbReport ev{};` a controller makes on every entry of
+/// the vector costs two word stores at most - one doubleword store in the
+/// STM32H5's listing, none where the compiler keeps the fields as locals of
+/// the pass (the RP pair's listings). Eight plain bools beside the three masks
+/// made fourteen bytes on a halfword boundary, which GCC at -Os cleared
+/// with a call to memset on every entry (the RP2040's listing).
+struct alignas(4) UsbReport {
+    bool reset : 1 = false;
+    bool setup : 1 = false;
+    bool suspend : 1 = false;
+    bool resume : 1 = false;
+    bool supply_lost : 1 = false;   ///< the cable's supply gone, where the silicon reports it
+    bool supply_back : 1 = false;   ///< the cable's supply valid again, where the silicon reports it
+    bool more : 1 = false;
+    bool fault : 1 = false;
     uint16_t in_done = 0;       ///< bit n: endpoint n's IN packet taken by the host
     uint16_t out_done = 0;      ///< bit n: endpoint n's OUT packet arrived (out_data(n))
     uint16_t out_lost = 0;      ///< bit n: a packet endpoint n acknowledged was then dropped
 };
+static_assert(sizeof(UsbReport) == 8u, "brio UsbReport: two words, cleared by two stores");
 
 /// A submit's answer: `offered` (the controller holds the packet or the
 /// buffer for the host; for stall_control(), the stall stands), `held`
@@ -428,7 +445,7 @@ class UsbControlPlane
                   "guard and the pending bit a class takes are its core's (docs/design/usb.md, \"Two cores\")");
     static_assert(Controller::fits(std::span<const uint8_t>(Descriptors::configuration)),
                   "brio UsbControlPlane: the configuration declares endpoints the controller cannot hold "
-                  "(its memory or its endpoint count)");
+                  "(its memory, its endpoint count, an endpoint's type or packet size: the controller's fits())");
     static_assert(
         requires(bool on) {
             { Controller::template init<P>(Clock{}) } -> std::same_as<bool>;
@@ -1140,8 +1157,14 @@ private:
     }
 
     /// One report, in a session (docs/design/usb.md, "What one report can
-    /// and cannot order"). True when a news word moved.
-    static bool take(UsbReport& r) {
+    /// and cannot order"). True when a news word moved. Inlined into pass(),
+    /// its one caller, with close_control() and the controller's
+    /// take_events(), so the report is a local of the pass and never an
+    /// object returned through memory: where a controller fills it out of
+    /// line through a reference (the STM32H5's service()) it lives on the
+    /// pass's stack, its eight bytes cleared by one doubleword store (the
+    /// listing's strd); nowhere is it cleared by a call (UsbReport).
+    [[gnu::always_inline]] static bool take(UsbReport& r) {
         bool moved = false;
         bool released = false;
         if (r.reset || r.setup) {
@@ -1252,7 +1275,7 @@ private:
     /// is dropped; an OUT with bytes is the new request's data, kept for
     /// its RECEIVE (a controller may have taken it into a buffer the
     /// abandoned request left offered).
-    static void close_control(UsbReport& r) {
+    [[gnu::always_inline]] static void close_control(UsbReport& r) {
         if (stage_ == Stage::status_in && (r.in_done & 1u) != 0u) {
             ep0_in_done();
         }

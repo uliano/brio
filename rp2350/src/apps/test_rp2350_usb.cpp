@@ -1096,6 +1096,8 @@ void tx_two_ports() {
     print(console, "  15 s: port A echoes every byte, port B every byte plus one - write both ports now", crlf);
     const uint32_t a0 = PortA2::tallies().rx_bytes;
     const uint32_t b0 = PortB::tallies().rx_bytes;
+    const Tally a_overruns0 = PortA2::tallies().overruns;   // never cleared: the letter's difference printed
+    const Tally b_overruns0 = PortB::tallies().overruns;
     uint32_t a_echo = 0;
     uint32_t b_echo = 0;
     const uint32_t t2 = Ruler::now();
@@ -1130,7 +1132,8 @@ void tx_two_ports() {
     const uint32_t a_got = PortA2::tallies().rx_bytes - a0;
     const uint32_t b_got = PortB::tallies().rx_bytes - b0;
     print(console, "  port A echoed ", a_echo, " of ", a_got, ", port B ", b_echo, " of ", b_got, "; overruns ",
-          PortA2::tallies().overruns.n, " / ", PortB::tallies().overruns.n, ", SIE errors ", hex(Usb::sie_errors()),
+          since(PortA2::tallies().overruns, a_overruns0), " / ", since(PortB::tallies().overruns, b_overruns0),
+          ", SIE errors ", hex(Usb::sie_errors()),
           crlf);
     bench.verdict("each port carried its own stream: both received and echoed every byte (the host end judges the "
                   "bytes - port B's each one more)",

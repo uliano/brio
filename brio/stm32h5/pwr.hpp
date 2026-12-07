@@ -477,7 +477,9 @@ struct PwrOn {
     /// or clear_mode_flags() - what tells a boot after a Standby from a boot
     /// after a reset.
     static bool standby_flag() { return (PWR->PMSR & PWR_PMSR_SBF) != 0u; }
-    /// CSSF: STOPF and SBF cleared.
+    /// CSSF: STOPF and SBF cleared. Reset::boot_cause() read SBF at the
+    /// image's start (stm32h5/reset.hpp, fact 7), so a clear at any moment
+    /// leaves its answer as it is.
     static void clear_mode_flags() { PWR->PMCR = PWR->PMCR | PWR_PMCR_CSSF; }
 
     // ---- the wake-up pins ---------------------------------------------------

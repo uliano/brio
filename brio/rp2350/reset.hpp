@@ -99,6 +99,7 @@
 
 #include "kernel/panic.hpp"
 #include "kernel/platform.hpp"
+#include "rp2350/boot_record.hpp"
 #include "rp2350/core.hpp"
 #include "rp2350/watchdog.hpp"
 #include "util/reset_cause.hpp"
@@ -207,8 +208,9 @@ public:
     }
 
     /**
-     * Why this boot happened, in util/reset_cause.hpp's vocabulary, read
-     * at the first call and kept for the run. Main context.
+     * Why this boot happened, in util/reset_cause.hpp's vocabulary, as the
+     * image's start read it (read_boot_record()) and kept for the run.
+     * Main context; one load.
      *
      * The rule is the vocabulary's: cold (`power_on`, `brown_out`) only
      * when the record proves that the supply went away AND that this boot
@@ -237,33 +239,58 @@ public:
      *  - A latch stands until the next chip-level reset, and a reboot
      *    leaves it alone (the file header), so HAD_POR or HAD_BOR on its
      *    own cannot say whether this boot followed it. A two-word mark in
-     *    .noinit, written at the first call and checked at the next boot,
-     *    says it: the SRAM keeps the mark through a reboot and through
+     *    .noinit, written when the record is read and checked at the next
+     *    boot, says it: the SRAM keeps the mark through a reboot and through
      *    every reset that keeps its supply. HAD_POR or HAD_BOR with the
      *    mark lost reads cold; with the mark whole, `other` (a core's own
      *    reset after it, which sets no latch).
      *
-     * What still reads cold that was not: a reset that sets no latch and
+     * The record is read, and the mark written, at the image's start
+     * (read_boot_record(), through `.preinit_array`): no program order can
+     * move either, and the mark stands from the first instant a reset
+     * could follow. What still reads cold that was not: a reset that sets
+     * no latch and
      * leaves REASON clear - a core's own SYSRESETREQ, which "resets only
      * the core on which it is asserted" (the Cortex-M33's AIRCR, 3.7.5),
      * or a debugger's warm reset, which clears REASON (12.9) - after a
-     * program that left no mark here (an image that never asked, or one
-     * built with its .noinit elsewhere), the last chip-level reset having
+     * program that left no mark here (an image that does not include this
+     * file, or one built with its .noinit elsewhere), the last chip-level reset having
      * been a supply event. A device whose pull-up such a program left on
      * the wire reads the block itself (rp2350/usb.hpp's cold_line(): a
      * block out of reset at boot is warm), which closes that case for the
      * USB. A power-on that leaves the two words holding the mark and its
      * complement by chance reads warm; at random contents that is one
-     * boot in 2^64. A program that never asks leaves no mark.
+     * boot in 2^64.
      */
     static BootCause boot_cause() {
-        if (!boot_read_) {
-            boot_ = decode_boot();
-            boot_read_ = true;
-            warm_mark_[0] = warm_magic;
-            warm_mark_[1] = ~warm_magic;
-        }
+        read_boot_record();
         return boot_;
+    }
+
+    /// The boot's record read once and decoded, then the mark written for
+    /// the next boot. The image's start calls it (the `.preinit_array`
+    /// entry below), before any constructor and main(), on either
+    /// architecture; a later call returns at once. Core 0's crt alone runs
+    /// it: core 1 never runs the image's start.
+    static void read_boot_record() {
+        if (boot_read_) {
+            return;
+        }
+        boot_read_ = true;
+        const uint32_t c = causes();
+        boot_ = rp2350_boot_cause(Rp2350BootRecord{
+            .power_on = (c & ResetCause::power_on) != 0u,
+            .brown_out = (c & ResetCause::brown_out) != 0u,
+            .run_pin = (c & ResetCause::run_pin) != 0u,
+            .debugger = (c & (ResetCause::debug_port | ResetCause::rescue | ResetCause::hazard3_sys_reset)) != 0u,
+            .chip_watchdog = (c & (ResetCause::watchdog_powman_async | ResetCause::watchdog_powman |
+                                   ResetCause::watchdog_swcore | ResetCause::watchdog_psm)) != 0u,
+            .watchdog_timer = (c & ResetCause::watchdog_timer) != 0u,
+            .watchdog_force = (c & ResetCause::watchdog_force) != 0u,
+            .marked = warm_mark_[0] == warm_magic && warm_mark_[1] == ~warm_magic,
+        });
+        warm_mark_[0] = warm_magic;
+        warm_mark_[1] = ~warm_magic;
     }
 
     /// Reboot the system: the watchdog's trigger under the power-on state
@@ -304,41 +331,23 @@ public:
 private:
     static constexpr uint32_t warm_magic = 0xB007'5EEDu;
 
-    /// The chip-level latch as a cause, the supply's two first (the
-    /// boot_cause() comment: what each latch takes, table 560).
-    static BootCause chip_level_cause(uint32_t c) {
-        if ((c & ResetCause::power_on) != 0u) { return BootCause::power_on; }
-        if ((c & ResetCause::brown_out) != 0u) { return BootCause::brown_out; }
-        if ((c & ResetCause::run_pin) != 0u) { return BootCause::pin; }
-        if ((c & (ResetCause::debug_port | ResetCause::rescue | ResetCause::hazard3_sys_reset)) != 0u) {
-            return BootCause::debugger;
-        }
-        if ((c & (ResetCause::watchdog_powman_async | ResetCause::watchdog_powman | ResetCause::watchdog_swcore |
-                  ResetCause::watchdog_psm)) != 0u) {
-            return BootCause::watchdog;
-        }
-        // HAD_SWCORE_PD, HAD_GLITCH_DETECT, or no latch: the supply kept.
-        return BootCause::other;
-    }
-
-    static BootCause decode_boot() {
-        const uint32_t c = causes();
-        if ((c & ResetCause::watchdog_timer) != 0u) { return BootCause::watchdog; }
-        if ((c & ResetCause::watchdog_force) != 0u) { return BootCause::software; }
-        const BootCause chip = chip_level_cause(c);
-        const bool marked = warm_mark_[0] == warm_magic && warm_mark_[1] == ~warm_magic;
-        // A supply latch with the mark whole is an earlier event's: this
-        // boot was a restart after it that set no latch.
-        return cold(chip) && marked ? BootCause::other : chip;
-    }
-
-    static inline BootCause boot_ = BootCause::power_on;
+    static inline BootCause boot_ = BootCause::other;
     static inline bool boot_read_ = false;
     // gcc 16 emits the COMDAT section for an inline variable with a
     // custom section attribute as `"awG"` without the group name and gas
     // warns; harmless in an image of one translation unit (kernel/panic.hpp).
     [[gnu::section(".noinit")]] static inline uint32_t warm_mark_[2];
 };
+
+namespace detail {
+/// The image's start reads the boot record (Reset::read_boot_record()): a
+/// pointer in `.preinit_array`, which both crts walk after .data and .bss
+/// and before the constructors and main() (rp2350/src/glue/, the ld
+/// script's KEEP). Internal linkage, one entry per translation unit that
+/// includes this file; the read is idempotent. Not const: the array is a
+/// writable section.
+[[gnu::used, gnu::section(".preinit_array")]] static void (*rp2350_boot_record_at_start)() = &Reset::read_boot_record;
+}  // namespace detail
 
 /// A panic Reporter that ends the program with a reboot, so the
 /// breadcrumb panic() wrote is reported at the next boot - from either

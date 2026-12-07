@@ -853,8 +853,13 @@ struct Usb {
     /// raises the line again; `out_lost` is never set - a buffer is given
     /// to the controller only when it is free, so a packet the host was
     /// told arrived is never dropped; the cable's supply is not reported -
-    /// the boards wire no VBUS pin, so VBUS_DETECTED is forced.
-    static UsbReport take_events() {
+    /// the boards wire no VBUS pin, so VBUS_DETECTED is forced. Inlined
+    /// into the device's pass, its one caller, so the report's fields are
+    /// locals of the pass - registers and stack slots in the release
+    /// listing - and nothing clears them with a call: returned through
+    /// memory, the report's clearing was a call to memset on every entry of
+    /// the vector.
+    [[gnu::always_inline]] static UsbReport take_events() {
         UsbReport ev{};
         if (fault_.load() != 0u) {
             fault_.store(0u);

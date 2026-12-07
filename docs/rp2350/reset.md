@@ -187,13 +187,21 @@ which chip-level reset takes the supply; the reading, in order:
 | HAD_GLITCH_DETECT | `other` (warm) | a glitch on the core supply (10.9) that resets the power-on state machine and "does not change the power state" (6.4) |
 | no latch | `other` (warm) | nothing proves a loss of supply |
 
-The mark is two words in .noinit that the first call writes. A power-on
-that leaves them holding the mark by chance reads warm (one boot in
-2^64). What still reads cold wrongly: a reset that sets no latch and
-leaves REASON clear - the Cortex-M33's SYSRESETREQ, "only the core on
-which it is asserted" (3.7.5), or a debugger's warm reset, which clears
-REASON (12.9) - after a program that left no mark (one that never
-asked, or an image whose .noinit lies elsewhere), the last chip-level
+The record is read, and the mark written, at the image's start:
+`Reset::read_boot_record()` sits in `.preinit_array`, which both crts
+walk after `.data` and `.bss` and before the constructors and `main()`,
+in every image that includes `rp2350/reset.hpp`, so the mark stands from
+the first instant a reset could follow and `boot_cause()` gives the same
+answer at any moment of the run. The decode is `rp2350_boot_cause()` in
+`rp2350/boot_record.hpp`, which includes nothing of the chip and which
+the host test `test/test_boot_cause` walks row by row and over every
+record. The mark is two words in .noinit. A power-on that leaves them
+holding the mark by chance reads warm (one boot in 2^64). What still
+reads cold wrongly: a reset that sets no latch and leaves REASON clear -
+the Cortex-M33's SYSRESETREQ, "only the core on which it is asserted"
+(3.7.5), or a debugger's warm reset, which clears REASON (12.9) - after
+an image that left no mark (one that does not include
+`rp2350/reset.hpp`, or one whose .noinit lies elsewhere), the last chip-level
 reset having been a supply event. The USB device closes that case for
 itself by reading the block: a controller found out of reset at boot
 reads warm whatever the record says ([usb.md](usb.md), "The cold
@@ -210,8 +218,11 @@ line").
   which a processor's own reset clears).
 - `Reset::causes()` (both registers as one word, read-only and unchanged
   by reading), `rescue_flag()`, `double_tap()`.
-- `Reset::boot_cause()` - this boot cold or warm, and why, read at the
-  first call and kept (the table above).
+- `Reset::boot_cause()` - this boot cold or warm, and why, as the
+  image's start read it, kept for the run (the table above);
+  `Reset::read_boot_record()`, which the image's start calls (a later
+  call returns at once); `Rp2350BootRecord` and `rp2350_boot_cause()`,
+  the record as plain values and its decode.
 - `Reset::software()` - the reboot both halves have, never returns.
 - `Reset::core()` - the processor's own reset request, the Cortex-M33
   half's alone; `Reset::core<CoreKind::hazard3>()` is refused by both

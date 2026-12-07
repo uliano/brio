@@ -11,6 +11,10 @@ for every family that carries it - over this family's facts), the
 core's configurable
 fault switches (`Faults`), and the two ways out that carry a panic or a
 fault across a reset (`ResetReporter`, `hard_fault_reset<P>()`).
+`Reset::boot_cause()` answers in the vocabulary every family shares
+(`util/reset_cause.hpp`) whether this boot followed a loss of the supply,
+which is what the USB device asks to decide whether its first attach
+waits ([usb.md](usb.md)).
 
 The smallest use, at the top of `main()` (an excerpt; the vector names
 are the startup code's):
@@ -56,7 +60,7 @@ starts first and then configures.
 
 | Document | Revision | Sections used |
 |----------|----------|---------------|
-| RM0481, STM32H52x/53x/56x/57x reference manual | Rev 6 | 11.3 (resets, table 118), 11.8.46 (RCC_RSR), ch. 49 IWDG (table 545, 49.4.3 to 49.4.6, table 546, 49.6, 49.7), ch. 50 WWDG (through `st_wwdg/`), 66.12.4 (DBGMCU_APB1LFZR) |
+| RM0481, STM32H52x/53x/56x/57x reference manual | Rev 6 | 11.3 (resets, table 118), 11.8.46 (RCC_RSR), 10.11.4 (PWR_PMSR.SBF), 6.3.1 and 7.11.23 (SRAM1_3_RST), ch. 49 IWDG (table 545, 49.4.3 to 49.4.6, table 546, 49.6, 49.7), ch. 50 WWDG (through `st_wwdg/`), 66.12.4 (DBGMCU_APB1LFZR) |
 | PM0264, Cortex-M33 programming manual | Rev 8 | 3.3.5 (unaligned accesses), 4.3.9 (CCR), 4.3.11 to 4.3.15 (SHCSR, CFSR, HFSR, MMFAR, BFAR) |
 | DS14258, STM32H562xx data sheet | Rev 6 | table 47 (the LSI: 31.4..32.6 kHz at 25 C, 29.76..33.6 kHz for a junction at -40..110 C, 29.4..33.6 kHz to 130 C) |
 | ES0565, STM32H562/563/573 errata | Rev 9, revision X | 2.12.1 (the IWDG's early interrupt does not wake from Stop), 2.2.15, 2.2.16 (clearing IWDG_SW, WWDG_SW) |
@@ -74,6 +78,72 @@ raises BORRSTF beside it. `take_flags()` reads and clears;
 name one thing. The register holds nothing but the flags and RMVF (the
 LSI lives in RCC_BDCR on this family), so no other owner's bits share
 it.
+
+**A cold boot needs more than the flags.** A power-on and a brown-out
+read alike (table 118's rows 1 and 3), and RCC_RSR's reset value is
+exactly BORRSTF and PINRSTF (11.8.46): a BOR resets the register, so any
+other flag beside BORRSTF came after the supply event. A pin reset - a
+debugger's NRST among them - adds only PINRSTF, which already stands, so
+BORRSTF with PINRSTF alone is a power-on or a pin reset after one that no
+run cleared. A Standby's exit resets the core domain and leaves RCC_RSR
+alone (11.3.1); PWR_PMSR.SBF says it happened, and only a power-on or the
+program's CSSF clears it (10.11.4). `Reset::boot_cause()` maps all of it
+with a two-word mark it keeps in `.noinit`, at the bottom of SRAM1. What
+each way out of a run leaves of the mark: a system reset of any source
+keeps it, unless the option bit SRAM1_3_RST says erase (6.3.1, 7.11.23);
+a Standby loses it with every SRAM but the backup SRAM (10.8, "Standby
+mode"), and SBF tells that exit instead; a Stop is no reset and keeps it;
+a loss of the supply leaves random contents.
+
+The record is read, and the mark written, at the image's start, before
+any program code: `Reset::read_boot_record()` sits in `.preinit_array`,
+which the crt walks after `.data` and `.bss` and before the constructors
+and `main()`, in every image that includes `stm32h5/reset.hpp`. Both
+records a program may clear - RCC_RSR through `take_flags()`, SBF through
+`Pwr::clear_mode_flags()` - are therefore read before any clear can
+happen, and `boot_cause()` gives the same answer at any moment of the
+run. The map (the decode is `stm32h5_boot_cause()` in
+`stm32h5/boot_record.hpp`, which includes nothing of the chip and which
+the host test `test/test_boot_cause` walks row by row and over every
+record):
+
+| the record | `boot_cause()` | cold? |
+|---|---|---|
+| IWDGRSTF or WWDGRSTF | `watchdog` | no |
+| SFTRSTF (SYSRESETREQ, a debugger's reset through it too) | `software` | no |
+| LPWRRSTF, or PWR_PMSR.SBF | `other` | no |
+| BORRSTF (with PINRSTF), the mark absent, SRAM1 kept by a reset | `power_on` | yes |
+| BORRSTF, the mark whole - or SRAM1 erased by the option, or a class whose option bytes were not read | `pin` | no |
+| PINRSTF alone | `pin` | no |
+| nothing (flags cleared by an earlier run, a start with no reset) | `other` | no |
+
+Cold only where the record proves the supply went away and this boot
+followed it: a wrong warm reading only delays the USB device's first
+attach by its minimum, a wrong cold one skips a disconnect the host must
+see. What still reads cold that was not, each time because the mark was
+lost while the supply stayed and the pin added no flag the power-on had
+not set:
+
+- a pin reset after a power-on, or after a Standby whose SBF a program
+  then cleared, with no image that includes `stm32h5/reset.hpp` started
+  in between;
+- a flash by a debugger whose loader runs in SRAM over `.noinit` and does
+  not put back what it found there, followed by the pin reset that starts
+  the new image: OpenOCD's STM32H5 flash driver takes a work area at
+  0x20000000, the bottom of SRAM1 where the linker scripts place
+  `.noinit`, unless the work area is backed up or `.noinit` lies outside
+  it. A flasher that keeps `.noinit` leaves the mark whole, and the boot
+  reads `pin`, warm.
+
+What either misreading costs is the USB device's minimum detach, never a
+disconnect the host misses: the reset puts every peripheral at its reset
+value (11.3.2), so the block's pull-up is down through the reset - at
+least the 20 us pulse of an internal source, the probe's own for the NRST
+pin, the whole programming for a flash - and through the image's start
+before the first raise, far longer than the 2.5 us of SE0 after which a
+hub calls the disconnect (USB 2.0 7.1.7.3, TDDIS); what the cold reading
+skips is the 100 ms margin above that floor
+([design/usb.md](../design/usb.md)).
 
 **The IWDG** is a 12-bit down-counter on the LSI through a /4../1024
 prescaler, its register interface on the bus and its counter in the
@@ -112,7 +182,12 @@ the reset.
 
 - `ResetFlag` - the six masks, `all`, `watchdog`.
 - `Reset` - `flags()`, `clear_flags()`, `take_flags()`, `pin_only()`,
-  `power_on()`, `software()` (SYSRESETREQ; never returns).
+  `power_on()`, `boot_cause()` (the record as the image's start read it,
+  the answer kept for the run), `read_boot_record()` (the image's start
+  calls it through `.preinit_array`; a later call returns at once),
+  `software()` (SYSRESETREQ; never returns).
+- `Stm32h5BootRecord` and `stm32h5_boot_cause()` (`stm32h5/boot_record.hpp`):
+  the record as plain values and its decode.
 - `IwdgPrescaler` (`div4`..`div1024`), `iwdg_divider()`,
   `iwdg_nominal_ms(p, reload, lsi_hz)` (32-bit arithmetic).
 - `IwdgConfig {prescaler, reload, window, early_wakeup}` and
@@ -141,7 +216,8 @@ the reset.
   stands, and resets.
 
 Contexts: the configuring verbs and `take_flags()` are called from
-setup in `main()`; the refreshes are single stores, legal from any
+setup in `main()`; `boot_cause()` from any main context, the same answer
+for the whole run; the refreshes are single stores, legal from any
 context (`main()`, an active object's handler - an active object being
 a brio task the kernel serves one event at a time - or an interrupt
 handler); `Iwdg::configure()` and `arm()` spin, bounded, for the
@@ -342,6 +418,11 @@ Implemented, not bench-verified, each with what would measure it:
   next boot.
 - **`Faults::enable()` taking a fault at its own vector** (MemManage,
   BusFault, UsageFault): a leg that faults with each enabled.
+- **`boot_cause()`'s map on the silicon**: the decode is walked by the
+  host test over every record; a cold power cycle and a pin reset after
+  it, read at the next boot by letter `a` of `test_stm32h5_usb` (which
+  prints the cause), would establish the two readings on the chip, and a
+  Standby's exit the third.
 - **The other classes' parts** (H503, H523/533, H543/553, H5Ex/H5Fx):
   compiled from their headers by `brio check stm32h5`, with RM0481's
   rules; the H503's and the H5Ex/H5Fx's manuals were not read.

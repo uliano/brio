@@ -4,7 +4,9 @@
 // time, runs the controller's vector when the simulated line is pending
 // and enabled, and turns the kernel (Tenuto's step() and the time events)
 // until everything is quiet - in TWO OPPOSITE CONTROLLER SHAPES, the
-// one-deep one and the deep one (the gate of docs/design/usb.md). Last, an
+// one-deep one and the deep one (the gate of docs/design/usb.md), and
+// endpoint zero's cases in a third, the STM32H5's, whose block withdraws
+// endpoint zero itself at a setup packet. Last, an
 // INTERLEAVING EXPLORER (test/test_shared's) runs the vector, or another
 // object's dispatch, at every access of a shared word inside a
 // program-side operation, a dispatch or a vector pass: the doorbell, the
@@ -82,6 +84,13 @@ constexpr SimUsbShape one_deep{.out_slots = 1, .address_before_status = false, .
                                .queues = false, .memory = 1024};
 constexpr SimUsbShape deep{.out_slots = 8, .address_before_status = true, .keeps_offers = true, .queues = true,
                            .memory = 1024};
+/// The STM32H5's block (host/sim_usb_controller.hpp's third shape): two
+/// receptions an endpoint, the address after the status stage, a second
+/// completion of a register reported with `more`, and endpoint zero's
+/// offers withdrawn by the block itself at a setup packet and a bus reset,
+/// the controller's withdraw verbs doing nothing.
+constexpr SimUsbShape h5_like{.out_slots = 2, .address_before_status = false, .keeps_offers = false,
+                              .withdraws_itself = true, .queues = true, .memory = 1024};
 
 constexpr UsbSetup get_descriptor(uint8_t type, uint8_t index, uint16_t length) {
     return {0x80, UsbRequest::get_descriptor, static_cast<uint16_t>((type << 8) | index), 0, length};
@@ -276,6 +285,7 @@ struct Rig {
 
 using One = Rig<one_deep>;
 using Deep = Rig<deep>;
+using H5 = Rig<h5_like>;
 
 }  // namespace
 
@@ -1172,7 +1182,7 @@ TEST_CASE("a LineReader over the port drops the line a session boundary cut") {
 // =============================================================================
 
 TEST_CASE_TEMPLATE("a late answer's packet left offered never reaches the host after a new setup packet or a bus reset",
-                   R, One, Deep) {
+                   R, One, Deep, H5) {
     R::enumerate();
     // The device's answer is offered; the host, having given up on it,
     // sends a new setup packet instead of the IN token. On the deep shape
@@ -1232,7 +1242,7 @@ TEST_CASE_TEMPLATE("a late answer's packet left offered never reaches the host a
 }
 
 TEST_CASE_TEMPLATE("a setup packet that lands anywhere in the pass carrying a late answer out leaves no offer standing",
-                   R, One, Deep) {
+                   R, One, Deep, H5) {
     // The window between a new setup packet's arrival and its report: at
     // the controller's two reads around the offer (UsbSubmit::overtaken)
     // and, after the second, the pass's last look (withdraw_if_overtaken()).
@@ -1282,7 +1292,7 @@ TEST_CASE_TEMPLATE("a setup packet that lands anywhere in the pass carrying a la
 }
 
 TEST_CASE_TEMPLATE("a setup packet that lands during the late answer's copy is seen before the offer, not after it", R,
-                   One, Deep) {
+                   One, Deep, H5) {
     // The controller copies the packet first and reads the setup flag after
     // the copy: a copy from flash may outlast the host's 3 us between a
     // setup packet and its next token, so a setup packet landing inside it
@@ -1359,7 +1369,7 @@ void stall_against_setup_at(uint32_t k) {
 }
 }  // namespace
 
-TEST_CASE_TEMPLATE("a stall the device answers never stalls a newer setup packet's request", R, One, Deep) {
+TEST_CASE_TEMPLATE("a stall the device answers never stalls a newer setup packet's request", R, One, Deep, H5) {
     // A device qualifier, which a full-speed device stalls (9.4.3): the
     // stall, carried out in the vector, goes through the controller's
     // overtaken check like an offer.
@@ -1380,7 +1390,7 @@ TEST_CASE_TEMPLATE("a stall the device answers never stalls a newer setup packet
 }
 
 TEST_CASE_TEMPLATE("the configuration a class refuses stalls endpoint zero, never a newer setup packet's request", R,
-                   One, Deep) {
+                   One, Deep, H5) {
     const auto setup = [] {
         R::fresh();
         R::attach();
@@ -1401,6 +1411,170 @@ TEST_CASE_TEMPLATE("the configuration a class refuses stalls endpoint zero, neve
         CHECK(R::Device::tallies().refusals.n >= 1u);
         R::detach();
     }
+}
+
+namespace {
+/// A setup packet landing at the simulated controller's `reading` step -
+/// after a hand-over's first read of the setup flag and before its store,
+/// the STM32H5's toggle race (stm32h5/usb.hpp, "Endpoint zero at a setup
+/// packet") - with the controller's second read on or, to show the case
+/// sees its absence, off. True when the abandoned request's answer or
+/// stall still stood when the pass ended.
+template <typename R>
+bool stale_after_reading_race(bool second_read, bool stall) {
+    R::enumerate();
+    R::Sim::host_setup(stall ? get_descriptor(6, 0, 10) : get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::vector();
+    (void)R::Kernel::step();   // the answer published, the vector pended
+    R::Sim::skip_second_read = !second_read;
+    static bool landed;
+    landed = false;
+    std::vector<uint32_t> every(2000);
+    for (uint32_t i = 0; i < every.size(); ++i) {
+        every[i] = i;
+    }
+    Explorer::reset(every, [] {
+        if (R::Sim::step == R::Sim::SimStep::reading && !landed) {
+            landed = true;
+            R::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
+        }
+    });
+    R::vector();
+    Explorer::reset();
+    REQUIRE(landed);
+    const bool stale = stall ? R::Sim::ep0_stalled() : R::Sim::in_offered(0);
+    R::Sim::skip_second_read = false;
+    return stale;
+}
+}  // namespace
+
+TEST_CASE_TEMPLATE("a setup packet between a hand-over's read and its store leaves no stale offer: the second read",
+                   R, One, Deep, H5) {
+    // The store computed from a read made before the setup packet landed
+    // offers the abandoned request's packet over the block's own withdraw;
+    // the controller's second read takes it back before the host's next
+    // token. Without that read the stale packet goes - the case sees it.
+    CHECK_FALSE(stale_after_reading_race<R>(true, false));
+    R::settle();
+    auto p = R::Sim::host_in(0);
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 9u);   // the new request's answer, never the abandoned 18 bytes
+    R::settle();
+    (void)R::Sim::host_out(0, {});
+    R::settle();
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+
+    // Without the second read: on the STM32H5's shape nothing else takes
+    // the stale offer back, and the abandoned answer reaches the host; on
+    // the others the device's last look of the pass (withdraw_if_overtaken())
+    // withdraws it too, a second line the H5's block does not need at the
+    // setup packet itself.
+    const bool stale = stale_after_reading_race<R>(false, false);
+    if constexpr (R::Sim::withdraws_itself) {
+        CHECK(stale);
+        p = R::Sim::host_in(0);
+        REQUIRE(p.has_value());
+        CHECK(p->size() == 18u);
+    } else {
+        CHECK_FALSE(stale);
+    }
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("a setup packet between a stall's read and its store leaves endpoint zero unstalled", R, One, Deep,
+                   H5) {
+    CHECK_FALSE(stale_after_reading_race<R>(true, true));
+    R::settle();
+    const auto p = R::Sim::host_in(0);
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 9u);
+    R::settle();
+    (void)R::Sim::host_out(0, {});
+    R::settle();
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+
+    CHECK(stale_after_reading_race<R>(false, true));   // without the second read the newer request is stalled
+    R::detach();
+}
+
+namespace {
+/// A controller whose withdraw verbs do nothing but whose block keeps
+/// endpoint zero's offers over a setup packet: no silicon in view, the
+/// control that shows the next case depends on the block's own withdraw.
+constexpr SimUsbShape keeps_and_withdraws_nothing{.out_slots = 2, .address_before_status = false, .keeps_offers = true,
+                                                  .withdraws_itself = true, .queues = true, .memory = 1024};
+using Broken = Rig<keeps_and_withdraws_nothing>;
+
+/// A late answer offered, a new setup packet, the vector: what the host's
+/// next IN token on endpoint zero takes before the dispatch answers.
+template <typename R>
+std::optional<std::vector<uint8_t>> taken_after_new_setup() {
+    R::enumerate();
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::settle();
+    REQUIRE(R::Sim::in_offered(0));
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
+    R::vector();
+    return R::Sim::host_in(0);
+}
+}  // namespace
+
+TEST_CASE("a block that withdraws endpoint zero itself at a setup packet needs no withdraw from the controller") {
+    // The STM32H5's: withdraw_control() does nothing, the block having NAKed
+    // both directions as it took the setup packet - the stale offer never
+    // reaches the host, and the new request is answered.
+    CHECK_FALSE(taken_after_new_setup<H5>().has_value());
+    CHECK(H5::Sim::withdraws >= 1u);
+    H5::settle();
+    auto p = H5::Sim::host_in(0);
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 9u);
+    H5::settle();
+    (void)H5::Sim::host_out(0, {});
+    H5::settle();
+    CHECK(H5::Sim::violations == 0u);
+    H5::detach();
+    // The same controller over a block that kept its offers: the abandoned
+    // answer goes. The property is the block's, and the controller's empty
+    // withdraw is right only where the block has it.
+    const auto stale = taken_after_new_setup<Broken>();
+    REQUIRE(stale.has_value());
+    CHECK(stale->size() == 18u);
+    Broken::detach();
+}
+
+TEST_CASE_TEMPLATE("with no supply events, a cable pulled reads as a suspend: the port closed, print at once", R, One,
+                   H5) {
+    // The STM32H5's block has no VBUS input, so nothing reports the supply;
+    // a board with its own supply sees the bus go idle, and the block
+    // reports a suspend after 3 ms of it. The device stays attached and
+    // configured, suspended; the port is closed, so a print returns at once
+    // with nothing written; the plug back in is the host's bus reset, which
+    // ends the suspend, and a fresh enumeration.
+    R::enumerate();
+    REQUIRE(R::Port::tx_state() == PortState::open);
+    const UsbDeviceTallies t0 = R::Device::tallies();
+    R::Sim::host_suspend();
+    R::settle();
+    CHECK(R::Device::state().state == UsbBusState::configured);
+    CHECK(R::Device::state().suspended);
+    CHECK(R::Device::sleep_ceiling() == SleepDepth{R::Sim::suspended_ceiling});
+    CHECK(R::Port::tx_state() == PortState::closed);
+    const PrintOutcome out = print(typename R::Port{}, "hello");
+    CHECK(out.state == PortState::closed);
+    CHECK(out.written == 0u);
+    CHECK(since(R::Device::tallies().supply_losses, t0.supply_losses) == 0u);
+    R::Sim::host_reset();
+    R::settle();
+    CHECK_FALSE(R::Device::state().suspended);
+    CHECK(R::Device::state().state == UsbBusState::defaulted);
+    REQUIRE(R::control_write({0x00, UsbRequest::set_address, 9, 0, 0}));
+    REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    CHECK(R::Port::tx_state() == PortState::open);
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
 }
 
 // =============================================================================

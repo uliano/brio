@@ -430,12 +430,21 @@ each look at SETUP_REC is worth what lies between it and the take-back.
   (`withdraw_if_overtaken()`, one register read) as the last thing of
   every pass while an offer stands on endpoint zero, and withdraws first
   in the next entry. From that last read to the next entry's EP_ABORT
-  store lie about 120 instructions in the listings - the pass's return,
-  the core's exception exit and entry, the report's read (with its
-  fourteen-byte `memset`), the withdraw's opening - some 250 cycles,
-  1.7 us at 150 MHz, while the path is in the XIP cache. That is under
-  3.08 us. It is not when the path is not: about thirty of its eight-byte
-  lines, 66 to 82 cycles each from flash, make a cold path some 18 us.
+  store lie, in the release listings of `test_rp2350_usb`, 86
+  instructions of the device's and the controller's on the Cortex-M33
+  and 68 on Hazard3 - the last look's return, the pass's end, the next
+  pass up to its report (whose fields are locals of the pass, in
+  registers and stack slots, with no call to clear them), the report read
+  as a setup packet and the withdraw's opening - and the program's own two
+  or three around `Device::isr()`; beside them the exception's exit and
+  entry, the core's own on the Cortex-M33 and 44 instructions of the
+  crt's trap on Hazard3 (its sixteen restores and `mret`, then its sixteen
+  saves and the dispatch). Some 180 cycles on the Cortex-M33 and 230 on
+  Hazard3, 1.2 and 1.5 us at 150 MHz, while the path is in the XIP cache.
+  That is under 3.08 us. It is not when the path is not: some
+  thirty-five of its eight-byte lines on the Cortex-M33 and some
+  forty-five on Hazard3, 66 to 82 cycles each from flash, make a cold path
+  some 17 and 22 us.
 - Before the vector runs. A setup packet that lands while the vector
   cannot run - another handler running (no interrupt nests over another),
   interrupts masked - waits that long before any look.

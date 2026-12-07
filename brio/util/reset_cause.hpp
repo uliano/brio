@@ -37,8 +37,11 @@
 
 namespace brio {
 
-/// Why the chip last reset. Where several causes stand at once a family
-/// answers the first of this order.
+/// Why the chip last reset. Where the record holds several causes, a
+/// family answers the one its silicon proves was this boot's (its header
+/// says how) and otherwise the first of this order that is not cold: cold
+/// only where the record proves the supply went away and this boot
+/// followed it.
 enum class BootCause : uint8_t { power_on, brown_out, watchdog, software, debugger, pin, other };
 
 /// A boot whose supply had gone away: every pad was off for the outage.

@@ -2614,4 +2614,16 @@ inline constexpr uint32_t hsi48_trim_step_max_ppm = 0u;
 /// RM0481's and its tolerance limit the data sheet's.
 inline constexpr bool crs_known = rm0481_class && hsi48_trim_step_ppm != 0u;
 
+/// FLASH_OPTSR2_CUR's SRAM1_3_RST (RM0481 7.11.23, programmed through
+/// 7.11.24; 6.3.1): a one when a system reset leaves SRAM1 and SRAM3 as they
+/// were, a zero when it erases them. The bit's mask on the classes RM0481
+/// covers, zero elsewhere - the H503's and the H5Ex/H5Fx's option bytes are
+/// another manual's - so stm32h5/reset.hpp's reading of its .noinit mark
+/// counts on SRAM1 surviving a reset only where the option was read.
+#if defined(FLASH_OPTSR2_SRAM1_3_RST)
+inline constexpr uint32_t sram1_kept_at_reset_bit = rm0481_class ? FLASH_OPTSR2_SRAM1_3_RST : 0u;
+#else
+inline constexpr uint32_t sram1_kept_at_reset_bit = 0u;
+#endif
+
 } // namespace brio

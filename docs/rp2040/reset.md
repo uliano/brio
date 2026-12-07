@@ -101,10 +101,18 @@ cold one skips the disconnect the host must see. The reading, in order:
 | HAD_POR, the mark whole | `other` (warm) | HAD_POR stands for the life of the supply: a reset that sets no flag (SYSRESETREQ, 2.4.2) came after it |
 | no flag | `other` (warm) | nothing proves a loss of supply |
 
-The mark is two words in .noinit that the first call writes. A power-on
-that leaves them holding the mark by chance reads warm (one boot in
-2^64). What still reads cold wrongly: a SYSRESETREQ after a program that
-left no mark (one that never asked, or an image whose .noinit lies
+The record is read, and the mark written, at the image's start:
+`Reset::read_boot_record()` sits in `.preinit_array`, which the crt
+walks after `.data` and `.bss` and before the constructors and `main()`,
+in every image that includes `rp2040/reset.hpp`, so the mark stands from
+the first instant a reset could follow and `boot_cause()` gives the same
+answer at any moment of the run. The decode is `rp2040_boot_cause()` in
+`rp2040/boot_record.hpp`, which includes nothing of the chip and which
+the host test `test/test_boot_cause` walks row by row and over every
+record. The mark is two words in .noinit. A power-on that leaves them
+holding the mark by chance reads warm (one boot in 2^64). What still
+reads cold wrongly: a SYSRESETREQ after an image that left no mark (one
+that does not include `rp2040/reset.hpp`, or one whose .noinit lies
 elsewhere), the last chip-level reset having been a power-on. The USB
 device closes that case for itself by reading the block: a controller
 found out of reset at boot reads warm whatever the record says
@@ -115,8 +123,11 @@ found out of reset at boot reads warm whatever the record says
 - `ResetCause`: `power_on`, `run_pin`, `rescue`, `watchdog_timer`,
   `watchdog_force`, `all`.
 - `Reset::causes()` (the history as one word, read-only, unchanged by
-  reading), `Reset::boot_cause()` (this boot cold or warm, and why, read
-  at the first call and kept: the table above), `Reset::software()` (the chip's reboot: the watchdog's
+  reading), `Reset::boot_cause()` (this boot cold or warm, and why, as
+  the image's start read it, kept for the run: the table above),
+  `Reset::read_boot_record()` (the image's start calls it; a later call
+  returns at once), `Rp2040BootRecord` and `rp2040_boot_cause()` (the
+  record as plain values and its decode), `Reset::software()` (the chip's reboot: the watchdog's
   trigger, never returns), `Reset::core()` (SYSRESETREQ: this core
   alone, never returns - the verb for a program that means exactly
   that).

@@ -1,14 +1,20 @@
 // console_usb - the brio kernel console over the chip's own USB: the
 // same three active objects as the console app (LineReader, Console,
-// Lamp), the transport a CDC ACM port on the STM32H5's USB block instead
-// of a UART - nothing above the transport changed. The host sees a serial
-// port (/dev/ttyACM* on Linux, no driver to install; the by-id name
-// carries the chip's unique ID, so two boards are told apart) and types
-// the same commands:
+// Lamp), the transport a CDC port on the STM32H5's USB block instead of
+// a UART, and the USB device itself an active object, first in the
+// kernel's list. The host sees a serial port (/dev/ttyACM* on Linux, no
+// driver to install; the by-id name carries the chip's unique ID, so two
+// boards are told apart) and types the same commands:
 //   HELP | LED ON|OFF|TOG | UPTIME | ERR | USB
 // USB reports the device's state, address, the line coding the host set,
-// DTR, the frame and the CRS's trim.
+// the control lines, the device's longest answer, the frame and the
+// CRS's trim.
 //
+// The console asks the device for the bus in its initial transition and
+// greets whoever opens the terminal: a look every 100 ms at DTR, which a
+// host raises when a program opens the port, prints the banner on its
+// rise. Nothing is printed before - the port is closed until the host
+// configures it, and a print onto it then writes nothing and returns.
 // The line coding is reported, not obeyed: a virtual port has no baud
 // rate. Between keystrokes the CPU sleeps in WFI, woken by the tick or
 // the block's interrupt - the USB block and the CRS run in Sleep (their
@@ -33,6 +39,7 @@
 #include "kernel/fsm.hpp"
 #include "kernel/tenuto.hpp"
 #include "kernel/time.hpp"
+#include "kernel/time_event.hpp"
 #include "stm32h5/clock.hpp"
 #include "stm32h5/crs.hpp"
 #include "stm32h5/nvic.hpp"
@@ -43,8 +50,8 @@
 #include "util/line_reader.hpp"
 #include "util/print.hpp"
 #include "util/proto/line_parser.hpp"
-#include "util/usb/cdc.hpp"
-#include "util/usb/device.hpp"
+#include "util/usb/cdc_port.hpp"
+#include "util/usb/usb_device.hpp"
 
 using P = brio::Stm32h5Platform<>;
 using SysClock = board::Clock;
@@ -56,10 +63,11 @@ using Led = board::Led;
 using Usb = brio::Usb;
 
 // interface 0, notification IN 1, bulk OUT 2, bulk IN 3
-using Serial = brio::UsbCdcAcm<Usb, P, 0, 1, 2, 256, 256, 3>;
+using Serial = brio::UsbCdcPort<Usb, P, 0, 1, 2, 256, 256, 3>;
 constexpr Serial serial;
 
-/// The serial-number string: the chip's 96-bit unique ID in hex.
+/// The serial-number string: the chip's 96-bit unique ID in hex, built in
+/// main() before the kernel starts (the host reads it at the enumeration).
 uint8_t serial_string[2 + 2 * 24];
 
 struct Descriptors {
@@ -80,7 +88,7 @@ struct Descriptors {
         }
     }
 };
-using Device = brio::UsbDevice<Usb, Descriptors, Serial>;
+using Device = brio::UsbControlPlane<Usb, P, SysClock, Descriptors, Serial>;
 
 void build_serial_string() {
     constexpr char digits[] = "0123456789ABCDEF";
@@ -98,6 +106,7 @@ void build_serial_string() {
 
 // ---- events -----------------------------------------------------------------
 struct SetLed { enum class Mode : uint8_t { on, off, tog } mode; };
+struct Look {};   // the console's own tick: is the terminal open?
 
 // ---- the lamp: owns the LED, dark until a command lights it -----------------
 struct Lamp : brio::Fsm<Lamp, SetLed> {
@@ -126,8 +135,8 @@ private:
 };
 
 // ---- the console --------------------------------------------------------------
-struct Console : brio::Fsm<Console, brio::LineReceived> {
-    static inline brio::EventQueue<Event, 2, P> queue;
+struct Console : brio::Fsm<Console, brio::LineReceived, brio::UsbAttachReply, Look> {
+    static inline brio::EventQueue<Event, 4, P> queue;
 
     using Parser = brio::ConsoleCommandParser<4>;
     using Router = brio::CommandRouter<Serial, 4>;
@@ -137,12 +146,34 @@ struct Console : brio::Fsm<Console, brio::LineReceived> {
 
     static Status running(const Event& e) {
         return brio::match(e,
-            [](brio::Entry) { return handled(); },
+            [](brio::Entry) {
+                // Ask for the bus: the device's queue is empty when the kernel
+                // starts, so this post is not refused.
+                (void)brio::post<Device>(brio::UsbAttach{brio::reply_to<Console, brio::UsbAttachReply>()});
+                look_.arm_every(brio::ticks_from_ms<P>(100));
+                return handled();
+            },
+            [](brio::UsbAttachReply r) { attach_ = r.result; return handled(); },
+            [](Look) { look(); return handled(); },
             [](brio::LineReceived l) { handle_line(l.line.get()); return handled(); },
             [](auto) { return unhandled(); });
     }
 
 private:
+    static inline brio::TimeEvent<P, Console, Look> look_{Look{}};
+    static inline bool dtr_ = false;
+    static inline brio::UsbAttachResult attach_ = brio::UsbAttachResult::attaching;
+
+    /// The banner on DTR's rise: a program on the host has opened the port.
+    static void look() {
+        const bool dtr = Serial::line_state().dtr;
+        if (dtr && !dtr_) {
+            brio::print(serial, brio::crlf, "STM32H562 brio console over USB on ", board::type.data(), " (clk=",
+                        SysClock::hz, " Hz, usb=HSI48 + CRS), type HELP", brio::crlf, "> ");
+        }
+        dtr_ = dtr;
+    }
+
     static void handle_line(char* line) {
         Cmd cmd;
         if (Parser::parse(line, cmd)) {
@@ -182,11 +213,14 @@ private:
 
     static void cmd_usb(const Cmd&, Serial s) {
         const brio::UsbLineCoding c = Serial::line_coding();
-        brio::print(s, "state=", static_cast<uint8_t>(Device::state()), " address=", Device::address(),
-                    " resets=", Device::resets(), " setups=", Device::setups(), " stalls=", Device::stalls(),
-                    " suspends=", Device::suspends(), " line=", c.baud, "/", c.data_bits, "/", c.parity, "/",
-                    c.stop_bits, " dtr=", Serial::dtr(), " rts=", Serial::rts(), " frame=", Usb::frame(),
-                    " trim=", brio::Crs::trim(), brio::crlf);
+        const brio::UsbLineState line = Serial::line_state();
+        const brio::UsbDeviceTallies t = Device::tallies();
+        brio::print(s, "state=", static_cast<uint8_t>(Device::state().state), " suspended=", Device::state().suspended,
+                    " address=", Device::address(), " attach=", static_cast<uint8_t>(attach_), " resets=", t.resets.n,
+                    " setups=", t.setups.n, " stalls=", t.stalls.n, " suspends=", t.suspends.n,
+                    " worst_answer_ticks=", t.worst_answer_ticks, brio::crlf);
+        brio::print(s, "line=", c.baud, "/", c.data_bits, "/", c.parity, "/", c.stop_bits, " dtr=", line.dtr,
+                    " rts=", line.rts, " frame=", Usb::frame(), " crs_trim=", brio::Crs::trim(), brio::crlf);
     }
 
     static void cmd_err(const Cmd&, Serial s);
@@ -200,18 +234,19 @@ private:
 using SerialLines = brio::LineReader<Serial, P, Console, 80>;
 
 void Console::cmd_err(const Cmd&, Serial s) {
-    brio::print(s, "rx_overruns=", Serial::rx_overruns(), " rx_bytes=", Serial::rx_bytes(),
-                " tx_bytes=", Serial::tx_bytes(), " line_overflows=", SerialLines::line_overflows(),
-                " q_drops=", SerialLines::queue.overflows(), " bus_errors=", Usb::errors(),
-                " pma_overruns=", Usb::overruns(), brio::crlf);
+    const brio::UsbCdcTallies t = Serial::tallies();
+    const brio::UsbBlockTallies b = Usb::tallies();
+    brio::print(s, "overruns=", t.overruns.n, " lost=", t.lost.n, " print_drops=", t.print_drops.n,
+                " rx_bytes=", t.rx_bytes, " tx_bytes=", t.tx_bytes, " line_overflows=", SerialLines::line_overflows(),
+                " torn_lines=", SerialLines::torn_lines(), " q_drops=", SerialLines::queue.overflows(),
+                " bus_errors=", b.errors.n, " pma_overruns=", b.overruns.n, brio::crlf);
 }
 
 }  // namespace
 
 // ---- target glue ------------------------------------------------------------
 extern "C" void USB_DRD_FS_IRQHandler() {
-    Device::isr();
-    if (Serial::take_rx_edge()) {
+    if (Device::isr().of<Serial>().rx) {
         brio::post<SerialLines>(brio::RxActivity{});
     }
 }
@@ -220,19 +255,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 int main() {
     (void)SysClock::init();
     build_serial_string();
-    const bool usb_ok = Usb::init<Descriptors>(clock);
     (void)brio::Ticker::init(clock);
     brio::enable_interrupts();
-    if (usb_ok) {
-        Device::start();   // the pull-up: the host enumerates from here
-    }
-    // The banner waits for a terminal: the first line goes out once the
-    // host has configured the port and raised DTR.
-    while (!Serial::configured() || !Serial::dtr()) {
-        P::CriticalSection cs;
-        P::idle();
-    }
-    brio::print(serial, brio::crlf, "STM32H562 brio console over USB on ", board::type.data(), " (clk=", SysClock::hz,
-                " Hz, usb=", usb_ok ? "HSI48 + CRS" : "FAILED", "), type HELP", brio::crlf, "> ");
-    brio::Tenuto<P, Console, SerialLines, Lamp>::run();
+    brio::Tenuto<P, Device, Console, SerialLines, Lamp>::run();   // the device first
 }

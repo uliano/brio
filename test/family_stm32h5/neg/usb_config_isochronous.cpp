@@ -1,8 +1,12 @@
-// An isochronous endpoint: not built, refused at init<>().
+// An isochronous endpoint: not built, refused where the device is named: the
+// controller's fits() is false and UsbControlPlane asserts it.
 // mcu: stm32h562xx@100
 #include <span>
 #include "stm32h5/clock.hpp"
+#include "stm32h5/platform.hpp"
 #include "stm32h5/usb.hpp"
+#include "util/usb/cdc_port.hpp"
+#include "util/usb/usb_device.hpp"
 using namespace brio;
 struct D {
     static constexpr auto device = usb_device_descriptor({.vendor_id = 0x1209, .product_id = 1});
@@ -10,4 +14,7 @@ struct D {
         usb_configuration_head(16, 1), usb_endpoint_descriptor(usb_ep_in(1), UsbEndpointType::isochronous, 64, 1));
     static std::span<const uint8_t> string(uint8_t) { return {}; }
 };
-void f() { (void)Usb::init<D>(Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>{}); }
+using P = Stm32h5Platform<>;
+using Serial = UsbCdcPort<Usb, P>;
+using Device = UsbControlPlane<Usb, P, Clock<ClockSource::pll_hse, 250'000'000, 8'000'000>, D, Serial>;
+void f() { Device::init(); }

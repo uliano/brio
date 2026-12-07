@@ -7,41 +7,41 @@ it; what a class is; and CDC ACM, the serial port class that is also a
 byte transport, so a console runs over the chip's own connector
 unchanged. It is written for an embedded programmer who has used a
 vendor's USB library as a black box and wants to know what is written
-once and what each chip adds. Two stacks realize it. On the STM32F4, the
-STM32H5 and the two WCH controllers the stack is an interrupt handler body:
+once and what each chip adds. Two stacks realize it. On the STM32F4 and
+the two WCH controllers the stack is an interrupt handler body:
 `util/usb/device.hpp` (the setup packet and chapter 9's vocabulary, the
 descriptors as `constexpr` bytes, the `UsbController` and `UsbClass`
 contracts, `UsbDevice`, the control-endpoint machine) and
 `util/usb/cdc.hpp` (CDC ACM), which every section of this page describes
-but one. On the RP2040 and the RP2350 the device is an active object of
-the program's kernel: `util/usb/usb_device.hpp` (`UsbEndpointController`,
+but one. On the RP2040, the RP2350 and the STM32H5 the device is an active
+object of the program's kernel: `util/usb/usb_device.hpp` (`UsbEndpointController`,
 `UsbDeviceClass`, `UsbControlPlane`) and `util/usb/cdc_port.hpp`
 (`UsbCdcPort`), sharing the first stack's vocabulary and descriptor
 builders, which "The device as an active object" below describes. The host
 side of USB is not brio's and will not be.
 
 The smallest use is a serial port on the chip's own connector. On the
-families of the first stack, an excerpt of the complete program in
-[the STM32H5's page](../stm32h5/usb.md)
-("How to use it"), which compiles as written; it assumes that program's
-`P` (the platform), `clock` and `Descriptors` (the bytes the host reads
-about the device):
+families of the first stack, an excerpt of the program in
+[the STM32F4's page](../stm32f4/usb.md) ("How to use it"); it assumes that
+program's `P` (the platform), `clock` and `Descriptors` (the bytes the
+host reads about the device):
 
 ```cpp
-using Port = brio::UsbCdcAcm<brio::Usb, P>;                   // the serial port, over the family's controller
-using Device = brio::UsbDevice<brio::Usb, Descriptors, Port>;  // the stack, with the port as its one class
-extern "C" void USB_DRD_FS_IRQHandler() { Device::isr(); }     // the controller's vector: the program binds it
+using Port = brio::UsbCdcAcm<brio::UsbFs, P>;                   // the serial port, over the family's controller
+using Device = brio::UsbDevice<brio::UsbFs, Descriptors, Port>;  // the stack, with the port as its one class
+extern "C" void OTG_FS_IRQHandler() { Device::isr(); }           // the controller's vector: the program binds it
 
 // in main(), after the clock's init():
-if (brio::Usb::init<Descriptors>(clock)) {
+if (brio::UsbFs::init(clock)) {
     brio::enable_interrupts();
-    Device::start();                                           // the pull-up: the host sees a device
-    while (!Port::dtr()) {}                                    // the host configured the port and a program opened it
+    Device::start();                                             // the pull-up: the host sees a device
+    while (!Port::dtr()) {}                                      // the host configured the port and a program opened it
     brio::print(Port{}, "hello", brio::crlf);
 }
 ```
 
-(the RP pair's smallest use is [the RP2040's page](../rp2040/usb.md)'s).
+(the active-object device's smallest use is [the RP2040's page](../rp2040/usb.md)'s
+and [the STM32H5's](../stm32h5/usb.md)'s).
 
 **The prerequisite that decides correctness, on the families of the first
 stack: the stack runs in the controller's interrupt handler, and the
@@ -200,9 +200,9 @@ stated for the STM32H5 (RM0481 61.6.2) and not in WCH's manual. The host
 test plays each case of the list on `SimUsb`, which can leave endpoint
 zero's offers standing as the RP2040 and the RP2350 do (`keeps_offers`).
 
-## The device as an active object (the RP2040 and the RP2350)
+## The device as an active object (the RP2040, the RP2350 and the STM32H5)
 
-On the RP pair the device's CONTROL PLANE - its lifecycle, chapter 9's
+On these three the device's CONTROL PLANE - its lifecycle, chapter 9's
 requests, the classes' requests and every decision about the device's
 state - runs in the dispatch of an active object, `UsbControlPlane`, and
 its DATA PLANE - the bus reset's urgent part, every packet copy, the
@@ -328,8 +328,18 @@ writer.
 
 **Endpoint zero between a setup packet and its answer.** The answer now
 waits for a dispatch, so endpoint zero must not keep offering what the
-abandoned request left: on the RP2040 and the RP2350 a setup packet clears
-only the stall and a bus reset nothing in the buffers. The vector
+abandoned request left. On the RP2040 and the RP2350 a setup packet clears
+only the stall and a bus reset nothing in the buffers; on the STM32H5 the
+block itself sets both of endpoint zero's statuses to NAK as it takes a
+setup packet and disables every endpoint at a bus reset (RM0481 61.5.2),
+so there the controller's withdraw does nothing and its last look answers
+false - what remains is the race of its toggle-field store against a
+setup packet landing between the read the store is computed from and the
+store itself, which its second read closes when the hand-over, from its
+first read to its corrective store, runs in less than the host's 3.08 us
+below: a figure of the program's clock, 432 ns at 250 MHz and 9 us at the
+12 MHz the block accepts, closed from 36 MHz up (the controller computes
+it from its clock type, [the STM32H5's page](../stm32h5/usb.md)). The vector
 withdraws endpoint zero's offers and its stall in both directions
 (`withdraw_control()`) first thing in the entry that reports the setup
 packet or the bus reset, drops an address that waited for a status stage
@@ -350,7 +360,10 @@ new request's first IN token. Each controller's page counts that path in
 its listing; it matters only to a host that abandons a control transfer
 and sends the next setup packet and its token within those microseconds,
 a root port's host (behind a hub the transaction translator spaces them
-by 125 us microframes). What the old stack had for free by answering
+by 125 us microframes). On the STM32H5 no offer outlives a setup packet,
+the block withdrawing at its arrival; what is left there is the
+hand-over's own window, absent above 36 MHz and below that the same kind
+of residue as the RP pair's, met only by the same host. What the old stack had for free by answering
 inside the vector, each kept or bounded: the abandoned request's packets
 overwritten (now withdrawn, within the window above), its status buffer
 not taking the next request's data (withdrawn, or the bytes kept as that
@@ -588,18 +601,17 @@ arming, on every controller.
 `read_byte()` and `consume()` run the re-arm of the OUT endpoint with
 interrupts masked, whenever fewer receptions stand armed than the
 controller takes: a comparison, and as many `submit_out()` as the freed
-room and `out_slots` allow, up to two on the STM32H5 and up to eight on
-the STM32F4. It moves no byte.
+room and `out_slots` allow, up to eight on the STM32F4. It moves no byte.
 
 Under a preemptive kernel the transmit ring's own producer functions take
 the guard too, one short section each ([ring.md](ring.md)).
 
 ### What a packet costs, and how it is known
 
-**Measured on four families.** The masked section of a launched packet
-that lies in one run of the ring: 291 to 412 cycles on the STM32H5 at
-250 MHz (1.65 us at most), 388 to 426 on the STM32F411CE at 96 MHz, 676 to
-677 on the CH32V203 and 273 to 384 on the CH32V303, both at 96 MHz. The
+**Measured on three families.** The masked section of a launched packet
+that lies in one run of the ring: 388 to 426 cycles on the STM32F411CE at
+96 MHz, 676 to 677 on the CH32V203 and 273 to 384 on the CH32V303, both at
+96 MHz. The
 reference suite's letter v (a suite is a bench program for one driver; a
 letter is one of its tests, run by that key) times the class's own guard
 with the instrument `util/usb/cdc_meter.hpp`, and the vector's body with
@@ -617,7 +629,7 @@ What a count is:
   by hand for the event. A wait that reads a register finds it ready. The
   packet is 64 bytes from a word-aligned place in the ring, as in the
   suites' images. Where the emulator's own link put a ring two bytes off
-  a word (the STM32H5's and the STM32F4's builds), the rows were counted
+  a word (the STM32F4's build), the rows were counted
   again with the ring's write position moved by two: only the copy of a
   received packet into the ring changes, on the STM32F4, and those rows
   carry the moved count. The wrapped packet is split in the middle by the
@@ -629,9 +641,8 @@ What a count is:
   flash's wait states or its cache's misses, the second cycle of a load,
   a store or a taken branch, and the peripheral bus; and a core may take
   some instructions in no cycle of their own. The masked section of a
-  launched packet gives the size of the gap: 186 instructions and 291 to
-  412 cycles on the STM32H5, 1.6 to 2.2 times as many; 191 and 388 to 426
-  on the STM32F411CE, 2.0 to 2.2; 438 and 676 to 677 on the CH32V203,
+  launched packet gives the size of the gap: 191 instructions and 388 to
+  426 cycles on the STM32F411CE, 2.0 to 2.2 times as many; 438 and 676 to 677 on the CH32V203,
   1.5, and 217 and 273 to 384 on the CH32V303, 1.3 to 1.8, the class's
   ring position on a word boundary or not deciding the spread there
   ([../ch32vx03/usbfs.md](../ch32vx03/usbfs.md), "The cost").
@@ -647,10 +658,8 @@ us, some 45 us of it the packet's data on the wire.
 Device to host, the rate letter v measures moves, and not with the
 device's code alone: 960 to 993 KB/s on the STM32F411CE, 956 to 959 on
 the CH32V203 in one session and 895 to 896 in another, 902 to 961 on the
-CH32V303, and 965 to 980 and 1076 to 1081 on the two STM32H562 boards (the
-faster figure went with the hub's port when the boards traded places). So
-the PC's pace is part of it: the same image changes rate between sessions
-and between ports. The device's turnaround is likely part of it too:
+CH32V303. So the PC's pace is part of it: the same image changes rate
+between sessions. The device's turnaround is likely part of it too:
 every controller here sends from one IN packet in flight (the contract's
 decision), so the endpoint answers NAK from a packet's end until the
 vector has offered the next. Neither share is established ("Not covered
@@ -662,7 +671,7 @@ yet").
 |---|---|---|
 | ch32vx03 | `Usbd<pma_bytes>` (`ch32vx03/usb.hpp`), the CH32V203's device controller; `Usbfs<pool_bytes>` (`ch32vx03/usbfs.hpp`), the host/device controller of the CH32V303 and of five CH32V203 parts, in device mode | 48 MHz from the PLL; HCLK at 24 MHz or more for `Usbd`, 12 MHz for `Usbfs`; no sleep while attached |
 | stm32f4 | `UsbOtg<core>` (`stm32f4/usb.hpp`): `UsbFs`, and `UsbHs` through its own full-speed PHY | 48 MHz from the main PLL's Q output |
-| stm32h5 | `Usb` (`stm32h5/usb.hpp`) | 48 MHz from the HSI48 trimmed by the host's frames on the STM32H562 and H563, or from a PLL on the crystal on every part RM0481 covers; both run on the STM32H562 alone |
+| stm32h5 | `Usb` (`stm32h5/usb.hpp`), a `UsbEndpointController` under the active-object device; `UsbOn<UsbKernel::pll3_q>` (or `pll1_q`) on a PLL | 48 MHz from the HSI48 trimmed by the host's frames on the STM32H562 and H563, or from a PLL on the crystal on every part RM0481 covers; both run on the STM32H562 alone |
 | rp2040 | `Usb` (`rp2040/usb.hpp`), a `UsbEndpointController` under the active-object device | clk_sys above 48 MHz |
 | rp2350 | `Usb` (`rp2350/usb.hpp`), a `UsbEndpointController` under the active-object device | clk_sys above 52.8 MHz |
 | host | `SimUsb` (`host/sim_usb.hpp`) and `SimUsbController` (`host/sim_usb_controller.hpp`) | controllers made of RAM, for the host tests of the two stacks |
@@ -716,15 +725,20 @@ What each does beyond the contract, or differently from the others:
   is refused by name on the parts whose manual was not read. Endpoint
   registers are handed out in claim order, any number 1..15, both
   directions of a number sharing one. A bulk OUT with its number to
-  itself is double-buffered (`out_slots` 2) and armed again by the first
-  store of its completion's service while the class holds a credit beyond
-  the packet received, which is why the CDC class can put its bulk IN on
-  another number (`ep_data_in`); a single-buffered OUT's re-arm is
-  refused while a completion stands unserved. The packet memory is laid
-  out once, two 64-byte buffers a register, so the budget is the eight
-  registers, and `init<Descriptors>()` refuses a configuration that does
-  not fit at compile time (`usb_fit`). Every status and toggle is written
-  by inversion over a store that changes nothing else. An erratum's 800
+  itself is double-buffered and armed again by the first store of its
+  completion's service while the class holds a credit beyond the packet
+  received, which is why the CDC class can put its bulk IN on another
+  number (`ep_data_in`); a single-buffered OUT takes two credits too
+  (`out_slots` 2 on every bulk OUT), the second granted by the service
+  once the packet is in the driver's copy and never while a completion
+  stands unserved. The packet memory is laid out once, two 64-byte
+  buffers a register, so the budget is the eight registers, which
+  `fits()` counts and the device asserts at compile time (`usb_fit`).
+  Every status and toggle is written by inversion over a store that
+  changes nothing else; the block withdraws endpoint zero's offers
+  itself at a setup packet, and the hand-over that races it re-reads
+  CHEP0R from SRAM. The pull-up follows its bit with no latch, and every
+  system reset drops it with the block. An erratum's 800
   ns is waited on the cycle counter before a received packet is read
   (ES0565 2.20.1). The 48 MHz is the HSI48 trimmed to the host's frames
   by the CRS, whose tolerance limit is a data-sheet figure read for the
@@ -763,9 +777,11 @@ What each does beyond the contract, or differently from the others:
   stage and one completion a report, or eight receptions, the address
   before the status stage, endpoint zero's offers left standing over a
   setup packet and a bus reset as the RP silicon leaves them, and queued
-  completions with `more` - endpoint zero's hand-overs in both shapes as
-  the RP controllers make them, step by step, so a test lands a setup
-  packet inside the copy or between the hand-over and the second read, with credits, the drop instant, the halt that holds
+  completions with `more`; and the STM32H5's, whose withdraw verbs do
+  nothing because the block withdraws endpoint zero itself - endpoint
+  zero's hand-overs in every shape as the controllers make them, step by
+  step, so a test lands a setup packet inside the copy, between the first
+  read and the store, or between the hand-over and the second read, with credits, the drop instant, the halt that holds
   what was submitted, a loss after the host was told, the cable's supply,
   a fault, and a count of every verb called from the wrong context
   (`test/test_usb_device`, which also runs the vector, or another
@@ -798,13 +814,14 @@ Driver gaps:
 - HID and a vendor bulk class: the next two classes over the same
   stack, the second the bench's fastest link; born with their first
   user.
-- On the RP pair: a `LineWriter` over the port (refused at compile time:
-  its waiting sources wait for room, which a closed port never gives -
-  they post instead in the serial page's redesign); the device's queue
-  fixed at four events (one news, one raise, two requests); the
-  sleep ceiling read by no idle path yet (the power manager's list of
-  holders is the power page's, not written); the cable's supply on
-  neither board (no VBUS pin wired).
+- Under the active-object device (the RP pair, the STM32H5): a
+  `LineWriter` over the port (refused at compile time: its waiting
+  sources wait for room, which a closed port never gives - they post
+  instead in the serial page's redesign); the device's queue fixed at
+  four events (one news, one raise, two requests); the sleep ceiling read
+  by no idle path yet (the power manager's list of holders is the power
+  page's, not written); the cable's supply on no board (no VBUS pin wired
+  on the RP boards, no VBUS input on the STM32H5's block).
 
 Implemented but not bench-verified:
 
@@ -814,6 +831,12 @@ Implemented but not bench-verified:
   that wait the minimum detach, print onto a closed and an unread port,
   the device's worst answer against 50 ms, the interrupts a packet
   against the pends) not yet run on the boards.
+- The active-object device and its port on the STM32H5: host-tested over
+  the simulated shapes (the STM32H5's among them), built for every
+  preset, its reference suite's letters (the enumeration, the re-attach
+  judged on the pull-up's bit, print onto a closed and an unread port, the
+  device's worst answer against 50 ms, the interrupts a packet against
+  the pends) not yet run on the boards.
 - What sets the device-to-host rate between 895 and 1081 KB/s, under
   the bus's 1216 ("What a packet costs, and how it is known"): the PC's
   pace and the turnaround of the single packet in flight each likely have

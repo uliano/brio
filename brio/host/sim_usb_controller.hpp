@@ -27,20 +27,32 @@
  * with `more`, and endpoint zero as the RP2040's and the RP2350's
  * silicon has it: a setup packet clears only the stall (RP2040 datasheet
  * 4.1.2.8.1, RP2350 12.7.3.8.1) and a bus reset nothing in the buffers,
- * so an offer stands until the stack withdraws it).
+ * so an offer stands until the stack withdraws it). A third shape the
+ * tests name is the STM32H5's block: `withdraws_itself`, a controller
+ * whose own withdraw verbs do nothing because the block NAKs both of
+ * endpoint zero's directions when it takes a setup packet and disables
+ * every endpoint at a bus reset (RM0481 61.5.2) - so an offer falls with
+ * the setup packet's arrival and nothing is left for the stack to take
+ * back.
  *
- * Endpoint zero's hand-overs, in both shapes, are the RP controllers'
+ * Endpoint zero's hand-overs, in every shape, are the controllers'
  * sequence step by step, so that a test can land a setup packet between
  * the steps as the silicon can: submit_in() copies the packet (`step` =
  * copying, an interleave point: the copy takes long enough for the host's
  * next token to follow a setup packet that lands inside it), reads the
- * setup flag, offers, reaches a second point (`step` = handed_over), reads
- * the flag again and takes the offer back if it rose; submit_out() and
- * stall_control() the same without the copy. `overtaken` when the flag
- * stood at either read. withdraw_if_overtaken() withdraws only while a
- * setup packet stands unreported. The points are the platform's
- * interleave_point() (the explorer of test/test_shared), on endpoint zero
- * alone.
+ * setup flag, reaches a point between that read and the store (`step` =
+ * reading: a setup packet landing there is taken by the block, which on a
+ * `withdraws_itself` controller withdraws what stood, and then the store
+ * computed from the read made before it offers - the STM32H5's toggle
+ * fields, which invert what they read, and the RP pair's AVAILABLE
+ * store alike), offers, reaches a second point (`step` = handed_over),
+ * reads the flag again and takes the offer back if it rose; submit_out()
+ * and stall_control() the same without the copy. `overtaken` when the
+ * flag stood at either read. `skip_second_read`, a test's switch, plays
+ * a controller without the second read, to show a case catches its
+ * absence. withdraw_if_overtaken() withdraws only while a setup packet
+ * stands unreported. The points are the platform's interleave_point()
+ * (the explorer of test/test_shared), on endpoint zero alone.
  *
  * The drop instant. connect(false), release() and line_down() stamp the
  * platform's tick in `dropped`; init() stamps it too when the line was
@@ -86,6 +98,7 @@ struct SimUsbShape {
     uint8_t out_slots = 1;
     bool address_before_status = false;
     bool keeps_offers = false;   ///< endpoint zero as the RP silicon: offers stand over a setup and a reset
+    bool withdraws_itself = false;   ///< the STM32H5's block: withdraw_control() and withdraw_if_overtaken() do nothing
     bool queues = false;         ///< completions queue per endpoint and a report sets `more`
     uint32_t memory = 1024;      ///< bytes of endpoint buffers fits() allows, 64 an endpoint
 };
@@ -96,6 +109,8 @@ struct SimUsbController {
 
     static constexpr uint8_t endpoint_count = 16;
     static constexpr uint8_t out_slots = shape.out_slots;
+    /// The shape's own withdraw (the header): a test asks it.
+    static constexpr bool withdraws_itself = shape.withdraws_itself;
     static constexpr uint8_t in_slots = 1;
     static constexpr bool address_before_status = shape.address_before_status;
     static constexpr uint16_t min_detach_ms = 100;
@@ -239,6 +254,9 @@ struct SimUsbController {
     static void withdraw_control() {
         check_vector();
         ++withdraws;
+        if constexpr (shape.withdraws_itself) {
+            return;   // the block did it at the setup packet or the bus reset (the header)
+        }
         in_[0].offered = false;
         in_[0].stalled = false;
         out_[0].armed = 0;
@@ -248,7 +266,7 @@ struct SimUsbController {
     static bool withdraw_if_overtaken() {
         check_vector();
         ++rechecks;
-        if (!flags.setup) {
+        if (shape.withdraws_itself || !flags.setup) {
             return false;
         }
         withdraw_control();
@@ -261,12 +279,13 @@ struct SimUsbController {
             ++overtaken;
             return UsbSubmit::overtaken;
         }
+        reading_point();
         in_[0].stalled = true;
         out_[0].stalled = true;
         step = SimStep::handed_over;
         point();
         step = SimStep::none;
-        if (flags.setup) {
+        if (!skip_second_read && flags.setup) {
             in_[0].stalled = false;
             out_[0].stalled = false;
             ++overtaken;
@@ -376,6 +395,9 @@ struct SimUsbController {
             e.held = true;
             return UsbSubmit::held;
         }
+        if (n == 0u) {
+            reading_point();
+        }
         e.offered = true;
         if (n == 0u && second_read_overtaken()) {
             e.offered = false;
@@ -391,6 +413,9 @@ struct SimUsbController {
         }
         Out& e = out_[n];
         const uint8_t slots = n == 0u ? 1u : out_slots;
+        if (n == 0u) {
+            reading_point();
+        }
         if (n == 0u && shape.keeps_offers && e.armed != 0u) {
             if (second_read_overtaken()) {
                 e.armed = 0;
@@ -555,7 +580,7 @@ struct SimUsbController {
         deconfigures = address_writes = cleared_to_data0 = withdraws = overtaken = line_downs = 0;
         dropped = raised_tick = 0;
         line_safe = false;
-        refuse_init = refuse_configure = false;
+        refuse_init = refuse_configure = skip_second_read = false;
         boot = BootCause::power_on;
         stall_calls.clear();
         for (bool& l : lose_next_out) {
@@ -596,13 +621,15 @@ struct SimUsbController {
     static inline bool line_safe = false;
     static inline bool raised_since_boot = false;
     /// Where an endpoint-zero hand-over stands at an interleave point (the
-    /// header): inside the copy, or between the hand-over and the second read.
-    enum class SimStep : uint8_t { none, copying, handed_over };
+    /// header): inside the copy, between the first read and the store, or
+    /// between the hand-over and the second read.
+    enum class SimStep : uint8_t { none, copying, reading, handed_over };
     static inline SimStep step = SimStep::none;
     static inline uint32_t rechecks = 0;
     static inline uint32_t control_stalls = 0;
     static inline bool refuse_init = false;
     static inline bool refuse_configure = false;
+    static inline bool skip_second_read = false;   // a controller without the second read (the header)
     static inline BootCause boot = BootCause::power_on;
     static inline std::vector<uint8_t> stall_calls{};
     static inline bool lose_next_out[endpoint_count]{};
@@ -614,12 +641,18 @@ private:
             P::interleave_point();
         }
     }
+    /// The point between the first read and the store (the header).
+    static void reading_point() {
+        step = SimStep::reading;
+        point();
+        step = SimStep::none;
+    }
     /// The point between a hand-over and the second read, then the read.
     static bool second_read_overtaken() {
         step = SimStep::handed_over;
         point();
         step = SimStep::none;
-        if (flags.setup) {
+        if (!skip_second_read && flags.setup) {
             ++overtaken;
             return true;
         }
