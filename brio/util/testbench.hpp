@@ -22,8 +22,7 @@
  *         if (!Serial::read_byte(c)) continue;
  *         if (c == '\r' || c == '\n') continue;
  *         print(serial, static_cast<char>(c), crlf);
- *         if (c == '?') { bench.menu(); }
- *         else if (!bench.handle(static_cast<char>(c))) { ... "? for help" }
+ *         (void)bench.handle(static_cast<char>(c));   // tallies printed
  *         bench.prompt();
  *     }
  *
@@ -76,9 +75,10 @@
  *     >                                (the prompt bin/brio waits for)
  *
  * A skip is neither a pass nor a fail: a check the letter could not run
- * (no peer wired, a part without the feature, a premise the desk does
- * not give) says so with skip() instead of claiming a pass it did not
- * earn. Skips are counted apart, and a tally whose letter or run skipped
+ * (a jumper on this board not fitted, a part without the feature, a
+ * premise the desk does not give) says so with skip() instead of
+ * claiming a pass it did not earn - never a missing peer, which fails
+ * ("The peer proved first", below). Skips are counted apart, and a tally whose letter or run skipped
  * any carries the count last:
  *
  *       -> N pass, M fail, K skipped
@@ -148,7 +148,7 @@
  * skip_rest(reason), which counts every verdict still owed as skipped,
  * on its SKIP line:
  *
- *       SKIP  no peer wired (3 verdicts)
+ *       SKIP  the self-link's jumper is not fitted (3 verdicts)
  *
  * so a skip excuses exactly the verdicts it names, and a later shortfall
  * still fails. The one rule: what a letter gave is counted from its owes()
@@ -267,7 +267,69 @@
  * empty member and every branch that reads it is `if constexpr`. The
  * mask is one bit per registered letter, as wide as the table needs: 32
  * bits up to 32 letters, 64 up to 64 (the keys a group can gate -
- * 'a'..'z', '0'..'9' and 'A'..'Z' - are 62).
+ * 'a'..'z', '0'..'9' and 'A'..'Z' - are 62). The set costs code - its
+ * run, its menu line, the proof below - so a split part's image that
+ * carries none of its letters, or a single letter alone, names no second
+ * key: the suite spells its key `second_key_for(<the set's keys>,
+ * '<key>')`. On a bench with no second key, second_letter() holds a letter
+ * the image carries by name alone - never under the first all-key - and
+ * peer_proof() does nothing: such a letter, run by its name, opens with
+ * its own check of the peer through peer(), which fails it in words
+ * when no peer answers (below).
+ *
+ * The peer proved first. Whatever answers on a link wire is not yet the
+ * peer: a far board running its console echoes what it is sent, a
+ * loopback returns it, a floating or pulled-up line reads a constant, an
+ * unpowered board reads nothing - and a letter that judges an echo or a
+ * constant can pass with no peer at all. So the suite names, with
+ * peer_proof(answers, wire), one function that asks the far end for
+ * something only the peer produces - a command frame the peer answers
+ * with its acknowledgement, its identity, a pattern only it sends - and
+ * a phrase naming the wire, and every letter of the second set runs the
+ * proof after its title and before its body. The proof is a
+ * precondition, not a check of its own: an answer prints one line no
+ * tally counts, and silence is the letter's one failing verdict:
+ *
+ *       the peer answered on <wire>
+ *       FAIL  no peer answered on <wire>
+ *
+ * so a two-board letter whose body judges nothing is still caught by the
+ * judge's rule on a letter that judges nothing, and no tally moves by
+ * the proof. After a failure the letter's body does not run, whatever it
+ * owes(); and within one run of the second all-key, once the far end has
+ * been silent, every later letter of the run fails at once on the same
+ * line, "(silent earlier in this run)" after the wire, without asking
+ * again - a dark board costs the run one proof, not one per letter. A
+ * by-name run of a letter asks again. A second-set letter run while no
+ * proof is named fails the same way, naming no wire. The proof function
+ * prints no verdict of its own and leaves the wire as a letter expects
+ * to find it. peer(answers, wire) runs the same proof inside a letter,
+ * with the same two lines: it is what every two-board letter's own check
+ * of its peer goes through, wherever the letter runs - by name, under the
+ * second key, in a split part's image of one letter - so that a letter
+ * that needs a peer and has none fails, in those words, and never skips.
+ *
+ * A closing letter. A letter of this board alone that judges what the
+ * other letters left behind (objects idle, timers stopped, pads given
+ * back) is registered last with closing_letter(): it runs at the end of
+ * the first all-key and of the second, and needs no proof. Run on a fresh
+ * boot it can catch only what the boot itself left; after the second
+ * all-key it judges what the two-board letters left.
+ *
+ * The keys an image answers. The menu, the answer to '?', lists every
+ * key the image holds and which all-key runs it; bin/brio judges that
+ * answer by the menu's all-key line, so `brio run <board> ?` is how a
+ * desk learns an image's keys. A key the image does not hold is answered
+ * by handle() itself, on one line, "unknown letter (? for the menu)" -
+ * the suite adds nothing (`brio check` refuses a source that prints that
+ * line, or "? for help", of its own) - and the judge reports it as that
+ * at once. An all-key whose set holds no letter in
+ * this image prints, before its ALL: line,
+ *
+ *     !! EMPTY  key <key> runs no letter in this image
+ *
+ * which the judge reports in those words, neither as a pass nor as no
+ * run seen.
  */
 
 #pragma once
@@ -407,6 +469,47 @@ inline constexpr uint32_t test_uppers_carried = upper_mask_of(test_letters);
     return ((test_letters_carried >> (key - 'a')) & 1UL) != 0u;
 }
 
+/// Whether this image carries any of `keys` - every image does when the
+/// build names no group. A suite whose groups leave a second set's letters
+/// out of some images names its peer proof (TestBench::peer_proof()) under
+/// this test of the set's keys, so that an image carrying none of them
+/// never takes the proof's address and the linker drops the link code the
+/// proof alone would keep.
+constexpr bool test_letters_carry_any(const char* keys) {
+    for (const char* k = keys; *k != '\0'; ++k) {
+        if (test_letter_carried(*k)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// The second key a suite's bench names in an image whose build selected
+/// `selection` (nullptr: every letter): `key` where the image carries any
+/// of `keys`, the second set's letters, and some other
+/// letter besides; NUL - no second set, its machinery not compiled - where
+/// it carries none of them, or carries one letter alone, the group of one a
+/// split part's smallest image holds, run by its name (the header's "A
+/// second set").
+constexpr char second_key_in(const char* selection, const char* keys, char key) {
+    // The keys the selection names, its upper-case marker ('.', which the
+    // build appends to a line naming upper-case keys) not among them.
+    uint8_t named = 0;
+    bool any = selection == nullptr;
+    if (selection != nullptr) {
+        for (const char* p = selection; *p != '\0'; ++p) {
+            named = static_cast<uint8_t>(named + (*p != '.' ? 1u : 0u));
+        }
+        for (const char* k = keys; *k != '\0'; ++k) {
+            any = any || selection_carries(selection, *k);
+        }
+    }
+    return any && named != 1u ? key : '\0';
+}
+
+/// The same for this image's selection (test_letters).
+constexpr char second_key_for(const char* keys, char key) { return second_key_in(test_letters, keys, key); }
+
 /// The registry's default size: a whole suite's 24, or the selection's
 /// count of keys (upper_mask_of()'s marker is none) - the table is .data,
 /// and a 2 KB part counts every byte of it.
@@ -470,6 +573,21 @@ concept BoundValue =
 namespace detail {
 /// The second set's mask in a bench that has no second set.
 struct NoSecondSet {};
+
+/// The second set's peer proof in a bench that has no second set: an
+/// empty type of its own, so that it shares no address with the mask's.
+struct NoPeerProof {};
+
+/// The peer proof the second set's letters run first: the function that
+/// asks the far end, and the phrase naming the wire.
+struct PeerProof {
+    bool (*answers)() = nullptr;
+    const char* wire = "";
+    /// A run of the second set is going on, and its far end has not
+    /// answered in it.
+    bool in_run = false;
+    bool silent = false;
+};
 
 /// The width a typed verdict prints in: 32 bits, or 64 for a 64-bit
 /// value, with the value's signedness - so that a suite pays for one
@@ -560,17 +678,79 @@ public:
     /// Register one letter of the second set: out of the first all-key,
     /// run by the second and by name. The same refusals as letter(), and
     /// the second all-key is refused as a key too.
-    [[gnu::always_inline]] bool second_letter(char key, const char* title, TestFn fn)
-        requires has_second_set
-    {
+    [[gnu::always_inline]] bool second_letter(char key, const char* title, TestFn fn) {
+        if (!test_letter_carried(key)) {
+            return true;
+        }
+        if constexpr (!has_second_set) {
+            // A bench with no second key holds the letter by name alone,
+            // never under the first all-key (the header's "A second set").
+            return register_letter(key, title, fn, false);
+        } else {
+            const uint8_t at = count_;
+            if (!register_letter(key, title, fn, false)) {
+                return false;
+            }
+            second_ = static_cast<SecondMask>(second_ | (SecondMask{1} << at));
+            return true;
+        }
+    }
+
+    /// The peer proof every letter of the second set runs before its body
+    /// (the header's "The peer proved first"): `answers` asks the far end
+    /// for what only the peer produces and returns whether it came back,
+    /// printing no verdict; `wire` names the wire for the verdict line.
+    /// Both must outlive the bench. Called once at startup, before any
+    /// letter runs; main context.
+    void peer_proof(bool (*answers)(), const char* wire) {
+        if constexpr (has_second_set) {
+            proof_.answers = answers;
+            proof_.wire = wire;
+        } else {
+            (void)answers;
+            (void)wire;
+        }
+    }
+
+    /// Run a peer proof now, inside the running letter, and return whether
+    /// the peer answered - the letter returns at a false. The proof is a
+    /// precondition, not a check of its own: an answer prints one line no
+    /// tally counts, "  the peer answered on <wire>", and silence is one
+    /// failing verdict, "no peer answered on <wire>" (the header's "The
+    /// peer proved first"). Every two-board letter's own check of its peer
+    /// goes through it, wherever the letter runs, with `say_answer` false
+    /// where it asks again inside a timed pass (the answer then prints
+    /// nothing; silence is the same failing verdict). From the running
+    /// test, in main context.
+    bool peer(bool (*answers)(), const char* wire, bool say_answer = true) {
+        const bool ok = answers != nullptr && answers();
+        if (!ok) {
+            verdict("no peer answered on ", wire, false);
+        } else if (say_answer) {
+            print(Sink{}, "  the peer answered on ", wire, crlf);
+        }
+        return ok;
+    }
+
+    /// Register a letter of this board alone that judges what the letters
+    /// before it left behind - objects idle, timers stopped, pads given
+    /// back: in the first set and, where the bench has one, at the end of
+    /// the second, so that it runs after the two-board letters too. Never
+    /// proved (it needs no peer). Registered last, so it runs last under
+    /// both all-keys; the same refusals as letter().
+    [[gnu::always_inline]] bool closing_letter(char key, const char* title, TestFn fn) {
         if (!test_letter_carried(key)) {
             return true;
         }
         const uint8_t at = count_;
-        if (!register_letter(key, title, fn, false)) {
+        if (!register_letter(key, title, fn, true)) {
             return false;
         }
-        second_ = static_cast<SecondMask>(second_ | (SecondMask{1} << at));
+        if constexpr (has_second_set) {
+            second_ = static_cast<SecondMask>(second_ | (SecondMask{1} << at));
+        } else {
+            (void)at;
+        }
         return true;
     }
 
@@ -581,7 +761,10 @@ public:
     /// and never calls menu().
     void menu() const {
         for (uint8_t i = 0; i < count_; ++i) {
-            if (letters_[i].in_all) {
+            if (letters_[i].in_all && in_second_set(i)) {
+                print(Sink{}, "  ", letters_[i].key, "  ", letters_[i].title, "   (in ", all_key_,
+                      ", and last in ", second_all_key, ")", crlf);
+            } else if (letters_[i].in_all) {
                 print(Sink{}, "  ", letters_[i].key, "  ", letters_[i].title, crlf);
             } else if (in_second_set(i)) {
                 print(Sink{}, "  ", letters_[i].key, "  ", letters_[i].title,
@@ -786,48 +969,56 @@ public:
      * The second all-key, where the bench has one, runs every letter of
      * the second set the same way and closes with its own ALL: line.
      *
-     * Nothing at all is printed for an unregistered key: what to say
-     * about it is the app's business. The first letter a boot runs is
+     * '?' prints the menu (menu()); any other key the bench does not
+     * hold prints the one answer the judge reads, "unknown letter (? for
+     * the menu)" (the file header, "The keys an image answers") - a suite
+     * prints no answer of its own, and `brio check` refuses one that
+     * does. Both return nothing. The first letter a boot runs is
      * preceded by the "!! HUNG" line when the last boot left a letter
      * that never ended (the file header, "The breadcrumb").
      */
     std::optional<Totals> handle(char c) {
-        if (is_all_key(c)) {
+        // One loop for both all-keys: an image pays for the second set's
+        // run in a comparison, not in a second copy of the loop.
+        bool second = false;
+        if constexpr (has_second_set) {
+            second = is_key(second_all_key, c);
+        }
+        if (second || is_all_key(c)) {
             mark_run();
+            arm_proof(second);
             Totals t{0, 0};
             uint16_t skips = 0;
+            bool any = false;
             for (uint8_t i = 0; i < count_; ++i) {
-                if (!letters_[i].in_all) {
+                if (second ? !in_second_set(i) : !letters_[i].in_all) {
                     continue;
                 }
+                any = true;
                 run(letters_[i]);
                 add_letter(t, skips);
             }
+            if (!any) {
+                // An all-key with no letter in this image (a split part's
+                // image whose letters all run by name, or none of the
+                // set's): said in words, for the judge to report.
+                print(Sink{}, "!! EMPTY  key ", c, " runs no letter in this image", crlf);
+            }
             report_refused(t);
             all_line(t, skips);
+            arm_proof(false);
             return t;
-        }
-        if constexpr (has_second_set) {
-            if (is_key(second_all_key, c)) {
-                mark_run();
-                Totals t{0, 0};
-                uint16_t skips = 0;
-                for (uint8_t i = 0; i < count_; ++i) {
-                    if (!in_second_set(i)) {
-                        continue;
-                    }
-                    run(letters_[i]);
-                    add_letter(t, skips);
-                }
-                report_refused(t);
-                all_line(t, skips);
-                return t;
-            }
         }
         const Entry* e = find(c);
         if (e == nullptr) {
+            if (c == '?') {
+                menu();
+            } else {
+                print(Sink{}, "unknown letter (? for the menu)", crlf);
+            }
             return std::nullopt;
         }
+        arm_proof(false);
         run(*e);
         return Totals{passed_, failed_};
     }
@@ -1102,8 +1293,44 @@ private:
             marks_.letter_lost = Sink::lost();
         }
         print(Sink{}, "-- [", e.key, "] ", e.title, crlf);
-        e.fn();
+        if (peer_proved(e)) {
+            e.fn();
+        }
         end_letter();
+    }
+
+    /// A letter of the second set proves its peer first (the header's
+    /// "The peer proved first"); every other letter runs as it is.
+    bool peer_proved(const Entry& e) {
+        if constexpr (has_second_set) {
+            if (e.in_all || !in_second_set(static_cast<uint8_t>(&e - letters_))) {
+                return true;
+            }
+            if (proof_.silent) {
+                // The far end did not answer earlier in this run of the
+                // set: this letter fails on it at once, without asking.
+                count_verdict(false);
+                print(Sink{}, "  FAIL  no peer answered on ", proof_.wire,
+                      " (silent earlier in this run)", crlf);
+                return false;
+            }
+            const bool ok = peer(proof_.answers, proof_.wire);
+            proof_.silent = proof_.in_run && !ok;
+            return ok;
+        } else {
+            (void)e;
+            return true;
+        }
+    }
+
+    /// A run starts or ends: the proof's memory of a silent far end is
+    /// cleared, and kept for the run only when it is the second set's
+    /// (the header's "The peer proved first").
+    void arm_proof([[maybe_unused]] bool second_run) {
+        if constexpr (has_second_set) {
+            proof_.silent = false;
+            proof_.in_run = second_run;
+        }
     }
 
     /// The ALL: line, with the run's skips and, through a writer, the
@@ -1176,6 +1403,8 @@ private:
     void (*settle_)(TestBench&) = nullptr;
     /// The second set as one bit per registered letter.
     [[no_unique_address]] std::conditional_t<has_second_set, SecondMask, detail::NoSecondSet> second_{};
+    /// The proof the second set's letters run first (peer_proof()).
+    [[no_unique_address]] std::conditional_t<has_second_set, detail::PeerProof, detail::NoPeerProof> proof_{};
     /// The writer's count of refused lines at the letter's and the run's
     /// start.
     [[no_unique_address]] std::conditional_t<through_writer, detail::WriterMarks, detail::NoWriterMarks> marks_{};

@@ -223,7 +223,10 @@ using SckPin = Pin<'A', 5>;
 using MisoPin = Pin<'A', 6>;
 using MosiPin = Pin<'A', 7>;
 
-TwoKeyTestBench<Serial, 'y'> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("nopkqtrvhmw", 'y');
+TwoKeyTestBench<Serial, second_key> bench;
 
 /// Which task owns SPI1 and its two channels: the vectors serve it.
 enum class Owner : uint8_t { host, dma_host, flash_host, flash_dma_host, bus_ao, client_vectors, none };
@@ -796,10 +799,6 @@ bool peer_act(Op op, const spilink::Params& a) {
     return true;
 }
 
-/// Whether any ping of this boot was answered: the peer's presence, as
-/// need_peer() tells an absent peer from one that went silent.
-bool peer_seen = false;
-
 /// Is the peer there at all? Every letter that needs it asks first, so an
 /// absent peer is a named outcome and never a hang.
 bool ensure_link() {
@@ -812,7 +811,6 @@ bool ensure_link() {
         for (uint8_t k = 0; k < 2; ++k) {
             if (command(Op::ping)) {
                 link_quiet = false;
-                peer_seen = true;
                 return true;
             }
         }
@@ -823,23 +821,14 @@ bool ensure_link() {
     return false;
 }
 
-/// Every peer letter asks first. A peer never heard in this boot is
-/// absent: the letter declines with the reason and claims no verdict. A
-/// peer that answered earlier in this boot and is silent now FAILS the
-/// letter.
-bool need_peer() {
-    if (ensure_link()) {
-        return true;
-    }
-    if (!peer_seen) {
-        bench.skip("peer absent: no ping answered in this boot (spi_peer)");
-        return false;
-    }
-    bench.verdict("the peer, which answered earlier in this boot, still answers a ping (the CH32V006 running "
-                  "spi_peer)",
-                  false);
-    return false;
-}
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the SPI link (spi_peer's ping)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_peer() { return bench.peer(ensure_link, peer_wire, false); }
 
 // ---- one exchange, commanded and then clocked ------------------------------
 
@@ -5202,6 +5191,10 @@ int main() {
         host_ready();   // PA4 high: the far client deselected from boot
     }
 
+    if constexpr (brio::test_letters_carry_any("nopkqtrvhmw")) {
+        bench.peer_proof(ensure_link, peer_wire);
+    }
+
     bench.letter('a', "the block, wireless: reset values, the control words, the enable protection, HSCR, "
                       "ODEN, SSOE, the transmit CRC, every path",
                  ta_block);
@@ -5268,8 +5261,8 @@ int main() {
             banner();
         } else if (!supply_ok) {
             brio::print(serial, "refused: the supply is under 3.0 V", brio::crlf);
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         brio::print(serial, "  stack: ", brio::stack_untouched(), " B never touched", brio::crlf);
         bench.prompt();

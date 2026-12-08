@@ -17,7 +17,7 @@
 // (avrxt/src/apps/rubato_link.hpp: the pack, the passes, the numbered lines,
 // the window client, the UART legs); what the two Raspberry Pi chips share
 // over the PL022 and the PL011 - the host's paths, the ladders, the
-// interrupt receiver, the reduced UART key against the mode-line peer - is
+// interrupt receiver, the reduced UART letters against the mode-line peer - is
 // rp_rubato_link.hpp beside this file, whose header says what each path is
 // and why the polled loop's verdict is strict here. What is this chip's:
 //
@@ -59,12 +59,21 @@
 // and two grounds): SPI1 GP10 -> RP2350 GP30 (SCK), GP11 -> GP28 (this
 // end's TX), GP8 <- GP31 (the peer's TX, 47 Ohm at its end), GP29 -> GP41
 // (the select, 4.7 kOhm to this board's 3V3); UART1 GP4 -> GP5, GP5 <- GP4;
-// the mode line GP21 -> the peer's GP20. Key z wants the RP2350B running
-// `spi_peer`, key y `uart_peer`. NOTHING LIT: the LED's pad GP25 is never
-// driven (letter i checks it), and the peer's LED follows the mode line,
-// which key y holds low.
+// the mode line GP21 -> the peer's GP20. Key z runs letter i alone,
+// whatever image the RP2350B runs; key y (util/testbench.hpp, "A second
+// set") wants it running `spi_peer`, each of its letters proving the peer
+// first (a ping spi_peer alone acknowledges, the shared body's
+// sl::peer_answers()), and ends with i again; t and v, by name, want
+// `uart_peer`, and each pass proves it first by its 64-byte pattern on the
+// mode line's edge, which no echo returns (rp_rubato_link.hpp's
+// ul::peer_answers()) - so i, sent by name after them, judges what they
+// left. The two peers are two images, which is why the UART letters are in
+// neither key. NOTHING LIT: the LED's pad GP25 is never driven (letter i
+// checks it); the peer's LED follows the mode line, which the UART letters
+// hold low but for each pass's proof, which raises it for the pattern's 64
+// frames, some 6 ms.
 //
-// The letters (z: n o p w i; y: t v), each run as seven passes (the shared
+// The letters (z: i; y: n o p w, then i; t and v by name), each run as seven passes (the shared
 // body's control and six pressures) and o and t an eighth from core 1:
 //   n  the peer's command channel through the arbiter: a ping, ident (the
 //      sanity byte, the RP2350's kind 0x09, its crystal), ten more pings,
@@ -208,6 +217,15 @@ volatile bool pressure_core1 = false;
 // THE BODY THE TWO RASPBERRY PI CHIPS SHARE, which includes the one every
 // family shares.
 #include "rp_rubato_link.hpp"
+
+/// The second set's peer proof: SPI1 up on the link's pads, spi_peer's ping
+/// (the shared body's sl::peer_answers()), SPI1 given back - the state every
+/// letter of the set starts from.
+bool spi_peer() {
+    const bool answered = spi_up() && sl::peer_answers();
+    spi_down();
+    return answered;
+}
 
 // =============================================================================
 // The pressure: PWM slice 7's wrap, or core 1's sends
@@ -402,7 +420,7 @@ void console_banner() {
     print(serial, crlf, "boot: clk=", clock_ok ? "PLL125" : "FAILED", " timer=", timer_ok ? "1us" : "FAILED",
           " tick=", tick_ok ? "SysTick" : "FAILED", " dma=", dma_ok ? "released" : "FAILED", crlf);
     print(serial, "test_rp2040_rubato_link - the SPI and UART stacks under Rubato against the WeAct RP2350B "
-                  "(z: spi_peer, y: uart_peer)",
+                  "(y: spi_peer, t and v: uart_peer)",
           crlf);
     bench.menu();
 }
@@ -469,14 +487,19 @@ int main() {
     Drain0::enable();
     brio::scheduler_init();
 
-    bench.letter('n', "the peer's command channel through the arbiter", tn_peer_link);
-    bench.letter('o', "the matrix on the DMA engines: modes, widths, the client's bit orders", to_matrix);
-    bench.letter('p', "the ladders: the polled loop, the engines, every rung", tp_ladders);
-    bench.letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
-    bench.letter('i', "dark: every object idle, core 1 parked, nothing lit", ti_dark);
+    bench.peer_proof(spi_peer, sl::peer_wire);
+
+    bench.second_letter('n', "the peer's command channel through the arbiter", tn_peer_link);
+    bench.second_letter('o', "the matrix on the DMA engines: modes, widths, the client's bit orders", to_matrix);
+    bench.second_letter('p', "the ladders: the polled loop, the engines, every rung", tp_ladders);
+    bench.second_letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
+    // Last in both keys (util/testbench.hpp, "A closing letter"): on a fresh
+    // boot it catches only what the boot left; after `y` it judges what the
+    // two-board letters left behind.
+    bench.closing_letter('i', "dark: every object idle, core 1 parked, nothing lit", ti_dark);
     bench.letter('x', "where a pressure pass's XIP misses come from, no verdict", tx_xip, false);
-    bench.second_letter('t', "the UART received: numbered lines through the peer's echo at 115200", tt_lines);
-    bench.second_letter('v', "the loan under preemption: a slow borrower at 115200", tv_loan);
+    bench.letter('t', "the UART received: numbered lines through the peer's echo at 115200", tt_lines, false);
+    bench.letter('v', "the loan under preemption: a slow borrower at 115200", tv_loan, false);
 
     (void)serial_ok;
     brio::enable_interrupts();

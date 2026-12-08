@@ -30,7 +30,7 @@
 // family, and the CH32X035 hangs a 1.5 kOhm resistor from each line to
 // its PB3, which its I2C images drive high for their whole run and
 // nothing drives at a reset. With no peer image up both lines read low
-// and every wire letter declines with the reason - the lines read through
+// and every wire letter's peer proof fails, saying so - the lines read through
 // their port's gate, which the suite opens before it asks (shut, the port
 // reads zero, and right after a reset nothing else has opened it).
 //
@@ -139,9 +139,18 @@
 //      last byte, writes and reads: the status, the far end's count, the next read's
 //      bytes, the event vector's entries
 //
-// With the peer attached `z` outlasts `brio run`'s default 60 s (the
+// With the peer attached `x` outlasts `brio run`'s default 60 s (the
 // peer's command windows are hundreds of milliseconds each): pass
 // `--timeout 400`.
+//
+// THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
+// of this board alone, a and i, whatever image the far board runs; `x` runs
+// every other letter but w, the wire probe, which runs by name, with that
+// board on `twi_peer`. Each letter of `x` proves its peer first - the
+// pull-ups read high, then a ping twi_peer alone acknowledges with an ack
+// frame (link_peer()) - and fails on "no peer answered" without it. An
+// image of one letter (d, e, g, q and l on the CH32V003) names no second
+// key: its letter runs by name and opens with its own need_peer().
 //
 // build: boards = v006k8,v006f8,v003f4
 // build: groups = ai,bcw,d,e,fk,g,q,l
@@ -214,7 +223,10 @@ using Client = I2cClient<1, bus_pins>;
 using SclPin = Pin<bus_pins.scl.port, bus_pins.scl.pin>;
 using SdaPin = Pin<bus_pins.sda.port, bus_pins.sda.pin>;
 
-TestBench<Serial> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("bcdefgnhjkpvyqrlut", 'x');
+TwoKeyTestBench<Serial, second_key> bench;
 
 /// An address nobody on this bus answers.
 constexpr uint8_t nobody_addr = 0x23;
@@ -562,19 +574,22 @@ bool ensure_link() {
     return false;
 }
 
-/// Every wire letter asks first and declines with the reason.
-bool need_peer() {
-    if (!wire_pulled_up()) {
-        bench.skip("SCL/SDA read low: no pull-ups, so no peer on the wire");
-        return false;
-    }
-    if (ensure_link()) {
-        return true;
-    }
-    bench.verdict("the peer answers on the command address (the peer board running twi_peer)",
-                  false);
-    return false;
-}
+/// The second set's peer proof (util/testbench.hpp, "The peer proved
+/// first"): the wire's pull-ups first - they are the peer board's, so lines
+/// read low mean no peer image is up - then a ping on the command address,
+/// which twi_peer alone acknowledges with an ack frame (no pulled-up bus,
+/// no dark board and no other device produces one). Quiet - lines read
+/// low print nothing, the proof's verdict names the wire; no verdict.
+bool link_peer() { return wire_pulled_up() && ensure_link(); }
+
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the I2C wires (twi_peer)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_peer() { return bench.peer(link_peer, peer_wire, false); }
 
 // ---- the clock on the wire, and the rate on it --------------------------------
 //
@@ -770,8 +785,7 @@ void tw_wire_probe() {
 // ===========================================================================
 
 void tb_scan() {
-    if (!wire_pulled_up()) {
-        bench.skip("no pull-ups on the wire");
+    if (!need_peer()) {
         return;
     }
     host_ready();
@@ -5125,42 +5139,46 @@ int main() {
     const bool tick_ok = brio::Ticker::init(clock);
     brio::enable_interrupts();
 
+    if constexpr (brio::test_letters_carry_any("bcdefgnhjkpvyqrlut")) {
+        bench.peer_proof(link_peer, peer_wire);
+    }
+
     bench.letter('a', "the block, wireless: reset values, the arithmetic, the refusals, "
                       "the enable protection measured", ta_block);
-    bench.letter('b', "THE SCAN: 112 addresses probed, nobody-home as i2c_nack_addr", tb_scan);
-    bench.letter('c', "THE PEER: the twi_link command channel, ident, ten round trips",
+    bench.second_letter('b', "THE SCAN: 112 addresses probed, nobody-home as i2c_nack_addr", tb_scan);
+    bench.second_letter('c', "THE PEER: the twi_link command channel, ident, ten round trips",
                  tc_peer_link);
-    bench.letter('d', "the tenure shapes against the peer, the four receive procedures, "
+    bench.second_letter('d', "the tenure shapes against the peer, the four receive procedures, "
                       "the reserved addresses refused", td_shapes);
-    bench.letter('e', "the vocabulary on the wire, and commanded stretching priced",
+    bench.second_letter('e', "the vocabulary on the wire, and commanded stretching priced",
                  te_vocabulary);
-    bench.letter('f', "the two speeds against a second chip, timed", tf_speeds);
-    bench.letter('g', "THE DMA ENGINES on channels 6 and 7 against the peer", tg_dma);
-    bench.letter('n', "THE ENGINE A REQUEST NAMES: dma at one byte, interrupt touching no channel, dma "
+    bench.second_letter('f', "the two speeds against a second chip, timed", tf_speeds);
+    bench.second_letter('g', "THE DMA ENGINES on channels 6 and 7 against the peer", tg_dma);
+    bench.second_letter('n', "THE ENGINE A REQUEST NAMES: dma at one byte, interrupt touching no channel, dma "
                       "refused without engines, the edges under dma",
                  tn_engine);
-    bench.letter('h', "THE KERNEL: I2cBus over I2cHost, the rejection, the votes, a held SDA "
+    bench.second_letter('h', "THE KERNEL: I2cBus over I2cHost, the rejection, the votes, a held SDA "
                       "and a held clock answered in their place", th_kernel);
     bench.letter('i', "THE REFUSAL, wireless: a speed the clock cannot make, i2c_rejected "
                       "inside start() through the arbiter", ti_refusal);
-    bench.letter('j', "TWO HOSTS ON ONE WIRE: arbitration both ways, a START into a live tenure, this "
+    bench.second_letter('j', "TWO HOSTS ON ONE WIRE: arbitration both ways, a START into a live tenure, this "
                       "board as the peer's client - written to and read from", tj_two_hosts);
-    bench.letter('k', "the stuck bus: the peer holding SDA, unstick() counting", tk_unstick);
-    bench.letter('p', "THE DEAD CHANNEL: a held request under the engines' write and read, and release() over "
+    bench.second_letter('k', "the stuck bus: the peer holding SDA, unstick() counting", tk_unstick);
+    bench.second_letter('p', "THE DEAD CHANNEL: a held request under the engines' write and read, and release() over "
                       "pulse", tp_dead_channel);
-    bench.letter('v', "THIS BOARD AS THE CLIENT FROM ITS VECTORS: written to and read from by the peer's "
+    bench.second_letter('v', "THIS BOARD AS THE CLIENT FROM ITS VECTORS: written to and read from by the peer's "
                       "controller", tv_client_vectors);
-    bench.letter('y', "THE ENGINES' CHANNELS STARVED: a memory copy above them, the entries counted", ty_starved);
-    bench.letter('q', "the controller's own habits, raw: BTF under a requested STOP, the repeated START "
+    bench.second_letter('y', "THE ENGINES' CHANNELS STARVED: a memory copy above them, the entries counted", ty_starved);
+    bench.second_letter('q', "the controller's own habits, raw: BTF under a requested STOP, the repeated START "
                       "past a refused byte, the withdrawal's race", tq_controller);
-    bench.letter('r', "THE REPEATED START on the last byte's TxE: 1 to 4 written then read, "
+    bench.second_letter('r', "THE REPEATED START on the last byte's TxE: 1 to 4 written then read, "
                       "acknowledged and the last refused, both speeds, pump and engines",
                  tr_restart);
-    bench.letter('l', "THE FIRST BYTES at the entry that clears ADDR: the flags raw, the host's writes by their entries, "
+    bench.second_letter('l', "THE FIRST BYTES at the entry that clears ADDR: the flags raw, the host's writes by their entries, "
                       "a byte committed behind a refused one", tl_first_bytes);
-    bench.letter('u', "A BUSY LEFT STANDING over an idle wire: how it is made, what a request meets, a client holding the "
+    bench.second_letter('u', "A BUSY LEFT STANDING over an idle wire: how it is made, what a request meets, a client holding the "
                       "clock past the limit", tu_unwedge);
-    bench.letter('t', "THE TWO BOUNDS OF start(): bus_free_us and stop_drain_us against their names, and with the STK stopped",
+    bench.second_letter('t', "THE TWO BOUNDS OF start(): bus_free_us and stop_drain_us against their names, and with the STK stopped",
                  tt_bounds);
     bench.letter('w', "the wire probe: each line held low for 500 ms, for the other end to read (no verdict)",
                  tw_wire_probe, false);
@@ -5183,8 +5201,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         brio::print(serial, "  stack: ", brio::stack_untouched(), " B never touched", brio::crlf);
         bench.prompt();

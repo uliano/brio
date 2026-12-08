@@ -1284,7 +1284,7 @@ STM32F446RE `twi_peer`, while TIM14 posts to the highest of the suite's active
 objects (together, the pack) every 97, 193 or 389 us
 and its dispatch spins 300 or 3000 cycles - at 97 us x 3000, 48 % of
 the core. Every letter runs once with TIM14 silent and six times under
-it; **202 verdicts, green in three runs of `z`**. The pack, the command
+it; **202 verdicts, green in three runs of `y`**. The pack, the command
 channel through the arbiter and the letters are the I2C suites' shared body, whose header describes
 them, and [platform.md](platform.md) places the suite among the
 preemptive kernel's.

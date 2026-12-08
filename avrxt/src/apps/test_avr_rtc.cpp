@@ -1148,7 +1148,7 @@ int main() {
 #if defined(RTC_EVGEN0SEL_gm)
             if (c == 'p') { run(tp_pit_slots); found = true; }
 #endif
-            if (!found) print(serial, "? for help", crlf);
+            if (!found) print(serial, "unknown letter (? for the menu)", crlf);
         }
         print(serial, "> ");
     }

@@ -98,7 +98,9 @@ The per-instance presence, APB register, vector, I2S capability, I2S
 clock selector and DMAMUX facts come from `stm32g0/device_tables.hpp`.
 Bench suite: `test_stm32_spi`, and it carries two instruments on one set
 of pads because a desk carries either (the suite probes for the wire at
-boot; its header comment is the map; a letter is one command key of the suite's console and the group of verdicts it runs):
+boot; its header comment is the map; a letter is one command key of the suite's console and the group of verdicts it runs;
+`z` runs the self-link's letters and those on no wire, the second key `P` the peer board's, each proving its peer first by a
+ping `spi_peer` alone acknowledges):
 letters `a`..`m` (90 verdicts, one more where letter `g`'s staged frame-format
 error reproduces) run on the Nucleo's own SPI1-to-SPI2
 self-link (letters `a` and `m` on no wire), letter `s` (15 verdicts) on no wire at all - the host's two

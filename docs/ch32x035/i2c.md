@@ -140,8 +140,10 @@ vendor's shape. Driver:
 [brio/ch32x035/i2c.hpp](../../brio/ch32x035/i2c.hpp), the columns in
 [brio/ch32x035/afio.hpp](../../brio/ch32x035/afio.hpp); reference suite
 `test_x035_i2c` (a suite's letter, below, is one command key of its
-console and the group of verdicts it runs, `z` the key that runs them
-all) against a CH32V006F8U6 on WeAct's core board running its `twi_peer`.
+console and the group of verdicts it runs, `z` the key that runs the
+letters of this board alone, `a` and `i`, and `P` the key that runs every
+other letter, each proving its peer first by a ping `twi_peer` alone
+acknowledges) against a CH32V006F8U6 on WeAct's core board running its `twi_peer`.
 
 ## What the silicon does
 
@@ -433,7 +435,7 @@ column 0 (SCL PC2, SDA PC1), the bus pulled up by a 1.5 kOhm resistor from each 
 board's PB3, which the suite drives high from its boot. The suite is two images, `test_x035_i2c-1` (the
 single-host wire letters) and `-2` (the kernel, the two hosts, the dead
 channel, the stuck BUSY, the vectors' client, the cost, the bounds, the live
-tenure): `z` is 67 and 66 verdicts.
+tenure): `z` and `P` together are 67 and 66 verdicts.
 
 - **The lot probe** answered present: FREQ, CKCFGR and OADDR1 hold what
   they are given, PE sets, and a START on the idle bus raises SB with MSL
@@ -915,7 +917,7 @@ arbiter and a second requester; the Console, the lowest, runs the letters, and
 so runs only when every object above it is idle.
 
 Every letter runs once with TIM2 silent (the control) and six times under it.
-Key `z` (202 verdicts) ran three times on each image with every verdict green,
+Key `y` (202 verdicts) ran three times on each image with every verdict green,
 its vocabulary letter `q` ten more on each, letter `x` eleven times on each
 and the letter `u`, the unpaced flood, by its own name ten times on each.
 The pack, the command channel through the arbiter and the letters are the

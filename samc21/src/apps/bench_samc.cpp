@@ -4,8 +4,8 @@
 // prints. NOT A TEST: a letter's one verdict is "ran" - it ran, and
 // every run it measured began on a silent console -, except letter r,
 // whose verdicts judge the ruler every other line is read with, and
-// letter i, whose verdict judges its tenures (and which skips when no
-// peer answers).
+// letter i, whose verdict judges its tenures (and which fails on "no peer
+// answered" when no peer answers; it runs by name only, never under `z`).
 //
 // NOTHING TO WIRE BUT LETTER I's BUS (PA22/PA23 to the peer board's
 // node, its file header below). The console is the board's CH340 bridge on PB30 (TX)
@@ -1703,12 +1703,10 @@ void ti_i2c() {
         (void)Pump::init(clock, rise_ns);
         if (!serve(15000u)) {
             if (first) {
-                // No second board on the bus: the letter has nothing to
-                // measure, and claims nothing.
+                // No second board on the bus: no peer, a failure.
                 Pump::release();
                 drains_ok = true;
-                bench.skip("no peer answered on 0x6B: letter i needs a second board running "
-                           "twi_peer on PA22/PA23");
+                bench.verdict("no peer answered on ", "the I2C wires (0x6B: twi_peer on PA22/PA23)", false);
                 return;
             }
             print(serial, "  THE PEER STOPPED ANSWERING on 0x6B", crlf);
@@ -1849,8 +1847,9 @@ int main() {
     bench.letter('e', "the SPI host above the wire: spi.poll, spi.poll.rx, spi.req, spi.async",
                  te_spi_host);
     bench.letter('u', "the UART on a loop: uart.tx, uart.rx, uart.edge", tu_uart);
-    bench.letter('i', "the I2C host against the peer: i2c.write, i2c.read, i2c.wr, i2c.probe",
-                 ti_i2c);
+    bench.letter('i', "the I2C host against the peer: i2c.write, i2c.read, i2c.wr, i2c.probe (by name: it needs "
+                      "the peer board)",
+                 ti_i2c, false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "OSC48M" : "FAILED", " tick=",
@@ -1870,8 +1869,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

@@ -68,6 +68,14 @@
 //   x  (outside z) the hand-made window traced: what the block reports of
 //      a START and a STOP it did not make, and a tenure written inside it
 //
+// THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs letter a,
+// the block alone, whatever image the far board runs; `w` runs the
+// two-board letters (b to s, every one but a) with that board on
+// `twi_peer`. Each letter of `w` proves its peer first - a ping on the
+// command address 0x6B, which twi_peer alone acknowledges with an ack
+// frame (rp_i2c_pair.hpp's peer_answers()) - and fails on "no peer
+// answered" without it.
+//
 // build: boards = pico,weact2040
 // build: monitor_speed = 115200
 
@@ -117,7 +125,7 @@ constexpr UartPins console_pins{
 using Serial = Uart<0, console_pins>;
 constexpr Serial serial;
 
-TestBench<Serial, 16> bench;
+TwoKeyTestBench<Serial, 'w', 16> bench;
 
 /// The ruler every wait and span here is read on (util/test_wait.hpp):
 /// the system timer's microsecond count (rp2040/timer.hpp): one bus read,
@@ -276,21 +284,23 @@ int main() {
     const bool dma_ok = brio::Dma::init();
     brio::enable_interrupts();
 
+    bench.peer_proof(peer_answers, peer_wire);
+
     bench.letter('a', "the block, wireless", ta_block);
-    bench.letter('b', "the scan", tb_scan);
-    bench.letter('c', "the peer: ident and the command channel", tc_peer);
-    bench.letter('d', "the tenure shapes", td_shapes);
-    bench.letter('e', "the vocabulary on the wire, the stretch priced", te_vocabulary);
-    bench.letter('f', "the three speeds, measured", tf_speeds);
-    bench.letter('g', "the DMA engines", tg_dma);
-    bench.letter('r', "a released requester: the same owner initialized again", tr_released_requester);
-    bench.letter('h', "the kernel: I2cBus over I2cHost, the timed bus", th_kernel);
-    bench.letter('i', "the stuck bus", ti_unstick);
-    bench.letter('k', "arbitration on the wire", tk_arbitration);
-    bench.letter('l', "the roles invert: this board as the peer's client", tl_roles);
-    bench.letter('m', "the client's edges: the overrun, the disable inside a tenure", tm_client_edges);
-    bench.letter('u', "a read's channel behind the STOP, under load", tu_late_load);
-    bench.letter('s', "a read's channel behind the STOP, staged", ts_late_stage);
+    bench.second_letter('b', "the scan", tb_scan);
+    bench.second_letter('c', "the peer: ident and the command channel", tc_peer);
+    bench.second_letter('d', "the tenure shapes", td_shapes);
+    bench.second_letter('e', "the vocabulary on the wire, the stretch priced", te_vocabulary);
+    bench.second_letter('f', "the three speeds, measured", tf_speeds);
+    bench.second_letter('g', "the DMA engines", tg_dma);
+    bench.second_letter('r', "a released requester: the same owner initialized again", tr_released_requester);
+    bench.second_letter('h', "the kernel: I2cBus over I2cHost, the timed bus", th_kernel);
+    bench.second_letter('i', "the stuck bus", ti_unstick);
+    bench.second_letter('k', "arbitration on the wire", tk_arbitration);
+    bench.second_letter('l', "the roles invert: this board as the peer's client", tl_roles);
+    bench.second_letter('m', "the client's edges: the overrun, the disable inside a tenure", tm_client_edges);
+    bench.second_letter('u', "a read's channel behind the STOP, under load", tu_late_load);
+    bench.second_letter('s', "a read's channel behind the STOP, staged", ts_late_stage);
     bench.letter('x', "the hand-made window, traced (outside z)", tx_window, false);
 
     if (serial_ok) {
@@ -312,8 +322,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

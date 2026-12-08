@@ -1580,8 +1580,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

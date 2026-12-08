@@ -8,6 +8,7 @@ alone with: python3 -I test/test_bench_judge/judge_cases.py"""
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import struct
@@ -225,6 +226,87 @@ class JudgesNothing(unittest.TestCase):
     def test_a_suite_without_testbench_is_held_to_it_too(self):
         text = "z" + L + "a x" + L + "  -> 0 pass, 0 fail" + L + L + "ALL: 0 pass, 0 fail" + L + "> "
         self.assertIn("judged nothing", judged(text, banners=False)[0])
+
+
+class ImageKeys(unittest.TestCase):
+    """The keys an image answers (util/testbench.hpp): an unknown key is
+    reported at once, an all-key with no letter in this image in words."""
+
+    UNKNOWN = "y" + L + "unknown letter (? for the menu)" + L + "> "
+    EMPTY = ("z" + L + "!! EMPTY  key z runs no letter in this image" + L + "ALL: 0 pass, 0 fail" + L + L +
+             "> ")
+
+    def test_an_unknown_key_ends_the_capture_at_once(self):
+        start = time.time()
+        text, complete = console.capture(FakeSerial([self.UNKNOWN]), "ALL:", 5.0, echo=False, command="y")
+        self.assertTrue(complete)
+        self.assertLess(time.time() - start, 2.0)
+
+    def test_an_unknown_key_is_reported_in_words(self):
+        status, _ = judged(self.UNKNOWN, command="y")
+        self.assertIn("holds no key 'y'", status)
+        self.assertIn("brio run B ?", status)
+
+    def test_an_empty_all_key_is_neither_green_nor_no_run_seen(self):
+        status, _ = judged(self.EMPTY)
+        self.assertIn("key 'z' runs no letter in this image", status)
+        self.assertNotIn("no run seen", status)
+
+    def test_the_unknown_line_inside_a_letter_is_text(self):
+        run = ("z" + L + "-- [a] a" + L + "unknown letter (? for the menu)" + L + "  PASS  one" + L +
+               "  -> 1 pass, 0 fail" + L + L + "ALL: 1 pass, 0 fail" + L + "> ")
+        status, _ = judged(run)
+        self.assertEqual(status, "ok")
+
+
+class ImageKeysMore(unittest.TestCase):
+    MENU = ("?" + L + "  a  the first letter" + L + "  j  peer j   (in y, not in z)" + L +
+            "  z  every letter above" + L + "  y  every letter marked in y" + L + "> ")
+
+    def test_the_help_key_completes_under_the_default_marker(self):
+        text, complete = console.capture(FakeSerial([self.MENU]), "ALL:", 5.0, echo=False, command="?")
+        self.assertTrue(complete)
+        status, _ = judged(text, command="?")
+        self.assertEqual(status, "ok")
+
+    def test_a_suite_answering_other_words_is_held_to_the_time_out_and_refused_by_brio_check(self):
+        # Other words are not the answer: the capture waits, and the banner
+        # guard of `brio check` refuses a TestBench suite that prints them.
+        other = "y" + L + "? for help" + L + "> "
+        text, complete = console.capture(FakeSerial([other]), "ALL:", 0.3, echo=False, command="y")
+        self.assertFalse(complete)
+        sys.path.insert(0, ROOT)
+        from cli import check
+        self.assertIn("? for help", check.UNKNOWN_ANSWERS)
+        self.assertIn("unknown letter", check.UNKNOWN_ANSWERS)
+
+    def test_json_says_why_a_key_ran_nothing(self):
+        for run, command, why in ((ImageKeys.UNKNOWN, "y", "unknown key"), (ImageKeys.EMPTY, "z", "empty set"),
+                                  (self.MENU, "?", "menu"), (NEW_RUN, "z", None)):
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "r.json")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    console.write_result(path, "B", command, run, True)
+                with open(path) as f:
+                    self.assertEqual(json.load(f)["ran_nothing"], why)
+
+
+class PeerProof(unittest.TestCase):
+    """The proof's answer is a line no tally counts: a two-board letter whose
+    body judges nothing is still caught, and a silent peer is a failure."""
+
+    def test_a_proved_letter_that_judges_nothing_fails(self):
+        run = ("y" + L + "-- [j] j" + L + "  the peer answered on the wire" + L + "  -> 0 pass, 0 fail" + L + L +
+               "ALL: 0 pass, 0 fail" + L + "> ")
+        status, _ = judged(run, command="y")
+        self.assertIn("judged nothing", status)
+
+    def test_a_silent_peer_fails(self):
+        run = ("y" + L + "-- [j] j" + L + "  FAIL  no peer answered on the wire" + L + "  -> 0 pass, 1 fail" +
+               L + L + "-- [k] k" + L + "  FAIL  no peer answered on the wire (silent earlier in this run)" + L +
+               "  -> 0 pass, 1 fail" + L + L + "ALL: 0 pass, 2 fail" + L + "> ")
+        status, _ = judged(run, command="y")
+        self.assertIn("reported 2 failure", status)
 
 
 class Idle(unittest.TestCase):

@@ -181,6 +181,8 @@ constexpr UartPins console_pins{.tx = {'A', 2, PinFunction::af7}, .rx = {'A', 3,
 using Serial = Uart<2, console_pins>;
 constexpr Serial serial;
 TwoKeyTestBench<Serial, 't'> bench;
+/// The wire the peer proof and every letter's own check name.
+constexpr char peer_wire[] = "the USART link (usart_peer's ping)";
 
 // ---- the loop ---------------------------------------------------------------
 constexpr UartPins loop_pins{.tx = {'C', 6, PinFunction::af8}, .rx = {'C', 7, PinFunction::af8}};
@@ -2351,7 +2353,7 @@ uint32_t task_receive(uint32_t n, uint16_t ms, uint8_t& ore) {
 
 void t2_rates() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -2481,7 +2483,7 @@ struct FmtCase {
 
 void t3_frames() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -2544,7 +2546,7 @@ void t3_frames() {
 // ---------------------------------------------------------------------------
 void t4_errors() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -2909,7 +2911,7 @@ PeLeg pe_polled(bool erratum_order) {
 
 void t5_parity_full_duplex() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -3254,7 +3256,7 @@ void pe_print_misses(const PeWindowLeg& l) {
 
 void tp_pe_window() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -3432,7 +3434,7 @@ BangLeg bang_leg(uint32_t rate, uint32_t dut_rate, uint8_t value, uint16_t count
 
 void t6_shapes() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -3771,7 +3773,7 @@ StageTold stage_engine_leg(const link::Params& a) {
 
 void t7_idle_faster() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -4021,7 +4023,7 @@ RingLeg ring_leg(uint32_t rate, uint8_t copies, bool bytes, bool low) {
 
 void t8_ring_copies() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -4090,7 +4092,7 @@ void t8_ring_copies() {
 
 void t9_half_duplex() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -4265,7 +4267,7 @@ SentBreak sent_break(uint32_t rate, bool lin) {
 
 void t0_lin() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -4556,7 +4558,7 @@ void tr_irda() {
     bench.skip("RS-485: this USART has no driver enable (RM0390 25.3, table 148); the pair's RS-485 letter is "
                "the far G0's");
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -4754,7 +4756,7 @@ MuteLeg mpcm_leg(const link::Cfg& far, const link::Cfg& here, const MuteConfig& 
 
 void ts_mute() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -4916,7 +4918,7 @@ void probe_usart1() {
 
 void tu_baud_irqs() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -5231,6 +5233,8 @@ int main() {
     (void)CycleCounter::init();  // every Cortex-M4F here implements CYCCNT (DWT_CTRL.NOCYCCNT reads 0)
     brio::enable_interrupts();
 
+    bench.peer_proof(ensure_link, peer_wire);
+
     bench.letter('a', "the loop proven: both receivers, every rate, the open drain's ceiling", ta_loop);
     bench.letter('b', "the frame formats on the loop", tb_formats);
     bench.letter('c', "ONEBIT and OVER8", tc_sampling);
@@ -5269,8 +5273,8 @@ int main() {
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(serial, "unknown letter (? for the menu)", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

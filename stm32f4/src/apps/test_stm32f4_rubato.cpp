@@ -1465,8 +1465,8 @@ void console_turn() {
         print(Log{}, static_cast<char>(c), crlf);
         if (c == '?') {
             console_banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(Log{}, "unknown letter (? for the menu)", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

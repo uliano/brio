@@ -138,11 +138,41 @@ def capture(ser, marker, timeout, echo=True, command=""):
                 continue
         if marker and marker in text[opened:]:
             seen = True
+        if command == "?" and any(MENU_ALL_RE.match(ln.rstrip("\r")) for ln in text[opened:].split("\n")):
+            # The help key lists the image's keys and runs nothing: the
+            # menu's all-key line is its end, whatever the marker.
+            seen = True
         if seen and at_prompt(text):
+            return text, True
+        if unknown_key(text[opened:]) and at_prompt(text):
+            # The image does not hold the key: its answer is in, and no
+            # marker is coming (judge() reports it).
             return text, True
         if ended_on_purpose(text[opened:]):
             return text, True
     return text, False
+
+
+def unknown_key(run):
+    """Whether the run's first lines answer that the image holds no such
+    key: the suite's "unknown letter" line, ahead of any letter's banner."""
+    for line in run.split("\n"):
+        line = line.strip("\r")
+        if LETTER_RE.match(line):
+            return False
+        if UNKNOWN_KEY_RE.match(line.lstrip("> ")):
+            return True
+    return False
+
+
+def empty_set(run):
+    """The key of an all-key the run says holds no letter in this image
+    (TestBench's "!! EMPTY" line), or None."""
+    for line in run.splitlines():
+        m = EMPTY_SET_RE.match(line.strip())
+        if m:
+            return m.group(1)
+    return None
 
 
 def wait_prompt(ser, timeout):
@@ -395,7 +425,8 @@ def print_typed(rows):
 
 def write_result(path, name, command, text, complete):
     """The run's result as JSON at `path`: the board, the command, whether
-    the capture ended on its marker and prompt, the summary's counts, the
+    the capture ended on its marker and prompt, why the key ran no letter
+    when it ran none ("ran_nothing"), the summary's counts, the
     typed verdicts and the hang reports, all read from the run of the
     command alone (run_opening(); "opened" false when the capture holds no
     echo of it, and then nothing was read)."""
@@ -403,9 +434,20 @@ def write_result(path, name, command, text, complete):
     opened = at is not None
     text = text[at:] if opened else ""
     fails, summary = verdict(text, "ALL:")
+    nothing = None
+    if opened and unknown_key(text):
+        nothing = "unknown key"
+    elif opened and empty_set(text) is not None:
+        nothing = "empty set"
+    elif opened and command == "?":
+        nothing = "menu"
     result = {
         "board": name, "command": command, "complete": complete, "opened": opened,
         "summary": summary,
+        # Why the key ran no letter, when it ran none: "unknown key" (the
+        # image does not hold it), "empty set" (its all-key holds no letter
+        # in this image) or "menu" ('?' lists the keys); null otherwise.
+        "ran_nothing": nothing,
         "fail": fails, "skipped": skips(text, "ALL:"), "lost": losses(text, "ALL:"),
         "typed": typed_verdicts(text), "hangs": hangs(text),
         "open_letters": open_letters(text), "empty_letters": empty_letters(text),
@@ -507,7 +549,11 @@ def judge(text, marker, strict, name, command="", banners=True):
     the key entered it is red too, the image named as predating this
     tree's banner and owed a reflash. The help key '?' runs no letter,
     and its answer is the menu: the menu's all-key line stands for the
-    banner there.
+    banner there. A key the image does not hold - the suite's "unknown
+    letter" answer ahead of any banner - is reported as that, at once, the
+    menu named as where the image's keys are read; an all-key whose set
+    holds no letter in this image (TestBench's "!! EMPTY" line) is
+    reported in those words, neither green nor no run seen.
 
     The checks the suite skipped are reported and fail nothing; so are a
     hang the board reports from its previous boot (that run already
@@ -528,6 +574,13 @@ def judge(text, marker, strict, name, command="", banners=True):
         die(no_run(name, "the board never echoed the command '%s' on a line of its own"
                    % command))
     lines = [ln.rstrip("\r") for ln in run.splitlines()]
+    if unknown_key(run):
+        die("board %s: the image holds no key '%s' (its keys: `brio run %s ?`, the menu)"
+            % (name, command, name))
+    key = empty_set(run)
+    if key is not None:
+        die("board %s: key '%s' runs no letter in this image - its letters run by name or "
+            "under the other key (`brio run %s ?`, the menu)" % (name, key, name))
     if banners and command == "?":
         # The help key runs no letter: what answers it is the menu, whose
         # all-key line every TestBench prints.

@@ -276,9 +276,12 @@ bool peer_act(Op op, const spilink::Params& a) {
     return true;
 }
 
-/// Is the peer there at all? Every letter that needs it asks first, so an
-/// absent peer is a NAMED failure and never a hang.
-bool need_peer() {
+/// THE PEER PROOF (util/testbench.hpp, "The peer proved first"): a ping in
+/// command mode, which spi_peer answers with its acknowledgement frame -
+/// the ping's opcode inside an ack frame, which no echo of the ping, no
+/// loop-back, no floating or held MISO and no dark board produces. Two
+/// tries; quiet; no verdict. A silent peer leaves the link released.
+bool peer_answers() {
     link_quiet = true;
     (void)link_command_mode();
     bool up = false;
@@ -287,9 +290,20 @@ bool need_peer() {
     }
     link_quiet = false;
     if (!up) {
-        print(serial, "  THE PEER DID NOT ANSWER: ", partner_text, " must be running spi_peer.", crlf);
-        bench.verdict("the peer answers a ping (the partner running spi_peer)", false);
         pair_release();
+    }
+    return up;
+}
+
+/// The wire the proof names in its verdict.
+constexpr char peer_wire[] = "the SPI link (spi_peer's ping)";
+
+/// Is the peer there at all? Every letter that needs it asks first, so an
+/// absent peer is a NAMED failure and never a hang.
+bool need_peer() {
+    const bool up = bench.peer(peer_answers, peer_wire, false);
+    if (!up) {
+        print(serial, "  THE PEER DID NOT ANSWER: ", partner_text, " must be running spi_peer.", crlf);
     }
     return up;
 }

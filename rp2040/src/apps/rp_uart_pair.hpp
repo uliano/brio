@@ -49,6 +49,53 @@ void peer_echo() {
 }
 
 // -----------------------------------------------------------------------------
+// the peer proved: its pattern on the mode line's edge
+// -----------------------------------------------------------------------------
+/// THE PEER PROOF (util/testbench.hpp, "The peer proved first"). An echo
+/// proves nothing about the far end: a board running its console echoes
+/// what it is sent, a loop-back returns it. What only uart_peer produces is
+/// its SEND role: on the mode line's rising edge it sends the 64 bytes of
+/// the pattern (rp_uart_peer.hpp) unasked - bytes nothing here sent, which
+/// no echo, loop-back, floating pad or dark board can return. So the proof
+/// raises the line and reads the 64 frames, each the pattern's next byte;
+/// one byte off, or the time-out, and the far end is not the peer. Quiet;
+/// no verdict; it ends with the mode line low and given back and the
+/// instrument down, as every letter expects to find them.
+///
+/// THE TIME-OUT, derived: the peer reads its line once a turn of its loop
+/// (microseconds) and its burst is 64 frames of 86.80 us, 5555 us; the
+/// last byte reaches this end's ring at most a receive time-out later (32
+/// bit periods, 278 us). 20 ms is three times that sum, and only a far end
+/// that is not the peer ever reaches it.
+bool peer_answers() {
+    peer_echo();
+    if (!instrument_up(pair_baud, {}, false)) {
+        (void)ModeLine::release();
+        return false;
+    }
+    Lfsr pattern;
+    uint32_t matched = 0;
+    bool wrong = false;
+    ModeLine::set();   // the rising edge: the peer's cue to send
+    const uint32_t t0 = Ruler::now();
+    while (matched < 64u && !wrong && Ruler::now() - t0 < 20'000u) {
+        uint8_t in[64];
+        const uint32_t n = Instrument::read_bulk(in);
+        for (uint32_t i = 0; i < n && !wrong; ++i) {
+            wrong = matched >= 64u || in[i] != pattern.next();
+            matched += wrong ? 0u : 1u;
+        }
+    }
+    peer_echo();       // the line low: the peer back in ECHO
+    Instrument::release();
+    (void)ModeLine::release();
+    return matched == 64u && !wrong;
+}
+
+/// The wire the proof names in its verdict.
+constexpr char peer_wire[] = "the UART wires (uart_peer's pattern on the mode line's edge)";
+
+// -----------------------------------------------------------------------------
 // p - the wire against the peer's echo
 // -----------------------------------------------------------------------------
 /// THE ROUND TRIP'S TIME, derived: this end transmits the 512 frames back

@@ -985,9 +985,9 @@ entry saves on both of letter `j`'s paths and the two cost the same.
 
 **The drivers under the preemptive kernel** - the suite is
 `test_vx03_rubato_link`, one source and two images, each board the
-other's peer with its unchanged `spi_peer` (`z`, 120 verdicts on the
-CH32V203C8T6, 121 on the CH32V303VCT6) and `usart_peer` (`y`, 111), three
-runs of each key on each image, every verdict green. It runs the real
+other's peer with its unchanged `spi_peer` (`y`, 120 verdicts on the
+CH32V203C8T6, 121 on the CH32V303VCT6) and `usart_peer` (`t`, `u` and
+`v` by name, 111), three runs of each on each image, every verdict green. It runs the real
 SPI and UART stacks inside a Rubato pack of seven objects:
 `util/spi_bus.hpp`'s arbiter over the engined `SpiHost` (SPI2 on the
 CH32V203C8, SPI3 on its second column on the CH32V303VC, half-word
@@ -1082,7 +1082,7 @@ of RAM of 20 KB (27 %); on the CH32V303VC 45084 of 252 KB (17 %) and
 
 **The I2C stack under the preemptive kernel** - `test_vx03_rubato_i2c`,
 one source and two images, each board the other's peer with its
-unchanged `twi_peer` (`z`, 202 verdicts on each), every verdict green on
+unchanged `twi_peer` (`y`, 202 verdicts on each), every verdict green on
 every run of each image ([i2c.md](i2c.md) says how many of each letter): `util/i2c_bus.hpp`'s arbiter over the
 engined `I2cHost<1>` (DMA1's channels 6 and 7) inside a Rubato pack of
 five objects - the preempting object on top, a requester above the

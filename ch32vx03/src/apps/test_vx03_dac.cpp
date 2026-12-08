@@ -1039,8 +1039,8 @@ int main() {
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(serial, "unknown letter (? for the menu)", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         print(serial, "  stack: ", brio::stack_untouched(), " B never touched", crlf);
         bench.prompt();

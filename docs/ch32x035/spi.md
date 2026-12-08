@@ -612,7 +612,7 @@ printed, not judged.
   tail is the wait on TXE and then on BSY it needs to know the shifter is
   empty, the frames the loop wrote ahead having left it no other witness.
 - **The SPI stack under the preemptive kernel** (`test_x035_rubato_link`
-  key `z`, 120 verdicts, on each scheduler placement, the CH32V006's
+  key `y`, 120 verdicts, on each scheduler placement, the CH32V006's
   `spi_peer` its client, every data window in a CPOL = 1 mode its client
   answers in): the command channel, the matrix (modes 2 and 3, both
   widths, both bit orders), the ladders (the polled loop, five frames on the engines - each rung's

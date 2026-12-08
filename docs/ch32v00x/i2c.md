@@ -141,9 +141,10 @@ pads). The header is
 [brio/ch32v00x/i2c.hpp](../../brio/ch32v00x/i2c.hpp); the reference
 suite is `test_ch32_i2c`, and the host's cost is `bench_ch32_i2c`'s (a
 suite's letter, below, is one command key of its console and the group
-of verdicts it runs, `z` the key
-that runs the image's set of letters, a letter outside it run by its
-own key).
+of verdicts it runs, `z` the key that runs the image's letters of this
+board alone, `x` the key that runs its two-board letters, and a letter
+outside both run by its own key; an image of one two-board letter names
+no `x` and runs its letter by name).
 
 ## What the silicon does
 
@@ -1142,7 +1143,8 @@ Implemented but not bench-verified, each with what would measure it:
   channel's guards are proven on the CH32V006, and that run stands for
   both parts by decision - the peripheral, the host and the arbiter are the
   same code on the same registers. On the CH32V003 only the letters that
-  need no peer run green (`a` and `i`, 10 verdicts); its wire letters decline.
+  need no peer run green (`a` and `i`, 10 verdicts); its wire letters, each
+  in an image of its own run by name, need the peer and fail without it.
 - What a START into a live tenure puts on the wire: at 100 kHz the flags and
   the peer's report measure it (held until the STOP, the peer undisturbed);
   the edges themselves want a logic analyser on the two lines.

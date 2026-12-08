@@ -639,7 +639,7 @@ derives from the core's own counts over the release listing:
 
 **The drivers under the preemptive kernel** - the suite is
 `test_stm32_rubato_link`, two keys against the Nucleo-F446RE's unchanged
-`spi_peer` (`z`, 133 verdicts) and `usart_peer` (`y`, 111 verdicts), three
+`spi_peer` (`y`, 133 verdicts) and `usart_peer` (`t`, `u` and `v` by name, 111 verdicts), three
 runs of each alike, every verdict green. It runs the real SPI and UART
 stacks inside a Rubato pack of seven objects: `util/spi_bus.hpp`'s
 arbiter over the engined `SpiHost<1>` ([spi.md](spi.md); half-word
@@ -714,7 +714,7 @@ body, `avrxt/src/apps/rubato_link.hpp`. What it established:
   ceiling the Console's.
 
 **The I2C stack under the preemptive kernel** - the suite is
-`test_stm32_rubato_i2c`, one key (`z`, 202 verdicts) against the
+`test_stm32_rubato_i2c`, one key with the peer (`y`, 202 verdicts; `z` runs letter `i` alone) against the
 Nucleo-F446RE's unchanged `twi_peer`, every verdict green on every run
 ([i2c.md](i2c.md) says how many of each letter). A Rubato pack of five objects runs `util/i2c_bus.hpp`'s arbiter
 over the engined `I2cHost<1>` ([i2c.md](i2c.md)) with three requesters

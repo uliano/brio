@@ -140,7 +140,10 @@ GP8 with GP29 its select, to the WeAct RP2350A (the RP2350B's plan uses
 the same pads at this end)
 ([../boards/weact-rp2040.md](../boards/weact-rp2040.md)), the board
 wired to this one. A suite's letter is one command key of its console
-and the group of verdicts it runs.
+and the group of verdicts it runs; `z` runs the letters of this board
+alone, on the loop-back, whatever the partner runs, and `y` every
+two-board letter with the partner on `spi_peer`, each proving its peer
+first by a ping `spi_peer` alone acknowledges.
 
 ## What the silicon does
 

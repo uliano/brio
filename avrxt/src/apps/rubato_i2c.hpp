@@ -51,8 +51,9 @@
 //                            2^32 (rubato_link.hpp's header says what a
 //                            ruler must be)
 //   spin(cycles)             a busy wait of at least `cycles` core cycles
-//   Serial, serial, bench    the console's Uart and its TestBench (one set,
-//                            the all-key `z`)
+//   Serial, serial, bench    the console's Uart and its TwoKeyTestBench,
+//                            `z` the dark letter, `y` the peer's letters
+//                            (bench.peer_proof(peer_answers, peer_wire))
 //   Host                     the family's I2cHost with its engines and its
 //                            pads, initialized by the suite only between
 //                            tenures with the arbiter idle - before the
@@ -228,7 +229,9 @@
 // costing twi_link_client.hpp's 400 ms retry. Letter q's serves and
 // letter h's hold end on their deadlines.
 //
-// THE LETTERS (z: n o p q w h i; x outside it). Each of n o p q w h runs
+// THE LETTERS (z: i; y: n o p q w h, each proving twi_peer
+// first - util/testbench.hpp's "The peer proved first", the shared body's
+// peer_answers(), and i last; x by name). Each of n o p q w h runs
 // its traffic as the seven passes and judges each on its own, the pressure
 // with it; every pass prints the command channel's tenures that were not
 // i2c_ok (a command the peer could not take yet, retried).
@@ -1145,20 +1148,31 @@ struct ArbPort {
 using Link = TwiLinkClient<ArbPort>;
 using twilink::Op;
 
+/// THE PEER PROOF (util/testbench.hpp, "The peer proved first"), the second
+/// set's: the family's bring-up, then a ping on the command address, which
+/// twi_peer acknowledges with an ack frame carrying the ping's opcode -
+/// what no pulled-up bus, no dark board and no other device produces.
+/// Quiet; no verdict (a failed bring-up says so on a line of its own).
+bool peer_answers() {
+    if (!i2c_traits::bring_up()) {
+        print(serial, "  the family's bring-up before the wire failed (I2cTraits::bring_up)", crlf);
+        return false;
+    }
+    return Link::command(Op::ping);
+}
+
+/// The wire the proof names in its verdict.
+constexpr char peer_wire[] = "the I2C link (twi_peer's ping on the command address)";
+
 /// The letter's opening: the family's bring_up() where it has one, then
 /// the peer's ping. A named failure, never a hang.
 bool need_peer() {
-    if (!i2c_traits::bring_up()) {
-        bench.verdict("the family's bring-up before the wire (I2cTraits::bring_up)", false);
-        return false;
-    }
-    if (Link::command(Op::ping)) {
+    if (bench.peer(peer_answers, peer_wire, false)) {
         return true;
     }
     print(serial, "  THE PEER DID NOT ANSWER: ", peer_name, " must be running `twi_peer` (its console '0' "
                   "forces the command-mode client back); last status ",
           cmd_last_bad, crlf);
-    bench.verdict("the peer answers a ping on the command address (the peer board running twi_peer)", false);
     return false;
 }
 

@@ -317,7 +317,10 @@ Serial serial;
 // TWO SETS: `z` the single-board letters, runnable with the far board on
 // its dark console; `w` the peer letters n..t, which need `twi_peer` on
 // the far board and FAIL without it.
-TwoKeyTestBench<Serial, 'w', 28> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("nopqrstE", 'w');
+TwoKeyTestBench<Serial, second_key, 28> bench;
 
 /// The client's own address, and one it must be deaf to.
 constexpr uint8_t peer_addr = 0x42;
@@ -1008,20 +1011,14 @@ bool ensure_link() {
     return false;
 }
 
-/// The opening line of every letter whose instrument is the PEER BOARD.
-/// The self-link may share the wire with it (the probe's answer changes
-/// nothing here): I2C2 is released by link_ready() before every command.
-/// An absent peer fails loudly - firmware to flash, or a far board left on
-/// its console.
-bool need_peer() {
-    if (ensure_link()) {
-        return true;
-    }
-    bench.verdict("the peer answers on the command address (the peer board running "
-                  "twi_peer)",
-                  false);
-    return false;
-}
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the I2C link (twi_peer's ping on the command address)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_peer() { return bench.peer(ensure_link, peer_wire, false); }
 
 // ===========================================================================
 // a - the block, wireless
@@ -6578,6 +6575,10 @@ int main() {
 
     const bool host_ok = Host::init(clock, brio::I2cClock::pclk);
 
+    if constexpr (brio::test_letters_carry_any("nopqrstE")) {
+        bench.peer_proof(ensure_link, peer_wire);
+    }
+
     bench.letter('a', "the block: the reserve, the reset values, PE's semantics, the "
                       "enable protection measured", ta_block);
     bench.letter('b', "THE LINK: write, read, the repeated START, the reserved addresses refused",
@@ -6657,8 +6658,8 @@ int main() {
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(serial, "unknown letter (? for the menu)", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

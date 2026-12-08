@@ -20,7 +20,7 @@
 // DS60001479M and the driver headers:
 //
 //   ONE SERCOM, TWO PERSONALITIES. SERCOM1 on PA16..PA19 (function C) is
-//   the SPI host for key z and the USART for key y, the same four pads and
+//   the SPI host for key y and the USART for the UART letters, the same four pads and
 //   the same one vector (a SERCOM has one NVIC line, 30.6.3), which serves
 //   whichever personality is live (spi_live, link_live, never both). Each
 //   letter takes the instance and gives it back at its end, and a hand-over
@@ -107,16 +107,21 @@
 // test_samc_uart's two-board half):
 //   PA16 (PAD[0]) - EA PE0: MOSI for spi_peer; the EA's TxD into RxD for
 //                   usart_peer
-//   PA17 (PAD[1]) - EA PE3: the select, a GPIO; unused (dark) in key y
+//   PA17 (PAD[1]) - EA PE3: the select, a GPIO; unused (dark) in the UART letters
 //   PA18 (PAD[2]) - EA PE1: MISO for spi_peer; this board's TxD into the
 //                   EA's RxD for usart_peer
-//   PA19 (PAD[3]) - EA PE2: SCK; unused (dark) in key y
+//   PA19 (PAD[3]) - EA PE2: SCK; unused (dark) in the UART letters
 // plus a dedicated ground, both boards at 5 V, the EA board's PC4-PE0,
-// PC5-PE1, PC6-PE2 and PC7-PE3 jumpers fitted. The SPI letters (key z)
-// want the peer running `spi_peer`, the UART ones (key y) `usart_peer`.
+// PC5-PE1, PC6-PE2 and PC7-PE3 jumpers fitted. Key z runs letter i
+// alone, whatever image the peer board runs. The SPI letters, key y
+// (util/testbench.hpp, "A second set"), want the peer running `spi_peer`,
+// each proving it first (a ping spi_peer alone acknowledges, the shared
+// body's sl::peer_answers()); the UART ones, by name, want `usart_peer`,
+// each pass proving it by usart_link's ping (ul::ensure()). The two peers
+// are two images, which is why the UART letters are in neither key.
 // NOTHING LIT: no letter drives the LED's pad PB23.
 //
-// The letters (z: n o p w i; y: t u v), each of z and y run as seven passes
+// The letters (z: i; y: n o p w, then i; t u v by name), each of y and t u v run as seven passes
 // (the shared body's control and six pressures):
 //   n  the peer's command channel through the arbiter: a ping, ident (the
 //      sanity byte and the avrxt port's kind), and ten more pings, every
@@ -206,14 +211,14 @@
 //      borrower at least once: the sink's dispatches add up to 200 x 6000 =
 //      1.2 M cycles at least, 64 ticks of the longest period (18672 cycles)
 //      on average, so a pass with none has a chance of e^-64.
-//   q  (OUTSIDE y, no verdict) the peer's echo against the writer's pace:
+//   q  (by name, no verdict) the peer's echo against the writer's pace:
 //      40 lines a leg at both rates, written whole as the shared body's
 //      echo_leg() writes them, then a character every 12 to 32 bit times -
 //      what the peer counted and lost, what the sink took, the leg's time.
 //
 // RUNNING IT: `brio flash <the SAM board> test_samc_rubato_link`; then, the
-// peer on spi_peer, `brio run <board> z`, and the peer on usart_peer,
-// `brio run <board> y`.
+// peer dark, `brio run <board> z`; the peer on spi_peer, `brio run <board>
+// y`; and the peer on usart_peer, `brio run <board> t`, `u` and `v`.
 //
 // build: boards = c21j
 // build: monitor_speed = 115200
@@ -360,7 +365,7 @@ struct LinkTraits {
     }
 };
 
-/// SERCOM1 is the SPI host (key z); the host arms no interrupt, so its
+/// SERCOM1 is the SPI host (key y); the host arms no interrupt, so its
 /// vector serves the UART personality alone.
 volatile bool spi_live = false;
 
@@ -652,10 +657,10 @@ bool query(link::Op op, link::Frame& data, uint16_t ms = 80) {
 /// The peer found on the crossed pair, from whichever personality: for
 /// as long as a peer that stopped believing its wiring takes to search
 /// both again (usart_link.hpp's rediscover_ms, and some), RxD held down
-/// until it answers. A peer that never answers is a failed verdict for a
-/// judged letter, and a skip for one that claims no verdict (`judged`
-/// false).
-bool ensure(bool judged = true) {
+/// until it answers. A peer that never answers is a failed verdict - "no
+/// peer answered on the USART wires" - for every letter that asks, the one
+/// that prints figures and judges nothing included.
+bool ensure() {
     spi_down();
     quiet = true;
     rx_held = true;
@@ -671,11 +676,7 @@ bool ensure(bool judged = true) {
         return true;
     }
     print(serial, "  THE PEER DID NOT ANSWER: the AVR64EA48 must be running `usart_peer`", crlf);
-    if (judged) {
-        bench.verdict("the peer answers a ping (the peer board running usart_peer)", false);
-    } else {
-        bench.skip("no peer answered: the letter needs usart_peer on the far board");
-    }
+    bench.verdict("no peer answered on ", "the USART wires (usart_peer's ping)", false);
     return false;
 }
 
@@ -736,6 +737,15 @@ void task_down() {
     }
     link_live = false;
     link_pads_dark();
+}
+
+/// The second set's peer proof: SERCOM1 up as the SPI host, spi_peer's ping
+/// (the shared body's sl::peer_answers()), the host given back - the state
+/// every letter of the set starts from.
+bool spi_peer() {
+    const bool answered = spi_up() && sl::peer_answers();
+    spi_down();
+    return answered;
 }
 
 // =============================================================================
@@ -1197,14 +1207,14 @@ static_assert(echo_lines * 72u * echo_char_us / 1000u + 1000u <= 0xFFFFu, "the p
 constexpr Pace t_pace{.gap_bits = echo_gap_bits, .burst = 1, .char_us = echo_char_us};
 constexpr Pace v_pace{.gap_bits = echo_gap_bits, .burst = 2, .char_us = echo_char_us};
 
-/// (OUTSIDE y, no verdict) the peer's echo against the writer's pace: 40
+/// (by name, no verdict) the peer's echo against the writer's pace: 40
 /// lines a leg at both rates, written whole as the shared body writes
 /// them and then with the characters `gap` bit times apart, the pressure
 /// silent - what the peer counted and lost, what the sink took.
 void tq_pace() {
     bench.figures_only("figures for a person to read: no bound judges them");
     static const uint8_t gaps[] = {12, 14, 16, 18, 20, 24, 32};
-    if (!ul::ensure(false)) {
+    if (!ul::ensure()) {
         ul::release();
         return;
     }
@@ -1363,7 +1373,7 @@ void console_banner() {
     print(serial, crlf, "boot: clk=", clock_ok ? "OSC48M" : "FAILED", " tick=", tick_ok ? "SysTick" : "FAILED",
           " pressure=", pulse_ok ? "TC4" : "FAILED", " ruler=SysTick cycles sercom1=dark between letters", crlf);
     print(serial, "test_samc_rubato_link - the SPI and UART stacks under Rubato against the AVR64EA48 "
-                  "(z: spi_peer, y: usart_peer)",
+                  "(y: spi_peer, t u v: usart_peer)",
           crlf);
     bench.menu();
 }
@@ -1438,16 +1448,21 @@ int main() {
     brio::Nvic::enable(Pulse::irq());
     brio::scheduler_init();
 
-    bench.letter('n', "the peer's command channel through the arbiter", tn_peer_link);
-    bench.letter('o', "the matrix: four modes, a DORD mismatch", to_matrix);
-    bench.letter('p', "the ladder: the polled loop, every BAUD to 4 MHz", tp_ladders);
-    bench.letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
-    bench.letter('i', "dark: every object idle, SERCOM1 given back, nothing lit", ti_dark);
+    bench.peer_proof(spi_peer, sl::peer_wire);
+
+    bench.second_letter('n', "the peer's command channel through the arbiter", tn_peer_link);
+    bench.second_letter('o', "the matrix: four modes, a DORD mismatch", to_matrix);
+    bench.second_letter('p', "the ladder: the polled loop, every BAUD to 4 MHz", tp_ladders);
+    bench.second_letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
+    // Last in both keys (util/testbench.hpp, "A closing letter"): on a fresh
+    // boot it catches only what the boot left; after `y` it judges what the
+    // two-board letters left behind.
+    bench.closing_letter('i', "dark: every object idle, SERCOM1 given back, nothing lit", ti_dark);
     bench.letter('x', "the pressure's ticks against the polled windows, no verdict", tx_ticks, false);
     bench.letter('q', "the peer's echo against the writer's pace, no verdict", tq_pace, false);
-    bench.second_letter('t', "the UART received: numbered lines through the peer's echo", tt_lines);
-    bench.second_letter('u', "the UART sent: a blast into the peer's sink, both transmitters", tu_blast);
-    bench.second_letter('v', "the loan under preemption: a slow borrower at 921600", tv_loan);
+    bench.letter('t', "the UART received: numbered lines through the peer's echo", tt_lines, false);
+    bench.letter('u', "the UART sent: a blast into the peer's sink, both transmitters", tu_blast, false);
+    bench.letter('v', "the loan under preemption: a slow borrower at 921600", tv_loan, false);
 
     (void)serial_ok;
     brio::enable_interrupts();

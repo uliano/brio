@@ -249,6 +249,14 @@ FIGURES_RE = re.compile(r"^\s+FIGURES\s")
 # letter it runs.
 NO_TESTBENCH_SUITES = ("test_avr_platform", "test_avr_nvm", "test_avr_nvheap", "test_avr_tcd",
                        "test_avr_rtc", "test_avr_clock", "test_avr_pin")
+# An all-key whose set holds no letter in this image says so before its
+# ALL: line (util/testbench.hpp, "The keys an image answers").
+EMPTY_SET_RE = re.compile(r"^!! EMPTY\s+key (\S) runs no letter in this image")
+# A suite's answer to a key its image does not hold: TestBench::handle()
+# prints it, and `brio check` refuses a TestBench suite that prints it or
+# another answer of its own; the seven suites without a TestBench print it
+# themselves. The image's menu, `?`, lists the keys it holds.
+UNKNOWN_KEY_RE = re.compile(r"^unknown letter \(\? for the menu\)\s*$")
 # The menu's all-key line, which a suite prints at its boot
 # (TestBench::menu()): a sign the board booted.
 MENU_ALL_RE = re.compile(r"^\s+\S\s+every letter above\s*$")

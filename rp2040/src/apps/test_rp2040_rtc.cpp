@@ -638,7 +638,7 @@ void th_gpin_1hz() {
     const uint32_t r0 = next_rise(2'500'000u);
     const uint32_t r1 = r0 != 0u ? next_rise(1'500'000u) : 0u;
     if (r0 == 0u || r1 == 0u) {
-        bench.skip("no pulse on GP20 - run the partner's letter u (the RP2350B's clock suite) first");
+        bench.verdict("no peer answered on ", "GP20 (no pulse: the partner runs its clock suite's letter u)", false);
         ClockIn<0>::release();
         (void)rtc_up();
         return;
@@ -750,8 +750,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

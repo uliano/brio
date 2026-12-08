@@ -266,10 +266,15 @@ constexpr Serial serial;
 /// in the whole suite - the single-board twenty-one, and the two-board
 /// set's thirteen: the digits, 'r', 's' and 'u' - and in a group image its
 /// own selection's count.
-TwoKeyTestBench<Serial, 't',
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("1234567890rsu", 't');
+TwoKeyTestBench<Serial, second_key,
                 test_letters == nullptr ? 35
                                         : test_letters_default_max() + (test_letter_carried('5') ? 1 : 0)>
     bench;
+/// The wire the peer proof and every letter's own check name.
+constexpr char peer_wire[] = "the USART link (usart_peer's ping)";
 
 // ---------------------------------------------------------------------------
 // The pads, and the instances that own them
@@ -6514,7 +6519,7 @@ bool crystal_offset_ready() {
 
 void t2_rates() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -6659,7 +6664,7 @@ struct FmtCase {
 
 void t3_frames() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -6730,7 +6735,7 @@ void t3_frames() {
 // ---------------------------------------------------------------------------
 void t4_errors() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -7178,7 +7183,7 @@ uint32_t real_rate(uint32_t base, int32_t permille) {
 
 void t5_shapes() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -7428,7 +7433,7 @@ void t5_shapes() {
 void tW_glitch_map() {
     bench.figures_only("figures for a person to read: no bound judges them");
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -7725,7 +7730,7 @@ template <bool on = test_letter_carried('6')>
 void t6_ring() {
     if constexpr (on) {
         if (!ensure_link()) {
-            bench.verdict("the peer is reachable", false);
+            bench.verdict("no peer answered on ", peer_wire, false);
             link_release();
             return;
         }
@@ -7811,7 +7816,7 @@ void t6_ring() {
 
 void t7_finding4() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -7883,7 +7888,7 @@ void t7_finding4() {
 
 void t8_wire() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -8064,7 +8069,7 @@ IdleLeg idle_leg(uint32_t peer_rate, uint8_t gap_units) {
 
 void t9_idle() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -8359,7 +8364,7 @@ SentBreak sent_break(uint32_t rate, bool lin) {
 
 void t0_autobaud_lin() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -8889,7 +8894,7 @@ void print_pulse(const PadPulse& p, uint32_t bit_counts) {
 
 void tr_rs485_irda() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -9107,7 +9112,7 @@ MuteLeg mpcm_leg(const link::Cfg& c, const MuteConfig& m, const uint8_t (&groups
 
 void ts_mute() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_release();
         return;
     }
@@ -9476,7 +9481,7 @@ void tu_stop_wake() {
             return;
         }
         if (!ensure_link()) {
-            bench.verdict("the peer is reachable", false);
+            bench.verdict("no peer answered on ", peer_wire, false);
             link_release();
             return;
         }
@@ -10141,6 +10146,10 @@ int main() {
     // need it (ES0418 2.2.4).
     probe_exti_dma_trigger();
 
+    if constexpr (brio::test_letters_carry_any("1234567890rsu")) {
+        bench.peer_proof(ensure_link, peer_wire);
+    }
+
     bench.letter('a', "the instance table: every USART and LPUART the part "
                       "has, three authorities", ta_instances);
     bench.letter('b', "THE INSTRUMENT: the single wire, and every frame format",
@@ -10236,8 +10245,8 @@ int main() {
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(serial, "unknown letter (? for the menu)", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

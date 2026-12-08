@@ -203,7 +203,12 @@ volatile uint8_t isr_flag_log[12];
 volatile uint8_t isr_idx = 0;
 
 /// z runs the single-board letters, y the two-board ones.
-TwoKeyTestBench<Serial, 'y'> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("klmnopqrsuvw", 'y');
+TwoKeyTestBench<Serial, second_key> bench;
+/// The wire the peer proof and every letter's own check name.
+constexpr char peer_wire[] = "the SPI link (spi_peer's ping)";
 
 // ---- the held core: a handler timed into a run --------------------------------
 //
@@ -2324,7 +2329,7 @@ void tl_matrix() {
                   "regimes at CLK_PER/32, exact BOTH ways", crlf);
     quiesce();
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
     uint8_t dummy_seen = 0;
@@ -2391,7 +2396,7 @@ void tm_rates() {
                   "above it", crlf);
     quiesce();
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
     static const RateCase inside[5] = {
@@ -2478,7 +2483,7 @@ void tn_mismatch() {
                   "an EXACT two-way reversal", crlf);
     quiesce();
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
 
@@ -2559,7 +2564,7 @@ void to_ss_midbyte() {
           crlf);
     quiesce();
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
     spilink::Params a{};
@@ -2668,7 +2673,7 @@ void tp_loss() {
                   "BUFOVF, and the client's write collision", crlf);
     quiesce();
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
 
@@ -2815,7 +2820,7 @@ void tq_demotion() {
           crlf);
     quiesce();
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
     spilink::Params a{};
@@ -2975,7 +2980,7 @@ void tr_mspi() {
                         "electrical check", crlf);
     quiesce();
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
     // The capability the peer's kind says it has not got (spi_link.hpp's
@@ -3051,7 +3056,7 @@ void ts_rebase() {
     quiesce();
     verdict("DynamicClock init (boot = the crystal)", DynClock::init());
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
     (void)rebase_step(SysClock::hz, at24 ? "at 24 MHz" : "at 20 MHz");
@@ -3176,7 +3181,7 @@ void tu_back_to_back() {
                   "every rung", crlf);
     quiesce();
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
     static const B2bRung rungs[] = {
@@ -3263,7 +3268,7 @@ void tu_back_to_back() {
                   "every rung", crlf);
     quiesce();
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
     // The verdicts are the SAM C21 peer's (docs/samc21/spi.md): its runs
@@ -3494,7 +3499,7 @@ void tv_client() {
                   "runs in both modes and their rare ends staged", crlf);
     quiesce();
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
 
@@ -3818,7 +3823,7 @@ void tw_pin_wake() {
     }
     quiesce();
     if (!ensure_link()) {
-        verdict("the peer answers a ping", false);
+        verdict("no peer answered on ", peer_wire, false);
         return;
     }
     const PinWake r = pin_wake(PinSense::rising, PinSense::none);
@@ -3967,6 +3972,9 @@ void tx_select() {
 // ---- the menu ----------------------------------------------------------------
 
 void register_tests() {
+    if constexpr (brio::test_letters_carry_any("klmnopqrsuvw")) {
+        bench.peer_proof(ensure_link, peer_wire);
+    }
     bench.letter('a', "routes", ta_routes);
     bench.letter('b', "bit rates", tb_rates);
     bench.letter('c', "data path", tc_data);
@@ -4104,7 +4112,9 @@ int main() {
         if (c == '\r' || c == '\n') continue;
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') { help(); }
-        else if (!bench.handle(static_cast<char>(c))) { print(serial, "? for help", crlf); }
+        else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
+        }
         bench.prompt();
     }
 }

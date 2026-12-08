@@ -97,12 +97,17 @@
 //          SPI3 end)
 //   UART   each end's TX into the other's RX (PB10/PB11 on a USART3 end,
 //          PB0/PB1 on a UART4 end)
-// The SPI letters (key z) want the peer running `spi_peer`, the UART ones
-// (key y) `usart_peer`. An SPI3 end's select PA4 is not 5 V tolerant: that
+// Key z runs letter i
+// alone, whatever image the peer board runs. The SPI letters, key y
+// (util/testbench.hpp, "A second set"), want the peer running `spi_peer`,
+// each proving it first (a ping spi_peer alone acknowledges, the shared
+// body's sl::peer_answers()); the UART ones, by name, want `usart_peer`,
+// each pass proving it by usart_link's ping (ul::ensure()). The two peers
+// are two images, which is why the UART letters are in neither key. An SPI3 end's select PA4 is not 5 V tolerant: that
 // board stays powered whenever the far one runs. NOTHING LIT: no letter
 // drives the LED's pad PB2.
 //
-// The letters (z: n o p w i; y: t u v), each of z and y run as seven passes
+// The letters (z: i; y: n o p w, then i; t u v by name), each of y and t u v run as seven passes
 // (the shared body's control and six pressures):
 //   n  the peer's command channel through the arbiter: a ping, ident (the
 //      sanity byte, the stratum's kind 0x05 and the far part's label), and
@@ -422,7 +427,7 @@ bool ensure() {
     if (D::ensure()) {
         return true;
     }
-    bench.verdict("the peer answers a ping (the peer board running usart_peer)", false);
+    bench.verdict("no peer answered on ", "the USART wires (usart_peer's ping)", false);
     return false;
 }
 
@@ -1029,7 +1034,7 @@ void console_banner() {
     print(serial, crlf, "boot: clk=", clock_ok ? "HSE8x18=144MHz" : "FAILED (no crystal)", " tick=", tick_ok ? "STK" : "FAILED",
           " ruler=STK spi", pair_n, "=", host_ok ? "host" : "FAILED", crlf);
     print(serial, "test_vx03_rubato_link - the SPI and UART stacks under Rubato on the ", device::part_name,
-          " against ", peer_name, " (z: spi_peer, y: usart_peer)", crlf);
+          " against ", peer_name, " (y: spi_peer, t u v: usart_peer)", crlf);
     bench.menu();
 }
 
@@ -1163,16 +1168,21 @@ int main() {
     brio::Pfic::enable(Pulse::irq());
     brio::scheduler_init();
 
-    bench.letter('n', "the peer's command channel through the arbiter", tn_peer_link);
-    bench.letter('o', "the matrix on the DMA engines: modes, widths, bit orders", to_matrix);
-    bench.letter('p', "the ladders: the polled loop both widths, one frame on the engines, the engines, "
+    bench.peer_proof(sl::peer_answers, sl::peer_wire);
+
+    bench.second_letter('n', "the peer's command channel through the arbiter", tn_peer_link);
+    bench.second_letter('o', "the matrix on the DMA engines: modes, widths, bit orders", to_matrix);
+    bench.second_letter('p', "the ladders: the polled loop both widths, one frame on the engines, the engines, "
                       "every code",
                  tp_ladders);
-    bench.letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
-    bench.letter('i', "dark: every object idle, nothing lit", ti_dark);
-    bench.second_letter('t', "the UART received: numbered lines through the peer's echo", tt_lines);
-    bench.second_letter('u', "the UART sent: a blast of numbered lines into the peer's sink", tu_blast);
-    bench.second_letter('v', "the loan under preemption: a slow borrower at 921600", tv_loan);
+    bench.second_letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
+    // Last in both keys (util/testbench.hpp, "A closing letter"): on a fresh
+    // boot it catches only what the boot left; after `y` it judges what the
+    // two-board letters left behind.
+    bench.closing_letter('i', "dark: every object idle, nothing lit", ti_dark);
+    bench.letter('t', "the UART received: numbered lines through the peer's echo", tt_lines, false);
+    bench.letter('u', "the UART sent: a blast of numbered lines into the peer's sink", tu_blast, false);
+    bench.letter('v', "the loan under preemption: a slow borrower at 921600", tv_loan, false);
 
     (void)serial_ok;
     brio::enable_interrupts();

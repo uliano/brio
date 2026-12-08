@@ -257,8 +257,10 @@
 //                       column - MISO floating: a frame in core cycles follows
 //                       the bus's share.
 //
-//   i  THE I2C HOST ABOVE THE WIRE against a second chip (the 32 KB tier's
-//      images leave it out, as they leave u): I2C1 the host on PB6/PB7,
+//   i  (by name only: it needs the far board, and fails on "no peer
+//      answered" without it) THE I2C HOST ABOVE THE WIRE against a second
+//      chip (the 32 KB tier's images leave it out, as they leave u): I2C1
+//      the host on PB6/PB7,
 //      the target the far board's - a board running `twi_peer` on the
 //      same two wires, its pull-ups the wire's - commanded in band over
 //      twi_link.hpp to SERVE at its device address 0x2C for the run, a
@@ -2770,7 +2772,7 @@ struct I2cLetter {
             if (!serve(serve_ms)) {
                 print(serial, "  no far end answered the serve command on 0x", hex(twilink::command_addr),
                       crlf);
-                bench.skip("letter i: the far end, a board running twi_peer on PB6/PB7, did not answer");
+                bench.verdict("no peer answered on ", "the I2C wires (twi_peer on PB6/PB7)", false);
                 break;
             }
             ran = true;
@@ -3063,8 +3065,9 @@ int main() {
     bench.letter('e', "the SPI host above the wire: polled, a request's price, the overrun oracle",
                  te_spi);
     bench.letter('u', "the serial transport on the crossed pair: transmit, receive, the edge", tu_uart<>);
-    bench.letter('i', "the I2C host above the wire against a second chip: tenures, their fixed cost, the STOP's drain",
-                 ti_i2c<>);
+    bench.letter('i', "the I2C host above the wire against a second chip: tenures, their fixed cost, the STOP's drain "
+                      "(by name: it needs the far board)",
+                 ti_i2c<>, false);
 
     // Guarded: print() BLOCKS until the transport accepts each byte, so
     // printing into a port that failed to come up would never return.
@@ -3094,8 +3097,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         brio::print(serial, "  stack: ", brio::stack_untouched(), " B never touched", brio::crlf);
         bench.prompt();

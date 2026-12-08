@@ -215,7 +215,12 @@ using DynClock = DynamicClock<SysClock, Serial, UlTx, Meter>;
 /// run by name. The table holds every letter of the suite where the
 /// image carries them all, a group's where it carries one group.
 constexpr uint8_t letters_max = test_letters == nullptr ? 27 : test_letters_default_max();
-TwoKeyTestBench<Serial, 'y', letters_max> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("jklmnopqrstuB", 'y');
+TwoKeyTestBench<Serial, second_key, letters_max> bench;
+/// The wire the peer proof and every letter's own check name.
+constexpr char peer_wire[] = "the USART link (usart_peer's ping)";
 
 /// A leg the peer REFUSED (usart_link.hpp: report_cfg_failed, a
 /// capability it has not got) is skipped, never judged: peer_report()
@@ -2052,7 +2057,7 @@ void watch_incoming() {
 void tx_clocks() {
     print(serial, "x clock comparison: the peer board's 9-bit low pulses in this board's crystal time", crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     const uint8_t kind = ask_peer_kind();
     // At 20 MHz neither rate is exact here; 4000 baud is (BAUD 20000), and
     // on either peer's generator too (a samc21 peer's 375.0, a DA/DB's
@@ -2351,7 +2356,7 @@ struct RateCase { uint32_t rate; bool clk2x; };
 void tk_baud() {
     print(serial, "k baud matrix across the wire (8N1, echoed by the peer)", crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     // 300 baud is NOT in the list: at CLK_PER = 24 MHz it would need
     // BAUD = 320000, five times what the register holds - the slowest
     // rate this clock can express is 1465 baud.
@@ -2396,7 +2401,7 @@ struct FmtCase { uint8_t bits; uint8_t parity; uint8_t stop; const char* name; }
 void tl_frames_cross() {
     print(serial, "l frame formats across the wire at 115200 (echoed by the peer)", crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     const FmtCase cases[] = {
         {5, 0, 1, "5N1"}, {6, 2, 2, "6O2"}, {7, 1, 1, "7E1"},
         {8, 2, 2, "8O2"}, {8, 1, 2, "8E2"},
@@ -2457,7 +2462,7 @@ void tl_frames_cross() {
 void tm_errors() {
     print(serial, "m injected errors: parity, baud mismatch, overflow, a break", crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
 
     // 1. The peer transmits with odd parity into a receiver set to even.
     {
@@ -2652,7 +2657,7 @@ void tn_waveforms() {
     print(serial, "n bit-banged waveforms: glitches, a rate error, a distorted cell, ABW",
           crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     link::Cfg base{};
     base.rate = 9600;
 
@@ -2815,7 +2820,7 @@ void tn_waveforms() {
 void to_autobaud_foreign() {
     print(serial, "o auto-baud against the peer board, a genuinely foreign clock", crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     const uint32_t rates[] = {9600, 57'600, 230'400, 123'456};
     for (uint32_t rate : rates) {
         for (uint8_t kind = 0; kind < 2; ++kind) {
@@ -2983,7 +2988,7 @@ void to_autobaud_foreign() {
 void tp_mpcm_cross() {
     print(serial, "p MPCM: the peer addresses two clients, the DUT filters on one", crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     const uint8_t groups[4] = {0x41, 3, 0x42, 3};
 
     // Nine data bits: the ninth marks the address frame.
@@ -3090,7 +3095,7 @@ void tq_sync() {
     print(serial, "q synchronous USART on " LINK_XCK ": host, client, and the client's ceiling",
           crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     if (shared_line()) {
         bench.skip("a synchronous link needs XCK wired across (PE2 to PE2) and data on the "
                    "crossed pair; this desk has one shared wire");
@@ -3216,7 +3221,7 @@ void tq_sync() {
 void tr_rs485() {
     print(serial, "r RS-485: the peer receives while a TCB measures XDIR on " LINK_XDIR, crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     const uint32_t rates[] = {9600, 115'200};
     for (uint32_t rate : rates) {
         link::Cfg pc{};
@@ -3285,7 +3290,7 @@ constexpr bool samc21_irda_inverted = true;
 void ts_irda() {
     print(serial, "s IRCOM across the wire at 115200 (the mode's IrDA ceiling)", crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     const uint8_t kind = ask_peer_kind();
     const bool sam = kind == link::peer_samc21;
     const bool inv = sam && samc21_irda_inverted;
@@ -3500,7 +3505,7 @@ void tt_rebase_traffic() {
     print(serial, at24 ? "t 24 -> 12 -> 24 MHz mid-stream, the peer counting every byte"
                        : "t 20 -> 10 -> 20 MHz mid-stream, the peer counting every byte", crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     link::Cfg pc{};
     pc.rate = 115'200;
     link::Params a{};
@@ -3567,7 +3572,7 @@ void tt_rebase_traffic() {
 void tu_lbme_pad() {
     print(serial, "u LBME: can a loop-back receiver hear an EXTERNAL driver on TXD?", crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     link::Params a{};
     a.cfg.rate = 9600;
     a.count = 4;
@@ -3634,7 +3639,7 @@ void tw_onewire() {
     print(serial, "w one-wire on a SHARED line: this board's TXD pad (PE0) and one pad of "
                   "the peer's", crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     if (!shared_line()) {
         const uint8_t kind = ask_peer_kind();
         if (kind != link::peer_samc21) {
@@ -3815,7 +3820,7 @@ void tB_blast() {
     print(serial, "B the peer's repeated blast through the Uart task: a second of it per "
                   "rate, then one stalled consumer", crlf);
     quiesce();
-    if (!ensure_link()) { verdict("the peer is reachable", false); return; }
+    if (!ensure_link()) { verdict("no peer answered on ", peer_wire, false); return; }
     static constexpr uint32_t rates[] = {115'200u, 500'000u, 1'000'000u, SysClock::hz / 16u};
     for (const uint32_t rate : rates) {
         const uint16_t block = static_cast<uint16_t>(rate / 1000u);   // 10 ms of frames
@@ -3979,6 +3984,9 @@ void prelude() {
 }
 
 void register_tests() {
+    if constexpr (brio::test_letters_carry_any("jklmnopqrstuB")) {
+        bench.peer_proof(ensure_link, peer_wire);
+    }
     bench.letter('a', "instances", prelude<ta_instances>);
     bench.letter('b', "frames", prelude<tb_frames>);
     bench.letter('c', "overflow", prelude<tc_overflow>);
@@ -4062,15 +4070,15 @@ int main() {
         // 'w' is a SET of its own (the shared-wire block, outside y/z):
         // close it with the "ALL:" line so bench.py run can judge it.
         else if (c == 'w' || c == 'W') {
-            if (const auto t = bench.handle('w')) {
+            if (const auto t = bench.handle('w')) {   // not held: the bench answers
                 print(serial, "ALL: ", t->pass, " pass, ", t->fail, " fail");
                 if (bench.skipped() != 0u) print(serial, ", ", bench.skipped(), " skipped");
                 print(serial, crlf);
-            } else {
-                print(serial, "? for help", crlf);
             }
         }
-        else if (!bench.handle(static_cast<char>(c))) { print(serial, "? for help", crlf); }
+        else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
+        }
         bench.prompt();
     }
 }

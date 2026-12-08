@@ -40,10 +40,13 @@ kernel/, util/ and devices/.
 AND THE BANNER GUARD, once per run whatever the filter: the bench's
 judge (cli/bench/console.py) opens a letter on TestBench's banner alone,
 "-- [<key>] <title>", and excuses a letter's empty tally on TestBench's
-"  FIGURES  <what>" line alone, and takes the menu's all-key line
-("  z  every letter above") as the answer to '?', so no source may print
-any of the three forms of its own: a string literal holding "-- [",
-"FIGURES  " or "every letter above" in any C or C++ source of brio/, of
+"  FIGURES  <what>" line alone, takes the menu's all-key line
+("  z  every letter above") as the answer to '?' and TestBench::handle()'s
+"unknown letter (? for the menu)" as the answer to a key the image does
+not hold, so no source may print the first three forms of its own, nor
+a source that declares a TestBench the fourth or the old answer "? for
+help": a string literal holding one of them in any C or C++ source of
+brio/, of
 a build project's src/, of experiments/ or of host/ - every one but
 brio/util/testbench.hpp, which prints them - fails the check by file and
 line; and a source among them that declares a TestBench and never calls
@@ -202,6 +205,11 @@ def external_guard(project):
 # line of a letter that judges nothing, and the menu's all-key line.
 BANNER = "-- ["
 BANNER_FORMS = (BANNER, "FIGURES  ", "every letter above")
+# The answer to a key the image does not hold is TestBench::handle()'s in a
+# suite holding a TestBench (the judge reads it): such a suite prints no
+# answer of its own, neither that line nor the old "? for help". The seven
+# suites without a TestBench print the line themselves.
+UNKNOWN_ANSWERS = ("unknown letter", "? for help")
 # A suite holding a TestBench prints TestBench's menu (TestBench::menu()):
 # the judge reads its all-key line as the answer to '?'.
 TESTBENCH_DECL = "TestBench<"
@@ -255,8 +263,9 @@ def banner_guard():
                     source = f.read()
                 if TESTBENCH_DECL in source and MENU_CALL not in source:
                     found.append(("%s" % rel, MENU_CALL))
+                forms = BANNER_FORMS + (UNKNOWN_ANSWERS if TESTBENCH_DECL in source else ())
                 for no, line in enumerate(source.splitlines(), 1):
-                    for form in BANNER_FORMS:
+                    for form in forms:
                         at = line.find(form)
                         while at >= 0:
                             if in_string(line, at):
@@ -272,8 +281,8 @@ def banner_guard():
                   "(cli/bench/console.py reads it as TestBench's)" % (where, form))
     print("brio check: banner guard: %s" % ("%d source line(s) refused" % len(found) if found
                                             else "OK, no source prints the banner's, the figures "
-                                                 "line's or the menu's all-key form, and every "
-                                                 "TestBench prints its menu"))
+                                                 "line's, the menu's all-key form or the unknown "
+                                                 "key's answer, and every TestBench prints its menu"))
     return 1 if found else 0
 
 

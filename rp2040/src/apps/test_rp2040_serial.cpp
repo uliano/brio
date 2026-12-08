@@ -16,11 +16,15 @@
 // receive timeout, a break and an overrun are measured on the instance
 // alone - the loop-back asked for at the bring-up (UartRx::loopback), so
 // the receiver never samples the pad. GP4/GP5 are the pair's UART wires
-// to the WeAct RP2350B (docs/boards/weact-rp2040.md), and `z` runs with
-// that board on its `uart_peer` firmware: the letters on the wire, p and
-// s, take it for their far end, choosing its role on GP21 - this board's
-// end of the wire into the peer's mode line, low for echo and high for
-// send. The two that need the host use the console itself, with `brio
+// to the WeAct RP2350B (docs/boards/weact-rp2040.md). THE TWO KEYS
+// (util/testbench.hpp, "A second set"): `z` runs the letters of this
+// board alone, whatever image that board runs; `x` runs the letters on the
+// wire, p and s, with that board on its `uart_peer` firmware, which they
+// take for their far end, choosing its role on GP21 - this board's end of
+// the wire into the peer's mode line, low for echo and high for send. Each
+// letter of `x` proves its peer first: uart_peer's 64-byte pattern on the
+// line's rising edge, which no echo returns (rp_uart_pair.hpp's
+// peer_answers()), and fails on "no peer answered" without it. The two that need the host use the console itself, with `brio
 // stress` at the other end.
 //
 // ONE DRIVER PER WIRE: UART1's transmitter idles HIGH on GP4 in every
@@ -70,11 +74,11 @@
 //      the start bits seven frames apart at the rate asked; and the
 //      same frames under the loop-back still on the pad
 //
-//   p  THE WIRE against the peer: 512 bytes sent on GP4, their echo read
+//   p  (in x) THE WIRE against the peer: 512 bytes sent on GP4, their echo read
 //      on GP5 byte-exact, no error counted, and the round trip in the
 //      wire's time - two crystals agreeing on one rate, which no loop
 //      can show
-//   s  THE ERROR ATTRIBUTION on the wire: this board listens at 7E1 to the
+//   s  (in x) THE ERROR ATTRIBUTION on the wire: this board listens at 7E1 to the
 //      peer's 64 pattern frames at 8N1 - the eighth data bit lands where
 //      a parity bit is expected, so exactly the frames whose byte has an
 //      odd number of ones are parity errors, counted and dropped, and
@@ -142,7 +146,7 @@ using Instrument = Uart<1, instrument_pins, 512, 512>;
 using U1 = Instrument::Resource;
 
 
-TestBench<Serial, 16> bench;
+TwoKeyTestBench<Serial, 'x', 16> bench;
 
 volatile uint32_t u1_interrupts = 0;
 
@@ -897,6 +901,8 @@ int main() {
     const bool tick_ok = brio::Ticker::init(clock);
     brio::enable_interrupts();
 
+    bench.peer_proof(peer_answers, peer_wire);
+
     bench.letter('a', "the facts: pins, divisor, reset state, refusals", ta_facts);
     bench.letter('b', "THE INSTRUMENT: the loop-back, every frame format", tb_loopback_formats);
     bench.letter('c', "the baud ladder on the loop-back, floor to ceiling", tc_ladder);
@@ -904,8 +910,8 @@ int main() {
     bench.letter('e', "bulk traffic at 3 Mbaud on the loop", te_bulk);
     bench.letter('t', "tx_idle() on the pad: the last stop bit", tt_tx_idle);
     bench.letter('r', "rebase() under a running port: clk_peri moved", tr_rebase);
-    bench.letter('p', "the wire against the partner's uart_peer, 512 bytes", tp_wire);
-    bench.letter('s', "the error attribution on the wire: 7E1 against the peer's 8N1", ts_wire_errors);
+    bench.second_letter('p', "the wire against the partner's uart_peer, 512 bytes", tp_wire);
+    bench.second_letter('s', "the error attribution on the wire: 7E1 against the peer's 8N1", ts_wire_errors);
     bench.letter('y', "HOST: the console's ladder through the probe's bridge (brio stress)", ty_console_ladder, false);
     bench.letter('w', "HOST: the console at 8N1 fed 8E1 (brio stress)", tw_console_errors, false);
 
@@ -928,8 +934,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

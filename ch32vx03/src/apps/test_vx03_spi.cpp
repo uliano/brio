@@ -235,7 +235,10 @@ constexpr SysClock clock;
 using Serial = Uart<1, P, 64, 128>;
 constexpr Serial serial;
 
-TwoKeyTestBench<Serial, 'y'> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("djklmnoqrt", 'y');
+TwoKeyTestBench<Serial, second_key> bench;
 
 // ---------------------------------------------------------------------------
 // The two instances, their pads and their engines
@@ -2509,28 +2512,37 @@ bool peer_act(Op op, const spilink::Params& a) {
     return true;
 }
 
-/// Every pair letter asks first; a peer that does not answer is a FAILED
-/// verdict - this is the second set, which needs the far board.
-bool need_peer() {
+/// The second set's peer proof (util/testbench.hpp, "The peer proved
+/// first"): the pair's pads alone, then a ping spi_peer alone acknowledges
+/// with an ack frame (no echo, loop-back, floating MISO or dark board
+/// produces one). Quiet; no verdict; a silent peer leaves the pads
+/// released, as need_peer() does.
+bool pair_answers() {
     pair_pads_alone();
     PairHost::pad_speed(pair_pad_class);
     PairDma::pad_speed(pair_pad_class);
     link_quiet = true;
     (void)link_command_mode();
-    for (uint8_t k = 0; k < 3; ++k) {
-        if (command(Op::ping)) {
-            link_quiet = false;
-            return true;
-        }
+    bool up = false;
+    for (uint8_t k = 0; k < 3 && !up; ++k) {
+        up = command(Op::ping);
     }
     link_quiet = false;
-    bench.verdict("THE PEER answers a ping on the pair's four wires (the far board running spi_peer; its "
-                  "console '0' forces the dark client back)",
-                  false);
-    PairHost::release();
-    PairNss::release();
-    return false;
+    if (!up) {
+        PairHost::release();
+        PairNss::release();
+    }
+    return up;
 }
+
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the pair's SPI wires (spi_peer's ping)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_peer() { return bench.peer(pair_answers, peer_wire, false); }
 
 /// Every pair letter ends with its pads floating and its instance off.
 void pair_done() {
@@ -6103,6 +6115,9 @@ void tq_handler_gap() {
 template <bool on = has_pair>
 void register_pair_letters() {
     if constexpr (on) {
+        if constexpr (brio::test_letters_carry_any("djklmnoqrt")) {
+            bench.peer_proof(pair_answers, peer_wire);
+        }
         bench.second_letter('d', "THE PEER: the command channel, the matrix, the dummy, the loss, the select, a "
                                  "stress",
                             td_peer);
@@ -6355,8 +6370,8 @@ int main() {
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(serial, "unknown letter (? for the menu)", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         print(serial, "  stack: ", brio::stack_untouched(), " B never touched", crlf);
         bench.prompt();

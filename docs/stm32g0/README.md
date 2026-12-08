@@ -354,8 +354,8 @@ and a peer is a second board on the other end of a link.
 | `test_stm32_journal` | 46 | - | the same |
 | `test_stm32_fdcan` | 95 | - | no FDCAN on this part ([fdcan.md](fdcan.md)) |
 | `test_stm32_rubato` | 39 | - | built for the G0B1RE alone (its boards line); TIM2 and TIM14, its ruler and its interrupt, exist on this part ([platform.md](platform.md)) |
-| `test_stm32_rubato_link` | 133 (`z`, the STM32F446RE's `spi_peer`) + 111 (`y`, its `usart_peer`) | - | built for the G0B1RE alone (its boards line): a two-board suite runs only where its partner is wired ([platform.md](platform.md)) |
-| `test_stm32_rubato_i2c` | 202 (`z`, the STM32F446RE's `twi_peer`) | - | built for the G0B1RE alone (its boards line): a two-board suite runs only where its partner is wired ([i2c.md](i2c.md), [platform.md](platform.md)) |
+| `test_stm32_rubato_link` | 133 (`y`, the STM32F446RE's `spi_peer`) + 111 (`t`, `u` and `v` by name, its `usart_peer`) | - | built for the G0B1RE alone (its boards line): a two-board suite runs only where its partner is wired ([platform.md](platform.md)) |
+| `test_stm32_rubato_i2c` | 202 (`y`, the STM32F446RE's `twi_peer`) | - | built for the G0B1RE alone (its boards line): a two-board suite runs only where its partner is wired ([i2c.md](i2c.md), [platform.md](platform.md)) |
 
 The I2C suite's figures on this part were measured with the other board
 as its peer, roles exchanged, in one set (the peer letters have since

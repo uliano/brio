@@ -924,7 +924,7 @@ int main() {
                 if (c == '8') { run(t8_autotune); found = true; }
                 if (c == '9') { run(t9_xosc32k_main); found = true; }
             }
-            if (!found) print(serial, "? for help", crlf);
+            if (!found) print(serial, "unknown letter (? for the menu)", crlf);
         }
         print(serial, "> ");
     }
@@ -1654,7 +1654,7 @@ int main() {
         } else {
             bool found = false;
             for (const Test& t : tests) if (t.key == c) { run(t.fn); found = true; }
-            if (!found) print(serial, "? for help", crlf);
+            if (!found) print(serial, "unknown letter (? for the menu)", crlf);
         }
         print(serial, "> ");
     }

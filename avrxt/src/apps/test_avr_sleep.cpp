@@ -239,7 +239,10 @@ volatile uint8_t twis_n = 0;
 
 // ---- the bench ---------------------------------------------------------------------
 // z runs the single-board letters, y the two-board ones.
-TwoKeyTestBench<Serial, 'y'> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("hijklmq", 'y');
+TwoKeyTestBench<Serial, second_key> bench;
 
 void verdict(const char* name, bool ok) { bench.verdict(name, ok); }
 bool near_u32(uint32_t a, uint32_t b, uint32_t tol) {
@@ -3400,6 +3403,9 @@ void tq_peer_pins() {
 // ---- the menu -------------------------------------------------------------------------------
 
 void register_tests() {
+    if constexpr (brio::test_letters_carry_any("hijklmq")) {
+        bench.peer_proof(ensure_link, "the link wire PE0 (sleep_peer's ping)");
+    }
     bench.letter('a', "the register surface", ta_surface);
     bench.letter('b', "idle through enter()", tb_idle);
     bench.letter('c', "standby is real", tc_standby);
@@ -3609,7 +3615,9 @@ int main() {
         if (c == '\r' || c == '\n') continue;
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') { help(); }
-        else if (!bench.handle(static_cast<char>(c))) { print(serial, "? for help", crlf); }
+        else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
+        }
         bench.prompt();
     }
 }

@@ -128,11 +128,16 @@
 //          PA4 - PC0 (the select, the V006's SPI1 on column 1)
 //   UART   X035 PB0 (USART4 TX) -> V006 PD3 (USART2 RX, column 3), X035
 //          PB1 <- V006 PD2
-// The SPI letters (key z) want the peer running `spi_peer`, the UART ones
-// (key y) `usart_peer`. NOTHING LIT: no letter drives PA0, the project's
+// Key z runs letter i
+// alone, whatever image the peer board runs. The SPI letters, key y
+// (util/testbench.hpp, "A second set"), want the peer running `spi_peer`,
+// each proving it first (a ping spi_peer alone acknowledges, the shared
+// body's sl::peer_answers()); the UART ones, by name, want `usart_peer`,
+// each pass proving it by usart_link's ping (ul::ensure()). The two peers
+// are two images, which is why the UART letters are in neither key. NOTHING LIT: no letter drives PA0, the project's
 // LED pad, or PB12, the WeAct board's LED.
 //
-// The letters (z: n o p w i; y: t u v), each of z and y run as seven passes
+// The letters (z: i; y: n o p w, then i; t u v by name), each of y and t u v run as seven passes
 // (the shared body's control and six pressures):
 //   n  the peer's command channel through the arbiter: a ping, ident (the
 //      sanity byte, the CH32V006's kind 0x06 and its label), and ten more
@@ -1091,7 +1096,7 @@ void console_banner() {
               crlf);
     }
     print(serial, "test_x035_rubato_link - the SPI and UART stacks under Rubato on the ", device::part_name,
-          " against ", peer_name, " (z: spi_peer, y: usart_peer)", crlf);
+          " against ", peer_name, " (y: spi_peer, t u v: usart_peer)", crlf);
     bench.menu();
 }
 
@@ -1163,15 +1168,20 @@ int main() {
         (void)Pulse::configure(brio::TimConfig{.prescaler = 0, .period = 0xFFFFu});
         brio::Pfic::enable(Pulse::update_irq());
 
-        bench.letter('n', "the peer's command channel through the arbiter", tn_peer_link);
-        bench.letter('o', "the matrix on the DMA engines: modes 2 and 3, widths, bit orders", to_matrix);
-        bench.letter('p', "the ladders: the polled loop both widths, five frames on the engines, the engines, "
+        bench.peer_proof(sl::peer_answers, sl::peer_wire);
+
+        bench.second_letter('n', "the peer's command channel through the arbiter", tn_peer_link);
+        bench.second_letter('o', "the matrix on the DMA engines: modes 2 and 3, widths, bit orders", to_matrix);
+        bench.second_letter('p', "the ladders: the polled loop both widths, five frames on the engines, the engines, "
                           "every code", tp_ladders);
-        bench.letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
-        bench.letter('i', "dark: every object idle, nothing lit", ti_dark);
-        bench.second_letter('t', "the UART received: numbered lines through the peer's echo", tt_lines);
-        bench.second_letter('u', "the UART sent: a blast of numbered lines into the peer's sink", tu_blast);
-        bench.second_letter('v', "the loan under preemption: a slow borrower at 921600", tv_loan);
+        bench.second_letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
+        // Last in both keys (util/testbench.hpp, "A closing letter"): on a fresh
+        // boot it catches only what the boot left; after `y` it judges what the
+        // two-board letters left behind.
+        bench.closing_letter('i', "dark: every object idle, nothing lit", ti_dark);
+        bench.letter('t', "the UART received: numbered lines through the peer's echo", tt_lines, false);
+        bench.letter('u', "the UART sent: a blast of numbered lines into the peer's sink", tu_blast, false);
+        bench.letter('v', "the loan under preemption: a slow borrower at 921600", tv_loan, false);
     }
     brio::scheduler_init();
 

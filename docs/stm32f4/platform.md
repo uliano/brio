@@ -388,7 +388,8 @@ the Nucleo-G0B1RE's unchanged `spi_peer` and `usart_peer` over the desk's
 SPI2 and USART1 wires: the real SPI and UART stacks under Rubato with
 an object above them preempting on TIM2 at 97, 193 and 389 us, its
 dispatch 300 then 3000 cycles, every letter run first without pressure
-as its control; three runs of each key, every verdict green. The peer's
+as its control; three runs of the SPI letters' key `y` and of the UART
+letters by name, every verdict green. The peer's
 command channel through the arbiter, the
 matrix on the DMA engines (152 kB/s, 963 to 1000 per mille of the
 control under pressure), the arbiter with three requesters of three

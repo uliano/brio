@@ -243,7 +243,12 @@ using namespace brio;
 using Serial = Uart<1, P, 64, 128>;
 constexpr Serial serial;
 
-TwoKeyTestBench<Serial, 'y', 32> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("123456789no", 'y');
+TwoKeyTestBench<Serial, second_key, 32> bench;
+/// The wire the peer proof and every letter's own check name.
+constexpr char peer_wire[] = "the pair's serial link (usart_peer's ping)";
 /// Whether HCLK runs on the crystal (main()); the two-board key needs it.
 bool crystal_ok = false;
 
@@ -3043,6 +3048,15 @@ const char* num(uint32_t v) {
     return &num_buf[i];
 }
 
+/// The second set's peer proof (util/testbench.hpp, "The peer proved
+/// first"): every pad off, then the link found - usart_link's ping, which
+/// usart_peer alone acknowledges with an ack frame (no echo of the ping, no
+/// loop-back, no floating or dark line produces one). Quiet; no verdict.
+bool peer_answers() {
+    all_off();
+    return D::ensure();
+}
+
 /// The start of every letter: this end on its crystal, the peer found and
 /// the far chip's, on its own. A crystal that did not start, here or there,
 /// is the key's PREMISE absent - a skip with its reason, not a verdict; a
@@ -3054,7 +3068,7 @@ bool ready() {
         return false;
     }
     if (!D::ensure()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         return false;
     }
     link::Ident d{};
@@ -5109,6 +5123,9 @@ void register_upper_letters() {
 template <bool on = link_present>
 void register_two_letters() {
     if constexpr (on) {
+        if constexpr (brio::test_letters_carry_any("123456789no")) {
+            bench.peer_proof(two::peer_answers, peer_wire);
+        }
         bench.second_letter('1', "THE RENDEZVOUS: ident, NAK, desync, refusals, the two crystals both ways",
                             two::t1_link);
         bench.second_letter('2', "THE LADDER: echo to 4.5 Mbaud, each rate timed by the far chip, the peer's own",
@@ -5325,8 +5342,8 @@ int main() {
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(serial, "unknown letter (? for the menu)", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         print(serial, "  stack: ", brio::stack_untouched(), " B never touched", crlf);
         bench.prompt();

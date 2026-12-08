@@ -2700,6 +2700,8 @@ int main() {
     (void)brio::delay_us(clock, 200);
     supply_ok = !brio::Pwr::supply_low();
 
+    bench.peer_proof(ensure_link, peer_wire);
+
     bench.letter('a', "the divisor in HCLK", ta_divisor);
     bench.letter('b', "the frame, register by register", tb_frames);
     bench.letter('c', "the modes and their exclusions", tc_modes);
@@ -2748,8 +2750,8 @@ int main() {
             banner();
         } else if (!supply_ok) {
             brio::print(serial, "refused: the supply is under 3.0 V", brio::crlf);
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         brio::print(serial, "  stack: ", brio::stack_untouched(), " B never touched", brio::crlf);
         bench.prompt();

@@ -1,3 +1,10 @@
+// THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs letter a, the
+// block alone, whatever image the far board runs; `y` runs the two-board
+// letters, b to q with that board on `twi_peer`. Each letter of `y` proves
+// its peer first - a ping on the command address, which twi_peer alone
+// acknowledges with an ack frame (ensure_link()) - and fails on "no peer
+// answered" without it.
+//
 // build: boards = c21j
 // build: monitor_speed = 115200
 //
@@ -91,7 +98,7 @@ constexpr UartPads console_pads{
 };
 using Serial = Uart<5, console_pads>;
 constexpr Serial serial;
-TestBench<Serial> bench;
+TwoKeyTestBench<Serial, 'y'> bench;
 /// Letter s's console: the same SERCOM and pads with its transmitter on
 /// channel 0, so that the I2C write's channel runs beside a console's.
 using SerialDma = Uart<5, console_pads, 64, 256, DmaTxEngine<0>>;
@@ -389,13 +396,14 @@ bool ensure_link() {
     return false;
 }
 
-bool need_peer() {
-    if (ensure_link()) {
-        return true;
-    }
-    bench.verdict("the peer answers on the command address", false);
-    return false;
-}
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the I2C link (twi_peer's ping on the command address)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_peer() { return bench.peer(ensure_link, peer_wire, false); }
 
 // ===========================================================================
 // a - the block and its registers (WIRELESS)
@@ -3291,32 +3299,34 @@ int main() {
                   "with the bundle (the comment at core_gen)",
           crlf);
 
+    bench.peer_proof(ensure_link, peer_wire);
+
     bench.letter('a', "the block, its registers and the bus state machine", ta_block);
-    bench.letter('b', "the command channel comes up (needs the peer)", tb_channel);
-    bench.letter('c', "write, read and write-then-read (peer)",
+    bench.second_letter('b', "the command channel comes up (needs the peer)", tb_channel);
+    bench.second_letter('c', "write, read and write-then-read (peer)",
                  tc_shapes);
-    bench.letter('d', "THE VOCABULARY: NACKs as statuses, the reserved addresses refused (peer)",
+    bench.second_letter('d', "THE VOCABULARY: NACKs as statuses, the reserved addresses refused (peer)",
                  td_nacks);
-    bench.letter('e', "commanded clock stretching (peer)", te_stretch);
-    bench.letter('f', "the three speeds, timed (peer)", tf_speeds);
-    bench.letter('g', "the held wire: a real loss as a status (peer)", tg_arbitration);
-    bench.letter('h', "THE CLIENT ROLE: the peer's host writes here (peer)", th_client);
-    bench.letter('i', "the stuck bus and unstick() (peer)", ti_unstick);
-    bench.letter('j', "the SMBus time-outs: a hung bus as a STATUS (peer)",
+    bench.second_letter('e', "commanded clock stretching (peer)", te_stretch);
+    bench.second_letter('f', "the three speeds, timed (peer)", tf_speeds);
+    bench.second_letter('g', "the held wire: a real loss as a status (peer)", tg_arbitration);
+    bench.second_letter('h', "THE CLIENT ROLE: the peer's host writes here (peer)", th_client);
+    bench.second_letter('i', "the stuck bus and unstick() (peer)", ti_unstick);
+    bench.second_letter('j', "the SMBus time-outs: a hung bus as a STATUS (peer)",
                  tj_timeouts);
-    bench.letter('k', "THE KERNEL: I2cBus over I2cHost, util unchanged (peer)",
+    bench.second_letter('k', "THE KERNEL: I2cBus over I2cHost, util unchanged (peer)",
                  tk_kernel);
-    bench.letter('l', "THE TIMED BUS: a wedged tenure as a reply (peer)", tl_timed);
-    bench.letter('m', "THE QUICK COMMAND: the R/W bit as the message, counted on SCL (peer)",
+    bench.second_letter('l', "THE TIMED BUS: a wedged tenure as a reply (peer)", tl_timed);
+    bench.second_letter('m', "THE QUICK COMMAND: the R/W bit as the message, counted on SCL (peer)",
                  tm_quick);
-    bench.letter('n', "THE ADDRESS-MATCH WAKE: IDLE, STANDBY with and without RUNSTDBY (peer)",
+    bench.second_letter('n', "THE ADDRESS-MATCH WAKE: IDLE, STANDBY with and without RUNSTDBY (peer)",
                  tn_wake);
-    bench.letter('o', "TWO LIVE HOSTS: a START parked behind a real tenure, the race (peer)",
+    bench.second_letter('o', "TWO LIVE HOSTS: a START parked behind a real tenure, the race (peer)",
                  to_two_hosts);
-    bench.letter('p', "THE ENGINE NAMED: writes on the transmit engine from one byte, what it "
+    bench.second_letter('p', "THE ENGINE NAMED: writes on the transmit engine from one byte, what it "
                       "cannot carry, the refusal, the NACKs, a transfer error (peer)",
                  tp_engine);
-    bench.letter('q', "THE PROTOCOL UNDER I2cEngine::dma: letters c, d and o again (peer)",
+    bench.second_letter('q', "THE PROTOCOL UNDER I2cEngine::dma: letters c, d and o again (peer)",
                  tq_under_dma);
     bench.letter('s', "THE SOAK: engined writes beside the console's engine, ten minutes (peer)",
                  ts_soak, false);
@@ -3330,8 +3340,8 @@ int main() {
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') {
             bench.menu();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(serial, "? for help", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

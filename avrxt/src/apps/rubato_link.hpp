@@ -41,7 +41,10 @@
 //                            hundred thousand cycles: a borrower's spin, a
 //                            timer's quieting); a preemption only lengthens
 //                            it. wait_us() below is spin() in microseconds.
-//   Serial, serial, bench    the console's Uart and its TwoKeyTestBench
+//   Serial, serial, bench    the console's Uart and its TwoKeyTestBench,
+//                            `z` the dark letter, `y` the SPI letters
+//                            proved by sl::peer_answers(), the UART letters
+//                            by name (another peer image)
 //   Host, CsPin              the link's SpiHost with its engines, and the
 //                            select, a GPIO. The body writes a Request's
 //                            cs, tx, rx, len, engine, cs_setup_us and
@@ -226,7 +229,7 @@ void print_port(const PortCounters& c);
 void console_banner();
 
 namespace ul {
-/// The UART key's command channel, polled on the link's own instance
+/// The UART letters' command channel, polled on the link's own instance
 /// between legs (usart_link.hpp): an action commanded and acked, the peer's
 /// window open settle_ms + 2 ms after its ack; and the peer's report.
 bool peer_act(link::Op op, const link::Params& a);
@@ -1108,11 +1111,14 @@ bool peer_act(Op op, const spilink::Params& a) {
     return true;
 }
 
-/// Is the peer there? The protocol's rendezvous: a ping in the answer mode
-/// kept, and after a ping that failed in one mode the next in the other, so
-/// a peer that answers in mode 3 alone is found at the second; a named
-/// failure, never a hang.
-bool need_peer() {
+/// THE PEER PROOF (util/testbench.hpp, "The peer proved first"), the second
+/// set's: the protocol's rendezvous - a ping in the answer mode kept, and
+/// after a ping that failed in one mode the next in the other, so a peer
+/// that answers in mode 3 alone is found at the second. spi_peer answers
+/// with its acknowledgement frame, the ping's opcode inside an ack frame,
+/// which no echo, loop-back, floating MISO or dark board produces. Quiet;
+/// no verdict.
+bool peer_answers() {
     quiet = true;
     bool ok = false;
     for (uint8_t k = 0; k < 3u && !ok; ++k) {
@@ -1122,11 +1128,20 @@ bool need_peer() {
         }
     }
     quiet = false;
+    return ok;
+}
+
+/// The wire the proof names in its verdict.
+constexpr char peer_wire[] = "the SPI link (spi_peer's ping)";
+
+/// Is the peer there? The rendezvous of peer_answers(); a named failure,
+/// never a hang.
+bool need_peer() {
+    const bool ok = bench.peer(peer_answers, peer_wire, false);
     if (!ok) {
         print(serial, "  THE PEER DID NOT ANSWER: ", peer_name, " must be running `spi_peer` "
                       "(its console '0' forces the dark client back)",
               crlf);
-        bench.verdict("the peer answers a ping (the peer board running spi_peer)", false);
     }
     return ok;
 }
@@ -1256,7 +1271,7 @@ struct LegCounters {
     bool clean() const { return port.clean() && line_overflows == 0u && torn == 0u; }
 };
 
-// The functions below serve every UART key a family may run; a family whose
+// The functions below serve the UART letters of every family; a family whose
 // peer has no report (or no sink) leaves some of them uncalled, so each
 // carries [[maybe_unused]] - they are functions of an unnamed namespace,
 // which -Wunused-function would otherwise name.

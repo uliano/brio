@@ -106,8 +106,8 @@ bool partner_rail_up(C clock, Say say) {
     return r.up();
 }
 
-/// A letter that drives a link pad, registered through the guard: the
-/// rail read first, and with it down one skip that says why
+/// A letter of this board alone that drives a link pad, registered through
+/// the guard: the rail read first, and with it down one skip that says why
 /// (TestBench::skip(): a check the desk did not give its premise, counted
 /// apart from passes and fails) and the letter itself not run. `bench` is
 /// the image's TestBench and `clock` its clock object, both at namespace
@@ -123,6 +123,28 @@ void guarded() {
                      "so no link pad is driven, an RP2040 pad not being failsafe"
                    : "the partner board is unpowered (GP36/GP37 read low through their pull-ups to its 3V3), "
                      "so no link pad is driven, an RP2040 pad not being failsafe");
+}
+
+/// A letter that judges the partner - a two-board letter - registered
+/// through the guard: with the rail down there is no peer, and that is the
+/// letter's failing verdict, in the words of TestBench::peer() ("no peer
+/// answered on ..."), never a skip; the letter itself not run. A letter of
+/// this board alone that only drives a link pad (a loop-back, a wave the
+/// partner reads) keeps guarded(): there the dark rail is a premise the
+/// desk did not give - the pad is not failsafe - not a missing peer.
+template <auto& bench, auto& clock, void (*letter)()>
+void guarded_peer() {
+    if (partner_rail(clock).up()) {
+        letter();
+        return;
+    }
+    bench.verdict("no peer answered on ",
+                  rp2350pair::board_a
+                      ? "the link: the partner board is unpowered (GP16/GP17 read low through their pull-ups to "
+                        "its 3V3)"
+                      : "the link: the partner board is unpowered (GP36/GP37 read low through their pull-ups to "
+                        "its 3V3)",
+                  false);
 }
 
 }  // namespace pair

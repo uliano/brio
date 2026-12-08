@@ -215,7 +215,12 @@ using Sc5 = UPlain::Resource;
 
 // 'z' runs the board's own letters, 'y' the two-board ones (the second
 // set: they need the far board's usart_peer and fail without it).
-TwoKeyTestBench<UPlain, 'y', 32> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("JKLMNOQSCRW", 'y');
+TwoKeyTestBench<UPlain, second_key, 32> bench;
+/// The wire the peer proof and every letter's own check name.
+constexpr char peer_wire[] = "the USART link (usart_peer's ping)";
 
 using brio::crlf;
 using brio::print;
@@ -3694,7 +3699,7 @@ int32_t predicted_ppm(uint32_t ref, uint16_t reg, UartSampling s, uint32_t rate)
 
 void tK_rate() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_end();
         return;
     }
@@ -3880,7 +3885,7 @@ uint8_t reverse8(uint8_t v) {
 
 void tL_frames() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_end();
         return;
     }
@@ -3999,7 +4004,7 @@ void tL_frames() {
 
 void tM_errors() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_end();
         return;
     }
@@ -4293,7 +4298,7 @@ uint32_t reference_bit_q8(uint32_t rate) {
 
 void tN_waveforms() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_end();
         return;
     }
@@ -4660,7 +4665,7 @@ void print_eighths(uint32_t e) { print(plain, e / 8u, ".", (e % 8u) * 125u); }
 
 void tO_autobaud() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_end();
         return;
     }
@@ -4904,7 +4909,7 @@ void tO_autobaud() {
 
 void tQ_sync() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_end();
         return;
     }
@@ -4992,7 +4997,7 @@ void tQ_sync() {
 
 void tS_irda() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_end();
         return;
     }
@@ -5130,7 +5135,7 @@ void tS_irda() {
 
 void tC_flow() {
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         link_end();
         return;
     }
@@ -5295,7 +5300,7 @@ void print_signed_millibits(int32_t mb) {
 
 void tR_rs485() {
     if (!enter_shared()) {
-        bench.verdict("the peer is reachable on the shared wire", false);
+        bench.verdict("no peer answered on ", "the shared wire (usart_peer's ping)", false);
         leave_shared();
         link_end();
         return;
@@ -5452,7 +5457,7 @@ void tR_rs485() {
 
 void tW_onewire() {
     if (!enter_shared()) {
-        bench.verdict("the peer is reachable on the shared wire", false);
+        bench.verdict("no peer answered on ", "the shared wire (usart_peer's ping)", false);
         leave_shared();
         link_end();
         return;
@@ -5719,6 +5724,10 @@ int main() {
     const bool serial_ok = mode_init(Mode::plain, 115200);
     brio::enable_interrupts();
 
+    if constexpr (brio::test_letters_carry_any("JKLMNOQSCRW")) {
+        bench.peer_proof(ensure_link, peer_wire);
+    }
+
     bench.letter('a', "the baud generator's arithmetic", ta_baud);
     bench.letter('b', "every frame format, written and read back", tb_format);
     bench.letter('c', "the transmit ring's contract under pressure", tc_ring);
@@ -5783,8 +5792,8 @@ int main() {
         print(plain, static_cast<char>(c), crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(plain, "unknown letter (? for the menu)", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

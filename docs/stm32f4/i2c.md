@@ -1041,9 +1041,9 @@ channel 1) inside Rubato, the preemptive kernel type, while TIM2 posts to the
 highest of the suite's active objects (together, the pack) every 97, 193 or 389
 us, and that object's dispatch spins 300 or 3000 cycles - at 97
 us x 3000, 17 % of the core. Every letter runs once with TIM2 silent and
-six times under it; **202 verdicts, green in three runs of `z`, and letter `x` in
+six times under it; **202 verdicts, green in three runs of `y`, and letter `x` in
 three runs of its own**. The figures of this suite's letters below are from those runs: three runs of
-`z` are 21 passes of a letter, 18 of them under pressure.
+`y` are 21 passes of a letter, 18 of them under pressure.
 The pack, the command channel through the arbiter and the letters are
 the I2C suites' shared body (`avrxt/src/apps/rubato_i2c.hpp`, whose
 header describes them), and [platform.md](platform.md) places the suite

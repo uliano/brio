@@ -84,15 +84,15 @@
 // and at its time-out. The receive stream's position the borrower reads is
 // the link vector's entry count.
 //
-// THE UART KEY IS REDUCED (the peer, and the gap it leaves). The partner's
+// THE UART LETTERS ARE REDUCED (the peer, and the gap it leaves). The partner's
 // `uart_peer` is a fixed-role firmware at 115200 8N1 whose role a mode
 // line picks - low ECHO, high SEND - with no command channel, no report
-// and no rate change (rp_uart_peer.hpp). So key y runs at 115200 alone,
+// and no rate change (rp_uart_peer.hpp). So the UART letters run at 115200 alone,
 // with the mode line held low, judged at this end by the borrower's parse
 // and the port's counters; letter u, the blast judged by a peer's report,
 // cannot run. At 115200 a character is 86.8 us: a 3000-cycle preemption
 // (24 us at 125 MHz, 20 at 150) is a quarter of one, so neither the 32-deep
-// FIFO nor the ring is stressed by it; what the key proves under
+// FIFO nor the ring is stressed by it; what the letters prove under
 // preemption is the stack's logic - the edges, the drain, the loan - not
 // its headroom. The full key needs a usart_link peer on these chips.
 //
@@ -122,6 +122,10 @@ using LinkPort = Uart<1, uart_link_pins, 1024, 256>;
 volatile uint32_t link_rx_entries = 0;
 /// The Uart task owns UART1's vector while a leg runs.
 volatile bool link_live = false;
+/// The port up for the peer proof alone (ul::peer_answers()): the vector
+/// moves the bytes into the ring and posts nothing, so that the proof reads
+/// them raw and no line reaches the reader.
+volatile bool link_raw = false;
 
 /// What a leg's transport counted (init() clears the error counters; the
 /// skip epoch is read as a difference).
@@ -209,7 +213,7 @@ void print_port(const PortCounters& c) {
 /// the port's edge posted to the reader while a leg runs.
 [[gnu::always_inline]] inline void link_rx_vector() {
     link_rx_entries = link_rx_entries + 1u;
-    if (link_live && LinkPort::isr()) {
+    if (link_live && LinkPort::isr() && !link_raw) {
         post<LinePort>(RxActivity{});
     }
 }
@@ -249,10 +253,64 @@ bool peer_report(link::Report& r, uint16_t) {
     return false;
 }
 
-/// Is the peer there? One numbered line through the whole stack and back
-/// within 100 ms (a line is 6 ms of wire there and back at 115200): a named
-/// failure, never a hang.
+/// THE PEER PROOF (util/testbench.hpp, "The peer proved first"). An echo
+/// proves nothing about the far end - a board running its console echoes
+/// what it is sent, a loop-back returns it - so the proof asks for what
+/// uart_peer alone sends: on the mode line's rising edge, the 64 bytes of
+/// its pattern (rp_uart_peer.hpp: the xorshift seeded 0x12345678, the low
+/// byte of each step), unasked. The port comes up raw (link_raw: the vector
+/// fills the ring and wakes no reader), the line rises, and every byte must
+/// be the pattern's next. Quiet; no verdict; it ends with the port down and
+/// the line low, as the letters expect.
+///
+/// THE TIME-OUT, derived: the peer reads its line once a turn of its loop
+/// (microseconds); its burst is 64 frames of 86.80 us at 115200, 5555 us,
+/// and the last byte reaches the ring at most a receive time-out (32 bit
+/// periods, 278 us) later. 20 ms is three times that, reached only by a far
+/// end that is not the peer.
+bool peer_answers() {
+    echo_mode();
+    link_raw = true;
+    if (!task_up(peer_baud)) {
+        link_raw = false;
+        release();
+        return false;
+    }
+    uint32_t state = 0x12345678u;
+    uint32_t matched = 0;
+    bool wrong = false;
+    (void)ModeLine::output(true);   // the rising edge: the peer's cue to send
+    const uint32_t t0 = Ticker::millis();
+    while (matched < 64u && !wrong && Ticker::millis() - t0 < 20u) {
+        uint8_t in[64];
+        const uint32_t n = LinkPort::read_bulk(in);
+        for (uint32_t i = 0; i < n && !wrong; ++i) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            wrong = in[i] != static_cast<uint8_t>(state & 0xFFu);
+            matched += wrong ? 0u : 1u;
+        }
+    }
+    echo_mode();                     // the line low: the peer back in ECHO
+    task_down();
+    link_raw = false;
+    release();
+    return matched == 64u && !wrong;
+}
+
+/// The wire the proof names in its verdict.
+constexpr char peer_wire[] = "the UART wires (uart_peer's pattern on the mode line's edge)";
+
+/// Is the peer there? Its proof first (peer_answers(): an echo alone would
+/// pass on a console), then one numbered line through the whole stack and
+/// back within 100 ms (a line is 6 ms of wire there and back at 115200): a
+/// named failure, never a hang.
 bool ensure() {
+    if (!bench.peer(peer_answers, peer_wire, false)) {
+        print(serial, "  THE PEER DID NOT ANSWER: ", peer_name, " must be running `uart_peer`", crlf);
+        return false;
+    }
     echo_mode();
     LineSink::reset(60000);
     bool back = false;
@@ -278,7 +336,7 @@ bool ensure() {
 // =============================================================================
 
 /// SPI1 up for a letter: the host on its pads, the select a GPIO idling
-/// high. Every letter of key z starts here and ends in spi_down().
+/// high. Every SPI letter (key y) starts here and ends in spi_down().
 bool spi_up() {
     const bool ok = Host::init(clock);
     (void)CsPin::output(true);

@@ -333,9 +333,61 @@ that line. The suite is the one `--app` names, else the one `brio flash`
 last wrote to the board; a board whose suite the verb cannot name is
 held to the banner.
 
+**Two-board letters have a key of their own, and prove their peer
+first.** A suite whose letters fall into two classes - those that judge
+this board alone, runnable whatever the far board runs, and those that
+need a peer, the far board running a peer image (`spi_peer`,
+`twi_peer`, `usart_peer`, `uart_peer`, `sleep_peer`) - keeps them under
+two all-keys: `z` runs the first class, a second all-key the second
+(`TwoKeyTestBench`, `second_letter()`), each closing with its own `ALL:`
+line. The second key is the suite's to choose among the keys its letters
+leave free, `y` where it is free; its header names it. So a desk runs `z`
+on every suite with the far board on any image and the second key with
+the far board on the suite's peer, and a run of `z` holds no letter that
+needs the peer. A letter of the board alone that judges what the others
+left behind (the preemptive kernel's suites' letter `i`: objects idle,
+pads given back) is a closing letter, last under both keys.
+
+Whatever answers on a link wire is not yet the peer - a board on its
+console echoes what it is sent, a loop-back returns it, a pulled-up line
+reads a constant - so the suite names one proof
+(`bench.peer_proof(answers, wire)`) that asks the far end for what only
+the peer produces: a command its link protocol acknowledges with an ack
+frame, or, for the Raspberry Pi pair's mode-line `uart_peer`, the 64-byte
+pattern it sends on the mode line's rising edge. Every letter of the
+second set runs the proof before its body. The proof is a precondition:
+an answer prints `  the peer answered on <wire>`, a line no tally counts,
+so a two-board letter whose body judges nothing still fails as one that
+judged nothing; silence is the letter's failing verdict, `FAIL  no peer
+answered on <wire>`, and its body does not run. Once the far end was
+silent in a run of the second key, every later letter of that run fails
+on the same line at once, without asking again. A two-board letter's own
+check of its peer - wherever it runs: under the second key, by name, in
+a split part's image of one letter - goes through the same proof
+(`bench.peer()`), so a letter that needs a peer and has none fails in
+those words and never skips. A suite whose letters need two peer images
+(the preemptive kernel's link suites: `spi_peer` and `usart_peer` or
+`uart_peer`) runs the second image's letters by name.
+
+**The keys an image answers.** The menu, the answer to `?`, lists every
+key the image holds and which all-key runs it, and `brio run <board> ?`
+ends on the menu's all-key line and judges that answer by it, whatever
+the marker: it is how a desk learns an image's keys. A key the image
+does not hold is answered by `TestBench` itself, on one line, `unknown
+letter (? for the menu)` (a suite holding a `TestBench` prints no answer
+of its own, and `brio check` refuses one that does), and `brio run`
+reports that at once, in those words, instead of waiting out its
+time-out; `brio run --json` names in a field of its own, `ran_nothing`,
+why a key ran no letter: an unknown key, an empty set, or the menu. A split part's image
+may hold no letter of a set - all its letters two-board, run by name, or
+none of the second set's - and an all-key with nothing to run says so,
+`!! EMPTY  key <key> runs no letter in this image`, which `brio run`
+reports in those words, neither as a pass nor as no run seen.
+
 **A check that cannot run is skipped, not passed.** Where the board or
-the desk does not give a check its premise - no peer wired, a part
-without the feature, an instrument absent - the letter calls
+the desk does not give a check its premise - a jumper on this board not
+fitted, a part without the feature, an instrument absent, never a
+missing peer (which fails, above) - the letter calls
 `bench.skip("reason")`, which prints `  SKIP  <reason>` and counts the
 skip apart from passes and fails. A tally whose letter skipped checks
 ends with the count, `-> N pass, M fail, K skipped`, and so does the

@@ -29,8 +29,13 @@
 //          NSS PB12 (a GPIO select) -> G0 PA15; SCK and MOSI at medium (the
 //          F4 suite's measured classes for these jumper wires)
 //   USART1 PA9 (TX) -> G0 PA10, PA10 (RX) <- G0 PA9
-// The SPI letters (key z) want the peer running `spi_peer`, the UART ones
-// (key y) `usart_peer`. NOTHING LIT: no letter drives the LED's pad.
+// Key z runs letter i
+// alone, whatever image the peer board runs. The SPI letters, key y
+// (util/testbench.hpp, "A second set"), want the peer running `spi_peer`,
+// each proving it first (a ping spi_peer alone acknowledges, the shared
+// body's sl::peer_answers()); the UART ones, by name, want `usart_peer`,
+// each pass proving it by usart_link's ping (ul::ensure()). The two peers
+// are two images, which is why the UART letters are in neither key. NOTHING LIT: no letter drives the LED's pad.
 //
 // THE PASSES. Every letter runs its traffic seven times: a CONTROL with
 // TIM2 silent, then under pressure at 97, 193 and 389 us with a 300-cycle
@@ -44,7 +49,7 @@
 // Pressure's queue (its dispatch, a spin of at most 3000 cycles and the
 // scheduler's few hundred, is shorter than the shortest period's 17460).
 //
-// The letters (z: n o p w i; y: t u v):
+// The letters (z: i; y: n o p w, then i; t u v by name):
 //   n  the peer's command channel through the arbiter: a ping, ident (the
 //      sanity byte and the STM32G0 port's kind), and ten more pings, every
 //      frame a DMA transaction at PCLK1/256 and its answer decoded by the
@@ -429,7 +434,7 @@ bool ensure() {
     quiet = false;
     if (!found) {
         print(serial, "  THE PEER DID NOT ANSWER: the STM32G0B1RE must be running `usart_peer`", crlf);
-        bench.verdict("the peer answers a ping (the peer board running usart_peer)", false);
+        bench.verdict("no peer answered on ", "the USART wires (usart_peer's ping)", false);
     }
     return found;
 }
@@ -951,7 +956,7 @@ void console_banner() {
     print(serial, crlf, "boot: clk=", clock_ok ? "PLL" : "FAILED", " tick=", tick_ok ? "SysTick" : "FAILED",
           " ruler=", ruler_ok ? "DWT" : "FAILED", " spi2=", host_ok ? "host" : "FAILED", crlf);
     print(serial, "test_stm32f4_rubato_link - the SPI and UART stacks under Rubato against the STM32G0B1RE "
-                  "(z: spi_peer, y: usart_peer)",
+                  "(y: spi_peer, t u v: usart_peer)",
           crlf);
     bench.menu();
 }
@@ -1014,15 +1019,20 @@ int main() {
     brio::Nvic::enable(Pulse::irq());
     brio::scheduler_init();
 
-    bench.letter('n', "the peer's command channel through the arbiter", tn_peer_link);
-    bench.letter('o', "the matrix on the DMA engines: modes, widths, bit orders", to_matrix);
-    bench.letter('p', "the ladders: the polled loop, a short request on the engines, the engines, every code",
+    bench.peer_proof(sl::peer_answers, sl::peer_wire);
+
+    bench.second_letter('n', "the peer's command channel through the arbiter", tn_peer_link);
+    bench.second_letter('o', "the matrix on the DMA engines: modes, widths, bit orders", to_matrix);
+    bench.second_letter('p', "the ladders: the polled loop, a short request on the engines, the engines, every code",
                  tp_ladders);
-    bench.letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
-    bench.letter('i', "dark: every object idle, nothing lit", ti_dark);
-    bench.second_letter('t', "the UART received: numbered lines through the peer's echo", tt_lines);
-    bench.second_letter('u', "the UART sent: a blast of numbered lines into the peer's sink", tu_blast);
-    bench.second_letter('v', "the loan under preemption: a slow borrower at 921600", tv_loan);
+    bench.second_letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
+    // Last in both keys (util/testbench.hpp, "A closing letter"): on a fresh
+    // boot it catches only what the boot left; after `y` it judges what the
+    // two-board letters left behind.
+    bench.closing_letter('i', "dark: every object idle, nothing lit", ti_dark);
+    bench.letter('t', "the UART received: numbered lines through the peer's echo", tt_lines, false);
+    bench.letter('u', "the UART sent: a blast of numbered lines into the peer's sink", tu_blast, false);
+    bench.letter('v', "the loan under preemption: a slow borrower at 921600", tv_loan, false);
 
     (void)serial_ok;
     brio::enable_interrupts();

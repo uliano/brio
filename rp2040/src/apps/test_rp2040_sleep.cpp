@@ -827,11 +827,11 @@ void tv_dormant_partner() {
     for (const Leg& l : legs) {
         if (!await_change(l.before, 3'000'000u)) {
             if (first) {
-                // No wave at all: the partner is not running its w, a
-                // premise this board cannot give itself.
+                // No wave at all: the partner is not running its w - no
+                // peer on the wire, a failure (util/testbench.hpp, "A second set").
                 In::release();
-                bench.skip("no wave on GP20 within 3 s: the partner must be running its sleep "
-                           "suite's w");
+                bench.verdict("no peer answered on ", "GP20 (no wave within 3 s: the partner runs its sleep suite's w)",
+                              false);
                 quiesce();
                 return;
             }
@@ -943,8 +943,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

@@ -102,10 +102,6 @@ void wait_ms(uint32_t ms) {
     (void)brio::wait_ticks<P>([] { return false; }, ms);
 }
 
-/// Set by ensure_link() once the peer has answered in this boot: what
-/// tells an absent peer (a skip) from one gone silent (a failure).
-bool peer_seen = false;
-
 /// One byte into DATAR at its turn. TXE comes within one frame at any rate
 /// the command path runs (115200: 87 us), so two to three ticks bound it
 /// (on the tick count, one load a turn); a byte whose
@@ -238,27 +234,17 @@ bool ensure_link() {
     if (!found) {
         print(serial, "  the peer did not answer: the CH32V006 runs usart_peer on the pair's USART2 column?", crlf);
     }
-    peer_seen = peer_seen || found;
     return found;
 }
 
-/// Every letter that needs the peer asks first. A peer never heard in this
-/// boot is absent: the letter declines with the reason and claims no
-/// verdict. A peer that answered earlier in this boot and is silent now
-/// FAILS the letter.
-bool need_peer() {
-    if (ensure_link()) {
-        return true;
-    }
-    if (!peer_seen) {
-        bench.skip("peer absent: no ping answered in this boot (usart_peer)");
-        return false;
-    }
-    bench.verdict("the peer, which answered earlier in this boot, still answers a ping (the CH32V006 running "
-                  "usart_peer)",
-                  false);
-    return false;
-}
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the USART wires (usart_peer)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_peer() { return bench.peer(ensure_link, peer_wire, false); }
 
 bool peer_ident(link::Ident& d) {
     link::Frame f;

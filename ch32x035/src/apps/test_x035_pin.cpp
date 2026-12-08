@@ -427,8 +427,8 @@ int main() {
             banner();
         } else if (!supply_ok) {
             brio::print(serial, "refused: the supply is under 3.0 V", brio::crlf);
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         brio::print(serial, "  stack: ", brio::stack_untouched(), " B never touched", brio::crlf);
         bench.prompt();

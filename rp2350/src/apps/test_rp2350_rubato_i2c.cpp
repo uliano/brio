@@ -52,7 +52,9 @@
 // `twi_peer`. NOTHING LIT: the board's LED (GP25 on both) is never driven
 // (letter i checks it).
 //
-// The letters (z: n o p q w h i; x and s outside it), each of n o p q w h
+// The letters (z: i; y: n o p q w h, each proving twi_peer first -
+// util/testbench.hpp's "The peer proved first", the shared body's
+// peer_answers(), and i last; x and s by name), each of n o p q w h
 // run as seven passes (the shared body's control and six pressures):
 //   n  the command channel through the arbiter at 100 kHz: a ping, ident
 //      (the sanity byte and the RP2040's kind, 0x08), ten pings.
@@ -146,7 +148,7 @@ static_assert(CycleRuler<Ruler>);
 constexpr UartPins console_pins{.tx = {0, PinFunction::uart}, .rx = {1, PinFunction::uart}};
 using Serial = Uart<0, console_pins>;
 constexpr Serial serial;
-TestBench<Serial, 16> bench;
+TwoKeyTestBench<Serial, 'y', 16> bench;
 
 // ---- the I2C host --------------------------------------------------------------------
 
@@ -340,14 +342,18 @@ int main() {
 
     // Every letter's pass brings the host up behind the partner's rail
     // (I2cTraits::bring_up) and every letter gives it back (rp_letter<>).
-    bench.letter('n', "the command channel through the arbiter", rp_letter<tn_command_channel>);
-    bench.letter('o', "the tenure shapes on both of the host's paths", rp_letter<to_shapes>);
-    bench.letter('p', "the speeds, and the peer's commanded stretch", rp_letter<tp_speeds>);
-    bench.letter('q', "the vocabulary under pressure: deaf, a refused byte, a refused last byte",
+    bench.peer_proof(rp_peer, peer_wire);
+    bench.second_letter('n', "the command channel through the arbiter", rp_letter<tn_command_channel>);
+    bench.second_letter('o', "the tenure shapes on both of the host's paths", rp_letter<to_shapes>);
+    bench.second_letter('p', "the speeds, and the peer's commanded stretch", rp_letter<tp_speeds>);
+    bench.second_letter('q', "the vocabulary under pressure: deaf, a refused byte, a refused last byte",
                  rp_letter<tq_vocabulary>);
-    bench.letter('w', "the arbiter with three requesters of three priorities", rp_letter<tw_arbiter>);
-    bench.letter('h', "the held wire, with requests arriving while it is held", rp_letter<th_held_wire>);
-    bench.letter('i', "dark: every object idle, the host given back, nothing lit", rp_letter<ti_dark>);
+    bench.second_letter('w', "the arbiter with three requesters of three priorities", rp_letter<tw_arbiter>);
+    bench.second_letter('h', "the held wire, with requests arriving while it is held", rp_letter<th_held_wire>);
+    // Last in both keys (util/testbench.hpp, "A closing letter"): on a fresh
+    // boot it catches only what the boot left; after `y` it judges what the
+    // two-board letters left behind.
+    bench.closing_letter('i', "dark: every object idle, the host given back, nothing lit", rp_letter<ti_dark>);
     bench.letter('x', "the landings inside start() counted: 400 writes silent and pressed", rp_letter<tx_fill>,
                  false);
     bench.letter('s', "start()'s fill measured, and the stretch by its arithmetic", rp_letter<ts_fill>, false);

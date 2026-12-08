@@ -356,6 +356,16 @@ void rp_letter() {
     rp_letter_end();
 }
 
+/// The second set's peer proof: the shared body's (rubato_i2c.hpp's
+/// peer_answers(), through the binding's bring-up - on the RP2350 the
+/// partner's rail first), then the binding's letter end, so that a letter
+/// the proof lets run finds the link as every letter does.
+bool rp_peer() {
+    const bool answered = peer_answers();
+    rp_letter_end();
+    return answered;
+}
+
 // =============================================================================
 // s - (OUTSIDE z) start()'s fill measured, and the stretch by its arithmetic
 // =============================================================================

@@ -1877,18 +1877,23 @@ struct LinkPort {
 using Link = TwiLinkClient<LinkPort>;
 using twilink::Op;
 
-/// The opening line of every letter of the set: the peer answers, or the
-/// letter fails by name.
-bool need_twi_peer() {
+/// The second set's peer proof (util/testbench.hpp, "The peer proved
+/// first"): the host up and a ping on the command address, which twi_peer
+/// alone acknowledges with an ack frame - what no pulled-up bus, no dark
+/// board and no other device on the bus produces. Quiet; no verdict.
+bool twi_peer_answers() {
     (void)host_ready();
-    if (Link::command(Op::ping)) {
-        return true;
-    }
-    bench.verdict("the desk partner answers on the command address (the STM32G0 running "
-                  "twi_peer)",
-                  false);
-    return false;
+    return Link::command(Op::ping);
 }
+
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the I2C link (twi_peer's ping on the command address)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_twi_peer() { return bench.peer(twi_peer_answers, peer_wire, false); }
 
 /// One 8-byte write to the peer's serving address, timed on the tick.
 uint32_t timed_write(uint8_t& st) {
@@ -3589,6 +3594,7 @@ int main() {
     bench.letter('q', "start()'s TWO BOUNDS, in microseconds", tq_bounds);
     bench.letter('r', "A LOAD THAT TAKES ALL OF APB1, by name only", tr_all_of_apb1, false);
     bench.letter('s', "A CLIENT HOLDS THE CLOCK PAST THE DRAIN, a request behind it, both arbiters", ts_drain);
+    bench.peer_proof(twi_peer_answers, peer_wire);
     bench.second_letter('n', "THE DESK PARTNER: stretching, a held SDA, the per-bus timeout",
                         tn_partner);
 #endif
@@ -3613,8 +3619,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

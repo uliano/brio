@@ -434,7 +434,7 @@ family's ([../rp2040/i2c.md](../rp2040/i2c.md),
   RP2040, a control build without that read ended an engined read inside a
   window held by hand `i2c_ok` with the host's code cold in the XIP cache
   (`test_rp2040_i2c` letter k run first after a boot, four boots of four), `i2c_ok`
-  in that suite's whole key `z` (six runs of six, the cache's state there not
+  in that suite's two keys, `z` then `w` (six runs of six, the cache's state there not
   counted), and `i2c_arb_lost` with that code just run (twelve of twelve). The test is one
   mask and one compare in the handler's STOP path, and one register read
   more where it passes (5 to 8 cycles measured on both chips).

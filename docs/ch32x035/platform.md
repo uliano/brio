@@ -1195,8 +1195,8 @@ flash image reaches its callee with one `jal`.
 **The drivers under the preemptive kernel** - the suite is
 `test_x035_rubato_link`, the scheduler path in SRAM, and its twin
 `test_x035_rubato_link_flash`, the same source with the path in the
-flash, against the CH32V006K8U6 with its unchanged `spi_peer` (key `z`)
-and `usart_peer` (key `y`). It runs the real stacks inside a Rubato
+flash, against the CH32V006K8U6 with its unchanged `spi_peer` (key `y`)
+and `usart_peer` (letters `t`, `u` and `v`, by name). It runs the real stacks inside a Rubato
 pack of seven objects: `util/spi_bus.hpp`'s arbiter over the engined
 `SpiHost` on SPI1 ([spi.md](spi.md)), `util/line_reader.hpp`'s
 `LineReader` over USART4 with both its engines ([usart.md](usart.md)),
@@ -1207,10 +1207,10 @@ letter runs once with TIM2 silent as its control and six times under
 that pressure, and every pass judges the pressure itself: one dispatch
 per period over the pass, none dropped. The target-free half of the
 suite is the link suites' shared body,
-`avrxt/src/apps/rubato_link.hpp`; the UART key's command channel and
+`avrxt/src/apps/rubato_link.hpp`; the UART letters' command channel and
 the HSI's calibration are `x035_link_dut.hpp`, the helpers
-`test_x035_usart` shares. Key `y` (115 verdicts) ran three times on each
-image, every verdict green; key `z` (120 verdicts, its data windows in
+`test_x035_usart` shares. The UART letters, by name (115 verdicts), ran
+three times on each image, every verdict green; key `y` (120 verdicts, its data windows in
 mode 3, the mode the CH32V006's client answers in) three times on each
 image, and its two SPI letters that judge the host's ways to run a
 request - the ladders and the arbiter under pressure - ten times on
@@ -1299,7 +1299,7 @@ the path in the flash 42712 (67 %) and 5508 (27 %).
 **The I2C stack under the preemptive kernel** - the suite is
 `test_x035_rubato_i2c`, the scheduler path in SRAM, and its twin
 `test_x035_rubato_i2c_flash`, against the CH32V006K8U6's unchanged
-`twi_peer`: key `z` (202 verdicts) green on every run of both
+`twi_peer`: key `y` (202 verdicts) green on every run of both
 ([i2c.md](i2c.md) says how many of each letter). A Rubato pack of five objects runs `util/i2c_bus.hpp`'s
 arbiter over the engined `I2cHost<1>` ([i2c.md](i2c.md)) with three
 requesters of three priorities, under the same TIM2 pressure and the same

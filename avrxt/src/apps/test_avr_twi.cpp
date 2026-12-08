@@ -203,7 +203,10 @@ constexpr uint8_t absent_addr = 0x77;
 // ---- verdicts ----------------------------------------------------------------
 
 /// z runs the single-board letters, y the two-board ones.
-TwoKeyTestBench<Serial, 'y'> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("klmnopqrst", 'y');
+TwoKeyTestBench<Serial, second_key> bench;
 
 void verdict(const char* name, bool ok) { bench.verdict(name, ok); }
 void verdict(const char* a, const char* b, bool ok) { bench.verdict(a, b, ok); }
@@ -3181,6 +3184,9 @@ void tt_timed() {
 // ---- the menu ----------------------------------------------------------------
 
 void register_tests() {
+    if constexpr (brio::test_letters_carry_any("klmnopqrst")) {
+        bench.peer_proof(link_up, "the TWI link (twi_peer's ping)");
+    }
     bench.letter('a', "routes", ta_routes);
     bench.letter('b', "bus speeds", tb_speeds);
     bench.letter('c', "combined and dual loops", tc_loops);
@@ -3284,7 +3290,9 @@ int main() {
         if (c == '\r' || c == '\n') continue;
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') { help(); }
-        else if (!bench.handle(static_cast<char>(c))) { print(serial, "? for help", crlf); }
+        else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
+        }
         bench.prompt();
     }
 }

@@ -642,8 +642,8 @@ lengthened:
 
 **The drivers under the preemptive kernel** - the suite is
 `test_samc_rubato_link`, two keys against the AVR64EA48's unchanged
-`spi_peer` (`z`, 112 verdicts) and `usart_peer` (`y`, 125 verdicts), every
-verdict green in every run (three of each key, and the SPI letters `n`,
+`spi_peer` (`y`, 112 verdicts) and `usart_peer` (`t`, `u` and `v` by name, 125 verdicts), every
+verdict green in every run (three of each set, and the SPI letters `n`,
 `o`, `p` and `w` ten times each). It runs the
 real SPI and UART stacks inside a Rubato pack of seven objects: `util/spi_bus.hpp`'s
 arbiter over `SpiHost<1>` ([spi.md](spi.md); every request polled - the
@@ -728,7 +728,7 @@ character its polled loop has not fetched yet. What it established:
 
 **The I2C stack under the preemptive kernel** - the suite is
 `test_samc_rubato_i2c`, one key against the AVR64EA48's unchanged
-`twi_peer` (`z`, 209 verdicts), every verdict green on every run
+`twi_peer` (`y`, 209 verdicts), every verdict green on every run
 ([i2c.md](i2c.md) says how many of each letter):
 `util/i2c_bus.hpp`'s arbiter over `I2cHost<3>` and its byte pump inside
 a Rubato pack of five objects, the same TC4 pressure and the same seven

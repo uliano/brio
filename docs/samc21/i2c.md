@@ -131,7 +131,9 @@ beside the SPI view); the transmit engine is `samc21/dmac.hpp`'s
 `test/family_samc21/i2c.cpp` + eight negatives (the per-bus timeout adds a
 ninth at the util level: an engine without `recover()` refused);
 the bench suite `test_samc_i2c`, eighteen letters (a letter is one
-command key of a suite's console and the group of verdicts it runs), and
+command key of a suite's console and the group of verdicts it runs;
+`z` runs letter a, the block alone, and `y` the two-board letters, each
+proving its peer first by a ping `twi_peer` alone acknowledges), and
 `bench_samc`'s letter i, the cost. Both are two-board: the peer board
 runs `twi_peer` on an AVR64EA48, an AVR DA/DB or a second SAM C21, one
 `twi_link.hpp` wire format between them, commanded in band over the bus
@@ -856,7 +858,7 @@ same AVR64EA48 `twi_peer`, while TC4 posts to the pack's highest object
 every 97, 193 or 389 us and its dispatch spins 300 or 3000 cycles - at
 97 us x 3000, 64 % of the core. Every letter runs once with TC4 silent
 and six times under it; **209 verdicts, green in each of five runs of
-`z`**. The pack, the command channel through the arbiter and the letters
+`y`**. The pack, the command channel through the arbiter and the letters
 are the I2C suites' shared body (`avrxt/src/apps/rubato_i2c.hpp`, whose
 header describes them), and [platform.md](platform.md) places the suite
 among the preemptive kernel's. Every serve the body commands asks the

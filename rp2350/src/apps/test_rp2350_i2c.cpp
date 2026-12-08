@@ -99,6 +99,15 @@
 //   x  (outside z) the hand-made window traced: what the block reports of
 //      a START and a STOP it did not make, and a tenure written inside it
 //
+// THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs letters a
+// and j, the block and the pads, whatever image the far board runs; `w`
+// runs the two-board letters (every one but a, j and x, which runs by
+// name) with that board on `twi_peer`. Each letter of `w` proves its peer
+// first - a ping on the command address 0x6B, which twi_peer alone
+// acknowledges with an ack frame (rp_i2c_pair.hpp's peer_answers(), after
+// the partner's rail) - and fails on "no peer answered" without it; x,
+// with the partner unpowered, fails the same way (pair::guarded_peer).
+//
 // build: boards = weact2350b,weact2350b-rv,weact2350a,weact2350a-rv
 // build: monitor_speed = 115200
 
@@ -152,7 +161,7 @@ using Serial = Uart<0, console_pins>;
 constexpr Serial serial;
 using Micros = Timer<0>;
 
-TestBench<Serial> bench;
+TwoKeyTestBench<Serial, 'w'> bench;
 
 // I2C0 on the pair's wires (rp2350_pair.hpp).
 constexpr I2cPins link_pins = rp2350pair::i2c_pins;
@@ -202,6 +211,14 @@ const char* arch_name() { return core_kind == CoreKind::hazard3 ? "Hazard3" : "C
 
 // THE TWO-BOARD LETTERS, over the names above.
 #include "../../../rp2040/src/apps/rp_i2c_pair.hpp"
+
+/// The second set's peer proof: the partner's rail first (pair_power.hpp: an
+/// RP2040 pad is not failsafe, and the proof drives I2C0's pads), then
+/// twi_peer's ping (rp_i2c_pair.hpp's peer_answers()).
+bool rail_and_peer() {
+    return pair::partner_rail_up(clock, [](const char* why) { brio::print(serial, why, brio::crlf); }) &&
+           peer_answers();
+}
 
 /// One address-only tenure (the probe) at 400 kHz, waited out.
 uint8_t probe(uint8_t addr) { return tenure<Host>(addr, nullptr, 0, nullptr, 0, I2cSpeed::fast_400k); }
@@ -750,29 +767,30 @@ int main() {
 
     // Every letter that drives the link reads the partner's rail first
     // (pair_power.hpp); j reads it itself, as one of its verdicts.
-    using pair::guarded;
+    using pair::guarded_peer;
+    bench.peer_proof(rail_and_peer, peer_wire);
     bench.letter('a', "the block, wireless", ta_block);
-    bench.letter('b', "the scan", guarded<bench, clock, tb_scan>);
-    bench.letter('c', "the peer: ident and the command channel", guarded<bench, clock, tc_peer>);
-    bench.letter('d', "the tenure shapes", guarded<bench, clock, td_shapes>);
-    bench.letter('e', "the vocabulary on the wire, the stretch priced", guarded<bench, clock, te_vocabulary>);
-    bench.letter('f', "the three speeds, measured", guarded<bench, clock, tf_speeds>);
-    bench.letter('g', "the DMA engines", guarded<bench, clock, tg_dma>);
-    bench.letter('r', "a released requester: the same owner initialized again", guarded<bench, clock, tr_released_requester>);
-    bench.letter('h', "the kernel: I2cBus over I2cHost, the timed bus", guarded<bench, clock, th_kernel>);
-    bench.letter('i', "the stuck bus", guarded<bench, clock, ti_unstick>);
+    bench.second_letter('b', "the scan", guarded_peer<bench, clock, tb_scan>);
+    bench.second_letter('c', "the peer: ident and the command channel", guarded_peer<bench, clock, tc_peer>);
+    bench.second_letter('d', "the tenure shapes", guarded_peer<bench, clock, td_shapes>);
+    bench.second_letter('e', "the vocabulary on the wire, the stretch priced", guarded_peer<bench, clock, te_vocabulary>);
+    bench.second_letter('f', "the three speeds, measured", guarded_peer<bench, clock, tf_speeds>);
+    bench.second_letter('g', "the DMA engines", guarded_peer<bench, clock, tg_dma>);
+    bench.second_letter('r', "a released requester: the same owner initialized again", guarded_peer<bench, clock, tr_released_requester>);
+    bench.second_letter('h', "the kernel: I2cBus over I2cHost, the timed bus", guarded_peer<bench, clock, th_kernel>);
+    bench.second_letter('i', "the stuck bus", guarded_peer<bench, clock, ti_unstick>);
     bench.letter('j', rp2350pair::i2c_in_high_half ? "the pads and the isolation latch, above GP31"
                                                    : "the pads and the isolation latch", tj_pads);
-    bench.letter('k', "arbitration on the wire", guarded<bench, clock, tk_arbitration>);
-    bench.letter('l', "the roles invert: this board as the peer's client", guarded<bench, clock, tl_roles>);
-    bench.letter('m', "the client's edges: the overrun, the disable inside a tenure", guarded<bench, clock, tm_client_edges>);
-    bench.letter('y', "a pure write on the channel: the bytes, judged by the partner", guarded<bench, clock, ty_write_bytes>);
-    bench.letter('n', "a pure write on the channel: a NACK in mid-write", guarded<bench, clock, tn_write_nack>);
-    bench.letter('o', "a pure write on the channel: a lost arbitration", guarded<bench, clock, to_write_arbitration>);
-    bench.letter('v', "a pure write on the channel: a bus error", guarded<bench, clock, tv_write_fault>);
-    bench.letter('u', "a read's channel behind the STOP, under load", guarded<bench, clock, tu_late_load>);
-    bench.letter('s', "a read's channel behind the STOP, staged", guarded<bench, clock, ts_late_stage>);
-    bench.letter('x', "the hand-made window, traced (outside z)", guarded<bench, clock, tx_window>, false);
+    bench.second_letter('k', "arbitration on the wire", guarded_peer<bench, clock, tk_arbitration>);
+    bench.second_letter('l', "the roles invert: this board as the peer's client", guarded_peer<bench, clock, tl_roles>);
+    bench.second_letter('m', "the client's edges: the overrun, the disable inside a tenure", guarded_peer<bench, clock, tm_client_edges>);
+    bench.second_letter('y', "a pure write on the channel: the bytes, judged by the partner", guarded_peer<bench, clock, ty_write_bytes>);
+    bench.second_letter('n', "a pure write on the channel: a NACK in mid-write", guarded_peer<bench, clock, tn_write_nack>);
+    bench.second_letter('o', "a pure write on the channel: a lost arbitration", guarded_peer<bench, clock, to_write_arbitration>);
+    bench.second_letter('v', "a pure write on the channel: a bus error", guarded_peer<bench, clock, tv_write_fault>);
+    bench.second_letter('u', "a read's channel behind the STOP, under load", guarded_peer<bench, clock, tu_late_load>);
+    bench.second_letter('s', "a read's channel behind the STOP, staged", guarded_peer<bench, clock, ts_late_stage>);
+    bench.letter('x', "the hand-made window, traced (outside z)", guarded_peer<bench, clock, tx_window>, false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: arch=", arch_name(), " clk=", clock_ok ? "PLL150" : "FAILED",
@@ -793,8 +811,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

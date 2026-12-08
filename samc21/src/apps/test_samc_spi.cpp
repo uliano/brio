@@ -125,6 +125,13 @@
 // test_samc_spi-3 gives channel 0 to SERCOM2's loop Uart and channel 1 to the
 // write-only host, letter q's and letter t's, whose load takes channel 0 by
 // hand while the loop Uart is down. Letter a, wireless, rides in all three.
+//
+// THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
+// of this board alone (a, f, g, l, n, s, t), whatever image the far board
+// runs; `y` runs the two-board letters b, c, d, e, h, i, j, k and m with
+// that board on `spi_peer`. Each letter of `y` proves its peer first - a
+// ping spi_peer alone acknowledges with an ack frame (ensure_link()) - and
+// fails on "no peer answered" without it.
 
 #include <stdint.h>
 
@@ -179,7 +186,10 @@ constexpr UartPads console_pads{
 };
 using Serial = Uart<5, console_pads>;
 constexpr Serial serial;
-TestBench<Serial> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("bcdehijkm", 'y');
+TwoKeyTestBench<Serial, second_key> bench;
 
 /// The SysTick ticker read as CPU cycles: the ruler of this suite's
 /// waits (util/test_wait.hpp). The spans the letters judge ride the
@@ -555,15 +565,14 @@ bool ensure_link() {
     return false;
 }
 
-/// The letters that need the peer open with this: it prints the reason
-/// and scores one failure rather than hanging or passing vacuously.
-bool need_peer() {
-    if (ensure_link()) {
-        return true;
-    }
-    bench.verdict("the peer answers a ping (the peer board running spi_peer)", false);
-    return false;
-}
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the SPI link (spi_peer's ping)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_peer() { return bench.peer(ensure_link, peer_wire, false); }
 
 // ---- the exchange ------------------------------------------------------------
 
@@ -4295,24 +4304,28 @@ int main() {
           " us around each window - see link_hold()'s comment "
           "for the finding that made that necessary", crlf);
 
+    if constexpr (brio::test_letters_carry_any("bcdehijkm")) {
+        bench.peer_proof(ensure_link, peer_wire);
+    }
+
     bench.letter('a', "the block, its registers and its two live errata", ta_block);
-    bench.letter('b', "the command channel comes up (needs the peer)", tb_link);
-    bench.letter('c', "four transfer modes x both bit orders (needs the peer)", tc_matrix);
-    bench.letter('d', "the rate ladder and where the peer stops (needs the peer)",
+    bench.second_letter('b', "the command channel comes up (needs the peer)", tb_link);
+    bench.second_letter('c', "four transfer modes x both bit orders (needs the peer)", tc_matrix);
+    bench.second_letter('d', "the rate ladder and where the peer stops (needs the peer)",
                  td_rates);
-    bench.letter('e', "THE CLIENT ROLE: the peer becomes the host (needs the peer)",
+    bench.second_letter('e', "THE CLIENT ROLE: the peer becomes the host (needs the peer)",
                  te_client);
     bench.letter('f', "loop-back, the SCK ladder, nine bits, BUFOVF and MSSEN", tf_wireless);
     bench.letter('g', "THE KERNEL: SpiBus over SpiHost, util unchanged", tg_kernel);
-    bench.letter('h', "the AVR client's facts (an avrxt peer only)", th_avr_client);
-    bench.letter('i', "the AVR client's runs back to back (an avrxt peer only)", ti_avr_runs);
-    bench.letter('j', "THE CLIENT'S EDGES: its runs against the peer's burst, every end, "
+    bench.second_letter('h', "the AVR client's facts (an avrxt peer only)", th_avr_client);
+    bench.second_letter('i', "the AVR client's runs back to back (an avrxt peer only)", ti_avr_runs);
+    bench.second_letter('j', "THE CLIENT'S EDGES: its runs against the peer's burst, every end, "
                       "SSL as a wake-up (needs the peer)",
                  tj_client_edges);
-    bench.letter('k', "the host's rare paths: the spin budget, an early TXC", tk_host_paths);
+    bench.second_letter('k', "the host's rare paths: the spin budget, an early TXC", tk_host_paths);
     bench.letter('l', "THE SELECT'S RULE: SCK idle when a request ends, both engines", tl_select);
 #ifndef SPI_SELECT_CONTROL
-    bench.letter('m', "THE ENGINES: dma at one frame, the refusals, the command rule, the long loop, "
+    bench.second_letter('m', "THE ENGINES: dma at one frame, the refusals, the command rule, the long loop, "
                       "the sum (needs the peer)",
                  tm_engines);
     bench.letter('n', "the block's reset after a stall and after a fault, no recover()", tn_reset);
@@ -4342,8 +4355,8 @@ int main() {
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') {
             bench.menu();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(serial, "? for help", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

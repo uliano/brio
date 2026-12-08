@@ -98,6 +98,14 @@
 //      read back from it, the four modes, no recover()
 //   x  (outside z) the slip statistics: each mode ten times, two rates
 //
+// THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
+// of this board alone (a to u, on the PL022's loop-back), whatever image
+// the far board runs; `y` runs the two-board letters n, o, p, q, r, m, s,
+// w and v with that board on `spi_peer`. Each letter of `y` proves its
+// peer first - a ping spi_peer alone acknowledges with an ack frame
+// (rp_spi_pair.hpp's peer_answers()) - and fails on "no peer answered"
+// without it.
+//
 // build: boards = pico,weact2040
 // build: monitor_speed = 115200
 
@@ -146,7 +154,7 @@ constexpr UartPins console_pins{
 using Serial = Uart<0, console_pins>;
 constexpr Serial serial;
 
-TestBench<Serial, 21> bench;
+TwoKeyTestBench<Serial, 'y', 21> bench;
 
 // SPI0 hosts on GP18/19/16 with GP17 as the select, on the loop-back:
 // no wire is on those pads.
@@ -730,6 +738,8 @@ int main() {
     const bool tick_ok = brio::Ticker::init(clock);
     brio::enable_interrupts();
 
+    bench.peer_proof(link::peer_answers, link::peer_wire);
+
     bench.letter('a', "the block, wireless; the loop-back proven", ta_block);
     bench.letter('b', "the loop-back on the engines: modes, widths, phases", tb_loop);
     bench.letter('c', "the polled path at every named rate", tc_rates);
@@ -741,15 +751,15 @@ int main() {
     bench.letter('h', "a DMA block the bus refuses: spi_dma_fault, the next request clean", th_fault);
     bench.letter('j', "a request's end and the one busy check: the D/C and the select after a stall and a fault", tj_request_end);
     bench.letter('u', "a released requester: the same owner initialized again", tu_released_requester);
-    bench.letter('n', "the peer: ident, the command channel, the dark listener", link::tn_peer);
-    bench.letter('o', "the matrix against the PIO client", link::to_matrix);
-    bench.letter('p', "the ladder, judged to the client's ceiling", link::tp_ladder);
-    bench.letter('q', "the kernel read back by the peer", link::tq_kernel);
-    bench.letter('r', "the roles invert: this PL022 as the client", link::tr_roles);
-    bench.letter('m', "the client's answer pad: driven, SOD, released", link::tm_pads);
-    bench.letter('s', "the client from its vector: the ladder, the tail, the overrun", link::ts_client_vector);
-    bench.letter('w', "the wedge: the per-bus timeout and recover()", link::tw_wedge);
-    bench.letter('v', "a window framed by hand after a fault, read by the peer", link::tv_framed);
+    bench.second_letter('n', "the peer: ident, the command channel, the dark listener", link::tn_peer);
+    bench.second_letter('o', "the matrix against the PIO client", link::to_matrix);
+    bench.second_letter('p', "the ladder, judged to the client's ceiling", link::tp_ladder);
+    bench.second_letter('q', "the kernel read back by the peer", link::tq_kernel);
+    bench.second_letter('r', "the roles invert: this PL022 as the client", link::tr_roles);
+    bench.second_letter('m', "the client's answer pad: driven, SOD, released", link::tm_pads);
+    bench.second_letter('s', "the client from its vector: the ladder, the tail, the overrun", link::ts_client_vector);
+    bench.second_letter('w', "the wedge: the per-bus timeout and recover()", link::tw_wedge);
+    bench.second_letter('v', "a window framed by hand after a fault, read by the peer", link::tv_framed);
     bench.letter('x', "slip statistics (outside z)", link::tx_slips, false);
 
     if (serial_ok) {
@@ -770,8 +780,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

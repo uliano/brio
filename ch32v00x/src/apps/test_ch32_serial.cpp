@@ -232,7 +232,12 @@ using namespace brio;
 using Serial = Uart<1, P, 64, 128>;
 constexpr Serial serial;
 
-TwoKeyTestBench<Serial, 'w', 26> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("12345678", 'w');
+TwoKeyTestBench<Serial, second_key, 26> bench;
+/// The wire the peer proof and every letter's own check name.
+constexpr char peer_wire[] = "the USART wires (usart_peer)";
 bool crystal_ok = false;
 
 /// The suite's ruler (util/test_wait.hpp), and the clock of the bit-banger
@@ -3021,7 +3026,7 @@ bool ready() {
         return false;
     }
     if (!ensure_link()) {
-        bench.verdict("the peer is reachable", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         return false;
     }
     // A calibrate that finds another trim step nearer 48 MHz moves the
@@ -4190,6 +4195,10 @@ int main() {
         jumper_present = probe_jumper();
     }
 
+    if constexpr (brio::test_letters_carry_any("12345678")) {
+        bench.peer_proof(two::ensure_link, peer_wire);
+    }
+
     bench.letter('a', "the instance and the facts: reset values, the reserved bits, the refusals, the exclusions", ta_facts);
     // THE RULER'S LETTERS (b, c, e, g, r, t) are not registered where PD4
     // is no free pad (the header): they read the ruler on PD4 or drive its
@@ -4262,8 +4271,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         brio::print(serial, "  stack: ", brio::stack_untouched(), " B never touched", brio::crlf);
         bench.prompt();

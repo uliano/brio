@@ -112,8 +112,11 @@ formats, the ladder, the FIFOs, a break, an overrun and bulk traffic;
 the second function column on its own pads; the desk partner's
 `uart_peer` on the pair's UART wires; the host at the console's other
 end). A letter of a suite is one command key of its console and the
-group of verdicts it runs; `z` is the key that runs every letter but the
-two the host drives, `y` and `w`, which run by name.
+group of verdicts it runs; `z` is the key that runs the letters of this
+board alone, whatever the partner runs, `x` the two on the wire, `p` and
+`s`, with the partner on `uart_peer`, each proving its peer first by the
+pattern only `uart_peer` sends on the mode line's rising edge; the two
+the host drives, `y` and `w`, run by name.
 
 This page says what is the RP2350's. What the block itself does - the
 fractional divider, the disabled-write rule, the transmit interrupt that

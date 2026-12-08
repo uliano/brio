@@ -70,11 +70,16 @@
 //   SPI1    SCK PB3 -> F446 PB13, MISO PB4 <- F446 PB14, MOSI PB5 -> F446
 //           PB15, the select PA15 (a GPIO) -> F446 PB12
 //   USART1  PA9 (TX) -> F446 PA10, PA10 (RX) <- F446 PA9
-// plus a ground. The SPI letters (key z) want the peer running `spi_peer`,
-// the UART ones (key y) `usart_peer`. NOTHING LIT: no letter drives the
+// plus a ground. Key z runs letter i
+// alone, whatever image the peer board runs. The SPI letters, key y
+// (util/testbench.hpp, "A second set"), want the peer running `spi_peer`,
+// each proving it first (a ping spi_peer alone acknowledges, the shared
+// body's sl::peer_answers()); the UART ones, by name, want `usart_peer`,
+// each pass proving it by usart_link's ping (ul::ensure()). The two peers
+// are two images, which is why the UART letters are in neither key. NOTHING LIT: no letter drives the
 // LED's pad.
 //
-// The letters (z: n o p w i; y: t u v; x outside both), each of z and y
+// The letters (z: i; y: n o p w, then i; t u v and x by name), each of y and t u v
 // run as seven passes (the shared body's control and six pressures):
 //   n  the peer's command channel through the arbiter: a ping, ident (the
 //      sanity byte and the STM32F4 port's kind), and ten more pings, every
@@ -504,7 +509,7 @@ bool ensure() {
     quiet = false;
     if (!found) {
         print(serial, "  THE PEER DID NOT ANSWER: the STM32F446RE must be running `usart_peer`", crlf);
-        bench.verdict("the peer answers a ping (the peer board running usart_peer)", false);
+        bench.verdict("no peer answered on ", "the USART wires (usart_peer's ping)", false);
     }
     return found;
 }
@@ -1118,7 +1123,7 @@ void console_banner() {
     print(serial, crlf, "boot: clk=", clock_ok ? "PLL64" : "FAILED", " tick=", tick_ok ? "SysTick" : "FAILED",
           " ruler=TIM2 spi1=", host_ok ? "host" : "FAILED", crlf);
     print(serial, "test_stm32_rubato_link - the SPI and UART stacks under Rubato against the STM32F446RE "
-                  "(z: spi_peer, y: usart_peer)",
+                  "(y: spi_peer, t u v: usart_peer)",
           crlf);
     bench.menu();
 }
@@ -1187,18 +1192,23 @@ int main() {
     brio::Nvic::enable(Pulse::irq());
     brio::scheduler_init();
 
-    bench.letter('n', "the peer's command channel through the arbiter", tn_peer_link);
-    bench.letter('o', "the matrix on the DMA engines: modes, widths, bit orders", to_matrix);
-    bench.letter('p', "the ladders: the polled loop both shapes, a short request on the engines, the engines, "
+    bench.peer_proof(sl::peer_answers, sl::peer_wire);
+
+    bench.second_letter('n', "the peer's command channel through the arbiter", tn_peer_link);
+    bench.second_letter('o', "the matrix on the DMA engines: modes, widths, bit orders", to_matrix);
+    bench.second_letter('p', "the ladders: the polled loop both shapes, a short request on the engines, the engines, "
                       "every code",
                  tp_ladders);
-    bench.letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
-    bench.letter('i', "dark: every object idle, nothing lit", ti_dark);
+    bench.second_letter('w', "the arbiter under pressure: three requesters, one bus", tw_arbiter);
+    // Last in both keys (util/testbench.hpp, "A closing letter"): on a fresh
+    // boot it catches only what the boot left; after `y` it judges what the
+    // two-board letters left behind.
+    bench.closing_letter('i', "dark: every object idle, nothing lit", ti_dark);
     bench.letter('x', "the gap statistics: which shape a long gap between frames breaks, no verdict", tx_gaps,
                  false);
-    bench.second_letter('t', "the UART received: numbered lines through the peer's echo", tt_lines);
-    bench.second_letter('u', "the UART sent: a blast of numbered lines into the peer's sink", tu_blast);
-    bench.second_letter('v', "the loan under preemption: a slow borrower at 460800", tv_loan);
+    bench.letter('t', "the UART received: numbered lines through the peer's echo", tt_lines, false);
+    bench.letter('u', "the UART sent: a blast of numbered lines into the peer's sink", tu_blast, false);
+    bench.letter('v', "the loan under preemption: a slow borrower at 460800", tv_loan, false);
 
     (void)serial_ok;
     brio::enable_interrupts();

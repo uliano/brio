@@ -1023,8 +1023,8 @@ nineteen instructions in the listing, the single body's seventeen.
 
 **The drivers under the preemptive kernel** - the suite is
 `test_rp2350_rubato_link`, one source and two images, two keys against
-the WeAct RP2040's unchanged `spi_peer` (`z`, 154 verdicts) and
-`uart_peer` (`y`, 55 verdicts), three runs of each key on each half alike,
+the WeAct RP2040's unchanged `spi_peer` (`y`, 154 verdicts) and
+`uart_peer` (`t` and `v` by name, 55 verdicts), three runs of each on each half alike,
 every verdict green. It runs the real SPI and UART stacks inside a Rubato
 pack of seven objects on core 0: `util/spi_bus.hpp`'s arbiter over the
 engined `SpiHost<1>` ([spi.md](spi.md); half-word engines on DMA channels
@@ -1270,8 +1270,8 @@ Implemented but not bench-verified, each with what would measure it:
   own SysTick, its own comparator), the rescue enabled in core 1's
   controller, and the SIO doorbell as a third edge placed from core 0.
 - The SPI and UART stacks under preemption with the UART above 115200,
-  and a blast judged by the far end: `test_rp2350_rubato_link`'s key `y`
-  runs at 115200 alone and judges at this end, the partner's `uart_peer`
+  and a blast judged by the far end: `test_rp2350_rubato_link`'s UART letters
+  run at 115200 alone and judges at this end, the partner's `uart_peer`
   being a fixed-role echo at that rate with no report
   (rp2040/src/apps/rp_uart_peer.hpp). A peer speaking the usart_link
   protocol on the two Raspberry Pi chips would run the other families'

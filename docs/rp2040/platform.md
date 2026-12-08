@@ -581,7 +581,7 @@ unseen. clk_sys cycles:
 
 **The drivers under the preemptive kernel** - the suite is
 `test_rp2040_rubato_link`, two keys against the WeAct RP2350B's
-unchanged `spi_peer` (`z`, 157 verdicts) and `uart_peer` (`y`, 58
+unchanged `spi_peer` (`y`, 157 verdicts) and `uart_peer` (`t` and `v` by name, 58
 verdicts), three runs of each alike, every verdict green. It runs the real
 SPI and UART stacks inside a Rubato pack of seven objects on core 0:
 `util/spi_bus.hpp`'s arbiter over the engined `SpiHost<1>`
@@ -872,8 +872,8 @@ Implemented but not bench-verified, each with what would measure it:
   pair body alone. `test_rp2040_rubato` built with the single body bound
   would count them, its letters but k.
 - The SPI and UART stacks under preemption with the UART above 115200,
-  and a blast judged by the far end: `test_rp2040_rubato_link`'s key `y`
-  runs at 115200 alone and judges at this end, the partner's `uart_peer`
+  and a blast judged by the far end: `test_rp2040_rubato_link`'s UART letters
+  run at 115200 alone and judges at this end, the partner's `uart_peer`
   being a fixed-role echo at that rate with no report
   (rp2040/src/apps/rp_uart_peer.hpp). A peer speaking the usart_link
   protocol on the two Raspberry Pi chips would run the other families'

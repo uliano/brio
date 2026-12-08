@@ -281,8 +281,11 @@ groups, so `brio flash <board> test_avr_timer-2` names an image on an EA
 board and the bare name is refused there with the list; `brio run`
 judges each image's own `ALL:` line, and a two-key suite (`z` alone, `y`
 against the partner) answers each key with the letters of that set the
-image carries, an `ALL: 0 pass, 0 fail` where it carries none, which is
-no verdict at all and not a pass.
+image carries; an image that carries none of the second set's letters
+names no `y` and answers it as a key it does not hold ("unknown
+letter"), and a key whose set holds no letter in the image says so
+(`!! EMPTY`), which `brio run` reports in words, neither as a pass nor
+as no run seen.
 
 The suites grouped, each split along a line its letters already draw,
 with every image's margin against the tier read by `brio fit avrxt`:

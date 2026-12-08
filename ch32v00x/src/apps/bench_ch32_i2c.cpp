@@ -16,8 +16,9 @@
 // off the peer's pattern, a wall fell under the floor the configured timing
 // sets (the tenure's clocks at the register's own SCL rate), the console did not
 // drain before an op was timed, or the peer's count of the bytes moved
-// disagrees with this side's. With no pull-ups on the wire the letter is
-// skipped.
+// disagrees with this side's. With no pull-ups on the wire the letter
+// fails on "no peer answered". It runs by name only, never under `z`, which
+// runs letter r, the instrument's cost.
 //
 // THE BOARD AND THE WIRE. The CH32V006 at 48 MHz (the HSI doubled by
 // the PLL), the console USART1 on PD5/PD6 through the WCH-Link at 115200.
@@ -591,7 +592,8 @@ void ti_i2c() {
     I2cSdaPin::input();
     brio::spin_us<WaitRuler>(1'000);
     if (!I2cSclPin::read() || !I2cSdaPin::read()) {
-        bench.skip("SCL/SDA read low at rest - no pull-ups, no peer on the wire");
+        bench.verdict("no peer answered on ", "the I2C wires (SCL/SDA read low at rest: no pull-ups, no twi_peer)",
+                      false);
         return;
     }
     static const char* const pump_names[6] = {"i2c.write",      "i2c.read",
@@ -744,8 +746,8 @@ int main() {
 
     bench.letter('r', "the instrument's cost: a ruler read, a stamp pair", tr_costs);
     bench.letter('i', "the I2C host against the peer board: write, read, register read, probe; "
-                      "pump and engines at 100 k and 400 k",
-                 ti_i2c);
+                      "pump and engines at 100 k and 400 k (by name: it needs the peer board)",
+                 ti_i2c, false);
 
     if (!serial_ok) {
         for (;;) {
@@ -771,8 +773,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

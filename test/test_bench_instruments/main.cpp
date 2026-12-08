@@ -599,7 +599,7 @@ TEST_CASE("a letter that never ends leaves its key and count; the next boot's fi
     CHECK_FALSE(contains(Capture::text, "HUNG"));
 }
 
-TEST_CASE("an unregistered key reports nothing; the report waits for a letter that runs") {
+TEST_CASE("an unregistered key reports no hang, only its answer; the report waits for a letter that runs") {
     no_crumb();
     {
         Bench b;
@@ -612,7 +612,7 @@ TEST_CASE("an unregistered key reports nothing; the report waits for a letter th
     active = &after;
     after.letter('p', "plain", t_plain);
     CHECK_FALSE(after.handle('q').has_value());
-    CHECK(Capture::text.empty());
+    CHECK(Capture::text == "unknown letter (? for the menu)\r\n");
     (void)after.handle('z');   // the all-key's first letter carries it
     CHECK(contains(Capture::text, "!! HUNG  letter h after 3 verdicts"));
 }

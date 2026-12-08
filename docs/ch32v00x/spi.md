@@ -143,9 +143,10 @@ the pads). The header is
 suite is `test_ch32_spi`, and the host's costs are `bench_ch32`'s and
 that suite's letter g's - E, F and the length from which the engines cost
 the core less (a suite's letter, below, is one command key of its console and the group
-of verdicts it runs, `z` the key
-that runs the image's set of letters, a letter outside it run by its
-own key).
+of verdicts it runs, `z` the key that runs the image's letters of this
+board alone, `y` the key that runs its two-board letters, and a letter
+outside both run by its own key; an image of one two-board letter names
+no `y` and runs its letter by name).
 
 ## What the silicon does
 
@@ -895,7 +896,7 @@ channel, the matrix, the ladder, the kernel against the peer, the client, MODF:
 k, n, o, p, q, r, m), `-4` (the next request after a failure, the end of the
 wire and the same host released with a request standing, then initialized: t,
 w, l) and `-5` (the engines of bytes, in an image where theirs is the only
-binding armed: j): `z` is 46, 23, 28, 10 and 1 verdicts, green in three runs of
+binding armed: j): `z` and `y` together are 46, 23, 28, 10 and 1 verdicts, green in three runs of
 each, letters g, h, i, j, k, l, t, u and w in ten runs or more: a, c, f, g, h, i, j,
 l, u, v and w with the peer deselected (their select is PC3, a pad with no wire, PC1
 held high), the other letters against it; s (the pair's ceiling) and x (the

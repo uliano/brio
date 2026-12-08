@@ -111,7 +111,9 @@ shared by every personality). Family fixture
 (20 letters, a to t, in three images, one per arrangement of the DMA
 channels: `-1` every letter but o, q and t, `-2` letter o, `-3` letters q and t, letter a
 in all three - a letter is one command key of the suite's console and the
-group of verdicts it runs; a to e are the registers with no wire, the
+group of verdicts it runs; `z` runs the letters of this board alone (a,
+f, g, l, n, s, t) and `y` the two-board letters, each proving its peer
+first by a ping `spi_peer` alone acknowledges; a to e are the registers with no wire, the
 command channel to the peer, the matrix of modes and bit orders, the
 rate ladder and this board as the client, and the bench findings below
 name the rest - two-board: the peer board runs `spi_peer` on an AVR64EA48,

@@ -161,7 +161,12 @@ constexpr Serial serial;
 using SysClock = Clock<ClockSource::pll, 144'000'000>;
 constexpr SysClock clock;
 
-TwoKeyTestBench<Serial, 'y'> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("nqr", 'y');
+TwoKeyTestBench<Serial, second_key> bench;
+/// The wire the peer proof and every letter's own check name.
+constexpr char peer_wire[] = "the pair's serial link (usart_peer's ping)";
 
 /// The transport letter g drives: USART2 with both engines, each on the
 /// channel table 11-5 gives that direction (7 out, 6 in). The console
@@ -1828,7 +1833,7 @@ bool far_ready() {
     all_off();
     all_off2<2>();
     if (!D::ensure()) {
-        bench.verdict("the peer is reachable on the pair's serial link", false);
+        bench.verdict("no peer answered on ", peer_wire, false);
         return false;
     }
     link::Ident d{};
@@ -2463,10 +2468,30 @@ bool far_copy_vector() {
     return false;
 }
 
+/// The second set's peer proof (util/testbench.hpp, "The peer proved
+/// first"): the board's DMA2 and the link quiet, then the link found -
+/// usart_link's ping, which usart_peer alone acknowledges with an ack frame
+/// (no echo of the ping, no loop-back, no floating or dark line produces
+/// one). Quiet; no verdict.
+template <bool on = far_letters>
+bool far_answers() {
+    if constexpr (on) {
+        using D = typename FarSide<on>::D;
+        all_off();
+        all_off2<2>();
+        return D::ensure();
+    } else {
+        return false;
+    }
+}
+
 /// The far letters, in the second set, on the CH32V303.
 template <bool on = far_letters>
 void register_far_letters() {
     if constexpr (on) {
+        if constexpr (brio::test_letters_carry_any("nqr")) {
+            bench.peer_proof(far_answers<>, peer_wire);
+        }
         bench.second_letter('n', "UART4'S ENGINES ON DMA2 against the far chip: a round trip, the rate", tn_far_uart4<>);
         bench.second_letter('q', "THE PRIORITY RULE: the far chip pouring into UART4's ring beside an unpaced copy",
                             tq_far_priority<>);
@@ -2709,8 +2734,8 @@ int main() {
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(serial, "unknown letter (? for the menu)", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         print(serial, "  stack: ", brio::stack_untouched(), " B never touched", crlf);
         bench.prompt();

@@ -18,11 +18,16 @@
 // alone - the loop-back asked for at the bring-up (UartRx::loopback), so
 // the receiver never samples the pad. GP4/GP5 are the pair's UART wires
 // to the desk partner, the WeAct RP2040, on both WeAct boards
-// (rp2350_pair.hpp; docs/boards/weact-rp2350a.md, weact-rp2350b.md),
-// and `z` runs with that board on its `uart_peer` firmware: the letters on
-// the wire, p and s, take it for their far end, choosing its role on GP21
+// (rp2350_pair.hpp; docs/boards/weact-rp2350a.md, weact-rp2350b.md).
+// THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
+// of this board alone, whatever image that board runs; `x` runs the
+// letters on the wire, p and s, with that board on its `uart_peer`
+// firmware, which they take for their far end, choosing its role on GP21
 // - this board's end of the wire into the peer's mode line, low for echo
-// and high for send. UART1's transmitter idles HIGH on GP4 in every
+// and high for send. Each letter of `x` proves its peer first: uart_peer's
+// 64-byte pattern on the line's rising edge, which no echo returns
+// (rp_uart_pair.hpp's peer_answers()), and fails on "no peer answered"
+// without it. UART1's transmitter idles HIGH on GP4 in every
 // letter, and GP21 is driven by p and s: an RP2040 pad is not failsafe,
 // so every letter that hands GP4 or GP21 over reads that board's rail
 // first (rp2350/src/apps/pair_power.hpp) and drives nothing when it is
@@ -83,11 +88,11 @@
 //      the start bits seven frames apart at the rate asked; and the
 //      same frames under the loop-back still on the pad
 //
-//   p  THE WIRE against the peer: 512 bytes out on GP4, their echo read
+//   p  (in x) THE WIRE against the peer: 512 bytes out on GP4, their echo read
 //      on GP5 byte-exact, no error counted, and the round trip in the
 //      wire's time - two crystals agreeing on one rate, which no loop
 //      can show
-//   s  THE ERROR ATTRIBUTION on the wire: this board listens at 7E1 to the
+//   s  (in x) THE ERROR ATTRIBUTION on the wire: this board listens at 7E1 to the
 //      peer's 64 pattern frames at 8N1 - the eighth data bit lands where
 //      a parity bit is expected, so exactly the frames whose byte has an
 //      odd number of ones are parity errors, counted and dropped, and
@@ -167,7 +172,7 @@ using AltInstrument = Uart<1, alt_pins, 512, 512>;
 
 using ModeLine = Pin<rp2350pair::gpout>;   // into the peer's GP20: low = echo, high = send
 
-TestBench<Serial, 16> bench;
+TwoKeyTestBench<Serial, 'x', 16> bench;
 
 volatile uint32_t u1_interrupts = 0;
 
@@ -775,6 +780,14 @@ uint32_t link_round_trip(uint32_t count, UartBits bits, uint32_t budget_us, uint
 // THE LETTERS, over the names above (the two suites' one body).
 #include "../../../rp2040/src/apps/rp_uart_pair.hpp"
 
+/// The second set's peer proof: the partner's rail first (pair_power.hpp: an
+/// RP2040 pad is not failsafe, and the proof drives UART1 and the mode
+/// line), then uart_peer's pattern (rp_uart_pair.hpp's peer_answers()).
+bool rail_and_peer() {
+    return pair::partner_rail_up(clock, [](const char* why) { brio::print(serial, why, brio::crlf); }) &&
+           peer_answers();
+}
+
 // =============================================================================
 // y, w - the host-assisted letters (brio stress), by name
 // =============================================================================
@@ -1053,6 +1066,8 @@ int main() {
     const bool tick_ok = brio::Ticker::init(clock);
     brio::enable_interrupts();
 
+    bench.peer_proof(rail_and_peer, peer_wire);
+
     bench.letter('a', "the facts: both pin columns, the divisor, the reset state", pair::guarded<bench, clock, ta_facts>);
     bench.letter('b', "THE INSTRUMENT: the loop-back, every frame format",
                  pair::guarded<bench, clock, tb_loopback_formats>);
@@ -1062,9 +1077,9 @@ int main() {
     bench.letter('t', "tx_idle() on the pad: the last stop bit", pair::guarded<bench, clock, tt_tx_idle>);
     bench.letter('r', "rebase() under a running port: clk_peri moved", pair::guarded<bench, clock, tr_rebase>);
     bench.letter('f', "THE SECOND FUNCTION COLUMN: UART1 on GP6/GP7", tf_second_column);
-    bench.letter('p', "the wire against the partner's uart_peer, 512 bytes", pair::guarded<bench, clock, tp_wire>);
-    bench.letter('s', "the error attribution on the wire: 7E1 against the peer's 8N1",
-                 pair::guarded<bench, clock, ts_wire_errors>);
+    bench.second_letter('p', "the wire against the partner's uart_peer, 512 bytes", pair::guarded_peer<bench, clock, tp_wire>);
+    bench.second_letter('s', "the error attribution on the wire: 7E1 against the peer's 8N1",
+                 pair::guarded_peer<bench, clock, ts_wire_errors>);
     bench.letter('y', "HOST: the console's ladder through the probe's bridge (brio stress)",
                  ty_console_ladder, false);
     bench.letter('w', "HOST: the console at 8N1 fed 8E1 (brio stress)", tw_console_errors,
@@ -1089,8 +1104,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

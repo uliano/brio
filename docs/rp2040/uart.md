@@ -101,7 +101,10 @@ chip's aliases of the two templates there. The reference suite:
 formats, the ladder, the FIFOs, a break, an overrun and bulk traffic;
 the desk partner's `uart_peer` on the pair's UART wires; the host at the
 console's other end); a suite's letter is one command key of its
-console and the group of verdicts it runs, and the desk partner is the
+console and the group of verdicts it runs (`z` the letters of this
+board alone, `x` the two on the wire, `p` and `s`, with the partner on
+`uart_peer`, each proving its peer first by the pattern only `uart_peer`
+sends on the mode line's rising edge), and the desk partner is the
 board wired to the WeAct RP2040 the suite runs on, a WeAct RP2350A
 ([../boards/weact-rp2350a.md](../boards/weact-rp2350a.md); the wires
 between the two are listed on

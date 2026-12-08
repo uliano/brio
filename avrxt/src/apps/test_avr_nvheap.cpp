@@ -662,7 +662,7 @@ int main() {
         else {
             bool found = false;
             for (const Test& t : tests) if (t.key == c) { run(t.fn); found = true; }
-            if (!found) print(serial, "? for help", crlf);
+            if (!found) print(serial, "unknown letter (? for the menu)", crlf);
         }
         print(serial, "> ");
     }

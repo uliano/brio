@@ -2406,7 +2406,7 @@ int main() {
     bench.letter('e', "the SPI host above the wire: the polled loop, a request's price", te_host);
     bench.letter('u', "the serial transport on UART1's own loop: tx, rx, the edge", pair::guarded<bench, clock, tu_uart>);
     bench.letter('i', "the I2C host above the wire, against the partner's twi_peer: a tenure's price",
-                 pair::guarded<bench, clock, ti_i2c>, false);
+                 pair::guarded_peer<bench, clock, ti_i2c>, false);
     bench.letter('c', "toggle COLD: every timed run of d, e, u, i after an XIP invalidate", tc_cold, false);
 
     if (serial_ok) {
@@ -2432,8 +2432,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

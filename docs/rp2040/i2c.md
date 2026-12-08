@@ -122,7 +122,10 @@ same pads at this end)
 the peer, is commanded over the bus under test; that
 board's own suite, `test_rp2350_i2c`, judges this chip's peripheral as that
 peer. A suite's letter is one command key of its console and the group
-of verdicts it runs.
+of verdicts it runs; `z` runs letter `a`, the block alone, whatever the
+partner runs, and `w` every two-board letter with the partner on
+`twi_peer`, each proving its peer first by a ping `twi_peer` alone
+acknowledges.
 
 ## What the silicon does
 
@@ -386,8 +389,8 @@ extern "C" void isr_i2c1() {
 
 The reference suite is `test_rp2040_i2c`, green on the WeAct board
 against the WeAct RP2350B's peer over the I2C wires between the two, on either
-of that chip's architectures: **81 verdicts** in its key `z`, the console key that
-runs its letters together. The same peripheral as the peer, the RP2040 the
+of that chip's architectures: **81 verdicts** over its two keys, `z` (the block alone) and `w`
+(the two-board letters). The same peripheral as the peer, the RP2040 the
 far end, is judged by `test_rp2350_i2c` ([../rp2350/i2c.md](../rp2350/i2c.md)), so every
 client finding below is measured from both sides. The cost figures are
 `bench_rp2040` letter i's, against the same peer. A letter below with no suite
@@ -452,7 +455,7 @@ named is `test_rp2040_i2c`'s.
   6 + 16 under `dma` whose third written byte the client refuses - the
   read half already on the engines - is `i2c_nack_data`, two bytes
   stored, and the next engined read exact. Fifteen runs of the
-  letter (twelve alone, three in `z`), the same verdicts in each.
+  letter (twelve alone, three in `w`), the same verdicts in each.
 - **The engines' fault path** (letter g): a 64-byte engined read whose
   receive run points into a hole in the map (0x40100000) is a bus error
   on the receive channel; `dma_isr()` aborts the tenure and answers
@@ -482,11 +485,11 @@ named is `test_rp2040_i2c`'s.
   letter `k`'s: an engined read of 16 aimed at the higher address inside the
   window. A control build without it ended that read `i2c_ok` with the host's code
   cold in the XIP cache (`k` first after a boot, four boots of four), `i2c_ok` in six
-  runs of `z` of six, the cache's state there not counted, and `i2c_arb_lost` with
+  runs of `w` of six, the cache's state there not counted, and `i2c_arb_lost` with
   that code just run (twelve of twelve). With `IC_RAW_INTR_STAT` read last,
   `i2c_arb_lost` in every run: letter `k`
   first after a boot three times of three, run again three of three, and
-  in ten runs of `z`. A new address written while another node holds
+  in ten runs of `w`. A new address written while another node holds
   the bus costs a disable of 94 us at 100 kHz.
 - **This peripheral as the peer host's client:** six bytes written to it exact
   with their STOP; two reads of six served one byte a read request, the
@@ -504,7 +507,7 @@ named is `test_rp2040_i2c`'s.
   pull-up ([../dw_apb_i2c/README.md](../dw_apb_i2c/README.md)). Ten
   runs of z, the same counts in each.
 - **The first engined read is the XIP cache's fill.** Letter g's first
-  64-byte read at 400 kHz takes 1608 to 1664 us inside the key `z`, whose other
+  64-byte read at 400 kHz takes 1608 to 1664 us inside the key `w`, whose other
   letters run before it (three runs), with one host interrupt. The read right after
   it takes 1492 to 1503 us with two. The same
   read with every line of the XIP cache flushed first (the letter's third,
@@ -684,7 +687,7 @@ every 97, 193 or 389 us and its dispatch spins 300 or 3000 cycles - the pressure
 389 us. Every letter runs once with the slice
 silent and six times under it, and letter `c` runs letter `o` again with
 every pressure fed by core 1's doorbell ([multicore.md](multicore.md)).
-**237 verdicts in the key `z`, green in ten runs of ten; the letters `x`, `e`
+**237 verdicts in the key `y`, green in ten runs of ten; the letters `x`, `e`
 and `s`, outside it, green in fifteen runs each.** A letter in this section is this
 suite's. The five objects, the command channel
 through the arbiter and the letters are the I2C suites' shared
@@ -726,7 +729,7 @@ write `i2c_ok` and the peer's tallies exact, stretched or not. A stretch
 is read on the pad: the host active, its FIFO empty and SCL low for
 10 us, longer than any low half this host clocks (6 us at 100 kHz) - an
 empty FIFO alone is the peripheral still clocking the entry it took. The key
-`z`, whose letter `p` runs 1 MHz, stretched 16 tenures in ten runs.
+`y`, whose letter `p` runs 1 MHz, stretched 16 tenures in ten runs.
 
 **The slice and the doorbell land about as often.** Letter `x`, 400 writes of
 sixteen at 400 kHz (`start()` 1173 to 1199 cycles on average, silent): under the

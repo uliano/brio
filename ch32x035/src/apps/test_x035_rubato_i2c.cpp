@@ -108,7 +108,9 @@
 // power-up enters WCH's loader - and a ground. NOTHING LIT: no letter
 // drives PA0, the project's LED pad, or PB12, the WeAct board's LED.
 //
-// The letters (z: n o p q w h i; x and u outside it), each but i, x and u
+// The letters (z: i; y: n o p q w h, each proving twi_peer
+// first - util/testbench.hpp's "The peer proved first", the shared body's
+// peer_answers(), and i last; x and u by name), each but i, x and u
 // run as seven passes (the shared body's control and six pressures):
 //   n  the command channel through the arbiter at 100 kHz: a ping, ident
 //      (the sanity byte and the CH32V006's kind, 0x06), ten pings, every
@@ -249,7 +251,7 @@ void spin(uint32_t cycles) {
 /// ORed into channels 6 and 7, the I2C's (figure 9-1).
 using Serial = Uart<2, P, 64, 128>;
 constexpr Serial serial;
-TestBench<Serial> bench;
+TwoKeyTestBench<Serial, 'y'> bench;
 using ConsoleUsart = Usart<2>;
 
 // ---- the I2C host --------------------------------------------------------------------
@@ -684,14 +686,19 @@ int main() {
         (void)Pulse::configure(brio::TimConfig{.prescaler = 0, .period = 0xFFFFu});
         brio::Pfic::enable(Pulse::update_irq());
 
-        bench.letter('n', "the command channel through the arbiter", tn_command_channel);
-        bench.letter('o', "the tenure shapes on both of the host's paths", to_shapes);
-        bench.letter('p', "the speeds, and the peer's commanded stretch", tp_speeds);
-        bench.letter('q', "the vocabulary under pressure: deaf, a refused byte, a refused last byte",
+        bench.peer_proof(peer_answers, peer_wire);
+
+        bench.second_letter('n', "the command channel through the arbiter", tn_command_channel);
+        bench.second_letter('o', "the tenure shapes on both of the host's paths", to_shapes);
+        bench.second_letter('p', "the speeds, and the peer's commanded stretch", tp_speeds);
+        bench.second_letter('q', "the vocabulary under pressure: deaf, a refused byte, a refused last byte",
                      tq_vocabulary);
-        bench.letter('w', "the arbiter with three requesters of three priorities", tw_arbiter);
-        bench.letter('h', "the held wire, with requests arriving while it is held", th_held_wire);
-        bench.letter('i', "dark: every object idle, nothing lit", ti_dark);
+        bench.second_letter('w', "the arbiter with three requesters of three priorities", tw_arbiter);
+        bench.second_letter('h', "the held wire, with requests arriving while it is held", th_held_wire);
+        // Last in both keys (util/testbench.hpp, "A closing letter"): on a fresh
+        // boot it catches only what the boot left; after `y` it judges what the
+        // two-board letters left behind.
+        bench.closing_letter('i', "dark: every object idle, nothing lit", ti_dark);
         bench.letter('x', "the landings inside start() counted: 400 writes silent and pressed", tx_fill, false);
         bench.letter('u', "the held wire under an unpaced flood at 97 us x 3000, the stack's bound", tu_unpaced_flood,
                      false);

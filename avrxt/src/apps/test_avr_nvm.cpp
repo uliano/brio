@@ -2682,7 +2682,7 @@ int main() {
                 if (c == 'm') { run(tm_window); found = true; }
             }
 #endif
-            if (!found) print(serial, "? for help", crlf);
+            if (!found) print(serial, "unknown letter (? for the menu)", crlf);
         }
         print(serial, "> ");
     }

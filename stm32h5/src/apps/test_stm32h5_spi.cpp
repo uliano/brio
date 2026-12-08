@@ -1594,7 +1594,11 @@ bool peer_act(Op op, const spilink::Params& a) {
     return true;
 }
 
-bool need_peer() {
+/// The second set's peer proof (util/testbench.hpp, "The peer proved
+/// first"): a ping spi_peer alone acknowledges with an ack frame, which no
+/// echo, loop-back, floating MISO or dark board produces. Two tries;
+/// quiet; no verdict.
+bool peer_answers() {
     link_quiet = true;
     link_mode();
     for (uint8_t k = 0; k < 2; ++k) {
@@ -1607,9 +1611,17 @@ bool need_peer() {
     print(serial, "  THE PEER DID NOT ANSWER: the other board must run `spi_peer` (its console '0' restores "
                   "the dark client)",
           crlf);
-    bench.verdict("the peer answers a ping", false);
     return false;
 }
+
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the SPI link (spi_peer's ping)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_peer() { return bench.peer(peer_answers, peer_wire, false); }
 
 // ---- one exchange, commanded and clocked ------------------------------------------------
 
@@ -2720,6 +2732,8 @@ int main() {
     (void)brio::Ticker::init(clock);
     brio::enable_interrupts();
 
+    bench.peer_proof(peer_answers, peer_wire);
+
     bench.letter('a', "the registers: reset values, the two classes, SPE's protection, the kernel clock",
                  ta_registers);
     bench.letter('b', "the refusals: the rules, the host's refusals before anything moves", tb_refusals);
@@ -2759,8 +2773,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

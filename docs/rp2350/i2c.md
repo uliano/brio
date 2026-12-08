@@ -141,8 +141,11 @@ RP2040's 3V3 on each
 the peer, is commanded over the bus under test; that
 board's own suite, `test_rp2040_i2c`, judges this chip's peripheral as that
 peer. A letter of a suite is one command key of its console and the
-group of verdicts it runs; `z` is the key that runs every letter but
-`x`, the hand-made window traced, which runs by name.
+group of verdicts it runs; `z` is the key that runs the letters of this
+board alone, `a` and `j`, whatever the partner runs, `w` every two-board
+letter with the partner on `twi_peer`, each proving its peer first by a
+ping `twi_peer` alone acknowledges; `x`, the hand-made window traced,
+runs by name.
 
 This page says what is the RP2350's. What the peripheral itself does - the
 command FIFO, the counts and their floors, the single TX_ABRT, the
@@ -611,7 +614,7 @@ with no suite named is `test_rp2350_i2c`'s.
   read command in flight, waiting for each byte before the next command,
   where the pump pours them by the FIFO.
 - **The engines** (letter g, every request naming the mechanism, fifteen runs on
-  each architecture, three of them in `z`, the same counts in each):
+  each architecture, three of them in `w`, the same counts in each):
   the shortest reads under `dma`, one byte and two, on the receive
   engine, its run the length and every byte of it moved, the transmit
   engine never started, one host entry and no DMA line entry; a write of
@@ -626,8 +629,8 @@ with no suite named is `test_rp2350_i2c`'s.
   arbitration inside a window held by hand is `i2c_arb_lost` (letter k,
   [../rp2040/i2c.md](../rp2040/i2c.md) for the race it closes).
 - **A pure write on the transmit engine** (letters y, n, o and v, each with its
-  control, ten runs of each on each architecture outside `z`, all green, and in
-  the ten runs of `z`). The bytes: 3, 4, 17, 18, 64 and 255 at 400 kHz and 255 at
+  control, ten runs of each on each architecture outside `w`, all green, and in
+  the ten runs of `w`). The bytes: 3, 4, 17, 18, 64 and 255 at 400 kHz and 255 at
   100 kHz and 1 MHz, each read back by the partner against the pattern at its
   position, none off in 871 bytes, the sum and the count exact; one DMA line
   entry each, one host entry for a DMA block that left room for the last entry (3,
@@ -678,11 +681,11 @@ with no suite named is `test_rp2350_i2c`'s.
 - **The engines' first read is the XIP cache's fill.** A 64-byte engined
   read at 400 kHz takes 1488 to 1492 / 1485 to 1487 us (392 or 393 kHz) with two host
   interrupts. Letter g's first takes 1539 to 1545 / 1532 to 1535 us
-  (Cortex-M33 / Hazard3) inside the key `z`, whose other letters run
+  (Cortex-M33 / Hazard3) inside the key `w`, whose other letters run
   before it, and 1503 to 1528 / 1516 to 1531 with the letter run alone.
   The same read with every line of the cache invalidated first,
   printed third, takes 1538 / 1525 to 1535. Two host interrupts in
-  every case, over three runs of `z` and twelve of the letter on each
+  every case, over three runs of `w` and twelve of the letter on each
   architecture; the RP2040's reading in a larger size ([../rp2040/i2c.md](../rp2040/i2c.md)). The letter
   judges the second.
 
@@ -830,7 +833,7 @@ WeAct RP2040's `twi_peer`, while TIMER1's alarm 0 posts to the highest of the
 suite's five active objects every 97, 193 or 389 us and its dispatch spins 300 or
 3000 cycles - the pressure, at 97 us x 3000 21 % of the core; letter `s` adds a
 dispatch that spins 160 us every 389 us. Every letter runs once with
-the alarm silent and six times under it. **209 verdicts in the key `z`,
+the alarm silent and six times under it. **209 verdicts in the key `y`,
 green in ten runs of ten on each architecture**, the suite's pure writes of
 three bytes or more on the transmit engine but for a write of exactly sixteen,
 which letters `s` and `x` measure on the interrupt; the letters `x` and `s`, outside
@@ -872,7 +875,7 @@ sixteen at 400 kHz (`start()` 386 to 388 / 457 to 460 cycles silent, letter `s`'
 hundred more on the Cortex-M33 not split): 15
 to 22 / 15 to 27 landings against the 10 / 12 independent ticks
 would give, 10 to 17 / 1 to 13 with the host active, no stretch. The
-key `z` stretched no tenure in ten runs on either architecture.
+key `y` stretched no tenure in ten runs on either architecture.
 
 **The held wire parks the START.** Letter `h`, both architectures: the suite's
 requester's write into the peer's 60 ms hold, after the disable, IC_TAR and enable
@@ -886,7 +889,7 @@ not yet back. The parked one-entry tenure's false end on another node's
 STOP that the RP2040 measured ([../rp2040/i2c.md](../rp2040/i2c.md)) was
 not seen on this chip: none in twelve passes under pressure on the Cortex-M33
 of a build whose STOP test lacked the state machine's idle, and none in
-120 on the two architectures with it (ten runs of `z` each).
+120 on the two architectures with it (ten runs of `y` each).
 
 **A client disabled to refuse needs some time before it answers again.** Letter
 `q`'s control pass writes six bytes to a peer refusing the third, then probes it at

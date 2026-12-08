@@ -165,8 +165,10 @@ select on the A, GP30 / GP28 / GP31 with GP41 on the B), to the WeAct
 RP2040 ([../boards/weact-rp2350a.md](../boards/weact-rp2350a.md),
 [../boards/weact-rp2350b.md](../boards/weact-rp2350b.md)). A letter of
 a suite is one command key of its console and the group of verdicts it
-runs; `z` is the key that runs every letter but `x`, the slip
-statistics, which runs by name.
+runs; `z` is the key that runs the letters of this board alone, on the
+loop-back, whatever the partner runs, `y` every two-board letter with the
+partner on `spi_peer`, each proving its peer first by a ping `spi_peer`
+alone acknowledges; `x`, the slip statistics, runs by name.
 
 This page says what is the RP2350's. What the block itself does - the
 prescaler pair, the disabled-write rule, the phase boundary, the engine

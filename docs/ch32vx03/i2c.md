@@ -221,7 +221,10 @@ CH32V303 - and chapter 19 carries no class note: one peripheral on all three.
 Driver: [brio/ch32vx03/i2c.hpp](../../brio/ch32vx03/i2c.hpp). Reference
 suite: `test_vx03_i2c` (a suite's letter is one command key of its
 console and the group of verdicts it runs; `z` is the key that runs
-every letter of the image but `r`, which runs by name only), every
+the letters of this board alone, `a` and `j`, whatever the far board
+runs, `x` every two-board letter of the image with the far board on
+`twi_peer`, each proving its peer first by a ping `twi_peer` alone
+acknowledges, and `r` runs by name only), every
 letter on I2C1 and every far end a second
 chip running `twi_peer`, the bench's peer firmware (a polled target, or a
 controller on command, told what to do over the same two wires) - the

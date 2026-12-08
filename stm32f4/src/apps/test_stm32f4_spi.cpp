@@ -145,6 +145,15 @@
 //   x  (OUTSIDE z) slip statistics against the peer, each mode ten times,
 //      then thirty bursts of 32 frames on the DMA host at PCLK1/4
 //
+// THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
+// of this board alone (a, b, c, e and j on the STM32F446RE; every letter on
+// the STM32F429I-DISC1, whose instruments are on its own board), whatever
+// image the far board runs; `y` runs the STM32F446RE's two-board letters d,
+// n, o, p, q, r, l, u, v, w, f, g, h, s, E and k with that board on
+// `spi_peer`. Each letter of `y` proves its peer first - a ping spi_peer
+// alone acknowledges with an ack frame (peer_answers()) - and fails on "no
+// peer answered" without it.
+//
 // build: boards = f429zi,f446re
 // build: monitor_speed = 115200
 
@@ -321,7 +330,7 @@ constexpr UartPins console_pins{.tx = {'A', 2, PinFunction::af7}, .rx = {'A', 3,
 using Serial = Uart<2, console_pins>;
 constexpr Serial serial;
 
-TestBench<Serial> bench;
+TwoKeyTestBench<Serial, 'y'> bench;
 
 // ---- the link ----------------------------------------------------------------------
 
@@ -625,9 +634,11 @@ bool peer_act(Op op, const spilink::Params& a) {
     return true;
 }
 
-/// Is the peer there at all? Every letter that needs it asks first, so an
-/// absent peer is a NAMED failure and never a hang.
-bool need_peer() {
+/// The second set's peer proof (util/testbench.hpp, "The peer proved
+/// first"): a ping spi_peer alone acknowledges with an ack frame, which no
+/// echo, loop-back, floating MISO or dark board produces. Three tries;
+/// quiet; no verdict.
+bool peer_answers() {
     link_quiet = true;
     (void)link_command_mode();
     for (uint8_t k = 0; k < 3; ++k) {
@@ -642,9 +653,17 @@ bool need_peer() {
           "console '0' forces the dark client back. Check the five wires in this file's "
           "header.",
           crlf);
-    bench.verdict("the peer answers a ping (the peer board running spi_peer)", false);
     return false;
 }
+
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the SPI link (spi_peer's ping)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_peer() { return bench.peer(peer_answers, peer_wire, false); }
 
 // ---- one exchange, commanded and then clocked ---------------------------------------
 
@@ -4879,39 +4898,41 @@ int main() {
 
     const bool host_ok = link_command_mode();
 
+    bench.peer_proof(peer_answers, peer_wire);
+
     bench.letter('a', "the instances and the block", ta_block);
     bench.letter('b', "the eight baud rates, timed with the select high", tb_rates);
     bench.letter('c', "what the driver refuses", tc_refusals);
-    bench.letter('d', "the mode fault: SSI, then a real demotion by the peer", td_mode_fault);
+    bench.second_letter('d', "the mode fault: SSI, then a real demotion by the peer", td_mode_fault);
     bench.letter('e', "the overrun and its clearing sequence", te_overrun);
-    bench.letter('n', "THE PEER: the spi_link command channel", tn_peer_link);
-    bench.letter('o', "the matrix against the peer: four modes, both orders", to_peer_matrix);
-    bench.letter('p', "the BR ladder against the peer, polled and on DMA1, to PCLK1/2",
+    bench.second_letter('n', "THE PEER: the spi_link command channel", tn_peer_link);
+    bench.second_letter('o', "the matrix against the peer: four modes, both orders", to_peer_matrix);
+    bench.second_letter('p', "the BR ladder against the peer, polled and on DMA1, to PCLK1/2",
                  tp_peer_rates);
-    bench.letter('q', "THE KERNEL against the peer: SpiBus over the engined SpiHost; the refusal",
+    bench.second_letter('q', "THE KERNEL against the peer: SpiBus over the engined SpiHost; the refusal",
                  tq_peer_kernel);
-    bench.letter('r', "THE ROLES INVERT: the client run, the peer as the host", tr_peer_client);
-    bench.letter('l', "ES0298 2.14.5: the SCK pad's class against the peer's stream",
+    bench.second_letter('r', "THE ROLES INVERT: the client run, the peer as the host", tr_peer_client);
+    bench.second_letter('l', "ES0298 2.14.5: the SCK pad's class against the peer's stream",
                  tl_errata_pad);
-    bench.letter('u', "16-BIT FRAMES against the peer: the loop, the streams, the wire's time",
+    bench.second_letter('u', "16-BIT FRAMES against the peer: the loop, the streams, the wire's time",
                  tu_wide);
-    bench.letter('v', "RECEIVE-ONLY and ODD COUNTS against the peer: the transmit-only shapes "
+    bench.second_letter('v', "RECEIVE-ONLY and ODD COUNTS against the peer: the transmit-only shapes "
                       "witnessed",
                  tv_receive_only);
-    bench.letter('w', "THE CRC against the peer's unit, and a wrong CRC caught", tw_crc);
-    bench.letter('f', "THE SOFTWARE SELECT and THE SELECT OUTPUT (SSOE) against the peer",
+    bench.second_letter('w', "THE CRC against the peer's unit, and a wrong CRC caught", tw_crc);
+    bench.second_letter('f', "THE SOFTWARE SELECT and THE SELECT OUTPUT (SSOE) against the peer",
                  tf_select);
-    bench.letter('g', "THE STALL a second chip makes, and the TXE and error interrupts",
+    bench.second_letter('g', "THE STALL a second chip makes, and the TXE and error interrupts",
                  tg_stall_irqs);
-    bench.letter('h', "A HANDLER BESIDE THE POLLED LOOP IS A GAP ON THE BUS: longer than a frame, every 5 us",
+    bench.second_letter('h', "A HANDLER BESIDE THE POLLED LOOP IS A GAP ON THE BUS: longer than a frame, every 5 us",
                  th_handler_gap);
-    bench.letter('s', "THE ENGINE A REQUEST NAMES against the peer: one frame on the streams, "
+    bench.second_letter('s', "THE ENGINE A REQUEST NAMES against the peer: one frame on the streams, "
                       "the refusals, the command rule",
                  ts_named);
-    bench.letter('E', "WHEN A REQUEST ENDS THE WIRE HAS ENDED: the SCK pad, every mode and rate, "
+    bench.second_letter('E', "WHEN A REQUEST ENDS THE WIRE HAS ENDED: the SCK pad, every mode and rate, "
                       "both engines, both APB clocks",
                  tE_wire_ended);
-    bench.letter('k', "THE NEXT REQUEST AFTER A STALL OR A TRANSFER ERROR, recover() never called",
+    bench.second_letter('k', "THE NEXT REQUEST AFTER A STALL OR A TRANSFER ERROR, recover() never called",
                  tk_way_back);
     bench.letter('j', "THE COUNT PAST SIXTEEN BITS: one command frame and 65535 data frames",
                  tj_count);
@@ -4939,8 +4960,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }
@@ -6362,8 +6383,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

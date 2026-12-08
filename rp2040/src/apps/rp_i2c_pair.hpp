@@ -303,9 +303,13 @@ bool peer_act(Op op, const twilink::Params& a) {
     return command(op, p, twilink::params_size);
 }
 
-/// Every wire letter asks first: the host brought up on the link, the
-/// peer pinged. A silent peer is a failing verdict naming it.
-bool need_peer() {
+/// THE PEER PROOF (util/testbench.hpp, "The peer proved first"): the host
+/// brought up on the link and a ping written to the command address 0x6B,
+/// which twi_peer acknowledges with an ack frame carrying the ping's
+/// opcode - what no pulled-up bus (every byte 0xFF, the address NACKed),
+/// no dark board and no other device produces. Two tries; quiet; no
+/// verdict.
+bool peer_answers() {
     host_ready();
     command_speed = link_speed;
     link_quiet = true;
@@ -314,11 +318,15 @@ bool need_peer() {
         up = command(Op::ping);
     }
     link_quiet = false;
-    if (!up) {
-        bench.verdict("the peer answers on the command address 0x6B (the partner running twi_peer)", false);
-    }
     return up;
 }
+
+/// The wire the proof names in its verdict.
+constexpr char peer_wire[] = "the I2C link (twi_peer's ping at 0x6B)";
+
+/// Every wire letter asks first: the host brought up on the link, the
+/// peer pinged. A silent peer is a failing verdict naming it.
+bool need_peer() { return bench.peer(peer_answers, peer_wire, false); }
 
 twilink::Params serve_params(uint16_t ms, uint8_t seed) {
     twilink::Params a{};

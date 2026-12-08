@@ -182,6 +182,14 @@
 // not reset. The pads this suite moves are the eight of the self-link
 // plus the console's two.
 //
+// THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
+// of this board alone (a to m, s and E, the self-link's), whatever image
+// the far board runs; `P` runs the two-board letters n, o, p, q, r, u, v,
+// w, y, K, S and B with that board on `spi_peer`. Each letter of `P` proves
+// its peer first - a ping spi_peer alone acknowledges with an ack frame,
+// refused on a desk whose pads carry the self-link (spi_peer_answers()) -
+// and fails on "no peer answered" without it.
+//
 // build: boards = g0b1re,g071rb,g031k8
 // build: groups = abcdefghijklmnopqsK,rtuvwxySEB
 // build: monitor_speed = 115200
@@ -336,7 +344,10 @@ Serial serial;
 // The table holds every letter registered in main(), 29 of them: a
 // letter past its capacity is refused (letter() returns false), and the
 // suite does not check the return, so it would be missing in silence.
-TestBench<Serial, 29> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("nopqruvwyKSB", 'P');
+TwoKeyTestBench<Serial, second_key, 29> bench;
 
 using CsPin = Pin<'A', 15>;          ///< the host's chip select, a GPIO
 using ClientNssPin = Pin<'B', 12>;   ///< the client's NSS - and letter e's witness
@@ -909,26 +920,27 @@ bool ensure_link() {
     return false;
 }
 
-/// The opening line of every letter whose instrument is the PEER BOARD.
-/// THE TWO WIRINGS ARE THE SAME JUMPERS AT DIFFERENT ENDS, so a desk
-/// carrying the self-link cannot be carrying the peer: that is a
-/// topology and it skips, exactly as the self-link letters skip on the
-/// other desk. An absent peer with the wires in place is a different
-/// thing - firmware to flash - and fails loudly.
-bool need_peer() {
+/// The second set's peer proof (util/testbench.hpp, "The peer proved
+/// first"): a ping spi_peer alone acknowledges with an ack frame, which no
+/// echo, loop-back, floating MISO or dark board produces - and none at all
+/// on a desk whose four pads carry the board's own self-link (the probe's
+/// answer), where the far end is this board.
+bool spi_peer_answers() {
     if (self_link) {
-        bench.skip("this letter's instrument is the PEER BOARD running `spi_peer`, "
-                   "and the probe says these four pads carry the board's OWN "
-                   "self-link today - the two wirings are the same jumpers at "
-                   "different ends. Letters b..l are the instrument this desk has");
+        print(serial, "  these four pads carry the board's OWN self-link today, not the peer's wires", crlf);
         return false;
     }
-    if (ensure_link()) {
-        return true;
-    }
-    bench.verdict("the peer answers a ping (the peer board running spi_peer)", false);
-    return false;
+    return ensure_link();
 }
+
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the SPI link (spi_peer's ping)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_peer() { return bench.peer(spi_peer_answers, peer_wire, false); }
 
 // ---- one exchange, commanded and then clocked ------------------------------
 
@@ -7640,6 +7652,10 @@ int main() {
 
     software_cs_pads();
 
+    if constexpr (brio::test_letters_carry_any("nopqruvwyKSB")) {
+        bench.peer_proof(spi_peer_answers, peer_wire);
+    }
+
     bench.letter('a', "the block: the reserve, the reset values, the enable "
                       "protection measured", ta_block);
     bench.letter('b', "THE LINK: SPI1 to SPI2 over four wires, polled and on "
@@ -7664,32 +7680,32 @@ int main() {
     bench.letter('s', "the host's shapes, WIRELESS: the two loops in every shape, a "
                       "request naming the engines refused with none, the rate on the wire",
                  ts_shapes);
-    bench.letter('n', "THE PEER: the spi_link command channel to the peer board",
+    bench.second_letter('n', "THE PEER: the spi_link command channel to the peer board",
                  tn_peer_link);
-    bench.letter('o', "the matrix against the peer: four modes, both orders",
+    bench.second_letter('o', "the matrix against the peer: four modes, both orders",
                  to_peer_matrix);
-    bench.letter('p', "the BR ladder against the peer, and where it stops",
+    bench.second_letter('p', "the BR ladder against the peer, and where it stops",
                  tp_peer_rates);
-    bench.letter('q', "THE KERNEL against the peer: SpiBus over SpiHost",
+    bench.second_letter('q', "THE KERNEL against the peer: SpiBus over SpiHost",
                  tq_peer_kernel);
-    bench.letter('r', "THE ROLES INVERT: this board as the client, the peer as "
+    bench.second_letter('r', "THE ROLES INVERT: this board as the client, the peer as "
                       "the host", tr_peer_client);
-    bench.letter('u', "16-BIT FRAMES against the peer: the loop, the engines, "
+    bench.second_letter('u', "16-BIT FRAMES against the peer: the loop, the engines, "
                       "the wire's time", tu_wide);
-    bench.letter('v', "RECEIVE-ONLY and ODD COUNTS against the peer: the transmit-only "
+    bench.second_letter('v', "RECEIVE-ONLY and ODD COUNTS against the peer: the transmit-only "
                       "shapes witnessed", tv_receive_only);
-    bench.letter('w', "THE CRC against the peer's unit, and a wrong CRC caught", tw_crc);
-    bench.letter('y', "THE SIMPLEX LINES, THE SOFTWARE SELECT AND prime() against the peer",
+    bench.second_letter('w', "THE CRC against the peer's unit, and a wrong CRC caught", tw_crc);
+    bench.second_letter('y', "THE SIMPLEX LINES, THE SOFTWARE SELECT AND prime() against the peer",
                  ty_simplex);
-    bench.letter('K', "THE NEXT REQUEST AFTER A STALL OR A TRANSFER ERROR, recover() never called",
+    bench.second_letter('K', "THE NEXT REQUEST AFTER A STALL OR A TRANSFER ERROR, recover() never called",
                  tK_way_back);
-    bench.letter('S', "THE ENGINE A REQUEST NAMES against the peer: one frame on the engines, "
+    bench.second_letter('S', "THE ENGINE A REQUEST NAMES against the peer: one frame on the engines, "
                       "the refusals, the command rule",
                  tS_named);
     bench.letter('E', "WHEN A REQUEST ENDS THE WIRE HAS ENDED: the SCK pad, every mode and rate, "
                       "both engines",
                  tE_wire_ended);
-    bench.letter('B', "THE RECEIVE CHANNEL'S FIRST BLOCK BEHIND POLLED FRAMES against the peer", tB_stray);
+    bench.second_letter('B', "THE RECEIVE CHANNEL'S FIRST BLOCK BEHIND POLLED FRAMES against the peer", tB_stray);
     bench.letter('t', "THE CRCNEXT WINDOW against the peer: the walk, no verdict",
                  tt_crcnext_walk, false);
     bench.letter('x', "SLIP STATISTICS against the peer: each mode ten times", tx_peer_slips,
@@ -7721,8 +7737,8 @@ int main() {
         print(serial, static_cast<char>(c), crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            print(serial, "unknown letter (? for the menu)", crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         bench.prompt();
     }

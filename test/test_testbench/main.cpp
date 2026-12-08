@@ -200,16 +200,18 @@ TEST_CASE("the all-key answers in upper case too, as every hand-written "
     CHECK(contains(Capture::text, "ALL: 4 pass, 2 fail\r\n"));
 }
 
-TEST_CASE("an unknown letter prints nothing and returns nothing: what to "
-          "say about it is the app's business") {
+TEST_CASE("a key the bench does not hold is answered by the bench, on the one line the "
+          "judge reads; '?' by the menu; neither runs a letter") {
     Capture::clear();
     order.clear();
     Bench b = make();
     active = &b;
 
     CHECK(!b.handle('q').has_value());
+    CHECK(Capture::text == "unknown letter (? for the menu)\r\n");
+    Capture::clear();
     CHECK(!b.handle('?').has_value());
-    CHECK(Capture::text.empty());
+    CHECK(contains(Capture::text, "every letter above"));
     CHECK(order.empty());
 }
 
@@ -339,7 +341,8 @@ TEST_CASE("an empty bench still closes an all-run with a well-formed line") {
     REQUIRE(t.has_value());
     CHECK(t->pass == 0);
     CHECK(t->fail == 0);
-    CHECK(Capture::text == "ALL: 0 pass, 0 fail\r\n");
+    // An all-key with nothing to run says so before its ALL: line.
+    CHECK(Capture::text == "!! EMPTY  key z runs no letter in this image\r\nALL: 0 pass, 0 fail\r\n");
     CHECK(!find_marked(Capture::text, "ALL:").empty());
 }
 
@@ -386,14 +389,27 @@ void t2k() {
     order.push_back('k');
     active2->verdict("peer three", false);
 }
+void t_nothing() { order.push_back('n'); }
 void t2v() {
     order.push_back('v');
     active2->verdict("by name", true);
 }
 
-/// a, b in z; j, k in y, registered interleaved; v by name only.
+/// The peer proof make_two() names: whether the peer answers, counted.
+bool peer_there = true;
+int proofs_run = 0;
+bool proof() {
+    ++proofs_run;
+    return peer_there;
+}
+
+/// a, b in z; j, k in y, registered interleaved; v by name only; the
+/// second set's peer proved on "the test wire".
 TwoKey make_two() {
+    peer_there = true;
+    proofs_run = 0;
     TwoKey b;
+    b.peer_proof(proof, "the test wire");
     REQUIRE(b.letter('a', "single a", t2a));
     REQUIRE(b.second_letter('j', "peer j", t2j));
     REQUIRE(b.letter('b', "single b", t2b));
@@ -436,9 +452,12 @@ TEST_CASE("the second all-key runs its set alone, in registration order, "
     const auto t = b.handle('y');
     REQUIRE(t.has_value());
     CHECK(order == "jk");
+    // Each letter proves its peer first, on a line no tally counts: the
+    // counts are the letters' own verdicts.
     CHECK(t->pass == 2);
     CHECK(t->fail == 1);
-    CHECK(contains(Capture::text, "-- [j] peer j\r\n"));
+    CHECK(proofs_run == 2);
+    CHECK(contains(Capture::text, "-- [j] peer j\r\n  the peer answered on the test wire\r\n  PASS  peer one\r\n"));
     CHECK(contains(Capture::text, "  -> 2 pass, 0 fail\r\n"));
     CHECK(contains(Capture::text, "  -> 0 pass, 1 fail\r\n"));
     const std::string marked = find_marked(Capture::text, "ALL:");
@@ -461,9 +480,153 @@ TEST_CASE("a second-set letter and a by-name letter each run by name") {
     const auto t = b.handle('k');
     REQUIRE(t.has_value());
     CHECK(t->fail == 1);
+    CHECK(proofs_run == 1);             // by name, the second set's letter proves too
     (void)b.handle('v');
+    CHECK(proofs_run == 1);             // a by-name letter outside the set does not
     CHECK(order == "kv");
     CHECK(Capture::text.find("ALL:") == std::string::npos);
+}
+
+TEST_CASE("a peer that does not answer fails each second-set letter on one verdict, "
+          "its body not run, and the first set never asks") {
+    Capture::clear();
+    order.clear();
+    TwoKey b = make_two();
+    active2 = &b;
+    peer_there = false;
+    const auto t = b.handle('y');
+    REQUIRE(t.has_value());
+    CHECK(order.empty());
+    CHECK(t->pass == 0);
+    CHECK(t->fail == 2);
+    CHECK(contains(Capture::text, "-- [j] peer j\r\n  FAIL  no peer answered on the test wire\r\n"
+                                  "  -> 0 pass, 1 fail\r\n"));
+    // A dark far end costs the run one proof: the next letter fails on it at
+    // once, its own failing verdict naming the wire.
+    CHECK(proofs_run == 1);
+    CHECK(contains(Capture::text, "-- [k] peer k\r\n  FAIL  no peer answered on the test wire (silent earlier in "
+                                  "this run)\r\n  -> 0 pass, 1 fail\r\n"));
+    CHECK(find_marked(Capture::text, "ALL:") == "ALL: 0 pass, 2 fail\r");
+
+    // A by-name run asks again, and so does the next run of the set.
+    Capture::clear();
+    proofs_run = 0;
+    REQUIRE(b.handle('k').has_value());
+    CHECK(proofs_run == 1);
+    peer_there = true;
+    REQUIRE(b.handle('y').has_value());
+    CHECK(proofs_run == 3);
+    CHECK(order == "jk");
+    order.clear();
+    peer_there = false;
+
+    Capture::clear();
+    proofs_run = 0;
+    REQUIRE(b.handle('z').has_value());
+    CHECK(proofs_run == 0);
+    CHECK(order == "ab");
+}
+
+TEST_CASE("a second set with no proof named fails its letters, saying so") {
+    Capture::clear();
+    order.clear();
+    TwoKey b;
+    active2 = &b;
+    REQUIRE(b.second_letter('j', "peer j", t2j));
+    const auto t = b.handle('j');
+    REQUIRE(t.has_value());
+    CHECK(order.empty());
+    CHECK(t->fail == 1);
+    CHECK(contains(Capture::text, "  FAIL  no peer answered on \r\n"));
+}
+
+TEST_CASE("a bench with no second key holds a second-set letter by name alone") {
+    // On the host the image carries every key: the letter is registered by
+    // name, the first all-key never runs it, and peer_proof() does nothing.
+    Capture::clear();
+    order.clear();
+    brio::TestBench<Capture> one;
+    active2 = nullptr;
+    one.peer_proof(proof, "the test wire");
+    CHECK(one.second_letter('k', "peer k", t2v));
+    CHECK(one.letter_count() == 1);
+    REQUIRE(one.handle('z').has_value());
+    CHECK(order.empty());
+    // The first all-key holds no letter here, and says so in words.
+    CHECK(contains(Capture::text, "!! EMPTY  key z runs no letter in this image\r\nALL: 0 pass, 0 fail\r\n"));
+}
+
+TEST_CASE("an all-key whose set holds letters prints no EMPTY line") {
+    Capture::clear();
+    order.clear();
+    TwoKey b = make_two();
+    active2 = &b;
+    REQUIRE(b.handle('z').has_value());
+    REQUIRE(b.handle('y').has_value());
+    CHECK(Capture::text.find("!! EMPTY") == std::string::npos);
+}
+
+TEST_CASE("a two-board letter whose body judges nothing still tallies nothing: the proof "
+          "counts no verdict") {
+    Capture::clear();
+    TwoKey b;
+    active2 = &b;
+    peer_there = true;
+    b.peer_proof(proof, "the test wire");
+    REQUIRE(b.second_letter('j', "judges nothing", t_nothing));
+    const auto t = b.handle('j');
+    REQUIRE(t.has_value());
+    CHECK(t->pass == 0);
+    CHECK(t->fail == 0);
+    CHECK(contains(Capture::text, "  the peer answered on the test wire\r\n  -> 0 pass, 0 fail\r\n"));
+}
+
+TEST_CASE("a closing letter runs last in both sets and is never proved") {
+    Capture::clear();
+    order.clear();
+    TwoKey b = make_two();
+    active2 = &b;
+    REQUIRE(b.closing_letter('i', "dark", t2a));
+    peer_there = false;
+    REQUIRE(b.handle('y').has_value());
+    CHECK(order == "a");                      // j and k fail on the proof; i runs, unproved
+    CHECK(contains(Capture::text, "-- [i] dark\r\n  PASS  single one\r\n"));
+    order.clear();
+    REQUIRE(b.handle('z').has_value());
+    CHECK(order == "aba");
+    Capture::clear();
+    b.menu();
+    CHECK(contains(Capture::text, "  i  dark   (in z, and last in y)\r\n"));
+}
+
+TEST_CASE("the second key of a split image: none for a group of one or a group without the "
+          "set's letters, the upper-case marker not counted") {
+    static_assert(brio::second_key_in(nullptr, "jk", 'y') == 'y');
+    static_assert(brio::second_key_in("ajk", "jk", 'y') == 'y');
+    static_assert(brio::second_key_in("ab", "jk", 'y') == '\0');
+    static_assert(brio::second_key_in("j", "jk", 'y') == '\0');
+    static_assert(brio::second_key_in("j.", "jk", 'y') == '\0');
+    static_assert(brio::second_key_in("jK.", "jK", 'y') == 'y');
+    CHECK(true);
+}
+
+TEST_CASE("peer() inside a letter: silence a failing verdict, never a skip; an answer a line "
+          "no tally counts") {
+    Capture::clear();
+    brio::TestBench<Capture> one;
+    peer_there = false;
+    CHECK(!one.peer(proof, "another wire"));
+    peer_there = true;
+    CHECK(one.peer(proof, "another wire"));
+    CHECK(contains(Capture::text, "  FAIL  no peer answered on another wire\r\n"
+                                  "  the peer answered on another wire\r\n"));
+    CHECK(one.passed() == 0);
+    CHECK(one.failed() == 1);
+    CHECK(one.skipped() == 0);
+    // Asked again inside a pass: an answer prints nothing.
+    Capture::clear();
+    CHECK(one.peer(proof, "another wire", false));
+    CHECK(Capture::text.empty());
 }
 
 TEST_CASE("the menu marks the second set and names its key") {
@@ -532,6 +695,8 @@ TEST_CASE("a second set past 32 registered letters runs its late letters under i
     order.clear();
     Wide b;
     active_wide = &b;
+    peer_there = true;
+    b.peer_proof(proof, "the test wire");
     uint8_t i = 0;
     for (; i < 34; ++i) {
         REQUIRE(b.letter(keys[i], "first", tw_first));
@@ -544,7 +709,7 @@ TEST_CASE("a second set past 32 registered letters runs its late letters under i
     const auto t2 = b.handle('y');
     REQUIRE(t2.has_value());
     CHECK(order == "ssssss");
-    CHECK(t2->pass == 6);
+    CHECK(t2->pass == 6);               // the letters' own verdicts; the proofs count none
     CHECK(find_marked(Capture::text, "ALL:") == "ALL: 6 pass, 0 fail\r");
 
     Capture::clear();

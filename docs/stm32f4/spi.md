@@ -177,8 +177,10 @@ floating, the engined request's cost (letter d of `bench_stm32f4`) and
 the host's own loops against the wire and against the vendor's (letter
 e). A letter is one command key of a suite's console (or of the
 benchmark's) and the group of verdicts it runs; `z` is the key that
-runs a suite's whole set, and a letter outside `z` is run by its own
-key.
+runs a suite's letters of the board alone, `test_stm32f4_spi`'s
+two-board letters on the STM32F446RE run under its second key `y`, each
+proving its peer first by a ping `spi_peer` alone acknowledges, and a
+letter outside both is run by its own key.
 
 ## What the silicon does
 
@@ -1144,7 +1146,7 @@ On the Nucleo-F446RE's SPI1 at 180 MHz with MISO floating, the host's costs:
 
 **`test_stm32f4_spi` on the Nucleo-F446RE**, SPI2 at PCLK1 = 45 MHz
 against the STM32G0B1RE it is paired with on the desk (the stm32g0
-`spi_peer`, firmware 0x0302, on its SPI1), runs **120 verdicts** in `z`, all
+`spi_peer`, firmware 0x0302, on its SPI1), runs **120 verdicts** over its keys `z` and `y`, all
 green in three runs. What they judge and what they print at the top rate: every
 read of 16-bit frames and of the CRC is judged to PCLK1/4 = 11.25 MHz and printed
 at PCLK1/2 = 22.5 MHz, where this cable's read-back is not exact ("Findings left

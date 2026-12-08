@@ -27,11 +27,9 @@
 // by them and what goes out on SCK and MOSI reaches a deselected client.
 // Letter i's D/C line is a second pad with no wire: PC4 on the module,
 // PD0 on the WeAct board, whose PC4 carries the LED (board.hpp).
-// A peer letter asks for the peer first. When no ping of this boot has
-// ever been answered, the peer is absent and the letter declines with the
-// reason, no verdict claimed - the single-board letters still judge; a
-// peer that answered once in this boot and then stops answering fails the
-// letter. That peer answers its
+// A peer letter asks for the peer first, and a peer that does not answer
+// fails it - "no peer answered on the SPI wires" - whether or not it
+// answered earlier in this boot. That peer answers its
 // windows in spi_link's mode 0 (its client answers in every mode MSb
 // first) and serves the EXTENDED EXCHANGE - 16-bit frames, the CRC with
 // its polynomial, a receive-only run - which is how the 16-bit frames,
@@ -129,6 +127,15 @@
 //      sequence
 //   x  (outside z) the slip statistics: each mode ten times
 //
+// THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
+// of this board alone (a, i, j, l, c, g, f, h, v, u and w), whatever image
+// the far board runs; `y` runs the two-board letters b, d, e, k, t, n, o,
+// p, q, r and m with that board on `spi_peer`. Each letter of `y` proves
+// its peer first - a ping spi_peer alone acknowledges with an ack frame
+// (ensure_link()) - and fails on "no peer answered" without it. An image of
+// one letter (b, d, e, k, n, o, p, q, r, m and t on the CH32V003) names no
+// second key: its letter runs by name and opens with its own need_peer().
+//
 // build: boards = v006k8,v006f8,v003f4
 // build: groups = a,b,c,d,g,e,f,h,k,n,o,p,q,r,m,x,s,vu,t,w,i,j,l
 // build: groups.v006k8 = abcdhi,gefvu,knopqrmxs,twl,j
@@ -209,7 +216,10 @@ static_assert(ch32pair::spi_pins.sck == Pad{'C', 5} && ch32pair::spi_pins.mosi =
                   ch32pair::spi_pins.miso == Pad{'C', 7},
               "SPI1's columns 0 and 1: SCK PC5, MOSI PC6, MISO PC7");
 
-TestBench<Serial> bench;
+/// The second set's key, where this image carries its letters beside
+/// others (util/testbench.hpp, "A second set").
+constexpr char second_key = brio::second_key_for("bdektnopqrm", 'y');
+TwoKeyTestBench<Serial, second_key> bench;
 
 /// What THIS image carries (a group image on the CH32V003 carries a few
 /// letters): the vectors and the window serve only what some carried
@@ -739,10 +749,6 @@ bool peer_act(Op op, const spilink::Params& a) {
     return true;
 }
 
-/// Has any ping of this boot been answered? It tells an absent peer
-/// (declined) from one that answered and then went quiet (a failure).
-bool peer_seen = false;
-
 /// Is the peer there at all? Every letter that needs it asks first, so
 /// an absent peer is a named outcome and never a hang.
 bool ensure_link() {
@@ -751,7 +757,6 @@ bool ensure_link() {
     for (uint8_t k = 0; k < 3; ++k) {
         if (command(Op::ping)) {
             link_quiet = false;
-            peer_seen = true;
             return true;
         }
     }
@@ -761,23 +766,14 @@ bool ensure_link() {
     return false;
 }
 
-/// Every peer letter asks first. A peer never heard in this boot is
-/// absent: the letter declines with the reason and claims no verdict, as
-/// the I2C suite's wire letters do with no pull-ups on the wire. A peer
-/// that answered earlier in this boot and is silent now FAILS the letter.
-bool need_peer() {
-    if (ensure_link()) {
-        return true;
-    }
-    if (!peer_seen) {
-        bench.skip("peer absent: no ping answered in this boot (spi_peer)");
-        return false;
-    }
-    bench.verdict("the peer, which answered earlier in this boot, still answers a ping (the CH32X035 running "
-                  "spi_peer)",
-                  false);
-    return false;
-}
+/// The wire the peer proof names.
+constexpr char peer_wire[] = "the SPI wires (spi_peer)";
+
+/// Every two-board letter asks first, wherever it runs (by name, or under
+/// the second key after the bench's own proof): the peer proof again, and
+/// a peer that does not answer is a failing verdict - "no peer answered on
+/// <wire>" (util/testbench.hpp's peer()) - never a skip.
+bool need_peer() { return bench.peer(ensure_link, peer_wire, false); }
 
 // ---- one exchange, commanded and then clocked ------------------------------
 
@@ -4237,6 +4233,10 @@ int main() {
     brio::enable_interrupts();
     host_ready();   // NSS high: the peer deselected from boot
 
+    if constexpr (brio::test_letters_carry_any("bdektnopqrm")) {
+        bench.peer_proof(ensure_link, peer_wire);
+    }
+
     bench.letter('a', "the block, wireless: reset values, the control words, the refusals, "
                       "the enable protection measured", ta_block);
     bench.letter('i', "THE ENGINE A REQUEST NAMES, wireless: one frame on the engines, the command rule, the refusals",
@@ -4244,13 +4244,13 @@ int main() {
     bench.letter('j', "the engines of bytes, wireless: 16-bit frames refused", tj_byte_engines);
     bench.letter('l', "the release contract on the same owner: released with a request standing, then "
                       "initialized again", tl_release_reinit);
-    bench.letter('b', "THE ENGINES against the peer: four modes, 8 and 16 bits, a command in the loop, a command "
+    bench.second_letter('b', "THE ENGINES against the peer: four modes, 8 and 16 bits, a command in the loop, a command "
                       "alone, one frame", tb_async);
     bench.letter('c', "the polled path at every rate, timed", tc_rates);
-    bench.letter('d', "THE DMA ENGINES on channels 2 and 3 against the peer: one interrupt, the 16-bit beat, the "
+    bench.second_letter('d', "THE DMA ENGINES on channels 2 and 3 against the peer: one interrupt, the 16-bit beat, the "
                       "odd refusal, the polled step", td_dma);
     bench.letter('g', "THE RATE ON THE WIRE: a frame inside an engined block, the peer deselected", tg_wire);
-    bench.letter('e', "THE HARDWARE CRC against a foreign CRC unit, 8 and 16 bits, a mismatch caught", te_crc);
+    bench.second_letter('e', "THE HARDWARE CRC against a foreign CRC unit, 8 and 16 bits, a mismatch caught", te_crc);
     bench.letter('f', "THE KERNEL: SpiBus over SpiHost, the rejection, the votes", tf_kernel);
     bench.letter('h', "the stalled exit and the transfer error, wireless: the next requests with no recover(), a "
                       "closed gate, the rest of the map",
@@ -4260,18 +4260,18 @@ int main() {
                  tu_mode_fault);
     bench.letter('w', "WHEN A REQUEST ENDS THE WIRE HAS ENDED, wireless: SCK against its idle level at the flag and "
                       "after the request, both engines", tw_wire_end);
-    bench.letter('k', "A HANDLER BESIDE THE POLLED LOOP IS A GAP ON THE BUS: ten windows exact under a dragged tick",
+    bench.second_letter('k', "A HANDLER BESIDE THE POLLED LOOP IS A GAP ON THE BUS: ten windows exact under a dragged tick",
                  tk_handler_gap);
-    bench.letter('t', "THE NEXT REQUEST AFTER A FAILURE against the peer: a stall and a transfer error, direct and "
+    bench.second_letter('t', "THE NEXT REQUEST AFTER A FAILURE against the peer: a stall and a transfer error, direct and "
                       "through SpiBus, exact with no recover()",
                  tt_next_after_failure);
-    bench.letter('n', "THE PEER: the spi_link command channel, ident, ten pings", tn_peer_link);
-    bench.letter('o', "the matrix against the peer: four modes, both serves, both bit orders", to_peer_matrix);
-    bench.letter('p', "the BR ladder against the peer, both host paths, both serves, the transmit-only path",
+    bench.second_letter('n', "THE PEER: the spi_link command channel, ident, ten pings", tn_peer_link);
+    bench.second_letter('o', "the matrix against the peer: four modes, both serves, both bit orders", to_peer_matrix);
+    bench.second_letter('p', "the BR ladder against the peer, both host paths, both serves, the transmit-only path",
                  tp_peer_rates);
-    bench.letter('q', "THE KERNEL against the peer: four transactions in one select window", tq_peer_kernel);
-    bench.letter('r', "THE ROLES INVERT: this chip as the client on its hardware NSS", tr_peer_client);
-    bench.letter('m', "MODF from a second chip", tm_peer_modf);
+    bench.second_letter('q', "THE KERNEL against the peer: four transactions in one select window", tq_peer_kernel);
+    bench.second_letter('r', "THE ROLES INVERT: this chip as the client on its hardware NSS", tr_peer_client);
+    bench.second_letter('m', "MODF from a second chip", tm_peer_modf);
     bench.letter('s', "what bounds the foreign client's rate: its MISO, the mode, the width (no verdict)",
                  ts_peer_ceiling, false);
     bench.letter('x', "slip statistics against the peer: each mode ten times", tx_peer_slips, false);
@@ -4294,8 +4294,8 @@ int main() {
         brio::print(serial, static_cast<char>(c), brio::crlf);
         if (c == '?') {
             banner();
-        } else if (!bench.handle(static_cast<char>(c))) {
-            brio::print(serial, "unknown letter (? for the menu)", brio::crlf);
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
         }
         brio::print(serial, "  stack: ", brio::stack_untouched(), " B never touched", brio::crlf);
         bench.prompt();
