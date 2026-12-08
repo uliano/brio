@@ -43,7 +43,7 @@ gives a device 50 ms for SET_ADDRESS and a request with no data stage
 (9.2.6.3, 9.2.6.4). The controller's vector is bound to the device's
 `isr()` (or `isr_without_edges()`), and nothing else of the controller is
 the program's. The 48 MHz comes from a PLL at 48, 96 or 144 MHz on the
-board's crystal, HCLK stays at 37 MHz or more (the bus's 12, raised by
+board's crystal, HCLK stays at 29 MHz or more (the bus's 12, raised by
 endpoint zero's look), and the bulk OUT on a
 number of its own (`ep_data_in` naming another for the bulk IN) is what
 gives the port its second reception with no copy ("What the silicon
@@ -261,52 +261,42 @@ responses being plain bytes no transaction moves.
 What remains is the buffer the two directions share. A SETUP's eight
 bytes are written by the block's DMA into the first eight of the 64
 bytes an IN offer is copied into, as they arrive, before UIF_TRANSFER
-rises at the transaction's end - and, if the two bytes 23.2.2.6's note 1
-adds to a receive buffer's length (the packet and two bytes more) are the
-packet's CRC, two more after them. The note gives the length alone; that
-a setup packet's CRC lands at bytes 8 and 9 is the reading letter `e`
-judges on silicon. The eight bytes the service
-parses must be the setup packet's:
+rises at the transaction's end, and nothing after them: no CRC lands at
+bytes 8 and 9 (measured, below; 23.2.2.6's note 1 asks a receive buffer
+to be the packet and two bytes long and says no more). The eight bytes
+the service parses must be the setup packet's, and nothing after the
+hand-over's stores can tell one torn by them, so the construction rests
+on the pause and on SIE_FREE alone:
 
 - An empty packet - every status stage, SET_CONFIGURATION's and
   SET_ADDRESS's among them - writes no byte: its length and its response,
   no look. So a request that changes the device's state is never held.
-- A packet with bytes has those past the twelfth copied and its first
-  twelve - the CRC's place among them - held aside, then one read of
-  R8_USB_INT_FG (23.2.1.5). A transfer of another endpoint standing: the
-  automatic pause answers every transaction NAK until its flag is
-  cleared, and the twelve bytes are stored under it, safe by
-  construction. The engine idle (SIE_FREE): stored at once. The engine
-  busy: the packet is held and the start-of-frame interrupt enabled (INT_EN
-  bit 7, reserved in 23.2.1.2 and named in the vendor's header), so the
-  vector's next entry - the next frame, a millisecond at most, or any
-  event of the block before it - finds a flag standing and stores under
-  the pause. Nothing waits with interrupts held, the main context runs
-  between, and no request is refused for a busy engine.
-- THE CHECK closes what the readings of SIE_FREE leave open, on a block
-  that writes a setup packet's CRC after its eight bytes. It turns on
-  (`crc_known()`) when one setup packet matches its CRC in bytes the
-  driver did not store there itself - on a block that keeps no CRC there,
-  bytes 8 and 9 stay the last hand-over's own, and a chance match on them
-  turns nothing on; once on, a setup packet that follows a
-  hand-over's stores over the first twelve bytes and does not match was
-  torn by those stores, whatever SIE_FREE said - refused by a STALL, which
-  the host meets in one transaction, counted in `tallies().torn`, never
-  parsed. A block that keeps no CRC there would never turn the check on;
-  until it is on nothing is refused. The check costs 168 instructions a
-  setup packet it runs on.
+- A packet with bytes has those past the eighth copied and its first
+  eight held aside, then one read of R8_USB_INT_FG (23.2.1.5). A transfer
+  of another endpoint standing: the automatic pause answers every
+  transaction NAK until its flag is cleared, and the eight bytes are
+  stored under it, safe by construction. The engine idle (SIE_FREE):
+  stored at once. The engine busy: the packet is held and the
+  start-of-frame interrupt enabled (INT_EN bit 7, reserved in 23.2.1.2 and
+  named in the vendor's header), so the vector's next entry - the next
+  frame, a millisecond at most, or any event of the block before it -
+  finds a flag standing and stores under the pause. Nothing waits with
+  interrupts held, the main context runs between, and no request is
+  refused for a busy engine.
 - THE FLOOR keeps the idle look's stores ahead of a setup packet's bytes
   under the weakest reading of SIE_FREE - busy once a data packet's SYNC
   has been taken, 16 bit times (1330 ns) before its first byte is in:
-  the path from the read to the third word's store, 15 instructions in
-  the listing and four more for what a recompile can add (two byte loads,
-  each zero-extended by a pair of shifts), 48 cycles, so 37 MHz
-  (`usbfs_look_floor_hz()`). With the check on, a look that loses that race
-  costs a refused request, not a wrong one; the floor keeps it rare.
+  the path from the read to the second word's store on the idle way,
+  11 instructions in the listing and four more for what a recompile can
+  add (byte loads zero-extended by pairs of shifts), 38 cycles, so 29 MHz
+  (`usbfs_look_floor_hz()`). That reading is the
+  guard, and a probe's trace of the bit against a setup packet's token is
+  what would measure it.
 
-Letter `e` of the suite counts the holds and the longest one, judges the
-check on and nothing refused as torn under a storm of abandoned control
-requests over a pour, and the host compares every answer's bytes.
+Letter `e` of the suite is the evidence on silicon: at 96 MHz, ten runs
+on the CH32V303CBT6, some 215 000 setup packets and 3 500 requests
+abandoned in their data stage under a pour, with no stale answer and
+every answer whole at the host; it counts the holds and the longest one.
 
 ### The pull-up is this block's, and it is also the device enable
 
@@ -362,8 +352,9 @@ bus's floor, `usbfs_min_hclk_hz`, is therefore 12 MHz. Endpoint zero's
 look raises the driver's: its path from the look to the packet's third
 word must end inside a data packet's first byte under the weakest reading
 of SIE_FREE, 1330 ns ("Endpoint zero's shared buffer"), which the
-release listing's count with its margin (19 instructions, 1 taken
-branch, 2 accesses: 48 cycles) makes 37 MHz (`usbfs_look_floor_hz()`); `usbfs_hclk_floor_hz`,
+release listing's count with its margin (15 instructions, 2 taken
+branches, 1 access on the idle way: 38 cycles) makes 29 MHz
+(`usbfs_look_floor_hz()`); `usbfs_hclk_floor_hz`,
 the higher, is refused below at compile time under a static clock and
 answered false under a dynamic one - above the device controller's 30 on
 the CH32V203. The 48 MHz source select of RCC_CFGR2 - bit 31,
@@ -490,7 +481,8 @@ replaced stack's boundary, and, after the slash, the whole pass:
 | path | word | halfword | odd byte | the stack this page replaced |
 |---|---|---|---|---|
 | one bulk IN completion, the next packet handed over from the ring | 332 / 360 | 383 / 411 | 383 / 411 | 578 |
-| one bulk OUT completion, its 64 bytes into the ring at that alignment, the reception armed again | 487 / 515 | 582 / 610 | 582 / 610 | 458 |
+| one bulk OUT completion, its 64 bytes into the ring at that alignment, the reception armed again | 485 / 513 | 580 / 608 | 580 / 608 | 458 |
+| one setup packet served and reported (no copy into the ring: the same at every alignment) | 197 / 225 | 197 / 225 | 197 / 225 | not counted |
 | the 64-byte write from idle, what holds interrupts off: the pass its pend raises (the replaced stack: the masked section) | 238 / 266 | 289 / 317 | 289 / 317 | 217 |
 
 The IN completion is below the replaced stack's at every alignment: the
@@ -537,7 +529,8 @@ reading of the manual):
 - **THE BUFFER REGISTER** reads back the address's low bits alone (0x5E0
   for a buffer at 0x2000_05E0).
 - **A SETUP'S STATUS BYTE** named endpoint 6 at the first SETUP after a
-  bus reset, and RX_LEN read 1022 at a SETUP: neither is read for a SETUP.
+  bus reset: the driver reads the status byte's token alone for a setup
+  packet.
 - **THE PAUSE**: with the vector held off for 20 ms under a host's pour
   the status byte changed once with RB_UC_INT_BUSY set and 248 to 297
   times with it clear.
@@ -557,6 +550,31 @@ reading of the manual):
 - **THE FRAME INTERRUPT**: INT_EN's bit 7 (reserved in 23.2.1.2) raised 99
   and 100 transfers with token 01 in 100 ms - one a frame.
 
+Measured with this driver on a CH32V303CBT6 (a WeAct BluePill Plus
+board), its USB-C in a Linux host, HCLK at 96 MHz from the board's 8 MHz
+crystal:
+
+- **THE SUITE, TEN RUNS**: every letter of `test_vx03_usbfs` green ten
+  times - `z` (27 verdicts; letter `c`: the empty packet offered in 54 to
+  67 cycles, the stall in 55 to 64, 64 bytes offered in 241 to 276; the
+  host's frames over 100 ms: 100) and the host letters `d`, `n`, `y`,
+  `w`, `v`, `l`, `t`, `b`, `s`, `g`, `j` and `e`. The echo ran 416 to 418
+  KB/s round trip in chunks of 1 to 300 bytes; letter `v` poured 698 to
+  700 KB/s into the host and took 271 to 273 KB/s from it, the vector's
+  whole entry 508 to 559 cycles a bulk IN packet and 674 to 779 a bulk
+  OUT packet.
+- **ENDPOINT ZERO UNDER A STORM** (letter `e`, ten runs): 21 852 to
+  22 276 setup packets in 8 s, 262 to 352 requests abandoned in their
+  data stage, 24 620 to 25 258 answers held for the next frame (the
+  longest two vector entries), no stale answer, every answer whole on the
+  host's side, the longest wait one tick of 1 ms.
+- **RX_LEN AT A SETUP PACKET** read 0 or 1022, never the packet's length:
+  the driver does not read it there.
+- **NO CRC AFTER A SETUP PACKET**: at every setup packet's service the
+  buffer's bytes 8 to 11 held the driver's own last store there (the
+  device descriptor's bytes 8 to 11 after a GET_DESCRIPTOR), never the
+  packet's CRC: the block's DMA writes a setup packet's eight bytes alone.
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
@@ -575,32 +593,24 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The whole driver under the active-object device**: built for both
-  CH32V303 presets, `test_vx03_usbfs`'s letters not yet run - `z` (the
-  enumeration with its worst answer judged, the re-attach's gap, print
-  onto a closed and an unread port, the hand-over timed, the frames) and
-  the host letters `y`, `j`, `w`, `v`, `s`, `g`, `t`, `l`, `d`, `n`, `b`
-  and `e`;
-  the CH32V203's USBFS (PB6/PB7) on no board of the bench.
+- **The CH32V203's USBFS** (PB6/PB7): the suite builds for the two
+  CH32V303 boards alone, and no board of the bench wires a CH32V203's
+  PB6/PB7 to a USB connector; such a board, and the suite's `boards` line
+  naming it, would judge it.
 - **The second reception by the buffer register** on an OUT with its
   number to itself: letter `v`'s drain and letter `y`'s echo.
-- **Endpoint zero's hand-over on silicon**, three readings no run has
-  shown: that the block writes a setup packet's CRC after its eight bytes
-  (23.2.2.6's note gives a receive buffer's length, the packet and two
-  bytes more, not what lands there; letter `e` judges `crc_known()`, and
-  with it off the check never turns on), that the start-of-frame
-  interrupt of INT_EN bit 7 - a transfer with token 01, the flag the
-  automatic pause is written on (23.2.1.1), one a frame in the bench
-  findings below - wakes a held packet under this driver (letter `f`
-  counts the frames, letter `e` judges every hold ended; without the wake
-  an enumeration's data stage would wait for the host's time-out, letter
-  `a` red), and that SIE_FREE reads
-  busy once a data packet's SYNC is taken (the floor's reading; a probe's
-  trace of the bit against a setup packet would settle it, and the check
-  makes a miss a refused request, never a wrong one). Letter `e` cannot
-  make a setup packet land inside the look's own path: some 40 cycles,
-  run tens of microseconds after the setup packet it answers, while a
-  Linux host's next setup packet follows a cancelled request by a
+- **Endpoint zero's hand-over on silicon**, two readings no probe has
+  measured: that SIE_FREE reads busy once a data packet's SYNC is taken
+  (the floor's reading and the guard of the idle way; a probe's trace of
+  the bit against a setup packet's token would settle it - letter `e`'s
+  storm, every answer whole, is evidence and not that measurement), and
+  that the start-of-frame interrupt of INT_EN bit 7 - a transfer with
+  token 01, the flag the automatic pause is written on (23.2.1.1), one a
+  frame in the bench findings below - wakes every hold (letter `f`
+  counts the frames, letter `e` judges every hold ended). Letter `e`
+  cannot make a setup packet land inside the look's own path: some 40
+  cycles, run tens of microseconds after the setup packet it answers,
+  while a Linux host's next setup packet follows a cancelled request by a
   millisecond at least.
 - **A number that carries both directions**: one reception there
   (`out_slots_shared` 1), fits() refusing a number split across two
@@ -614,7 +624,7 @@ Implemented but not bench-verified, each with what would measure it:
   sends SET_CONFIGURATION with a bulk packet in flight.
 - **The bus's 12 MHz floor** (`usbfs_min_hclk_hz`) and the rungs below it
   were measured with the driver this one replaced; this driver refuses
-  anything under the look's 37 MHz, so no image of it can re-measure them
+  anything under the look's 29 MHz, so no image of it can re-measure them
   - they stand as the block's facts, under the floor `init()` holds.
 - **The USB divider at one** (the PLL at 48 MHz, USBPRE /1): the suite
   runs at 96 MHz, its clock a compile-time type; an image of it at 48 MHz
@@ -623,5 +633,3 @@ Implemented but not bench-verified, each with what would measure it:
   block's side (the status byte standing, the stream unbroken over a
   vector held 20 ms); the pass's own handling of the flag it holds is
   judged only through the letters that carry data.
-- **The cost table's cycles**: the instruction counts are the
-  interpreter's; letter `v` measures what they cost on the chip.

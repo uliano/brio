@@ -26,8 +26,9 @@
 //   e  (host: e) ENDPOINT ZERO UNDER A STORM: the host's GET_DESCRIPTORs
 //      with a time-out of a millisecond, many abandoned in their data
 //      stage, over its pour and the device's echo: holds counted and the
-//      longest printed, the CRC check on, no setup packet refused as torn,
-//      every answer's bytes judged at the host and in its exit code
+//      longest printed, every hold ended, no answer stale, the worst answer
+//      inside 50 ms, every answer's bytes judged at the host and in its
+//      exit code
 //   b  (host: d) THE AUTOMATIC PAUSE: the vector held off with the pause on
 //      (the status byte standing for one transfer) and off (the block
 //      taking packets over an unread status) - why the driver sets it

@@ -254,8 +254,7 @@ static_assert(sizeof(UsbReport) == 8u, "brio UsbReport: two words, cleared by tw
 /// validates first and counts its credits), `overtaken` (endpoint zero
 /// only: a setup packet the vector has not taken yet stands in the
 /// controller, so nothing is left offered or stalled; the next report
-/// carries it - unless the controller cannot vouch for its bytes, which it
-/// then refuses by a STALL and does not report).
+/// carries it).
 enum class UsbSubmit : uint8_t { offered, held, refused, overtaken };
 
 /**

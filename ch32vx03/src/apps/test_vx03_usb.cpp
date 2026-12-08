@@ -732,7 +732,7 @@ void tc_cost() {
     const Spread stall0 = timed_runs([] { (void)UsbBlock::stall_control(); });
 #if defined(VX03_USB_SUITE_USBFS)
     // A hand-over with bytes: 64 into endpoint zero's buffer, the bytes past
-    // the twelfth first, the look, the first twelve, the response and the
+    // the eighth first, the look, the first eight, the response and the
     // last look (ch32vx03/usbfs.hpp's offer_control()), printed.
     alignas(4) static uint8_t bytes[64];
     const Spread offer64 = timed_runs([] { (void)UsbBlock::submit_in(0, std::span<const uint8_t>(bytes, 64)); });
@@ -743,7 +743,7 @@ void tc_cost() {
           offer0.fewest - empty, " to ", offer0.slowest - empty, ", the stall ", stall0.fewest - empty, " to ",
           stall0.slowest - empty, " cycles at ", cycles_per_us, " MHz", crlf);
 #if defined(VX03_USB_SUITE_USBFS)
-    print(console, "  64 bytes offered (the copy, the look, the first twelve bytes, the response, the last look): ",
+    print(console, "  64 bytes offered (the copy, the look, the first eight bytes, the response, the last look): ",
           offer64.fewest - empty, " to ", offer64.slowest - empty, " cycles, ",
           (offer64.slowest - empty) * 1000u / cycles_per_us, " ns at the slowest", crlf);
 #else

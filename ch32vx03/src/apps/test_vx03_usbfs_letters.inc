@@ -304,9 +304,9 @@ void tb_pause() {
 /// packets landing while the device prepares or holds an answer. The host
 /// compares every answer it gets with the first of its kind, and its exit
 /// code says whether they all matched. The device judges what only it sees:
-/// the held path ran, no setup packet was refused as torn, and the reading
-/// the CRC check rests on holds - the block writes a setup packet's CRC
-/// after its eight bytes (crc_known()).
+/// the storm reached it, the held path ran and every hold ended, no answer
+/// went stale, and the device's worst answer is inside USB 2.0's 50 ms with
+/// the kernel turned every tick.
 ///
 /// What the letter cannot promise: a setup packet landing inside the look's
 /// own path. That path is some 40 cycles, under half a microsecond at
@@ -314,7 +314,11 @@ void tb_pause() {
 /// answers, while the host's next setup packet follows a cancelled request
 /// by a millisecond at least (the time-out's granularity) - so the phase is
 /// not uniform and no count of abandoned requests gives that race a fair
-/// chance from a Linux host; the CRC check is what closes it.
+/// chance from a Linux host. The block keeps no CRC after a setup packet's
+/// bytes, so nothing after the stores could tell one torn: the reading of
+/// SIE_FREE and the clock floor are the guard (ch32vx03/usbfs.hpp), and this
+/// storm, with every answer whole at the host, is the evidence a board
+/// gives.
 void te_storm() {
     if (!require_configured() || !quiet_port("before the storm")) {
         return;
@@ -342,8 +346,7 @@ void te_storm() {
     const uint32_t setups = since(d1.setups, d0.setups);
     const uint32_t holds = since(b1.holds, b0.holds);
     print(console, "  setup packets +", setups, ", stale answers +", since(d1.stale_answers, d0.stale_answers),
-          ", packets held +", holds, " (the longest held ", b1.longest_hold, " vector entries), refused as torn +",
-          since(b1.torn, b0.torn), ", the CRC check ", UsbBlock::crc_known() ? "on" : "OFF", "; the pour's bytes in ",
+          ", packets held +", holds, " (the longest held ", b1.longest_hold, " vector entries); the pour's bytes in ",
           p1.rx_bytes - p0.rx_bytes, crlf);
     // A hundred requests at least: the host asks one after another for eight
     // seconds, each a millisecond or a few.
@@ -354,9 +357,12 @@ void te_storm() {
     // next start of frame ends the hold, a millisecond at most.
     bench.verdict("the held path ran: an answer met the engine busy and was held, and every hold ended",
                   holds != 0u && !UsbBlock::holding());
-    bench.verdict("the block writes a setup packet's CRC after its eight bytes, so the check is on, and no setup "
-                  "packet was refused as torn (the host judges every answer's bytes)",
-                  UsbBlock::crc_known() && since(b1.torn, b0.torn) == 0u);
+    // An answer goes stale only when a newer setup packet overtakes it: the
+    // device answers some tens of microseconds after a setup packet, and the
+    // host's next one follows a cancelled request by a millisecond at least.
+    bench.verdict("no answer went stale: every one met the setup packet it answers (the host judges every answer's "
+                  "bytes, its exit code the run's)",
+                  since(d1.stale_answers, d0.stale_answers) == 0u);
     judge_worst_answer();
 }
 

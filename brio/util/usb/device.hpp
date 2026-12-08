@@ -209,25 +209,6 @@ inline constexpr uint16_t usb_full_speed_packet = 64;
 inline constexpr uint32_t usb_host_gap_ns = 2'410u;
 static_assert(29ull * 1'000'000'000ull / 12'030'000ull == usb_host_gap_ns);
 
-/// The CRC16 of a data packet (USB 2.0 8.3.5.2): polynomial 0x8005, bits
-/// taken least significant first, the register preset to ones and the
-/// result inverted - CRC-16/USB, whose check value over "123456789" is
-/// 0xB4C8. The packet carries it least significant byte first. Four bits a
-/// step through a sixteen-entry table: two steps a byte, no division.
-inline constexpr uint16_t usb_crc16_nibble[16] = {0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00,
-                                                   0x2800, 0xE401, 0xA001, 0x6C00, 0x7800, 0xB401,
-                                                   0x5000, 0x9C01, 0x8801, 0x4400};
-template <typename Byte>
-constexpr uint16_t usb_crc16(const Byte* data, uint32_t n) {
-    uint32_t crc = 0xFFFFu;
-    for (uint32_t i = 0; i < n; ++i) {
-        const uint32_t b = static_cast<uint8_t>(data[i]);
-        crc = (crc >> 4) ^ usb_crc16_nibble[(crc ^ b) & 0x0Fu];
-        crc = (crc >> 4) ^ usb_crc16_nibble[(crc ^ (b >> 4)) & 0x0Fu];
-    }
-    return static_cast<uint16_t>(crc ^ 0xFFFFu);
-}
-static_assert(usb_crc16("123456789", 9) == 0xB4C8u, "CRC-16/USB's check value");
 
 // ---- descriptors as constexpr bytes ----------------------------------------------
 

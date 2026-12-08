@@ -628,6 +628,30 @@ whatever stack runs on it.
   zero is inferred and not established. The repair covers receivers at
   NAK.
 
+Measured with this driver on the same board (the suite `test_vx03_usb`,
+twenty iterations over two builds that differ only in the other
+controller's driver):
+
+- **THE SUITE.** Every letter green in nineteen iterations of twenty: `z`
+  (26 verdicts; letter `c`: the empty packet offered in 117 cycles and the
+  stall in 54, the hand-over's window 834 ns by the model against the
+  host's 2410) and the host letters `y`, `w`, `v`, `s`, `d`, `h` and `j`.
+  The echo ran 407 to 409 KB/s round trip in chunks of 1 to 300 bytes;
+  letter `v` poured 698 to 701 KB/s into the host and took 271 to 274
+  KB/s from it, the vector's whole entry 834 to 853 cycles a bulk IN
+  packet and 1018 to 1120 a bulk OUT packet, a write from idle 259 to 471
+  cycles and the pass its pend raised 622 to 953.
+- **ONCE AFTER A STARVATION THE ENDPOINTS WENT WRONG.** In one iteration
+  of twenty, right after letter `d` (the core in a bare WFI under the
+  host's pour: 7471 overflows, each repaired), the next letters met a
+  device answering wrong - a GET_STATUS answered with no data, a
+  SET_LINE_CODING whose data stage never arrived, a one-byte echo
+  returning another byte, a counting stream broken at its first byte -
+  until the suspend letter, after which every letter ran right. The cause
+  is not found: the repair writes back the receivers' size field alone,
+  and a block starved of its packet memory may damage more of the buffer
+  table than that.
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
@@ -645,17 +669,14 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The whole driver under the active-object device**: built for both
-  CH32V203 presets, `test_vx03_usb`'s letters not yet run - `z` (the
-  enumeration with its worst answer judged, the re-attach's gap on the
-  ruler, print onto a closed and an unread port, the hand-over's slowest
-  run under the model) and the host letters `y`, `j`, `w`, `v` (the
-  writes' split figures, the vector's entries against the packets and
-  the pends), `s`, `h` and `d`.
+- **The state after a starvation of the packet memory**: once in twenty
+  iterations the endpoints answered wrong after letter `d` (bench
+  findings). No program on the platform's idle reaches the starvation -
+  the idle never sleeps while the bus-master count is held - and a dump
+  of the buffer table and the endpoint registers at the first wrong
+  answer would find what the repair missed.
 - **A SETUP finding endpoint zero's reception at NAK**: taken by 21.2.2
   (4), refused by 21.3.6's note; letter `a` decides it on every run.
-- **The hand-over's model**: letter `c` judges the slowest of 64 runs of
-  the empty packet's and the stall's paths under it.
 - **A configuration replaced under traffic** (the drain of
   `deconfigure_endpoints()`): no host here sends SET_CONFIGURATION with a
   bulk packet in flight; a host program that does would measure it.
@@ -673,5 +694,3 @@ Implemented but not bench-verified, each with what would measure it:
   this one replaced and with the vendor's example; an image of
   `test_vx03_usb` at 24 MHz running letters `a`, `y` and `v` would
   re-measure it.
-- **The cost table's cycles**: the instruction counts are the
-  interpreter's; letter `v` measures what they cost on the chip.

@@ -706,7 +706,7 @@ yet").
 
 | stratum | controller | what decides a choice |
 |---|---|---|
-| ch32vx03 | `Usbd<pma_bytes>` (`ch32vx03/usb.hpp`), the CH32V203's device controller, and `Usbfs<numbers>` (`ch32vx03/usbfs.hpp`), the host/device controller of the CH32V303 and of five CH32V203 parts in device mode, each a `UsbEndpointController` under the active-object device | 48 MHz from the PLL; HCLK at 30 MHz or more for `Usbd`, 37 MHz for `Usbfs` (the bus's 24 and 12, raised by endpoint zero); no sleep while attached |
+| ch32vx03 | `Usbd<pma_bytes>` (`ch32vx03/usb.hpp`), the CH32V203's device controller, and `Usbfs<numbers>` (`ch32vx03/usbfs.hpp`), the host/device controller of the CH32V303 and of five CH32V203 parts in device mode, each a `UsbEndpointController` under the active-object device | 48 MHz from the PLL; HCLK at 30 MHz or more for `Usbd`, 29 MHz for `Usbfs` (the bus's 24 and 12, raised by endpoint zero); no sleep while attached |
 | stm32f4 | `UsbOtg<core>` (`stm32f4/usb.hpp`): `UsbFs`, and `UsbHs` through its own full-speed PHY | 48 MHz from the main PLL's Q output |
 | stm32h5 | `Usb` (`stm32h5/usb.hpp`), a `UsbEndpointController` under the active-object device; `UsbOn<UsbKernel::pll3_q>` (or `pll1_q`) on a PLL | 48 MHz from the HSI48 trimmed by the host's frames on the STM32H562 and H563, or from a PLL on the crystal on every part RM0481 covers; both run on the STM32H562 alone |
 | rp2040 | `Usb` (`rp2040/usb.hpp`), a `UsbEndpointController` under the active-object device | clk_sys above 48 MHz |
@@ -756,11 +756,11 @@ What each does beyond the contract, or differently from the others:
   transfer in progress or finds another endpoint's flag standing (the
   automatic pause then holding the block); with the engine busy it holds
   the packet until the next start of frame, whose own flag makes the
-  store safe, and an empty packet (every status stage) needs no look. A
-  setup packet whose bytes do not match the CRC the block writes after
-  them, following such a store, is refused by a STALL, never parsed. The pull-up and the device function
+  store safe, and an empty packet (every status stage) needs no look; the
+  block keeps no CRC after a setup packet's bytes (measured), so the idle
+  way rests on its reading of SIE_FREE and the clock floor. The pull-up and the device function
   are one field, and every event of a detached block is dropped. The floor
-  on HCLK is the higher of the bus's measured 12 MHz and the look's (37), and
+  on HCLK is the higher of the bus's measured 12 MHz and the look's (29), and
   the bus-master count is held too: with the core
   asleep this block sends IN packets full of zeros.
 - **`UsbOtg` (stm32f4)** is the Synopsys DWC2 core through push and pop
@@ -883,11 +883,6 @@ Implemented but not bench-verified:
   that wait the minimum detach, print onto a closed and an unread port,
   the device's worst answer against 50 ms, the interrupts a packet
   against the pends) not yet run on the boards.
-- The active-object device and its port on the CH32V203's and CH32V303's
-  controllers: built for every preset, their reference suites' letters
-  (the enumeration, the re-attach's gap, print onto a closed and an
-  unread port, endpoint zero's hand-over timed, the worst answer, the
-  interrupts a packet against the pends) not yet run on the boards.
 - The active-object device and its port on the STM32H5: host-tested over
   the simulated shapes (the STM32H5's among them), built for every
   preset, its reference suite's letters (the enumeration, the re-attach

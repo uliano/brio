@@ -130,33 +130,32 @@
  * the two directions share: the SETUP's eight bytes are written by the
  * block's DMA into the first eight of the same 64 bytes an IN offer is
  * copied into, as they arrive, before UIF_TRANSFER rises at the
- * transaction's end - and two more after them, if the two bytes 23.2.2.6's
- * note 1 adds to a receive buffer's length (the packet and two bytes) are
- * the packet's CRC: the note gives the length alone, and the CRC's
- * position is a reading the bench judges. The eight bytes the service parses must
- * be the setup packet's (offer_control(), finish_control(),
- * service_setup()):
+ * transaction's end - and nothing after them: no CRC lands at bytes 8 and
+ * 9 (measured: those bytes held the driver's own last store at every setup
+ * packet; 23.2.2.6's note 1 asks a receive buffer to be the packet and two
+ * bytes long and says no more). The eight bytes the service parses must
+ * be the setup packet's (offer_control(), finish_control()), and the
+ * construction rests on the pause and on SIE_FREE alone:
  *  - an empty packet - every status stage, SET_CONFIGURATION's and
  *    SET_ADDRESS's among them - writes no byte and needs no look;
- *  - a packet with bytes copies those past the twelfth and holds the
- *    first twelve, the CRC's two among them, for one read of
- *    R8_USB_INT_FG. A transfer of another endpoint standing: the
- *    automatic pause answers every transaction NAK until its flag is
- *    cleared, and the words are stored under it - safe by construction.
- *    The engine idle (SIE_FREE): stored at once, a setup packet that
- *    begins after the read writing its first data byte at least its data
- *    packet's SYNC end, PID and byte later (16 bit times) at the clock
- *    floor init() holds (usbfs_look_floor_hz()). The engine busy: the
- *    packet is held and the start-of-frame interrupt enabled, so the
- *    vector's next entry - the next frame, a millisecond at most - finds
- *    the frame's own flag standing and stores under the pause. Nothing
- *    waits with interrupts held, and the main context runs between;
- *  - THE CHECK closes what the readings of SIE_FREE leave: once a setup
- *    packet has matched the CRC the block writes after it, a setup packet
- *    after a hand-over stored over the first twelve bytes that does not
- *    match its CRC was torn by those stores - refused by a STALL, counted
- *    `torn`, never parsed. A block that keeps no CRC there never turns the
- *    check on (crc_known()).
+ *  - a packet with bytes copies those past the eighth and holds the first
+ *    eight for one read of R8_USB_INT_FG. A transfer of another endpoint
+ *    standing: the automatic pause answers every transaction NAK until its
+ *    flag is cleared, and the two words are stored under it - safe by
+ *    construction. The engine idle (SIE_FREE): stored at once, a setup
+ *    packet that begins after the read writing its first data byte at
+ *    least its data packet's SYNC end, PID and byte later (16 bit times),
+ *    the weakest reading of 23.2.1.5's sentence and the one the clock floor
+ *    init() holds is derived from (usbfs_look_floor_hz()). The engine
+ *    busy: the packet is held and the start-of-frame interrupt enabled, so
+ *    the vector's next entry - the next frame, a millisecond at most -
+ *    finds the frame's own flag standing and stores under the pause.
+ *    Nothing waits with interrupts held, and the main context runs
+ *    between.
+ * Nothing after the stores can tell a setup packet torn by them: the
+ * reading of SIE_FREE and the floor are the guard, unmeasured by a probe,
+ * and the bench's storm of abandoned control requests over a pour is the
+ * evidence on silicon (docs/ch32vx03/usbfs.md).
  * A setup packet standing at the read or after the response is served as
  * every setup packet is, its service withdrawing the offer under the
  * pause.
@@ -424,10 +423,10 @@ inline constexpr uint32_t usbfs_transaction_max_us = 62u;
 /// 7.1.11, 8.3, 8.4.4). The weakest reading of 23.2.1.5 ("0: busy, USB
 /// transfer in progress"): SIE_FREE reads busy once a data packet's SYNC
 /// has been taken - from its token on, as the sentence reads, the margin is
-/// longer. The look does not rest on it for correctness - a setup packet
-/// torn by the stores is refused by its CRC (service_setup()) - but for how
-/// often a request is so refused: the floor keeps the look's stores ahead
-/// of a setup packet's bytes under that reading.
+/// longer. The look rests on it: the floor keeps the idle look's stores
+/// ahead of a setup packet's bytes under that reading, and nothing after
+/// them can tell a torn setup packet (the block keeps no CRC after one,
+/// the file header).
 inline constexpr uint32_t usbfs_first_byte_ns = 1'330u;
 static_assert(16ull * 1'000'000'000ull / 12'030'000ull == usbfs_first_byte_ns);
 
@@ -441,16 +440,16 @@ struct UsbfsPath {
     uint16_t accesses;
 };
 /// From the look's read of R8_USB_INT_FG to the store of the packet's
-/// third word, both included, the longer of its two ways - through
-/// R8_USB_INT_ST's read when a transfer of another endpoint stands: 15
-/// instructions, 1 taken branch and 2 accesses as the listing counts it
-/// (the idle way: 13, 2 and 1) - with four instructions more: what a
-/// recompile of the same source can add on this path, the two loads of a
-/// byte register each zero-extended by a pair of shifts where WCH's gcc
-/// does not prove the load already clears the high bits (it emits such
-/// pairs elsewhere in the same image). 48 cycles in the model below:
-/// 1298 ns at 37 MHz, 1334 at 36 - the floor is 37 MHz.
-inline constexpr UsbfsPath usbfs_look_path{19u, 1u, 2u};
+/// second word, both included, on the way that reads the engine idle - the
+/// one the margin bears on, the other storing under the pause: 11
+/// instructions, 2 taken branches and 1 access (the read) as
+/// the listing counts it, with four instructions more: what a recompile of
+/// the same source can add on this path, the two loads of a byte register
+/// zero-extended by pairs of shifts where WCH's gcc does not prove the load
+/// already clears the high bits (it emits such pairs elsewhere in the same
+/// image). 38 cycles in the model below: 1311 ns at 29 MHz, 1358 at 28 -
+/// the floor is 29 MHz.
+inline constexpr UsbfsPath usbfs_look_path{15u, 2u, 1u};
 /// The same cost model as the device controller's (ch32vx03/usb.hpp's
 /// usbd_path_cycles(), two HCLK cycles an instruction, two more a taken
 /// branch), with an access to the block counted at four: it hangs on the
@@ -551,13 +550,11 @@ constexpr UsbfsFit usbfs_fit(std::span<const uint8_t> config, uint8_t numbers) {
 /// OUT packets dropped because their PID was not the one expected (a repeat
 /// the host sent because it missed the acknowledgement: the silicon
 /// acknowledges it, the driver drops it); `holds` endpoint zero packets
-/// held for an idle engine; `torn` setup packets refused by a STALL
-/// because their bytes did not match their CRC after a hand-over stored
-/// over them (service_setup()); and `longest_hold`, not a counter, the
-/// most vector entries one hold waited (one while the start-of-frame
-/// interrupt wakes it, the file header).
+/// held for an idle engine; and `longest_hold`, not a counter, the most
+/// vector entries one hold waited (one while the start-of-frame interrupt
+/// wakes it, the file header).
 struct UsbfsTallies {
-    Tally errors, overruns, toggle_errors, holds, torn;
+    Tally errors, overruns, toggle_errors, holds;
     uint16_t longest_hold;
 };
 
@@ -675,8 +672,6 @@ struct Usbfs {
         lay_out_control();
         held_ = false;
         waiting_ = false;
-        stored_ = false;
-        crc_known_ = false;
         write_interrupts();
         regs().CTRL = static_cast<uint8_t>(usbfs_uc_int_busy | usbfs_uc_dma_en);
         regs().UDEV_CTRL = static_cast<uint8_t>(usbfs_ud_pd_dis | usbfs_ud_port_en);
@@ -966,7 +961,7 @@ struct Usbfs {
     /// the release arming it: held. Refused for an endpoint not claimed or
     /// a packet past 64 bytes. On endpoint zero, the hand-over of the file
     /// header (offer_control()): `overtaken` when a setup packet stands
-    /// before the packet's first twelve bytes are written or after the
+    /// before the packet's first eight bytes are written or after the
     /// response; `offered` too while the packet is held for the next start
     /// of frame.
     static UsbSubmit submit_in(uint8_t number, std::span<const uint8_t> data) {
@@ -1095,9 +1090,8 @@ struct Usbfs {
                         ev.raise(UsbEvent::more);
                         break;
                     }
-                    if (service_setup()) {
-                        ev.raise(UsbEvent::setup);
-                    }
+                    service_setup();
+                    ev.raise(UsbEvent::setup);
                 } else if (token == usbfs_uis_token_in || token == usbfs_uis_token_out) {
                     const uint8_t n = static_cast<uint8_t>(status & usbfs_uis_endp_mask);
                     const uint32_t bit = uint32_t{1} << (n + (token == usbfs_uis_token_out ? 16u : 0u));
@@ -1178,9 +1172,6 @@ struct Usbfs {
     }
     /// Whether endpoint zero holds a packet for an idle engine now.
     static bool holding() { return shared(held_); }
-    /// Whether a setup packet has been seen matching the CRC the block
-    /// writes after it, which turns service_setup()'s check on.
-    static bool crc_known() { return shared(crc_known_); }
     static uint32_t frames() { return frames_.load(); }
     /// The count modulo 2048, the width of a frame number: this block keeps
     /// no frame number of its own.
@@ -1226,11 +1217,10 @@ struct Usbfs {
     /// R8_USB_INT_FG and R8_USB_INT_ST as they stand.
     static uint8_t flags() { return regs().INT_FG; }
     static uint8_t status() { return regs().INT_ST; }
-    /// What R8_USB_INT_ST and RX_LEN said at the last SETUP, whole: the
-    /// endpoint field is not endpoint zero's and RX_LEN is not eight
-    /// (measured, docs/ch32vx03/usbfs.md); the driver reads neither.
+    /// What R8_USB_INT_ST said at the last SETUP, whole: its endpoint field
+    /// is not endpoint zero's (measured, docs/ch32vx03/usbfs.md), and the
+    /// driver reads only its token.
     static uint8_t setup_status() { return setup_status_.load(); }
-    static uint16_t setup_length() { return setup_length_.load(); }
     /// The bytes accepted on endpoint n since the image started, from the
     /// length the block reported for each packet (RX_LEN is one register
     /// for every endpoint; this is what it said about THIS one).
@@ -1256,7 +1246,7 @@ struct Usbfs {
     /// The block's four counters, one load each (UsbfsTallies).
     static UsbfsTallies tallies() {
         return UsbfsTallies{Tally{errors_.load()}, Tally{overruns_.load()}, Tally{toggle_errors_.load()},
-                            Tally{holds_.load()}, Tally{torn_count_.load()}, longest_hold_.load()};
+                            Tally{holds_.load()}, longest_hold_.load()};
     }
 
 private:
@@ -1276,11 +1266,9 @@ private:
      * Endpoint zero's IN hand-over (the file header, "the buffer both
      * directions share"). An empty packet writes nothing into the buffer:
      * its length and its response, then the last look. A packet with bytes
-     * has those past the twelfth copied first - neither a setup packet nor
-     * its CRC writes there - and the first twelve held aside in head_ (the
-     * CRC's bytes 8 and 9 among them, so the device writes them only where
-     * the check in service_setup() can see it), its length written; then
-     * finish_control().
+     * has those past the eighth copied first - a setup packet writes its
+     * eight bytes alone (the file header) - and the first eight held aside
+     * in head_, its length written; then finish_control().
      */
     [[gnu::noinline]] static UsbSubmit offer_control(std::span<const uint8_t> data) {
         const size_t length = data.size();
@@ -1291,19 +1279,18 @@ private:
             ctrl = static_cast<uint8_t>((ctrl & usbfs_uep_tog) | usbfs_uep_res_ack);
             return setup_standing() ? UsbSubmit::overtaken : UsbSubmit::offered;
         }
-        if (length > 12u) {
-            memcpy(const_cast<uint8_t*>(&pool_[12]), data.data() + 12, length - 12u);
+        if (length > 8u) {
+            memcpy(const_cast<uint8_t*>(&pool_[8]), data.data() + 8, length - 8u);
         }
         head_[0] = 0u;
         head_[1] = 0u;
-        head_[2] = 0u;
-        memcpy(head_, data.data(), length < 12u ? length : 12u);
+        memcpy(head_, data.data(), length < 8u ? length : 8u);
         held_ = true;
         return finish_control();
     }
 
     /**
-     * The held packet's first twelve bytes and its response, when it is
+     * The held packet's first eight bytes and its response, when it is
      * safe to write them over where a setup packet lands. ONE READ of
      * R8_USB_INT_FG (23.2.1.5):
      *  - a SETUP standing: `overtaken`, nothing of it written over;
@@ -1314,10 +1301,9 @@ private:
      *    construction a held packet always ends on;
      *  - neither, the engine idle (SIE_FREE): the words are stored at once.
      *    A transaction that begins after the read writes its first data
-     *    byte a data packet's SYNC end, PID and byte later at the least
-     *    (usbfs_look_floor_hz()); a setup packet the read did not see that
-     *    lands over the words anyway is refused by service_setup()'s CRC
-     *    check, never parsed;
+     *    byte a data packet's SYNC end, PID and byte later at the least,
+     *    under the weakest reading of SIE_FREE, at every clock init()
+     *    accepts (usbfs_look_floor_hz()) - the guard this way rests on;
      *  - neither, the engine busy: the packet stays held and the start-of-
      *    frame interrupt is enabled, so the vector's next entry - the next
      *    frame, a millisecond at the most, or any event of the block before
@@ -1348,10 +1334,7 @@ private:
         volatile uint32_t* const words = reinterpret_cast<volatile uint32_t*>(&pool_[0]);
         words[0] = head_[0];
         words[1] = head_[1];
-        words[2] = head_[2];
         std::atomic_signal_fence(std::memory_order_seq_cst);
-        stored_ = true;
-        own_89_ = static_cast<uint16_t>(head_[2]);
         end_hold();
         volatile uint8_t& ctrl = regs().UEP[0].TX_CTRL;
         ctrl = static_cast<uint8_t>((ctrl & usbfs_uep_tog) | usbfs_uep_res_ack);
@@ -1555,62 +1538,25 @@ private:
     /// beside the reset is served on the loop's next turn.
     static void on_bus_reset() {
         end_hold();
-        stored_ = false;
         regs().DEV_AD = static_cast<uint8_t>(regs().DEV_AD & usbfs_uda_gp_bit);
         release_numbers();
         lay_out_control();
     }
 
-    /**
-     * A SETUP, its flag standing: any held packet dropped, both of endpoint
-     * zero's responses to NAK with DATA1 (the withdraw, under the pause) and
-     * the eight bytes parsed before anything else lands there. THE CHECK
-     * reads bytes 8 and 9 as the CRC16 the eight bytes were sent with - the
-     * reading of the two bytes 23.2.2.6's note 1 adds to a receive buffer's
-     * length (it gives the length alone), which the bench judges. It turns
-     * on only when a setup packet matches its CRC in bytes the driver did
-     * not store there itself (`own_89_`, the last value a hand-over wrote at
-     * 8 and 9: on a block that keeps no CRC there those bytes stay the
-     * driver's own, and a chance match on them turns nothing on). Once on
-     * (`crc_known_`), a setup packet after a hand-over wrote
-     * the first twelve bytes (`stored_`) whose bytes do not match was torn by
-     * those stores, whatever SIE_FREE said: refused by a STALL, counted
-     * `torn`, never reported. Until a match is seen nothing is refused - a
-     * block that keeps no CRC there turns the check off, and says so in
-     * crc_known(). 168 instructions a setup packet checked, counted on
-     * the release image (two steps of a sixteen-entry table a byte,
-     * util/usb/device.hpp's usb_crc16()) - a setup packet's pass 400
-     * instead of 232: a 512-byte table would halve it, flash this driver
-     * does not take for a cost paid once a control request.
-     * False when refused.
-     */
-    static bool service_setup() {
+    /// A SETUP, its flag standing: any held packet dropped, both of endpoint
+    /// zero's responses to NAK with DATA1 (the withdraw, under the pause) and
+    /// the eight bytes parsed before anything else lands there. RX_LEN is not
+    /// read: at a setup packet it holds no length (measured 0 and 1022, the
+    /// bench findings of docs/ch32vx03/usbfs.md).
+    static void service_setup() {
         setup_status_.store(regs().INT_ST);
-        setup_length_.store(static_cast<uint16_t>(regs().RX_LEN & 0x03FFu));
         end_hold();
-        const volatile uint8_t* const crc_at = &pool_[0];
-        if (stored_ || !crc_known_) {
-            const uint16_t sent = static_cast<uint16_t>(crc_at[8] | (static_cast<uint16_t>(crc_at[9]) << 8));
-            if (usb_crc16(crc_at, 8u) == sent) {
-                if (sent != own_89_) {
-                    crc_known_ = true;   // a CRC the block wrote, not bytes the driver left
-                }
-            } else if (stored_ && crc_known_) {
-                stored_ = false;
-                regs().UEP[0].TX_CTRL = static_cast<uint8_t>(usbfs_uep_tog | usbfs_uep_res_stall);
-                regs().UEP[0].RX_CTRL = static_cast<uint8_t>(usbfs_uep_tog | usbfs_uep_res_stall);
-                torn_count_.store(static_cast<uint16_t>(torn_count_.load() + 1u));
-                return false;
-            }
-        }
-        stored_ = false;
         regs().UEP[0].TX_CTRL = static_cast<uint8_t>(usbfs_uep_tog | usbfs_uep_res_nak);
         regs().UEP[0].RX_CTRL = static_cast<uint8_t>(usbfs_uep_tog | usbfs_uep_res_nak);
         const volatile uint8_t* b = &pool_[0];
         setup_ = UsbSetup{b[0], b[1], static_cast<uint16_t>(b[2] | (static_cast<uint16_t>(b[3]) << 8)),
                           static_cast<uint16_t>(b[4] | (static_cast<uint16_t>(b[5]) << 8)),
                           static_cast<uint16_t>(b[6] | (static_cast<uint16_t>(b[7]) << 8))};
-        return true;
     }
 
     /// An IN that went: NAK, and the toggle flipped - or DATA0 after a
@@ -1725,11 +1671,8 @@ private:
     static inline uint16_t release_tog_ = 0;
     static inline bool held_ = false;      // endpoint zero holds a packet (finish_control())
     static inline bool waiting_ = false;   // held for an idle engine, the start of frame enabled
-    static inline bool stored_ = false;    // a hand-over wrote the first twelve bytes since the last setup
-    static inline bool crc_known_ = false; // a setup packet matched its CRC: the check is on
-    static inline uint16_t own_89_ = 0;    // the last bytes 8 and 9 a hand-over stored (the pool starts at zero)
     static inline uint16_t hold_entries_ = 0;
-    static inline uint32_t head_[3]{};
+    static inline uint32_t head_[2]{};
     static inline UsbSetup setup_{};
     static inline DelayRate rate_{};
     template <typename T, By by>
@@ -1742,11 +1685,9 @@ private:
     static inline Word<uint16_t, By::isr> toggle_errors_{0};
     static inline Word<uint16_t, By::isr> holds_{0};
     static inline Word<uint16_t, By::isr> longest_hold_{0};
-    static inline Word<uint16_t, By::isr> torn_count_{0};
     static inline Word<uint8_t, By::main> frames_wanted_{0};
     static inline Word<uint32_t, By::isr> frames_{0};
     static inline Word<uint8_t, By::isr> setup_status_{0};
-    static inline Word<uint16_t, By::isr> setup_length_{0};
     static inline Word<uint32_t, By::isr> received_[numbers + 1u]{};
     static inline volatile uint32_t wakeups_ = 0;
     static inline Word<uint32_t, By::main> dropped_at_{0};

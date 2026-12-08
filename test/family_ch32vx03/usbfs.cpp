@@ -48,7 +48,7 @@ static_assert(irq_exists(Usb::wakeup_irq) && Exti::irq(Usb::wakeup_line) == Usb:
 static_assert(usbfs_min_hclk_hz == 12'000'000UL && SysClock::hz >= usbfs_hclk_floor_hz);
 // Endpoint zero's look sets the driver's floor above the bus's: the neg/
 // test one MHz under it is refused by the look's assert alone.
-static_assert(usbfs_look_floor_hz() == 37'000'000u && usbfs_hclk_floor_hz == usbfs_look_floor_hz());
+static_assert(usbfs_look_floor_hz() == 29'000'000u && usbfs_hclk_floor_hz == usbfs_look_floor_hz());
 
 // A number whose two directions two interfaces declare is refused, one
 // interface's both directions accepted (usbfs_fit()).
@@ -153,7 +153,6 @@ void verbs() {
     (void)Usb::flags();
     (void)Usb::status();
     (void)Usb::setup_status();
-    (void)Usb::setup_length();
     (void)Usb::received(2);
     (void)Usb::in_toggle(2);
     (void)Usb::out_toggle(2);
