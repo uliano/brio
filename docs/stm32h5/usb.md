@@ -301,7 +301,7 @@ asks.
 - Endpoint zero's hand-over window at a clock type, computed at compile
   time: `handover_window_ns<Clock>(contention)` and
   `handover_closed<Clock>(contention)` (shorter than `usb_host_gap_ns`,
-  3075), from `usb_handover_longest` (the longest path as the release
+  2410, util/usb/device.hpp), from `usb_handover_longest` (the longest path as the release
   listing counts it), the cost model `usb_path_cycles(path)` /
   `usb_path_ns(path, ...)` over a `UsbPath`, and the other bus masters a
   `UsbContention` names (`usb_alone`, the default; `usb_gpdma_worst`;
@@ -380,12 +380,14 @@ No second setup packet can land after the second read - the block
 refuses one while the first one's VTRX stands - but the stale status
 stands from the first store to the corrective one, and the host's next
 token on endpoint zero would meet it. The host sends that token no sooner
-than an inter-packet gap and a whole token after the setup packet's
-handshake: 37 bit times, 3083 ns at 12 Mb/s and 3075 ns at the fastest
-data rate full speed allows, 0.25 % above it (USB 2.0 7.1.11, 7.1.18,
-8.4.1; `usb_host_gap_ns`). So the second read closes the race exactly
-when the WINDOW, from the first read to the corrective store, is shorter
-than 3075 ns - and that is a figure of the program's clock and of what
+than an inter-packet gap - measured from the handshake's end-of-packet,
+its SE0-to-J edge (USB 2.0 7.1.18.1) - and a token's SYNC, PID, address
+and endpoint after the setup packet's handshake - the earliest the block
+can know the token is endpoint zero's: 29 bit times, 2410 ns at the
+fastest data rate full speed allows (7.1.11, 8.4.1; `usb_host_gap_ns`,
+the most conservative reading: to the token's CRC it is 34, to its last
+SE0 36). So the second read closes the race exactly when the WINDOW, from
+the first read to the corrective store, is shorter than 2410 ns - and that is a figure of the program's clock and of what
 else runs on the chip's buses, which the controller computes at compile
 time: `handover_window_ns<Clock>(contention)`.
 
@@ -405,14 +407,14 @@ access phases); every bus of this stratum runs at the system clock
 ([clock.md](clock.md)), so the longest path, with the core alone on its
 buses, is at most 108 cycles:
 
-| system clock | window, the core alone | against 3075 ns |
+| system clock | window, the core alone | against 2410 ns |
 |---|---|---|
 | 250 MHz | 432 ns | closed |
-| 36 MHz | 3001 ns | closed, 74 ns to spare |
-| 35 MHz | 3087 ns | open |
+| 45 MHz | 2401 ns | closed, 9 ns to spare |
+| 44 MHz | 2455 ns | open |
 | 12 MHz, the least `init()` accepts | 9001 ns | open |
 
-The 74 ns at 36 MHz are under three cycles of that clock: the threshold
+The 9 ns at 45 MHz are under one cycle of that clock: the threshold
 holds only as long as the model's counts do, and the listing that gave
 them is the one to recount when the hand-over's code changes.
 
@@ -433,17 +435,17 @@ an assumption, which letter h checks under load), and every register a
 multiple transfer moves beyond its first: 74 on the longest path. The
 term is `usb_contention_cycles()`, 74 x masters x the longest transfer:
 
-| load beside the hand-over, at 250 MHz | window | against 3075 ns |
+| load beside the hand-over, at 250 MHz | window | against 2410 ns |
 |---|---|---|
 | the core alone (`usb_alone`) | 432 ns | closed |
 | four ports copying words, letter k's sixteen copies | 5168 ns | open |
-| two ports copying words (source and destination on one SRAM) | 2800 ns | closed |
+| two ports copying words (source and destination on one SRAM) | 2800 ns | open |
 | four ports, bursts of 16 bytes (`usb_gpdma_worst`) | 19376 ns | open |
 
-So the window is closed from 36 MHz up only with no DMA on the SRAM the
+So the window is closed from 45 MHz up only with no DMA on the SRAM the
 hand-over runs from: SRAM1, where `.data` carries `.ram_text`
 (stm32h5/ld/) and a small image keeps its buffers too. A
-program's DMA load, and a clock below 36 MHz, compile: refusing them
+program's DMA load, and a clock below 45 MHz, compile: refusing them
 would forbid every program that runs the GPDMA and a low-power program
 the block's own floor (an APB2 clock of 12 MHz) allows. What they leave
 is the same kind of residual window as the RP2040's and the RP2350's
@@ -638,10 +640,10 @@ as letter v times it:
 
 | path | instructions | the model's cycles |
 |---|---|---|
-| a bulk IN completion, the next 64-byte packet handed over from the ring | 380 | 586 |
-| a bulk OUT completion, double-buffered: the packet into the ring, the next reception granted, the erratum's 200-cycle wait among them | 616 | 895 |
+| a bulk IN completion, the next 64-byte packet handed over from the ring | 376 | 576 |
+| a bulk OUT completion, double-buffered: the packet into the ring, the next reception granted, the erratum's 200-cycle wait among them | 621 | 902 |
 | a 64-byte `write_bulk()` from idle, the write alone: the copy into the ring, the look at the packet in flight, the port's epoch, the pend | 129 | 201 |
-| the vector's pass that pend raises: the packet handed over | 307 | 496 |
+| the vector's pass that pend raises: the packet handed over | 294 | 464 |
 
 What the device's pass adds to a packet: the call into `pass()` and its
 nine saved registers (some 25 cycles; the pass is out of line, shared

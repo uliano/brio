@@ -96,6 +96,13 @@ constexpr SimUsbShape deep{.out_slots = 8, .address_before_status = true, .keeps
 constexpr SimUsbShape h5_like{.out_slots = 2, .address_before_status = false, .keeps_offers = false,
                               .withdraws_itself = true, .queues = true, .memory = 1024};
 
+/// The CH32's USBFS (ch32vx03/usbfs.hpp): two receptions on an OUT with its
+/// number to itself, one on a number that carries an IN too, endpoint
+/// zero withdrawn by the driver's own verbs.
+constexpr SimUsbShape fs_like{.out_slots = 2, .out_slots_shared = 1, .address_before_status = false,
+                              .keeps_offers = false, .withdraws_itself = false, .queues = false, .memory = 1024,
+                              .parks_shared = true};
+
 constexpr UsbSetup get_descriptor(uint8_t type, uint8_t index, uint16_t length) {
     return {0x80, UsbRequest::get_descriptor, static_cast<uint16_t>((type << 8) | index), 0, length};
 }
@@ -2307,4 +2314,120 @@ TEST_CASE_TEMPLATE("state() read by an object that preempts the dispatch of a bu
         CHECK(R::Device::state().state == UsbBusState::defaulted);
         R::detach();
     }
+}
+
+TEST_CASE("a bulk pair on one number takes the controller's shared credits, a pair on two numbers its own") {
+    // The port's default puts the bulk IN on the bulk OUT's number, as the
+    // rig does: there the USBFS-like controller holds one reception, and
+    // the port arms one; given its own number the IN leaves the OUT both.
+    using Fs = Rig<fs_like, 256, 256>;
+    using Split = UsbCdcPort<SimUsbController<XP, fs_like>, XP, 0, 1, 2, 256, 256, 3>;
+    static_assert(Fs::Port::credits == 1u);
+    static_assert(Split::credits == 2u);
+    static_assert(One::Port::credits == 1u && Deep::Port::credits == 3u);
+}
+
+TEST_CASE("on a number with an IN too, every reception the port counts is one the host can fill") {
+    // A credit the port counted while the controller held the host at NAK
+    // would leave a reader waiting for more than the ring holds hung. On
+    // the USBFS-like shape the port arms the one reception the shared
+    // number takes; a reader that drains packet by packet, with the ring
+    // between one and two packets of room, gets every byte the host sends.
+    using Fs = Rig<fs_like, 256, 256>;
+    Fs::enumerate();
+    CHECK(Fs::Port::armed() == 1u);
+    CHECK(Fs::Sim::out_armed(2) == 1u);
+    uint8_t packet[64];
+    uint32_t sent = 0;
+    uint32_t got = 0;
+    uint8_t next = 0;
+    uint8_t expect = 0;
+    bool in_order = true;
+    for (int round = 0; round < 40; ++round) {
+        for (uint8_t& b : packet) {
+            b = next++;
+        }
+        if (Fs::Sim::host_out(2, packet)) {
+            sent += sizeof packet;
+        } else {
+            next = static_cast<uint8_t>(next - sizeof packet);   // NAK: the host sends it again later
+        }
+        Fs::settle();
+        // The port's count of armed receptions is the controller's.
+        CHECK(Fs::Port::armed() == Fs::Sim::out_armed(2));
+        // Read less than a packet each round, so the ring's room crosses
+        // the one-to-two-packet band the finding lived in.
+        for (int i = 0; i < 48; ++i) {
+            const std::optional<uint8_t> b = Fs::Port::read_byte();
+            if (!b) {
+                break;
+            }
+            in_order = in_order && *b == expect;
+            ++expect;
+            ++got;
+            Fs::vector_if_due();
+        }
+        Fs::settle();
+    }
+    for (;;) {
+        const std::optional<uint8_t> b = Fs::Port::read_byte();
+        if (!b) {
+            break;
+        }
+        in_order = in_order && *b == expect;
+        ++expect;
+        ++got;
+        Fs::vector_if_due();
+    }
+    CHECK(sent >= 40u * 32u);
+    CHECK(got == sent);
+    CHECK(in_order);
+    CHECK(Fs::Port::armed() == 1u);
+    CHECK(Fs::Sim::out_armed(2) == 1u);
+    CHECK(Fs::Sim::refusals == 0u);
+    CHECK(Fs::Sim::parked == 0u);   // a port that counted the controller's out_slots would park one
+    CHECK(Fs::Sim::violations == 0u);
+    Fs::detach();
+}
+
+TEST_CASE_TEMPLATE("an endpoint zero packet the controller holds goes at its next entry, and a setup packet first "
+                   "withdraws it",
+                   R, One, Deep, H5) {
+    // The contract's `offered` for a controller that holds endpoint zero's
+    // IN packet until it can hand it over safely (the CH32's USBFS with its
+    // engine busy at the look): the host meets NAK until the controller's
+    // next vector entry, then the packet; and a setup packet that comes
+    // first withdraws it, the new request answered and nothing of the old.
+    R::enumerate();
+    R::Sim::hold_next = true;
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    const uint32_t runs = R::vector_runs;
+    R::settle();
+    CHECK(R::Sim::holds == 1u);
+    CHECK(R::vector_runs >= runs + 2u);   // the setup's entry, and the held packet's
+    const auto d = R::Sim::host_in(0);
+    REQUIRE(d.has_value());
+    CHECK(d->size() == 18u);
+    R::settle();
+    (void)R::Sim::host_out(0, {});
+    R::settle();
+
+    // Held again, and a new setup packet before the controller's next
+    // entry: the held packet never reaches the host.
+    R::Sim::hold_next = true;
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    R::vector();                       // the setup's entry: the answer is queued
+    (void)R::Kernel::step();           // the dispatch answers it
+    R::vector();                       // the pass carries it out: held
+    CHECK(R::Sim::holds == 2u);
+    R::Sim::host_setup(get_descriptor(UsbDescriptorType::configuration, 0, 9));
+    R::settle();
+    const auto c = R::Sim::host_in(0);
+    REQUIRE(c.has_value());
+    CHECK(c->size() == 9u);
+    R::settle();
+    (void)R::Sim::host_out(0, {});
+    R::settle();
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
 }

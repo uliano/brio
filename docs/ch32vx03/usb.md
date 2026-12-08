@@ -1,180 +1,88 @@
 # USB device controller (CH32V203)
 
 This document is for a programmer who wants a CH32V203 to appear to a
-host computer as a USB device on the chip's own connector: in practice
-a serial port, a console or a byte transport, which a Linux host binds
-to its own cdc-acm driver with nothing installed. It covers the
-part's USB device controller, which the CH32V303 has not got (that
-part's one full-speed controller is [usbfs.md](usbfs.md)'s). The
-driver, `Usbd<pma_bytes>`, is a monostate (a class with only static
-members, never instantiated: one block, one set of state) that moves
-packets and nothing above them. The protocol is the stack's
-([design/usb.md](../design/usb.md)): `UsbDevice` of
-[util/usb/device.hpp](../../brio/util/usb/device.hpp) answers the
-host's enumeration over the controller, and `UsbCdcAcm` of
-[util/usb/cdc.hpp](../../brio/util/usb/cdc.hpp) is the serial-port
-class, a byte transport with a UART's surface, so `print` and a
-`LineReader` run over it unchanged.
+host computer as a USB device on the chip's own connector: in practice a
+serial port, a console or a byte transport, which a Linux host binds to
+its own cdc-acm driver with nothing installed. It covers the part's USB
+device controller (RM ch. 21, USBD), which the CH32V303 has not got (that
+part's one full-speed controller is [usbfs.md](usbfs.md)'s). The driver,
+`Usbd<pma_bytes>`, is a monostate (a type with only static members, used
+without an object: one block, one set of state) that moves packets and
+nothing above them: it realizes the endpoint controller contract of
+[design/usb.md](../design/usb.md) for the active-object device of
+[util/usb/usb_device.hpp](../../brio/util/usb/usb_device.hpp)
+(`UsbControlPlane`, an active object - a component of the program with its
+own event queue, served by the kernel), and the CDC port of
+[util/usb/cdc_port.hpp](../../brio/util/usb/cdc_port.hpp) (`UsbCdcPort`)
+is the serial port over it, a byte transport whose writes never wait on
+the host, so `print` and a `LineReader` run over it.
 
-The smallest use, the block under "How to use it" below with the
-descriptors' bytes left out - an excerpt: it assumes the includes, `P` and
-`clock`:
+The smallest use, an excerpt of the program under "How to use it" with
+the descriptors' bytes left out; it assumes the includes, `P` (the
+platform) and `SysClock`, and a `Console` active object that takes the
+attach's answer:
 
 ```cpp
-using Usb = brio::Usbd<>;                                  // 384 bytes, CAN-safe
-using Port = brio::UsbCdcAcm<Usb, P>;                      // interface 0, endpoints 1 and 2
-struct Descriptors {
-...
-};
-using Device = brio::UsbDevice<Usb, Descriptors, Port>;
-
-using SysClock = brio::Clock<brio::ClockSource::pll, 96'000'000, 8'000'000>;   // the crystal: 2500 ppm
-BRIO_CH32_VECTOR(usb_lp_can1_rx0_handler) { Device::isr(); }
-
-// in main(), after SysClock::init():
-if (!Usb::init(clock)) {
-    for (;;) {}                                              // the budget cannot hold endpoint zero
+using Usb = brio::Usbd<>;                                    // 384 bytes of packet memory, CAN-safe
+using Serial = brio::UsbCdcPort<Usb, P, 0, 1, 2, 256, 256, 3>; // bulk OUT 2, bulk IN 3
+using Device = brio::UsbControlPlane<Usb, P, SysClock, Descriptors, Serial>;
+BRIO_CH32_VECTOR(usb_lp_can1_rx0_handler) {
+    if (Device::isr().of<Serial>().rx) { brio::post<SerialLines>(brio::RxActivity{}); }
 }
-brio::enable_interrupts();
-Device::start();                                             // the pull-up: the host enumerates from here
-while (!Port::dtr()) {}                                      // configured, and a program has opened the port
-brio::print(Port{}, "hello", brio::crlf);
+// in Console's initial transition: ask for the bus; the answer comes as an event
+(void)brio::post<Device>(brio::UsbAttach{brio::reply_to<Console, brio::UsbAttachReply>()});
+// main(): brio::Tenuto<P, Device, Console, SerialLines>::run();   // the device first
 ```
 
-Line by line: `Usb` names the controller type with its default budget,
-384 of the 512 bytes of packet memory the block shares with the CAN
-controller, the top 128 being left to the CAN's filter table ("And the
-memory is shared with the CAN controller" below). `Port` is the CDC ACM
-class over that controller; `P` is the platform
-([platform.md](platform.md), `using P = brio::Ch32vx03Platform<>;`),
-whose critical section the class's program side takes when it arms an
-endpoint (the two rings need none, each index having one writer), and the
-class's template defaults put its communications interface at 0, its
-notification endpoint at 1 and its bulk pair at 2. `Descriptors` holds
-the bytes the host reads while it enumerates the device - the device
-descriptor (pid.codes' test identity 1209:0001, class 2), the
-configuration glued from `usb_configuration_head` and the class's own
-descriptor bytes, and `string(index)` - spelled out under "How to use it"
-(the `...` stands for them). `Device` is the stack, the control-endpoint
-machine over the controller with the class it routes to. `SysClock` is
-the clock task's type, the PLL at 96 MHz from the board's 8 MHz crystal
-(the third argument), and `clock` its tag object, declared `constexpr
-SysClock clock;` as in [clock.md](clock.md)'s smallest use.
-`Usb::init(clock)` brings the block up - its clock gate, PA11 and PA12
-left floating inputs with port A's clock open, the wake from power-down,
-endpoint zero laid out, the interrupts armed and the vector's PFIC line
-enabled - with the pull-up still down, so the host sees no device yet; it
-answers false only when the budget cannot hold the descriptor table and
-endpoint zero's two buffers (a `pma_bytes` under 192), which the default
-can, and the example stops there. `Device::start()` clears the stack's
-state, resets the class and raises the pull-up: from that call the host
-sees a full-speed device and enumerates it; the loop after it waits for a
-host that configures the port and a program that opens it. The
-`BRIO_CH32_VECTOR` line binds the controller's low-priority vector,
-interrupt 36, which it shares with CAN1's receive FIFO 0, under the name
-the crt (the startup code that runs before `main()`,
-[startup_ch32vx03.S](../../ch32vx03/src/glue/startup_ch32vx03.S)) gives
-it, to `Device::isr()`: the whole stack runs in that interrupt body, the
-enumeration, the class's requests and its packets
-([design/usb.md](../design/usb.md), "Where it runs"), and a program whose
-lines a `LineReader` assembles also posts its `RxActivity` from there
-when `Port::take_rx_edge()` reports the receive ring's empty-to-non-empty
-edge. `Port{}` is an empty tag object of the class type, the argument
-`print` takes to pick the port, as a UART's tag is; `brio::crlf` is the
-line ending.
+**The prerequisite that decides correctness: the device is an active
+object listed first in the kernel's pack, and no dispatch of the program
+runs anywhere near 50 ms** - the host's requests are answered in the
+device's dispatch, while the controller answers the host NAK, and USB 2.0
+gives a device 50 ms for SET_ADDRESS and a request with no data stage
+(9.2.6.3, 9.2.6.4). The controller's vector is bound to the device's
+`isr()` (or `isr_without_edges()`), and nothing else of the controller is
+the program's: the device brings the block up, raises and drops the
+pull-up and puts the block back in reset, in its dispatch. Two more facts
+of this part a program must know: the 48 MHz the block needs comes from
+a PLL at 48, 96 or 144 MHz on the board's crystal (an HSI-rooted tree
+runs too far off for full speed), and HCLK must stay at 30 MHz or more
+- 24 for the bus, raised to 30 by endpoint zero's hand-over - while the
+device is attached ("What the silicon does").
 
-`init()` and `start()` go in `main()`, after `SysClock::init()`; the
-suite enables interrupts before `Device::start()`. `print` is called
-from `main()` or from an active object's event handler (an active
-object is a component of a brio program with its own event queue,
-served one event at a time by the kernel,
-[docs/learn/introduction.md](../learn/introduction.md)), never from an
-interrupt handler, because the class's transmit ring has one producer.
-It copies the text and waits until the ring has taken every byte, and
-the class takes none until the host has configured the port, so a
-`print` issued before that waits until the host does, for ever with no
-host attached (derived from util/usb/cdc.hpp's `write_byte` and
-`write_bulk` and util/print.hpp's delivery policy).
-
-What decides correctness even there:
-
-- **The clock task first, and a tree the type alone vouches for.**
-  `init()` checks the clock type at compile time, twice: its USB rate
-  must be 48 MHz (a PLL at 48, 96 or 144 MHz, which USBPRE divides by
-  1, 2 or 3) and its HCLK at least `usbd_min_hclk_hz`, 24 MHz, the
-  floor measured below; a type that fails either does not compile. It
-  reads the type and not the hardware. The clock task's `init()` is
-  what starts the PLL and writes USBPRE, before any USB gate is open
-  in the order 3.4.2 asks for, so a `Usb::init()` called before
-  `SysClock::init()` opens the gate first, and what the block does then
-  is not measured; and a `SysClock::init()` that answered false leaves
-  the chip off the rate the type claims while `Usb::init()` still
-  answers true (the suite reads both answers). Nor is the source
-  checked: a PLL on the HSI compiles, and the clock chapter measures
-  every HSI-rooted tree of the CH32V203C8T6 0.42 to 0.46 % fast against
-  the 2500 ppm full speed allows, so the program takes its PLL from a
-  crystal, as the excerpt does, and nothing refuses the other.
-- **The vector bound by the program.** `init()` enables the vector's
-  PFIC line, and the crt's table entry is a weak alias of
-  `default_handler`, a spin loop, until the program defines it: a
-  program that forgets the binding stops in that spin at the
-  controller's first interrupt, with no fault and no message (the probe
-  names the line: [README.md](README.md), "Debugging").
-  `BRIO_CH32_VECTOR(name) { body }`, or one of its two forms, is the one
-  spelling of a binding on this target ([platform.md](platform.md)).
-- **No sleep while the device is attached, by mechanism.** From the
-  pull-up to the detach the controller holds one count in the
-  platform's count of bus masters at work (the bus-master count,
-  [bus_activity.hpp](../../brio/ch32vx03/bus_activity.hpp),
-  [sleep.md](sleep.md)), and the kernel's `idle()` returns at once
-  while it stands, because with the core asleep this block cannot reach
-  its packet memory ("The core must not sleep while the controller
-  works" below). The program may run the kernel's ordinary loop; an
-  attached device spins in it instead of sleeping, and the current a
-  sleep would save is the price.
-- **The budget states whether the CAN is used.** When it is, the CAN's
-  filter table takes the top 128 bytes of the packet memory, and
-  nothing in this driver can see whether it is: `Usbd<>` stays out of
-  them, and `Usbd<512>` is for a program with no CAN ("How to use it").
-
-The rest of this page, in order: the documents of record; what the
-silicon does (ST's controller under WCH's names, the packet memory and
-its window, the share with the CAN, the status fields written by XOR, the
-toggles and a halt's release, the pads that are port A's, the one clock
-rate, the sleep the controller does not survive, the overflow and the
-driver's repair, the suspend handshake, the two vectors); the types and
-verbs; the cost; how to use it; the bench findings, on the CH32V203C8T6;
-and what is not covered.
-
-A full-speed USB device controller that is, register for register, the
-one on the STM32F1 and F0 lines under WCH's names.
+The terms of the contract (an endpoint *armed*, a *credit*, the *drop
+instant*, the *cold line*, the *hand-over* of endpoint zero) are
+[design/usb.md](../design/usb.md)'s; this page says what this block makes
+of each.
 
 ## Documents of record
 
 The CH32FV2x_V3xRM reference manual V2.3, chapter 21 whole - one manual
 covers four families and what this page states is the CH32V20x_D6
 class's (a device class is the manual's grouping of parts; this stratum
-spans three, the CH32V20x_D6, the CH32V20x_D8 and the CH32V30x_D8),
-every part up to the CH32V203C8 - with 21.2.1 for the packet
-memory it shares with the CAN, 21.2.2 for the wake from power-down,
-21.2.4 for the suspend and wake process, 21.3 for the registers and
-33.2.1 for the pull-up, which lives outside the chapter; the datasheet CH32V203DS0 V2.8 table 2-1 for which parts
-carry the block and its pin tables for the pads; and
-[../design/usb.md](../design/usb.md) for the contract this driver
-realizes. Driver:
+spans three, the CH32V20x_D6, the CH32V20x_D8 and the CH32V30x_D8), every
+part up to the CH32V203C8 - with 21.2.1 for the packet memory it shares
+with the CAN, 21.2.2 for the wake from power-down, the transactions and
+the control transfer, 21.2.3 for the double buffer, 21.2.4 for the
+suspend and wake process, 21.3 for the registers; 33.1 and 33.2.1 for the
+pull-up, which lives outside the chapter; 3.2 and 3.4.10 for the resets
+and their flags, and 2.4.2 for the Standby flag (the boot cause,
+[reset.hpp](../../brio/ch32vx03/reset.hpp)); the datasheet CH32V203DS0 V2.8 table 2-1 for
+which parts carry the block and its pin tables for the pads; the QingKe
+V4 manual V1.1, 3.1 and 3.2, for the PFIC the line guard and the pend
+use; USB 2.0 7.1.7.3, 7.1.18, 8.4.1, 9.2.6 and 9.4.5 for the figures the
+contract uses; and [../design/usb.md](../design/usb.md) for the contract
+this driver realizes. Driver:
 [brio/ch32vx03/usb.hpp](../../brio/ch32vx03/usb.hpp) (`Usbd`), with the
-stack [util/usb/device.hpp](../../brio/util/usb/device.hpp) and the
-class [util/usb/cdc.hpp](../../brio/util/usb/cdc.hpp) above it, the
-clock tree of [clock.md](clock.md) feeding it and
+device [util/usb/usb_device.hpp](../../brio/util/usb/usb_device.hpp) and
+the port [util/usb/cdc_port.hpp](../../brio/util/usb/cdc_port.hpp) above
+it, the clock tree of [clock.md](clock.md) feeding it and
 [sleep.md](sleep.md)'s count of bus masters keeping the core awake for
-it. Reference suite: `test_vx03_usb` (a suite's letter is one command
-key of its console and the group of verdicts it runs; `z` is the key
-that runs `a`, `u`, `d` and `k`, `d` among them wanting the host at the
-connector too, and the other letters, which want a script at the host's
-end, are run by name), the console on the probe's
-UART and the board's own connector under test; the enumeration's own
-apparatus is `usb_probe`, the instrument that asks the controller what
-it is doing while a host tries to enumerate it.
+it. Reference suite: `test_vx03_usb` (a suite's letter is one command key
+of its console and the group of verdicts it runs; `z` runs `a`, `u`, `o`
+and `c`, which want a host at the connector and no action of it; the
+other letters, which want the bench's host script at the host's end, are
+run by name), the console on the probe's UART and the board's own
+connector under test.
 
 ## What the silicon does
 
@@ -184,14 +92,17 @@ Eight endpoint registers whose status fields are toggles, a control
 register and a status register, a device address, a frame counter, the
 table offset, and a packet memory the CPU and the engine share and the
 program lays out itself. Nothing here is the Synopsys core of the
-STM32F4 and nothing is the RP2040's: it is a third shape, and the
-reason it lives in this stratum rather than in one of its own is that
-an IP stratum is born at the second family that carries the IP.
+STM32F4 and nothing is the RP2040's. The STM32H5's block descends from
+the same design and is not its twin - a 2048-byte packet memory of 32-bit
+words, 32-bit endpoint registers with a host half, the pull-up its own
+([../stm32h5/usb.md](../stm32h5/usb.md)) - so no IP stratum holds the two:
+an IP stratum is born at the second family whose register description is
+identical, and this engine is written from WCH's chapter.
 
 The part table says which packages have it
 ([parts/](../../brio/ch32vx03/parts/), `device::has_usbd`): every one
 of the nine but the CH32V203F8, whose TSSOP20 bonds neither PA11 nor
-PA12. A part without it refuses the type at compile time. The
+PA12. A part without it refuses the driver's verbs at compile time. The
 host/device controller of chapter 23 - the CH32V303's one full-speed
 controller - is another peripheral with a page of its own,
 [usbfs.md](usbfs.md).
@@ -210,11 +121,16 @@ COUNTn_RX is two fields in one halfword, which is the sharpest of the
 small edges here: the program writes the buffer's size into it as a
 block count (blocks of two up to 62 bytes, of thirty-two from 64 up)
 and the hardware writes the received count into the same halfword. An
-endpoint left as the hardware leaves it therefore has no size any more,
-which is why the driver rewrites that field every time it arms a
-reception - measured: an endpoint armed without it acknowledges the
-next packet and stores none of it, the count arriving in an otherwise
-untouched memory.
+endpoint left as the hardware leaves it can have no size any more -
+measured: an endpoint armed without the field rewritten acknowledged the
+next packet and stored none of it, the count arriving in an otherwise
+untouched memory - so the driver writes the size back at every
+reception's service, after it has read the count and copied the bytes
+and BEFORE it clears the completion flag: while CTR_RX stands nothing can
+land in that buffer (a data endpoint's completion leaves STAT_RX at NAK,
+21.2.2 (3); endpoint zero discards a SETUP while it stands, 21.2.2 (4)),
+so the size is never written over the count of a packet that arrived
+since, and arming a reception is then the status's store alone.
 
 ### And the memory is shared with the CAN controller
 
@@ -224,7 +140,9 @@ in use is not a fact this file can see, so it is a parameter and not a
 guess: `Usbd<>` budgets 384 bytes and refuses the endpoint that would
 not fit, and a program with no CAN says `Usbd<512>` and gets the rest.
 A CDC ACM port spends 328 of them - the table's 64, endpoint zero's two
-buffers of 64, the notification's 8 and the bulk pair's two of 64.
+buffers of 64, the notification's 8 and the bulk pair's two of 64 - and
+`fits()` counts the same sum at compile time, so a configuration the
+budget cannot lay out does not build (`usbd_fit()`).
 
 ### The status fields are written by XOR
 
@@ -253,24 +171,31 @@ gives every configured endpoint DATA0, so `configure_endpoint()` writes
 the direction's toggle back to zero (the bit written as it reads, which
 inverts a one).
 
-A host's CLEAR_FEATURE(ENDPOINT_HALT) asks the same of the halted
-endpoint, and on a data endpoint `stall(address, false)` does more: it
-writes back the status the halt replaced, at DATA0. A reception the class
-had armed before the halt is armed again - released to NAK it was lost
-for good while the class went on counting it armed, the host's next
-packet NAKed until a reconnect (measured) - and a packet armed for an IN
-is offered again, never having been taken. A packet or a reception
-submitted while the halt stands is recorded and leaves it standing: the
-endpoint answers STALL until the host clears it (letter j, "Not covered
-yet"). Endpoint zero's halt is the protocol stall a SETUP clears, released
-to NAK.
+A host's CLEAR_FEATURE(ENDPOINT_HALT) asks the same of every endpoint it
+names, halted or not, and the block moves a status between the read a
+store is computed from and the store itself only by ending a transaction
+(VALID to NAK, the toggle flipped, 21.2.2). So `stall(address, false)`
+touches the status only from STALL, which no transaction moves: there it
+writes back what the halt replaced - a packet armed for an IN is offered
+again, never having been taken; a reception is granted again when the
+class holds a credit - with the toggle at DATA0, in one store
+(`usbd_release_tx()`, `usbd_release_rx()`, checked against the register's
+own rule in the family fixture). From any other status it writes the
+toggle alone, the status's bits zero, so a transaction that ends between
+the read and the store keeps the NAK it left. A transaction the block
+took before the halt's own store ends after it and writes NAK over
+STALL; the driver keeps the halt beside the register and the completion's
+service writes STALL again. Endpoint zero's halt is taken and not acted
+on (the device's rule, [../design/usb.md](../design/usb.md)).
 
-`deconfigure_endpoints()`, the stack's answer to a bus reset and to a
-configuration taken away or repeated, clears the two completion flags of
-every data endpoint with the rest: one left standing would be taken after
-the next configuration for a packet of the fresh endpoint. And
-`submit_in()` refuses an endpoint nothing has claimed, whose transmit
-offset would be 0, the descriptor table.
+`deconfigure_endpoints()`, the device's answer to a bus reset and to a
+configuration taken away or repeated, disables every data endpoint and
+reads its status back until it is: a register found enabled may have a
+transaction under way, which would end on a register already laid out
+for the next configuration, so it keeps its fields until the longest
+full-speed transaction (62 us) has passed, waited out at the next claim
+or ended by the late completion's own service. A bus reset ends every
+transaction, so nothing drains past one.
 
 ### The pads are GPIO pads, and that is nowhere in the chapter
 
@@ -327,9 +252,11 @@ across the sleep still overflows; re-validating the endpoint finds it
 valid. What does work is not sleeping and dividing HCLK instead: the
 device enumerates and carries its four kilobytes with HCLK at 96, at 48
 and at 24 MHz with the USB clock at 48, and fails at 12 MHz with the
-sleeping case's own signature. So 24 MHz is the floor, `init()` refuses
-a slower tree at compile time (`usbd_min_hclk_hz`), and what the
-program gives up on this family is not throughput but sleep.
+sleeping case's own signature. So 24 MHz is the bus's floor
+(`usbd_min_hclk_hz`), endpoint zero's hand-over raises it to 30
+(`usbd_hclk_floor_hz`, "Endpoint zero at a setup packet"), `init()`
+refuses a slower tree at compile time, and what the program gives up on
+this family is not throughput but sleep.
 
 The vendor's own example fails the same way, which is what settles
 whose finding this is: the EVT's SimulateCDC, built with WCH's compiler
@@ -347,7 +274,7 @@ And so it is a mechanism and not an instruction to the programmer. An
 attached controller counts itself one bus master
 ([bus_activity.hpp](../../brio/ch32vx03/bus_activity.hpp)), the
 platform's `idle()` does not sleep while that count stands and a sleep
-site refuses to arm over it ([sleep.md](sleep.md)). `connect()` is
+site refuses to arm over it ([sleep.md](sleep.md)). `connect()` (with `release()`) is
 where the count is taken and given back - from the pull-up to the
 detach, deliberately, and not from the first packet to the suspend -
 so a program with a USB may drive the kernel any way it likes, its
@@ -377,11 +304,13 @@ STALL included, which the stack leaves it in after every request it
 refuses, and a data endpoint halted over a zero size would overflow at
 its release. The field is read before it is written, so a receiver whose
 size stands is never written, and a packet completing between the look
-and the store keeps the count it wrote there. `service()` drops a
+and the store keeps the count it wrote there. The service drops a
 reception that completed over a zero size field - the buffer then holds
-what the block did not write, the previous packet's bytes - and arms the
-receiver again. Both repairs are counted, `rx_repairs()` and
-`rx_dropped()`, and the port is a port again the moment the cause stops. Whether the packet itself is lost is the
+what the block did not write, the previous packet's bytes - and reports
+it to the class as a packet lost after the host was told it arrived
+(the contract's `out_lost`: the port marks a gap in its received stream).
+Both repairs are counted (`tallies()`: `rx_repairs`, `rx_dropped`), and
+the port is a port again the moment the cause stops. Whether the packet itself is lost is the
 host's business: RM 21.3.2 says the host retransmits a packet the block
 did not acknowledge, yet under the vendor's own example a device that
 slept lost bulk bytes the host had written ("Bench findings"); what a
@@ -419,381 +348,330 @@ A bus reset is taken literally by this block: the endpoint registers,
 the address and the table offset are all back at their reset values,
 so the control endpoint must be laid out again before the host's first
 SETUP, which follows within microseconds. The driver does it in the
-event handler and guards the one case that would ruin it - a reception
+vector (`take_events()`), before any completion, and guards the one case
+that would ruin it - a reception
 already standing in the buffer, whose length would be destroyed by
 rewriting the size field over it (measured with the handler held at a
 breakpoint: the reset and the first SETUP can both be pending when it
-finally runs, and a SETUP of length zero is a request the stack can
+finally runs, and a SETUP of length zero is a request the device can
 only stall).
+
+### Endpoint zero at a setup packet
+
+When the block receives a SETUP it acknowledges and takes it whatever
+STAT_RX and DTOG_RX say, sets both toggles to DATA1 and BOTH statuses to
+NAK (21.2.2 (4)); while that SETUP's CTR_RX stands unserved it discards a
+second SETUP with no handshake, and the host sends it again. So the block
+withdraws whatever endpoint zero had offered, and its stall, in the
+instant it takes the setup packet - an offer of a request the host has
+abandoned never outlives the next setup packet - and a bus reset
+disables every endpoint (21.2.2 (3)). The contract's withdraw verbs
+therefore do nothing here (`withdraw_control()`, and
+`withdraw_if_overtaken()` answering false). (21.3.6's EPTYPE note says a
+SETUP that finds STAT_RX at NAK is not answered. Every request after an
+enumeration's first lands on the NAK the previous request's completion
+left, so the suite's first letter decides it on every run; the function
+description, the ST lineage the block comes from and the driver follow
+21.2.2.)
+
+What remains is the toggle fields' own race. A hand-over - an offer or a
+stall on endpoint zero - is a store computed from a read of USBD_EPR0, and
+a SETUP that lands between the two has set the statuses to NAK, which the
+store, computed for the statuses before it, inverts into VALID or STALL:
+the abandoned request's answer standing over the new one. So
+`submit_in(0)`, `submit_out(0)` and `stall_control()` read EPR0, answer
+`overtaken` if a setup packet stands unserved (CTR_RX with SETUP), make
+the store, read EPR0 again and, when a setup packet stands now, bring both
+statuses back to NAK from that second read and answer `overtaken`. No
+other SETUP can land after the second read (the block discards one while
+that CTR_RX stands), and the block can act on the host's next token no
+sooner than 29 bit times after the setup packet's handshake ends - the
+inter-packet gap measured from its end-of-packet's SE0-to-J edge (USB 2.0
+7.1.18.1) and the token's SYNC, PID, address and endpoint (8.4.1) -
+2410 ns at the fastest rate full speed allows (7.1.11; `usb_host_gap_ns`,
+the most conservative reading: to the token's CRC it is 34 bit times, to
+its last SE0 36). The hand-over closes the race
+when its window, from the first read to the corrective store, is shorter
+than that. The release listing counts the longest path at 24
+instructions, no taken branch and four EPR0 accesses
+(`usbd_handover_longest`), every constant the stores need in a register
+before the first read; the cost model of `usbd_path_cycles()` - two
+HCLK cycles an instruction, two more a taken branch, and an access over
+the PB1 bridge at four HCLK cycles and two of PCLK1 - makes that 80
+cycles at the bench's 96 MHz (834 ns, PCLK1 at half HCLK) and 72 below
+72 MHz (PCLK1 at HCLK): 2400 ns at 30 MHz, 2483 ns at 29. So the window
+closes from 30 MHz up, six above the block's 24 MHz bus floor, and
+`init()` refuses at compile time a clock type below `usbd_hclk_floor_hz`,
+the higher of the two floors (30 MHz) - a
+hand-written tree is the only one that reaches below it, every PLL tree
+of the family running HCLK at 48 MHz or more. The packet's copy into the packet memory
+and its count come before the first read, outside the window, and
+endpoint zero's transmit and receive buffers are apart, so a SETUP never
+lands over the copy. Letter `c` times the empty packet's and the stall's
+paths and judges the slowest of 64 runs under the model's figure for each.
+
+## What the silicon offers that bears on cost
+
+| offer | taken? | why |
+|---|---|---|
+| The packet memory, a halfword through a 32-bit window | taken, the one way in | a 64-byte packet is 32 halfword accesses each way; the driver's copies walk a pointer two halfwords of address a halfword |
+| Double-buffered bulk (21.2.3.1, table 21-2) | declined | it makes a register one-way, so the CDC port's bulk pair would need two numbers, and its second buffer takes the port's layout from 328 to 392 bytes, past the 384 CAN leaves; the second credit of a single buffer is taken instead |
+| Two credits on a single-buffered OUT | taken (`out_slots` 2) | the service grants the class's second credit as soon as the packet is in the driver's copy, so the host's next OUT meets a NAK only for the service's copy, not for the class's work |
+| A double-buffered IN | declined | the contract hands a controller one IN packet at a time (`in_slots` 1) |
+| The high-priority line (35) | declined | it carries only double-buffered and isochronous completions, neither taken |
+| The wake-up line (EXTI 18, vector 42 by 21.2.4) | declined | WKUP on the low-priority line reports the resume; the core never sleeps while attached |
+| SOF and ESOF interrupts | declined | a thousand interrupts a second for a frame number FNR holds anyway |
+| STATUS_OUT (EP_KIND on endpoint zero) | declined | the contract does not tell the controller which stage the device is in |
+| LPMODE, the suspend's low-power half | declined | the bus-master count is the attachment's; what a suspended module lets the program sleep through is a question for a meter |
+| DMA | none | the block has none |
 
 ## Types and verbs
 
-`Usbd<pma_bytes>` is the controller, everything static; `pma_bytes` is
-what the program gives the USB of the shared memory, 384 by default
-(the CAN-safe budget) and 512 for a program with no CAN. `init(clock)`
-is the block's clock, 21.2.2's wake from power-down, the two pads
-through port A, the control endpoint laid out and the interrupts armed
-- with the pull-up left down, because the host must not see a device
-before the program can answer it; `release()` gives all of it back.
-Both of the compile-time refusals live in `init()`: the 48 MHz the tree
-must make, and `usbd_min_hclk_hz`, the measured floor of the bus.
+`Usbd<pma_bytes>` (the header's comments are the reference): the
+constants of the contract - `out_slots` 2, `in_slots` 1,
+`address_before_status` false (the address written after its status
+stage, which travels at the old one), `min_detach_ms` 100, both sleep
+ceilings `SleepDepth::none` - and `fits()`, the compile-time verdict on
+the configuration descriptor (`usbd_fit()`: numbers 1 to 7, bulk or
+interrupt, packets of 64 bytes at most, one type per number, the buffers
+inside the budget); the device's lifecycle verbs `init<P>()`,
+`release<P>()`, `connect<P>()`, `line_down<P>()` and `LineGuard`; the
+vector's verbs; the readbacks a suite reads (`pulled_up()`,
+`buffer_used()`, `out_armed()`, `count_rx()`, `tallies()`, the
+hand-over's window `handover_window_ns<Clock>()`). `UsbdTallies` holds
+the block's four counters (Tally: 16 bits, one writer, wrapping, never
+cleared): bus errors, overflows, size repairs and receptions dropped over
+a wiped size.
 
-The [design/usb.md](../design/usb.md) contract is realized verbatim:
-`connect(on)` (the pull-up in EXTEN, and the bus-master count),
-`set_address`, `configure_endpoint(address, type, max)` (a buffer out
-of the budget, the endpoint left at NAK), `deconfigure_endpoints`,
-`stall` / `stalled`, `submit_in(number, data)` (one packet copied into
-the shared memory and the endpoint armed to answer the next IN token;
-an empty span is the zero-length packet), `submit_out(number, max)`,
-`out_data(number)`, `setup()` and `take_events()` - which drains the
-status register in a bounded loop, because several events stand at once
-and CTR falls only with the endpoint's own flag, and which is also
-where the two repairs live: FSUSP set and cleared around the host's
-suspend, and the receive buffers' size written back on an overflow.
+The register numbers the driver gives the endpoints are their endpoint
+numbers, 1 to 7, both directions of a number sharing its register; the
+packet memory is handed out in claim order above the table and endpoint
+zero's two buffers, and laid out again at every configuration.
 
-The readbacks are what a program and a suite ask: `frame()` (the
-host's start-of-frame number), `address()`, `pulled_up()`,
-`buffer_used()` / `buffer_free()` (the shared memory spent and left),
-`errors()` (the block's error flag, counted), `overruns()` (the
-packet-memory overflow, counted), `rx_repairs()` (the receivers whose
-wiped size the repair wrote back) and `rx_dropped()` (the receptions
-dropped because they completed over a wiped size, each a packet the host
-was told it delivered, lost). The counters saturate - a counter
-that wrapped would report a healthy bus - and all count from `init()`,
-so what they carry is what this bring-up of the block has seen and not
-what the last one did.
+**The line guard.** `connect()` runs inside the controller's
+`LineGuard`, the scope inside which the vector cannot run and at whose
+end a vector left pending runs before the next instruction. On this core
+it masks every interrupt, not the block's line alone: a store into the
+line's PFIC_IRER lets an interrupt already on its way through up to
+three instructions later, and a `fence.i` does not stop it (measured,
+[platform.md](platform.md), letter n), while the `csrrci` on mstatus.MIE
+keeps a pending interrupt out from the next instruction on. Its end is
+the `csrsi` and a `fence.i`, inferred to take a pending vector at once
+from two measurements of [platform.md](platform.md) (two instructions
+retire behind a bare `csrsi`, none behind a `fence.i` after a pend's
+store) - the pair itself is first judged by letter `v`, whose 32 writes
+from idle must each find the pass they asked for served inside the
+guard (`unpassed` 0; [qingke/pfic.hpp](../../brio/qingke/pfic.hpp)'s
+`ExactInterruptGuard`).
+The scopes are a few register accesses long. `pend()` is the PFIC's
+pending-set store, posted: the vector runs up to three instructions
+after it, which nothing of the contract waits for.
 
-`usbd()` is the register view - `Usbd::regs()` the same block reached
-through the type - and `usbd_pma(offset)` the window into the shared
-memory, for an instrument that has to look at what a driver has no
-reason to read.
+## The drop instant, the cold line and the boot cause
 
-Above them nothing is this stratum's: `UsbDevice<Usbd<>, Descriptors,
-Classes...>` is the control-endpoint machine and `UsbCdcAcm<Usbd<>, P,
-...>` the serial-port class, both of [design/usb.md](../design/usb.md).
+The pull-up is EXTEN_CTR.USBDPU (33.2.1), and EXTEN is reset by a system
+reset and by nothing else (33.1): every reset, the pin's, a watchdog's,
+the software's, and every power reset drop it, and the pad follows the
+bit. The controller stamps the drop instant, in the device's kernel
+ticks, where it clears the bit (`connect(false)`, `release()`), where
+`init()` clears a bit nothing vouched for, and in `line_down()`, which the
+device's `init()` calls after a warm boot: the bit cleared and the block
+given a reset pulse at once, so the first attach waits the minimum detach
+from that instant - later than the true drop, never earlier.
+
+The cold line - the first raise after a cold boot made at once - is read
+at the first call: a cold boot by `Reset::boot_cause()` AND the block's
+bus clock found gated AND USBDPU found clear; an image a debugger loaded
+and started without a reset finds the previous program's block and reads
+warm. `Reset::boot_cause()` ([reset.hpp](../../brio/ch32vx03/reset.hpp)) is read by the
+image's start, before any program code can clear a flag: RCC_RSTSCKR
+keeps its flags through every system reset and a power reset puts it at
+PORRSTF with PINRSTF (3.2, 3.4.10), so a watchdog's, the software's or a
+low-power reset's flag names a warm reset after the last power reset;
+PWR_CSR.SBF, unchanged across a Standby's exit (2.4.2), names that exit;
+and a two-word mark in `.noinit` tells a power-on from a pin reset after
+it that no run cleared. Only PORRSTF with the mark lost and no Standby
+reads cold. An image without `reset.hpp` writes no mark and clears no
+flag, so the next image reads a pin reset that ended it as cold; the
+line was down for that image's whole run (only a program with a USB
+driver raises it, and both drivers include `reset.hpp`), and one image
+replaces another only by a reflash, the probe holding the core with the
+line down for its erase and write - so the attach made at once follows a
+detach the host has seen.
+
+The block has no VBUS input, so the report never carries the cable's
+supply: a cable pulled from a board with its own supply ends no session
+the device can see, the bus goes idle and the block reports a suspend 3
+ms on (21.2.4), which closes the port.
 
 ## The cost
 
-What one 64-byte packet costs the core: the instructions the code
-executes, counted, and the cycles the suite's letter v measures on the
-CH32V203C8T6 at 96 MHz, ten runs - the vector's body with the interrupt
-meter of `util/bench.hpp`, the masked sections with the class's own guard
-(`util/usb/cdc_meter.hpp`). The meter sits inside the handler's body:
-the exception's entry and return, the vector's trampoline and the body's
-own register saves and restores lie outside its figure, and one read of
-the cycle counter inside it. How the instructions were counted, and why
-they are neither cycles nor a bound on them, is in
-[../design/usb.md](../design/usb.md), "What a packet costs, and how it is
-known".
+Counted by stepping the release image of `test_vx03_usb` (ch32v203c8-release
+preset, WCH's gcc 15, `-Os`, rv32imac) through each path with an
+instruction-set interpreter, the block's registers modelled as the
+chapter describes them (EPRn's toggle and clear-on-zero store, ISTR's
+CTR from the registers) and the rest of memory plain, a 64-byte packet
+at each of the ring's three alignments: a word, a halfword, an odd byte
+(an echo's packets land anywhere). Instructions, not cycles - letter `v`
+measures the cycles on the bench. On this core no handler nests over
+another, so a pass holds every other interrupt off for its whole length,
+as the replaced stack's masked section did. The replaced stack's figures
+were the vector's metered body with the body's own register saves
+outside, and its masked section in `write_bulk()`, alignment-blind (its
+copies went a byte at a time); so each row gives the device's pass
+less its own frame (thirteen registers saved and restored and the stack
+adjusted: 28 instructions), and, after the slash, the whole pass:
 
-| per 64-byte packet | instructions | cycles |
-|---|---|---|
-| the vector's body, a bulk IN completion that sends the next packet | 824 | 1064 to 1090 |
-| of those, `submit_in()`'s copy and hand-over | 357 | not measured apart |
-| the vector's body, a bulk OUT packet into the class's ring and the endpoint re-armed | 780 | 1304 to 1314 |
-| with interrupts masked, in a `write_bulk()` that launches a packet lying in one run of the ring | 438 | 676 to 677 |
-| the longer of the two masked sections when the packet wraps around the ring's end | 394 | 616 to 617 |
-| with interrupts masked, in a write that finds a packet in flight | 5 | not measured |
-| with interrupts masked, in a `consume()` that arms the reception, after a full ring | 98 | not measured |
+| path | word | halfword | odd byte | the stack this page replaced |
+|---|---|---|---|---|
+| one bulk IN completion, the next packet handed over from the ring | 464 / 492 | 515 / 543 | 515 / 543 | 824 |
+| one bulk OUT completion, its 64 bytes into the ring at that alignment, the reception armed again | 604 / 632 | 699 / 727 | 699 / 727 | 780 |
+| the 64-byte write from idle, what holds interrupts off: the pass its pend raises (the replaced stack: the masked section) | 334 / 362 | 385 / 413 | 385 / 413 | 438 |
 
-The whole `write_bulk()` call from idle, its own copy into the ring
-included, takes 970 to 1072 cycles, the least of a run.
+Every figure, the whole pass included, is below the replaced stack's at
+every alignment. The copy into the packet memory reads the source one
+aligned word a load: from a word boundary two words a turn give four
+halfwords for eleven instructions, from any other boundary each word is
+joined from two by two shifts, some three instructions a word more - a
+halfword and an odd byte cost the same. The copy out of the packet
+memory joins two halfwords into each word stored (122 instructions);
+the port's copy into its ring is the runtime's `memcpy()`, which joins
+words in registers for a ring position off a word, 95 instructions more
+there. The program side of a write copies into the ring and pends the
+vector, with interrupts open.
 
-One interrupt a packet each way, counted by letter v (as many interrupts
-as packets out, 41 992 to 42 004 a run, one more in one run of ten; as
-many in as came). The cycles are 1.3 to 1.7 times the instructions here,
-the most on the OUT side, whose 32 loads of the packet memory cross the
-peripheral bus. A received packet is copied twice, out of the packet
-memory into the driver's buffer and from there into the class's ring; a
-sent one once, a halfword at a time. The two copies of the packet memory
-walk a pointer, 8 instructions a received halfword and 9 a sent one, and
-the size's encoding a reception arms is computed once, when the receiver
-is claimed. The masked section of a launched packet is that halfword
-copy and the endpoint's status, in the main. Two clusters show in the
-runs - 1064 or 1089 cycles an IN interrupt, 970 or 1070 a whole call -
-which on the CH32V303, measured, is the class's ring position on a word
-boundary or not ([usbfs.md](usbfs.md), "The cost"); on this part that is
-inferred and not measured. At the best rates measured, 15 packets a
-millisecond each way, the IN vector's metered body takes some 17 per cent
-of the core and the OUT one's some 21, what lies outside the meter adding
-to both.
-
-Of the 463 instructions of an IN interrupt outside `submit_in()`, 98 are
-the class's `in_done()` and the ring's, and the rest the driver's
-`take_events()` and the stack's dispatch, which stops at the last
-endpoint that reported.
+The bus's own figure, to hold them against: a full-speed bus carries at
+most 19 bulk packets of 64 bytes a millisecond, one every 52.6 us.
 
 ## How to use it
 
-A console on the chip's own connector - the whole of it, because the
-stack is where everything above the packet lives:
+A console over the port, the device first in the kernel, the Console
+asking for the bus at its start - an excerpt, which assumes the includes,
+`P`, `clock`, and the program's `Console` and `Lamp` active objects:
 
 ```cpp
-using Usb = brio::Usbd<>;                                  // 384 bytes, CAN-safe
-using Port = brio::UsbCdcAcm<Usb, P>;                      // interface 0, endpoints 1 and 2
+using SysClock = brio::Clock<brio::ClockSource::pll, 48'000'000, 8'000'000>;   // the crystal: 2500 ppm
+using Usb = brio::Usbd<>;                                    // 384 bytes: CAN keeps its 128
+using Serial = brio::UsbCdcPort<Usb, P, 0, 1, 2, 256, 256, 3>;
 struct Descriptors {
-    static constexpr auto device = brio::usb_device_descriptor({.vendor_id = 0x1209, .product_id = 0x0001, .device_class = 2});
+    static constexpr auto device =
+        brio::usb_device_descriptor({.vendor_id = 0x1209, .product_id = 0x0001, .device_class = 2});
     static constexpr auto configuration = brio::usb_concat(
-        brio::usb_configuration_head(9 + Port::descriptor_bytes, Port::interface_count), Port::descriptors);
-    static std::span<const uint8_t> string(uint8_t index);   // 0 the languages, then the strings
+        brio::usb_configuration_head(9 + Serial::descriptor_bytes, Serial::interface_count), Serial::descriptors);
+    static std::span<const uint8_t> string(uint8_t index);   // the language and the strings
 };
-using Device = brio::UsbDevice<Usb, Descriptors, Port>;
+using Device = brio::UsbControlPlane<Usb, P, SysClock, Descriptors, Serial>;   // fits() checked here
+using SerialLines = brio::LineReader<Serial, P, Console, 80>;
 
-using SysClock = brio::Clock<brio::ClockSource::pll, 96'000'000, 8'000'000>;   // the crystal: 2500 ppm
-BRIO_CH32_VECTOR(usb_lp_can1_rx0_handler) { Device::isr(); }
-
-// in main(), after SysClock::init():
-if (!Usb::init(clock)) {
-    for (;;) {}                                              // the budget cannot hold endpoint zero
+BRIO_CH32_VECTOR(usb_lp_can1_rx0_handler) {          // interrupt 36, CAN1's receive FIFO 0 beside it
+    if (Device::isr().of<Serial>().rx) { brio::post<SerialLines>(brio::RxActivity{}); }
 }
+// Console's initial transition:
+(void)brio::post<Device>(brio::UsbAttach{brio::reply_to<Console, brio::UsbAttachReply>()});
+// main():
+(void)SysClock::init();
+(void)brio::Ticker::init(clock);
 brio::enable_interrupts();
-Device::start();                                             // the pull-up: the host enumerates from here
-while (!Port::dtr()) {}                                      // configured, and a program has opened the port
-brio::print(Port{}, "hello", brio::crlf);
+brio::Tenuto<P, Device, Console, SerialLines, Lamp>::run();   // the device first
 ```
 
-The port is a `ByteTransport`: a `LineReader` and a console run over it
-exactly as over a UART, and the line coding and DTR the host sets are
-reported and not obeyed - a virtual port has no baud rate. The identity
-1209:0001 is pid.codes' test pair, meant for a device that is not a
-product; a product states its own.
-
-A program that also uses the CAN leaves the top 128 bytes alone by
-saying nothing, and one that does not may take them:
-
-```cpp
-using Usb = brio::Usbd<512>;      // no CAN in this program: the whole memory
-```
-
-And a program with a USB does not have to remember not to sleep. It
-may call the kernel's idle path like any other program: the attached
-controller holds one bus-master count and the platform's `idle()`
-returns at once while it does ([sleep.md](sleep.md)). What such a
-program gives up is the current a sleep would have saved, not the loop
-it is written in.
+A write that finds the port closed (not configured, suspended, detached)
+takes nothing and says so (`Taken`, `PrintOutcome`); a write on an open
+port with a full ring takes what fits. A program with CAN keeps
+`Usbd<>`; one without may give the USB the whole memory, `Usbd<512>`.
 
 ## Bench findings
 
-Measured on a CH32V203C8T6 with the board's USB-C in a Linux host, the
-core on the board's 8 MHz crystal through the PLL at 96 MHz with the
-USB fed 48 - and, in letter `k`, at 48 MHz with USBPRE at /1. The reference suite is `test_vx03_usb`, whose console is
-the probe's UART because the connector is the thing under test and
-whose host-assisted letters have a pyserial script at the other end;
-beside it two apparatus programs, the console over a CDC ACM port (the
-stack and the class above this driver, unchanged from the other
-targets' use of them) and `usb_probe`, which carries the same stack
-under a UART console and can switch its loop between spinning, WFI and
-the platform's WFE idle on command.
+The silicon's own findings, measured on a CH32V203C8T6 with the board's
+USB-C in a Linux host, the core on the board's 8 MHz crystal through the
+PLL at 96 MHz with the USB fed 48. They are facts of the block and stay
+whatever stack runs on it.
 
-- **THE PORT ENUMERATES AND CARRIES BYTES.** The host binds cdc-acm to
-  the device, the port answers on /dev/ttyACM with no driver installed,
-  the banner is held until the host raises DTR, and the console's
-  commands are answered with no packet-memory overflow and no bus
-  error.
 - **THE PADS ARE PORT A'S.** With port A's clock shut the host still
   sees the device attach - the pull-up is EXTEN's - and then every
   packet fails: the SETUP counted, its first halfword never stored,
   sixteen overflows in one attempt, the host abandoning the enumeration
   with a protocol error.
 - **THE SLEEP.** With the core in WFI or in the platform's WFE idle the
-  controller loses the host's bytes and an enumeration dies in its
-  first control transfer; the same image spinning enumerates,
-  configures and carries data with not one overflow. Both idle forms
-  fail and a busy-wait works, so it is the core being asleep and not
-  the idiom.
+  controller loses the host's bytes and an enumeration dies in its first
+  control transfer; the same image spinning enumerates, configures and
+  carries data with not one overflow.
 - **THE SAME UNDER THE VENDOR'S OWN CODE.** The EVT's SimulateCDC
-  example, built with WCH's compiler and unchanged but for one `wfi`
-  in its loop, never reaches CONFIGURED: SET_ADDRESS gets through, the
-  descriptor reads do not, the overflow counted 18 to 26 times. Its own
-  `__WFE()` fails the same; a busy-wait of the same length works; a
-  variant that sleeps only once configured loses every one of the 4096
-  bytes the host writes; and the loss happens with the core woken at
-  least once per USB frame, so it is neither the depth nor the length
-  of the sleep that matters.
-- **THE MITIGATIONS THAT DO NOT WORK**, each measured on that same
-  example: the overflow interrupt unmasked (the core wakes, the packet
-  is gone, the host does not retry the burst), ten and a hundred
-  milliseconds awake after the overflow, the endpoint held at NAK
-  across the sleep, the endpoint re-validated afterwards.
-- **THE ONE THAT DOES: A SLOWER BUS.** The device enumerates and
-  carries 4096 bytes with HCLK at 96, 48 and 24 MHz and the USB clock
-  at 48, and fails at 12 MHz with the sleeping case's own signature.
-  That is what makes 24 MHz the compile-time floor.
-- **THE DEBUG MODULE'S KEEP-THE-CLOCKS-ALIVE BIT COULD NOT BE TRIED**:
-  a `csrw` to CSR 0x7C0 from the running program resets the part, so
-  the three bits of 34.2.1 are read here and never written.
-
-- **THE ENUMERATION.** `init()` takes 2 us and leaves the pull-up
-  down; from `start()` the host has the device CONFIGURED in 363 to 628
-  ms, spending twenty-odd setup packets and stalling the half-dozen
-  requests this device has not got (a device qualifier, a string past
-  the four). A CDC port with its three endpoints and the control pair
-  spends 328 of the 384 bytes the CAN-safe budget leaves, 56 free. The
-  host's frame counter advances 9 or 10 in 10 ms, and the whole
-  enumeration passes with no packet-memory overflow. The bus error
-  counter is printed beside it and not judged: it counts packets the
-  block saw damaged (a missing handshake, a CRC, a bit-stuffing or a
-  frame-format error), which RM 21.3.2 says the block and the host both
-  retry and a program may ignore. It reads 0 in most enumerations and 1
-  in about one in ten to thirty, the non-zero counts clustered in time,
-  with the enumeration completing every time (letters `a`, `k` and `x`
-  print it the same way).
-- **THE COUNT, AND THE LOOP IT FREES.** With the device attached the
-  platform reports one bus master, and a thousand `idle()` calls out of
-  the kernel's own idle path cost 0 to 1 ms - a thousand tick periods
-  is what they would cost if the count were zero - with the port still
-  configured and not one overflow behind them.
-- **A RECONNECT.** `stop()` drops the pull-up, the count with it, and
-  the device is detached; `start()` half a second later brings three
-  bus resets and a fresh enumeration in 363 to 586 ms, with the host
-  handing back THE SAME address it had given before.
-- **THE PORT AS A BYTE TRANSPORT** (ten runs of each letter): some 3.7
-  million bytes echoed in nine seconds, byte-exact at the host end (chunks
-  of 1 to 300 bytes, 406 to 411 KB/s round trip), with no ring overrun, no
-  bus error and no overflow. Pouring one way from the port's open the
-  device sends 956 to 959 KB/s of the bus's 1216 in one session and 895 to
-896 in another, one packet per IN token
-  and no double buffer on this block (what sets a device-to-host rate is
-  open on every family: [../design/usb.md](../design/usb.md), "Not
-  covered yet"); draining the other it takes 876 to 953 KB/s over
-  twenty runs in two sessions, 876 to 895 in nine runs of the first (944
-  in its tenth) and 938 to 953 in the second, with no ring overrun,
-  because the OUT endpoint is armed only while a whole packet fits and
-  USB's own NAK is the flow control. The OUT vector's cost was the same
-  in both sessions, and on the RP2040, against the same PC, the device
-  refused no packet in the window with its NAK latch read
-  ([../rp2040/usb.md](../rp2040/usb.md), "Bench findings"), so the
-  host-to-device rate here is very likely the PC's pace too - an
-  inference: this controller's NAKs were not counted.
-- **THE HALTS OVER A RUNNING ECHO** (letter `j`, twenty runs): the host
-  halts and clears both bulk endpoints by control requests with a packet
-  in flight, a queue behind it, the device writing into one halt and
-  reading into another, 322 rounds and 5 678 requests a run: every byte
-  came back, every halt stood and the device stalled no request. In one
-  run one request failed on the host's side and was sent again (5 679),
-  which the device never saw: the host reported "Other error", and the
-  cause is not established.
-- **THE DIVIDER AT 1** (letter `k`, ten runs): the tree rebuilt with the
-  PLL at 48 MHz on the crystal writes USBPRE code 00 (/1; /2 at the
-  suite's 96 MHz) before the gate opens, and the host enumerates the
-  device in 612 to 647 ms, nine or ten frames in 10 ms, no bus error, no
-  overflow - then the 96 MHz tree and an enumeration again.
-- **TWO PORTS IN THE WHOLE 512 BYTES** (letter `x`, ten runs): `Usbd<512>`
-  under one device of two CDC ports - four interfaces, a 125-byte
-  configuration - spends 464 bytes, the second port's bulk buffers lying
-  above the 384 the default budget leaves; twelve seconds of echo on
-  each port (port B adding one to every byte) carried some 1.7 MB each
-  way, byte-exact at the host, no ring overrun, no bus error, no
-  overflow.
-- **THE BULK HALT FROM THE HOST** (letter `h`, ten runs, the host's
-  libusb with cdc-acm detached): SET_FEATURE(ENDPOINT_HALT) on the bulk
-  OUT and IN set both STAT fields to STALL, GET_STATUS read 1, and a
-  write and a read each met a STALL handshake; CLEAR_FEATURE put both
-  toggles back to DATA0 (they stood at DATA1 after one echoed packet),
-  the OUT endpoint VALID as before the halt, and the packet the host
-  wrote next came back exact - after the zero-length packet the device
-  had armed before the halt, offered again first. Before the driver's
-  release wrote that status back, the same clear left both toggles at
-  DATA1 and the OUT endpoint at NAK, and the host's next packet was
-  never taken. The reconnect that ends the letter finds the toggles a
-  new configuration starts with at DATA0 every time, the post-clear
-  packet having left DTOG_RX at DATA1 behind it.
-- **THE LINE CODING IS REPORTED AND NOT OBEYED.** A host opening the
-  port at 19200 7E2 with DTR and RTS up is read back as 19200/7/even/2
-  with both lines raised, while this console - a real UART at its own
-  115200 - goes on unchanged.
-- **THE SUSPEND AND ITS RESUME.** With the host's runtime power
-  management armed on the port, the controller reports the bus going
-  idle within a second and a half and the wake-up when the host touches
-  the port again; the device is configured, its frame counter running
-  and its counters clean on the other side. A suspended controller
-  still holds its bus-master count, deliberately: the count is the
-  attachment's and not the traffic's.
-- **THE OVERFLOW, STAGED ON PURPOSE** (letter `d`, 73 runs). Under a host
-  pouring at full speed, 50 ms with the core awake carry 40 to 44 kB into
-  the port; 50 ms of a bare `wfi` - the instruction the platform's idle
-  path would not have taken, with the count standing - carry 0 to 192
-  bytes and count 709 to 750 packet-memory overflows. The receive buffer's
-  size halfword reads 0x8440 after it, which is the driver's repair
-  standing (0x8400 for a whole 64-byte buffer, and the 64 of the last count
-  under it), and with the core awake again the port takes 163 to 175 kB in
-  200 ms with the overflow counter standing still. In the last twenty runs
-  the driver's counters were printed: the repair wrote a wiped size back
-  747 to 765 times a window, once for each overflow counted (747 to 764),
-  and dropped no reception over a wiped size.
-- **A RECEIVER HELD AT NAK OVER A ZERO SIZE.** Under a repair that
-  skipped receivers held at NAK, some runs ended the wfi window with the
-  bulk OUT at NAK, the class holding it there with its ring at 192 bytes,
-  and its COUNTn_RX reading the bare count 0x0040, the size zero. How the
-  size got there is inferred and not established: a packet that arrived
-  after the overflow and before the repair and completed over the zero
-  blocks, or one that completed whole and lost its size to an overflow
-  while CTR_RX stood - RM 21.2.2 has a packet longer than its buffer
-  answered STALL and not completed, against the first. On this
-  block every OUT the host retries at that NAK then raises the overflow
-  again: in an instrumented build the overflow counter climbed by 150
-  between each of fifteen prints, 2 250 in all, the endpoint reading NAK
-  at every print and never seen VALID, until the class armed it. RM
-  21.2.2 says only that a NAKed OUT's data is not written into the
-  buffer; it names no overflow for it. That repair left this in 8 of 65
-  runs of the letter (4 of 25 of the plain image, 4 of 40 of two
-  instrumented ones); the repair covers receivers at NAK now
-  (`restore_rx_buffers()`), and 0 of the 73 runs above showed it; the
-  repair counter of the last twenty says each of them reached a wiped
-  size some 750 times.
+  example, built with WCH's compiler and unchanged but for one `wfi` in
+  its loop, never reaches CONFIGURED: SET_ADDRESS gets through, the
+  descriptor reads do not, the overflow counted 18 to 26 times; its own
+  `__WFE()` fails the same; a busy-wait of the same length works.
+- **THE MITIGATIONS THAT DO NOT WORK**, each measured on that example:
+  the overflow interrupt unmasked, ten and a hundred milliseconds awake
+  after the overflow, the endpoint held at NAK across the sleep, the
+  endpoint re-validated afterwards.
+- **THE ONE THAT DOES: A SLOWER BUS.** The device enumerates and carries
+  4096 bytes with HCLK at 96, 48 and 24 MHz and the USB clock at 48, and
+  fails at 12 MHz with the sleeping case's own signature: the 24 MHz
+  floor `init()` refuses below.
+- **THE DEBUG MODULE'S KEEP-THE-CLOCKS-ALIVE BIT COULD NOT BE TRIED**: a
+  `csrw` to CSR 0x7C0 from the running program resets the part.
+- **THE TOGGLES OUTLIVE A RECONNECT.** A reconnect after an odd count of
+  packets left DTOG_RX at DATA1, and the host's first packet of the new
+  configuration was acknowledged and dropped as a repeat - which is why
+  every claim writes DATA0.
+- **THE SUSPEND IS A HANDSHAKE.** A module left running through a host's
+  suspend never reported the resume; with FSUSP set at the event and
+  cleared at the wake-up both are reported.
+- **AN OVERFLOW WEDGES A RECEIVER.** A wedged endpoint's COUNTn_RX read
+  the bare count 0x0040 over the debug port, the size field zero, where a
+  completed reception leaves 0x8440; left alone it took 64 bytes in 200 ms
+  where a healthy one takes ninety thousand.
+- **A RECEIVER HELD AT NAK OVER A ZERO SIZE** overflows at every OUT the
+  host retries at that NAK (150 overflows between each of fifteen prints,
+  the endpoint NAK throughout, until it was armed); how its size got to
+  zero is inferred and not established. The repair covers receivers at
+  NAK.
 
 ## Not covered yet
 
 Driver gaps, each with its reason:
 
-- **The double buffer (EP_KIND on a bulk endpoint) and the isochronous
-  endpoints**, and with them the high-priority vector they arrive on. A
-  CDC console needs neither, and the double buffer changes what DTOG
-  means on every access; it is written when a program needs the
-  bandwidth and can measure the difference.
+- **The double buffer and the isochronous endpoints**, and the
+  high-priority line they arrive on: declined above; a class that streams
+  would bring them.
+- **Endpoint numbers 8 to 15**: the register is the number on this
+  driver, and no class asks for one; `fits()` refuses them.
 - **Remote wake-up (CNTR.RESUME) and the suspend's low-power half**
-  (LPMODE, the regulator, the wake-up line's EXTI 18). The handshake is
-  kept as far as FSUSP, which is what the suspend and the wake-up
-  events need; what a suspended controller would let the program sleep
-  through is a question for a meter, and no program here asks the host
-  to be woken.
-- **The 1-wire (single-ended) mode of CNTR**, which the manual gives to
-  another family's lot numbers, and the low-speed bit beside the
-  pull-up in EXTEN: this stratum is a full-speed device.
-- **A class that is not a serial port.** The stack routes by interface
-  and endpoint and the descriptors are the application's to glue (two
-  ports of one device are measured above), so nothing here is missing;
-  it is born with the first program that wants another class.
+  (LPMODE, the wake-up line): no program asks the host to be woken, and
+  the bus-master count is held through a suspend by design.
+- **The 1-wire mode and low speed**: this stratum is a full-speed device
+  on two wires.
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The pass that ends at endpoint zero.** That a flag left standing pends
-  the interrupt again at the handler's return is not stated in WCH's
-  manual; the all-key, letter j and the enumeration run green with it,
-  which does not show the case where it would matter. A letter that holds
-  the vector until a second event stands behind an endpoint-zero service,
-  and counts the handler's entry again, would measure it.
-- **The eight parts other than the CH32V203C8.** The block is a part
-  fact only in its presence (`device::has_usbd`), the whole stratum
-  compiles for all nine both ways the hardware prologue can be built
-  (`brio check ch32vx03`), and the suite links for the 32 KB tier in its
-  two groups (25 900 and 26 136 bytes of flash of the 28672 such a part
-  leaves the linker). What would measure them is a board.
-- **WHICH endpoint overflowed.** The status register does not say, so
-  the repair looks at every claimed receiver - two on a CDC device,
-  endpoint zero's OUT and the bulk OUT - and writes the wiped ones. What
-  would measure that walk where it costs something is a device with
-  several classes armed at once.
-- **The drop of a reception completed over a wiped size.** `service()`
-  drops it and counts it in `rx_dropped()`, but twenty runs of letter d,
-  some 15 000 overflows, counted none: whether this block ever completes
-  a reception over a zero size field is not shown, so the drop has not
-  run, and how the receiver held at NAK got its zero size ("Bench
-  findings") is still open. The instrumented build reading COUNTn_RX and
-  CTR_RX at the overflow and at the service, with letter d's pour made a
-  counted stream the host checks, would decide both.
-- **What moves the host-to-device rate between sessions and runs**, 876
-  to 895 KB/s in one session, 938 to 953 in another and 658 to 871 from
-  run to run in a third, inferred to be the PC's pace
-  ("Bench findings"): this endpoint's NAKs counted over letter v's
-  window, or a bus analyser, would establish it.
+- **The whole driver under the active-object device**: built for both
+  CH32V203 presets, `test_vx03_usb`'s letters not yet run - `z` (the
+  enumeration with its worst answer judged, the re-attach's gap on the
+  ruler, print onto a closed and an unread port, the hand-over's slowest
+  run under the model) and the host letters `y`, `j`, `w`, `v` (the
+  writes' split figures, the vector's entries against the packets and
+  the pends), `s`, `h` and `d`.
+- **A SETUP finding endpoint zero's reception at NAK**: taken by 21.2.2
+  (4), refused by 21.3.6's note; letter `a` decides it on every run.
+- **The hand-over's model**: letter `c` judges the slowest of 64 runs of
+  the empty packet's and the stall's paths under it.
+- **A configuration replaced under traffic** (the drain of
+  `deconfigure_endpoints()`): no host here sends SET_CONFIGURATION with a
+  bulk packet in flight; a host program that does would measure it.
+- **The boot cause after each reset source**: a power cycle, the pin, a
+  watchdog and a Standby's exit, each read by the suite's boot line.
+- **The USB divider at one** (the PLL at 48 MHz, USBPRE /1): the suite
+  runs at 96 MHz, its clock a compile-time type; an image of it at 48 MHz
+  enumerating would judge it, the family fixture compiling that tree.
+- **The packet memory past 384 bytes with two classes**: the suite's one
+  port runs on `Usbd<512>` (the memory above 384 in use, the CAN's share
+  taken), and two ports in one configuration are a host test's
+  (test/test_usb_device), not an image's; an image with two ports would
+  judge both on the bench.
+- **The 24 MHz bus floor under this driver**: measured with the driver
+  this one replaced and with the vendor's example; an image of
+  `test_vx03_usb` at 24 MHz running letters `a`, `y` and `v` would
+  re-measure it.
+- **The cost table's cycles**: the instruction counts are the
+  interpreter's; letter `v` measures what they cost on the chip.

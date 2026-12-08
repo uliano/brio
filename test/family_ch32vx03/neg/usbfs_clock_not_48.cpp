@@ -3,7 +3,7 @@
 // rate of 48, 96 or 144 divides to it through USBPRE: a tree that cannot
 // is refused where the driver is told to use it, not at run time.
 #include "ch32vx03/clock.hpp"
+#include "ch32vx03/platform.hpp"
 #include "ch32vx03/usbfs.hpp"
-
 using Wrong = brio::Clock<brio::ClockSource::pll, 72'000'000>;
-void f() { (void)brio::Usbfs<>::init(Wrong{}); }
+void f() { (void)brio::Usbfs<>::init<brio::Ch32vx03Platform<>>(Wrong{}); }

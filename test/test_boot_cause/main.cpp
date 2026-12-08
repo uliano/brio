@@ -1,7 +1,8 @@
-// Host tests for the boot-record decodes the reset drivers of the three
+// Host tests for the boot-record decodes the reset drivers of the four
 // families with a USB device on util/usb/usb_device.hpp run at the image's
 // start (stm32h5/boot_record.hpp, rp2040/boot_record.hpp,
-// rp2350/boot_record.hpp): each family's map, row by row, as its
+// rp2350/boot_record.hpp, ch32vx03/boot_record.hpp): each family's map, row
+// by row, as its
 // reset.hpp's boot_cause() comment states it. The decodes include nothing
 // of their chips, so the tables here are the functions the images run.
 // The rule every row obeys: cold (power_on, brown_out) only where the
@@ -12,6 +13,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
 
+#include "ch32vx03/boot_record.hpp"
 #include "rp2040/boot_record.hpp"
 #include "rp2350/boot_record.hpp"
 #include "stm32h5/boot_record.hpp"
@@ -25,6 +27,7 @@ namespace {
 static_assert(brio::stm32h5_boot_cause({.brownout = true, .pin = true, .sram1_kept = true}) == BootCause::power_on);
 static_assert(brio::rp2040_boot_cause({.power_on = true}) == BootCause::power_on);
 static_assert(brio::rp2350_boot_cause({.brown_out = true}) == BootCause::brown_out);
+static_assert(brio::ch32vx03_boot_cause({.power = true, .pin = true}) == BootCause::power_on);
 
 // ---- the STM32H5 (RM0481 11.8.46, table 118, 10.11.4, 7.11.23) -------------
 
@@ -171,6 +174,52 @@ TEST_CASE("rp2350: every row of the map, cold only for a supply latch with the m
         const bool proven = (r.power_on || r.brown_out) && !r.marked && !r.watchdog_timer && !r.watchdog_force;
         CAPTURE(bits);
         CHECK(brio::cold(brio::rp2350_boot_cause(r)) == proven);
+    }
+}
+
+// ---- the CH32V203 and CH32V303 (RM 3.2, 3.4.10, 2.4.2) ----------------------
+
+struct Ch32Row {
+    const char* what;
+    brio::Ch32vx03BootRecord record;
+    BootCause want;
+};
+
+constexpr Ch32Row ch32_rows[] = {
+    {"a power-on: PORRSTF and PINRSTF (3.4.10's reset value), the mark lost", {.power = true, .pin = true},
+     BootCause::power_on},
+    {"the same record with the mark whole: a pin reset after the power-on, the flags not cleared",
+     {.power = true, .pin = true, .marked = true}, BootCause::pin},
+    {"a Standby's exit: PORRSTF with PINRSTF and SBF, the supply kept, warm",
+     {.power = true, .pin = true, .standby = true}, BootCause::other},
+    {"SFTRSTF beside the power-on's flags: a software reset after it", {.software = true, .power = true, .pin = true},
+     BootCause::software},
+    {"IWDGRSTF or WWDGRSTF beside them: a watchdog after it", {.watchdog = true, .power = true, .pin = true},
+     BootCause::watchdog},
+    {"LPWRRSTF: a low-power entry turned into a reset, warm", {.low_power = true, .power = true, .pin = true},
+     BootCause::other},
+    {"PINRSTF alone: the pin", {.pin = true}, BootCause::pin},
+    {"nothing standing: flags cleared by an earlier run, a start with no reset", {}, BootCause::other},
+};
+
+TEST_CASE("ch32vx03: every row of the map, cold only for PORRSTF with the mark lost and no Standby") {
+    for (const Ch32Row& row : ch32_rows) {
+        CAPTURE(row.what);
+        CHECK(brio::ch32vx03_boot_cause(row.record) == row.want);
+    }
+    for (unsigned bits = 0; bits < 128u; ++bits) {
+        const brio::Ch32vx03BootRecord r{
+            .watchdog = (bits & 1u) != 0u,
+            .software = (bits & 2u) != 0u,
+            .low_power = (bits & 4u) != 0u,
+            .power = (bits & 8u) != 0u,
+            .pin = (bits & 16u) != 0u,
+            .standby = (bits & 32u) != 0u,
+            .marked = (bits & 64u) != 0u,
+        };
+        const bool proven = r.power && !r.watchdog && !r.software && !r.low_power && !r.standby && !r.marked;
+        CAPTURE(bits);
+        CHECK(brio::cold(brio::ch32vx03_boot_cause(r)) == proven);
     }
 }
 

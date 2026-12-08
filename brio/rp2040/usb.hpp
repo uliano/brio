@@ -79,8 +79,10 @@
  * read SETUP_REC again, take the hand-over back when it rose, and answer
  * `overtaken`. The bound that makes the second read enough: SETUP_REC
  * rises when the device takes the setup packet, and the host's next token
- * on endpoint zero follows at least an inter-packet gap and a whole token
- * later, some 37 bit times or 3.08 us at 12 Mb/s (USB 2.0 7.1.18, 8.4.1).
+ * on endpoint zero is decoded no sooner than an inter-packet gap and a
+ * token's SYNC, PID, address and endpoint later, 29 bit times or
+ * 2.41 us at the fastest rate full speed allows (USB 2.0 7.1.18.1, 8.4.1;
+ * util/usb/device.hpp's usb_host_gap_ns).
  * A setup packet that landed after the first read is caught by the second
  * if the first read and the take-back lie less than that apart. So the
  * packet's copy into the buffer comes BEFORE the first read (64 bytes of a
@@ -450,6 +452,9 @@ struct Usb {
     /// How many OUT packets may be armed at once on a bulk endpoint
     /// (the two halves); a class arms that many while its ring has room.
     static constexpr uint8_t out_slots = 2;
+    /// The same on a number that carries an IN too: the IN has buffers of
+    /// its own, so the OUT's two halves stand.
+    static constexpr uint8_t out_slots_shared = 2;
 
     /// Every endpoint but zero released, with whatever stood on it: the
     /// stack's answer to a bus reset and to a configuration the host takes

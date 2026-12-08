@@ -395,6 +395,55 @@ private:
     uint32_t saved_;
 };
 
+/**
+ * InterruptGuard with an exact end: interrupts masked for the scope, and
+ * an interrupt left pending inside it taken before the first instruction
+ * after it - the scope a driver gives a program side that must not run
+ * under its own vector and must find, right after, what a vector it pended
+ * meanwhile did (ch32vx03/usb.hpp and ch32vx03/usbfs.hpp's LineGuard). Any
+ * context, nests.
+ *
+ * Why the global mask and not the line's own disable: a store into the
+ * line's PFIC_IRER lets an interrupt already on its way through up to
+ * three instructions after the store, and a `fence.i` does not stop it
+ * (measured on the CH32V203C8T6 and the CH32V303VCT6,
+ * docs/ch32vx03/platform.md, letter n: 750 of 750 trials of the race taken
+ * inside the region), so the line's disable cannot be the start of a scope
+ * the vector must stay out of. The `csrrci` on mstatus.MIE has no such
+ * shadow: on the V4F no interrupt pended before it is taken after it, and
+ * on the V4B the one taken behind it returns into the masked region with
+ * no masked instruction run (the same letter). The end is the `csrsi` and
+ * a `fence.i`: behind a bare `csrsi` two more instructions retire on the
+ * V4B before a pending interrupt is taken, and a `fence.i` after a pend's
+ * store lets none retire (docs/ch32vx03/platform.md, "A pend through
+ * PFIC_IPSR") - two measurements this end is inferred from: the pair
+ * `csrsi` then `fence.i` itself is judged first by letter v of
+ * test_vx03_usb and test_vx03_usbfs, whose writes count an ask the pass
+ * did not serve inside the guard (`unpassed`, zero to pass). The price over
+ * a line's disable: every other interrupt waits for the scope too, which
+ * a scope of a few register accesses keeps short.
+ */
+class ExactInterruptGuard {
+public:
+    static constexpr bool masks_interrupts = true;
+
+    [[gnu::always_inline]] ExactInterruptGuard() {
+        __asm__ volatile("csrrci %0, mstatus, 8" : "=r"(saved_) :: "memory");
+    }
+
+    [[gnu::always_inline]] ~ExactInterruptGuard() {
+        if ((saved_ & mstatus_mie) != 0u) {
+            __asm__ volatile("csrsi mstatus, 8\n\tfence.i" ::: "memory");
+        }
+    }
+
+    ExactInterruptGuard(const ExactInterruptGuard&) = delete;
+    ExactInterruptGuard& operator=(const ExactInterruptGuard&) = delete;
+
+private:
+    uint32_t saved_;
+};
+
 /// PFIC_GISR.GACTSTA: an interrupt handler is executing (Pfic::in_handler()).
 inline constexpr uint32_t pfic_gisr_gactsta = 1UL << 8;
 

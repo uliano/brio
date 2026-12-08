@@ -9,9 +9,10 @@
  * PLANE - the bus reset's urgent part, every packet copy, the classes'
  * bulk data - in the controller's interrupt handler. The design is
  * docs/design/usb.md; the controllers that realize this header's
- * contract today are the RP2040's, the RP2350's and the STM32H5's
- * (rp2040/usb.hpp, rp2350/usb.hpp, stm32h5/usb.hpp). The other families
- * still run the stack of util/usb/device.hpp, whose chapter 9 vocabulary
+ * contract today are the RP2040's, the RP2350's, the STM32H5's and the
+ * CH32V203's and CH32V303's two (rp2040/usb.hpp, rp2350/usb.hpp,
+ * stm32h5/usb.hpp, ch32vx03/usb.hpp, ch32vx03/usbfs.hpp). The STM32F4
+ * still runs the stack of util/usb/device.hpp, whose chapter 9 vocabulary
  * and descriptor builders this header shares.
  *
  * The smallest use, a serial port on the chip's own connector (the
@@ -114,7 +115,7 @@
  * the end of every pass while an offer stands on endpoint zero the vector
  * asks the controller once more (withdraw_if_overtaken()). What remains:
  * a setup packet that the vector reaches later than the host's next token
- * can follow it, 3.08 us (a cold path from the last look to the next
+ * can follow it, 2.41 us (usb_host_gap_ns; a cold path from the last look to the next
  * entry's withdraw, another handler running, interrupts masked), finds
  * the abandoned request's offer standing, and the new request's first IN
  * token can take it - which only a host that abandons a request and sends
@@ -122,13 +123,16 @@
  * a root port's host (docs/design/usb.md, "Endpoint zero between a setup
  * packet and its answer"; each controller's page counts its path). On a
  * controller whose block withdraws endpoint zero itself as it takes a
- * setup packet (the STM32H5's), no offer outlives the setup packet and its
- * withdraw verbs do nothing; what remains is its hand-over's own race - a
- * store computed from a read the setup packet overtook - which its second
- * read closes only while the hand-over runs in less than the host's
- * 3.08 us, a figure of the program's clock the controller states
- * (stm32h5/usb.hpp's handover_window_ns()); at a slower clock a window of
- * the same kind remains.
+ * setup packet (the STM32H5's and the CH32V203's USBD), or whose driver
+ * withdraws it while the block holds the bus for the setup packet's
+ * service (the CH32's USBFS, under its automatic pause), no offer outlives
+ * the setup packet and its withdraw verbs do nothing; what remains is its
+ * hand-over's own race - a store computed from a read the setup packet
+ * overtook - which its second read closes only while the hand-over runs
+ * in less than the host's 2.41 us (usb_host_gap_ns), a figure of the program's clock the
+ * controller states (stm32h5/usb.hpp's and ch32vx03/usb.hpp's
+ * handover_window_ns()); at a slower clock a window of the same kind
+ * remains.
  * The vector writes the new address when the controller wants it
  * (`address_before_status`) and applies a configuration (the classes'
  * endpoints claimed and armed) before the status stage, so the classes'
@@ -147,8 +151,9 @@
  * class's edges. The control plane costs per request one news event, one
  * dispatch, one pend and one more vector entry per answer, none of it on
  * the bulk path. Nothing here masks interrupts but
- * tallies()'s copy; connect() runs with the controller's line disabled
- * (the controller's LineGuard), every other interrupt open.
+ * tallies()'s copy; connect() runs inside the controller's LineGuard -
+ * its line disabled with every other interrupt open, or, on the QingKe
+ * cores, every interrupt masked for those few register accesses.
  *
  * One device per controller. Two control planes over one controller
  * compile (a bench suite swaps between two configurations), and share the
@@ -237,13 +242,20 @@ struct alignas(4) UsbReport {
 static_assert(sizeof(UsbReport) == 8u, "brio UsbReport: two words, cleared by two stores");
 
 /// A submit's answer: `offered` (the controller holds the packet or the
-/// buffer for the host; for stall_control(), the stall stands), `held`
-/// (the endpoint is halted: recorded, offered when the host clears the
-/// halt), `refused` (not taken: a defect of the controller, since the
-/// stack validates first and counts its credits), `overtaken` (endpoint
-/// zero only: a setup packet the vector has not taken yet stands in the
+/// buffer for the host; for stall_control(), the stall stands. On
+/// endpoint zero a controller may hold an IN packet until it can hand it
+/// over safely and offer it at a later entry of its vector, which it
+/// arranges itself - the CH32's USBFS, whose endpoint zero buffer both
+/// directions share, holds one until the next start of frame,
+/// ch32vx03/usbfs.hpp; only a data stage with bytes, which changes no
+/// state, is held), `held` (the
+/// endpoint is halted: recorded, offered when the host clears the halt),
+/// `refused` (not taken: a defect of the controller, since the stack
+/// validates first and counts its credits), `overtaken` (endpoint zero
+/// only: a setup packet the vector has not taken yet stands in the
 /// controller, so nothing is left offered or stalled; the next report
-/// carries the setup packet).
+/// carries it - unless the controller cannot vouch for its bytes, which it
+/// then refuses by a STALL and does not report).
 enum class UsbSubmit : uint8_t { offered, held, refused, overtaken };
 
 /**
@@ -258,13 +270,17 @@ enum class UsbSubmit : uint8_t { offered, held, refused, overtaken };
  * enabled last on the calling core, the pull-up down; false when it did
  * not come up), `release<P>()` (the line disabled first, the pull-up
  * down, the block back in reset, its clock gated) and `connect<P>(on)`
- * (the pull-up), the last inside a `LineGuard`, an RAII scope that
- * disables the controller's line at the core's interrupt controller and
- * enables it again on exit if it was enabled - both edges exact: the line
- * off from the scope's first instruction, and a vector the scope left
- * pending run before the first instruction after it unless interrupts are
- * masked or another handler runs (each controller's guard says by which
- * barrier its core asks). The device's init(), run by
+ * (the pull-up), the last inside a `LineGuard`, an RAII scope inside which
+ * the controller's vector cannot run - its line disabled at the core's
+ * interrupt controller where that store takes effect at once (the
+ * Cortex-M cores, behind the DSB and ISB; Hazard3), every interrupt masked
+ * where it does not (the QingKe V4, where a line's disable lets an
+ * interrupt already on its way through up to three instructions later) -
+ * with both edges exact: the vector kept out from the scope's first
+ * instruction, and a vector the scope left pending run before the first
+ * instruction after it unless interrupts are masked or another handler
+ * runs (each controller's guard says by which barrier its core asks). The
+ * device's init(), run by
  * the kernel before any event, calls `line_down<P>(clock)` after a warm
  * boot: the line disabled and the pull-up taken off the wire at once, the
  * block left in reset (false when the controller could not reach the
@@ -289,7 +305,10 @@ enum class UsbSubmit : uint8_t { offered, held, refused, overtaken };
  * withdrew), `stall_control()` (endpoint zero stalled both ways, or
  * `overtaken` with nothing left stalled, as an offer is), the endpoint
  * verbs, the submits and the report. The constants: `out_slots` (receptions an endpoint may hold at
- * once), `in_slots` (packets to send, one on every controller),
+ * once), `out_slots_shared` (the same where the endpoint's number carries an
+ * IN too: a controller whose second reception needs a buffer the IN takes
+ * on such a number says fewer, and a class arms no more - one at least),
+ * `in_slots` (packets to send, one on every controller),
  * `address_before_status` (when the new address is written),
  * `min_detach_ms`, the two sleep ceilings, and `fits()`, a compile-time
  * verdict on the configuration descriptor.
@@ -320,6 +339,7 @@ concept UsbEndpointController =
         { C::setup() } -> std::same_as<UsbSetup>;
         { C::take_events() } -> std::same_as<UsbReport>;
         requires C::out_slots >= 1u;
+        requires C::out_slots_shared >= 1u && C::out_slots_shared <= C::out_slots;
         requires C::in_slots == 1u;
         { C::address_before_status } -> std::convertible_to<bool>;
         { C::min_detach_ms } -> std::convertible_to<uint16_t>;

@@ -1298,7 +1298,7 @@ constexpr UsbPath stall0_path{35u, 11u, 5u, 3u, 6u};
 constexpr UsbContention copies_contention{4u, 4u};
 
 // The suite's clock closes the hand-over's window with the core alone on
-// its buses (stm32h5/usb.hpp's threshold, 36 MHz): a fact of the build, not
+// its buses (stm32h5/usb.hpp's threshold, 45 MHz): a fact of the build, not
 // a verdict of the run.
 static_assert(UsbBlock::handover_closed<SysClock>(), "test_stm32h5_usb runs at a clock that closes the window");
 

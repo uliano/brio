@@ -724,10 +724,10 @@ void tc_sleep() {
     // pull-up to the detach. The controller is not brought up here - the
     // count is held by the pull-up itself, which is what a host sees.
     const bool usb_quiet = P::bus_masters_active() == 0u;
-    Usb::connect(true);
+    Usb::template connect<P>(true);
     const uint8_t with_usb = P::bus_masters_active();
     const IdleCost usb_idle = eight_idles();
-    Usb::connect(false);
+    Usb::template connect<P>(false);
     const uint8_t after_detach = P::bus_masters_active();
     print(serial, "  the USB pull-up: the count reads ", with_usb,
           ", eight idle() calls cost ", usb_idle.cycles, " cycles, the detach leaves ",

@@ -50,7 +50,11 @@
  * and stall_control() the same without the copy. `overtaken` when the
  * flag stood at either read. `skip_second_read`, a test's switch, plays
  * a controller without the second read, to show a case catches its
- * absence. withdraw_if_overtaken() withdraws only while a setup packet
+ * absence. `hold_next`, another, makes endpoint zero's next IN packet
+ * with bytes held: answered `offered`, not offered to the host, the vector
+ * pended, and offered at the vector's next entry unless a setup packet or
+ * a bus reset came first - the CH32's USBFS with its engine busy at the
+ * look (ch32vx03/usbfs.hpp). withdraw_if_overtaken() withdraws only while a setup packet
  * stands unreported. The points are the platform's interleave_point()
  * (the explorer of test/test_shared), on endpoint zero alone - and one
  * more at the head of pend(), before the line is raised.
@@ -97,11 +101,17 @@ namespace brio {
 /// What kind of controller the simulation plays (the header).
 struct SimUsbShape {
     uint8_t out_slots = 1;
+    uint8_t out_slots_shared = 0;   ///< receptions on a number with an IN too; 0: out_slots
     bool address_before_status = false;
     bool keeps_offers = false;   ///< endpoint zero as the RP silicon: offers stand over a setup and a reset
     bool withdraws_itself = false;   ///< the STM32H5's block: withdraw_control() and withdraw_if_overtaken() do nothing
     bool queues = false;         ///< completions queue per endpoint and a report sets `more`
     uint32_t memory = 1024;      ///< bytes of endpoint buffers fits() allows, 64 an endpoint
+    /// A reception past out_slots_shared on a number with an IN too is
+    /// answered `offered` and NOT armed - the credit parked, the host held
+    /// at NAK - as the CH32's USBFS silicon would with a second buffer it
+    /// cannot place there; a class that counts it waits for ever.
+    bool parks_shared = false;
 };
 
 template <typename P, SimUsbShape shape = SimUsbShape{}>
@@ -110,6 +120,7 @@ struct SimUsbController {
 
     static constexpr uint8_t endpoint_count = 16;
     static constexpr uint8_t out_slots = shape.out_slots;
+    static constexpr uint8_t out_slots_shared = shape.out_slots_shared != 0u ? shape.out_slots_shared : shape.out_slots;
     /// The shape's own withdraw (the header): a test asks it.
     static constexpr bool withdraws_itself = shape.withdraws_itself;
     static constexpr uint8_t in_slots = 1;
@@ -259,6 +270,7 @@ struct SimUsbController {
     static void withdraw_control() {
         check_vector();
         ++withdraws;
+        held0_ = false;
         if constexpr (shape.withdraws_itself) {
             return;   // the block did it at the setup packet or the bus reset (the header)
         }
@@ -280,6 +292,7 @@ struct SimUsbController {
     /// Endpoint zero stalled both ways, or `overtaken` (the header's steps).
     static UsbSubmit stall_control() {
         check_vector();
+        held0_ = false;
         if (flags.has(UsbEvent::setup)) {
             ++overtaken;
             return UsbSubmit::overtaken;
@@ -386,6 +399,14 @@ struct SimUsbController {
             ++refusals;
             return UsbSubmit::refused;
         }
+        if (n == 0u && hold_next && !data.empty() && !flags.has(UsbEvent::setup)) {
+            hold_next = false;
+            ++holds;
+            e.data.assign(data.begin(), data.end());
+            held0_ = true;
+            pended = true;
+            return UsbSubmit::offered;
+        }
         if (n == 0u) {
             step = SimStep::copying;   // the copy, before the first read (the header)
             point();
@@ -417,7 +438,7 @@ struct SimUsbController {
             return UsbSubmit::overtaken;
         }
         Out& e = out_[n];
-        const uint8_t slots = n == 0u ? 1u : out_slots;
+        const uint8_t slots = n == 0u ? 1u : (in_[n].configured ? out_slots_shared : out_slots);
         if (n == 0u) {
             reading_point();
         }
@@ -427,6 +448,12 @@ struct SimUsbController {
                 return UsbSubmit::overtaken;
             }
             return UsbSubmit::offered;   // the standing buffer offered again
+        }
+        if (shape.parks_shared && n != 0u && in_[n].configured && e.configured && max <= 64u &&
+            static_cast<uint8_t>(e.armed + e.held + e.done.size()) >= slots &&
+            static_cast<uint8_t>(e.armed + e.held + e.done.size()) < out_slots) {
+            ++parked;
+            return UsbSubmit::offered;   // parked: never armed
         }
         if (n >= endpoint_count || (n != 0u && !e.configured) || max > 64u ||
             static_cast<uint8_t>(e.armed + e.held + e.done.size()) >= slots) {
@@ -456,6 +483,12 @@ struct SimUsbController {
     static UsbReport take_events() {
         check_vector();
         ++reports;
+        if (held0_) {   // the held packet: offered now, at the vector's next entry
+            held0_ = false;
+            if (!flags.has(UsbEvent::setup) && !flags.has(UsbEvent::reset)) {
+                in_[0].offered = true;
+            }
+        }
         UsbReport r = flags;
         flags = UsbReport{};
         bool more = false;
@@ -586,7 +619,8 @@ struct SimUsbController {
         deconfigures = address_writes = cleared_to_data0 = withdraws = overtaken = line_downs = 0;
         dropped = raised_tick = 0;
         line_safe = false;
-        refuse_init = refuse_configure = skip_second_read = false;
+        refuse_init = refuse_configure = skip_second_read = hold_next = held0_ = false;
+        holds = parked = 0;
         boot = BootCause::power_on;
         stall_calls.clear();
         for (bool& l : lose_next_out) {
@@ -621,6 +655,9 @@ struct SimUsbController {
     static inline uint32_t setup_tick = 0;
     static inline uint32_t withdraws = 0;
     static inline uint32_t overtaken = 0;
+    static inline bool hold_next = false;
+    static inline uint32_t parked = 0;
+    static inline uint32_t holds = 0;
     static inline uint32_t line_downs = 0;
     static inline uint32_t dropped = 0;
     static inline uint32_t raised_tick = 0;
@@ -653,6 +690,7 @@ private:
         point();
         step = SimStep::none;
     }
+    static inline bool held0_ = false;   // endpoint zero's held packet (`hold_next`)
     /// The point between a hand-over and the second read, then the read.
     static bool second_read_overtaken() {
         step = SimStep::handed_over;

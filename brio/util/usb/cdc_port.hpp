@@ -73,7 +73,8 @@
  * the same gaps as util/stream.hpp's epoch, which LineReader compares.
  *
  * Receive credits that fit the ring: `credits`, a compile-time constant,
- * is min(the controller's out_slots, the receive ring's capacity / 64),
+ * is min(the controller's out_slots - its out_slots_shared when the bulk
+ * pair shares one number - and the receive ring's capacity / 64),
  * and a reception is armed only while a whole packet fits behind those
  * already armed, so USB's own flow control (the host answered NAK) loses
  * no byte. The transmit side hands a packet to submit_in() where it lies
@@ -171,10 +172,13 @@ public:
     static constexpr uint32_t rx_capacity() { return RxRing::capacity(); }
     static constexpr uint32_t tx_capacity() { return TxRing::capacity(); }
 
+    /// The receptions the controller holds on the bulk OUT: out_slots, or
+    /// out_slots_shared when the bulk IN has the same number.
+    static constexpr uint8_t out_slots = ep_data_in == ep_data ? Controller::out_slots_shared : Controller::out_slots;
     /// Receptions armed at most (the header): the controller's credits the
     /// receive ring can hold, one at least.
-    static constexpr uint8_t credits = static_cast<uint8_t>(
-        Controller::out_slots < rx_capacity() / packet ? Controller::out_slots : rx_capacity() / packet);
+    static constexpr uint8_t credits =
+        static_cast<uint8_t>(out_slots < rx_capacity() / packet ? out_slots : rx_capacity() / packet);
     static_assert(credits >= 1u, "brio UsbCdcPort: the receive ring holds one packet at least");
 
     // ---- the transport (the program's side) ---------------------------------------
@@ -630,12 +634,19 @@ private:
     }
 
     /// The vector's: receptions armed while a credit is free, a whole
-    /// packet fits behind those armed, and no gap stands unseen.
-    static void arm_out() {
+    /// packet fits behind those armed, and no gap stands unseen. The common
+    /// case, every credit armed, is one load and a compare in line, the
+    /// arming out of line behind it (no frame saved for nothing).
+    [[gnu::always_inline]] static void arm_out() {
+        if (armed_.load() < credits) {
+            arm_more();
+        }
+    }
+    [[gnu::noinline]] static void arm_more() {
+        uint8_t armed = armed_.load();
         if ((port_.load() & configured_bit) == 0u) {
             return;
         }
-        uint8_t armed = armed_.load();
         while (armed < credits && static_cast<uint32_t>(rx_.room()) >= static_cast<uint32_t>(packet) * (armed + 1u) &&
                !rx_.gap_pending()) {
             if (Controller::submit_out(ep_data, packet) == UsbSubmit::refused) {
@@ -660,20 +671,22 @@ private:
     static void send_packet() {
         const uint32_t queued = static_cast<uint32_t>(tx_.count());
         const uint32_t n = queued < packet ? queued : packet;
-        const std::span<const uint8_t> run = tx_.read_span();
+        std::span<const uint8_t> run = tx_.read_span();
         if (run.size() >= n) {
-            hand_over(run.first(n));
-            return;
+            run = run.first(n);
+        } else {
+            const uint32_t first = static_cast<uint32_t>(run.size());
+            memcpy(packet_, run.data(), first);
+            memcpy(packet_ + first, run.data() + run.size() - tx_size, n - first);
+            run = std::span<const uint8_t>(packet_, n);
         }
-        const uint32_t first = static_cast<uint32_t>(run.size());
-        memcpy(packet_, run.data(), first);
-        memcpy(packet_ + first, run.data() + run.size() - tx_size, n - first);
-        hand_over(std::span<const uint8_t>(packet_, n));
+        hand_over(run);
     }
 
     /// The vector's: a packet to the controller, its bytes out of the ring
-    /// once the controller has them.
-    static void hand_over(std::span<const uint8_t> bytes) {
+    /// once the controller has them. In line in its one caller: no frame of
+    /// its own on the pass's path.
+    [[gnu::always_inline]] static void hand_over(std::span<const uint8_t> bytes) {
         if (Controller::submit_in(ep_data_in, bytes) == UsbSubmit::refused) {
             return;   // a controller's defect: the bytes stay queued
         }

@@ -1,8 +1,8 @@
 /*
  * usb/cdc_port_meter.hpp
  *
- * The instruments the RP pair's USB bench suites (test_rp2040_usb,
- * test_rp2350_usb) share over the CDC port of util/usb/cdc_port.hpp, the
+ * The instruments the USB bench suites of the active-object device share
+ * over the CDC port of util/usb/cdc_port.hpp, the
  * twin of util/usb/cdc_meter.hpp, which measures the class of
  * util/usb/cdc.hpp: what a write to the port costs - its own cycles, the
  * vector's pass its pend raises, apart, and the guards it takes, which
@@ -63,9 +63,10 @@ struct CdcPortWrites {
 };
 
 /// The write's own work and its pend's pass, timed apart: the write runs
-/// with the controller's line disabled at the core's interrupt controller
-/// (`Line`, the controller's LineGuard, which masks no other interrupt and
-/// is no guard of the port's), so its pend leaves the vector pending and
+/// inside the controller's LineGuard (`Line`: its line disabled at the
+/// core's interrupt controller, or every interrupt masked on the QingKe
+/// cores - no guard of the port's either way), so its pend leaves the
+/// vector pending and
 /// the call's interval holds the write alone - the copy into the ring,
 /// the look at the packet in flight, the epoch's step and the pend's store.
 /// The guard's end takes the vector before the next instruction (each

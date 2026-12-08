@@ -194,6 +194,41 @@ constexpr bool usb_ep_is_in(uint8_t address) { return (address & 0x80u) != 0u; }
 /// Full speed's control and bulk packet ceiling.
 inline constexpr uint16_t usb_full_speed_packet = 64;
 
+/// THE HOST'S LEAST GAP after a handshake before a block can act on its
+/// next token: the inter-packet delay of 2 bit times, measured from the
+/// SE0-to-J edge of the handshake's end-of-packet (USB 2.0 7.1.18.1), then
+/// the token's SYNC, PID, address and endpoint - 8 + 8 + 7 + 4 bits - the
+/// earliest a block can know the token is endpoint zero's: 29 bit times,
+/// 2410 ns at the fastest rate full speed allows (7.1.11, 8.4.1), every bit
+/// unstuffed. The most conservative of the readings the specification
+/// allows, taken once here for every controller: a block that waits for the
+/// token's CRC5 has 34 bit times, for its end-of-packet 36. An endpoint
+/// zero hand-over whose stale status a host's token could meet closes its
+/// race when its window is shorter than this (the controllers'
+/// handover_closed()).
+inline constexpr uint32_t usb_host_gap_ns = 2'410u;
+static_assert(29ull * 1'000'000'000ull / 12'030'000ull == usb_host_gap_ns);
+
+/// The CRC16 of a data packet (USB 2.0 8.3.5.2): polynomial 0x8005, bits
+/// taken least significant first, the register preset to ones and the
+/// result inverted - CRC-16/USB, whose check value over "123456789" is
+/// 0xB4C8. The packet carries it least significant byte first. Four bits a
+/// step through a sixteen-entry table: two steps a byte, no division.
+inline constexpr uint16_t usb_crc16_nibble[16] = {0x0000, 0xCC01, 0xD801, 0x1400, 0xF001, 0x3C00,
+                                                   0x2800, 0xE401, 0xA001, 0x6C00, 0x7800, 0xB401,
+                                                   0x5000, 0x9C01, 0x8801, 0x4400};
+template <typename Byte>
+constexpr uint16_t usb_crc16(const Byte* data, uint32_t n) {
+    uint32_t crc = 0xFFFFu;
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t b = static_cast<uint8_t>(data[i]);
+        crc = (crc >> 4) ^ usb_crc16_nibble[(crc ^ b) & 0x0Fu];
+        crc = (crc >> 4) ^ usb_crc16_nibble[(crc ^ (b >> 4)) & 0x0Fu];
+    }
+    return static_cast<uint16_t>(crc ^ 0xFFFFu);
+}
+static_assert(usb_crc16("123456789", 9) == 0xB4C8u, "CRC-16/USB's check value");
+
 // ---- descriptors as constexpr bytes ----------------------------------------------
 
 /// Two or more byte arrays glued into one, at compile time.

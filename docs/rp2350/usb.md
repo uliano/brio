@@ -412,10 +412,11 @@ the hand-over back when it rose and answer `overtaken`.
 ### Endpoint zero's windows
 
 The host's next token on endpoint zero follows a setup packet by at
-least an inter-packet gap and a whole token, some 37 bit times, 3.08 us
-at 12 Mb/s (USB 2.0 7.1.18, 8.4.1); SETUP_REC rises when the device takes
+least an inter-packet gap and a token's SYNC, PID, address, endpoint
+29 bit times, 2.41 us at the fastest rate full speed allows
+(USB 2.0 7.1.18.1, 8.4.1; `usb_host_gap_ns`); SETUP_REC rises when the device takes
 the setup packet. So an offer the abandoned request left is harmless if
-it is taken back within 3.08 us of the new setup packet's arrival, and
+it is taken back within 2.41 us of the new setup packet's arrival, and
 each look at SETUP_REC is worth what lies between it and the take-back.
 
 - Between the two reads of a hand-over. The packet's copy into the
@@ -444,7 +445,7 @@ each look at SETUP_REC is worth what lies between it and the take-back.
   (its sixteen restores and `mret`, then its sixteen saves and the
   dispatch). Some 160 cycles on the Cortex-M33 and 195 on Hazard3, 1.1
   and 1.3 us at 150 MHz, while the path is in the XIP cache.
-  That is under 3.08 us. It is not when the path is not: some
+  That is under 2.41 us. It is not when the path is not: some
   twenty-eight of its eight-byte lines on the Cortex-M33 and some forty
   on Hazard3, 66 to 82 cycles each from flash, make a cold path some 14
   and 20 us.
@@ -454,7 +455,7 @@ each look at SETUP_REC is worth what lies between it and the take-back.
 
 What remains, then: a setup packet that arrives while an offer of the
 abandoned request stands, and that the vector does not reach within
-3.08 us - a cold cache, another handler, a masked section - leaves that
+2.41 us - a cold cache, another handler, a masked section - leaves that
 offer to be taken by the new request's first IN token, which the host
 then reads as that request's data (or its status). It can matter only
 for a host that abandons a control transfer and sends the next setup
@@ -486,11 +487,13 @@ its pass and that each pass handed the packet over.
 - the vector's body per packet, walked through the listings by an
   emulator of each core over a model of the block, the program's own
   handler aside (in `test_rp2350_usb` the meter's two stamps and the
-  choice between two devices): a bulk IN completion with the next 64-byte
-  packet handed over from the ring, 426 and 393 instructions; a bulk OUT
+  choice between two devices: the meter's interval less those 11
+  instructions on the Cortex-M33 and 10 on Hazard3), the packet at a word
+  boundary of the ring: a bulk IN completion with the next 64-byte
+  packet handed over from the ring, 422 and 384 instructions; a bulk OUT
   completion, the packet copied into the ring and the next reception
-  granted, 493 and 437; the pass a write's pend raises, the packet handed
-  over, 352 and 329. Around each packet's own work the device's pass adds
+  granted, 501 and 440; the pass a write's pend raises, the packet handed
+  over, 340 and 311. Around each packet's own work the device's pass adds
   the call and the registers it saves, one test of the report's rare
   events before every branch for them, one turn of the walk over the
   report's set bits (the bit's number by rbit and clz on the Cortex-M33,

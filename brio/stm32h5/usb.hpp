@@ -151,9 +151,10 @@
  * second read, the block refusing one while that VTRX stands; what can
  * still move the status is the host's next token on endpoint zero, which
  * a stale VALID or STALL answers, and the host sends it no sooner than an
- * inter-packet gap and a whole token after the setup packet's handshake,
- * 37 bit times, 3075 ns at the fastest rate full speed allows (USB 2.0
- * 7.1.11, 7.1.18, 8.4.1; `usb_host_gap_ns`). So the hand-over closes the
+ * inter-packet gap and a token's address and endpoint after the setup
+ * packet's handshake, 29 bit times, 2410 ns at the fastest rate
+ * full speed allows (USB 2.0 7.1.11, 7.1.18.1, 8.4.1; `usb_host_gap_ns`,
+ * util/usb/device.hpp). So the hand-over closes the
  * race exactly when its WINDOW - from the first read to the corrective
  * store - is shorter than that, and the window is a figure of the
  * program's clock and of the other bus masters running beside the core:
@@ -161,8 +162,8 @@
  * the longest path's instructions and accesses as the release listing
  * counts them (`usb_handover_longest`, docs/stm32h5/usb.md, "Endpoint zero
  * at a setup packet") and the cost model usb_path_ns() states. With the
- * core alone on its buses (`usb_alone`) it is 432 ns at 250 MHz, 3001 ns at
- * 36 MHz - 74 ns under the host's gap, the least clock that closes it - and
+ * core alone on its buses (`usb_alone`) it is 432 ns at 250 MHz, 2401 ns at
+ * 45 MHz - 9 ns under the host's gap, the least clock that closes it - and
  * 9.0 us at the 12 MHz init() accepts. Every other master that fetches from
  * the same SRAM or reaches the same bridge adds its longest transfer before
  * each of the core's accesses (UsbContention): under the worst the GPDMA can
@@ -433,13 +434,8 @@ inline constexpr uint32_t usb_kernel_hz = 48'000'000u;
 inline constexpr uint32_t usb_min_pclk_hz = 12'000'000u;
 
 // ---- endpoint zero's hand-over window (the file header) ------------------------------
-/// The least time from a setup packet's handshake to the host's next token
-/// on endpoint zero: an inter-packet gap of 2 bit times and a whole token
-/// of 35 (USB 2.0 7.1.18, 8.4.1) - 37 bit times, 3083 ns at 12 Mb/s and
-/// 3075 ns at the fastest data rate full speed allows, 0.25 % above it
-/// (7.1.11).
-inline constexpr uint32_t usb_host_gap_ns = 3'075u;
-static_assert(37ull * 1'000'000'000ull / 12'030'000ull == usb_host_gap_ns);
+// The host's least gap before its next token is util/usb/device.hpp's
+// usb_host_gap_ns, 29 bit times, 2410 ns.
 
 /// The longest transaction full speed carries on a bulk or interrupt
 /// endpoint of this block, from its token to its handshake, in bit times:
@@ -510,9 +506,9 @@ constexpr uint32_t usb_path_ns(UsbPath p, uint32_t hclk_hz, uint32_t pclk_hz) {
 }
 static_assert(usb_path_ns(usb_handover_longest, 250'000'000u, 250'000'000u) == 432u);
 static_assert(usb_path_ns(usb_handover_longest, usb_min_pclk_hz, usb_min_pclk_hz) == 9'001u);
-static_assert(usb_path_ns(usb_handover_longest, 36'000'000u, 36'000'000u) + 74u == usb_host_gap_ns &&
-              usb_path_ns(usb_handover_longest, 35'000'000u, 35'000'000u) >= usb_host_gap_ns,
-              "the file header's threshold: alone on its buses, the window closes from 36 MHz up, 74 ns to spare");
+static_assert(usb_path_ns(usb_handover_longest, 45'000'000u, 45'000'000u) + 9u == usb_host_gap_ns &&
+              usb_path_ns(usb_handover_longest, 44'000'000u, 44'000'000u) >= usb_host_gap_ns,
+              "the file header's threshold: alone on its buses, the window closes from 45 MHz up, 9 ns to spare");
 
 /// ANOTHER BUS MASTER. The cost model counts the core alone. Each access
 /// the core makes to a slave of the bus matrix - an instruction fetch or a
@@ -692,6 +688,10 @@ struct UsbOn {
     /// block kept clocked by `light` alone, Sleep, attached or suspended (the
     /// file header).
     static constexpr uint8_t out_slots = 2;
+    /// The same on a number that carries an IN too: its register is then
+    /// single-buffered, and the second credit stands as on every
+    /// single-buffered OUT (the file header).
+    static constexpr uint8_t out_slots_shared = 2;
     static constexpr uint8_t in_slots = 1;
     static constexpr bool address_before_status = false;
     static constexpr uint16_t min_detach_ms = 100;
