@@ -657,7 +657,14 @@ void te_vocabulary() {
     }
 
     // The stretch priced: an 8-byte read and an 8-byte write, plain, then
-    // with the peer holding 100 us before every byte it gives.
+    // with the peer holding 100 us before every byte it gives. The console
+    // drained first (util/test_wait.hpp's rule for a timed window): the
+    // refusals' lines above would otherwise put the console's transmit
+    // interrupts inside the first, plain, spans and lengthen them alone.
+    if (!console_drain<Ruler, Serial>()) {
+        bench.verdict("the console went idle before the timed tenures (200 ms budget)", false);
+        return;
+    }
     uint32_t plain_r = 0, plain_w = 0, held_r = 0, held_w = 0;
     uint8_t st_ok = 0;
     for (const uint16_t hold : {uint16_t{0}, uint16_t{100}}) {
@@ -700,12 +707,17 @@ void te_vocabulary() {
                   "overlaps)",
                   st_ok == 6u && held_r >= plain_r + 740u && held_r <= plain_r + 790u);
     // A DW client holds SCL as a TRANSMITTER only (RD_REQ); a receiver is
-    // held only by a full sixteen-deep FIFO, which eight bytes never fill:
-    // the write's wire time is the same, the ruler's microsecond and the
-    // handler's jitter (a few microseconds) its only difference.
+    // held only by a full sixteen-deep FIFO, which eight bytes never fill.
+    // Had the serve held a write, one held byte alone would add 99 - 6 =
+    // 93 us (the shortest hold less the host's low phase it overlaps), 91
+    // after the ruler's microsecond at both ends of both spans. An unheld
+    // write differs from the plain one only by the interrupts landing in
+    // either span: the console drained, at most one kernel tick each (a
+    // span under the tick's 1 ms period), a handler of a few microseconds.
+    // The bound sits at half of 91, 45 us, the same margin from both.
     bench.verdict("... and a WRITE is not stretched by the same serve: the DW client holds SCL at a read "
-                  "request only (within 10 us of the plain write)",
-                  held_w + 10u >= plain_w && held_w <= plain_w + 10u);
+                  "request only (within 45 us of the plain write, half of one held byte's 91)",
+                  held_w + 45u >= plain_w && held_w <= plain_w + 45u);
 }
 
 // =============================================================================
