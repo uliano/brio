@@ -651,6 +651,9 @@ private:
     };
     static constexpr uint8_t phase_setup = 1;
     static constexpr uint8_t phase_data = 2;
+    /// The tag's low byte: the phase in its two low bits, the publish's
+    /// own count above them (publish()).
+    static constexpr uint8_t phase_mask = 3;
 
     /// Endpoint zero's stages, the vector's alone. `waiting`: a setup
     /// recorded, the dispatch's answer not carried out yet; `data_answer`:
@@ -985,7 +988,15 @@ private:
         ans_value_.store(a.value);
         ans_length_.store(a.length);
         std::atomic_signal_fence(std::memory_order_release);   // every word and byte of the answer before its tag
-        ans_tag_.store(static_cast<uint16_t>((static_cast<uint16_t>(seq) << 8) | phase));
+        // The vector carries out a tag unequal to the last one it took. The
+        // setup packet's number comes round every 256, and setup packets
+        // may go unanswered (a bus reset, a newer one), so the number and
+        // the phase alone can repeat the last tag taken; the publish's own
+        // count, one more each time, makes every tag differ from the one
+        // published before it.
+        published_ = static_cast<uint8_t>(published_ + 1u);
+        ans_tag_.store(static_cast<uint16_t>((static_cast<uint16_t>(seq) << 8) |
+                                             static_cast<uint8_t>(published_ << 2) | phase));
         Controller::pend();
     }
 
@@ -1315,7 +1326,16 @@ private:
             setup_hi_.store(static_cast<uint32_t>(s.index) | (static_cast<uint32_t>(s.length) << 16));
             setup_at_.store(P::now());
             setup_epoch_.store(reset_count_.load());
-            setup_seq_.store(static_cast<uint8_t>(setup_seq_.load() + 1u));
+            const uint8_t seq = static_cast<uint8_t>(setup_seq_.load() + 1u);
+            setup_seq_.store(seq);
+            // The data the dispatch may take is named by its setup packet's
+            // number, and the numbers come round every 256 setup packets: a
+            // control write's data number left standing would name a later
+            // setup packet's data before any came. Every setup packet moves
+            // it to the number farthest from its own, which no setup packet
+            // the dispatch can still be answering carries (it would have to
+            // lag 128 behind, and the dispatch's overtaken check drops those).
+            data_seq_.store(static_cast<uint8_t>(seq ^ 0x80u));
             t_setups_.store(static_cast<uint16_t>(t_setups_.load() + 1u));
             stage_ = Stage::waiting;
             moved = true;
@@ -1434,7 +1454,7 @@ private:
     static bool carry_out(uint16_t tag) {
         applied_tag_ = tag;
         std::atomic_signal_fence(std::memory_order_acquire);   // the words, then the bytes they lend
-        const uint8_t phase = static_cast<uint8_t>(tag);
+        const uint8_t phase = static_cast<uint8_t>(tag & phase_mask);
         const bool current = static_cast<uint8_t>(tag >> 8) == setup_seq_.load() &&
                              ((phase == phase_setup && stage_ == Stage::waiting) ||
                               (phase == phase_data && stage_ == Stage::data_answer));
@@ -1706,6 +1726,7 @@ private:
     // the dispatch's alone
     static inline uint8_t resets_seen_ = 0;
     static inline uint8_t setup_done_ = 0;
+    static inline uint8_t published_ = 0;   // publish()'s count, in every tag
     static inline uint8_t faults_seen_ = 0;
     static inline uint8_t lost_seen_ = 0;
     static inline uint8_t back_seen_ = 0;
@@ -1731,7 +1752,7 @@ private:
     static inline Word<uint32_t, By::isr> setup_hi_{0};
     static inline Word<uint32_t, By::isr> setup_at_{0};
     static inline Word<uint8_t, By::isr> setup_epoch_{0};   // reset_count_ when the setup packet came
-    static inline Word<uint8_t, By::isr> data_seq_{0};
+    static inline Word<uint8_t, By::isr> data_seq_{0x80};   // the setup number ^ 0x80 until its data is complete
     static inline Word<uint8_t, By::isr> data_len_{0};
     static inline Word<uint32_t, By::isr> data_at_{0};    // the kernel tick the data was complete
     // the classes' endpoints the host halted, as the vector applied it

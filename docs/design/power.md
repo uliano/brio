@@ -269,9 +269,34 @@ is asymmetric. A refused sleep wastes power; an accepted one loses
 data.
 
 The manager does not time out. A voter that never replies stalls the
-round, and that is a bug to fix, not a condition to recover from,
-which is also why a voter's queue must have a slot for the vote
-(`BusMaster` sizes one in, deliberately).
+round, and that is a bug to fix, not a condition to recover from. A
+voter that cannot be asked is another matter: a `PrepareSleep` its
+full queue refuses is counted as that voter's not-ok, so the round
+ends refused once the voters that were asked have answered (their
+votes belong to this round, and are waited for so that none is counted
+in the next). A full queue therefore costs a sleep and never stalls
+the manager; a voter that must not refuse rounds that way keeps a slot
+for the question (`BusMaster` sizes one in, deliberately).
+
+The answers cannot be lost the other way either. A vote is not an event
+in the manager's queue, which may be full of waiting requests: the
+reply a `PrepareSleep` carries counts the vote in the manager's own
+words, under the platform's critical section, and posts a doorbell
+unless one is already queued. The manager looks at the votes when the
+doorbell is served, and when it serves a request while no doorbell is
+queued; a doorbell the full queue refused is therefore replaced by the
+dispatches of the events that filled it, and a round always ends once
+its voters have answered. The critical section masks one core, so the
+voters live on the manager's core; a power model across two kernels is
+a declared gap of the RP2040's (docs/rp2040/multicore.md, "Not covered
+yet").
+
+Every request the manager's queue took is answered once, by a post to
+the requester that the requester's own queue must have room for; a
+request the manager's queue refused is answered by `post()` itself,
+false at the requester's call. A request that reaches an armed manager
+is the wake, and is judged again through the manager's own queue, or
+answered not-ok when that queue has no room for it.
 
 The requester learns the outcome through the same `SleepVote` a voter
 sends. One vocabulary, both directions.

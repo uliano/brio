@@ -93,7 +93,8 @@
  *    spins on a full ring, util/print.hpp). Uart::rebase() and
  *    Uart::set_baud() spin, with no bound, until tx_idle(): the ring is
  *    drained by dre(), so they are called with interrupts enabled once
- *    anything was queued. The resource's send(), wait(), wait_line_idle()
+ *    anything was queued. On a released port they wait for nothing:
+ *    release() discards what the ring held. The resource's send(), wait(), wait_line_idle()
  *    and the polled tasks' verbs over them spin a bounded count (500'000
  *    turns by default) and answer false or an empty optional when it
  *    runs out.
@@ -1219,6 +1220,12 @@ public:
      * the wait has no bound: dre() drains the ring, so interrupts are on.
      */
     static void rebase(uint32_t hz) {
+        // A released port (or one never started) has no rate to keep, and
+        // its transmitter is off: release() discarded the ring, and a wait
+        // here could only be for bytes nothing will ever send.
+        if (m_baud == 0) {
+            return;
+        }
         // Called BEFORE the clock actually changes (DynamicClock::set
         // fans out first, then switches), so the drain below runs at the
         // rate the bytes were queued for. tx_idle() is the wire's: the
@@ -1234,12 +1241,14 @@ public:
      * Change the rate under the running port: BAUD rewritten for `baud`
      * at the peripheral clock `hz`, once the TX side has gone idle the
      * way rebase() waits for it. False, and nothing written, when the
-     * generator cannot express the rate. Main context only, and the
+     * generator cannot express the rate or the port is not running
+     * (released, or never started: init() sets the rate then). Main
+     * context only, and the
      * caller owns the agreement with whatever is on the other end: a
      * receiver still at the old rate reads noise.
      */
     static bool set_baud(uint32_t hz, uint32_t baud) {
-        if (!can_baud(hz, baud)) return false;
+        if (m_baud == 0 || !can_baud(hz, baud)) return false;
         while (!tx_idle()) {
         }
         U::baud_reg(usart_baud_reg(hz, baud));
@@ -1249,12 +1258,21 @@ public:
 
     /// Stop the transport and hand the instance back: the RXC interrupt
     /// off, the resource's own teardown (interrupts, PORTMUX to NONE, the
-    /// pins returned to inputs), the rings left as they are - init()
-    /// empties them. The ISR bodies bound to the vectors stay bound and
-    /// simply see nothing.
+    /// pins returned to inputs). What the transmit ring still held is
+    /// discarded - the transmitter is off and would never send it - and
+    /// TXCIF is no longer this transport's, so tx_idle() answers true and
+    /// nothing waits on the released port: rebase() does nothing and
+    /// set_baud() answers false until init(). The receive ring is left
+    /// as it is, its bytes readable until init() empties it. The ISR
+    /// bodies bound to the vectors stay bound and simply see nothing.
+    /// Main context.
     static void release() {
         U::enable_rxc_interrupt(false);
         U::release();
+        // CTRLA is zero from here: dre(), the transmit ring's consumer,
+        // cannot run, which is what Ring::clear() asks of its caller.
+        m_tx.clear();
+        m_txc_owned = false;
         m_baud = 0;
     }
 
@@ -1613,7 +1631,13 @@ struct UsartTaskBase {
     static std::optional<UsartFrame> poll() { return Resource::poll(); }
     static std::optional<UsartFrame> wait(uint32_t spins = 500'000u) { return Resource::wait(spins); }
     static bool wait_line_idle(uint32_t spins = 500'000u) { return Resource::wait_line_idle(spins); }
-    static void release() { Resource::release(); }
+    /// Hand the instance back. The task forgets its rate, so a later
+    /// rebase() writes nothing into an instance that may have another
+    /// owner by then.
+    static void release() {
+        baud_ = 0;
+        Resource::release();
+    }
 
     /// ClockUser: keep the rate the task was asked for. The transmitter
     /// must be idle - writing BAUD corrupts what is in flight (27.5.10).

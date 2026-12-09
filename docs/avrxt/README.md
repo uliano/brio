@@ -294,7 +294,7 @@ with every image's margin against the tier read by `brio fit avrxt`:
 |---|---|---|
 | `test_avr_timer` | `123456789norsdt`, `cmliwekx` | the TCA and TCB tasks; the CCL, the AC, the event system and the EA's own letter |
 | `test_avr_sleep` | `abcdefgnop`, `hijklmq` | the single-board set `z`; the two-board set `y` |
-| `test_avr_serial` | `abcdefghiITF`, `jklmnopq`, `rstuvwxB` | the single-board set (F the EA's own); the two-board set in two halves, the by-name letters with the second |
+| `test_avr_serial` | `abcdefghiITRF`, `jklmnopq`, `rstuvwxB` | the single-board set (F the EA's own); the two-board set in two halves, the by-name letters with the second |
 | `test_avr_spi` | `abcdefghij`, `tklmnop`, `qrsuvw` | the single-board set but letter t; t with the first half of the two-board set; its second half |
 | `test_avr_twi` | `abcdefghijuv`, `klmnopqrst` | the single-board set (u and v the EA's own); the two-board set |
 

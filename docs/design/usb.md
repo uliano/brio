@@ -310,7 +310,12 @@ words in the hardware's order - a fault, a reset, the supply, the setup
 packet, its data. A news event the queue refused loses nothing: the
 refusal leaves the doorbell open, the events that filled the queue bring
 dispatches that read the words, and the next word that moves rings again.
-A setup packet a bus reset overtook is not answered.
+A setup packet a bus reset overtook is not answered. A control write's
+data is named by the number of the setup packet it belongs to, and the
+numbers are eight bits, round every 256 setup packets; so every setup
+packet moves the data's number to the one farthest from its own, and a
+write long finished never names a new request's data before that data
+has come.
 
 **The device answers, the vector carries the answer out.** The answer to
 a setup packet - SEND, RECEIVE, ACK (with what the vector applies first:
@@ -319,7 +324,10 @@ published in words whose last store is a tag naming the setup packet and
 the phase it answers, and the device pends the vector. The vector carries
 it out only if that setup packet is still the newest and endpoint zero
 still waits for that phase; any other is dropped and counted
-(`stale_answers`). Every word and byte of the answer is stored before the
+(`stale_answers`). The vector takes a tag that differs from the last one
+it took; the tag carries the publish's own count beside the number and
+the phase, so it differs from the tags published before it although the
+number comes round every 256 setup packets and some go unanswered. Every word and byte of the answer is stored before the
 tag: the shared words in program order, the pointer to the bytes a SEND
 lends and the bytes themselves before a compiler fence that precedes the
 tag's store (the vector runs on the same core, which sees its own stores

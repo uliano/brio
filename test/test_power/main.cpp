@@ -7,6 +7,7 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <doctest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <variant>
 #include <vector>
@@ -14,6 +15,7 @@
 #include "host/platform.hpp"
 #include "kernel/event_queue.hpp"
 #include "kernel/fsm.hpp"
+#include "kernel/rubato.hpp"
 #include "kernel/tenuto.hpp"
 #include "kernel/time_event.hpp"
 #include "util/power.hpp"
@@ -386,4 +388,348 @@ TEST_CASE("a manager with no voters arms on its own") {
     for (int i = 0; i < 10 && SoloK::step(); ++i) {
     }
     CHECK(SoloSite::armed() == SleepDepth::none);
+}
+
+namespace {
+
+/// A pack where the voters sit BELOW the manager: the manager's dispatch
+/// posts its PrepareSleeps while a voter's queue still holds what it has
+/// not been given the CPU to serve (a bus engine behind the manager, the
+/// shape util/bus_master.hpp sizes its queue against).
+using LowSite = FakeSite<5>;
+using VoterC = Voter<3>;
+using VoterD = Voter<4>;
+using LowPm = brio::PowerManager<HostPlatform, LowSite, PowerConfig{}, VoterC, VoterD>;
+using LowK = brio::Tenuto<HostPlatform, Asker, LowPm, VoterC, VoterD>;
+
+void low_pump() {
+    for (int i = 0; i < 100 && LowK::step(); ++i) {
+    }
+}
+
+void low_ask(SleepDepth d) {
+    brio::post<LowPm>(SleepRequested{d, brio::reply_to<Asker, SleepVote>()});
+}
+
+void low_setup() {
+    HostPlatform::reset();
+    TE::clear_all();
+    LowSite::reset();
+    VoterC::reset();
+    VoterD::reset();
+    Asker::reset();
+    while (LowPm::queue.pop().has_value()) {
+    }
+    LowK::init_all();
+    LowSite::reset();
+}
+
+} // namespace
+
+TEST_CASE("a PrepareSleep a full voter queue refuses ends the round not-ok, and the next round runs") {
+    low_setup();
+
+    // VoterD's queue full of what it has not served yet: the PrepareSleep
+    // the manager posts to it is refused.
+    uint16_t filled = 0;
+    while (VoterD::queue.push(WakeReport{SleepDepth::none})) {
+        ++filled;
+    }
+    REQUIRE(filled >= 1u);
+
+    low_ask(SleepDepth::standby);
+    low_pump();
+
+    CHECK(VoterC::asked == 1);                       // the voter that heard the question answered
+    CHECK(VoterD::asked == 0);                       // the one whose queue refused it never heard it
+    CHECK(VoterD::woke == filled);                   // and has served what filled its queue since
+    CHECK(LowSite::arms == 0);                       // a voter not asked is no unanimity
+    CHECK(LowSite::armed() == SleepDepth::none);
+    CHECK(Asker::votes == std::vector<bool>{false}); // the requester is told, not left waiting
+
+    // The manager is between rounds again: VoterD has room, the round runs.
+    low_ask(SleepDepth::standby);
+    low_pump();
+
+    CHECK(VoterC::asked == 2);
+    CHECK(VoterD::asked == 1);
+    CHECK(LowSite::armed() == SleepDepth::standby);
+    CHECK(LowPm::armed_depth() == SleepDepth::standby);
+    CHECK(Asker::votes == std::vector<bool>{false, true});
+}
+
+TEST_CASE("every voter's queue full: no voter asked, the round ends not-ok at once") {
+    low_setup();
+    uint16_t c = 0;
+    uint16_t d = 0;
+    while (VoterC::queue.push(WakeReport{SleepDepth::none})) {
+        ++c;
+    }
+    while (VoterD::queue.push(WakeReport{SleepDepth::none})) {
+        ++d;
+    }
+    REQUIRE(c >= 1u);
+    REQUIRE(d >= 1u);
+
+    low_ask(SleepDepth::standby);
+    REQUIRE(LowK::step());                           // the manager's one dispatch of the request
+    CHECK(Asker::queue.size() == 1u);                // answered within it: nobody to wait for
+    low_pump();
+    CHECK(VoterC::asked == 0);
+    CHECK(VoterD::asked == 0);
+    CHECK(LowSite::arms == 0);
+    CHECK(Asker::votes == std::vector<bool>{false});
+
+    low_ask(SleepDepth::standby);                    // between rounds again
+    low_pump();
+    CHECK(Asker::votes == std::vector<bool>{false, true});
+    CHECK(LowSite::armed() == SleepDepth::standby);
+}
+
+namespace {
+
+/// Requesters told apart: request k's answer lands in `answered` as k.
+std::vector<int> answered;
+
+template <int k>
+bool answer_to(const SleepVote&) {
+    answered.push_back(k);
+    return true;
+}
+
+using Answer = brio::ReplyTo<SleepVote>;
+constexpr Answer requester[] = {
+    Answer::through<&answer_to<0>>(), Answer::through<&answer_to<1>>(), Answer::through<&answer_to<2>>(),
+    Answer::through<&answer_to<3>>(), Answer::through<&answer_to<4>>(), Answer::through<&answer_to<5>>(),
+    Answer::through<&answer_to<6>>(), Answer::through<&answer_to<7>>(),
+};
+constexpr int requesters = static_cast<int>(sizeof(requester) / sizeof(requester[0]));
+
+/// The manager's queue filled with requests, each from its own requester;
+/// how many it took.
+int fill_with_requests() {
+    int n = 0;
+    while (n < requesters && Pm::queue.push(SleepRequested{SleepDepth::standby, requester[n]})) {
+        ++n;
+    }
+    return n;
+}
+
+/// Every request answered, and once: the answers sorted are 0..n-1.
+bool each_answered_once(int n) {
+    std::vector<int> got = answered;
+    std::sort(got.begin(), got.end());
+    std::vector<int> want(static_cast<size_t>(n));
+    for (int k = 0; k < n; ++k) {
+        want[static_cast<size_t>(k)] = k;
+    }
+    return got == want;
+}
+
+} // namespace
+
+// A round opened from a queue full of requests: the opener's slot is free
+// again by the time the voters answer, so the doorbell is queued here (the
+// case after this one refuses it). Every request is answered once, judged
+// by who asked, and the manager is left ready for the next round.
+TEST_CASE("every request a manager between rounds queued is answered once, though its queue is full") {
+    setup();
+    answered.clear();
+    const int n = fill_with_requests();
+    REQUIRE(n >= 2);
+    REQUIRE(n < requesters);   // the queue full, not the list of requesters
+    pump();
+    CHECK(each_answered_once(n));
+    CHECK(VoterA::asked >= 1);
+
+    // And the manager is not left inside a round: a fresh request is
+    // judged, by a round of its own or as the wake of an armed one, and
+    // answered.
+    answered.clear();
+    brio::post<Pm>(SleepRequested{SleepDepth::standby, requester[0]});
+    pump();
+    CHECK(answered == std::vector<int>{0});
+    CHECK(Site::armed() == SleepDepth::standby);   // the voters agree: that round armed
+}
+
+// The queue full again when the voters answer: the doorbell is refused, and
+// the round is concluded by the next request's dispatch, which finds every
+// vote counted and no doorbell queued.
+TEST_CASE("a doorbell the full queue refuses loses no vote: the next request concludes the round") {
+    setup();
+    answered.clear();
+    const int n = fill_with_requests();
+    REQUIRE(n >= 2);
+    REQUIRE(n + 1 < requesters);
+    REQUIRE(K::step());   // the opener dispatched: the questions out, its slot free
+    REQUIRE(Pm::queue.push(SleepRequested{SleepDepth::standby, requester[n]}));   // full again
+    const uint16_t overflows = Pm::queue.overflows();
+    REQUIRE(K::step());   // VoterA answers: its doorbell refused
+    CHECK(static_cast<uint16_t>(Pm::queue.overflows() - overflows) == 1u);
+    pump();
+    CHECK(each_answered_once(n + 1));
+    // The opener's answer right behind the refusal of the request that
+    // followed it: that request's dispatch concluded the round.
+    REQUIRE(answered.size() >= 2u);
+    CHECK(answered[0] == 1);
+    CHECK(answered[1] == 0);
+
+    answered.clear();
+    brio::post<Pm>(SleepRequested{SleepDepth::standby, requester[0]});
+    pump();
+    CHECK(answered == std::vector<int>{0});
+    CHECK(Site::armed() == SleepDepth::standby);
+}
+
+TEST_CASE("every request reaching an armed manager is answered once, though its queue is full") {
+    setup();
+    ask(SleepDepth::standby);
+    pump();
+    REQUIRE(Site::armed() == SleepDepth::standby);
+
+    // The manager's queue full of requests while it is armed: the first
+    // is the wake, and it is re-posted to be judged against the machine
+    // as it is now - into a queue with no room left for it.
+    answered.clear();
+    const int n = fill_with_requests();
+    REQUIRE(n >= 2);
+    REQUIRE(n < requesters);
+    pump();
+    CHECK(each_answered_once(n));
+    CHECK(VoterA::woke == 1);
+}
+
+// ---- under the preemptive kernel ---------------------------------------------
+// Rubato runs a voter above the manager inside the manager's own post of the
+// question, so its vote lands while the round is being opened; one below
+// the manager votes after. Both must end the round, and a doorbell the full
+// queue refuses must lose nothing here either.
+
+namespace rub {
+
+using RP = brio::RubatoHostPlatform;
+
+struct Site {
+    static inline uint16_t arms = 0;
+    static inline SleepDepth state = SleepDepth::none;
+    static bool arm(SleepDepth d) {
+        ++arms;
+        state = d;
+        return true;
+    }
+    static void disarm() { state = SleepDepth::none; }
+    static SleepDepth armed() { return state; }
+};
+
+template <int Tag>
+struct Voter : brio::Fsm<Voter<Tag>, PrepareSleep, WakeReport> {
+    using Base = brio::Fsm<Voter<Tag>, PrepareSleep, WakeReport>;
+    using Event = typename Base::Event;
+    using Status = typename Base::Status;
+    static inline brio::EventQueue<Event, 4, RP> queue;
+    static inline uint16_t asked = 0;
+    static void init() { Base::start(&only); }
+    static void dispatch(const Event& e) { Base::dispatch(e); }
+    static Status only(const Event& e) {
+        return brio::match(e,
+            [](brio::Entry) { return Base::handled(); },
+            [](brio::Exit) { return Base::handled(); },
+            [](const PrepareSleep& p) {
+                ++asked;
+                p.reply.send(SleepVote{true});
+                return Base::handled();
+            },
+            [](WakeReport) { return Base::handled(); });
+    }
+};
+
+std::vector<bool> verdicts;
+template <int k>
+bool answer_to(const SleepVote& v) {
+    answered.push_back(k);
+    verdicts.push_back(v.ok);
+    return true;
+}
+constexpr Answer requester[] = {
+    Answer::through<&answer_to<0>>(), Answer::through<&answer_to<1>>(), Answer::through<&answer_to<2>>(),
+    Answer::through<&answer_to<3>>(), Answer::through<&answer_to<4>>(), Answer::through<&answer_to<5>>(),
+    Answer::through<&answer_to<6>>(), Answer::through<&answer_to<7>>(),
+};
+
+/// What an interrupt handler does under Rubato: its posts, then the exit
+/// that runs whatever they made ready.
+template <typename F>
+void isr(F f) {
+    RP::in_isr = true;
+    f();
+    RP::in_isr = false;
+    RP::interrupt_exit();
+}
+
+// One voter above the manager, one below.
+using Above = Voter<1>;
+using Below = Voter<2>;
+using SplitPm = brio::PowerManager<RP, Site, PowerConfig{}, Above, Below>;
+using SplitK = brio::Rubato<RP, Above, SplitPm, Below>;
+
+// Both voters above the manager.
+using HighA = Voter<3>;
+using HighB = Voter<4>;
+using HighPm = brio::PowerManager<RP, Site, PowerConfig{}, HighA, HighB>;
+using HighK = brio::Rubato<RP, HighA, HighB, HighPm>;
+
+template <typename K, typename Pm, typename V1, typename V2>
+void fresh() {
+    answered.clear();
+    verdicts.clear();
+    RP::reset();
+    brio::TimeEvents<RP>::clear_all();
+    while (Pm::queue.pop().has_value()) {
+    }
+    while (V1::queue.pop().has_value()) {
+    }
+    while (V2::queue.pop().has_value()) {
+    }
+    V1::asked = 0;
+    V2::asked = 0;
+    K::init_all();
+    RP::scheduler = &K::activate;
+    Site::arms = 0;
+    Site::state = SleepDepth::none;
+}
+
+} // namespace rub
+
+TEST_CASE("under Rubato a voter above the manager votes inside the question's post, one below after") {
+    rub::fresh<rub::SplitK, rub::SplitPm, rub::Above, rub::Below>();
+    rub::isr([] { brio::post<rub::SplitPm>(SleepRequested{SleepDepth::standby, rub::requester[0]}); });
+    CHECK(answered == std::vector<int>{0});
+    CHECK(rub::verdicts == std::vector<bool>{true});
+    CHECK(rub::Site::arms == 1);
+    CHECK(rub::Site::armed() == SleepDepth::standby);
+    CHECK(rub::SplitPm::queue.empty());
+}
+
+TEST_CASE("under Rubato a doorbell the full queue refuses loses no vote") {
+    rub::fresh<rub::HighK, rub::HighPm, rub::HighA, rub::HighB>();
+    int n = 0;
+    uint16_t filled = 0;   // the overflow count once the handler's posts are done
+    rub::isr([&n, &filled] {
+        while (n < 8 && brio::post<rub::HighPm>(SleepRequested{SleepDepth::standby, rub::requester[n]})) {
+            ++n;
+        }
+        filled = rub::HighPm::queue.overflows();
+    });
+    REQUIRE(n >= 2);
+    REQUIRE(n < 8);
+    // After the handler's exit: the voters, above the manager, voted inside
+    // its dispatch of the opener, whose slot is still taken - the doorbell
+    // refused at least once.
+    CHECK(rub::HighPm::queue.overflows() != filled);
+    CHECK(each_answered_once(n));
+    CHECK(rub::HighPm::queue.empty());
+
+    answered.clear();
+    rub::isr([] { brio::post<rub::HighPm>(SleepRequested{SleepDepth::standby, rub::requester[0]}); });
+    CHECK(answered == std::vector<int>{0});
 }

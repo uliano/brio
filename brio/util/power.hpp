@@ -27,10 +27,13 @@
  * docs/design/power.md, "The power model".
  *
  * Who calls what, and from where:
- *  - SleepRequested and every SleepVote reach the manager through
- *    post(), legal from any context (kernel/post.hpp); the manager
- *    dispatches them in the kernel loop, in main context, and posts
- *    PrepareSleep to each voter, which answers in its own dispatch;
+ *  - SleepRequested reaches the manager through post(), legal from any
+ *    context (kernel/post.hpp); the manager dispatches it in the kernel
+ *    loop, in main context, and posts PrepareSleep to each voter, which
+ *    answers in its own dispatch through the reply the question carries:
+ *    the vote is counted in the manager's words under the platform's
+ *    critical section and a doorbell event is posted, so no full queue
+ *    loses a vote;
  *  - nothing in the manager waits: a round is a sequence of
  *    dispatches, and the sleep itself is the platform's idle() when
  *    every queue is empty after the site was armed;
@@ -171,11 +174,14 @@ struct SleepVote {
 
 /// Asked of every voter before a sleep round: "may the program stop at
 /// this depth right now?" Answer through `reply` - always, exactly once,
-/// from the voter's own dispatch (reply.send() posts, it does not
-/// wait): a voter that never replies stalls the round (the manager
+/// from the voter's own dispatch (reply.send() records the vote with
+/// the manager and does not wait; a full manager queue cannot lose it):
+/// a voter that never replies stalls the round (the manager
 /// waits for unanimity, it does not time out - a missing reply is a
-/// bug, not a condition to recover from). A voter's queue therefore
-/// needs a slot for the PrepareSleep.
+/// bug, not a condition to recover from). A PrepareSleep the voter's
+/// queue refuses is that voter's not-ok: the manager counts it as one,
+/// so a full queue costs the round and never stalls it. A voter that
+/// must not refuse rounds that way keeps a slot for the PrepareSleep.
 struct PrepareSleep {
     SleepDepth depth;
     ReplyTo<SleepVote> reply;
@@ -186,8 +192,13 @@ struct PrepareSleep {
 /// command, a supervisor). `reply` learns the outcome the same way a
 /// voter speaks: ok = the site is armed at some depth (or, for `none`,
 /// nothing was asked of anyone), not-ok = the round was refused - by a
-/// voter, by the site, by the deadline guard, or because another round
-/// was already running. `depth` is what the requester wants; standing
+/// voter (or a voter's queue with no room for the question), by the
+/// site, by the deadline guard, because another round was already
+/// running, or because the manager's own queue had no room to judge a
+/// request again after a wake. Every request the manager's queue took is
+/// answered once (a post to the requester, which its own queue must have
+/// room for); one the manager's queue refused is answered by post()
+/// itself, false at the requester's own call. `depth` is what the requester wants; standing
 /// restrictions may clamp it and the target may map it shallower.
 struct SleepRequested {
     SleepDepth depth;
@@ -325,15 +336,16 @@ public:
 
     /// sizeof...(Voters) + 3 events deep (kernel/event_queue.hpp's
     /// depth: the events that can WAIT while one is being dispatched).
-    /// What can wait during a round while a vote is dispatched: the other
-    /// voters' answers (sizeof...(Voters) - 1), the request the wake path
-    /// re-posts, and a second requester's request (refused when served,
-    /// collecting() below, but a queued event until then): that is
-    /// sizeof...(Voters) + 1, and the request that opened the round is no
-    /// longer in the queue. The depth keeps two places of margin, one for
-    /// each further hand on the manager that nothing here forbids (a third
-    /// requester, a lock's event); a program that counts its requesters
-    /// could shrink it, and no suite has needed the margin.
+    /// Nothing a round needs to end travels in the queue alone: the votes
+    /// are words (vote_in()), the queue carries one doorbell for them at
+    /// most, and a doorbell the full queue refuses is replaced by the
+    /// dispatches of the events that filled it. So the depth decides only
+    /// how many requests wait to be answered instead of being refused at
+    /// their post (post() answers false to the requester at once): the
+    /// doorbell, the request the wake path re-posts and a second
+    /// requester's request make three, and the voter count is margin for
+    /// further requesters, which a program that counts its own could
+    /// shrink.
     static inline EventQueue<Event, sizeof...(Voters) + 3, P> queue;
 
     /// Disarms the site and starts between rounds, every lock count
@@ -342,8 +354,12 @@ public:
     static void init() {
         Site::disarm();
         armed_depth_ = SleepDepth::none;
-        outstanding_ = 0;
         refused_ = false;
+        votes_in_ = 0;
+        said_no_ = false;
+        asked_ = 0;
+        rung_ = false;
+        open_ = false;
         Base::start(&idle_state);
     }
 
@@ -401,25 +417,45 @@ private:
 
     /// Waiting for the voters. A second request while a round runs is
     /// refused rather than queued: the answer would be about a machine
-    /// state that no longer exists by the time it is served.
+    /// state that no longer exists by the time it is served. The votes
+    /// themselves are words (vote_in()); a SleepVote reaching this state
+    /// is the doorbell that says one came, and a request served here
+    /// looks at them too, so a doorbell the full queue refused loses
+    /// nothing: the events that filled it bring the dispatches that look.
     static Status collecting(const Event& e) {
         return match(e,
             [](Entry) { return Base::handled(); },
             [](Exit) { return Base::handled(); },
             [](const SleepRequested& r) {
                 r.reply.send(SleepVote{false});
-                return Base::handled();
+                // A doorbell still queued concludes the round when it is
+                // served; with none queued, nothing else will come.
+                return look_at_votes(false);
             },
-            [](SleepVote v) {
-                if (!v.ok) {
-                    refused_ = true;
-                }
-                if (--outstanding_ != 0) {
-                    return Base::handled();
-                }
-                return conclude() ? Base::transition(&armed_state)
-                                  : Base::transition(&idle_state);
-            });
+            [](SleepVote) { return look_at_votes(true); });
+    }
+
+    /// The round concluded once every voter asked has voted: at the
+    /// doorbell's own dispatch, or at another event's when no doorbell is
+    /// queued - never while one is, so no doorbell outlives its round
+    /// (one reaching armed_state would be taken for the wake).
+    static Status look_at_votes(bool doorbell) {
+        bool done;
+        {
+            typename P::CriticalSection cs;
+            if (doorbell) {
+                rung_ = false;
+            }
+            done = !rung_ && votes_in_ == asked_;
+            if (done) {
+                open_ = false;   // a vote past the count is a voter's bug, dropped
+                refused_ = refused_ || said_no_;
+            }
+        }
+        if (!done) {
+            return Base::handled();
+        }
+        return conclude() ? Base::transition(&armed_state) : Base::transition(&idle_state);
     }
 
     /// The site is armed, and any event reaching here is taken as the
@@ -435,7 +471,13 @@ private:
             [](Exit) { return Base::handled(); },
             [](const SleepRequested& r) {
                 wake();
-                post<Self>(r);
+                // The request's own slot is still taken while it is
+                // dispatched: a queue full of other events refuses the
+                // re-post, and the request is then answered not-ok rather
+                // than lost with its requester waiting.
+                if (!post<Self>(r)) {
+                    r.reply.send(SleepVote{false});
+                }
                 return Base::transition(&idle_state);
             },
             [](SleepVote) {
@@ -468,9 +510,36 @@ private:
         if constexpr (sizeof...(Voters) == 0) {
             return conclude() ? Base::transition(&armed_state) : Base::handled();
         } else {
-            outstanding_ = sizeof...(Voters);
-            const PrepareSleep p{d, reply_to<Self, SleepVote>()};
-            (post<Voters>(p), ...);
+            // A PrepareSleep a voter's queue refuses is that voter's
+            // not-ok: it will never answer, so it is not waited for. The
+            // round still waits for every voter that was asked - their
+            // votes belong to this round, and a round closed before they
+            // came would count them in the next one.
+            {
+                typename P::CriticalSection cs;
+                votes_in_ = 0;
+                said_no_ = false;
+                asked_ = sizeof...(Voters);   // lowered below once the questions are counted
+                open_ = true;
+            }
+            const PrepareSleep p{d, ReplyTo<SleepVote>::template through<&vote_in>()};
+            uint8_t asked = 0;
+            ((post<Voters>(p) ? void(++asked) : void(refused_ = true)), ...);
+            if (asked == 0) {
+                {
+                    typename P::CriticalSection cs;
+                    open_ = false;
+                }
+                (void)conclude();   // refused: nothing armed, the requester told not-ok
+                return Base::handled();
+            }
+            {
+                // A voter that preempts this dispatch (a preemptive kernel)
+                // may have voted already; its doorbell is queued, or the
+                // queue's other events are, and either brings the look.
+                typename P::CriticalSection cs;
+                asked_ = asked;
+            }
             return Base::transition(&collecting);
         }
     }
@@ -539,8 +608,54 @@ private:
     static inline SleepDepth requested_ = SleepDepth::none;
     static inline SleepDepth armed_depth_ = SleepDepth::none;
     static inline ReplyTo<SleepVote> requester_{};
-    static inline uint8_t outstanding_ = 0;
-    static inline bool refused_ = false;
+    static inline bool refused_ = false;   // the dispatch's: a question a voter's queue refused
+
+    /// A voter's answer, through the reply every PrepareSleep carries: the
+    /// vote is counted in words, then a doorbell rings unless one is
+    /// queued. From the voter's dispatch, or any context on the manager's
+    /// own core: the words are taken under the platform's critical
+    /// section, which masks that core alone, and the post is outside it.
+    /// A voter on another core is not provided for - a power model across
+    /// the cores is a declared gap (docs/rp2040/multicore.md, "Not covered
+    /// yet"). The vote cannot be lost to a full queue - the queue
+    /// carries only the doorbell, and a refused doorbell leaves the queue
+    /// full of events whose dispatches look at the votes - so a round
+    /// always ends once its voters have answered.
+    static bool vote_in(const SleepVote& v) {
+        bool ring = false;
+        {
+            typename P::CriticalSection cs;
+            if (!open_) {
+                return true;   // no round in force: a voter's bug, dropped
+            }
+            if (votes_in_ != UINT8_MAX) {
+                ++votes_in_;
+            }
+            if (!v.ok) {
+                said_no_ = true;
+            }
+            if (!rung_) {
+                rung_ = true;
+                ring = true;
+            }
+        }
+        if (ring && !post<Self>(SleepVote{v.ok})) {
+            typename P::CriticalSection cs;
+            rung_ = false;   // the queue is full: its events bring the look
+        }
+        return true;
+    }
+
+    // The round's votes (vote_in()'s and the dispatch's, under the
+    // critical section): how many came, whether one said no, how many are
+    // awaited, whether a doorbell is queued, whether a round takes votes.
+    static inline uint8_t votes_in_ = 0;
+    static inline bool said_no_ = false;
+    static inline uint8_t asked_ = 0;
+    static inline bool rung_ = false;
+    static inline bool open_ = false;
+
+    static_assert(sizeof...(Voters) < UINT8_MAX, "a round counts its voters in eight bits");
 };
 
 } // namespace brio

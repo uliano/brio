@@ -1,16 +1,17 @@
 // test_avr_serial - the USART test SUITE for the AVR DA/DB/EA target, in
 // two halves.
 //
-// SINGLE BOARD (a..i, I, T, `z`): instance and route handling (including
+// SINGLE BOARD (a..i, I, T, R, `z`): instance and route handling (including
 // the pinless NONE route and the teardown), the whole frame-format matrix
 // through the internal loop-back, the receive FIFO's overflow, the
 // multiprocessor filter, the TXC/DRE semantics, an ELECTRICAL check of
 // the fractional baud generator (the start bit measured by a TCB
 // through the event system), the clock rebase, auto-baud and Host SPI;
 // then the Uart task's own two contracts - errors injected into a stream
-// cost exactly the frames they hit (I), and tx_idle() is the wire's,
-// timed on the pad (T). Every lower-case letter was taken, hence the two
-// capitals.
+// cost exactly the frames they hit (I), tx_idle() is the wire's,
+// timed on the pad (T), and a clock change after release() waits for
+// nothing the released port still holds (R). Every lower-case letter was
+// taken, hence the capitals.
 //
 // THE RATE ON THE WIRE, which a loop alone cannot tell (both ends share
 // one BAUD register): every single-board letter that moves frames also
@@ -86,8 +87,8 @@
 // in two halves with the by-name letters in the second. The 128 KB DA
 // and DB build one image.
 //
-// build: boards = db48,da48,ea48
-// build: groups = abcdefghiITF,jklmnopq,rstuvwxB
+// build: boards = db48,db64,da48,ea48
+// build: groups = abcdefghiITRF,jklmnopq,rstuvwxB
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -214,7 +215,7 @@ using DynClock = DynamicClock<SysClock, Serial, UlTx, Meter>;
 /// z runs the single-board letters, y the two-board ones; v, w and x are
 /// run by name. The table holds every letter of the suite where the
 /// image carries them all, a group's where it carries one group.
-constexpr uint8_t letters_max = test_letters == nullptr ? 27 : test_letters_default_max();
+constexpr uint8_t letters_max = test_letters == nullptr ? 28 : test_letters_default_max();
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
 constexpr char second_key = brio::second_key_for("jklmnopqrstuB", 'y');
@@ -1055,6 +1056,93 @@ void tg_rebase() {
     drain();
     wire_verdict(at24 ? "back at 24 MHz, through the task" : "back at 20 MHz, through the task",
                  115'200u, 1024u, pm_back);
+
+    Ul::enable_rxc_interrupt(false);
+    quiesce();
+}
+
+// ---- R: a clock change after a release with bytes still queued -------------------
+// release() hands the instance back and discards what the transmit ring
+// still held, so the port's rebase() - it stays one of the DynamicClock's
+// users - has nothing to wait for and no rate to keep. The letter fills the
+// ring at 9600 baud and releases at once, then judges three things.
+//  - What was queued: the ring's room plus two or three. The transmitter
+//    holds three bytes - TXDATA, the TX buffer behind it and the shift
+//    register (27.3.2.3). The first write sets DREIE; dre() hands the first
+//    byte to TXDATA, which passes it to the empty buffer at once and sets
+//    DREIF again, so the second byte reaches TXDATA too: two leave the ring
+//    whatever else happens. The third leaves only if the shift register has
+//    taken the first byte from the buffer before the loop's last write -
+//    it takes it when it is ready to send a new frame, a moment the chapter
+//    does not fix against the CPU's writes, so the count is a race and both
+//    ends are correct. None leaves after that until the first frame ends,
+//    1.04 ms later, and the loop's writes, a few dozen instructions each,
+//    end well before.
+//  - The ring discarded at the release: tx_idle() answers true. The two
+//    or three frames the transmitter holds at that moment are not judged: what
+//    becomes of them is the resource's teardown (CTRLB cleared, the route
+//    to NONE), which this letter does not watch on the pad - a capture on
+//    the TXD pin across the release would.
+//  - The clock switch waits for nothing: the console drained first, every
+//    other user's rebase() is register writes, so set() returns within the
+//    tick it started in, plus one tick of quantization on P::now() (the
+//    RTC's 1024 Hz, which the switch does not touch). A port that waited
+//    for the ring and the transmitter to drain would read some 35 ticks
+//    (34 frames of 1.04 ms); one that waits for
+//    ever never prints the verdict, and the run reports the letter hung.
+// Then the next init(), at the new clock in loop-back, starts clean: every
+// byte that comes back is the new run's (0x5A), none of the 0xA5 queued
+// before the release.
+
+void tR_release_rebase() {
+    print(serial, at24 ? "R a clock change after release() with bytes queued, 24 -> 12 -> 24 MHz"
+                       : "R a clock change after release() with bytes queued, 20 -> 10 -> 20 MHz", crlf);
+    quiesce();
+    verdict("DynamicClock init (boot = the crystal)", DynClock::init());
+    UlTx::init(DynClock{}, 9'600u);
+    const uint32_t room = UlTx::tx_room();
+    uint32_t queued = 0;
+    while (UlTx::write_byte(0xA5)) {
+        ++queued;
+    }
+    UlTx::release();
+    const bool discarded = UlTx::tx_idle();
+    print(serial, "  ", queued, " bytes queued into a ring of ", room, crlf);
+    verdict("queued: the ring's room plus the two or three the transmitter took",
+            queued >= room + 2u && queued <= room + 3u);
+    verdict("release() discards the transmit ring (tx_idle)", discarded);
+
+    const bool drained = console_drain();
+    const uint32_t t0 = P::now();
+    const bool down = DynClock::set(SysClock::hz / 2u);
+    const uint32_t took = P::now() - t0;
+    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", down);
+    print(serial, "  the switch took ", took, " ticks", crlf);
+    verdict("the switch waits for nothing the released port holds (<= 1 tick)", drained && took <= 1u);
+
+    UlTx::init(DynClock{}, 115'200u);
+    Ul::loop_back(true);
+    uint8_t echoed = 0;
+    uint8_t stale = 0;
+    uint8_t other = 0;
+    for (uint8_t i = 0; i < 8; ++i) {
+        (void)UlTx::write_byte(0x5A);
+    }
+    // Eight frames at 115200 are 0.7 ms: 20 ms on the tick, whatever the
+    // CPU clock, and everything that arrived within it counted.
+    (void)brio::wait_ticks<P>([&] {
+        uint8_t b;
+        while (UlTx::read_byte(b)) {
+            if (b == 0x5A) ++echoed;
+            else if (b == 0xA5) ++stale;
+            else ++other;
+        }
+        return false;
+    }, brio::ticks_from_ms<P>(20));
+    print(serial, "  after the re-init: ", echoed, " echoed, ", stale, " stale, ", other, " other", crlf);
+    verdict("the re-init's run comes back whole, nothing queued before the release",
+            echoed == 8u && stale == 0u && other == 0u);
+    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", DynClock::set(SysClock::hz));
 
     Ul::enable_rxc_interrupt(false);
     quiesce();
@@ -3998,6 +4086,7 @@ void register_tests() {
     bench.letter('i', "host spi", prelude<ti_mspi>);
     bench.letter('I', "injected errors", prelude<tI_injected>);
     bench.letter('T', "tx_idle on the pad", prelude<tT_tx_idle>);
+    bench.letter('R', "a clock change after release() with bytes queued", prelude<tR_release_rebase>);
 #if !defined(USART4)
     bench.letter('F', "SFDEN in Active mode (the AVR EA)", prelude<tF_sfden_active>);
 #endif

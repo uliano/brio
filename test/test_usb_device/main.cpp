@@ -577,6 +577,105 @@ TEST_CASE_TEMPLATE("the line coding and the control lines are received through t
     R::detach();
 }
 
+namespace {
+
+/// Writes a line coding through its data stage, as a host does; false
+/// when any stage of the request is not carried out.
+template <typename R>
+bool write_line_coding(const uint8_t (&coding)[7]) {
+    return R::control_write({0x21, UsbCdcRequest::set_line_coding, 0, 0, 7}, coding);
+}
+
+/// Requests with no data stage, as many as asked (SET_CONTROL_LINE_STATE,
+/// what a terminal sends at every open and close); the number the device
+/// did not carry out.
+template <typename R>
+uint32_t no_data_requests(uint32_t n) {
+    uint32_t refused = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (!R::control_write({0x21, UsbCdcRequest::set_control_line_state, static_cast<uint16_t>(i & 3u), 0, 0})) {
+            ++refused;
+        }
+    }
+    return refused;
+}
+
+/// Rig types of their own, used by one case alone: the device's words start
+/// at their values from boot, so the setup packets' count is known.
+using BootOne = Rig<one_deep, 512, 128>;
+using BootDeep = Rig<deep, 512, 128>;
+using BootH5 = Rig<h5_like, 512, 128>;
+
+}  // namespace
+
+// The vector numbers each setup packet, and numbers a control write's data
+// with the number of the setup packet it belongs to; the dispatch takes the
+// data whose number is the request's. Both numbers are eight bits: the
+// numbering comes round every 256 setup packets, and the data number of a
+// control write long finished must never be taken for the data of a new
+// one.
+TEST_CASE_TEMPLATE("a control write 256 setup packets after the last one is answered with its own data", R, One, Deep,
+                   H5) {
+    R::enumerate();
+    const uint8_t first[7] = {0x00, 0x96, 0x00, 0x00, 0, 0, 8};    // 38400, 8N1
+    const uint8_t second[7] = {0x00, 0xE1, 0x00, 0x00, 0, 2, 7};   // 57600, even, 7 bits
+    REQUIRE(write_line_coding<R>(first));
+    REQUIRE(R::Port::line_coding().baud == 38400u);
+    const uint16_t before = R::Device::tallies().setups.n;
+    // 255 setup packets with no data stage: the 256th after the first write
+    // carries that write's number again.
+    REQUIRE(no_data_requests<R>(255) == 0u);
+    REQUIRE(static_cast<uint16_t>(R::Device::tallies().setups.n - before) == 255u);
+    CHECK(write_line_coding<R>(second));   // its status stage answered, not left at NAK
+    CHECK(R::Port::line_coding().baud == 57600u);
+    CHECK(R::Port::line_coding().parity == 2u);
+    CHECK(R::Port::line_coding().data_bits == 7u);
+    const auto back = R::control_read({0xA1, UsbCdcRequest::get_line_coding, 0, 0, 7});
+    CHECK(back == std::vector<uint8_t>(second, second + 7));
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("the 256th setup packet from boot, a control write, is answered with its own data", R, BootOne,
+                   BootDeep, BootH5) {
+    R::enumerate();
+    const uint16_t so_far = R::Device::tallies().setups.n;
+    REQUIRE(so_far < 255u);
+    // No control write since boot: the setup packets up to the 255th have no
+    // data stage, and the 256th's number is the one the data carries before
+    // any data has come.
+    REQUIRE(no_data_requests<R>(255u - so_far) == 0u);
+    REQUIRE(R::Device::tallies().setups.n == 255u);
+    const uint8_t coding[7] = {0x00, 0xE1, 0x00, 0x00, 0, 2, 7};   // 57600, even, 7 bits
+    CHECK(write_line_coding<R>(coding));
+    CHECK(R::Port::line_coding().baud == 57600u);
+    CHECK(R::Port::line_coding().parity == 2u);
+    CHECK(R::Port::line_coding().data_bits == 7u);
+    const auto back = R::control_read({0xA1, UsbCdcRequest::get_line_coding, 0, 0, 7});
+    CHECK(back == std::vector<uint8_t>(coding, coding + 7));
+    R::detach();
+}
+
+// The answer's tag names its setup packet's eight-bit number and the phase;
+// the vector carries out a tag that differs from the last one it took. When
+// 255 setup packets in a row go unanswered (each abandoned by a bus reset
+// before the dispatch reads it), the next one carries the number of the last
+// answer taken, and its answer, of the same phase, must still be new.
+TEST_CASE_TEMPLATE("an answer 256 setup packets after the last one carried out, none answered between, is carried out",
+                   R, One, Deep, H5) {
+    R::enumerate();
+    REQUIRE(R::control_read(get_descriptor(UsbDescriptorType::device, 0, 18)).size() == 18u);
+    const uint16_t before = R::Device::tallies().setups.n;
+    for (int i = 0; i < 255; ++i) {
+        R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+        R::vector();   // recorded under the current reset count
+        R::Sim::host_reset();
+        R::settle();   // the reset read first: the setup packet is not answered
+    }
+    REQUIRE(static_cast<uint16_t>(R::Device::tallies().setups.n - before) == 255u);
+    CHECK(R::control_read(get_descriptor(UsbDescriptorType::device, 0, 18)).size() == 18u);
+    R::detach();
+}
+
 // =============================================================================
 // the control plane's timing
 // =============================================================================

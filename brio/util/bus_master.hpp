@@ -386,8 +386,8 @@ public:
     // excess requests from crowding out a control event - the headroom
     // the copied FIFO gave when the waiting requests lived outside the
     // queue: a dropped TransferDone wedges an untimed bus, and a dropped
-    // PrepareSleep is a vote that never comes back while the manager
-    // waits for unanimity rather than timing out. The queue's spare slot
+    // PrepareSleep is a refused sleep (the manager counts the refused
+    // question as a not-ok vote). The queue's spare slot
     // (it holds depth + 1) is the event being dispatched, which is where
     // a request the FIFO has no room for is answered from. A timed bus
     // adds headroom for its own events: a BusTimeout or two (a stale one
