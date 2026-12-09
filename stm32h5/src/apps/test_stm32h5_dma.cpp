@@ -47,7 +47,11 @@
 //      back on thirteen of the fourteen other channels of both controllers
 //      (all but GPDMA2's channel 7, the console's in letter g): every byte,
 //      every interrupt, every answer, the copies' content; then the ring
-//      ranked below copies at `high`, and the receiver after it
+//      ranked below copies at `high` with the interrupt transmitter keeping
+//      the wire full, the copies started once 1024 bytes have come back:
+//      the overrun counted (ORE and the skip epoch), the stream in order up
+//      to the first counted loss (1024 bytes or more), and the receiver
+//      after it whole
 //   k  the arbiter's weights: two copies of one controller on one pair of
 //      ports at each pair of levels, the share each took
 //   l  what a copy costs the core: the start, the refusal and the last
@@ -59,6 +63,11 @@
 //   n  what busy() stands on: short blocks whose CxCR, CxSR and last
 //      element are read in the next access after the start and after the
 //      end, alone and under twelve copies; and blocks that fail
+//   o  the receive ring's vector held under PRIMASK for 1.5 laps of the
+//      wire from the second lap's last four elements (one completion flag
+//      for two wraps), at 1 and 10 Mbaud: the bytes judged by content, a
+//      stream whose bytes say where they stand, and every gap they show
+//      required in the skip epoch
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -119,9 +128,13 @@ constexpr UartOptions loop_lo_opts{.half_duplex = true,
                                    .single_wire_push_pull = true,
                                    .rx_priority = DmaPriority::low_weight_low};
 using LoopLo = Uart<3, loop_pins, loop_ring, 2048, LoopTx, LoopRx, loop_lo_opts>;
+/// The same ring below the copies with the interrupt transmitter (letter j):
+/// the copies at `high` starve a transmit channel as they starve the ring,
+/// and the CPU's transmitter keeps the wire full while the ring starves.
+using LoopLoIrq = Uart<3, loop_pins, loop_ring, 2048, NoDmaEngine, LoopRx, loop_lo_opts>;
 
-/// Which task the shared vectors serve: 0 none, 1 LoopHi, 2 LoopLo; and the
-/// console's: false Serial, true ConsoleDma.
+/// Which task the shared vectors serve: 0 none, 1 LoopHi, 2 LoopLo,
+/// 3 LoopLoIrq; and the console's: false Serial, true ConsoleDma.
 volatile uint8_t loop_mode = 0;
 volatile bool console_dma = false;
 
@@ -693,15 +706,32 @@ struct LoopResult {
     uint8_t overruns;
     uint8_t hw_overruns;
     uint8_t faults;
-    uint32_t skips;
+    uint32_t skips;     ///< the skip epoch's moves during the run
     uint32_t writes;
+    uint32_t judged;    ///< bytes released before the first counted loss
+    uint32_t wrong_early; ///< of them, bytes not the stream's
 };
 
-/// N bytes of the xorshift sequence through the loop task `L`, at `baud`,
-/// pumping the copy load meanwhile when `load` is set. Counts and checks
-/// every byte in order.
 template <typename L>
-LoopResult run_loop(uint32_t baud, uint32_t n, bool load) {
+constexpr uint8_t loop_mode_of() {
+    if constexpr (std::is_same_v<L, LoopHi>) {
+        return 1u;
+    } else if constexpr (std::is_same_v<L, LoopLo>) {
+        return 2u;
+    } else {
+        static_assert(std::is_same_v<L, LoopLoIrq>, "a loop task the vectors serve");
+        return 3u;
+    }
+}
+
+/// N bytes of the xorshift sequence through the loop task `L`, at `baud`,
+/// pumping the copy load meanwhile when `load` is set, from the moment
+/// `load_from` bytes have come back (0: from the start). Counts and checks
+/// every byte in order; the bytes of each run released while the skip
+/// epoch still stands where init() left it are also counted apart
+/// (`judged`, `wrong_early`): the stream up to its first counted loss.
+template <typename L>
+LoopResult run_loop(uint32_t baud, uint32_t n, bool load, uint32_t load_from = 0) {
     LoopResult res{};
     tx_tally.reset();
     rx_tally.reset();
@@ -709,7 +739,9 @@ LoopResult run_loop(uint32_t baud, uint32_t n, bool load) {
     if (!L::init(clock, baud)) {
         return res;
     }
-    loop_mode = std::is_same_v<L, LoopHi> ? 1u : 2u;
+    loop_mode = loop_mode_of<L>();
+    const uint32_t skips0 = L::rx_skips();
+    bool lost = false;
     uint32_t tx_seed = 0x2468'ACE1u;
     uint32_t rx_seed = 0x2468'ACE1u;
     uint8_t stage[256];
@@ -718,7 +750,7 @@ LoopResult run_loop(uint32_t baud, uint32_t n, bool load) {
     const uint32_t budget = static_cast<uint32_t>((uint64_t{n} * 10u * SysClock::hz) / baud) * 4u + 25'000'000u;
     const uint32_t t0 = Ruler::now();
     while (res.received < n && Ruler::now() - t0 < budget) {
-        if (load) {
+        if (load && res.received >= load_from) {
             Copies::pump();
         }
         if (res.sent < n) {
@@ -738,13 +770,26 @@ LoopResult run_loop(uint32_t baud, uint32_t n, bool load) {
         }
         const auto run = L::read_span();
         if (!run.empty()) {
+            uint32_t bad = 0;
             for (const uint8_t b : run) {
                 if (b != static_cast<uint8_t>(xorshift(rx_seed))) {
-                    res.wrong = res.wrong + 1u;
+                    bad = bad + 1u;
                 }
             }
-            if (L::consume(static_cast<uint32_t>(run.size()))) {
-                res.received += static_cast<uint32_t>(run.size());
+            res.wrong += bad;
+            const uint32_t size = static_cast<uint32_t>(run.size());
+            if (L::consume(size)) {
+                res.received += size;
+            }
+            // The epoch read after the release, which counts a run torn
+            // under the consumer, and after the vectors that count an
+            // overrun had their chance: a run released before any loss
+            // was counted is the stream's, byte for byte.
+            if (!lost && L::rx_skips() == skips0) {
+                res.judged += size;
+                res.wrong_early += bad;
+            } else {
+                lost = true;
             }
         }
     }
@@ -760,7 +805,7 @@ LoopResult run_loop(uint32_t baud, uint32_t n, bool load) {
     res.overruns = L::rx_overruns();
     res.hw_overruns = L::hw_overruns();
     res.faults = L::dma_faults();
-    res.skips = L::rx_skips();
+    res.skips = L::rx_skips() - skips0;
     L::release();
     loop_mode = 0;
     return res;
@@ -769,6 +814,7 @@ LoopResult run_loop(uint32_t baud, uint32_t n, bool load) {
 void print_loop(const LoopResult& r) {
     print(serial, "  sent ", r.sent, " received ", r.received, " wrong ", r.wrong, " laps ", r.laps, " ring overruns ",
           r.overruns, " ORE ", r.hw_overruns, " dma faults ", r.faults, " skips ", r.skips, crlf);
+    print(serial, "  before the first counted loss: ", r.judged, " bytes, ", r.wrong_early, " of them wrong", crlf);
     print(serial, "  vectors: tx dma ", tx_tally.entries, " (", tx_tally.cycles, " cyc), rx dma ", rx_tally.entries,
           " (", rx_tally.cycles, " cyc), usart3 ", usart_tally.entries, " (", usart_tally.cycles, " cyc), writes ",
           r.writes, crlf);
@@ -1076,21 +1122,41 @@ void tj_contention() {
                   blocks > 1000u && copies_ok);
 
     // The knob turned down: the ring at low_weight_low, the copies at high.
+    // The bytes leave from the interrupt transmitter, which no copy starves:
+    // a transmit channel at low_weight_high starves below the copies with
+    // the ring, and a wire that carries a few dozen bytes overruns the
+    // receiver on some runs only (docs/stm32h5/dma.md, letter j). At 10
+    // Mbaud a frame is 1 us, and the receive FIFO and the shift register
+    // hold nine: a ring that is not granted for 9 us overruns. The copies
+    // run back to back at `high` on both controllers for the whole 16 ms,
+    // so the letter requires the overrun: a run that saw none did not
+    // reach the stage, and fails here rather than passing on nothing.
     Copies::arm(DmaPriority::high);
     Copies::prime();
     if (!drain_console()) {
+        bench.verdict("the console drained before the starved window", false);
         return;
     }
-    const LoopResult lo = run_loop<LoopLo>(baud, n, true);
+    // The copies start once 1024 bytes have come back: until then nothing
+    // outranks the ring, so the stream up to the first counted loss holds
+    // those 1024 bytes at least, and its order is judged on them.
+    constexpr uint32_t clean_head = 1024;
+    const LoopResult lo = run_loop<LoopLoIrq>(baud, n, true, clean_head);
     const bool lo_copies = Copies::settle_and_check();
-    print(serial, "  ring at low_weight_low, copies at high (the knob turned down; printed, not judged):", crlf);
+    print(serial, "  ring at low_weight_low, copies at high, the interrupt transmitter:", crlf);
     print_loop(lo);
-    // The receiver after a starvation, with no kick (Stm32h5Usart's
-    // rx_request_restart is false): a quiet line, then a burst alone.
+    bench.verdict("the starved ring overran, and said so: the USART's overrun (ORE) counted, the skip epoch moved",
+                  lo.sent == n && lo.hw_overruns != 0u && lo.skips != 0u);
+    bench.verdict("the 1024 bytes before the copies and every byte released after them before the first counted "
+                  "loss are the stream's, in order",
+                  lo.judged >= clean_head && lo.wrong_early == 0u);
+    // The receiver after the starvation, with no kick (Stm32h5Usart's
+    // rx_request_restart is false): a quiet line, then a burst alone, on
+    // the transport the ring serves by default.
     const LoopResult after = run_loop<LoopHi>(baud, 4096u, false);
     print(serial, "  the receiver after it, no load:", crlf);
     print_loop(after);
-    bench.verdict("after a starved ring the next burst arrives whole: no wedge without the kick",
+    bench.verdict("after a ring starved into overrun the next burst arrives whole: no wedge without the kick",
                   loop_whole(after, 4096u) && lo_copies);
 }
 
@@ -1628,6 +1694,214 @@ void tn_ending() {
     Dma<2>::reset();
 }
 
+// =============================================================================
+// o - the receive ring's vector held past a lap
+// =============================================================================
+/// Byte `p` of letter o's stream: a hash of its position, so that after a
+/// gap the reader finds where it is from the bytes alone (a counting byte
+/// would hide a gap of a whole number of 256-byte steps, and a lap of the
+/// 512-byte ring is two of them).
+uint8_t stream_byte(uint32_t p) {
+    uint32_t x = p * 0x9E37'79B1u;
+    x ^= x >> 15;
+    x *= 0x85EB'CA77u;
+    x ^= x >> 13;
+    x *= 0xC2B2'AE3Du;
+    x ^= x >> 16;
+    return static_cast<uint8_t>(x);
+}
+
+/// What the bytes received say against the stream, by content alone.
+struct StreamJudge {
+    uint32_t matched;   ///< bytes that are the stream's next one
+    uint32_t gaps;      ///< places where the stream jumped ahead, its missing tail one of them
+    uint32_t lost;      ///< bytes the jumps passed over
+    uint32_t strays;    ///< bytes that are no byte of the stream ahead
+};
+
+/// The bytes received judged against the first `length` bytes of the
+/// stream. In step, a byte is the next one's. Out of step, the eight bytes
+/// from there are looked for in the stream ahead of the byte expected: found,
+/// the jump is one gap of that many bytes; not found, the first of them is a
+/// stray and the window moves on by one. Eight hashed bytes match a wrong
+/// place with odds of 2^-64 for each of the at most 2047 places tried.
+StreamJudge judge_stream(const uint8_t* got, uint32_t count, uint32_t length) {
+    constexpr uint32_t window = 8;
+    StreamJudge j{};
+    uint32_t expect = 0;
+    uint32_t i = 0;
+    while (i < count) {
+        if (expect < length && got[i] == stream_byte(expect)) {
+            expect = expect + 1u;
+            i = i + 1u;
+            j.matched = j.matched + 1u;
+            continue;
+        }
+        bool found = false;
+        if (count - i >= window) {
+            for (uint32_t p = expect + 1u; p + window <= length && !found; ++p) {
+                uint32_t k = 0;
+                while (k < window && got[i + k] == stream_byte(p + k)) {
+                    k = k + 1u;
+                }
+                if (k == window) {
+                    j.gaps = j.gaps + 1u;
+                    j.lost += p - expect;
+                    expect = p;
+                    found = true;
+                }
+            }
+        }
+        if (!found) {
+            j.strays = j.strays + 1u;
+            i = i + 1u;
+        }
+    }
+    if (expect < length) {
+        j.gaps = j.gaps + 1u;
+        j.lost += length - expect;
+    }
+    return j;
+}
+
+constexpr uint32_t lap_stream = 2047;   // the transmit ring's capacity: one block
+
+struct LapStage {
+    bool up;              ///< init() and the whole stream queued as one block
+    bool staged;          ///< the mask came up inside the window, laps() still 1
+    uint32_t remaining_at;  ///< the ring's remaining() under the mask, at its start
+    uint32_t moved;       ///< bytes the transmit channel read while the mask was up
+    uint32_t left_at;     ///< bytes its block still had to read when the mask came up
+    uint32_t laps_end;    ///< laps() after the stream: three wraps in 2047 bytes
+    uint32_t received;    ///< bytes captured from runs released intact
+    uint32_t skips;       ///< the skip epoch's moves
+    uint8_t hw_overruns;
+    uint8_t faults;
+    StreamJudge judge;
+};
+
+/// One pass: letter o's stream through LoopHi at `baud`, the receive
+/// vector held under PRIMASK for 1.5 laps of the wire from the second
+/// lap's last four elements, every byte of every run released intact
+/// captured and judged after the window closes.
+LapStage lap_stage(uint32_t baud) {
+    using TxChannel = DmaChannel<LoopTx::controller, LoopTx::channel>;
+    LapStage st{};
+    rx_tally.reset();
+    tx_tally.reset();
+    usart_tally.reset();
+    for (uint32_t p = 0; p < lap_stream; ++p) {
+        buf_b[p] = stream_byte(p);
+    }
+    if (!LoopHi::init(clock, baud)) {
+        return st;
+    }
+    loop_mode = 1;
+    const uint32_t skips0 = LoopHi::rx_skips();
+    // init() leaves the transmit ring empty at its first slot, so the run
+    // it hands the idle engine is the whole stream: one block of 2047
+    // bytes, which runs on with every interrupt masked.
+    st.up = LoopHi::write_bulk(std::span<const uint8_t>(buf_b, lap_stream)) == lap_stream;
+    const uint32_t frame = 10u * SysClock::hz / baud;   // 2500 cycles at 1 Mbaud, 250 at 10
+    // The hold: 1.5 laps of the wire, 768 frames. From the second lap's
+    // last four elements (the head at 1020..1023) the ring wraps at 1024 and
+    // again at 1536, 517 frames or fewer later, and the hold ends near 1788,
+    // short of the stream's end at 2047: both wraps under one hold, one
+    // completion flag latched for the two.
+    const uint32_t hold_us = static_cast<uint32_t>(uint64_t{3u * loop_ring / 2u} * 10u * 1'000'000u / baud);
+    const uint32_t budget = (lap_stream + 64u) * frame + 2'500'000u;   // the stream, then 10 ms
+    bool armed = st.up;
+    uint32_t got = 0;
+    const uint32_t t0 = Ruler::now();
+    while (Ruler::now() - t0 < budget) {
+        if (armed && LoopRx::laps() == 1u && LoopRx::remaining() <= 64u) {
+            armed = false;
+            // The ring holds what is unread; the window is the lap's last
+            // four elements, 4 frames, and a turn of this loop is a few
+            // cycles. Bounded at 70 frames: the 64 elements and some.
+            const uint32_t w0 = Ruler::now();
+            while (LoopRx::laps() == 1u && LoopRx::remaining() > 4u && Ruler::now() - w0 < 70u * frame) {
+            }
+            disable_interrupts();
+            const uint32_t laps_at = LoopRx::laps();
+            st.remaining_at = LoopRx::remaining();
+            st.left_at = TxChannel::remaining_bytes();
+            spin_us<Ruler>(hold_us);
+            const uint32_t left_after = TxChannel::remaining_bytes();
+            enable_interrupts();
+            st.moved = st.left_at - left_after;
+            st.staged = laps_at == 1u && st.remaining_at <= 4u;
+        }
+        const auto run = LoopHi::read_span();
+        if (!run.empty()) {
+            const uint32_t size = static_cast<uint32_t>(run.size());
+            const uint32_t room = static_cast<uint32_t>(sizeof(buf_a)) - got;
+            const uint32_t take = size < room ? size : room;
+            for (uint32_t k = 0; k < take; ++k) {
+                buf_a[got + k] = run[k];
+            }
+            // A run released false was written over while it was held: the
+            // ring counted it and it is not the stream, so it is dropped.
+            if (LoopHi::consume(size)) {
+                got += take;
+            }
+        }
+    }
+    st.laps_end = LoopRx::laps();
+    st.received = got;
+    st.skips = LoopHi::rx_skips() - skips0;
+    st.hw_overruns = LoopHi::hw_overruns();
+    st.faults = LoopHi::dma_faults();
+    LoopHi::release();
+    loop_mode = 0;
+    st.judge = judge_stream(buf_a, got, lap_stream);
+    return st;
+}
+
+void to_held_lap() {
+    const uint32_t bauds[2] = {1'000'000u, 10'000'000u};
+    constexpr uint32_t passes = 3;
+    bool staged = true;
+    bool lost = true;
+    bool counted = true;
+    bool clean = true;
+    for (const uint32_t baud : bauds) {
+        for (uint32_t k = 0; k < passes; ++k) {
+            if (!drain_console()) {
+                bench.verdict("the console drained before the window", false);
+                return;
+            }
+            const LapStage st = lap_stage(baud);
+            print(serial, "  ", baud, " baud: remaining ", st.remaining_at, " at the mask, ", st.moved,
+                  " bytes read by the transmit channel under it (", st.left_at, " left), laps ", st.laps_end,
+                  " for 3 wraps; received ", st.received, ", gaps ", st.judge.gaps, " (", st.judge.lost,
+                  " bytes), strays ", st.judge.strays, ", skips ", st.skips, ", ORE ", st.hw_overruns,
+                  ", dma faults ", st.faults, crlf);
+            // The window: the head at 1020..1023 when the mask came up, the
+            // wraps at 1024 and 1536 under it need 517 frames on the wire or
+            // more, and the transmit channel runs ahead of the wire by at
+            // most nine bytes (the transmit FIFO's eight and the shift
+            // register): 526 bytes read or more; and the block still running
+            // when the mask went down, so the stream goes on after it.
+            staged = staged && st.up && st.staged && st.moved >= 526u && st.moved < st.left_at;
+            // The ring holds 511 unread bytes; the mask put 517 or more over
+            // the tail, which stood at the head or behind it: some bytes are
+            // gone, and the content must show at least one gap.
+            lost = lost && st.judge.gaps >= 1u;
+            counted = counted && st.judge.gaps <= st.skips;
+            clean = clean && st.judge.strays == 0u && st.hw_overruns == 0u && st.faults == 0u;
+        }
+    }
+    bench.verdict("every pass held the receive vector from the second lap's last four elements across two wraps "
+                  "(526 bytes or more read under the mask, the block still running after it)",
+                  staged);
+    bench.verdict("the hold lost bytes: the content shows a gap in every pass", lost);
+    bench.verdict("every gap the content shows is counted in the skip epoch (gaps <= skips), every pass", counted);
+    bench.verdict("between the gaps every byte is the stream's, with no ORE and no fault (the channel ran under "
+                  "the mask)",
+                  clean);
+}
+
 } // namespace
 
 extern "C" void USART1_IRQHandler() {
@@ -1657,10 +1931,22 @@ extern "C" void GPDMA1_Channel0_IRQHandler() {
     tallied(tx_tally, [] { (void)(loop_mode == 2u ? LoopLo::dma_isr() : LoopHi::dma_isr()); });
 }
 extern "C" void GPDMA1_Channel1_IRQHandler() {
-    tallied(rx_tally, [] { (void)(loop_mode == 2u ? LoopLo::dma_isr() : LoopHi::dma_isr()); });
+    tallied(rx_tally, [] {
+        switch (loop_mode) {
+            case 2u: (void)LoopLo::dma_isr(); break;
+            case 3u: (void)LoopLoIrq::dma_isr(); break;
+            default: (void)LoopHi::dma_isr(); break;
+        }
+    });
 }
 extern "C" void USART3_IRQHandler() {
-    tallied(usart_tally, [] { (void)(loop_mode == 2u ? LoopLo::isr() : LoopHi::isr()); });
+    tallied(usart_tally, [] {
+        switch (loop_mode) {
+            case 2u: (void)LoopLo::isr(); break;
+            case 3u: (void)LoopLoIrq::isr(); break;
+            default: (void)LoopHi::isr(); break;
+        }
+    });
 }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
@@ -1685,6 +1971,7 @@ int main() {
     bench.letter('l', "what a copy costs the core", tl_cost);
     bench.letter('m', "abandon() swept across a block's end", tm_abandon);
     bench.letter('n', "what busy() stands on: EN, the flags and the last element", tn_ending);
+    bench.letter('o', "the receive ring's vector held past a lap", to_held_lap);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", brio::crlf);

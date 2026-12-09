@@ -210,7 +210,9 @@ What decides correctness for a client (`SpiClient`, "A client's window"):
 - **MASRX** suspends a master on a full receive FIFO before it overruns
   (letter e); without it the clock runs on and OVR rises. 58.11.1 calls it
   unreliable below 8-bit frames or on a heavily loaded SCK and asks for
-  MIDI of four or more to rely on it.
+  MIDI of four or more to rely on it, and says the transfer resumes
+  "after software clearing of the SUSP bit": with the receive channel
+  emptying the FIFO again a suspended master stays suspended (letter o).
 - **The CRC** (58.5.3). The polynomial's length is CRCPOLY's highest set
   bit plus one, up to 33 bits (17 on SPI4..6), or the class's full 33 or
   17 with CRC33_17. After the run CRCSIZE bits of it are sent and compared
@@ -243,7 +245,8 @@ What decides correctness for a client (`SpiClient`, "A client's window"):
 | MIDI | used (`SpiHost::Config::frame_gap`) | the idle periods between frames for a client that needs them; the resource's too |
 | MSSI, SSOE, SSOM, SSIOP | the resource's; SSIOP the client's too | the host's select is a GPIO (the hardware select rises between a command and its data); the request's `cs_setup_us` is the host's lead |
 | The underrun (UDRCFG, UDRDR) | used on the client | `Config::underrun`, `underrun_pattern` |
-| MASRX and CSUSP | the resource's | the host never keeps more frames in flight than the receive FIFO holds, so it needs no suspension; MASRX is unreliable below 8-bit frames (58.11.1) |
+| MASRX | declined for the host; the resource's | the polled loop never has more frames in flight than the receive FIFO holds; on the engines a suspended master did not resume when the channel read the FIFO again (letter o), so the host reads OVR at every completion instead and answers `spi_overrun` |
+| CSUSP | the resource's | a host ends every phase on TSIZE's EOT |
 | The DMA requests (table 142) | used | the host's two engines on any GPDMA channels, the receive at `high` and the transmit at `low_weight_high` ([dma.md](dma.md)); TXDMAEN and RXDMAEN set once at `init()`, which departs from 58.4.14's order (RXDMAEN, the channels, TXDMAEN, SPE): that order keeps a request from reaching a channel not yet armed, and with SPE clear the block raises none - every block here is launched with SPE clear (letters k, q, v and j run it) |
 | The CRC | the resource's and the client's | the host's Request has no CRC phase (the shared Request's shape); a program frames one with the resource |
 | The kernel-clock multiplexer | the HSI on every instance; PLL1's Q and PLL2's and PLL3's P on SPI1..3; the CSI, the HSE, the bus clock and PLL2's and PLL3's Q on SPI4..6 | AUDIOCLK (a pad) has no user here; per_ck is a selector shared with other blocks, read and never written, so SPI1..3 reach the CSI or the HSE through it only by the program's own hand |
@@ -311,7 +314,9 @@ SpiKernel::hsi>`:
   end. In the CPHA = 0 modes it first waits, inside the interrupt, for the
   SCK pad's idle level: up to half an SCK period and 16 pad reads, 4 us at
   /256 from the HSI's 32 MHz.
-- `status()` - `spi_ok`, `spi_rejected`, `spi_stalled`, `spi_dma_fault`.
+- `status()` - `spi_ok`, `spi_rejected`, `spi_stalled`, `spi_dma_fault`,
+  `spi_overrun` (a request on the engines whose receive FIFO overran:
+  frames lost, the reset owed to the next request).
 - `prime(mode, clock, bits)` (for a caller that frames the select: SCK at
   the new idle level before the select falls), `bit_order(lsb)`,
   `clock_for(hz)`, `sck_hz(c)`, `max_sck_hz()`, `ceiling_clock()`,
@@ -575,6 +580,20 @@ host's unless both are named.
   before the caller's select falls, and a request with a null `cs` runs
   exact.
 - **MASRX** (e): suspended with the FIFO full and no OVR; without it, OVR.
+- **A starved receive channel on the engines** (o): 1024 bytes at the
+  bypass rate, the receive channel suspended for 100 us right behind
+  `start()` (400 frames of 8 bits against a FIFO of 16 or 8 bytes), on
+  SPI1 at 8, 16 and 32 bits and SPI6 at 8 and 16. With neither MASRX nor
+  a read of OVR, every case ENDED `spi_ok` within its bound (66 151 to
+  71 545 cycles for a bound of some 91 000), OVR set and frames missing
+  bytes of the zeroed buffer not the pull's: the receive block completes
+  after the frames the overrun discarded, so a count run out is not the
+  wire, and a lost frame was reported as success. With MASRX set on the
+  same requests the master suspended (SR's SUSP set, OVR clear) and never
+  resumed when the channel read the FIFO again: every case did not end
+  in 10 ms, and the request after it, behind `recover()`, ran exact. So
+  the host leaves MASRX clear and reads OVR at the completion,
+  answering `spi_overrun`; that form of the letter has not run.
 - **The CRC** (f): TXCRC and RXCRC equal to the software computation at 8,
   16 and 32 bits on SPI1 (the 32 with CRC33_17) and at 8 and 16 on SPI6
   (the 16 with CRC33_17); TSIZE 0xFFFF refused with the CRC on.
@@ -710,6 +729,10 @@ Implemented, not bench-verified:
   requests): a meter. Its first request after the wake is measured on
   PLL3's P with no new `init()` (`test_stm32h5_pll` letter g).
 - `rebase()` under a dynamic clock (this stratum has no DynamicClock).
+- `spi_overrun`: letter o requires every starved request to end
+  `spi_overrun` within its bound, at 8, 16 and 32 bits at the bypass and
+  at 4 bits at /2, and the request after it exact; it has not run with the
+  OVR read.
 - A launch a GPDMA channel refuses after the host's own checks passed
   (`spi_rejected`, or `spi_dma_fault` after a command phase): reachable
   only through a channel left enabled by a fault the host did not see; a

@@ -463,14 +463,17 @@ neither. `uart_engines_distinct()` lives here.
 - **`dma_isr()`** is the body of whichever channel vector the engines
   report on; each engine reads only its own channel's flags. On the
   receive channel the ring's HALF and FULL marks arrive: the full one is
-  a LAP, counted and nothing more, and either runs `harvest()`, whose
+  a LAP, counted, and both at one entry count two, so a lap a vector held
+  past half a lap missed is counted and skipped by the ring
+  ([dma.md](dma.md), "The circular receive: a ring the channel writes");
+  either runs `harvest()`, whose
   edge `dma_isr()` returns - a stream with no silence is told twice a
   lap (letter `p` of `test_stm32_serial`: 200 bytes at 1 Mbaud across a
   64-byte ring read on the edges alone, none lost). A transmit
   completion is no edge.
 - **THE RECEIVE ENGINE RUNS A RING, NOT RUNS.** `init()` arms it in its
   circular shape over the whole receive ring's storage
-  ([dma.md](dma.md), "The circular receive"): the channel writes the
+  ([dma.md](dma.md), "The circular receive: a ring the channel writes"): the channel writes the
   storage lap after lap and is never re-armed, the ring's producer index
   is its count register, and the receive ring is the consumer half of
   that, `util/ring.hpp`'s `HardwareRing`. A byte that lands is readable

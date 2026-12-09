@@ -36,10 +36,10 @@
  *
  * SPI has no wire-level failure the engine can detect (no acknowledge,
  * no arbitration): what a host can report is its own (a wait it gave up
- * on, a DMA block it could not finish), so the codes past the arbiter's
- * are the host's: spi_stalled is spelled here once, spi_dma_fault with
- * each host that defines it, and each host's header says which it
- * answers.
+ * on, a DMA block it could not finish, a receive FIFO that overran), so
+ * the codes past the arbiter's are the host's: spi_stalled and
+ * spi_overrun are spelled here once, spi_dma_fault with each host that
+ * defines it, and each host's header says which it answers.
  */
 
 #pragma once
@@ -95,8 +95,19 @@ inline constexpr uint8_t spi_timeout = bus_timeout;
 // select is released in the interrupt and the next start() or prime() resets
 // the block first, so the program calls nothing (docs/design/spi-bus.md, "What
 // follows each code").
-// The code below has one spelling and one value on every family, distinct
-// from that one.
+// The two codes below have one spelling and one value on every family,
+// distinct from that one.
+
+/// The receiver lost frames: a host whose receive FIFO overran while its
+/// receive channel was starved (the transmit side kept the clock running)
+/// reads the overrun flag when the receive block ends and answers this
+/// instead of spi_ok, because the received bytes are not the wire's. The
+/// select and the D/C are released in the interrupt and the reset is owed
+/// to the next start() or prime(), as for spi_dma_fault; the program may
+/// repeat the request. Answered where a host's engines can see the
+/// overrun: the STM32H5's (docs/design/spi-bus.md, "What follows each
+/// code").
+inline constexpr uint8_t spi_overrun = bus_engine_status + 1u;
 
 /// A polled wait ran out: a flag the loop waited for never rose within
 /// the transaction's one spin budget - a block whose clock does not run

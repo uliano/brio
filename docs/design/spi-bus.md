@@ -568,6 +568,7 @@ has run. So:
 | `spi_rejected` | nothing on the wire and neither pin moved ("One busy check, before anything moves"); an owed reset may have been paid ("Two ways to run a request") | the client: a full FIFO clears, so it may post again; on a host with no engines it never clears |
 | `spi_stalled` | select and D/C released first, then the block reset and reconfigured, inside `start()`; when the wait for the wire's end ran out in the DMA interrupt (the STM32F4, the PL022), select and D/C released and a reset marked as owed, as for `spi_dma_fault` | nobody: the next request starts on a clean block |
 | `spi_dma_fault` | in the DMA interrupt: select and D/C released, both channels put away, a reset marked as owed, which a later `start()` or `prime()` pays (below) | nobody: each family with engines provokes a real transfer error in its suite and reads the next request back exact |
+| `spi_overrun` | in the DMA interrupt, at the receive block's end: the receive FIFO overran during the request, so frames were lost while the transmit side kept the clock running; select and D/C released, both channels put away, a reset marked as owed, as for `spi_dma_fault`. Answered by the hosts whose engines read the overrun (the STM32H5's) | the client: the bytes received are not the wire's; it may repeat the request |
 | `spi_timeout` | the arbiter has called `recover()`: the stale completion silenced, the select and the D/C raised, the peripheral reset | nobody for the engine; the wire and the device stay the application's to judge |
 
 `SpiHost` does this itself because nobody else can. A request queued behind
@@ -694,7 +695,8 @@ rate. A wait whose bound runs out ends the request `spi_stalled` ("What
 follows each code", above).
 
 **At its end, ok or failed, a request leaves the select high and the D/C
-high.** Whatever its code - `spi_ok`, `spi_stalled`, `spi_dma_fault`, and on
+high.** Whatever its code - `spi_ok`, `spi_stalled`, `spi_dma_fault`,
+`spi_overrun`, and on
 `spi_timeout` through the arbiter's `recover()` - the
 request's end raises both lines (a refusal moves neither: it comes before
 them), so the next request, and a device that watches the D/C between
@@ -922,9 +924,12 @@ CPHA = 0 modes each polled phase's tail and the DMA interrupt wait for the
 SCK pad's idle level. A host whose pins name a RDY pad waits for a client
 that is not ready (its polled bound adds at least
 `Config::ready_wait_min_us`; on the engines the arbiter's timeout is the
-bound) and refuses frames under 8 bits. `status()` is `spi_ok`,
-`spi_rejected`, `spi_dma_fault` or `spi_stalled`, the last also from the
-DMA interrupt's wait. Also `prime(mode, clock, bits)`,
+bound) and refuses frames under 8 bits. The engines' completion reads OVR,
+since a starved receive channel loses frames and its block still completes:
+`status()` is `spi_ok`, `spi_rejected`,
+`spi_dma_fault`, `spi_overrun` (frames lost at the receiver) or
+`spi_stalled`, the last also from the DMA interrupt's wait. Also
+`prime(mode, clock, bits)`,
 `bit_order()`/`lsb_first()`, `Config::frame_gap` (MIDI, the idle SCK
 periods between frames) ([the STM32H5 SPI page](../stm32h5/spi.md)).
 

@@ -1352,8 +1352,8 @@ extern "C" void GPDMA1_Channel1_IRQHandler() {
         const uint8_t f = AdcRing::service();
         if ((f & AdcRing::flag_error) != 0u) {
             (void)AdcRing::abandon();
-        } else if ((f & AdcRing::flag_complete) != 0u) {
-            (void)AdcRing::complete();
+        } else {
+            AdcRing::count_marks(f);
         }
     });
 }

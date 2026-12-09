@@ -500,8 +500,8 @@ extern "C" void GPDMA1_Channel1_IRQHandler() {
     const uint8_t f = Ring::service();
     if ((f & Ring::flag_error) != 0u) {
         (void)Ring::abandon();                         // a transfer error: counted, the channel reset
-    } else if ((f & Ring::flag_complete) != 0u) {
-        (void)Ring::complete();                        // a lap counted
+    } else {
+        Ring::count_marks(f);                          // the laps the half and full marks show
     }
 }
 // the consumer: View::read_span(), then View::consume(n)

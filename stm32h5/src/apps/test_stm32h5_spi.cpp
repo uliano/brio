@@ -65,6 +65,12 @@
 //      polarities read by selected() and written by select(); arm()
 //      refusing 0xFFFF frames with the CRC on; host and client refusing a
 //      per_ck moved off the HSI
+//   o  a starved receive channel on the engines: a request of 1024 bytes at
+//      the bypass rate on SPI1 (8, 16, 32 bits) and SPI6 (8, 16), and at /2
+//      in 4-bit frames on both, its receive channel suspended for 100 us
+//      right behind start(), must end spi_overrun within the wire, the hold
+//      and the end's own cost; no request ends spi_ok with a byte not
+//      MISO's pull, and the request after it runs exact
 // The peer letters (`y`):
 //   p  the peer: a ping, its ident
 //   q  integrity both ways: SPI1 and SPI6 hosts against SPI1 and SPI6
@@ -1395,6 +1401,189 @@ void tl_failures() {
     SoloRdy::release();
     SoloMiso::pull(PinPull::none);
     SoloCs::release();
+}
+
+// =============================================================================
+// o - a starved receive channel on the engines
+// =============================================================================
+
+/// One request's outcome under letter o's stage.
+struct Starved {
+    bool control;     ///< the same request with no hold: spi_ok, every frame read, within its bound
+    bool held;        ///< SUSPF read while the hold stood: the receive channel stopped taking frames
+    bool ended;       ///< the staged request ended within 10 ms
+    uint32_t span;    ///< start() to the end seen, cycles
+    uint32_t hold;    ///< the hold, cycles
+    uint32_t bound;   ///< the derived bound on span
+    uint32_t sr;      ///< the SPI's SR at the end of the hold
+    uint32_t wrong;   ///< bytes of the zeroed buffer not MISO's pull after the staged request
+    uint8_t status;   ///< the staged request's status
+    bool exact;       ///< not ended spi_ok, or ended spi_ok with every frame MISO's pull
+    bool next;        ///< the request after it ran exact
+};
+
+/// One request of `frames` frames (1024 bytes) on host H with its engines, at
+/// rate `c`, MISO at its pull-up.
+template <typename H>
+typename H::Request starved_request(uint16_t frames, SpiDataSize bits, SpiClock c) {
+    typename H::Request r{};
+    r.cs = SoloCs::ref();
+    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+    r.rx = lend<Lease::reply>(rx_buf);
+    r.len = frames;
+    r.clock = c;
+    r.mode = SpiMode::mode0;
+    r.bits = bits;
+    r.engine = SpiEngine::dma;
+    return r;
+}
+
+/// A request of `sck` SCK periods at rate `c` of the HSI at 32 MHz (7.8125
+/// core cycles a kernel cycle), at the HSI's slowest
+/// (hsi_tolerance_permille), plus letter k's 1000 cycles for the start and
+/// the end (start(), CSTART's latency, the vector, the exception, EOT's
+/// crossing).
+constexpr uint32_t starved_bound(SpiClock c, uint32_t sck) {
+    return wire_cycles(spi_division(c), sck) * (1000u + hsi_tolerance_permille) / 1000u + 1000u;
+}
+
+uint32_t bytes_not(const uint8_t* p, uint32_t n, uint8_t v) {
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        k += p[i] != v ? 1u : 0u;
+    }
+    return k;
+}
+
+/// Letter o's stage on host H (SPI N), its receive channel RxCh, at rate
+/// `c`: a control request, then the same request with the receive channel
+/// suspended (CxCR.SUSP, 16.4.4) right behind start() for 100 us - 400
+/// frames of 8 bits at the bypass, 400 of 4 bits at /2, against a receive
+/// FIFO of 16 frames at most - and resumed; then a request that must run
+/// exact.
+template <typename H, uint8_t N, typename RxCh>
+Starved starve_once(Live which, SpiDataSize bits, SpiClock c) {
+    Starved o{};
+    release_all();
+    SoloCs::output(true);
+    (void)H::init(clock);
+    SoloMiso::pull(PinPull::up);
+    live = which;
+    const uint8_t b = spi_data_bits(bits);
+    // The pull's level in every received bit, the unused bits of a frame
+    // narrower than its byte zero (58.4.9, letter c).
+    const uint8_t pull = b < 8u ? static_cast<uint8_t>((1u << b) - 1u) : uint8_t{0xFF};
+    const uint16_t frames = static_cast<uint16_t>(1024u / spi_access_bytes(b));
+    const uint32_t wire = starved_bound(c, static_cast<uint32_t>(frames) * b);
+    const typename H::Request r = starved_request<H>(frames, bits, c);
+    // The control, which also writes the setting outside the timed request.
+    for (uint32_t i = 0; i < 1024u; ++i) {
+        rx_buf[i] = 0;
+    }
+    host_done = false;
+    uint32_t t0 = CycleCounter::now();
+    const bool control_async = !H::start(r);
+    const bool control_ended = control_async && brio::wait_until<Ruler>([] { return host_done; }, 10'000);
+    const uint32_t control_span = CycleCounter::now() - t0;
+    o.control = control_ended && host_status == spi_ok && control_span <= wire && all_bytes(rx_buf, 1024, pull);
+
+    for (uint32_t i = 0; i < 1024u; ++i) {
+        rx_buf[i] = 0;
+    }
+    DMA_Channel_TypeDef& ch = RxCh::regs();
+    host_done = false;
+    t0 = CycleCounter::now();
+    const bool async = !H::start(r);
+    // SUSP written with EN clear, as DmaChannel::reset() writes it: a write
+    // of EN = 0 is ignored on a running channel (16.8.9), and a channel that
+    // ended is not enabled again. Resumed the same way.
+    const uint32_t cr = ch.CCR;
+    ch.CCR = (cr & ~DMA_CCR_EN) | DMA_CCR_SUSP;
+    const uint32_t h0 = CycleCounter::now();
+    brio::spin_us<Ruler>(100);
+    o.held = (ch.CSR & DMA_CSR_SUSPF) != 0u;
+    o.sr = Spi<N>::status();
+    ch.CCR = cr & ~(DMA_CCR_EN | DMA_CCR_SUSP);
+    o.hold = CycleCounter::now() - h0;
+    ch.CFCR = DMA_CFCR_SUSPF;
+    o.ended = async && brio::wait_until<Ruler>([] { return host_done; }, 10'000);
+    o.span = CycleCounter::now() - t0;
+    // The bound: the wire and letter k's start and end, and the hold, which
+    // the request's end follows by the channel's drain of the FIFO.
+    o.bound = wire + o.hold;
+    o.status = o.ended ? host_status : uint8_t{0xFF};
+    o.wrong = bytes_not(rx_buf, 1024, pull);
+    o.exact = !o.ended || host_status != spi_ok || o.wrong == 0u;
+    if (!o.ended) {
+        // The arbiter's verb after its timeout, so the next request and the
+        // letters after this one start on a clean host.
+        (void)H::recover();
+    }
+    for (uint32_t i = 0; i < 1024u; ++i) {
+        rx_buf[i] = 0;
+    }
+    host_done = false;
+    const bool next_async = !H::start(r);
+    o.next = next_async && brio::wait_until<Ruler>([] { return host_done; }, 10'000) && host_status == spi_ok &&
+             all_bytes(rx_buf, 1024, pull);
+    live = Live::none;
+    H::release();
+    return o;
+}
+
+void to_starved() {
+    struct Case {
+        const char* name;
+        Starved o;
+    };
+    // The frames of 4 bits at /2, so that a frame takes the 0.25 us an
+    // 8-bit frame takes at the bypass, the pace the control proves the
+    // engines keep; the wider frames at the bypass.
+    constexpr SpiClock by = SpiClock::bypass;
+    constexpr SpiClock half = SpiClock::div2;
+    Case cases[] = {
+        {"SPI1, 4 bits at /2", starve_once<Solo1Dma, 1, DmaChannel<1, 1>>(Live::solo1, SpiDataSize::bits4, half)},
+        {"SPI1, 8 bits", starve_once<Solo1Dma, 1, DmaChannel<1, 1>>(Live::solo1, SpiDataSize::bits8, by)},
+        {"SPI1, 16 bits", starve_once<Solo1Dma, 1, DmaChannel<1, 1>>(Live::solo1, SpiDataSize::bits16, by)},
+        {"SPI1, 32 bits", starve_once<Solo1Dma, 1, DmaChannel<1, 1>>(Live::solo1, SpiDataSize::bits32, by)},
+        {"SPI6, 4 bits at /2", starve_once<Solo6Dma, 6, DmaChannel<1, 3>>(Live::solo6, SpiDataSize::bits4, half)},
+        {"SPI6, 8 bits", starve_once<Solo6Dma, 6, DmaChannel<1, 3>>(Live::solo6, SpiDataSize::bits8, by)},
+        {"SPI6, 16 bits", starve_once<Solo6Dma, 6, DmaChannel<1, 3>>(Live::solo6, SpiDataSize::bits16, by)},
+    };
+    release_all();
+    SoloMiso::pull(PinPull::none);
+    SoloCs::release();
+    bool control = true;
+    bool held = true;
+    bool ended = true;
+    bool exact = true;
+    bool next = true;
+    for (const Case& c : cases) {
+        const Starved& o = c.o;
+        print(serial, "  ", c.name, ": hold ", o.hold, " cycles, SUSPF ", o.held ? 1 : 0, ", SR ", hex(o.sr),
+              " (OVR ", (o.sr & SPI_SR_OVR) != 0u ? 1 : 0, ", SUSP ", (o.sr & SPI_SR_SUSP) != 0u ? 1 : 0, "); ",
+              o.ended ? "ended, status " : "did not end in 10 ms", o.ended ? o.status : 0u, ", ", o.span,
+              " cycles for a bound of ", o.bound, "; bytes not the pull ", o.wrong, ", exact ", o.exact ? 1 : 0,
+              ", next ", o.next ? 1 : 0, crlf);
+        control = control && o.control;
+        held = held && o.held;
+        // spi_overrun on every case: the hold covers 400 frames, the FIFO
+        // holds 16 at most, and
+        // with no suspension the clock runs on, so OVR rises every time and
+        // the completion reads it.
+        ended = ended && o.ended && o.span <= o.bound && o.status == spi_overrun;
+        exact = exact && o.exact;
+        next = next && o.next;
+    }
+    bench.verdict("the control: a request of 1024 frames' bytes on the engines ends spi_ok within the wire and "
+                  "1000 cycles, every frame MISO's pull",
+                  control);
+    bench.verdict("the stage: the receive channel suspended (SUSPF) for 100 us, 400 frames against a FIFO of 16 "
+                  "frames at most",
+                  held);
+    bench.verdict("every starved request ends spi_overrun, within the wire, the hold and 1000 cycles", ended);
+    bench.verdict("no request ends spi_ok with a byte that is not MISO's pull", exact);
+    bench.verdict("the request after the stage runs exact (the reset the overrun owed, or recover(), paid)", next);
 }
 
 // =============================================================================
@@ -2748,6 +2937,7 @@ int main() {
     bench.letter('l', "a transfer error and two stalls, each followed by a clean request", tl_failures);
     bench.letter('m', "the client's select: the pull, both polarities, select(); the per_ck refusals",
                  tm_client_select);
+    bench.letter('o', "a starved receive channel on the engines: the request ends", to_starved);
     bench.second_letter('p', "the peer: ping and ident", tp_peer);
     bench.second_letter('q', "integrity both ways: two hosts, two clients, modes, widths, engines, rates",
                         tq_integrity);

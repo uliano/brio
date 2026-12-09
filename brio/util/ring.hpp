@@ -636,7 +636,17 @@ private:
  *  - laps(): the laps completed since the producer started at the
  *    storage's first element - the count the channel's completion
  *    interrupt increments at every wrap. It may LAG the counter (the
- *    handler runs after the wrap it counts) and must never LEAD it.
+ *    handler runs after the wrap it counts) and must never LEAD it, with
+ *    one exception: a handler that cannot tell how many wraps it missed
+ *    counts one lap more than it can prove (ring_laps_of_marks() below),
+ *    and that lead reads to the view as the overrun it may hide.
+ *
+ * The consumer runs BELOW the handler that counts the laps: an interrupt
+ * held off holds the consumer with it. A consumer that looks while the
+ * handler is held off - its line disabled at the interrupt controller,
+ * or the consumer running at a higher priority - can be handed a lap the
+ * count never had, the hold-off unseen; that program is outside this
+ * contract, and nothing here detects it.
  *
  * Each is called from the consumer's context; a read that would be torn
  * there (a 32-bit count on a byte-atomic core) is the producer's to make
@@ -647,6 +657,43 @@ concept RingCounter = requires {
     { C::remaining() } -> std::convertible_to<uint32_t>;
     { C::laps() } -> std::convertible_to<uint32_t>;
 };
+
+/**
+ * The laps a circular producer's completion handler counts for the marks
+ * it found pending at one entry. A DMA channel raises a flag at the half
+ * of every lap (the half mark) and one at its end (the full mark), and a
+ * flag LATCHES: it stands for one event or for any number of the same
+ * event, so a handler held off for a whole lap and more finds one full
+ * mark for two wraps and would count one lap, the view a lap low and
+ * blind to the bytes written over (measured on the STM32H5, a vector held
+ * 1.5 laps of a 512-byte ring: 512 bytes gone with no skip,
+ * docs/stm32h5/dma.md). The two marks alternate, so they tell what one
+ * cannot:
+ *
+ *  - the full mark alone: exactly one wrap since the last entry - one lap;
+ *  - the half mark alone: no wrap - none;
+ *  - both: two marks or more since the last entry, which can be two, or
+ *    four, or more - the handler was held off past half a lap and the
+ *    wraps it missed are unknown. It counts TWO, one more than the marks
+ *    prove, so that the view's next look finds a lap or more unread
+ *    whatever the truth was - a missed lap is then counted and skipped
+ *    (an overrun), never handed out as the stream.
+ *
+ * Why two suffices: the handler was held from before the first of the k
+ * marks it finds, and the consumer, which runs below the handler, was
+ * held with it, so the producer is k - 1 half laps or more past the
+ * consumer's tail; k marks are at most ceil(k/2) wraps, and counting two
+ * puts the view's head at most ceil(k/2) - 2 laps below the
+ * truth - still a whole lap or more past the tail (docs/design/ring.md,
+ * "A handler held past half a lap"). The price: a handler held more than
+ * half a lap's wire time skips even when no byte was lost, so a ring is
+ * sized for its half lap to outlast the handler's worst hold-off. The
+ * producer needs both marks armed (the STM32G0's and the STM32H5's
+ * receive engines carry this rule as count_marks()).
+ */
+[[gnu::always_inline]] constexpr uint32_t ring_laps_of_marks(bool half, bool full) {
+    return full ? (half ? 2u : 1u) : 0u;
+}
 
 /**
  * HardwareRing<storage, Counter>: the consumer half of a ring whose
@@ -673,10 +720,12 @@ concept RingCounter = requires {
  * producer's head as last looked at, head = laps() * size + (size -
  * remaining()) mod size. Laps are read first and the count second, so a
  * wrap landing between the two reads, or a completion handler not yet
- * run, makes the head a lap too few and never a lap too many; a lap
- * too few shows as the head going backwards from the last look, which is
- * impossible, so it is added back. That inference is exact while the
- * consumer looks more often than once a lap.
+ * run, makes the head a lap too few and never a lap too many (the one
+ * lap too many is the one ring_laps_of_marks() counts on purpose, read
+ * as an overrun); a lap too few shows as the head going backwards from
+ * the last look, which is impossible, so it is added back. That
+ * inference is exact while the consumer looks more often than once a
+ * lap.
  *
  * The overrun. The producer cannot be stopped and is never told where
  * the tail is, so a consumer that falls a lap behind is overwritten, and
@@ -727,8 +776,10 @@ concept RingCounter = requires {
  * handler has run; the run handed in between holds the stream's real
  * elements from after the gap. A completion handler held off for a whole
  * lap loses that lap from the count (one flag latches one wrap), and the
- * view cannot see a lap the count never had. And a consumer that does not
- * look for 2^31 elements outruns the positions' arithmetic.
+ * view cannot see a lap the count never had - unless the producer counts
+ * its marks with ring_laps_of_marks(), which turns every such hold-off into
+ * an overrun the view counts. And a consumer that does not look for 2^31
+ * elements outruns the positions' arithmetic.
  */
 template <auto& storage, RingCounter Counter>
 class HardwareRing {

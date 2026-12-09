@@ -287,9 +287,11 @@ is lost between runs: there are none. The engine is
 - `remaining()` is CNDTR, one load - decremented after each "read
   followed by write" (10.6.4), so it never counts an element whose write
   has not landed;
-- `laps()` is the transfer-complete flag turned into a count by
-  `complete()` in the channel's handler - so it lags the counter by a
-  handler's latency and never leads it.
+- `laps()` is the marks turned into a count by `count_marks(f)` in the
+  channel's handler, `f` the byte `service()` handed back: a lap for the
+  transfer-complete flag - so it lags the counter by a handler's latency
+  - and two when the half and the full mark stand at one entry, the one
+  lead (below).
 
 `HardwareRing<storage, DmaRxEngine<n, ch, Elem>>` is the consumer half
 ([../design/ring.md](../design/ring.md)): Ring's consumer verbs, and the
@@ -300,7 +302,20 @@ it looks, and the wrap is the one edge its arithmetic needs. It is the
 transport's: the ring's word carries HTIE beside TCIE, and `service()`
 reports the half mark while the ring runs, so the transport's handler
 can tell its consumer twice a lap on a stream that never pauses for the
-line's own end-of-burst flag. The one-shot verbs stay usable on a ring binding - `start(run)` runs a block
+line's own end-of-burst flag. The two marks are also what tells a handler
+held off past half a lap - a masked section, a long handler at the same
+level - from one served in time: a flag latches any number of wraps, so
+a handler held a lap and more finds one transfer-complete flag for two,
+and the ring would be a lap low and hand out bytes written over as the
+stream. The engine's `count_marks(f)`, which `st_usart`'s transport calls,
+counts the marks of one entry with `util/ring.hpp`'s
+`ring_laps_of_marks()`: both at once count two laps, one
+more than they prove, and the view's next look counts an overrun and
+skips ([../design/ring.md](../design/ring.md), "A handler held past half
+a lap"). The ring's half lap is therefore the longest hold-off it rides
+without a skip: 32 frames of the default 64-byte ring, 347 us at
+921600 baud, against the 1.68 ms a masked row program takes
+([nvm.md](nvm.md)). The one-shot verbs stay usable on a ring binding - `start(run)` runs a block
 that replaces the ring until the next `start()` - and a one-shot `arm()`
 leaves the ring the circular one bound where it was. The ring's length
 is a compile-time fact and is refused past CNDTR's 65535 at the `arm()`,
@@ -416,7 +431,7 @@ static_assert(brio::dma_claim<brio::DmaSlotId<1, 5>,
 using View = brio::HardwareRing<rx_ring, Rx>;
 Rx::arm(brio::Usart<3>::rx_data_address(), brio::Usart<3>::dma_rx_request(), rx_ring);
 Rx::start();
-// the channel's handler: if (Rx::service() & Rx::flag_complete) Rx::complete();
+// the channel's handler: Rx::count_marks(Rx::service());   (the laps both marks show)
 const auto run = View::read_span();   // the bytes where the channel wrote them
 const bool intact = View::consume(static_cast<uint32_t>(run.size()));
 ```
@@ -1099,7 +1114,12 @@ Driver gaps:
   and not measured; what IS measured is that a channel runs in Sleep and
   freezes in Stop with the bits at their reset values.
 
-Implemented but not bench-verified: the circular
+Implemented but not bench-verified: the two-mark lap count
+(`count_marks()`, "The circular receive: a ring the channel writes"),
+which no G0 run has staged - a receive vector held past a lap on a G0
+board, the bytes judged by content
+as the STM32H5's DMA suite does ([../stm32h5/dma.md](../stm32h5/dma.md),
+letter o), would measure it; the circular
 receive at a half-word or word beat (compiled at all three in the
 family fixture; letter `o` runs bytes, the beat a USART gives - a
 converter's stream into a ring would measure the wider ones), the

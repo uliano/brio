@@ -219,12 +219,15 @@ priority, irq)`, `start(run)`, `start_discard(cell, length)`, `take()`,
 `full()`, `idle()`, `source_left()` (the bytes still to read from the
 peripheral) - and a circular one - `arm(data, request, storage, priority)`,
 `start()`, and the counter util/ring.hpp's HardwareRing reads,
-`remaining()` and `laps()`, with `complete()` counting a lap in the
-channel's handler.
+`remaining()` and `laps()`, with `count_marks(f)` counting laps in the
+channel's handler from the half and full marks `service()` handed back
+(both at one entry: two laps, so a lap a held handler missed reads as an
+overrun: "The engines against the chapter", below).
 
 An engine armed by hand is serviced by the program: the handler of the
 channel's vector calls `service()` and acts on what it hands back -
-`complete()` on `flag_complete`, `abandon()` on `flag_error`. Until
+`abandon()` on `flag_error`; otherwise `complete()` on `flag_complete` for
+a one-shot block and `count_marks(f)` for a ring. Until
 `complete()` runs, a transmit engine stays busy and refuses every start
 ("A transmit engine by hand" below).
 
@@ -314,11 +317,31 @@ BNDT, because BNDT counts what left the USART for the FIFO and CxDAR what
 reached memory: a consumer that read BNDT could find its last element not
 yet written. The two marks interrupt, half and full, so a stream with no
 silence wakes its consumer twice a lap. `laps()` is counted in the
-handler and lags the address by the handler's latency, never leads it:
-between CxDAR's reload and the handler the address says "a new lap" while
-`laps()` still counts the old one, and HardwareRing reads `laps()` first,
-the address second, and adds back the lap a head that went backwards
-shows (util/ring.hpp's HardwareRing, "Positions, not indices").
+handler and lags the address by the handler's latency: between CxDAR's
+reload and the handler the address says "a new lap" while `laps()` still
+counts the old one, and HardwareRing reads `laps()` first, the address
+second, and adds back the lap a head that went backwards shows
+(util/ring.hpp's HardwareRing, "Positions, not indices").
+
+The two marks also tell a handler held off past half a lap from one
+served in time. A flag latches any number of its events, so a vector
+held a lap and more finds one full mark for two wraps: letter `o`, the
+vector held under PRIMASK for 1.5 laps of the 512-byte ring from a lap's
+last four bytes, counted 2 laps for 3 wraps and the ring handed out the
+bytes a lap ahead as the stream - 512 bytes gone, no skip, at 1 and
+10 Mbaud, six passes of six, with a transport that counted the full mark
+alone. With both marks counted the same letter found 3 laps for 3 wraps,
+one gap of 828 to 830 bytes in every pass and the skip epoch moved once
+for it, no stray byte, no overrun at the USART. The engine's `count_marks(f)`, which the transport calls, counts
+the marks of one entry with `util/ring.hpp`'s `ring_laps_of_marks()`:
+both at once count
+two laps, one more than they prove, the one way `laps()` leads the
+address, and the view's next look counts an overrun and skips
+([../design/ring.md](../design/ring.md), "A handler held past half a
+lap"). The cost: one more test on the flags the vector already read, and
+a skip whenever the vector is held more than half a lap's wire time (256
+bytes of this ring: 2.56 ms at 1 Mbaud, 256 us at 10 Mbaud), lost bytes
+or not.
 
 The ring runs without the kick. On the STM32G0 a receive channel starved
 for a little over a character time can leave the USART's receive FIFO
@@ -781,14 +804,22 @@ figures are those runs', the same on both boards unless a range is given.
   fault, in 20 runs on each board, while the copies moved 6177 to 6193
   blocks (some 12 Mbytes) and every last block of each was exact. With the
   knob turned down - the ring at `low_weight_low`, the copies at `high` -
-  the transmit engine at `low_weight_high` never completed its first
-  block (no transmit interrupt), so of the 2047 bytes its ring took only
-  42 to 61 came back before the letter's time limit (165 ms); the ring,
-  starved too, saw the USART's overrun one to seven times on 17 of the 40
-  runs, bytes counted wrong after it on one, and its own overrun count
-  stayed 0 (printed, not judged). After it, the same USART
-  with no load carried 4096 bytes whole on all 40 runs: without the kick
-  the starved receiver did not wedge.
+  a transmit engine at `low_weight_high` never completed its first block
+  (no transmit interrupt), so of the 2047 bytes its ring took only 42 to
+  61 came back before the letter's time limit (165 ms), and the ring saw
+  the USART's overrun on 17 of 40 runs only; after it, the same USART with
+  no load carried 4096 bytes whole on all 40. A run with no overrun proves
+  nothing about a wedge, so the letter sends that run from the interrupt
+  transmitter, which the copies do not starve, requires the overrun (ORE)
+  and a moved skip epoch, judges every byte released before the first
+  counted loss, and then the 4096 bytes whole. Measured on four runs: all
+  16384 bytes sent, 4273 to 4378 received, the overrun counted on every
+  run (its 8-bit count stopping at 255), the skip epoch moved 11877 to
+  11977 times, and the 4096 bytes after it whole on all four; no byte was
+  released before the first counted loss, the ring starved from the first
+  bytes, so the order verdict judged nothing. The letter therefore starts
+  the copies only once 1024 bytes have come back, and requires those
+  bytes and every one after them up to the first counted loss in order.
 - **The arbiter's weights** (`k`): two copies of 4096 bytes on channels
   4 and 5, both reading SRAM1 over port 0 and writing it over port 1,
   their bytes read (BNDT) 600 cycles after both enables. In bursts of four
@@ -861,10 +892,14 @@ Implemented but not bench-verified:
   lost across a gate as letter `i` shows; the receive one needs a
   received character to raise it, which the loop could stage with HDSEL
   and a transmitter, and was not.
-- **The receive ring under other starvation without the kick**: letter
-  `j` starves it below copies at `high` and finds no wedge; a starvation
-  of another shape (a longer hold-off, the FIFO full for longer) is not
-  measured.
+- **The receive ring starved into overrun without the kick**: letter `j`
+  with its clean head of 1024 bytes has not run, and the ten to twenty
+  runs a changed verdict is owed are not yet run. A starvation of another
+  shape (a longer hold-off, the FIFO full for longer) is not measured.
+- **The two-mark count under a held vector**: letter `o` ran once with
+  the count (above), six passes green; the ten to twenty runs a new letter
+  is owed are not yet run, and a hold of five marks or more is staged on
+  the host alone (`test_ring`).
 - **The ring under a peer's stream**: the loop is one USART hearing
   itself; the host's stream into the console's ring (`brio stress`) or
   the pair's wires would judge it against an independent sender.

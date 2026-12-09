@@ -342,7 +342,17 @@ state:
 - `laps()`: the laps completed since the producer started at the
   storage's first element: the count the channel's completion
   interrupt increments at every wrap. It may lag the counter (the
-  handler runs after the wrap it counts) and must never lead it.
+  handler runs after the wrap it counts) and must never lead it, but
+  for one lap: the lap a handler counts beyond what its marks prove
+  ("A handler held past half a lap", below), which the view reads as
+  the overrun it may hide.
+
+The consumer runs below the handler that counts the laps, so a held
+interrupt holds the consumer with it. A consumer that looks while the
+handler is held off - its line disabled at the interrupt controller, or
+the consumer at a higher priority - can be handed a lap the count never
+had; that program is outside the contract, and the view does not detect
+it.
 
 The storage is the caller's array, named in the view's type (a
 reference template parameter, as `JournalPanic` names its journal):
@@ -425,6 +435,56 @@ at the last `clear_overruns()`, so the two functions that existed keep
 their meaning and a reader's epoch survives a `clear_errors()`.
 `clear()` does not move it: a restarted producer is not a skip.
 
+### A handler held past half a lap
+
+A completion flag latches: it stands for one wrap or for any number,
+so a handler held off for a lap and more (a masked section, a long
+handler of the same or a higher priority) finds one flag for two wraps
+and counts one lap. The view is then a lap low and blind to it: the
+bytes the producer wrote over the consumer's unread ones are handed
+out as the stream, no overrun, no skip. Measured on the STM32H5: a
+receive vector held under PRIMASK for 1.5 laps of a 512-byte ring, from
+a lap's last four bytes, lost exactly 512 bytes with the skip epoch
+unmoved and the lap count at 2 for 3 wraps ([the STM32H5 DMA
+page](../stm32h5/dma.md), letter o).
+
+The lap count alone cannot see it, and neither can the count register,
+which is periodic in the lap. The second flag can: a circular channel
+raises a half mark in the middle of every lap and a full mark at its
+end, the two alternate, and one entry of the handler finds
+
+| marks pending | marks since the last entry | wraps | laps counted (`ring_laps_of_marks()`) |
+|---|---|---|---|
+| full alone | one | exactly one | 1 |
+| half alone | one | none | 0 |
+| both | two or more | one, two, or more: unknown | 2 |
+
+Both marks at one entry mean the handler was held past half a lap,
+and it counts two laps, one more than the marks prove. Why that is
+enough: the handler was held from before the first of the k marks it
+finds, and the consumer, which runs below it, was held with it, so the
+producer stands k - 1 half laps or more past the consumer's tail; k
+marks are at most ceil(k/2) wraps, and two counted puts the view's head
+at most ceil(k/2) - 2 laps below the truth, still a lap or more past
+the tail. The view's next look counts an overrun and skips, so a lap
+the handler missed is a gap with the epoch moved, never the stream. A
+count one lap too high (k = 2 or 3, one wrap) skips the same way.
+
+The price: a handler held more than half a lap's wire time skips even
+when no element was lost, so a ring is sized for its half lap to
+outlast the handler's worst hold-off (a 512-byte ring at 10 Mbaud has
+256 us). The rule needs both marks armed on the channel and the
+consumer below the handler; a consumer that runs while the handler is
+held off (its line disabled, or the consumer at a higher priority) can
+still be handed a lap the count never had, and is outside it. The
+STM32G0's and the STM32H5's receive engines carry the rule as
+`count_marks()`, which `st_usart`'s transport calls ([serial.md](serial.md))
+and the handlers those families' pages teach; `test_ring` stages the
+held handler on a scripted channel with both marks, up to eight marks
+at one entry. The receive rings of the STM32F4's, the CH32V00x's and the
+CH32X035's UARTs count the full mark alone and carry the hole until
+each is swept on its board.
+
 ### No critical section, no platform
 
 The view's state (the two positions and the skip count) belongs to the
@@ -463,7 +523,9 @@ carries ([overview.md, "Authority of util/"](overview.md#generalization-rule)).
   holds the stream's real elements, from after the gap.
 - A completion handler held off for a whole lap loses that lap from
   the count (one flag latches one wrap), and the view cannot see a lap
-  the count never had.
+  the count never had - unless the producer counts its two marks with
+  `ring_laps_of_marks()`, which turns that hold-off into an overrun
+  (above).
 - A consumer that does not look for 2^31 elements outruns the
   positions' arithmetic.
 - `clear()` is for a producer restarted at the storage's first element

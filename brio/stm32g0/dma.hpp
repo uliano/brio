@@ -189,6 +189,7 @@
 #include "stm32g0/dma_engine.hpp"
 #include "stm32g0/nvic.hpp"
 #include "stm32g0/platform.hpp"
+#include "util/ring.hpp"
 
 namespace brio {
 
@@ -1286,14 +1287,20 @@ private:
  *   laps()       the laps completed since start(): the transfer-complete
  *                flag, raised at every wrap, turned into a count by
  *                complete() in the channel's handler - so it lags the
- *                counter by a handler's latency and never leads it.
+ *                counter by a handler's latency and leads it only by
+ *                the lap a transport counts for both marks found at one
+ *                entry (util/ring.hpp's ring_laps_of_marks()), which the
+ *                view reads as an overrun.
  *
  * util/ring.hpp's HardwareRing<storage, DmaRxEngine<n, ch, Elem>> is the
  * consumer half. What the consumer did not keep up with - a lap written
  * over it - is that view's accounting (its overruns()), because only the
  * consumer knows where its tail is; this engine counts laps and faults.
- * The half-transfer flag is unused: the view reads the counter whenever
- * it looks, and the wrap is the one edge the count needs.
+ * The half-transfer flag is armed beside the wrap's: the transport's
+ * receive edge on a stream with no silence, and the second mark that tells
+ * a handler held past half a lap from one served in time - a flag latches
+ * any number of wraps, and the transport counts the marks of one entry
+ * with util/ring.hpp's ring_laps_of_marks().
  *
  * STOPPING A CIRCULAR CHANNEL HAS AN ORDER, and it is the owner's:
  * 10.4.5 asks for the peripheral's requests to be stopped FIRST and the
@@ -1479,6 +1486,16 @@ public:
     static uint16_t complete() {
         laps_ = laps_ + 1u;
         return ring_length_;
+    }
+
+    /// The ring's verb in the channel's handler, in place of complete(): the
+    /// marks service() handed back for one entry (`f`) counted as laps - the
+    /// full mark alone one, the half mark alone none, both two, one more than
+    /// they prove, so a lap a held handler missed reads to the view as an
+    /// overrun (util/ring.hpp's ring_laps_of_marks()). Always inline: a
+    /// handler calls it.
+    [[gnu::always_inline]] static void count_marks(uint8_t f) {
+        laps_ = laps_ + ring_laps_of_marks((f & flag_half) != 0u, (f & flag_complete) != 0u);
     }
 
     /// Give up the block or ring in flight - counted - and leave the

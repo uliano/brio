@@ -125,6 +125,7 @@
 #include "stm32h5/device_tables.hpp"
 #include "stm32h5/dma_engine.hpp"
 #include "stm32h5/nvic.hpp"
+#include "util/ring.hpp"
 
 namespace brio {
 
@@ -770,12 +771,18 @@ private:
  *    and the handler, the address says "a new lap" while laps() still
  *    counts the old one; HardwareRing reads laps() first and the address
  *    second, and adds back the lap a head that went backwards shows
- *    (util/ring.hpp's HardwareRing, "Positions, not indices").
+ *    (util/ring.hpp's HardwareRing, "Positions, not indices"). The one
+ *    lead is the lap a transport counts for both marks found at one entry
+ *    (util/ring.hpp's ring_laps_of_marks()), which the view reads as an
+ *    overrun.
  *
  * The half and the full marks both interrupt (HTIE, TCIE): the ring's
  * receive edge on a stream with no silence in it - "half of the source
  * block size bytes ... transferred to the destination" (16.7) raises the
- * half mark, the block's end the full one.
+ * half mark, the block's end the full one. The two marks are also what
+ * tells a handler held past half a lap from one served in time, a flag
+ * latching any number of wraps: the transport counts the marks of one
+ * entry with util/ring.hpp's ring_laps_of_marks().
  *
  * NO PACKING ON THE MEMORY SIDE. A destination burst of words packed from
  * bytes (PAM) would hold up to three received bytes in the FIFO until a
@@ -980,6 +987,16 @@ public:
     static uint16_t complete() {
         st_.laps = st_.laps + 1u;
         return st_.ring_length;
+    }
+
+    /// The ring's verb in the channel's handler, in place of complete(): the
+    /// marks service() handed back for one entry (`f`) counted as laps - the
+    /// full mark alone one, the half mark alone none, both two, one more than
+    /// they prove, so a lap a held handler missed reads to the view as an
+    /// overrun (util/ring.hpp's ring_laps_of_marks()). Always inline: a
+    /// handler calls it.
+    [[gnu::always_inline]] static void count_marks(uint8_t f) {
+        st_.laps = st_.laps + ring_laps_of_marks((f & flag_half) != 0u, (f & flag_complete) != 0u);
     }
 
     /// Give up the block or ring in flight, counted, and leave the channel

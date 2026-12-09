@@ -917,6 +917,21 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  * and every block here is launched with SPE clear (letters k, q, j and v
  * of the suite run it).
  *
+ * A STARVED RECEIVE CHANNEL. On the engines nothing bounds the frames in
+ * flight: the transmit channel keeps the clock running whether or not the
+ * receive channel empties the FIFO, and a FIFO left full overruns (58.5.2:
+ * "the newly received value is discarded"). Measured, the receive block
+ * still completes after such a loss, with frames that are not the wire's
+ * (letter o: the receive channel suspended for 100 us at the bypass rate).
+ * So the completion reads OVR and answers spi_overrun when it rose, at
+ * every frame width; the cost is one load of SR in the vector. MASRX,
+ * which would stop the clock on a full receive FIFO instead, is declined:
+ * measured on the same stage, the master suspended (SUSP) and stayed
+ * suspended when the channel read the FIFO again, so every starved
+ * request never ended - 58.11.1's "after software clearing of the SUSP
+ * bit" is what the silicon does, and a request on the engines takes no
+ * interrupt before its completion in which SUSP could be cleared.
+ *
  * RDY (pins.rdy named): the host reads the pad (RDIOM) and suspends
  * mid-transfer while the client is not ready (58.4.8), so a polled
  * request's bound adds Config::ready_wait_min_us; a request of frames
@@ -924,10 +939,10 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  * bound of its own: a client that never says ready holds the request
  * until the arbiter's timeout, and for ever on a bus without one.
  *
- * AFTER A STALL OR A TRANSFER ERROR the next request starts on a clean
- * block, as on every family: a stall resets the block inside start(), the
- * select released first; a transfer error marks a reset the next start()
- * or prime() pays.
+ * AFTER A STALL, A TRANSFER ERROR OR AN OVERRUN the next request starts
+ * on a clean block, as on every family: a stall resets the block inside
+ * start(), the select released first; a transfer error or an overrun marks
+ * a reset the next start() or prime() pays.
  */
 template <uint8_t n, SpiPins pins, typename TxEngine = NoDmaEngine, typename RxEngine = NoDmaEngine,
           SpiKernel kernel = SpiKernel::hsi>
@@ -1204,8 +1219,9 @@ public:
     /// waits, inside the interrupt, for the SCK pad's idle level: up to half
     /// an SCK period and 16 pad reads (4 us at /256 from the HSI's 32 MHz).
     /// A transfer error on either channel ends the request spi_dma_fault,
-    /// the select and the D/C raised, the block's reset owed to the next
-    /// start().
+    /// and a receive FIFO that overran during the request (OVR, read once
+    /// here) spi_overrun - each with the select and the D/C raised and the
+    /// block's reset owed to the next start().
     [[gnu::always_inline]] static bool dma_isr() {
         if constexpr (has_engines) {
             const uint8_t tx = TxEngine::service();
@@ -1221,7 +1237,11 @@ public:
                     return true;
                 }
                 if ((rx & RxEngine::flag_complete) != 0u) {
-                    finish_dma(wire_ended_isr() ? spi_ok : spi_stalled);
+                    // One load of SR: a FIFO that overran lost frames, and
+                    // the receive block still completes after them (letter
+                    // o of the suite), so a count run out is not the wire.
+                    const bool overran = (S::regs().SR & SPI_SR_OVR) != 0u;
+                    finish_dma(overran ? spi_overrun : wire_ended_isr() ? spi_ok : spi_stalled);
                     return true;
                 }
             }

@@ -2039,7 +2039,12 @@ struct UartRxRing<true, Owner, size, Engine, P> {
  * once, a burst longer than the run to the end of the storage wraps with
  * no CPU, and nothing is lost between runs because there are none. What
  * the consumer did not keep up with - a lap written over its unread bytes
- * - is counted and skipped by the ring, and rx_overruns() reports it.
+ * - is counted and skipped by the ring, and rx_overruns() reports it. A
+ * vector held off past half a lap finds both marks at one entry and counts
+ * a lap more than they prove (util/ring.hpp's ring_laps_of_marks()), so a
+ * lap it missed is counted and skipped as well, never handed out as the
+ * stream; the half lap's wire time is therefore the longest hold-off a
+ * ring rides without a skip, and the ring is sized for it.
  *
  * The receive edge comes from a vector, never from a poll. Without an
  * engine the receiver rides RXFT with the line's end-of-burst flag for
@@ -2619,8 +2624,13 @@ private:
                 if ((f & RxEngine::flag_error) != 0u) {
                     (void)RxEngine::abandon();   // harvest() starts it again
                     bump(m_dma_faults);
-                } else if ((f & RxEngine::flag_complete) != 0u) {
-                    (void)RxEngine::complete();   // a lap: counted, nothing re-armed
+                } else {
+                    // A lap counted for the full mark, nothing re-armed; both
+                    // marks at one entry say the vector was held past half a
+                    // lap, the wraps it missed unknown, and count one lap
+                    // more, which the ring reads as the overrun it may hide
+                    // (util/ring.hpp's ring_laps_of_marks()).
+                    RxEngine::count_marks(f);
                 }
                 edge = harvest();
             }

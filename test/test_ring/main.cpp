@@ -1513,3 +1513,177 @@ TEST_CASE("skip ring: lossy traffic - no run holds a drop, and every jump is a s
     CHECK(skipped > 0u);
     CHECK(delivered < p.next);
 }
+
+// =============================================================================
+// A handler held past half a lap: the two marks (ring_laps_of_marks())
+// =============================================================================
+//
+// A scripted channel with BOTH flags a circular channel raises - the half
+// mark in the middle of every lap and the full mark at its end - each one a
+// latch that stands for any number of its events, and a "handler" that counts
+// the marks of one entry with ring_laps_of_marks(), as the STM32G0's and the
+// STM32H5's receive engines do in count_marks(). Every case drains the view to a tail a lap's last two elements short
+// of a wrap, holds the handler, writes, and lets it run.
+
+namespace {
+
+template <int id, uint32_t N>
+struct MarkChannel {
+    static inline uint32_t storage[N]{};
+
+    static inline uint32_t written = 0;
+    static inline uint32_t counted = 0;
+    static inline bool half = false;
+    static inline bool full = false;
+    static inline bool held = false;
+
+    static uint32_t laps() { return counted; }
+    static uint32_t remaining() { return N - written % N; }
+
+    static void serve() {
+        counted += brio::ring_laps_of_marks(half, full);
+        half = false;
+        full = false;
+    }
+
+    static void hold(bool on) {
+        held = on;
+        if (!on) {
+            serve();
+        }
+    }
+
+    static void write(uint32_t k) {
+        for (uint32_t i = 0; i < k; ++i) {
+            storage[written % N] = written;
+            written = written + 1u;
+            if (written % N == 0u) {
+                full = true;
+            } else if (written % N == N / 2u) {
+                half = true;
+            }
+            if ((half || full) && !held) {
+                serve();
+            }
+        }
+    }
+
+    static void reset() {
+        written = 0;
+        counted = 0;
+        half = false;
+        full = false;
+        held = false;
+    }
+};
+
+using Marks8 = MarkChannel<4, 8>;
+using MarkView8 = HardwareRing<Marks8::storage, Marks8>;
+
+/// Both views drained to a tail at 14: two elements short of the wrap at 16.
+void to_lap_end() {
+    Marks8::reset();
+    MarkView8::clear();
+    MarkView8::clear_overruns();
+    Marks8::write(7);
+    REQUIRE(drain_all<MarkView8>() == positions(0, 7));
+    Marks8::write(7);
+    REQUIRE(drain_all<MarkView8>() == positions(7, 7));
+    fresh8();
+    Ch8::write(7);
+    REQUIRE(drain_all<View8>() == positions(0, 7));
+    Ch8::write(7);
+    REQUIRE(drain_all<View8>() == positions(7, 7));
+}
+
+} // namespace
+
+static_assert(brio::ring_laps_of_marks(false, false) == 0u);
+static_assert(brio::ring_laps_of_marks(true, false) == 0u);
+static_assert(brio::ring_laps_of_marks(false, true) == 1u);
+static_assert(brio::ring_laps_of_marks(true, true) == 2u);
+
+TEST_CASE("hardware ring: one full flag for two wraps loses a lap the view cannot see") {
+    // The single-flag producer of the cases above, held for 1.5 laps from
+    // the tail at 14: wraps at 16 and 24 under one latched flag, one lap
+    // counted. The view hands out positions 22.. where 14.. were due -
+    // a whole lap gone, no overrun, no skip ("What it cannot know").
+    to_lap_end();
+    Ch8::hold(true);
+    Ch8::write(12);
+    Ch8::hold(false);
+    const auto got = drain_all<View8>();
+    REQUIRE_FALSE(got.empty());
+    CHECK(got.front() == 22u);
+    CHECK(View8::overruns() == 0);
+}
+
+TEST_CASE("hardware ring: both marks at one entry make the lap missed an overrun") {
+    // The same hold on the two-mark producer: full at 16, half at 20, full
+    // at 24, one entry finds both marks and counts two laps. The view's next
+    // look finds a lap unread, counts it and skips; the stream after it is
+    // whole.
+    to_lap_end();
+    Marks8::hold(true);
+    Marks8::write(12);
+    Marks8::hold(false);
+    CHECK(Marks8::laps() == 3u);   // here exactly the wraps (three marks, two of them full)
+    CHECK(MarkView8::read_span().empty());
+    CHECK(MarkView8::overruns() == 1);
+    Marks8::write(5);
+    CHECK(drain_all<MarkView8>() == positions(26, 5));
+    CHECK(MarkView8::overruns() == 1);
+}
+
+TEST_CASE("hardware ring: two marks are counted two laps even across one wrap - the price") {
+    // Held from 14 for seven elements: full at 16, half at 20 - one wrap,
+    // nothing written over (seven unread is the capacity), yet both marks
+    // stand at one entry and the laps the hold hid are unknown, so the view
+    // skips. A ring whose half lap outlasts its handler's hold-off never pays.
+    to_lap_end();
+    Marks8::hold(true);
+    Marks8::write(7);
+    Marks8::hold(false);
+    CHECK(Marks8::laps() == 3u);   // one more than the two wraps so far
+    CHECK(MarkView8::read_span().empty());
+    CHECK(MarkView8::overruns() == 1);
+    // The view's positions now run a lap ahead of the producer's, the same
+    // slots: what it hands out next is the stream after the skip.
+    Marks8::write(3);
+    CHECK(drain_all<MarkView8>() == positions(21, 3));
+    CHECK(MarkView8::overruns() == 1);
+}
+
+TEST_CASE("hardware ring: a hold within half a lap costs nothing") {
+    // Held from 14 for three elements: the full mark at 16 alone, one lap,
+    // every element handed out in order.
+    to_lap_end();
+    Marks8::hold(true);
+    Marks8::write(3);
+    Marks8::hold(false);
+    CHECK(Marks8::laps() == 2u);
+    CHECK(drain_all<MarkView8>() == positions(14, 3));
+    CHECK(MarkView8::overruns() == 0);
+}
+
+TEST_CASE("hardware ring: a hold of five marks or more is still an overrun, the stream after it whole") {
+    // From the tail at 14: 21 elements cross the marks at 16..32 (five, three
+    // of them full), 22 those at 16..36 (six), 30 those at 16..44 (eight,
+    // four full). Each time two laps are counted where three or four
+    // wrapped, and the view, at most two laps low, still finds a lap or more
+    // unread: one overrun, then the stream from the producer's head.
+    for (const uint32_t hold : {21u, 22u, 30u}) {
+        CAPTURE(hold);
+        to_lap_end();
+        Marks8::hold(true);
+        Marks8::write(hold);
+        Marks8::hold(false);
+        CHECK(Marks8::laps() == 3u);
+        CHECK(MarkView8::read_span().empty());
+        CHECK(MarkView8::overruns() == 1);
+        const uint32_t head = Marks8::written;
+        Marks8::write(3);
+        CHECK(drain_all<MarkView8>() == positions(head, 3));
+        CHECK(MarkView8::overruns() == 1);
+    }
+}
