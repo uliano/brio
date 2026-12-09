@@ -64,8 +64,9 @@
 // and letter d's four, each on the full Ruler: dma1_channel4_handler (the
 // copy engine), dma1_channel5_handler (TIM1's update, the paced block),
 // dma1_channel2_handler and dma1_channel3_handler (SPI1's receive and
-// transmit engines - the second armed for a transfer error alone; the SPI
-// host arms no interrupt of the block, so spi1_handler is unbound). SPI1's
+// transmit engines - the second armed for a transfer error alone; SPI1's
+// own vector, spi1_handler, carries the host's error line, a frame the
+// engines lost, and no block here raises it). SPI1's
 // pads are SCK PA5, MISO PA6 and MOSI PA7 - its NSS pad PA4 is left alone,
 // the host framing nothing with it. On the WeAct boards (the CH32V203C8T6's,
 // the CH32V303CBT6's) MOSI and MISO share a node through PA8 (the SPI
@@ -971,6 +972,11 @@ bool spi_up = false;
 }
 [[gnu::always_inline]] inline void spi_tx_vector() {
     if (SpiDma::dma_tx_isr()) {
+        spi_done = true;
+    }
+}
+[[gnu::always_inline]] inline void spi_error_vector() {
+    if (SpiDma::error_isr()) {
         spi_done = true;
     }
 }
@@ -3025,6 +3031,9 @@ BRIO_CH32_VECTOR(dma1_channel3_handler) {
     spi_tx_vector();
     spi_tx_meter.leave();
 }
+
+/// SPI1's own vector: the engined host's error line (SpiHost::error_isr()).
+BRIO_CH32_VECTOR(spi1_handler) { spi_error_vector(); }
 
 /// Letter i: I2C1 the host against the far end's target.
 BRIO_CH32_VECTOR(i2c1_ev_handler) {

@@ -2138,7 +2138,7 @@ private:
                 // The loan is valid for THIS dispatch and not one
                 // instruction longer - so the block is verified here, in
                 // place, and nothing is kept but the verdict.
-                const volatile uint32_t* p = b.data.get();
+                const volatile uint32_t* p = b.read();
                 for (uint16_t i = 1; i < b.length; ++i) {
                     const uint32_t d = p[i] - p[i - 1];
                     if (!step_ok(d)) {

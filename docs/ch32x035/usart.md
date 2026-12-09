@@ -275,7 +275,10 @@ the vector: RXNE without a receive engine, the idle line and the errors
 with one. Then: `isr()` (the vector's whole body, true on the edge from
 an empty receive ring), `dma_isr()` (the engines' channels' body: a
 transmit block's completion releases its bytes and starts the next run, a
-receive lap is counted, the ring's half and full marks are the edge, a
+receive lap is counted from the ring's half and full marks, both at one
+entry a lap more than they prove (util/ring.hpp's half-and-full rule) -
+half a lap's wire time being the longest hold-off the ring rides without a
+skip, and the ring sized for it - the marks being the edge too, a
 transfer error stops the channel for the consumer's next look to
 restart), `harvest()` (the same edge asked from the consumer's side),
 `dma_faults()`, `write_byte` and `write_bulk` (a run: as many as fit -
@@ -748,6 +751,16 @@ Driver gaps, each with its reason:
   verbs are the whole of it, and a task is born with its first user.
 
 Implemented but not bench-verified, each with what would measure it:
+
+- **The receive ring counted by its marks**: the transport arms the ring's
+  half and full marks and counts both found at one entry as a lap more than
+  they prove (`count_marks()`, util/ring.hpp's half-and-full rule), so a
+  vector held past a lap reads as a skip and never as a stream with a hole -
+  measured on the CH32V203C8T6 over the same transport design, where one
+  flag standing for two wraps lost 512 bytes uncounted ([the CH32V203
+  USART page](../ch32vx03/usart.md)). A letter of `test_x035_usart` holding every
+  interrupt a lap and a half from just before a wrap, every gap judged a
+  counted skip by content, would measure it here.
 
 - **`tx_room()` and `tx_drained()` on this silicon**: the same ring and
   the same dry branch are judged on the host over the simulated PL011

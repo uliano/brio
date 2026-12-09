@@ -427,6 +427,12 @@ through its pull ([dma.md](dma.md)). What the consumer did not keep
 up with - a lap written over its unread bytes, or a run written over
 while it was held - the ring counts and skips, and `rx_overruns()`
 reports it; `consume()` answers whether the run it releases was intact.
+A vector held off past half a lap finds both of the lap's marks at one
+entry and counts a lap more than they prove (util/ring.hpp's
+half-and-full rule), so a lap it missed is counted and skipped too, never
+handed out as the stream: half a lap's wire time is the longest hold-off a
+ring rides without a skip, and the ring is sized for it (512 bytes at 1
+Mbaud: 2.56 ms).
 With a receive engine the handler never reads DATAR - RXNE is the
 channel's request, and a read would take a byte from under the channel -
 and its receive half is the two states of `usart.hpp`'s header, written
@@ -1071,7 +1077,13 @@ the desk pair's SPI link, and that part's letters m, q and s with it.
   four frames banged in: the vector entered 256 times - the overrun's
   entry and the 255 of the wait - gave the channel up with one DMA fault
   counted, and the thread ran on; with TIM3's reset pulsed the consumer's
-  next look started the ring again and ten frames arrived whole.
+  next look started the ring again and ten frames arrived whole. The
+  channel given up a second time, the request let go, then `release()` and
+  `init()` with no look between, and sixteen frames banged: with the
+  give-up's mark left standing across `init()`, the consumer's first look
+  restarted the ring under the burst - none of the sixteen delivered, one
+  skip counted (CH32V203C8T6) - which is why `init()` clears the mark with
+  the rest of the vector's state.
 - **An overrun at a message's tail** (`test_vx03_dma_serial` letter r, both
   parts: on the CH32V203C8T6 USART2's ring fed by the fourth port at 1
   Mbaud, on the CH32V303VCT6 UART4's ring on DMA2 fed by the far chip's
@@ -1098,6 +1110,17 @@ the desk pair's SPI link, and that part's letters m, q and s with it.
   go, and the ring then held the frame: the request a frame raises
   outlives a CPU read of its data, so the byte is not lost, and only its
   error flags go with the clear.
+- **A ring whose vector is held past a lap** (`test_vx03_dma_serial` letter
+  t, CH32V203C8T6, three runs): the fourth port pouring the 4 KB pattern into
+  USART2's ring of 512 at 1 Mbaud, every interrupt masked 7680 us from four
+  bytes before a wrap, so that two wraps fell under one held vector. With the
+  handler counting the full mark alone, 3584 bytes were read with one gap of
+  512 and no skip counted: one flag had stood for two wraps, and the view was
+  a lap short and blind to the bytes written over. So the transport arms
+  both marks and counts them (`count_marks()`, util/ring.hpp's half-and-full
+  rule): both marks at one entry count a lap more than they prove, and the
+  view's next look skips - with that count every gap of the held stream
+  was a counted skip, three runs.
 - **The ring against a copy** (`test_vx03_dma_serial` letter q, both parts): 16
   KB at 1 Mbaud and 64 KB at 4.5 Mbaud poured into a ring of 512 while a 2
   KB copy ran back to back on a lower channel at the copy engine's default
@@ -1150,6 +1173,15 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **The held ring's exact count**: letter t's verdict that the held stream
+  shows exactly one gap and one skip, the gap the frames that landed under
+  the mask within its derived edges, run ten times on the CH32V203C8T6,
+  would measure it.
+
+- **`init()` clearing a given-up ring's mark**, on both series:
+  `test_vx03_dma_serial` letter p's last verdict - the first burst after
+  the re-initialization whole, no skip counted - run ten times would
+  measure it.
 - **`tx_room()` and `tx_drained()` on this silicon**, on both series:
   the same ring and the same dry branch are judged on the host over the
   simulated PL011 (test/test_pl011) and measured on the STM32F4's

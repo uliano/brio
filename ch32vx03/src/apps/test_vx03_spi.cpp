@@ -2,7 +2,7 @@
 // CH32V203 and the CH32V303: ch32vx03/spi.hpp over RM ch. 20, every
 // instance, both roles, the DMA engines, the hardware CRC and util/
 // spi_bus.hpp's arbiter with not one line changed. Letters a, b, c, e, f,
-// g, s and v are both series' single-board letters; h and i are the CH32V303's third
+// g, s, u and v are both series' single-board letters; h and i are the CH32V303's third
 // instance against its second, registered on the part that has SPI3 and
 // compiled out of every other image; d, j, k, l, m, n, o, q, r and t are THE PAIR's,
 // against the desk partner. The I2S face is test_vx03_i2s's.
@@ -15,7 +15,7 @@
 //
 // THE SUITE HAS TWO SETS (util/testbench.hpp's second set):
 //
-//  - `z`, THE SINGLE-BOARD LETTERS (a, b, c, e, f, g, s, v, and h, i on the CH32V303),
+//  - `z`, THE SINGLE-BOARD LETTERS (a, b, c, e, f, g, s, u, v, and h, i on the CH32V303),
 //    runnable with the far board dark - on its console, or on its
 //    spi_peer, whose dark listener drives nothing and is selected by
 //    nothing: the pair's select is never driven low by them.
@@ -120,6 +120,11 @@
 //      select and through a null one, on every instance; RXNE and BSY sampled
 //      against SCK's last edge on the resource, and the delay from that edge
 //      to the vector's read, which are what say how far the reading can see
+//   u  A STARVED RECEIVE CHANNEL, no wire: an engined block on SPI1 with an
+//      unpaced copy on DMA1's channel 1 at the receive channel's level, a
+//      lower number winning every arbitration - a frame lost under it, and
+//      the request judged to END, any status, within the block's own time
+//      plus the copy's plus a derived slack; then the next request
 //   v  OVR AND ITS CLEAR on the resource, against 20.2.7: what raises it,
 //      which reads put it down, a zero written to it, the two verbs, and
 //      what the polled write's tail leaves
@@ -170,8 +175,9 @@
 //   m  THE HARDWARE SELECT: MODF raised on this host's NSS input by the
 //      far chip's ss_pulse, the demotion and its vector, clear_mode_fault()
 //      putting it down; and SSOE framing the far client
-//   n  RECOVER(): an engined write the far chip's select demotes mid-way,
-//      answered spi_timeout by a timed arbiter and put back by recover()
+//   n  THE DEMOTED HOST: an engined write the far chip's select demotes
+//      mid-way, ended spi_dma_fault at the mode fault by the error
+//      interrupt and the next request spi_ok on the block its start() reset
 //   o  REBASE(): the engine at three rates of a DynamicClock
 //   q  A HANDLER BESIDE THE POLLED LOOP IS A GAP ON THE BUS: a TIM3 handler
 //      holding the core longer than a frame every 5 us, beside the polled
@@ -192,8 +198,8 @@
 //      and with the far client listening only - no verdict
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abe,cv,fs,g
-// build: groups.v203c8 = abcefv,gs,djklmnoqrtx
+// build: groups = abe,cvu,fs,g
+// build: groups.v203c8 = abcefv,gsu,djklmnoqrtx
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -4556,6 +4562,192 @@ void tv_overrun() {
 }
 
 // ===========================================================================
+// u - a receive channel starved under an engined block: the request ends
+// ===========================================================================
+//
+// THE STAGE, no wire: an engined block on SPI1, its frames clocked out by
+// the transmit channel whatever MISO reads, and a memory-to-memory copy
+// started on DMA1's channel 1 right after start() returns, at VERY_HIGH -
+// the receive channel's own level - and on a lower channel number, which
+// wins every arbitration between equal levels (11.2.1). For the copy's
+// whole run neither SPI channel gets a beat: the frame standing in the
+// transmit buffer is clocked out anyway, its answer lands on the unread one
+// before it - OVR, that frame lost (20.2.7) - and the receive channel's
+// count can no longer reach zero by frames. A request on the engines is
+// ended by that count's completion alone unless something else ends it;
+// what the letter judges is that it ENDS, with any status, within the time
+// the block takes plus the stall the copy put into it.
+
+/// The copy that starves the SPI channels: DMA1's channel 1, the copy tag's
+/// for the whole image (no other owner here names it), at the receive
+/// channel's level, its completion asked by busy() with no vector bound.
+using Starver = DmaCopyEngine<1, 1>;
+static_assert(Starver::channel < S1::dma_rx_channel && Starver::channel < S1::dma_tx_channel,
+              "the copy must sit on a LOWER channel than both of SPI1's: at equal levels the "
+              "lower number wins (11.2.1)");
+
+/// The block: 1024 frames at /16 of PB2 (9 MHz), 128 HCLK cycles a frame
+/// with the data flow kept (20.2.2), 131 072 cycles - 0.91 ms - of wire,
+/// long enough that the copy starts well inside it.
+constexpr uint16_t starve_frames = 1024;
+constexpr SpiClock starve_rate = SpiClock::div16;
+constexpr uint32_t starve_frame_cycles = 8u * 16u * (SysClock::hz / SysClock::pclk2_hz);
+
+/// The copy: tx_buf into rx_buf, 256 bytes, which the block does not name
+/// (its engines pour their fixed cell and fill their sink). Six cycles a
+/// beat whatever the width (docs/ch32vx03/dma.md): 1536 cycles, 12 frames'
+/// time at /16 - at least the TWO frames an overrun needs.
+constexpr uint32_t starve_copy_bytes = chunk;
+static_assert(starve_copy_bytes * 6u >= 2u * starve_frame_cycles,
+              "the copy must outlast two frames, or no answer lands on an unread one");
+
+/// One turn of the wait on host_done (wait_until over Ruler): one
+/// Ruler::now() - 31 cycles, bench_vx03's "ruler" line on the CH32V203C8T6,
+/// 23 on the CH32V303CBT6 - and the flag's load, a subtraction, a compare and
+/// two branches, at most six instructions and three cycles more for the
+/// taken branch (docs/ch32vx03/platform.md): 40 cycles.
+constexpr uint32_t starve_turn_cycles = 31u + 6u + 3u;
+
+/// THE SLACK BEYOND THE REFERENCE AND THE STALL, derived. The staged block
+/// and the reference take the same path at both ends, and the wire of the
+/// staged one is the reference's plus the stall, which lasts no longer than
+/// the copy whose span the letter reads (from just before copy() to the turn
+/// that saw busy() false: an upper bound on the copy's real run). What does
+/// not cancel between the two readings: a tick's entry in either window (at
+/// most two in the staged one, which lasts under 1.5 ms: some 200 cycles
+/// each, docs/ch32vx03/i2c.md's figure, as test_vx03_dma_paced weighs it);
+/// each end's poll turn (starve_turn_cycles at most, twice); and where the
+/// stall falls inside a frame - the transmit side restarts on a frame's edge,
+/// one frame at most.
+constexpr uint32_t starve_slack_cycles = 2u * 200u + 2u * starve_turn_cycles + starve_frame_cycles;
+
+/// One request on the engines of Dma1, neither buffer named, with or without
+/// the copy started right after start() returned: how long from before
+/// start() to the turn that saw the receive channel's vector end it (or the
+/// 20 ms budget: a block that never ends reads as a wall past every bound),
+/// the copy's own span, and what the block and the channels show at the end.
+struct StarveRun {
+    bool went = false;        ///< start() handed the block to the engines
+    bool ended = false;       ///< the receive channel's vector ended it
+    bool copied = false;      ///< the copy started and finished
+    uint32_t cycles = 0;      ///< start() to the end seen
+    uint32_t copy_cycles = 0; ///< copy() to busy() seen false
+    uint8_t status = no_answer;
+    uint16_t statr = 0;       ///< STATR at the end (or at the budget)
+    uint16_t rx_left = 0;     ///< the receive channel's CNTR then
+    uint16_t tx_left = 0;     ///< the transmit channel's CNTR then
+};
+
+StarveRun starve_run(bool with_copy) {
+    StarveRun s{};
+    Dma1::Request r{};
+    r.cs = {};
+    r.len = starve_frames;
+    r.mode = SpiMode::mode0;
+    r.clock = starve_rate;
+    r.bits = SpiDataSize::bits8;
+    r.engine = SpiEngine::dma;
+    host_done = false;
+    console_drain();
+    const uint32_t t0 = Ruler::now();
+    const bool sync = Dma1::start(r);
+    s.went = !sync;
+    if (with_copy && s.went) {
+        const uint32_t c0 = Ruler::now();
+        const bool began = Starver::copy(rx_buf, static_cast<const uint8_t*>(tx_buf), starve_copy_bytes);
+        // 1536 cycles of copy; a millisecond allowed, and a copy that never
+        // ends reads as not copied.
+        const bool over = wait_until<Ruler>([] { return !Starver::busy(); }, 1'000);
+        s.copy_cycles = Ruler::now() - c0;
+        s.copied = began && over;
+    }
+    if (s.went) {
+        s.ended = wait_until<Ruler>([] { return host_done; }, 20'000);
+    }
+    s.cycles = Ruler::now() - t0;
+    s.statr = S1::status();
+    s.rx_left = DmaChannel<1, S1::dma_rx_channel>::remaining();
+    s.tx_left = DmaChannel<1, S1::dma_tx_channel>::remaining();
+    s.status = (s.ended || sync) ? Dma1::status() : no_answer;
+    return s;
+}
+
+void print_starve(const char* what, const StarveRun& s) {
+    print(serial, "  ", what, ": ", s.ended ? "ended" : "NEVER ENDED", " after ", s.cycles,
+          " cycles, status ", s.status, ", STATR ", hex(s.statr), ", receive CNTR ", s.rx_left,
+          ", transmit CNTR ", s.tx_left);
+    if (s.copy_cycles != 0u) {
+        print(serial, "; the copy ", s.copied ? "ran " : "FAILED, ", s.copy_cycles, " cycles");
+    }
+    print(serial, crlf);
+}
+
+void tu_starved() {
+    third_pad_idle();
+    // The strap looked for first: the probe takes the pads from the host,
+    // and the request after the stage must find the block as the stage left
+    // it, nothing called.
+    const bool strap = pads_linked<MosiPad, MisoPad>();
+    third_pad_idle();
+    Dma<1>::open();
+    dma_host_live = true;
+    (void)Dma1::init(clock);
+    NssPad::release();   // the select pad stays an input (the header)
+    Starver::arm(DmaPriority::very_high, false);
+    fill_pattern(tx_buf, chunk, 0x31);
+
+    // THE REFERENCE: the same block with nothing beside it.
+    const StarveRun ref = starve_run(false);
+    print_starve("the block alone", ref);
+    bench.verdict("the reference: 1024 frames at /16 on the engines end spi_ok, no frame lost",
+                  ref.went && ref.ended && ref.status == spi_ok && (ref.statr & SpiFlag::overrun) == 0u);
+
+    // THE STAGE.
+    const StarveRun st = starve_run(true);
+    print_starve("the block with the copy beside it", st);
+    const uint32_t bound = ref.cycles + st.copy_cycles + starve_slack_cycles;
+    print(serial, "  the bound: the reference ", ref.cycles, " + the copy ", st.copy_cycles,
+          " + the slack ", starve_slack_cycles, " = ", bound, " cycles", crlf);
+    // A frame lost: OVR up where the block never ended, or the end answering
+    // other than spi_ok - whichever way a driver tells it.
+    const bool lost = (!st.ended && (st.statr & SpiFlag::overrun) != 0u) ||
+                      (st.ended && st.status != spi_ok);
+    bench.verdict("THE COPY STARVES THE RECEIVE CHANNEL: an unpaced copy at the same level on a "
+                  "lower channel runs whole while the block is on the engines, and a frame of the "
+                  "block is lost under it",
+                  st.went && st.copied && lost);
+    bench.verdict("AND THE REQUEST ENDS, any status, within the reference block's time plus the "
+                  "copy's plus the derived slack - an engined request never waits for a count the "
+                  "lost frame took away",
+                  st.ended && st.cycles <= bound);
+
+    // THE NEXT REQUEST WITH NOTHING CALLED where the block ended - its
+    // start() pays the reset the fault owes - and recover() only where it
+    // never did (the timed arbiter's verb): a block on the engines, judged by
+    // its bytes through the strap where the board has one, by its status
+    // alone where it has not.
+    const bool recovered = st.ended || Dma1::recover();
+    Starver::stop();
+    fill_pattern(tx_buf, chunk, 0x47);
+    for (uint16_t i = 0; i < chunk; ++i) {
+        rx_buf[i] = 0;
+    }
+    const uint8_t next = dma_xfer(nullptr, 0, tx_buf, rx_buf, chunk, SpiClock::div16, SpiDataSize::bits8, false);
+    const bool next_exact = !strap || same(tx_buf, rx_buf, chunk);
+    print(serial, "  then ", st.ended ? "nothing called" : (recovered ? "recover()" : "recover() FAILED"),
+          ", and 256 bytes on the engines: status ", next,
+          strap ? (next_exact ? ", read back exact through the strap" : ", read back WRONG through the strap")
+                : ", no strap PA7-PA6: the status alone", crlf);
+    bench.verdict("and the next request on the engines runs: spi_ok, its bytes exact where the strap "
+                  "carries them back",
+                  recovered && next == spi_ok && next_exact);
+
+    dma_host_live = false;
+    Dma1::release();
+    third_pad_idle();
+}
+
+// ===========================================================================
 // g - the engine a request names, and what each costs the core (z, no wire)
 // ===========================================================================
 
@@ -5641,10 +5833,10 @@ void tn_recover() {
     // cleared under the engine, the request's own word primed first so
     // start() rewrites nothing) and the far chip's ss_pulse taking that
     // wire low 30 ms after its ack - in the middle of an engined write of
-    // 2000 frames (57 ms). MODF takes SPE and MSTR away, no frame comes
-    // back for the receive channel to count, and no completion is posted:
-    // the arbiter's timeout is what answers, and recover() what brings the
-    // engine back.
+    // 2000 frames (57 ms). MODF takes SPE and MSTR away and no frame comes
+    // back for the receive channel to count: the error interrupt the host
+    // raises under every block ends it there (SpiHost::error_isr()),
+    // spi_dma_fault, and the next request's start() pays the reset it owes.
     constexpr uint8_t pulse_after_ms = 30;
     spilink::Params a{};
     a.aux8 = pulse_after_ms;
@@ -5669,9 +5861,8 @@ void tn_recover() {
     }
     const uint8_t first = kt::Probe::last;
     const uint32_t answered = kt::Probe::at_ms - t0;
-    const bool back = PairS::role() == SpiRole::host && PairS::enabled() && !PairS::mode_fault() &&
-                      (PairS::regs().CTLR1 & spi_ssm) != 0u;
-    // The same arbiter carries the next transaction to its end.
+    // The same arbiter carries the next transaction to its end, on the block
+    // its start() reset.
     kt::Probe::n = 0;
     post<kt::PairArb>(kt::dummies(16));
     const uint32_t t1 = Ticker::millis();
@@ -5679,23 +5870,23 @@ void tn_recover() {
         kt::pump();
     }
     const uint8_t second = kt::Probe::n != 0u ? kt::Probe::last : no_answer;
+    const bool back = PairS::role() == SpiRole::host && PairS::enabled() && !PairS::mode_fault() &&
+                      (PairS::regs().CTLR1 & spi_ssm) != 0u;
     pair_bus_live = false;
     PairDma::release();
     print(serial, "  an engined write of 2000 frames, the far chip's select pulse 30 ms into it: MODF ",
           modf_at != 0u ? "seen " : "NOT SEEN", modf_at, " ms in; the arbiter answered ", first,
-          " (spi_timeout is ", spi_timeout, ") ", answered, " ms after the post; the block afterwards ",
-          back ? "a host again, enabled, software-selected" : "NOT BACK", "; the next request ", second, crlf);
+          " (spi_dma_fault is ", spi_dma_fault, ") ", answered, " ms after the post; the next request ",
+          second, ", the block after it ", back ? "a host again, enabled, software-selected" : "NOT BACK", crlf);
     PairNss::release();
     settle_ms(20);
     (void)link_command_mode();
-    // THE BOUNDS, derived. The answer: the arbiter arms its time event at
-    // the request's dispatch, the deadline P::now() + 120 ticks
-    // (kernel/time_event.hpp, "When a timer matures"), and the pump
-    // dispatches the timeout, recover() (575 cycles, docs/ch32vx03/spi.md)
-    // and the reply on the turn the deadline is reached; t0 and the reply's
-    // stamp are whole milliseconds. So 120 ms at the least, and at most one
-    // tick more between t0 and the arming and one between the deadline and
-    // the reply's stamp: 120 to 122. MODF: the far chip takes the select
+    // THE BOUNDS, derived. The answer: MODF raises the error interrupt at
+    // once, its body ends the block and posts the completion, and the pump
+    // dispatches it and the reply on its next turns - a few hundred cycles;
+    // the loop reads MODF in the same turn that sees the reply at the
+    // latest, each stamp a whole millisecond: the answer within one
+    // millisecond of MODF's stamp, before it never. MODF: the far chip takes the select
     // low aux8 = 30 ms after the ack window closes, on its 144 MHz from the
     // crystal (a quartz crystal, 100 ppm with its temperature stability -
     // the board names no part - 3 us here), its path from the window's
@@ -5706,13 +5897,13 @@ void tn_recover() {
     // 1 = 23 to 30 - 5 + 1 = 26 ms after t0, and a millisecond each way for
     // the two paths of register writes: 22 to 27.
     constexpr uint32_t modf_due_ms = pulse_after_ms - spilink::settle_ms;
-    bench.verdict("A HOST DEMOTED MID-TRANSACTION BY A SECOND DEVICE ON ITS SELECT is answered spi_timeout by "
-                  "the timed arbiter, 120 to 122 ms after the post, MODF seen 22 to 27 ms in - the far chip's 30 ms "
-                  "after the ack less this end's settle (the derived bounds)",
-                  acked && modf_at + 3u >= modf_due_ms && modf_at <= modf_due_ms + 2u && first == spi_timeout &&
-                      answered >= kt::timeout_ms && answered <= kt::timeout_ms + 2u);
-    bench.verdict("... and recover() puts the engine back where start() is legal - the block a software-selected "
-                  "host again, MODF down - and the same arbiter carries the next transaction spi_ok",
+    bench.verdict("A HOST DEMOTED MID-TRANSACTION BY A SECOND DEVICE ON ITS SELECT ends its block at the mode "
+                  "fault: spi_dma_fault within a millisecond of MODF, MODF seen 22 to 27 ms in - the far chip's 30 "
+                  "ms after the ack less this end's settle (the derived bounds) - long before the arbiter's timeout",
+                  acked && modf_at + 3u >= modf_due_ms && modf_at <= modf_due_ms + 2u && first == spi_dma_fault &&
+                      answered + 1u >= modf_at && answered <= modf_at + 1u);
+    bench.verdict("... and the same arbiter carries the next transaction spi_ok, its start() paying the reset the "
+                  "fault owed - the block a software-selected host again, MODF down",
                   back && second == spi_ok);
     bench.verdict("the command channel is back after the staged demotion", command(Op::ping));
     pair_done();
@@ -6128,7 +6319,7 @@ void register_pair_letters() {
         bench.second_letter('l', "THE ROLES INVERT: this chip's client runs under the far host", tl_client);
         bench.second_letter('m', "THE HARDWARE SELECT: MODF from a second chip, SSOE framing the far client",
                             tm_select);
-        bench.second_letter('n', "RECOVER(): a host demoted mid-transaction by the far chip, the timed arbiter",
+        bench.second_letter('n', "the demoted host: a mode fault mid-transaction ends the block, the next runs",
                             tn_recover);
         bench.second_letter('o', "REBASE(): the engine at three rates of a DynamicClock against the far client",
                             to_rebase);
@@ -6191,56 +6382,8 @@ BRIO_CH32_LEAF_VECTOR(tim3_handler) {
     hog_count = hog_count + 1u;
 }
 
-BRIO_CH32_LEAF_VECTOR(spi1_handler) {
-    spi1_isr_entries = spi1_isr_entries + 1u;
-    if (txe_mode) {
-        // Letter f's transmit stream: the next frame on each TXE, the
-        // interrupt silenced after the last.
-        txe_entries = txe_entries + 1u;
-        if ((S1::isr() & SpiFlag::txe) != 0u) {
-            const uint16_t k = txe_next;
-            if (k < txe_count) {
-                S1::data8(tx_buf[k]);
-                txe_next = static_cast<uint16_t>(k + 1u);
-            } else {
-                S1::txe_interrupt(false);
-                txe_mode = false;
-            }
-        }
-        return;
-    }
-    if (err_mode) {
-        err_isr_entries = err_isr_entries + 1u;
-        err_isr_flags = err_isr_flags | S1::isr();
-        S1::error_interrupt(false);
-    }
-    // No host's: the host arms no interrupt of the block. An entry here
-    // outside letters e and f is counted, and letter c's polled read asks
-    // that there be none.
-}
 
-BRIO_CH32_LEAF_VECTOR(spi2_handler) {
-    if constexpr (pair_spi == 2u) {
-        if (pair_err_live) {
-            pair_err_entries = pair_err_entries + 1u;
-            pair_err_flags = pair_err_flags | PairS::isr();
-            PairS::error_interrupt(false);
-        }
-    }
-}
 
-/// SPI3's vector, the CH32V303's: the pair's error source (letter m). On
-/// the other series the body is empty and nothing in the vector table
-/// names it.
-BRIO_CH32_LEAF_VECTOR(spi3_handler) {
-    if constexpr (pair_spi == 3u) {
-        if (pair_err_live) {
-            pair_err_entries = pair_err_entries + 1u;
-            pair_err_flags = pair_err_flags | PairS::isr();
-            PairS::error_interrupt(false);
-        }
-    }
-}
 
 /// SPI1's engines: one vector per channel on this family, each servicing
 /// its own - the receive channel's a block's one interrupt, the transmit
@@ -6274,6 +6417,41 @@ BRIO_CH32_VECTOR(dma1_channel3_handler) {
     }
 }
 
+BRIO_CH32_VECTOR(spi1_handler) {
+    spi1_isr_entries = spi1_isr_entries + 1u;
+    if (txe_mode) {
+        // Letter f's transmit stream: the next frame on each TXE, the
+        // interrupt silenced after the last.
+        txe_entries = txe_entries + 1u;
+        if ((S1::isr() & SpiFlag::txe) != 0u) {
+            const uint16_t k = txe_next;
+            if (k < txe_count) {
+                S1::data8(tx_buf[k]);
+                txe_next = static_cast<uint16_t>(k + 1u);
+            } else {
+                S1::txe_interrupt(false);
+                txe_mode = false;
+            }
+        }
+        return;
+    }
+    if (err_mode) {
+        err_isr_entries = err_isr_entries + 1u;
+        err_isr_flags = err_isr_flags | S1::isr();
+        S1::error_interrupt(false);
+        return;
+    }
+    // The engined hosts' error line: a frame a starved receive channel lost
+    // ends the block here (SpiHost::error_isr(), letter u). The polled hosts
+    // arm no interrupt of the block, and letter c's polled read asks that
+    // this vector see no entry.
+    if (moved_dma_live) {
+        spi1_engine_done(MovedDma::error_isr());
+    } else if (dma_host_live || bus_ao_live) {
+        spi1_engine_done(Dma1::error_isr());
+    }
+}
+
 /// SPI2's engines, the same way round: letters a and g's, and on the
 /// CH32V203 the pair's (the same class there) - under letter n's timed
 /// arbiter there.
@@ -6298,6 +6476,25 @@ BRIO_CH32_VECTOR(dma1_channel4_handler) {
 BRIO_CH32_VECTOR(dma1_channel5_handler) {
     if (dma_host_live || pair_dma_live || pair_bus_live) {
         spi2_engine_done(Spi2Dma::dma_tx_isr());
+    }
+}
+
+/// SPI2's vector: the pair's error source (letter m), and the engined host's
+/// error line on SPI2 - letters a and g's, and on the CH32V203 the pair's,
+/// whose frame a starved receive channel lost ends the block here.
+BRIO_CH32_VECTOR(spi2_handler) {
+    if constexpr (pair_spi == 2u) {
+        if (pair_err_live) {
+            pair_err_entries = pair_err_entries + 1u;
+            pair_err_flags = pair_err_flags | PairS::isr();
+            PairS::error_interrupt(false);
+            return;
+        }
+    }
+    if constexpr (has_two_spi) {
+        if (dma_host_live || pair_dma_live || pair_bus_live) {
+            spi2_engine_done(Spi2Dma::error_isr());
+        }
     }
 }
 
@@ -6329,6 +6526,23 @@ BRIO_CH32_VECTOR(dma2_channel2_handler) {
     }
 }
 
+/// SPI3's vector, the CH32V303's: the pair's error source (letter m) and its
+/// engined host's error line. On the other series the body is empty and
+/// nothing in the vector table names it.
+BRIO_CH32_VECTOR(spi3_handler) {
+    if constexpr (pair_spi == 3u) {
+        if (pair_err_live) {
+            pair_err_entries = pair_err_entries + 1u;
+            pair_err_flags = pair_err_flags | PairS::isr();
+            PairS::error_interrupt(false);
+            return;
+        }
+        if (pair_dma_live || pair_bus_live) {
+            spi3_engine_done(PairDma::error_isr());
+        }
+    }
+}
+
 int main() {
     const bool clock_ok = SysClock::init();
     const bool serial_ok = Serial::init(clock, 115200);
@@ -6349,6 +6563,7 @@ int main() {
                  tg_two_ways);
     bench.letter('s', "WHEN A REQUEST ENDS THE WIRE HAS ENDED: SCK read at the end, every mode, both engines", ts_select_rule);
     bench.letter('v', "OVR AND ITS CLEAR on the resource: what raises it, which reads clear it, the verbs", tv_overrun);
+    bench.letter('u', "A STARVED RECEIVE CHANNEL: an engined block under a copy that outranks it ends", tu_starved);
     register_spi3_letters();
     register_pair_letters();
 

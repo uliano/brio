@@ -46,6 +46,9 @@ BRIO_CH32_VECTOR(dma1_channel2_handler) {
 BRIO_CH32_VECTOR(dma1_channel3_handler) {
     if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
 }
+BRIO_CH32_VECTOR(spi1_handler) {                      // a frame the engines lost
+    if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+}
 ```
 
 This is an excerpt: it assumes the program's platform `P`, its clock object
@@ -84,9 +87,9 @@ the call, the 64 data bytes ride the engines, and the call returns while
 they move. The ceiling
 clamps and never speeds up: HCLK/4 is 12 MHz at 48 MHz, over the 8 MHz
 ceiling, so this request runs at HCLK/8, 6 MHz. The program binds the
-two channels' vectors to the host's `dma_isr()`, under the startup
-code's names, and posts the host's status to the arbiter when a
-transaction ends.
+two channels' vectors to the host's `dma_isr()` and SPI1's to its
+`error_isr()`, under the startup code's names, and posts the host's
+status to the arbiter when a transaction ends.
 
 What decides correctness even there. `init()` after the clock's
 `SysClock::init()`, since the ceiling and the select's timing are computed from the rate
@@ -95,10 +98,12 @@ so on a chip still at its 8 MHz reset rate every transaction runs six
 times slower than its numbers say, and nothing refuses it. The buffers
 are untouched by the sender from the post until `SpiDone` arrives (the
 host and its engines read and write them in between, and nothing checks
-that the sender keeps away). Both DMA vectors must be bound: an unbound
-one lands in the startup code's spin the first time its channel
-interrupts (the receive channel at every block's end, the transmit
-channel on a transfer error). A polled request needs no vector: it runs
+that the sender keeps away). Three vectors must be bound - both DMA
+channels' and SPI1's own: an unbound one lands in the startup code's spin
+the first time it interrupts (the receive channel at every block's end,
+the transmit channel on a transfer error, SPI1's when a starved receive
+channel loses a frame or a mode fault demotes the host), and `brio check`
+judges every image for the bindings. A polled request needs no vector: it runs
 its loop inside `start()`, in the arbiter's dispatch, at any length, on a host
 with engines or without, and touches no channel; interrupts stay enabled and
 every other active object waits under `Tenuto` for its whole wire time, so a
@@ -289,8 +294,17 @@ no `y` and runs its letter by name).
   `prime()` for a caller framing its own select, `bit_order()`,
   `dma_isr()`, `recover()`, `release()` (the engines stopped, the drain, SPE
   down, the gate closed, no reset: `init()` starts from the block's reset
-  line, [dma.md](dma.md), "A released requester"), `claim_nss_pad()`. The host arms
-  no interrupt of the block: SPI1's vector is not its own. `Placement` is
+  line, [dma.md](dma.md), "A released requester"), `claim_nss_pad()`,
+  `error_isr()` - SPI1's vector's body on a host with engines, which raises
+  ERRIE with the two requests for a block's tenure and enables the line at
+  `init()`: an overrun, the frame a starved receive channel lost, which
+  leaves that channel's count short for ever, ends the block
+  `spi_dma_fault` there, and so does a mode fault; a CRCERR left standing
+  (the host's blocks raise none) is cleared and the guard kept armed. The
+  program binds SPI1's vector to it beside the two channels'; left unbound,
+  the crt's `default_handler`, a spin loop, runs at the first lost frame,
+  and `brio check` judges every image for the binding. A
+  host with no engines arms no interrupt of the block. `Placement` is
   where the two polled loops run from, util/placement.hpp's `InFlash` (the
   default) or `InRam` - each width of each loop then one instance in SRAM,
   a call a phase ([platform.md](platform.md), "A handler in SRAM"); any
@@ -773,7 +787,7 @@ The engined host of the smallest use above, the engines at DATAR's
 width so that 8- and 16-bit frames both ride them, the two channels'
 vectors bound to `dma_isr()` (the receive channel's is the one that
 fires at a block's end; the transmit channel's only on a transfer
-error). A complete excerpt of a program's setup and one request; `P` is
+error) and SPI1's to `error_isr()` (a frame the engines lost). A complete excerpt of a program's setup and one request; `P` is
 the program's platform type, `Display` its active object, `cmd` and
 `pixels` its buffers:
 
@@ -802,6 +816,9 @@ BRIO_CH32_VECTOR(dma1_channel2_handler) {
 }
 BRIO_CH32_VECTOR(dma1_channel3_handler) {
     if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+}
+BRIO_CH32_VECTOR(spi1_handler) {                      // a frame the engines lost
+    if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
 }
 ```
 
@@ -1170,6 +1187,14 @@ Driver gaps, each with its reason:
   its post to its `SpiDone` would measure it.
 
 Implemented but not bench-verified, each with what would measure it:
+
+- **`error_isr()` ending a block whose receive channel was starved**: the
+  host raises ERRIE with its two requests and ends a block on an overrun
+  `spi_dma_fault`, the design measured on the CH32V203C8T6, where with no
+  interrupt of the block armed such a block never ended ([the CH32V203
+  SPI page](../ch32vx03/spi.md), letter u). A letter of `test_ch32_spi` like it -
+  an engined block with a copy on channel 1 at very_high, the request
+  judged to end within its own time plus the copy's - would measure it here.
 
 - The client's runs on the CH32V003F4P6: they compile there (`brio check
   ch32v00x`); a CH32V003 wired to the CH32X035 as the CH32V006 is, under

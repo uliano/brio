@@ -51,8 +51,9 @@ so every rate a request names is legal: it opens the gate, pulses the
 block's reset, writes the column, configures a host in mode 0 with
 8-bit frames and a software select, hands SCK and MOSI to the
 peripheral and takes MISO as an input and raises SPE, waiting for
-nothing and leaving the instance's interrupt line disabled - the host
-arms no interrupt of the block; it answers
+nothing and leaving the instance's interrupt line disabled - this
+host has no engines, and a host with them enables the line for its
+error body (below); it answers
 false where a ceiling cannot be made at this clock or the column or the
 boot configuration is refused, and this line, which names no ceiling and
 SPI2's own column, discards that answer; a program that names a ceiling
@@ -103,6 +104,9 @@ BRIO_CH32_VECTOR(dma1_channel4_handler) {
 BRIO_CH32_VECTOR(dma1_channel5_handler) {
     if (Fast::dma_tx_isr()) { brio::post<Arb>(brio::TransferDone{Fast::status()}); }
 }
+BRIO_CH32_VECTOR(spi2_handler) {
+    if (Fast::error_isr()) { brio::post<Arb>(brio::TransferDone{Fast::status()}); }
+}
 Fast::Request q{};                       // the fields of r above, then
 q.engine = brio::SpiEngine::dma;
 q.reply  = brio::reply_to<MyAo, brio::SpiDone>();
@@ -113,7 +117,7 @@ brio::post<Arb>(q);
 reference manual's table 11-5 wires to it (DMA1's channel 5 transmits,
 channel 4 receives); `Fast::init(clock)` in `main()` brings it up as
 `Bus::init()` did, binds the channels to SPI2's data register and enables their
-interrupt lines, so a program calls no DMA set-up of its own.
+interrupt lines and SPI2's own, so a program calls no DMA set-up of its own.
 `Arb` names the arbiter over `Fast`, an active object listed in the
 program's `Tenuto` (`Platform` is the program's platform type,
 [platform.md](platform.md)'s `P`), with up to four requests waiting
@@ -125,7 +129,10 @@ it; its body calls `Fast::dma_rx_isr()`, which answers true when the
 transaction has just completed and the select is high again - the
 moment the body posts `TransferDone{Fast::status()}` to the arbiter. The
 transmit channel's vector rings only on a transfer error, and its body
-posts the same way. `q.engine = SpiEngine::dma` puts the request on the engines,
+posts the same way; SPI2's own vector rings when a frame of the block was
+lost - a receive channel starved past a frame's time, the overrun ending
+the block `spi_dma_fault` in `Fast::error_isr()` - and posts the same way.
+`q.engine = SpiEngine::dma` puts the request on the engines,
 `q.reply` names the active object (`MyAo`) and the event (`SpiDone`)
 the answer comes back as, and `brio::post<Arb>(q)`, from one of
 `MyAo`'s handlers, copies the request into the arbiter's queue: the
@@ -165,8 +172,15 @@ What decides correctness even there:
   `default_handler`, a spin loop, at the first block's end, with no fault
   and no message. A polled request needs no vector, on any host: it runs
   the loop whatever its length, with interrupts masked as with them
-  enabled. The instance's own vector is not the host's: it arms
-  no interrupt of the SPI block. On the CH32V303's images, built with the
+  enabled. **And, on a host with engines, the instance's own vector**
+  (`spi1_handler`, `spi2_handler`, `spi3_handler`) bound to
+  `error_isr()`: the host raises ERRIE with the two requests for a
+  block's tenure and `init()` enables the line, so that a frame a
+  starved receive channel lost ends the block `spi_dma_fault` there
+  instead of leaving it waiting for a count that cannot come (the
+  bench finding "A starved receive channel"), and so does a mode fault;
+  unbound, the first such frame runs the crt's weak `default_handler`, a
+  spin loop, and `brio check` judges every image for the binding. On the CH32V303's images, built with the
   F extension and the hardware prologue on (the core saving the
   caller-saved integer registers at interrupt entry; the project's
   `CH32VX03_HPE` option, a CMake option of the `ch32vx03/` project chosen
@@ -680,8 +694,9 @@ the owed reset's test.
   enabled.
 - **DMA** (`SpiEngine::dma`): the two channels at every length, one frame
   included, `start()` returning false and the receive channel's vector
-  ending the transaction. It needs engines bound and their two vectors
-  bound. In this order:
+  ending the transaction. It needs engines bound, their two vectors
+  bound and the instance's own, on which a frame the engines lost ends
+  it (`error_isr()`). In this order:
   1. on a host with no engines it is refused: `start()` answers true with
      `spi_rejected` in `status()`, before it touches the block, the select or
      the D/C, and `has_dma` says so at compile time;
@@ -749,7 +764,7 @@ as the `status` field of its `SpiDone`:
 |---|---|---|---|
 | `spi_rejected` | the arbiter's FIFO was full, or a request naming the engines that they cannot carry, or on a host with none, or any request while a block of the host's own is in flight | nothing on the wire | the program: a full FIFO, or a block in flight, may be tried again once it has ended; a refusal never as it stands - `static_assert(Bus::has_dma)`, aligned buffers, or `SpiEngine::polled` for that request |
 | `spi_stalled` | a polled flag never came within the budget | D/C and select released, then the block reset and put back to the applied mode, rate and width, before `start()` returns | nobody: the next request starts on a clean block. A closed gate is the exception below |
-| `spi_dma_fault` | a channel reported a transfer error | requests down, both channels put away, D/C and select released, a reset owed, which the next `start()` or `prime()` pays before anything else | nobody: the arbiter answers and goes on, and the next request starts on a clean block |
+| `spi_dma_fault` | a channel reported a transfer error, or the instance's vector an overrun - a frame a starved receive channel lost | requests down, both channels put away, D/C and select released, a reset owed, which the next `start()` or `prime()` pays before anything else | nobody: the arbiter answers and goes on, and the next request starts on a clean block |
 | `spi_timeout` | a timed arbiter's limit passed with no completion | the arbiter has already called `recover()`: select and D/C released, the engines put away, the block reset | the program judges the device |
 
 **After `spi_stalled` or `spi_dma_fault` the program calls nothing**, in direct
@@ -821,7 +836,12 @@ falls; it pays a reset a transfer error left owing), `bit_order()` (a property o
 `pad_speed()` (the slew class of SCK and MOSI, a choice that survives
 the next `init()` and a reset), `start()`, `dma_rx_isr()` and `dma_tx_isr()` (the
 two channels' bodies, each reading its own flags; `dma_isr()` is both,
-for a program that binds the two vectors to one function), `status()`,
+for a program that binds the two vectors to one function), `error_isr()`
+(the instance's vector's body on a host with engines: an overrun under a
+block ends it `spi_dma_fault`, and so does a mode fault, which takes the
+host's SPE away under a hardware select; the host's blocks raise no CRC
+error, so a CRCERR left standing from a program's own use of the resource
+is cleared and the guard stays armed for every block), `status()`,
 `busy()` (a block on the engines), `recover()`, `release()` and
 `claim_nss_pad()`. `init()` opens the gate and pulses the block's reset
 first, and `release()` closes the gate with SPE cleared and no reset
@@ -957,6 +977,9 @@ BRIO_CH32_VECTOR(dma1_channel4_handler) {
 BRIO_CH32_VECTOR(dma1_channel5_handler) {
     if (Fast::dma_tx_isr()) { brio::post<Arb>(brio::TransferDone{Fast::status()}); }
 }
+BRIO_CH32_VECTOR(spi2_handler) {
+    if (Fast::error_isr()) { brio::post<Arb>(brio::TransferDone{Fast::status()}); }
+}
 Fast::Request q{};                       // r's fields, then
 q.engine = brio::SpiEngine::dma;         // the command in the loop, the data on the engines
 q.reply  = brio::reply_to<MyAo, brio::SpiDone>();
@@ -977,6 +1000,9 @@ BRIO_CH32_VECTOR(dma1_channel2_handler) {
 }
 BRIO_CH32_VECTOR(dma1_channel3_handler) {
     if (One::dma_tx_isr()) { one_done = true; }   // a transfer error
+}
+BRIO_CH32_VECTOR(spi1_handler) {
+    if (One::error_isr()) { one_done = true; }    // a frame the engines lost
 }
 static const uint8_t frame[1] = {0x5A};
 One::Request w{};
@@ -1038,6 +1064,20 @@ HCLK (PB2 = 144 MHz, PB1 = 72 MHz), with a strap from PA7 to PA6 that
 makes SPI1's own MOSI its MISO. The CH32V303VCT6's single-board findings
 follow in a section of their own, and the pair's - each part against the
 other's `spi_peer` - in the one after it.
+
+- **A starved receive channel loses a frame, and only the instance's vector
+  hears it** (letter u, no wire). 1024 frames at /16 on SPI1's engines, and
+  256 bytes copied on DMA1's channel 1 at the receive channel's very_high
+  right after `start()` returned - equal levels, the lower number winning
+  every arbitration: the copy ran whole (1704 cycles) with neither SPI
+  channel served, the frame standing in the transmit buffer was clocked out
+  onto the unread one before it, and STATR read 0x42 (OVR) with the receive
+  channel's count stuck at 1 and the transmit channel's at 0. With no
+  interrupt of the block armed the request never ended (the reference, the
+  same block alone, ended `spi_ok` after 131658 cycles); after `recover()`
+  the next 256 bytes ran exact through the strap. So a host on the engines
+  raises ERRIE with its two requests and ends such a block `spi_dma_fault`
+  in `error_isr()`.
 
 - **The clock is right on the pad that carries it.** SPI1 on its second
   column puts SCK on PB3, which is TIM2's channel 2 under that timer's
@@ -1269,8 +1309,8 @@ other's `spi_peer` - in the one after it.
   the wait's poll (114 cycles, derived beside the verdict), on runs no
   tick and no console entry lengthened.
   `txe_interrupt()` and the resource's `isr()` reporting TXE under its
-  enable are what it exercises; the host engine arms no interrupt of the
-  block (the class comment), this being the shape of a transmit-only
+  enable are what it exercises - the host's own interrupt is its error
+  line alone (`error_isr()`), this being the shape of a transmit-only
   stream with no reader, for a program that drives the resource itself.
 - **THE WRITE-AHEAD ON THE RESOURCE, AND THE HOST UNDER THE SAME LOAD**:
   the vendor's write-ahead loop run on the resource at every code and
@@ -1573,13 +1613,15 @@ direction was not run with today's suite).
   low 30 ms after its ack: MODF 24 to 25 ms into the transaction (the
   suite's derived window 22 to 27: the far chip's 30 ms less this end's
   settle of 5 to 6 ms, each stamp a whole millisecond) - SPE
-  and MSTR gone, so no frame came back for the receive channel to count
-  and no completion was posted - the arbiter's answer `spi_timeout` exactly 120 ms (judged 120
-  to 122: one tick each side of the time event) after the
-  post, and after `recover()` the block a software-selected host again,
-  enabled, MODF down (the reset pulse is the recovery's), the same
-  arbiter carrying the next transaction `spi_ok` and the command channel
-  answering. Ten runs each way.
+  and MSTR gone, so no frame came back for the receive channel to count;
+  with no interrupt of the block armed no completion was posted, the
+  arbiter's answer `spi_timeout` came exactly 120 ms (judged 120 to 122:
+  one tick each side of the time event) after the post, and after
+  `recover()` the block was a software-selected host again, enabled, MODF
+  down (the reset pulse is the recovery's), the same arbiter carrying the
+  next transaction `spi_ok` and the command channel answering. Ten runs
+  each way. So `error_isr()` ends such a block on MODF, at once, with
+  `spi_dma_fault` and the reset owed to the next request.
 - **`rebase()` UNDER A DYNAMICCLOCK** (letter o): the pair's host a user
   of a DynamicClock of 144, 96 and 48 MHz on the HSI's PLL, a ceiling of
   6 MHz declared at init(), each switch's fan-out leaving the engine's
@@ -1653,6 +1695,13 @@ Driver gaps:
   them.
 
 Implemented but not bench-verified, each with what would measure it:
+
+- **`error_isr()` ending a starved block and a demoted one**: letter u's
+  verdict that the request ends within the reference's time plus the
+  copy's plus the derived slack, and letter n's that the demoted block ends
+  `spi_dma_fault` within a millisecond of MODF and the next request runs
+  `spi_ok` on the reset block, each run ten times on each part, would
+  measure them.
 
 - **The receive loop's frame in modes 2 and 3, and on SPI3**: the letter's
   table measures modes 0 and 1 on SPI1 and SPI2; modes 2 and 3 as more rows

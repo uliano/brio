@@ -58,9 +58,10 @@
 //   d  THE STREAM: a scanned sequence of four channels served by the
 //      DMA into the ping-pong engine, the blocks lent through a
 //      BlockRelay in a real kernel, the values checked against the
-//      levels - then the overrun the contract promises, and the
-//      measurement that says why the engine does NOT ride the
-//      controller's circular mode
+//      levels, a block the subscriber holds too long told to it as
+//      BlockTorn through the relay - then a consumer holding both blocks, each written under
+//      it reported torn at its release, and the measurement that says why
+//      a circular source can only count that tear
 //   e  THE INJECTED GROUP preempting a continuous regular conversion,
 //      its signed result and the offset subtracted from it
 //   f  THE ANALOG WATCHDOG: thresholds around a driven pad, the flag on
@@ -86,6 +87,22 @@
 //      CH32V303, the rail elsewhere) with both ends stamped, injected
 //      simultaneous, alternate trigger - and the alternation's turn that
 //      outlives the mode
+//   t  THE STREAM'S ALIGNMENT: the rail and ground three times as the
+//      sequence, so every block's content says where its lap began - every
+//      good block judged across eight holds of both blocks by the
+//      consumer, the blocks written under it reported torn at their
+//      release, then across 1024 blocks at the shortest sampling time,
+//      a stream after that stream with no init() between, two reads first,
+//      one started while a sequence of sixteen at the longest sampling
+//      time still runs (start_stream()'s wait, staged), a timer-triggered
+//      stream started twice, and the refusals: an injected group on a
+//      hardware trigger, discontinuous mode
+//   x  WHAT PUTS A CONVERSION IN FRONT OF A STREAM: a store of CTLR2 that
+//      changes nothing with ADON set (raw, then through the driver's verbs,
+//      then a stream started right behind it, rotated, and start_stream()
+//      behind it, in step),
+//      the requests reads leave standing, a sequence still running from a
+//      stream before - each staged and read on the flags or the channel
 // and on the CH32V303 alone (m on the CH32V303RC and VC, which have TIM8):
 //   k  THE SHORT SAMPLING TIMES: ADC_SMP_SEL asked of the die - the
 //      register is some lots' only, and a die without it keeps nothing
@@ -106,7 +123,7 @@
 //      conversion time against the 50 % clock's
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abcdefg,hijpqrs
+// build: groups = abcefg,dt,hij,pqrs,x
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -192,8 +209,8 @@ using Source = DmaPingPongEngine<DmaRequestOf<DmaRequest::adc1>::controller,
                                  DmaRequestOf<DmaRequest::adc1>::channel, uint16_t>;
 
 constexpr uint16_t block_elements = 8;   ///< two laps of a four-channel sequence
-volatile uint16_t block_a[block_elements];
-volatile uint16_t block_b[block_elements];
+/// The engine's two blocks, one run its circular channel walks.
+volatile uint16_t blocks[2u * block_elements];
 
 /// Letter d's last measurement runs a block at the CONTROLLER's own
 /// speed rather than the converter's, which wants more items than a
@@ -215,6 +232,11 @@ static_assert(dma_claim<DmaSlotId<DmaRequestOf<DmaRequest::adc1>::controller,
                         DmaOwner<DmaPeriph::adc, 1, DmaSignal::rx>>);
 static_assert(dma_claim<DmaSlotId<1, 2>, DmaCopyOwner<1, 2>>);
 
+/// The stream vector's way for letters d (its held pair) and t: the block
+/// handed over by the engine, nothing posted to the relay - the consumer is
+/// the letter itself, polling ready().
+volatile bool stream_direct = false;
+
 /// What the consumer keeps of every block and every sample it is lent.
 volatile uint16_t blocks_seen = 0;
 volatile uint16_t block_first[block_elements];
@@ -223,7 +245,31 @@ volatile uint16_t sample_value[4];
 volatile uint8_t sample_index[4];
 volatile uint8_t sample_slots = 0;
 
-struct Consumer : Fsm<Consumer, BlockReady<uint16_t>, AnalogSample> {
+/// Blocks the relay said were written under the consumer (BlockTorn): the
+/// CH32 source can tear a block held past one block's time.
+volatile uint16_t blocks_torn = 0;
+/// Letter d's dawdle: the consumer holds the next block it is lent this
+/// long (microseconds) inside its dispatch, once.
+volatile uint32_t consumer_dawdle_us = 0;
+/// Letter d's restart from inside a subscriber's dispatch: the consumer
+/// starts the stream again in its next BlockReady, the answer kept (0xFF:
+/// not yet).
+volatile bool restart_in_dispatch = false;
+volatile uint8_t restart_result = 0xFF;
+/// The source's laps when the first block after a restart was read: 1
+/// when that block is the new stream's first, nothing of it popped unread.
+volatile uint32_t laps_at_first_after_restart = 0;
+volatile bool count_first_after_restart = false;
+/// Letter d's restart on a TEAR, from the BlockTorn handler: once, and
+/// never on a void.
+volatile bool restart_on_tear = false;
+volatile uint8_t tear_restarts = 0;
+volatile uint8_t tear_restart_result = 0xFF;
+volatile uint16_t blocks_voided = 0;
+/// Loans read as null: lent by a stream restarted since.
+volatile uint16_t stale_loans = 0;
+
+struct Consumer : Fsm<Consumer, BlockReady<uint16_t>, BlockTorn, AnalogSample> {
     static inline EventQueue<Event, 8, P> queue;
 
     static void init() { start(&only); }
@@ -234,12 +280,62 @@ struct Consumer : Fsm<Consumer, BlockReady<uint16_t>, AnalogSample> {
             [](Entry) { return handled(); },
             [](Exit) { return handled(); },
             [](BlockReady<uint16_t> b) {
+                const volatile uint16_t* p = b.read();
+                if (p == nullptr) {
+                    stale_loans = static_cast<uint16_t>(stale_loans + 1u);   // a stream restarted since
+                    return handled();
+                }
+                if (consumer_dawdle_us != 0u) {
+                    const uint32_t us = consumer_dawdle_us;
+                    consumer_dawdle_us = 0;
+                    spin_us<Ruler>(us);   // the block held past its source's one block's time
+                }
                 if (blocks_seen == 0u) {
                     for (uint16_t i = 0; i < b.length && i < block_elements; ++i) {
-                        block_first[i] = b.data.get()[i];
+                        block_first[i] = p[i];
+                    }
+                    if (count_first_after_restart) {
+                        count_first_after_restart = false;
+                        laps_at_first_after_restart = Source::laps();
                     }
                 }
                 blocks_seen = static_cast<uint16_t>(blocks_seen + 1u);
+                if (restart_in_dispatch) {
+                    // A new stream started under the loan this dispatch
+                    // holds: it must start (no waiting on the relay, which
+                    // runs only after this dispatch), and the block counting
+                    // starts again for the new stream's first block.
+                    restart_in_dispatch = false;
+                    restart_result = static_cast<uint8_t>(Adc<1>::start_stream<Source>(blocks));
+                    // Held one block's time more (168 us at the longest
+                    // sampling time, 200 waited), so the new stream has
+                    // handed its first block over before the relay returns
+                    // the old loan: a release into the new stream there
+                    // would pop that block unread.
+                    spin_us<Ruler>(200);
+                    blocks_seen = 0;
+                    count_first_after_restart = true;
+                    for (uint16_t i = 0; i < block_elements; ++i) {
+                        block_first[i] = 0;
+                    }
+                }
+                return handled();
+            },
+            [](BlockTorn t) {
+                blocks_torn = static_cast<uint16_t>(blocks_torn + 1u);
+                if (t.voided) {
+                    blocks_voided = static_cast<uint16_t>(blocks_voided + 1u);
+                } else if (restart_on_tear) {
+                    // A restart-on-tear policy: once, on a tear, never on the
+                    // void a restart itself causes.
+                    restart_on_tear = false;
+                    tear_restarts = static_cast<uint8_t>(tear_restarts + 1u);
+                    tear_restart_result = static_cast<uint8_t>(Adc<1>::start_stream<Source>(blocks));
+                    blocks_seen = 0;
+                    for (uint16_t i = 0; i < block_elements; ++i) {
+                        block_first[i] = 0;
+                    }
+                }
                 return handled();
             },
             [](AnalogSample s) {
@@ -318,6 +414,7 @@ volatile uint16_t tear_left = 0;
 volatile bool tear_seen = false;
 
 void reset_counters() {
+    blocks_torn = 0;
     eoc_calls = 0;
     jeoc_calls = 0;
     awd_calls = 0;
@@ -706,7 +803,27 @@ void tc_levels() {
 // ===========================================================================
 // d - the stream: scan + DMA + the ping-pong engine behind a relay
 // ===========================================================================
+/// Every event still queued for the kernel's active objects, served: what
+/// the relay lent comes back to the source (its release at the dispatch
+/// after the subscriber's), and nothing of this run is left in a queue for
+/// the next one. Bounded: each turn serves one event, and a stopped source
+/// gives the relay at most its two blocks to lend.
+void drain_kernel() {
+    for (uint16_t turns = 0; turns < 64u && System::step(); ++turns) {
+    }
+}
+
 void td_stream() {
+    // THE STATE A RUN BEFORE MAY HAVE LEFT, printed: events still queued for
+    // the consumer or the relay (a BlockReady lent from the last stream and
+    // never served points into the buffers the new stream will write), and
+    // blocks of the last stream still handed over.
+    const bool consumer_clean = Consumer::queue.empty();
+    const bool relay_clean = Relay::queue.empty();
+    const uint8_t held_before = Source::pending();
+    print(serial, "  before the run: the consumer's queue ", consumer_clean ? "empty" : "HOLDING EVENTS",
+          ", the relay's ", relay_clean ? "empty" : "HOLDING EVENTS", ", blocks still handed over ",
+          held_before, crlf);
     all_off();
     drive_levels();
     (void)bring_up(AdcConfig{.scan = true, .dma = true, .internal_sources = true});
@@ -722,13 +839,10 @@ void td_stream() {
     const uint8_t order[4] = {ch_high, ch_low, ch_vref, ch_temp};
     const bool seq = Adc<1>::sequence(order, 4);
 
-    Adc<1>::claim_stream<Source>();
-    const bool started = Source::start(block_a, block_b, block_elements);
-    Pfic::enable(dma_channel_irq(Source::controller, Source::channel));
     reset_counters();
-
-    Adc<1>::continuous(true);
-    Adc<1>::start();
+    // The stream started whole: the converter quiet, the engine live, then
+    // the converter (Adc::start_stream()).
+    const bool started = Adc<1>::start_stream<Source>(blocks) == AdcStreamStart::started;
 
     Stopwatch<Ruler> run;
 
@@ -737,7 +851,111 @@ void td_stream() {
         System::step();
     }
     const uint32_t took_us = elapsed_us(run);
+    const uint32_t overruns_kept = Source::overruns();
+    const uint16_t torn_kept = blocks_torn;
+    // A BLOCK TORN BY THE REAL ENGINE, told through the relay: the consumer
+    // holds one block 400 us inside its dispatch, past the source's one
+    // block's time after the next began (8 x 21 us = 168 us), so the circular
+    // channel comes round to it while it is held; the relay's release at its
+    // next dispatch finds it torn and publishes BlockTorn. 50 ms allowed.
+    consumer_dawdle_us = 400;
+    const bool told_torn = wait_until<Ruler>([] {
+        System::step();
+        return blocks_torn != 0u;
+    }, 50'000u);
+    // The stream stopped, then every event still queued served, so the loans
+    // come back to the source: the relay that told BlockTorn lent the next
+    // block in the same dispatch, and that loan would otherwise wait in the
+    // consumer's queue for the next stream - and be read there over that
+    // stream's buffers (measured: a second run of this letter in one boot
+    // took a stale loan for its first block).
+    // The source's count read here, before the second stream's start
+    // begins a new count; the tears the drain delivers counted after it.
+    const uint32_t overruns_told = Source::overruns();
+    const uint16_t torn_told = blocks_torn;
     Adc<1>::continuous(false);
+    Source::stop();
+    drain_kernel();
+    const uint16_t torn_drained = blocks_torn;
+    const uint32_t overruns_drained = Source::overruns();
+    const uint8_t held_after_drain = Source::pending();
+    const uint16_t seen_first_run = blocks_seen;
+    uint16_t first_run[block_elements] = {};
+    for (uint8_t i = 0; i < block_elements; ++i) {
+        first_run[i] = block_first[i];
+    }
+
+    // THE SAME STREAM AGAIN, in the same kernel: start_stream() over the
+    // first stream's buffers, and its first block judged by the consumer as
+    // the first one was - which a loan left from the first stream would have
+    // taken the place of. Two blocks in 50 ms.
+    blocks_seen = 0;
+    for (uint8_t i = 0; i < block_elements; ++i) {
+        block_first[i] = 0;
+    }
+    const bool again = Adc<1>::start_stream<Source>(blocks) == AdcStreamStart::started;
+    const bool again_ran = wait_until<Ruler>([] {
+        System::step();
+        return blocks_seen >= 2u;
+    }, 50'000u);
+    uint16_t second_first[block_elements] = {};
+    for (uint8_t i = 0; i < block_elements; ++i) {
+        second_first[i] = block_first[i];
+    }
+
+    // A RESTART FROM INSIDE A SUBSCRIBER'S DISPATCH, a loan out: the consumer
+    // starts the stream again while it holds the block it was just lent. The
+    // start must not wait on the relay - which cannot run before this
+    // dispatch ends - so it starts, voiding the old stream's loans; the
+    // relay, finding its loan of the older stream at its next dispatch,
+    // releases nothing into the new one and tells the consumer that block is
+    // suspect (BlockTorn); and the new stream's first block comes in step.
+    // 50 ms allowed.
+    const uint16_t voided_before_restart = blocks_voided;
+    restart_result = 0xFF;
+    restart_in_dispatch = true;
+    const bool restarted_ran = wait_until<Ruler>([] {
+        System::step();
+        return restart_result != 0xFFu && blocks_seen >= 2u;
+    }, 50'000u);
+    uint16_t third_first[block_elements] = {};
+    for (uint8_t i = 0; i < block_elements; ++i) {
+        third_first[i] = block_first[i];
+    }
+    const bool told_voided = blocks_voided > voided_before_restart;
+    const uint32_t laps_first_new = laps_at_first_after_restart;
+
+    // A RESTART ON A TEAR, from the BlockTorn handler (the reviewer's case):
+    // the consumer holds one block 400 us, the relay tells the tear, and the
+    // consumer's restart-on-tear policy starts the stream again inside that
+    // BlockTorn. The relay lends nothing in a dispatch that tells, so no
+    // BlockReady of the old stream can be queued behind it; the policy
+    // restarts once - a void would not trigger it - and the new stream's
+    // first block reads in step, no loan read as null. 50 ms allowed.
+    const uint16_t stale_before = stale_loans;
+    tear_restarts = 0;
+    tear_restart_result = 0xFF;
+    restart_on_tear = true;
+    consumer_dawdle_us = 400;
+    const bool tear_restarted = wait_until<Ruler>([] {
+        System::step();
+        return tear_restarts != 0u && blocks_seen >= 2u;
+    }, 50'000u);
+    uint16_t fourth_first[block_elements] = {};
+    for (uint8_t i = 0; i < block_elements; ++i) {
+        fourth_first[i] = block_first[i];
+    }
+    // Two blocks more with nothing held: the policy must not run again.
+    (void)wait_until<Ruler>([] {
+        System::step();
+        return blocks_seen >= 4u;
+    }, 10'000u);
+    const uint8_t tear_restarts_seen = tear_restarts;
+    const uint16_t stale_in_tear = static_cast<uint16_t>(stale_loans - stale_before);
+    restart_on_tear = false;
+    Adc<1>::continuous(false);
+    Source::stop();
+    drain_kernel();
     (void)Adc<1>::dma(false);
     // Each source of the sequence read ALONE, after the grounded pad as the
     // sequence takes it: the references the block's samples are attributed
@@ -747,12 +965,12 @@ void td_stream() {
         refs[i] = primed_read(order[i]);
     }
 
-    print(serial, "  ", blocks_seen, " blocks of ", block_elements, " samples lent in ",
+    print(serial, "  ", seen_first_run, " blocks of ", block_elements, " samples lent in ",
           took_us, " us; the engine counted ", Source::laps(), " laps and ",
           Source::overruns(), " overruns", crlf);
-    print(serial, "  the first block: ", block_first[0], " ", block_first[1], " ",
-          block_first[2], " ", block_first[3], " ", block_first[4], " ", block_first[5], " ",
-          block_first[6], " ", block_first[7], crlf);
+    print(serial, "  the first block: ", first_run[0], " ", first_run[1], " ",
+          first_run[2], " ", first_run[3], " ", first_run[4], " ", first_run[5], " ",
+          first_run[6], " ", first_run[7], crlf);
     print(serial, "  the sequence was the rail, ground, VREFINT, the sensor - twice; each read "
                   "alone: ", refs[0], " ", refs[1], " ", refs[2], " ", refs[3], crlf);
 
@@ -761,43 +979,117 @@ void td_stream() {
                   started);
     bench.verdict("and four blocks reach a subscriber as loans through the relay, in a real "
                   "kernel",
-                  blocks_seen >= 4u);
+                  seen_first_run >= 4u);
     bool pattern = true;
     for (uint8_t i = 0; i < 8u; ++i) {
-        pattern = pattern && nearest(block_first[i], refs) == i % 4u;
+        pattern = pattern && nearest(first_run[i], refs) == i % 4u;
     }
     bench.verdict("the samples inside a block are the sequence's own channels in order: each "
                   "nearest the level its own source reads alone",
                   pattern);
-    bench.verdict("no lap was skipped while the kernel kept up", Source::overruns() == 0u);
+    bool pattern_again = true;
+    for (uint8_t i = 0; i < 8u; ++i) {
+        pattern_again = pattern_again && nearest(second_first[i], refs) == i % 4u;
+    }
+    print(serial, "  the same stream again in the same kernel (", held_after_drain,
+          " blocks still handed over after the drain): its first block ", second_first[0], " ",
+          second_first[1], " ", second_first[2], " ", second_first[3], " ", second_first[4], " ",
+          second_first[5], " ", second_first[6], " ", second_first[7], crlf);
+    bench.verdict("A SECOND STREAM IN THE SAME KERNEL starts on its own first conversion: every loan of the "
+                  "first came back before it (the queues served, nothing handed over), and its first block "
+                  "is the sequence's channels in order",
+                  held_after_drain == 0u && again && again_ran && pattern_again);
+    bool pattern_third = true;
+    for (uint8_t i = 0; i < 8u; ++i) {
+        pattern_third = pattern_third && nearest(third_first[i], refs) == i % 4u;
+    }
+    print(serial, "  restarted from inside the consumer's dispatch, a loan out: start_stream() answered ",
+          restart_result, " (0: started), the voided loan ", told_voided ? "told as BlockTorn" : "NOT TOLD",
+          ", the new stream's first block ", third_first[0], " ", third_first[1], " ", third_first[2], " ",
+          third_first[3], " ...", crlf);
+    // NOTHING RELEASED INTO THE NEW STREAM, judged on the chip: the consumer
+    // held its dispatch one block's time after the restart, so the new
+    // stream's first block was handed over before the relay returned the old
+    // loan; had that return released into the new stream, the first block
+    // the consumer read would be the second (laps 2 or more), the first
+    // popped unread. Laps 1 at the first read: nothing popped.
+    bench.verdict("A RESTART FROM INSIDE A SUBSCRIBER'S DISPATCH, A LOAN OUT, starts at once - nothing waits "
+                  "on the relay - the voided loan told to the subscriber as a void, nothing released into "
+                  "the new stream (its first block the one first read), which is the sequence's channels "
+                  "in order",
+                  restarted_ran && restart_result == static_cast<uint8_t>(AdcStreamStart::started) &&
+                      told_voided && laps_first_new == 1u && pattern_third);
+    bool pattern_fourth = true;
+    for (uint8_t i = 0; i < 8u; ++i) {
+        pattern_fourth = pattern_fourth && nearest(fourth_first[i], refs) == i % 4u;
+    }
+    print(serial, "  restarted on a tear inside the BlockTorn handler: start_stream() answered ",
+          tear_restart_result, ", restarts ", tear_restarts_seen, ", loans read as null ", stale_in_tear,
+          ", the new stream's first block ", fourth_first[0], " ", fourth_first[1], " ", fourth_first[2], " ",
+          fourth_first[3], " ...", crlf);
+    bench.verdict("A RESTART ON A TEAR, FROM THE BlockTorn HANDLER, reads no stale block: the relay lent "
+                  "nothing behind the tear it told, no loan read as null, the policy restarted once - no "
+                  "void taken for a tear - and the new stream's first block is the sequence in order",
+                  tear_restarted && tear_restart_result == static_cast<uint8_t>(AdcStreamStart::started) &&
+                      tear_restarts_seen == 1u && stale_in_tear == 0u && pattern_fourth);
+    bench.verdict("no lap was skipped and no block torn while the kernel kept up - the relay told the "
+                  "subscriber of no torn block",
+                  overruns_kept == 0u && torn_kept == 0u);
+    print(serial, "  a block held 400 us inside the consumer's dispatch: ", told_torn ? "told torn" : "NOT TOLD",
+          " (BlockTorn x", torn_told, " then x", torn_drained, " once the queues were served), the source's "
+          "overruns ", overruns_kept, " -> ", overruns_told, " -> ", overruns_drained, crlf);
+    // EVERY TOLD TEAR IS ONE THE SOURCE COUNTED: a release answers false only
+    // for a block the channel wrote under its holder, counted then as an
+    // overrun - so the BlockTorns, the first one and those the drain served,
+    // are no more than the overruns counted since the stream began.
+    bench.verdict("A BLOCK THE ENGINE WROTE UNDER ITS HOLDER reaches the subscriber as BlockTorn through the "
+                  "relay, the source counting it - no BlockTorn the source did not count",
+                  told_torn && overruns_told > overruns_kept &&
+                      static_cast<uint32_t>(torn_drained) <= overruns_drained - overruns_kept);
 
-    // THE OVERRUN THE CONTRACT PROMISES: with nobody releasing, the
-    // second block fills and the engine stops rather than write into
-    // the buffer the caller holds.
+    // THE OVERRUN THE CONTRACT PROMISES: with nobody releasing, both blocks
+    // are handed over and held; the next mark sends the circular channel
+    // into a held block, written under its holder, and the engine counts it
+    // and has its release() answer false - never a torn block passed off as
+    // good. No relay here: the letter is the consumer.
     Source::stop();
     reset_counters();
-    Adc<1>::claim_stream<Source>();
-    (void)Source::start(block_a, block_b, block_elements);
-    Adc<1>::continuous(true);
-    Adc<1>::start();
+    stream_direct = true;
+    (void)Adc<1>::sequence(order, 4);   // the reads alone above left one channel selected
+    (void)Adc<1>::start_stream<Source>(blocks);
     const bool stalled = wait_until<Ruler>([] { return Source::stalled(); }, 100'000u);
+    // Two blocks more - 2 x 8 conversions of 21 us, 336 us - and the channel
+    // has been through both held blocks: 2 ms.
+    spin_us<Ruler>(2'000);
     const uint32_t overruns = Source::overruns();
     const uint8_t pending = Source::pending();
-    const bool resumed_after_one = Source::release() && !Source::stalled();
-    spin_us<Ruler>(2000);
+    // Each block taken (ready()) before it is released: release() pops only
+    // a block taken in this stream.
+    (void)Source::ready();
+    const bool first_good = Source::release();
+    (void)Source::ready();
+    const bool second_good = Source::release();
+    // The stream runs on: a fresh block handed over within two blocks'
+    // time, 336 us; 1 ms allowed.
+    const bool handed_again = wait_until<Ruler>([] { return Source::ready() != nullptr; }, 1'000u);
+    const bool fresh_good = Source::release();
     const uint32_t laps_after = Source::laps();
     Adc<1>::continuous(false);
+    stream_direct = false;
 
     print(serial, "  with nobody releasing: ", overruns, " overrun(s), ", pending,
-          " buffers held, stalled=", stalled ? 1 : 0, "; one release and the stream ran on to ",
-          laps_after, " laps", crlf);
-    bench.verdict("a consumer that holds both buffers makes the engine SKIP the lap rather "
-                  "than tear the block it lent",
-                  stalled && overruns >= 1u && pending == 2u);
-    bench.verdict("and release() is what restarts it", resumed_after_one && laps_after > 2u);
+          " blocks held, stalled=", stalled ? 1 : 0, "; their releases ", first_good ? "good" : "TORN",
+          " and ", second_good ? "good" : "TORN", ", the next block ", handed_again ? "handed over, " : "NOT HANDED, ",
+          fresh_good ? "good" : "TORN", ", ", laps_after, " laps", crlf);
+    bench.verdict("A CONSUMER THAT HOLDS BOTH BLOCKS PAST A BLOCK'S TIME has them written under it by the "
+                  "circular channel - counted as overruns, each release() answering false - and never "
+                  "a torn block reported good",
+                  stalled && overruns >= 2u && pending == 2u && !first_good && !second_good);
+    bench.verdict("and the stream runs on: the next block is handed over and released good",
+                  handed_again && fresh_good && laps_after > 4u);
 
-    // WHY THIS ENGINE DOES NOT RIDE CIRCULAR MODE, measured on this
-    // silicon. The question is not about the ADC's pace: it is how far
+    // WHAT A CIRCULAR SOURCE CANNOT DO, measured on this silicon - and why
+    // this one counts a tear instead of preventing it. The question is not about the ADC's pace: it is how far
     // THE CONTROLLER runs past the half-transfer edge before the
     // fastest possible reader - its own handler - can stop it. So the
     // measurement is a block at the controller's own speed, memory to
@@ -837,8 +1129,8 @@ void td_stream() {
     bench.verdict("the half flag reaches a handler", loaded && tear_seen);
     bench.verdict("and by the time that handler - the fastest reader there is - has the "
                   "channel disabled, the controller has already written into the half beyond "
-                  "the edge: which is why a block SOURCE cannot decide 'skip rather than "
-                  "tear' on a channel that never stops",
+                  "the edge: which is why a circular block source cannot promise a held "
+                  "block untouched, and counts the tear instead",
                   past > 0u);
 
     Tear::stop();
@@ -1443,6 +1735,548 @@ constexpr uint32_t span_late_x10 =
 /// span's late end.
 constexpr bool tail_right(uint32_t tail_x10) {
     return tail_x10 >= 235u && tail_x10 <= 250u + span_late_x10;
+}
+
+// ===========================================================================
+// t - the stream's alignment: every block judged by its content
+// ===========================================================================
+//
+// Letter d judges the first block of a stream; this letter judges EVERY
+// block, across the places a block's first sample could part from the
+// sequence's first channel: the stream's start (a request standing from
+// before), a consumer holding both blocks and the releases that end it,
+// and the pace of the shortest sampling time, a block every 9.3 us. The
+// converter runs CONTINUOUSLY - it has no overrun flag - so a conversion the
+// channel did not take would move every later block's first sample to
+// another channel of the sequence; a block the channel wrote under the
+// consumer is the one loss the engine may have, and it reports it.
+//
+// THE SEQUENCE TELLS ITS OWN POSITION: the rail, then ground three times
+// (two driven pads, a few tens of ohms each - every sampling time reads
+// them true, ch32vx03/adc.hpp's adc_max_source_ohms). A block of eight is
+// two laps of it, and its ONE reading of the rail in each lap says where
+// the lap began: a block whose rail sits at index k is rotated by k, and a
+// block with the rail anywhere but at indices 0 and 4 is out of step. Each
+// sample is attributed to the nearer of the two pads read alone
+// (nearest()), whose gap is the whole scale.
+
+
+constexpr uint8_t align_lap = 4;
+
+/// The rotation of a block of `block_elements`: k when every sample is the
+/// sequence's (k + i) mod 4 - the rail at i = 4 - k and 8 - k only - or
+/// 0xFF when the block is no rotation of two whole laps at all.
+uint8_t block_rotation(volatile const uint16_t* b, const uint16_t (&refs)[2]) {
+    for (uint8_t k = 0; k < align_lap; ++k) {
+        bool fits = true;
+        for (uint8_t i = 0; fits && i < block_elements; ++i) {
+            const bool rail = ((i + k) % align_lap) == 0u;
+            fits = (nearest(b[i], refs) == 0u) == rail;
+        }
+        if (fits) {
+            return k;
+        }
+    }
+    return 0xFF;
+}
+
+/// What the consumer found over the blocks it was handed. A block whose
+/// release() answered false was written under the consumer (counted as an
+/// overrun by the engine) and is set aside, its content no verdict's; every
+/// other block is judged.
+struct AlignTally {
+    uint32_t blocks = 0;        ///< handed over
+    uint32_t torn = 0;          ///< released false: written under the consumer
+    uint32_t rotated = 0;       ///< good blocks whose first sample was not the rail's
+    uint32_t unreadable = 0;    ///< good blocks that were no rotation at all
+    uint8_t seen = 0;           ///< bit k: rotation k seen in a good block
+};
+
+/// Judge the ready block, then hand it back: one consumer step. False when
+/// nothing was ready.
+bool judge_ready(AlignTally& t, const uint16_t (&refs)[2]) {
+    volatile uint16_t* b = Source::ready();
+    if (b == nullptr) {
+        return false;
+    }
+    // Judged first, then released: a release answering false says the
+    // channel came round to the block while it was being read.
+    const uint8_t k = block_rotation(b, refs);
+    ++t.blocks;
+    if (!Source::release()) {
+        ++t.torn;
+        return true;
+    }
+    if (k == 0xFFu) {
+        ++t.unreadable;
+    } else {
+        t.seen = static_cast<uint8_t>(t.seen | (1u << k));
+        if (k != 0u) {
+            ++t.rotated;
+        }
+    }
+    return true;
+}
+
+/// Judge `n` blocks as they come, releasing each at once; false when the
+/// stream fell silent first. A block every 8 conversions - 168 us at the
+/// longest sampling time, 9.3 us at the shortest - so 100 ms is many times
+/// the longest wait asked.
+bool judge_blocks(AlignTally& t, uint32_t n, const uint16_t (&refs)[2]) {
+    const uint32_t goal = t.blocks + n;
+    return wait_until<Ruler>([&t, goal, &refs] {
+        (void)judge_ready(t, refs);
+        return t.blocks >= goal;
+    }, 100'000u);
+}
+
+void print_tally(const char* what, const AlignTally& t) {
+    print(serial, "  ", what, ": ", t.blocks, " blocks handed over, ", t.torn,
+          " released torn; of the good ones ", t.rotated, " rotated, ", t.unreadable,
+          " out of step inside, rotations seen ", hex(t.seen), "; the engine's laps ",
+          Source::laps(), ", overruns ", Source::overruns(), crlf);
+}
+
+/// The stream on the alignment sequence at sampling time `smp`, started from
+/// the converter's reset and a stopped engine, so the block engine's first
+/// block takes the converter's first conversion: a request the converter
+/// raised for a stream before this one and no channel took would otherwise
+/// meet the new block's enable with a stale sample. The two pads driven
+/// again, `refs` read alone on the fresh converter.
+bool align_stream_start(AdcSampleTime smp, uint16_t (&refs)[2]) {
+    all_off();
+    drive_levels();
+    const bool up = bring_up(AdcConfig{.scan = true, .dma = true});
+    Adc<1>::sample_time_all(adc_sample_longest);
+    refs[0] = primed_read(ch_high);
+    refs[1] = primed_read(ch_low);
+    Adc<1>::sample_time_all(smp);
+    const uint8_t order[align_lap] = {ch_high, ch_low, ch_low, ch_low};
+    const bool seq = Adc<1>::sequence(order, align_lap);
+    const bool started = Adc<1>::start_stream<Source>(blocks) == AdcStreamStart::started;
+    return up && seq && started;
+}
+
+void tt_alignment() {
+    stream_direct = true;
+    uint16_t refs[2] = {};
+
+    // THE HOLD, staged eight times: the consumer holds both blocks until
+    // the engine has handed both over, then a further 21 us x s more (s =
+    // 0..7: one conversion at the longest sampling time per step) and on
+    // the odd steps two blocks' time more (400 us against 2 x 168), so that
+    // the circular channel comes round to a held block and writes it under
+    // the consumer; then hands both back. Sixteen blocks judged before the
+    // first hold and after each. A plain-transfer engine that stopped its
+    // channel for a hold came back on another channel of the sequence after
+    // it; a circular one never parts from the converter.
+    const bool started = align_stream_start(adc_sample_longest, refs);
+    print(serial, "  the rail read alone ", refs[0], ", ground ", refs[1], crlf);
+    AlignTally hold{};
+    bool flowing = judge_blocks(hold, 16, refs);
+    uint8_t holds = 0;
+    for (uint8_t s = 0; s < 8u && flowing; ++s) {
+        if (!wait_until<Ruler>([] { return Source::stalled(); }, 10'000u)) {
+            flowing = false;
+            break;
+        }
+        ++holds;
+        spin_us<Ruler>(21u * s + ((s & 1u) != 0u ? 400u : 0u));
+        (void)judge_ready(hold, refs);   // the block handed over first
+        (void)judge_ready(hold, refs);   // the second
+        flowing = judge_blocks(hold, 16, refs);
+    }
+    // The stream stopped where the judging ended, so the counts printed are
+    // the ones the judging saw.
+    Adc<1>::continuous(false);
+    Source::stop();
+    print_tally("eight holds at the longest sampling time", hold);
+    // THE TEARS, derived: on each odd step the consumer holds both blocks
+    // past the next two marks, so the channel goes through at least one of
+    // them - four steps, at least four blocks released torn.
+    bench.verdict("the stream runs through eight holds of both blocks, and every block the "
+                  "channel wrote under its holder is reported torn at its release",
+                  started && flowing && holds == 8u && hold.torn >= 4u &&
+                      Source::overruns() >= hold.torn);
+    bench.verdict("EVERY GOOD BLOCK BEGINS ON THE SEQUENCE'S FIRST CHANNEL across the holds - the "
+                  "rail at indices 0 and 4 of all of them: the channel never parted from the "
+                  "converter, a tear is counted and never a sequence shifted",
+                  hold.blocks >= 16u * 9u && hold.rotated == 0u && hold.unreadable == 0u);
+
+    // THE PACE, at the shortest sampling time: a conversion every 14 ADCCLK
+    // cycles, 1.17 us - a block of eight every 9.3 us - and nothing held:
+    // 1024 blocks, every one judged, each released as soon as it is seen.
+    // With nothing to re-arm between two blocks nothing can be lost there.
+    const bool restarted = align_stream_start(adc_sample_shortest, refs);
+    AlignTally pace{};
+    const bool kept = judge_blocks(pace, 1024, refs);
+    Adc<1>::continuous(false);
+    Source::stop();
+    print_tally("1024 blocks at the shortest sampling time", pace);
+    bench.verdict("the stream runs at the shortest sampling time: 1024 blocks handed over",
+                  restarted && kept);
+    bench.verdict("AND EVERY GOOD BLOCK THERE IS IN STEP too - the first block included, which a "
+                  "conversion started before the stream would have shifted - every one two whole "
+                  "laps",
+                  pace.rotated == 0u && pace.unreadable == 0u && pace.blocks > pace.torn);
+
+    // A HANDLER HELD ACROSS TWO MARKS WHILE A BLOCK IS LENT, at the shortest
+    // sampling time: a block is 8 x 14 ADCCLK = 896 core cycles at 96 MHz.
+    // Each trial gives back what is pending, takes a FRESH block, masks every
+    // interrupt for a span swept from 1.25 to 2.80 blocks (32 trials, 0.05 of
+    // a block a step, timed on the STK's own counter, which runs under the
+    // mask), and releases the block AT ONCE - the handler entered at the
+    // unmask, nothing more elapsing. WHICH SIDE, derived: the block is taken
+    // just after its own mark, the channel then filling the other buffer; a
+    // mask under two blocks lets the channel enter the held buffer (one mark
+    // pending, the held buffer the one being written), a mask past two lets
+    // it fill the held buffer whole and leave it (both marks pending at one
+    // entry, the held buffer the `done` side). Read on the channel's count
+    // right after the unmask. The held block was written under the consumer
+    // in every trial, so every release() must answer false - and on the
+    // `done` side only the two-mark rule says so. About sixteen trials fall
+    // there; eight at least are required for the verdict to have judged it.
+    constexpr uint32_t block_cycles = 8u * 14u * (SysClock::hz / SysClock::adc_hz);
+    const bool held_started = Adc<1>::start_stream<Source>(blocks) == AdcStreamStart::started;
+    uint8_t held_trials = 0;
+    uint8_t held_good = 0;
+    uint8_t done_side = 0;
+    uint8_t done_side_good = 0;
+    for (uint8_t trial = 0; trial < 32u && held_started; ++trial) {
+        while (Source::ready() != nullptr) {
+            (void)Source::release();
+        }
+        volatile uint16_t* held = nullptr;
+        if (!wait_until<Ruler>([&held] {
+                held = Source::ready();
+                return held != nullptr;
+            }, 1'000u)) {
+            break;
+        }
+        const uint8_t held_index = held == &blocks[0] ? uint8_t{0} : uint8_t{1};
+        const uint32_t mask_cycles = block_cycles * (125u + 5u * trial) / 100u;
+        {
+            P::CriticalSection cs;
+            const uint32_t period = stk()->CMPLR + 1u;
+            uint32_t last = stk()->CNTL;
+            uint32_t span = 0;
+            while (span < mask_cycles) {
+                const uint32_t now = stk()->CNTL;
+                span += now >= last ? now - last : now + period - last;
+                last = now;
+            }
+        }
+        const uint8_t writing =
+            DmaChannel<Source::controller, Source::channel>::remaining() > block_elements ? uint8_t{0} : uint8_t{1};
+        const bool good = Source::release();
+        ++held_trials;
+        if (good) {
+            ++held_good;
+        }
+        if (held_index != writing) {
+            ++done_side;
+            if (good) {
+                ++done_side_good;
+            }
+        }
+    }
+    Adc<1>::continuous(false);
+    Source::stop();
+    print(serial, "  a fresh block held across one or two marks, every interrupt masked 1.25 to 2.80 blocks: ",
+          held_trials, " trials, ", held_good, " released as good; ", done_side,
+          " with the held block on the side the channel had left (", done_side_good, " good)", crlf);
+    bench.verdict("A BLOCK REWRITTEN WHILE ITS HANDLER WAS HELD IS NEVER RELEASED AS GOOD, across one mark and "
+                  "across two at one entry: 32 trials, every release() false, eight or more with the held "
+                  "block on the side the channel had left",
+                  held_started && held_trials == 32u && held_good == 0u && done_side >= 8u);
+
+    // A STREAM AFTER A STREAM, no init() between: the stream above stopped
+    // as it was (CONT down a moment ago, the engine stopped), two reads with
+    // the request on and no channel, the sequence written again, and the
+    // stream started the documented way - claim_stream(), the engine's
+    // start(), CONT, the start. 256 blocks judged, the first among them.
+    (void)primed_read(ch_high);
+    (void)primed_read(ch_low);
+    {
+        const uint8_t order[align_lap] = {ch_high, ch_low, ch_low, ch_low};
+        (void)Adc<1>::sequence(order, align_lap);
+    }
+    const bool again = Adc<1>::start_stream<Source>(blocks) == AdcStreamStart::started;
+    AlignTally after{};
+    const bool kept_again = judge_blocks(after, 256, refs);
+    Adc<1>::continuous(false);
+    Source::stop();
+    print_tally("256 blocks of a stream after a stream, two reads between", after);
+    bench.verdict("A STREAM AFTER A STREAM AND TWO READS, with no init() between, starts in step: every "
+                  "good block of 256, the first included, begins on the sequence's first channel",
+                  again && kept_again && after.rotated == 0u && after.unreadable == 0u &&
+                      after.blocks > after.torn);
+
+    // THE QUIET'S WAIT, staged: a stream on a sequence of sixteen ground
+    // readings at the longest sampling time - a sequence of 16 x 21 us, 336
+    // us - run 700 us and stopped by CONT alone with its engine, and at
+    // once, the sequence still running, the alignment sequence written and
+    // start_stream() called. WHERE CONT FALLS, derived: 700 / 21 = 33.3
+    // conversions after the start, the 2nd of the third sequence, so 14.7
+    // conversions of it are still to run when CONT drops - 308 us. The
+    // quiet must wait those out: without the wait, the rest of the old
+    // sequence lands in front of the new stream's first block (a run of
+    // 1000 us would leave 0.4 of a conversion, which a wait of one
+    // conversion would pass).
+    Adc<1>::sample_time_all(adc_sample_longest);
+    {
+        uint8_t sixteen[16];
+        for (uint8_t i = 0; i < 16u; ++i) {
+            sixteen[i] = ch_low;
+        }
+        (void)Adc<1>::sequence(sixteen, 16);
+    }
+    (void)Adc<1>::start_stream<Source>(blocks);
+    spin_us<Ruler>(700);
+    Adc<1>::continuous(false);
+    Source::stop();
+    {
+        const uint8_t order[align_lap] = {ch_high, ch_low, ch_low, ch_low};
+        (void)Adc<1>::sequence(order, align_lap);
+    }
+    const bool waited = Adc<1>::start_stream<Source>(blocks) == AdcStreamStart::started;
+    AlignTally behind{};
+    const bool kept_behind = judge_blocks(behind, 64, refs);
+    Adc<1>::continuous(false);
+    Source::stop();
+    print_tally("64 blocks started while a sequence of sixteen still ran", behind);
+    bench.verdict("A STREAM STARTED WHILE A LONG SEQUENCE STILL RUNS starts in step: start_stream()'s quiet "
+                  "waits the running sequence out, and every good block of 64, the first included, begins "
+                  "on the new sequence's first channel",
+                  waited && kept_behind && behind.rotated == 0u && behind.unreadable == 0u &&
+                      behind.blocks > behind.torn);
+
+    // A TIMER-TRIGGERED STREAM, started twice: TIM3's TRGO at 4 kHz starting
+    // one sequence of four a trigger (CONT down), 84 us of conversions in a
+    // 250 us period; start_stream() holds the trigger off for its quiet and
+    // arms it again after the engine, and a second start_stream() after the
+    // first stream is stopped must find the trigger standing again. Eight
+    // blocks each - two triggers a block, 4 ms - in 50 ms.
+    constexpr uint32_t trig_hz = 4000;
+    constexpr uint16_t trig_psc = static_cast<uint16_t>(tim_hz / 1'000'000u - 1u);   // 1 MHz
+    Pacer::init();
+    (void)Pacer::configure(TimConfig{.prescaler = trig_psc, .period = 1'000'000UL / trig_hz - 1u});
+    (void)Pacer::master(TimMasterMode::update);
+    (void)Adc<1>::trigger(AdcTrigger::tim3_trgo);
+    Pacer::enable(true);
+    bool trig_ok = true;
+    AlignTally trig{};
+    for (uint8_t round = 0; round < 2u; ++round) {
+        const bool began = Adc<1>::start_stream<Source>(blocks, false) == AdcStreamStart::started;
+        const uint32_t before = trig.blocks;
+        trig_ok = trig_ok && began && wait_until<Ruler>([&trig, &refs, before] {
+            (void)judge_ready(trig, refs);
+            return trig.blocks >= before + 8u;
+        }, 50'000u);
+        Source::stop();
+    }
+    Pacer::enable(false);
+    // THE INJECTED REFUSAL: an injected group a timer can fire into the
+    // sequence without bound makes start_stream() refuse, nothing started.
+    (void)Adc<1>::injected_trigger(AdcInjectedTrigger::tim1_trgo);
+    const bool refused_injected = Adc<1>::start_stream<Source>(blocks) == AdcStreamStart::injected_trigger && !Source::running();
+    (void)Adc<1>::injected_trigger(AdcInjectedTrigger::software);
+    (void)Adc<1>::trigger(AdcTrigger::software);
+    Pacer::release();
+    print_tally("two timer-triggered streams of eight blocks", trig);
+    print(serial, "  an injected group on TIM1's TRGO: start_stream() ",
+          refused_injected ? "refused, nothing started" : "STARTED", crlf);
+    bench.verdict("A TIMER-TRIGGERED STREAM STARTS, TWICE: the trigger held off for the quiet and armed again "
+                  "after the engine - the second start finding it standing - every good block in step",
+                  trig_ok && trig.rotated == 0u && trig.unreadable == 0u && trig.blocks >= 16u);
+    bench.verdict("and an injected group a hardware trigger could fire into the sequence makes start_stream() "
+                  "refuse, nothing started",
+                  refused_injected);
+
+    // DISCONTINUOUS MODE, refused: its subgroup counter keeps its place in
+    // the sequence between triggers, which no quiet moves (letter i's
+    // finding), so a stream after a partial sequence would begin
+    // mid-sequence - start_stream() refuses it, nothing started.
+    (void)bring_up(AdcConfig{.scan = true, .dma = true, .discontinuous = 2});
+    const bool refused_disc = Adc<1>::start_stream<Source>(blocks) == AdcStreamStart::discontinuous && !Source::running();
+    print(serial, "  discontinuous mode: start_stream() ", refused_disc ? "refused, nothing started" : "STARTED",
+          crlf);
+    bench.verdict("and so does discontinuous mode, whose place in the sequence no quiet resets", refused_disc);
+
+
+    stream_direct = false;
+    all_off();
+}
+
+// ===========================================================================
+// x - what puts a conversion in front of a stream, staged
+// ===========================================================================
+//
+// The candidates for an extra first element, each staged on a converter
+// fresh from init() with its DMA request enabled (the stream's
+// configuration), each read on the converter's own flags or on the stream's
+// channel, so that one run tells which ones exist:
+//  - a store of CTLR2 that changes nothing, ADON set: ADON written again,
+//    which the F1 lineage's rule makes a START (12.3.3) - written raw here,
+//    past the driver; STRT and EOC read after a conversion's time;
+//  - the same through the driver's verbs - dma(true) over the bit init() set,
+//    continuous(false) on a single converter - which must start nothing;
+//  - the requests a conversion made with the request enabled and no channel
+//    leaves standing: the channel enabled for sixteen items with the
+//    converter idle, the items it takes counted;
+//  - a sequence still running from a stream before: the stream's CONT taken
+//    down and its channel stopped, then the channel enabled for sixteen
+//    items with nothing started, the items that land counted.
+
+/// The stream's channel by hand (ADC1's request's own slot, under the claim
+/// this image makes for it), sixteen items into `probe`: how many it took
+/// in `wait_us` with the converter left alone.
+alignas(4) volatile uint16_t probe[16];
+
+uint16_t probe_standing(uint32_t wait_us) {
+    using Ch = DmaChannel<DmaRequestOf<DmaRequest::adc1>::controller, DmaRequestOf<DmaRequest::adc1>::channel>;
+    Ch::stop();
+    for (uint8_t i = 0; i < 16u; ++i) {
+        probe[i] = 0xFFFF;
+    }
+    (void)Ch::load(DmaTransfer{
+        .peripheral = Adc<1>::data_address(),
+        .memory = const_cast<uint16_t*>(probe),
+        .count = 16,
+        .config = {.direction = DmaDirection::peripheral_to_memory,
+                   .circular = false,
+                   .memory_to_memory = false,
+                   .peripheral_increment = false,
+                   .memory_increment = true,
+                   .peripheral_width = DmaWidth::half,
+                   .memory_width = DmaWidth::half,
+                   .priority = DmaPriority::very_high},
+    });
+    spin_us<Ruler>(wait_us);
+    const uint16_t took = static_cast<uint16_t>(16u - Ch::remaining());
+    Ch::stop();
+    return took;
+}
+
+/// A converter as letter t starts its streams: the pads driven, init() with
+/// the scan and the request on, the four-slot sequence of the rail and
+/// ground three times, the sampling time `smp`; nothing converted.
+void fresh_stream_converter(AdcSampleTime smp) {
+    all_off();
+    drive_levels();
+    (void)bring_up(AdcConfig{.scan = true, .dma = true});
+    Adc<1>::sample_time_all(smp);
+    const uint8_t order[align_lap] = {ch_high, ch_low, ch_low, ch_low};
+    (void)Adc<1>::sequence(order, align_lap);
+    Adc<1>::clear_flags(AdcFlag::all);
+}
+
+/// The first block of the stream running now, its rotation (0xFF: none came
+/// in 10 ms, or no rotation of the sequence at all), the block released.
+uint8_t first_block_rotation(const uint16_t (&refs)[2]) {
+    uint8_t k = 0xFF;
+    if (wait_until<Ruler>([] { return Source::ready() != nullptr; }, 10'000u)) {
+        k = block_rotation(Source::ready(), refs);
+        (void)Source::release();
+    }
+    Adc<1>::continuous(false);
+    Source::stop();
+    return k;
+}
+
+/// A fresh converter as fresh_stream_converter() makes it, its two pads read
+/// alone into `refs` at the longest time first, then `smp` and the sequence
+/// written again.
+void fresh_with_refs(AdcSampleTime smp, uint16_t (&refs)[2]) {
+    fresh_stream_converter(adc_sample_longest);
+    refs[0] = primed_read(ch_high);
+    refs[1] = primed_read(ch_low);
+    Adc<1>::sample_time_all(smp);
+    const uint8_t order[align_lap] = {ch_high, ch_low, ch_low, ch_low};
+    (void)Adc<1>::sequence(order, align_lap);
+    Adc<1>::clear_flags(AdcFlag::all);
+}
+
+void tx_first_element() {
+    // A conversion of the sequence, 4 x 252 ADCCLK at the longest time, is
+    // 84 us at 12 MHz: 200 us is past it, the flags read after.
+    constexpr uint32_t sequence_us = 200;
+
+    // THE RAW STORE: CTLR2 written with its own value, ADON set.
+    fresh_stream_converter(adc_sample_shortest);
+    Adc<1>::regs().CTLR2 = Adc<1>::regs().CTLR2;
+    spin_us<Ruler>(sequence_us);
+    const bool raw_started = Adc<1>::flag(AdcFlag::started);
+    const bool raw_converted = Adc<1>::flag(AdcFlag::converted);
+
+    // THE DRIVER'S VERBS asked for what stands.
+    fresh_stream_converter(adc_sample_shortest);
+    (void)Adc<1>::dma(true);
+    Adc<1>::continuous(false);
+    spin_us<Ruler>(sequence_us);
+    const bool verbs_started = Adc<1>::flag(AdcFlag::started);
+
+    // THE STANDING REQUESTS a converted read leaves: two reads with the
+    // request on and no channel, then the channel enabled with nothing
+    // started.
+    fresh_stream_converter(adc_sample_shortest);
+    (void)primed_read(ch_high);
+    (void)primed_read(ch_low);
+    const uint8_t order[align_lap] = {ch_high, ch_low, ch_low, ch_low};
+    (void)Adc<1>::sequence(order, align_lap);
+    const uint16_t standing = probe_standing(sequence_us);
+
+    // A SEQUENCE STILL RUNNING from a stream before, at the longest time: a
+    // stream started and run a millisecond, CONT down and the engine
+    // stopped as letter t does, then the channel enabled with nothing
+    // started.
+    fresh_stream_converter(adc_sample_longest);
+    (void)Adc<1>::start_stream<Source>(blocks);
+    spin_us<Ruler>(1'000);
+    Adc<1>::continuous(false);
+    Source::stop();
+    const uint16_t trailing = probe_standing(sequence_us);
+
+    // CAUSE TO EFFECT, at the shortest sampling time: the raw store, then a
+    // stream started right behind it past the converter's quiet - the engine
+    // armed and started by hand over the DMA bit init() set, CONT and SWSTART
+    // - its first block's rotation read; then the same raw store followed by
+    // start_stream(), whose quiet waits the stray sequence out.
+    stream_direct = true;
+    uint16_t refs[2] = {};
+    fresh_with_refs(adc_sample_shortest, refs);
+    Adc<1>::regs().CTLR2 = Adc<1>::regs().CTLR2;
+    (void)Source::arm(Adc<1>::data_address(), DmaPriority::very_high);
+    (void)Source::start(blocks);
+    Adc<1>::continuous(true);
+    Adc<1>::start();
+    const uint8_t behind_raw = first_block_rotation(refs);
+    fresh_with_refs(adc_sample_shortest, refs);
+    Adc<1>::regs().CTLR2 = Adc<1>::regs().CTLR2;
+    const bool quiet_started = Adc<1>::start_stream<Source>(blocks) == AdcStreamStart::started;
+    const uint8_t behind_quiet = first_block_rotation(refs);
+    stream_direct = false;
+
+    print(serial, "  CTLR2 stored with its own value, ADON set: STRT ", raw_started ? "UP" : "down", ", EOC ",
+          raw_converted ? "UP" : "down", crlf, "  dma(true) over the set bit and continuous(false) on a single "
+          "converter: STRT ", verbs_started ? "UP" : "down", crlf,
+          "  two reads with the request on and no channel, then a channel with nothing started: ", standing,
+          " item(s) taken", crlf, "  a stream's CONT down and its channel stopped, then a channel with nothing "
+          "started: ", trailing, " item(s) landed", crlf,
+          "  a stream started right behind the raw store: its first block rotated by ", behind_raw,
+          "; started with start_stream() behind it: ", behind_quiet, " (255: no block, or none in step)", crlf);
+    bench.verdict("THE SILICON STARTS A CONVERSION ON A STORE OF CTLR2 THAT CHANGES NOTHING, ADON set - "
+                  "the conversion a stream would find in front of its first block (printed with the others: "
+                  "this verdict says whether the candidate is the mechanism)",
+                  raw_started);
+    bench.verdict("and no verb of the driver asked for what already stands starts one: CTLR2 is stored only "
+                  "when its word changes",
+                  !verbs_started);
+    bench.verdict("CAUSE TO EFFECT: a stream started right behind that store, past the converter's quiet, finds "
+                  "the stray conversion in front of its first block - the block rotated - and start_stream() "
+                  "behind the same store starts in step",
+                  behind_raw != 0u && behind_raw != 0xFFu && quiet_started && behind_quiet == 0u);
+    all_off();
 }
 
 // ===========================================================================
@@ -2622,9 +3456,11 @@ BRIO_CH32_VECTOR(adc1_2_handler) {
 
 BRIO_CH32_VECTOR(dma1_channel1_handler) {
     const uint8_t f = Source::service();
-    if ((f & Source::flag_complete) != 0u) {
-        (void)Source::complete();
-        brio::post<Relay>(brio::BlockDone{});
+    if ((f & Source::flag_marks) != 0u) {
+        (void)Source::complete(f);
+        if (!stream_direct) {
+            brio::post<Relay>(brio::BlockDone{});
+        }
     }
     if ((f & Source::flag_error) != 0u) {
         Source::fail();
@@ -2671,6 +3507,10 @@ int main() {
     bench.letter('i', "discontinuous mode: a sequence stepped by twos", ti_discontinuous);
     bench.letter('j', "the sampler walking three inputs in a kernel", tj_sampler);
     bench.letter('p', "the conversion's tail at the four long sampling times", tp_tail);
+    bench.letter('t', "the stream's alignment: every block judged, across stalls and re-arms",
+                 tt_alignment);
+    bench.letter('x', "what puts a conversion in front of a stream: the candidates staged",
+                 tx_first_element);
     register_two_converter_letters();
     bench.letter('r', "JAUTO: twenty conversions from one start", tr_jauto);
     register_v303_letters();

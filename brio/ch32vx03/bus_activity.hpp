@@ -17,7 +17,10 @@
  * two USB controllers' `connect()` - from main(), an active object's
  * handler or a completion handler - and each masks interrupts (the
  * platform's critical section, `InterruptGuard`) around one test and one
- * increment or decrement of the byte. Nothing here waits.
+ * increment or decrement of the byte; `entered_masked()` and
+ * `left_masked()` are the same under a mask the caller already holds, for
+ * the DMA ledger, whose own per-channel test belongs to the same
+ * decision. Nothing here waits.
  *
  * Why this family needs it. Measured on the silicon and against the
  * reference manual, which says the opposite: in the Sleep of RM 2.3.2
@@ -117,14 +120,25 @@ struct BusActivity {
     /// header for why that is the safe direction.
     static void entered() {
         InterruptGuard guard;
-        if (count_ < 0xFFu) {
-            ++count_;
-        }
+        entered_masked();
     }
 
     /// A master stopped.
     static void left() {
         InterruptGuard guard;
+        left_masked();
+    }
+
+    /// The same two, for a caller that holds the mask already because its
+    /// own test belongs to the same decision - ch32vx03/dma.hpp's ledger,
+    /// whose channel byte two contexts test and clear. Interrupts must be
+    /// masked around the call; nothing here checks it.
+    [[gnu::always_inline]] static void entered_masked() {
+        if (count_ < 0xFFu) {
+            ++count_;
+        }
+    }
+    [[gnu::always_inline]] static void left_masked() {
         if (count_ != 0u) {
             --count_;
         }

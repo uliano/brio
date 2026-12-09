@@ -20,7 +20,8 @@
  *     brio::post<Relay>(brio::BlockDone{});
  *
  *     // in Consumer, handling BlockReady<uint32_t> b:
- *     const volatile uint32_t* p = b.data.get();   // b.length elements, this dispatch only
+ *     const volatile uint32_t* p = b.read();   // b.length elements, this dispatch only
+ *     if (p == nullptr) { ... }                 // a loan of a stream restarted since: nothing to read
  *
  * The page this vocabulary belongs to is docs/design/block-stream.md,
  * "Block streams".
@@ -65,8 +66,12 @@
  * own completion is the wakeup (the interrupt glue posts BlockDone),
  * the source's two buffers are the slack that absorbs dispatch latency,
  * and a consumer that falls behind shows up in the source's overrun
- * count - the engine skips laps rather than tear blocks, and the relay
- * invents no second truth beside it.
+ * count - a source skips a lap rather than tear a block, or, riding a
+ * circular channel that cannot skip (the CH32V203's and CH32V303's),
+ * counts the block it wrote under its holder and answers false at that
+ * block's release, which the relay passes on to the subscribers as a
+ * BlockTorn naming the block - and the relay invents no second truth
+ * beside the source's counts.
  *
  * The loan discipline, which is the whole design. A block is too big to
  * copy through a queue, so BlockReady carries a Lease::dispatch loan
@@ -91,10 +96,10 @@
  * them as events arms its own TimeEvent. One-shot burst vocabulary: a
  * finite capture is a source started and stopped - or, below util, a
  * bare engine block - and earns a concept only when a second user
- * shapes it. Restart policy after a stall: release() restarting the
- * stream is the source's contract; whether the gap warrants an
- * app-level response is the subscriber's business, told by the overrun
- * count it can read.
+ * shapes it. What a stall costs and how a stream resumes is the source's
+ * contract (release() restarts a source that stopped; a circular one never
+ * stopped); whether the gap warrants an app-level response is the
+ * subscriber's business, told by the overrun count it can read.
  *
  * (Host suite: test/test_block_stream.)
  */
@@ -114,8 +119,9 @@ namespace brio {
 
 /**
  * What BlockRelay needs of a source: caller-owned filled blocks handed
- * over whole, given back with release(), and the honest accounting -
- * laps filled, laps skipped because the caller held both buffers, and
+ * over whole, given back with release() - false for a block the source
+ * could not keep intact while it was held - and the honest accounting:
+ * laps filled, laps lost because the caller held both buffers, and
  * whether it is stalled right now. `element` is the sample type; ready()
  * hands the block back as pointer-to-volatile because the thing that
  * filled it is invisible to the compiler (a DMA controller today, an
@@ -157,24 +163,105 @@ struct BlockDone {};
 
 /// Published per filled block: which source (its position in the
 /// relay's list), the block as a Lease::dispatch loan, and how many
-/// elements it holds. Read it during the receiving dispatch and keep no
-/// pointer to it; the relay hands the buffer back to the source at its
-/// next dispatch (the one its self-post guarantees), after every
+/// elements it holds. Read it during the receiving dispatch through read()
+/// and keep no pointer to it; the relay hands the buffer back to the source
+/// at its next dispatch (the one its self-post guarantees), after every
 /// subscriber has handled this event.
+///
+/// THE LOAN IS READ THROUGH read(), WHICH ANSWERS NULL FOR A LOAN OF A
+/// STREAM THE SOURCE HAS RESTARTED SINCE: a source that numbers its streams
+/// (epoch()) voids every loan of the last stream at a new start, and a
+/// BlockReady still queued when that happens points into a buffer the new
+/// stream may already have written. The check is the loan's own - one call
+/// to the source's epoch() - so no subscriber has to remember it; for a
+/// source without epochs read() is the loan.
 template <typename T>
-struct BlockReady {
+class BlockReady {
+public:
+    BlockReady(uint8_t source_, Borrowed<const volatile T, Lease::dispatch> data, uint16_t length_,
+               uint16_t sequence_ = 0, uint8_t stream_ = 0, uint8_t (*epoch_now)() = nullptr)
+        : source(source_), length(length_), sequence(sequence_), stream(stream_), data_(data),
+          epoch_now_(epoch_now) {}
+
+    /// The block, this dispatch only: null when it was lent by a stream the
+    /// source has restarted since (nothing of it is the old stream's any
+    /// more), and for an empty loan.
+    const volatile T* read() const {
+        if (epoch_now_ != nullptr && epoch_now_() != stream) {
+            return nullptr;
+        }
+        return data_.get();
+    }
+
     uint8_t source;
-    Borrowed<const volatile T, Lease::dispatch> data;
     uint16_t length;
+    /// The block's number among this source's blocks lent since the
+    /// relay's init(), from zero, wrapping at 2^16: what a BlockTorn names.
+    uint16_t sequence;
+    /// The source's stream the block belongs to (its epoch(), for a source
+    /// that has one; 0 otherwise).
+    uint8_t stream;
+
+private:
+    Borrowed<const volatile T, Lease::dispatch> data_;
+    uint8_t (*epoch_now_)();
 };
+
+/// Published AFTER THE FACT, when a source answers false at the release of
+/// a block the relay lent, or when the loan was of a stream the source has
+/// since restarted (its epoch() moved: the relay releases nothing into the
+/// new stream, whose data the buffer may already hold): the block was
+/// written under its holder while it was lent - the source rides a circular channel that cannot skip a
+/// buffer (a source whose `can_tear` is true, the CH32V203's and CH32V303's
+/// DmaPingPongEngine) and the subscriber held the block past the source's
+/// one block's time. `source` and `sequence` name the BlockReady it came
+/// as; what a subscriber made of that block is suspect, and the subscriber
+/// decides what to do with it. The release - and so this event - comes at
+/// the relay's dispatch after the subscribers', the first moment the relay
+/// can ask. A source that never tears never causes one.
+struct BlockTorn {
+    uint8_t source;
+    uint16_t sequence;
+    /// The stream the block was lent from.
+    uint8_t stream;
+    /// True when the loan was VOIDED by a restart of its source (the stream
+    /// moved on; the block may hold the new stream's data, and was never
+    /// released into it), false when the block was written under its holder
+    /// in its own stream - a void is no tear, and a policy that restarts on
+    /// a tear does not restart again on it.
+    bool voided;
+};
+
+/// Whether a source can write a block under its holder (it declares
+/// `static constexpr bool can_tear = true`): the relay then publishes
+/// BlockTorn, and every subscriber must accept it, which the relay checks
+/// at compile time.
+template <typename S>
+inline constexpr bool block_source_can_tear = requires { requires S::can_tear; };
+
+/// Whether a source numbers its streams (`static uint8_t epoch()`, moved by
+/// every start() that voids the last stream's loans): the relay then stores
+/// the number beside each loan and never releases a loan of an older stream
+/// into the new one.
+template <typename S>
+inline constexpr bool block_source_has_epoch = requires {
+    { S::epoch() } -> std::convertible_to<uint8_t>;
+};
+
+/// Whether every subscriber of a list accepts event Ev.
+template <typename Ev, typename Subs>
+inline constexpr bool block_subscribers_accept = false;
+template <typename Ev, typename... Aos>
+inline constexpr bool block_subscribers_accept<Ev, Subscribers<Aos...>> =
+    (std::constructible_from<typename Aos::Event, Ev> && ...);
 
 /**
  * The active object: woken by completions, it returns the loans of its
  * previous dispatch to their sources, then lends one ready block per
  * source to the subscribers - and re-posts itself whenever it lent
  * anything, so the returning dispatch is guaranteed even when the
- * stream has gone quiet (a stalled source emits no further
- * completions; the self-post is what lets release() restart it).
+ * stream has gone quiet (a stalled source may emit no further
+ * completions; the self-post is what returns its loans).
  *
  * The relay configures no hardware and starts no stream - it does not
  * know any. The application arms its engines, binds the completion
@@ -189,6 +276,12 @@ template <Platform P, typename Subs, BlockSource... Sources>
 class BlockRelay : public Fsm<BlockRelay<P, Subs, Sources...>, BlockDone> {
     using Self = BlockRelay<P, Subs, Sources...>;
     using Base = Fsm<Self, BlockDone>;
+    static constexpr bool any_can_tear = (block_source_can_tear<Sources> || ...);
+    static_assert(!any_can_tear || block_subscribers_accept<BlockTorn, Subs>,
+                  "brio BlockRelay: a source of this relay can write a lent block under its "
+                  "holder (can_tear), so the relay publishes BlockTorn when it does - every "
+                  "subscriber must accept BlockTorn in its Event list and decide what a torn "
+                  "block it already read means");
 
 public:
     using Event = typename Base::Event;
@@ -214,6 +307,11 @@ public:
     static void init() {
         lent_ = 0;
         published_ = 0;
+        for (uint8_t i = 0; i < source_count; ++i) {
+            next_sequence_[i] = 0;
+            lent_sequence_[i] = 0;
+            lent_stream_[i] = 0;
+        }
         Base::start(&running);
     }
 
@@ -237,6 +335,14 @@ public:
         (pick_overruns<Sources>(k, index, out), ...);
         return out;
     }
+    /// A source's stream number now (its epoch(); 0 for a source with none):
+    /// what a subscriber compares with BlockReady::stream.
+    static uint8_t stream(uint8_t index) {
+        uint8_t out = 0;
+        uint8_t k = 0;
+        (pick_stream<Sources>(k, index, out), ...);
+        return out;
+    }
 
 private:
     static Status running(const Event& e) {
@@ -247,10 +353,21 @@ private:
                 // 1. Every block lent in the previous dispatch has been
                 //    consumed (the pack order guarantees the borrowers
                 //    ran first): give the buffers back. For a stalled
-                //    source this release is also the restart.
+                //    source this release is also what lets it fill a
+                //    block again.
                 uint8_t i = 0;
+                told_ = false;
                 (return_one<Sources>(i), ...);
                 lent_ = 0;
+                // A dispatch that told a tear or a void lends nothing: the
+                // subscribers handle the BlockTorn first - and may restart
+                // the stream on it - before any block is lent, so no lend
+                // queued behind the BlockTorn can outlive a restart there.
+                // The self-post comes back to lend.
+                if (told_) {
+                    post<Self>(BlockDone{});
+                    return Base::handled();
+                }
                 // 2. Lend one ready block per source. One, not both a
                 //    stall can hold: the second needs this dispatch's
                 //    loan returned first, and the self-post below is
@@ -264,10 +381,38 @@ private:
             });
     }
 
+    /// A lent block given back. A source that can tear answers false for a
+    /// block written under its holder, and the subscribers are told
+    /// (BlockTorn); a source that cannot answers true for every block the
+    /// relay lent, there being one pending, and its answer carries nothing.
     template <typename S>
     static void return_one(uint8_t& i) {
         if (lent_ & static_cast<uint8_t>(1u << i)) {
-            (void)S::release();
+            bool intact = true;
+            bool voided = false;
+            if constexpr (block_source_has_epoch<S>) {
+                if (static_cast<uint8_t>(S::epoch()) != lent_stream_[i]) {
+                    // A loan of a stream the source has since restarted: the
+                    // new start() voided it, so nothing is released into the
+                    // new stream - and the buffer it pointed into may already
+                    // hold the new stream's data.
+                    intact = false;
+                    voided = true;
+                } else {
+                    intact = S::release();
+                }
+            } else {
+                intact = S::release();
+            }
+            if constexpr (block_source_can_tear<S>) {
+                if (!intact) {
+                    (void)publish(Subs{}, BlockTorn{i, lent_sequence_[i], lent_stream_[i], voided});
+                    told_ = true;
+                }
+            } else {
+                (void)intact;
+                (void)voided;
+            }
         }
         ++i;
     }
@@ -276,8 +421,17 @@ private:
     static void lend_one(uint8_t& i) {
         const volatile typename S::element* p = S::ready();
         if (p != nullptr) {
-            publish(Subs{}, BlockReady<typename S::element>{
-                                i, lend<Lease::dispatch>(p), S::ready_length()});
+            lent_sequence_[i] = next_sequence_[i];
+            next_sequence_[i] = static_cast<uint16_t>(next_sequence_[i] + 1u);
+            if constexpr (block_source_has_epoch<S>) {
+                lent_stream_[i] = static_cast<uint8_t>(S::epoch());
+            }
+            uint8_t (*epoch_now)() = nullptr;
+            if constexpr (block_source_has_epoch<S>) {
+                epoch_now = &S::epoch;
+            }
+            publish(Subs{}, BlockReady<typename S::element>{i, lend<Lease::dispatch>(p), S::ready_length(),
+                                                            lent_sequence_[i], lent_stream_[i], epoch_now});
             lent_ |= static_cast<uint8_t>(1u << i);
             if (published_ != UINT16_MAX) {
                 ++published_;
@@ -303,8 +457,25 @@ private:
         }
     }
 
+    template <typename S>
+    static void pick_stream(uint8_t& k, uint8_t index, uint8_t& out) {
+        if (k++ == index) {
+            if constexpr (block_source_has_epoch<S>) {
+                out = static_cast<uint8_t>(S::epoch());
+            }
+        }
+    }
+
     static inline uint8_t lent_ = 0;
     static inline uint16_t published_ = 0;
+    /// This dispatch told a BlockTorn (no lend in it).
+    static inline bool told_ = false;
+    /// Per source: the next block's number, and the number of the block on
+    /// loan (BlockReady::sequence, BlockTorn::sequence).
+    static inline uint16_t next_sequence_[source_count] = {};
+    static inline uint16_t lent_sequence_[source_count] = {};
+    /// Per source: the stream of the block on loan (BlockReady::stream).
+    static inline uint8_t lent_stream_[source_count] = {};
 };
 
 } // namespace brio

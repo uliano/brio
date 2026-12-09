@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <variant>
 #include <vector>
 
 #include "host/platform.hpp"
@@ -130,13 +131,13 @@ struct Consumer : brio::Fsm<Consumer, BlockReady<uint16_t>> {
             [](brio::Entry) { return Base::handled(); },
             [](brio::Exit) { return Base::handled(); },
             [](BlockReady<uint16_t> b) {
-                REQUIRE(static_cast<bool>(b.data));
-                Got g{b.source, {}, b.data.get()};
+                REQUIRE(static_cast<bool>(b.read() != nullptr));
+                Got g{b.source, {}, b.read()};
                 for (uint16_t k = 0; k < b.length; ++k) {
                     // A volatile load, then a plain value: reading a
                     // block IS copying it out of memory the compiler
                     // cannot see written.
-                    const uint16_t v = b.data.get()[k];
+                    const uint16_t v = b.read()[k];
                     g.data.push_back(v);
                 }
                 got.push_back(std::move(g));
@@ -284,6 +285,290 @@ TEST_CASE("accounting is the source's, passed through by position") {
     CHECK(Relay::laps(1) == 2);
     CHECK(Relay::overruns(0) == 0);
     CHECK(Relay::source_count == 2);
+}
+
+// ---- a source that can tear -------------------------------------------
+// A circular source's honesty (the CH32V203's DmaPingPongEngine): it cannot
+// skip a held buffer, so a block held past one block's time is written
+// under its holder, and its release() answers false. The relay must tell
+// the subscribers which block it was (BlockTorn), after the fact; and it
+// refuses at compile time a subscriber that could not receive one.
+struct TearSource {
+    using element = uint16_t;
+    static constexpr bool can_tear = true;
+    static constexpr uint16_t block_len = 4;
+    static inline std::array<std::array<uint16_t, block_len>, 2> buf{};
+    static inline uint8_t fill = 0;
+    static inline uint8_t drain = 0;
+    static inline uint8_t pending = 0;
+    static inline uint8_t torn = 0;   // bit b: buffer b written under its holder
+    static inline uint32_t overruns_n = 0;
+    static inline uint8_t epoch_n = 0;
+    static inline int releases = 0;
+    static uint8_t epoch() { return epoch_n; }
+    /// A new stream: every loan of the last voided, the epoch moved.
+    static void restart() {
+        ++epoch_n;
+        fill = drain = pending = torn = 0;
+    }
+
+    static volatile uint16_t* ready() { return pending != 0 ? buf[drain].data() : nullptr; }
+    static uint16_t ready_length() { return pending != 0 ? block_len : 0; }
+    static bool release() {
+        ++releases;
+        if (pending == 0) {
+            return false;
+        }
+        const uint8_t b = drain;
+        --pending;
+        drain ^= 1;
+        if ((torn & (1u << b)) != 0u) {
+            torn = static_cast<uint8_t>(torn & ~(1u << b));
+            return false;
+        }
+        return true;
+    }
+    static uint32_t laps() { return 0; }
+    static uint32_t overruns() { return overruns_n; }
+    static bool stalled() { return pending >= 2; }
+
+    static void complete_block(uint16_t base) {
+        for (uint16_t k = 0; k < block_len; ++k) {
+            buf[fill][k] = static_cast<uint16_t>(base + k);
+        }
+        if (pending == 0) {
+            drain = fill;
+        }
+        fill ^= 1;
+        ++pending;
+    }
+    /// The channel came round to the oldest held block: written under its
+    /// holder.
+    static void tear_held() {
+        torn = static_cast<uint8_t>(torn | (1u << drain));
+        ++overruns_n;
+    }
+    static void reset() {
+        buf = {};
+        fill = drain = pending = torn = 0;
+        overruns_n = 0;
+        epoch_n = 0;
+        releases = 0;
+    }
+};
+static_assert(brio::BlockSource<TearSource>);
+static_assert(brio::block_source_has_epoch<TearSource>);
+static_assert(brio::block_source_can_tear<TearSource>);
+static_assert(!brio::block_source_can_tear<SrcA>);
+
+struct TearConsumer : brio::Fsm<TearConsumer, BlockReady<uint16_t>, brio::BlockTorn> {
+    using Base = brio::Fsm<TearConsumer, BlockReady<uint16_t>, brio::BlockTorn>;
+    using Event = typename Base::Event;
+    using Status = typename Base::Status;
+    static inline brio::EventQueue<Event, 8, HostPlatform> queue;
+    static inline std::vector<uint16_t> lent;    // the sequences lent
+    static inline std::vector<uint16_t> torn;    // the sequences said torn
+    static inline bool tear_during_dispatch = false;
+    static inline bool restart_during_dispatch = false;
+    static inline std::vector<uint8_t> streams;   // BlockReady::stream of each lend
+    static inline std::vector<bool> voids;        // BlockTorn::voided of each tell
+    static inline std::vector<bool> readable;     // read() non-null at each lend
+    static inline bool restart_on_tear = false;   // a restart-on-tear policy, once
+    static inline int tear_restarts = 0;
+
+    static void init() { Base::start(&only); }
+    static void dispatch(const Event& e) { Base::dispatch(e); }
+    static Status only(const Event& e) {
+        return brio::match(e,
+            [](brio::Entry) { return Base::handled(); },
+            [](brio::Exit) { return Base::handled(); },
+            [](BlockReady<uint16_t> b) {
+                lent.push_back(b.sequence);
+                streams.push_back(b.stream);
+                readable.push_back(b.read() != nullptr);
+                if (restart_during_dispatch) {
+                    restart_during_dispatch = false;
+                    TearSource::restart();   // a new stream while this loan is out
+                }
+                if (tear_during_dispatch) {
+                    TearSource::tear_held();   // the channel reaches the block while it is read
+                }
+                return Base::handled();
+            },
+            [](brio::BlockTorn t) {
+                REQUIRE(t.source == 0);
+                torn.push_back(t.sequence);
+                voids.push_back(t.voided);
+                if (!t.voided && restart_on_tear) {
+                    restart_on_tear = false;
+                    ++tear_restarts;
+                    TearSource::restart();   // a restart inside the BlockTorn handler
+                }
+                return Base::handled();
+            });
+    }
+};
+
+using TearRelay = brio::BlockRelay<HostPlatform, brio::Subscribers<TearConsumer>, TearSource>;
+
+void run_tear_scheduler() {
+    for (;;) {
+        if (auto e = TearConsumer::queue.pop()) {
+            TearConsumer::dispatch(*e);
+        } else if (auto r = TearRelay::queue.pop()) {
+            TearRelay::dispatch(*r);
+        } else {
+            break;
+        }
+    }
+}
+
+TEST_CASE("a block written under its holder reaches the subscriber as BlockTorn, naming it") {
+    TearSource::reset();
+    TearConsumer::lent.clear();
+    TearConsumer::torn.clear();
+    TearConsumer::voids.clear();
+    TearConsumer::readable.clear();
+    while (TearRelay::queue.pop()) {
+    }
+    while (TearConsumer::queue.pop()) {
+    }
+    TearConsumer::init();
+    TearRelay::init();
+
+    // Two blocks read in time: lent as 0 and 1, released intact, no tear.
+    TearConsumer::tear_during_dispatch = false;
+    TearSource::complete_block(10);
+    brio::post<TearRelay>(BlockDone{});
+    run_tear_scheduler();
+    TearSource::complete_block(20);
+    brio::post<TearRelay>(BlockDone{});
+    run_tear_scheduler();
+    CHECK(TearConsumer::lent == std::vector<uint16_t>{0, 1});
+    CHECK(TearConsumer::torn.empty());
+
+    // The third read while the channel comes round to it: the subscriber
+    // has already handled it when the relay's release finds it torn, and
+    // is told after the fact - BlockTorn naming sequence 2.
+    TearConsumer::tear_during_dispatch = true;
+    TearSource::complete_block(30);
+    brio::post<TearRelay>(BlockDone{});
+    run_tear_scheduler();
+    CHECK(TearConsumer::lent == std::vector<uint16_t>{0, 1, 2});
+    REQUIRE(TearConsumer::torn.size() == 1);
+    CHECK(TearConsumer::torn[0] == 2);
+    CHECK_FALSE(TearConsumer::voids[0]);   // a tear, not a void
+    CHECK(TearRelay::overruns(0) == 1);
+    TearConsumer::tear_during_dispatch = false;
+}
+
+TEST_CASE("a restart with a loan out never waits: the loan is voided, told as BlockTorn, nothing released") {
+    TearSource::reset();
+    TearConsumer::lent.clear();
+    TearConsumer::torn.clear();
+    TearConsumer::streams.clear();
+    TearConsumer::voids.clear();
+    TearConsumer::readable.clear();
+    while (TearRelay::queue.pop()) {
+    }
+    while (TearConsumer::queue.pop()) {
+    }
+    TearConsumer::init();
+    TearRelay::init();
+    TearConsumer::tear_during_dispatch = false;
+
+    // A block lent as sequence 0 of stream 0; the subscriber restarts the
+    // source inside its dispatch, the loan still out.
+    TearConsumer::restart_during_dispatch = true;
+    TearSource::complete_block(10);
+    brio::post<TearRelay>(BlockDone{});
+    run_tear_scheduler();
+    // The relay found its loan of stream 0 under stream 1: nothing released
+    // into the new stream, the loan told as torn.
+    CHECK(TearSource::releases == 0);
+    REQUIRE(TearConsumer::torn.size() == 1);
+    CHECK(TearConsumer::torn[0] == 0);
+    CHECK(TearConsumer::voids[0]);   // a void, not a tear
+    CHECK(TearRelay::stream(0) == 1);
+
+    // The new stream's first block lent as stream 1 and released intact.
+    TearSource::complete_block(20);
+    brio::post<TearRelay>(BlockDone{});
+    run_tear_scheduler();
+    REQUIRE(TearConsumer::streams.size() == 2);
+    CHECK(TearConsumer::streams[0] == 0);
+    CHECK(TearConsumer::streams[1] == 1);
+    CHECK(TearSource::releases == 1);
+    CHECK(TearConsumer::torn.size() == 1);
+}
+
+TEST_CASE("a restart inside the BlockTorn handler finds no BlockReady queued behind the tell, and a stale loan reads null") {
+    TearSource::reset();
+    TearConsumer::lent.clear();
+    TearConsumer::torn.clear();
+    TearConsumer::streams.clear();
+    TearConsumer::voids.clear();
+    TearConsumer::readable.clear();
+    TearConsumer::tear_restarts = 0;
+    while (TearRelay::queue.pop()) {
+    }
+    while (TearConsumer::queue.pop()) {
+    }
+    TearConsumer::init();
+    TearRelay::init();
+
+    // Two blocks filled; the first lent and torn while read; the second
+    // pending, ready to be lent.
+    TearConsumer::tear_during_dispatch = true;
+    TearConsumer::restart_on_tear = true;
+    TearSource::complete_block(10);
+    TearSource::complete_block(20);
+    brio::post<TearRelay>(BlockDone{});
+    // Serve the relay's lend and the consumer's read only.
+    REQUIRE(TearRelay::queue.pop());
+    TearRelay::dispatch(TearRelay::Event{BlockDone{}});
+    auto e = TearConsumer::queue.pop();
+    REQUIRE(e);
+    TearConsumer::dispatch(*e);
+    TearConsumer::tear_during_dispatch = false;
+    // The relay's next dispatch tells the tear and lends NOTHING with it.
+    auto r = TearRelay::queue.pop();
+    REQUIRE(r);
+    TearRelay::dispatch(*r);
+    int ready_queued = 0;
+    int torn_queued = 0;
+    while (auto q = TearConsumer::queue.pop()) {
+        if (std::holds_alternative<brio::BlockTorn>(*q)) {
+            ++torn_queued;
+            TearConsumer::dispatch(*q);   // the policy restarts here
+        } else if (std::holds_alternative<BlockReady<uint16_t>>(*q)) {
+            ++ready_queued;
+        }
+    }
+    CHECK(torn_queued == 1);
+    CHECK(ready_queued == 0);
+    CHECK(TearConsumer::tear_restarts == 1);
+    // The relay comes back; the new stream has nothing yet; then its first
+    // block is lent as stream 1, readable.
+    run_tear_scheduler();
+    TearSource::complete_block(30);
+    brio::post<TearRelay>(BlockDone{});
+    run_tear_scheduler();
+    REQUIRE(TearConsumer::streams.size() == 2);
+    CHECK(TearConsumer::streams[1] == 1);
+    CHECK(TearConsumer::readable[1]);
+    CHECK(TearConsumer::tear_restarts == 1);   // the policy did not run again
+
+    // A BlockReady of the older stream still queued reads null.
+    const uint16_t cell[4] = {1, 2, 3, 4};
+    BlockReady<uint16_t> stale{0, brio::lend<brio::Lease::dispatch>(static_cast<const volatile uint16_t*>(cell)), 4,
+                               0, 0, &TearSource::epoch};
+    const bool stale_null = stale.read() == nullptr;
+    CHECK(stale_null);
+    BlockReady<uint16_t> fresh{0, brio::lend<brio::Lease::dispatch>(static_cast<const volatile uint16_t*>(cell)), 4,
+                               0, TearSource::epoch(), &TearSource::epoch};
+    const bool fresh_read = fresh.read() != nullptr;
+    CHECK(fresh_read);
 }
 
 } // namespace

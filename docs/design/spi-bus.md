@@ -551,7 +551,8 @@ and the same value on every one (the first of the range
 `util/bus_master.hpp` leaves to engines): a DMA block that could not finish -
 one the controller reports in error, and on the SAM C21 also a transmit
 channel that lost its trigger or a receive channel whose last beat did not
-come - chip select raised, the code reaching the requester through
+come, and on the three WCH families a frame a starved receive channel lost
+(the block's overrun, which leaves that channel's count short for ever) - chip select raised, the code reaching the requester through
 `TransferDone`. A polled request never rides the engines, so it
 never answers it; a DMA block that simply never completes is the arbiter's
 `spi_timeout` on a bus with a timeout ("The per-bus timeout", below).
@@ -940,7 +941,8 @@ The `SpiClock` enum runs div2..div256 with `ceiling_clock()` and `clock_for(hz)`
 F1 lineage's peripheral: `bits` is 8 or 16, the two widths this SPI has. The
 engine parameters are fixed to DMA channels 3 (TX) and 2 (RX), because on this family
 the channel is the request, `has_dma` whether they are bound; `dma_isr()` is the
-one interrupt body. They refuse 16-bit frames over byte engines and a 16-bit buffer
+channels' interrupt body and `error_isr()` SPI1's, on which an overrun - a frame a
+starved receive channel lost - ends a block `spi_dma_fault`. They refuse 16-bit frames over byte engines and a 16-bit buffer
 at an odd address, before anything moves. RXNE is not early on this block, so no wait is added for the wire's
 end; a transmit-only phase ends on TXE and then BSY, after the edge.
 `status()` is `spi_ok`, `spi_rejected` (a request naming `dma` on a host with no
@@ -960,7 +962,9 @@ and `SpiRateOf<pclk, hz>`, the compile-time chooser that refuses a ceiling the
 bus cannot make where the run-time one only reports it. `bits` is 8 or 16. The
 engine parameters are fixed per instance (SPI1 on DMA1's channels 3 and 2, SPI2 on its
 5 and 4, SPI3 on DMA2's 2 and 1), because on this family the channel is the
-request; `has_dma` and the refusal on an engineless host. The engines refuse
+request; `has_dma` and the refusal on an engineless host; `error_isr()` is the
+instance's own vector's body, on which an overrun - a frame a starved receive
+channel lost - ends a block `spi_dma_fault`. The engines refuse
 16-bit frames over byte engines, a 16-bit buffer at an odd address and a run across
 a 64 KB boundary on the CH32V303's DMA1, before anything moves. RXNE is not early on this block, so no wait
 is added for the wire's end; a transmit-only phase ends on TXE and then BSY,
@@ -978,7 +982,8 @@ page](../ch32vx03/spi.md)).
 The `SpiClock` enum div2..div256 off HCLK (every bus of the series runs at it)
 with `ceiling_clock()` and `clock_for(hz)`. The CH32V00x's surface on this series'
 copy of the peripheral: `bits` 8 or 16. The engine parameters are fixed to DMA channels
-3 and 2, `has_dma` whether they are bound; `dma_isr()` is the one interrupt body.
+3 and 2, `has_dma` whether they are bound; `dma_isr()` is the channels' interrupt
+body and `error_isr()` SPI1's, an overrun ending a block `spi_dma_fault`.
 They refuse what the CH32V00x's refuse, before anything moves, and RXNE is not
 early here either: no wait is added, a transmit-only phase ending on TXE and
 then BSY. `status()` is `spi_ok`, `spi_rejected` (a request naming `dma`

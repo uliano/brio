@@ -410,7 +410,7 @@ makes that safe. The flags are write-zero-to-clear (STATR's RW0, the
 timers' discipline), and EOC is also cleared by reading the data
 register, which a handler that takes the result does anyway.
 
-### The stream, and why a block source does not ride circular mode
+### The stream, and why its block source rides circular mode
 
 ADC1's DMA request is DMA1's channel 1 on every part (tables 11-5, 11-6
 and 11-2), and the channel is the request on this controller. On the
@@ -422,8 +422,12 @@ CTLR2.DMA keeps no bit written into it - the CH32V303VCT6's does not,
 and no request reaches DMA2's channel 5 there - so `dma(on)` reads the
 bit back on ADC2, and `init()` refuses a configuration that asks for the
 request where the bit does not stay. `Adc<n>::dma_slot` is the table's
-slot and `has_dma` whether the table gives one. `claim_stream<Engine>()`
-arms an engine on the data register and sets CTLR2.DMA in one verb,
+slot and `has_dma` whether the table gives one. `start_stream<Engine>(run)`
+starts a stream whole (below) and is the one way a program does;
+`claim_stream<Engine>()`, its first half, private to the converter -
+a quiet claimed twice would read the trigger it had held off as never
+armed and lose it, and a program's call does not compile - makes the
+converter quiet, arms an engine on the data register and sets CTLR2.DMA,
 refusing at compile time an engine on any other slot - an engine on the
 wrong channel would wait for a datum that never comes, which is a wedge
 and not an error - and answering false where the die kept no DMA bit.
@@ -433,15 +437,69 @@ a sample a starved channel has not taken is written over in silence.
 
 The engine behind it is `DmaPingPongEngine`, this family's realization
 of [util/block_stream.hpp](../../brio/util/block_stream.hpp)'s
-`BlockSource`, and it does not use the controller's circular mode even
-though the controller has one. The contract's rule is skip rather than
-tear, and on a channel that never stops the decision could only be taken
-after the edge - by which time the controller is already writing the
-buffer the caller holds. That was the STM32G0's finding and it is
-measured again here (the findings below). So the source stops itself at
-every block and its handler re-arms the other buffer, while the player,
-`DmaLoopEngine`, rides circular mode exactly as on the STM32G0: a table
-fed for ever, with the lap interrupt doing nothing but count.
+`BlockSource`. On a channel that never stops, "skip rather than tear"
+can only be decided after the edge - by which time the controller is
+already writing the buffer the caller holds; that was the STM32G0's
+finding, it is measured again here (the findings below), and the
+STM32G0's source stops itself at every block for it. This one cannot
+afford to, for the reason that follows, so it counts the tear instead.
+The player, `DmaLoopEngine`, rides circular mode exactly as on the
+STM32G0: a table fed for ever, with the lap interrupt doing nothing but
+count.
+
+THE STREAM STAYS IN STEP WITH THE SEQUENCE because its channel never
+stops taking conversions, which is why the source rides circular mode
+after all. The converter free-runs through a stream - CONT starts the
+sequence again by itself - and a conversion no channel took is gone with
+nothing counted, so every block after it would begin on another channel
+of the sequence: a source of plain transfers lost one whenever it stopped
+for a held pair of blocks, and could whenever its re-arm between two
+blocks - 57 instructions of the completion's path to the enabling store
+in the release listing, against one conversion, 112 core cycles at the
+shortest sampling time at 96 MHz - came late behind another handler (the
+findings below). So the source is ONE circular channel over both
+buffers, the half and full marks the two blocks' ends, nothing re-armed
+and no deadline; a block the consumer still holds when the channel comes
+round to it is written under it, counted as an overrun, and its
+`release()` answers false - a consumer sizes the block so that its
+dispatch fits in one block's time. Its `start()` first takes into a
+discard cell any request a conversion made before the stream left
+standing on the channel, so the first block begins on the stream's first
+conversion. THE CONVERTER IS QUIET WHEN THE CHANNEL GOES LIVE, on every
+path that starts a stream - a first one, one after a stream, one after
+single reads, one after the engine's `abandon()`, a timer-triggered one -
+because one verb starts it: `start_stream<Engine>(run, continuous)` drops
+CONT, holds a hardware trigger of the regular group off, waits out the
+longest sequence the converter can be running (sixteen regular conversions
+and JAUTO's four at 252 ADCCLK cycles each, from the clock `init()` was
+given: 40320 core cycles at 96 MHz with ADCCLK at 12 MHz, spun as 20160
+turns of a loop three instructions long in the release listing - 60480
+instructions, at least 40320 cycles at two a turn, the span not timed),
+arms and starts the engine, and only
+then raises CONT, the held trigger and, under the software trigger,
+SWSTART. A RESTART NEVER WAITS: the engine's `start()` voids every loan of
+the stream before (its `epoch()` moves), so `start_stream()` works from
+anywhere, a subscriber's own dispatch included; a relay holding a loan of
+the older stream releases nothing into the new one and tells its
+subscribers with a `BlockTorn` marked `voided` (a void, not a tear); a
+`BlockReady` still queued from the older stream reads as null through its
+`read()`, the loan's own check; and the engine's `release()` pops only a
+block `ready()` handed out in the current stream, so a polled consumer's
+release of an older block pops nothing. Nothing is given back by hand:
+under a relay the relay alone releases. The answer is an `AdcStreamStart` saying why it did not
+start, if it did not; every exit, a refusal included, arms a held trigger
+again, so a
+retry finds the converter as the first call did. It refuses an injected
+group a hardware trigger could fire into the sequence without bound, and
+discontinuous mode, whose subgroup counter keeps its place in the sequence
+between triggers (the findings below) where no quiet moves it. And every CTLR2 store of the driver's verbs
+is made only when its word changes: with ADON set, a store that changes
+nothing is ADON written again, a START (12.3.3, the ADON note), and
+`dma(true)` over the bit `init()` had set would otherwise start the whole
+sequence behind the program's back (letter x stages it, and a stream
+behind it). One thing stays the program's: a block length that is a
+whole number of sequences (eight samples for a sequence of four, as
+below); the two blocks are one array, the engine's run.
 
 And no stream sleeps. In the Sleep of RM 2.4 no bus master but the core
 gets a cycle ([dma.md](dma.md)), so a DMA-fed converter stalls for the
@@ -551,8 +609,9 @@ const uint16_t vdda = brio::Adc<1>::vdda_mv(brio::Adc<1>::read_settled(4));
 const uint16_t mv = brio::Adc<1>::millivolts(counts, vdda);
 ```
 
-A scanned sequence streamed into two caller-owned blocks, lent on by a
-relay:
+A scanned sequence streamed into two caller-owned blocks - one array,
+the engine's run, `volatile uint16_t blocks[16]` for two blocks of eight
+- lent on by a relay:
 
 ```cpp
 using Row = brio::DmaRequestOf<brio::DmaRequest::adc1>;
@@ -562,10 +621,9 @@ using Relay = brio::BlockRelay<P, brio::Subscribers<Consumer>, Source>;
 (void)brio::Adc<1>::init(clock, {.scan = true, .dma = true});
 const uint8_t order[4] = {1, 2, 17, 16};
 (void)brio::Adc<1>::sequence(order, 4);
-brio::Adc<1>::claim_stream<Source>();
-(void)Source::start(block_a, block_b, 8);
-brio::Adc<1>::continuous(true);
-brio::Adc<1>::start();
+if (!brio::Adc<1>::start_stream<Source>(blocks)) {
+    // refused: the run, a standing request undecided, or an injected trigger
+}
 ```
 
 with the channel's vector doing the two things a stream's glue does:
@@ -573,8 +631,8 @@ with the channel's vector doing the two things a stream's glue does:
 ```cpp
 BRIO_CH32_VECTOR(dma1_channel1_handler) {
     const uint8_t f = Source::service();
-    if ((f & Source::flag_complete) != 0u) {
-        (void)Source::complete();
+    if ((f & Source::flag_marks) != 0u) {   // a block's end, the half or the full mark
+        (void)Source::complete(f);
         brio::post<Relay>(brio::BlockDone{});
     }
     if ((f & Source::flag_error) != 0u) { Source::fail(); }
@@ -766,17 +824,48 @@ part is named.
   (1478 to 1481) and the sensor (1737 to 1741), twice, in the
   sequence's own order. The CH32V303CBT6 lent the same four blocks in
   674 to 675 us, the CH32V303VCT6 in 679 to 680.
-- **The overrun is the contract's, measured.** With nobody releasing,
-  the second block filled, the engine counted one overrun, held two
-  buffers and STOPPED rather than write into the block it had lent; one
-  `release()` restarted it and the laps went on.
-- **AND THIS IS WHY IT IS NOT CIRCULAR.** A block at the CONTROLLER's
+- **A consumer holding both blocks.** With nobody releasing, the second
+  block filled and the engine held two buffers (letter d).
+- **A loan outlives its stream unless the queues are served.** Letter d
+  run a second time in one boot, with its relay's last loan left in the
+  consumer's queue: the second run's first block read all 1754 (the
+  sensor, the last channel of a stream before) where the first run read
+  the sequence in order - the stale `BlockReady` served over the new
+  stream's buffers. So a new stream voids every loan of the one before
+  (the stream's epoch), the relay tells the holder of a voided loan with
+  `BlockTorn` and releases nothing into the new stream, and the letter
+  serves its kernel's queues before it leaves, starts a second stream in
+  the same kernel and restarts one from inside the consumer's dispatch,
+  each first block judged.
+- **EVERY BLOCK IN STEP WITH THE SEQUENCE** (letter t, CH32V203C8T6): the
+  rail and then ground three times as the sequence, so a block's own
+  content says where its lap began, every block judged. With an engine
+  that stopped its channel while both blocks were held and started it
+  again at the release, 108 of 160 blocks across eight such stalls came
+  out rotated - every rotation seen, nothing counted but the stalls - and
+  at the shortest sampling time all 1024 blocks of a fresh stream were
+  rotated by one: a conversion made before the stream, its DMA request
+  enabled, stood on the channel and landed first in the first block. The
+  same 1024 re-arms at that sampling time never lost a conversion on an
+  otherwise idle image. Hence the circular channel and the absorbed
+  request above. With them, the CTLR2 rule and the quiet below, letter t's
+  holds, its 1024 blocks at the shortest sampling time and its stream
+  after a stream came out in step, three runs.
+- **A STORE OF CTLR2 THAT CHANGES NOTHING STARTS A CONVERSION** (letter x,
+  CH32V203C8T6): CTLR2 written with its own value, ADON set, raised STRT
+  and EOC - the regular group started, 12.3.3's ADON note - which is what
+  `dma(true)` over the bit `init()` had set did in front of the shortest-
+  sampling stream above. Two reads with the request on and no channel left
+  one item standing on the channel, and a stream stopped by CONT alone
+  landed one item more of its running sequence.
+- **THE TEAR A CIRCULAR SOURCE CANNOT PREVENT.** A block at the CONTROLLER's
   own speed, stopped by the handler of its own half flag - a handler
   whose whole body is read-CNTR-and-disable - found THREE of the next
   thirty-two items already written, three on the CH32V303CBT6 too, and
   two or three on the CH32V303VCT6. On a channel that never stops, "skip rather than tear"
-  would be decided three items too late. The STM32G0 measured 0 to 6;
-  this is the third controller to say the same thing.
+  would be decided three items too late, so the circular source counts
+  the tear and reports it at the block's release. The STM32G0 measured 0
+  to 6; this is the third controller to say the same thing.
 - **The injected group preempts and gives back.** With a continuous
   regular conversion running, a two-channel injected group started,
   raised JSTRT, converted both and left the regular conversion running
@@ -967,6 +1056,21 @@ Driver gaps, each with its reason:
   4-29, and its input buffer and gain.
 
 Implemented but not bench-verified, each with what would measure it:
+
+- **The one way to start a stream, and its refusals**: letter x's stream
+  right behind the raw store (rotated) and `start_stream()` behind it (in
+  step), letter t's stream started while a sequence of sixteen still runs,
+  its timer-triggered stream started twice, and its injected and
+  discontinuous refusals, run on each part, would measure `start_stream()`
+  whole; letter d's block held 400 us in the subscriber, told as
+  `BlockTorn`, the relay's report of a tear.
+- **The circular source and its absorbed request**: letter t's verdicts -
+  every good block in step across eight holds (four of them past two
+  blocks' time, their blocks reported torn) and 1024 blocks at the
+  shortest sampling time - run ten times on each part would measure them;
+  letter d's held pair, released false, with them.
+  ADC2's stream on the CH32V303 (letter n) and the dual modes take the
+  same engine.
 
 - **The four combined dual modes** (regular simultaneous with injected
   simultaneous or with alternate trigger, injected simultaneous with

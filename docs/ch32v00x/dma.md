@@ -196,8 +196,9 @@ of one channel to another: there is nothing more to use or decline.
   live, the flags (`flags()`, `flag(mask)`, `clear(mask)` with
   `DmaFlag`'s four bits), `arm(mask, on)` for the three interrupt
   enables, `isr()` - the ISR body that reads only the armed flags that
-  are up, clears exactly those with GIF and hands them back, deciding
-  nothing -, `progress()` and `stop()`. Every configuring verb refuses
+  are up, clears exactly those and hands them back, deciding nothing;
+  never CGIF, which clears TEIF, HTIF and TCIF together (8.3.2) and would
+  wipe a mark rising between the read and the clear -, `progress()` and `stop()`. Every configuring verb refuses
   while the channel is enabled and for the one config the chapter
   forbids, and opens the gate first.
 - `DmaTxEngine<ch, Elem>` and `DmaRxEngine<ch, Elem>` are the
@@ -394,7 +395,17 @@ BRIO_CH32_VECTOR(dma1_channel2_handler) {
 BRIO_CH32_VECTOR(dma1_channel3_handler) {
     if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
 }
+BRIO_CH32_VECTOR(spi1_handler) {                      // the host's own line: a frame the engines lost
+    if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+}
 ```
+
+A host with engines enables SPI1's own line and raises the block's error
+interrupt with its DMA requests, so the program binds that vector to
+`error_isr()` beside the two channels'; left unbound, the crt's
+`default_handler`, a spin loop, runs at the first frame a starved receive
+channel loses, and `brio check` judges every image for the binding
+([spi.md](spi.md)).
 
 A copy and a fill, the completion from the channel's vector:
 

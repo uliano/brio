@@ -529,7 +529,8 @@ Implemented but not bench-verified:
 - **`adc_duty_extended()` on the CH32V203.** The converter chapter's
   suite times a conversion with the bit both ways on the CH32V303VCT6
   and finds nothing moved ([adc.md](adc.md)); the same timing on a
-  CH32V203 would measure it there.
+  CH32V203 would measure it there - the stream's quiet wait
+  (`Adc::start_stream()`) assumes it moves nothing on that part too.
 - **ADC_DUTY_SEL on a die that has it.** `adc_duty_75()` asks the die,
   and the CH32V303VCT6 answered no; what would measure the 75 % duty is
   a CH32V303 of a lot whose penultimate sixth digit is not zero, under

@@ -134,8 +134,8 @@ static_assert(dma_engines_distinct<DmaTxEngine<1, 5>, DmaRxEngine<2, 5>>());
 static_assert(!dma_engines_distinct<DmaTxEngine<2, 5>, DmaRxEngine<2, 5>>());
 
 alignas(4) uint16_t table[8];
-alignas(4) volatile uint16_t half_a[8];
-alignas(4) volatile uint16_t half_b[8];
+/// The source's two blocks, one run its circular channel walks.
+alignas(4) volatile uint16_t blocks[16];
 alignas(4) uint8_t src[16];
 alignas(4) uint8_t dst[16];
 uint32_t peripheral_register;
@@ -216,10 +216,9 @@ void engine_verbs() {
     Player::stop();
 
     Source::arm(&peripheral_register);
-    (void)Source::start(half_a, half_b, 8);
-    (void)Source::complete();
+    (void)Source::start(blocks);
+    (void)Source::complete(Source::service());
     (void)Source::release();
-    (void)Source::service();
     Source::stop();
 
     Tx::arm(&peripheral_register);

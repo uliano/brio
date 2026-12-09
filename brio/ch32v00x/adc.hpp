@@ -105,7 +105,8 @@
  *
  * The power-up is the F1's: ADON written once wakes the converter,
  * tSTAB passes, and ADON written again with nothing else changed is a
- * start. A software start is therefore either that second write (no
+ * start (9.3.3) - which is why every verb's CTLR2 store is made only when
+ * its word changes (write_ctlr2()). A software start is therefore either that second write (no
  * trigger armed) or SWSTART under EXTSEL = 111 with EXTTRIG set - this
  * driver arms the software trigger in init(), so `start()` is one
  * spelling whatever the group.
@@ -699,7 +700,7 @@ struct Adc {
     static uint8_t selected() { return selected_; }
 
     /// SWSTART: the rule group, now. Void for the sampler.
-    static void start() { regs().CTLR2 |= adc_swstart; }
+    static void start() { write_ctlr2(regs().CTLR2 | adc_swstart); }
     static bool converting() { return (regs().STATR & adc_strt) != 0u; }
     static bool ready() { return (regs().STATR & adc_eoc) != 0u; }
     /// The result, which clears EOC by the read (the F1 lineage).
@@ -767,7 +768,7 @@ struct Adc {
         uint32_t v = r.CTLR2 & ~(adc_extsel_mask | adc_tgregu);
         v |= static_cast<uint32_t>(t) << 17;
         if (opa_instead_of_pad) { v |= adc_tgregu; }
-        r.CTLR2 = v;
+        write_ctlr2(v);
         return true;
     }
     static AdcTrigger trigger() { return static_cast<AdcTrigger>((regs().CTLR2 & adc_extsel_mask) >> 17); }
@@ -781,14 +782,14 @@ struct Adc {
         uint32_t v = r.CTLR2 & ~(adc_jextsel_mask | adc_tginje);
         v |= static_cast<uint32_t>(t) << 12;
         if (opa_instead_of_pad) { v |= adc_tginje; }
-        r.CTLR2 = v;
+        write_ctlr2(v);
         return true;
     }
     /// JAUTO forbids the injection group's external trigger (9.2.4):
     /// this drops JEXTTRIG for it and restores it otherwise.
     static void injected_trigger_enable(bool on) {
         AdcRegs& r = regs();
-        r.CTLR2 = on ? (r.CTLR2 | adc_jexttrig) : (r.CTLR2 & ~adc_jexttrig);
+        write_ctlr2(on ? (r.CTLR2 | adc_jexttrig) : (r.CTLR2 & ~adc_jexttrig));
     }
     /// DLYR (the CH32V003's 9.3.15): an EXTERNAL trigger - the pad's,
     /// or a timer's - delayed by `adcclk_cycles` (0..511) before the
@@ -810,11 +811,11 @@ struct Adc {
     }
     static void continuous(bool on) {
         AdcRegs& r = regs();
-        r.CTLR2 = on ? (r.CTLR2 | adc_cont) : (r.CTLR2 & ~adc_cont);
+        write_ctlr2(on ? (r.CTLR2 | adc_cont) : (r.CTLR2 & ~adc_cont));
     }
     static void dma(bool on) {
         AdcRegs& r = regs();
-        r.CTLR2 = on ? (r.CTLR2 | adc_dma) : (r.CTLR2 & ~adc_dma);
+        write_ctlr2(on ? (r.CTLR2 | adc_dma) : (r.CTLR2 & ~adc_dma));
     }
 
     // ---- the injection group -------------------------------------------------
@@ -846,7 +847,7 @@ struct Adc {
         regs().IOFR[slot] = offset;
         return true;
     }
-    static void injected_start() { regs().CTLR2 |= adc_jswstart; }
+    static void injected_start() { write_ctlr2(regs().CTLR2 | adc_jswstart); }
     static bool injected_ready() { return (regs().STATR & adc_jeoc) != 0u; }
     /// The signed result of the injection group's conversion `slot`
     /// (0..3 IN CONVERSION ORDER: the first conversion lands in IDATAR1
@@ -986,6 +987,25 @@ struct Adc {
     static const AdcConfig& config() { return cfg_; }
 
 private:
+    /// EVERY CTLR2 STORE OF A VERB GOES THROUGH HERE, and stores only a word
+    /// that changes. With ADON set, a store of CTLR2 that changes nothing
+    /// else is ADON written again, which STARTS the regular group (9.3.3,
+    /// the F1 lineage's rule, measured on the CH32V203 over the same design):
+    /// a verb asked for what already stands - continuous(false) on a single
+    /// converter, dma(true) over the bit init() set, a start or an injected
+    /// start whose bit is still up - would otherwise start a conversion
+    /// behind the program's back. A store whose purpose is to convert
+    /// (start(), injected_start()) changes its start bit, so it still
+    /// converts; one that would change nothing has its start already
+    /// pending. The stores that change ADON itself or start a calibration
+    /// (init(), power(), calibrate()) change their word by construction.
+    [[gnu::always_inline]] static void write_ctlr2(uint32_t v) {
+        AdcRegs& r = regs();
+        if (r.CTLR2 != v) {
+            r.CTLR2 = v;
+        }
+    }
+
     template <typename Clock>
     static constexpr uint32_t clock_hz_of(Clock clock) {
         static_assert(Clock::is_static,

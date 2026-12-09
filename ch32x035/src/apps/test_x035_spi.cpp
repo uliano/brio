@@ -5108,11 +5108,41 @@ BRIO_CH32_VECTOR(usart2_handler) {
     }
 }
 
+/// An engined host's error line: a frame the engines lost ends its block
+/// (SpiHost::error_isr()). False when no engined host is the owner.
+[[gnu::always_inline]] inline bool spi_error() {
+    if (owner == Owner::dma_host) {
+        if (DmaHost::error_isr()) {
+            host_done = true;
+            dc_watch = false;
+        }
+        return true;
+    }
+    if (owner == Owner::bus_ao) {
+        if (DmaHost::error_isr()) {
+            brio::post<kl::SpiArb>(brio::TransferDone{DmaHost::status()});
+        }
+        return true;
+    }
+    if (owner == Owner::flash_dma_host) {
+        if (FlashDmaHost::error_isr()) {
+            host_done = true;
+            dc_watch = false;
+        }
+        return true;
+    }
+    return false;
+}
+
 BRIO_CH32_VECTOR(spi1_handler) {
+    if (spi_error()) {
+        return;
+    }
     const uint32_t t0 = stamp();
     spi_isr_entries = spi_isr_entries + 1u;
-    // The hosts arm no interrupt of the block (asynchronous is DMA): the
-    // vector is the client's, letter v's.
+    // The polled hosts arm no interrupt of the block; the engined ones'
+    // error line is spi_error()'s: the vector is otherwise the client's,
+    // letter v's.
     switch (owner) {
         case Owner::client_vectors: {
             // THE CLIENT FROM ITS VECTOR (letter v): the next answer on TXE -

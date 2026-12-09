@@ -8,4 +8,5 @@
 #include "ch32vx03/dma.hpp"
 
 using Any = brio::DmaPingPongEngine<1, 1, uint16_t>;
-void f() { brio::Adc<2>::claim_stream<Any>(); }
+volatile uint16_t run[16];
+void f() { (void)brio::Adc<2>::start_stream<Any>(run); }

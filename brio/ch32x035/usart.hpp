@@ -132,7 +132,12 @@
  * producer index, and the receive ring is the consumer half of that,
  * util/ring.hpp's HardwareRing - so nothing is lost between runs, there
  * being none, and a lap the consumer did not keep up with is counted and
- * skipped (rx_overruns()). Without an engine the slot is the NoDmaEngine
+ * skipped (rx_overruns()). A vector held off past half a lap finds
+ * both marks at one entry and counts a lap more than they prove
+ * (util/ring.hpp's ring_laps_of_marks()), so a lap it missed is counted and
+ * skipped as well, never handed out as the stream; the half lap's wire time
+ * is therefore the longest hold-off a ring rides without a skip, and the
+ * ring is sized for it. Without an engine the slot is the NoDmaEngine
  * tag and every engine branch is compiled out. An engine is refused on any
  * channel but the instance's own (dma_engine.hpp's table: USART2 transmits
  * on 7 and receives on 6, USART4 on 1 and 8). The ring outranks the
@@ -1120,9 +1125,11 @@ private:
                 m_rx_drained = false;
                 edge = true;   // the consumer must come: its look starts the ring again
             } else if (f != 0u) {
-                if ((f & RxEngine::flag_complete) != 0u) {
-                    RxEngine::lap();   // a lap: counted, nothing re-armed
-                }
+                // Both marks at one entry: the vector was held past half a
+                // lap, the wraps it missed unknown - one lap more counted,
+                // which the ring reads as the overrun it may hide
+                // (util/ring.hpp's ring_laps_of_marks()).
+                RxEngine::count_marks(f);   // laps counted, nothing re-armed
                 edge = told();   // the half or the full mark of a lap
             }
         }

@@ -1122,17 +1122,18 @@ BRIO_CH32_VECTOR(tim2_up_handler) {
 }
 
 // The SPI host: its two channels' vectors (the engines' completion on the
-// receive channel, an error on either). The host arms no interrupt of the
-// block: an asynchronous request is DMA, so spi1's vector stays unbound.
-[[gnu::always_inline]] inline void spi_dma() {
-    if (Host::dma_isr()) {
+// receive channel, an error on either) and SPI1's own (a frame the engines
+// lost, under the ERRIE a block on the engines raises).
+[[gnu::always_inline]] inline void spi_ended(bool done) {
+    if (done) {
         done_from_dma = true;
         dma_completions = dma_completions + 1u;
         brio::post<SpiArb>(brio::TransferDone{Host::status()});
     }
 }
-BRIO_CH32_VECTOR(dma1_channel2_handler) { spi_dma(); }
-BRIO_CH32_VECTOR(dma1_channel3_handler) { spi_dma(); }
+BRIO_CH32_VECTOR(dma1_channel2_handler) { spi_ended(Host::dma_isr()); }
+BRIO_CH32_VECTOR(dma1_channel3_handler) { spi_ended(Host::dma_isr()); }
+BRIO_CH32_VECTOR(spi1_handler) { spi_ended(Host::error_isr()); }
 
 // The link port: the instance's vector (the idle line, a burst's first
 // frame, the errors) and its two channels' (the ring's marks, a block's

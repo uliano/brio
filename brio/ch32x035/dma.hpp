@@ -131,6 +131,7 @@
 #include "ch32x035/device.hpp"
 #include "ch32x035/dma_engine.hpp"
 #include "ch32x035/pfic.hpp"
+#include "util/ring.hpp"
 
 namespace brio {
 
@@ -428,7 +429,7 @@ public:
         const uint32_t armed = regs().CFGR & dma_cfgr_irqs;
         const uint32_t up = flags() & armed;
         if (up != 0u) {
-            clear(up | DmaFlag::global);
+            clear(up);   // never CGIF: it clears TEIF, HTIF and TCIF together (9.3.2)
         }
         return up;
     }
@@ -508,12 +509,13 @@ struct DmaEngineChannel {
     }
 
     /// The channel's armed flags that are up in `intfr` (INTFR read once by
-    /// the caller, which may serve two channels with it), cleared with GIF
-    /// and handed back.
+    /// the caller, which may serve two channels with it), cleared - exactly
+    /// those, never CGIF, which would wipe a mark rising between the load and
+    /// this store - and handed back.
     [[gnu::always_inline]] static uint32_t service(uint32_t intfr, uint32_t armed) {
         const uint32_t up = (intfr >> shift) & armed;
         if (up != 0u) {
-            dma()->INTFCR = (up | DmaFlag::global) << shift;
+            dma()->INTFCR = up << shift;   // exactly the flags read, never CGIF (9.3.2)
         }
         return up;
     }
@@ -723,8 +725,12 @@ private:
  * and this engine is util/ring.hpp's RingCounter for it: remaining() is
  * CNTR, one load (9.2.1 orders a transfer as the read, the store and then
  * the decrement, so the count never counts an element whose store has not
- * been made), and laps() the completions lap() counted in the channel's
- * handler - lagging the count by a handler's latency, never leading it.
+ * been made), and laps() the completions lap() or count_marks() counted in
+ * the channel's handler - lagging the count by a handler's latency, leading
+ * it only by the lap count_marks() counts for both marks found at one entry:
+ * a flag latches any number of wraps, so a transport arms both marks and
+ * counts them with util/ring.hpp's ring_laps_of_marks(), and the view reads
+ * that lap as an overrun.
  * util/ring.hpp's HardwareRing is the consumer half. A circular channel
  * never stops on its own: idle() after a transfer error (the hardware
  * clears EN, 9.2.1) is what says it has.
@@ -873,6 +879,17 @@ public:
     /// The circular shape's completion, counted - from the channel's
     /// handler, after service() reported it.
     [[gnu::always_inline]] static void lap() { laps_ = laps_ + 1u; }
+
+    /// The ring's verb in a transport's handler, in place of lap(): the marks
+    /// service() handed back for one entry (`f`) counted as laps - the full
+    /// mark alone one, the half mark alone none, both two, one more than they
+    /// prove, so a lap a held handler missed reads to the view as an overrun
+    /// and a skip, never as the stream (util/ring.hpp's ring_laps_of_marks();
+    /// a flag latches any number of wraps). Needs both marks armed. Always
+    /// inline: a handler calls it.
+    [[gnu::always_inline]] static void count_marks(uint8_t f) {
+        laps_ = laps_ + ring_laps_of_marks((f & flag_half) != 0u, (f & flag_complete) != 0u);
+    }
 
 private:
     template <typename T>

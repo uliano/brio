@@ -147,7 +147,12 @@
  * the ring's producer index, and the receive ring is the consumer half
  * of that, util/ring.hpp's HardwareRing - so nothing is lost between
  * runs, there being none, and a lap the consumer did not keep up with is
- * counted and skipped (rx_overruns()). Without an engine the slot is the
+ * counted and skipped (rx_overruns()). A vector held off past half a lap finds
+ * both marks at one entry and counts a lap more than they prove
+ * (util/ring.hpp's ring_laps_of_marks()), so a lap it missed is counted and
+ * skipped as well, never handed out as the stream; the half lap's wire time
+ * is therefore the longest hold-off a ring rides without a skip, and the
+ * ring is sized for it. Without an engine the slot is the
  * NoDmaEngine tag and every engine branch is compiled out. An engine is
  * refused on any channel but the instance's own (table 8-2: USART1
  * transmits on channel 4 and receives on 5, USART2 on 6 and 7). The ring
@@ -984,6 +989,11 @@ struct Uart {
         if constexpr (has_rx_engine) {
             m_rx_waiting = false;
             m_rx_drained = true;
+            // A give-up of the port's last life does not outlive init(): the
+            // ring below starts from its storage's first element, and a mark
+            // left standing would make the consumer's first look restart it
+            // again and throw away what landed first.
+            m_rx_given_up = false;
             // The whole receive storage, circular, its half and full
             // marks the edge of a stream with no silence - at the options'
             // level, very_high unless the program says otherwise
@@ -1498,9 +1508,11 @@ private:
                 m_rx_drained = false;
                 edge = true;   // the consumer must come: its look starts the ring again
             } else if (f != 0u) {
-                if ((f & RxEngine::flag_complete) != 0u) {
-                    RxEngine::lap();   // a lap: counted, nothing re-armed
-                }
+                // Both marks at one entry: the vector was held past half a
+                // lap, the wraps it missed unknown - one lap more counted,
+                // which the ring reads as the overrun it may hide
+                // (util/ring.hpp's ring_laps_of_marks()).
+                RxEngine::count_marks(f);   // laps counted, nothing re-armed
                 edge = told();   // the half or the full mark of a lap
             }
         }
@@ -1823,7 +1835,7 @@ private:
     /// (rx_frame_entry()); the vector's alone.
     static inline uint8_t m_rx_unmoved = 0;
     /// The vector gave the channel up: set there, cleared by the
-    /// consumer's restart.
+    /// consumer's restart and by init().
     static inline volatile bool m_rx_given_up = false;
     static inline uint32_t m_baud = 0;
 

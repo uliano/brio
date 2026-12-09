@@ -58,6 +58,9 @@
  *     BRIO_CH32_VECTOR(dma1_channel3_handler) {
  *         if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
  *     }
+ *     BRIO_CH32_VECTOR(spi1_handler) {                     // a frame the engines lost
+ *         if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+ *     }
  *
  * The ceiling clamps a request's clock and never speeds it up: HCLK/4
  * is 12 MHz at 48 MHz, over the 8 MHz ceiling, so this request runs at
@@ -79,7 +82,8 @@
  * engine nor a vector. `SpiEngine::dma` rides the DMA engines at any length:
  * start() returns once the select is asserted, its cs_setup_us waited out (a
  * busy wait) and the engines launched, and the receive channel's completion
- * ends it. It needs the engines bound and the two vectors bound. The rules
+ * ends it. It needs the engines bound, the two channels' vectors bound, and
+ * SPI1's own, on which a frame the engines lost ends it (error_isr()). The rules
  * around it, in the order the host applies them: a request over a transfer
  * of this host's own still on the engines is refused, spi_rejected, before
  * anything moves (the one busy check, made the same way for a polled
@@ -95,10 +99,17 @@
  * length the engines cost the core less. `dma_isr()` is the body of
  * the two channels' vectors the program binds (dma1_channel2_handler and
  * dma1_channel3_handler) and is called from nowhere else; true from it
- * is the edge the program posts TransferDone on. The host arms no
- * interrupt of the block: SPI1's vector is not the host's (the client's
- * isr() is there for a program that wants it). No path of the host masks
- * interrupts. When a request ends, the wire has ended: the select rises after
+ * is the edge the program posts TransferDone on. `error_isr()` is SPI1's
+ * vector's body on a host with engines: the host raises ERRIE with the two
+ * requests for a block's tenure, and an overrun - the frame a starved
+ * receive channel lost, which leaves that channel's count short for ever -
+ * ends the block spi_dma_fault there, and so does a mode fault (init()
+ * enables the line). The program binds SPI1's vector to it beside the two
+ * channels' - a vector left unbound runs the crt's default_handler, a spin
+ * loop, at the first lost frame, and `brio check` judges every image for
+ * the binding. A host with no engines arms no interrupt of the block, and SPI1's vector is then not
+ * the host's (the client's isr() is there for a program that wants it). No
+ * path of the host masks interrupts. When a request ends, the wire has ended: the select rises after
  * the last SCK edge, and start()'s true or dma_isr()'s true comes after it,
  * with no wait of the host's own, because this block's RXNE does not lead that
  * edge (measured, test_ch32_spi letter w, docs/ch32v00x/spi.md). The request's
@@ -115,7 +126,7 @@
  * D/C and its select high, ok or failed. A polled request that stalled
  * has released them and, inside start(), reset the block and written
  * the applied configuration back; a transfer error ends its transaction in
- * dma_isr() with the requests down, the channels put away and the select
+ * dma_isr(), and a lost frame in error_isr(), with the requests down, the channels put away and the select
  * released, and the next request that moves something (or prime()) resets
  * the block before anything else, so
  * no interrupt spends its time on it. Either way the next request, whoever
@@ -612,6 +623,19 @@ struct Spi {
         regs().CTLR2 = v;
     }
 
+    /// The word a host on the engines raises around a block and drops at its
+    /// end: the two DMA requests and ERRIE in ONE store, ERRIE up while either
+    /// request is. A receive channel starved past a frame's time loses that
+    /// frame to OVR (16.2.7) and the block's count can then never reach zero;
+    /// ERRIE is what carries the overrun to the instance's vector.
+    static void engine_requests(bool tx, bool rx) {
+        uint16_t v = static_cast<uint16_t>(regs().CTLR2 & ~(spi_txdmaen | spi_rxdmaen | spi_errie));
+        if (tx) { v |= spi_txdmaen; }
+        if (rx) { v |= spi_rxdmaen; }
+        if (tx || rx) { v |= spi_errie; }
+        regs().CTLR2 = v;
+    }
+
     // ---- interrupts -------------------------------------------------------
 
     static void rxne_interrupt(bool on) { interrupt(spi_rxneie, on); }
@@ -897,10 +921,12 @@ public:
     /// ceiling cannot be produced at this clock, or the boot configuration
     /// is refused. Call it in main, after the clock task's init() and
     /// before the kernel's run(); waits for nothing. With engines it arms
-    /// both (receive at very_high, transmit at high, errors alone). The
-    /// instance's PFIC line is left disabled - the host arms no interrupt
-    /// of the block - and the two channels' vectors are the program's to
-    /// bind. It leaves the NSS pad and every chip select untouched: a
+    /// both (receive at very_high, transmit at high, errors alone) and
+    /// enables SPI1's PFIC line for error_isr() (nothing of the block armed
+    /// under it until a block's ERRIE); the program binds that vector beside
+    /// the two channels' - unbound, the crt's default_handler spins at the
+    /// first lost frame, and `brio check` judges every image for it. With no
+    /// engines the line is left disabled. It leaves the NSS pad and every chip select untouched: a
     /// request's select is a GPIO the program sets up as an output, high,
     /// before the first request.
     template <typename Clock>
@@ -935,6 +961,9 @@ public:
             // only stops the host's clock between two frames.
             TxEngine::template arm<TxOwner>(S::data_address(), TxEngine::flag_error, DmaPriority::high);
             RxEngine::template arm<RxOwner>(S::data_address(), DmaPriority::very_high);
+            // The line error_isr() is bound on: nothing of the block's is
+            // enabled under it until a block's ERRIE (engine_requests()).
+            Pfic::enable(S::irq());
         }
         // The pads go to the peripheral only now, with the registers
         // already holding the idle polarity: a pad handed over first
@@ -1118,6 +1147,48 @@ public:
         return false;
     }
 
+    /// SPI1'S OWN VECTOR'S BODY, a host with engines - call it from
+    /// spi1_handler, the program's binding, and from nowhere else. One failure
+    /// of a block ends neither channel: a receive channel starved past a
+    /// frame's time - by a channel at its own level on a lower number, such as
+    /// an unpaced copy, or by a core reading a peripheral back to back - has
+    /// the next frame land on the unread one, OVR (16.2.7), that frame lost,
+    /// and its count can then never reach zero. So a host on the engines
+    /// raises ERRIE with the two requests for the block's whole tenure, its
+    /// init() enables the instance's line, and this body ends such a block
+    /// with spi_dma_fault: requests and ERRIE down, the channels put away, the
+    /// select released and the reset owed, as a transfer error leaves it. A mode
+    /// fault ends the block the same way: MODF takes SPE and MSTR away (a
+    /// program moved the host to a hardware select and another device drove
+    /// it), and no frame will come for the receive count. The guard stays
+    /// armed for every block whatever else stands: the host's blocks run with
+    /// CRCEN off and raise no CRC error, so a CRCERR a program left standing
+    /// from its own use of the resource is cleared here (a zero written to it,
+    /// the flag's one clear) and ERRIE kept, and an entry with no block on the
+    /// engines drops ERRIE, there being nothing to guard. Masks nothing; one
+    /// load of STATR and at most one store. True when the transaction just
+    /// ended: the edge the glue posts TransferDone{status()} on. Compiles away
+    /// on an engineless host. (The engines' cause and its finding:
+    /// docs/ch32vx03/spi.md, the same controller design; this part's own
+    /// letter is listed in its spi.md.)
+    [[gnu::always_inline]] static bool error_isr() {
+        if constexpr (has_dma) {
+            const uint16_t st = S::status();
+            if (dma_active_) {
+                if ((st & (spi_ovr | spi_modf)) != 0u) {
+                    finish_dma(spi_dma_fault);
+                    return true;
+                }
+                if ((st & spi_crcerr) != 0u) {
+                    S::clear_crc_error();   // rc_w0: the one write that clears it
+                }
+            } else {
+                S::error_interrupt(false);   // no block on the engines: nothing to guard
+            }
+        }
+        return false;
+    }
+
     /// The engine's completion status, for the TransferDone payload:
     /// spi_ok, spi_rejected (a request over a transfer still on the engines,
     /// one naming the engines on a host with none, or one they cannot carry),
@@ -1139,7 +1210,7 @@ public:
         tenure_.dc.set();
         tenure_.cs.set();
         if constexpr (has_dma) {
-            S::dma_requests(false, false);
+            S::engine_requests(false, false);
             (void)TxEngine::abandon();
             RxEngine::stop();   // the binding stands: the next start() needs no arm()
         }
@@ -1529,13 +1600,13 @@ private:
             } else {
                 (void)RxEngine::start_discard(reinterpret_cast<T*>(&rx_sink_), count);
             }
-            S::dma_requests(false, true);
+            S::engine_requests(false, true);
             if (tx != nullptr) {
                 (void)TxEngine::start(std::span<const T>(tx, count));
             } else {
                 (void)TxEngine::start_fixed(reinterpret_cast<const T*>(&tx_dummy_), count);
             }
-            S::dma_requests(true, true);
+            S::engine_requests(true, true);
         }
     }
 
@@ -1549,7 +1620,7 @@ private:
     /// flight, and main context reads and clears it only when none is.
     static void finish_dma(uint8_t st) {
         if constexpr (has_dma) {
-            S::dma_requests(false, false);
+            S::engine_requests(false, false);
             // The status is written at every end, spi_ok included: a request
             // the busy check refused while this one was in flight left
             // spi_rejected there for its own caller.

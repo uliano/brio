@@ -38,8 +38,8 @@ static_assert(Adc<1>::regular_trigger_remap == Remap::adc1_etrgreg &&
 
 using Adc2Row = DmaRequestOf<DmaRequest::adc2>;
 using Source2 = DmaPingPongEngine<Adc2Row::controller, Adc2Row::channel, uint16_t>;
-alignas(4) volatile uint16_t half_a[8];
-alignas(4) volatile uint16_t half_b[8];
+/// The source's two blocks, one run its circular channel walks.
+alignas(4) volatile uint16_t blocks[16];
 
 void short_time_verbs() {
     constexpr SysClock clock;
@@ -82,8 +82,7 @@ void tim8_trigger_verbs() {
 }
 
 void dma_verbs() {
-    Adc<2>::claim_stream<Source2>();
-    (void)Source2::start(half_a, half_b, 8);
+    (void)Adc<2>::start_stream<Source2>(blocks);
     (void)Adc<2>::dma(true);
     (void)Adc<2>::dma();
     Source2::stop();

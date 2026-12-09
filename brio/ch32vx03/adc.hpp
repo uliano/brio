@@ -49,13 +49,13 @@
  * power() and the configuring verbs (the sampling times, the two
  * sequences and the offsets, the triggers and their enables,
  * continuous(), dma(), internal_sources(), gain(), the watchdog,
- * dual(), interrupts(), claim_stream()) are setup verbs: main(), after
+ * dual(), interrupts(), start_stream()) are setup verbs: main(), after
  * the clock task's init() - which is what programs ADCPRE, a field this
  * driver never writes - or the handler of an active object (a component
  * of a brio program with its own event queue, served one event at a
  * time by the kernel). Each is a store or a read-modify-write of the
  * converter's own registers (init() and release() also of RCC's gate
- * and reset registers, claim_stream() also of its engine's DMA channel)
+ * and reset registers, start_stream() also of its engine's DMA channel)
  * with no guard of its own; trigger() and injected_trigger() with code
  * 110 on the CH32V303RC and VC also write an AFIO field
  * (ch32vx03/afio.hpp's remap(), a read-modify-write of AFIO_PCFR1).
@@ -67,7 +67,11 @@
  * select(), start() and the polled reads are the sampler's and the
  * loop's: main() or an active object's handler. What waits: init()
  * spins through a fixed loop past the datasheet's 1 us tSTAB after the
- * wake-up write (and once more after TSVREFE), and calibrate() polls
+ * wake-up write (and once more after TSVREFE); claim_stream() and
+ * start_stream() spin for the longest sequence the converter can be
+ * running (sequence_wait_turns(), from the clock init() was given: 40320
+ * core cycles at least at 96 MHz with ADCCLK at 12 MHz) and the engine's start()
+ * for its request's window (ch32vx03/dma.hpp); and calibrate() polls
  * RSTCAL and then CAL with a bound of 0x100000 polls each, init()
  * answering false when either never clears; read(out) and
  * injected_read() poll EOC or JEOC with the same bound and answer false
@@ -157,7 +161,7 @@
  *    offered as the table gives it (`Adc<2>::has_dma`) and the die is
  *    asked: on the CH32V303VCT6 of the reference suite ADC2's CTLR2.DMA
  *    keeps no bit written into it and no request reaches the channel, so
- *    `dma()` reads the bit back and `init()` and `claim_stream()` answer
+ *    `dma()` reads the bit back and `init()` and `start_stream()` answer
  *    false there.
  *  - A VREF+ pad on the LQFP100 of the CH32V303VC (`Ref`, below).
  * The second duty bit of the ADC's clock, ADC_DUTY_SEL, is the same
@@ -468,6 +472,17 @@ enum class AdcDualMode : uint8_t {
 };
 constexpr bool adc_dual_mode_valid(AdcDualMode m) { return static_cast<uint8_t>(m) <= 9u; }
 
+/// How Adc<n>::start_stream() ended: started, or the one reason it did not
+/// - nothing started, the converter's trigger as it was, whichever.
+enum class AdcStreamStart : uint8_t {
+    started,
+    injected_trigger,     ///< an injected group on a hardware trigger could insert conversions without bound
+    discontinuous,        ///< discontinuous mode keeps its place in the sequence, which no quiet moves
+    no_request,           ///< the die keeps no DMA bit for this converter (ADC2 on some CH32V303 lots)
+    run_refused,          ///< the engine refused the run (DmaStreamStart::run_refused)
+    request_undecided,    ///< the engine could not tell whether a request stood (DmaStreamStart::request_undecided)
+};
+
 struct AdcFlag {
     static constexpr uint32_t watchdog = adc_awd;
     static constexpr uint32_t converted = adc_eoc;
@@ -704,6 +719,7 @@ public:
         bus_clock(true);
         reset();
         cfg_ = c;
+        sequence_wait_turns_ = sequence_wait_turns<Clock>();
 
         AdcRegs& r = regs();
         uint32_t c1 = 0;
@@ -749,7 +765,7 @@ public:
         }
         if constexpr (has_internal_sources) {
             if (c.internal_sources) {
-                r.CTLR2 = r.CTLR2 | adc_tsvrefe;
+                write_ctlr2(r.CTLR2 | adc_tsvrefe);
                 stab_spin();
             }
         }
@@ -797,7 +813,8 @@ public:
     /// ADON: the first write wakes the converter (tSTAB, 1 us by the
     /// datasheet), a second one with nothing else changing would START a
     /// conversion - which is why every other verb here writes CTLR2 as a
-    /// read-modify-write and the software trigger is SWSTART.
+    /// read-modify-write stored only when the word changes (write_ctlr2()),
+    /// and the software trigger is SWSTART.
     static void power(bool on) {
         AdcRegs& r = regs();
         if (on) {
@@ -1017,7 +1034,7 @@ public:
     static uint8_t selected() { return selected_; }
 
     /// SWSTART: the regular group, now. Void, for the sampler.
-    static void start() { regs().CTLR2 = regs().CTLR2 | adc_swstart; }
+    static void start() { write_ctlr2(regs().CTLR2 | adc_swstart); }
     static bool converting() { return (regs().STATR & adc_strt) != 0u; }
     static bool ready() { return (regs().STATR & adc_eoc) != 0u; }
     /// The regular data register whole - the upper half is ADC2's datum
@@ -1129,8 +1146,8 @@ public:
             }
         }
         AdcRegs& r = regs();
-        r.CTLR2 = (r.CTLR2 & ~adc_extsel_mask) |
-                  (static_cast<uint32_t>(adc_trigger_code(t)) << adc_extsel_shift) | adc_exttrig;
+        write_ctlr2((r.CTLR2 & ~adc_extsel_mask) |
+                  (static_cast<uint32_t>(adc_trigger_code(t)) << adc_extsel_shift) | adc_exttrig);
         return true;
     }
     /// The same where the trigger is a constant: TIM8's on a part without
@@ -1156,7 +1173,7 @@ public:
     /// regular group answer to nothing while it reprograms.
     static void trigger_enable(bool on) {
         AdcRegs& r = regs();
-        r.CTLR2 = on ? (r.CTLR2 | adc_exttrig) : (r.CTLR2 & ~adc_exttrig);
+        write_ctlr2(on ? (r.CTLR2 | adc_exttrig) : (r.CTLR2 & ~adc_exttrig));
     }
 
     /// The injected group's (table 12-2), with the same remap rule for
@@ -1172,9 +1189,9 @@ public:
             }
         }
         AdcRegs& r = regs();
-        r.CTLR2 = (r.CTLR2 & ~adc_jextsel_mask) |
+        write_ctlr2((r.CTLR2 & ~adc_jextsel_mask) |
                   (static_cast<uint32_t>(adc_trigger_code(t)) << adc_jextsel_shift) |
-                  adc_jexttrig;
+                  adc_jexttrig);
         return true;
     }
     template <AdcInjectedTrigger t>
@@ -1198,12 +1215,12 @@ public:
     /// this is the bit to drop for it.
     static void injected_trigger_enable(bool on) {
         AdcRegs& r = regs();
-        r.CTLR2 = on ? (r.CTLR2 | adc_jexttrig) : (r.CTLR2 & ~adc_jexttrig);
+        write_ctlr2(on ? (r.CTLR2 | adc_jexttrig) : (r.CTLR2 & ~adc_jexttrig));
     }
 
     static void continuous(bool on) {
         AdcRegs& r = regs();
-        r.CTLR2 = on ? (r.CTLR2 | adc_cont) : (r.CTLR2 & ~adc_cont);
+        write_ctlr2(on ? (r.CTLR2 | adc_cont) : (r.CTLR2 & ~adc_cont));
     }
     static bool continuous() { return (regs().CTLR2 & adc_cont) != 0u; }
 
@@ -1219,7 +1236,7 @@ public:
             return false;
         } else {
             AdcRegs& r = regs();
-            r.CTLR2 = on ? (r.CTLR2 | adc_dma) : (r.CTLR2 & ~adc_dma);
+            write_ctlr2(on ? (r.CTLR2 | adc_dma) : (r.CTLR2 & ~adc_dma));
             if constexpr (n != 1u) {
                 return ((r.CTLR2 & adc_dma) != 0u) == on;
             } else {
@@ -1229,6 +1246,7 @@ public:
     }
     static bool dma() { return (regs().CTLR2 & adc_dma) != 0u; }
 
+private:
     /**
      * Hand the regular group's stream to a DMA engine: the engine is
      * armed on this converter's data register and CTLR2.DMA is set, so
@@ -1247,6 +1265,16 @@ public:
      * False where the DIE answers no: ADC2's request on a CH32V303 whose
      * lot has not got it, which `dma()` reads back (the file header). An
      * engine armed there would wait for a conversion that never comes.
+     *
+     * THE CONVERTER IS MADE QUIET FIRST: CONT down, a hardware trigger of
+     * the regular group disarmed (EXTTRIG down, the trigger kept for
+     * start_stream() to arm again), and the longest sequence the converter
+     * can be running waited out (sequence_wait(), derived from the clock
+     * init() was given) - so that no sequence still running from before
+     * and no trigger can put a conversion in front of the stream. Setup
+     * context; it spins for that wait. start_stream() is the verb that
+     * starts a stream whole - this, the engine's start(), then the
+     * converter's - and the one a program calls.
      */
     template <typename Engine>
     static bool claim_stream() {
@@ -1265,11 +1293,98 @@ public:
         // The slot is this converter's request's for the whole image
         // (docs/design/dma.md, "The ownership rule").
         static_assert(dma_engine_claim<Engine, DmaOwner<DmaPeriph::adc, n, DmaSignal::rx>>());
+        // A CONVERTER STILL RUNNING A SEQUENCE - a stream before this one,
+        // CONT taken down a moment ago, or left up - or a hardware trigger
+        // starting one would land conversions in the new stream's first
+        // block: CONT down, the hardware trigger held off, and the longest
+        // sequence waited out before the engine is armed.
+        AdcRegs& r = regs();
+        const bool hardware_trigger = (r.CTLR2 & adc_extsel_mask) != adc_extsel_mask;
+        held_trigger_ = hardware_trigger && (r.CTLR2 & adc_exttrig) != 0u;
+        write_ctlr2(r.CTLR2 & ~(adc_cont | (held_trigger_ ? adc_exttrig : 0u)));
+        sequence_wait();
         // VERY_HIGH (DmaPriority's rule): RDATAR holds one conversion and
         // this converter has no overrun flag, so the next end of conversion
         // writes over a sample a starved channel has not taken, unseen.
         Engine::arm(data_address(), DmaPriority::very_high);
         return dma(true);
+    }
+
+    /// A trigger held off by claim_stream() armed again: what start_stream()
+    /// does on every exit, so that a refusal leaves the converter's trigger
+    /// as it found it and the next claim sees it standing.
+    static void rearm_held_trigger() {
+        if (held_trigger_) {
+            write_ctlr2(regs().CTLR2 | adc_exttrig);
+            held_trigger_ = false;
+        }
+    }
+
+public:
+    /**
+     * START A STREAM, WHOLE: the converter made quiet and the engine armed
+     * (claim_stream()), the engine started on `run` - its two blocks, its
+     * channel live and a request left standing from before taken
+     * (DmaPingPongEngine::start()) - and only then the converter: CONT up
+     * when `continuous` asks, a held hardware trigger armed again, and with
+     * the software trigger SWSTART, each a store that changes CTLR2. So the
+     * first conversion of the stream is the sequence's first and lands as
+     * the first element of the first block, whatever the converter did
+     * before: a first stream, one after a stream, one after single reads,
+     * one after the engine's abandon(), a timer-triggered one. The block
+     * length must be a whole number of sequences, which nothing checks.
+     *
+     * THE ONE WAY A PROGRAM STARTS A STREAM: claim_stream(), its first
+     * half, is not callable from outside - a quiet claimed twice would read
+     * the trigger it had held off as never armed and lose it - and every
+     * exit of this verb, a refusal included, arms a held trigger again, so a
+     * retry finds the converter as the first call did.
+     *
+     * A RESTART NEVER WAITS FOR ANYONE: the engine's start() voids every
+     * loan of the stream before (DmaPingPongEngine::epoch()), so this works
+     * from anywhere - a subscriber's own dispatch included - and a relay
+     * holding an older loan tells its subscribers that block is suspect
+     * (BlockTorn) instead of releasing it into the new stream.
+     *
+     * The answer says how it ended (AdcStreamStart). Refused - nothing
+     * started, the converter's trigger as it was - for an injected group a
+     * hardware trigger can insert conversions into without bound (JEXTTRIG
+     * armed on a source other than JSWSTART: a stream with injections keeps
+     * JAUTO, whose four conversions a sequence the wait counts);
+     * DISCONTINUOUS MODE, whose subgroup counter keeps its place in the
+     * sequence between triggers (the findings in docs/ch32vx03/adc.md), which
+     * neither the quiet nor its wait moves; a die that keeps no DMA bit for
+     * this converter; a run the engine refuses; a standing request the
+     * engine could not decide. The first two are checked before anything
+     * moves. Setup context; it spins for claim_stream()'s wait.
+     */
+    template <typename Engine, size_t N>
+    static AdcStreamStart start_stream(volatile typename Engine::element (&run)[N],
+                                       bool continuous_mode = true) {
+        AdcRegs& r = regs();
+        if ((r.CTLR2 & adc_jexttrig) != 0u && (r.CTLR2 & adc_jextsel_mask) != adc_jextsel_mask) {
+            return AdcStreamStart::injected_trigger;
+        }
+        if ((r.CTLR1 & adc_discen) != 0u) {
+            return AdcStreamStart::discontinuous;
+        }
+        if (!claim_stream<Engine>()) {
+            rearm_held_trigger();
+            return AdcStreamStart::no_request;
+        }
+        const auto engine = Engine::start(run);
+        using EngineStart = decltype(engine);
+        if (engine != EngineStart::started) {
+            rearm_held_trigger();
+            return engine == EngineStart::run_refused ? AdcStreamStart::run_refused
+                                                      : AdcStreamStart::request_undecided;
+        }
+        write_ctlr2(r.CTLR2 | (continuous_mode ? adc_cont : 0u));
+        rearm_held_trigger();
+        if ((r.CTLR2 & adc_extsel_mask) == adc_extsel_mask) {
+            start();
+        }
+        return AdcStreamStart::started;
     }
 
     /// CTLR2.TSVREFE, ADC1's alone: ONE bit wakes both the temperature
@@ -1282,7 +1397,7 @@ public:
             return false;
         } else {
             AdcRegs& r = regs();
-            r.CTLR2 = on ? (r.CTLR2 | adc_tsvrefe) : (r.CTLR2 & ~adc_tsvrefe);
+            write_ctlr2(on ? (r.CTLR2 | adc_tsvrefe) : (r.CTLR2 & ~adc_tsvrefe));
             if (on) {
                 stab_spin();
             }
@@ -1355,7 +1470,7 @@ public:
         return slot < adc_injected_slots ? static_cast<uint16_t>(regs().IOFR[slot] & adc_max_count)
                                          : uint16_t{0};
     }
-    static void injected_start() { regs().CTLR2 = regs().CTLR2 | adc_jswstart; }
+    static void injected_start() { write_ctlr2(regs().CTLR2 | adc_jswstart); }
     static bool injected_ready() { return (regs().STATR & adc_jeoc) != 0u; }
     static bool injected_converting() { return (regs().STATR & adc_jstrt) != 0u; }
     /**
@@ -1517,6 +1632,53 @@ public:
     static const AdcConfig& config() { return cfg_; }
 
 private:
+    /// EVERY CTLR2 STORE OF A VERB GOES THROUGH HERE, and stores only a word
+    /// that changes. With ADON set, a store of CTLR2 that changes nothing
+    /// else is ADON written again, which STARTS a regular conversion (12.3.3,
+    /// the ADON note; test_vx03_adc letter x stages it): a verb asked for
+    /// what already stands - dma(true) over the DMA bit init() set,
+    /// continuous(false) on a converter already single, an injected start
+    /// whose JSWSTART still stands - would otherwise start the regular
+    /// group, a whole scanned sequence, behind the program's back. A store
+    /// whose purpose is to convert (start(), injected_start()) changes its
+    /// start bit and still converts; one that would change nothing has its
+    /// start already pending. The stores that change ADON itself or start a
+    /// calibration (init(), the wake-up, power(), calibrate()) change their
+    /// word by construction and are made directly.
+    [[gnu::always_inline]] static void write_ctlr2(uint32_t v) {
+        AdcRegs& r = regs();
+        if (r.CTLR2 != v) {
+            r.CTLR2 = v;
+        }
+    }
+
+    /// THE LONGEST SEQUENCE THE CONVERTER CAN BE RUNNING, in core cycles,
+    /// from the clock init() is given: sixteen regular conversions and the
+    /// four injected ones JAUTO adds, each at most 239.5 + 12.5 ADCCLK
+    /// cycles (12.2.6), each ADCCLK cycle Clock::hz / Clock::adc_hz core
+    /// cycles - the Clock type's PCLK2 over ADCPRE. ADCDUTY and ADC_DUTY_SEL
+    /// changed the clock's duty and not a conversion's cycles on the
+    /// CH32V303CBT6 and VCT6 (docs/ch32vx03/adc.md); on the CH32V203,
+    /// where that timing has not been taken (docs/ch32vx03/clock.md lists
+    /// it), the wait assumes the same. An injected group a hardware trigger fires can
+    /// insert conversions without bound, which start_stream() refuses. The
+    /// wait's loop is at least two instructions a turn in the release
+    /// listing (three where start_stream() inlines it, a jump and a branch
+    /// among them), so a turn is two cycles at least and the turns are the
+    /// cycles halved, rounded up - a wait of at least the longest sequence: 20 x 252 x 8 = 40320 cycles, 20160 turns, at 96 MHz
+    /// with ADCCLK at 12 MHz.
+    template <typename Clock>
+    static constexpr uint32_t sequence_wait_turns() {
+        constexpr uint32_t ratio = (Clock::hz + Clock::adc_hz - 1u) / Clock::adc_hz;
+        constexpr uint32_t cycles = 20u * 252u * ratio;
+        return (cycles + 1u) / 2u;
+    }
+    static void sequence_wait() {
+        for (uint32_t i = 0; i < sequence_wait_turns_; ++i) {
+            asm volatile("");
+        }
+    }
+
     /// tSTAB: one microsecond by datasheet table 4-27, and this spins
     /// well past it at every rate the tree can run - the converter is
     /// woken once, so the cost is paid once.
@@ -1527,6 +1689,10 @@ private:
     }
 
     static inline AdcConfig cfg_{};
+    static inline uint32_t sequence_wait_turns_ = 20u * 252u * 8u / 2u;   ///< until init() derives it
+    /// A hardware trigger of the regular group claim_stream() held off, for
+    /// start_stream() to arm again.
+    static inline bool held_trigger_ = false;
     static inline uint8_t selected_ = 0;
 };
 

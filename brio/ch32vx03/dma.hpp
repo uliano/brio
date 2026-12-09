@@ -76,13 +76,16 @@
  *     Dma<c>::flags(), and the engines' faults(), running(), stalled()
  *     and pending(); Dma<c>::enabled_channels() and any_enabled() are
  *     loads alone, the gate's register and then one CFGR a channel.
- *   - Nothing here waits: no verb polls a register. What masks: a verb
+ *   - Nothing here waits but the one spin below. What masks: a verb
  *     that sets or clears EN keeps the controller's ledger, and a change
  *     of a channel's byte there takes the platform's critical section for
  *     the bus-master count's increment or decrement
- *     (ch32vx03/bus_activity.hpp); DmaPingPongEngine::release() holds it
- *     over its whole body, a stalled stream's restart included (the
- *     binding's five stores and the count). Nothing else masks.
+ *     (ch32vx03/bus_activity.hpp), and only when the byte changes;
+ *     DmaPingPongEngine::release() holds it over its two counters. Nothing
+ *     else masks.
+ *   - What spins: DmaPingPongEngine::start(), a setup verb, for 128 turns
+ *     of a two-instruction loop - 256 core cycles at least - while a request
+ *     standing on its channel is taken.
  *   - Buffers. A run handed to a one-shot start() is the caller's and
  *     stays untouched and in scope until complete(), abandon(), kick()
  *     or stop() ends its block; a ring's storage for as long as the
@@ -243,16 +246,14 @@
  * caller-owned table poured into a peripheral for ever on the
  * controller's own circular mode, with the lap interrupt doing nothing
  * but count; `DmaPingPongEngine<c, ch, Elem>` is a BlockSource, two
- * caller-owned buffers filled in turn - and it does not use circular
- * mode, which is the one place this file departs from what the
- * controller offers. The reason is the contract's and not the API's: a
- * circular channel never stops, so "skip rather than tear" could only
- * be decided after the edge, with the controller already writing the
- * buffer the caller holds (measured on the STM32G0, and again here -
- * docs/ch32vx03/adc.md). So the source stops itself at every block and
- * the handler re-arms the other buffer, the STM32G0's shape; the four
- * engine names are spelled the same on every stratum that has block
- * engines (docs/design/block-stream.md).
+ * caller-owned buffers filled in turn by ONE circular channel over both,
+ * the half and full marks the two blocks' ends: the converters it serves
+ * free-run with no overrun flag, and a channel that stops or waits for a
+ * re-arm parts from their sequence (measured, docs/ch32vx03/adc.md). The
+ * price is a block the channel comes round to while the caller still holds
+ * it, which the engine counts and reports at its release; the four engine
+ * names are spelled the same on every stratum that has block engines
+ * (docs/design/block-stream.md).
  */
 
 #pragma once
@@ -268,6 +269,7 @@
 #include "ch32vx03/device.hpp"
 #include "ch32vx03/dma_engine.hpp"
 #include "ch32vx03/pfic.hpp"
+#include "util/ring.hpp"
 
 namespace brio {
 
@@ -545,17 +547,38 @@ struct Dma {
      * (11.3.3), and a count read off the register there would never be
      * given back. Each channel's byte is touched by that channel's own
      * users alone, so no two channels share a read-modify-write.
+     *
+     * BUT ONE CHANNEL HAS TWO CONTEXTS: the thread's halt (an engine's
+     * abandon() or stop(), a transport's recover() or release()) and the
+     * channel's own completion vector both clear EN and give the count
+     * back. So the byte's test and its change are ONE decision, taken
+     * under the platform's mask together with the count's own increment
+     * or decrement: a completion vector entered between a test and a clear
+     * made apart would find the byte still set and give the same count
+     * back a second time, taking a count another master holds (measured
+     * on the CH32V203C8T6, test_vx03_dma_paced letter w: abandon() swept
+     * across a one-item block's end, the count wrong after 161 trials of
+     * 8192, all within ten cycles of the completion). The test is made
+     * first unmasked as well, so the verbs that find nothing to change -
+     * every re-arm of a channel that holds its count already - mask
+     * nothing.
      */
     [[gnu::always_inline]] static void count(uint8_t ch) {
         if (counted_[ch - 1u] == 0u) {
-            counted_[ch - 1u] = 1;
-            BusActivity::entered();
+            InterruptGuard guard;
+            if (counted_[ch - 1u] == 0u) {
+                counted_[ch - 1u] = 1;
+                BusActivity::entered_masked();
+            }
         }
     }
     [[gnu::always_inline]] static void uncount(uint8_t ch) {
         if (counted_[ch - 1u] != 0u) {
-            counted_[ch - 1u] = 0;
-            BusActivity::left();
+            InterruptGuard guard;
+            if (counted_[ch - 1u] != 0u) {
+                counted_[ch - 1u] = 0;
+                BusActivity::left_masked();
+            }
         }
     }
     static bool counted(uint8_t ch) { return counted_[ch - 1u] != 0u; }
@@ -832,13 +855,17 @@ public:
 
     /**
      * The channel's ISR body: read the flags that are ARMED and up, clear
-     * exactly those with the global bit, hand them back. A completion is
-     * not acted on here - what it means is the owner's to decide.
+     * exactly those, hand them back. A completion is not acted on here -
+     * what it means is the owner's to decide. NEVER CGIF: it clears TEIF,
+     * HTIF and TCIF together (11.3.2), so a mark rising between the INTFR
+     * load and the INTFCR store would be wiped unseen; the line is driven by
+     * the three flags under their enables, not by GIF, so leaving GIF up
+     * re-enters nothing.
      */
     [[gnu::always_inline]] static uint32_t isr() {
         const uint32_t up = flags() & armed();
         if (up != 0u) {
-            clear(up | DmaFlag::global);
+            clear(up);
         }
         return up;
     }
@@ -955,8 +982,8 @@ struct DmaBinding {
     /// stands - runs its vector, and halt()'s give-back, within a few
     /// cycles of the store that sets EN, and a count taken after that store
     /// would stand with the channel off and keep the core from sleeping
-    /// until the channel's next block. BusActivity::entered() masks, so the
-    /// count's own store is emitted before the enable.
+    /// until the channel's next block. The ledger's count masks (its guard's
+    /// barrier), so the count's own store is emitted before the enable.
     [[gnu::always_inline]] static void go(uint32_t memory, uint16_t count, uint32_t cfgr) {
         DmaChannelRegs& r = Channel::regs();
         r.MADDR = memory;
@@ -980,9 +1007,11 @@ struct DmaBinding {
         Dma<c>::uncount(ch);
     }
 
-    /// The ISR body: the ARMED flags that are up, cleared with the global
-    /// bit and handed back - one load and one store, the armed mask being
-    /// the engine's own word and not a second read of CFGR.
+    /// The ISR body: the ARMED flags that are up, cleared - exactly those,
+    /// never CGIF, which clears TEIF, HTIF and TCIF together (11.3.2) and
+    /// would wipe a mark rising between the load and the store - and handed
+    /// back: one load and one store, the armed mask being the engine's own
+    /// word and not a second read of CFGR.
     [[gnu::always_inline]] static uint32_t service(uint32_t armed) {
         uint32_t up;
         if constexpr (Channel::extended) {
@@ -991,7 +1020,7 @@ struct DmaBinding {
             up = (dma_regs(c)->INTFR >> Channel::flag_shift) & armed;
         }
         if (up != 0u) {
-            clear_register() = (up | DmaFlag::global) << Channel::flag_shift;
+            clear_register() = up << Channel::flag_shift;
         }
         return up;
     }
@@ -1269,8 +1298,15 @@ private:
  *                whose store has not been made;
  *   laps()       the laps completed since start(): the transfer-complete
  *                flag, raised at every wrap, turned into a count by lap()
- *                in the channel's handler - so it lags the count by a
- *                handler's latency and never leads it.
+ *                or count_marks() in the channel's handler - so it lags
+ *                the count by a handler's latency, and leads it only by
+ *                the lap count_marks() counts for both marks found at one
+ *                entry (util/ring.hpp's ring_laps_of_marks()), which the
+ *                view reads as an overrun. A flag latches any number of
+ *                wraps: lap() alone, on a handler held a lap and more,
+ *                counts one where two passed (measured on the CH32V203C8T6:
+ *                a lap of 512 bytes gone with no skip), which is why a
+ *                transport arms both marks and counts them.
  *
  * util/ring.hpp's HardwareRing<storage, DmaRxEngine<c, ch, Elem>> is the
  * consumer half, and a lap the consumer did not keep up with is that view's
@@ -1435,6 +1471,17 @@ public:
     /// block's completion is complete(), which stops the channel.) Always
     /// inline: an ISR body's verb, so the handler stays free of a call.
     [[gnu::always_inline]] static void lap() { laps_ = laps_ + 1u; }
+
+    /// The ring's verb in a transport's handler, in place of lap(): the marks
+    /// service() handed back for one entry (`f`) counted as laps - the full
+    /// mark alone one, the half mark alone none, both two, one more than they
+    /// prove, so a lap a held handler missed reads to the view as an overrun
+    /// and a skip, never as the stream (util/ring.hpp's ring_laps_of_marks();
+    /// a flag latches any number of wraps). Needs both marks armed. Always
+    /// inline: a handler calls it.
+    [[gnu::always_inline]] static void count_marks(uint8_t f) {
+        laps_ = laps_ + ring_laps_of_marks((f & flag_half) != 0u, (f & flag_complete) != 0u);
+    }
 
     /// The channel is not running - the silicon asked, because a transfer
     /// error drops EN by itself.
@@ -1893,31 +1940,69 @@ private:
  * DmaPingPongEngine<c, ch, Elem> - "fill one caller-owned buffer while the
  * caller drains the other": util/block_stream.hpp's BlockSource.
  *
- * WHY IT IS *NOT* CIRCULAR, on a controller that has a circular mode
- * and a half-transfer flag that would seem to make two halves free. The
- * contract's rule is SKIP RATHER THAN TEAR: a block handed over is
- * valid until the caller releases it, and a source that cannot keep
- * that promise must drop a lap instead of writing into a buffer
- * somebody is reading. A circular channel never stops, so the decision
- * could only be taken AFTER the edge - by which time the controller is
- * already filling the half the caller holds, with nothing between the
- * flag and the first store but the handler's own latency. That was
- * measured on the STM32G0 (0 to 6 elements had landed before a handler
- * whose whole body was disable-and-read could act) and it is measured
- * again on this silicon in test_vx03_adc's letter d.
+ * ONE CIRCULAR CHANNEL OVER BOTH BUFFERS, its half-transfer and its
+ * transfer-complete flags the two blocks' ends (11.2.1: CIRC reloads the
+ * count and both addresses at a lap's end; HTIF rises at the half). The
+ * channel never stops and nothing re-arms it, so the peripheral and the
+ * channel never part. That is what a scanned converter of this family
+ * needs: it free-runs through a stream - CONT starts the sequence again
+ * by itself - and has no overrun flag (ch32vx03/adc.hpp), so a conversion
+ * no channel took is gone uncounted and every later block begins on
+ * another channel of the sequence. Measured on the CH32V203C8T6
+ * (test_vx03_adc letter t) with an engine of plain transfers re-armed by
+ * the completion's handler: a channel stopped while both buffers were held
+ * came back rotated (108 of 160 blocks across eight stalls), and the
+ * re-arm itself had a deadline - one conversion, 112 core cycles at the
+ * shortest sampling time at 96 MHz, against a completion path of 57
+ * instructions to the enabling store in the release listing - which any
+ * other handler running at a block's end could take. The circular channel
+ * has neither: a block's end is a flag, and the handler only counts.
+ * A block length that is a whole number of the converter's sequences keeps
+ * every block's first element the sequence's first channel; that multiple
+ * is the program's to choose, which nothing here checks.
  *
- * So each block is a PLAIN transfer: the completion handler hands the
- * full buffer over and starts the other one - five stores, the binding's
- * re-arm - and when the caller holds both the engine counts an overrun,
- * stalls, and is restarted by `release()`. The gap between one block and
- * the next is the re-arm, which the accounting does not hide: a sample
- * lost there is a sample the peripheral never delivered, and `overruns()`
- * counts the laps the engine chose not to take.
+ * THE PRICE IS THE TEAR, AND IT IS COUNTED. A circular channel cannot be
+ * told to skip a buffer: one block's time after the caller is handed a
+ * block, the channel comes round to it again. A caller that still holds
+ * it then (its release not yet made) has it written under it - the
+ * engine sees that at the mark that sends the channel into the held
+ * buffer, counts an overrun, and the block's release() answers false: the
+ * one place a consumer learns that what it read was overwritten, as a
+ * HardwareRing's consume() is (util/ring.hpp). So a block is valid for one
+ * block's time after the next block began, and a program sizes `length`
+ * so that its consumer's dispatch fits in it. A block completed while the
+ * caller holds both is not handed over, counted as an overrun too.
  *
- * Both buffers are the caller's, both hold `length` elements, and both
- * must outlive the stream. They are `volatile` because the controller
- * writes them and the compiler sees nothing.
+ * MARKS, NOT ENTRIES. A flag latches: a handler held off past a block's
+ * time finds both marks up and cannot tell two block ends from four
+ * (util/ring.hpp's half-and-full rule). The handler reads CNTR for where
+ * the channel IS, hands over the half it is not in - complete - and with
+ * both marks up counts an overrun beside it, a block or more having gone
+ * by unseen: the lap is never handed out as the stream.
+ *
+ * A STREAM STARTS ON THE PERIPHERAL'S FIRST DATUM: start() first lets the
+ * channel take a request that already stands on it - one a peripheral
+ * raised with no channel enabled, latched until a channel serves it or the
+ * peripheral's reset line withdraws it (docs/ch32vx03/dma.md, "A released
+ * requester") - into a discard cell, so that it does not land as the first
+ * element of the first block. Measured: a converter that had converted
+ * with its DMA request enabled before the stream put that old conversion
+ * first in every block, all 1024 blocks rotated by one. So the peripheral
+ * starts AFTER start(), which is every stream's order here.
+ *
+ * The two buffers are one caller-owned run of 2 x `length` elements - the
+ * second buffer right after the first, which the two-pointer start()
+ * checks - outliving the stream. They are `volatile` because the
+ * controller writes them and the compiler sees nothing.
  */
+/// How DmaPingPongEngine::start() ended: started, or why not - nothing
+/// started either way it failed.
+enum class DmaStreamStart : uint8_t {
+    started,
+    run_refused,          ///< the run: null, the two buffers not one run, a length CNTR cannot count, misaligned, across 64 KB on the CH32V303's DMA1
+    request_undecided,    ///< a channel that could outrank this one was enabled and nothing was taken: whether a request stood is unknown
+};
+
 template <uint8_t c, uint8_t ch, typename Elem = uint16_t>
 class DmaPingPongEngine {
     static_assert(c == 1u || c == 2u,
@@ -1946,9 +2031,17 @@ public:
     static constexpr uint8_t flag_complete = DmaFlag::complete;
     static constexpr uint8_t flag_half = DmaFlag::half;
     static constexpr uint8_t flag_error = DmaFlag::error;
+    /// A block held past one block's time is written under its holder
+    /// (the class comment): util/block_stream.hpp's BlockRelay then tells
+    /// its subscribers with BlockTorn, and refuses a subscriber that cannot
+    /// receive one.
+    static constexpr bool can_tear = true;
+    /// Either block end: what the glue hands complete().
+    static constexpr uint8_t flag_marks = DmaFlag::complete | DmaFlag::half;
 
+    /// The ISR body's read: the marks and the error that are up, cleared.
     [[gnu::always_inline]] static uint8_t service() {
-        return static_cast<uint8_t>(B::service(DmaFlag::complete | DmaFlag::error));
+        return static_cast<uint8_t>(B::service(DmaFlag::complete | DmaFlag::half | DmaFlag::error));
     }
 
     /// Bind the channel; `data` is the peripheral's data register. False,
@@ -1961,139 +2054,217 @@ public:
             return false;
         }
         B::bind(data);
-        cfg_ = dma_cfgr_minc | dma_cfgr_widths(width) | dma_cfgr_priority(priority) |
-               dma_cfgr_interrupts(DmaFlag::complete | DmaFlag::error);
+        cfg_ = dma_cfgr_minc | dma_cfgr_circ | dma_cfgr_widths(width) | dma_cfgr_priority(priority) |
+               dma_cfgr_interrupts(DmaFlag::complete | DmaFlag::half | DmaFlag::error);
         Pfic::enable(Channel::irq());
         return true;
     }
 
-    /// Begin streaming into `first`, with `second` as the buffer the
-    /// next block will use. Both are checked here, once: their alignment,
-    /// and on the CH32V303's DMA1 the 64 KB rule.
-    static bool start(volatile Elem* first, volatile Elem* second, uint16_t length) {
-        if (first == nullptr || second == nullptr || first == second || length == 0u ||
-            !fits(first, length) || !fits(second, length)) {
-            return false;
+    /// Begin streaming into `first`, then `second`, then `first` again for
+    /// ever; `second` must be `first + length` - the two are one run the
+    /// circular channel walks - and the run is checked here, once: its
+    /// alignment, its length (CNTR counts 65535), and on the CH32V303's DMA1
+    /// the 64 KB rule. A request standing on the channel from before is
+    /// taken first (the class comment). THE PERIPHERAL MUST BE QUIET - no
+    /// conversion running, no trigger armed - and is started after this
+    /// call: a converter's start_stream() (ch32vx03/adc.hpp) is the verb that
+    /// keeps that order. Setup context, the channel stopped (arm() and stop()
+    /// leave it so). The answer says how it ended (DmaStreamStart).
+    ///
+    /// A NEW STREAM VOIDS EVERY LOAN OF THE LAST ONE, and never waits for
+    /// them: the epoch() moves, the blocks handed over are forgotten, and a
+    /// relay holding a loan of the older epoch recognizes it at its next
+    /// dispatch - it releases nothing into the new stream and tells the
+    /// subscriber the block it read is void (util/block_stream.hpp's
+    /// BlockTorn, `voided`), because the new stream may already have written
+    /// it; the relay's BlockReady reads nothing across a start (its read()
+    /// answers null for a loan of an older stream); and release() pops only a
+    /// block ready() handed out in this stream, so a polled consumer's
+    /// release of a block taken before the start pops nothing. So a restart
+    /// works from anywhere - inside a subscriber's dispatch, before the relay
+    /// has run - and no stale block is read as the new stream's or released
+    /// into it.
+    static DmaStreamStart start(volatile Elem* first, volatile Elem* second, uint16_t length) {
+        if (first == nullptr || second != first + length || length == 0u || length > 0x7FFFu ||
+            !fits(first, static_cast<uint16_t>(2u * length))) {
+            return DmaStreamStart::run_refused;
         }
+        stop();
+        epoch_ = static_cast<uint8_t>(epoch_ + 1u);
         buffer_[0] = first;
         buffer_[1] = second;
         length_ = length;
-        fill_ = 0;
-        drain_ = 0;
         pending_ = 0;
+        drain_ = 0;
+        torn_ = 0;
+        taken_ = false;
         laps_ = 0;
         overruns_ = 0;
-        stalled_ = false;
-        return launch();
+        if (!absorb()) {
+            return DmaStreamStart::request_undecided;
+        }
+        running_ = true;
+        B::go(dma_address(first), static_cast<uint16_t>(2u * length), cfg_);
+        return DmaStreamStart::started;
+    }
+
+    /// The stream's number, moved by every start() that gets as far as
+    /// voiding the last stream's loans: what a relay stores beside a loan to
+    /// tell, at its return, whether the loan is still this stream's.
+    static uint8_t epoch() { return epoch_; }
+
+    /// The same over one array, its two halves the two buffers.
+    template <size_t N>
+    static DmaStreamStart start(volatile Elem (&run)[N]) {
+        static_assert(N >= 2u && N % 2u == 0u && N / 2u <= 0x7FFFu,
+                      "brio DmaPingPongEngine: the run is the two buffers, an even length of "
+                      "2..65534 elements");
+        return start(&run[0], &run[N / 2u], static_cast<uint16_t>(N / 2u));
     }
 
     /**
-     * The block filled - called from the channel's handler on the
-     * completion flag. Hands the buffer to the caller and starts the
-     * next block in the other one, or counts an overrun and stalls.
-     *
-     * Returns the elements the finished block carried, or zero when
-     * nothing was running.
+     * A block ended - called from the channel's handler with service()'s
+     * answer when a mark is up. The half the channel is NOT writing now
+     * (CNTR says which) is the block just completed: handed to the caller
+     * unless the caller holds both, counted as an overrun then. The half
+     * the channel has just entered, if the caller holds it, is being written
+     * under the caller: torn, counted, its release() false. Both marks at
+     * one entry: a block or more went by unseen, one overrun beside it.
+     * Never re-arms anything. Returns the elements handed over: `length`,
+     * or zero.
      */
-    static uint16_t complete() {
+    static uint16_t complete(uint8_t up) {
         if (!running_) {
             return 0;
         }
-        laps_ = laps_ + 1u;
-        pending_ = static_cast<uint8_t>(pending_ + 1u);
-        fill_ = static_cast<uint8_t>(fill_ ^ 1u);
-        if (pending_ >= 2u) {
-            // The buffer the engine needs next is the one the caller has
-            // not released. Skip the lap rather than write into it - and
-            // stop the channel, whose EN a completed block leaves set.
+        const bool both = (up & flag_marks) == flag_marks;
+        const uint8_t writing = Channel::remaining() > length_ ? uint8_t{0} : uint8_t{1};
+        const uint8_t done = static_cast<uint8_t>(writing ^ 1u);
+        laps_ = laps_ + (both ? 2u : 1u);
+        if (both) {
             overruns_ = overruns_ + 1u;
-            stalled_ = true;
-            running_ = false;
-            B::halt(cfg_);
-            return length_;
         }
-        if (!launch()) {
-            running_ = false;
+        if (holds(writing) && (torn_ & (1u << writing)) == 0u) {
+            torn_ = static_cast<uint8_t>(torn_ | (1u << writing));
+            overruns_ = overruns_ + 1u;
         }
+        if (holds(done)) {
+            // Still the caller's: the channel wrote it whole again while it was
+            // lent - entered at a mark of its own, when it was marked torn
+            // then, or, with both marks at this one entry, entered and filled
+            // unseen (a handler held a block's time) and marked torn now. The
+            // fresh block in it is not handed over a second time.
+            if ((torn_ & (1u << done)) == 0u) {
+                torn_ = static_cast<uint8_t>(torn_ | (1u << done));
+            }
+            overruns_ = overruns_ + 1u;
+            return 0;
+        }
+        if (pending_ == 0u) {
+            drain_ = done;
+        }
+        pending_ = static_cast<uint8_t>(pending_ + 1u);
         return length_;
     }
 
-    /// A transfer error - called from the handler on the error flag.
+    /// A transfer error - called from the handler on the error flag; the
+    /// hardware has dropped EN.
     static void fail() {
         faults_ = faults_ + 1u;
         running_ = false;
         B::halt(cfg_);
     }
 
-    /// The buffer that is full and waiting for the caller, or nullptr.
-    /// Valid until release() is called for it and not one element longer.
-    static volatile Elem* ready() { return pending_ != 0u ? buffer_[drain_] : nullptr; }
-    /// How many elements it holds - always the whole block, because a
-    /// buffer is handed over only when it is full.
+    /// The oldest block the caller has not released, or nullptr. Valid
+    /// until release() is called for it, if the caller releases it within
+    /// one block's time after the next block began (the class comment).
+    /// Taking it is what makes its release() legal: the block is marked
+    /// taken in this stream, and a start() after it voids the mark.
+    static volatile Elem* ready() {
+        if (pending_ == 0u) {
+            return nullptr;
+        }
+        taken_ = true;
+        return buffer_[drain_];
+    }
+    /// How many elements it holds - always the whole block.
     static uint16_t ready_length() { return pending_ != 0u ? length_ : uint16_t{0}; }
 
     /**
-     * Hand the ready buffer back. Restarts a stalled stream, which is
-     * the one place this verb does more than bookkeeping - and why it
-     * holds the interrupt guard: complete() runs in the DMA handler and
-     * touches the same three counters.
+     * Hand the ready block back. False when there was none, false - nothing
+     * popped - when the oldest block was not taken by a ready() in THIS
+     * stream (a block taken before a start() after it is void, and its
+     * release must not pop the new stream's first block unread), and false
+     * for a block the channel came round to while the caller held it -
+     * written under the caller, counted as an overrun when it happened. The
+     * guard covers the counters complete() also touches, from the DMA
+     * handler.
      */
     static bool release() {
         InterruptGuard guard;
-        if (pending_ == 0u) {
+        if (pending_ == 0u || !taken_) {
             return false;
         }
+        taken_ = false;
+        const uint8_t b = drain_;
         pending_ = static_cast<uint8_t>(pending_ - 1u);
         drain_ = static_cast<uint8_t>(drain_ ^ 1u);
-        if (stalled_) {
-            stalled_ = false;
-            if (!launch()) {
-                return false;
-            }
+        if ((torn_ & (1u << b)) != 0u) {
+            torn_ = static_cast<uint8_t>(torn_ & ~(1u << b));
+            return false;
         }
         return true;
     }
 
+    /// Blocks ended since start(), the both-marks entries counted as two.
     static uint32_t laps() { return laps_; }
-    /// Times the engine found both buffers held by the caller.
+    /// Blocks not handed over (the caller held both), blocks written under
+    /// the caller, and entries that found both marks up.
     static uint32_t overruns() { return overruns_; }
-    static bool stalled() { return stalled_; }
+    /// The caller holds both buffers now: the next block's end tears one.
+    static bool stalled() { return pending_ >= 2u; }
     static bool running() { return running_; }
     static uint16_t length() { return length_; }
-    /// Buffers filled and not yet released: 0, 1, or 2 (2 = stalled).
+    /// Blocks handed over and not yet released: 0, 1 or 2.
     static uint8_t pending() { return pending_; }
 
-    /// How far into the CURRENT block the controller has got.
-    static DmaProgress progress() { return Channel::progress(length_); }
+    /// How far into the block being written the controller has got.
+    static DmaProgress progress() {
+        const uint16_t left = Channel::remaining();
+        const uint16_t in_block =
+            left > length_ ? static_cast<uint16_t>(left - length_) : left;
+        return DmaProgress{in_block, static_cast<uint16_t>(length_ - in_block)};
+    }
 
     /**
-     * Throw away a block the silicon has stopped running and start a
-     * fresh one in the same buffer. The partly filled buffer is NOT
-     * handed over: a torn block is what this engine exists not to
-     * produce, so the whole thing is discarded and counted.
-     *
-     * A STALLED STREAM IS NOT A DEAD ONE and this refuses it without
-     * counting anything: while the engine waits for a release there is
-     * no block in flight. release() is the verb for that state.
+     * Throw the stream away after the silicon stopped it (a transfer
+     * error): the channel stopped, the fault counted. NOT a restart: a
+     * channel started again where a free-running peripheral stands would
+     * begin its blocks mid-sequence, so the owner starts the stream again
+     * whole - a converter's start_stream() (ch32vx03/adc.hpp), which makes
+     * the converter quiet, starts this engine and then the converter. False
+     * when nothing was running.
      */
     static bool abandon() {
-        if (stalled_ || !running_) {
+        if (!running_) {
             return false;
         }
         faults_ = faults_ + 1u;
-        return launch();
+        stop();
+        return true;
     }
 
     static uint32_t faults() { return faults_; }
     static void clear_faults() { faults_ = 0; }
 
+    /// The stream stopped: the engine's state first, so that a completion
+    /// entered behind the halt finds nothing running, then the channel. The
+    /// blocks still handed over stay readable and releasable until the next
+    /// start(), which voids them (above).
     static void stop() {
+        running_ = false;
         B::halt(0);
         B::clear_register() = B::flag_bits;
-        running_ = false;
-        stalled_ = false;
-        pending_ = 0;
-        length_ = 0;
     }
 
 private:
@@ -2102,16 +2273,62 @@ private:
         return (m & dma_width_mask(width)) == 0u && !B::crosses(m, length, width, true);
     }
 
-    /// EN STAYS SET WHEN A BLOCK COMPLETES on this controller (the file
-    /// header: only software clears it), and the four stores are dropped
-    /// while it is - so the re-arm is the binding's, which drops it first.
-    static bool launch() {
-        if (buffer_[fill_] == nullptr || length_ == 0u) {
-            return false;
+    /// Whether the caller holds buffer `b`: handed over and not released.
+    [[gnu::always_inline]] static bool holds(uint8_t b) {
+        return pending_ >= 2u || (pending_ == 1u && drain_ == b);
+    }
+
+    /// The wait a standing request is given: it is served at the
+    /// controller's next arbitration, which no channel wins against it
+    /// while none of a higher level and none of its level on a lower number
+    /// is enabled (absorb() looks), a few bus cycles; 128 turns of the wait's
+    /// loop, two instructions each in the release listing and so 256 core
+    /// cycles at least, cover that many times over. The wait reads no
+    /// peripheral register: a core
+    /// reading one back to back holds the bus against the channel it waits
+    /// for (docs/ch32vx03/dma.md, "Awake, a core reading a peripheral back
+    /// to back starves them too").
+    static constexpr uint32_t absorb_turns = 128;
+
+    /// Another channel of this controller that could win every arbitration
+    /// against this one: enabled, at a higher level, or at its level on a
+    /// lower number.
+    static bool outranked() {
+        const uint32_t mine = (cfg_ >> dma_cfgr_pl_shift) & 3u;
+        for (uint8_t i = 1; i <= dma_channels_of(c); ++i) {
+            if (i == ch) {
+                continue;
+            }
+            const uint32_t v =
+                reinterpret_cast<const DmaChannelRegs*>(dma_channel_address(c, i))->CFGR;
+            if ((v & dma_cfgr_en) == 0u) {
+                continue;
+            }
+            const uint32_t pl = (v >> dma_cfgr_pl_shift) & 3u;
+            if (pl > mine || (pl == mine && i < ch)) {
+                return true;
+            }
         }
-        B::rearm(dma_address(buffer_[fill_]), length_, cfg_);
-        running_ = true;
-        return true;
+        return false;
+    }
+
+    /// A request already standing on the channel, taken into the discard
+    /// cell with the interrupts off, and the channel stopped again. True
+    /// when one was taken, or when none can have stood: the wait ran out
+    /// with no channel enabled that could have kept this one from the bus.
+    /// False when the wait ran out beside such a channel - whether a request
+    /// stood is then unknown, and the stream is not started on a guess.
+    static bool absorb() {
+        B::go(dma_address(&sink_), 1u,
+              cfg_ & ~(dma_cfgr_minc | dma_cfgr_circ | dma_cfgr_tcie | dma_cfgr_htie | dma_cfgr_teie));
+        for (uint32_t i = 0; i < absorb_turns; ++i) {
+            __asm__ volatile("");
+        }
+        const bool taken = Channel::remaining() == 0u;
+        const bool sure = taken || !outranked();
+        B::halt(0);
+        B::clear_register() = B::flag_bits;
+        return sure;
     }
 
     static inline uint32_t cfg_ = 0;
@@ -2121,11 +2338,18 @@ private:
     static inline volatile uint32_t laps_ = 0;
     static inline volatile uint32_t overruns_ = 0;
     static inline volatile uint32_t faults_ = 0;
-    static inline volatile uint8_t fill_ = 0;
     static inline volatile uint8_t drain_ = 0;
     static inline volatile uint8_t pending_ = 0;
-    static inline volatile bool stalled_ = false;
+    /// Bit b: buffer b was written under the caller; its release() answers
+    /// false.
+    static inline volatile uint8_t torn_ = 0;
     static inline volatile bool running_ = false;
+    /// The stream's number (epoch()).
+    static inline uint8_t epoch_ = 0;
+    /// The oldest pending block was handed out by ready() in this stream.
+    static inline volatile bool taken_ = false;
+    // The discard cell: a standing request lands here and is never read.
+    static inline volatile Elem sink_ = 0;
 };
 
 } // namespace brio

@@ -43,6 +43,9 @@ BRIO_CH32_VECTOR(dma1_channel2_handler) {
 BRIO_CH32_VECTOR(dma1_channel3_handler) {
     if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
 }
+BRIO_CH32_VECTOR(spi1_handler) {                      // a frame the engines lost
+    if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+}
 ```
 
 This is an excerpt: it assumes the program's platform `P`, its clock
@@ -64,11 +67,12 @@ carries as its chip select, driven high before anything else so the
 display stays deselected; `init()` takes the clock object
 (`constexpr SysClock clock;`, [clock.md](clock.md)) and a ceiling for the
 clock, under which every request's rate is clamped, and opens the DMA
-controller's clock and enables the two channels' interrupt lines, so a program
-calls no DMA set-up of its own; the request lends its two buffers
-(`brio::lend`) until the `SpiDone` event reaches `Display`, so `cmd`
-and `pixels` must stay untouched and in scope until then; the two
-`BRIO_CH32_VECTOR` bindings are the channels' interrupt handlers,
+controller's clock and enables the two channels' interrupt lines and SPI1's
+own, so a program calls no DMA set-up of its own; the request lends its two
+buffers (`brio::lend`) until the `SpiDone` event reaches `Display`, so `cmd`
+and `pixels` must stay untouched and in scope until then; the three
+`BRIO_CH32_VECTOR` bindings are the channels' interrupt handlers and SPI1's
+(a frame the engines lost, a mode fault),
 `extern "C"` functions as in C under the crt's names
 ([platform.md](platform.md)), posting the completion to the arbiter.
 The request names `SpiEngine::dma`, so the DMA engines run it: the
@@ -80,8 +84,9 @@ says from which length the engines cost the core less). What decides
 correctness even there: the
 clock's `SysClock::init()` run before all this (the ceiling and the chip-select setup time are
 computed from the rate the clock type claims); the engines bound and
-both vectors too, since a request on the engines completes on the
-receive channel's interrupt and a host with no engines refuses it
+all three vectors too, since a request on the engines completes on the
+receive channel's interrupt or ends on SPI1's (an unbound vector runs the
+crt's spin loop, and `brio check` judges every image for the bindings), and a host with no engines refuses it
 (`spi_rejected`, the `static_assert` above says so at compile time) - as
 an engined host refuses, before it touches anything, a request its engines
 cannot carry: 16-bit frames from an odd address or over engines of
@@ -305,7 +310,15 @@ own `spi_peer` is that board's suite's instrument (below).
   `high_speed_read`, written once - or `init(clock, max_sck_hz)`;
   `rebase()`, `clock_for(hz)`, `sck_hz()`,
   `prime()` for a caller framing its own select, `bit_order()`,
-  `dma_isr()` - the one interrupt body, the two channels' -, `status()`
+  `dma_isr()` - the two channels' interrupt body -, `error_isr()` - SPI1's
+  own vector's body on a host with engines, which raises ERRIE with the two
+  requests for a block's tenure and enables the line at `init()`: an overrun,
+  the frame a starved receive channel lost, ends the block `spi_dma_fault`
+  there, and so does a mode fault; a CRCERR left standing (the host's
+  blocks raise none) is cleared and the guard kept armed; the program binds
+  SPI1's vector to it beside the two channels', an unbound vector running
+  the crt's `default_handler`, a spin loop, at the first lost frame, and
+  `brio check` judges every image for the binding -, `status()`
   (`spi_ok`, `spi_rejected`, `spi_dma_fault`, `spi_stalled`; after the last
   two the host has put the block back or will at the next request that moves
   something, and the program calls nothing),
@@ -317,7 +330,9 @@ own `spi_peer` is that board's suite's instrument (below).
   bound: without them every request naming `SpiEngine::dma` is refused,
   `spi_rejected` at once with the block, the select and the D/C
   untouched. A request naming `SpiEngine::dma` runs on the engines at any
-  length, `start()` answering false and `dma_isr()` ending it, in this
+  length, `start()` answering false and `dma_isr()` ending it (or
+  `error_isr()`, a frame lost), so it needs the two channels' vectors and
+  SPI1's bound, in this
   order: a request over a transfer of the host's own still on the engines is
   refused, `spi_rejected` before anything moves - the one busy check, made
   the same way for a polled request; an empty request completes on the spot,
@@ -970,6 +985,14 @@ Driver gaps, each with its reason:
   `InRam`, is not measured.
 
 Implemented but not bench-verified, each with what would measure it:
+
+- **`error_isr()` ending a block whose receive channel was starved**: the
+  host raises ERRIE with its two requests and ends a block on an overrun
+  `spi_dma_fault`, the design measured on the CH32V203C8T6, where with no
+  interrupt of the block armed such a block never ended ([the CH32V203
+  SPI page](../ch32vx03/spi.md), letter u). A letter of `test_x035_spi` like it -
+  an engined block with a copy on channel 1 at very_high, the request
+  judged to end within its own time plus the copy's - would measure it here.
 
 - **Letter s's verdict that every block ended** and letter x's that the
   command channel answers after the slips: a run of each letter would

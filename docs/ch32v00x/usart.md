@@ -262,7 +262,7 @@ the key that runs the single-board set, `w` the two-board key, below).
 | IDLE and IDLEIE (14.8.1) | the engine's burst edge | one frame after the last stop bit; the channel's read finishes its clear, so the vector waits for the next frame with IDLEIE disarmed |
 | RXNEIE beside DMAR | the engine's wait for a frame | the channel still takes the byte and the vector learns one came - the edge of a burst of one frame; ORE raises it too, which is how an overrun with nothing left to take is found and cleared |
 | EIE (FE, NE, ORE under DMAR) and PEIE | counted by the engine's vector | an error is counted when it rises, disarmed until the channel's next read clears it |
-| the half and full marks of the channel's lap | the engine's edge with no silence | a stream that never pauses is told twice a lap |
+| the half and full marks of the channel's lap | the engine's edge with no silence, and the laps counted from them (both at one entry: a lap more than they prove, util/ring.hpp's half-and-full rule) | a stream that never pauses is told twice a lap; half a lap's wire time is the longest hold-off of the vector the ring rides without a skip, and the ring is sized for it |
 | a receiver time-out | none on this block | |
 | the LIN break flag | not taken | the transport carries no LIN; a break is the 0x00 frame with FE it is |
 | TC written 0 (14.8.1) | at every transmit block's start | the channel's writes of DATAR run no part of TC's software clear |
@@ -782,6 +782,25 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **The receive ring counted by its marks**: the transport arms the ring's
+  half and full marks and counts both found at one entry as a lap more than
+  they prove (`count_marks()`, util/ring.hpp's half-and-full rule), so a
+  vector held past a lap reads as a skip and never as a stream with a hole -
+  measured on the CH32V203C8T6 over the same transport design, where one
+  flag standing for two wraps lost 512 bytes uncounted ([the CH32V203
+  USART page](../ch32vx03/usart.md)). A letter of `test_ch32_serial` holding every
+  interrupt a lap and a half from just before a wrap, every gap judged a
+  counted skip by content, would measure it here.
+
+- **A ring given up, released and initialized again with no look
+  between**: `init()` clears the give-up's mark with the vector's state,
+  so the consumer's first look after it does not restart the ring under
+  the first burst. Measured on the CH32V203C8T6 over the same transport
+  design (with the mark left standing the first burst of sixteen was
+  thrown away and one skip counted; [the CH32V203 USART
+  page](../ch32vx03/usart.md)); letter m's dead channel given up, TIM2's
+  reset pulsed, then `release()`, `init()` and a burst banged with no read
+  between, judged whole with no skip, would measure it here.
 - **`tx_room()` and `tx_drained()` on this silicon**, on both parts: the
   same ring and the same dry branch are judged on the host over the
   simulated PL011 (test/test_pl011) and measured on the STM32F4's

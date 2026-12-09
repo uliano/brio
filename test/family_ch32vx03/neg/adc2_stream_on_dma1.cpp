@@ -7,4 +7,5 @@
 #include "ch32vx03/dma.hpp"
 
 using Wrong = brio::DmaPingPongEngine<1, 5, uint16_t>;
-void f() { brio::Adc<2>::claim_stream<Wrong>(); }
+volatile uint16_t run[16];
+void f() { (void)brio::Adc<2>::start_stream<Wrong>(run); }

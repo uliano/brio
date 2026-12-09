@@ -1895,6 +1895,16 @@ BRIO_CH32_VECTOR(dma1_channel3_handler) {
     }
 }
 
+/// SPI1's own vector: the engined host's error line, a frame the engines
+/// lost ending the block (SpiHost::error_isr()); no block here raises it.
+BRIO_CH32_VECTOR(spi1_handler) {
+    if constexpr (brio::test_letter_carried('s')) {
+        if (SpiDma::error_isr()) {
+            spi_done = true;
+        }
+    }
+}
+
 BRIO_CH32_VECTOR(dma1_channel5_handler) {
     if constexpr (brio::test_letter_carried('u')) {
         if (console_owner == 2u) {   // letter u's console receive engine

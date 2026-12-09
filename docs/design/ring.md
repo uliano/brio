@@ -479,11 +479,13 @@ held off (its line disabled, or the consumer at a higher priority) can
 still be handed a lap the count never had, and is outside it. The
 STM32G0's and the STM32H5's receive engines carry the rule as
 `count_marks()`, which `st_usart`'s transport calls ([serial.md](serial.md))
-and the handlers those families' pages teach; `test_ring` stages the
-held handler on a scripted channel with both marks, up to eight marks
-at one entry. The receive rings of the STM32F4's, the CH32V00x's and the
-CH32X035's UARTs count the full mark alone and carry the hole until
-each is swept on its board.
+and the handlers those families' pages teach, and so do the three WCH
+families' receive engines, which their transports call (measured on the
+CH32V203C8T6, whose ring lost a whole lap uncounted while it counted the
+full mark alone); `test_ring` stages the held handler on a scripted
+channel with both marks, up to eight marks at one entry. The STM32F4's
+UART rings count the full mark alone and carry the hole until swept on
+its board.
 
 ### No critical section, no platform
 

@@ -65,10 +65,10 @@
  * runs the posted requests one after another),
  * `using Arb = brio::SpiBus<Bus, Platform, 4>;`, listed in the program's
  * Tenuto, over a host with SPI2's two DMA engines (`DmaTxEngine<1, 5>`,
- * `DmaRxEngine<1, 4>`), the two channels' vectors bound with
- * `BRIO_CH32_VECTOR` to bodies that post `TransferDone{Bus::status()}`
- * to the arbiter when `Bus::dma_rx_isr()` or `Bus::dma_tx_isr()` answers
- * true, then `r.engine = SpiEngine::dma`, a `reply_to<MyAo, SpiDone>()` and
+ * `DmaRxEngine<1, 4>`), the two channels' vectors and SPI2's own bound
+ * with `BRIO_CH32_VECTOR` to bodies that post `TransferDone{Bus::status()}`
+ * to the arbiter when `Bus::dma_rx_isr()`, `Bus::dma_tx_isr()` or
+ * `Bus::error_isr()` answers true, then `r.engine = SpiEngine::dma`, a `reply_to<MyAo, SpiDone>()` and
  * `brio::post<Arb>(r)` from an active object's handler (SpiHost below
  * writes it out). The chip select is a plain pin the program has made
  * an output and driven high first (pin.hpp's `output(true)`): the engine
@@ -102,7 +102,8 @@
  * masked as it does with them enabled. SpiEngine::dma runs on the DMA
  * engines: start() launches them and returns false, and the receive
  * channel's vector ends the request, so it needs engines bound and their
- * vectors bound. What it cannot run is refused, start() answering true
+ * vectors bound, and the instance's own vector, on which a frame the
+ * engines lost ends it (error_isr()). What it cannot run is refused, start() answering true
  * with spi_rejected before the block, the select or the D/C is touched:
  * any request on a host with no engines; on a host with them, 16-bit frames
  * from an odd address or over engines of uint8_t, a run across 64 KB on the
@@ -114,10 +115,10 @@
  * chip-select setup time is a busy wait, and a request that changes the
  * mode, the rate or the width drains the block first with the same
  * bounded waits, their answer discarded (apply()). dma_rx_isr(),
- * dma_tx_isr() and dma_isr() are vector bodies, called from the program's
- * bound vector and nowhere else; they wait for nothing, and on a transfer
- * error they only drop the requests, put the channels away, release the
- * select and note that a reset is owed. WHEN A REQUEST ENDS THE WIRE HAS
+ * dma_tx_isr(), dma_isr() and error_isr() are vector bodies, called from the
+ * program's bound vector and nowhere else; they wait for nothing, and on a
+ * transfer error or a lost frame they only drop the requests, put the
+ * channels away, release the select and note that a reset is owed. WHEN A REQUEST ENDS THE WIRE HAS
  * ENDED, on either engine and with or without a select: start() returning
  * true, or a vector body returning true, comes after the last SCK edge, and
  * the select rises after it too. The polled write waits for BSY to fall;
@@ -138,10 +139,13 @@
  * or ends (in start(), in the vectors, in init(), recover() and
  * release()) the channel's entry into or exit from the count of active
  * bus masters is made under an InterruptGuard of a few instructions
- * (ch32vx03/bus_activity.hpp). The host arms no interrupt of the SPI
- * block: init(), recover() and release() leave the instance's own line
- * disabled at the PFIC. The Request is lent for the start() call, and
- * what a tenure on the engines needs after it is copied; its three
+ * (ch32vx03/bus_activity.hpp). A HOST WITH ENGINES ENABLES THE INSTANCE'S OWN
+ * LINE and raises the block's error interrupt with its DMA requests, and the
+ * program binds that vector to error_isr() beside the two channels'; a vector
+ * left unbound runs the crt's weak default_handler, a spin loop, at the first
+ * frame a starved receive channel loses, and `brio check` judges every image
+ * for the binding. A host with no engines arms no interrupt of the block.
+ * The Request is lent for the start() call, and what a tenure on the engines needs after it is copied; its three
  * buffers are lent from the post to the SpiDone the arbiter replies with
  * - untouched and in scope until then, which nothing checks - and, for a
  * polled start() called directly, for the call. The client's runs are polled verbs that spin for a whole
@@ -1024,6 +1028,19 @@ struct Spi {
         regs().CTLR2 = v;
     }
 
+    /// The word a host on the engines raises around a block and drops at its
+    /// end: the two DMA requests and ERRIE in ONE store, ERRIE up while either
+    /// request is. A receive channel starved past a frame's time loses that
+    /// frame to OVR (20.2.7) and the block's count can then never reach zero;
+    /// ERRIE is what carries the overrun to the instance's vector.
+    static void engine_requests(bool tx, bool rx) {
+        uint16_t v = static_cast<uint16_t>(regs().CTLR2 & ~(spi_txdmaen | spi_rxdmaen | spi_errie));
+        if (tx) { v |= spi_txdmaen; }
+        if (rx) { v |= spi_rxdmaen; }
+        if (tx || rx) { v |= spi_errie; }
+        regs().CTLR2 = v;
+    }
+
     // ---- interrupts (20.2.8) ------------------------------------------------
 
     static void rxne_interrupt(bool on) { interrupt(spi_rxneie, on); }
@@ -1141,6 +1158,9 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  *   BRIO_CH32_VECTOR(dma1_channel5_handler) {
  *       if (Bus::dma_tx_isr()) { brio::post<Arb>(brio::TransferDone{Bus::status()}); }
  *   }
+ *   BRIO_CH32_VECTOR(spi2_handler) {                 // a frame the engines lost
+ *       if (Bus::error_isr()) { brio::post<Arb>(brio::TransferDone{Bus::status()}); }
+ *   }
  *
  * THE REQUEST IS LENT FOR THE CALL (util/bus_master.hpp): a request that
  * completes inside start() is read where it lies, nothing copied; one that
@@ -1182,8 +1202,12 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  * start() answers true for a polled request, an empty one and a refused one,
  * and false only when the engines have it.
  *
- * The host arms no interrupt of the SPI block: the instance's vector is not
- * its own, and init() leaves the instance's PFIC line disabled.
+ * A HOST WITH ENGINES ENABLES THE INSTANCE'S OWN
+ * LINE and raises the block's error interrupt with its DMA requests, and the
+ * program binds that vector to error_isr() beside the two channels'; a vector
+ * left unbound runs the crt's weak default_handler, a spin loop, at the first
+ * frame a starved receive channel loses, and `brio check` judges every image
+ * for the binding. A host with no engines arms no interrupt of the block.
  *
  * ONE TRANSMIT BUFFER, ONE SHIFTER, ONE RECEIVE BUFFER (20.2.2, no FIFO),
  * and the polled loops are two. THE WRITE (no in buffer, and every command
@@ -1368,9 +1392,11 @@ public:
      * the hardware's, and nothing checks the order (the file header).
      * It waits for nothing. The chip select is not one of its pads: the
      * program makes the Request's `cs` an output, driven high, itself.
-     * The instance's PFIC line is left disabled - the host arms no
-     * interrupt of the block - and the two channels' vectors are the
-     * program's to bind.
+     * With engines, the instance's PFIC line is enabled for error_isr()
+     * (nothing of the block armed under it until a block's ERRIE), and the
+     * program binds that vector beside the two channels' - unbound, the
+     * crt's default_handler spins at the first lost frame, and `brio check`
+     * judges every image for it; with none the line is left disabled.
      */
     template <typename Clock>
     static bool init(Clock clock, uint32_t max_sck_hz = 0) {
@@ -1403,6 +1429,9 @@ public:
         if constexpr (has_engines) {
             reset_owed_ = false;
             arm_engines();
+            // The line error_isr() is bound on: nothing of the block's is
+            // enabled under it until a block's ERRIE (engine_requests()).
+            Pfic::enable(S::irq);
         }
         // The pads go to the peripheral only now, with the registers
         // already holding the idle polarity: a pad handed over first
@@ -1622,6 +1651,47 @@ public:
     /// same function: each reads only its own channel's flags.
     [[gnu::always_inline]] static bool dma_isr() { return dma_tx_isr() || dma_rx_isr(); }
 
+    /// THE INSTANCE'S OWN VECTOR'S BODY, a host with engines - call it from
+    /// that vector (spi1_handler, spi2_handler, spi3_handler), the program's
+    /// binding, and from nowhere else. One failure of a block ends neither
+    /// channel: a receive channel starved past a frame's time - by a channel
+    /// at its own level on a lower number, such as an unpaced copy, or by a
+    /// core reading a peripheral back to back - has the next frame land on
+    /// the unread one, OVR (20.2.7), that frame lost, and its count can then
+    /// never reach zero. So a host on the engines raises ERRIE with the two
+    /// requests for the block's whole tenure, its init() enables the
+    /// instance's line, and this body ends such a block with spi_dma_fault:
+    /// requests and ERRIE down, the channels put away, the select released and
+    /// the reset owed to the next start(), as a transfer error leaves it. A mode
+    /// fault ends the block the same way: MODF takes SPE and MSTR away (a
+    /// program moved the host to the multi-host arrangement and another device
+    /// drove its select), and no frame will come for the receive count. The
+    /// guard stays armed for every block whatever else stands: the host's
+    /// blocks run with CRCEN off and raise no CRC error, so a CRCERR a program
+    /// left standing from its own use of the resource is cleared here (a zero
+    /// written to it, the flag's one clear) and ERRIE kept, and an entry with
+    /// no block on the engines drops ERRIE, there being nothing to guard.
+    /// Masks nothing; one load of STATR and at most one store. True when the
+    /// transaction just ended: the edge the glue posts TransferDone{status()}
+    /// on. Compiles away on an engineless host.
+    [[gnu::always_inline]] static bool error_isr() {
+        if constexpr (has_engines) {
+            const uint16_t st = S::status();
+            if (dma_active_) {
+                if ((st & (spi_ovr | spi_modf)) != 0u) {
+                    finish_dma(spi_dma_fault);
+                    return true;
+                }
+                if ((st & spi_crcerr) != 0u) {
+                    S::clear_crc_error();   // rc_w0: the one write that clears it
+                }
+            } else {
+                S::error_interrupt(false);   // no block on the engines: nothing to guard
+            }
+        }
+        return false;
+    }
+
     /// The engine's completion status, for the TransferDone payload: read
     /// in the vector right after a body answered true, or after a start()
     /// that answered true.
@@ -1646,7 +1716,7 @@ public:
         t_.cs.set();
         t_.dc.set();   // the end of a request, however it ended: both high
         if constexpr (has_engines) {
-            S::dma_requests(false, false);
+            S::engine_requests(false, false);
             arm_engines();
         }
         dma_active_ = false;
@@ -1723,7 +1793,11 @@ private:
     /// channel the transmit one outran would find the next frame on top of
     /// its last - OVR, the frame lost (20.2.7's overrun). A transmit
     /// channel that waits only stops the clock between two frames, which
-    /// the host owns.
+    /// the host owns. A receive channel starved all the same - outranked
+    /// by a channel at its own level on a lower number, or kept off the bus
+    /// by the core - loses its frame and the block ends spi_dma_fault on the
+    /// instance's vector (error_isr()), never waits for a count that cannot
+    /// come.
     static void arm_engines() {
         if constexpr (has_engines) {
             (void)TxEngine::arm(S::data_address(), TxEngine::flag_error, DmaPriority::high);
@@ -1875,7 +1949,7 @@ private:
             } else {
                 (void)TxEngine::start_fixed(reinterpret_cast<const T*>(&tx_dummy_), count);
             }
-            S::dma_requests(true, true);
+            S::engine_requests(true, true);
         }
     }
 
@@ -1890,7 +1964,7 @@ private:
     /// low, and the select is released; the vector's caller posts completion.
     static void finish_dma(uint8_t st) {
         if constexpr (has_engines) {
-            S::dma_requests(false, false);
+            S::engine_requests(false, false);
             // The tenure's own answer, always: a request the busy check
             // refused behind it answered spi_rejected in the same word.
             status_ = st;
@@ -1941,6 +2015,9 @@ private:
         S::enable();
         S::flush_rx();
         take_words();
+        if constexpr (has_engines) {
+            Pfic::enable(S::irq);   // error_isr()'s line, back with the clean block
+        }
         return ok && cfg;
     }
 

@@ -39,12 +39,15 @@ can satisfy them from an interrupt handler filling the same buffers.
 - **`BlockSource`**, the capture shape: `element` (the sample type),
   `ready()` (the filled block, or null; a pointer to volatile, because
   whatever filled it is invisible to the compiler), `ready_length()`,
-  `release()` (hand the buffer back; restarts a stalled stream), and
+  `release()` (hand the buffer back, false for a block the source could
+  not keep intact while it was held; a stalled stream fills it next), and
   the accounting: `laps()`, `overruns()`, `stalled()`. The accounting
   is the API: a consumer that falls behind cannot be made correct by
   cleverness, so the only honest design is one that says exactly what
   was traded. An overrun means the source skipped a block rather than
-  tear one; how many samples that cost is the underlying peripheral's
+  tear one - or, for a source on a circular channel that cannot skip,
+  that it wrote a block under its holder, whose release then answers
+  false; how many samples that cost is the underlying peripheral's
   to report, never the source's to invent.
 - **`BlockPlayer`**, the playback shape: `element`, `laps()`,
   `faults()`, `running()`, `stop()`. No active object consumes it: a
@@ -92,8 +95,8 @@ of `MeterSampler`'s ([meters.md](meters.md)) for a stated reason:
   source's two buffers are the slack that absorbs dispatch latency.
 - **The block travels as a `Lease::dispatch` loan.** A block is too
   big to copy through a queue; `BlockReady<T>` carries
-  `Borrowed<const volatile T, Lease::dispatch>`, valid during the
-  receiving dispatch only. The relay declares `LendsTo = Subs` and the
+  `Borrowed<const volatile T, Lease::dispatch>`, read through its
+  `read()` and valid during the receiving dispatch only. The relay declares `LendsTo = Subs` and the
   kernel refuses a list where a borrower does not precede it, which
   makes the release timing correct by construction: when a relay
   dispatch starts, the kernel has already served every borrower, so
@@ -101,7 +104,29 @@ of `MeterSampler`'s ([meters.md](meters.md)) for a stated reason:
   returning those loans is the first thing the new dispatch does
   (`LineReader`'s two-buffer contract, generalized). Between lend and
   release the source fills its other buffer, so the consumer reads
-  memory nothing is writing.
+  memory nothing is writing - on every source that skips. A source that
+  cannot skip (a circular channel, `can_tear` true) can write a block
+  under a subscriber that holds it past one block's time; its `release()`
+  answers false for that block, and the relay, which only learns it at
+  that release - its next dispatch, after the subscribers' - tells them
+  with a `BlockTorn` naming the block (`BlockReady<T>` carries the
+  block's number among its source's, `sequence`). A relay with such a
+  source refuses at compile time a subscriber whose event list has no
+  `BlockTorn`: what a torn block it already read means is the
+  subscriber's to decide, and it cannot be left unable to hear it. A
+  source that never tears never causes one, and its `release()` answer
+  carries nothing. A source may also number its streams (`epoch()`, moved
+  by every start that voids the last stream's loans): the relay stores
+  the number beside each loan, and a loan of a stream the source has
+  since restarted is not released into the new stream - it is told as a
+  `BlockTorn` marked `voided` (a void is told from a tear, so a policy
+  that restarts on a tear is not set off again by the void its own
+  restart causes) - so a restart never waits for a loan to come back. The
+  loan is read through `BlockReady::read()`, which checks the source's
+  epoch and answers null for a loan of an older stream: no subscriber has
+  to remember the check. And a dispatch that tells a `BlockTorn` lends
+  nothing; the subscribers handle it, a restart in its handler included,
+  before the relay's next dispatch lends the next block.
 - **A dispatch scans every source and lends at most one block per
   source**, then re-posts itself if it lent anything. Scanning
   everything makes a coalesced or dropped wakeup delay work, never
@@ -109,9 +134,9 @@ of `MeterSampler`'s ([meters.md](meters.md)) for a stated reason:
   counted). One block per source because the second block a stall can
   hold needs this dispatch's loan returned first; the self-post is
   what comes back for it, and it is also what guarantees the returning
-  dispatch when the stream has gone quiet: a stalled source emits no
+  dispatch when the stream has gone quiet: a stalled source may emit no
   further completions, and the self-posted dispatch's `release()` is
-  what restarts it.
+  what lets it fill a block again.
 
 The relay configures no hardware and starts no stream; it does not
 know any. It keeps no accounting of its own beside `published()`:
@@ -157,7 +182,9 @@ step and would say nothing new.
 
 Host: `test_block_stream` (a scripted ping-pong source honest to the
 contract, where an overrun skips the lap and a release restarts; loan
-timing, stall drain, coalesced wakeups, accounting pass-through).
+timing, stall drain, coalesced wakeups, accounting pass-through; and a
+scripted source that tears, whose torn block reaches the subscriber as a
+`BlockTorn` naming its sequence).
 
 The STM32G0's `stm32g0/dma.hpp`, over a controller with a hardware
 circular mode, is where the fixed point earned its keep. `BlockPlayer`
@@ -180,7 +207,15 @@ with the same circular mode, where the source's refusal of it was
 measured a second time (three items of the next half already written
 by the time the channel's own handler could disable it, two or three
 on the CH32V303), and `test_vx03_adc`'s letter d runs the relay over a
-live four-channel capture stream in a real kernel on both parts. The
+live four-channel capture stream in a real kernel on both parts. There the source rides one circular channel over both buffers after
+all, its half and full marks the blocks' ends: the converter free-runs
+with no overrun flag, and a plain-transfer source that stopped for a
+stall, or re-armed late, came back on another channel of the sequence
+(measured, letter t). The price is the tear the STM32G0's source was
+shaped to avoid: a block held past one block's time is written under its
+holder, which that source counts as an overrun and reports by answering
+false at the block's release, the one part of the contract that
+realization reads differently. The
 CH32V303 gave the player the peripheral it was written for:
 `test_vx03_dac` plays a table into the DAC for ever from DMA2's third
 channel, paced by a timer, and finds it on the pad level by level.

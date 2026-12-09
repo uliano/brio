@@ -83,7 +83,9 @@
 //      channel up within its bound - one DMA fault, no storm, the thread
 //      running - and, the request let go by TIM3's reset line, the ring
 //      started again by the consumer's next look and the next burst whole,
-//      the port's transmit engine timed against the wire after it
+//      the port's transmit engine timed against the wire after it; then the
+//      ring given up a second time, released and initialized again with no
+//      look between, its first burst judged whole with no skip counted
 //   q  THE PRIORITY RULE (docs/design/dma.md): the Uart's levels as armed -
 //      the ring at very_high, its transmit engine at high, and the ring
 //      UartOptions::rx_priority moves; both ends' rates timed against the
@@ -119,6 +121,11 @@
 //      with nothing before it; and TIM1's update request raised with
 //      channel 5 disabled, the timer released, its own paced block moving
 //      nothing before the pace
+//   t  A RECEIVE RING WHOSE VECTOR IS HELD PAST A LAP (the CH32V203's crossed
+//      pair): the fourth port pouring the pattern into USART2's ring of 512
+//      at 1 Mbaud, every interrupt masked a lap and a half from four bytes
+//      before a wrap, the stream judged by content - every gap a skip the
+//      transport counted
 // and where UART4 is the link, the second controller:
 //   n  UART4'S ENGINES ON DMA2 (the second key): a run out of the transmit
 //      engine on channel 5 round the far chip's echo and back through the
@@ -128,7 +135,7 @@
 //      receiver left running keeps its request on its channel
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = gp,qrs
+// build: groups = gp,qrst
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -901,6 +908,86 @@ void tp_dead_ring() {
     bench.verdict("and the port runs at the rate asked after it: 256 frames in their wire time "
                   "at 115200, no faster than the divisor and at most 3 % slower",
                   wire_ok(pm, 115200));
+
+    // A GIVEN-UP RING RELEASED AND INITIALIZED AGAIN, WITH NO LOOK BETWEEN:
+    // the channel given up a second time over the same held request, the
+    // request let go, then release() and init() - and the next burst read.
+    // init() starts the port from its block's reset and the ring from its
+    // storage's first element, so the burst after it is the port's first;
+    // a mark of the old give-up that init() kept would make the consumer's
+    // first look restart the ring a second time and throw the burst away,
+    // one skip counted. NO LOOK runs between init() and the burst: the
+    // first read after it is that look.
+    Loop::release();
+    hold_channel6();
+    const bool reopened_held = Loop::init(clock, 115200);
+    RxPad::input(PinPull::up);
+    ring_entries = 0;
+    ring_stormed = false;
+    ring_watch = true;
+    if (jumper) {
+        (void)Loop::write_bulk(std::span<const uint8_t>(src, 4));
+        Stopwatch<Ruler> w;
+        w.start();
+        while (!Loop::tx_idle() && us_of(w) < 5'000UL) {
+        }
+    } else {
+        bang(src, 4);
+    }
+    spin_us<Ruler>(2'000);
+    ring_watch = false;
+    const bool given_up_again = (Loop::Resource::regs().CTLR1 & usart_rxneie) == 0u &&
+                                Loop::dma_faults() == 1u && !ring_stormed;
+    Holder::reset();
+    Loop::release();
+    const bool reinit = Loop::init(clock, 115200);
+    RxPad::input(PinPull::up);
+    // The pad's rest before the burst: two frames at bang_baud are 174 us,
+    // so a frame the receiver started on the pad's way high is over by then.
+    spin_us<Ruler>(200);
+    const uint32_t skips0 = Loop::rx_skips();
+    constexpr uint16_t first_burst = 16;
+    const uint8_t* burst = src + 40;
+    if (jumper) {
+        (void)Loop::write_bulk(std::span<const uint8_t>(burst, first_burst));
+        Stopwatch<Ruler> w;
+        w.start();
+        while (!Loop::tx_idle() && us_of(w) < 5'000UL) {
+        }
+        spin_us<Ruler>(500);
+    } else {
+        bang(burst, first_burst);
+    }
+    // Everything read, the burst judged as the TAIL of it: at most one byte
+    // before it, a frame the pad's hand-over between release() and the pull
+    // may have framed (letter g drains the same before its first burst, which
+    // this stage cannot do without a look) - printed, never a pass by itself.
+    uint8_t got_bytes[first_burst + 4u] = {};
+    uint16_t got_n = 0;
+    {
+        uint8_t b = 0;
+        while (Loop::read_byte(b)) {
+            if (got_n < sizeof(got_bytes)) {
+                got_bytes[got_n] = b;
+            }
+            ++got_n;
+        }
+    }
+    const uint32_t skips_after = Loop::rx_skips() - skips0;
+    const uint16_t lead =
+        got_n >= first_burst ? static_cast<uint16_t>(got_n - first_burst) : uint16_t{0};
+    bool tail_whole = got_n >= first_burst && lead <= 1u && got_n <= sizeof(got_bytes);
+    for (uint16_t i = 0; tail_whole && i < first_burst; ++i) {
+        tail_whole = got_bytes[lead + i] == burst[i];
+    }
+    print(serial, "  given up again (", given_up_again ? "RXNEIE down, one fault" : "NOT GIVEN UP",
+          "), let go, released and initialized again: the first burst of ", first_burst,
+          " read as ", got_n, " byte(s), ", lead, " before it, ",
+          tail_whole ? "whole and in order" : "NOT WHOLE", ", skips counted ", skips_after, crlf);
+    bench.verdict("A RING GIVEN UP, RELEASED AND INITIALIZED AGAIN STARTS CLEAN: the first burst "
+                  "after init() arrives whole and in order and no skip is counted - the old "
+                  "give-up does not reach past init() to restart the ring under it",
+                  reopened_held && given_up_again && reinit && tail_whole && skips_after == 0u);
 
     Loop::release();
     uart_mode = false;
@@ -1771,6 +1858,208 @@ void tr_overrun_tail() {
         all_off();
     }
 }
+
+// ===========================================================================
+// t - a receive ring whose completion vector is held past a lap
+// ===========================================================================
+//
+// THE RING'S PRODUCER INDEX IS THE CHANNEL'S COUNT PLUS ITS LAPS
+// (util/ring.hpp's HardwareRing), and the laps are the transfer-complete
+// flag turned into a count by the channel's vector. One flag latches one
+// wrap: a vector held off across two wraps counts one, the head the view
+// computes is a lap short, and the consumer that looked last a lap and a
+// half ago sees half a lap of news where a lap and a half landed. THE STAGE:
+// the fourth port's transmit engine pouring the image's pattern into
+// USART2's ring of 512 at 1 Mbaud (letter q's sender and wire), the
+// consumer keeping up, then - the instant the ring's channel has four bytes
+// or fewer left in its lap - every interrupt masked for a lap and a half of
+// wire, 768 frames, 7.68 ms on the STK's own counter (the composed ruler
+// stops with the tick), the consumer not looking; then the stream read to
+// its end. JUDGED BY CONTENT: every byte read is placed in the pattern, a
+// jump in its position is a gap, and every gap must be a skip the
+// transport counted (rx_skips()). A lap that vanished from the count shows
+// as a gap of 512 with no skip.
+
+/// The bytes letter t read, in order: judged after the run against the
+/// pattern (the destination buffer of the copies, unused here).
+struct GapTally {
+    uint32_t got = 0;       ///< bytes read
+    uint32_t gaps = 0;      ///< jumps forward in the pattern
+    uint32_t lost = 0;      ///< bytes the jumps skipped
+    uint32_t unplaced = 0;  ///< bytes no run of the pattern matched
+};
+
+/// Walk `n` read bytes against the pattern from position 0: a byte that is
+/// not the next one is a gap when the eight bytes from it match the pattern
+/// further on (the nearest such place taken: an earlier chance match could
+/// only shorten the gap, never hide it), and unplaced otherwise. The walk
+/// gives up after sixteen unplaced bytes, a stream that is no longer the
+/// pattern, each costing a search of the whole 4 KB.
+GapTally place_in_pattern(const uint8_t* got, uint32_t n) {
+    const uint8_t* src = source_first_bytes();
+    GapTally t{};
+    t.got = n;
+    uint32_t pos = 0;
+    uint32_t i = 0;
+    while (i < n && pos < source_bytes) {
+        if (got[i] == src[pos]) {
+            ++i;
+            ++pos;
+            continue;
+        }
+        uint32_t found = 0;
+        for (uint32_t k = 1; pos + k + 8u <= source_bytes && found == 0u; ++k) {
+            bool match = i + 8u <= n;
+            for (uint32_t j = 0; match && j < 8u; ++j) {
+                match = got[i + j] == src[pos + k + j];
+            }
+            if (match) {
+                found = k;
+            }
+        }
+        if (found != 0u) {
+            ++t.gaps;
+            t.lost += found;
+            pos += found;
+        } else {
+            ++t.unplaced;
+            if (t.unplaced > 16u) {
+                break;
+            }
+            ++i;
+            ++pos;
+        }
+    }
+    return t;
+}
+
+/// Read what the ring holds into `into` from `at` on, the stream's order.
+template <typename Port>
+uint32_t read_into(uint8_t* into, uint32_t at, uint32_t most) {
+    for (;;) {
+        const std::span<const uint8_t> run = Port::read_span();
+        if (run.empty()) {
+            return at;
+        }
+        for (const uint8_t b : run) {
+            if (at < most) {
+                into[at] = b;
+            }
+            ++at;
+        }
+        (void)Port::consume(static_cast<uint32_t>(run.size()));
+    }
+}
+
+template <uint8_t n = 4>
+void tt_held_lap() {
+    all_off();
+    all_off2<2>();
+    if constexpr (!device::has_usart(n)) {
+        bench.skip("the held lap: this part has no fourth serial port to send with");
+    } else {
+        using F = Feeder<n>;
+        if (!sender_wired<n>()) {
+            bench.skip("the held lap: it needs the fourth port's TX wired to USART2's RX");
+            return;
+        }
+        constexpr uint32_t baud = 1'000'000UL;
+        constexpr uint32_t frame_us = 10u;   // 8N1 at 1 Mbaud
+        constexpr uint32_t held_frames = fat_ring + fat_ring / 2u;
+        fat_mode = 1;
+        const bool opened = Fat::init(clock, baud) && F::open(baud);
+        spin_us<Ruler>(500);
+        Sink junk{};
+        take<Fat>(junk);   // what the pad framed before the sender drove it
+        Fat::clear_errors();
+        const uint32_t k0 = Fat::rx_skips();
+        uint32_t at = 0;
+        bool held = false;
+        uint32_t held_us = 0;
+        uint16_t left_at_mask = 0;
+        uint32_t landed = 0;   ///< frames the sender's channel moved under the mask
+        if (opened) {
+            (void)F::Engine::start(std::span<const uint8_t>(source_first_bytes(), source_bytes));
+            // A lap read as it comes, then the wrap waited for: at most a
+            // lap more, 5.12 ms; 20 ms allowed.
+            Stopwatch<Ruler> w;
+            w.start();
+            while (at < fat_ring + 64u && us_of(w) < 20'000UL) {
+                at = read_into<Fat>(destination, at, source_bytes);
+            }
+            while (us_of(w) < 30'000UL) {
+                at = read_into<Fat>(destination, at, source_bytes);
+                left_at_mask = LoopRxChannel::remaining();
+                if (left_at_mask <= 4u) {
+                    P::CriticalSection cs;
+                    const uint16_t sender_before = F::Engine::progress().remaining;
+                    MaskedStopwatch m;
+                    while (m.us() < held_frames * frame_us) {
+                    }
+                    held_us = m.us();
+                    landed = static_cast<uint32_t>(sender_before - F::Engine::progress().remaining);
+                    held = true;
+                    break;
+                }
+            }
+            // The rest of the 4 KB: (4096 - 1280) frames, 28 ms; 60 ms
+            // allowed, the stream read to its end.
+            Stopwatch<Ruler> rest;
+            rest.start();
+            while (us_of(rest) < 60'000UL && !F::finished()) {
+                at = read_into<Fat>(destination, at, source_bytes);
+            }
+            spin_us<Ruler>(200);
+            at = read_into<Fat>(destination, at, source_bytes);
+        }
+        const uint32_t skips = Fat::rx_skips() - k0;
+        const GapTally t = place_in_pattern(destination, at < source_bytes ? at : source_bytes);
+        F::close();
+        Fat::release();
+        fat_mode = 0;
+        print(serial, "  4096 bytes at 1 Mbaud into a ring of 512, every interrupt masked for ", held_us,
+              " us from ", left_at_mask, " bytes before a wrap, ", landed, " frames sent under it: ", t.got,
+              " read, ", t.gaps, " gap(s) of ",
+              t.lost, " byte(s) in all, ", t.unplaced, " unplaced; skips counted ", skips, crlf);
+        // THE WINDOW, judged by what moved: the ring wraps after the
+        // left_at_mask frames still to come in its lap and again 512 frames
+        // later, so two wraps fell under the mask when the sender's channel
+        // moved at least left_at_mask + 512 frames more than the frames
+        // still on their way - a frame the sender's channel moved waits in the
+        // transmit data register and then the shift register before it lands,
+        // so its count leads the ring's by two at most - inside the 252 frames
+        // the 768-frame mask leaves. And the 768 frames into a ring of 512 with
+        // nobody reading overwrite 256 or more: a gap the stream must show.
+        const bool two_wraps = landed >= static_cast<uint32_t>(left_at_mask) + fat_ring + 2u;
+        bench.verdict("the stage: the ring's vector held off across two wraps - the sender's channel moved "
+                      "a lap and more past the next wrap while every interrupt was masked - and the stream "
+                      "shows the loss, a gap",
+                      opened && held && left_at_mask <= 4u && two_wraps && t.gaps >= 1u);
+        // THE ONE GAP, derived. The vector, held across the two wraps, finds
+        // both marks at its entry and counts two laps; the view's first look
+        // then finds a lap or more unread, counts ONE overrun and skips to the
+        // head. So exactly one gap and one skip, the gap every byte unread at
+        // that look: U + R + A, where U is what stood unread when the mask
+        // began (0 or 1: the read just before it), R the frames that landed
+        // in the ring under the mask, and A those that landed between the
+        // unmask and the look (0 or 1: the look comes within a few
+        // microseconds, a frame being 10). R against `landed`, the frames the
+        // sender's channel moved under the mask: a moved frame waits in the
+        // transmit data register and the shift register before it lands, so
+        // up to two moved before the mask land under it, and up to two moved
+        // under it land after - R from landed - 2 to landed + 2. Those two
+        // late ones land after the unmask, the first of them (A) before the
+        // look at most. So the gap runs from landed - 2 to landed + 1 + 2 + 1
+        // = landed + 4.
+        const bool one_gap = t.gaps == 1u && skips == 1u && t.lost + 2u >= landed && t.lost <= landed + 4u;
+        bench.verdict("EVERY GAP IN THE STREAM IS A SKIP THE TRANSPORT COUNTED, AND NO MORE: one gap and one "
+                      "skip, the gap the frames that landed under the mask within the derived edges, judged "
+                      "by the pattern's content - a lap the count never had is a gap with no skip, a "
+                      "transport skipping at every look many skips",
+                      one_gap && t.unplaced == 0u && t.got != 0u);
+    }
+}
+
 
 // ===========================================================================
 // THE PAIR'S LETTERS WHERE UART4 IS THE LINK (the second key `y`): n, q and
@@ -2711,6 +3000,8 @@ int main() {
     if constexpr (crossed_pair_part) {
         bench.letter('q', "the priority rule: an unpaced copy beside the receive ring", tq_priority<>);
         bench.letter('r', "an overrun at a message's tail: no storm, counted once", tr_overrun_tail<>);
+        bench.letter('t', "a receive ring whose vector is held past a lap: every gap a counted skip",
+                     tt_held_lap<>);
     }
     bench.letter('s', "the same owner over the request its release left standing: USART2's, TIM1's",
                  ts_same_owner);

@@ -501,7 +501,14 @@ channel's EN takes one count of an active bus master
 back, on either controller - the controller's ledger, one byte a
 channel, saying which channel holds one, because the one thing that
 drops EN behind software's back (a transfer error) would otherwise leave
-a count nobody gives back. The count is taken before the store that sets
+a count nobody gives back. Two contexts clear one channel's EN - the
+thread's halt (an engine's `abandon()` or `stop()`, a transport's
+`recover()` or `release()`) and the channel's own completion vector - so
+the byte's test and its change are one decision, taken under the
+platform's mask with the count's own increment or decrement: a vector
+entered between a test and a clear made apart would give the same count
+back twice, taking one another master holds (the findings below). The
+count is taken before the store that sets
 EN: a one-element block whose request already stands completes within a
 few cycles of that store, its handler giving the count back, and a count
 taken after the store would then stand with the channel off and keep the
@@ -680,8 +687,9 @@ config), `trigger()` (a prepared channel started again), `enable()`,
 over `DmaFlag`'s four bits, from INTFR or the extended pair as the
 channel's `extended` says), `arm(mask, on)` and `armed()` for the three
 interrupt enables, `isr()` - the ISR body that reads only the armed
-flags that are up, clears exactly those with the global bit and hands
-them back, deciding nothing -, `progress()`, `irq()` and `stop()`.
+flags that are up, clears exactly those and hands them back, deciding
+nothing; never CGIF, which clears TEIF, HTIF and TCIF together (11.3.2)
+and would wipe a mark rising between the read and the clear -, `progress()`, `irq()` and `stop()`.
 `controller`, `number`, `slot` and `bounded_to_64k` say what the channel
 is.
 
@@ -776,14 +784,31 @@ way, and the table gives each direction its own.
 `DmaLoopEngine<c, ch, Elem>` and `DmaPingPongEngine<c, ch, Elem>` are
 this family's realizations of
 [util/block_stream.hpp](../../brio/util/block_stream.hpp)'s
-`BlockPlayer` and `BlockSource`, and they differ in exactly one thing:
-the player rides the controller's circular mode, where CNTR reloads
-itself and the lap interrupt does nothing but count, and the source does
-not. The reason is the contract's and not the API's - "skip rather than
-tear" cannot be decided on a channel that never stops - and it is
-measured here, on the fastest possible reader: see [adc.md](adc.md),
-whose converter is these engines' first user and whose suite carries the
-number. On the CH32V303 the player has the peripheral it was written
+`BlockPlayer` and `BlockSource`, and both ride the controller's circular
+mode. The player's lap interrupt does nothing but count. The source is
+ONE circular channel over both of its buffers, the half and full marks
+the two blocks' ends: the converter it serves free-runs with no overrun
+flag, and a source that stopped for a held pair of blocks, or re-armed
+its channel late between two, lost a conversion and parted from the
+sequence ([adc.md](adc.md), its findings). The price is the one the
+STM32G0's source is shaped to avoid - "skip rather than tear" cannot be
+decided on a channel that never stops, measured here too - so this source
+counts the tear: a block held past one block's time is written under its
+holder, counted as an overrun and answered false at its release. Its
+`start()` first takes a request standing on the channel from before into
+a discard cell, so the first block begins on the stream's first datum,
+and refuses to start (`DmaStreamStart::request_undecided`) when another
+channel that could outrank it was enabled and nothing was taken. A start
+VOIDS every loan of the stream before and never waits for one: its
+`epoch()` moves, and util/block_stream.hpp's relay, which stores the epoch
+beside each loan, releases nothing of an older stream into the new one
+and tells the subscriber with a `BlockTorn` marked `voided` - a relay's
+`BlockReady` may still sit in a subscriber's queue when a stream restarts,
+and the new stream may already have written the buffer it points into
+(measured: a second run of `test_vx03_adc`'s letter d in one boot read
+such a loan as its first block), so the loan's `read()` answers null for
+an older stream; and `release()` pops only a block `ready()` handed out in
+the current stream. On the CH32V303 the player has the peripheral it was written
 for: the DAC, whose two requests are DMA2's channels 3 and 4
 ([dac.md](dac.md)).
 
@@ -809,8 +834,9 @@ answer the edge `isr()` gives -, `harvest()` the same edge asked from the
 consumer's side and the ring's restart after an error
 ([usart.md](usart.md)), and `dma_faults()` counts the
 blocks thrown away. A block's start masks interrupts for a few instructions,
-twice at most: on every start around the ledger's count of working bus
-masters (ch32vx03/bus_activity.hpp), and on the `Uart`'s transmit around the
+twice at most: on a start whose channel holds no count yet, around the
+ledger's count of working bus masters (ch32vx03/bus_activity.hpp), and on
+the `Uart`'s transmit around the
 engine's `claim()`, the busy flag's test-and-set. It programs the channel
 unmasked, no block being in flight that could complete under it. An engine
 is refused on any slot but the instance's own, controller and channel, which the request table answers; each
@@ -912,10 +938,10 @@ using Samples = brio::HardwareRing<samples, Sampler>;
 BRIO_CH32_VECTOR(dma1_channel2_handler) {
     const uint8_t f = Sampler::service();
     if ((f & Sampler::flag_error) != 0u) { (void)Sampler::abandon(); }
-    else if ((f & Sampler::flag_complete) != 0u) { Sampler::lap(); }
+    else if (f != 0u) { Sampler::count_marks(f); }   // the half and the full mark
 }
 
-(void)Sampler::arm(brio::Tim<3>::cnt_address(), samples, brio::DmaPriority::high);
+(void)Sampler::arm(brio::Tim<3>::cnt_address(), samples, brio::DmaPriority::high, true);
 Samples::clear();
 (void)Sampler::start();
 brio::Tim<2>::interrupts(brio::tim_ude, true);
@@ -1054,6 +1080,17 @@ named.
   CH1CVR and DBL at four, a run of four half-words written through the
   single address TIMx_DMAADR landed as 111, 222, 333, 444 in CH1CVR
   through CH4CVR.
+- **The ledger's test and its clear are one decision** (`test_vx03_dma_paced`
+  letter w): a one-item block on TIM2's single update, a second master
+  counted beside it (channel 1 waiting for TIM4's request), and the
+  thread's `abandon()` fired at offsets swept cycle by cycle from 128
+  before the update to 383 after it, sixteen times over. With the
+  ledger's test made outside the mask, the count read 0 instead of 1
+  after 161 of 8192 trials, every one at an offset from 9 to 0 cycles
+  before the update (1903 trials cut the block, 6289 found it completed):
+  the completion vector, entered between the thread's test and its
+  clear - four instructions apart in the release listing - had given the
+  same count back first.
 - **The software priority outranks the channel number, and with the
   priorities equal the lower number takes the bus outright.** Two
   channels of equal work: the one that started SECOND and asked for the
@@ -1332,6 +1369,10 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **The ledger's single decision on the bench**: the test and the change of
+  a channel's byte under one mask, which the finding above shows is
+  needed; `test_vx03_dma_paced` letter w run ten times on each part, the
+  count exact after every one of its 8192 trials, would measure it.
 - **The priority rule's reach below 1 Mbaud and under paced loads.**
   Letter q measures the rule at 1 and 4.5 Mbaud against an unpaced copy
   (the bench finding "The priority rule on the bench"). Two claims behind

@@ -175,7 +175,9 @@ defaults - with eight channels:
   the flags (`flags()`, `flag(mask)`, `clear(mask)` with `DmaFlag`'s four
   bits), `arm(mask, on)` for the three interrupt enables, `isr()` - the
   ISR body that reads only the ARMED flags that are up, clears exactly
-  those with GIF and hands them back -, `progress()` and `stop()`. Every
+  those and hands them back; never CGIF, which clears TEIF, HTIF and TCIF
+  together (9.3.2) and would wipe a mark rising between the read and the
+  clear -, `progress()` and `stop()`. Every
   configuring verb refuses while the channel is enabled and for the one
   config the chapter forbids, and opens the gate first.
 - `DmaTxEngine<ch, Elem>` and `DmaRxEngine<ch, Elem>` are the transfer

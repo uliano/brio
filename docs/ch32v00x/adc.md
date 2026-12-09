@@ -279,6 +279,14 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **CTLR2 stored only when its word changes**: with ADON set, a store
+  that changes nothing is ADON written again, a start (9.3.3), so every
+  verb's CTLR2 store goes through `write_ctlr2()`. Measured on the
+  CH32V203C8T6 over the same design (a raw unchanged store raised STRT and
+  EOC, [the CH32V203 ADC page](../ch32vx03/adc.md), letter x); a letter of
+  `test_ch32_adc` making the same raw store and then each verb asked for
+  what stands, STRT read after each, would measure it here.
+
 - The CH32V003's trigger delay (DLYR): only an external trigger is
   delayed, and the trigger pads are the wire above.
 - The CH32V003's stall hunt (letter `y`) as numbers: the letter builds

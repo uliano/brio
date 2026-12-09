@@ -1075,9 +1075,8 @@ BRIO_CH32_VECTOR(tim2_handler) {
 }
 
 // The SPI host: its two channels' vectors (the engines' completion on the
-// receive channel, an error on either). The host arms no interrupt of the
-// block: a request naming SpiEngine::dma is DMA, so the instance's vector stays
-// unbound.
+// receive channel, an error on either) and the instance's own (a frame the
+// engines lost, under the ERRIE a block on the engines raises).
 [[gnu::always_inline]] inline void spi_engine_done(bool done) {
     if (done) {
         done_from_dma = true;
@@ -1105,6 +1104,18 @@ BRIO_CH32_VECTOR(dma2_channel1_handler) {
 BRIO_CH32_VECTOR(dma2_channel2_handler) {
     if constexpr (spi_on_third) {
         spi_engine_done(Host::dma_tx_isr());
+    }
+}
+/// The instance's own vector: the engined host's error line, a frame the
+/// engines lost ending the block (SpiHost::error_isr()).
+BRIO_CH32_VECTOR(spi2_handler) {
+    if constexpr (!spi_on_third) {
+        spi_engine_done(Host::error_isr());
+    }
+}
+BRIO_CH32_VECTOR(spi3_handler) {
+    if constexpr (spi_on_third) {
+        spi_engine_done(Host::error_isr());
     }
 }
 

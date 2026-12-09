@@ -4173,14 +4173,33 @@ BRIO_CH32_VECTOR(systick_handler) {
 }
 BRIO_CH32_VECTOR(usart1_handler) { (void)Serial::isr(); }
 
-/// No task of this image arms SPI1's interrupt - the host has none and the
-/// client letter runs polled - so an entry here is a finding: counted (letter
-/// a judges zero) and every enable of the block dropped.
+void spi_dma(bool from_error);
+
+/// SPI1's vector: an engined host's error line while one is live (a frame
+/// the engines lost ends its block, SpiHost::error_isr()); otherwise no task
+/// of this image arms SPI1's interrupt - the polled host has none and the
+/// client letter runs polled - so an entry is a finding: counted (letter a
+/// judges zero) and every enable of the block dropped.
 BRIO_CH32_VECTOR(spi1_handler) {
+    // Each live flag asked only where the image can set it: a flag no letter
+    // of this image raises is a load and a branch for nothing.
+    bool engined = false;
+    if constexpr (image_engines) {
+        engined = engined || dma_host_live;
+    }
+    if constexpr (image_ram_twin) {
+        engined = engined || ram_host_live;
+    }
+    if constexpr (image_kernel) {
+        engined = engined || bus_ao_live;
+    }
+    if (engined) {
+        spi_dma(true);
+        return;
+    }
     spi_isr_entries = spi_isr_entries + 1u;
-    S::rxne_interrupt(false);
-    S::txe_interrupt(false);
-    S::error_interrupt(false);
+    // Every enable of the block dropped in one store: RXNEIE, TXEIE, ERRIE.
+    S::regs().CTLR2 = static_cast<uint16_t>(S::regs().CTLR2 & ~(spi_rxneie | spi_txeie | spi_errie));
 }
 
 /// What letter w reads in the vector, right after dma_isr() answered true.
@@ -4191,15 +4210,18 @@ BRIO_CH32_VECTOR(spi1_handler) {
     }
 }
 
-/// The two channels' body: the arbiter's engined host while a kernel letter
-/// runs, else the suite's engined host in either placement. Spelled once
-/// and called from both vectors: two inline copies of it would cost the
-/// CH32V003's images half a kilobyte.
-[[gnu::noinline]] void spi_dma() {
-    dma_isr_entries = dma_isr_entries + 1u;
+/// The two channels' body, and SPI1's error line's (`from_error`): the
+/// arbiter's engined host while a kernel letter runs, else the suite's
+/// engined host in either placement. Spelled once and called from the three
+/// vectors: inline copies of it would cost the CH32V003's images half a
+/// kilobyte each.
+[[gnu::noinline]] void spi_dma(bool from_error) {
+    if (!from_error) {
+        dma_isr_entries = dma_isr_entries + 1u;
+    }
     if constexpr (image_kernel) {
         if (bus_ao_live) {
-            if (DmaHost::dma_isr()) {
+            if (from_error ? DmaHost::error_isr() : DmaHost::dma_isr()) {
                 brio::post<kl::SpiArb>(brio::TransferDone{DmaHost::status()});
             }
             return;
@@ -4207,7 +4229,7 @@ BRIO_CH32_VECTOR(spi1_handler) {
     }
     if constexpr (image_ram_twin) {
         if (ram_host_live) {
-            if (RamDmaHost::dma_isr()) {
+            if (from_error ? RamDmaHost::error_isr() : RamDmaHost::dma_isr()) {
                 read_the_end();
                 host_done = true;
                 dc_watch = false;
@@ -4216,15 +4238,15 @@ BRIO_CH32_VECTOR(spi1_handler) {
         }
     }
     if constexpr (image_engines) {
-        if (dma_host_live && DmaHost::dma_isr()) {
+        if (dma_host_live && (from_error ? DmaHost::error_isr() : DmaHost::dma_isr())) {
             read_the_end();
             host_done = true;
             dc_watch = false;
         }
     }
 }
-BRIO_CH32_VECTOR(dma1_channel2_handler) { spi_dma(); }
-BRIO_CH32_VECTOR(dma1_channel3_handler) { spi_dma(); }
+BRIO_CH32_VECTOR(dma1_channel2_handler) { spi_dma(false); }
+BRIO_CH32_VECTOR(dma1_channel3_handler) { spi_dma(false); }
 
 int main() {
     const bool clock_ok = SysClock::init();

@@ -10,7 +10,8 @@
 // One of three suites over the chapter: test_vx03_dma walks every channel
 // memory to memory, test_vx03_dma_serial takes the USARTs' requests. A
 // channel has one owner for the whole image (docs/design/dma.md, "The
-// ownership rule"), and here DMA1's channel 2 is TIM2's update's; on the
+// ownership rule"), and here DMA1's channel 2 is TIM2's update's and
+// channel 1 TIM4's first compare's (letter w's held channel); on the
 // CH32V303 DMA2's channel 2 is TIM5's update's, 3 TIM6's, 4 TIM7's and 1
 // TIM8's - the ping-pong engine's pace, apart from the player's.
 //
@@ -46,6 +47,13 @@
 //      laps counted checked against the pace, the wrap seen from the core,
 //      a consumer stalling a lap and a half now and then, and a run held
 //      while the producer laps it
+//   u  A MARK BETWEEN A HANDLER'S READ AND ITS CLEAR: two-item blocks, both
+//      marks armed, the second mark one pacing period after the first, the
+//      period swept cycle by cycle; every completed block's completion seen
+//   w  THE BUS-MASTER LEDGER: a one-shot block on TIM2's update with a
+//      second master counted beside it (channel 1 waiting for TIM4's
+//      request), the thread's abandon() swept cycle by cycle across the
+//      block's completion, the count judged after every trial
 // and on the CH32V303 alone, the second controller:
 //   k  REQUESTS ON DMA2: TIM5's update copying another timer's counter
 //      into a buffer once a period (table 11-3's row), and TIM6's and
@@ -235,11 +243,11 @@ void tb_circular() {
         const uint32_t f = Ch::flags();
         if ((f & DmaFlag::half) != 0u) {
             ++half_seen;
-            Ch::clear(DmaFlag::half | DmaFlag::global);
+            Ch::clear(DmaFlag::half);   // exactly the flag seen: CGIF would wipe a complete mark rising meanwhile
         }
         if ((f & DmaFlag::complete) != 0u) {
             ++full_seen;
-            Ch::clear(DmaFlag::complete | DmaFlag::global);
+            Ch::clear(DmaFlag::complete);
         }
         const uint16_t now = Ch::remaining();
         if (now < last_remaining) {
@@ -696,6 +704,274 @@ void to_ring() {
 }
 
 // ===========================================================================
+// w - the bus-master ledger: a halt from the thread across a block's end
+// ===========================================================================
+//
+// THE LEDGER (ch32vx03/dma.hpp, Dma<c>::count() and uncount()) gives a
+// channel's count back to ch32vx03/bus_activity.hpp when a verb clears its
+// EN, and two contexts clear it on one channel: the thread's halt (an
+// engine's abandon(), a transport's recover() or release()) and the
+// channel's own completion vector. Each reads the channel's ledger byte and,
+// finding it set, clears it and gives one count back. A completion vector
+// entered between the thread's read of that byte and its clear finds it
+// still set too - and the count is given back twice, taking a count another
+// master holds: the platform's idle path then sleeps under a working
+// master, which on this family stalls it (bus_activity.hpp).
+//
+// THE STAGE, no pad: a one-shot block of ONE half-word on channel 2, paced
+// by TIM2's update in one-pulse mode (its only update 1000 timer cycles
+// after its enable - HCLK cycles, the timer clock being HCLK here), and the
+// thread's abandon() issued when TIM3, enabled one store before TIM2 and
+// counting the same clock, reads the update's time plus an offset swept
+// cycle by cycle from 128 before it to 383 after it, sixteen times over. The
+// poll on TIM3 turns in a handful of cycles, so the halt lands within a
+// turn of each offset and the sweep walks it across the completion: before
+// it (the block cut, no vector), across it, and after it (the vector
+// already ran). ANOTHER MASTER HOLDS A COUNT the whole time: channel 1
+// enabled for TIM4's channel-1 request, which nothing raises - a channel
+// waiting for its peripheral, as a receive ring waits for a frame. After
+// every trial exactly that one count must stand.
+
+/// The second master: DMA1's channel for TIM4's first compare request,
+/// table 11-5's row, for the whole image; TIM4 is never started here.
+using HeldRow = DmaRequestOf<DmaRequest::tim4_ch1>;
+using HeldChannel = DmaChannel<HeldRow::controller, HeldRow::channel>;
+static_assert(dma_claim<DmaSlotId<HeldRow::controller, HeldRow::channel>,
+                        DmaOwner<DmaPeriph::tim, 4, DmaSignal::compare1>>);
+static_assert(HeldRow::channel != DmaRequestOf<DmaRequest::tim2_up>::channel,
+              "the held channel and the swept one must be two channels");
+
+/// Channel 2's vector serves letter w's one-shot block while it runs: the
+/// completion ends the block (complete(), the halt that gives the count
+/// back), an error abandons it.
+volatile bool oneshot_mode = false;
+volatile uint32_t oneshot_ends = 0;
+
+[[gnu::always_inline]] inline bool oneshot_vector() {
+    if (!oneshot_mode) {
+        return false;
+    }
+    const uint8_t f = RingRx::service();
+    if ((f & RingRx::flag_error) != 0u) {
+        (void)RingRx::abandon();
+    } else if ((f & RingRx::flag_complete) != 0u) {
+        RingRx::complete();
+        oneshot_ends = oneshot_ends + 1u;
+    }
+    return true;
+}
+
+constexpr uint16_t sweep_update = 1000;   ///< TIM2's one update, timer cycles after CEN
+constexpr int16_t sweep_from = -128;
+constexpr int16_t sweep_to = 383;
+constexpr uint8_t sweep_rounds = 16;
+
+alignas(4) uint16_t held_cell;
+alignas(4) uint16_t swept_cell;
+
+/// The second master's count: its channel enabled over a request nothing
+/// raises.
+bool hold_second_master() {
+    return HeldChannel::load(DmaTransfer{
+        .peripheral = Datum::cnt_address(),
+        .memory = &held_cell,
+        .count = 1,
+        .config = {.direction = DmaDirection::peripheral_to_memory,
+                   .circular = false,
+                   .memory_to_memory = false,
+                   .peripheral_increment = false,
+                   .memory_increment = false,
+                   .peripheral_width = DmaWidth::half,
+                   .memory_width = DmaWidth::half,
+                   .priority = DmaPriority::low},
+    });
+}
+
+void tw_ledger() {
+    all_off();
+    const uint8_t masters_before = BusActivity::active();
+    const bool held = hold_second_master();
+    const uint8_t masters_held = BusActivity::active();
+    oneshot_mode = true;
+    const bool armed = RingRx::arm(Datum::cnt_address(),
+                                   static_cast<uint8_t>(DmaFlag::complete | DmaFlag::error),
+                                   DmaPriority::high);
+
+    uint32_t trials = 0;
+    uint32_t cut = 0;        ///< the halt came first: no completion
+    uint32_t completed = 0;  ///< the vector ran
+    uint32_t wrong = 0;      ///< trials after which the count was not the held one
+    uint32_t started = 0;
+    int16_t wrong_first = 0;
+    int16_t wrong_last = 0;
+    uint8_t wrong_value = 1;
+    int16_t first_completed = sweep_to;
+    int16_t last_cut = sweep_from;
+    for (uint8_t round = 0; round < sweep_rounds; ++round) {
+        for (int16_t d = sweep_from; d <= sweep_to; ++d) {
+            // Both timers from their reset, so no request of the last trial
+            // stands on the channel's line (Tim::release()'s note).
+            Datum::init();
+            (void)Datum::configure(TimConfig{.prescaler = 0, .period = 0xFFFF});
+            Pacer::init();
+            (void)Pacer::configure(TimConfig{.prescaler = 0,
+                                             .period = static_cast<uint16_t>(sweep_update - 1u),
+                                             .one_pulse = true});
+            Pacer::interrupts(tim_ude, true);
+            const uint32_t ends0 = oneshot_ends;
+            if (RingRx::start(&swept_cell, 1)) {
+                ++started;
+            }
+            const uint32_t target = static_cast<uint32_t>(static_cast<int32_t>(sweep_update) + d);
+            Datum::enable(true);
+            Pacer::enable(true);
+            while (Datum::count() < target) {
+            }
+            (void)RingRx::abandon();
+            // The vector, if it comes, comes within tens of cycles of the
+            // update: 1000 cycles later it is long over.
+            while (Datum::count() < static_cast<uint32_t>(sweep_update) + 1400u) {
+            }
+            ++trials;
+            const bool ran = oneshot_ends != ends0;
+            if (ran) {
+                ++completed;
+                if (d < first_completed) {
+                    first_completed = d;
+                }
+            } else {
+                ++cut;
+                if (d > last_cut) {
+                    last_cut = d;
+                }
+            }
+            const uint8_t a = BusActivity::active();
+            if (a != masters_held) {
+                if (wrong == 0u) {
+                    wrong_first = d;
+                    wrong_value = a;
+                }
+                wrong_last = d;
+                ++wrong;
+                // The held count back where the trial found it, so every
+                // trial is judged from the same start: the held channel
+                // stopped and enabled again - its ledger byte gives back
+                // nothing the floor has not already taken, and takes one.
+                HeldChannel::stop();
+                (void)hold_second_master();
+            }
+        }
+    }
+    Pacer::release();
+    Datum::release();
+    RingRx::stop();
+    oneshot_mode = false;
+    HeldChannel::stop();
+    const uint8_t masters_after = BusActivity::active();
+
+    print(serial, "  bus masters ", masters_before, " -> ", masters_held, " with the held channel; ",
+          trials, " trials (", started, " blocks started): ", cut, " cut before the completion (the last at ",
+          last_cut, " cycles), ", completed, " completed first (the first at ", first_completed,
+          "); the count wrong after ", wrong, crlf);
+    if (wrong != 0u) {
+        print(serial, "  the first wrong trial at ", wrong_first, " cycles read ", wrong_value,
+              " master(s), the last at ", wrong_last, crlf);
+    }
+    print(serial, "  every channel stopped: bus masters ", masters_after, crlf);
+    bench.verdict("the stage: a second master counted, and the sweep crosses the block's end - "
+                  "trials that cut the block before its item and trials the completion vector "
+                  "ended first",
+                  held && armed && masters_held == masters_before + 1u && started == trials &&
+                      cut != 0u && completed != 0u);
+    bench.verdict("THE LEDGER GIVES ONE COUNT BACK, ONCE: after every trial - the thread's halt "
+                  "before, across and after the channel's completion - the second master's count "
+                  "stands alone, and none is left once every channel is stopped",
+                  wrong == 0u && masters_after == masters_before);
+    all_off();
+}
+
+// ===========================================================================
+// u - a mark rising between a handler's read and its clear
+// ===========================================================================
+//
+// A channel's handler reads INTFR and then clears what it read. CGIF, the
+// channel's global clear, clears TEIF, HTIF and TCIF together (11.3.2): a
+// handler that cleared with it would wipe a mark that rose between its load
+// and its store, unseen - a wrap uncounted on a ring, a block's end lost on
+// a block source. THE STAGE: a one-shot block of two half-words on channel
+// 2, its half and its complete marks both armed, paced by TIM2's update at
+// a period swept cycle by cycle from 2 to 160 timer cycles (HCLK cycles),
+// eight times over: the half mark rises at the first update and enters the
+// handler, the complete mark one period later - inside the handler's read-
+// to-clear window for some period, which the sweep walks across. JUDGED:
+// every block the channel completed (its count at zero) had its completion
+// seen by the handler.
+
+constexpr uint16_t cgif_from = 2;
+constexpr uint16_t cgif_to = 160;
+constexpr uint8_t cgif_rounds = 8;
+alignas(4) uint16_t cgif_cells[2];
+
+void tu_cgif_window() {
+    all_off();
+    oneshot_mode = true;
+    const bool armed = RingRx::arm(Datum::cnt_address(),
+                                   static_cast<uint8_t>(DmaFlag::complete | DmaFlag::half | DmaFlag::error),
+                                   DmaPriority::high);
+    uint32_t trials = 0;
+    uint32_t completed = 0;
+    uint32_t unseen = 0;
+    uint16_t unseen_first = 0;
+    for (uint8_t round = 0; round < cgif_rounds; ++round) {
+        for (uint16_t period = cgif_from; period <= cgif_to; ++period) {
+            Datum::init();
+            (void)Datum::configure(TimConfig{.prescaler = 0, .period = 0xFFFF});
+            Pacer::init();
+            (void)Pacer::configure(TimConfig{.prescaler = 0, .period = static_cast<uint16_t>(period - 1u)});
+            Pacer::interrupts(tim_ude, true);
+            const uint32_t ends0 = oneshot_ends;
+            (void)RingRx::start(cgif_cells, 2);
+            Datum::enable(true);
+            Pacer::enable(true);
+            // Two updates and the handler: at most 2 x 160 + a few hundred
+            // cycles; 2000 timer cycles allowed.
+            while (Datum::count() < 2000u) {
+            }
+            Pacer::enable(false);
+            ++trials;
+            const bool done = RingRx::remaining() == 0u;
+            const bool seen = oneshot_ends != ends0;
+            if (done) {
+                ++completed;
+                if (!seen) {
+                    if (unseen == 0u) {
+                        unseen_first = period;
+                    }
+                    ++unseen;
+                }
+            }
+            RingRx::stop();
+        }
+    }
+    Pacer::release();
+    Datum::release();
+    oneshot_mode = false;
+    print(serial, "  ", trials, " two-item blocks, the second mark one period after the first, the period "
+          "swept ", cgif_from, " to ", cgif_to, " cycles: ", completed, " completed, ", unseen,
+          " with the completion never seen by the handler", crlf);
+    if (unseen != 0u) {
+        print(serial, "  the first unseen at a period of ", unseen_first, " cycles", crlf);
+    }
+    bench.verdict("the stage: two-item blocks with both marks armed, completed across the sweep",
+                  armed && completed == trials);
+    bench.verdict("A MARK RISING BETWEEN THE HANDLER'S READ AND ITS CLEAR IS NEVER WIPED: every completed "
+                  "block's completion reached the handler, the clear being exactly the flags read",
+                  unseen == 0u);
+    all_off();
+}
+
+
+// ===========================================================================
 // The second controller - the CH32V303's alone (letters k and l)
 // ===========================================================================
 //
@@ -715,8 +991,9 @@ struct Dma2State {
     static inline volatile uint32_t mask[11] = {};
     static inline volatile Dma2Role role = Dma2Role::bare;
     /// The ping-pong engine's two blocks.
-    static inline volatile uint16_t block_a[8] = {};
-    static inline volatile uint16_t block_b[8] = {};
+    /// The ping-pong engine's two blocks of eight, one run its circular
+    /// channel walks.
+    static inline volatile uint16_t blocks[16] = {};
 
     static void note(uint8_t index, uint32_t flags) {
         if (flags != 0u) {
@@ -914,9 +1191,9 @@ void tl_dma2_engines() {
                           landed <= 170u && Player::faults() == 0u);
 
         // THE SOURCE: TIM8's update, on its own channel, filling two
-        // caller-owned blocks with samples of a free-running counter - the
-        // handler hands a full block over and starts the other, the loop
-        // below reads one and releases it.
+        // caller-owned blocks with samples of a free-running counter - one
+        // circular channel over both, the handler handing a block over at
+        // each mark, the loop below reading one and releasing it.
         Datum::init();
         (void)Datum::configure(TimConfig{.prescaler = static_cast<uint16_t>(ticks_per_us - 1u),
                                          .period = 0xFFFF});
@@ -927,7 +1204,7 @@ void tl_dma2_engines() {
             .period = 199});
         S::role = Dma2Role::source;
         Source::arm(Datum::cnt_address(), DmaPriority::high);
-        const bool streaming = Source::start(S::block_a, S::block_b, 8);
+        const bool streaming = Source::start(S::blocks) == DmaStreamStart::started;
         SourcePaced::interrupts(tim_ude, true);
         SourcePaced::enable(true);
         uint16_t blocks = 0;
@@ -1013,8 +1290,8 @@ void dma2_vector() {
                     const uint8_t f = Source::service();
                     if ((f & Source::flag_error) != 0u) {
                         Source::fail();
-                    } else if ((f & Source::flag_complete) != 0u) {
-                        (void)Source::complete();
+                    } else if ((f & Source::flag_marks) != 0u) {
+                        (void)Source::complete(f);
                     }
                     return;
                 }
@@ -1049,9 +1326,12 @@ void banner() {
 
 // DMA1's vectors, eight on the CH32V203 and seven on the CH32V303, each
 // counting its own channel's flags. Channel 2 is TIM2's update, and serves
-// letter o's ring while it runs.
+// letter o's ring and letter w's one-shot block while they run.
 BRIO_CH32_VECTOR(dma1_channel1_handler) { note(0, brio::DmaChannel<1, 1>::isr()); }
 BRIO_CH32_VECTOR(dma1_channel2_handler) {
+    if (oneshot_vector()) {
+        return;
+    }
     if (!ring_vector()) {
         note(1, brio::DmaChannel<1, 2>::isr());
     }
@@ -1090,6 +1370,10 @@ int main() {
     bench.letter('e', "the request path with no wire: a staircase, and the burst engine",
                  te_request);
     bench.letter('o', "the receive ring at speed: a timer's staircase, lap after lap", to_ring);
+    bench.letter('w', "the bus-master ledger: a halt from the thread swept across a block's end",
+                 tw_ledger);
+    bench.letter('u', "a mark rising between a handler's read and its clear: never wiped",
+                 tu_cgif_window);
     register_dma2_letters();
 
     if (serial_ok) {
