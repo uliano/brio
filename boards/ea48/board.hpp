@@ -69,8 +69,23 @@ inline constexpr bool wave_crystal_pins = false;
 /// partner board; so no program drives both pins of a pair.
 inline constexpr bool pc_pe_jumpers = true;
 
-/// The board's LED on PF2 and its button on PF3 (to ground, the pin
-/// pulled up): the pin-check tool proves each joint by the other.
+/// No standard I2C bus: PF2/PF3 are TWI1's pads on the AVR DA and DB,
+/// and the AVR64EA48 has one TWI, TWI0, whose routes put the host on
+/// PA2/PA3, PC2/PC3 or PA0/PA1 and a Dual-mode client on PC2/PC3 or
+/// PC6/PC7, never on PORTF (DS40002443A 17.3.6, PORTMUX.TWIROUTEA).
+/// So this file states no bus instance and no route: a program that
+/// reads board::i2c_twi or board::i2c_route fails to compile here.
+inline constexpr bool i2c_bus = false;
+
+/// No I2C EEPROM.
+inline constexpr bool i2c_eeprom = false;
+
+/// The PCB fits a LED on PF2 and a button on PF3 (to ground, the pin
+/// pulled up), each through a jumper. No app drives the LED or reads the
+/// button by default, and one that does names PF2 or PF3 itself; the
+/// pin-check tool, the hand-soldering check, waves both pads like every
+/// free pin, so a LED whose jumper is in shows PF2's wave, and a button
+/// pressed meanwhile shorts PF3's high drive to ground.
 inline constexpr bool pf2_led_pf3_button = true;
 
 /// THE ANALOG NET: PD1, PD6 (the DAC's output) and PD7 (VREFA) wired

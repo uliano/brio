@@ -1,7 +1,7 @@
 """Host cases for the bench's judge (cli/bench/console.py), for the host
 end of the serial suites (cli/bench/stress.py) and for the flash's end of
 a declared leg (cli/bench/flash.py, cmake/end_legs.tcl): a stale tail
-never judged, a run that never opened reported as no run seen, a letter
+never judged, a line console's echo opening its command's run, a run that never opened reported as no run seen, a letter
 that judges nothing failed unless it says so, a FAIL printed after a
 deliberate end read and counted, the result file carrying the verb's
 verdict, a source leg's stream judged on the host, the board made idle
@@ -154,6 +154,16 @@ class StaleTail(unittest.TestCase):
         self.assertEqual(console.run_opening("z" + L + "-- [a] x", "z"), 3)
         self.assertEqual(console.run_opening("> > z" + L + "-- [a] x", "z"), 7)
         self.assertIsNone(console.run_opening("  -> 8 pass, 0z" + L, "z"))
+
+    def test_a_line_consoles_echo_opens_the_run_of_its_command(self):
+        # The command goes with its LF, the console echoes the line with CR LF.
+        answer = L + "> UPTIME" + L + "uptime: 0:00:12.345" + L + "> "
+        text, complete = console.capture(FakeSerial([answer]), "uptime:", 0.3, echo=False,
+                                         command="UPTIME\n")
+        self.assertTrue(complete)
+        self.assertEqual(console.run_opening(text, "UPTIME\n"), text.index("uptime:"))
+        self.assertEqual(judged(text, marker="uptime:", command="UPTIME\n", banners=False)[0],
+                         "ok")
 
 
 class NoRunSeen(unittest.TestCase):

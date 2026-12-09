@@ -17,7 +17,7 @@
 #    3. ORCHESTRATION - bin/brio, which reads this manifest, resolves a
 #                       target, flashes and drives the consoles.
 #
-#  A board's NAME here is what brio commands take (`brio flash adb blink`):
+#  A board's NAME here is what brio commands take (`brio flash adb console`):
 #  <family><board>[.<n>], all lower case. The family is one letter - a
 #  AVR, s SAM, g STM32G0, f STM32F4, h STM32H5, w WCH QingKe, r Raspberry
 #  Pi - and the board the chip's short mark: the series for an AVR (adb,

@@ -504,8 +504,8 @@ CLK_PER, 5 V; `z` 256 verdicts, letters `f` and `j` twelve runs each):
   from the one oscillator.
 - **Letter j's WOC and WOD on the DEFAULT route's PA6/PA7**: WOC = A
   carries 300, WOD = B 499 and swapped 499/300, every capture to the
-  tick, ten runs of ten. On the ALT2 route (PF2/PF3, where a board's PA7
-  is not free) the same four widths read to the tick as well.
+  tick, ten runs of ten. A board that loads PA7 runs letter j without
+  them (the ALT2 route below).
 
 ## Not covered yet
 
@@ -530,8 +530,13 @@ Implemented but not bench-verified:
 - **The ALT1 and ALT3 routes as waveform sources.** ALT1's pin claim and
   release are verified but no waveform is measured on PB4/PB5; ALT3 is
   PORTG, absent from the 48-pin bench chips. (ALT2 carries the
-  alternate-route erratum's measurement on the DB and WOC/WOD's
-  waveforms on the DA.)
+  alternate-route erratum's measurement on the DB, on PF0/PF1.)
+- **WOC and WOD on the ALT2 route, PF2/PF3.** No letter drives them:
+  PF2/PF3 are the boards' standard I2C bus, and on the AVR128DB64 board
+  they carry an EEPROM. What would measure them: letter j's WOC/WOD
+  block with the route set to ALT2 and PF2/PF3 read back as pin events
+  into the TCB meters (event channels 4 and 5), on a board with no
+  device on the bus and its LED and button jumpers open.
 - **Errata 2.13.2 on the DA.** The DA board's ALT2 pads PF0/PF1 carry
   its 32.768 kHz crystal; a DA board with them free would take letter
   `a`'s two verdicts.

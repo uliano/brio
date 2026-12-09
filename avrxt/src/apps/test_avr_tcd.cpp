@@ -27,11 +27,12 @@
 // oscillator, its PLL SOURCE = 1 IS the external clock on PA0, and on
 // the AVR128DA48 board that clock is also CLK_PER - so letter f measures
 // the PLL from it against its own source, exactly. Letter j reads WOC and
-// WOD on the DEFAULT route's PA6/PA7 where the board leaves PA7 free
-// (board.hpp's board::pa7_free); a board that loads PA7 reads them
-// on the ALT2 route instead (PF2/PF3 - on the REV 1.2 PCB the LED, lit
-// for the measurement, and the button's pin, which must not be pressed
-// meanwhile).
+// WOD on the DEFAULT route's PA6/PA7, and only where the board leaves PA7
+// free (board.hpp's board::pa7_free, true on every board this suite
+// builds for): the one other route that carries them, ALT2, puts them on
+// PF2/PF3, the board's standard I2C bus, which no suite drives - so a
+// board that loads PA7 takes letter j without its WOC/WOD verdicts, and
+// says so.
 //
 // Bench diagnostic, NOT a kernel app (sequential, blocking). Console on
 // USART2 ALT1 (PF4/PF5) at 460800 - PF4/PF5 are never claimed here, and
@@ -91,7 +92,6 @@ using ChB = EventChannel<1>;       ///< a second PORTA output pin
 using ChInA = EventChannel<2>;     ///< PD3 -> TCD input A
 using ChInB = EventChannel<3>;     ///< PD4 -> TCD input B
 using ChTcd = EventChannel<4>;     ///< a TCD event generator, or a PORTF pin
-using ChF = EventChannel<5>;       ///< a second PORTF pin (test j where PA7 is not free)
 
 // The board's facts (board::clkout, board::xosc32k, board::pa7_free) are
 // the board file's (board.hpp).
@@ -1716,25 +1716,15 @@ void tj_outputs() {
     // so a captured width is the true one within the TCB's one tick, and
     // the rounded mean of eight adds half a tick: +-2 - on a pad nothing
     // loads, as letter b's WOA/WOB on PA4/PA5.
-    {
+    if constexpr (board::pa7_free) {
         TcdConfig c = base_one_ramp(100, 400, 700, 1199);
         c.enable_woc = true;
         c.enable_wod = true;
         c.wo_c = TcdWaveformSelect::pwm_a;
         c.wo_d = TcdWaveformSelect::pwm_b;
-        if constexpr (board::pa7_free) {
-            verdict("all four outputs, WOC = A and WOD = B", D::init(c));
-            probe_cd();
-            arm_meters(ChA{}, ChB{});
-        } else {
-            // PA7 not free: WOC/WOD read on ALT2's PF2/PF3 instead.
-            c.route = TcdRoute::alt2;
-            verdict("all four outputs on ALT2 (PA7 not free), WOC = A and WOD = B",
-                    D::init(c));
-            ChTcd::source(EvPin<Pin<'F', 2>>{});
-            ChF::source(EvPin<Pin<'F', 3>>{});
-            arm_meters(ChTcd{}, ChF{});
-        }
+        verdict("all four outputs, WOC = A and WOD = B", D::init(c));
+        probe_cd();
+        arm_meters(ChA{}, ChB{});
         const Wave w = measure();
         show_wave(w);
         verdict("WOC carries WOA's on-time", near(w.high_a.mean(), 300, 2));
@@ -1749,6 +1739,9 @@ void tj_outputs() {
         verdict("WOD now carries WOA's on-time", near(v.high_b.mean(), 300, 2));
         probe_ab();
         arm_meters(ChA{}, ChB{});
+    } else {
+        print(serial, "    WOC/WOD not measured: PA7 is loaded on this board, and ALT2 "
+                      "would put them on PF2/PF3, the board's I2C bus", crlf);
     }
     quiesce();
     arm_level_sources();
@@ -2057,14 +2050,14 @@ void help() {
                       ? "  No wires: WOA..WOD on PA4..PA7 read back as pin events into TCB "
                         "meters, the TCD's own CMPBCLR event as the cycle counter, PD3/PD4 "
                         "driven from PORT as the two input-event sources. PF0..PF3 (ALT2) are "
-                        "claimed only inside test a; PF4/PF5 are the console and are never "
-                        "touched."
+                        "claimed only inside test a, which drives PF0/PF1 alone; PF4/PF5 are "
+                        "the console and are never touched."
                       : "  No wires: WOA..WOC on PA4..PA6 read back as pin events into TCB "
                         "meters (PA7 is not free on this board), the TCD's own CMPBCLR "
                         "event as the cycle counter, PD3/PD4 driven from PORT as the two "
-                        "input-event sources. PF0..PF3 (ALT2) are claimed inside tests a and "
-                        "j (WOC/WOD on PF2/PF3: the LED lights, the button must stay up); "
-                        "PF4/PF5 are the console and are never touched.", crlf);
+                        "input-event sources; WOC/WOD are not measured. PF0..PF3 (ALT2) are "
+                        "claimed only inside test a, which drives PF0/PF1 alone; PF4/PF5 are "
+                        "the console and are never touched.", crlf);
 }
 
 } // namespace

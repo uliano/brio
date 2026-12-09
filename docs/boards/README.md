@@ -183,7 +183,7 @@ board file is the same assembly's facts written for the compiler. It is
 one C++ header, `boards/<type>/board.hpp` at the repository's root
 beside `brio/`, one directory per board type that has a board: today
 the CH32V00x project's `v006k8`, `v006f8` and `v003f4`, the AVR
-project's `db48`, `da48` and `ea48`, the STM32H5 project's `h562rg` and
+project's `db48`, `db64`, `da48` and `ea48`, the STM32H5 project's `h562rg` and
 `h562vg`, and the RP2350 project's `weact2350a` and `weact2350b` - one
 directory for each of these last two boards, which its two
 architectures' types share (`weact2350a-rv` reads
@@ -201,7 +201,8 @@ reads facts that no board of that type states.
 
 **What goes in: only what is fitted on the board.** LEDs and their
 polarity, buttons, crystals (fitted or not, and their rate), the
-console's instance, route and bridge, fixed circuits that take pads
+console's instance, route and bridge, a standard bus's instance and
+route and the devices fitted on it, fixed circuits that take pads
 (WeAct's software-USB resistors on PD3..PD5 of its CH32V006F8U6 board),
 jumpers, nets that join pads (the dividers and the regulator's mode
 pin on GP24, GP29 and GP23 of WeAct's RP2350A board), and option bytes

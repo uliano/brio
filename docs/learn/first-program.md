@@ -7,8 +7,8 @@ mechanism at a time, in the order the
 [introduction](introduction.md) presented them. Every code block below
 is an excerpt of that file, not a program of its own; the complete,
 compilable source is the file itself. The same application exists for
-the AVR, SAM C21, STM32F4 and CH32V00x projects under the same name;
-only the few lines marked "target glue" differ.
+the SAM C21, STM32F4, STM32H5, CH32V00x and RP2350 projects under the
+same name; only the few lines marked "target glue" differ.
 
 The notation that may be new to a C programmer (angle brackets, `using`,
 `static inline`, lambdas, `match`) is explained the first time it

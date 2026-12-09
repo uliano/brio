@@ -1,11 +1,13 @@
 // sampler - the ADC inside the kernel: brio::AnalogSampler owning ADC0,
 // walking three inputs (the DAC loop on PD1, the die temperature, VDD/10)
 // and publishing every result; two subscribers (a Monitor that prints,
-// an Alarm that drives the LED on a threshold); a console to move the
+// an Alarm that drives a pad on a threshold); a console to move the
 // source, change the pace and the clock.
 //
 // Wiring: PD6 (DAC0 OUT) -> PD1 (AIN1), the jumper of test_avr_analog.
-// Console @ 115200 on USART2 ALT1 (PF4/PF5). LED PF2.
+// Console @ 115200 on USART2 ALT1 (PF4/PF5). The alarm's output on PA7,
+// which nothing on either board loads (board::pa7_free): a LED or a probe
+// there shows it. PF2/PF3, the board's standard I2C pads, stay untouched.
 //
 // On the AVR EA (board type ea48) the converter is the differential ADC
 // (adc.hpp's second half): the temperature wants the 1.024 V reference
@@ -25,7 +27,7 @@
 //                         (32768/div Hz; no CPU between samples). Default 256.
 //   PACE SW <ms>          software pace: a TimeEvent of the sampler
 //   PACE OFF
-//   ALARM <mv>            LED on while PD1 > mv (ALARM 0 = off)
+//   ALARM <mv>            PA7 high while PD1 > mv (ALARM 0 = off)
 //   CLOCK [<hz>|<n>M|<n>k]   as clock_console: the owner's duty on a clock
 //                         change (hardware pace paused across the switch)
 //   STAT                  sample rate, queue drops, unknown codes, serial errors
@@ -72,7 +74,8 @@ using Boot = brio::Clock<brio::ClockSource::crystal, 24'000'000>;
 
 namespace {
 
-using Led = brio::Pin<'F', 2>;
+using AlarmPin = brio::Pin<'A', 7>;   // the alarm's output: nothing fitted on PA7
+static_assert(board::pa7_free, "the alarm drives PA7: the board must leave it free");
 using Serial = brio::Uart<2, brio::Route::alt1>;
 constexpr Serial serial;
 using Adc = brio::Adc<0>;
@@ -190,24 +193,24 @@ struct Monitor : brio::Fsm<Monitor, brio::AnalogSample, Report> {
     }
 };
 
-// ---- Alarm: the LED follows a threshold on the loop input -------------------
+// ---- Alarm: PA7 follows a threshold on the loop input -----------------------
 struct SetAlarm { uint16_t mv; };
 
 struct Alarm : brio::Fsm<Alarm, brio::AnalogSample, SetAlarm> {
     static inline brio::EventQueue<Event, 8, P> queue;
     static inline uint16_t threshold_mv = 0;
 
-    static void init() { Led::output(); start(&running); }
+    static void init() { AlarmPin::output(); start(&running); }
     static Status running(const Event& e) {
         return brio::match(e,
             [](brio::AnalogSample s) {
                 if (s.index != idx_loop) return handled();
                 const bool over = threshold_mv != 0 &&
                                   brio::adc_mv(s.value, Adc::steps(), ref_mv) > threshold_mv;
-                if (over) Led::set(); else Led::clear();
+                if (over) AlarmPin::set(); else AlarmPin::clear();
                 return handled();
             },
-            [](SetAlarm a) { threshold_mv = a.mv; if (a.mv == 0) Led::clear(); return handled(); },
+            [](SetAlarm a) { threshold_mv = a.mv; if (a.mv == 0) AlarmPin::clear(); return handled(); },
             [](auto) { return unhandled(); });
     }
 };

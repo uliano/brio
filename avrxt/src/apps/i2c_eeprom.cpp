@@ -1,11 +1,13 @@
 // i2c_eeprom - the bring-up check of the 64-pin board's I2C EEPROM, a
 // CAT24C256 (32 KB, 64-byte pages, two address bytes) on TWI1's default
-// route, PF2 (SDA) and PF3 (SCL), with the board's own pull-ups.
+// route, PF2 (SDA) and PF3 (SCL), with the board's own pull-ups. Its
+// address, size and page come from the board file (board.hpp).
 //
 // One pass at boot, through the I2cBus arbiter like any client:
 //   1. a scan of 0x08..0x77 (an empty request per address), every ACK
-//      printed; the EEPROM is the first device found in 0x50..0x57;
-//   2. 16 bytes read at 0x7FC0 (the last page), the "before";
+//      printed; the EEPROM must answer at the board's address
+//      (board::i2c_eeprom_address), and a pass where it does not FAILS;
+//   2. 16 bytes read at the last page's first byte (0x7FC0), the "before";
 //   3. their complement written there as one page write, so every run
 //      changes every cell it checks and a stale read cannot pass;
 //   4. ACK polling (an empty request repeated) until the internal write
@@ -47,13 +49,22 @@ namespace {
 using Serial = brio::Uart<2, brio::Route::alt1>;
 constexpr Serial serial;
 
-using I2cHw = brio::I2cHost<1>;   // TWI1 default route: PF2 SDA / PF3 SCL
+// The board's standard I2C bus and the EEPROM on it (board.hpp): TWI1 on
+// its default route, PF2 SDA / PF3 SCL; the vector bound below is TWI1's.
+static_assert(board::i2c_bus && board::i2c_eeprom, "i2c_eeprom needs the board's EEPROM");
+static_assert(board::i2c_twi == 1, "i2c_eeprom binds TWI1's vector");
+using I2cHw = brio::I2cHost<board::i2c_twi, board::i2c_route>;
 using I2c = brio::I2cBus<I2cHw, P>;
 
 struct Kick {};
 
-constexpr uint16_t cell = 0x7FC0;   // the last 64-byte page's first byte
+// The last page's first byte (0x7FC0 on the CAT24C256), and a span inside
+// that page: a page write that crosses its end wraps to the page's start.
+constexpr uint16_t cell =
+    static_cast<uint16_t>(board::i2c_eeprom_bytes - board::i2c_eeprom_page_bytes);
 constexpr uint8_t span = 16;
+static_assert(board::i2c_eeprom_bytes <= 0x10000u && span <= board::i2c_eeprom_page_bytes,
+              "two address bytes, and the span inside one page");
 constexpr uint16_t poll_limit = 2000;
 
 uint8_t tx[2 + span];
@@ -97,7 +108,7 @@ struct Checker : brio::Fsm<Checker, Kick, brio::I2cDone> {
                 if (d.status == brio::i2c_ok) {
                     ++found;
                     brio::print(serial, " ", brio::hex(addr));
-                    if (eeprom == 0 && addr >= 0x50 && addr <= 0x57) {
+                    if (addr == board::i2c_eeprom_address) {
                         eeprom = addr;
                     }
                 } else if (d.status != brio::i2c_nack_addr) {
@@ -109,7 +120,9 @@ struct Checker : brio::Fsm<Checker, Kick, brio::I2cDone> {
                 }
                 brio::print(serial, found == 0 ? " no device answered" : "", brio::crlf);
                 if (eeprom == 0) {
-                    brio::print(serial, "no device in 0x50..0x57: EEPROM FAIL", brio::crlf);
+                    brio::print(serial, "nothing at the board's EEPROM address ",
+                                brio::hex(board::i2c_eeprom_address), ": EEPROM FAIL",
+                                brio::crlf);
                     return transition(&idle);
                 }
                 brio::print(serial, "EEPROM at ", brio::hex(eeprom), brio::crlf);

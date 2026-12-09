@@ -5,8 +5,7 @@
 // 100 Hz square wave, so each pin can be visited with a scope probe (a
 // joint that is open or bridged shows at once); the clocks are tested
 // first and their verdict is readable on their own pins; the console's
-// two pins are tested by the console itself, and the board's LED and
-// button by each other.
+// two pins are tested by the console itself.
 //
 // THE CONSOLE IS PART OF THE CHECK, WHICH IS WHY IT IS HERE: the
 // banner arriving proves PF4 (TX), and every character typed is echoed
@@ -16,11 +15,15 @@
 // PF4/PF5 are two pins NOT in the square wave: they carry the console
 // instead.
 //
-// THE LED AND THE BUTTON: the LED on PF2 blinks, and every press of the
-// button on PF3 (to ground, the pin pulled up) moves it to the next of
-// four rates - 1, 2, 5 and 10 Hz - and says so on the console, which
-// proves the button's joint, the LED's and the jumpers between them and
-// the pins. So PF2/PF3 are not in the square wave either.
+// PF2/PF3, THE STANDARD I2C BUS of the DA and DB boards (board.hpp's
+// board::i2c_bus; plain pins on the AVR64EA48 board, the EA having no TWI
+// there): on a board whose file fits a device on the bus
+// (board::i2c_eeprom) they stay inputs with no pull, and the banner says
+// so - a wave there would talk to the device. On every other board they
+// wave like any free pin; where the PCB also fits a LED and a button on
+// them (board::pf2_led_pf3_button), the LED shows PF2's wave through its
+// jumper, and the button, if its jumper is in, stays unpressed meanwhile:
+// it shorts PF3's drive to ground.
 //
 // THE AVR64EA48 BOARD (the REV 1.2 PCB with a 20 MHz quartz on PA0/PA1
 // and a 32.768 kHz crystal on PF0/PF1) never drives either crystal's
@@ -30,12 +33,10 @@
 // file's board::wave_crystal_pins and board::pc_pe_jumpers).
 //
 // THE 64-PIN BOARD (the REV 1.3 PCB with an AVR128DB64) never drives
-// either crystal's pins either, and its PF2/PF3 are TWI1's bus to the
-// on-board EEPROM, not the LED and the button (board::pf2_led_pf3_button):
-// they stay inputs with no pull, and the LED and button part of the check
-// is left out. On that board no PORTF pin waves at all - PF0/PF1 the
-// 32 kHz crystal, PF2/PF3 the EEPROM's bus, PF4/PF5 the console, PF6
-// RESET.
+// either crystal's pins either, and its PF2/PF3 carry the on-board
+// EEPROM, so they stay inputs. On that board no PORTF pin waves at all -
+// PF0/PF1 the 32 kHz crystal, PF2/PF3 the EEPROM's bus, PF4/PF5 the
+// console, PF6 RESET.
 //
 // It stays a tool with no kernel, no timer interrupt and no verdict
 // grammar: a board that says nothing and waves nowhere is a board for
@@ -58,14 +59,14 @@
 // started within its wait, PF0/PF1 toggle with the rest. The banner says
 // which happened, so the pins only confirm it.
 //
-// What toggles: PA0..7, PB0..5, PC0..7, PD0..7, PE0..3 on 48 pins, and
-// on 64 pins PB6..7, PE4..7 and PG0..7 besides - the clock pins as
-// above. On a DB, PORTC is the MVIO domain: its eight pins toggle
+// What toggles: PA0..7, PB0..5, PC0..7, PD0..7, PE0..3 and PF2/PF3 on 48
+// pins, and on 64 pins PB6..7, PE4..7 and PG0..7 besides - the clock pins
+// and the I2C bus's as above. On a DB, PORTC is the MVIO domain: its eight pins toggle
 // only when VDDIO2 is powered, so a flat PORTC with a live rest of the
 // board is a VDDIO2 finding; on a DA, PORTC runs from VDD like the rest.
 //
-// Not toggling: PF2 (the LED) and PF3 (the button), as above; PF4/PF5,
-// the console; PF6, the RESET input by fuse (grounding it restarts the
+// Not toggling: PF2/PF3 where a device sits on the I2C bus, as above;
+// PF4/PF5, the console; PF6, the RESET input by fuse (grounding it restarts the
 // program - which is its check); UPDI, a dedicated pin proved by the
 // flash itself.
 //
@@ -115,15 +116,10 @@ constexpr uint8_t hf_pins = SysClock::source == ClockSource::crystal ? 0x03 : 0x
 constexpr uint8_t xosc32k_pins = 0x03;  // PF0/PF1
 constexpr uint8_t console_pins = 0x30;  // PF4/PF5
 constexpr uint8_t reset_pin = 0x40;     // PF6
-constexpr uint8_t led_pin = 0x04;       // PF2
-constexpr uint8_t button_pin = 0x08;    // PF3
+constexpr uint8_t i2c_pins = 0x0C;      // PF2/PF3, the standard I2C bus
 
-using Led = Pin<'F', 2>;
-using Button = Pin<'F', 3>;
-
-/// The LED's four rates, as half periods of the 5 ms wave step.
-constexpr uint8_t led_rates_hz[] = {1, 2, 5, 10};
-constexpr uint8_t led_half_steps[] = {100, 50, 20, 10};
+/// The I2C bus's pads are left alone where a device sits on the bus.
+constexpr uint8_t i2c_held = board::i2c_eeprom ? i2c_pins : 0;
 
 /// The pins driven, port by port (bit n = pin n). Built once in main()
 /// from the two crystal verdicts, then never changed.
@@ -152,12 +148,6 @@ constexpr bool pins64 = package_pins == 64;
 Wave wave{};
 bool on_hf = false;
 bool on_xosc32k = false;
-
-uint8_t led_rate = 0;       // index into led_rates_hz
-uint8_t led_steps = 0;      // wave steps since the LED's last toggle
-uint16_t presses = 0;
-uint8_t button_low = 0;     // consecutive steps the button read pressed
-bool button_down = false;
 
 void toggle_all() {
     Port<'A'>::out_toggle(wave.a);
@@ -215,19 +205,18 @@ void banner() {
         print(serial, " PG=", hex(wave.g));
     }
     print(serial, crlf);
-    if constexpr (board::pf2_led_pf3_button) {
-        print(serial, "not driven: PF2 (LED), PF3 (button), PF4/PF5 (this console), "
-                      "PF6 (RESET), UPDI", crlf);
+    if constexpr (board::i2c_eeprom) {
+        print(serial, "not driven: PF2/PF3 (the I2C bus, its EEPROM fitted), PF4/PF5 (this "
+                      "console), PF6 (RESET), UPDI", crlf);
     } else {
-        print(serial, "not driven: PF2/PF3 (TWI1, the EEPROM's bus), PF4/PF5 (this console), "
-                      "PF6 (RESET), UPDI", crlf);
+        print(serial, "not driven: PF4/PF5 (this console), PF6 (RESET), UPDI", crlf);
+    }
+    if constexpr (board::pf2_led_pf3_button && !board::i2c_eeprom) {
+        print(serial, "PF2/PF3 wave: the LED on PF2 shows it; do not press the button on PF3",
+              crlf);
     }
     if constexpr (has_mvio) {
         print(serial, "PORTC is MVIO: flat PORTC with the rest alive = VDDIO2", crlf);
-    }
-    if constexpr (board::pf2_led_pf3_button) {
-        print(serial, "LED PF2 at ", led_rates_hz[led_rate], " Hz; button PF3 pressed ", presses,
-              " time(s) - each press moves the LED to the next rate", crlf);
     }
     print(serial, "rx errors: frame ", Serial::frame_errors(), " parity ",
           Serial::parity_errors(), " hw-overrun ", Serial::hw_overruns(),
@@ -254,32 +243,6 @@ void poll_console() {
             print(serial, "'", static_cast<char>(c), "' ");
         }
         print(serial, hex(c), crlf);
-    }
-}
-
-/// One wave step (5 ms): the LED's half period counted, the button
-/// sampled - a press is two steps low after a release, so a bounce
-/// shorter than 10 ms is one press.
-void step_led_and_button() {
-    if (++led_steps >= led_half_steps[led_rate]) {
-        led_steps = 0;
-        Led::toggle();
-    }
-    if (!Button::read()) {
-        if (button_low < 2u) {
-            ++button_low;
-        }
-        if (button_low == 2u && !button_down) {
-            button_down = true;
-            ++presses;
-            led_rate = static_cast<uint8_t>((led_rate + 1u) % sizeof(led_rates_hz));
-            led_steps = 0;
-            print(serial, "button PF3 pressed (", presses, "): LED PF2 at ",
-                  led_rates_hz[led_rate], " Hz", crlf);
-        }
-    } else {
-        button_low = 0;
-        button_down = false;
     }
 }
 
@@ -322,9 +285,9 @@ int main() {
         .c = 0xFF,
         .d = 0xFF,
         .e = board::pc_pe_jumpers ? 0x00 : (pins64 ? 0xFF : 0x0F),
-        .f = static_cast<uint8_t>(0x7F & ~reset_pin & ~console_pins & ~led_pin &
-                                  ~button_pin & ~(on_xosc32k || !board::wave_crystal_pins
-                                                  ? xosc32k_pins : 0)),
+        .f = static_cast<uint8_t>(0x7F & ~reset_pin & ~console_pins & ~i2c_held &
+                                  ~(on_xosc32k || !board::wave_crystal_pins
+                                    ? xosc32k_pins : 0)),
         .g = pins64 ? 0xFF : 0x00,
     };
 
@@ -335,18 +298,11 @@ int main() {
     Port<'E'>::dir_set(wave.e);
     Port<'F'>::dir_set(wave.f);
     drive_if_bonded<'G'>(wave.g);
-    if constexpr (board::pf2_led_pf3_button) {
-        Led::output();
-        Button::input(PinPull::up);
-    }
 
     banner();
 
     for (;;) {
         toggle_all();
-        if constexpr (board::pf2_led_pf3_button) {
-            step_led_and_button();
-        }
         // Half a period, sliced so the console is answered promptly.
         // The RX ring holds 1.4 ms of full-rate traffic, so nothing is
         // lost between two polls whatever arrives.

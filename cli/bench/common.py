@@ -27,8 +27,8 @@ except ImportError:
 # avr-mcus.cmake and samc21/CMakePresets.json by hand - keep them in sync.
 #
 # "project" is also why the rosters are per project: app names COLLIDE
-# across the source trees (blink, console and probe exist in both avrxt/
-# and samc21/), so an app name alone never identifies an app.
+# across the source trees (console exists in both avrxt/ and samc21/), so
+# an app name alone never identifies an app.
 BOARD_TYPES = {
     "db28": {"project": "avrxt", "preset": "avr128db28-release",
              "mcu": "avr128db28", "flash": "avrdude"},

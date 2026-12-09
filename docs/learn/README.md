@@ -31,9 +31,9 @@ directory of its own:
 
 The documented board is the ST Nucleo-G0B1RE, chosen because `blink`
 builds for it, its page names the LED, and its debugger configuration
-exists in the repository. The same application exists for the AVR,
-SAM C21, STM32F4 and CH32V00x projects; the route's command-line and
-VS Code steps have the same shape there with that family's project
+exists in the repository. The same application exists for the SAM C21,
+STM32F4, STM32H5, CH32V00x and RP2350 projects; the route's command-line
+and VS Code steps have the same shape there with that family's project
 directory, preset and probe, documented in each target's own page
 ([the documentation map](../README.md)).
 

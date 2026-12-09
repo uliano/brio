@@ -469,7 +469,7 @@ SleepRun power_down_once(uint8_t stage, bool sync = true) {
 // with no wire: an EVOUT position, or a LUT's output on an asynchronous
 // path (FILTSEL = 0, EDGEDET = 0: table 13-3 note 3). Each pad senses its
 // own drive. On this board PA2/PA3 and PC2/PC3 are the I2C bus, PC6 is the
-// peer's stimulus net, PF2/PF3 the LED and the button, PF6 RESET, and
+// peer's stimulus net, PF2/PF3 the LED's and button's pads, PF6 RESET, and
 // PD1/PD6/PD7 the analog net (board.hpp's board::analog_net: VREFA's
 // 100 nF and the DAC's resistor) - none of them is driven here, so
 // EVOUTD's ALT1 (PD7) and LUT2's ALT1 (PD6) are not among the pads.
@@ -672,8 +672,9 @@ void ta_surface() {
 
     // The interlock, both halves. The CCL is enabled with no LUT
     // configured (it touches no pin at all); the TWI half is exercised
-    // on TWI1, whose default pins PF2/PF3 go nowhere on this board -
-    // the desk's I2C bus is TWI0's and is never touched here.
+    // on TWI1, whose default pins PF2/PF3 are the board's standard I2C
+    // bus: a client that is never addressed drives neither line, and the
+    // desk's I2C pair is TWI0's and is never touched here.
     Ccl::enable();
     verdict("the CCL is enabled", Ccl::enabled());
     verdict("HTLLEN is REFUSED while the CCL could wake the device",

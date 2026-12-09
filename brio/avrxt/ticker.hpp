@@ -10,7 +10,8 @@
  * these ticks - and it also gives a program milliseconds, seconds and a
  * timestamp to read. A program does two things with it: it binds the
  * PIT's interrupt vector to pit(), and it calls init() once at start-up.
- * The smallest use, as the maintained example `blink` spells it:
+ * The smallest use, an excerpt whose First and Second are the program's
+ * active objects, declared elsewhere:
  *
  *     using P = brio::AvrPlatform;
  *     using SysClock = brio::Clock<brio::ClockSource::crystal, 24'000'000>;
@@ -22,7 +23,7 @@
  *         SysClock::init();
  *         brio::Ticker::init();     // RTC clock select, PIT period, its interrupt on
  *         sei();
- *         brio::Tenuto<P, Blinker, Supervisor>::run();   // blink's two active objects
+ *         brio::Tenuto<P, First, Second>::run();   // the program's active objects
  *     }
  *
  * `ISR(RTC_PIT_vect)` is avr-libc's way of writing the interrupt handler
@@ -31,9 +32,9 @@
  * period for 1024 Hz and enables the PIT interrupt; `sei()` lets the first
  * interrupt in; from then on every PIT interrupt runs pit(), which
  * advances the counters, and the kernel loop that run() enters reads
- * them through P (Blinker and Supervisor are blink's active objects:
- * components of a brio program with their own event queues, served one
- * event at a time by the kernel, docs/learn/introduction.md). init()
+ * them through P (an active object is a component of a brio program with
+ * its own event queue, served one event at a time by the kernel,
+ * docs/learn/introduction.md). init()
  * enables the interrupt and does not check that the vector is bound:
  * the binding is the program's. A vector left unbound is avr-libc's
  * __bad_interrupt, a `jmp 0` in the release listings, so the first tick

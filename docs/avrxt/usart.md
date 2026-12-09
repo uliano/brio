@@ -37,11 +37,11 @@ Line by line: `Serial` names the transport type, USART2 on its ALT1
 route with the ring sizes at their defaults (64 bytes received, 256 to
 transmit). ALT1 puts TXD on PF4 and RXD on PF5 on every package of the
 three dies that has the route, which are the console's pads on every
-board of the stratum ([README.md](README.md), "Serial console"); a route
-the package has not got (USART2's ALT1 on a 28-pin part) is a compile
-error. The pads come with the route: `init()` writes PORTMUX and sets
-the pins' directions itself, and the program hands over nothing, but
-uses those pins for nothing else. `serial` is an empty tag object of
+board of the stratum ([README.md](README.md), "Serial console and I2C
+bus"); a route the package has not got (USART2's ALT1 on a 28-pin part)
+is a compile error. The pads come with the route: `init()` writes
+PORTMUX and sets the pins' directions itself, and the program hands
+over nothing, but uses those pins for nothing else. `serial` is an empty tag object of
 that type, the argument `print` takes to pick the port: the type's
 functions and state are all static, so the object carries nothing. The
 two `ISR()` lines, avr-libc's macro, bind the instance's two vectors to

@@ -1,20 +1,29 @@
-// console - a line console on the brio kernel: three active objects
-// and no polling loop anywhere.
+// console - a line console on the brio kernel: two active objects and
+// no polling loop anywhere.
 //
 //   LineReader   turns RX bytes into LineReceived events (ping-pong line
 //              buffers, backpressure on the ring - see util/line_reader.hpp)
-//   Console  parses and routes each line, replies via blocking print
-//              (bounded, ~us at 460800), drives the lamp BY POSTING
-//   Lamp     owns the LED, dark from boot: the LED ON|OFF|TOG
-//              commands arrive as posted SetLed events
+//   Console  echoes each line, parses and routes it, replies via blocking
+//              print (bounded, ~us at 460800), then prints the prompt
+//
+// It drives no pad but the console's own TX (PF4): no LED, no button, so
+// the board stays dark whatever it is sent, and PF2/PF3 - the board's
+// standard I2C bus (board.hpp) - are never touched.
 //
 // Tenuto pack order is a CONTRACT here: Console (line consumer) must
 // precede LineReader (line producer) so the ping-pong buffers are always
 // free when LineReader runs - see the scheduling contract in line_reader.hpp.
 //
 // Connect at 460800 8N1 (`brio console <board>` names the
-// device, any serial monitor - incl. VSCode's built-in one - works) and type:
-//   HELP | LED ON|OFF|TOG | UPTIME | ERR
+// device, any serial monitor - incl. VSCode's built-in one - works) and type
+// a line ended by LF (a CR before it is ignored):
+//   HELP | UPTIME | ERR
+//
+// The answer follows the bench's console protocol (cli/bench/console.py):
+// the line is echoed on a line of its own right after the "> " prompt it
+// arrived at, then comes the reply, then a fresh "> " alone on its line.
+// So `brio run <board> $'UPTIME\n' --expect uptime:` sends a command and
+// reads its answer, the echo opening the run.
 //
 // Between keystrokes the CPU sleeps in IDLE, woken by the PIT tick or
 // the USART interrupts. No polling anywhere.
@@ -26,7 +35,6 @@
 #include <variant>
 
 #include "avrxt/clock.hpp"
-#include "avrxt/pin.hpp"
 #include "avrxt/platform.hpp"
 #include "avrxt/ticker.hpp"
 #include "avrxt/usart.hpp"
@@ -52,43 +60,13 @@ constexpr SysClock clock;
 
 namespace {
 
-using Led = brio::Pin<'F', 2>;
 // The board's console (board.hpp); the vectors bound below are
 // USART2's, which the static_assert keeps honest.
 using Serial = brio::Uart<board::console_usart, board::console_route>;  // rings 64/256 (defaults)
 static_assert(board::console_usart == 2, "console.cpp binds USART2's vectors");
 constexpr Serial serial;                          // tag for print(serial, ...)
 
-// ---- events -----------------------------------------------------------------
-struct SetLed { enum class Mode : uint8_t { on, off, tog } mode; };
-
-// ---- the lamp: owns the LED, dark until a command lights it -----------------
-struct Lamp : brio::Fsm<Lamp, SetLed> {
-    static inline brio::EventQueue<Event, 2, P> queue;
-
-    static void init() {
-        Led::output();      // OUT resets low: the LED (PF2 to ground) dark
-        start(&steady);
-    }
-
-    static Status steady(const Event& e) {
-        return brio::match(e,
-            [](SetLed s) { apply(s); return handled(); },
-            [](auto)     { return unhandled(); }
-        );
-    }
-
-private:
-    static void apply(SetLed s) {
-        switch (s.mode) {
-            case SetLed::Mode::on:  Led::set(); break;
-            case SetLed::Mode::off: Led::clear(); break;
-            case SetLed::Mode::tog: Led::toggle(); break;
-        }
-    }
-};
-
-// ---- the console: parses lines, replies, commands the lamp ------------------
+// ---- the console: echoes and parses lines, replies -------------------------
 struct Console : brio::Fsm<Console, brio::LineReceived> {
     static inline brio::EventQueue<Event, 2, P> queue;
 
@@ -111,6 +89,8 @@ struct Console : brio::Fsm<Console, brio::LineReceived> {
 
 private:
     static void handle_line(char* line) {
+        // The echo first: the parser cuts the line into its words in place.
+        brio::print(serial, line, brio::crlf);
         Cmd cmd;
         if (Parser::parse(line, cmd)) {
             if (!Router::dispatch(cmd, routes, route_count, serial)) {
@@ -121,25 +101,8 @@ private:
     }
 
     static void cmd_help(const Cmd&, Serial s) {
-        brio::print(s, "commands: HELP | LED ON|OFF|TOG | UPTIME | ERR",
+        brio::print(s, "commands: HELP | UPTIME | ERR",
                     brio::crlf);
-    }
-
-    static void cmd_led(const Cmd& cmd, Serial s) {
-        SetLed::Mode mode;
-        const char* arg = (cmd.argument_count == 1) ? cmd.arguments[0] : "";
-        if (brio::command_equals(arg, "ON")) {
-            mode = SetLed::Mode::on;
-        } else if (brio::command_equals(arg, "OFF")) {
-            mode = SetLed::Mode::off;
-        } else if (brio::command_equals(arg, "TOG")) {
-            mode = SetLed::Mode::tog;
-        } else {
-            brio::print(s, "usage: LED ON|OFF|TOG", brio::crlf);
-            return;
-        }
-        brio::post<Lamp>(SetLed{mode});   // addressed command, AO to AO
-        brio::print(s, "OK", brio::crlf);
     }
 
     static void cmd_uptime(const Cmd&, Serial s) {
@@ -152,7 +115,6 @@ private:
 
     static constexpr Router::Route routes[] = {
         {"HELP", cmd_help},
-        {"LED", cmd_led},
         {"UPTIME", cmd_uptime},
         {"ERR", cmd_err},
     };
@@ -197,18 +159,22 @@ int main() {
     brio::Ticker::init();
     sei();
 
+    // The part's name from the build: the die's series, then the package's
+    // pin count (avrxt/device_tables.hpp).
+    constexpr const char* series = brio::avr_die == brio::AvrDie::avr64ea   ? "AVR64EA"
+                                 : brio::avr_die == brio::AvrDie::avr128db ? "AVR128DB"
+                                                                           : "AVR128DA";
     if constexpr (brio::avr_die == brio::AvrDie::avr64ea) {
-        brio::print(serial, brio::crlf, "AVR64EA48 brio console (clk=",
+        brio::print(serial, brio::crlf, series, brio::package_pins, " brio console (clk=",
                     xtal ? "XTAL" : "OSCHF", ", silicon rev ", brio::hex(SYSCFG.REVID),
                     "), type HELP", brio::crlf, "> ");
     } else {
-        brio::print(serial, brio::crlf,
-                    brio::has_xoschf ? "AVR128DB48 brio console (clk=" : "AVR128DA48 brio console (clk=",
+        brio::print(serial, brio::crlf, series, brio::package_pins, " brio console (clk=",
                     xtal ? (brio::has_xoschf ? "XTAL" : "EXTCLK") : "OSCHF", "), type HELP",
                     brio::crlf, "> ");
     }
 
     // Pack order = priority AND correctness: the line CONSUMER (Console)
     // must precede the PRODUCER (SerialLines) - scheduling contract.
-    brio::Tenuto<P, Console, SerialLines, Lamp>::run();
+    brio::Tenuto<P, Console, SerialLines>::run();
 }

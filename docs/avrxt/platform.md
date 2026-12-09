@@ -30,10 +30,12 @@ breadcrumb mean something. They live in one document because they are
 one story - how a program on this silicon waits, how it stops, and how
 the next boot finds out why.
 
-The smallest use is the platform line of the maintained example
-`blink` and its target glue, quoted from `avrxt/src/apps/blink.cpp`
-([the first program](../learn/first-program.md) reads the same example
-on another board):
+The smallest use is a program's platform line and its target glue. An
+excerpt: `SysClock` is the program's clock type (the board file's
+`board::Clock`, [clkctrl.md](clkctrl.md)) and `First` and `Second` are
+its two active objects, each declared elsewhere in the program
+([the first program](../learn/first-program.md) reads a whole program of
+this shape on another board):
 
 ```cpp
 using P = brio::AvrPlatform;
@@ -41,11 +43,11 @@ using P = brio::AvrPlatform;
 ISR(RTC_PIT_vect) { brio::Ticker::pit(); }   // timebase tick + idle wakeup
 
 int main() {
-    SysClock::init();   // PA0/PA1 crystal -> CLK_PER = 24 MHz
+    SysClock::init();           // the board's HF source -> CLK_PER
     brio::Ticker::init();       // RTC/PIT timebase (runs in IDLE sleep)
     sei();
 
-    brio::Tenuto<P, Blinker, Supervisor>::run();  // never returns
+    brio::Tenuto<P, First, Second>::run();  // never returns
 }
 ```
 

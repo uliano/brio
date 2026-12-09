@@ -27,8 +27,10 @@ The design side (why the ticker is declaredly AVR, the ISR binding
 pattern) is in [../design/](../design/overview.md), and the kernel's
 own vocabulary (an active object, a time event, a monostate: a class
 whose state is static, with no instances) is the learning route's
-([../learn/introduction.md](../learn/introduction.md)). The maintained
-example `blink` builds for the AVR128DB48 board. A test suite's console
+([../learn/introduction.md](../learn/introduction.md)). No maintained
+teaching example builds in this project; the learning route reads the
+STM32G0's `blink` ([../learn/first-program.md](../learn/first-program.md)).
+A test suite's console
 takes one command key per group of verdicts, which the pages call a
 letter; `z` runs a suite's single-board set and `y` the set that needs
 a partner board.
@@ -59,12 +61,12 @@ or later for the EA: 1.41 acknowledges every
 write over UPDI to an AVR64EA (fuses, flash, a chip erase) and loses it
 ([../probes/atmel-ice.md](../probes/atmel-ice.md)).
 
-| Board | Part | Memory | Clock | Console | LED |
+| Board | Part | Memory | Clock | Console | PF2/PF3 |
 |---|---|---|---|---|---|
-| [an AVR128DB48 board](../boards/avr128db48.md), the bench board | AVR128DB48, 48 pins | 128 KB flash, 16 KB SRAM | a 24 MHz crystal on PA0/PA1, no 32 kHz crystal | USART2 ALT1, PF4/PF5, a CH340 at 460800 | PF2 through a solder jumper, bridged on this board |
-| [an AVR128DA48 board](../boards/avr128da48.md) | AVR128DA48, the same memories, no crystal oscillator and no MVIO | 128 KB flash, 16 KB SRAM | a 24 MHz external clock into PA0, a 32.768 kHz crystal on PF0/PF1 | the same pads, an isolated CH340B | PF2, a button on PF3 |
-| [an AVR64EA48 board](../boards/avr64ea48.md) | AVR64EA48: OSCHF at the rate its OSCCFG fuse chooses, no PLL, no TCD, no OPAMP, NVM version 3, a differential ADC | 64 KB flash, 6 KB SRAM, 512 B EEPROM | a 20 MHz crystal on PA0/PA1, a 32.768 kHz crystal that does not start | the same pads, an isolated CH340B | PF2, a button on PF3 |
-| [an AVR128DB64 board](../boards/avr128db64.md) | AVR128DB64, 64 pins: PORTG and the upper halves of PORTB and PORTE besides | 128 KB flash, 16 KB SRAM | a 24 MHz crystal on PA0/PA1, a 32.768 kHz crystal on PF0/PF1 | the same pads, an isolated CH340B | none on PF2/PF3, which carry TWI1 to an I2C EEPROM |
+| [an AVR128DB48 board](../boards/avr128db48.md), the bench board | AVR128DB48, 48 pins | 128 KB flash, 16 KB SRAM | a 24 MHz crystal on PA0/PA1, no 32 kHz crystal | USART2 ALT1, PF4/PF5, a CH340 at 460800 | TWI1, the standard I2C bus, no device on it; a LED on PF2 through a solder jumper, bridged on this board |
+| [an AVR128DA48 board](../boards/avr128da48.md) | AVR128DA48, the same memories, no crystal oscillator and no MVIO | 128 KB flash, 16 KB SRAM | a 24 MHz external clock into PA0, a 32.768 kHz crystal on PF0/PF1 | the same pads, an isolated CH340B | TWI1, the standard I2C bus, no device on it; a LED and a button on the same pads through jumpers |
+| [an AVR64EA48 board](../boards/avr64ea48.md) | AVR64EA48: OSCHF at the rate its OSCCFG fuse chooses, no PLL, no TCD, no OPAMP, NVM version 3, a differential ADC | 64 KB flash, 6 KB SRAM, 512 B EEPROM | a 20 MHz crystal on PA0/PA1, a 32.768 kHz crystal that does not start | the same pads, an isolated CH340B | no I2C bus (the EA has no TWI on PORTF); a LED and a button through jumpers |
+| [an AVR128DB64 board](../boards/avr128db64.md) | AVR128DB64, 64 pins: PORTG and the upper halves of PORTB and PORTE besides | 128 KB flash, 16 KB SRAM | a 24 MHz crystal on PA0/PA1, a 32.768 kHz crystal on PF0/PF1 | the same pads, an isolated CH340B | TWI1, the standard I2C bus, with a CAT24C256 EEPROM and its pull-ups |
 
 The bench board's crystal is the clock type every app of this project
 states: `Clock<ClockSource::crystal, 24'000'000>`, PA0 and PA1 therefore
@@ -103,8 +105,7 @@ brio check avrxt [name]                                           # the family c
 brio run <board> z                                                # a suite's single-board set, judged
 ```
 
-`<app>` is a file of `src/apps/` by its name: `blink` for the
-maintained example.
+`<app>` is a file of `src/apps/` by its name, without the `.cpp`.
 
 - **One configure targets one package.** `cmake/avr-mcus.cmake` is the
   table from board type to avr-gcc mcu name (the AVR128DA/DB with 128K
@@ -588,13 +589,29 @@ against the full gcc macro set, and the AVR-configured libstdc++ then
 demands gcc-only types (`__int24`, `_Float32`) it cannot have,
 structurally unparsable, and no define feed can fix it.
 
-## Serial console
+## Serial console and I2C bus
 
 The console is a CH340 bridge on USART2 ALT1, PF4 (TX) / PF5 (RX), on
 every board of the stratum, at 460800 baud in the console apps (the
 bench manifest's default `monitor_speed`); a CH340 without a USB serial
 is addressed by `/dev/serial/by-path`, the two isolated CH340Bs by
 `/dev/serial/by-id` ([../boards/README.md](../boards/README.md)).
+
+PF2 (SDA) and PF3 (SCL), TWI1's default route, are the standard I2C bus
+of the AVR DA and DB boards in the same sense: the board file states
+them (`board::i2c_bus`, `board::i2c_twi`, `board::i2c_route`) as it
+states the console's USART and route, and states a device fitted on the
+bus (`board::i2c_eeprom`, the AVR128DB64 board's CAT24C256). No program
+of this project drives PF2 or reads PF3 for another purpose by default:
+the older PCBs also fit a LED and a button on those pads through jumpers
+(`board::pf2_led_pf3_button`), and a program that wants either names the
+pin itself, giving the bus up. The one program that drives them anyway
+is the pin-check tool, the hand-soldering check: on a board with no
+device on the bus it waves both like every free pin, so a LED whose
+jumper is in shows the wave, and a button pressed meanwhile shorts PF3's
+high drive to ground. The AVR64EA48 board has no such bus: the
+AVR EA's one TWI never reaches PORTF ([twi.md](twi.md)), and its board
+file says so (`board::i2c_bus` false).
 
 ## Family coverage
 

@@ -18,7 +18,7 @@
 // so 115200 works down to 2 MHz; 460800 would stop at 8 MHz). CLOCK
 // refuses a rate the clock cannot reach or the USART cannot follow.
 //
-// Commands: HELP | LED ON|OFF|TOG | UPTIME | ERR | CLOCK [<hz>|<n>M|<n>k]
+// Commands: HELP | UPTIME | ERR | CLOCK [<hz>|<n>M|<n>k]
 // CLOCK alone prints the current rate; CLOCK 4M, CLOCK 500k, CLOCK
 // 24000000 switch. Reachable rates are 24 MHz / {1,2,4,6,8,10,12,16,
 // 24,32,48,64}; the console needs >= 2 MHz at 115200 (see below).
@@ -27,13 +27,15 @@
 // the middle of nothing: the reply is printed first (so it goes out at
 // the old rate), then set() drains and switches. Bytes received during
 // the switch may be garbled - type after the prompt comes back.
+//
+// It drives no pad but the console's own TX (PF4): no LED, so PF2/PF3,
+// the board's standard I2C bus, are never touched.
 
 #include <avr/interrupt.h>
 #include <stdint.h>
 #include <variant>
 
 #include "avrxt/clock.hpp"
-#include "avrxt/pin.hpp"
 #include "avrxt/platform.hpp"
 #include "avrxt/ticker.hpp"
 #include "avrxt/usart.hpp"
@@ -54,7 +56,6 @@ using Boot = brio::Clock<brio::ClockSource::crystal, 24'000'000>;
 
 namespace {
 
-using Led = brio::Pin<'F', 2>;
 using Serial = brio::Uart<2, brio::Route::alt1>;  // rings 64/256 (defaults)
 constexpr Serial serial;                          // tag for print(serial, ...)
 
@@ -62,36 +63,7 @@ using SysClock = brio::DynamicClock<Boot, Serial>;   // Serial rebased on set()
 constexpr SysClock clock;
 constexpr uint32_t baud = 115200;
 
-// ---- events -----------------------------------------------------------------
-struct SetLed { enum class Mode : uint8_t { on, off, tog } mode; };
-
-// ---- the lamp: owns the LED, dark until a command lights it -----------------
-struct Lamp : brio::Fsm<Lamp, SetLed> {
-    static inline brio::EventQueue<Event, 2, P> queue;
-
-    static void init() {
-        Led::output();      // OUT resets low: the LED (PF2 to ground) dark
-        start(&steady);
-    }
-
-    static Status steady(const Event& e) {
-        return brio::match(e,
-            [](SetLed s) { apply(s); return handled(); },
-            [](auto)     { return unhandled(); }
-        );
-    }
-
-private:
-    static void apply(SetLed s) {
-        switch (s.mode) {
-            case SetLed::Mode::on:  Led::set(); break;
-            case SetLed::Mode::off: Led::clear(); break;
-            case SetLed::Mode::tog: Led::toggle(); break;
-        }
-    }
-};
-
-// ---- the console: parses lines, replies, commands the lamp ------------------
+// ---- the console: parses lines, replies ------------------------------------
 struct Console : brio::Fsm<Console, brio::LineReceived> {
     static inline brio::EventQueue<Event, 2, P> queue;
 
@@ -124,7 +96,7 @@ private:
     }
 
     static void cmd_help(const Cmd&, Serial s) {
-        brio::print(s, "commands: HELP | LED ON|OFF|TOG | UPTIME | ERR | "
+        brio::print(s, "commands: HELP | UPTIME | ERR | "
                        "CLOCK [<hz>|<n>M|<n>k]", brio::crlf);
     }
 
@@ -180,23 +152,6 @@ private:
         return true;
     }
 
-    static void cmd_led(const Cmd& cmd, Serial s) {
-        SetLed::Mode mode;
-        const char* arg = (cmd.argument_count == 1) ? cmd.arguments[0] : "";
-        if (brio::command_equals(arg, "ON")) {
-            mode = SetLed::Mode::on;
-        } else if (brio::command_equals(arg, "OFF")) {
-            mode = SetLed::Mode::off;
-        } else if (brio::command_equals(arg, "TOG")) {
-            mode = SetLed::Mode::tog;
-        } else {
-            brio::print(s, "usage: LED ON|OFF|TOG", brio::crlf);
-            return;
-        }
-        brio::post<Lamp>(SetLed{mode});   // addressed command, AO to AO
-        brio::print(s, "OK", brio::crlf);
-    }
-
     static void cmd_uptime(const Cmd&, Serial s) {
         brio::TimeStamp ts;
         brio::Ticker::now(ts);
@@ -207,7 +162,6 @@ private:
 
     static constexpr Router::Route routes[] = {
         {"HELP", cmd_help},
-        {"LED", cmd_led},
         {"UPTIME", cmd_uptime},
         {"ERR", cmd_err},
         {"CLOCK", cmd_clock},
@@ -256,5 +210,5 @@ int main() {
 
     // Pack order = priority AND correctness: the line CONSUMER (Console)
     // must precede the PRODUCER (SerialLines) - scheduling contract.
-    brio::Tenuto<P, Console, SerialLines, Lamp>::run();
+    brio::Tenuto<P, Console, SerialLines>::run();
 }

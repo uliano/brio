@@ -5,8 +5,9 @@
  * this target's realization of the kernel's Platform concept, the
  * compiler-checked set of requirements kernel/platform.hpp states. A
  * program names it once and passes it to every kernel template - its
- * queues, its time events and its Tenuto - as the maintained example
- * `blink` (avrxt/src/apps/blink.cpp) spells it:
+ * queues, its time events and its Tenuto - as in this excerpt, where
+ * SysClock is the program's clock type and First and Second its active
+ * objects, declared elsewhere:
  *
  *     using P = brio::AvrPlatform;
  *     ...
@@ -16,7 +17,7 @@
  *         SysClock::init();
  *         brio::Ticker::init();
  *         sei();
- *         brio::Tenuto<P, Blinker, Supervisor>::run();
+ *         brio::Tenuto<P, First, Second>::run();
  *     }
  *
  * It gives the kernel a critical section (interrupts masked for a

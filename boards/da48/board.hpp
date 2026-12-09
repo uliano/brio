@@ -18,6 +18,7 @@
 
 #include "avrxt/clock.hpp"
 #include "avrxt/device_tables.hpp"
+#include "avrxt/twi.hpp"
 #include "avrxt/usart.hpp"
 
 #include <string_view>
@@ -65,8 +66,27 @@ inline constexpr bool wave_crystal_pins = true;
 /// No PC-PE jumpers: PC4..PC7 and PE0..PE3 are separate pads.
 inline constexpr bool pc_pe_jumpers = false;
 
-/// The board's LED on PF2 and its button on PF3 (to ground, the pin
-/// pulled up): the pin-check tool proves each joint by the other.
+/// THE STANDARD I2C BUS: TWI1 on its default route, PF2 (SDA) / PF3
+/// (SCL) - the pads every self-built AVR DA and DB board keeps for I2C,
+/// as the console's USART and route below are its standard UART. No
+/// program drives them for another purpose by default; the pin-check
+/// tool, the hand-soldering check, waves both like every free pin on a
+/// board with no device on the bus (i2c_eeprom below).
+inline constexpr bool i2c_bus = true;
+inline constexpr uint8_t i2c_twi = 1;
+inline constexpr brio::TwiRoute i2c_route = brio::TwiRoute::def;
+
+/// No device on the standard I2C bus: a program that uses the bus
+/// brings its devices, and their pull-ups.
+inline constexpr bool i2c_eeprom = false;
+
+/// The PCB also fits a LED on PF2 and a button on PF3 (to ground, the pin
+/// pulled up), each through a jumper - on the standard I2C bus's pads, so
+/// the bus works with both jumpers open, and a program that drives the
+/// LED or reads the button names PF2 or PF3 itself and gives the bus up.
+/// While the pin-check tool waves the two pads, a LED whose jumper is in
+/// shows PF2's wave, and a button pressed meanwhile shorts PF3's high
+/// drive to ground.
 inline constexpr bool pf2_led_pf3_button = true;
 
 /// THE ANALOG NET: PD1, PD6 (the DAC's output) and PD7 (VREFA) wired

@@ -78,9 +78,12 @@ def opening_re(command):
     echoes the key it read on a line of its own, right after the prompt it
     was waiting at - so the line is the prompt, zero or more times, then
     the command's first character (or the whole command), then the line's
-    end."""
+    end. A line console's command is sent with the line end that makes it
+    a line (`$'UPTIME\\n'`), and the console echoes the line without it,
+    then its own CR LF: the whole command is matched without its trailing
+    CR and LF."""
     first = re.escape(command[:1])
-    whole = re.escape(command)
+    whole = re.escape(command.rstrip("\r\n") or command)
     return re.compile(r"(?m)^\r?(?:> )*(?:%s|%s)\r?\n" % (whole, first))
 
 
