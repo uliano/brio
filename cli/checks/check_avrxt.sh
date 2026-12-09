@@ -12,6 +12,10 @@
 #
 # Usage: brio check avrxt            all TUs, all MCUs
 #        brio check avrxt tcb        only TUs/negatives matching "tcb"
+#
+# The compiles run several at once, within the job limit, and the lines
+# print in the order of a serial run, TU by TU (cli/checks/par.sh, which
+# also holds the run's temporary files).
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -27,18 +31,39 @@ MCUS="avr128db28 avr128db32 avr128db48 avr128db64 \
       avr64ea28 avr64ea32 avr64ea48"
 FILTER="${1:-}"
 fail=0
+. cli/checks/par.sh
+RSP=avrxt/cmake/avr-refused-libc.rsp
 
+# One MCU's link of the refused-libc program ($PAR_DIR/libc.cpp): prints its
+# verdict word, non-zero when the link was not refused as due.
+libc_link() {
+    local mcu="$1" elf="$PAR_DIR/libc.$1.elf" err="$PAR_DIR/libc.$1.err" n missing=""
+    if $CXX -mmcu="$mcu" -std=gnu++23 -Os -fno-builtin -w "$PAR_DIR/libc.cpp" -o "$elf" \
+            -Wl,@"$RSP" 2>"$err"; then
+        printf '%s' "$mcu:LINKED(BAD)"; return 1
+    fi
+    for n in $LIBC_NAMES; do
+        grep -q "undefined reference to \`__wrap_$n'" "$err" || missing="$missing $n"
+    done
+    grep -q "undefined reference to \`operator new" "$err" || missing="$missing new"
+    if [ -n "$missing" ]; then
+        printf '%s' "$mcu:NOT-REFUSED($missing )"; return 1
+    fi
+    printf '%s' "$mcu:refused"
+}
+
+sweep() {
 for tu in test/family_avrxt/*.cpp; do
     [ -e "$tu" ] || continue
     case "$tu" in *"$FILTER"*) ;; *) continue ;; esac
     line="$(basename "$tu" .cpp):"
     for mcu in $MCUS; do
-        if $CXX -mmcu="$mcu" $FLAGS "$tu" -o /dev/null 2>/tmp/check_avrxt_err; then
+        if par_run $CXX -mmcu="$mcu" $FLAGS "$tu" -o /dev/null; then
             line="$line $mcu"
         else
             line="$line $mcu:FAIL"
             fail=1
-            sed "s/^/    /" /tmp/check_avrxt_err | head -15
+            sed "s/^/    /" "$PAR_OUT" | head -15
         fi
     done
     echo "POS $line"
@@ -53,12 +78,13 @@ for tu in test/family_avrxt/neg/*.cpp; do
     fi
     line="$(basename "$tu" .cpp):"
     for mcu in $mcus; do
-        if $CXX -mmcu="$mcu" $FLAGS "$tu" -o /dev/null 2>/dev/null; then
-            line="$line $mcu:COMPILED(BAD)"
-            fail=1
-        else
-            line="$line $mcu:refused"
-        fi
+        par_neg $CXX -mmcu="$mcu" $FLAGS "$tu" -o /dev/null
+        case $? in
+            0) line="$line $mcu:COMPILED(BAD)"; fail=1 ;;
+            1) line="$line $mcu:refused" ;;
+            2) line="$line $mcu:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+            *) line="$line $mcu:UNKNOWN"; fail=1 ;;
+        esac
     done
     echo "NEG $line"
 done
@@ -68,44 +94,31 @@ done
 # new, must FAIL to link with the same response file - each wrapped name
 # reported as an undefined __wrap_<name>, and operator new undefined
 # because this toolchain's link gives it no definition.
-RSP=avrxt/cmake/avr-refused-libc.rsp
 case "libc" in *"$FILTER"*)
-    names="$(sed -n 's/^--wrap=//p' "$RSP" 2>/dev/null)"
+    LIBC_NAMES="$(sed -n 's/^--wrap=//p' "$RSP" 2>/dev/null)"
     # An empty list would refuse nothing and every link below would still
     # fail on operator new: say so instead of passing.
-    if [ -z "$names" ]; then
+    if [ -z "$LIBC_NAMES" ]; then
         echo "LINK refused-libc: $RSP names nothing - nothing checked"; fail=1
     fi
-    tu=/tmp/check_avrxt_libc.cpp
     {
-        for n in $names; do echo "extern \"C\" void $n();"; done
+        for n in $LIBC_NAMES; do echo "extern \"C\" void $n();"; done
         echo "char* volatile brio_kept;"
         echo "int main() {"
-        for n in $names; do echo "    $n();"; done
+        for n in $LIBC_NAMES; do echo "    $n();"; done
         echo "    brio_kept = new char;"
         echo "    return 0;"
         echo "}"
-    } > "$tu"
-    line="refused-libc ($(echo $names | wc -w | tr -d ' ') names + operator new):"
+    } > "$PAR_DIR/libc.cpp"
+    line="refused-libc ($(echo $LIBC_NAMES | wc -w | tr -d ' ') names + operator new):"
     for mcu in $MCUS; do
-        if $CXX -mmcu="$mcu" -std=gnu++23 -Os -fno-builtin -w "$tu" -o /tmp/check_avrxt_libc.elf \
-                -Wl,@"$RSP" 2>/tmp/check_avrxt_err; then
-            line="$line $mcu:LINKED(BAD)"; fail=1; continue
-        fi
-        missing=""
-        for n in $names; do
-            grep -q "undefined reference to \`__wrap_$n'" /tmp/check_avrxt_err || missing="$missing $n"
-        done
-        grep -q "undefined reference to \`operator new" /tmp/check_avrxt_err || missing="$missing new"
-        if [ -n "$missing" ]; then
-            line="$line $mcu:NOT-REFUSED($missing )"; fail=1
-        else
-            line="$line $mcu:refused"
-        fi
+        par_run libc_link "$mcu" || fail=1
+        line="$line $(cat "$PAR_OUT" 2>/dev/null)"
     done
-    rm -f "$tu" /tmp/check_avrxt_libc.elf
     echo "LINK $line"
 ;; esac
+}
+par_sweep sweep
 
 [ "$fail" -eq 0 ] && echo "check_avrxt: OK" || echo "check_avrxt: FAILURES"
 exit "$fail"

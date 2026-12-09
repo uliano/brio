@@ -32,10 +32,14 @@
 # (cli/check.py).
 #
 # No CMake coupling on purpose (same as the other six scripts): the
-# compiler is called directly, the sweep takes seconds, no hardware.
+# compiler is called directly and the sweep needs no hardware.
 #
 # Usage: brio check ch32vx03            all TUs, all parts
 #        brio check ch32vx03 pin        only TUs/negatives matching "pin"
+#
+# The compiles run several at once, within the job limit, and the lines
+# print in the order of a serial run, TU by TU (cli/checks/par.sh, which
+# also holds the run's temporary files).
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -52,6 +56,8 @@ PARTS="ch32v203f6 ch32v203f8 ch32v203g6 ch32v203g8 ch32v203k6 ch32v203k8 ch32v20
        ch32v303cb ch32v303rb ch32v303rc ch32v303vc"
 FILTER="${1:-}"
 fail=0
+. cli/checks/par.sh
+. cli/checks/rt_check.sh
 
 # The part's own flags: the part DEFINITION, which is what device.hpp
 # asks for its table, and the ISA and ABI - the three things
@@ -76,6 +82,45 @@ part_flags() {
     esac
 }
 
+# One guard TU (the vector guard's own proof, below): linked, the guard
+# run over the image, its GUARD line printed - and the guard's report when
+# the verdict is not the one due, which makes the return non-zero.
+GUARD_LINK="-DCH32V303VC -DBRIO_CH32_HPE=1 $V4F ${COMMON/ -c / } -ffunction-sections -fdata-sections
+            -nostartfiles -nodefaultlibs -Wl,--gc-sections -T ch32vx03/ld/ch32v303vc.ld"
+guard_one() {
+    local tu="$1" want line report status text bad=0
+    local elf="$PAR_DIR/guard.$BASHPID.elf" err="$PAR_DIR/guard.$BASHPID.err"
+    want="$(sed -n 's|^// guard: ||p' "$tu")"
+    line="$(basename "$tu" .cpp):"
+    if ! $CXX $GUARD_LINK ch32vx03/src/glue/startup_ch32vx03.S "$tu" -lgcc -o "$elf" 2>"$err"; then
+        echo "GUARD $line does not link"; sed "s/^/    /" "$err" | head -15
+        return 1
+    fi
+    report="$(python3 -m cli.vector_guard "$elf")"; status=$?
+    case "$want" in
+        pass) [ "$status" -eq 0 ] && line="$line passed" || { line="$line REFUSED(BAD)"; bad=1; } ;;
+        pass\ *)
+            text="${want#pass }"
+            if [ "$status" -eq 0 ] && printf '%s' "$report" | grep -qF "$text"; then
+                line="$line passed, reporting '$text'"
+            else
+                line="$line NOT PASSED AND REPORTED AS DUE(BAD)"; bad=1
+            fi ;;
+        fail\ *)
+            text="${want#fail }"
+            if [ "$status" -ne 0 ] && printf '%s' "$report" | grep -qF "$text"; then
+                line="$line refused, naming '$text'"
+            else
+                line="$line NOT REFUSED AS DUE(BAD)"; bad=1
+            fi ;;
+        *) line="$line missing '// guard: pass [<text>]|fail <text>' line"; bad=1 ;;
+    esac
+    echo "GUARD $line"
+    [ "$bad" -eq 0 ] || printf '%s\n' "$report" | sed "s/^/    /"
+    return "$bad"
+}
+
+sweep() {
 for tu in test/family_ch32vx03/*.cpp; do
     [ -e "$tu" ] || continue
     case "$tu" in *"$FILTER"*) ;; *) continue ;; esac
@@ -84,12 +129,12 @@ for tu in test/family_ch32vx03/*.cpp; do
     [ -n "$parts" ] || parts="$PARTS"
     for part in $parts; do
         for hpe in 0 1; do
-            if $CXX $(part_flags "$part") -DBRIO_CH32_HPE=$hpe "$tu" -o /dev/null 2>/tmp/check_ch32vx03_err; then
+            if par_run $CXX $(part_flags "$part") -DBRIO_CH32_HPE=$hpe "$tu" -o /dev/null; then
                 line="$line $part/hpe$hpe"
             else
                 line="$line $part/hpe$hpe:FAIL"
                 fail=1
-                sed "s/^/    /" /tmp/check_ch32vx03_err | head -15
+                sed "s/^/    /" "$PAR_OUT" | head -15
             fi
         done
     done
@@ -105,12 +150,13 @@ for tu in test/family_ch32vx03/neg/*.cpp; do
     fi
     line="$(basename "$tu" .cpp):"
     for part in $parts; do
-        if $CXX $(part_flags "$part") "$tu" -o /dev/null 2>/dev/null; then
-            line="$line $part:COMPILED(BAD)"
-            fail=1
-        else
-            line="$line $part:refused"
-        fi
+        par_neg $CXX $(part_flags "$part") "$tu" -o /dev/null
+        case $? in
+            0) line="$line $part:COMPILED(BAD)"; fail=1 ;;
+            1) line="$line $part:refused" ;;
+            2) line="$line $part:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+            *) line="$line $part:UNKNOWN"; fail=1 ;;
+        esac
     done
     echo "NEG $line"
 done
@@ -124,39 +170,9 @@ done
 # unsaved and a handler attributed by hand it must refuse, by name. Runs unfiltered or as
 # `brio check ch32vx03 guard`.
 case "guard" in *"$FILTER"*)
-    GUARD_ELF=/tmp/check_ch32vx03_guard.elf
-    LINK="-DCH32V303VC -DBRIO_CH32_HPE=1 $V4F ${COMMON/ -c / } -ffunction-sections -fdata-sections
-          -nostartfiles -nodefaultlibs -Wl,--gc-sections -T ch32vx03/ld/ch32v303vc.ld"
     for tu in test/family_ch32vx03/guard/*.cpp; do
         [ -e "$tu" ] || continue
-        want="$(sed -n 's|^// guard: ||p' "$tu")"
-        line="$(basename "$tu" .cpp):"
-        if ! $CXX $LINK ch32vx03/src/glue/startup_ch32vx03.S "$tu" -lgcc -o "$GUARD_ELF" 2>/tmp/check_ch32vx03_err; then
-            echo "GUARD $line does not link"; sed "s/^/    /" /tmp/check_ch32vx03_err | head -15
-            fail=1; continue
-        fi
-        report="$(python3 -m cli.vector_guard "$GUARD_ELF")"; status=$?
-        bad=0
-        case "$want" in
-            pass) [ "$status" -eq 0 ] && line="$line passed" || { line="$line REFUSED(BAD)"; bad=1; } ;;
-            pass\ *)
-                text="${want#pass }"
-                if [ "$status" -eq 0 ] && printf '%s' "$report" | grep -qF "$text"; then
-                    line="$line passed, reporting '$text'"
-                else
-                    line="$line NOT PASSED AND REPORTED AS DUE(BAD)"; bad=1
-                fi ;;
-            fail\ *)
-                text="${want#fail }"
-                if [ "$status" -ne 0 ] && printf '%s' "$report" | grep -qF "$text"; then
-                    line="$line refused, naming '$text'"
-                else
-                    line="$line NOT REFUSED AS DUE(BAD)"; bad=1
-                fi ;;
-            *) line="$line missing '// guard: pass [<text>]|fail <text>' line"; bad=1 ;;
-        esac
-        echo "GUARD $line"
-        [ "$bad" -eq 0 ] || { printf '%s\n' "$report" | sed "s/^/    /"; fail=1; }
+        par_show guard_one "$tu" || fail=1
     done
     ;;
 esac
@@ -164,11 +180,12 @@ esac
 # The runtime (design/runtime.md), over this family's own compiler and
 # flags: cli/checks/rt_check.sh. Runs unfiltered or as `brio check ch32vx03 rt`.
 case "rt" in *"$FILTER"*)
-    . cli/checks/rt_check.sh
-    rt_check v4b "$CXX" $V4B $COMMON || fail=1
-    rt_check v4f "$CXX" $V4F $COMMON || fail=1
+    par_show rt_check v4b "$CXX" $V4B $COMMON || fail=1
+    par_show rt_check v4f "$CXX" $V4F $COMMON || fail=1
     ;;
 esac
+}
+par_sweep sweep
 
 [ "$fail" -eq 0 ] && echo "check_ch32vx03: OK" || echo "check_ch32vx03: FAILURES"
 exit "$fail"

@@ -32,6 +32,15 @@ that preset is measured against the tier wherever the tier is the
 smaller (the avrxt project's split board types, held to the
 ATmega4809's 48 KB and 6 KB; avrxt/CMakeLists.txt).
 
+The presets build at once within the job limit ($BRIO_JOBS, else the core
+count): each holds one slot of the job pool cli/jobs.py describes, and
+ninja takes its further jobs from the same pool, so the builds together
+run no more compiles than the limit (a ninja older than 1.13 cannot read
+the pool: each build then runs with -j1, and a line says so). After
+Ctrl-C or TERM no preset still queued starts. Each preset's line prints
+in the order its project lists it, and the last line's seconds are the
+wall time of the whole.
+
 `brio check <stratum>` runs the same build after its fixtures - the link
 guard: an image that fails to compile or link on any preset fails the
 check, and an image under the margin is named. Exit status: 0 when
@@ -45,6 +54,8 @@ import struct
 import subprocess
 import sys
 import time
+
+from cli import jobs
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJECTS = ("avrxt", "samc21", "stm32g0", "stm32f4", "stm32h5", "ch32v00x", "ch32vx03", "ch32x035", "rp2040", "rp2350")
@@ -168,17 +179,20 @@ def failures(log):
     return out
 
 
-def build(project, preset, into, jobs):
-    """Configure and build one preset; (seconds, {image: reason}, rows)."""
+def build(project, preset, into, pool):
+    """Configure and build one preset, holding one slot of the job pool
+    (cli/jobs.py) throughout - the slot ninja runs its first job on; the
+    build takes no -j, so ninja takes its further jobs from the pool (-j1
+    with a ninja older than 1.13, which cannot). (seconds, {image:
+    reason}, rows)."""
     bdir = os.path.join(into, preset)
-    t0 = time.monotonic()
-    cfg = subprocess.run(["cmake", "--preset", preset, "-B", bdir], cwd=os.path.join(ROOT, project),
-                         capture_output=True, text=True)
-    if cfg.returncode != 0:
-        return time.monotonic() - t0, {"(configure)": cfg.stderr.strip()[-300:]}, []
-    res = subprocess.run(["cmake", "--build", bdir, "-j", str(jobs), "--", "-k", "0"],
-                         capture_output=True, text=True)
-    seconds = time.monotonic() - t0
+    with pool.slot():
+        t0 = time.monotonic()
+        cfg = pool.run(["cmake", "--preset", preset, "-B", bdir], cwd=os.path.join(ROOT, project))
+        if cfg.returncode != 0:
+            return time.monotonic() - t0, {"(configure)": cfg.stderr.strip()[-300:]}, []
+        res = pool.run(["cmake", "--build", bdir, "--", "-k", "0"] + jobs.build_args())
+        seconds = time.monotonic() - t0
     failed = failures(res.stdout + res.stderr) if res.returncode != 0 else {}
     if res.returncode != 0 and not failed:
         failed = {"(build)": (res.stdout + res.stderr).strip()[-300:]}
@@ -208,20 +222,26 @@ def left(used, length):
     return 100.0 * (length - used) / length
 
 
-def run(projects, debug=False, into=None, margin=5.0, quiet=False, jobs=None):
-    """Build and measure; print the table (or, quiet, only what fails or
-    is under the margin); return 0 when every image built."""
+def run(projects, debug=False, into=None, margin=5.0, quiet=False):
+    """Build and measure, every preset at once within the job pool
+    (cli/jobs.py); print the table (or, quiet, only what fails or is under
+    the margin), each preset's line in the order the presets are listed;
+    return 0 when every image built."""
     into = into or os.environ.get("BRIO_FIT_INTO") or os.path.join(ROOT, "build-cmake", "fit")
-    jobs = jobs or os.cpu_count() or 4
-    rows, failed, total = [], [], 0.0
-    for project in projects:
-        for preset in presets(project, debug):
-            seconds, bad, got = build(project, preset, into, jobs)
-            total += seconds
-            rows += got
-            failed += [(preset, image, why) for image, why in sorted(bad.items())]
-            if not quiet:
-                print("brio fit: %-24s %3d images, %d failed, %.1f s" % (preset, len(got), len(bad), seconds))
+    rows, failed = [], []
+    t0 = time.monotonic()
+    work = [(project, preset) for project in projects for preset in presets(project, debug)]
+    older = jobs.older_ninja_line("brio fit")
+    if older:
+        print(older)
+    with jobs.pool() as pool:
+        results = jobs.run_each(pool, work, lambda w: build(w[0], w[1], into, pool))
+    for (project, preset), (seconds, bad, got) in zip(work, results):
+        rows += got
+        failed += [(preset, image, why) for image, why in sorted(bad.items())]
+        if not quiet:
+            print("brio fit: %-24s %3d images, %d failed, %.1f s" % (preset, len(got), len(bad), seconds))
+    total = time.monotonic() - t0
     rows.sort(key=lambda r: (min(left(r[2], r[3]), left(r[4], r[5])), r[0], r[1]))
     tight = [r for r in rows if min(left(r[2], r[3]), left(r[4], r[5])) < margin]
     if not quiet:

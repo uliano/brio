@@ -22,10 +22,14 @@
 # negative is built for the QFN-80.
 #
 # No CMake coupling on purpose (same as the other scripts): the compilers
-# are called directly, the sweep takes seconds and needs no hardware.
+# are called directly and the sweep needs no hardware.
 #
 # Usage: brio check rp2350            all TUs
 #        brio check rp2350 pin        only TUs/negatives matching "pin"
+#
+# The compiles run several at once, within the job limit, and the lines
+# print in the order of a serial run, TU by TU (cli/checks/par.sh, which
+# also holds the run's temporary files).
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -49,15 +53,18 @@ RV_FLAGS="-march=rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp -mabi=ilp3
 
 FILTER="${1:-}"
 fail=$RV_MISSING
+. cli/checks/par.sh
+. cli/checks/rt_check.sh
 
-# compile <tu> <arch> <pins> -> 0 when it compiled
+# compile <tu> <arch> <pins> -> 0 when it compiled (run through par_run)
 compile() {
     case "$2" in
-        arm) $ARM_CXX $ARM_FLAGS -DBRIO_RP2350_PACKAGE_PINS="$3" "$1" -o /dev/null 2>/tmp/check_rp2350_err ;;
-        *)   $RV_CXX  $RV_FLAGS  -DBRIO_RP2350_PACKAGE_PINS="$3" "$1" -o /dev/null 2>/tmp/check_rp2350_err ;;
+        arm) $ARM_CXX $ARM_FLAGS -DBRIO_RP2350_PACKAGE_PINS="$3" "$1" -o /dev/null ;;
+        *)   $RV_CXX  $RV_FLAGS  -DBRIO_RP2350_PACKAGE_PINS="$3" "$1" -o /dev/null ;;
     esac
 }
 
+sweep() {
 for tu in test/family_rp2350/*.cpp; do
     [ -e "$tu" ] || continue
     case "$tu" in *"$FILTER"*) ;; *) continue ;; esac
@@ -65,12 +72,12 @@ for tu in test/family_rp2350/*.cpp; do
     for arch in arm riscv; do
         [ "$arch" = riscv ] && [ "$RV_MISSING" = 1 ] && continue
         for pins in 80 60; do
-            if compile "$tu" "$arch" "$pins"; then
+            if par_run compile "$tu" "$arch" "$pins"; then
                 line="$line $arch/$pins"
             else
                 line="$line $arch/$pins:FAIL"
                 fail=1
-                sed "s/^/    /" /tmp/check_rp2350_err | head -15
+                sed "s/^/    /" "$PAR_OUT" | head -15
             fi
         done
     done
@@ -85,12 +92,13 @@ for tu in test/family_rp2350/neg/*.cpp; do
     line="$base:"
     for arch in arm riscv; do
         [ "$arch" = riscv ] && [ "$RV_MISSING" = 1 ] && continue
-        if compile "$tu" "$arch" "$pins"; then
-            line="$line $arch/$pins:COMPILED(BAD)"
-            fail=1
-        else
-            line="$line $arch/$pins:refused"
-        fi
+        par_neg compile "$tu" "$arch" "$pins"
+        case $? in
+            0) line="$line $arch/$pins:COMPILED(BAD)"; fail=1 ;;
+            1) line="$line $arch/$pins:refused" ;;
+            2) line="$line $arch/$pins:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+            *) line="$line $arch/$pins:UNKNOWN"; fail=1 ;;
+        esac
     done
     echo "NEG $line"
 done
@@ -98,15 +106,16 @@ done
 # The runtime (design/runtime.md), over this family's own compiler and
 # flags: cli/checks/rt_check.sh. Runs unfiltered or as `brio check rp2350 rt`.
 case "rt" in *"$FILTER"*)
-    . cli/checks/rt_check.sh
-    rt_check m33 "$ARM_CXX" $ARM_FLAGS || fail=1
-    ram_text_check m33 "$ARM_CXX" test/family_rp2350/flash.cpp $ARM_FLAGS -DBRIO_RP2350_PACKAGE_PINS=80 || fail=1
+    par_show rt_check m33 "$ARM_CXX" $ARM_FLAGS || fail=1
+    par_show ram_text_check m33 "$ARM_CXX" test/family_rp2350/flash.cpp $ARM_FLAGS -DBRIO_RP2350_PACKAGE_PINS=80 || fail=1
     if [ "$RV_MISSING" = 0 ]; then
-        rt_check hazard3 "$RV_CXX" $RV_FLAGS || fail=1
-        ram_text_check hazard3 "$RV_CXX" test/family_rp2350/flash.cpp $RV_FLAGS -DBRIO_RP2350_PACKAGE_PINS=80 || fail=1
+        par_show rt_check hazard3 "$RV_CXX" $RV_FLAGS || fail=1
+        par_show ram_text_check hazard3 "$RV_CXX" test/family_rp2350/flash.cpp $RV_FLAGS -DBRIO_RP2350_PACKAGE_PINS=80 || fail=1
     fi
     ;;
 esac
+}
+par_sweep sweep
 
 [ "$fail" -eq 0 ] && echo "check_rp2350: OK" || echo "check_rp2350: FAILURES"
 exit "$fail"

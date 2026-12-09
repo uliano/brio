@@ -563,7 +563,10 @@ brio check stm32h5 [name]       # same for the stm32h5 stratum (ALL TWELVE H5 he
 brio check rp2350 [name]        # same for the rp2350 stratum - the one fixture that crosses TWO
                                 # COMPILERS: every TU built four times (Cortex-M33 and Hazard3, each
                                 # for the QFN-80 and the QFN-60), util_all.cpp through both
-brio check all                  # every stratum above, in a row; after its fixtures each
+brio check all                  # every stratum above, side by side (each one's log held whole,
+                                # printed in cli/check.py's order), every compile of every stratum
+                                # within one job limit, $BRIO_JOBS or the core count
+                                # (cli/jobs.py); after its fixtures each
                                 # check runs the LINK GUARD: every app built on every release
                                 # preset of the stratum's project (build-cmake/fit/), a
                                 # failure fatal; ch32vx03's adds the VECTOR GUARD
@@ -592,7 +595,8 @@ brio check all                  # every stratum above, in a row; after its fixtu
                                 # that are no SharedWord, ring, queue or constant, its
                                 # read-modify-writes of a shared block's register, and the
                                 # stores of a handler-written word outside every vector body
-brio fit [stratum|all]          # that build alone, and the census: each image's flash and
+brio fit [stratum|all]          # that build alone (every preset at once, within the same
+                                # job limit), and the census: each image's flash and
                                 # RAM against its linker script's regions (or the smaller
                                 # tier its project holds it to), by margin
 brio census verdicts [stratum|all]   # the verdict census: per suite and letter, the

@@ -12,10 +12,14 @@
 # (what must be refused must be refused at compile time).
 #
 # No CMake coupling on purpose (same as the other scripts): the compiler
-# is called directly, the sweep takes seconds and needs no hardware.
+# is called directly and the sweep needs no hardware.
 #
 # Usage: brio check rp2040            all TUs
 #        brio check rp2040 uart       only TUs/negatives matching "uart"
+#
+# The compiles run several at once, within the job limit, and the lines
+# print in the order of a serial run, TU by TU (cli/checks/par.sh, which
+# also holds the run's temporary files).
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -31,17 +35,20 @@ FLAGS="-mcpu=cortex-m0plus -mthumb -mfloat-abi=soft -std=gnu++23 -Os \
        -Ibrio -Ithird_party/pico-sdk/CMSIS -Ithird_party/pico-sdk -Ithird_party/cmsis-core"
 FILTER="${1:-}"
 fail=0
+. cli/checks/par.sh
+. cli/checks/rt_check.sh
 
+sweep() {
 for tu in test/family_rp2040/*.cpp; do
     [ -e "$tu" ] || continue
     case "$tu" in *"$FILTER"*) ;; *) continue ;; esac
     line="$(basename "$tu" .cpp):"
-    if $CXX $FLAGS "$tu" -o /dev/null 2>/tmp/check_rp2040_err; then
+    if par_run $CXX $FLAGS "$tu" -o /dev/null; then
         line="$line rp2040"
     else
         line="$line rp2040:FAIL"
         fail=1
-        sed "s/^/    /" /tmp/check_rp2040_err | head -15
+        sed "s/^/    /" "$PAR_OUT" | head -15
     fi
     echo "POS $line"
 done
@@ -50,23 +57,25 @@ for tu in test/family_rp2040/neg/*.cpp; do
     [ -e "$tu" ] || continue
     case "$tu" in *"$FILTER"*) ;; *) continue ;; esac
     line="$(basename "$tu" .cpp):"
-    if $CXX $FLAGS "$tu" -o /dev/null 2>/dev/null; then
-        line="$line rp2040:COMPILED(BAD)"
-        fail=1
-    else
-        line="$line rp2040:refused"
-    fi
+    par_neg $CXX $FLAGS "$tu" -o /dev/null
+    case $? in
+        0) line="$line rp2040:COMPILED(BAD)"; fail=1 ;;
+        1) line="$line rp2040:refused" ;;
+        2) line="$line rp2040:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+        *) line="$line rp2040:UNKNOWN"; fail=1 ;;
+    esac
     echo "NEG $line"
 done
 
 # The runtime (design/runtime.md), over this family's own compiler and
 # flags: cli/checks/rt_check.sh. Runs unfiltered or as `brio check rp2040 rt`.
 case "rt" in *"$FILTER"*)
-    . cli/checks/rt_check.sh
-    rt_check m0plus "$CXX" $FLAGS || fail=1
-    ram_text_check rp2040 "$CXX" test/family_rp2040/flash.cpp $FLAGS || fail=1
+    par_show rt_check m0plus "$CXX" $FLAGS || fail=1
+    par_show ram_text_check rp2040 "$CXX" test/family_rp2040/flash.cpp $FLAGS || fail=1
     ;;
 esac
+}
+par_sweep sweep
 
 [ "$fail" -eq 0 ] && echo "check_rp2040: OK" || echo "check_rp2040: FAILURES"
 exit "$fail"

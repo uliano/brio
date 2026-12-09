@@ -16,10 +16,14 @@
 # must be refused at compile time).
 #
 # No CMake coupling on purpose (same as check_avrxt.sh): the compiler is
-# called directly, the whole sweep takes seconds and needs no hardware.
+# called directly and the sweep needs no hardware.
 #
 # Usage: brio check stm32g0            all TUs, all variants
 #        brio check stm32g0 pin        only TUs/negatives matching "pin"
+#
+# The compiles run several at once, within the job limit, and the lines
+# print in the order of a serial run, TU by TU (cli/checks/par.sh, which
+# also holds the run's temporary files).
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -36,6 +40,8 @@ MCUS="stm32g030xx stm32g031xx stm32g041xx stm32g050xx stm32g051xx stm32g061xx \
       stm32g070xx stm32g071xx stm32g081xx stm32g0b0xx stm32g0b1xx stm32g0c1xx"
 FILTER="${1:-}"
 fail=0
+. cli/checks/par.sh
+. cli/checks/rt_check.sh
 
 # The device is selected by ST's own define (stm32g0b1xx ->
 # STM32G0B1xx), which stm32g0xx.h dispatches on - no device-specs machinery
@@ -44,17 +50,18 @@ mcu_define() {
     printf '%sxx' "$(echo "${1%xx}" | tr '[:lower:]' '[:upper:]')"
 }
 
+sweep() {
 for tu in test/family_stm32g0/*.cpp; do
     [ -e "$tu" ] || continue
     case "$tu" in *"$FILTER"*) ;; *) continue ;; esac
     line="$(basename "$tu" .cpp):"
     for mcu in $MCUS; do
-        if $CXX -D"$(mcu_define "$mcu")" $FLAGS "$tu" -o /dev/null 2>/tmp/check_stm32g0_err; then
+        if par_run $CXX -D"$(mcu_define "$mcu")" $FLAGS "$tu" -o /dev/null; then
             line="$line $mcu"
         else
             line="$line $mcu:FAIL"
             fail=1
-            sed "s/^/    /" /tmp/check_stm32g0_err | head -15
+            sed "s/^/    /" "$PAR_OUT" | head -15
         fi
     done
     echo "POS $line"
@@ -69,12 +76,13 @@ for tu in test/family_stm32g0/neg/*.cpp; do
     fi
     line="$(basename "$tu" .cpp):"
     for mcu in $mcus; do
-        if $CXX -D"$(mcu_define "$mcu")" $FLAGS "$tu" -o /dev/null 2>/dev/null; then
-            line="$line $mcu:COMPILED(BAD)"
-            fail=1
-        else
-            line="$line $mcu:refused"
-        fi
+        par_neg $CXX -D"$(mcu_define "$mcu")" $FLAGS "$tu" -o /dev/null
+        case $? in
+            0) line="$line $mcu:COMPILED(BAD)"; fail=1 ;;
+            1) line="$line $mcu:refused" ;;
+            2) line="$line $mcu:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+            *) line="$line $mcu:UNKNOWN"; fail=1 ;;
+        esac
     done
     echo "NEG $line"
 done
@@ -82,10 +90,11 @@ done
 # The runtime (design/runtime.md), over this family's own compiler and
 # flags: cli/checks/rt_check.sh. Runs unfiltered or as `brio check stm32g0 rt`.
 case "rt" in *"$FILTER"*)
-    . cli/checks/rt_check.sh
-    rt_check m0plus "$CXX" $FLAGS || fail=1
+    par_show rt_check m0plus "$CXX" $FLAGS || fail=1
     ;;
 esac
+}
+par_sweep sweep
 
 [ "$fail" -eq 0 ] && echo "check_stm32g0: OK" || echo "check_stm32g0: FAILURES"
 exit "$fail"

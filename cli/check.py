@@ -7,6 +7,23 @@ with no CMake in between - and the rp2350 one calls TWO of them, the
 chip having two processor architectures); this module picks and runs
 them.
 
+EVERYTHING RUNS WITHIN ONE JOB LIMIT ($BRIO_JOBS, else the core count;
+cli/jobs.py): the scripts compile several fixtures at once and print them
+in the order of a serial run (cli/checks/par.sh), the link guard builds
+every preset at once, the external guard and the vector needs fixture
+every one of theirs, and `brio check all` runs the ten strata side by
+side as ten `brio check <stratum>`, each one's output held whole and
+printed in the order the strata are listed, the first one's as it comes -
+all of it sharing the same job pool, so no more than the limit compile at
+once. A stratum's
+check that dies by a signal fails the run at once and the others are
+stopped; after Ctrl-C or TERM no queued build starts.
+
+ONE RUN PER CLONE: the link guard and the guards after it build under
+the clone's build-cmake/fit/ (or $BRIO_FIT_INTO), so two checks of one
+clone at once would share those directories and clear each other's
+configure caches; two clones check at once without meeting.
+
 A FILTER THAT MATCHES NOTHING FAILS: with a filter, the scripts must
 print at least one fixture's line (POS, NEG, RT, RAM, LINK, GUARD) over
 the strata checked, or the check fails saying the filter matched no
@@ -90,10 +107,13 @@ path, is read off that build's compile_commands.json."""
 
 import json
 import os
+import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = {
@@ -146,7 +166,7 @@ def vector_needs_guard(project):
     alone: the forms of NEEDS_FORMS_PASS must build, those of
     NEEDS_FORMS_REFUSED must be refused by their own build. 0 when all of it
     holds."""
-    from cli import fit, vector_needs as vn
+    from cli import fit, jobs, vector_needs as vn
     into = fit_dir()
     guarded = project in NEEDS_GUARDED
     elfs = []
@@ -158,8 +178,8 @@ def vector_needs_guard(project):
         return status
     with open(os.path.join(ROOT, project, "CMakePresets.json"), encoding="ascii") as f:
         caches = {c["name"]: c.get("cacheVariables", {}) for c in json.load(f)["configurePresets"]}
-    told, failed = [], []
-    for preset in fit.presets(project):
+    def one(preset, pool):
+        """None when the preset's forms all do as due, else the reason."""
         odir = os.path.join(into, "vector-needs-" + preset)
         os.makedirs(odir, exist_ok=True)
         for stale in ("CMakeCache.txt", "CMakeFiles"):
@@ -168,24 +188,31 @@ def vector_needs_guard(project):
                 shutil.rmtree(path)
             elif os.path.exists(path):
                 os.remove(path)
-        cfg = subprocess.run(["cmake", "-S", os.path.join(ROOT, "test", "vector_needs"), "-B", odir, "-G", "Ninja"]
-                             + external_definitions(project, caches[preset]), capture_output=True, text=True)
-        if cfg.returncode != 0:
-            failed.append((preset, "the fixture does not configure: " + cfg.stderr.strip()[-300:]))
-            continue
-        wrong = []
-        for form in NEEDS_FORMS_PASS + NEEDS_FORMS_REFUSED:
-            res = subprocess.run(["cmake", "--build", odir, "--target", form], capture_output=True, text=True)
-            refused = res.returncode != 0 and "vector needs guard FAILED" in res.stdout + res.stderr
-            stale = os.path.exists(os.path.join(odir, form + ".bin"))
-            if form in NEEDS_FORMS_PASS and res.returncode != 0:
-                wrong.append("%s did not build: %s" % (form, (res.stdout + res.stderr).strip()[-200:]))
-            elif form in NEEDS_FORMS_REFUSED and not refused:
-                wrong.append("%s was not refused by the post-link guard" % form)
-            elif form in NEEDS_FORMS_REFUSED and stale:
-                wrong.append("%s was refused and left a .bin beside it" % form)
-        if wrong:
-            failed.append((preset, "; ".join(wrong)))
+        with pool.slot():
+            cfg = pool.run(["cmake", "-S", os.path.join(ROOT, "test", "vector_needs"), "-B", odir,
+                            "-G", "Ninja"] + external_definitions(project, caches[preset]))
+            if cfg.returncode != 0:
+                return "the fixture does not configure: " + cfg.stderr.strip()[-300:]
+            wrong = []
+            for form in NEEDS_FORMS_PASS + NEEDS_FORMS_REFUSED:
+                res = pool.run(["cmake", "--build", odir, "--target", form, "--"] + jobs.build_args())
+                refused = res.returncode != 0 and "vector needs guard FAILED" in res.stdout + res.stderr
+                stale = os.path.exists(os.path.join(odir, form + ".bin"))
+                if form in NEEDS_FORMS_PASS and res.returncode != 0:
+                    wrong.append("%s did not build: %s" % (form, (res.stdout + res.stderr).strip()[-200:]))
+                elif form in NEEDS_FORMS_REFUSED and not refused:
+                    wrong.append("%s was not refused by the post-link guard" % form)
+                elif form in NEEDS_FORMS_REFUSED and stale:
+                    wrong.append("%s was refused and left a .bin beside it" % form)
+        return "; ".join(wrong) if wrong else None
+
+    told, failed = [], []
+    names = fit.presets(project)
+    with jobs.pool() as pool:
+        whys = jobs.run_each(pool, names, lambda p: one(p, pool))
+    for preset, why in zip(names, whys):
+        if why:
+            failed.append((preset, why))
         else:
             told.append(preset)
     for preset, why in failed:
@@ -242,8 +269,10 @@ def board_of(bdir, source):
 def external_guard(project):
     """The fixture test/external_app/ built for every release preset on
     which the link guard built its app, each image compared byte for byte
-    with the in-tree one; 0 when every one is identical."""
-    from cli import fit
+    with the in-tree one; 0 when every one is identical. The presets build
+    at once, each holding one slot of the job pool (cli/jobs.py) as
+    cli/fit.py's do; the verdicts print in the presets' order."""
+    from cli import fit, jobs
     into = fit_dir()
     apps = os.path.join(ROOT, project, "src", "apps")
     app = "blink" if os.path.isfile(os.path.join(apps, "blink.cpp")) else "console"   # the fixture's own choice
@@ -251,16 +280,15 @@ def external_guard(project):
     ext = ".hex" if project == "avrxt" else ".bin"
     with open(os.path.join(ROOT, project, "CMakePresets.json"), encoding="ascii") as f:
         caches = {c["name"]: c.get("cacheVariables", {}) for c in json.load(f)["configurePresets"]}
-    same, failed, skipped = [], [], []
-    for preset in fit.presets(project):
+
+    def one(preset, pool):
+        """(verdict, reason) of one preset: "same", "skipped" or "failed"."""
         bdir = os.path.join(into, preset)
         if app not in fit.elf_targets(bdir):
-            skipped.append(preset)
-            continue
+            return "skipped", None
         inside = os.path.join(bdir, app + ext)
         if not os.path.isfile(inside):
-            failed.append((preset, "no in-tree image to compare (the link guard did not build it)"))
-            continue
+            return "failed", "no in-tree image to compare (the link guard did not build it)"
         # Every configure from the preset's variables alone: no cache kept.
         odir = os.path.join(into, "external-" + preset)
         os.makedirs(odir, exist_ok=True)
@@ -274,21 +302,31 @@ def external_guard(project):
         board = board_of(bdir, source)
         if board:
             defs.append("-DBRIO_BOARD=" + board)
-        cfg = subprocess.run(["cmake", "-S", os.path.join(ROOT, "test", "external_app"), "-B", odir,
-                              "-G", "Ninja"] + defs, capture_output=True, text=True)
-        if cfg.returncode != 0:
-            failed.append((preset, "the fixture does not configure: " + cfg.stderr.strip()[-300:]))
-            continue
-        res = subprocess.run(["cmake", "--build", odir], capture_output=True, text=True)
+        with pool.slot():
+            cfg = pool.run(["cmake", "-S", os.path.join(ROOT, "test", "external_app"), "-B", odir,
+                            "-G", "Ninja"] + defs)
+            if cfg.returncode != 0:
+                return "failed", "the fixture does not configure: " + cfg.stderr.strip()[-300:]
+            res = pool.run(["cmake", "--build", odir, "--"] + jobs.build_args())
         outside = os.path.join(odir, app + ext)
         if res.returncode != 0 or not os.path.isfile(outside):
-            failed.append((preset, "the fixture does not build: " + (res.stdout + res.stderr).strip()[-300:]))
-            continue
+            return "failed", "the fixture does not build: " + (res.stdout + res.stderr).strip()[-300:]
         with open(inside, "rb") as a, open(outside, "rb") as b:
             if a.read() == b.read():
-                same.append(preset)
-            else:
-                failed.append((preset, "%s%s built outside the tree differs from the in-tree image" % (app, ext)))
+                return "same", None
+        return "failed", "%s%s built outside the tree differs from the in-tree image" % (app, ext)
+
+    same, failed, skipped = [], [], []
+    names = fit.presets(project)
+    with jobs.pool() as pool:
+        verdicts = jobs.run_each(pool, names, lambda p: one(p, pool))
+    for preset, (verdict, why) in zip(names, verdicts):
+        if verdict == "same":
+            same.append(preset)
+        elif verdict == "skipped":
+            skipped.append(preset)
+        else:
+            failed.append((preset, why))
     for preset, why in failed:
         print("brio check: external guard FAILED %s: %s" % (preset, why))
     print("brio check: external guard (test/external_app, %s) - %d byte-identical to the in-tree image%s, "
@@ -390,16 +428,127 @@ FIXTURE_LINE = re.compile(r"^(POS|NEG|RT|RAM|LINK|GUARD) ")
 
 def run_script(name, rest):
     """One family script, its output passed through as it comes; (its exit
-    status, the number of fixture lines it printed)."""
+    status, the number of fixture lines it printed). A script that died by
+    a signal is a failure said by name; when this process is left by an
+    exception (Ctrl-C, TERM) the script it started is stopped with TERM."""
     proc = subprocess.Popen([os.path.join(ROOT, "cli", "checks", SCRIPTS[name])] + rest,
                             stdout=subprocess.PIPE, text=True, errors="replace")
     fixtures = 0
-    for line in proc.stdout:
-        sys.stdout.write(line)
-        sys.stdout.flush()
-        if FIXTURE_LINE.match(line):
-            fixtures += 1
-    return proc.wait(), fixtures
+    try:
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            if FIXTURE_LINE.match(line):
+                fixtures += 1
+        code = proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+    if code < 0:
+        print("brio check: %s died by signal %d - its verdicts are unknown" % (SCRIPTS[name], -code))
+        code = 1
+    return code, fixtures
+
+
+def check_stratum(n, filt, lint_strata):
+    """One stratum's check: its family script, then (unfiltered) the link
+    guard, the vector guard where it applies, the vector needs guard, the
+    shared-word lint over `lint_strata` and the external guard; (status,
+    fixture lines)."""
+    status, fixtures = run_script(n, filt)
+    if not filt:
+        from cli import fit, shared_lint
+        status |= fit.run([n], quiet=True)
+        if n in GUARDED:
+            status |= vector_guard(n)
+        status |= vector_needs_guard(n)
+        shared_lint.lint(lint_strata)   # a report: its counts fail nothing
+        status |= external_guard(n)
+    sys.stdout.flush()
+    return status, fixtures
+
+
+# A `brio check` started by `brio check all` for one stratum: the shared-word
+# lint's strata it prints (comma-separated, possibly none) in PART_LINT;
+# the banner guard and the filter's verdict are the outer check's.
+PART = "BRIO_CHECK_PART"
+PART_LINT = "BRIO_CHECK_PART_LINT"
+
+
+def check_all(names, filt):
+    """Every stratum's check at once, each a `brio check <stratum>` of its
+    own sharing the job pool; each one's output kept whole and printed in
+    the strata's order, the first one's as it comes; (status, fixture
+    lines). A check that dies by a signal fails the run at once: its death
+    is said, the other checks this process started are stopped with TERM
+    (their recorded processes, no other) and what they printed so far is
+    printed, since the bytes a dead check held are lost to the others. The
+    same stop when this process is interrupted."""
+    from cli import shared_lint
+    linted = set()
+    procs = []
+
+    def pump(stream, q):
+        """Every line of one check's output into its queue, then None."""
+        for line in stream:
+            q.put(line)
+        q.put(None)
+
+    def stop_all():
+        for p in procs:
+            if p.poll() is None:
+                p.terminate()
+
+    queues = []
+    status = fixtures = 0
+    try:
+        for n in names:
+            strata = [s for s in shared_lint.strata_of(n) if s not in linted]
+            linted.update(strata)
+            env = dict(os.environ, PYTHONUNBUFFERED="1", **{PART: "1", PART_LINT: ",".join(strata)})
+            procs.append(subprocess.Popen([sys.executable, os.path.join(ROOT, "bin", "brio"), "check", n] + filt,
+                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                          errors="replace", env=env))
+            q = queue.Queue()
+            threading.Thread(target=pump, args=(procs[-1].stdout, q), daemon=True).start()
+            queues.append(q)
+        dead = None
+        for k, (proc, q) in enumerate(zip(procs, queues)):
+            while dead is None:
+                try:
+                    line = q.get(timeout=0.2)
+                except queue.Empty:
+                    dead = next((i for i, p in enumerate(procs) if (p.poll() or 0) < 0), None)
+                    continue
+                if line is None:
+                    break
+                sys.stdout.write(line)
+                sys.stdout.flush()
+                if FIXTURE_LINE.match(line):
+                    fixtures += 1
+            if dead is None and proc.wait() < 0:
+                dead = k
+            if dead is not None:
+                break
+            status |= proc.wait()
+        if dead is not None:
+            stop_all()
+            for name, q in list(zip(names, queues))[k:]:
+                while True:
+                    try:
+                        line = q.get_nowait()
+                    except queue.Empty:
+                        break
+                    if line is not None:
+                        sys.stdout.write(line)
+            print("brio check: the check of %s died by signal %d - the run FAILED, the other checks were "
+                  "stopped" % (names[dead], -procs[dead].returncode))
+            sys.stdout.flush()
+            status |= 1
+    except BaseException:
+        stop_all()
+        raise
+    return status, fixtures
 
 
 def main(argv):
@@ -413,32 +562,30 @@ def main(argv):
         if n not in SCRIPTS:
             print("brio check: unknown stratum %r (one of %s, all)" % (n, ", ".join(SCRIPTS)))
             return 2
+    filt = rest[1:]
+    from cli import jobs
+    if os.environ.get(PART):
+        # Stopped by the outer check with TERM: unwind, so the script this
+        # check started is stopped too and no queued build starts.
+        signal.signal(signal.SIGTERM, jobs.raise_terminated)
+        lint_strata = [s for s in os.environ.get(PART_LINT, "").split(",") if s]
+        with jobs.pool():
+            return check_stratum(names[0], filt, lint_strata)[0]
     status = banner_guard()
     sys.stdout.flush()
-    linted = set()
-    fixtures = 0
-    for n in names:
-        code, seen = run_script(n, rest[1:])
-        status |= code
-        fixtures += seen
-        if not rest[1:]:
-            from cli import fit
-            status |= fit.run([n], quiet=True)
-            if n in GUARDED:
-                status |= vector_guard(n)
-            status |= vector_needs_guard(n)
+    with jobs.pool():
+        if len(names) > 1:
+            code, fixtures = check_all(names, filt)
+        else:
             from cli import shared_lint
-            strata = [s for s in shared_lint.strata_of(n) if s not in linted]
-            linted.update(strata)
-            shared_lint.lint(strata)   # a report: its counts fail nothing
-            status |= external_guard(n)
-            sys.stdout.flush()   # before the next script writes to the same stream
-    if which == "all" and not rest[1:]:
+            code, fixtures = check_stratum(names[0], filt, shared_lint.strata_of(names[0]))
+    status |= code
+    if which == "all" and not filt:
         from cli import shared_lint
         shared_lint.lint(["kernel", "util", "devices"])
-    if rest[1:] and fixtures == 0:
+    if filt and fixtures == 0:
         print("brio check: the filter %r matched no fixture of %s - nothing was checked"
-              % (" ".join(rest[1:]), ", ".join(names)))
+              % (" ".join(filt), ", ".join(names)))
         status |= 1
     return status
 

@@ -22,10 +22,14 @@
 # for each part named on its "// mcu: <list>" line.
 #
 # No CMake coupling on purpose (same as the other three scripts): the
-# compiler is called directly, the sweep takes seconds, no hardware.
+# compiler is called directly and the sweep needs no hardware.
 #
 # Usage: brio check ch32v00x            all TUs, all parts
 #        brio check ch32v00x pin        only TUs/negatives matching "pin"
+#
+# The compiles run several at once, within the job limit, and the lines
+# print in the order of a serial run, TU by TU (cli/checks/par.sh, which
+# also holds the run's temporary files).
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -39,6 +43,8 @@ COMMON="-mabi=ilp32e -std=gnu++23 -Os -Wall -Wextra -Werror -fno-exceptions -fno
 PARTS="ch32v006k8 ch32v006e8 ch32v006f8 ch32v006d8 ch32v003f4 ch32v003a4 ch32v003j4"
 FILTER="${1:-}"
 fail=0
+. cli/checks/par.sh
+. cli/checks/rt_check.sh
 
 # The part's own flags: the same three facts ch32v00x/cmake/family.cmake
 # derives from CH32V00X_MCU - the chip's definition, the package's (the
@@ -53,6 +59,7 @@ part_flags() {
     esac
 }
 
+sweep() {
 for tu in test/family_ch32v00x/*.cpp; do
     [ -e "$tu" ] || continue
     case "$tu" in *"$FILTER"*) ;; *) continue ;; esac
@@ -61,12 +68,12 @@ for tu in test/family_ch32v00x/*.cpp; do
     [ -n "$parts" ] || parts="$PARTS"
     for part in $parts; do
         for hpe in 0 1; do
-            if $CXX $(part_flags "$part") -DBRIO_CH32_HPE=$hpe "$tu" -o /dev/null 2>/tmp/check_ch32v00x_err; then
+            if par_run $CXX $(part_flags "$part") -DBRIO_CH32_HPE=$hpe "$tu" -o /dev/null; then
                 line="$line $part/hpe$hpe"
             else
                 line="$line $part/hpe$hpe:FAIL"
                 fail=1
-                sed "s/^/    /" /tmp/check_ch32v00x_err | head -15
+                sed "s/^/    /" "$PAR_OUT" | head -15
             fi
         done
     done
@@ -82,12 +89,13 @@ for tu in test/family_ch32v00x/neg/*.cpp; do
     fi
     line="$(basename "$tu" .cpp):"
     for part in $parts; do
-        if $CXX $(part_flags "$part") "$tu" -o /dev/null 2>/dev/null; then
-            line="$line $part:COMPILED(BAD)"
-            fail=1
-        else
-            line="$line $part:refused"
-        fi
+        par_neg $CXX $(part_flags "$part") "$tu" -o /dev/null
+        case $? in
+            0) line="$line $part:COMPILED(BAD)"; fail=1 ;;
+            1) line="$line $part:refused" ;;
+            2) line="$line $part:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+            *) line="$line $part:UNKNOWN"; fail=1 ;;
+        esac
     done
     echo "NEG $line"
 done
@@ -95,11 +103,12 @@ done
 # The runtime (design/runtime.md), over this family's own compiler and
 # flags: cli/checks/rt_check.sh. Runs unfiltered or as `brio check ch32v00x rt`.
 case "rt" in *"$FILTER"*)
-    . cli/checks/rt_check.sh
-    rt_check ch32v006k8 "$CXX" $(part_flags ch32v006k8) || fail=1
-    rt_check ch32v003f4 "$CXX" $(part_flags ch32v003f4) || fail=1
+    par_show rt_check ch32v006k8 "$CXX" $(part_flags ch32v006k8) || fail=1
+    par_show rt_check ch32v003f4 "$CXX" $(part_flags ch32v003f4) || fail=1
     ;;
 esac
+}
+par_sweep sweep
 
 [ "$fail" -eq 0 ] && echo "check_ch32v00x: OK" || echo "check_ch32v00x: FAILURES"
 exit "$fail"

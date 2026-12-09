@@ -19,9 +19,11 @@
 #   no relocation of .ram_text may name one of the seven: they live in
 #   flash, and a call to one from there would fault.
 #
-# Both print one line and return non-zero on a failure. A missing objdump
-# or readelf beside the compiler, or one that fails on the object, is a
-# failure: an empty disassembly would read as "no call".
+# Both print one line and return non-zero on a failure, and write their
+# objects under PAR_DIR (cli/checks/par.sh), the run's own directory, named
+# by the label and the shell's own process so two jobs never share one. A
+# missing objdump or readelf beside the compiler, or one that fails on the
+# object, is a failure: an empty disassembly would read as "no call".
 
 RT_SEVEN='memcpy|memmove|memset|memcmp|strlen|memchr|abort'
 
@@ -53,15 +55,15 @@ rt_calls_among_seven() {
 rt_check() {
     local label="$1" cxx="$2"; shift 2
     local od; od="$(rt_objdump "$cxx")"
-    local obj=/tmp/brio_rt_check.o line="RT $label:" ok=0 opt calls
+    local obj="${PAR_DIR:?}/rt.$label.$BASHPID.o" err="${PAR_DIR:?}/rt.$label.$BASHPID.err" line="RT $label:" ok=0 opt calls
     if [ ! -x "$od" ]; then
         echo "RT $label: NO-OBJDUMP ($od is not installed - the calls cannot be read)"
         return 1
     fi
     for opt in -Os -O3; do
-        if ! "$cxx" "$@" "$opt" -c brio/rt/rt.cpp -o "$obj" 2>/tmp/brio_rt_check_err; then
+        if ! "$cxx" "$@" "$opt" -c brio/rt/rt.cpp -o "$obj" 2>"$err"; then
             line="$line $opt:COMPILE-FAIL"; ok=1
-            sed "s/^/    /" /tmp/brio_rt_check_err | head -15
+            sed "s/^/    /" "$err" | head -15
             continue
         fi
         if ! calls="$(rt_calls_among_seven "$od" "$obj")"; then
@@ -80,14 +82,14 @@ rt_check() {
 ram_text_check() {
     local label="$1" cxx="$2" tu="$3"; shift 3
     local re; re="$(rt_readelf "$cxx")"
-    local obj=/tmp/brio_ram_text_check.o calls
+    local obj="${PAR_DIR:?}/ram_text.$label.$BASHPID.o" err="${PAR_DIR:?}/ram_text.$label.$BASHPID.err" calls
     if [ ! -x "$re" ]; then
         echo "RAM $label: NO-READELF ($re is not installed - the relocations cannot be read)"
         return 1
     fi
-    if ! "$cxx" "$@" -c "$tu" -o "$obj" 2>/tmp/brio_rt_check_err; then
+    if ! "$cxx" "$@" -c "$tu" -o "$obj" 2>"$err"; then
         echo "RAM $label: $(basename "$tu"):COMPILE-FAIL"
-        sed "s/^/    /" /tmp/brio_rt_check_err | head -15
+        sed "s/^/    /" "$err" | head -15
         return 1
     fi
     if ! "$re" -SW "$obj" | grep -q '\.ram_text'; then

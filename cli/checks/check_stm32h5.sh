@@ -19,11 +19,15 @@
 # refused must be refused at compile time).
 #
 # No CMake coupling on purpose (same as the other families' checks): the
-# compiler is called directly, the whole sweep takes seconds and needs no
+# compiler is called directly and the sweep needs no
 # hardware.
 #
 # Usage: brio check stm32h5            all TUs, all variants
 #        brio check stm32h5 pin        only TUs/negatives matching "pin"
+#
+# The compiles run several at once, within the job limit, and the lines
+# print in the order of a serial run, TU by TU (cli/checks/par.sh, which
+# also holds the run's temporary files).
 set -u
 cd "$(dirname "$0")/../.."
 
@@ -43,6 +47,8 @@ PACKAGED="stm32h562xx stm32h563xx"
 PACKAGES="64 100"
 FILTER="${1:-}"
 fail=0
+. cli/checks/par.sh
+. cli/checks/rt_check.sh
 
 # A variant "stm32h562xx@64" -> its compiler arguments: ST's device define
 # (STM32H562xx) and, after the @, the package the build names.
@@ -62,18 +68,19 @@ for mcu in $MCUS; do
     esac
 done
 
+sweep() {
 for tu in test/family_stm32h5/*.cpp; do
     [ -e "$tu" ] || continue
     case "$tu" in *"$FILTER"*) ;; *) continue ;; esac
     line="$(basename "$tu" .cpp):"
     for v in $VARIANTS; do
         # shellcheck disable=SC2046
-        if $CXX $(variant_args "$v") $FLAGS "$tu" -o /dev/null 2>/tmp/check_stm32h5_err; then
+        if par_run $CXX $(variant_args "$v") $FLAGS "$tu" -o /dev/null; then
             line="$line $v"
         else
             line="$line $v:FAIL"
             fail=1
-            sed "s/^/    /" /tmp/check_stm32h5_err | head -15
+            sed "s/^/    /" "$PAR_OUT" | head -15
         fi
     done
     echo "POS $line"
@@ -89,12 +96,13 @@ for tu in test/family_stm32h5/neg/*.cpp; do
     line="$(basename "$tu" .cpp):"
     for v in $mcus; do
         # shellcheck disable=SC2046
-        if $CXX $(variant_args "$v") $FLAGS "$tu" -o /dev/null 2>/dev/null; then
-            line="$line $v:COMPILED(BAD)"
-            fail=1
-        else
-            line="$line $v:refused"
-        fi
+        par_neg $CXX $(variant_args "$v") $FLAGS "$tu" -o /dev/null
+        case $? in
+            0) line="$line $v:COMPILED(BAD)"; fail=1 ;;
+            1) line="$line $v:refused" ;;
+            2) line="$line $v:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+            *) line="$line $v:UNKNOWN"; fail=1 ;;
+        esac
     done
     echo "NEG $line"
 done
@@ -104,11 +112,12 @@ done
 # from SRAM (.ram_text) and must call none of the runtime's functions in
 # flash. Runs unfiltered or as `brio check stm32h5 rt`.
 case "rt" in *"$FILTER"*)
-    . cli/checks/rt_check.sh
-    rt_check m33f "$CXX" $FLAGS || fail=1
-    ram_text_check m33f "$CXX" test/family_stm32h5/clock.cpp $FLAGS -DSTM32H562xx -DBRIO_STM32H5_PACKAGE_PINS=64 || fail=1
+    par_show rt_check m33f "$CXX" $FLAGS || fail=1
+    par_show ram_text_check m33f "$CXX" test/family_stm32h5/clock.cpp $FLAGS -DSTM32H562xx -DBRIO_STM32H5_PACKAGE_PINS=64 || fail=1
     ;;
 esac
+}
+par_sweep sweep
 
 [ "$fail" -eq 0 ] && echo "check_stm32h5: OK" || echo "check_stm32h5: FAILURES"
 exit "$fail"
