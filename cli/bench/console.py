@@ -109,24 +109,41 @@ def ended_on_purpose(run):
     return False
 
 
+# How long a run that declared a deliberate end must stay silent before
+# the capture ends without a prompt: a second, the "!! DELIBERATE" line's
+# drain plus what a board that came back from the halt or the stop prints
+# (a FAIL, a tally, the prompt) arriving well inside it.
+DELIBERATE_QUIET_S = 1.0
+
+
 def capture(ser, marker, timeout, echo=True, command=""):
     """Read until the run of `command` has opened (run_opening()), the
     marker has been seen after that opening, AND the prompt is back alone
-    on its line (at_prompt), or the time-out; or until a letter of the run
-    declared a deliberate end (ended_on_purpose()), after which the board
-    prints no prompt in this boot. An earlier run's tail before the
-    opening - its tally, its ALL: line, its prompt - neither shows the
-    marker nor stops the capture. Any marker is safe, "->" included: a
-    tally line is read to its end, "-> N pass, M fail", before the capture
-    can stop, since the prompt only ever follows a line's end."""
+    on its line (at_prompt), or the time-out. A letter of the run that
+    declared a deliberate end (ended_on_purpose()) promised that the board
+    prints no prompt in this boot, so after that line the capture ends at
+    the prompt all the same, or after DELIBERATE_QUIET_S of silence, or at
+    the time-out, and counts as complete: it READS PAST THE END, so a
+    board that came back from the halt or the stop it declared and printed
+    a FAIL, a tally or the prompt has them judged. An earlier run's tail
+    before the opening - its tally, its ALL: line, its prompt - neither
+    shows the marker nor stops the capture. Any marker is safe, "->"
+    included: a tally line is read to its end, "-> N pass, M fail", before
+    the capture can stop, since the prompt only ever follows a line's
+    end."""
     text = ""
     opened = run_opening(text, command)
     seen = marker == ""
-    deadline = time.time() + timeout
+    ended = False
+    last_byte = time.time()
+    deadline = last_byte + timeout
     while time.time() < deadline:
         chunk = ser.read(ser.in_waiting or 1)
         if not chunk:
+            if ended and time.time() - last_byte >= DELIBERATE_QUIET_S:
+                return text, True
             continue
+        last_byte = time.time()
         piece = chunk.decode("ascii", "replace")
         text += piece
         if echo:
@@ -142,15 +159,15 @@ def capture(ser, marker, timeout, echo=True, command=""):
             # The help key lists the image's keys and runs nothing: the
             # menu's all-key line is its end, whatever the marker.
             seen = True
-        if seen and at_prompt(text):
+        if (seen or ended) and at_prompt(text):
             return text, True
         if unknown_key(text[opened:]) and at_prompt(text):
             # The image does not hold the key: its answer is in, and no
             # marker is coming (judge() reports it).
             return text, True
-        if ended_on_purpose(text[opened:]):
-            return text, True
-    return text, False
+        if not ended:
+            ended = ended_on_purpose(text[opened:])
+    return text, ended
 
 
 def unknown_key(run):
@@ -423,13 +440,22 @@ def print_typed(rows):
         print("    %s  %-18s %-26s %-14s %s" % (r["verdict"], value, bound_text(r), margin, r["name"]))
 
 
-def write_result(path, name, command, text, complete):
+def write_result(path, name, command, text, complete, exit_code=0, said="pass", counts=None):
     """The run's result as JSON at `path`: the board, the command, whether
     the capture ended on its marker and prompt, why the key ran no letter
     when it ran none ("ran_nothing"), the summary's counts, the
     typed verdicts and the hang reports, all read from the run of the
     command alone (run_opening(); "opened" false when the capture holds no
-    echo of it, and then nothing was read)."""
+    echo of it, and then nothing was read) - and THE VERB'S VERDICT: "exit",
+    the verb's exit status (0 only for a run it passed), "verdict", its last
+    words ("pass" for a pass), and "fail", every failure the judge counted
+    (`counts`, filled by judge() or timed_out(): the suite's own, the FAIL
+    lines and letters no tally closed, the letters that judged nothing, the
+    marked-line problems, the lines lost under --strict) - the summary's
+    own count when the judge stopped before counting (no run seen, an
+    unknown key, a board that never fell silent), and never 0 beside a
+    non-zero "exit": a run the verb failed counts one failure at least.
+    "suite_fail" carries the summary's own count in every case."""
     at = run_opening(text, command)
     opened = at is not None
     text = text[at:] if opened else ""
@@ -448,7 +474,10 @@ def write_result(path, name, command, text, complete):
         # image does not hold it), "empty set" (its all-key holds no letter
         # in this image) or "menu" ('?' lists the keys); null otherwise.
         "ran_nothing": nothing,
-        "fail": fails, "skipped": skips(text, "ALL:"), "lost": losses(text, "ALL:"),
+        "exit": exit_code, "verdict": said,
+        "fail": max(sum(counts.values()) if counts else fails, 1 if exit_code else 0),
+        "suite_fail": fails,
+        "skipped": skips(text, "ALL:"), "lost": losses(text, "ALL:"),
         "typed": typed_verdicts(text), "hangs": hangs(text),
         "open_letters": open_letters(text), "empty_letters": empty_letters(text),
     }
@@ -537,7 +566,7 @@ def no_run(name, why):
     return "board %s: no run seen: %s" % (name, why)
 
 
-def judge(text, marker, strict, name, command="", banners=True):
+def judge(text, marker, strict, name, command="", banners=True, counts=None):
     """The run's verdict, over the run of `command` alone (run_part()): the
     suite's own failures, the marked lines read whole, and - under
     --strict - the lines a writer lost. Dies on any.
@@ -568,7 +597,10 @@ def judge(text, marker, strict, name, command="", banners=True):
     that timed out is reported by cmd_run, in those words. A suite with no
     TestBench (seven of the AVR stratum's, util/testbench.hpp names them)
     prints no banner, so no letter of it is ever open here: it is judged
-    by its tallies alone, a declared gap."""
+    by its tallies alone, a declared gap.
+
+    `counts`, a dict when given, receives every failure counted, by kind,
+    before the verb dies on any (write_result() reports their sum)."""
     run = run_part(text, command, name)
     if run is None:
         die(no_run(name, "the board never echoed the command '%s' on a line of its own"
@@ -611,6 +643,9 @@ def judge(text, marker, strict, name, command="", banners=True):
     lost = losses(text, marker)
     if lost:
         print("bench: the writer lost %d line(s)" % lost)
+    if counts is not None:
+        counts.update({"suite": fails, "unclosed": unclosed, "empty": empty,
+                       "marked": len(problems), "lost": lost if strict else 0})
     if fails:
         die("board %s reported %d failure(s)" % (name, fails))
     if unclosed:
@@ -623,10 +658,11 @@ def judge(text, marker, strict, name, command="", banners=True):
         die("board %s: lines lost under --strict" % name)
 
 
-def timed_out(text, name, command, marker, timeout):
+def timed_out(text, name, command, marker, timeout, counts=None):
     """A capture that did not end on its marker and the prompt: what the
     run printed is reported - or, with no echo of the command, that no run
-    was seen - and the verb dies on the time-out, in those words."""
+    was seen - and the verb dies on the time-out, in those words. `counts`,
+    as judge()'s, receives the suite's failures and the open letters'."""
     run = run_part(text, command, name)
     if run is None:
         print("bench: " + no_run(name, "the board never echoed the command '%s' on a line "
@@ -634,25 +670,65 @@ def timed_out(text, name, command, marker, timeout):
     else:
         report_hangs(run, name)
         print_typed(typed_verdicts(run))
-        report_open(run, name, complete=False)
+        unclosed = report_open(run, name, complete=False)
+        if counts is not None:
+            counts.update({"suite": verdict(run, marker)[0], "unclosed": unclosed})
     die("timed out after %.0f s waiting for '%s' + prompt on board %s" % (timeout, marker, name))
+
+
+def discard_result(args):
+    """Remove the --json path's file before the verb does anything: a verb
+    that dies before it writes (an unknown board, a port that will not
+    open) must not leave an earlier run's result to be read as this one."""
+    if args.json and os.path.exists(args.json):
+        os.remove(args.json)
 
 
 def cmd_run(args):
     name, command, marker = args.name, args.command, args.expect
+    discard_result(args)
     speed = speed_for(name, args.app)
     print("bench: board %s console %s @ %d, command '%s'"
           % (name, console_path(name), speed, command))
     with open_console_at(name, speed) as ser:
-        wake(ser, args.timeout)
+        woken(args, ser, name, command)
         send(ser, command)
         text, complete = capture(ser, marker, args.timeout, command=command)
     print("")
+    return judged_run(args, name, command, marker, text, complete, suite_has_banner(name, args.app))
+
+
+def woken(args, ser, name, command):
+    """wake() for a verb that may write --json: a board that never falls
+    silent ends the verb before any run, and the result file then says so
+    (no run, the verb's exit and last words) rather than keeping whatever
+    an earlier run left at the path."""
+    try:
+        wake(ser, args.timeout)
+    except SystemExit as e:
+        if args.json:
+            write_result(args.json, name, command, "", False,
+                         e.code if isinstance(e.code, int) else 1, str(e.code), {})
+        raise
+
+
+def judged_run(args, name, command, marker, text, complete, banners):
+    """The verdict of a captured run - timed_out() for a capture that did
+    not complete, judge() for one that did - and, under --json, the result
+    written with that verdict once it is known: the verb's exit status, its
+    last words and the failures counted. Dies as they die; 0 for a pass."""
+    counts = {}
+    try:
+        if not complete:
+            timed_out(text, name, command, marker, args.timeout, counts)
+        judge(text, marker, args.strict, name, command, banners, counts)
+    except SystemExit as e:
+        if args.json:
+            code = e.code if isinstance(e.code, int) else 1
+            write_result(args.json, name, command, text, complete, code, str(e.code), counts)
+        raise
     if args.json:
-        write_result(args.json, name, command, text, complete)
-    if not complete:
-        timed_out(text, name, command, marker, args.timeout)
-    judge(text, marker, args.strict, name, command, suite_has_banner(name, args.app))
+        write_result(args.json, name, command, text, complete, 0, "pass", counts)
     return 0
 
 
@@ -673,6 +749,7 @@ def cmd_duo(args):
     this path has never run. It is written to the same console protocol as
     `run`, which is exercised daily.
     """
+    discard_result(args)
     dut_name, dut_cmd = split_pair(args.dut, "dut")
     ins_name, script = split_pair(args.instrument, "instrument")
     if not os.path.isfile(script):
@@ -693,16 +770,12 @@ def cmd_duo(args):
                 die("instrument %s did not answer step '%s'" % (ins_name, step))
         with open_console_at(dut_name, dut_speed) as dut:
             print("bench: dut %s <- '%s'" % (dut_name, dut_cmd))
-            wake(dut, args.timeout)
+            woken(args, dut, dut_name, dut_cmd)
             send(dut, dut_cmd)
             text, complete = capture(dut, args.expect, args.timeout, command=dut_cmd)
     print("")
-    if args.json:
-        write_result(args.json, dut_name, dut_cmd, text, complete)
-    if not complete:
-        timed_out(text, dut_name, dut_cmd, args.expect, args.timeout)
-    judge(text, args.expect, args.strict, dut_name, dut_cmd, suite_has_banner(dut_name, args.app))
-    return 0
+    return judged_run(args, dut_name, dut_cmd, args.expect, text, complete,
+                      suite_has_banner(dut_name, args.app))
 
 
 def split_pair(text, what):

@@ -1,10 +1,15 @@
-"""Host cases for the bench's judge (cli/bench/console.py) and for the
-flash's end of a declared leg (cli/bench/flash.py, cmake/end_legs.tcl):
-a stale tail never judged, a run that never opened reported as no run
-seen, a letter that judges nothing failed unless it says so, the board
-made idle before the send, and a declared leg ended by the flash while a
-hang's record is kept. Registered with ctest by test/CMakeLists.txt; run
-alone with: python3 -I test/test_bench_judge/judge_cases.py"""
+"""Host cases for the bench's judge (cli/bench/console.py), for the host
+end of the serial suites (cli/bench/stress.py) and for the flash's end of
+a declared leg (cli/bench/flash.py, cmake/end_legs.tcl): a stale tail
+never judged, a run that never opened reported as no run seen, a letter
+that judges nothing failed unless it says so, a FAIL printed after a
+deliberate end read and counted, the result file carrying the verb's
+verdict, a source leg's stream judged on the host, the board made idle
+before the send, and a declared leg ended by the flash while a hang's
+record is kept. Registered with ctest by test/CMakeLists.txt; run alone
+with: python3 -I test/test_bench_judge/judge_cases.py. Without pyserial
+the bench's modules do not import and the cases FAIL (exit 1): a host
+that cannot run them must not read as one where they passed."""
 
 import contextlib
 import io
@@ -24,9 +29,10 @@ sys.path.insert(0, ROOT)
 try:
     from cli.bench import console  # noqa: E402
     from cli.bench import flash  # noqa: E402
+    from cli.bench import stress  # noqa: E402
 except SystemExit as missing:      # the bench's modules need pyserial
-    print("judge_cases: not run on this host: %s" % missing.code)
-    sys.exit(0)
+    print("judge_cases: FAILED, no case run on this host: %s" % missing.code)
+    sys.exit(1)
 
 L = "\r\n"
 
@@ -98,6 +104,35 @@ class StaleTail(unittest.TestCase):
         status, said = judged(text, marker="fail", command="x")
         self.assertEqual(status, "ok")
         self.assertIn("a deliberate end", said)
+
+    def test_the_capture_reads_past_a_deliberate_end(self):
+        # A board that came back from the halt it declared prints a FAIL,
+        # its tally and the prompt: they are read, and they fail the run.
+        end = ("x" + L + "-- [x] break_here (by name)" + L +
+               "!! DELIBERATE  letter x: break_here(): a halt under a probe, a fault without one" + L)
+        back = ("  ... and it came back, which means neither happened" + L +
+                "  FAIL  break_here() returned instead of halting or faulting" + L +
+                "  -> 0 pass, 1 fail" + L + L + "> ")
+        text, complete = console.capture(FakeSerial([end, back]), "fail", 2.0, echo=False, command="x")
+        self.assertTrue(complete)
+        self.assertTrue(text.endswith(back))
+        status, said = judged(text, marker="fail", command="x")
+        self.assertIn("reported 1 failure", status)
+
+    def test_a_fail_after_a_deliberate_end_with_no_prompt_fails(self):
+        run = ("x" + L + "-- [x] break_here (by name)" + L +
+               "!! DELIBERATE  letter x: break_here(): a halt under a probe" + L +
+               "  FAIL  break_here() returned instead of halting or faulting" + L)
+        saved = console.DELIBERATE_QUIET_S
+        console.DELIBERATE_QUIET_S = 0.1
+        try:
+            text, complete = console.capture(FakeSerial([run]), "fail", 2.0, echo=False, command="x")
+        finally:
+            console.DELIBERATE_QUIET_S = saved
+        self.assertTrue(complete)
+        status, said = judged(text, marker="fail", command="x")
+        self.assertIn("failure(s) in letters that did not end", status)
+        self.assertIn("printed 1 FAIL line(s)", said)
 
     def test_a_leg_does_not_complete_the_capture(self):
         run = ("i" + L + "-- [i] a real reset" + L +
@@ -289,6 +324,111 @@ class ImageKeysMore(unittest.TestCase):
                     console.write_result(path, "B", command, run, True)
                 with open(path) as f:
                     self.assertEqual(json.load(f)["ran_nothing"], why)
+
+
+class ResultCarriesTheVerdict(unittest.TestCase):
+    """--json writes the verb's verdict: its exit status, its last words and
+    every failure the judge counted, not the summary's count alone."""
+
+    class Args:
+        timeout = 1.0
+        strict = False
+
+        def __init__(self, path):
+            self.json = path
+
+    def result_of(self, run, command="z", marker="ALL:"):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "r.json")
+            with contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    code = console.judged_run(self.Args(path), "B", command, marker, run, True, True)
+                except SystemExit as e:
+                    code = e.code
+            with open(path) as f:
+                return code, json.load(f)
+
+    def test_a_pass_writes_exit_zero(self):
+        run = ("z" + L + "-- [a] one" + L + "  PASS  one" + L + "  -> 1 pass, 0 fail" + L + L +
+               "ALL: 1 pass, 0 fail" + L + "> ")
+        code, r = self.result_of(run)
+        self.assertEqual(code, 0)
+        self.assertEqual((r["exit"], r["verdict"], r["fail"]), (0, "pass", 0))
+
+    def test_a_run_the_judge_refuses_before_counting_still_counts_a_failure(self):
+        code, r = self.result_of("> ")   # no echo of the command: no run seen
+        self.assertNotEqual(r["exit"], 0)
+        self.assertIn("no run seen", r["verdict"])
+        self.assertGreaterEqual(r["fail"], 1)
+
+    def test_an_open_letter_is_a_failure_in_the_file(self):
+        # The summary counts no fail; the letter the board never closed does.
+        run = ("z" + L + "-- [a] one" + L + "  PASS  one" + L + "-- [b] two" + L + "  FAIL  two" + L +
+               "  -> 0 pass, 0 fail" + L + L + "ALL: 1 pass, 0 fail" + L + "> ")
+        code, r = self.result_of(run)
+        self.assertNotEqual(code, 0)
+        self.assertNotEqual(r["exit"], 0)
+        self.assertIn("did not end", r["verdict"])
+        self.assertEqual(r["suite_fail"], 0)
+        self.assertGreaterEqual(r["fail"], 1)
+
+
+class SourceLegs(unittest.TestCase):
+    """brio stress judges a source leg's stream on the host: a wrong byte or
+    a count other than the board's own fails the letter."""
+
+    def leg(self, **kw):
+        leg = {"op": "source", "mode": 3, "baud": 921600, "format": "8N1", "host_sent": 0,
+               "host_got": 12000, "first_bad": None, "declined": False, "count": 12000,
+               "window_ms": 600}
+        leg.update(kw)
+        return leg
+
+    def test_a_whole_exact_stream_passes(self):
+        self.assertEqual(stress.judge_leg(self.leg(), 921600), [])
+
+    def test_a_short_or_wrong_stream_fails(self):
+        self.assertTrue(stress.judge_leg(self.leg(host_got=11572, first_bad=5121), 921600))
+        self.assertTrue(stress.judge_leg(self.leg(host_got=11572), 921600))
+
+    def test_the_count_is_the_boards_own_when_it_says_it(self):
+        # A rung whose window cannot carry the count: the board sent what fit.
+        self.assertEqual(stress.judge_leg(self.leg(baud=115200, host_got=6976, board_sent=6976), 921600), [])
+        self.assertTrue(stress.judge_leg(self.leg(baud=115200, host_got=5743, board_sent=6976), 921600))
+
+    def test_a_transmitter_that_stops_and_says_so_fails(self):
+        # The RP ladder's rung: a quarter second of line in a 1.5 s window,
+        # the whole stream the letter's contract; the board says 2000 of 2880.
+        leg = self.leg(baud=115200, count=2880, window_ms=1500, host_got=2000, board_sent=2000)
+        self.assertTrue(stress.judge_leg(leg, 921600))
+        self.assertEqual(stress.judge_leg(dict(leg, host_got=2880, board_sent=2880), 921600), [])
+
+    def test_with_no_report_the_meant_count_is_judged(self):
+        self.assertTrue(stress.judge_leg(self.leg(baud=115200, host_got=5000), 921600))
+        self.assertEqual(stress.judge_leg(self.leg(baud=115200, host_got=6976), 921600), [])
+
+    def test_an_echo_is_judged_where_the_letters_claim_it_exact(self):
+        echo = self.leg(op="echo", baud=115200, host_sent=8000, host_got=8000)
+        self.assertEqual(stress.judge_leg(echo, 921600), [])
+        self.assertTrue(stress.judge_leg(dict(echo, first_bad=1287), 921600))
+        self.assertTrue(stress.judge_leg(dict(echo, host_got=0), 921600))
+        self.assertTrue(stress.judge_leg(dict(echo, op="burst", first_bad=5), 921600))
+        # A burst the board only receives brings nothing back: no failure.
+        self.assertEqual(stress.judge_leg(dict(echo, op="burst", host_got=0), 921600), [])
+
+    def test_above_the_judged_rate_and_declined_legs_are_not_judged(self):
+        self.assertIsNone(stress.judge_leg(self.leg(baud=2000000, host_got=5), 921600))
+        self.assertIsNone(stress.judge_leg(self.leg(declined=True, host_got=0), 921600))
+        self.assertIsNone(stress.judge_leg(self.leg(op="echo", baud=1000000, first_bad=3), 921600))
+        self.assertIsNone(stress.judge_leg(self.leg(op="sink"), 921600))
+
+    def test_the_boards_count_is_read_from_its_report_line(self):
+        for line, n in (("  source at 115200: 6976 bytes in 606090 us", 6976),
+                        ("  921600 baud to the host: 23040 of 23040 bytes sent (the host's tally judges them)", 23040),
+                        ("  source txdma 115200 8N1: received=0 sent=12000 echoed=0 dropped=0 first_bad=0", 12000),
+                        ("  source at 460800: 11520 sent", 11520)):
+            found = [int(m.group(1)) for m in (r.search(line) for r in stress.BOARD_SENT_RES) if m]
+            self.assertEqual(found[:1], [n], line)
 
 
 class PeerProof(unittest.TestCase):

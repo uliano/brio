@@ -68,6 +68,34 @@ figures mean anything about the board. What it IS good for is CONTENT -
 which byte, in which order, with which frame - and every number it prints
 is a count of bytes, never a rate.
 
+WHAT IS JUDGED WHERE. A letter fails when its tally is missing or counts a
+fail, or when a leg the host judges fails, or when the board reports a
+source leg the host never ran (its HOST line lost or unreadable). The
+board judges what it received: the sink, sink_bursts, echo, burst and
+poke legs' bytes are counted and compared on the board, and its tally
+says so. The host judges what only it receives:
+
+  - a SOURCE leg's stream: every byte against the board's xorshift; the
+    count against what the board says it sent (its report line after the
+    leg - "source at <baud>: N bytes", "<baud> baud to the host: N of M
+    bytes sent", "sent=N"); and what was sent against what the leg was
+    MEANT to send - the announced count when its wire time fits the
+    window, the window's worth less 1 per cent when it does not - so a
+    transmitter that stops early and says so fails;
+  - an ECHO or BURST leg at 115200 and below, where the letters claim the
+    echo exact: every byte back against the byte sent, in order, and an
+    echo that brings nothing back. Its count is not judged (the host's
+    window may cut the tail).
+
+A source leg above --judge-to (921600 by default, the rung the suites'
+default ladders hold as the bridges' ceiling; above it the Debug Probe's
+bridge has lost bytes at 2 and 3 Mbaud), an echo above 115200 (above the
+transport's lossless rate a letter asks the board to count its losses,
+not to have none) and a leg declined above the bridge's ceiling are
+printed and not judged. The host reads the port from the moment it moves
+it to the leg's rate, through the board's settle, so the instrument never
+leaves the board's stream queued unread.
+
 USE
 
     brio flash sc21.1 test_samc_uart
@@ -91,6 +119,7 @@ ceiling - with letter w, and only with --beyond-vcp, for the rungs above:
     brio stress --letters w --beyond-vcp --port <the same>
 """
 import argparse
+import re
 import sys
 import time
 
@@ -105,6 +134,32 @@ LFSR_SEED = 0x12345678
 # (the ST-LINK VCP; the CH340s reach 3 Mbaud and say so with
 # --beyond-vcp). Above it a leg is passive unless asked for.
 VCP_CEILING = 921600
+# The highest rate at which a source leg's stream is JUDGED by default: the
+# rung the suites' default ladders hold as the bridges' ceiling
+# (test_stm32_dma's letter u, the RP serial suites' sink verdicts); above
+# it the Debug Probe's bridge has lost bytes at 2 and 3 Mbaud, so a leg
+# there measures the bridge and is printed, not judged. --judge-to moves it.
+JUDGE_CEILING = 921600
+# A source leg's tail: the host reads past the window while the board's
+# stream still arrives, until SOURCE_QUIET_S of silence, never more than
+# SOURCE_TAIL_S past the window. Every suite announcing source legs is
+# silent at least 150 ms after its last byte before it speaks at the
+# console's rate (the SAM's back_to_console(); the others wait half a
+# second or more), so the quiet ends the read first.
+SOURCE_QUIET_S = 0.08
+# The highest rate at which an echo or burst leg's bytes back are judged:
+# the letters claim an exact echo at 115200 and below (test_samc_uart's e,
+# f, l and p; docs/samc21/sercom.md excuses the host's view only above
+# 115200, where the bridge, not the board, decides what comes back).
+EXACT_ECHO_BAUD = 115200
+SOURCE_TAIL_S = 0.5
+# The board's own count of a source leg, on its report line after the leg:
+# test_stm32_dma and bench_ch32 ("source at B: N bytes" / "N sent"), the
+# RP serial suites ("B baud to the host: N of M bytes sent"),
+# test_samc_uart ("source ...: received=R sent=N").
+BOARD_SENT_RES = (re.compile(r"source at \d+: (\d+) (?:bytes|sent)"),
+                  re.compile(r"\d+ baud to the host: (\d+) of \d+ bytes sent"),
+                  re.compile(r"source .*\bsent=(\d+)"))
 
 BITS = {"5": serial.FIVEBITS, "6": serial.SIXBITS,
         "7": serial.SEVENBITS, "8": serial.EIGHTBITS,
@@ -181,7 +236,20 @@ class Board:
         self.buf = b""
         self.ser.reset_input_buffer()
         self.reconfigure(baud, fmt)
-        time.sleep(0.14)                      # the board's own settle
+        # THE BOARD'S OWN SETTLE IS READ THROUGH, NEVER SLEPT: a source leg
+        # starts on the board about 100 ms after its HOST line
+        # (test_stm32_dma: the drain, 50 ms, the rate moved, 50 ms), and a
+        # host that sleeps 140 ms unread leaves 40 ms of the stream queued
+        # in the bridge and the driver - 3.7 KB at 921600 - before its
+        # first read. What arrives here is the leg's own first bytes.
+        got = bytearray()
+        settle_end = time.time() + 0.14
+        while time.time() < settle_end:
+            n = self.ser.in_waiting
+            if n:
+                got += self.ser.read(n)
+            else:
+                time.sleep(0.002)
         mask = MASK[fmt[0]]
         # Leave half a second of the window unused, so the wire is silent
         # before the board prints its report.
@@ -204,7 +272,6 @@ class Board:
             t_host = time.time()
         deadline = t_host + window_ms / 1000.0
 
-        got = bytearray()
         sent = 0
         payload = b""
         # ABOVE THE BRIDGE'S CEILING, PUMP NOTHING. Feeding a wire that
@@ -291,13 +358,27 @@ class Board:
         # NEVER past the window. A leg that ends early gets its 300 ms of
         # quiet; one that runs to the edge gets whatever is left, and the
         # port is back at the console's own rate before the board speaks.
-        quiet = time.time() + 0.3
-        hard = min(deadline, time.time() + max(0.6, pump_s + 0.6))
+        #
+        # A SOURCE LEG IS READ WHOLE: the board's stream starts after its
+        # own settle and may run to the end of ITS window, which starts
+        # after the HOST line this clock started at - so the host waits for
+        # the first byte until the window's end and reads on past it while
+        # bytes still come, until SOURCE_QUIET_S of silence (at most
+        # SOURCE_TAIL_S past the window). A stream cut at the host's
+        # deadline would read as short.
+        if op == "source" and not declined:
+            quiet = deadline
+            hard = deadline + SOURCE_TAIL_S
+            gap = SOURCE_QUIET_S
+        else:
+            quiet = time.time() + 0.3
+            hard = min(deadline, time.time() + max(0.6, pump_s + 0.6))
+            gap = 0.08
         while time.time() < quiet and time.time() < hard:
             n = self.ser.in_waiting
             if n:
                 got += self.ser.read(n)
-                quiet = time.time() + 0.08
+                quiet = time.time() + gap
             else:
                 time.sleep(0.005)
         self.reconfigure(CONSOLE_BAUD)
@@ -305,7 +386,7 @@ class Board:
 
         result = {"op": op, "mode": mode, "baud": baud, "format": fmt,
                   "host_sent": sent, "host_got": len(got), "first_bad": None,
-                  "declined": declined}
+                  "declined": declined, "count": count, "window_ms": window_ms}
         if op == "sink_bursts":
             result["bursts"] = sent // max(1, count)
         if declined:
@@ -343,14 +424,32 @@ class Board:
         """
         self.send(key)
         self.legs = []
+        self.orphans = []
         end = time.time() + timeout
         while time.time() < end:
             line = self.read_line(timeout=min(8.0, max(0.2, end - time.time())))
             if line is None:
                 continue
             text = line.strip()
+            # The board's own count of the source leg just run, on its
+            # report line: what the host's stream is judged against.
+            # A report with no source leg awaiting it is a leg the host never
+            # ran: its HOST line was lost or garbled.
+            last = self.legs[-1] if self.legs else None
+            for pattern in BOARD_SENT_RES:
+                m = pattern.search(text)
+                if not m:
+                    continue
+                if last is not None and last["op"] == "source" and "board_sent" not in last:
+                    last["board_sent"] = int(m.group(1))
+                else:
+                    self.orphans.append("the board reported a source leg the host never ran "
+                                        "(its HOST line lost): %r" % text[m.start():][:80])
+                break
             if text.startswith("HOST "):
                 parts = text.split()
+                if len(parts) < 7:
+                    self.orphans.append("a HOST line the host could not read: %r" % text[:80])
                 if len(parts) >= 7:
                     t_host = time.time()
                     window_ms = int(parts[5])
@@ -366,6 +465,73 @@ class Board:
             if text.startswith("ALL:"):
                 return self.legs, text
         return self.legs, None
+
+
+def frame_bits(fmt):
+    """The bits one character of `fmt` ("8N1", "7E2") takes on the wire."""
+    return 1 + int(fmt[0]) + (0 if fmt[1] == "N" else 1) + int(fmt[2])
+
+
+def source_required(leg):
+    """What a source leg was meant to send: the announced count when its
+    wire time fits the window (the RP serial suites' ladder, a quarter
+    second of line in 1.5 s; test_samc_uart's letter j, 12000 bytes at
+    115200 in 1.4 s; bench_ch32, a quarter second in 1.5 s - each letter's
+    contract is the whole stream), else the window's worth, less 1 per cent
+    for a divisor that runs slow (test_stm32_dma's letter u at 115200,
+    whose own verdict asks for a full window of 600 ms)."""
+    carry = int(leg["baud"] / frame_bits(leg["format"]) * leg.get("window_ms", 0) / 1000.0 * 0.99)
+    if leg["count"] * frame_bits(leg["format"]) <= leg["baud"] * leg.get("window_ms", 0) / 1000.0:
+        return leg["count"]
+    return min(leg["count"], carry)
+
+
+def judge_leg(leg, judge_to):
+    """What failed in a leg the host judges, an empty list for a pass, None
+    for a leg it does not judge:
+
+    - a SOURCE leg at or below `judge_to`, not declined: a wrong byte; a
+      count other than the board's own report of what it sent (else the
+      announced count); and a stream shorter than the leg was meant to
+      send (source_required()), so a transmitter that stopped early and
+      said so fails where the letter's contract is the whole stream;
+    - an ECHO or BURST leg at or below EXACT_ECHO_BAUD: a byte back that is
+      not the byte sent, in order; and, for an echo, nothing back at all.
+      Its count is not judged: the host's window may cut the echo's tail."""
+    if leg["declined"]:
+        return None
+    failures = []
+    if leg["op"] in ("echo", "burst"):
+        if leg["baud"] > EXACT_ECHO_BAUD:
+            return None
+        if leg["first_bad"] is not None:
+            failures.append("%s at %d %s: the first wrong byte back at %d"
+                            % (leg["op"], leg["baud"], leg["format"], leg["first_bad"]))
+        if leg["op"] == "echo" and leg["host_sent"] and not leg["host_got"]:
+            failures.append("echo at %d %s: nothing came back" % (leg["baud"], leg["format"]))
+        return failures
+    if leg["op"] != "source" or leg["baud"] > judge_to:
+        return None
+    if leg["first_bad"] is not None:
+        failures.append("source at %d: the first wrong byte at %d" % (leg["baud"], leg["first_bad"]))
+    required = source_required(leg)
+    if "board_sent" in leg:
+        if leg["host_got"] < leg["board_sent"]:
+            failures.append("source at %d: short, %d of the %d bytes the board sent"
+                            % (leg["baud"], leg["host_got"], leg["board_sent"]))
+        elif leg["host_got"] > leg["board_sent"]:
+            failures.append("source at %d: %d bytes, more than the %d the board sent"
+                            % (leg["baud"], leg["host_got"], leg["board_sent"]))
+        if leg["board_sent"] < required:
+            failures.append("source at %d: the board sent %d bytes, the leg was to send %d"
+                            % (leg["baud"], leg["board_sent"], required))
+    elif leg["host_got"] < required:
+        failures.append("source at %d: short, %d of the %d bytes the leg was to send"
+                        % (leg["baud"], leg["host_got"], required))
+    elif leg["host_got"] > leg["count"]:
+        failures.append("source at %d: %d bytes, more than the %d announced"
+                        % (leg["baud"], leg["host_got"], leg["count"]))
+    return failures
 
 
 def main():
@@ -395,6 +561,10 @@ def main():
                          "announces (test_stm32_dma's letter w wants this; "
                          "what comes back above the ceiling is the bridge's "
                          "noise, and the letter judges nothing)")
+    ap.add_argument("--judge-to", type=int, default=JUDGE_CEILING, metavar="BAUD",
+                    help="the highest rate at which a source leg's stream is "
+                         "judged here (default %d); a leg above it is printed "
+                         "and not judged" % JUDGE_CEILING)
     ap.add_argument("-q", "--quiet", action="store_true",
                     help="do not echo the board's console")
     args = ap.parse_args()
@@ -424,10 +594,20 @@ def main():
             print("=" * 64)
             print("letter", key)
             legs, tally = b.run_letter(key)
+            host_failures = list(b.orphans)
+            judged = 0
             for leg in legs:
                 print("  host:", leg)
+                found = judge_leg(leg, args.judge_to)
+                if found is not None:
+                    judged += 1
+                    host_failures += found
             print("  tally:", tally)
-            if tally is None or " 0 fail" not in tally:
+            if host_failures:
+                print("  host verdict: FAIL (%s)" % "; ".join(host_failures))
+            else:
+                print("  host verdict: PASS (%d leg(s) judged here)" % judged)
+            if tally is None or " 0 fail" not in tally or host_failures:
                 failures += 1
     print("=" * 64)
     print("letters with failures or no tally:", failures)

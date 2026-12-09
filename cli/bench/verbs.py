@@ -158,8 +158,10 @@ def main():
     p.add_argument("--strict", action="store_true",
                    help="a line the suite's writer lost fails the run")
     p.add_argument("--json", metavar="PATH",
-                   help="write the run's result there: the summary, the typed "
-                        "verdicts with their values and bounds, the hang reports")
+                   help="write the run's result there: the verb's verdict (its exit "
+                        "status, its last words, every failure it counted), the "
+                        "summary, the typed verdicts with their values and bounds, "
+                        "the hang reports")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("fuses",

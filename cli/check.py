@@ -7,6 +7,11 @@ with no CMake in between - and the rp2350 one calls TWO of them, the
 chip having two processor architectures); this module picks and runs
 them.
 
+A FILTER THAT MATCHES NOTHING FAILS: with a filter, the scripts must
+print at least one fixture's line (POS, NEG, RT, RAM, LINK, GUARD) over
+the strata checked, or the check fails saying the filter matched no
+fixture - a misspelt filter never reads as a clean check.
+
 THEN THE LINK GUARD, when no filter is given: every app of the
 stratum's build project built on every release preset - the family's
 smallest part among them - by `brio fit` (cli/fit.py), so an app that
@@ -286,6 +291,25 @@ def banner_guard():
     return 1 if found else 0
 
 
+# The lines a family script prints for each fixture it checked: a filter
+# under which none is printed matched nothing.
+FIXTURE_LINE = re.compile(r"^(POS|NEG|RT|RAM|LINK|GUARD) ")
+
+
+def run_script(name, rest):
+    """One family script, its output passed through as it comes; (its exit
+    status, the number of fixture lines it printed)."""
+    proc = subprocess.Popen([os.path.join(ROOT, "cli", "checks", SCRIPTS[name])] + rest,
+                            stdout=subprocess.PIPE, text=True, errors="replace")
+    fixtures = 0
+    for line in proc.stdout:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+        if FIXTURE_LINE.match(line):
+            fixtures += 1
+    return proc.wait(), fixtures
+
+
 def main(argv):
     rest = argv[1:]
     if rest and rest[0] in ("-h", "--help"):
@@ -300,8 +324,11 @@ def main(argv):
     status = banner_guard()
     sys.stdout.flush()
     linted = set()
+    fixtures = 0
     for n in names:
-        status |= subprocess.call([os.path.join(ROOT, "cli", "checks", SCRIPTS[n])] + rest[1:])
+        code, seen = run_script(n, rest[1:])
+        status |= code
+        fixtures += seen
         if not rest[1:]:
             from cli import fit
             status |= fit.run([n], quiet=True)
@@ -316,6 +343,10 @@ def main(argv):
     if which == "all" and not rest[1:]:
         from cli import shared_lint
         shared_lint.lint(["kernel", "util", "devices"])
+    if rest[1:] and fixtures == 0:
+        print("brio check: the filter %r matched no fixture of %s - nothing was checked"
+              % (" ".join(rest[1:]), ", ".join(names)))
+        status |= 1
     return status
 
 
