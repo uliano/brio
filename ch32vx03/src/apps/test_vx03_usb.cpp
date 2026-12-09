@@ -94,16 +94,27 @@
 //   h  (host: h) THE BULK HALT from the host: SET_FEATURE(ENDPOINT_HALT) on
 //      both bulk directions, CLEAR_FEATURE, the credits after it, one
 //      packet echoed after the clear
-//   d  (host: d) THE PACKET-MEMORY OVERFLOW: the counters in a healthy run,
+//   d  (host: m) THE PACKET-MEMORY OVERFLOW: the counters in a healthy run,
 //      then the finding staged on purpose with a bare wfi under the host's
-//      pour (the bus-master count is what keeps the platform's idle from
-//      it), the overflow counted and the receive buffer's own size halfword
-//      read out of the packet memory, and the port carrying bytes again
-//      once the core is awake
+//      numbered pour (the bus-master count is what keeps the platform's
+//      idle from it), the overflow counted and the receive buffer's own
+//      size halfword read out of the packet memory; once the core is awake the buffer
+//      table judged against the driver's image, the checks that found it
+//      damaged and the receptions dropped printed beside the run's
+//      overflows (the rate observed), and every word drained judged against
+//      the host's numbering: none behind and none out of step (exact), the
+//      packets the port never got, with no gap seen, counted and printed
+//   k  (host: k) THE BUFFER TABLE DAMAGED BY HAND, one fault at a time,
+//      each met by the one detector that finds it: endpoint zero's ADDR0_RX
+//      (the setup packet's own check, the hold tried and ended), the bulk
+//      OUT's ADDRn_RX (a chunk's own check, after the mark phase 1 left has
+//      taken the chunk before it), the bulk IN's ADDRn_TX (submit_in()'s
+//      check, the line going out right); the marks taken, the echo, the
+//      table put back and judged laid out
 // The host/device controller's own letters are listed in test_vx03_usbfs.
 //
 // build: boards = v203c6,v203c8
-// build: groups = auocyj,awvs,ahd
+// build: groups = auocyj,awvs,ahd,ak
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -704,15 +715,18 @@ constexpr uint32_t path_bound(HandoverPath p) {
 constexpr HandoverPath offer0_path{42u, 9u, 4u};
 constexpr HandoverPath stall0_path{36u, 13u, 6u};
 #else
-// ch32v203c8-release, counted by stepping the release image's instructions
-// (the call included): the empty packet through submit_in(0) - its checks,
-// no halfword copied, COUNT0_TX's store, the call into hand_over_control()
-// and its offer path to the return - 73 instructions, 10 taken branches
-// (calls and returns included), 4 accesses (COUNT0_TX, EPR0 read, store,
-// read); the stall through stall_control() into hand_over_control()'s path
-// without the corrective store - 35, 4 and 3.
-constexpr HandoverPath offer0_path{73u, 10u, 4u};
-constexpr HandoverPath stall0_path{35u, 4u, 3u};
+// ch32v203c8-release, the release image's instructions stepped (the call
+// included) and the buffer table's guards added as a delta of the listing:
+// the empty packet through submit_in(0) - its checks, ADDR0_TX and the
+// previous COUNT0_TX read against the table's image, the transmit count's
+// image stored, no halfword copied, COUNT0_TX's store, the call into
+// hand_over_control(), its look at the hold (hold_control()) and its offer
+// path to the return - 91 instructions, 11 taken branches (calls and
+// returns included), 6 accesses (ADDR0_TX, COUNT0_TX read, COUNT0_TX
+// stored, EPR0 read, store, read); the stall through stall_control() into
+// hand_over_control()'s path without the corrective store - 37, 4 and 3.
+constexpr HandoverPath offer0_path{91u, 11u, 6u};
+constexpr HandoverPath stall0_path{37u, 4u, 3u};
 #endif
 
 void tc_cost() {
@@ -1155,7 +1169,7 @@ void td_overflow() {
           since(b1.rx_repairs, b0.rx_repairs), ", dropped +", since(b1.rx_dropped, b0.rx_dropped), ", bus errors +",
           since(b1.errors, b0.errors), crlf);
     bench.verdict("with the core awake nothing overflows", since(b1.overruns, b0.overruns) == 0u);
-    cue("d", "to stage one (it pours for twenty seconds; this letter sleeps the core under it)");
+    cue("m", "to stage one (it pours numbered words for twenty seconds; this letter sleeps the core under it)");
     const bool started = pump_until([] { return CdcPort::rx_pending() != 0u; }, 5'000'000u).has_value();
     // A bare wfi - the instruction the platform's idle() does not take while
     // the controller holds its bus-master count - between the tick's wakes,
@@ -1174,24 +1188,361 @@ void td_overflow() {
     // endpoint, while the host still pours (twenty seconds).
     const uint32_t held = CdcPort::rx_pending();
     // Then awake, the port drained for two seconds: the repair brings it back.
+    // Every word is judged. The host's m mode pours NUMBERED words: 32-bit
+    // little-endian, 0, 1, 2, ..., written in blocks of 4096 bytes - whole
+    // 64-byte packets, so every packet carries 16 whole words, a packet
+    // starts on a word that is a multiple of 16, and a lost or repeated
+    // packet moves the count by a multiple of 16 (cdc-acm cuts a write into
+    // transfers of whole packets: its write buffer is twenty of them). No
+    // wrap inside a run: the bus carries 19 full-speed bulk packets a frame
+    // at most, 24.3 MB in the pour's twenty seconds, 6.1 million words,
+    // against 2^32. Against `next`, the word the stream owes:
+    //  - a word BEHIND it repeats or goes back: a packet handed on twice, or
+    //    what a buffer held before - the lie the repair must never let
+    //    through. Failed, exact;
+    //  - after a gap the port reported, the next word is a packet's first,
+    //    anywhere ahead: the gap skips everything queued, and the run before
+    //    it may end mid-packet at the ring's end (util/ring.hpp), so `next`
+    //    may stand inside a packet and a word inside one cut. Anything else
+    //    there - a word inside a packet, or one behind - fails, exact;
+    //  - a jump ahead by whole packets with no gap reported is the host's
+    //    output the port never got (measured: some 7,400 packets a run, the
+    //    whole sleep's pour, one overflow a packet, in one to thirteen pieces -
+    //    the core wakes at every tick in the wfi loop and pumps, so a few
+    //    packets are stored between the lost stretches - all inside the
+    //    bytes the ring held at the wake or at their end,
+    //    docs/ch32vx03/usb.md). Judged as the awake path must guarantee:
+    //    every such jump lies at or before the first byte after the bytes
+    //    held at the wake; one in the bytes drained after it is a silent
+    //    drop while awake, and fails. Counted, the first and the last
+    //    printed;
+    //  - a jump that is not whole packets with no gap: the words lost their
+    //    alignment, failed, exact.
     uint32_t drained = 0;
-    pump_window_ms(2'000u, [&drained] {
+    uint32_t words = 0;
+    uint32_t stale = 0;
+    uint32_t ragged = 0;
+    uint32_t gaps = 0;
+    uint32_t losses = 0;
+    uint32_t lost_packets = 0;
+    uint32_t first_loss_at = 0;
+    uint32_t last_loss_at = 0;
+    uint32_t first_loss_packets = 0;
+    uint32_t first_stale_at = 0;
+    uint32_t stale_expected = 0;
+    uint32_t stale_seen = 0;
+    uint32_t next = 0;   // the host's first word
+    bool gap_open = false;
+    uint32_t partial = 0;   // the bytes of the word being gathered, 0..3
+    uint32_t gathered = 0;
+    pump_window_ms(2'000u, [&] {
         const RxRun run = CdcPort::read_span();
+        if (run.after_gap) {
+            gap_open = true;
+            ++gaps;
+            partial = 0;   // a word the gap cut: what follows starts a packet
+            gathered = 0;
+        }
+        for (uint32_t i = 0; i < run.bytes.size(); ++i) {
+            gathered |= static_cast<uint32_t>(run.bytes[i]) << (8u * partial);
+            if (++partial < 4u) {
+                continue;
+            }
+            const uint32_t w = gathered;
+            partial = 0;
+            gathered = 0;
+            ++words;
+            const uint32_t at = drained + i - 3u;   // the word's first byte in the drain
+            if (w < next || (gap_open && (w % 16u) != 0u)) {
+                if (stale == 0u && w < next) {
+                    first_stale_at = at;
+                    stale_expected = next;
+                    stale_seen = w;
+                }
+                if (w < next) {
+                    ++stale;
+                } else {
+                    ++ragged;
+                }
+            } else if (w != next && !gap_open) {
+                if (((w - next) % 16u) != 0u) {
+                    ++ragged;
+                } else {
+                    if (losses == 0u) {
+                        first_loss_at = at;
+                        first_loss_packets = (w - next) / 16u;
+                    }
+                    ++losses;
+                    last_loss_at = at;
+                    lost_packets += (w - next) / 16u;
+                }
+            }
+            gap_open = false;
+            next = w + 1u;
+        }
         drained += static_cast<uint32_t>(run.bytes.size());
         (void)CdcPort::consume(static_cast<uint32_t>(run.bytes.size()));
     });
+    // The buffer table against the driver's image, the vector held off: it
+    // writes the table and the image together (UsbBlock::table_intact()).
+    bool intact = false;
+    {
+        UsbBlock::LineGuard line;
+        intact = UsbBlock::table_intact();
+    }
     const UsbdTallies b3 = UsbBlock::tallies();
     print(console, "  under the bare wfi: overruns +", since(b2.overruns, b1.overruns), ", the bulk OUT's COUNT_RX ",
           hex(count_rx), "; awake again: ", held, " bytes held at the wake, ", drained,
-          " drained, repairs +", since(b3.rx_repairs, b1.rx_repairs),
+          " drained, size repairs +", since(b3.rx_repairs, b1.rx_repairs),
           ", receptions dropped +", since(b3.rx_dropped, b1.rx_dropped), crlf);
+    print(console, "  the numbered words: ", words, " judged across ", gaps, " reported gaps; repeated or behind ",
+          stale, ", out of step ", ragged, "; never got, no gap seen: ", losses, " times, ", lost_packets,
+          " packets", crlf);
+    if (losses != 0u) {
+        print(console, "  the first loss at byte ", first_loss_at, " of the drain (", held, " held at the wake): ",
+              first_loss_packets, " packets; ", losses, " jumps, the last at byte ", last_loss_at, crlf);
+    }
+    if (stale != 0u) {
+        print(console, "  the first word behind at byte ", first_stale_at, ": ", hex(stale_expected), " owed, ",
+              hex(stale_seen), " seen", crlf);
+    }
+    // The damage is rare - on the bench once in twelve and once in twenty
+    // runs of this letter, some 7,500 overflows a run - so the run prints
+    // what it saw beside the overflows it saw it in.
+    print(console, "  the buffer table: found damaged and restored +", since(b3.table_repairs, b1.table_repairs),
+          " in ", since(b3.overruns, b1.overruns), " overruns, transmitters left unverified +",
+          since(b3.in_unvouched, b1.in_unvouched), "; it reads ", intact ? "as laid out" : "not as laid out",
+          crlf);
     bench.verdict("the host poured (its first bytes within five seconds)", started);
     bench.verdict("with the core in a bare wfi the controller cannot reach its packet memory: overruns counted",
                   since(b2.overruns, b1.overruns) != 0u);
-    bench.verdict("awake again, the port carries bytes that came after the wake: what the repair and the drop "
-                  "guarantee (more drained than the ring held at the wake)",
+    bench.verdict("awake again, the buffer table reads as the driver laid it out: every address, transmit count "
+                  "and receive size against the driver's image",
+                  intact);
+    bench.verdict("awake again, the port carries bytes again: more drained than the ring held at the wake",
                   drained > held);
+    // Exact, no tolerance (the comment above the drain): a stale or repeated
+    // packet always fails; a loss by the silicon is printed, not failed.
+    bench.verdict("no word drained repeats or goes back - no packet handed on twice, none stale (exact)",
+                  stale == 0u && words != 0u);
+    bench.verdict("every jump in the words is whole packets, and after a reported gap the next word starts a packet "
+                  "(exact)",
+                  ragged == 0u);
+    // What the awake path must guarantee: every jump with no gap at or before
+    // the first byte after those held at the wake, none in what came after
+    // it (a silent drop while awake). Exact.
+    bench.verdict("what the port never got came during the sleep alone - every jump with no gap at or before the "
+                  "first byte after those held at the wake (exact)",
+                  losses == 0u || last_loss_at <= held);
     (void)port_quiet();
+}
+
+// =============================================================================
+// k - the buffer table damaged by hand, one detector at a time (host-assisted)
+// =============================================================================
+// Three faults staged one after the other, each met by the traffic that
+// finds it with one detector alone - so the check, the drops, endpoint
+// zero's stall and hold, and both entries' checks run on every run:
+//  1. endpoint zero's ADDR0_RX: the host's GET_STATUS lands elsewhere and
+//     its own entry's check finds it; while the hold stands the suite's
+//     stall_control() answers `overtaken`; the host's next GET_STATUS is
+//     served and ends the hold;
+//  2. the bulk OUT's ADDRn_RX: the host's first chunk is dropped by the
+//     mark phase 1's check left (no damage counted), then - the fault
+//     written and the host cued by a line - its second chunk lands
+//     elsewhere and its own entry's check finds it (one damage counted with
+//     it, no overflow, no submit in between: no other detector ran);
+//  3. the bulk IN's ADDRn_TX: the device's line meets submit_in()'s check,
+//     which repairs the entry first, so the line goes from its own buffer.
+// Then the host takes the marks the last check left (a sacrificial chunk
+// and a request that must stall), and the echo. What this letter does not
+// stage: the walk an overflow runs over a damaged table (an overflow needs
+// a block starved of its packet memory, letter d's bare wfi, whose timing
+// no letter controls) and the bus reset's compare (a bus reset landing
+// while a setup packet stands in a damaged buffer is a race of
+// microseconds no host program can aim at).
+constexpr char k_ready[] = "brio k: the bulk OUT is damaged\r\n";
+constexpr char k_line[] = "brio k: the bulk IN from its own buffer\r\n";
+
+/// One halfword of the buffer table written wrong, the vector held off: the
+/// halfword it replaced, to put back.
+std::optional<uint16_t> k_spoil(uint16_t offset, uint16_t value) {
+    UsbBlock::LineGuard line;
+    return UsbBlock::inject_table_fault(offset, value);
+}
+/// The halfword put back, whatever the driver did since: what it replaced
+/// was the image's value, which a repair writes too.
+void k_put_back(uint16_t offset, std::optional<uint16_t> was) {
+    if (was) {
+        UsbBlock::LineGuard line;
+        (void)UsbBlock::inject_table_fault(offset, *was);
+    }
+}
+/// Wait for `done` with the port's runs read and released, so a gap is
+/// seen and the port arms again.
+template <typename F>
+bool k_until(F done, uint32_t budget_us) {
+    return pump_until(
+               [&done] {
+                   const RxRun run = CdcPort::read_span();
+                   (void)CdcPort::consume(static_cast<uint32_t>(run.bytes.size()));
+                   return done();
+               },
+               budget_us)
+        .has_value();
+}
+
+void tk_table_damage() {
+    if (!require_configured() || !quiet_port("before the damage")) {
+        return;
+    }
+    // WHERE THE DAMAGED ADDRESSES POINT: one place, the first byte past the
+    // layout, buffer_used() - the table (0..63), endpoint zero's two buffers
+    // (64..191), then the claims in order, the notification IN's 8 bytes,
+    // the bulk OUT's 64 and the bulk IN's 64. From there to the driver's own
+    // budget (pma_budget, the template parameter: 512 here, the suite having
+    // no CAN, RM 21.2.2 (4)'s note; 384 for a Usbd<> that leaves the CAN its
+    // filter table) no buffer lies, so a packet the block writes there harms
+    // nothing in use. One fault stands at a time, so the three share it. The
+    // largest staged write is the bulk OUT's 64-byte buffer (the host's
+    // chunk is 16 bytes, but the block may fill what COUNTn_RX allows), with
+    // two bytes more should the block store the CRC behind the data (not
+    // established either way): 66 bytes must lie free, or the letter fails
+    // here and writes nothing.
+    const uint16_t to = UsbBlock::buffer_used();
+    const uint16_t room = UsbBlock::buffer_free();
+    print(console, "  the faults point at ", to, ", ", room, " bytes free up to the budget of ", UsbBlock::pma_budget,
+          crlf);
+    if (room < 66u) {
+        // A layout that cannot hold a staged packet: no fault is written.
+        bench.verdict("66 bytes free past the layout, inside the driver's budget, for every staged packet", false);
+        return;
+    }
+    const uint16_t at_setup = 4u;                                          // ADDR0_RX
+    const uint16_t at_out = static_cast<uint16_t>(8u * ep_out + 4u);       // ADDRn_RX of the bulk OUT
+    const uint16_t at_in = static_cast<uint16_t>(8u * ep_in);              // ADDRn_TX of the bulk IN
+
+    // ---- 1: endpoint zero's ADDR0_RX --------------------------------------
+    const UsbdTallies t0 = UsbBlock::tallies();
+    const UsbDeviceTallies d0 = Device::tallies();
+    const std::optional<uint16_t> was0 = k_spoil(at_setup, to);
+    cue("k", "ADDR0_RX damaged (a request that must stall, the same answered; the bulk OUT; the bulk IN; the echo)");
+    const bool found1 =
+        was0 && k_until([&t0] { return since(UsbBlock::tallies().table_repairs, t0.table_repairs) != 0u; },
+                        15'000'000u);
+    bool held = false;
+    UsbSubmit tried = UsbSubmit::refused;
+    if (found1) {
+        UsbBlock::LineGuard line;   // a vector's verb from main: the vector held off
+        held = UsbBlock::control_held();
+        tried = UsbBlock::stall_control();
+    }
+    const UsbdTallies t1 = UsbBlock::tallies();
+    const uint8_t marks1 = UsbBlock::drop_marks();
+    // Phase 2's baselines from here, before the host's next request. THE
+    // RACE THEY CLOSE (measured, the driver right): the host opens the port
+    // and writes its first chunk the moment its second GET_STATUS is
+    // answered, while this letter is still printing phase 1's lines at
+    // 115200 baud, and the mark drops that chunk then - so baselines taken
+    // after the prints miss its drop, and phase 2 waits for one that came.
+    const UsbCdcTallies c2 = CdcPort::tallies();
+    const UsbdTallies t2 = t1;
+    const bool cleared =
+        found1 && k_until([&d0] { return since(Device::tallies().setups, d0.setups) != 0u && !UsbBlock::control_held(); },
+                          5'000'000u);
+    print(console, "  1: damages +", since(t1.table_repairs, t0.table_repairs), ", drops +",
+          since(t1.rx_dropped, t0.rx_dropped), ", held ", held, ", stall_control() ",
+          tried == UsbSubmit::overtaken ? "overtaken" : "NOT overtaken", ", the next setup packet ",
+          cleared ? "ended the hold" : "did NOT end the hold", crlf);
+    bench.verdict("1: the setup packet over the damaged ADDR0_RX found by its own entry's check - one damage, one drop, "
+                  "no overflow, no transmitter counted unverified",
+                  found1 && since(t1.table_repairs, t0.table_repairs) == 1u && since(t1.rx_dropped, t0.rx_dropped) == 1u &&
+                      since(t1.overruns, t0.overruns) == 0u && since(t1.in_unvouched, t0.in_unvouched) == 0u);
+    bench.verdict("1: while the hold stands, endpoint zero's hand-over answers overtaken", held &&
+                  tried == UsbSubmit::overtaken);
+    bench.verdict("1: the next setup packet served ends the hold", cleared);
+    print(console, "  1: the marks the check left ", hex(marks1), " (endpoint zero's taken by its own drop)", crlf);
+
+    // ---- 2: the bulk OUT's ADDRn_RX ---------------------------------------
+    const bool first_dropped =
+        cleared && k_until([&c2] { return since(CdcPort::tallies().lost, c2.lost) != 0u; }, 10'000'000u);
+    const UsbdTallies t2a = UsbBlock::tallies();
+    const std::optional<uint16_t> was2 = first_dropped ? k_spoil(at_out, to) : std::nullopt;
+    const uint32_t ready_sent =
+        was2 ? write_all(reinterpret_cast<const uint8_t*>(k_ready), sizeof k_ready - 1u, 1'000'000u) : 0u;
+    const bool second_dropped =
+        ready_sent == sizeof k_ready - 1u &&
+        k_until([&c2] { return since(CdcPort::tallies().lost, c2.lost) >= 2u; }, 10'000'000u);
+    const UsbdTallies t2b = UsbBlock::tallies();
+    print(console, "  2: the first chunk: damages +", since(t2a.table_repairs, t2.table_repairs), ", drops +",
+          since(t2a.rx_dropped, t2.rx_dropped), "; the second: damages +", since(t2b.table_repairs, t2a.table_repairs),
+          ", drops +", since(t2b.rx_dropped, t2a.rx_dropped), ", overruns +", since(t2b.overruns, t2a.overruns), crlf);
+    bench.verdict("2: the host's first chunk dropped by the mark phase 1's check left, no damage counted",
+                  first_dropped && since(t2a.table_repairs, t2.table_repairs) == 0u &&
+                      since(t2a.rx_dropped, t2.rx_dropped) == 1u);
+    bench.verdict("2: the chunk over the damaged ADDRn_RX found by its own entry's check - one damage counted with its "
+                  "drop, no overflow walk, no transmitter counted unverified",
+                  second_dropped && since(t2b.table_repairs, t2a.table_repairs) == 1u &&
+                      since(t2b.rx_dropped, t2a.rx_dropped) == 1u && since(t2b.overruns, t2a.overruns) == 0u &&
+                      since(t2b.in_unvouched, t2a.in_unvouched) == 0u);
+
+    // ---- 3: the bulk IN's ADDRn_TX ----------------------------------------
+    const std::optional<uint16_t> was3 = second_dropped ? k_spoil(at_in, to) : std::nullopt;
+    const uint32_t line_sent =
+        was3 ? write_all(reinterpret_cast<const uint8_t*>(k_line), sizeof k_line - 1u, 1'000'000u) : 0u;
+    const bool line_gone = line_sent != 0u && pump_until([] { return CdcPort::tx_idle(); }, 2'000'000u).has_value();
+    const UsbdTallies t3 = UsbBlock::tallies();
+    print(console, "  3: the line ", line_sent, " of ", sizeof k_line - 1u, " bytes; damages +",
+          since(t3.table_repairs, t2b.table_repairs), ", transmitters left unverified +",
+          since(t3.in_unvouched, t2b.in_unvouched), crlf);
+    bench.verdict("3: the line over the damaged ADDRn_TX met submit_in()'s check - one damage, the transmitter counted "
+                  "once unverified (the packet before it went from what the entry read), the line taken whole (the "
+                  "host judges its bytes)",
+                  line_gone && line_sent == sizeof k_line - 1u && since(t3.table_repairs, t2b.table_repairs) == 1u &&
+                      since(t3.in_unvouched, t2b.in_unvouched) == 1u);
+
+    // ---- the marks taken, the echo -----------------------------------------
+    uint32_t echoed = 0;
+    uint32_t received = 0;
+    if (line_gone) {
+        uint8_t buf[64];
+        pump_window_ms(8'000u, [&] {
+            uint32_t n = 0;
+            while (n < sizeof buf) {
+                const std::optional<uint8_t> b = CdcPort::read_byte();
+                if (!b) {
+                    break;
+                }
+                buf[n++] = *b;
+            }
+            received += n;
+            echoed += write_all(buf, n, 1'000'000u);
+        });
+    }
+    const bool flushed = pump_until([] { return CdcPort::tx_idle(); }, 1'000'000u).has_value();
+    // Whatever happened, the table as it was: a host that never came leaves
+    // no damage to the next letter.
+    k_put_back(at_in, was3);
+    k_put_back(at_out, was2);
+    k_put_back(at_setup, was0);
+    bool intact = false;
+    {
+        UsbBlock::LineGuard line;
+        intact = UsbBlock::table_intact();
+    }
+    const UsbdTallies t4 = UsbBlock::tallies();
+    // The drops counted from before the line (phase 3 drops nothing), so a
+    // host quick to send its chunk is counted whatever the order.
+    print(console, "  the marks: drops +", since(t4.rx_dropped, t2b.rx_dropped), ", damages +",
+          since(t4.table_repairs, t3.table_repairs), "; echoed ", echoed, " of ", received, "; the table reads ",
+          intact ? "as laid out" : "not as laid out", crlf);
+    bench.verdict("the marks phase 3's check left taken by the host's sacrificial chunk and request, no damage more",
+                  line_gone && since(t4.rx_dropped, t2b.rx_dropped) == 2u &&
+                      since(t4.table_repairs, t3.table_repairs) == 0u);
+    bench.verdict("every byte of the echo received went back (the host judges the bytes)",
+                  received != 0u && echoed == received && flushed);
+    bench.verdict("at the end the buffer table reads as the driver laid it out, endpoint zero not held",
+                  intact && !UsbBlock::control_held());
 }
 #endif
 
@@ -1264,7 +1615,8 @@ int main() {
     usbfs_letters();
 #else
     bench.letter('h', "the bulk halt from the host (host: h)", th_halt, false);
-    bench.letter('d', "the packet-memory overflow under a bare wfi (host: d)", td_overflow, false);
+    bench.letter('d', "the packet-memory overflow under a bare wfi (host: m)", td_overflow, false);
+    bench.letter('k', "the buffer table damaged by hand, one detector at a time (host: k)", tk_table_damage, false);
 #endif
 
     if (serial_ok) {

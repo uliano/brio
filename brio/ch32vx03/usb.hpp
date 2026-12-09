@@ -166,18 +166,43 @@
  * path from sleeping today is the bus-master count, which connect() holds
  * from the pull-up's rise to its drop.
  *
- * AN OVERFLOW IS NOT SOMETHING A RECEIVER SURVIVES BY ITSELF (measured,
- * docs/ch32vx03/usb.md): a lost packet leaves its count in the halfword
+ * AN OVERFLOW IS NOT SOMETHING A RECEIVER SURVIVES BY ITSELF, AND A
+ * STARVED BLOCK CAN WRITE OVER ITS OWN BUFFER TABLE (both measured,
+ * docs/ch32vx03/usb.md). A lost packet leaves its count in the halfword
  * that carries the buffer's size, COUNTn_RX, with the size field zero and
  * no completion - so an endpoint left alone after one overflow reads as a
- * buffer of zero blocks and loses every packet after it. take_events()
- * writes the size back, whenever PMAOVR stands, on every claimed receiver
- * whose size field reads zero with no reception standing
- * (restore_rx_buffers()), and service() drops a reception that completes
- * over a zero size field - its bytes are not the packet's - reporting it
- * as `out_lost` (the host was told it arrived). With the bus-master count
- * held and HCLK at 24 MHz or more an overflow should not happen at all;
- * both repairs are counted (tallies()).
+ * buffer of zero blocks and loses every packet after it. And a block kept
+ * from its packet memory for long (the core in a bare WFI under a host's
+ * pour) has, about once in a hundred thousand overflows, written a
+ * received packet over the table itself: every address the driver laid
+ * out then held the host's bytes, so the next acknowledged reception
+ * landed wherever a damaged ADDRn_RX pointed, wrapping at 512 bytes - and
+ * an IN, which the block sends from what ADDRn_TX and COUNTn_TX read
+ * (21.2.2), would go from wherever they point. So the driver keeps an
+ * image of every field of the table it writes, and whenever PMAOVR stands
+ * take_events() checks the table against it before it serves any
+ * completion (restore_table()): an address or a transmit count that
+ * differs is written back; a receive size field read zero with no
+ * reception standing is the ordinary overflow, written back; one read
+ * nonzero and different is damage, written back too. Damage takes with it
+ * what the driver cannot vouch for: the next completion of every claimed
+ * receiver is dropped, as `out_lost` on a data endpoint and on endpoint
+ * zero with both directions stalled - and every hand-over of endpoint
+ * zero refused until the next setup packet, so no answer to the request
+ * the stack never heard was abandoned can turn the stall into an offer -
+ * and every transmitter whose entry it wrote back, or with a packet armed
+ * or completed across the damage, is counted (once a finding, not a
+ * packet) and its packet goes as it is. The entries are checked where they are used as well, for
+ * damage no walk has seen: service() at a reception (ADDRn_RX and the size
+ * field, one halfword read more a reception: one that differs landed
+ * elsewhere, dropped) and submit_in() before it lays a packet down
+ * (ADDRn_TX and the previous COUNTn_TX, two reads: the packet goes from
+ * its own buffer, the one before it counted) - each running the whole
+ * check. No program on the platform's idle reaches the
+ * starvation (SLEEP above, init()'s clock floor); every repair is counted
+ * (tallies()). A re-enumeration - the pull-up dropped - is not the
+ * recovery: the verbs that move the pull-up are the dispatch's, and the
+ * host would lose the port.
  *
  * Not covered yet, each with its reason (docs/ch32vx03/usb.md): the double
  * buffer (above); isochronous endpoints (no class streams); endpoint
@@ -194,6 +219,7 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <optional>
 #include <span>
 
 #include "ch32vx03/bus_activity.hpp"
@@ -510,11 +536,16 @@ constexpr UsbdFit usbd_fit(std::span<const uint8_t> config, uint16_t pma_bytes) 
 /// The block's counters (Tally: 16 bits, one writer, the vector, wrapping,
 /// never cleared): ISTR.ERR, a CRC, bit-stuff, framing or time-out error
 /// the host retried; ISTR.PMAOVR, the packet memory not served in time;
-/// the receivers whose wiped size field the repair wrote back; and the
-/// receptions that completed over a wiped size field and were reported
-/// lost (the file header).
+/// the receivers whose wiped size field the repair wrote back (the
+/// ordinary overflow); the receptions dropped - completed over a wiped
+/// size field, landed outside their buffer, or each claimed receiver's
+/// first completion after a damaged table; the damages of the buffer
+/// table found (a field other than a wiped size, one count a damage); and
+/// the transmitters each such finding left unverified - one count a
+/// transmitter a finding, not a packet: its entry written back, or a
+/// packet armed, completing or held across the damage (the file header).
 struct UsbdTallies {
-    Tally errors, overruns, rx_repairs, rx_dropped;
+    Tally errors, overruns, rx_repairs, rx_dropped, table_repairs, in_unvouched;
 };
 
 /**
@@ -805,18 +836,20 @@ struct Usbd {
         // NAK - one store, on a direction no transaction moves.
         const uint16_t epr = regs().EPR[n].R;
         if (in) {
-            tx_addr_[n] = buffer;
+            image_[n].tx_addr = buffer;
+            image_[n].tx_count = 0;
             pma(entry(n) + 0u) = buffer;
             pma(entry(n) + 2u) = 0;
             regs().EPR[n].R = static_cast<uint16_t>(n | code | usbd_ep_invariant | (epr & ep_dtog_tx) |
                                                     ((epr & ep_stat_tx) ^ (ep_stat_nak << 4)));
         } else {
-            rx_addr_[n] = buffer;
-            rx_code_[n] = usbd_count_rx_for(size);
+            image_[n].rx_addr = buffer;
+            image_[n].rx_code = usbd_count_rx_for(size);
             out_credits_[n] = 0;
             out_len_[n] = 0;
+            suspect_ = static_cast<uint8_t>(suspect_ & ~(1u << n));
             pma(entry(n) + 4u) = buffer;
-            pma(entry(n) + 6u) = rx_code_[n];
+            pma(entry(n) + 6u) = image_[n].rx_code;
             regs().EPR[n].R = static_cast<uint16_t>(n | code | usbd_ep_invariant | (epr & ep_dtog_rx) |
                                                     ((epr & ep_stat_rx) ^ (ep_stat_nak << 12)));
         }
@@ -963,21 +996,17 @@ struct Usbd {
         if (number >= 8u || data.size() > max_packet || (number != 0u && (claims_[number] & claim_in) == 0u)) {
             return UsbSubmit::refused;
         }
-        pma_write(tx_addr_[number], data.data(), static_cast<uint32_t>(data.size()));
-        pma(entry(number) + 2u) = static_cast<uint16_t>(data.size());
-        if (number == 0u) {
-            return hand_over_control(offer_tx);
+        // The entry as the last packet left it - ADDRn_TX and the previous
+        // COUNTn_TX - against the image before anything is written: a
+        // damage no walk has seen goes to the repair, a cold tail call, so
+        // the packet goes from its own buffer and the path that finds the
+        // entry right keeps no value across a call it does not make.
+        const volatile uint16_t* const at = &pma(entry(number));   // COUNTn_TX two halfwords on (the window)
+        const Entry& image = image_[number];
+        if (((at[0] ^ image.tx_addr) | (at[2] ^ image.tx_count)) != 0u) [[unlikely]] {
+            return submit_in_repaired(number, data);
         }
-        // Only from NAK, which no transaction moves: the stack hands one IN
-        // packet at a time (in_slots), so the last one's completion has set
-        // NAK; a halt read in the register or kept by the driver holds it.
-        const uint16_t epr = regs().EPR[number].R;
-        if ((epr & ep_stat_tx) == (ep_stat_stall << 4) || (halts_[number] & claim_in) != 0u) {
-            halted_in_[number] = static_cast<uint8_t>(ep_stat_valid);
-            return UsbSubmit::held;
-        }
-        regs().EPR[number].R = with_tx(epr, ep_stat_valid);
-        return UsbSubmit::offered;
+        return lay_in(number, data);
     }
 
     /**
@@ -1036,9 +1065,12 @@ struct Usbd {
     /**
      * What happened since the last call, acknowledged: a bus reset first -
      * endpoint zero laid out again, guarded against a setup packet already
-     * standing in its buffer - then the completions (CTR, by the register
-     * EP_ID names, as long as one stands), then suspend, resume, the bus
-     * errors and an overflow's repair. Called by the device's vector body
+     * standing in its buffer - then an overflow's check of the buffer table
+     * (restore_table()), BEFORE any completion of the turn is served, so a
+     * reception that landed outside its buffer in the overflow that damaged
+     * the table is met by the drop and not handed on; then the completions
+     * (CTR, by the register EP_ID names, as long as one stands), then
+     * suspend, resume and the bus errors. Called by the device's vector body
      * and from nowhere else: at most 32 turns, nothing masked, an event
      * still standing after the last turn left in ISTR for the next entry
      * (a flag standing at the handler's return pends the line again: the
@@ -1066,7 +1098,10 @@ struct Usbd {
                 ev.raise(UsbEvent::reset);
                 continue;
             }
-            if ((istr & istr_ctr) != 0u) {
+            // A completion is served only in a turn that finds no overflow
+            // standing: the check of the table comes first (one test for
+            // both, so the completion's path takes no branch more).
+            if ((istr & (istr_ctr | istr_pmaovr)) == istr_ctr) {
                 const uint8_t r = static_cast<uint8_t>(istr & istr_ep_mask);
                 if ((served & (1u << (r & 7u))) != 0u) {
                     ev.raise(UsbEvent::more);
@@ -1076,6 +1111,12 @@ struct Usbd {
                 const Served one = service(static_cast<uint8_t>(r & 7u));
                 added.done |= one.done;
                 added.other |= one.other;
+                continue;
+            }
+            if ((istr & istr_pmaovr) != 0u) {
+                clear_istr(istr_pmaovr);
+                (void)restore_table(false);   // what it found is in the tallies and the receivers' drops
+                overruns_.store(static_cast<uint16_t>(overruns_.load() + 1u));
                 continue;
             }
             if ((istr & istr_susp) != 0u) {
@@ -1101,12 +1142,6 @@ struct Usbd {
             if ((istr & istr_err) != 0u) {
                 clear_istr(istr_err);
                 errors_.store(static_cast<uint16_t>(errors_.load() + 1u));
-                continue;
-            }
-            if ((istr & istr_pmaovr) != 0u) {
-                clear_istr(istr_pmaovr);
-                restore_rx_buffers();
-                overruns_.store(static_cast<uint16_t>(overruns_.load() + 1u));
                 continue;
             }
             if ((istr & (istr_sof | istr_esof)) != 0u) {
@@ -1153,10 +1188,65 @@ struct Usbd {
     /// A receiver's COUNTn_RX as it stands in the packet memory: its size
     /// field and the last count (a suite's readback).
     static uint16_t count_rx(uint8_t n) { return pma(entry(static_cast<uint8_t>(n & 7u)) + 6u); }
-    /// The block's four counters, one load each (UsbdTallies).
+    /**
+     * Whether the buffer table reads as the driver laid it out, right now:
+     * every field restore_table() checks - ADDRn_TX and COUNTn_TX of endpoint
+     * zero and of every claimed transmitter, ADDRn_RX and the size field of
+     * COUNTn_RX of every claimed receiver - compared with the driver's
+     * image, nothing written; a size field wiped by an overflow not yet
+     * repaired reads as not laid out. A suite's readback, main context; the
+     * vector writes the table and the image together, so the answer is
+     * exact only with the vector held off (LineGuard), some 30 accesses to
+     * the packet memory long.
+     */
+    static bool table_intact() {
+        for (uint8_t n = 0; n < 8u; ++n) {
+            const uint16_t at = entry(n);
+            if (n == 0u || (shared(claims_[n]) & claim_in) != 0u) {
+                if (pma(at + 0u) != shared(image_[n].tx_addr) || pma(at + 2u) != shared(image_[n].tx_count)) {
+                    return false;
+                }
+            }
+            const uint16_t code = shared(image_[n].rx_code);
+            if (code != 0u && (pma(at + 4u) != shared(image_[n].rx_addr) ||
+                               (pma(at + 6u) & usbd_count_rx_size) != (code & usbd_count_rx_size))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    /**
+     * A suite's fault: one halfword of the buffer table (`offset`, a packet
+     * memory byte offset below 64, even) written with `value`, the image
+     * left as it is - what a starved block does, made on purpose so that the
+     * check, the drops and endpoint zero's stall run on every run of the
+     * letter that calls it. Main context, the vector held off (LineGuard);
+     * the halfword it replaced (so that a letter can put it back), nothing
+     * written and no value for an offset outside the table. No program calls
+     * it.
+     */
+    static std::optional<uint16_t> inject_table_fault(uint16_t offset, uint16_t value) {
+        if (offset >= usbd_buffer_floor || (offset & 1u) != 0u) {
+            return std::nullopt;
+        }
+        const uint16_t was = pma(offset);
+        pma(offset) = value;
+        return was;
+    }
+    /// Whether endpoint zero's hand-overs are held (hold_control()): a
+    /// suite's readback, one load, main context.
+    static bool control_held() { return shared(ep0_held_); }
+    /// The receivers whose next completion is dropped (restore_table()'s
+    /// marks), one bit a register: a suite's readback, one load, main
+    /// context.
+    static uint8_t drop_marks() { return shared(suspect_); }
+    /// The packet memory this program gives the USB (the template
+    /// parameter): the end no buffer, nor a suite's fault, may pass.
+    static constexpr uint16_t pma_budget = pma_bytes;
+    /// The block's six counters, one load each (UsbdTallies).
     static UsbdTallies tallies() {
-        return UsbdTallies{Tally{errors_.load()}, Tally{overruns_.load()}, Tally{rx_repairs_.load()},
-                           Tally{rx_dropped_.load()}};
+        return UsbdTallies{Tally{errors_.load()},     Tally{overruns_.load()},      Tally{rx_repairs_.load()},
+                           Tally{rx_dropped_.load()}, Tally{table_repairs_.load()}, Tally{in_unvouched_.load()}};
     }
 
     // ---- the two copies of a packet, public for the suite that times them ---
@@ -1313,6 +1403,36 @@ private:
         regs().CNTR = on ? static_cast<uint16_t>(cntr | usbd_fsusp) : static_cast<uint16_t>(cntr & ~usbd_fsusp);
     }
 
+    /// submit_in()'s packet laid down and offered, the request valid and
+    /// the entry checked; inlined into both callers.
+    [[gnu::always_inline]] static UsbSubmit lay_in(uint8_t number, std::span<const uint8_t> data) {
+        image_[number].tx_count = static_cast<uint16_t>(data.size());   // the table's image first (restore_table())
+        pma_write(image_[number].tx_addr, data.data(), static_cast<uint32_t>(data.size()));
+        pma(entry(number) + 2u) = static_cast<uint16_t>(data.size());
+        if (number == 0u) {
+            return hand_over_control(offer_tx);
+        }
+        // Only from NAK, which no transaction moves: the stack hands one IN
+        // packet at a time (in_slots), so the last one's completion has set
+        // NAK; a halt read in the register or kept by the driver holds it.
+        const uint16_t epr = regs().EPR[number].R;
+        if ((epr & ep_stat_tx) == (ep_stat_stall << 4) || (halts_[number] & claim_in) != 0u) {
+            halted_in_[number] = static_cast<uint8_t>(ep_stat_valid);
+            return UsbSubmit::held;
+        }
+        regs().EPR[number].R = with_tx(epr, ep_stat_valid);
+        return UsbSubmit::offered;
+    }
+
+    /// The entry found damaged at a submit (submit_in()): the whole check -
+    /// which counts this transmitter in in_unvouched, the packet before
+    /// this one having gone from what the entry read then - and the packet
+    /// laid down after it. Out of line, being cold.
+    [[gnu::noinline]] static UsbSubmit submit_in_repaired(uint8_t number, std::span<const uint8_t> data) {
+        (void)restore_table(true);
+        return lay_in(number, data);
+    }
+
     // ----- endpoint zero's window (the file header) --------------------------
     /// What a hand-over changes: the status field or fields it moves and
     /// the value it moves them to, chosen by the caller before the window
@@ -1341,6 +1461,9 @@ private:
     /// arithmetic between them (usbd_handover_longest). Kept out of line,
     /// so that its listing is one body whatever calls it.
     [[gnu::noinline]] static UsbSubmit hand_over_control(uint16_t field, uint16_t want) {
+        if (ep0_held_) {
+            return UsbSubmit::overtaken;   // a reception the stack never saw dropped: nothing until a setup packet
+        }
         volatile uint16_t& epr0 = regs().EPR[0].R;
         // Every constant of the window in a register before its first read:
         // an empty asm the compiler may not move across the volatile access
@@ -1384,17 +1507,38 @@ private:
         }
         draining_ = 0;
         next_buffer_ = usbd_fixed_bytes;
-        tx_addr_[0] = usbd_buffer_floor;
-        rx_addr_[0] = static_cast<uint16_t>(usbd_buffer_floor + usbd_packet_max);
-        rx_code_[0] = usbd_count_rx_for(usbd_packet_max);
+        image_[0].tx_addr = usbd_buffer_floor;
+        image_[0].tx_count = 0;
+        image_[0].rx_addr = static_cast<uint16_t>(usbd_buffer_floor + usbd_packet_max);
+        image_[0].rx_code = usbd_count_rx_for(usbd_packet_max);
         out_len_[0] = 0;
         const uint16_t epr = regs().EPR[0].R;
         const bool standing = (epr & ep_ctr_rx) != 0u;
-        pma(entry(0) + 0u) = tx_addr_[0];
+        // A bus reset ends every transaction (21.2.2 (3)): of the drops a
+        // damaged table left (restore_table()), only a reception already
+        // standing on endpoint zero can still be one the block wrote
+        // elsewhere. Its ADDR0_RX is read before it is written again: one
+        // that differs means the reception landed elsewhere, and it is
+        // dropped (and the damage counted). Compared, not dropped outright:
+        // a bus reset and the first setup packet after it both standing is
+        // an ordinary enumeration's race (the comment above), and dropping
+        // every such packet would stall that request each time the race is
+        // met.
+        uint8_t keep = 0;
+        if (standing) {
+            keep = static_cast<uint8_t>(suspect_ & 1u);
+            if (pma(entry(0) + 4u) != image_[0].rx_addr) {
+                keep = 1u;
+                table_repairs_.store(static_cast<uint16_t>(table_repairs_.load() + 1u));
+            }
+        }
+        suspect_ = keep;
+        ep0_held_ = false;   // the reset ends the request the stack was answering
+        pma(entry(0) + 0u) = image_[0].tx_addr;
         pma(entry(0) + 2u) = 0;
-        pma(entry(0) + 4u) = rx_addr_[0];
+        pma(entry(0) + 4u) = image_[0].rx_addr;
         if (!standing) {
-            pma(entry(0) + 6u) = rx_code_[0];
+            pma(entry(0) + 6u) = image_[0].rx_code;
         }
         // Control type at address 0, transmit to NAK, receive to VALID
         // unless a reception stands - one store, CTR_RX written one so a
@@ -1410,9 +1554,11 @@ private:
         halts_[r] = 0;
         out_credits_[r] = 0;
         out_len_[r] = 0;
-        tx_addr_[r] = 0;
-        rx_addr_[r] = 0;
-        rx_code_[r] = 0;
+        image_[r].tx_addr = 0;
+        image_[r].tx_count = 0;
+        image_[r].rx_addr = 0;
+        image_[r].rx_code = 0;
+        suspect_ = static_cast<uint8_t>(suspect_ & ~(1u << r));
         halted_in_[r] = static_cast<uint8_t>(ep_stat_nak);
     }
 
@@ -1484,35 +1630,121 @@ private:
     }
 
     /**
-     * THE REPAIR AFTER A LOST PACKET (the file header). An ordinary
-     * reception writes its length into the low ten bits of COUNTn_RX and
-     * leaves the size above them standing (0x8440 for a 64-byte packet in a
-     * 64-byte buffer, measured); an overflow leaves the size field ZERO and
-     * raises no completion (0x0040 read over the debug port on a wedged
-     * endpoint, measured). So the size is written back on every claimed
-     * receiver whose size field reads zero, whatever its status - endpoint
-     * zero takes a setup packet in every state and a halted endpoint
-     * would overflow at its release - THE FIELD READ FIRST and written only
-     * when it reads zero, and never under a reception standing (CTR_RX),
-     * whose halfword is service()'s to read. What remains is a store into a
-     * field already wiped: a reception completing over that wiped buffer
-     * between the look and the store reaches service() over a written size,
-     * as an empty packet; it is never handed on as bytes the block did not
-     * write.
+     * THE CHECK OF THE BUFFER TABLE AFTER AN OVERFLOW (the file header), the
+     * vector's: run whenever PMAOVR stands, by service() at a reception
+     * that landed outside its buffer, and by submit_in() at an entry found
+     * damaged before a packet is laid down. The driver wrote every field of the table it laid out
+     * and keeps each in its image (`image_`), and after a starvation it
+     * trusts none of them:
+     *
+     *  - ADDRn_TX and COUNTn_TX of endpoint zero and of every claimed
+     *    transmitter, and ADDRn_RX of every claimed receiver, are the
+     *    program's fields, which the block only reads (21.3.7 to 21.3.9): any
+     *    that differs from the image is damage, and is written back whole.
+     *  - COUNTn_RX is the program's size field over the block's count. An
+     *    ordinary reception leaves the size standing (0x8440 for a 64-byte
+     *    packet in a 64-byte buffer, measured); an overflow leaves it ZERO
+     *    and raises no completion (0x0040 read over the debug port on a
+     *    wedged endpoint, measured), so a size read zero is the ordinary
+     *    overflow - written back and counted in rx_repairs - and a size read
+     *    nonzero and unlike the image's is damage, written back. Whatever its
+     *    status: endpoint zero takes a setup packet in every state and a
+     *    halted endpoint would overflow at its release. THE FIELD IS READ
+     *    FIRST, and never written under a reception standing (CTR_RX), whose
+     *    halfword is service()'s to read and write; a reception completing
+     *    over the field between the look and the store reaches service() over
+     *    a written size, as an empty packet, never as bytes the block did not
+     *    write.
+     *
+     * When it found damage, what the driver cannot vouch for. Every claimed
+     * receiver has its next completion dropped (`suspect_`, read by
+     * service()), whatever its status: one VALID or with CTR_RX standing
+     * may hold, or be in the middle of, a packet the block wrote elsewhere,
+     * endpoint zero takes a setup packet in every state (21.2.2 (4)), and a
+     * halted or NAK receiver may have a transaction in flight that the walk
+     * cannot see - the simple rule costs one good packet a receiver after a
+     * damage, which only a starvation reaches. Every transmitter whose
+     * entry it wrote back (its last packet went from what the entry read,
+     * and when the damage came is unknown), VALID now, with a completion
+     * standing, or whose halt holds a packet its release will arm
+     * (`halted_in_`), may send or have sent bytes the block laid over its
+     * buffer or read from a damaged entry, and is counted once in
+     * in_unvouched - a transmitter, not a packet: nothing in SRAM holds
+     * those bytes to lay them down again. Nor can the driver see a
+     * buffer's bytes change: a reception standing unserved whose buffer a
+     * misdirected packet of another endpoint overwrites (the vector held
+     * off for a packet's time, a damaged address pointing into that
+     * buffer) is handed on as it then reads. One ordinary walk over the bench's layout is counted in
+     * docs/ch32vx03/usb.md, "The cost"; kept out of line, being cold.
+     * `found`: damage already seen by the caller (a reception's own size
+     * field, which this walk leaves to the service under the reception
+     * standing, may be all there is). One damage counts once: service()
+     * does not call it for a receiver a walk has marked whose ADDRn_RX
+     * reads right (its size field alone is what that walk counted); one
+     * whose ADDRn_RX reads wrong was damaged after the walk, and is walked
+     * again. True when there was damage.
      */
-    static void restore_rx_buffers() {
+    [[gnu::noinline]] static bool restore_table(bool found) {
+        bool damaged = found;
+        const auto mend = [](uint16_t at, uint16_t want) {
+            volatile uint16_t& field = pma(at);
+            if (field == want) {
+                return false;
+            }
+            field = want;
+            return true;
+        };
+        uint8_t mended_tx = 0;   // the transmitters whose entry was written back
         for (uint8_t n = 0; n < 8u; ++n) {
-            const uint16_t code = rx_code_[n];
-            if (code == 0u || (regs().EPR[n].R & ep_ctr_rx) != 0u) {
+            const uint16_t at = entry(n);
+            if (n == 0u || (claims_[n] & claim_in) != 0u) {
+                const bool tx = mend(at + 0u, image_[n].tx_addr) | mend(at + 2u, image_[n].tx_count);
+                if (tx) {
+                    mended_tx = static_cast<uint8_t>(mended_tx | (1u << n));
+                    damaged = true;
+                }
+            }
+            const uint16_t code = image_[n].rx_code;
+            if (code == 0u) {
                 continue;
             }
-            volatile uint16_t& count_rx = pma(entry(n) + 6u);
-            if ((count_rx & usbd_count_rx_size) != 0u) {
+            damaged |= mend(at + 4u, image_[n].rx_addr);
+            if ((regs().EPR[n].R & ep_ctr_rx) != 0u) {
+                continue;
+            }
+            volatile uint16_t& count_rx = pma(at + 6u);
+            const uint16_t size = static_cast<uint16_t>(count_rx & usbd_count_rx_size);
+            if (size == (code & usbd_count_rx_size)) {
                 continue;
             }
             count_rx = code;
-            rx_repairs_.store(static_cast<uint16_t>(rx_repairs_.load() + 1u));
+            if (size == 0u) {
+                rx_repairs_.store(static_cast<uint16_t>(rx_repairs_.load() + 1u));
+            } else {
+                damaged = true;
+            }
         }
+        if (!damaged) {
+            return false;
+        }
+        uint8_t suspect = 0;
+        uint16_t unvouched = 0;
+        for (uint8_t n = 0; n < 8u; ++n) {
+            if (image_[n].rx_code != 0u) {
+                suspect = static_cast<uint8_t>(suspect | (1u << n));
+            }
+            if (n == 0u || (claims_[n] & claim_in) != 0u) {
+                const uint16_t epr = regs().EPR[n].R;
+                if ((mended_tx & (1u << n)) != 0u || (epr & ep_stat_tx) == (ep_stat_valid << 4) ||
+                    (epr & ep_ctr_tx) != 0u || halted_in_[n] == ep_stat_valid) {
+                    ++unvouched;
+                }
+            }
+        }
+        suspect_ = suspect;
+        in_unvouched_.store(static_cast<uint16_t>(in_unvouched_.load() + unvouched));
+        table_repairs_.store(static_cast<uint16_t>(table_repairs_.load() + 1u));
+        return true;
     }
 
     /// What one service adds to the report, two words returned in two
@@ -1539,9 +1771,19 @@ private:
      * setup packet while it stands, 21.2.2 (4)), so the size is never
      * written over the count of a packet that has arrived since. The
      * class's second credit is then granted (STAT_RX from NAK to VALID): the
-     * packet is in the driver's copy. A reception that completed over a
-     * wiped size field is dropped - its bytes are not the packet's - and
-     * reported lost on a data endpoint (the class marks the gap).
+     * packet is in the driver's copy.
+     *
+     * A RECEPTION IS DROPPED - its bytes are not the packet's - when it
+     * completed over a wiped size field, when restore_table() marked its
+     * receiver after finding the table damaged, or when it landed outside
+     * its buffer: ADDRn_RX, or a nonzero size field, no longer reads as the
+     * driver's image (one halfword read of the table a reception, the size
+     * being read anyway), which runs the whole check first unless a walk
+     * has marked the receiver already (one damage, one count). A drop is
+     * reported lost on a data endpoint (the class marks the gap); on
+     * endpoint zero both directions are stalled, as for a setup packet whose
+     * count is not 8, so the host's request fails at once, and its
+     * hand-overs are held until the next setup packet (hold_control()).
      */
     static Served service(uint8_t r) {
         if (r != 0u && claims_[r] == 0u) {
@@ -1557,9 +1799,35 @@ private:
         Served added{};
         const uint16_t epr = regs().EPR[r].R;
         if ((epr & ep_ctr_rx) != 0u) {
-            volatile uint16_t& count_rx = pma(entry(r) + 6u);
-            const uint16_t word = count_rx;
-            const bool wiped = (word & usbd_count_rx_size) == 0u;
+            // The entry through one pointer, the image through one reference:
+            // ADDRn_RX and COUNTn_RX are halfwords 4 and 6 of the window.
+            volatile uint16_t* const at = &pma(entry(r));
+            volatile uint16_t& count_rx = at[6];
+            const Entry& image = image_[r];
+            // Held as words: every value here a halfword the loads zero-extend.
+            // The three looks - the size field as laid out, ADDRn_RX as laid
+            // out, no drop marked - folded into one test and one branch.
+            const uint32_t word = count_rx;
+            const uint32_t code = image.rx_code;
+            const uint32_t buffer = image.rx_addr;
+            const uint32_t landed = at[4];
+            bool dropped = false;
+            if ((((word ^ code) & usbd_count_rx_size) | (landed ^ buffer) | ((suspect_ >> r) & 1u)) != 0u) [[unlikely]] {
+                const uint32_t size = word & usbd_count_rx_size;
+                const bool elsewhere = landed != buffer || (size != 0u && size != (code & usbd_count_rx_size));
+                if (landed != buffer || (elsewhere && ((suspect_ >> r) & 1u) == 0u)) {
+                    // Damage no walk has seen: the whole check, every
+                    // receiver marked, this one among them. Skipped only for
+                    // a receiver a walk has marked whose ADDRn_RX reads
+                    // right - its size field alone, which the walk leaves to
+                    // this service under the reception standing, is what
+                    // that walk has counted already; an ADDRn_RX that reads
+                    // wrong was damaged after the walk, and is walked again.
+                    (void)restore_table(true);
+                }
+                dropped = elsewhere || size == 0u || ((suspect_ >> r) & 1u) != 0u;
+                suspect_ = static_cast<uint8_t>(suspect_ & ~(1u << r));
+            }
             if (r != 0u && out_credits_[r] != 0u) {
                 out_credits_[r] = static_cast<uint8_t>(out_credits_[r] - 1u);
             }
@@ -1569,27 +1837,33 @@ private:
             if (count > max_packet) {
                 count = max_packet;
             }
-            if (wiped) {
+            if (dropped) {
                 count = 0;
             } else {
-                pma_read(rx_addr_[r], out_buf_[r], count);
+                pma_read(static_cast<uint16_t>(buffer), out_buf_[r], count);
             }
             out_len_[r] = static_cast<uint8_t>(count);
-            count_rx = rx_code_[r];
+            count_rx = static_cast<uint16_t>(code);
             regs().EPR[r].R = static_cast<uint16_t>(usbd_ep_base(epr) & ~ep_ctr_rx);
-            if (wiped) {
+            if (dropped) {
                 rx_dropped_.store(static_cast<uint16_t>(rx_dropped_.load() + 1u));
                 if (r != 0u) {
                     added.other |= uint32_t{1} << r;
+                } else {
+                    // Neither a setup packet nor a data stage parsed from
+                    // bytes the block may not have written: both directions
+                    // stalled until the next setup packet (21.2.2 (4)).
+                    hold_control();
                 }
             } else if (r == 0u && (epr & ep_setup) != 0u) {
                 if (count == 8u) {
                     setup_ = parse_setup(reinterpret_cast<const uint8_t*>(out_buf_[0]));
+                    ep0_held_ = false;   // a request the stack sees: its answers go through again
                     added.other |= uint32_t{static_cast<uint8_t>(UsbEvent::setup)} << 16;
                 } else {
                     // No host sends one: both directions stalled until the
                     // next setup packet, which clears them (21.2.2 (4)).
-                    (void)hand_over_control(stall_both);
+                    hold_control();
                 }
             } else {
                 added.done |= uint32_t{1} << (16u + r);
@@ -1622,6 +1896,20 @@ private:
             added.done |= uint32_t{1} << r;
         }
         return added;
+    }
+
+    /// Endpoint zero stalled both ways by the driver on its own - a
+    /// reception dropped, or a setup packet whose count is not 8 - which
+    /// the stack never hears of: the request it is answering is abandoned,
+    /// and an answer it carries out later (submit_in(0), submit_out(0),
+    /// stall_control()) would turn this stall into its offer. So every
+    /// hand-over answers `overtaken` until a setup packet is served or a
+    /// bus reset lays endpoint zero out again (`ep0_held_`); the stall
+    /// itself goes through first.
+    static void hold_control() {
+        ep0_held_ = false;
+        (void)hand_over_control(stall_both);
+        ep0_held_ = true;
     }
 
     static UsbSetup parse_setup(const uint8_t* b) {
@@ -1658,12 +1946,26 @@ private:
     static inline uint8_t out_credits_[8]{};
     static_assert(ep_stat_nak == 2u);
     static inline uint8_t halted_in_[8]{2, 2, 2, 2, 2, 2, 2, 2};
-    static inline uint16_t tx_addr_[8]{};
-    static inline uint16_t rx_addr_[8]{};
-    /// The receive size as COUNTn_RX encodes it, fixed when the receiver is
-    /// claimed: what the service writes back and the repair restores.
-    /// Zero: not claimed.
-    static inline uint16_t rx_code_[8]{};
+    // THE TABLE'S IMAGE: every field of the buffer table the driver writes,
+    // as it last wrote it (restore_table()), one entry an endpoint register
+    // in the table's own order, so that one index reaches the entry and its
+    // image alike
+    struct Entry {
+        uint16_t tx_addr;    ///< ADDRn_TX
+        uint16_t tx_count;   ///< COUNTn_TX
+        uint16_t rx_addr;    ///< ADDRn_RX
+        /// The receive size as COUNTn_RX encodes it, fixed when the
+        /// receiver is claimed: what the service writes back and the repair
+        /// restores. Zero: not claimed.
+        uint16_t rx_code;
+    };
+    static inline Entry image_[8]{};
+    // the receivers whose next completion is dropped: marked by a check
+    // that found the table damaged, cleared by that drop, a claim, a
+    // release or a bus reset (restore_table())
+    static inline uint8_t suspect_ = 0;
+    // endpoint zero's hand-overs refused (hold_control())
+    static inline bool ep0_held_ = false;
     static inline uint16_t next_buffer_ = usbd_fixed_bytes;
     // the registers disabled while a transaction of theirs may be under way
     // (deconfigure_endpoints(), settle())
@@ -1680,6 +1982,8 @@ private:
     static inline Word<uint16_t, By::isr> overruns_{0};
     static inline Word<uint16_t, By::isr> rx_repairs_{0};
     static inline Word<uint16_t, By::isr> rx_dropped_{0};
+    static inline Word<uint16_t, By::isr> table_repairs_{0};
+    static inline Word<uint16_t, By::isr> in_unvouched_{0};
     // the drop instant and the raise, in the device's kernel ticks: the
     // dispatch's (and the device's init()), read by any main context
     static inline Word<uint32_t, By::main> dropped_at_{0};

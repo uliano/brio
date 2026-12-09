@@ -310,12 +310,149 @@ what the block did not write, the previous packet's bytes - and reports
 it to the class as a packet lost after the host was told it arrived
 (the contract's `out_lost`: the port marks a gap in its received stream).
 Both repairs are counted (`tallies()`: `rx_repairs`, `rx_dropped`), and
-the port is a port again the moment the cause stops. Whether the packet itself is lost is the
-host's business: RM 21.3.2 says the host retransmits a packet the block
-did not acknowledge, yet under the vendor's own example a device that
-slept lost bulk bytes the host had written ("Bench findings"); what a
-bulk transfer loses under this driver is not measured, letter d's pour
-not being a counted stream.
+the port is a port again the moment the cause stops.
+
+What the host's packets meet while the core sleeps is measured with
+letter `d`'s numbered pour (32-bit little-endian words in whole 64-byte
+packets; the bus carries 19 full-speed bulk packets a frame at most,
+24.3 MB in the pour's 20 s, 6.1 million words, so the count never wraps
+in a run). Across the sleep the words jump forward by whole packets with
+no gap the device can see: 7,374 to 7,438 packets in ten runs, about
+474 KB, the host's whole output during the 0.5 s sleep at the 958 KB/s
+the drain runs at - and the block's overflow count under the sleep is
+the same number to within 0 to 3, one overflow a lost packet. The loss
+comes in one to thirteen pieces a run, all inside the bytes the ring held at
+the wake or at their end: the core wakes at every tick of the sleep's
+loop and turns the kernel, and a few packets are stored between the lost
+stretches. That count is the
+evidence for what the block answered, an inference and not a
+measurement on the wire: RM 21.3.2 says the host retransmits a packet
+the block did not acknowledge, and a host controller retries a bulk OUT
+that met no handshake (USB 2.0 8.5.2; an xHCI gives a transaction three
+tries), which would show about three overflows for each packet given up;
+one overflow a packet, at a pace that never broke, says the block
+acknowledged each packet it could not store, and the host went on to
+the next. That the host does not retry a failed bulk burst under the
+vendor's example (above) fits it. Letter `d` counts those jumps and
+prints the first and the last, and fails a word that repeats or goes
+back - a packet handed on twice, or stale -, a jump that is not whole
+packets, and any jump with no gap past the first byte after those held
+at the wake (a silent drop while awake).
+
+### A starved block can write over its own buffer table
+
+The size field is not all a starvation takes. A dump of the buffer table
+(BTABLE 0, packet-memory offsets 0 to 63) and of the endpoint registers
+after each of thirty runs of letter `d` - the core in a bare WFI under
+the host's pour, some 7,500 overflows a run - read clean for eleven runs.
+From the twelfth on, every address field the driver had written
+(endpoint zero's ADDR0_TX and ADDR0_RX, the bulk IN's and the
+notification IN's ADDRn_TX, the bulk OUT's ADDRn_RX) and both transmit
+counts held the host's bytes, an ascending counter; the two receive
+counts read right only because the service writes the size back at every
+reception it serves. The bytes say how. Offsets 20 to 63 read 0xC0 plus the offset: one
+packet whose first byte is 0xC0, written at offset 0, over the table.
+Offsets 0 to 19 read 0xEC plus the offset: the host's retry of the same
+packet, written at 0x1D4 - the bulk OUT's damaged ADDRn_RX, 0xD5D4, taken
+to the memory's nine address bits - 44 bytes up to the memory's end and
+the last 20 wrapped over its start. The dumps after it show further
+packets laid over the table the same way.
+
+So a block kept from its packet memory can write a received packet into
+the buffer table, and a later, ordinary, acknowledged reception then
+lands wherever a damaged ADDRn_RX points, wrapping at 512 bytes; the
+service, reading the packet from its own copy of the address, handed on
+what the buffer held before as the packet. An IN would go out from
+whatever ADDRn_TX and COUNTn_TX then read - the manual's consequence (the
+block sends from the address and count of the entry, RM 21.2.2), not a
+measurement. Nothing laid the table out again until a bus reset. What inside the block chooses offset 0 is not
+known. The damage came once in twelve runs and once in twenty: about one
+overflow in 90,000 to 150,000.
+
+What the driver does about it:
+
+- **It restores the whole table whenever PMAOVR stands.** The driver
+  keeps an image of every field it writes - ADDRn_TX and COUNTn_TX of
+  endpoint zero and of every claimed transmitter, ADDRn_RX and the size
+  code of every claimed receiver - and `take_events()` checks the table
+  against it before it serves any completion: a completion is served
+  only in a turn that finds no overflow standing. ADDRn_TX, COUNTn_TX and
+  ADDRn_RX are the program's fields, which the block only reads (RM
+  21.3.7 to 21.3.9), so any that differs is damage and is written back -
+  the whole halfword, since the damaged dumps held the pour's bytes even
+  in COUNTn_TX's bits 10 to 15, which 21.3.8 calls reserved and read as
+  zero. A receive size read zero with no reception standing is the
+  ordinary overflow of the section above, written back; a size read
+  nonzero and unlike the image's is damage, written back too. Under a
+  reception standing the receive count stays the service's.
+- **It checks each entry where it is used**, for damage no walk has seen
+  (one that lands after the walk, the block still writing): the service
+  of a reception reads its ADDRn_RX, and with the size field it reads
+  anyway compares both with the image - one that differs landed
+  elsewhere, and is dropped; `submit_in()` reads ADDRn_TX and the
+  previous packet's COUNTn_TX before it writes anything, and a difference
+  goes to the repair (a cold tail call) before the packet is laid down, so
+  it goes from its own buffer. Each that finds damage runs the whole
+  check. One damage counts once (`table_repairs`): a reception on a
+  receiver a walk has marked, whose ADDRn_RX reads right, is dropped
+  without a second walk (its size field alone is what that walk counted);
+  an ADDRn_RX that reads wrong was damaged after the walk, and is walked
+  again.
+- **It drops what it cannot vouch for.** When damage is found, every
+  claimed receiver has its next completion dropped, whatever its status:
+  one VALID or with a completion standing may hold, or be in the middle
+  of, a packet the block wrote elsewhere, endpoint zero takes a SETUP in
+  every state, and a halted or NAK receiver may have a transaction in
+  flight the walk cannot see. The simple rule costs one good packet a
+  receiver after a damage, which only a starvation reaches. On a data
+  endpoint the drop is the `out_lost` of the section above. On endpoint
+  zero the SETUP or the data stage is not parsed and both directions are
+  stalled, as for a SETUP whose count is not 8, so the host's request
+  fails at once instead of being answered from stale bytes; and since the
+  stack never heard of that SETUP and may still answer the request it
+  abandoned, every hand-over of endpoint zero (an offer, a reception, a
+  stall) answers `overtaken` until the next SETUP is served or a bus
+  reset comes - no late answer can turn the stall into an offer.
+- **A bus reset over a standing reception on endpoint zero** reads
+  ADDR0_RX before it lays the endpoint out again: one that differs means
+  the reception landed elsewhere, and it is dropped and the damage
+  counted. It is compared, not dropped outright, because a bus reset and
+  the first SETUP after it both standing is an ordinary enumeration's
+  race ("Endpoint zero at a setup packet"), and that request would
+  otherwise stall each time the race is met.
+
+What the repair cannot vouch for: an IN whose entry the check wrote back
+(its last packet went from what the entry read then, and when the damage
+came is unknown), or armed or completed across the damage - VALID at the
+check, its completion standing, or held by a halt for its release - may
+have carried bytes from the wrong place, or bytes the block laid over its
+buffer. The
+driver keeps no copy of a packet it has handed to the packet memory (one
+would put a second 64-byte copy into every IN's path), so such a packet
+goes as it is; `in_unvouched` counts the transmitters each finding of
+damage names - one each, whether or not a packet went - not packets.
+Nor can the driver see a buffer's bytes change: a reception standing
+unserved whose buffer a misdirected packet of another endpoint
+overwrites is handed on as it then reads. It takes the vector held off
+for a packet's time with that reception standing, and a damaged address
+pointing into its buffer. `table_intact()` compares
+the table with the image without writing: letter `d` judges it after the
+wake, and judges every word it drains against the host's numbering; letter `k`
+damages the table by hand one address at a time, each met by the one
+detector that finds it - a SETUP's own entry (and endpoint zero's hold,
+tried and ended), a bulk chunk's own entry, `submit_in()`'s check - so
+each runs on every run. It does not stage the walk an overflow runs over
+a damaged table (an overflow needs a block starved of its packet memory,
+letter `d`'s bare WFI, whose timing no letter controls) or the bus
+reset's compare (a reset landing while a SETUP stands in a damaged buffer
+is a race of microseconds no host program can aim at). A re-enumeration - the
+pull-up dropped and raised - is not the recovery: the verbs that move the
+pull-up are the device's dispatch's, and the host would lose the port.
+
+No program on the platform's idle reaches the starvation: the idle does
+not sleep while the bus-master count is held, a sleep site refuses to arm
+over it, and `init()` refuses an HCLK under the floor. The repair is
+defence in depth.
 
 ### The suspend is a handshake, and the wake-up is its answer
 
@@ -437,11 +574,15 @@ interrupt, packets of 64 bytes at most, one type per number, the buffers
 inside the budget); the device's lifecycle verbs `init<P>()`,
 `release<P>()`, `connect<P>()`, `line_down<P>()` and `LineGuard`; the
 vector's verbs; the readbacks a suite reads (`pulled_up()`,
-`buffer_used()`, `out_armed()`, `count_rx()`, `tallies()`, the
-hand-over's window `handover_window_ns<Clock>()`). `UsbdTallies` holds
-the block's four counters (Tally: 16 bits, one writer, wrapping, never
-cleared): bus errors, overflows, size repairs and receptions dropped over
-a wiped size.
+`buffer_used()`, `out_armed()`, `count_rx()`, `table_intact()`,
+`inject_table_fault()` (a suite's fault, never a program's),
+`tallies()`, the hand-over's window `handover_window_ns<Clock>()`).
+`UsbdTallies` holds the block's six counters (Tally: 16 bits, one writer,
+wrapping, never cleared): bus errors, overflows, size repairs, receptions
+dropped (over a wiped size, landed outside their buffer, or the first
+after a damaged table), damages of the buffer table found, and the
+transmitters a damage left unverified (one each a finding: an entry
+written back, or a packet armed, completing or held across it).
 
 The register numbers the driver gives the endpoints are their endpoint
 numbers, 1 to 7, both directions of a number sharing its register; the
@@ -524,9 +665,21 @@ adjusted: 28 instructions), and, after the slash, the whole pass:
 
 | path | word | halfword | odd byte | the stack this page replaced |
 |---|---|---|---|---|
-| one bulk IN completion, the next packet handed over from the ring | 464 / 492 | 515 / 543 | 515 / 543 | 824 |
-| one bulk OUT completion, its 64 bytes into the ring at that alignment, the reception armed again | 604 / 632 | 699 / 727 | 699 / 727 | 780 |
-| the 64-byte write from idle, what holds interrupts off: the pass its pend raises (the replaced stack: the masked section) | 334 / 362 | 385 / 413 | 385 / 413 | 438 |
+| one bulk IN completion, the next packet handed over from the ring | 485 / 513 | 536 / 564 | 536 / 564 | 824 |
+| one bulk OUT completion, its 64 bytes into the ring at that alignment, the reception armed again | 618 / 646 | 713 / 741 | 713 / 741 | 780 |
+| the 64-byte write from idle, what holds interrupts off: the pass its pend raises (the replaced stack: the masked section) | 352 / 380 | 403 / 431 | 403 / 431 | 438 |
+
+The buffer table's guards are counted in the release listing instead of
+stepped - each path traced through the listing before and after them -
+and are in the rows: a turn's one test for a completion with no overflow
+standing (one instruction more a turn, and the overflow's mask held in a
+register for the pass, one more); the service of a reception, 11
+instructions more (its entry's check, one register more saved and
+restored); the service of an IN's completion, 2 more (that register);
+`submit_in()`, 16 more (ADDRn_TX and COUNTn_TX read and compared, the
+transmit count's image stored, three registers more saved and restored:
+six of the sixteen). So 14 instructions on the bulk OUT row, 21 on the
+bulk IN row, 18 on the write.
 
 Every figure, the whole pass included, is below the replaced stack's at
 every alignment. The copy into the packet memory reads the source one
@@ -542,6 +695,26 @@ vector, with interrupts open.
 
 The bus's own figure, to hold them against: a full-speed bus carries at
 most 19 bulk packets of 64 bytes a millisecond, one every 52.6 us.
+
+The buffer table's guards on the hot path, under `usbd_path_cycles()`'s
+model at 96 MHz (two cycles an instruction, two more a taken branch,
+eight an access over the PB1 bridge):
+
+| path | instructions more | taken branches | packet-memory reads | model cycles |
+|---|---|---|---|---|
+| a bulk OUT packet: the reception's check (ADDRn_RX read, the size field and the drop mark compared in one test) and the turn's | 14 | 1 | 1 | 38 |
+| a bulk IN packet: `submit_in()`'s check (ADDRn_TX and COUNTn_TX) and the turn's | 21 | 1 | 2 | 60 |
+| endpoint zero's empty packet (letter `c`'s offer path): `submit_in()`'s check and the hand-over's look at the hold | 18 | 1 | 2 | 54 |
+
+Measured with the guards (letters `v` and `c`, ten runs): the vector's
+whole entry 857 to 876 cycles a bulk IN packet and 1028 to 1134 a bulk
+OUT packet, endpoint zero's empty packet offered in 145 cycles and the
+stall in 58 - against 834 to 853, 1018 to 1120, 117 and 54 without them,
+inside the model's 4 % on a bulk OUT entry and 8 % on a bulk IN entry.
+The check of the whole table (`restore_table()`, 110 instructions in the
+listing) runs only when damage may stand; one ordinary walk over the
+suite's layout - endpoint zero and three claimed directions, nothing
+found - executes 151 instructions and 12 accesses to the block.
 
 ## How to use it
 
@@ -629,28 +802,50 @@ whatever stack runs on it.
   NAK.
 
 Measured with this driver on the same board (the suite `test_vx03_usb`,
-twenty iterations over two builds that differ only in the other
-controller's driver):
+ten iterations of every letter):
 
-- **THE SUITE.** Every letter green in nineteen iterations of twenty: `z`
-  (26 verdicts; letter `c`: the empty packet offered in 117 cycles and the
-  stall in 54, the hand-over's window 834 ns by the model against the
-  host's 2410) and the host letters `y`, `w`, `v`, `s`, `d`, `h` and `j`.
-  The echo ran 407 to 409 KB/s round trip in chunks of 1 to 300 bytes;
-  letter `v` poured 698 to 701 KB/s into the host and took 271 to 274
-  KB/s from it, the vector's whole entry 834 to 853 cycles a bulk IN
-  packet and 1018 to 1120 a bulk OUT packet, a write from idle 259 to 471
-  cycles and the pass its pend raised 622 to 953.
-- **ONCE AFTER A STARVATION THE ENDPOINTS WENT WRONG.** In one iteration
-  of twenty, right after letter `d` (the core in a bare WFI under the
-  host's pour: 7471 overflows, each repaired), the next letters met a
-  device answering wrong - a GET_STATUS answered with no data, a
-  SET_LINE_CODING whose data stage never arrived, a one-byte echo
-  returning another byte, a counting stream broken at its first byte -
-  until the suspend letter, after which every letter ran right. The cause
-  is not found: the repair writes back the receivers' size field alone,
-  and a block starved of its packet memory may damage more of the buffer
-  table than that.
+- **THE SUITE.** Every letter green ten times of ten: `z` (26 verdicts;
+  letter `c`: the empty packet offered in 145 cycles and the stall in
+  58, the hand-over's window 834 ns by the model against the host's
+  2410) and the host letters `y`, `w`, `v`, `s`, `d`, `k`, `h` and `j`.
+  The echo ran 405 to 408 KB/s round trip in chunks of 1 to 300 bytes;
+  letter `v`'s pour went at 962 KB/s from the device and 949 to 957 KB/s
+  into it, the vector's whole entry 857 to 876 cycles a bulk IN packet and
+  1028 to 1134 a bulk OUT packet, a write from idle 260 to 471 cycles and
+  the pass its pend raised 645 to 918.
+- **A STARVED BLOCK WROTE OVER ITS BUFFER TABLE.** In one iteration of
+  twenty, right after letter `d` (the core in a bare WFI under the host's
+  pour: 7471 overflows, each repaired), the next letters met a device
+  answering wrong - a GET_STATUS answered with no data, a SET_LINE_CODING
+  whose data stage never arrived, a one-byte echo returning another
+  byte, a counting stream broken at its first byte - until the suspend
+  letter, after which every letter ran right. A dump of the buffer table
+  after each of thirty runs of letter `d` found the cause at the twelfth:
+  received packets written over the table, every address the driver had
+  laid out holding the host's bytes, the echo failing at its first chunk
+  from then on ("A starved block can write over its own buffer table").
+  Letter `d`'s count of the bytes drained after the wake passed over the
+  damaged table: a count does not judge content, which is why the letter
+  judges the table against the driver's image and every word it drains
+  against the host's numbering.
+- **THE PORT NEVER GETS WHAT THE HOST SENT WHILE THE CORE SLEPT.** Under
+  the bare WFI of letter `d`, the pour numbered in 32-bit words, every
+  run showed the words jump forward by whole packets, with no gap
+  reported, in one to thirteen pieces all inside the bytes the ring held at
+  the wake or at their end: 7,374 to 7,438 packets in ten runs, each
+  within 0 to 3 of the block's overflow count under the sleep (once the
+  jump fell behind a gap the port reported, nothing lost silently) - the
+  host's whole output during the 0.5 s sleep, about 474 KB. A byte counter mod 256 saw the same loss as
+  a break of 128 bytes when the lost count was 2 mod 4 and as nothing
+  when it was 0 mod 4.
+- **THE REPAIR'S FIRST RUN ON THE BOARD.** In one run of letter `d` the
+  starved block damaged the table itself: the walk found and restored it
+  once, three transmitters were counted unverified, and the stream read
+  whole across the one gap the port reported. That stream was the byte
+  counter mod 256: it would have broken at a stale packet one buffer (64
+  bytes) behind, the likeliest stale content, but not at a stale stretch
+  a whole number of 256-byte periods behind, nor at a loss of a multiple
+  of four packets; the numbered pour judges both since.
 
 ## Not covered yet
 
@@ -669,12 +864,19 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The state after a starvation of the packet memory**: once in twenty
-  iterations the endpoints answered wrong after letter `d` (bench
-  findings). No program on the platform's idle reaches the starvation -
-  the idle never sleeps while the bus-master count is held - and a dump
-  of the buffer table and the endpoint registers at the first wrong
-  answer would find what the repair missed.
+- **The repair of a damaged buffer table** (`restore_table()`, the drops
+  it marks, the checks at each entry's use, endpoint zero's hold): the
+  overflow's walk has met the starved block's damage once on the board
+  ("Bench findings"), and letter `k` - a SETUP's own entry with endpoint
+  zero's hold tried and ended, a chunk's own entry, the drop mark,
+  `submit_in()`'s check - is green in sixteen runs across two images (its
+  one red, the letter's own race between its console lines and the
+  host's first chunk, is closed). The overflow's walk over a damaged
+  table on purpose, and the bus reset's compare, it cannot stage (the
+  section above says why). What a damaged table leaves in the endpoint
+  registers is not covered: they are registers, not packet memory, and
+  the damaged dumps differed from the clean ones only in a data toggle,
+  which every reception flips.
 - **A SETUP finding endpoint zero's reception at NAK**: taken by 21.2.2
   (4), refused by 21.3.6's note; letter `a` decides it on every run.
 - **A configuration replaced under traffic** (the drain of

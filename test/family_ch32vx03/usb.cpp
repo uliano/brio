@@ -207,6 +207,10 @@ void verbs() {
     (void)Usb::out_armed(2);
     (void)Usb::epr(2);
     (void)Usb::count_rx(2);
+    (void)Usb::table_intact();
+    (void)Usb::inject_table_fault(4, 0);
+    (void)Usb::control_held();
+    (void)Usb::drop_marks();
     (void)Usb::tallies();
     (void)Usb::cold_line();
     (void)Usb::dropped_at();
