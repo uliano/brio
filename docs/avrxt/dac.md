@@ -196,12 +196,31 @@ down at the same rate: from 0 V to 1.536 V the wire read above 2.048 V
 at once, and 0.2 V to 2.0 V read full scale against the 2.048 V
 reference within two conversions. The board's net carries 10 kOhm to
 ground, the AVR EA's assembly's: a falling step is then that resistor's
-RC (10 kOhm x 100 nF = 1 ms), the half's waits (2 to 5 ms after a
-falling step) hold, and the whole DA/DB half reads 80 of 80, ten runs
-of ten, with letter v's VDD/10 against VREFA skipped (no VDDDIV10
-input) - the wire within -39..+25 LSB12 of 4 x code on the ramp, the
-buffered pin 9..14 counts over the internal node (wire - DAC0,
-differential).
+R C (10 kOhm x 100 nF = 1 ms nominal), and the half waits ten of them,
+at the parts' tolerances, after every DAC step (the suite's
+`settle_us`, its arithmetic beside it).
+
+On the **AVR128DB64** (5 V, the same net: 10 kOhm and PD7's 100 nF,
+[../boards/avr128db64.md](../boards/avr128db64.md)), ten runs of the
+suite each:
+
+- The released net (the buffer off) decays as one R C of about 1.06 ms:
+  V0/e after 1071 to 1081 us and V0/e^2 after 2131 to 2142 us, timed
+  by letter 3, against the board file's nominal 1 ms.
+- After a step of 1 V up or down the net stays within 16 counts of its
+  level from 0.68 to 0.77 ms (up) and 1.41 to 1.47 ms (down), timed by
+  letter 4. The down step's 1.04 to 1.09 ms into 64 counts (3071 to
+  1079 counts) is the resistor's pace - letter 3's R C gives that fall
+  1.11 ms - so the buffer sank little, as table 39-26's note 2 says.
+- With the old waits of a bare pin (300 us after a 128 mV step of a
+  ramp) the readings stood from 22 mV under to 19 mV over the level the
+  same codes read settled; with ten R C (12 ms) the ramp reads -10..+6
+  LSB12 of 4 x code, monotonic.
+- Under the 10 k's 140 uA at 1.4 V the pad stands 18 to 19 mV under the
+  internal node (wire - DAC0, differential), the buffer's offset and its
+  drop under that load together.
+
+On the AVR128DB48's bare pins (no resistor, no capacitor):
 
 - Ramp 0..1023 against the ADC on the wire: monotonic, error within
   +-7 LSB12 over the range, i.e. well inside the specified INL +
@@ -218,6 +237,12 @@ differential).
 
 Implemented but not bench-verified:
 
+- the suite's waits as they stand - ten of the net's R C at its parts'
+  tolerances (12.5 ms) on a board's net, 5 ms on bare pads - with
+  letters 3 and 4 as they measure them: the DA/DB half run ten times on
+  the AVR128DB48 and the AVR128DA48, and the EA half (letter n's R C
+  against the board file's) on the AVR64EA48, would measure them; the
+  AVR128DB64's ten runs are the findings above;
 - `run_standby` on the AVR EA (a Standby with the DAC kept on): the
   sleep suite's DAC leg is the DA/DB's; on the EA a comparator kept in
   Standby by its own `RUNSTDBY` (measured there, [platform.md](platform.md))

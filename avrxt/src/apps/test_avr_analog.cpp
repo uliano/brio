@@ -16,9 +16,14 @@
 // kernel integration of the ADC (results as events, event-paced
 // sampling) is the sampler app over util/analog_sampler.hpp.
 //
-// Wiring: PD6 (DAC0 OUT) -> PD1 (AIN1) and PD6 -> PD7 (VREFA). Nothing
-// else. Console 460800; type a test number, 'a' for all, '?' for the
-// list. Every test prints expected / measured and a verdict; the
+// Wiring: PD6 (DAC0 OUT) -> PD1 (AIN1) and PD6 -> PD7 (VREFA): the
+// suite's own wires on a board without an analog net, the board's net
+// where it has one, with its resistor to ground and its capacitor
+// (board.hpp's board::analog_net, board::dac_load_ohms,
+// board::analog_net_nf), from which every wait after a DAC step is
+// derived (settle_us, in the half). Console 460800; type a test number,
+// 'a' for all, '?' for the list. Every test prints expected / measured
+// and a verdict; the
 // tolerances are the datasheet's (references +-4 %, ADC gain +-5 LSB,
 // DAC +-10 LSB absolute) with the wire's own errors added.
 //
@@ -37,8 +42,12 @@
 //   2  DAC ramp on the wire, 12-bit ADC: monotonic, gain, offset;
 //   3  DAC OUTEN off: internal path still exact (with sample_length: the
 //      unbuffered DAC output is high-impedance - measured), wire floats;
-//   4  DAC settling: read 1 us vs 20 us after a full-scale RISING step
-//      (falling steps are slow on a bare pin: ~1 uA sink - measured);
+//      on a board's net the released pin's decay, timed at V0/e and
+//      V0/e^2, checks itself and the net's R C against the board file's;
+//   4  DAC settling: read 1 us vs 30 us after a full-scale RISING step
+//      (falling steps are slow on a bare pin: ~1 uA sink - measured); on
+//      a board's net the approach to a 1 V step up and down, timed and
+//      extrapolated against the net's wait;
 //   5  ADC 12 vs 10 bit, LEFTADJ bit patterns, same input;
 //   6  differential: PD1 vs DAC0 internal ~ 0; PD1 vs GND = single-ended;
 //   7  prescalers: free-running rate for each PRESC vs the formula
@@ -63,7 +72,7 @@
 // from the datasheet), RUNSTDBY/ALWAYSON (sleep timing), DACREF0-2
 // (needs the ACs), the RESRDY event as a generator (needs a TCB).
 
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: monitor_speed = 460800
 
 #include <avr/io.h>
@@ -76,10 +85,11 @@
 // =============================================================================
 //
 // The net: PD6 (the DAC's buffered output) wired to PD1 (AIN1) and PD7
-// (VREFA, AIN7), 10 kOhm from the net to ground (board.hpp's
-// board::analog_net, board::dac_load_ohms). Letter n measures what else is
-// on it (its capacitance) and every wait after a DAC step below is
-// derived from that measurement's bound (settle_ms).
+// (VREFA, AIN7), 10 kOhm from the net to ground and PD7's 100 nF on it
+// (board.hpp's board::analog_net, board::dac_load_ohms,
+// board::analog_net_nf). Letter n measures the net's time constant
+// against the board file's, and every wait after a DAC step below is
+// derived from it (settle_ms).
 //
 // Bounds. The data sheet's figures are typical, so a bound is three
 // typicals or the stated maximum, with the arithmetic beside it:
@@ -142,11 +152,28 @@ using ChPace = EventChannel<3>;                     // the pace
 uint16_t vdd_mv = 0;                                // measured at start
 uint8_t pgactrl_at_reset = 0;                       // PGACTRL before any write (A6)
 uint32_t net_tau_us = 0;                            // letter n's 10 k decay
-// The wait after a DAC step on the net: 5 time constants of the 10 k
-// against the measured capacitance (e^-5 = 0.7 %: 14 mV of a 2 V step,
-// under the bounds below), the 100 nF a REV 1.2 PCB places on VREFA
-// assumed (5 x 10 k x 100 nF = 5 ms) until letter n has measured it.
-uint32_t settle_ms = 5;
+// The wait after a DAC step on the net (settle_ms). Two cases, two
+// grounds. With the pin released (letter 3, letter n's decay) the 10 k
+// alone discharges the net, V0 e^(-t / R C): ten time constants leave
+// at most 5.5 V (VDD's maximum, the largest excursion the net can make)
+// x e^-10 = 0.25 mV, half an LSB12 at the 2.048 V reference, under
+// letter 3's 8 counts. With the buffer driving, the approach is the
+// buffer's on the net's capacitor, which the chapter bounds nowhere
+// (table 35-22's settling is into 50 pF): letter n measures it - a fall
+// to 1/e^2 in 54 us, a rise to 90 % in 38 us on the AVR64EA48
+// (docs/avrxt/dac.md) - and the same ten time constants are two orders
+// over that, the last half LSB itself unmeasured. Until letter n has
+// timed R C, the board file's at its largest, the parts' tolerances
+// added (board::dac_load_tol_pct, board::analog_net_tol_pct, which
+// letter n judges): 10 x 1 ms x 1.25 = 12.5 ms, a whole 13 ms. On a
+// board with no capacitor on the net, the buffer's 7 us into 50 pF
+// (table 35-22) at three typicals, inside the hold's one millisecond.
+constexpr bool net_rc = board::analog_net_nf != 0 && board::dac_load_ohms != 0;
+/// The board file's R C in microseconds (Ohm x nF / 1000), nominal.
+constexpr uint32_t net_rc_us = static_cast<uint32_t>(board::dac_load_ohms) * board::analog_net_nf / 1000u;
+/// The parts' tolerances together, in per cent.
+constexpr uint32_t net_tol_pct = static_cast<uint32_t>(board::dac_load_tol_pct) + board::analog_net_tol_pct;
+uint32_t settle_ms = net_rc ? (10u * net_rc_us * (100u + net_tol_pct) / 100u + 999u) / 1000u : 1u;
 
 void verdict(const char* name, bool ok) { bench.verdict(name, ok); }
 bool near(int32_t a, int32_t b, int32_t tol) {
@@ -313,8 +340,16 @@ void tn_net() {
             off.t1_us > 0 && near(static_cast<int32_t>(off.t2_us), 2 * static_cast<int32_t>(off.t1_us),
                                   static_cast<int32_t>(off.t1_us / 10u + 20u)));
     net_tau_us = off.t1_us;
-    // 5 tau, rounded up to a millisecond, at least 1 ms.
-    settle_ms = (5u * net_tau_us + 999u) / 1000u;
+    if constexpr (net_rc) {
+        // The board file's nominal R C within its parts' tolerances
+        // (net_tol_pct: 5 + 20 %), plus the time's own +-10 us (above).
+        verdict("the net's R C is the board file's within its parts' tolerances",
+                near(static_cast<int32_t>(net_tau_us), static_cast<int32_t>(net_rc_us),
+                     static_cast<int32_t>(net_rc_us * net_tol_pct / 100u + 10u)));
+    }
+    // 10 tau (settle_ms above), rounded up to a millisecond, at least 1 ms;
+    // the board file's figure kept when no decay was timed.
+    if (net_tau_us != 0) settle_ms = (10u * net_tau_us + 999u) / 1000u;
     if (settle_ms == 0) settle_ms = 1;
     print(serial, "  settle_ms for the letters after: ", settle_ms, crlf);
 
@@ -1543,10 +1578,78 @@ void adc_internal(Ref r) {
                              .sample_length = internal_sample_length});
 }
 
-void dac_default(Ref r) {
+// THE WAITS AFTER A DAC STEP. Two, each derived from the data sheet's
+// figures (DS40002247B; the AVR DA's DAC and VREF are the same IP) and
+// the board file's facts, each a delay_us on the crystal's rate: a
+// fixed wait has no condition to poll, and this half keeps no cycle
+// ruler, so util/test_wait.hpp's verbs do not fit.
+//
+// dac_core_us - the DAC's own node, what the ADC reads as its internal
+// DAC0 input, after init() or set(): the reference's start-up, 10 us
+// typ. with a high-frequency main clock (tVREF_ST, table 39-17), then
+// the DAC's settling, 10 us typ. full scale (tST, table 39-26), each
+// taken at three typicals: 60 us.
+constexpr uint32_t dac_core_us = 3u * 10u + 3u * 10u;
+//
+// settle_us - the pin and the net it drives (PD6, PD1, PD7), on top of
+// dac_core_us (the level the buffer follows comes first):
+//  - a board's net, a resistor to ground and a capacitor
+//    (board::dac_load_ohms, board::analog_net_nf). The buffer's sink is
+//    limited, IOL 1 uA (table 39-26 and its note 2), so a falling step,
+//    or a rise's overshoot, comes down through the resistor,
+//    V0 e^(-t / R C); ten time constants leave at most 5.5 V (VDD's
+//    maximum, the largest excursion the net can make) x e^-10 = 0.25 mV,
+//    half an LSB12 at the 2.048 V reference. A rise is the buffer's
+//    sourcing, at least 1 mA (IOH, the same table): 2 V on the net's
+//    capacitor in under a third of a millisecond. R C is taken at its
+//    largest, the parts' tolerances added (board::dac_load_tol_pct,
+//    board::analog_net_tol_pct, assumed: their grades are not
+//    recorded; letter 3 times R C): 10 x 1 ms x 1.25 = 12.5 ms. The ADC
+//    on VREFA loads the net with 50 kOhm more (RVREFA, table 39-24),
+//    which only shortens R C. Letter 4 measures how a step settles
+//    against this wait: inside 16 counts by half of it, and the level
+//    at its end steady against a reading taken one wait later.
+//  - bare pads (no capacitor): three pads of 4 to 9 pF typ. (CIO,
+//    table 39-6) and the suite's wires, under 100 pF. A rise settles in
+//    the buffer's 10 us into 50 pF, tens of microseconds into 100; a
+//    fall runs at the 1 uA sink, 5.5 V across 100 pF in 550 us, down to
+//    the output range's 0.1 V floor (VOUT, table 39-26). Code 0 lies
+//    under that floor, where the table gives no sink and the
+//    AVR128DB48's pins, measured, come down slower in their last tens of
+//    millivolts (docs/avrxt/dac.md): 5 ms, nine times the floor's
+//    figure, after which that board's code 0 reads within letter 2's
+//    bound.
+// A capacitor with no resistor to ground would fall at the 1 uA sink
+// alone (2 V on 100 nF: 200 ms), a wait this half does not take.
+static_assert(board::analog_net_nf == 0 || board::dac_load_ohms != 0,
+              "test_avr_analog: a capacitor on the analog net needs the board's resistor to ground");
+constexpr bool net_rc = board::analog_net_nf != 0;
+/// The board file's R C in microseconds (Ohm x nF / 1000), nominal.
+constexpr uint32_t net_rc_us =
+    static_cast<uint32_t>(board::dac_load_ohms) * board::analog_net_nf / 1000u;
+/// The parts' tolerances together, in per cent.
+constexpr uint32_t net_tol_pct =
+    static_cast<uint32_t>(board::dac_load_tol_pct) + board::analog_net_tol_pct;
+constexpr uint32_t settle_us =
+    dac_core_us + (net_rc ? 10u * net_rc_us * (100u + net_tol_pct) / 100u : 5000u);
+// rise_us - letter 4's late reading on bare pads after a full-scale rise
+// from a settled 0 V: the buffer's settling, 10 us typ. into 50 pF (tST,
+// table 39-26), at three typicals.
+constexpr uint32_t rise_us = 3u * 10u;
+/// CLK_PER cycles a microsecond: the free-running counts' time base.
+constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
+
+/// Select the reference, write the code, wait for the pin and the net.
+/// init() writes DATA = 0 first, a few cycles the wait covers.
+void dac_to(Ref r, uint16_t code) {
     D::init({.reference = r});
-    D::set(0);
-    delay_us(clock, 300);       // reference start-up (200 us worst) + settling
+    D::set(code);
+    delay_us(clock, settle_us);
+}
+/// Write the code, wait for the pin and the net.
+void dac_set(uint16_t code) {
+    D::set(code);
+    delay_us(clock, settle_us);
 }
 
 #if !defined(MVIO)
@@ -1555,9 +1658,9 @@ void dac_default(Ref r) {
 /// reference - VDD = 2000 mV x 4096 / counts. The DAC's +-10 LSB and the
 /// reference's tolerance are the error, the same class as the DB's path.
 uint16_t vdd_by_dac() {
-    dac_default(Ref::v2048);
+    D::init({.reference = Ref::v2048});
     D::set(1000);
-    delay_us(clock, 300);
+    delay_us(clock, dac_core_us);                  // the internal node alone is read
     A::init(clock, AdcConfig{.reference = Ref::vdd, .sample_length = internal_sample_length});
     A::select(AdcInput::dac0);
     A::flush();
@@ -1575,9 +1678,7 @@ void t1_references() {
     print(serial, "  VDD ", vdd_mv, " mV: ", nrefs, " internal references usable", crlf);
     for (uint8_t ia = 0; ia < nrefs; ++ia) {
         const Ref ra = refs[ia];
-        dac_default(ra);
-        D::set(768);
-        delay_us(clock, 50);
+        dac_to(ra, 768);
         const uint16_t dac_mv_ = dac_mv(768, D::steps, ref_mv(ra));
         for (uint8_t ib = 0; ib < nrefs; ++ib) {
             const Ref rb = refs[ib];
@@ -1601,16 +1702,13 @@ void t1_references() {
 // ---- 2: DAC ramp on the wire -------------------------------------------------------
 void t2_ramp() {
     print(serial, "2 DAC ramp 0..1023 step 64 -> ADC on the wire (both 2.048 V)", crlf);
-    dac_default(Ref::v2048);
+    dac_to(Ref::v2048, 0);                   // the fall to 0 V: settle_us's slowest case
     adc_default(Ref::v2048);
     bool mono = true;
     int32_t worst = 0;
     uint16_t prev = 0;
-    D::set(0);
-    delay_us(clock, 5000);                   // the FALL to 0 V is slow: 1 uA sink into the pin
     for (uint16_t code = 0; code < 1024; code += 64) {
-        D::set(code);
-        delay_us(clock, 300);                // rising step: ~50 us ring, then settled
+        dac_set(code);
         const uint16_t r = read_avg(4);
         const int32_t exp = static_cast<int32_t>(code) * 4;   // 10 -> 12 bits, same reference
         const int32_t err = static_cast<int32_t>(r) - exp;
@@ -1626,11 +1724,79 @@ void t2_ramp() {
 }
 
 // ---- 3: OUTEN off ------------------------------------------------------------------
+// On a board's net the released pin shows the net's time constant, the R C
+// settle_us rests on: the DAC holds the net at 2.0 V, then lets the pin go
+// (output_pin off) and the resistor alone discharges the net, V0 e^(-t/RC);
+// the ADC, free-running on the wire, counts its results until one reads
+// V0/e and until one reads V0/e^2 - twice the time if the fall is the
+// resistor's, which checks the measurement itself. Results come
+// adc_conversion_cycles() of CLK_PER apart (252 at 1.5 MHz: 10.5 us), so
+// a time is its count of periods: late by at most two (a result's
+// sampling leads its end by most of a period, 21 us), the period itself
+// within 2 % of the formula (docs/avrxt/adc.md, the free-running rates).
+// The count is bounded on the Ticker by settle_us and four Ticker
+// milliseconds (each at least 0.888 ms: a 0.977 ms tick at the OSC32K's
+// +10 %); a threshold never reached reads 0.
+struct Decay { uint32_t t1_us; uint32_t t2_us; };
+[[maybe_unused]] Decay net_decay() {
+    Decay d{0, 0};
+    dac_to(Ref::v2048, 1000);                      // 2.0 V, settled
+    adc_default(Ref::v2048);
+    const uint16_t v0 = read_avg(8);
+    const uint16_t e1 = static_cast<uint16_t>(static_cast<uint32_t>(v0) * 3679u / 10000u);   // V0/e
+    const uint16_t e2 = static_cast<uint16_t>(static_cast<uint32_t>(v0) * 1353u / 10000u);   // V0/e^2
+    const AdcConfig c{.reference = Ref::v2048, .free_running = true};
+    A::init(clock, c);
+    A::select(Wire{});
+    const uint32_t period = adc_conversion_cycles(c);
+    A::start();
+    if (!next_tick()) {                            // the bound's Ticker runs
+        A::stop();
+        return d;
+    }
+    if (A::ready()) (void)A::result();             // a result from before the release
+    D::init({.reference = Ref::v2048, .output_pin = false});   // the pin released
+    const uint32_t start = Ticker::millis();
+    uint32_t n = 0;
+    while (Ticker::millis() - start < settle_us / 1000u + 4u) {
+        if (!A::ready()) continue;
+        ++n;
+        const uint16_t v = A::result();
+        if (d.t1_us == 0 && v <= e1) d.t1_us = n * period / cycles_per_us;
+        if (v <= e2) { d.t2_us = n * period / cycles_per_us; break; }
+    }
+    A::stop();
+    return d;
+}
+
 void t3_outen() {
     print(serial, "3 DAC output buffer off: internal path exact, wire floats", crlf);
+    if constexpr (net_rc) {
+        const Decay d = net_decay();
+        print(serial, "  the pin released from 2.0 V: V0/e after ", d.t1_us, " us, V0/e^2 after ", d.t2_us,
+              " us (the board file's R C: ", net_rc_us, " us)", crlf);
+        // An exponential: t(V0/e^2) = 2 t(V0/e). Each time is late by 0 to
+        // 21 us (above), so t2 - 2 t1 lies in -42..+21 us; and noise moves
+        // a crossing by 16 counts at most (over 4 sigma, letter 5's noise
+        // figure)
+        // over the slope there, V/R C: at V0/e (1470 counts) 1.16 counts
+        // a microsecond at R C's largest 1.27 ms, 14 us, twice in 2 t1; at
+        // V0/e^2 (541) 0.43, 38 us. 42 + 28 + 38 = 108 us; the period's 2 %
+        // is common to both and cancels.
+        verdict("the released net decays as one R C: t(V0/e^2) = 2 t(V0/e) within 108 us",
+                d.t1_us != 0 && d.t2_us != 0 &&
+                    near(static_cast<int32_t>(d.t2_us), 2 * static_cast<int32_t>(d.t1_us), 108));
+        // The board file's nominal R C within its parts' tolerances
+        // (net_tol_pct: 5 + 20 %), the period's 2 % either way, and the
+        // count's 21 us late on top.
+        const uint32_t lo = net_rc_us * (100u - net_tol_pct - 2u) / 100u;
+        const uint32_t hi = net_rc_us * (100u + net_tol_pct + 2u) / 100u + 21u;
+        verdict("V0/e comes at the board file's R C within its parts' tolerances",
+                d.t1_us >= lo && d.t1_us <= hi);
+    }
     D::init({.reference = Ref::v2048, .output_pin = false});
     D::set(512);
-    delay_us(clock, 300);
+    delay_us(clock, dac_core_us);           // the internal node alone is judged
     // the internal path with default sampling vs with sample_length:
     // the unbuffered DAC output is high-impedance (measured)
     adc_default(Ref::v2048);
@@ -1643,7 +1809,12 @@ void t3_outen() {
     const uint16_t wi = read_avg(8);
     print(serial, "  internal, 2-cycle sampling: ", in_short, "  with sample_length ",
           internal_sample_length, ": ", in_long, " (exp ~2048)  wire ", wi,
-          " (floating: informative - the pin holds charge for a while)", crlf);
+          net_rc ? " (informative: the released net falling through its resistor)"
+                 : " (floating: informative - the pin holds charge for a while)", crlf);
+    // A plausibility check, not a derived bound: the DAC's absolute
+    // accuracy alone allows 10 LSB10 = 40 LSB12 (table 39-26), the ADC's
+    // offset and gain 5 LSB each (table 39-24) on top; 30 holds the
+    // internal path near its code, where the board has read it within 3.
     verdict("internal path with OUTEN off, sampled long enough", near(in_long, 2048, 30));
     verdict("longer sampling reads closer (unbuffered source impedance)",
             (in_long > in_short) && near(in_long, 2048, 30));
@@ -1651,28 +1822,114 @@ void t3_outen() {
 }
 
 // ---- 4: settling ---------------------------------------------------------------------
-void t4_settling() {
-    print(serial, "4 DAC settling: 0 -> 1023 read after 1 us and after 20 us", crlf);
-    dac_default(Ref::v2048);
+// On bare pads: one reading 1 us and one 30 us (rise_us) after a full-scale
+// rise. On a board's net the letter measures how a step settles against
+// settle_us: a step of 1 V up (code 256 to 768, 1024 to 3072 counts) and
+// down, each from a level settle_us has settled, with the ADC free-running
+// on the wire (10.5 us a result, half a volt of headroom either side),
+// against the level the code reads settled (a mean of sixteen). It times
+// the last result outside 64 counts and the last outside 16 - a result
+// counted outside only when the one before it was too, on the same band,
+// so a lone noisy conversion (16 counts is over 4 sigma, letter 5's noise
+// figure) does not stretch it. Then two means of sixteen: one at the end
+// of the window, settle_us after the step, one a settle_us later. What it
+// judges, on both steps: the net inside 16 counts, and staying there, from
+// before half of settle_us; and the two means within 7 counts of each
+// other - each 3 sigma / sqrt(16) = 2.8 of noise and under 1 truncated,
+// 7.6, in whole counts 7 - so the level a letter reads at settle_us is the
+// level it holds.
+struct Approach { uint32_t wide_us; uint32_t narrow_us; bool held; int32_t drift; };
+
+[[maybe_unused]] Approach approach(uint16_t from, uint16_t to) {
+    Approach a{0, 0, false, 0};
+    dac_set(to);
     adc_default(Ref::v2048);
-    D::set(0);
-    delay_us(clock, 50);
-    D::set(1023);
-    delay_us(clock, 1);
-    const uint16_t early = A::read();
-    delay_us(clock, 20);
-    const uint16_t late = A::read();
-    print(serial, "  1 us: ", early, "  20 us: ", late, " (exp ~4092)", crlf);
-    verdict("settled after 20 us", near(late, 4092, 40));
-    print(serial, "  (early value is informative: the ADC samples ~1.5 us after start)", crlf);
+    const int32_t level = read_avg(16);
+    dac_set(from);
+    const AdcConfig c{.reference = Ref::v2048, .free_running = true};
+    A::init(clock, c);
+    A::select(Wire{});
+    const uint32_t period = adc_conversion_cycles(c);
+    const uint32_t n_max = settle_us * cycles_per_us / period;
+    A::start();
+    if (!next_tick()) {                            // the bound's Ticker runs
+        A::stop();
+        return a;
+    }
+    if (A::ready()) (void)A::result();             // a result from before the step
+    D::set(to);
+    const uint32_t start = Ticker::millis();
+    uint32_t n = 0, last_wide = 0, last_narrow = 0;
+    bool was_wide = true, was_narrow = true;       // the step starts outside both
+    // bounded by the count and, should the converter stop, by settle_us
+    // and four Ticker milliseconds (each at least 0.888 ms: a 0.977 ms
+    // tick at the OSC32K's +10 %)
+    while (n < n_max && Ticker::millis() - start < settle_us / 1000u + 4u) {
+        if (!A::ready()) continue;
+        ++n;
+        const int32_t d = static_cast<int32_t>(A::result()) - level;
+        const int32_t ad = d < 0 ? -d : d;
+        const bool wide = ad > 64, narrow = ad > 16;
+        if (wide && was_wide) last_wide = n;
+        if (narrow && was_narrow) last_narrow = n;
+        was_wide = wide;
+        was_narrow = narrow;
+    }
+    A::stop();
+    a.wide_us = last_wide * period / cycles_per_us;
+    a.narrow_us = last_narrow * period / cycles_per_us;
+    a.held = n == n_max && last_narrow <= n_max / 2u;
+    adc_default(Ref::v2048);
+    const int32_t at_end = read_avg(16);
+    delay_us(clock, settle_us);
+    a.drift = static_cast<int32_t>(read_avg(16)) - at_end;
+    return a;
+}
+
+void t4_settling() {
+    if constexpr (net_rc) {
+        print(serial, "4 DAC settling on the net: 1 V up and down, against ", settle_us, " us", crlf);
+        D::init({.reference = Ref::v2048});
+        const Approach up = approach(256, 768);
+        const Approach down = approach(768, 256);
+        print(serial, "  up: inside 64 counts after ", up.wide_us, " us, inside 16 after ", up.narrow_us,
+              " us", up.held ? "" : " (did not hold)", ", then moved ", up.drift, " counts in a further ",
+              settle_us, " us", crlf);
+        print(serial, "  down: inside 64 counts after ", down.wide_us, " us, inside 16 after ", down.narrow_us,
+              " us", down.held ? "" : " (did not hold)", ", then moved ", down.drift, " counts in a further ",
+              settle_us, " us", crlf);
+        verdict("inside 16 counts from before half of settle_us (up and down)", up.held && down.held);
+        verdict("the level at settle_us steady a settle_us later, within 7 counts (up and down)",
+                near(up.drift, 0, 7) && near(down.drift, 0, 7));
+    } else {
+        print(serial, "4 DAC settling: 0 -> 1023 read after 1 us and after ", rise_us, " us more", crlf);
+        dac_to(Ref::v2048, 0);
+        adc_default(Ref::v2048);
+        D::set(1023);
+        delay_us(clock, 1);
+        const uint16_t early = A::read();
+        delay_us(clock, rise_us);
+        const uint16_t late = A::read();
+        print(serial, "  1 us: ", early, "  ", rise_us, " us more: ", late, " (exp ~4092)", crlf);
+        verdict("settled after 30 us", near(late, 4092, 40));
+        print(serial, "  (early value is informative: the ADC samples ~1.5 us after start)", crlf);
+    }
 }
 
 // ---- 5: resolution and adjust -------------------------------------------------------
+// Three readings of one settled level (letter 4 judges the level at
+// settle_us steady): a 12-bit mean of eight, a 10-bit mean of eight, one
+// left-adjusted conversion.
+//
+// THE NOISE FIGURE the suite's bounds take, measured: the AVR128DB64's
+// ten runs of this letter each read a single conversion right after an
+// init() and another after it; the twenty, less their own run's 12-bit
+// mean, have a mean of +3.5 and a standard deviation of 3.7 counts
+// (sample standard deviation of the twenty). Table 39-24 gives no noise
+// figure. The +3.5 is measured and not explained.
 void t5_resolution() {
     print(serial, "5 12 vs 10 bit, left adjust", crlf);
-    dac_default(Ref::v2048);
-    D::set(600);
-    delay_us(clock, 50);
+    dac_to(Ref::v2048, 600);
     adc_default(Ref::v2048);
     const uint16_t r12 = read_avg(8);
     A::init(clock, AdcConfig{.reference = Ref::v2048, .resolution = AdcRes::bits10});
@@ -1683,16 +1940,23 @@ void t5_resolution() {
     const uint16_t rl = A::read();                 // one read: averaging would fill the low nibble
     print(serial, "  12-bit ", r12, "  10-bit ", r10, " (exp 12/4)  left-adjusted ", hex(rl),
           " (exp 12-bit << 4)", crlf);
-    verdict("10-bit ~ 12-bit / 4 (a different conversion, +-8 LSB10)", near(r10, r12 / 4, 8));
-    verdict("left adjust = value << 4", near(rl >> 4, r12, 32) && (rl & 0x000F) == 0);
+    // The 10-bit mean against the 12-bit mean / 4, in LSB10: two means of
+    // eight, 3 x 3.7 / sqrt(8) = 3.9 LSB12 each, 7.8 together = 2.0; each
+    // mean truncated (read_avg) and r12 / 4 once more, 1 + 1; the 10-bit
+    // code's quantization, 0.5, and its DNL, table 39-24's 1 LSB taken at
+    // 10 bits: 5.5, in whole counts 5.
+    // The left-adjusted conversion against the 12-bit mean, in LSB12: the
+    // measured offset and four standard deviations, 3.5 + 4 x 3.7 = 18.3
+    // (four, not three: the largest of the twenty sat 2.6 deviations
+    // out), in whole counts 18.
+    verdict("10-bit ~ 12-bit / 4 (one level, +-5 LSB10)", near(r10, r12 / 4, 5));
+    verdict("left adjust = value << 4 (one level, +-18 LSB12)", near(rl >> 4, r12, 18) && (rl & 0x000F) == 0);
 }
 
 // ---- 6: differential ---------------------------------------------------------------
 void t6_differential() {
     print(serial, "6 differential: PD1 - DAC0(internal) ~ 0; PD1 - GND = single-ended", crlf);
-    dac_default(Ref::v2048);
-    D::set(700);
-    delay_us(clock, 50);
+    dac_to(Ref::v2048, 700);
     A::init(clock, AdcConfig{.reference = Ref::v2048, .differential = true,
                              .sample_length = internal_sample_length});
     A::select(Wire{}, AdcInput::dac0);
@@ -1700,15 +1964,30 @@ void t6_differential() {
     A::select(Wire{}, AdcInput::gnd);
     const int16_t d1 = read_avg_signed(8);
     print(serial, "  wire - dac0 = ", d0, " (exp ~0)   wire - gnd = ", d1, " (exp ~1400)", crlf);
-    verdict("wire - dac0 = the buffer's offset, within +-20 mV (40 counts)", near(d0, 0, 40));
+    // A differential count at 2.048 V is 1 mV. wire - dac0 is the buffer's
+    // offset, EOFF within 10 mV at this reference (5 LSB10, table 39-26),
+    // and the ADC's offset, 5 LSB (table 39-24); and two means of eight,
+    // 2 x 3 x 3.7 / sqrt(8) = 7.9 (letter 5's noise figure): 22.9 on bare
+    // pads, in whole counts 22. On a board's net the pad also drops under
+    // the load its resistor draws (140 uA at 1.4 V), which the table does
+    // not give: the AVR128DB64 reads -18 to -19 mV in all, offset and drop
+    // together, so its drop is at most 19 + 10 = 29 mV whatever its EOFF;
+    // 22.9 + 29 = 51.9, in whole counts 51.
+    constexpr int32_t offset_bound = net_rc ? 51 : 22;
+    verdict(net_rc ? "wire - dac0 = the buffer's offset and its load's drop, within +-51 mV"
+                   : "wire - dac0 = the buffer's offset, within +-22 mV",
+            near(d0, 0, offset_bound));
+    // A plausibility check, not a derived bound: the DAC's absolute
+    // accuracy alone is 10 LSB10 = 20 mV (table 39-26), the references'
+    // and the drop above come on top.
     verdict("wire - gnd = 700*2 (differential full scale is 2048)", near(d1, 1400, 40));
 }
 
 // ---- 7: prescalers ------------------------------------------------------------------
 void t7_prescalers() {
     print(serial, "7 free-running rate per prescaler vs formula (100 ms windows)", crlf);
-    dac_default(Ref::v2048);
-    D::set(512);
+    D::init({.reference = Ref::v2048});
+    D::set(512);                                          // a rate does not depend on the level: no wait
     constexpr AdcPresc ps[] = {AdcPresc::div12, AdcPresc::div16, AdcPresc::div32,
                                AdcPresc::div64, AdcPresc::div128};
     for (AdcPresc p : ps) {
@@ -1744,9 +2023,7 @@ void t7_prescalers() {
 // ---- 8: accumulation ----------------------------------------------------------------
 void t8_accumulation() {
     print(serial, "8 accumulation: mean holds, noise falls", crlf);
-    dac_default(Ref::v2048);
-    D::set(512);
-    delay_us(clock, 300);                    // rising step settles (~50 us ring)
+    dac_to(Ref::v2048, 512);
     constexpr uint8_t accs[] = {1, 4, 16, 64, 128};
     for (uint8_t a : accs) {
         A::init(clock, AdcConfig{.reference = Ref::v2048, .accumulate = a});
@@ -1761,6 +2038,9 @@ void t8_accumulation() {
         print(serial, "  acc ", a, ": mean/sample ", mean_per_sample, " (exp ~2048) spread ",
               (mx - mn) << A::result_shift(), " sum-counts over 16 results (",
               ((mx - mn) << A::result_shift()) * 100 / a, "/100 per sample)", crlf);
+        // A plausibility check, not a derived bound: the DAC's absolute
+        // accuracy alone allows 40 LSB12 (letter 3's note); what is
+        // judged is that accumulating keeps the mean near the code.
         verdict("mean per sample ~ 2048", near(static_cast<int32_t>(mean_per_sample), 2048, 30));
     }
 }
@@ -1768,8 +2048,8 @@ void t8_accumulation() {
 // ---- 9: sampling knobs ----------------------------------------------------------------
 void t9_sampling() {
     print(serial, "9 sample_length / sample_delay / init_delay lengthen the conversion", crlf);
-    dac_default(Ref::v2048);
-    D::set(512);
+    D::init({.reference = Ref::v2048});
+    D::set(512);                                          // a rate does not depend on the level: no wait
     struct Case { const char* name; AdcConfig c; };
     const Case cases[] = {
         {"base div64", AdcConfig{.reference = Ref::v2048, .prescaler = AdcPresc::div64, .free_running = true}},
@@ -1821,7 +2101,10 @@ void t9_sampling() {
 // ---- 10: event start -----------------------------------------------------------------
 void t10_event_start() {
     print(serial, "10 event start: PIT/64 (512 Hz) on channel 1 -> ADC start", crlf);
-    dac_default(Ref::v2048);
+    // The value judged is the last of a second's results, a second after
+    // the step: past settle_us, so no wait here.
+    static_assert(settle_us < 1'000'000u, "letter 0's last result comes after settle_us");
+    D::init({.reference = Ref::v2048});
     D::set(512);
     A::init(clock, AdcConfig{.reference = Ref::v2048});
     A::select(Wire{});
@@ -1842,14 +2125,19 @@ void t10_event_start() {
     A::start_on_events(false);
     EventChannel<1>::off();
     print(serial, "  ", n, " results in 1 s (exp 512, OSC32K tolerance), last ", last, crlf);
-    verdict("512 event-started conversions per second", near(static_cast<int32_t>(n), 512, 30));
+    // The PIT's 512 Hz and the Ticker's second come off the same 32 kHz
+    // clock, so its tolerance cancels: the window aligned to a tick, one
+    // result at each edge, and a millisecond of the Ticker's millis()
+    // approximation (half a result): 2.5, in whole results 2.
+    verdict("512 event-started conversions per second (+-2)", near(static_cast<int32_t>(n), 512, 2));
+    // A plausibility check, not a derived bound (letter 3's note).
     verdict("value sane", near(last, 2048, 40));
 }
 
 // ---- 11: window comparator ------------------------------------------------------------
 void t11_window() {
     print(serial, "11 window comparator on a DAC ramp (thresholds 1000..3000)", crlf);
-    dac_default(Ref::v2048);
+    D::init({.reference = Ref::v2048});
     A::init(clock, AdcConfig{.reference = Ref::v2048});
     A::select(Wire{});
     struct Mode { const char* name; A::Window m; bool at_500, at_2000, at_3500; };
@@ -1864,8 +2152,7 @@ void t11_window() {
         A::window(m.m, 1000, 3000);
         bool ok = true;
         for (uint8_t i = 0; i < 3; ++i) {
-            D::set(codes[i]);
-            delay_us(clock, 2000);           // the fall from 875 back to 125 is slow (1 uA sink)
+            dac_set(codes[i]);                // the fall from 875 back to 125 included
             (void)A::read();                       // result() captures WCMP before RES clears it
             const bool hit = A::window_hit();
             const bool exp = i == 0 ? m.at_500 : i == 1 ? m.at_2000 : m.at_3500;
@@ -1881,9 +2168,7 @@ void t11_window() {
 // ---- 12: errata 2.3.2 -----------------------------------------------------------------
 void t12_errata() {
     print(serial, "12 errata 2.3.2: select() after enable with init_delay != 0 lags one conversion", crlf);
-    dac_default(Ref::v2048);
-    D::set(800);                                   // ~3200 counts on the wire
-    delay_us(clock, 50);
+    dac_to(Ref::v2048, 800);                       // ~3200 counts on the wire
     A::init(clock, AdcConfig{.reference = Ref::v2048, .init_delay = AdcInitDelay::cycles64});
     // init() left the mux on GND (before enable). Now select the wire AFTER enable:
     A::select(Wire{});
@@ -1898,6 +2183,9 @@ void t12_errata() {
     A::select(AdcInput::gnd);
     A::flush();                                    // the driver's remedy
     const uint16_t after_flush = A::read();
+    // A threshold between the two answers: GND reads the ADC's offset, 0
+    // to 5 LSB (table 39-24), and 3 x 3.7 of noise (letter 5's figure),
+    // 16 at most; the stale input, the wire, reads ~3200.
     verdict("flush() makes the next read current", after_flush < 100);
 }
 
@@ -1943,31 +2231,36 @@ void t13_internal() {
 // ---- 14: VREFA from the DAC ------------------------------------------------------------
 void t14_vrefa() {
     print(serial, "14 VREFA (PD7) driven by the DAC: ADC on DAC0 internal must read full scale", crlf);
-    dac_default(Ref::v2048);
+    D::init({.reference = Ref::v2048});
     A::init(clock, AdcConfig{.reference = Ref::vrefa, .sample_length = internal_sample_length});
     A::select(AdcInput::dac0);
     // THE PAD IS THE INTERNAL NODE PLUS THE BUFFER'S OFFSET: VREFA comes
-    // off PD6 through the output buffer, the ADC reads DAC0 before it,
-    // so full scale is short by that offset over the level - the same
-    // +-20 mV test 5 grants the buffer, here in counts of each level
-    // (79 at 1.04 V, 40 at 2.04 V). A fixed 30 was a 5 V die's luck.
+    // off PD6 through the output buffer, the ADC reads DAC0 before it.
+    // What this letter can judge: that VREFA serves as the reference, and
+    // that the pad stands no more than 14.5 mV ABOVE the node - the
+    // buffer's EOFF, 10 mV at 2.048 V (table 39-26), the ADC's offset, 5
+    // LSB of VREFA (at most 2.5 mV), and a mean of eight's 3 x 3.7 /
+    // sqrt(8) = 3.9 counts (letter 5's noise figure, at most 2.0 mV):
+    // 14.5, in counts of each level (57 at 1.04 V, 29 at 2.04 V). A pad
+    // BELOW the node clips the reading at
+    // 4095 and passes, so the pad's shortfall is not judged here but by
+    // letter 6 (wire - dac0); on a board's net the resistor's drop puts
+    // the pad below the node, and every reading clips.
     bool ok = true;
     for (uint16_t code = 520; code <= 1020; code += 250) {   // >= 1.04 V (VREFA min 1.024)
-        D::set(code);
-        delay_us(clock, 300);
+        dac_set(code);                                       // the reference is the net itself
         A::flush();
         const uint16_t r = read_avg(8);
         const uint16_t mv = dac_mv(code, D::steps, 2048);
-        const uint16_t tol = static_cast<uint16_t>(4095UL * 20u / mv);
+        const uint16_t tol = static_cast<uint16_t>(4095UL * 145u / (10UL * mv));
         print(serial, "  DAC ", code, " (", mv, " mV) as VREFA: ADC(dac0) = ", r, " (exp 4095 -", tol, "..+0)",
               crlf);
         if (!near(r, 4095, tol)) ok = false;
     }
-    verdict("full scale for every VREFA level, within the buffer's 20 mV", ok);
+    verdict("full scale for every VREFA level, the pad no more than 14.5 mV above the node", ok);
 #if defined(MVIO)
     // and VDD/10 against a known VREFA: 3300/10 = 330 mV / (DAC 1023 = 2046 mV) * 4096
-    D::set(1023);
-    delay_us(clock, 300);
+    dac_set(1023);
     A::select(AdcInput::vdd_div10);
     A::flush();
     const uint16_t v = read_avg(8);
@@ -1985,7 +2278,7 @@ using DynClock = DynamicClock<SysClock, Serial, A>;
 void t15_extras() {
     print(serial, "x extras: dacref0..2 inputs (30 us), signed window, DAC readback, live rebase", crlf);
 
-    dac_default(Ref::v2048);
+    D::init({.reference = Ref::v2048});
     D::set(512);
     verdict("DAC DATA readback", D::code() == 512);
 
@@ -2006,13 +2299,16 @@ void t15_extras() {
         A::flush();
         const uint16_t v = read_avg(8);
         print(serial, "  dacref", k, " reads ", v, " counts (expect ", exp[k], ")", crlf);
+        // A plausibility check, not a derived bound: the data sheet gives
+        // DACREF no accuracy figure (its characteristics show curves only).
         verdict("dacref within 40 counts (~20 mV)", near(v, exp[k], 40));
     }
     Ac<0>::disable(); Ac<1>::disable(); Ac<2>::disable();
 
-    // the signed window in differential mode: GND - DAC0(700) ~ -1400
+    // the signed window in differential mode: GND - DAC0(700) ~ -1400,
+    // the internal node alone read
     D::set(700);
-    delay_us(clock, 50);
+    delay_us(clock, dac_core_us);
     A::init(clock, AdcConfig{.reference = Ref::v2048, .differential = true,
                              .sample_length = internal_sample_length});
     verdict("enum-negative select accepted", A::select(AdcInput::gnd, AdcInput::dac0));
@@ -2041,7 +2337,9 @@ void t15_extras() {
     const uint16_t at12 = read_avg(8);
     verdict("back to 24 MHz", DynClock::set(24'000'000u));
     print(serial, "  dacref1: ", at24, " counts at 24 MHz, ", at12, " at 12 MHz", crlf);
-    verdict("the reading does not move across the switch (+-8)", near(at12, at24, 8));
+    // Two means of eight of one level: 2 x 3 x 3.7 / sqrt(8) = 7.9 of
+    // noise (letter 5's figure) and two truncations: 9.9, in whole counts 9.
+    verdict("the reading does not move across the switch (+-9)", near(at12, at24, 9));
     verdict("CLK_ADC stayed in range (clock_ok)", A::clock_ok());
     Ac<1>::disable(); D::set(0);
 }
@@ -2095,7 +2393,14 @@ int main() {
     print(serial, crlf, "test_avr_analog - VREF/DAC/ADC self-test suite (board ", board,
           ", clk=", xtal ? (has_xoschf ? "XTAL" : "EXTCLK") : "OSCHF",
           ", silicon rev ", hex(SYSCFG.REVID), ")", crlf,
-          "wire PD6->PD1 and PD6->PD7; VDD measured ", vdd_mv, " mV", crlf);
+          "wire PD6->PD1 and PD6->PD7", crlf);
+    if constexpr (net_rc) {
+        print(serial, "the board's net: ", board::dac_load_ohms, " Ohm and ", board::analog_net_nf,
+              " nF to ground, ", settle_us, " us after a DAC step", crlf);
+    } else {
+        print(serial, "bare pads joined by the suite's wires: ", settle_us, " us after a DAC step", crlf);
+    }
+    print(serial, "VDD measured ", vdd_mv, " mV", crlf);
     register_tests();
     help();
     bench.prompt();

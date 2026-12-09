@@ -92,6 +92,15 @@ inline constexpr bool analog_net = false;
 /// No resistor from an analog net to ground (0 = none).
 inline constexpr uint16_t dac_load_ohms = 0;
 
+/// No capacitor on PD1, PD6 or PD7 (0 nF): a suite that joins them with
+/// its own wires joins three bare pads.
+inline constexpr uint16_t analog_net_nf = 0;
+
+/// No resistor and no capacitor fitted, so no tolerance either (a board
+/// with an analog net states its parts').
+inline constexpr uint8_t analog_net_tol_pct = 0;
+inline constexpr uint8_t dac_load_tol_pct = 0;
+
 /// The console: USART2 on its ALT1 route, PF4 (TX) / PF5 (RX), to the
 /// board's CH340 bridge.
 inline constexpr uint8_t console_usart = 2;

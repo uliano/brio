@@ -102,6 +102,18 @@ inline constexpr bool analog_net = true;
 /// falling step is the resistor's rather than the buffer's weak sink.
 inline constexpr uint16_t dac_load_ohms = 10'000;
 
+/// The capacitance on the analog net, in nanofarads: PD7's 100 nF. With
+/// dac_load_ohms it is the net's time constant, R C (1 ms nominal), which
+/// sets how long a program waits for the net after a DAC step.
+inline constexpr uint16_t analog_net_nf = 100;
+
+/// The tolerances a bound on the net's R C takes, in per cent. The two
+/// parts' grades are not recorded, so each is taken at the widest of its
+/// common grades - 20 % for the ceramic capacitor, 5 % for the resistor;
+/// test_avr_analog judges the measured R C against their sum.
+inline constexpr uint8_t analog_net_tol_pct = 20;
+inline constexpr uint8_t dac_load_tol_pct = 5;
+
 /// The console: USART2 on its ALT1 route, PF4 (TX) / PF5 (RX), to the
 /// PCB's isolated CH340B behind its "to UART" solder jumpers.
 inline constexpr uint8_t console_usart = 2;

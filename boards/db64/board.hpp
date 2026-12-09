@@ -88,12 +88,31 @@ inline constexpr bool pf2_led_pf3_button = false;
 /// No PC-PE jumpers: PC4..PC7 and PE0..PE3 are separate pads.
 inline constexpr bool pc_pe_jumpers = false;
 
-/// No analog net: PD1, PD6 and PD7 are separate pads. PD7 (VREFA)
-/// carries the reference's 100 nF to ground on this PCB.
-inline constexpr bool analog_net = false;
+/// THE ANALOG NET: PD1, PD6 (the DAC's output) and PD7 (VREFA) wired
+/// together - flying wires PD1-PD7 and PD6-PD7 - one net for the
+/// DAC-to-ADC and DAC-to-AC loops; a program that drives one of the three
+/// drives the net, and a leg that needs one of them as a free digital pad
+/// moves elsewhere. The net carries VREFA's decoupling capacitor, 100 nF
+/// from PD7 to ground on this PCB: a pad driving the net charges it, and
+/// a DAC step moves it at the buffer's current.
+inline constexpr bool analog_net = true;
 
-/// No resistor from an analog net to ground (0 = none).
-inline constexpr uint16_t dac_load_ohms = 0;
+/// The resistor from the analog net to ground, 10 kOhm from PD6: the DAC
+/// sources it, and a falling step is the resistor's rather than the
+/// buffer's weak sink.
+inline constexpr uint16_t dac_load_ohms = 10'000;
+
+/// The capacitance on the analog net, in nanofarads: PD7's 100 nF. With
+/// dac_load_ohms it is the net's time constant, R C (1 ms nominal), which
+/// sets how long a program waits for the net after a DAC step.
+inline constexpr uint16_t analog_net_nf = 100;
+
+/// The tolerances a bound on the net's R C takes, in per cent. The two
+/// parts' grades are not recorded, so each is taken at the widest of its
+/// common grades - 20 % for the ceramic capacitor, 5 % for the resistor;
+/// test_avr_analog judges the measured R C against their sum.
+inline constexpr uint8_t analog_net_tol_pct = 20;
+inline constexpr uint8_t dac_load_tol_pct = 5;
 
 /// The console: USART2 on its ALT1 route, PF4 (TX) / PF5 (RX), to the
 /// board's CH340B behind a digital isolator.

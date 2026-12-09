@@ -86,10 +86,10 @@ combinations DS80001048D 2.3.1 (rev B1) and 2.2.4 (rev B2) forbid.
 - **The analog net**: PD6 (the DAC's output) is wired to PD1 and to PD7,
   with 10 kOhm from PD6 to ground, one net of three pins for the
   DAC-to-ADC and DAC-to-AC loops ([../avrxt/dac.md](../avrxt/dac.md)),
-  stated in the board file (`board::analog_net`, `board::dac_load_ohms`).
-  The net carries 96 nF besides (its decay through the 10 k is 0.96 ms
-  to 1/e, `test_avr_analog` letter n), which is PD7's 100 nF within its
-  tolerance. A pad driving the net reaches VIH in 4.7 us and VIL in
+  stated in the board file (`board::analog_net`, `board::dac_load_ohms`,
+  and PD7's 100 nF as `board::analog_net_nf`). The net measures 96 nF
+  (its decay through the 10 k is 0.96 ms to 1/e, `test_avr_analog`
+  letter n), PD7's 100 nF within its tolerance. A pad driving the net reaches VIH in 4.7 us and VIL in
   3.3 us, the DAC's buffer moves it in tens of microseconds, and a suite
   that drives PD1, PD6 or PD7 drives that net and waits for it.
 
@@ -139,7 +139,7 @@ and so on ([README.md](README.md), "How a board joins the bench").
   | `test_avr_meter` | `z` | - | 38 of 38 |
   | `test_avr_rtc` | `a` | - | 89 of 89, three runs; letter 9 declined (the 32 kHz crystal) |
   | `test_avr_nvm` | `z` | - | 110 of 110 |
-  | `test_avr_analog` | `a` | - | 158 of 158 |
+  | `test_avr_analog` | `a` | - | owed: its waits after a DAC step and letter n's R C verdict are unmeasured here ([../avrxt/dac.md](../avrxt/dac.md)) |
   | `test_avr_timer-1`, `-2` | `a` | - | 141 of 141, 67 of 67 |
   | `test_avr_sleep-1` | `z` | - | 56 of 56 |
   | `test_avr_sleep-2` | `y` | `sleep_peer` | 47 of 47, three runs |
