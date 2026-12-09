@@ -213,11 +213,16 @@ as the known voltages, the DMA as the reader.
 - THE CLOCKS: init() on the USB PLL locks it at 48 MHz and clk_adc
   counts 48 MHz, READY up; on the crystal clk_adc counts 12 MHz. The
   block's reset completes only under its clock.
-- THE SENSOR reads a room temperature with a spread of five counts
-  over 64 reads (863..868 at 3.3 V, 32 C on a board that had run for
-  hours), the same reading on the crystal's clock within two counts -
+- THE SENSOR reads a room temperature: on the WeAct board, in eleven
+  runs, a mean of 868 to 872 counts over 64 reads (29 to 31 C at
+  3.3 V), the same reading on the crystal's clock within one count -
   the clock's rate is the conversion's pace and not its result - and
-  a different one with the bias off (about 700 counts).
+  703 to 706 counts with the bias off, some 165 away. Letter b judges
+  the span of the 64 reads with the two lowest and the two highest set
+  aside, under 16 counts, a bound its comment derives from the ENOB of
+  8.7; the raw span, the highest read minus the lowest, was 2 to 6
+  counts in those runs. The single reads' tail is not measured on this
+  chip.
 - THE PADS through their pull-ups read 3910..3918 of 4095, through
   their pull-downs 66..68; the bus keeper is NO KEEPER on an analog
   pad: it latches through the digital input buffer, which the analog
@@ -282,6 +287,10 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- Letter b's trimmed span (the 64 reads with the two lowest and the two
+  highest set aside, under 16 counts): the verdict has not yet run; ten
+  runs on each board, the first after a flash among them, would measure
+  it.
 - A failed conversion (CS.ERR, the entry's flag): the comparator's
   metastability needs an input held at a code's threshold; a slow
   ramp across a full scale with the flags counted.

@@ -309,7 +309,12 @@ On an RP2350 in the QFN-80 package, **stepping A2**, clk_sys at 150 MHz
 and clk_adc at 48 MHz off the USB PLL unless another rate is named, on
 BOTH architectures: `test_rp2350_adc` reports **36 pass, 0 fail** on the
 Cortex-M33 pair and on the Hazard3 pair, from one source, each in three
-runs. Every verdict reads the same on the two halves.
+runs. Every verdict reads the same on the two halves. In the QFN-60
+package, on the WeAct RP2350A at **stepping A4**, the same source walks
+four pads and the sensor on AINSEL 4 and reports **34 pass, 0 fail**
+in ten runs on each architecture, input 3 (GP29, the board's VSYS sense)
+printed and not judged. The figures below are the QFN-80's unless a
+finding names the QFN-60.
 
 - **THE BLOCK'S RESET DOES NOT COMPLETE WITH clk_adc STOPPED**, which is
   why `init()` takes the clock first: asked to cycle the block with no
@@ -346,11 +351,44 @@ runs. Every verdict reads the same on the two halves.
   **2050 to 2055 us for 256**, 125 ksps.
 - **THE TEMPERATURE SENSOR, ON BOTH CLOCKS.** 64 reads give a mean of
   **866 to 869 counts** - 30.4 to 31.8 C at a stated 3.3 V by 12.4.6's
-  line - with a spread of **under eight counts**, and the crystal's
-  12 MHz gives the same mean within one count: the clock is the
-  conversion's pace and not its result. With the bias off the same input
-  reads **705 to 708**, some 160 counts away, so the diode is what the
-  bias connects.
+  line - and the crystal's 12 MHz gives the same mean within one count:
+  the clock is the conversion's pace and not its result. With the bias
+  off the same input reads **705 to 708**, some 160 counts away, so the
+  diode is what the bias connects.
+- **THE SENSOR READ 64 AT A TIME**, measured in the QFN-60 package, on
+  the WeAct RP2350A, on both architectures: 2,621,440 one-shot reads in
+  blocks of 64, the sensor on for a second first, mean **876** (27 C).
+  **The tail**: a read lies more than 4 counts from its block's median
+  with a probability of **7.3e-4** (1902 reads), and those reads are
+  **independent** of one another - blocks with none, one, two and three
+  or more of them number 39,091, 1,836, 33 and 0 of 40,960, where
+  independent reads at p = 7.26e-4 give 39,101, 1,817, 42 and 0.6. So the
+  raw span of a block, its highest read minus its lowest, is 16 counts or
+  more in **93 blocks of 40,960** (the widest 23), while the span with the
+  two lowest and the two highest reads set aside is **never above 4**.
+  **The core and the reach**, from six further runs that counted every
+  code (786,432 reads): 99 % fall on three adjacent codes, 875 to 877,
+  and the tail reaches **20 counts below and 7 above** (codes 856 to
+  883). Letter b judges the trimmed span, under 16 counts; its comment
+  derives that bound from the datasheet's minimum ENOB and from this tail.
+- **THE SETTLE, AND THE BIAS OFF, AFTER AN init().** On the same board,
+  two runs on each architecture: the converter initialized 512 times per
+  mode, the sensor's bias set or not, 100 us, then 16 reads kept by
+  position. With the bias on **no position stands out, the first read
+  included** - 37 reads of 65,536 more than 4 counts from the
+  median of their cycle's last eight (5.6e-4, the steady rate within its
+  noise), the deepest 19 below - so the letter's 100 us is settle enough
+  and the bias brings no burst. With the bias never set the input floats:
+  **the first conversion after the init reads 67 to 71 counts low in
+  every cycle**, and the reads after it carry a heavier tail (192 of
+  30,720 past 4 counts, 6.3e-3, to 28 below). The unbiased level depends
+  on the order: **755 to 757** at a cold init, **710 to 714** after the
+  sensor was on - which is the order letter b reads it in.
+- **ONE UNEXPLAINED FAILURE.** One run of the raw-span verdict read
+  864..881 (mean 875): a deep low read and a high one in one block, about
+  1e-5 a run under the independent tail above, and nothing in the first
+  reads after an init raises that. The trimmed verdict would have passed
+  it.
 - **EVERY PAD THE PACKAGE GIVES THE CONVERTER**, GP40..GP47 but GP41 -
   which carries the pair's SPI select and its pull-up to the partner's
   3V3 ([../boards/weact-rp2350b.md](../boards/weact-rp2350b.md)), printed
@@ -426,6 +464,10 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **Letter b's trimmed span** (the 64 reads with the two lowest and the
+  two highest set aside, under 16 counts): its bound is derived from the
+  measurement above, but the verdict itself has not yet run; ten runs on
+  each architecture, the first after a flash among them, would measure it.
 - **A failed conversion's own flag** (CS.ERR wants an input held right
   at a code's threshold): a precision source on an input, which this
   bench has not got.
@@ -434,9 +476,3 @@ Implemented but not bench-verified, each with what would measure it:
   reference on this bench says what a code is worth, so the millivolt
   figures carry the ADC's own linearity and the supply's own accuracy. A
   calibrator on an input would close it.
-- **EVERYTHING ABOUT THE QFN-60**: four inputs on GPIO 26..29 with the
-  sensor on AINSEL 4 and a five-bit round-robin. The stratum compiles
-  for that package, refuses the other one's pads and would refuse the
-  other one's mask, and the suite's letters are written to walk
-  whichever package they find - but no suite has run yet on the QFN-60
-  board of the bench, the WeAct RP2350A.

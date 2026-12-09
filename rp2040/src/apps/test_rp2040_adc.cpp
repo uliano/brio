@@ -24,7 +24,8 @@
 //      the crystal with clk_adc counted at 12 MHz
 //   b  THE TEMPERATURE SENSOR: 64 one-shot reads on each clock, the
 //      mean a plausible room temperature and the same on both clocks,
-//      the spread narrow; the sensor's bias off
+//      the span of the reads narrow once the two lowest and the two
+//      highest are set aside; the sensor's bias off
 //   c  THE PADS through their pulls: inputs 0..2 pulled up read near
 //      full scale, pulled down near zero, the keeper holds; input 3
 //      printed for the record
@@ -126,17 +127,59 @@ bool within(uint32_t got, uint32_t want, uint32_t per_mille) {
     return got + tol >= want && got <= want + tol;
 }
 
-/// `n` one-shot reads of the selected input: the mean, the spread.
+/// `n` one-shot reads of the selected input: the mean, and the three
+/// lowest and the three highest reads - so the raw span and the span with
+/// the two lowest and the two highest set aside (letter b's verdict).
 struct Stat {
     uint32_t mean = 0;
-    uint16_t lo = 0xFFFF;
-    uint16_t hi = 0;
+    uint16_t low[3] = {0xFFFFu, 0xFFFFu, 0xFFFFu};   // ascending: low[0] is the lowest read
+    uint16_t high[3] = {0u, 0u, 0u};                 // descending: high[0] is the highest read
+    uint16_t taken = 0;
     uint16_t failed = 0;
+
+    uint16_t lo() const { return low[0]; }
+    uint16_t hi() const { return high[0]; }
+    /// The highest read minus the lowest; 0xFFFF when nothing was read,
+    /// so that a bound on it fails.
+    uint16_t span() const { return taken == 0u ? 0xFFFFu : static_cast<uint16_t>(high[0] - low[0]); }
+    /// The third highest read minus the third lowest - the reads sorted,
+    /// entry [2] to entry [taken - 3]; 0xFFFF under six reads, so that a
+    /// bound on it fails.
+    uint16_t trimmed_span() const { return taken < 6u ? 0xFFFFu : static_cast<uint16_t>(high[2] - low[2]); }
+    /// One read into the three lowest and the three highest: three
+    /// compares at most on each side, no call, nothing stored but the six.
+    void keep(uint16_t v) {
+        if (v < low[2]) {
+            if (v < low[1]) {
+                low[2] = low[1];
+                if (v < low[0]) {
+                    low[1] = low[0];
+                    low[0] = v;
+                } else {
+                    low[1] = v;
+                }
+            } else {
+                low[2] = v;
+            }
+        }
+        if (v > high[2]) {
+            if (v > high[1]) {
+                high[2] = high[1];
+                if (v > high[0]) {
+                    high[1] = high[0];
+                    high[0] = v;
+                } else {
+                    high[1] = v;
+                }
+            } else {
+                high[2] = v;
+            }
+        }
+    }
 };
 Stat sample(uint16_t n) {
     Stat s{};
     uint32_t sum = 0;
-    uint16_t taken = 0;
     for (uint16_t i = 0; i < n; ++i) {
         const auto r = Adc::read();
         if (!r) {
@@ -144,11 +187,10 @@ Stat sample(uint16_t n) {
             continue;
         }
         sum += *r;
-        ++taken;
-        if (*r < s.lo) { s.lo = *r; }
-        if (*r > s.hi) { s.hi = *r; }
+        ++s.taken;
+        s.keep(*r);
     }
-    s.mean = taken == 0u ? 0u : sum / taken;
+    s.mean = s.taken == 0u ? 0u : sum / s.taken;
     return s;
 }
 
@@ -243,26 +285,64 @@ void tb_temperature() {
     Adc::select(AdcInput::temperature);
     const Stat pll = sample(64);
     const int32_t t_pll = adc_temperature_centi(static_cast<uint16_t>(pll.mean), vref);
-    print(serial, "  the sensor on the USB PLL: mean ", pll.mean, " counts (", pll.lo, "..", pll.hi, "), ", pll.failed, " failed -> ",
-          t_pll / 100, ".", (t_pll % 100 < 0 ? -(t_pll % 100) : t_pll % 100) / 10, " C at ", vref, " mV", crlf);
+    print(serial, "  the sensor on the USB PLL: mean ", pll.mean, " counts (", pll.lo(), "..", pll.hi(), "), ", pll.failed,
+          " failed -> ", t_pll / 100, ".", (t_pll % 100 < 0 ? -(t_pll % 100) : t_pll % 100) / 10, " C at ", vref, " mV", crlf);
+    print(serial, "  the span of the 64 reads: ", pll.span(), " counts raw, ", pll.trimmed_span(), " with the two lowest (",
+          pll.low[0], ", ", pll.low[1], ") and the two highest (", pll.high[1], ", ", pll.high[0], ") set aside", crlf);
+    // The band says that the sensor and the scale work, not what the room
+    // is (no reference on this bench; the chapter's line is the typical
+    // device). By that line 10 C is 706 + 17 x 1.721 = 735 mV = 912 counts
+    // at 3.3 V and 60 C is 706 - 33 x 1.721 = 649 mV = 806 counts, so at the
+    // 876 counts of a 27 C die the band holds the reference from
+    // 876 / 912 = 4 % under 3.3 V to 876 / 806 = 9 % over it, and at exactly
+    // 3.3 V a die anywhere from 10 to 60 C.
     bench.verdict("the temperature sensor reads a room temperature (10..60 C at the boards' 3.3 V) with no failed conversion",
                   t_pll >= 1000 && t_pll <= 6000 && pll.failed == 0u);
-    bench.verdict("... with a spread under sixteen counts over 64 reads", static_cast<uint16_t>(pll.hi - pll.lo) < 16u);
+    // THE SPAN JUDGES THE SENSOR, NOT THE CONVERTER'S RARE SINGLE READS: the
+    // 64 reads with the two lowest and the two highest set aside - the third
+    // highest minus the third lowest - under 16 counts. The datasheet's die
+    // (erratum RP2040-E11: ENOB 8.7) as white noise of
+    // sigma = 2^(12 - 8.7) / sqrt(12) = 2.84 counts: 16 counts are
+    // 16 / 2.84 = 5.6 sigma, and the two order statistics' joint density,
+    // integrated, gives 2e-6 a run, 4e-5 with the codes' rounding at its
+    // worst (a span of 16 codes from 15 counts of noise). The raw span under
+    // the same model fails 8 % of runs (17 % with the rounding) where the
+    // bench reads five counts: an ENOB carries the nonlinearity a steady
+    // input does not see as noise, so the model is the pessimistic one. This
+    // die's own tail of single reads is not measured. Printed above.
+    bench.verdict("... with a span under sixteen counts over 64 reads, the two lowest and the two highest set aside",
+                  pll.trimmed_span() < 16u);
     (void)adc_up(AdcClock::crystal);
     Adc::select(AdcInput::temperature);
     const Stat xo = sample(64);
     const int32_t t_xo = adc_temperature_centi(static_cast<uint16_t>(xo.mean), vref);
-    print(serial, "  the sensor on the crystal: mean ", xo.mean, " counts (", xo.lo, "..", xo.hi, ") -> ", t_xo / 100, ".",
+    print(serial, "  the sensor on the crystal: mean ", xo.mean, " counts (", xo.lo(), "..", xo.hi(), ") -> ", t_xo / 100, ".",
           (t_xo % 100 < 0 ? -(t_xo % 100) : t_xo % 100) / 10, " C", crlf);
-    bench.verdict("the same reading on the crystal's 12 MHz within eight counts: the clock's rate is the "
-                  "conversion's pace and not its result",
-                  xo.mean + 8u >= pll.mean && xo.mean <= pll.mean + 8u);
+    // Two means of 64 reads: the datasheet's noise moves each by
+    // 2.84 / 8 = 0.36 count (their difference 0.36 x 1.41 = 0.5), each mean's
+    // truncation by under one count. This die's tail of single reads is not
+    // measured: eight counts would take 8 x 64 = 512 counts of stray reads
+    // in one mean, one read an eighth of the scale away, which no run has
+    // shown (the raw span of 64 reads is 2 to 6 counts in eleven runs). A
+    // failed read is judged too: reads that all time out leave a mean of 0.
+    bench.verdict("the same reading on the crystal's 12 MHz within eight counts, no conversion failed: the clock's "
+                  "rate is the conversion's pace and not its result",
+                  xo.failed == 0u && xo.mean + 8u >= pll.mean && xo.mean <= pll.mean + 8u);
     Adc::temperature_sensor(false);
     brio::spin_us<Ruler>(100);
     const Stat off = sample(16);
     print(serial, "  the sensor's bias off: mean ", off.mean, " counts", crlf);
-    bench.verdict("with the bias off the input is not the diode: the reading differs from the sensor's by 100 counts or more",
-                  off.mean + 100u <= xo.mean || off.mean >= xo.mean + 100u);
+    // The unbiased input's level is no figure of the chapter: after the
+    // sensor was on, as here, it reads 703..706 against 869..872 in eleven
+    // runs, a gap of 869 - 706 = 163 counts or more, and 100 leaves 63 of it
+    // as margin; the level at a cold init, the bias never set, is not
+    // measured on this chip.
+    // The datasheet's noise moves the mean of 16 by 2.84 / 4 = 0.7 count;
+    // this die's tail is not measured. Failed reads are judged: sixteen
+    // time-outs leave a mean of 0, which would pass the gap.
+    bench.verdict("with the bias off the input is not the diode: the reading differs from the sensor's by 100 counts or "
+                  "more, no conversion failed",
+                  off.failed == 0u && (off.mean + 100u <= xo.mean || off.mean >= xo.mean + 100u));
     Adc::release();
 }
 
