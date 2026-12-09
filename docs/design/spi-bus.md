@@ -76,8 +76,9 @@ Common to all but the simulated host: the `Request` field for field (`cs`,
 `cs_setup_us`), the engine's functions `init`, `start`, `rebase`, `recover`,
 `release`, `sck_hz`, `max_sck_hz`, the `has_dma` constant (whether the host
 can run an asynchronous request at all, "Two ways to run a request" below),
-on a host with engines the one interrupt body the application's vector glue
-calls, `dma_isr`, and the vocabulary `SpiMode`, `SpiDone` and the
+on a host with engines the interrupt body the application's vector glue
+calls, `dma_isr` (with, on the PL022, `error_isr` for its instance's own
+line), and the vocabulary `SpiMode`, `SpiDone` and the
 `spi_*` status codes. The rate is a field too, `clock` of the family's own
 type on every row but the SAM C21's, whose field is `baud`, the SERCOM's
 divisor; and every row but the AVR's and the SAM C21's adds the frame width,
@@ -549,10 +550,12 @@ only on a block already broken, and it is then a hold-up and no more.
 `spi_dma_fault` is the engines' alone, defined by each stratum with engines
 and the same value on every one (the first of the range
 `util/bus_master.hpp` leaves to engines): a DMA block that could not finish -
-one the controller reports in error, and on the SAM C21 also a transmit
+one the controller reports in error, on the SAM C21 also a transmit
 channel that lost its trigger or a receive channel whose last beat did not
-come, and on the three WCH families a frame a starved receive channel lost
-(the block's overrun, which leaves that channel's count short for ever) - chip select raised, the code reaching the requester through
+come, on the PL022 a frame lost on a full receive FIFO, and on the three
+WCH families a frame a starved receive channel lost (the block's
+overrun, which leaves that channel's count short for ever) - chip select
+raised, the code reaching the requester through
 `TransferDone`. A polled request never rides the engines, so it
 never answers it; a DMA block that simply never completes is the arbiter's
 `spi_timeout` on a bus with a timeout ("The per-bus timeout", below).
@@ -1002,8 +1005,10 @@ The PL022: the rate is a `SpiClock` pair (an even prescaler and a serial clock
 rate, `SpiClocks::div2..div256` the named ones) with `ceiling_clock()` and
 `clock_for(hz)`; `reference_hz()` is clk_peri. `bits` is 8 or 16 in the Request (the
 resource takes 4..16). The engine parameters go on any two channels told the instance's
-requests, `has_dma` whether they are bound; `dma_isr()` is the one interrupt body.
-They refuse a 16-bit request on byte engines and a 16-bit buffer off a half-word,
+requests, `has_dma` whether they are bound; `dma_isr()` is the DMA line's body and
+`error_isr()` the instance's own line's, where each block on the engines arms the
+receive overrun: a frame lost on a full receive FIFO ends the block `spi_dma_fault`
+instead of leaving it never to complete. They refuse a 16-bit request on byte engines and a 16-bit buffer off a half-word,
 before anything moves. The polled loop keeps eight frames in flight through the
 FIFOs. With SPH = 0 each polled phase's tail and the DMA interrupt wait for BSY,
 which falls one SCK period after the receive FIFO's flag. `status()` is `spi_ok`,

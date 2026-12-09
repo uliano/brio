@@ -268,6 +268,7 @@
 #include "kernel/post.hpp"
 #include "util/clock.hpp"
 #include "util/spi_bus.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -1431,6 +1432,8 @@ public:
             arm_engines();
             // The line error_isr() is bound on: nothing of the block's is
             // enabled under it until a block's ERRIE (engine_requests()).
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq)>
+                vector_need{};   // util/vector_need.hpp
             Pfic::enable(S::irq);
         }
         // The pads go to the peripheral only now, with the registers
@@ -1800,7 +1803,11 @@ private:
     /// come.
     static void arm_engines() {
         if constexpr (has_engines) {
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(TxEngine::irq_line)>
+                vector_need_tx{};   // util/vector_need.hpp
             (void)TxEngine::arm(S::data_address(), TxEngine::flag_error, DmaPriority::high);
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(RxEngine::irq_line)>
+                vector_need_rx{};   // util/vector_need.hpp
             (void)RxEngine::arm(S::data_address(), DmaPriority::very_high);
         }
     }
@@ -2016,6 +2023,8 @@ private:
         S::flush_rx();
         take_words();
         if constexpr (has_engines) {
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq)>
+                vector_need{};   // util/vector_need.hpp
             Pfic::enable(S::irq);   // error_isr()'s line, back with the clean block
         }
         return ok && cfg;
@@ -2332,6 +2341,8 @@ public:
         }
         drive_output(cfg.drive_output);
         S::flush_rx();
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq)>
+            vector_need{};   // util/vector_need.hpp
         Pfic::enable(S::irq);
         return true;
     }

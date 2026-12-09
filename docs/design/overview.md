@@ -706,9 +706,9 @@ the application binds the vector (`ISR(USART2_RXC_vect) {
 Serial::rxc(); }`). Vector names are target-specific glue and live in
 the application, never in portable code.
 
-The bodies are `[[gnu::always_inline]]`. A body has exactly one call
-site by construction, so inlining costs no flash, and with the body
-visible the compiler saves only the registers actually used (measured
+The bodies are `[[gnu::always_inline]]`. A body is bound in one vector
+as a rule, so inlining costs no flash, and with the body visible the
+compiler saves only the registers actually used (measured
 on the AVR: 16 pushes before, 8 or 9 per handler after). A binding
 that posts is flattened (`ISR(vector, ISR_FLATTEN)` with avr-libc,
 `[[gnu::flatten]]` on a plain handler): `post()` is a template an
@@ -717,7 +717,14 @@ out of line, and a call inside a vector costs a core that saves the
 caller's registers in software the whole set. Flattened, the post is
 inlined into that vector alone and the kernel stays as it is
 (measured on the AVR128DB48's console receive: 16 pushes to 10, 108 to
-91 cycles a byte, 60 bytes of flash).
+91 cycles a byte, 60 bytes of flash). A driver whose second line needs
+only a part of its work gives that line a body of its own rather than
+binding one body twice: the copy a second vector inlines costs the whole
+body again (the PL022 host's `error_isr()`, a test and the failed end,
+beside its DMA line's body; [the PL022 page](../pl022/README.md)). Where
+one body does serve two vectors - a transport's two DMA channels on the
+WCH families - it is inlined twice, gcc's identical-code folding being
+kept off those handlers (`brio/qingke/pfic.hpp`).
 
 On a core whose hardware prologue saves no floating-point register
 (the CH32V303's QingKe V4F), a binding in an image built with the F
@@ -728,6 +735,34 @@ a floating-point instruction it reaches. A leaf, which saves nothing
 under the attribute, keeps the attributed handler, held to being a
 leaf by the same check ([the CH32V203/CH32V303 platform
 page](../ch32vx03/platform.md)).
+
+On five strata - rp2040, rp2350, ch32v00x, ch32vx03 and ch32x035 - a
+driver that enables a line of the interrupt controller itself, so that the
+program must bind a body in that line's vector, says so in the image,
+wherever that use is fixed when the program is compiled (a line enabled on
+a run-time choice states nothing - a statement would demand a binding the
+choice may not need -, and each family's platform page lists where): it
+declares an unused constant of `util/vector_need.hpp`'s empty type over the
+line's number, whose name the compiler writes into the image's debug
+information - no instruction, no section, no symbol, so no byte the chip
+runs moves. Those five families' recipes run `cli/vector_needs.py` on every
+image right after its link, and refuse one whose table leaves a stated line
+at the startup code's default handler, a spin no time-out answers; `brio
+check` runs it again on every image of every stratum it links, with a
+fixture whose refused forms must fail and whose bound forms must pass.
+Every input the link map shows linked is judged first, matched to its own
+compile unit by path: a C++ unit must carry the recipe's debug information,
+its producer string recording the switches, since a unit built without it
+would have dropped its records; a C or an assembly unit, and the recipe's
+toolchain library, pass unread, because a record is a C++ template and
+cannot be in them; anything else is refused unless the program names it as
+unjudged and answers for its lines itself. Each family's platform page says
+which of its drivers state which lines ([the RP2040 platform
+page](../rp2040/platform.md)). The other strata - avrxt, samc21, stm32g0,
+stm32f4, stm32h5 - are not guarded: their drivers state nothing and their
+recipes run no check, though their drivers enable lines too; each is born
+guarded when its recipe takes the post-link step and its drivers their
+records, as the five were.
 
 A family whose linker script carries a `.fast_text` section may place
 a binding in SRAM; the SAM C21's page says what it buys

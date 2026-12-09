@@ -177,6 +177,7 @@
 
 #include "rp2350/core.hpp"
 #include "rp2350/resets.hpp"
+#include "util/vector_need.hpp"
 
 /// The linker script's symbol for the top of core 1's stack: the top of
 /// the unstriped bank scratch_x, reserved and untouched until a second
@@ -279,6 +280,8 @@ struct SioDoorbell {
         if (SIO->CPUID != core) {
             return false;
         }
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(irq())>
+            vector_need{};   // util/vector_need.hpp
         Irq::enable(irq());
         return true;
     }

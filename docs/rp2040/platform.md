@@ -829,10 +829,60 @@ so a read on `dma` may run across the window on its channels, into a buffer in S
 held when a pump's entry falls due, and the core takes the vector when it unmasks. Under
 `InFlash` that channel pours a constant from the flash, so no read on `dma` may be under way.
 
+## The vectors a program binds
+
+A driver that enables a line of the NVIC leaves the vector to the program
+(the program binds the driver's body under the crt's name), and a vector it
+does not bind is the crt's weak alias of `Default_Handler`, a spin the line's
+first interrupt parks the core in. So every driver of this family that
+enables a line states it in the image (`util/vector_need.hpp`): the DMA
+controller's line an engine reports on (`DmaLine<line>::enable()`, which every
+engine's `arm()` reaching a line calls), the inbox's SIO line of its core, the
+USB controller's line, the timer alarm and the RTC line the sleep sites arm,
+the PL011's, the PL022's - a host with engines for its receive overrun, a
+client for its own sources - and the DW_apb_i2c's, host and target.
+
+The recipe (`cmake/family.cmake`) runs `cli/vector_needs.py` on every image
+right after its link. It judges every input the link map shows linked: a C++
+unit must carry the recipe's `-g` in its own debug information - the
+compiler's producer string records the switches - so that the records it
+would hold are there; a unit at `-g1` or `-g0`, or built by a rule of the
+program's own that never names `-g` (a library it adds itself), refuses the
+image, unless the program names that input in its target's `BRIO_UNJUDGED`
+property and so answers for its lines itself (the guard then names it as
+read unjudged). libgcc and the assembly and C units hold no driver and pass.
+Then every stated line must be bound: an image that leaves one at
+`Default_Handler` is refused too. A refusal fails the build, naming the line
+or the unit; the last build's `.bin` and `.hex` are deleted first, so nothing
+stale stands beside the refused `.elf`, and the `-upload` target never runs.
+`brio check rp2040` runs the guard again over every image and builds the
+fixture `test/vector_needs/`, whose unbound, `-g1`, unnamed-library, renamed-member and
+engine-default forms
+must each be refused and whose bound and named-library forms must build. Of
+the 28 images of the release preset, 27 state at least one line - twelve
+lines among them, the console's UART0 in 25 - and every one passes.
+
+What the guard does not see, by its design: a line the program enables
+itself through the controller's own verbs (`Nvic::enable`, 65 calls in 28 apps
+of the two RP projects), whose binding is the program's as the enable is;
+and the core's exceptions - the ticker's SysTick, and PendSV and SVCall under
+the preemptive kernel - which are no lines of the NVIC (the gaps are listed
+below).
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
 
+- The ticker's tick and the preemptive kernel's exceptions as stated
+  vectors: `util/vector_need.hpp` states lines of the interrupt controller by
+  number, and the ticker's SysTick and Rubato's
+  PendSV and SVCall are the core's own exceptions, in other table slots;
+  stating them wants a second kind of record and a slot rule per crt, born
+  with the first program that enables one and forgets its handler.
+- A line the program enables itself (the controller's own `enable` verb,
+  which takes the line at run time and so cannot state a constant): the
+  program's binding, as the enable is its own; an `enable<line>()` form that
+  states it is born when a program wants the check.
 - The SIO's spinlocks, dividers and interpolators: a program's
   business (the FIFOs are the doorbell's, [multicore.md](multicore.md));
   nothing portable wants them today.

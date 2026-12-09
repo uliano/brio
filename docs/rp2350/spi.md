@@ -47,6 +47,9 @@ brio::post<Spi>(r);                                   // to the arbiter; asynchr
 extern "C" void isr_dma_0() {
     if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
 }
+extern "C" void isr_spi0() {                          // SPI0's own line: a frame lost ends the block here
+    if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+}
 ```
 
 This is an excerpt: it assumes the program's platform `P`, its clock object
@@ -80,9 +83,13 @@ arbiter. The request names the DMA engines, `SpiEngine::dma`: its 64 data
 frames ride them, the core free for their wire time, and the one command
 frame goes out in the loop inside `start()` first, as a command ahead of a
 data phase always does; and the
-`extern "C"` function is the DMA line's handler, under the crt's name
+first `extern "C"` function is the DMA line's handler, under the crt's name
 for line 0, the same on both architectures, which tells the arbiter when
-the transaction has completed.
+the transaction has completed; the second is SPI0's own line, which does the
+same through the host's `error_isr()` when a frame lost on the full receive FIFO
+ends the block (the host arms that overrun for each block on the engines,
+[../pl022/README.md](../pl022/README.md), "A frame lost on the engines ends the
+request").
 
 What decides correctness even there. `init()` comes after the clock's
 `SysClock::init()`: the bit rate is a division of the clk_peri rate the clock type
@@ -93,7 +100,12 @@ program binds `isr_dma_0` itself; left unbound, the engines' first
 completion goes into the crt's default spin and the program stops there
 (the arbiter's per-bus timeout cannot answer from inside a spinning
 handler); the host's `init()` binds the engines and enables that line in this
-core's interrupt controller ([dma.md](dma.md)). A host with no engines (`SpiHost<0, pins>`) runs polled
+core's interrupt controller ([dma.md](dma.md)). The same holds for `isr_spi0`:
+the host's `init()` enables SPI0's line with every source masked, and an unbound
+vector stops the program in that spin (`brio_rp2350_default_isr`'s on Hazard3)
+at the first frame a starved receive channel loses; `brio check rp2350` fails an
+image that leaves it so, on either architecture, the host stating the line in
+the image (`cli/vector_needs.py`). A host with no engines (`SpiHost<0, pins>`) runs polled
 requests alone and answers one naming dma `spi_rejected`, at once
 and with nothing on the wire - `static_assert(Bus::has_dma)` in a
 program that posts one makes it a compile error; a request naming dma that
@@ -333,6 +345,9 @@ brio::post<Spi>(r);                                   // to the arbiter; asynchr
 extern "C" void isr_dma_0() {
     if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
 }
+extern "C" void isr_spi0() {                          // SPI0's own line: a frame lost ends the block here
+    if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+}
 ```
 
 The same source builds for both architectures; `isr_dma_0` is a
@@ -342,7 +357,9 @@ at a byte beat and 16-bit frames at a half-word one; byte engines refuse a
 16-bit request naming dma, as half-word engines refuse one whose buffer is
 not aligned to a half-word. The receive block's completion is the
 request's one interrupt: the transmit engine is armed to report a bus
-error and nothing else ([dma.md](dma.md)).
+error and nothing else ([dma.md](dma.md)); a frame lost on the full receive
+FIFO ends the request instead, `spi_dma_fault` from SPI0's own line, which is
+why its vector calls `error_isr()`.
 
 Without the engines, `SpiHost<0, pins>`: polled requests alone, each run
 inside `start()` (`r.engine = SpiEngine::polled`), one naming dma answered
@@ -551,7 +568,8 @@ the same.
   the best of fifteen in three rounds 3 ms apart; Cortex-M33 / Hazard3, twelve
   runs of the letter each: **E 457 / 480 for a read and 460 / 483 (479 in one run) for a write, F 268 /
   295 and 265 / 298**, the loop's frame there 31.8 / 31.8 and 32.3 /
-  32.0 cycles; the two loops' turns at clk_peri / 2 on the host with no
+  32.0 cycles, E measured before the receive overrun's arming added its three
+  stores and one load a request; the two loops' turns at clk_peri / 2 on the host with no
   engines, 23.0 / 26.0 received and stored and 16.0 / 16.0 written on TNF -
   the wire's own frame. The walls are net of the XIP cache's misses, which the
   letter prints beside them ([the RP2040's page](../rp2040/spi.md) says why;
@@ -939,6 +957,16 @@ same on both halves:
   the host reads 0x02 and the like (measured: sum 0xEBE where a steady
   0xFF gives 0x1FE0), which is why the driver gives it to no function
   with no pull.
+- A RECEIVE CHANNEL STARVED UNDER A BLOCK (letter k, the loop-back, both
+  halves): the
+  receive channel paused through its EN bit right after the launch of 256
+  frames, the transmit channel left to run - the FIFO's eight frames reach the
+  receive channel, the rest are dropped and RORRIS rises, at clk_peri / 2 and
+  / 16, in nine rounds of ten; in the first, the code still cold, the pause came
+  after 29 frames had moved. One HIGH_PRIORITY copy of 1 KB of the flash
+  through the uncached alias, started ahead of each block, made no block overrun:
+  none of 20 at / 2 and / 8, the copy's block 71 to 181 us. The letter's load is
+  now four such copies started after the launch, not yet run on the board.
 
 ## Not covered yet
 
@@ -965,6 +993,13 @@ than 8 and 16 in the Request, a client on the DMA engines - are in
 
 Implemented but not bench-verified, each with what would measure it:
 
+- A frame lost on the engines ending its request: `spi_dma_fault` from the
+  instance's own line, or at a receive completion that finds RORRIS raised, the
+  select and the D/C released, the next request exact with no `recover()` from
+  the program, judged on the simulated chip (`test_pl022`); letter k measures it
+  on the board, its paused stage for the overrun's entry and its loaded stage
+  (four HIGH copies after the launch) for a starved channel left enabled, with the
+  loss itself already measured there (bench findings).
 - A stall on a stopped clock: every stall the suite stages is a block whose enable
   went down, which its reset cures. What the reset does with `clk_peri` stopped,
   and what the next request answers, a letter that stops it around a request with

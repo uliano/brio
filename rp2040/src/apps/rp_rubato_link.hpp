@@ -43,10 +43,11 @@
 //
 // and defines after it pressure_arm/go/halt/quiet (rubato_link.hpp's
 // declarations), pressure_silent() with its verdict's text, and
-// console_banner(); its glue binds isr_dma_1 (Host::dma_isr, a TransferDone
-// to the arbiter on true, `dma_completions` counted below), isr_uart1
-// (link_rx_vector() below) and isr_uart0 (the console, a post to the
-// Console). SPI1's own line is nobody's: the host arms no source of it.
+// console_banner(); its glue binds isr_dma_1 (Host::dma_isr) and isr_spi1
+// (Host::error_isr: SPI1's own line carries the receive overrun a block on the
+// engines arms), each a TransferDone to the arbiter on true, `dma_completions`
+// counted below, isr_uart1 (link_rx_vector() below) and isr_uart0 (the console, a
+// post to the Console).
 //
 // THE SPI HOST. SpiHost<1> on the pair's wires with half-word engines, the
 // one host every path goes through, under util/spi_bus.hpp's arbiter. A
@@ -154,9 +155,10 @@ uint32_t division(SpiClock c) { return c.divisor(); }
 /// a frame lost since the last reply; it is cleared here so that each reply
 /// speaks for its own transaction.
 volatile uint32_t ovr_at_reply = 0;
-/// The DMA line's completions, counted by the binding's glue where it
-/// posts, and the count at the last window's reply: a window that took the
-/// engines moves it, one that completed inside start() does not.
+/// The engines' ends, counted by the binding's glue where it posts (either
+/// of the host's two vectors), and the count at the last window's reply: a
+/// window that took the engines moves it, one that completed inside start()
+/// does not.
 volatile uint32_t dma_completions = 0;
 uint32_t dma_seen = 0;
 /// Did the last data window (sl::xrx's) complete on the DMA line?

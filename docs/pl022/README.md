@@ -52,6 +52,9 @@ brio::post<Spi>(r);                                   // to the arbiter; asynchr
 extern "C" void isr_dma_0() {
     if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
 }
+extern "C" void isr_spi0() {                          // SPI0's own line: a frame lost ends the block here
+    if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+}
 ```
 
 This is an excerpt of the RP2040's page: it assumes the program's
@@ -92,13 +95,22 @@ handler is the program's, under the name the family's startup code gives
 the DMA controller's line 0 (`isr_dma_0` on both RP chips): when the
 engine's DMA body returns true, the transaction has just completed
 (select released), and the handler posts the engine's status to the
-arbiter, which sends the reply.
+arbiter, which sends the reply. The second handler binds the host's other
+body, `error_isr()`, in the instance's own line (`isr_spi0`), where the host
+arms the receive overrun for each block on the engines: a frame lost on the
+full receive FIFO ends the block there ("A frame lost on the engines ends the
+request", below).
 
 What decides correctness even there: **the buffers a request lends
 stay untouched by the requester until its `SpiDone` arrives**; the select
 is high before the first request; for a request naming dma the DMA
 line's vector is bound and posts `TransferDone`, or the arbiter never
-learns that a transaction ended (a polled request needs no vector); the
+learns that a transaction ended (a polled request needs no vector), and the
+instance's own vector is bound to `error_isr()`, or a frame lost on the
+engines parks the core in the crt's default handler (the host states both
+lines in the image, `util/vector_need.hpp`, and the family's recipe refuses
+an image that leaves either at that default right after its link,
+`cli/vector_needs.py`); the
 arbiter is in the program's list of active objects; and
 `init()` runs after the clock's and after `Dma::init()`, since the
 ceiling it is given is turned into a divisor of the rate the clock type
@@ -147,8 +159,10 @@ time, never correctness: when a request ends, on either engine, its wire
 has ended ("When a request ends, the wire has ended" below). Which engine
 costs the core less at which length is measured on each family's cores and
 stated in its document as guidance; nothing in the host reads it. The engine
-parameters are empty by default (`NoDmaEngine` on both RP chips). The host arms no
-source of the block's own interrupt line: that vector is a client's.
+parameters are empty by default (`NoDmaEngine` on both RP chips). Of the block's own
+interrupt sources the host arms one, the receive overrun, for each block on the
+engines; the vector is a client's too, so a program running both on one instance
+picks the owner in its glue.
 
 The page goes on with what the stratum is for, the documents of record,
 what lives here, what a family owes (the traits type member by member),
@@ -213,8 +227,8 @@ every family that drives an SPI. This file takes them.
   `SpiInterrupt`, `SpiDmaControl`), the engine's own status code
   `spi_dma_fault`, the resource `Pl022Ssp<Chip, n>`, the
   host engine `Pl022Host<Chip, n, pins, TxEngine, RxEngine>` with its
-  Request, its two optional DMA engine parameters and its one interrupt body
-  (the DMA line's), and the client `Pl022Client<Chip, n, pins>`.
+  Request, its two optional DMA engine parameters and its two interrupt bodies
+  (the DMA line's and, for the receive overrun, the instance's own line's), and the client `Pl022Client<Chip, n, pins>`.
 - Not here, by design: which pads carry the signals and under which
   function, how the block is taken out of reset, which interrupt
   controller owns the line and what it calls it, which rate of the
@@ -345,6 +359,43 @@ receive channel, and a frame landing on a full receive FIFO is lost
 (SSPRIS's RORRIS) - the transmit engine at its normal one, a starved
 transmit holding SCK between two frames. Every bind of the receive
 engine is one function, `arm_rx_engine()`, so the level is stated once.
+
+A FRAME LOST ON THE ENGINES ENDS THE REQUEST. The level orders the
+channels within a round of the DMA; it does not bound how long the receive
+channel waits for one. The transmit channel keeps the transmit FIFO full, so up
+to nine frames - the FIFO's eight and the shifter's one - are written ahead of
+the frame read back, and a receive channel left unserved for nine frame times
+while the transmit one runs lets a frame land on the full receive FIFO: the block
+drops it and raises RORRIS (RP2040 4.4.4, RP2350 12.3.5). A channel paused while
+it is starved banks no credit for the dropped frames, so its block never counts
+down to its end (measured); one that stays enabled may bank a credit for a dropped
+frame and complete its count over a read of the empty FIFO (not measured on this
+block). So the host arms the receive overrun on the instance's own line for each
+block on the engines (SSPIMSC's RORIM, RORRIS cleared first) and masks it at every
+end of a block and in `recover()`, and `dma_isr()`, bound in that line's vector as
+well as in the DMA line's, ends a block that lost a frame with `spi_dma_fault` -
+from the overrun's own entry, or at the receive completion, which reads the raw
+flag before it answers `spi_ok` - as a bus error ends one: the requests down, the channels put
+away, the select and the D/C released, the reset owed and paid by the next
+`start()`. The bus is usable again with nothing from the program, and the frames
+of the failed block are the requester's to discard. The overrun is armed on the
+engines alone because the polled write shape overruns by design (below, "The
+host above the wire") and the receive shape cannot. The cost is three stores and
+one load of the block a request, every one on a clean request's path - SSPICR and
+SSPIMSC's set alias at the launch, the raw flag read at the completion, SSPIMSC's
+clear alias at the end - with their addresses' loads where no register holds them.
+The instance's line has its own body, `error_isr()`, the overrun's test and
+the failed end and nothing of the completion's paths: in `test_rp2040_spi`'s
+image SPI0's vector is 196 bytes with it, where binding `dma_isr()` there
+inlined the DMA line's body a second time, 1944 bytes.
+The loss itself is measured on both chips by the suites' letter k, which pauses
+the receive channel under a block of 256 frames: the FIFO's eight frames reach it
+and RORRIS is raised, at clk_peri / 2 and / 16, in every round but the first, whose
+pause, its code still cold, came after more frames had moved (each family's
+document). Whether a load a program may run reaches the loss is the chip's: one
+HIGH_PRIORITY copy of the flash started ahead of each block, so that the transmit
+channel is never ahead, made no block overrun on either chip, and letter k now
+starts four copies after the launch, with the transmit FIFO already full.
 
 WHAT AN ENGINED BLOCK COSTS ON THE WIRE is the block's and not a
 family's: with SPH = 0 (modes 0 and 2) the PL022 pulses its frame signal

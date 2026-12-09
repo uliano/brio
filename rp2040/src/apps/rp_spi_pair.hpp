@@ -1717,20 +1717,8 @@ void tx_slips() {
 
 // ---- the vectors --------------------------------------------------------------------------
 
-/// The instance's own line: the client's alone (letters r, m, s) - no host
-/// arms a source of it - and masked whole for anyone else.
-[[gnu::always_inline]] inline void pair_spi_isr() {
-    pair_isr_entries = pair_isr_entries + 1u;
-    if (pair_owner == PairOwner::client) {
-        client_vector_serve();
-    } else {
-        Pl022<1>::interrupts(SpiInterrupt::all, false);
-    }
-}
-
-/// The DMA line: the engined host's one interrupt body, its completion a
-/// flag for the letters' own waits, or a TransferDone for the arbiter of
-/// letters q and w (swallowed for w's wedge).
+/// The DMA line: the engined host's completion body, its end a flag for the letters' own waits, or a TransferDone for the
+/// arbiter of letters q and w (swallowed for w's wedge).
 [[gnu::always_inline]] inline void pair_dma_isr() {
     if (pair_owner == PairOwner::dma_host) {
         if (LinkDmaHost::dma_isr()) {
@@ -1741,5 +1729,26 @@ void tx_slips() {
         if (LinkDmaHost::dma_isr() && !pair_swallow) {
             post<pk::SpiArb>(TransferDone{LinkDmaHost::status()});
         }
+    }
+}
+
+/// The instance's own line: the client's (letters r, m, s), the engined host's
+/// (a block on its engines arms the receive overrun there, which its
+/// error_isr() ends), and masked whole for anyone else.
+[[gnu::always_inline]] inline void pair_spi_isr() {
+    pair_isr_entries = pair_isr_entries + 1u;
+    if (pair_owner == PairOwner::client) {
+        client_vector_serve();
+    } else if (pair_owner == PairOwner::dma_host) {
+        if (LinkDmaHost::error_isr()) {
+            pair_status = LinkDmaHost::status();
+            pair_done = true;
+        }
+    } else if (pair_owner == PairOwner::bus_ao) {
+        if (LinkDmaHost::error_isr() && !pair_swallow) {
+            post<pk::SpiArb>(TransferDone{LinkDmaHost::status()});
+        }
+    } else {
+        Pl022<1>::interrupts(SpiInterrupt::all, false);
     }
 }

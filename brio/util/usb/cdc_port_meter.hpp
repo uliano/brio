@@ -77,13 +77,16 @@ struct CdcPortWrites {
 /// The core's exception entry and exit, and the meter's own stamps, are in
 /// neither figure. Without the line held, the pend takes the vector inside
 /// the call and the interval holds both, with the exception between.
+/// `next` is a counting stream's next byte (each byte its predecessor plus
+/// one): the packets carry it on, and it advances by what each write took,
+/// so a host that judges the stream finds no hole a short write made.
 template <typename Port, typename Guarded, CycleRuler R, typename Line, typename Meter, typename Pump>
 CdcPortWrites cdc_port_write_costs(uint8_t& next, const Meter& meter, Pump pump) {
     CdcPortWrites w;
     uint8_t bytes[Port::packet];
     for (uint8_t k = 0; k < 32u; ++k) {
         for (uint32_t i = 0; i < Port::packet; ++i) {
-            bytes[i] = next++;
+            bytes[i] = static_cast<uint8_t>(next + i);
         }
         const bool idle = wait_until<R>(
             [&pump] {
@@ -108,6 +111,7 @@ CdcPortWrites cdc_port_write_costs(uint8_t& next, const Meter& meter, Pump pump)
         const uint32_t pass = meter.cycles() - cycles0;
         const uint32_t entries = meter.count() - entries0;
         Guarded::on = false;
+        next = static_cast<uint8_t>(next + taken.n);   // the stream goes on from what the port took
         w.all_taken = w.all_taken && idle && taken.n == Port::packet;
         w.guards += Guarded::entries;
         w.writes = static_cast<uint8_t>(w.writes + 1u);

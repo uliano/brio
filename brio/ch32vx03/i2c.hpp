@@ -353,6 +353,7 @@
 #include "kernel/post.hpp"
 #include "util/clock.hpp"
 #include "util/i2c_bus.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -1049,7 +1050,11 @@ public:
             // until DATAR is read, and a byte not given leaves SCL low the same
             // way, so a starved channel stretches the bus and loses nothing of
             // the request (19.3's notes).
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(TxEngine::irq_line)>
+                vector_need_tx{};   // util/vector_need.hpp
             TxEngine::arm(S::data_address(), DmaPriority::high);
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(RxEngine::irq_line)>
+                vector_need_rx{};   // util/vector_need.hpp
             RxEngine::arm(S::data_address(), DmaPriority::high);
         }
         // The pads go to the peripheral only now. OPEN DRAIN is the
@@ -1063,7 +1068,11 @@ public:
         // The error vector on, the event vector OFF until a tenure starts
         // (isr()'s comment says why).
         S::control2(t_.freq, idle_enables);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::event_irq())>
+            vector_need_event{};   // util/vector_need.hpp
         Pfic::enable(S::event_irq());
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::error_irq())>
+            vector_need_error{};   // util/vector_need.hpp
         Pfic::enable(S::error_irq());
         return true;
     }
@@ -1459,7 +1468,11 @@ public:
         SclPin::function(PinDrive::open_drain);
         SdaPin::function(PinDrive::open_drain);
         S::clear_errors(i2c_all_errors);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::event_irq())>
+            vector_need_event{};   // util/vector_need.hpp
         Pfic::enable(S::event_irq());
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::error_irq())>
+            vector_need_error{};   // util/vector_need.hpp
         Pfic::enable(S::error_irq());
         if (!free_now) {
             return 0xFF;
@@ -1484,7 +1497,11 @@ public:
         S::enable();
         S::ack(false);
         S::control2(t_.freq, idle_enables);   // the event vector waits for start()
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::event_irq())>
+            vector_need_event{};   // util/vector_need.hpp
         Pfic::enable(S::event_irq());
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::error_irq())>
+            vector_need_error{};   // util/vector_need.hpp
         Pfic::enable(S::error_irq());
         return true;
     }

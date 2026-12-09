@@ -270,6 +270,7 @@
 #include "ch32vx03/dma_engine.hpp"
 #include "ch32vx03/pfic.hpp"
 #include "util/ring.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -1088,6 +1089,9 @@ public:
     static constexpr bool present = true;
     static constexpr uint8_t controller = c;
     static constexpr uint8_t channel = ch;
+    /// The channel's line, which a transport names when it states the
+    /// vector its engines need (util/vector_need.hpp).
+    static constexpr Irq irq_line = Channel::irq();
     static constexpr DmaSlot slot{c, ch};
     /// The widest beat this binding takes.
     static constexpr DmaWidth width = dma_width_of<Elem>();
@@ -1127,6 +1131,8 @@ public:
     }
     /// The completion and the error armed.
     static bool arm(volatile void* data, DmaPriority priority = DmaPriority::high) {
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
+            vector_need{};   // util/vector_need.hpp: completion and error, every time
         return arm(data, static_cast<uint8_t>(DmaFlag::complete | DmaFlag::error), priority);
     }
 
@@ -1341,6 +1347,9 @@ public:
     static constexpr bool present = true;
     static constexpr uint8_t controller = c;
     static constexpr uint8_t channel = ch;
+    /// The channel's line, which a transport names when it states the
+    /// vector its engines need (util/vector_need.hpp).
+    static constexpr Irq irq_line = Channel::irq();
     static constexpr DmaSlot slot{c, ch};
     static constexpr DmaWidth width = dma_width_of<Elem>();
     using element = Elem;
@@ -1382,6 +1391,8 @@ public:
     }
     /// The completion and the error armed.
     static bool arm(volatile void* data, DmaPriority priority = DmaPriority::very_high) {
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
+            vector_need{};   // util/vector_need.hpp: completion and error, every time
         return arm(data, static_cast<uint8_t>(DmaFlag::complete | DmaFlag::error), priority);
     }
 
@@ -1404,6 +1415,8 @@ public:
     template <typename T, size_t N>
     static bool arm(volatile void* data, T (&storage)[N],
                     DmaPriority priority = DmaPriority::very_high, bool half_mark = false) {
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
+            vector_need{};   // util/vector_need.hpp: completion and error, every time
         static_assert(sizeof(T) <= sizeof(Elem),
                       "brio DmaRxEngine: a ring wider than this binding's beat - name the engine "
                       "with the wider element if the register gives it");
@@ -1862,6 +1875,8 @@ public:
         cfg_ = dma_cfgr_dir | dma_cfgr_circ | dma_cfgr_minc | dma_cfgr_widths(width) |
                dma_cfgr_priority(priority) |
                dma_cfgr_interrupts(DmaFlag::complete | DmaFlag::error);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
+            vector_need{};   // util/vector_need.hpp
         Pfic::enable(Channel::irq());
         return true;
     }
@@ -2056,6 +2071,8 @@ public:
         B::bind(data);
         cfg_ = dma_cfgr_minc | dma_cfgr_circ | dma_cfgr_widths(width) | dma_cfgr_priority(priority) |
                dma_cfgr_interrupts(DmaFlag::complete | DmaFlag::half | DmaFlag::error);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
+            vector_need{};   // util/vector_need.hpp
         Pfic::enable(Channel::irq());
         return true;
     }

@@ -237,6 +237,7 @@
 #include "util/placement.hpp"
 #include "util/ring.hpp"
 #include "util/stream.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -872,6 +873,8 @@ public:
         }
         U::dma_requests(has_tx_engine, has_rx_engine);   // after the channels stand (port())
 
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(U::irq())>
+            vector_need{};   // util/vector_need.hpp
         Chip::Interrupts::enable(U::irq());
         return true;
     }

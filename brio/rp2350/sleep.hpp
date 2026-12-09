@@ -122,6 +122,7 @@
 #include "rp2350/platform.hpp"
 #include "rp2350/powman.hpp"
 #include "util/power.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -446,6 +447,8 @@ struct Rp2350TimedSleepSite {
         AonTimer::alarm_enable(false);
         AonTimer::clear_alarm();
         AonTimer::interrupt(true);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(AonTimer::irq())>
+            vector_need{};   // util/vector_need.hpp
         Irq::enable(AonTimer::irq());
         ready_ = true;
         return true;

@@ -131,6 +131,7 @@
 #include "kernel/platform.hpp"
 #include "kernel/time_event.hpp"
 #include "util/power.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -506,6 +507,8 @@ struct Ch32TimedSleepSite {
         window_ = window;
         tick_at_arm_ = Ticker::ticks();
         Awu::arm(code, window);   // the flag and the pending bit cleared
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Irq::awu)>
+            vector_need{};   // util/vector_need.hpp
         Pfic::enable(Irq::awu);   // the match a level wake (the comment above)
         alarm_armed_ = true;
         return true;

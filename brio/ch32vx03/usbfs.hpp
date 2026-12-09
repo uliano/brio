@@ -237,6 +237,7 @@
 #include "kernel/platform.hpp"
 #include "kernel/shared.hpp"
 #include "util/usb/usb_device.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -675,6 +676,8 @@ struct Usbfs {
         write_interrupts();
         regs().CTRL = static_cast<uint8_t>(usbfs_uc_int_busy | usbfs_uc_dma_en);
         regs().UDEV_CTRL = static_cast<uint8_t>(usbfs_ud_pd_dis | usbfs_ud_port_en);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(irq_line)>
+            vector_need{};   // util/vector_need.hpp
         Pfic::enable(irq_line);
         return true;
     }
@@ -1144,6 +1147,8 @@ struct Usbfs {
         (void)Exti::clear(wakeup_line);
         (void)Exti::sense(wakeup_line, ExtiSense::rising);
         const bool ok = Exti::interrupt(wakeup_line, true);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(wakeup_irq)>
+            vector_need{};   // util/vector_need.hpp
         Pfic::enable(wakeup_irq);
         return ok;
     }

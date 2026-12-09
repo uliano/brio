@@ -463,14 +463,23 @@ extern "C" void isr_timer_1() { bell_alarm_isr(); }
 /// crossed recorded where it landed.
 extern "C" void isr_sio_proc0() { bell_doorbell_isr<note_landing>(); }
 
-/// DMA_IRQ_1, the engines' line and the host's one interrupt body: the
-/// receive block's completion (the transmit engine reports its errors
-/// alone), counted for letter p's ways.
+/// The host at an end, from either of its two bodies: DMA_IRQ_1's dma_isr(),
+/// the engines' line - the receive block's completion (the transmit engine
+/// reports its errors alone) - and SPI1's error_isr(), where a block on the
+/// engines arms the receive overrun that ends it; counted for letter p's ways.
+[[gnu::always_inline]] inline void host_ended() {
+    done_from_dma = true;
+    dma_completions = dma_completions + 1u;
+    brio::post<SpiArb>(brio::TransferDone{Host::status()});
+}
 extern "C" void isr_dma_1() {
     if (Host::dma_isr()) {
-        done_from_dma = true;
-        dma_completions = dma_completions + 1u;
-        brio::post<SpiArb>(brio::TransferDone{Host::status()});
+        host_ended();
+    }
+}
+extern "C" void isr_spi1() {
+    if (Host::error_isr()) {
+        host_ended();
     }
 }
 

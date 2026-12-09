@@ -277,6 +277,7 @@
 #include "util/clock.hpp"
 #include "util/i2c_bus.hpp"
 #include "util/placement.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -942,7 +943,11 @@ public:
             // request (15.6). Both interrupt on completion and on error: the
             // transmit block's completion hands a write half back to the
             // event vector (the file header), the receive block's ends a read.
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(TxEngine::irq_line)>
+                vector_need_tx{};   // util/vector_need.hpp
             TxEngine::template arm<TxOwner>(S::data_address(), DmaPriority::high);
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(RxEngine::irq_line)>
+                vector_need_rx{};   // util/vector_need.hpp
             RxEngine::template arm<RxOwner>(S::data_address(), DmaPriority::high);
         }
         // The pads go to the peripheral only now, open drain by themselves
@@ -953,7 +958,11 @@ public:
         t_.phase = Phase::idle;
         // The error vector on, the event vector OFF until a tenure starts.
         S::control2(t_.freq, idle_enables);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::event_irq())>
+            vector_need_event{};   // util/vector_need.hpp
         Pfic::enable(S::event_irq());
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::error_irq())>
+            vector_need_error{};   // util/vector_need.hpp
         Pfic::enable(S::error_irq());
         return true;
     }
@@ -1329,7 +1338,11 @@ public:
         if (S::flag(i2c_stopf)) {
             S::clear_stopf();
         }
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::event_irq())>
+            vector_need_event{};   // util/vector_need.hpp
         Pfic::enable(S::event_irq());
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::error_irq())>
+            vector_need_error{};   // util/vector_need.hpp
         Pfic::enable(S::error_irq());
         if (!free_now) {
             return 0xFF;
@@ -1354,7 +1367,11 @@ public:
         S::enable();
         S::ack(false);
         S::control2(t_.freq, idle_enables);   // the event vector waits for start()
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::event_irq())>
+            vector_need_event{};   // util/vector_need.hpp
         Pfic::enable(S::event_irq());
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::error_irq())>
+            vector_need_error{};   // util/vector_need.hpp
         Pfic::enable(S::error_irq());
         return true;
     }

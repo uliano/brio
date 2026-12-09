@@ -232,6 +232,7 @@
 #include "kernel/platform.hpp"
 #include "kernel/shared.hpp"
 #include "util/usb/usb_device.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -658,6 +659,8 @@ struct Usbd {
         lay_out_endpoint_zero();
         regs().DADDR = usbd_ef;
         regs().CNTR = usbd_ctrm | usbd_resetm | usbd_suspm | usbd_wkupm | usbd_errm | usbd_pmaovrm;
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(irq_line)>
+            vector_need{};   // util/vector_need.hpp
         Pfic::enable(irq_line);
         return true;
     }

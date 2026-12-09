@@ -304,6 +304,10 @@ brio_rp2350_irq_table:
 .set IRQN, IRQN + 1
 .endr
 .noaltmacro
+    /* Its length in the symbol table, so a tool reading the image
+       (cli/vector_needs.py) knows where the table ends. */
+    .type brio_rp2350_irq_table, %object
+    .size brio_rp2350_irq_table, . - brio_rp2350_irq_table
 
     .section .text.crt, "ax", @progbits
 

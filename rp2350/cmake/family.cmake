@@ -160,6 +160,9 @@ if(NOT RP2350_OBJCOPY)
     set(RP2350_OBJCOPY "${RP2350_TOOL_PREFIX}objcopy")
 endif()
 set(RP2350_SIZE "${RP2350_TOOL_PREFIX}size")
+# The vector needs guard (cli/vector_needs.py) runs on every image right
+# after its link: Python alone, no package beyond the standard library.
+find_program(BRIO_PYTHON python3 REQUIRED)
 set(RP2350_OBJDUMP "${RP2350_TOOL_PREFIX}objdump")
 set(RP2350_OBJCOPY "${RP2350_TOOL_PREFIX}objcopy")
 
@@ -248,14 +251,24 @@ function(rp2350_add_app name)
 
     set_target_properties(${name} PROPERTIES SUFFIX ".elf")
 
+    # First the vector needs guard (cli/vector_needs.py, util/vector_need.hpp):
+    # every input the link map shows linked is judged - a C++ unit must carry
+    # the recipe's -g in its debug information - or named in the program's
+    # BRIO_UNJUDGED target property, and every line a driver of the image
+    # enables must be bound. The last build's .bin and .hex go first, so that a
+    # refused image - its build failed, its -upload target never run - leaves
+    # nothing stale beside it to flash.
     add_custom_command(TARGET ${name} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE_DIR:${name}>/${name}.bin $<TARGET_FILE_DIR:${name}>/${name}.hex
+        COMMAND ${BRIO_PYTHON} ${BRIO_ROOT}/cli/vector_needs.py --units --quiet
+            "--unjudged=$<JOIN:$<TARGET_PROPERTY:${name},BRIO_UNJUDGED>,,>" $<TARGET_FILE:${name}>
         COMMAND ${RP2350_OBJCOPY} -O binary
             $<TARGET_FILE:${name}> $<TARGET_FILE_DIR:${name}>/${name}.bin
         COMMAND ${RP2350_OBJCOPY} -O ihex
             $<TARGET_FILE:${name}> $<TARGET_FILE_DIR:${name}>/${name}.hex
         COMMAND ${RP2350_SIZE} -A -d $<TARGET_FILE:${name}>
         COMMAND ${RP2350_OBJDUMP} -h -S $<TARGET_FILE:${name}> > $<TARGET_FILE_DIR:${name}>/${name}.lst
-        COMMENT "${name}.bin/.hex + size + ${name}.lst"
+        COMMENT "${name}: its vectors checked, .bin/.hex + size + ${name}.lst"
         VERBATIM
     )
 

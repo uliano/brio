@@ -100,6 +100,10 @@
 //   u  A RELEASED REQUESTER, THE SAME OWNER AGAIN (rp2040/src/apps/rp_spi_async.hpp): SPI0 released with
 //      its DMA enables set and frames standing, initialized again, one request
 //      exact - and the control with no reset anywhere
+//   k  A RECEIVE CHANNEL STARVED UNDER A BLOCK (rp2040/src/apps/rp_spi_async.hpp): the
+//      channel paused while the transmit one runs, then one HIGH copy of the
+//      flash beside each block - the request judged to END within a derived
+//      bound, a failure status or every frame exact
 //   n  THE PEER: ident (kind 0x08, on its crystal), ten pings, and the
 //      dark listener woken by nothing
 //   o  THE MATRIX: four modes, the client MSb and LSb first, 8- and 16-bit
@@ -179,7 +183,7 @@ constexpr UartPins console_pins{
 using Serial = Uart<0, console_pins>;
 constexpr Serial serial;
 
-TwoKeyTestBench<Serial, 'y', 21> bench;
+TwoKeyTestBench<Serial, 'y', 22> bench;
 
 // SPI0 hosts on the pads the pair plan leaves it, on the loop-back: no
 // wire is on those pads (rp2350_pair.hpp, the loop-back host).
@@ -257,6 +261,10 @@ constexpr uintptr_t sram_base = 0x20000000u;
 constexpr uintptr_t sram_end = 0x20082000u;
 
 // Aligned for the engines' half-word beat (letter d, the 16-bit frames).
+/// Letter k's load: the flash's first byte through the XIP's alias that is
+/// uncached and translated (rp2350/flash.hpp), which a DMA copy reads at the flash's own pace.
+const uint8_t* starve_flash() { return reinterpret_cast<const uint8_t*>(static_cast<uintptr_t>(xip_nocache_base)); }
+
 alignas(4) uint8_t tx_buf[256];
 alignas(4) uint8_t rx_buf[256];
 uint8_t cmd_buf[4];
@@ -915,10 +923,28 @@ void banner() {
 extern "C" void isr_uart0() { (void)Serial::isr(); }
 extern "C" void isr_systick() { brio::Ticker::tick(); }
 
-/// SPI0's own line: no host arms a source of it, so an entry is counted (the
-/// letters judge that none comes) and the sources masked.
+/// SPI0's engined host at an end, from either of its two bodies: the
+/// status as a flag and, for the arbiter, a TransferDone.
+[[gnu::always_inline]] inline void spi0_ended() {
+    transfer_status = DmaHost::status();
+    transfer_done = true;
+    if (bus_ao_live) {
+        brio::post<kl::SpiArb>(brio::TransferDone{DmaHost::status()});
+    }
+}
+
+/// SPI0's own line, counted (the letters judge that none comes but letter
+/// k's): a block on DmaHost's engines arms the receive overrun there, and the
+/// host's error_isr() ends such a block; for any other owner the sources are
+/// masked.
 extern "C" void isr_spi0() {
     spi0_isr_entries = spi0_isr_entries + 1u;
+    if (spi0_owner == Spi0Owner::dma_host || spi0_owner == Spi0Owner::wire_probe) {
+        if (DmaHost::error_isr()) {
+            spi0_ended();
+        }
+        return;
+    }
     brio::Pl022<0>::interrupts(brio::SpiInterrupt::all, false);
 }
 
@@ -935,11 +961,7 @@ extern "C" void isr_dma_0() {
         return;
     }
     if (spi0_owner == Spi0Owner::dma_host && DmaHost::dma_isr()) {
-        transfer_status = DmaHost::status();
-        transfer_done = true;
-        if (bus_ao_live) {
-            brio::post<kl::SpiArb>(brio::TransferDone{DmaHost::status()});
-        }
+        spi0_ended();
     }
 }
 
@@ -968,6 +990,7 @@ int main() {
     bench.letter('h', "a DMA block the bus refuses: spi_dma_fault, the next request clean", th_fault);
     bench.letter('j', "a request's end and the one busy check: the D/C and the select after a stall and a fault", tj_request_end);
     bench.letter('u', "a released requester: the same owner initialized again", tu_released_requester);
+    bench.letter('k', "a receive channel starved under a block: the request ends", tk_starved);
     // The two-board letters drive link pads: each behind the partner-rail
     // guard (pair_power.hpp).
     bench.second_letter('n', "the peer: ident, the command channel, the dark listener",

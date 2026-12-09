@@ -131,6 +131,9 @@ _start:
     .word   tim2_trg_com_handler   /* 52 */
     .word   tim2_brk_handler       /* 53 */
     .word   tim3_handler           /* 54 */
+    /* The table's length, as the symbol's size: what brio's vector needs
+       guard (cli/vector_needs.py) bounds a line's slot by. */
+    .size   _start, . - _start
     .option rvc
 
     .section .text.startup, "ax", @progbits

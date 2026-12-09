@@ -41,6 +41,9 @@ brio::post<Spi>(r);                                   // to the arbiter; asynchr
 extern "C" void isr_dma_0() {
     if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
 }
+extern "C" void isr_spi0() {                          // SPI0's own line: a frame lost ends the block here
+    if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+}
 ```
 
 This is an excerpt: it assumes the program's platform `P`, its clock object
@@ -73,7 +76,11 @@ active object the reply goes to (`Display`, which receives an
 its 64 data frames ride them, the core free for their wire time, and the one
 command frame goes out in the loop inside `start()` first, as a command ahead
 of a data phase always does; `isr_dma_0` - the DMA line's handler under the
-pico-sdk's name - tells the arbiter when the transaction completes. The command goes out with a D/C line low and the
+pico-sdk's name - tells the arbiter when the transaction completes, and
+`isr_spi0`, SPI0's own line, does the same through the host's `error_isr()` when
+a frame lost on the full receive FIFO ends the block (the host arms that overrun for each
+block on the engines, [../pl022/README.md](../pl022/README.md), "A frame lost on
+the engines ends the request"). The command goes out with a D/C line low and the
 data with it high only when the request names that pin in `r.dc` (a
 pin's `ref()`, as `r.cs` takes); left at its default, no pin, as here,
 the host drives no D/C line and the command is simply the first byte.
@@ -88,7 +95,11 @@ enables it. The engines need `Dma::init()` before the host's `init()`, which bin
 and enables the DMA line in this core's NVIC ([dma.md](dma.md)). The DMA line's vector is the program's to bind: the
 crt gives `isr_dma_0` a weak alias to `Default_Handler`'s spin, so an
 unbound vector parks the core there at the engines' first completion,
-and the arbiter never hears of one. A host with no engines
+and the arbiter never hears of one. The same holds for `isr_spi0`: the host's
+`init()` enables SPI0's line with every source masked, and an unbound vector
+parks the core in that spin at the first frame a starved receive channel loses;
+`brio check rp2040` fails an image that leaves it so, the host stating the line
+in the image (`cli/vector_needs.py`). A host with no engines
 (`SpiHost<0, pins>`, both engine parameters at their default) runs polled requests
 alone: one naming dma is refused at once, `spi_rejected` and nothing
 on the wire, and `static_assert(Bus::has_dma)` makes that a compile
@@ -225,8 +236,9 @@ its reset state, whose pull-down would fight the host's pull-up.
   select a frame in modes 0 and 2, one a run of back-to-back frames in
   modes 1 and 3 - and a Request's `cs` stays null), `loopback(on)` (kept
   through every re-application: the wireless instrument), `dma_isr()`
-  (the host's one interrupt body: it arms no source of SPI0's or SPI1's
-  own line), `status()`, `recover()`, `release()`, `has_dma` (engines
+  (the DMA line's body) and `error_isr()` (the instance's own line's, where
+  each block on the engines arms the receive overrun),
+  `status()`, `recover()`, `release()`, `has_dma` (engines
   bound: a request naming dma can run). The engine parameters take `dma.hpp`'s `DmaTxEngine` /
   `DmaRxEngine` on any two channels, both or neither, both of one
   element: `uint16_t` - SSPDR's width - carries 8- and 16-bit frames
@@ -284,6 +296,9 @@ brio::post<Spi>(r);                                   // to the arbiter; asynchr
 
 extern "C" void isr_dma_0() {
     if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+}
+extern "C" void isr_spi0() {                          // SPI0's own line: a frame lost ends the block here
+    if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
 }
 ```
 
@@ -476,7 +491,8 @@ desk partner's peer (the last group below).
   of a 24- and an 8-frame request), both at clk_peri / 4 in mode 3, the best of
   fifteen in three rounds 3 ms apart: **E 711 for a read and 712 for a write, F
   490 and 487, the loop's frame there 40.0 and 38.6 cycles**, the same in all
-  27 runs (twelve of the letter alone, fifteen inside `z`); and the two loops' turns at clk_peri / 2 on the host with no
+  27 runs (twelve of the letter alone, fifteen inside `z`), E measured before
+  the receive overrun's arming added its three stores and one load a request; and the two loops' turns at clk_peri / 2 on the host with no
   engines, 32.0 received and stored and 21.0 written on TNF. The walls are net
   of the XIP cache's misses, which the letter prints beside them: the cache is
   two-way, so where three lines of one transaction fall in one set at least one
@@ -780,6 +796,15 @@ half: its client a PIO program at 150 MHz, its host that chip's PL022):
   released to its reset state, the pad keeps its pull-down against the far
   host's pull-up and the line sits between the two, the RP2350 host reading
   0x02 where it should read 0xFF ([../rp2350/spi.md](../rp2350/spi.md)).
+- A RECEIVE CHANNEL STARVED UNDER A BLOCK (letter k, the loop-back): the
+  receive channel paused through its EN bit right after the launch of 256
+  frames, the transmit channel left to run - the FIFO's eight frames reach the
+  receive channel, the rest are dropped and RORRIS rises, at clk_peri / 2 and
+  / 16, in nine rounds of ten; in the first, the code still cold, the pause came
+  after 48 frames had moved. One HIGH_PRIORITY copy of 1 KB of the flash
+  through the uncached alias, started ahead of each block, made no block overrun:
+  none of 20 at / 2 and / 8, the copy's block 763 to 875 us. The letter's load is
+  now four such copies started after the launch, not yet run on the board.
 
 ## Not covered yet
 
@@ -805,6 +830,13 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- A frame lost on the engines ending its request: `spi_dma_fault` from the
+  instance's own line, or at a receive completion that finds RORRIS raised, the
+  select and the D/C released, the next request exact with no `recover()` from
+  the program, judged on the simulated chip (`test_pl022`); letter k measures it
+  on the board, its paused stage for the overrun's entry and its loaded stage
+  (four HIGH copies after the launch) for a starved channel left enabled, with the
+  loss itself already measured there (bench findings).
 - A stall on a stopped clock: every stall the suite stages is a block whose enable
   went down, which its reset cures. What the reset does with `clk_peri` stopped,
   and what the next request answers, a letter that stops it around a request with

@@ -139,6 +139,7 @@
 #include "rp2040/ticker.hpp"
 #include "rp2040/timer.hpp"
 #include "util/power.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -356,6 +357,8 @@ struct Rp2040TimedSleepSite {
         }
         Timer::interrupt(alarm_n, false);
         Timer::clear(alarm_n);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Timer::irq(alarm_n))>
+            vector_need{};   // util/vector_need.hpp
         Nvic::enable(Timer::irq(alarm_n));
         ready_ = true;
         return true;
@@ -424,6 +427,8 @@ struct Rp2040TimedSleepSite {
                 return false;
             }
             Rtc::interrupt(true);
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Rtc::irq())>
+                vector_need{};   // util/vector_need.hpp
             Nvic::enable(Rtc::irq());
             rtc_alarm_armed_ = true;
             // The wake now exists: the plain site's refusal is re-asked.

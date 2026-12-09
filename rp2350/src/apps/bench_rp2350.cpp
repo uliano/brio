@@ -2380,11 +2380,19 @@ extern "C" BENCH_VECTOR void isr_i2c0() {
     }
     i2c_isr_sum = sum;
 }
-/// SPI0's own line: no host arms a source of it - an entry is counted by
-/// its meter (letter e prints the count) and the sources masked.
+/// SPI0's own line, an entry counted by its meter (letter e prints the
+/// count): the engined host's second vector - a block on its engines arms
+/// the receive overrun here, and its error_isr() ends such a block - and for
+/// anyone else the sources masked.
 extern "C" BENCH_VECTOR void isr_spi0() {
     spi_meter.enter();
-    brio::Pl022<0>::interrupts(brio::SpiInterrupt::all, false);
+    if (spi_live) {
+        if (Spi::error_isr()) {
+            spi_done = true;
+        }
+    } else {
+        brio::Pl022<0>::interrupts(brio::SpiInterrupt::all, false);
+    }
     spi_meter.leave();
 }
 

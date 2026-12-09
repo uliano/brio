@@ -208,6 +208,7 @@
 #include "rp2350/dma_engine.hpp"
 #include "rp2350/resets.hpp"
 #include "util/dma_owner.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -566,7 +567,11 @@ struct DmaLine {
     }
 
     /// The line in the calling core's interrupt controller.
-    static void enable() { Irq::enable(irq()); }
+    static void enable() {
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(irq())>
+            vector_need{};   // util/vector_need.hpp
+        Irq::enable(irq());
+    }
     static void disable() { Irq::disable(irq()); }
 };
 

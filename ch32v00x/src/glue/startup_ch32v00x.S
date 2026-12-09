@@ -91,6 +91,9 @@ _start:
     .word   usart2_handler         /* 39 CH32V005/006/007 only */
     .word   opcm_handler           /* 40 CH32V005/006/007 only */
 #endif
+    /* The table's length, as the symbol's size: what brio's vector needs
+       guard (cli/vector_needs.py) bounds a line's slot by. */
+    .size   _start, . - _start
     .option rvc
 
     .section .text.startup, "ax", @progbits

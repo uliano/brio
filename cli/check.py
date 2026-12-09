@@ -31,6 +31,25 @@ must save the twenty and fcsr, any other binding but the crt's default
 handler fails, and a trampoline whose body is a leaf is reported as a
 candidate for the leaf form.
 
+AND ON EVERY STRATUM, THE VECTOR NEEDS GUARD over those images
+(cli/vector_needs.py): every driver that enables a line of the interrupt
+controller states the line in the image (util/vector_need.hpp: a name in
+the image's debug information), and the guard fails the check on an image
+that left such a line at the startup code's default handler, or that
+states one and holds no table the guard knows. On the strata whose
+recipes run the same guard after every link (rp2040, rp2350, ch32v00x,
+ch32vx03 and ch32x035, NEEDS_GUARDED) every input its link map shows linked must be a unit the
+guard can read at the recipe's -g, or one the program names as unjudged,
+or it fails; and the guard's fixture,
+test/vector_needs/, is built for every release preset, form by form: the
+image that leaves the line unbound, the one at -g1, the one whose
+driver sits in an unnamed library of the program's own built without -g,
+the one whose library member carries the name of another unit of the
+image, and the one that arms one more DMA engine through its plainest call
+with its line unbound must each be refused by their own build, leaving no .bin, and the bound
+image and the named library's must build, or the check fails - the
+guard's negative cases.
+
 THEN THE SHARED-WORD LINT, when no filter is given (cli/shared_lint.py,
 whose help states its heuristics): over the stratum's headers and the
 core and IP strata they include, each printed once per check, the
@@ -93,6 +112,13 @@ SCRIPTS = {
 
 # The strata whose linked images the vector guard reads.
 GUARDED = ("ch32vx03",)
+# The strata whose recipes run the vector needs guard after every link and
+# whose drivers all state, in the image, the lines they enable
+# (util/vector_need.hpp; cli/vector_needs.py has the startup codes it reads):
+# every input of their images' link maps is judged, and the fixture
+# test/vector_needs/ runs on them. Every other stratum's images are read too,
+# for a need stated.
+NEEDS_GUARDED = ("rp2040", "rp2350", "ch32v00x", "ch32vx03", "ch32x035")
 
 
 def vector_guard(project):
@@ -103,6 +129,72 @@ def vector_guard(project):
     into = fit_dir()
     elfs = sorted(e for preset in fit.presets(project) for e in glob.glob(os.path.join(into, preset, "*.elf")))
     return vg.run(elfs, quiet=True)
+
+
+# The fixture's forms (test/vector_needs/CMakeLists.txt): those that must
+# build and those the recipe's post-link guard must refuse.
+NEEDS_FORMS_PASS = ("bound", "library_named")
+NEEDS_FORMS_REFUSED = ("unbound", "unbound_g1", "engine_default", "library", "library_renamed")
+
+
+def vector_needs_guard(project):
+    """cli/vector_needs.py over every image the link guard built for the
+    project - the images its build declares, never a glob that would read an
+    image left from an older roster - which must all pass; on a stratum of
+    NEEDS_GUARDED with every input of the link map judged (--units), and then
+    the fixture test/vector_needs/ built for every release preset, each form
+    alone: the forms of NEEDS_FORMS_PASS must build, those of
+    NEEDS_FORMS_REFUSED must be refused by their own build. 0 when all of it
+    holds."""
+    from cli import fit, vector_needs as vn
+    into = fit_dir()
+    guarded = project in NEEDS_GUARDED
+    elfs = []
+    for preset in fit.presets(project):
+        bdir = os.path.join(into, preset)
+        elfs += [os.path.join(bdir, t + ".elf") for t in fit.elf_targets(bdir)]
+    status = vn.run(elfs, units=guarded, quiet=True)
+    if not guarded:
+        return status
+    with open(os.path.join(ROOT, project, "CMakePresets.json"), encoding="ascii") as f:
+        caches = {c["name"]: c.get("cacheVariables", {}) for c in json.load(f)["configurePresets"]}
+    told, failed = [], []
+    for preset in fit.presets(project):
+        odir = os.path.join(into, "vector-needs-" + preset)
+        os.makedirs(odir, exist_ok=True)
+        for stale in ("CMakeCache.txt", "CMakeFiles"):
+            path = os.path.join(odir, stale)
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            elif os.path.exists(path):
+                os.remove(path)
+        cfg = subprocess.run(["cmake", "-S", os.path.join(ROOT, "test", "vector_needs"), "-B", odir, "-G", "Ninja"]
+                             + external_definitions(project, caches[preset]), capture_output=True, text=True)
+        if cfg.returncode != 0:
+            failed.append((preset, "the fixture does not configure: " + cfg.stderr.strip()[-300:]))
+            continue
+        wrong = []
+        for form in NEEDS_FORMS_PASS + NEEDS_FORMS_REFUSED:
+            res = subprocess.run(["cmake", "--build", odir, "--target", form], capture_output=True, text=True)
+            refused = res.returncode != 0 and "vector needs guard FAILED" in res.stdout + res.stderr
+            stale = os.path.exists(os.path.join(odir, form + ".bin"))
+            if form in NEEDS_FORMS_PASS and res.returncode != 0:
+                wrong.append("%s did not build: %s" % (form, (res.stdout + res.stderr).strip()[-200:]))
+            elif form in NEEDS_FORMS_REFUSED and not refused:
+                wrong.append("%s was not refused by the post-link guard" % form)
+            elif form in NEEDS_FORMS_REFUSED and stale:
+                wrong.append("%s was refused and left a .bin beside it" % form)
+        if wrong:
+            failed.append((preset, "; ".join(wrong)))
+        else:
+            told.append(preset)
+    for preset, why in failed:
+        print("brio check: vector needs fixture FAILED %s: %s" % (preset, why))
+    print("brio check: vector needs fixture (test/vector_needs) - %s built, %s refused at their link, on %d "
+          "preset%s%s, %d failed"
+          % ("/".join(NEEDS_FORMS_PASS), "/".join(NEEDS_FORMS_REFUSED), len(told), "" if len(told) == 1 else "s",
+             " (%s)" % ", ".join(told) if told else "", len(failed)))
+    return status | (1 if failed or not told else 0)
 
 
 def fit_dir():
@@ -334,6 +426,7 @@ def main(argv):
             status |= fit.run([n], quiet=True)
             if n in GUARDED:
                 status |= vector_guard(n)
+            status |= vector_needs_guard(n)
             from cli import shared_lint
             strata = [s for s in shared_lint.strata_of(n) if s not in linted]
             linted.update(strata)

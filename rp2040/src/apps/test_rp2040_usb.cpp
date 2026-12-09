@@ -74,8 +74,10 @@
 //      each timed alone with the controller's line held and the pass its
 //      pend raises timed apart by the vector's meter when the line is let
 //      go (util/usb/cdc_port_meter.hpp), three seconds of the device pouring
-//      a counting pattern into the port as fast as the host takes it,
-//      then two seconds counting what the host pours in, the vector's
+//      a counting pattern into the port as fast as the host takes it
+//      (the pattern going on from what each write took, the port's count
+//      held to the writes'), then two seconds of what the host pours in,
+//      judged byte by byte against the host's counting pattern, the vector's
 //      entries and cycles of each phase beside the rates, the entries of
 //      each phase judged against its packets and the pends the program
 //      made (the bounds are derived beside the verdicts), and the
@@ -742,16 +744,30 @@ void tv_throughput() {
                   "single pass handed the packet over (32 cycles at least)",
                   writes.writes == 32u && writes.unpassed == 0u && writes.passes <= 32u + 5u &&
                       writes.pass_most != 0u && writes.pass_least >= 32u);
+    // THE COUNTING STREAM IS EXACT. The host judges every byte it reads to
+    // be its predecessor plus one (mod 256), from the write measure's first
+    // packet to the pour's last byte, so the pattern goes on from what each
+    // write TOOK and never from what it offered: a write the deadline cuts
+    // takes part of its 64 bytes, and wait_until() asks once more after the
+    // deadline (util/test_wait.hpp), a write that takes what fits then -
+    // neither leaves a hole in the stream. And the port's own count over the
+    // pour is held to the writes': with the port idle at the start (nothing
+    // queued that the window would count) and at the end (everything taken
+    // handed to the controller), the two are equal byte for byte.
+    const bool idle_before = Port::tx_idle();
     const UsbCdcTallies p0 = Port::tallies();
     const uint32_t in_entries0 = usb_meter.count();
     const uint32_t in_cycles0 = usb_meter.cycles();
     const uint32_t t0 = Ruler::now();
+    uint32_t poured = 0;
     (void)wait_until<Ruler>(   // the window's end is the time-out: the condition is never true
         [&] {
             for (uint8_t i = 0; i < 64u; ++i) {
-                pattern[i] = next++;
+                pattern[i] = static_cast<uint8_t>(next + i);
             }
-            (void)write_all<Port>(pattern, 64u, t0 + 3'000'000u);   // what the deadline cut is not counted: sent is the tally's
+            const uint32_t took = write_all<Port>(pattern, 64u, t0 + 3'000'000u);
+            next = static_cast<uint8_t>(next + took);
+            poured += took;
             return false;
         },
         3'000'000u);
@@ -761,10 +777,15 @@ void tv_throughput() {
     const uint32_t in_entries = usb_meter.count() - in_entries0;
     const uint32_t in_cycles = usb_meter.cycles() - in_cycles0;
     const uint32_t write_pends = since(p1.write_pends, p0.write_pends);
-    print(console, "  sent ", sent, " bytes in 3 s: ", sent / 3000u, " KB/s, the writes pended the vector ",
-          write_pends, " times", flushed ? "" : "; the host left the last packet untaken", crlf);
+    print(console, "  sent ", sent, " bytes in 3 s (the writes took ", poured, "): ", sent / 3000u,
+          " KB/s, the writes pended the vector ", write_pends, " times",
+          idle_before ? "" : "; the port was not idle at the start", flushed ? "" : "; the host left the last packet untaken",
+          crlf);
     print_vector_cost(console, sent, in_entries, in_cycles);
     bench.verdict("the device pours more than 200 KB/s into the port", sent > 600'000u && flushed);
+    bench.verdict("the counting stream is exact on the device's side: the port handed the controller every byte the "
+                  "writes took and no other, the pattern going on from what each write took",
+                  idle_before && flushed && sent == poured);
     // THE VECTOR'S COUNT OVER THE POUR, against `in_packets`, (sent + 63) /
     // 64, the fewest packets that carry `sent`.
     //
@@ -798,17 +819,54 @@ void tv_throughput() {
                   flushed && in_packets != 0u && in_entries >= in_packets &&
                       in_entries <= in_packets + write_pends + 8u);
 
+    // THE HOST'S STREAM JUDGED BY CONTENT. The host writes its counting
+    // pattern in 4096-byte blocks, byte k of what it writes being k mod 256
+    // (usb_suite_host.py's out phase), and writes nothing else to the port
+    // in this letter: the first byte read here is 0x00 and every byte after
+    // it its predecessor plus one. A byte that is not counts a break, and the
+    // count goes on from the byte read, so one loss is one break; every gap
+    // the port itself reports (rx_skips(): a packet the controller lost, an
+    // overrun, a session's end - the file header of util/usb/cdc_port.hpp)
+    // is counted apart. A count mod 256 cannot see a loss of a whole
+    // multiple of 256 bytes that the port does not see either: every loss
+    // the port can make is one of those gaps, so such a loss would be the
+    // host's own.
+    const uint32_t skips0 = Port::rx_skips();
     print(console, "  host -> device: write the port now, the two seconds count from the first byte", crlf);
-    const bool started = pump_until([] { return Port::read_byte().has_value(); }, 5'000'000u).has_value();
+    std::optional<uint8_t> first;
+    const bool started = pump_until(
+                             [&first] {
+                                 first = Port::read_byte();
+                                 return first.has_value();
+                             },
+                             5'000'000u)
+                             .has_value();
     // The meter read before the byte count: an entry between the two is
     // counted with no bytes, never bytes with no entry.
     const uint32_t out_entries0 = usb_meter.count();
     const uint32_t out_cycles0 = usb_meter.cycles();
     const UsbCdcTallies q0 = Port::tallies();
     uint32_t drained = 0;
+    uint8_t expect = static_cast<uint8_t>(first ? *first + 1u : 0u);
+    uint32_t breaks = 0;
+    uint32_t break_at = 0;   // the first break: the byte's place after the first, what came, what was due
+    uint8_t break_got = 0;
+    uint8_t break_due = 0;
     (void)wait_until<Ruler>(   // the window's end is the time-out: the condition is never true
         [&] {
             const RxRun run = Port::read_span();
+            for (uint32_t i = 0; i < run.bytes.size(); ++i) {
+                const uint8_t b = run.bytes[i];
+                if (b != expect) {
+                    if (breaks == 0u) {
+                        break_at = drained + i;
+                        break_got = b;
+                        break_due = expect;
+                    }
+                    ++breaks;
+                }
+                expect = static_cast<uint8_t>(b + 1u);
+            }
             drained += static_cast<uint32_t>(run.bytes.size());
             (void)Port::consume(static_cast<uint32_t>(run.bytes.size()));
             pump();
@@ -826,6 +884,16 @@ void tv_throughput() {
     print_vector_cost(console, got, out_entries, out_cycles);
     bench.verdict("the device takes more than 200 KB/s from the port with no overrun",
                   started && got > 400'000u && since(q1.overruns, q0.overruns) == 0u);
+    const uint32_t gaps = Port::rx_skips() - skips0;
+    print(console, "  the host's stream: first byte ", hex(first ? *first : 0u), ", ", breaks,
+          " breaks in the counting stream, ", gaps, " gaps the port reported", crlf);
+    if (breaks != 0u) {
+        print(console, "  the first break ", break_at, " bytes after the first byte: ", hex(break_got), " where ",
+              hex(break_due), " was due", crlf);
+    }
+    bench.verdict("the host's stream arrives whole and in order, judged by content: the first byte 0x00, every byte "
+                  "after it its predecessor plus one, no gap the port reported",
+                  started && first && *first == 0u && breaks == 0u && gaps == 0u);
     // THE VECTOR'S COUNT OVER THE DRAIN, against `out_packets`, (got + 63) /
     // 64, the fewest packets that carry `got`.
     //

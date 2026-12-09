@@ -224,6 +224,7 @@
 #include "util/dma_owner.hpp"
 #include "util/i2c_bus.hpp"
 #include "util/placement.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -1146,6 +1147,8 @@ public:
         status_ = i2c_ok;
         phase_ = Phase::idle;
         S::enable();
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq())>
+            vector_need{};   // util/vector_need.hpp
         Chip::Interrupts::enable(S::irq());
         return true;
     }
@@ -1534,6 +1537,8 @@ public:
 
         SclPad::function(Chip::pad_function, Chip::pad_config);
         SdaPad::function(Chip::pad_function, Chip::pad_config);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq())>
+            vector_need{};   // util/vector_need.hpp
         Chip::Interrupts::enable(S::irq());
         if (!free_now) {
             return 0xFF;
@@ -1567,6 +1572,8 @@ public:
             arm_engines();
         }
         S::enable();
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq())>
+            vector_need{};   // util/vector_need.hpp
         Chip::Interrupts::enable(S::irq());
         return ok && cfg;
     }
@@ -2130,6 +2137,8 @@ public:
         host_reads_ = false;
         general_call_masked_ = false;
         S::enable();
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq())>
+            vector_need{};   // util/vector_need.hpp
         Chip::Interrupts::enable(S::irq());
         return true;
     }

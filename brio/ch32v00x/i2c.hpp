@@ -246,6 +246,7 @@
 #include "kernel/post.hpp"
 #include "util/clock.hpp"
 #include "util/i2c_bus.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -768,7 +769,11 @@ public:
             // overrun - a byte a starved channel has not moved leaves BTF up
             // and SCL held low until it is, in either direction, stretching
             // the bus and losing nothing of the request (15.3's notes).
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(TxEngine::irq_line)>
+                vector_need_tx{};   // util/vector_need.hpp
             TxEngine::template arm<TxOwner>(S::data_address(), DmaPriority::high);
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(RxEngine::irq_line)>
+                vector_need_rx{};   // util/vector_need.hpp
             RxEngine::template arm<RxOwner>(S::data_address(), DmaPriority::high);
         }
         // The pads go to the peripheral only now. OPEN DRAIN is the
@@ -781,7 +786,11 @@ public:
         // raised by its start() and dropped by its end (the class
         // comment).
         S::interrupts(i2c_iterren, i2c_itevten | i2c_itbufen);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::event_irq())>
+            vector_need_event{};   // util/vector_need.hpp
         Pfic::enable(S::event_irq());
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::error_irq())>
+            vector_need_error{};   // util/vector_need.hpp
         Pfic::enable(S::error_irq());
         return true;
     }
@@ -1141,7 +1150,11 @@ public:
         if (S::flag(i2c_stopf)) {
             S::clear_stopf();
         }
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::event_irq())>
+            vector_need_event{};   // util/vector_need.hpp
         Pfic::enable(S::event_irq());
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::error_irq())>
+            vector_need_error{};   // util/vector_need.hpp
         Pfic::enable(S::error_irq());
         if (!free_now) {
             return 0xFF;
@@ -1163,7 +1176,11 @@ public:
         phase_ = Phase::idle;
         S::buffer_interrupt(false);
         reset_block();
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::event_irq())>
+            vector_need_event{};   // util/vector_need.hpp
         Pfic::enable(S::event_irq());
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::error_irq())>
+            vector_need_error{};   // util/vector_need.hpp
         Pfic::enable(S::error_irq());
         return true;
     }

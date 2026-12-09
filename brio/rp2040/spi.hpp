@@ -28,9 +28,16 @@
  * refused (spi_rejected, nothing on the wire): on a host with no engines, or
  * one the engines cannot carry. Any other request naming dma returns false,
  * rides the engines at whatever length and a TransferDone follows on the DMA
- * line: dma_isr() is that line's body, called by the program's handler and
- * nothing else, true when the transaction just completed and the wire with it.
- * The host arms no source of the instance's own line. The Request's
+ * line: dma_isr() is that line's body, true when the transaction just
+ * completed and the wire with it. A host with engines has a second body,
+ * error_isr(), which the program binds in the instance's own vector (isr_spi0
+ * / isr_spi1): init() enables that line, every source masked, and arms its
+ * receive overrun for each block, so that a frame lost on a full receive FIFO
+ * ends the block (docs/pl022/README.md). Left unbound, the instance's vector is
+ * the crt's weak alias of Default_Handler, and the first lost frame parks the
+ * core in that spin; init() states both lines in the image, and the family's
+ * recipe refuses every image it links that leaves one at that default, right
+ * after the link (cli/vector_needs.py). The Request's
  * buffers (`cmd`, `tx`,
  * `rx`) are lent (`brio::lend<brio::Lease::reply>`) from the post until
  * the arbiter's reply reaches the requester: untouched and in scope until
@@ -92,7 +99,9 @@
  *
  * The line. The four maskable sources of an instance combine into one
  * NVIC line (SPI0_IRQ, SPI1_IRQ, 2.3.2); a client's program binds
- * isr_spi0 / isr_spi1 to its isr() body. A host leaves the line alone.
+ * isr_spi0 / isr_spi1 to its isr() body, and a host's with engines to the
+ * host's error_isr(), beside dma_isr() in its DMA line (above). A host with no engines
+ * leaves the line alone.
  *
  * The DMA engines ride any two channels, told the instance's requests
  * (Dreq::spi{n}_tx / spi{n}_rx, table 119) at arm(), which init() calls:
@@ -291,6 +300,9 @@ using Pl022 = Pl022Ssp<Rp2040Pl022, n>;
  *   extern "C" void isr_dma_0() {
  *       if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
  *   }
+ *   extern "C" void isr_spi0() {                      // SPI0's own line: a frame lost ends the block here
+ *       if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+ *   }
  *
  * Line by line: the pin set names SPI0's own pads under function 1
  * (spi_pins_valid refuses another instance's at compile time); `Bus` is
@@ -307,9 +319,12 @@ using Pl022 = Pl022Ssp<Rp2040Pl022, n>;
  * request names one in `r.dc` (none here); the request names the engines, so
  * the 64 data frames ride them, the one command frame going out in the loop
  * inside start() first, the command rule whatever its length. `cmd`
- * and `pixels` are lent until `Display` receives its SpiDone. The handler
- * is the DMA line's vector under the pico-sdk's name, and its post is
- * legal from an interrupt handler (kernel/post.hpp).
+ * and `pixels` are lent until `Display` receives its SpiDone. The two
+ * handlers are the DMA line's vector and SPI0's under the pico-sdk's names,
+ * the second, with error_isr(), because init() enables SPI0's line for the
+ * receive overrun (an image that leaves it to the crt's default spin is
+ * refused right after its link), and their
+ * post is legal from an interrupt handler (kernel/post.hpp).
  *
  * The two engine slots take rp2040/dma.hpp's DmaTxEngine / DmaRxEngine
  * on any two channels, both or neither, both of one element: uint16_t

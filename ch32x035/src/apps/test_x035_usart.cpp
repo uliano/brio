@@ -2638,6 +2638,11 @@ BRIO_CH32_VECTOR(systick_handler) { brio::Ticker::tick(); }
 
 BRIO_CH32_VECTOR(usart2_handler) { (void)Serial::isr(); }
 
+/// USART3's, Debug3's: letter f expects its init() refused, so the line is
+/// never enabled - but the transport states the line it would enable
+/// (util/vector_need.hpp), and the image binds it as any user of it must.
+BRIO_CH32_VECTOR(usart3_handler) { (void)Debug3::isr(); }
+
 /// USART4's vector IN SRAM, placed by this program (`.fast_text`, a plain
 /// function's name for it, util/placement.hpp): the interrupt transport's
 /// isr() is inline and calls nothing, so the whole per-frame path moves

@@ -13,8 +13,9 @@
 #  needed).
 #
 #  One executable + one ctest entry per test/test_*/main.cpp,
-#  auto-discovered the same way the AVR side discovers apps; and one entry,
-#  test_bench_judge, for the bench judge's Python host cases.
+#  auto-discovered the same way the AVR side discovers apps; and two
+#  entries for Python host cases: test_bench_judge, the bench judge's, and
+#  test_vector_needs, the vector needs guard's matching.
 #  Flags match the removed [env:native] exactly: the UBSan list is an
 #  EXPLICIT check set rather than -fsanitize=undefined, because the
 #  umbrella's null/nonnull checks make gcc refuse to fold
@@ -78,6 +79,10 @@ find_program(BRIO_PYTHON3 python3)
 if(BRIO_PYTHON3)
     add_test(NAME test_bench_judge
         COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_bench_judge/judge_cases.py)
+    # The vector needs guard's matching of a link map's inputs to their own
+    # compile units (cli/vector_needs.py): its host cases.
+    add_test(NAME test_vector_needs
+        COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_vector_needs/needs_cases.py)
 endif()
 
 # A suite's refusals: every test_*/neg/*.cpp is a TU that must FAIL to

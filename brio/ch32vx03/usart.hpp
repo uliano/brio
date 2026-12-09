@@ -301,6 +301,7 @@
 #include "util/clock.hpp"
 #include "util/ring.hpp"
 #include "util/stream.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -1473,6 +1474,8 @@ struct Uart {
             // A ring the engine refuses (its storage misplaced for the
             // channel) is a port that cannot receive, which the caller is
             // told.
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(RxEngine::irq_line)>
+                vector_need_rx{};   // util/vector_need.hpp
             if (!RxEngine::arm(Resource::data_address(), RxRing::storage, opts.rx_priority,
                                true)) {
                 return false;
@@ -1484,9 +1487,13 @@ struct Uart {
             // HIGH, a level below the receive rings: a transmit channel
             // that waits leaves the line idle a while (TXE stands, 18.10.1)
             // and loses nothing.
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(TxEngine::irq_line)>
+                vector_need_tx{};   // util/vector_need.hpp
             TxEngine::arm(Resource::data_address(), DmaPriority::high);
         }
 
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(usart_irq_for(instance))>
+            vector_need{};   // util/vector_need.hpp
         Pfic::enable(usart_irq_for(instance));
         return true;
     }

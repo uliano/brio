@@ -102,6 +102,7 @@
 #include "rp2040/device.hpp"
 
 #include "rp2040/nvic.hpp"
+#include "util/vector_need.hpp"
 
 /// The linker script's symbol for the top of core 1's stack (rp2040/ld/).
 extern "C" char __stack_one_top;
@@ -137,7 +138,11 @@ struct SioDoorbell {
     static bool pending() { return (SIO->FIFO_ST & SIO_FIFO_ST_VLD_BITS) != 0u; }
 
     /// The line in this core's NVIC - so it is called on `core`.
-    static void enable() { Nvic::enable(irq()); }
+    static void enable() {
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(irq())>
+            vector_need{};   // util/vector_need.hpp
+        Nvic::enable(irq());
+    }
     static void disable() { Nvic::disable(irq()); }
 };
 

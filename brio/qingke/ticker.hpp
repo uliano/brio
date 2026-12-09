@@ -138,6 +138,7 @@
 #include "util/clock.hpp"
 #include "util/cycle_count.hpp"
 #include "util/timestamp.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -227,6 +228,8 @@ public:
         // the compare is wide enough for any period these cores can need.
         stk()->CTLR = stk_ste | stk_stie | stk_stclk | stk_stre;
 
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Irq::systick)>
+            vector_need{};   // util/vector_need.hpp
         Pfic::enable(Irq::systick);
         return true;
     }

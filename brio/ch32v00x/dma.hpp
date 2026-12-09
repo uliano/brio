@@ -169,6 +169,7 @@
 #include "ch32v00x/dma_engine.hpp"
 #include "ch32v00x/pfic.hpp"
 #include "util/ring.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -579,6 +580,9 @@ public:
 
     static constexpr bool present = true;
     static constexpr uint8_t channel = ch;
+    /// The channel's line, which a transport names when it states the
+    /// vector its engines need (util/vector_need.hpp).
+    static constexpr Irq irq_line = Channel::irq();
     /// The WIDEST beat this binding moves: start() takes any narrower.
     static constexpr DmaWidth width = dma_width_of<Elem>();
     using element = Elem;
@@ -615,7 +619,15 @@ public:
      * this kind's tag for an engine a program arms itself.
      */
     template <typename Owner = DmaTxOwner<ch>>
-    static void arm(volatile void* data, uint32_t interrupts = DmaFlag::complete | DmaFlag::error,
+    [[gnu::always_inline]] static void arm(volatile void* data) {
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
+            vector_need{};   // util/vector_need.hpp: completion and error, every time
+        arm<Owner>(data, DmaFlag::complete | DmaFlag::error, DmaPriority::high);
+    }
+    /// The interrupts the binding wants named by the caller (a run-time
+    /// choice: no statement of the vector - util/vector_need.hpp).
+    template <typename Owner = DmaTxOwner<ch>>
+    static void arm(volatile void* data, uint32_t interrupts,
                     DmaPriority priority = DmaPriority::high) {
         static_assert(dma_claim<DmaSlotId<1, ch>, Owner>);
         armed_ = interrupts & dma_cfgr_irqs;
@@ -627,6 +639,8 @@ public:
     /// Both interrupts, at `priority`.
     template <typename Owner = DmaTxOwner<ch>>
     static void arm(volatile void* data, DmaPriority priority) {
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
+            vector_need{};   // util/vector_need.hpp: completion and error, every time
         arm<Owner>(data, DmaFlag::complete | DmaFlag::error, priority);
     }
 
@@ -768,6 +782,9 @@ public:
 
     static constexpr bool present = true;
     static constexpr uint8_t channel = ch;
+    /// The channel's line, which a transport names when it states the
+    /// vector its engines need (util/vector_need.hpp).
+    static constexpr Irq irq_line = Channel::irq();
     /// The WIDEST beat this binding moves: start() takes any narrower.
     static constexpr DmaWidth width = dma_width_of<Elem>();
     using element = Elem;
@@ -787,7 +804,15 @@ public:
     /// default: a peripheral a receive channel empties overruns when the
     /// channel is starved (DmaPriority's rule).
     template <typename Owner = DmaRxOwner<ch>>
-    static void arm(volatile void* data, uint32_t interrupts = DmaFlag::complete | DmaFlag::error,
+    [[gnu::always_inline]] static void arm(volatile void* data) {
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
+            vector_need{};   // util/vector_need.hpp: completion and error, every time
+        arm<Owner>(data, DmaFlag::complete | DmaFlag::error, DmaPriority::very_high);
+    }
+    /// The interrupts the binding wants named by the caller (a run-time
+    /// choice: no statement of the vector - util/vector_need.hpp).
+    template <typename Owner = DmaRxOwner<ch>>
+    static void arm(volatile void* data, uint32_t interrupts,
                     DmaPriority priority = DmaPriority::very_high) {
         static_assert(dma_claim<DmaSlotId<1, ch>, Owner>);
         armed_ = interrupts & dma_cfgr_irqs;
@@ -798,6 +823,8 @@ public:
     }
     template <typename Owner = DmaRxOwner<ch>>
     static void arm(volatile void* data, DmaPriority priority) {
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
+            vector_need{};   // util/vector_need.hpp: completion and error, every time
         arm<Owner>(data, DmaFlag::complete | DmaFlag::error, priority);
     }
 
@@ -874,6 +901,8 @@ public:
     template <typename Owner = DmaRxOwner<ch>, typename T, size_t N>
     static bool arm_ring(volatile void* data, T (&storage)[N], bool half_mark = false,
                          DmaPriority priority = DmaPriority::very_high) {
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
+            vector_need{};   // util/vector_need.hpp: completion and error, every time
         static_assert(dma_claim<DmaSlotId<1, ch>, Owner>);
         static_assert(dma_beat_fits<T, Elem>, "a beat wider than this binding's widest (its Elem)");
         static_assert(N >= 2u && N <= 0xFFFFu,

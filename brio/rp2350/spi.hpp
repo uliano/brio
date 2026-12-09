@@ -47,10 +47,17 @@
  * request naming SpiEngine::polled to its end inside the call, and one naming
  * SpiEngine::dma on the DMA engines at whatever length, refusing it
  * (spi_rejected) on a host with none and when they cannot carry it. dma_isr()
- * is the interrupt body, called from the program's handler for the engines'
- * DMA line and nowhere else; true means the transaction completed, the wire
- * with it, and the glue posts TransferDone. The host arms no source of the
- * instance's own line. The
+ * is the body of the engines' DMA line, true when the transaction completed,
+ * the wire with it, and the glue posts TransferDone. A host with engines has a
+ * second body, error_isr(), which the program binds in the instance's own
+ * vector (isr_spi0 / isr_spi1): init() enables that line, every source masked,
+ * and arms its receive overrun for each block, so that a frame lost on a full
+ * receive FIFO ends the block (docs/pl022/README.md). Left unbound, the
+ * instance's vector is the crt's default - Default_Handler's spin on the
+ * Cortex-M33, brio_rp2350_default_isr's on Hazard3 - and the first lost frame
+ * parks the core there; init() states both lines in the image, and the
+ * family's recipe refuses every image it links that leaves one at that default,
+ * right after the link (cli/vector_needs.py). The
  * Request's buffers are lent from
  * the post to the SpiDone the arbiter replies with: untouched and in
  * scope until then, which nothing checks. The select pin a Request
@@ -97,8 +104,10 @@
  *
  * The line. The four maskable sources of an instance combine into ONE
  * interrupt line (SPI0_IRQ = 31, SPI1_IRQ = 32, datasheet 3.2); a
- * client's program binds isr_spi0 / isr_spi1 to its isr() body (a host
- * leaves the line alone), and those names are bound on both architectures - a Cortex-M vector table on one half,
+ * client's program binds isr_spi0 / isr_spi1 to its isr() body, a host's
+ * with engines to the host's error_isr() beside dma_isr() in the DMA line (a host with
+ * no engines leaves the line alone), and those names are bound on both
+ * architectures - a Cortex-M vector table on one half,
  * Hazard3's own dispatch on the other - because the interrupt numbering
  * is shared (3.8.4.2). Which is also why `Interrupts` below is the
  * controller core.hpp names and never an NVIC.
@@ -338,10 +347,14 @@ using Pl022 = Pl022Ssp<Rp2350Pl022, n>;
  *   extern "C" void isr_dma_0() {
  *       if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
  *   }
+ *   extern "C" void isr_spi0() {                      // SPI0's own line: a frame lost ends the block here
+ *       if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+ *   }
  *
- * The same source builds for both architectures: `isr_dma_0` is a
- * Cortex-M vector on one half and a Hazard3 dispatch entry on the other,
- * under one name.
+ * The same source builds for both architectures: `isr_dma_0` and `isr_spi0`
+ * are Cortex-M vectors on one half and Hazard3 dispatch entries on the
+ * other, under one name each; the recipe refuses an image that leaves either
+ * at the crt's default, right after its link.
  *
  * The two engine slots take rp2350/dma.hpp's DmaTxEngine / DmaRxEngine
  * on any two channels, both or neither; with neither (NoDmaEngine, the

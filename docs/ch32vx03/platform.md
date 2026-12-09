@@ -1112,10 +1112,67 @@ of the 60 KB the linker script gives it (57 %), and 2112 bytes of RAM of
 20 KB (10 %); on the CH32V303VC 35564 of 252 KB (14 %) and 2112 of
 64 KB.
 
+## The vectors a program binds
+
+A driver that enables a line of the PFIC leaves the vector to the program
+(the program binds the driver's body with `BRIO_CH32_VECTOR`, under the
+crt's name), and a vector it does not bind is the crt's weak alias of
+`default_handler`, a spin the line's first interrupt parks the core in. So
+every driver of this family that enables a line whose use is fixed when the
+program is compiled states it in the image (`util/vector_need.hpp`): the
+ticker's STK (line 12) and the preemptive kernel's software interrupt
+(line 14) - on QingKe these are numbers of the same table -, the USARTs,
+the I2C host's event and error lines, the SPI host with engines for its
+instance's own line, each transport's DMA channels when it arms its engines
+with their interrupts, a transmit or receive engine armed through its
+overload that arms completion and error, or as a ring, the paced and the double-buffered DMA streams, the
+two USB device controllers with USBFS's wake, and the sleep site's RTC
+alarm.
+
+The recipe (`cmake/family.cmake`) runs `cli/vector_needs.py` on every image
+right after its link. It judges every input the link map shows linked: a C++
+unit must carry the recipe's `-g` in its own debug information - the
+compiler's producer string records the switches - so that the records it
+would hold are there; a unit at `-g1` or `-g0`, or built by a rule of the
+program's own that never names `-g`, refuses the image unless the program
+names that input in its target's `BRIO_UNJUDGED` property and answers for
+its lines itself. libgcc and the assembly units - the crt among them - hold
+no driver and pass. Then every stated line must be bound, its slot read in
+the crt's table at `_start` (the first word an instruction, every entry the
+interrupt number's own, the table's length its symbol's size): an image
+that leaves one at `default_handler` is refused too. A refusal fails the
+build, naming the line or the unit; the last build's `.bin` and `.hex` are
+deleted first and the `-upload` target never runs. `brio check ch32vx03` runs
+the guard again over every image and builds the fixture
+`test/vector_needs/` on every release preset, whose unbound, `-g1`, unnamed-library, renamed-member and
+engine-default forms must each be refused and whose bound and
+named-library forms must build. All 146 images of the release presets (142 state at least one line) pass.
+
+What the guard does not see, by its design: a line a driver enables on a
+choice the program makes at run time - the copy engine armed with or
+without its interrupt, a transmit or receive engine armed through the
+overload that takes its interrupts as an argument, an I2C client opened
+with or without them - where a statement made when the program is
+compiled would demand a binding the program's choice may not need; and a
+line the program enables itself with `Pfic::enable` (74 calls in 20 apps of this
+project), whose binding is the program's as the enable is (the gaps are
+listed below).
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
 
+- A line enabled on a run-time choice as a stated vector (the copy engine
+  armed with or without its interrupt, an engine armed through the overload
+  that takes its interrupts as an argument, an I2C client opened with or
+  without them): the
+  statement is made when the program is compiled and would demand a binding
+  the choice may not need; the program that asks for the interrupt binds the
+  vector unchecked. A compile-time form of the choice is born with the first
+  program that wants the check.
+- A line the program enables itself (`Pfic::enable`, which takes the line at
+  run time and so cannot state a constant): the program's binding, as the
+  enable is its own.
 - The PFIC's priority threshold, nesting among the peripheral lines and
   its four free vectored entries (VTFADDRR): an interrupt handler is not
   interrupted by another on every target

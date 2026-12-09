@@ -270,6 +270,7 @@
 #include "kernel/platform.hpp"
 #include "kernel/time_event.hpp"
 #include "util/power.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -586,6 +587,8 @@ struct Ch32vx03TimedSleepSite {
         Rtc::clear(rtc_alrf);
         (void)Exti::clear(Rtc::wake_line);
         Pfic::clear_pending(Irq::rtc_alarm);
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Irq::rtc_alarm)>
+            vector_need{};   // util/vector_need.hpp
         Pfic::enable(Irq::rtc_alarm);
         ready_ = true;
         return true;

@@ -505,6 +505,94 @@ TEST_CASE("a host whose pin set names cs drives the block's own frame signal the
     CHECK(SimPl022Bench::pad_claimed_at[cs_pin] == 0u);
 }
 
+TEST_CASE("a frame lost on the full receive FIFO ends a block on the engines, and the next request runs") {
+    // A FRAME LOST ON THE ENGINES ENDS THE REQUEST (the file header): the
+    // receive block can never complete, so the overrun, armed on the
+    // instance's line for the block alone, ends it through that line's body,
+    // error_isr().
+    fresh();
+    constexpr Clock clock;
+    REQUIRE(Engined::init(clock));
+    CHECK(SimPl022Interrupts::line_enabled[0]);   // enabled, every source masked
+    CHECK(regs().SSPIMSC == 0u);
+
+    Engined::Request r{};
+    r.engine = SpiEngine::dma;
+    r.cs = SimPl022PinRef{cs_pin};
+    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(out_buf));
+    r.rx = lend<Lease::reply>(in_buf);
+    r.len = 24;
+    regs().SSPICR = 0u;
+    CHECK_FALSE(Engined::start(r));
+    CHECK(regs().SSPICR == SpiInterrupt::overrun);   // a stale flag cleared at the launch
+    CHECK(regs().SSPIMSC == SpiInterrupt::overrun);
+    CHECK_FALSE(SimPl022Bench::pin_level[cs_pin]);
+
+    // An entry with nothing raised ends nothing.
+    regs().SSPMIS = 0u;
+    CHECK_FALSE(Engined::error_isr());
+    CHECK(TxEngine::busy());
+
+    // The overrun raised: spi_dma_fault, the requests down, the overrun masked,
+    // the channels put away, the select released - and a second entry of the
+    // line, still pending, ends nothing more.
+    regs().SSPMIS = SpiInterrupt::overrun;
+    regs().SSPRIS = SpiInterrupt::overrun;   // the register dma_isr() reads
+    const uint32_t rx_stops = RxEngine::stops;
+    // The DMA line's body, entered with the overrun standing and no channel's
+    // flag, ends nothing: the overrun's entry is the other body's.
+    CHECK_FALSE(Engined::dma_isr());
+    CHECK(TxEngine::busy());
+    CHECK(Engined::error_isr());
+    CHECK(Engined::status() == spi_dma_fault);
+    CHECK(regs().SSPDMACR == 0u);
+    CHECK(regs().SSPIMSC == 0u);
+    CHECK(RxEngine::stops == rx_stops + 1u);
+    CHECK_FALSE(TxEngine::busy());
+    CHECK(SimPl022Bench::pin_level[cs_pin]);
+    CHECK_FALSE(Engined::error_isr());
+    // And the DMA line entered after it with the receive block's completion -
+    // the two ends in the other order - ends nothing more: the status stays
+    // the overrun's, nothing is put away twice.
+    RxEngine::next_flags = RxEngine::flag_complete;
+    CHECK_FALSE(Engined::dma_isr());
+    CHECK(Engined::status() == spi_dma_fault);
+    CHECK(RxEngine::stops == rx_stops + 1u);
+    regs().SSPRIS = 0u;
+
+    // The next request, with nothing from the program: the owed reset paid
+    // (the block's registers back to zero, the flag with them), then the block
+    // on the engines and its clean end.
+    const uint32_t resets = SimPl022Bench::resets;
+    CHECK_FALSE(Engined::start(r));
+    CHECK(SimPl022Bench::resets == resets + 1u);
+    CHECK(regs().SSPMIS == 0u);
+    CHECK(regs().SSPIMSC == SpiInterrupt::overrun);
+    RxEngine::next_flags = RxEngine::flag_complete;
+    CHECK(Engined::dma_isr());
+    CHECK(Engined::status() == spi_ok);
+    CHECK(regs().SSPIMSC == 0u);
+
+    // A receive count that completes over a lost frame - a channel left enabled
+    // while starved, the overrun's own entry held off past the completion - is
+    // not spi_ok: the completion reads the raw flag first. And the next request
+    // pays the reset and runs clean.
+    CHECK_FALSE(Engined::start(r));
+    regs().SSPRIS = SpiInterrupt::overrun;
+    regs().SSPMIS = 0u;
+    RxEngine::next_flags = RxEngine::flag_complete;
+    CHECK(Engined::dma_isr());
+    CHECK(Engined::status() == spi_dma_fault);
+    CHECK(regs().SSPIMSC == 0u);
+    CHECK(SimPl022Bench::pin_level[cs_pin]);
+    const uint32_t resets_after = SimPl022Bench::resets;
+    CHECK_FALSE(Engined::start(r));
+    CHECK(SimPl022Bench::resets == resets_after + 1u);
+    RxEngine::next_flags = RxEngine::flag_complete;
+    CHECK(Engined::dma_isr());
+    CHECK(Engined::status() == spi_ok);
+}
+
 TEST_CASE("the engines carry the data phase, and the receive block ends it") {
     fresh();
     constexpr Clock clock;
@@ -536,7 +624,8 @@ TEST_CASE("the engines carry the data phase, and the receive block ends it") {
     CHECK(TxEngine::length == 24u);
     CHECK(TxEngine::beat == 1u);
     CHECK(regs().SSPDMACR == (SpiDmaControl::tx | SpiDmaControl::rx));
-    CHECK(regs().SSPIMSC == 0u);   // the block's own line is not in this path
+    // Of the block's own sources the receive overrun alone, for the block.
+    CHECK(regs().SSPIMSC == SpiInterrupt::overrun);
 
     // The RECEIVE block's completion is the transaction's: the requests
     // go down, the select goes up, the status is clean - and the transmit
@@ -544,6 +633,7 @@ TEST_CASE("the engines carry the data phase, and the receive block ends it") {
     RxEngine::next_flags = RxEngine::flag_complete;
     CHECK(Engined::dma_isr());
     CHECK(regs().SSPDMACR == 0u);
+    CHECK(regs().SSPIMSC == 0u);
     CHECK(SimPl022Bench::pin_level[cs_pin]);
     CHECK(Engined::status() == spi_ok);
     CHECK_FALSE(TxEngine::busy());
@@ -1048,10 +1138,11 @@ TEST_CASE("half-word engines carry both frame sizes, each at its own beat") {
     CHECK(WideTx::beat == 2u);
     CHECK(WideRx::beat == 2u);
     CHECK(WideTx::length == 8u);
-    CHECK(regs().SSPIMSC == 0u);
+    CHECK(regs().SSPIMSC == SpiInterrupt::overrun);   // the receive overrun, for the block alone
     WideRx::next_flags = WideRx::flag_complete;
     CHECK(WideHost::dma_isr());
     CHECK(WideHost::status() == spi_ok);
+    CHECK(regs().SSPIMSC == 0u);
 
     // The same width with no buffers clocks the fixed cell and fills the
     // sink at the frame's beat.

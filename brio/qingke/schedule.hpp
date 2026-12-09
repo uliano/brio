@@ -312,6 +312,7 @@
 
 #include "kernel/platform.hpp"
 #include "qingke/pfic.hpp"
+#include "util/vector_need.hpp"
 
 static_assert(std::is_same_v<decltype(brio::scheduling_request_posted), const bool>,
               "qingke/schedule.hpp: the family's schedule.hpp defines "
@@ -374,6 +375,8 @@ inline void scheduler_init() {
     pfic()->IPRIOR[static_cast<uint8_t>(Irq::software)] = scheduler_priority;
     __asm__ volatile("csrs 0x804, %0" ::"r"(intsyscr_inesten | intsyscr_pmtcfg_two_levels)
                      : "memory");
+    [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Irq::software)>
+        vector_need{};   // util/vector_need.hpp
     Pfic::enable(Irq::software);
 }
 

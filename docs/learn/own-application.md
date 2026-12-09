@@ -316,6 +316,47 @@ owner's next build. brio's other tools do not know it either: `brio
 apps`, `brio fit` and `brio flash <board> <app>` read the families'
 in-tree applications.
 
+What your own build does check, on the RP2040, the RP2350 and the three
+WCH families (the CH32V00x, the CH32V203/CH32V303, the CH32X035), is the
+vectors: the family's recipe runs `cli/vector_needs.py` on your image
+right after its link, as it does on every in-tree image. Every brio
+driver that enables an interrupt line states the line in the image, and
+an image that leaves such a line at the startup code's default handler -
+a spin that stops the program at the line's first interrupt - fails the
+build, naming the line; the previous `.bin` and `.hex` are deleted first
+and the `-upload` target cannot run.
+
+The statements live in each unit's debug information, so the guard first
+judges every input your link map shows linked. The sources you give
+`brio_add_app()` are built with the recipe's `-g` and pass. A source you
+build with flags of your own that drop it (`-g0`, `-g1`), or a library you
+add with `add_library()` and a rule that never names `-g`, refuses the image
+by name, because a driver started from it would state nothing. If such an
+input truly enables no brio driver's line - a vendor's prebuilt library,
+say - name it, and the guard reads it as unjudged and says so at every link:
+
+```cmake
+set_property(TARGET my_app APPEND PROPERTY BRIO_UNJUDGED libvendor.a)
+```
+
+The name is matched exactly against the input's own file name, or its
+archive's for a library member. Lines your
+program enables itself (`Nvic::enable` on the RP2040, `Irq::enable` on the
+RP2350, `Pfic::enable` on the WCH families) state nothing: their binding is
+yours, as the enable is; so do the lines a WCH driver enables on a choice
+you make at run time, a DMA engine you arm with or without its interrupts
+among them (each family's platform page lists them).
+
+This step is verified: `brio check` builds, for each release preset of these
+five families and
+through this same `cmake/brio.cmake`, an image that leaves one line unbound,
+the same at `-g1`, one whose driver sits in a library of its own built
+without `-g`, the same library with its member named as the program's own
+unit, and one that arms a DMA engine through its plainest call with its line
+unbound, and requires each build to fail; the bound image and the
+library named in `BRIO_UNJUDGED` must build (`test/vector_needs/`). The check
+needs `python3` on the machine that builds, standard library alone.
+
 What the check does guard is the claim this page rests on: that the
 recipe outside the tree is the recipe inside. Its last step, the
 external guard, builds one application of each family - `blink`, or

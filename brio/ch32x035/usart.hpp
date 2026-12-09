@@ -239,6 +239,7 @@
 #include "util/placement.hpp"
 #include "util/ring.hpp"
 #include "util/stream.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -1001,6 +1002,8 @@ struct Uart {
             // very_high unless the program says otherwise
             // (UartOptions::rx_priority). Bound before UE: the channel is
             // waiting for the first RXNE when the receiver opens.
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(RxEngine::irq_line)>
+                vector_need_rx{};   // util/vector_need.hpp
             if (!RxEngine::template arm_ring<RxOwner>(&regs().DATAR, RxRing::storage, true, opts.rx_priority)) {
                 return false;
             }
@@ -1009,6 +1012,8 @@ struct Uart {
             // High, a level below the receive rings: a transmit channel that
             // waits leaves the line idle a while (TXE stands, 14.10.1) and
             // loses nothing.
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(TxEngine::irq_line)>
+                vector_need_tx{};   // util/vector_need.hpp
             TxEngine::template arm<TxOwner>(&regs().DATAR, DmaPriority::high);
         }
 
@@ -1019,6 +1024,8 @@ struct Uart {
                                              (has_rx_engine ? static_cast<uint16_t>(usart_idleie | usart_peie)
                                                             : usart_rxneie));
 
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(usart_irq_for(instance))>
+            vector_need{};   // util/vector_need.hpp
         Pfic::enable(usart_irq_for(instance));
         return true;
     }

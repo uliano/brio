@@ -151,6 +151,7 @@
 #include "rp2040/nvic.hpp"
 #include "rp2040/resets.hpp"
 #include "util/dma_owner.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -310,7 +311,11 @@ struct DmaLine {
 
     /// The line in the calling core's NVIC: the core that calls this
     /// is the core whose handler the line runs.
-    static void enable() { Nvic::enable(irq()); }
+    static void enable() {
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(irq())>
+            vector_need{};   // util/vector_need.hpp
+        Nvic::enable(irq());
+    }
     static void disable() { Nvic::disable(irq()); }
 };
 

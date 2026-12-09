@@ -915,15 +915,29 @@ void tv_throughput() {
                   writes.writes == 32u && writes.unpassed == 0u && writes.passes <= 32u + 5u &&
                       writes.pass_most != 0u && writes.pass_least >= 16u);
 
+    // THE COUNTING STREAM IS EXACT. The host judges every byte it reads to
+    // be its predecessor plus one (mod 256), from the write measure's first
+    // packet to the pour's last byte, so the pattern goes on from what each
+    // write TOOK and never from what it offered: a write the window's end cuts
+    // takes part of its 64 bytes, and wait_until() asks once more after the
+    // window (util/test_wait.hpp), a write that takes what fits then - neither
+    // leaves a hole in the stream. And the port's own count over the pour is
+    // held to the writes': with the port idle at the start (nothing queued that
+    // the window would count) and at the end (everything taken handed to the
+    // controller), the two are equal byte for byte.
+    const bool idle_before = CdcPort::tx_idle();
     const UsbCdcTallies p0 = CdcPort::tallies();
     const uint32_t in_entries0 = usb_meter.count();
     const uint32_t in_cycles0 = usb_meter.cycles();
+    uint32_t poured = 0;
     (void)wait_until<Ruler>(   // the window's end is the time-out: the condition is never true
         [&] {
             for (uint8_t i = 0; i < 64u; ++i) {
-                pattern[i] = next++;
+                pattern[i] = static_cast<uint8_t>(next + i);
             }
-            (void)write_all(pattern, 64u, 100'000u);   // what the window cut is not counted: sent is the tally's
+            const uint32_t took = write_all(pattern, 64u, 100'000u);
+            next = static_cast<uint8_t>(next + took);
+            poured += took;
             return false;
         },
         3'000'000u);
@@ -940,6 +954,11 @@ void tv_throughput() {
     // 64 bytes a frame, 1216 KB/s): a liveness floor; the rate is printed.
     bench.verdict("the device pours more than a quarter of the bus's figure (304 KB/s) into the port",
                   sent > 912'000u && flushed);
+    print(console, "  the writes took ", poured, " bytes", idle_before ? "" : "; the port was not idle at the start",
+          crlf);
+    bench.verdict("the counting stream is exact on the device's side: the port handed the controller every byte the "
+                  "writes took and no other, the pattern going on from what each write took",
+                  idle_before && flushed && sent == poured);
     // THE VECTOR'S COUNT OVER THE POUR, against `in_packets`, the fewest
     // packets that carry `sent`. At least one entry a packet: the bulk IN is
     // single buffered and handed its next packet only from the completion of

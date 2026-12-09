@@ -241,6 +241,7 @@
 #include "kernel/panic.hpp"
 #include "kernel/shared.hpp"
 #include "util/usb/usb_device.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -399,6 +400,8 @@ struct Usb {
         // latches held leaves the wire here.
         set_isolation(false);
         stamp_drop_unless_safe<P>();
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(irq_line)>
+            vector_need{};   // util/vector_need.hpp
         Irq::enable(irq_line);
         return true;
     }

@@ -78,6 +78,9 @@
  *   extern "C" void isr_dma_0() {
  *       if (Bus::dma_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
  *   }
+ *   extern "C" void isr_spi0() {                      // SPI0's own line: a frame lost ends the block here
+ *       if (Bus::error_isr()) { brio::post<Spi>(brio::TransferDone{Bus::status()}); }
+ *   }
  *
  * Who calls what, and from where.
  *  - init(), rebase() and release() are setup verbs, in main: init()
@@ -110,17 +113,27 @@
  *    of its data phase runs in the loop first. Pl022Host below has the rules.
  *    Either engine is refused the same way while a request of this host is
  *    still on the engines: the one busy check, before anything moves.
- *  - dma_isr() is the body of the DMA line the engines report on, the
- *    host's one interrupt body: the program's handler for that line calls
- *    it and nothing else does. It returns true when the transaction has
+ *  - A host with engines has two interrupt bodies, each bound by the
+ *    program in its own vector: dma_isr() in the DMA line's the engines
+ *    report on, error_isr() in the instance's own line, where a block on the
+ *    engines arms the receive overrun (below, "A FRAME LOST ON THE ENGINES
+ *    ENDS THE REQUEST"). Nothing else calls them, and each returns true on
+ *    the edge the glue posts TransferDone on. The instance's vector left
+ *    unbound is the crt's default handler, a spin the first lost frame parks
+ *    the core in; init() states both lines in the image
+ *    (util/vector_need.hpp), the recipe refuses an image that leaves either
+ *    at that default right after the link, and so does `brio check`
+ *    (cli/vector_needs.py). dma_isr() returns true when the transaction has
  *    just completed (the wire ended, the select released), the edge on
  *    which the handler posts TransferDone to the arbiter, and runs to
  *    completion, as every interrupt handler in brio does - in modes 0 and 2
  *    that includes its one wait, for the shifter's end, up to one SCK period
- *    (below, "WHEN A REQUEST ENDS"). The host arms no source of the block's
- *    own interrupt line: that vector is a client's.
- *  - What masks: nothing. init() leaves the instance's own line disabled
- *    and release() disables it, and nothing of the transfer path
+ *    (below, "WHEN A REQUEST ENDS"). Of the block's own sources the host arms
+ *    the receive overrun alone, for a block on the engines; the vector is a
+ *    client's too.
+ *  - What masks: nothing. init() leaves the instance's own line disabled on a
+ *    host with no engines and enables it, every source masked, on one with
+ *    them; release() disables it, and nothing of the transfer path
  *    (start(), dma_isr()) takes a critical section; what dma_isr() spends
  *    holds the other interrupts off as any handler's time does. The family's
  *    set_bits() and clear_bits() are one bus write where the chip has
@@ -276,6 +289,33 @@
  * reset does not start a stopped clock: on a block whose clock stays off the
  * next request stalls too, on its own budget.
  *
+ * A FRAME LOST ON THE ENGINES ENDS THE REQUEST. The host's clock does not wait
+ * for the receive channel: the transmit channel keeps the transmit FIFO full, so
+ * up to nine frames - the FIFO's eight and the shifter's one - are written ahead
+ * of the frame read back, and a receive channel the DMA leaves unserved for nine
+ * frame times lets a frame land on a full receive FIFO, which the block drops and
+ * flags (SSPRIS.RORRIS: RP2040 4.4.4, RP2350 12.3.5). A channel paused while
+ * starved banks no credit for the dropped frames, so its block never counts down
+ * to zero (measured, each family's document); one that stays enabled may bank a
+ * credit for a frame the FIFO dropped and complete its count over a read of an
+ * empty FIFO (not measured on this block). Both are a block that failed. So every
+ * block on the engines arms the receive overrun on the instance's own line
+ * (SSPIMSC.RORIM, RORRIS cleared first), every end of a block and recover() mask
+ * it again, and a block that lost a frame ends with spi_dma_fault - from the
+ * overrun's own entry, in error_isr(), the instance's line's body, or in
+ * dma_isr() at the receive completion, which reads the raw flag before it
+ * answers spi_ok. spi_dma_fault is docs/design/spi-bus.md's code for a block the
+ * engines could not finish, and the end is a bus error's: the requests down, the
+ * channels put away, the select and the D/C released, the reset owed and paid by
+ * the next start(), so the bus is usable again with nothing from the program and
+ * every frame of the failed block is the requester's to discard. The overrun is
+ * armed on the engines alone because the polled write shape overruns by design
+ * (above) and the receive shape cannot. The cost is three stores and one load of
+ * the block a request - SSPICR and SSPIMSC's set alias at the launch, the raw
+ * flag read at the completion, SSPIMSC's clear alias at the end - with their
+ * addresses' loads where no register holds them. A client on the same instance
+ * shares the vector, so a program that runs both picks the owner in its glue.
+ *
  * The Request is laid out without padding: the four words first (the two
  * out buffers, the in buffer, the reply), then the two half-words (the
  * length, the prescaler pair), then the bytes - 28 bytes where the
@@ -371,6 +411,7 @@
 #include "util/dma_owner.hpp"
 #include "util/placement.hpp"
 #include "util/spi_bus.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -1005,9 +1046,12 @@ public:
     /// call SSPCLK. `max_sck_hz` is an optional ceiling for the whole bus;
     /// 0 = none. False when the ceiling cannot be produced or the block
     /// did not come up. Main context, after the clock and before
-    /// interrupts are enabled globally. The instance's interrupt line is
-    /// left disabled and its four sources masked: the host arms none of
-    /// them (the DMA line's body is its one interrupt body).
+    /// interrupts are enabled globally. The block's four sources are left
+    /// masked. On a host with no engines the instance's interrupt line is
+    /// left disabled; on one with engines it is enabled, because each block
+    /// on the engines arms the receive overrun there (the file header, "A
+    /// FRAME LOST ON THE ENGINES ENDS THE REQUEST"), so the program binds
+    /// error_isr() in that line's vector beside dma_isr() in the DMA line's.
     template <typename Clock>
     static bool init(Clock clock, uint32_t max_sck_hz = 0) {
         static_assert(Pl022ChipClock<Chip, Clock>,
@@ -1042,6 +1086,9 @@ public:
             arm_rx_engine();
             reset_owed_ = false;
             dma_active_ = false;   // a request left on the engines ended with the reset above
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq())>
+                vector_need{};   // util/vector_need.hpp
+            Chip::Interrupts::enable(S::irq());   // every source masked: nothing enters until a block arms RORIM
         }
         // The pads go to the peripheral with the registers already
         // holding the idle polarity, then SSE: a pad handed over first
@@ -1129,7 +1176,9 @@ public:
     /// is the family DMA's abort, its own bounded spin, which the channel's bus
     /// error makes the short case). The transmit channel reports a bus error
     /// and nothing else (init()), so a block of its own on the line IS an
-    /// error. Compiles away on an engineless host. True when the transaction
+    /// error. A completion over a raised receive overrun ends it the same way,
+    /// spi_dma_fault (the file header; the overrun's own entry is
+    /// error_isr()'s). Compiles away on an engineless host. True when the transaction
     /// just completed: the edge the program's glue posts TransferDone{status()}
     /// on. Runs to completion and masks nothing.
     [[gnu::always_inline]] static bool dma_isr() {
@@ -1138,6 +1187,28 @@ public:
         } else {
             return false;
         }
+    }
+
+    /// The instance's own line's body on a host with engines - call it from
+    /// that line's vector, and from nowhere else (the file header, "A FRAME
+    /// LOST ON THE ENGINES ENDS THE REQUEST"). A block on the engines arms the
+    /// receive overrun there and nothing else; a frame lost on the full
+    /// receive FIFO ends the block with spi_dma_fault, as dma_isr() ends a
+    /// failed one - the requests down, the channels put away, the select and
+    /// the D/C released, the block's reset owed - and the answer is true, the
+    /// edge the glue posts TransferDone{status()} on. An entry with no block
+    /// of this host in flight, or no overrun raised, ends nothing and answers
+    /// false. Its own body and not dma_isr()'s: the overrun needs the one test
+    /// and the failed end, not the completion's paths. Compiles away on an
+    /// engineless host. Runs to completion and masks nothing.
+    [[gnu::always_inline]] static bool error_isr() {
+        if constexpr (has_engines) {
+            if (dma_active_ && (S::pending() & SpiInterrupt::overrun) != 0u) {
+                finish_dma(spi_dma_fault);
+                return true;
+            }
+        }
+        return false;
     }
 
     /// The engine's completion status, for the TransferDone payload: read
@@ -1157,6 +1228,10 @@ public:
         tenure_dc_.set();
         if constexpr (has_engines) {
             S::dma_requests(false, false);
+            // The overrun masked before the busy flag drops: a frame still in flight
+            // landing on a full FIFO before the reset would otherwise enter a body
+            // that no longer owns a block, again and again.
+            S::interrupts(SpiInterrupt::overrun, false);
             (void)TxEngine::abandon();
             RxEngine::stop();
             arm_rx_engine();
@@ -1296,7 +1371,16 @@ private:
                     return true;
                 }
                 if ((rx & RxEngine::flag_complete) != 0u) {
-                    finish_dma(shifter_stopped() ? spi_ok : spi_stalled);
+                    // A count that completed is not a block that arrived whole: a
+                    // channel that stays enabled while it is starved may bank a
+                    // credit for a frame the full FIFO dropped and read the FIFO
+                    // empty for it, and the overrun's own entry may be held off past
+                    // the completion. So the raw flag is read here too, one load.
+                    if ((S::raw_pending() & SpiInterrupt::overrun) != 0u) {
+                        finish_dma(spi_dma_fault);
+                    } else {
+                        finish_dma(shifter_stopped() ? spi_ok : spi_stalled);
+                    }
                     return true;
                 }
             }
@@ -1384,13 +1468,19 @@ private:
         } else {
             (void)TxEngine::start_fixed(reinterpret_cast<const F*>(&tx_dummy_), count);
         }
+        // The receive overrun armed for this block alone (the file header, "A
+        // FRAME LOST ON THE ENGINES"), cleared first: two stores, before the
+        // transmit request raises the clock.
+        S::clear_pending(SpiInterrupt::overrun);
+        S::interrupts(SpiInterrupt::overrun, true);
         S::dma_requests(true, true);
     }
 
     /// The receive engine bound, at the family's HIGH level - the rule's
     /// for an overrunning receive (docs/design/dma.md): the host's clock
     /// does not wait for a starved receive channel, and a frame that lands
-    /// on a full receive FIFO is lost (SSPRIS.RORRIS). Every bind of it is
+    /// on a full receive FIFO is lost (SSPRIS.RORRIS), which ends the block
+    /// (the file header, "A FRAME LOST ON THE ENGINES"). Every bind of it is
     /// this one, so the level is stated once.
     static void arm_rx_engine() {
         if constexpr (has_engines) {
@@ -1406,6 +1496,7 @@ private:
     /// here behind a drain would not.
     static void finish_dma(uint8_t st) {
         S::dma_requests(false, false);
+        S::interrupts(SpiInterrupt::overrun, false);   // one store: the polled write shape overruns by design
         status_ = st;   // a refusal over this request wrote status_ in the meantime
         if (st != spi_ok) {
             (void)TxEngine::abandon();
@@ -1850,6 +1941,8 @@ public:
         CsPad::function(Chip::pad_function, Chip::cs_pad_config());
         drive_output(cfg.drive_output);
         S::flush_rx();
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq())>
+            vector_need{};   // util/vector_need.hpp
         Chip::Interrupts::enable(S::irq());
         return true;
     }

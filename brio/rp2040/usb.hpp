@@ -159,6 +159,7 @@
 #include "kernel/panic.hpp"
 #include "kernel/shared.hpp"
 #include "util/usb/usb_device.hpp"
+#include "util/vector_need.hpp"
 
 namespace brio {
 
@@ -265,6 +266,8 @@ struct Usb {
         reg(USB_SIE_CTRL_OFFSET) = USB_SIE_CTRL_EP0_INT_1BUF_BITS;
         reg(USB_INTE_OFFSET) = USB_INTS_BUFF_STATUS_BITS | USB_INTS_BUS_RESET_BITS | USB_INTS_SETUP_REQ_BITS |
                                USB_INTS_DEV_SUSPEND_BITS | USB_INTS_DEV_RESUME_FROM_HOST_BITS;
+        [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(irq_line)>
+            vector_need{};   // util/vector_need.hpp
         Nvic::enable(irq_line);
         return true;
     }

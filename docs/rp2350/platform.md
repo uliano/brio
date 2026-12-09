@@ -1207,10 +1207,65 @@ held when a pump's entry falls due, and the core takes the vector when it unmask
 `InFlash` that channel pours a constant from the flash, a bus error inside a window, so no
 read on `dma` may be under way.
 
+## The vectors a program binds
+
+A driver that enables a line of the interrupt controller leaves the vector to
+the program (the program binds the driver's body under the crt's name, the
+same on both architectures), and a vector it does not bind is the crt's
+default - `Default_Handler`'s spin on the Cortex-M33, `brio_rp2350_default_isr`'s
+on Hazard3 - which the line's first interrupt parks the core in. So every
+driver of this family that enables a line states it in the image
+(`util/vector_need.hpp`): the DMA controller's line an engine reports on
+(`DmaLine<line>::enable()`, which every engine's `arm()` reaching a line
+calls), the SIO bell's line, the USB controller's line, the always-on timer's
+line the sleep site arms, the PL011's, the PL022's - a host with engines for
+its receive overrun, a client for its own sources - and the DW_apb_i2c's, host
+and target.
+
+The recipe (`cmake/family.cmake`) runs `cli/vector_needs.py` on every image
+right after its link, on both architectures. It judges every input the link
+map shows linked: a C++ unit must carry the recipe's `-g` in its own debug
+information - the compiler's producer string records the switches - so that
+the records it would hold are there; a unit at `-g1` or `-g0`, or built by a
+rule of the program's own that never names `-g` (a library it adds itself),
+refuses the image, unless the program names that input in its target's
+`BRIO_UNJUDGED` property and so answers for its lines itself (the guard then
+names it as read unjudged). libgcc and the assembly and C units - the Hazard3
+crt among them - hold no driver and pass. Then every stated line must be
+bound: an image that leaves one at the crt's default is refused too, and
+Hazard3's software table carries its length in the symbol table, so a line
+past its end is refused as well. A refusal fails the build, naming the line
+or the unit; the last build's `.bin` and `.hex` are deleted first, so nothing
+stale stands beside the refused `.elf`, and the `-upload` target never runs.
+`brio check rp2350` runs the guard again over every image and builds the
+fixture `test/vector_needs/` on all four release presets, whose unbound,
+`-g1`, unnamed-library, renamed-member and
+engine-default forms must each be refused and whose bound and
+named-library forms must build. Of the 29 images of each release preset, 28
+state at least one line - twelve lines among them - and every one passes.
+
+What the guard does not see, by its design: a line the program enables
+itself through the controller's own verbs (`Irq::enable`, 65 calls in 28 apps
+of the two RP projects, this project's blink among them), whose binding
+is the program's as the enable is; and the core's exceptions - the ticker's
+tick (SysTick on the Cortex-M33, the machine timer on Hazard3) and the
+preemptive kernel's PendSV and SVCall on the Cortex-M33 - which are no lines
+of the interrupt controller (the gaps are listed below).
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
 
+- The ticker's tick and the preemptive kernel's exceptions as stated
+  vectors: `util/vector_need.hpp` states lines of the interrupt controller by
+  number, and the tick (SysTick, or Hazard3's machine timer) and Rubato's
+  PendSV and SVCall are the core's own exceptions, in other table slots;
+  stating them wants a second kind of record and a slot rule per crt, born
+  with the first program that enables one and forgets its handler.
+- A line the program enables itself (the controller's own `enable` verb,
+  which takes the line at run time and so cannot state a constant): the
+  program's binding, as the enable is its own; an `enable<line>()` form that
+  states it is born when a program wants the check.
 - PINNED XIP CACHE LINES (4.4.1: a line marked never to be evicted, and
   4.4.1.3's cache-as-SRAM): the other way to keep a path warm, by set and
   way at run time, every line pinned a line of the 16 kB no other path

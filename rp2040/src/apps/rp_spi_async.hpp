@@ -10,8 +10,9 @@
 // g, A POLLED WAIT THAT RUNS OUT, and LETTER h, A DMA BLOCK THE BUS REFUSES: what
 // the host leaves after each and the next request with no recover() from the
 // program, on the same host, on the loop-back (below, above tg_stall and th_fault).
-// AND LETTER j, A REQUEST'S END AND THE ONE BUSY CHECK, and LETTER u, A RELEASED
-// REQUESTER, THE SAME OWNER AGAIN (at the end of this file).
+// AND LETTER j, A REQUEST'S END AND THE ONE BUSY CHECK, LETTER u, A RELEASED
+// REQUESTER, THE SAME OWNER AGAIN, and LETTER k, A RECEIVE CHANNEL STARVED UNDER A
+// BLOCK (at the end of this file).
 //
 // What the including suite states before it includes this file, inside its
 // own anonymous namespace with `using namespace brio` in force:
@@ -43,6 +44,8 @@
 //   bus_hole             an address the DMA's bus port gets a bus error from,
 //                        reading and writing, from the chip's own memory map
 //   sram_base, sram_end  the chip's SRAM, the read that runs off its end
+//   starve_flash()       the flash's first byte through the XIP's uncached alias
+//                        (letter k's load; DMA channels 8 to 11 are that letter's copies)
 //
 // THE MEASUREMENT. E and F are taken through ONE CALL (xfer<DmaHost>), so the
 // call's own cycles - the Request built, the counters cleared, the ruler's reads,
@@ -1486,4 +1489,297 @@ void tu_released_requester() {
     bench.verdict("a disabled PL022 raises nothing: with the enables left set the bound channel moves nothing until the "
                   "block is enabled, four of four",
                   withdrawn == 4u);
+}
+
+// k - A RECEIVE CHANNEL STARVED UNDER A BLOCK. On the engines the host's clock does
+// not wait for the receive channel: the transmit channel keeps the transmit FIFO full,
+// so a frame is written up to the FIFO's eight and the shifter's one ahead of the frame
+// read back, and a receive channel left unserved for nine frame times while the
+// transmit one is served lets a frame land on a full receive FIFO - lost, SSPRIS.RORRIS
+// raised. The host arms the receive overrun on the instance's line for each block and
+// ends a block that lost a frame spi_dma_fault, from the overrun's entry or at the
+// receive completion (brio/pl022/spi.hpp, "A FRAME LOST ON THE ENGINES ENDS THE
+// REQUEST"), so the suite binds the host's body in SPI0's vector too. Two stagings, the
+// loop-back, no wire, 256 frames of 8 bits in mode 3:
+//
+//   paused  THE STARVATION AT ITS WORST, on every run: the receive channel paused
+//           through its EN bit (DmaChannel::enable(false): a pause, BUSY kept) right
+//           after start(), and let go once the transmit channel has stopped and the
+//           wire's last frames have had their time. No program pauses a channel; this
+//           makes the loss happen each time, and the overrun's entry ends the block
+//           inside the pause. Five rounds at clk_peri / 2 and five at / 16.
+//   loaded  A CHANNEL STARVED WHILE IT STAYS ENABLED, by a load a program may run:
+//           four copies at HIGH_PRIORITY, each 1 KB of the flash through the XIP's
+//           uncached alias 32 KB from the last, started right AFTER start(), when the
+//           transmit channel has already filled its FIFO and the nine frames are in
+//           flight. One copy alone took 763 to 875 us on the RP2040 (93 to 107 cycles
+//           a beat) and 71 to 181 us on the RP2350 (10 to 26), measured by this letter
+//           when it started its copy ahead of the block. The receive channel, at HIGH
+//           too, is served once a round; the transmit channel, normal and alone at that
+//           level, at most once (RP2040 2.5.7, RP2350 12.6.10: every ready HIGH channel,
+//           then one normal one), so a round of four flash beats outlasts the 144
+//           clk_peri cycles of nine frames at / 2 on the RP2040 and can on the RP2350,
+//           whose four copies of four places no longer stream. Ten rounds at / 2 and ten
+//           at / 4, the overruns counted and printed: how often the load reaches the
+//           loss is the chip's, not judged. This is the stage in which a channel that
+//           banks a credit for a dropped frame would complete its count over it - the
+//           case the completion's read of the raw flag is for.
+//
+// Judged in both: the request ENDS within its bound, with a status other than spi_ok,
+// or spi_ok with all 256 frames exact - never spi_ok over frames that are not the
+// ones sent. THE BOUND, from the moment nothing holds the receive channel any more
+// (the pause let go, the last copy ended): at most the whole block left, at its wire
+// time or, at clk_peri / 2, where the engines' pace is not measured, twice it (2 x 256 x
+// 8 x 2 clk_peri cycles: 66 us on the RP2040, 55 on the RP2350); then the end's own
+// path, E in each chip's document (711 to 712 cycles on the RP2040, 457 to 483 on the
+// RP2350, measured before the overrun's arming, which adds a few stores: under 6 us),
+// the line's entry, the wait's poll and a tick's handler, which 100 us covers over ten
+// times. A paused round ends inside the pause, so its end reads 0 us after the
+// release. And, staged once, the request after a paused round, with no recover() from
+// the program: exact. What the includer states for it: starve_flash(), the flash's
+// first byte through the XIP's uncached alias, and isr_spi0 calling the engined host's
+// body as isr_dma_0 does; DMA channels 8 to 11 are this letter's copies.
+
+constexpr uint16_t starve_frames = 256;
+constexpr uint32_t starve_slack_us = 100;
+constexpr uint32_t starve_copy_bytes = 1024;
+constexpr uint8_t starve_copies = 4;
+/// Four copies of 1 KB share the channel's rounds: at most four times one alone, 3.5
+/// ms on the RP2040 (875 us, the most seen) and less on the RP2350; 50 ms is spent
+/// only by a copy that never ends, which the load's own verdict judges.
+constexpr uint32_t starve_copy_limit_us = 50'000;
+
+using StarveCopyA = DmaCopyEngine<8>;
+using StarveCopyB = DmaCopyEngine<9>;
+using StarveCopyC = DmaCopyEngine<10>;
+using StarveCopyD = DmaCopyEngine<11>;
+alignas(4) uint8_t starve_ram[starve_copies][starve_copy_bytes];
+
+/// The four copies, each from its own place of the flash, 32 KB apart.
+const uint8_t* starve_source(uint8_t i) { return starve_flash() + 0x8000u * i; }
+bool starve_copies_start() {
+    bool all = StarveCopyA::copy(starve_ram[0], starve_source(0), starve_copy_bytes);
+    all = StarveCopyB::copy(starve_ram[1], starve_source(1), starve_copy_bytes) && all;
+    all = StarveCopyC::copy(starve_ram[2], starve_source(2), starve_copy_bytes) && all;
+    return StarveCopyD::copy(starve_ram[3], starve_source(3), starve_copy_bytes) && all;
+}
+bool starve_copies_busy() {
+    return StarveCopyA::busy() || StarveCopyB::busy() || StarveCopyC::busy() || StarveCopyD::busy();
+}
+uint32_t starve_copies_errors() {
+    return StarveCopyA::errors() | StarveCopyB::errors() | StarveCopyC::errors() | StarveCopyD::errors();
+}
+
+/// The block's frames on the wire at `rate`, twice (the file header's bound).
+uint32_t starve_wire_us(SpiClock rate) {
+    const uint64_t cycles = 2ull * starve_frames * 8u * rate.divisor();
+    return static_cast<uint32_t>((cycles * 1'000'000ull + SysClock::pclk_hz - 1u) / SysClock::pclk_hz);
+}
+
+DmaHost::Request starve_request(SpiClock rate) {
+    DmaHost::Request r{};
+    r.cs = CsPin::ref();
+    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+    r.rx = lend<Lease::reply>(static_cast<uint8_t*>(rx_buf));
+    r.len = starve_frames;
+    r.mode = SpiMode::mode3;
+    r.clock = rate;
+    r.bits = SpiDataSize::bits8;
+    r.engine = SpiEngine::dma;
+    return r;
+}
+
+/// One round of either staging, as it went.
+struct StarveRun {
+    bool staged = false;     ///< paused: launched, the transmit block written; loaded: launched, the copies started
+    bool overran = false;    ///< SSPRIS.RORRIS after the round
+    bool ended = false;      ///< the DMA line answered within the bound
+    bool ended_late = false; ///< paused: it answered after the bound, within 10 ms more
+    uint8_t status = 0xFE;
+    bool exact = false;
+    uint32_t moved = 0;      ///< frames the receive channel moved (256 less its count)
+    uint32_t after_us = 0;   ///< from the moment nothing held the channel to the end
+    uint32_t copy_us = 0;    ///< loaded: the last copy's end, from the launch
+    bool copy_clean = true;  ///< loaded: every copy ended within its limit with no bus error
+};
+
+/// Ended, and either a failure code or every frame exact.
+bool starve_judged(const StarveRun& r) {
+    return r.ended && (r.status != spi_ok || r.exact);
+}
+
+StarveRun starve_paused(SpiClock rate, uint8_t seed) {
+    using RxChannel = DmaChannel<HostRxEngine::channel>;
+    using TxChannel = DmaChannel<HostTxEngine::channel>;
+    StarveRun run{};
+    next_pattern(starve_frames, seed);
+    Pl022<0>::clear_pending(SpiInterrupt::overrun);
+    (void)brio::console_drain<Ruler, Serial>();   // no console line inside the round; a wedged one only lengthens it
+    const DmaHost::Request r = starve_request(rate);
+    transfer_done = false;
+    dma_isr_entries = 0;
+    const bool launched = !DmaHost::start(r);
+    RxChannel::enable(false);
+    // The transmit channel stops at its block's end, or sooner when the overrun's entry
+    // puts it away with the block: 256 frames at / 16 are 32768 clk_peri cycles, 262 us
+    // on the RP2040, so 1000 us is spent only by a transmit channel stuck busy. Then the
+    // FIFO's eight frames and the shifter's one: 9 x 128 cycles at / 16, 9.2 us at the
+    // slower chip's 125 MHz, inside the 20 us held.
+    const bool tx_done = brio::wait_until<Ruler>([] { return !TxChannel::busy(); }, 1000u);
+    brio::spin_us<Ruler>(20);
+    run.overran = (Pl022<0>::raw_pending() & SpiInterrupt::overrun) != 0u;
+    run.staged = launched && tx_done;
+    RxChannel::enable(true);
+    const uint32_t t0 = Ruler::now();
+    run.ended = brio::wait_until<Ruler>([] { return transfer_done; }, starve_wire_us(rate) + starve_slack_us);
+    if (!run.ended) {
+        run.ended_late = brio::wait_until<Ruler>([] { return transfer_done; }, 10'000u);
+    }
+    run.after_us = Ruler::now() - t0;
+    run.moved = starve_frames - RxChannel::count();
+    run.status = (run.ended || run.ended_late) ? transfer_status : 0xFEu;
+    run.exact = same(tx_buf, rx_buf, starve_frames);
+    return run;
+}
+
+StarveRun starve_loaded(SpiClock rate, uint8_t seed) {
+    using RxChannel = DmaChannel<HostRxEngine::channel>;
+    StarveRun run{};
+    next_pattern(starve_frames, seed);
+    Pl022<0>::clear_pending(SpiInterrupt::overrun);
+    (void)brio::console_drain<Ruler, Serial>();
+    const DmaHost::Request r = starve_request(rate);
+    transfer_done = false;
+    dma_isr_entries = 0;
+    const uint32_t bound = starve_wire_us(rate) + starve_slack_us;
+    const bool launched = !DmaHost::start(r);
+    const uint32_t t0 = Ruler::now();
+    const bool copying = starve_copies_start();   // after the launch: the nine frames already in flight
+    run.staged = launched && copying;
+    bool copy_over = false;
+    uint32_t copy_end = 0;
+    bool done = false;
+    bool copy_over_at_end = false;
+    uint32_t end = 0;
+    // Ends on the request's end, or on the bound run out after the last copy's end, or
+    // on the copies' own limit.
+    (void)brio::wait_until<Ruler>(
+        [&] {
+            const uint32_t now = Ruler::now() - t0;
+            if (!copy_over && !starve_copies_busy()) {
+                copy_over = true;
+                copy_end = now;
+            }
+            if (transfer_done) {
+                done = true;
+                end = now;
+                copy_over_at_end = copy_over;
+                return true;
+            }
+            return copy_over && now - copy_end > bound;
+        },
+        starve_copy_limit_us);
+    // The copies out of the way before the next round, whatever the request did.
+    if (!copy_over) {
+        copy_over = brio::wait_until<Ruler>([] { return !starve_copies_busy(); }, starve_copy_limit_us);
+        copy_end = Ruler::now() - t0;
+    }
+    run.copy_us = copy_end;
+    run.copy_clean = copy_over && starve_copies_errors() == 0u;
+    run.overran = (Pl022<0>::raw_pending() & SpiInterrupt::overrun) != 0u;
+    run.ended = done && (!copy_over_at_end || end - copy_end <= bound);
+    run.after_us = done && copy_over_at_end ? end - copy_end : 0u;
+    run.moved = starve_frames - RxChannel::count();
+    run.status = done ? transfer_status : 0xFEu;
+    run.exact = same(tx_buf, rx_buf, starve_frames);
+    return run;
+}
+
+/// The host back to a clean block after a round that never ended (the wedge), so the
+/// next round is one; a round that ended paid its own reset, if it owed one.
+void starve_unwedge(const StarveRun& r) {
+    if (!r.ended && !r.ended_late) {
+        (void)DmaHost::recover();
+    }
+}
+
+void tk_starved() {
+    dma_host_ready();
+    DmaHost::loopback(true);
+
+    // THE CONSEQUENCE: the channel paused.
+    const SpiClock paused_rates[] = {SpiClocks::div2, SpiClocks::div16};
+    uint8_t staged = 0;
+    uint8_t judged = 0;
+    bool next_ok = false;
+    for (uint8_t k = 0; k < 10u; ++k) {
+        const SpiClock rate = paused_rates[k / 5u];
+        const StarveRun run = starve_paused(rate, static_cast<uint8_t>(0x11u + 7u * k));
+        staged = static_cast<uint8_t>(staged + (run.staged && run.overran ? 1u : 0u));
+        judged = static_cast<uint8_t>(judged + (starve_judged(run) ? 1u : 0u));
+        print(serial, "  paused at /", rate.divisor(), ": ", run.staged ? "staged" : "NOT STAGED", ", overrun ",
+              run.overran ? "raised" : "NOT raised", ", ", run.moved, " of 256 frames moved, ",
+              run.ended ? "ended" : (run.ended_late ? "ended LATE" : "NEVER ENDED"), " ", run.after_us,
+              " us after the release (bound ", starve_wire_us(rate) + starve_slack_us, "), status ", run.status,
+              run.exact ? ", exact" : ", NOT EXACT", crlf);
+        if (k == 0u) {
+            // The request after it, with nothing from the program in between.
+            next_ok = next_exact(true, 0x5D);
+            print(serial, "  the next request, no recover(): ", next_ok ? "exact" : "NOT EXACT (refused or wrong)",
+                  crlf);
+        }
+        starve_unwedge(run);
+    }
+    bench.verdict("the stage: the receive channel paused under ten blocks, the transmit block written each time and "
+                  "the receive overrun raised - the frames lost",
+                  staged == 10u);
+    bench.verdict("A BLOCK WHOSE RECEIVE CHANNEL WAS STARVED ENDS within its bound after the channel is let go: a "
+                  "failure status, or spi_ok with every frame exact - ten of ten",
+                  judged == 10u);
+    bench.verdict("and the request after it, with no recover() from the program, is exact", next_ok);
+
+    // THE ENABLED CHANNEL STARVED: four HIGH copies of the flash under each block.
+    StarveCopyA::arm(DmaReport::errors, true);
+    StarveCopyB::arm(DmaReport::errors, true);
+    StarveCopyC::arm(DmaReport::errors, true);
+    StarveCopyD::arm(DmaReport::errors, true);
+    const SpiClock loaded_rates[] = {SpiClocks::div2, SpiClocks::div4};
+    uint8_t loaded_judged = 0;
+    uint8_t loaded_clean = 0;
+    for (uint8_t i = 0; i < 2u; ++i) {
+        uint8_t overruns = 0;
+        uint8_t ended = 0;
+        uint32_t copy_least = 0xFFFF'FFFFu;
+        uint32_t copy_most = 0;
+        for (uint8_t k = 0; k < 10u; ++k) {
+            const StarveRun run = starve_loaded(loaded_rates[i], static_cast<uint8_t>(0x23u + 5u * k));
+            overruns = static_cast<uint8_t>(overruns + (run.overran ? 1u : 0u));
+            ended = static_cast<uint8_t>(ended + (run.ended ? 1u : 0u));
+            loaded_judged = static_cast<uint8_t>(loaded_judged + (starve_judged(run) ? 1u : 0u));
+            loaded_clean = static_cast<uint8_t>(loaded_clean + (run.staged && run.copy_clean ? 1u : 0u));
+            copy_least = run.copy_us < copy_least ? run.copy_us : copy_least;
+            copy_most = run.copy_us > copy_most ? run.copy_us : copy_most;
+            if (!starve_judged(run)) {
+                print(serial, "    round ", k, ": overrun ", run.overran ? "raised" : "no", ", ", run.moved,
+                      " of 256 frames moved, status ", run.status, run.exact ? ", exact" : ", NOT EXACT", crlf);
+            }
+            starve_unwedge(run);
+        }
+        print(serial, "  four HIGH copies of the flash started under the block at /", loaded_rates[i].divisor(), ": ",
+              overruns, " of 10 rounds overran, ", ended, " ended within the bound (",
+              starve_wire_us(loaded_rates[i]) + starve_slack_us, " us after the last copy), the copies' end ",
+              copy_least, "..", copy_most, " us after the launch", crlf);
+    }
+    StarveCopyA::stop();
+    StarveCopyB::stop();
+    StarveCopyC::stop();
+    StarveCopyD::stop();
+    bench.verdict("the load: every round's four copies started, ended inside 50 ms and met no bus error - twenty of "
+                  "twenty",
+                  loaded_clean == 20u);
+    bench.verdict("UNDER FOUR HIGH COPIES OF THE FLASH, the receive channel left enabled, every block ends within its "
+                  "bound: a failure status, or spi_ok with every frame exact - twenty of twenty",
+                  loaded_judged == 20u);
+    spi0_owner = Spi0Owner::none;
+    DmaHost::release();
 }
