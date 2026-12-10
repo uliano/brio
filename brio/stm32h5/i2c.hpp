@@ -1175,6 +1175,16 @@ struct I2c {
     static void start() { regs().CR2 = regs().CR2 | I2C_CR2_START; }
     static bool starting() { return (regs().CR2 & I2C_CR2_START) != 0u; }
     static void stop() { regs().CR2 = regs().CR2 | I2C_CR2_STOP; }
+    /// A controller transfer's end moved to its next byte: NBYTES 1 with
+    /// AUTOEND and STOP in one CR2 store, RELOAD and START cleared, the
+    /// address and the direction kept. Legal once START has cleared (53.9.2:
+    /// NBYTES may not change while START is set). In a read the byte then
+    /// received is the last: NACKed and followed by the STOP (53.9.2's NACK
+    /// bit, "automatically generated after last byte preceding STOP").
+    static void end_after_next_byte() {
+        regs().CR2 = (regs().CR2 & ~(I2C_CR2_NBYTES_Msk | I2C_CR2_RELOAD | I2C_CR2_START)) |
+                     (uint32_t{1} << I2C_CR2_NBYTES_Pos) | I2C_CR2_AUTOEND | I2C_CR2_STOP;
+    }
     /// NBYTES rewritten (with RELOAD and AUTOEND): what clears TCR (53.4.7).
     static bool reload(uint8_t nbytes, bool more, bool auto_end) {
         if (nbytes == 0u || (more && auto_end)) {
@@ -1399,7 +1409,8 @@ constexpr uint32_t i2c_kernel_hz(uint8_t n, I2cClock k) {
  *                   bus and switched to target mode (53.4.17), no STOP is
  *                   ours and no STOPF comes
  *   i2c_bus_error   start()'s synchronous answer for a START still standing
- *   i2c_dma_fault   a GPDMA channel reported an error mid-tenure, or the
+ *   i2c_dma_fault   a GPDMA channel reported an error mid-tenure (the
+ *                   tenure ended on the wire, completing at STOPF), or the
  *                   receive channel stood short of the read at STOPF
  *
  * THE ENABLES ARE THE TENURE'S, ONE STORE EACH WAY: start() writes the
@@ -1858,17 +1869,18 @@ public:
 
     /// The GPDMA channels' body - call from both channels' vectors.
     /// Compiles away on an engineless host. The engines are armed for their
-    /// errors alone, so all this ever finds is a transfer error: the tenure
-    /// ends i2c_dma_fault with a software STOP, the bus released rather than
-    /// left to a channel that will never be served. True when it ended.
+    /// errors alone, so all this ever finds is a transfer error, and then
+    /// the tenure is ended ON THE WIRE (dma_fault()): it completes
+    /// i2c_dma_fault at its STOPF entry, the bus released and the target
+    /// told, never before. Always false: the completion is the event
+    /// line's.
     [[gnu::always_inline]] static bool dma_isr() {
         if constexpr (has_dma) {
             const uint8_t tx = TxEngine::service();
             const uint8_t rx = RxEngine::service();
             if (((tx & TxEngine::flag_error) | (rx & RxEngine::flag_error)) != 0u) {
                 if (st_.phase != Phase::idle) {
-                    S::stop();
-                    return finish(i2c_dma_fault);
+                    dma_fault();
                 }
             }
         }
@@ -1990,6 +2002,62 @@ private:
 
     static void spin_half_bit() { (void)delay_us(st_.cs_rate, 5); }
 
+    /**
+     * A channel's transfer error mid-tenure (16.4.17: the channel disabled
+     * by the hardware), from dma_isr(). The controller is left where the
+     * error found it: a write stretching SCL on an empty TXDR, a read
+     * receiving on with no channel to empty RXDR - a byte standing in RXDR,
+     * the next in the shifter, and SCL stretched once it is whole (53.4.7).
+     *
+     * A WRITE ends with STOP alone: with TXDR empty the controller sends the
+     * STOP after the byte in flight (measured on the STM32H562RG: the peer
+     * saw the preloaded byte, then the STOP).
+     *
+     * A READ IS ENDED BY ITS BYTE COUNTER. STOP alone does not end it while
+     * NBYTES still counts: measured on the STM32H562RG, STOP with one RXDR
+     * byte read away left SCL and SDA low and ISR at 0x8005 (BUSY, RXNE):
+     * a byte had landed behind the one read away. So the count is
+     * moved to the next byte (I2c<n>::end_after_next_byte(): NBYTES 1,
+     * AUTOEND, STOP in one store, the vendor library's own abort,
+     * HAL_I2C_Master_Abort_IT), and a byte standing in RXDR is read away,
+     * which lets the byte in the shifter, whichever byte of the read it is,
+     * complete as the last: NACKed and followed by the STOP (53.9.2). RXIE
+     * stays up for the rest of the tenure, so every byte that lands after
+     * this - the last one, or, where the vector came late and the counter
+     * had already taken the byte in the shifter, the one more that byte
+     * lets in - is read away by the event line (isr()'s RXNE branch, the
+     * buffer let go and the length zeroed, so nothing is stored and the
+     * enable is never dropped) and none can stretch SCL behind an unread
+     * RXDR: the exit does not depend on how late the vector came. This
+     * sequence is the chapter's and the vendor's, read; letter l measures
+     * it.
+     *
+     * Either way the status is set and the phase kept: the tenure completes
+     * at its STOPF entry (stopped()), the wire free and the target having
+     * seen its STOP. The channels are reset and the DMA enables dropped
+     * first, so no request reaches them; the requester's buffers are let
+     * go; the pump's enables go down with the DMA's in one store, STOPIE and
+     * ERRIE kept, and RXIE with them for a read (above). A STOPF that never comes (a target holding the wire) is
+     * the per-bus timeout's, as for any tenure.
+     */
+    [[gnu::noinline, gnu::cold]] static void dma_fault() {
+        st_.status = i2c_dma_fault;
+        const bool reading = st_.phase == Phase::reading;
+        S::enables(I2cInterrupt::stop | I2cInterrupt::error | (reading ? I2cInterrupt::rx : 0u));
+        engines_back();
+        st_.tx = {};
+        st_.rx = {};
+        st_.rx_len = 0;
+        if (reading) {
+            S::end_after_next_byte();
+            if ((S::flags() & I2C_ISR_RXNE) != 0u) {
+                (void)S::data();
+            }
+        } else {
+            S::stop();
+        }
+    }
+
     /// The STOPF entry, every shape's edge. A read's last byte is settled
     /// first (the pump's waits in RXDR; a channel's is asked whether its
     /// block completed), then the NACK is read and named.
@@ -1997,7 +2065,16 @@ private:
         const uint32_t f = S::flags();
         if constexpr (has_dma) {
             if (st_.rx_dma) {
-                if ((f & I2C_ISR_NACKF) == 0u && !RxEngine::idle() && !settle_late_read()) {
+                // A receive channel that failed on the read's last beat: the
+                // controller had already NACKed that byte and sent the STOP
+                // (AUTOEND), so this entry can run before the channel's
+                // vector - the error is read here, one load of CxSR, or the
+                // read would end i2c_ok with its last byte missing. (A
+                // transmit channel cannot race so: its failed read leaves
+                // TXDR empty and SCL stretched, and no STOPF comes first.)
+                if ((RxEngine::service() & RxEngine::flag_error) != 0u) {
+                    st_.status = i2c_dma_fault;
+                } else if ((f & I2C_ISR_NACKF) == 0u && !RxEngine::idle() && !settle_late_read()) {
                     st_.status = i2c_dma_fault;
                 }
             } else {
@@ -2006,7 +2083,8 @@ private:
         } else {
             take_pumped_last(f);
         }
-        if ((f & I2C_ISR_NACKF) != 0u) {
+        // A NACK names the tenure's end unless a channel's fault ended it.
+        if ((f & I2C_ISR_NACKF) != 0u && st_.status != i2c_dma_fault) {
             st_.status = nacked_address(f) ? i2c_nack_addr : i2c_nack_data;
         }
         return finish(st_.status);

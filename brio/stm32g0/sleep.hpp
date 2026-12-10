@@ -269,7 +269,7 @@ constexpr SysclkSource sysclk_source_of() {
  * here would arm a vector nobody bound. An `if constexpr` on the verbs'
  * presence is what makes one site serve both programs.
  */
-template <class C, class TB = Ticker>
+template <class C, class TB = Ticker, class OnClockFault = SleepClockPanic<Stm32g0Platform<TB>>>
 struct Stm32g0SleepSite {
     Stm32g0SleepSite() = delete;
 
@@ -354,7 +354,9 @@ struct Stm32g0SleepSite {
     /// three back.
     static void disarm() {
         (void)Pwr::arm(PwrMode::sleep);
-        (void)resume_clock();
+        if (!resume_clock()) {
+            OnClockFault::fault();   // the clock did not come back (util/power.hpp, SleepClockPanic)
+        }
         if constexpr (pauses_tick) {
             TB::resume();
         }
@@ -436,7 +438,7 @@ constexpr bool timed_sleep_config_valid(const TimedSleepConfig& c) {
  * fits inside the two verbs the SleepSite concept has;
  * docs/design/power.md records that.
  */
-template <Platform P, class C, TimedSleepConfig cfg = TimedSleepConfig{}>
+template <Platform P, class C, TimedSleepConfig cfg = TimedSleepConfig{}, class OnClockFault = SleepClockPanic<P>>
 struct Stm32g0TimedSleepSite {
     static_assert(timed_sleep_config_valid(cfg),
                   "brio Stm32g0TimedSleepSite: the RTC rate must be at least "
@@ -460,7 +462,7 @@ struct Stm32g0TimedSleepSite {
 
     Stm32g0TimedSleepSite() = delete;
 
-    using Plain = Stm32g0SleepSite<C, typename P::Timebase>;
+    using Plain = Stm32g0SleepSite<C, typename P::Timebase, OnClockFault>;
 
     /// The other prescaler split, and the choice is the site's whole
     /// resolution. 30.3.4's advice - a high asynchronous factor, to save
@@ -652,7 +654,9 @@ struct Stm32g0TimedSleepSite {
     /// The four-act ISR body an app's RTC_TAMP_IRQHandler binds. See the
     /// file header for why each act is there.
     [[gnu::always_inline]] static void isr() {
-        (void)Plain::resume_clock();   // act 0
+        if (!Plain::resume_clock()) {   // act 0
+            OnClockFault::fault();   // the clock did not come back (util/power.hpp, SleepClockPanic)
+        }
         (void)Rtc::isr();              // act 1
         Rtc::clear_wakeup();
         alarm_armed_ = false;
@@ -861,7 +865,8 @@ constexpr bool lptim_timed_sleep_config_valid(const LptimTimedSleepConfig& c,
  * LSE or LSI - neither asks the RCC for HSI16 - but it WOULD on HSI16,
  * which is one more reason that source is refused.
  */
-template <Platform P, class C, LptimTimedSleepConfig cfg = LptimTimedSleepConfig{}>
+template <Platform P, class C, LptimTimedSleepConfig cfg = LptimTimedSleepConfig{},
+          class OnClockFault = SleepClockPanic<P>>
 struct Stm32g0LptimTimedSleepSite {
     static_assert(lptim_timed_sleep_config_valid(cfg, P::ticks_per_second),
                   "brio Stm32g0LptimTimedSleepSite: the instance must exist; the "
@@ -885,7 +890,7 @@ struct Stm32g0LptimTimedSleepSite {
 
     Stm32g0LptimTimedSleepSite() = delete;
 
-    using Plain = Stm32g0SleepSite<C, typename P::Timebase>;
+    using Plain = Stm32g0SleepSite<C, typename P::Timebase, OnClockFault>;
     using L = Lptim<cfg.instance>;
     using Counter = LptimCounter<L>;
 
@@ -1123,7 +1128,9 @@ struct Stm32g0LptimTimedSleepSite {
      * machine exactly as it found it.
      */
     [[gnu::always_inline]] static void isr() {
-        (void)Plain::resume_clock();          // act 0: full speed again
+        if (!Plain::resume_clock()) {   // act 0: full speed again
+            OnClockFault::fault();   // the clock did not come back (util/power.hpp, SleepClockPanic)
+        }
         const uint32_t served = Counter::isr();   // act 1: ack, in 2.8.2's order
         if ((served & LptimFlag::cmpok) != 0u) {
             cmp_completions_ = cmp_completions_ + 1u;

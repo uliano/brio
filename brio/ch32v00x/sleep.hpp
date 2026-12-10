@@ -127,6 +127,7 @@
 #include "ch32v00x/device.hpp"
 #include "ch32v00x/exti.hpp"
 #include "ch32v00x/pfic.hpp"
+#include "ch32v00x/platform.hpp"
 #include "ch32v00x/ticker.hpp"
 #include "kernel/platform.hpp"
 #include "kernel/time_event.hpp"
@@ -336,7 +337,7 @@ struct Awu {
  * see the timed site for the whole story, and `disarm()` here, which
  * puts the tree back (Clock::restore()) whenever a Standby was armed.
  */
-template <typename Clock>
+template <typename Clock, class OnClockFault = SleepClockPanic<Ch32v00xPlatform<>>>
 struct Ch32SleepSite {
     Ch32SleepSite() = delete;
 
@@ -370,8 +371,8 @@ struct Ch32SleepSite {
         // Run whenever a Standby was armed, whether or not the sleep
         // happened: restore() is idempotent and cheap on a tree that never
         // fell, so it is not made conditional on the sleep having run.
-        if (was_deep) {
-            (void)Clock::restore();
+        if (was_deep && !Clock::restore()) {
+            OnClockFault::fault();   // the clock did not come back (util/power.hpp, SleepClockPanic)
         }
     }
 
@@ -422,11 +423,11 @@ static_assert(SleepSite<Ch32SleepSite<Clock<ClockSource::pll, 48'000'000>>>);
  * same whether the handler ran or not, and a line still pending under
  * a closed enable wakes nothing - disarm() clears both.
  */
-template <Platform P, typename Clock>
+template <Platform P, typename Clock, class OnClockFault = SleepClockPanic<P>>
 struct Ch32TimedSleepSite {
     Ch32TimedSleepSite() = delete;
 
-    using Plain = Ch32SleepSite<Clock>;
+    using Plain = Ch32SleepSite<Clock, OnClockFault>;
 
     /// The LSI on and measured against the STK: one AWU period of 64
     /// undivided counts timed in HCLK cycles. About half a millisecond

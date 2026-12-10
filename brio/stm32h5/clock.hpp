@@ -222,6 +222,7 @@
 #include "stm32h5xx.h"
 
 #include "stm32h5/device_tables.hpp"
+#include "stm32h5/dwt.hpp"
 #include "stm32h5/flash.hpp"
 #include "stm32h5/icache.hpp"
 #include "stm32h5/nvic.hpp"
@@ -1413,7 +1414,9 @@ constexpr uint32_t apb_hz(C, ApbBus) {
  * so each end is late by up to one turn of that loop (a few cycles, the
  * suite's bound states its figure). Returns 0 when the LSE does not tick
  * (not started, not ready, or stopped): each edge is awaited for at most
- * 2^31 cycles.
+ * 2^31 cycles. Returns 0 at once, nothing touched, when the cycle counter
+ * is not running (CycleCounter::running()): its count is every bound here,
+ * and a counter that stands still would hold the mask for ever.
  */
 struct LseRuler {
     LseRuler() = delete;
@@ -1423,7 +1426,7 @@ struct LseRuler {
     /// the same way - the LSI is an RC, so a count against it measures the
     /// LSI, not the core.
     static uint32_t cycles_over(uint32_t periods, SysTickClock source = SysTickClock::lse) {
-        if (periods == 0u || periods > 0x00FFFFFFu) {
+        if (periods == 0u || periods > 0x00FFFFFFu || !CycleCounter::running()) {
             return 0u;
         }
         InterruptGuard guard;

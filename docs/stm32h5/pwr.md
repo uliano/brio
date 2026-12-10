@@ -322,11 +322,18 @@ The headers are the reference; in outline:
   H503 and the H5Ex/H5Fx only the Run scale and the readbacks compile.
 - `Rcc::stop_wake_on_csi()`, `stop_kernel_wake_on_csi()`,
   `hsi_on_in_stop()`, `csi_on_in_stop()`.
-- `Stm32h5SleepSite<Clock, Timebase, standby_price, deep_price>`:
-  `arm()`, `disarm()`, `armed()`, `resume_clock()`.
-- `Stm32h5TimedSleepSite<Platform, Clock, TimedSleepConfig, ...>`: the
-  same, plus `init()`, `isr()`, `resync()`, `place_alarm()`, `witness()`
-  and readbacks of the last alarm and advance.
+- `Stm32h5SleepSite<Clock, Timebase, standby_price, deep_price,
+  OnClockFault>`: `arm()`, `disarm()`, `armed()`, `resume_clock()`.
+- `Stm32h5TimedSleepSite<Platform, Clock, TimedSleepConfig, ...,
+  OnClockFault>`: the same, plus `init()`, `isr()`, `resync()`,
+  `place_alarm()`, `witness()` and readbacks of the last alarm and advance.
+- `SleepClockPanic<Platform, Reporter>`, the sites' default
+  `OnClockFault`: when the tree does not come back after a Stop (the
+  crystal does not start, a PLL does not lock, within their bounded
+  waits), `disarm()` and the timed site's `isr()` panic - the breadcrumb
+  `PanicCode::assert_failed` with `sleep_clock_fault_context` - rather than
+  run on at the wake clock with every rate computed for the promised one;
+  `resume_clock()` called by hand answers false and acts on nothing.
 
 ## How to use it
 
@@ -366,7 +373,9 @@ void stop_once() {
     __DSB();
     __WFI();                                       // a pending line ends it under PRIMASK
     (void)brio::Pwr::arm(brio::PwrMode::sleep);
-    (void)Site::resume_clock();                    // 250 MHz again, 0.2 to 1.3 ms (the crystal's start)
+    if (!Site::resume_clock()) {                   // 250 MHz again, 0.2 to 1.3 ms (the crystal's start)
+        brio::SleepClockPanic<brio::Stm32h5Platform<>>::fault();   // the crystal or a PLL did not come back
+    }
     __enable_irq();                                // the wake's handler runs now
 }
 ```

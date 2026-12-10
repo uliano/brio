@@ -68,6 +68,10 @@
 //      for two wraps), at 1 and 10 Mbaud: the bytes judged by content, a
 //      stream whose bytes say where they stand, and every gap they show
 //      required in the skip epoch
+//   p  a copy that never ends (its channel suspended mid-block) under the
+//      copy load's settle, which every suite of this family shares: it must
+//      answer false within the longest a running copy takes, the block
+//      abandoned, and the channel run the next copy exact
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -87,6 +91,8 @@
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
+
+#include "copy_load_h5.hpp"
 
 extern "C" uint8_t __bss_end;
 
@@ -155,58 +161,10 @@ Tally console_usart_tally{};
 
 // ---- the copy load: thirteen copy engines --------------------------------------
 
-constexpr uint32_t load_words = 512;   // 2 Kbytes a block
-
+/// The copy load (copy_load_h5.hpp): its settle bounded once for every suite.
 template <uint8_t n, uint8_t ch>
-struct Load {
-    using Engine = DmaCopyEngine<n, ch>;
-    alignas(16) static inline uint32_t src[load_words];
-    alignas(16) static inline uint32_t dst[load_words];
-    static inline uint32_t blocks = 0;
-    static inline uint32_t faults0 = 0;   // the engine's count before this load (earlier letters share it)
-
-    static void prime(uint32_t seed) {
-        faults0 = Engine::faults();
-        uint32_t x = seed;
-        for (uint32_t& w : src) {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            w = x;
-        }
-        blocks = 0;
-    }
-    static void pump() {
-        if (!Engine::busy()) {
-            if (Engine::copy(dst, src, load_words)) {
-                blocks = blocks + 1u;
-            }
-        }
-    }
-    static bool settle_and_check() {
-        while (Engine::busy()) {
-        }
-        for (uint32_t i = 0; i < load_words; ++i) {
-            if (dst[i] != src[i]) {
-                return false;
-            }
-        }
-        return Engine::faults() == faults0;
-    }
-};
-
-template <typename... L>
-struct LoadSet {
-    static void arm(DmaPriority p) { (L::Engine::arm(p), ...); }
-    static void prime() {
-        uint32_t seed = 0x1234'5678u;
-        ((L::prime(seed), seed += 0x9E37'79B9u), ...);
-    }
-    static void pump() { (L::pump(), ...); }
-    static bool settle_and_check() { return (L::settle_and_check() && ...); }
-    static uint32_t blocks() { return (L::blocks + ...); }
-    static constexpr uint32_t count = sizeof...(L);
-};
+using Load = h5load::Load<Ruler, n, ch>;
+using h5load::LoadSet;
 
 using Copies = LoadSet<Load<1, 2>, Load<1, 3>, Load<1, 4>, Load<1, 5>, Load<1, 6>, Load<1, 7>, Load<2, 0>, Load<2, 1>,
                        Load<2, 2>, Load<2, 3>, Load<2, 4>, Load<2, 5>, Load<2, 6>>;
@@ -234,6 +192,76 @@ void fill_pattern(uint8_t* p, uint32_t n, uint32_t seed) {
 uint32_t addr(const volatile void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); }
 
 bool drain_console() { return console_drain<Ruler, Serial>(); }
+
+// ---- the waits for a block, bounded ---------------------------------------------
+/// The longest a block of this suite takes while it runs: its longest
+/// block, 8192 bytes (buf_a's whole), at docs/stm32h5/dma.md's slowest rate,
+/// 0.25 byte a cycle (byte single, SRAM1 to SRAM3 on one port), times 3/2
+/// for a channel with an 8-byte FIFO (1.33 against 1.99 in the same table):
+/// 49 152 cycles alone; and at worst a thirteenth of the bus (letter n's
+/// twelve copies beside it, letter j's thirteen and the ring): 638 976
+/// cycles, 2.56 ms at 250 MHz.
+constexpr uint32_t block_bound_cycles = 638'976u;
+constexpr uint32_t block_bound_us = block_bound_cycles / (SysClock::hz / 1'000'000u) + 1u;
+
+/// Wait for `done` at most block_bound_us; a block that outlasts it is a
+/// failing verdict where it happens, never a suite that waits for ever.
+template <typename F>
+bool block_done(F&& done) {
+    if (wait_until<Ruler>(done, block_bound_us)) {
+        return true;
+    }
+    bench.verdict("a block ended within the longest a running block takes (block_bound_cycles)", false);
+    return false;
+}
+/// A copy engine's block waited out (block_done()), abandoned when it
+/// outlasts the bound so the next start finds the engine free.
+template <typename E>
+bool copy_done() {
+    if (block_done([] { return !E::busy(); })) {
+        return true;
+    }
+    (void)E::abandon();
+    return false;
+}
+
+/// THE SAME WAIT INSIDE A TIMED SPAN. A measurement of a copy's whole time
+/// (letters b, e and l) or of the access after the end (letter n) must poll
+/// as the bare loop `while (!done()) {}` does, or the instrument changes
+/// what it measures: block_done()'s loop is a call whose turns read the
+/// cycle counter and may keep words on the stack, which is in SRAM3, the
+/// far copies' destination (letter e's poll that stores to its stack ran a
+/// copy at 2.48 bytes a cycle); measured through it, letter e's far copy
+/// read 2.57 against the bare poll's 2.82 (docs/stm32h5/dma.md). Here
+/// `done` is inlined into a loop of 256 bare turns, the cycle
+/// counter (on the core's private bus, no SRAM) read once between runs of
+/// them, every word in a register; the exit after the turn that saw `done`
+/// true is the next instruction. `done` is a lambda marked always_inline
+/// at every call (gcc keeps an unmarked one out of line, a call a turn).
+/// The bound is block_done()'s.
+template <typename F>
+[[gnu::always_inline]] inline bool block_done_timed(F&& done) {
+    const uint32_t t0 = CycleCounter::now();
+    for (;;) {
+        for (uint32_t k = 0; k < 256u; ++k) {
+            if (done()) {
+                return true;
+            }
+        }
+        if (CycleCounter::now() - t0 >= block_bound_cycles) [[unlikely]] {
+            bench.verdict("a block ended within the longest a running block takes (block_bound_cycles)", false);
+            return false;
+        }
+    }
+}
+template <typename E>
+[[gnu::always_inline]] inline bool copy_done_timed() {
+    if (block_done_timed([]() __attribute__((always_inline)) { return !E::busy(); })) {
+        return true;
+    }
+    (void)E::abandon();
+    return false;
+}
 
 // =============================================================================
 // a - the controllers
@@ -363,8 +391,7 @@ void tc_refusals() {
     const bool longest = Copier::copy(buf_b, buf_a, 8192u);   // the longest a test buffer holds
     const bool second = Copier::copy(buf_b, buf_a, 4u);
     bench.verdict("a block in flight refuses the next one", longest && !second);
-    while (Copier::busy()) {
-    }
+    (void)copy_done<Copier>();   // a block that outlasts the bound is its own failing verdict
 
     // The transmit engine, by hand on a scratch word.
     static volatile uint32_t sink = 0;
@@ -396,10 +423,8 @@ bool copy_case(uint32_t so, uint32_t dof, uint32_t count, bool fill) {
     const T* src = reinterpret_cast<const T*>(buf_a + so * sizeof(T));
     const uint32_t faults = E::faults();
     const bool started = fill ? E::fill(dst, src, count) : E::copy(dst, src, count);
-    if (!started) {
+    if (!started || !copy_done<E>()) {
         return false;
-    }
-    while (E::busy()) {
     }
     for (uint32_t i = 0; i < count; ++i) {
         const T want = fill ? src[0] : src[i];
@@ -497,10 +522,10 @@ uint32_t timed_block(uint32_t src, uint32_t dst, uint32_t bytes, DmaWidth w, uin
     const uint32_t cr = r.CCR | DMA_CCR_EN;
     const uint32_t t0 = Ruler::now();
     r.CCR = cr;
-    while ((r.CSR & (DMA_CSR_TCF | DmaFlag::error)) == 0u) {
-    }
+    const bool ended = block_done_timed(
+        [&r]() __attribute__((always_inline)) { return (r.CSR & (DMA_CSR_TCF | DmaFlag::error)) != 0u; });
     const uint32_t t = Ruler::now() - t0;
-    const bool ok = (r.CSR & DmaFlag::error) == 0u;
+    const bool ok = ended && (r.CSR & DmaFlag::error) == 0u;
     r.CFCR = DmaFlag::all;
     return ok ? t : 0u;
 }
@@ -617,14 +642,12 @@ void te_ladder() {
         (void)Copier::copy(reinterpret_cast<uint32_t*>(buf_b), reinterpret_cast<const uint32_t*>(buf_a),
                            bytes / 4u);
         launch = Ruler::now() - l0;
-        while (Copier::busy()) {
-        }
+        (void)copy_done_timed<Copier>();   // its own failing verdict past the bound
         near_engine = Ruler::now() - l0;
     }
     const uint32_t f0 = Ruler::now();
     (void)Copier::copy(far, reinterpret_cast<const uint32_t*>(buf_a), bytes / 4u);
-    while (Copier::busy()) {
-    }
+    (void)copy_done_timed<Copier>();
     const uint32_t far_engine = Ruler::now() - f0;
     const uint32_t m0 = Ruler::now();
     __builtin_memcpy(buf_b, buf_a, bytes);
@@ -655,22 +678,28 @@ void te_ladder() {
         uint32_t t = 0;
         const uint32_t p0 = Ruler::now();
         (void)Copier::copy(far, reinterpret_cast<const uint32_t*>(buf_a), bytes / 4u);
-        while (Copier::busy()) {
-            frame[0] = t;
-            frame[1] = t;
-            frame[2] = t;
-            frame[3] = t;
-            t = frame[0] + frame[1] + frame[2] + frame[3];
+        if (!block_done_timed([&frame, &t]() __attribute__((always_inline)) {
+                frame[0] = t;
+                frame[1] = t;
+                frame[2] = t;
+                frame[3] = t;
+                t = frame[0] + frame[1] + frame[2] + frame[3];
+                return !Copier::busy();
+            })) {
+            (void)Copier::abandon();
         }
         const uint32_t stack_poll = Ruler::now() - p0;
         const uint32_t p1 = Ruler::now();
         (void)Copier::copy(far, reinterpret_cast<const uint32_t*>(buf_a), bytes / 4u);
-        while (Copier::busy()) {
-            frame[0] = t;
-            frame[1] = t;
-            frame[2] = t;
-            frame[3] = t;
-            t = frame[0] + frame[1] + frame[2] + frame[3] + near_word;
+        if (!block_done_timed([&frame, &t]() __attribute__((always_inline)) {
+                frame[0] = t;
+                frame[1] = t;
+                frame[2] = t;
+                frame[3] = t;
+                t = frame[0] + frame[1] + frame[2] + frame[3] + near_word;
+                return !Copier::busy();
+            })) {
+            (void)Copier::abandon();
         }
         const uint32_t both_poll = Ruler::now() - p1;
         print(serial, "  SRAM1->SRAM3 under a poll loop that stores and reloads four stack words a turn:");
@@ -685,8 +714,10 @@ void te_ladder() {
                                                                  s4 != 0u && best_near != 0u && best_far != 0u);
     // The engine's copy is the best word rung of its placement plus its own
     // start and the poll that retires it: the start measured above, and the
-    // poll's last turn, one CxSR load over AHB1 behind the channel's own
-    // traffic (under 50 cycles); 1 % of the block beside it for the bus.
+    // poll's last turn, one CxCR load over AHB1 behind the channel's own
+    // traffic and the bounded wait's read of the cycle counter, on the
+    // core's private bus (under 50 cycles together); 1 % of the block beside
+    // it for the bus.
     bench.verdict("the engine's words within one SRAM run at the best rung of that placement (+start +50 +1 %)",
                   near_engine <= best_near + launch + 50u + best_near / 100u);
     bench.verdict("the engine's words between two SRAMs run at the best rung of that placement (+start +50 +1 %)",
@@ -959,13 +990,12 @@ void th_errors() {
     const uint32_t f0 = Copier::faults();
     const bool started = Copier::copy(reinterpret_cast<uint32_t*>(buf_b), reinterpret_cast<const uint32_t*>(0xE000'ED00u),
                                       4u);
-    while (Copier::busy()) {
-    }
+    const bool failed_ended = copy_done<Copier>();
     const bool after = Copier::copy(reinterpret_cast<uint32_t*>(buf_b), reinterpret_cast<const uint32_t*>(buf_a), 16u);
-    while (Copier::busy()) {
-    }
+    const bool after_ended = copy_done<Copier>();
     bench.verdict("the copy engine counts the error, resets the channel, and copies again",
-                  started && Copier::faults() == f0 + 1u && after && Copier::faults() == f0 + 1u);
+                  started && failed_ended && Copier::faults() == f0 + 1u && after && after_ended &&
+                      Copier::faults() == f0 + 1u);
     Dma<1>::reset();
 }
 
@@ -1221,9 +1251,10 @@ void tk_weights() {
             left_a = ra.CBR1 & DMA_CBR1_BNDT_Msk;
             left_b = rb.CBR1 & DMA_CBR1_BNDT_Msk;
         }
-        while ((A::status() & (DmaFlag::complete | DmaFlag::error)) == 0u ||
-               (B::status() & (DmaFlag::complete | DmaFlag::error)) == 0u) {
-        }
+        (void)block_done([] {   // its own failing verdict past the bound
+            return (A::status() & (DmaFlag::complete | DmaFlag::error)) != 0u &&
+                   (B::status() & (DmaFlag::complete | DmaFlag::error)) != 0u;
+        });
         done_a[i] = half - left_a;
         done_b[i] = half - left_b;
         print(serial, "  levels ", pairs[i].name, ": 600 cycles in, A read ", done_a[i], " and B ", done_b[i],
@@ -1322,10 +1353,7 @@ void tl_cost() {
     static uint32_t cell = 0xC311'C311u;
     const uint32_t f0 = Copier::faults();
     bool started = true;
-    const auto ended = [] {
-        while (DmaChannel<1, 4>::enabled()) {
-        }
-    };
+    const auto ended = [] { (void)block_done([] { return !DmaChannel<1, 4>::enabled(); }); };
     // THE REFUSAL IS JUDGED UNDER A MASK, OVER A BLOCK THAT OUTLASTS ITS
     // WINDOW BY CONSTRUCTION. From the first start's enable to the second
     // start's read of CxCR run the first start's tail, two ruler reads, a
@@ -1374,9 +1402,7 @@ void tl_cost() {
         if (keep) {
             start_far.take(t);
         }
-        started = started && ok;
-        while (Copier::busy()) {
-        }
+        started = started && ok && copy_done<Copier>();
 
         t0 = Ruler::now();
         ok = Copier::fill(near, &cell, 64u);
@@ -1392,9 +1418,7 @@ void tl_cost() {
         if (keep) {
             start_unretired.take(t);
         }
-        started = started && ok;
-        while (Copier::busy()) {
-        }
+        started = started && ok && copy_done<Copier>();
     }
     print(serial, "  start, words within SRAM1:");
     print_span(start_near);
@@ -1421,14 +1445,10 @@ void tl_cost() {
         Span m_far{};
         for (uint32_t i = 0; i <= runs; ++i) {
             uint32_t t0 = Ruler::now();
-            started = Copier::copy(near, src, bytes / 4u) && started;
-            while (Copier::busy()) {
-            }
+            started = Copier::copy(near, src, bytes / 4u) && copy_done_timed<Copier>() && started;
             const uint32_t a = Ruler::now() - t0;
             t0 = Ruler::now();
-            started = Copier::copy(far, src, bytes / 4u) && started;
-            while (Copier::busy()) {
-            }
+            started = Copier::copy(far, src, bytes / 4u) && copy_done_timed<Copier>() && started;
             const uint32_t b = Ruler::now() - t0;
             t0 = Ruler::now();
             __builtin_memcpy(near, src, bytes);
@@ -1540,9 +1560,7 @@ void tm_abandon() {
         for (uint32_t i = 0; i < words; ++i) {
             dst[i] = 0;
         }
-        bool ok = Copier::copy(dst, src, words);
-        while (Copier::busy()) {
-        }
+        bool ok = Copier::copy(dst, src, words) && copy_done<Copier>();
         for (uint32_t i = 0; ok && i < words; ++i) {
             ok = dst[i] == src[i];
         }
@@ -1601,8 +1619,9 @@ void short_blocks(EndCounts& c, uint32_t n, uint32_t to, bool load) {
         const bool ok = Copier::copy(dst, src + first, count);
         const uint32_t cr = r.CCR;
         const uint32_t f = r.CSR;
-        while ((r.CCR & DMA_CCR_EN) != 0u) {
-        }
+        // The element read in the access after the poll that saw EN clear:
+        // the wait's last access is that load of CxCR.
+        (void)block_done_timed([&r]() __attribute__((always_inline)) { return (r.CCR & DMA_CCR_EN) == 0u; });
         if ((i & 1u) != 0u) {
             c.element_late += *last == want ? 0u : 1u;
         } else {
@@ -1667,19 +1686,15 @@ void tn_ending() {
         const bool from_bad = (i & 1u) != 0u;
         const bool ok = from_bad ? Copier::copy(good, static_cast<const uint32_t*>(bad), count)
                                  : Copier::copy(bad, src, count);
-        while ((r.CCR & DMA_CCR_EN) != 0u) {
-        }
+        (void)block_done([&r] { return (r.CCR & DMA_CCR_EN) == 0u; });
         late += (r.CSR & DmaFlag::error) != 0u ? 0u : 1u;
         if ((i & 2u) != 0u) {
-            while (Copier::busy()) {
-            }
+            (void)copy_done<Copier>();
             miscounted += Copier::faults() == f0 + 1u ? 0u : 1u;
         }
         level_lost += r.CCR == level ? 0u : 1u;
         good[count - 1u] = ~src[count - 1u];
-        const bool next = Copier::copy(good, src, count);
-        while (Copier::busy()) {
-        }
+        const bool next = Copier::copy(good, src, count) && copy_done<Copier>();
         wrong += ok && next && good[0] == src[0] && good[count - 1u] == src[count - 1u] ? 0u : 1u;
         miscounted += Copier::faults() == f0 + 1u ? 0u : 1u;
         level_lost += r.CCR == level ? 0u : 1u;
@@ -1902,6 +1917,82 @@ void to_held_lap() {
                   clean);
 }
 
+// =============================================================================
+// p - a copy that never ends, under the copy load's settle
+// =============================================================================
+
+/// What the copy load's settle may take on a copy that never ends, from
+/// letter p's reading of the cycle counter to its next, counted in the
+/// release listing (stm32h562rg-release) with stm32h5/usb.hpp's cost model:
+/// two cycles an instruction, three more a taken branch, two more a literal
+/// load, one more each register a push or pop moves beyond its first, and
+/// six (four HCLK, two of the bus behind) each access to a GPDMA register or
+/// the cycle counter.
+///  - The budget: settle_us whole microseconds of the ruler, 222 at 250 MHz,
+///    55 500 cycles, which the loop compares against (copy_settle_cycles,
+///    55 296, rounded up).
+///  - The loop's granularity: from one read of the counter to the next is
+///    one turn - the compare and its taken branch back (3 instructions),
+///    the call into the busy() lambda and its body (8, with its push, its
+///    literal, the CxCR load, the taken branch out and the pop), the test
+///    of its answer (taken) and the counter's load (2): 13 instructions,
+///    5 taken branches, 1 literal, 2 registers, 2 accesses - 57 cycles; the
+///    read that sees the budget spent is at most one turn past it.
+///  - The exit: the last turn's compare (3), the budget's last busy() (8),
+///    its test (2), abandon() inline (6: two literals, CxCR, the call), the
+///    channel's reset() (19: the SUSP store, CSR finding SUSPF, the RESET
+///    and CFCR stores, its push and pop), the fault count and the return
+///    (9), letter p's literal and counter load (1): 48 instructions,
+///    9 taken branches, 6 literals, 9 registers, 7 accesses - 186 cycles.
+///  - The entry: letter p's call, the settle's push, its constant and its
+///    literal before its own counter read: 4 instructions, 1 taken branch,
+///    1 literal, 3 registers - 16 cycles, and 2 for the read: 18.
+///  - Interrupts: the console drained before, at most one SysTick in the
+///    222 us (its period 1 ms): the handler's 19 instructions, 3 literals
+///    and its return (47 cycles) and the exception's entry, 27 cycles
+///    measured from a NOP (test_stm32h5_exti's letter l), and its return,
+///    taken as long: 101.
+/// 55 500 + 57 + 186 + 18 + 101 = 55 862.
+constexpr uint32_t settle_bound_cycles = Load<1, 2>::settle_us * (SysClock::hz / 1'000'000u) + 57u + 186u + 18u + 101u;
+static_assert(settle_bound_cycles == 55'862u, "the arithmetic above is for 250 MHz and a 222 us budget");
+
+/// A copy whose channel is suspended (CxCR.SUSP, 16.4.4) right behind its
+/// start never ends: EN stays set and busy() answers true for good. The copy
+/// load's settle (copy_load_h5.hpp, every suite's) is asked about it: it
+/// must answer false within the longest a running copy takes, the block
+/// abandoned, not wait for ever; and the next copy on the channel must run
+/// exact.
+void tp_never_ends() {
+    using L = Load<1, 2>;
+    DMA_Channel_TypeDef& ch = DmaChannel<1, 2>::regs();
+    L::Engine::arm(DmaPriority::high);
+    L::prime(0x5EED'1234u);
+    L::pump();
+    // SUSP written with EN clear, as DmaChannel::reset() writes it (a write
+    // of EN = 0 is ignored on a running channel, 16.8.9); the block of 2048
+    // bytes takes 1540 cycles at least, the store follows the start by a few.
+    const uint32_t cr = ch.CCR;
+    ch.CCR = (cr & ~DMA_CCR_EN) | DMA_CCR_SUSP;
+    const bool held = wait_until<Ruler>([&ch] { return (ch.CSR & DMA_CSR_SUSPF) != 0u; }, 100u) &&
+                      L::Engine::busy() && L::blocks == 1u;
+    bench.verdict("the stage: a copy of 2 Kbytes started and its channel suspended mid-block (SUSPF, EN set), "
+                  "busy() true",
+                  held);
+    (void)drain_console();
+    const uint32_t t0 = CycleCounter::now();
+    const bool settled = L::settle_and_check();
+    const uint32_t took = CycleCounter::now() - t0;
+    print(serial, "  the settle answered ", settled ? "true" : "false", " after ", took, " cycles (the bound ",
+          settle_bound_cycles, ")", crlf);
+    bench.verdict("the settle answers false for a copy that never ends, within the longest a running copy of 2 "
+                  "Kbytes takes and the abandon() (settle_bound_cycles), the channel stopped",
+                  !settled && took <= settle_bound_cycles && !L::Engine::busy());
+    L::prime(0x0BAD'5EEDu);
+    L::pump();
+    const bool next = L::blocks == 1u && L::settle_and_check();
+    bench.verdict("after abandon() the next copy on the channel runs exact", next);
+}
+
 } // namespace
 
 extern "C" void USART1_IRQHandler() {
@@ -1972,6 +2063,7 @@ int main() {
     bench.letter('m', "abandon() swept across a block's end", tm_abandon);
     bench.letter('n', "what busy() stands on: EN, the flags and the last element", tn_ending);
     bench.letter('o', "the receive ring's vector held past a lap", to_held_lap);
+    bench.letter('p', "a copy that never ends, under the copy load's settle", tp_never_ends);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", brio::crlf);

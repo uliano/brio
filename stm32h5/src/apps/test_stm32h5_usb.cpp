@@ -122,6 +122,11 @@
 //      nothing written, at once), and onto the port configured with no
 //      program on the host reading it (what fits written, the rest
 //      dropped, at once); what it poured is discarded
+//   q  "CONFIGURED" AGAINST THE HOST'S REQUEST: ten attaches through every
+//      letter's way back, endpoint zero's status stage read at its answer;
+//      five then wait for the host to take it, five leave the bus at once
+//      as letter n does behind letter r; the host's SET_CONFIGURATION must
+//      be over at every answer
 //
 //   p  (outside the all-key, the host attached) A STOP WITH THE DEVICE
 //      CONFIGURED: 5 ms, then what the block hears after resume_clock()
@@ -210,6 +215,8 @@
 #include "util/usb/cdc_port_meter.hpp"
 #include "util/usb/usb_device.hpp"
 
+#include "copy_load_h5.hpp"
+
 namespace {
 
 using namespace brio;
@@ -246,7 +253,7 @@ void pump();
 using Console = TurningConsole<Serial, pump>;
 constexpr Console console;
 
-TestBench<Console, 22> bench;
+TestBench<Console, 23> bench;
 
 // ---- the rulers -----------------------------------------------------------------
 constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
@@ -608,59 +615,11 @@ void judge_worst_answer() {
 }
 
 // ---- the DMA load: the chip's heaviest -------------------------------------------
-constexpr uint32_t load_words = 512;   // 2 Kbytes a block
 
+/// The copy load (copy_load_h5.hpp): its settle bounded once for every suite.
 template <uint8_t n, uint8_t ch>
-struct Load {
-    using Engine = DmaCopyEngine<n, ch>;
-    alignas(16) static inline uint32_t src[load_words];
-    alignas(16) static inline uint32_t dst[load_words];
-    static inline uint32_t blocks = 0;
-    static inline uint32_t faults0 = 0;
-
-    static void prime(uint32_t seed) {
-        faults0 = Engine::faults();
-        uint32_t x = seed;
-        for (uint32_t& w : src) {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            w = x;
-        }
-        blocks = 0;
-    }
-    static void pump() {
-        if (!Engine::busy() && Engine::copy(dst, src, load_words)) {
-            blocks = blocks + 1u;
-        }
-    }
-    /// The last block waited out - a few microseconds of a 2-Kbyte copy,
-    /// the wait bounded at a millisecond - and every word compared.
-    static bool settle_and_check() {
-        if (!wait_until<Ruler>([] { return !Engine::busy(); }, 1'000u)) {
-            return false;
-        }
-        for (uint32_t i = 0; i < load_words; ++i) {
-            if (dst[i] != src[i]) {
-                return false;
-            }
-        }
-        return Engine::faults() == faults0;
-    }
-};
-
-template <typename... L>
-struct LoadSet {
-    static void arm(DmaPriority p) { (L::Engine::arm(p), ...); }
-    static void prime() {
-        uint32_t seed = 0x1234'5678u;
-        ((L::prime(seed), seed += 0x9E37'79B9u), ...);
-    }
-    static void pump() { (L::pump(), ...); }
-    static bool settle_and_check() { return (L::settle_and_check() && ...); }
-    static uint32_t blocks() { return (L::blocks + ...); }
-    static constexpr uint32_t count = sizeof...(L);
-};
+using Load = h5load::Load<Ruler, n, ch>;
+using h5load::LoadSet;
 
 // Every channel of both controllers: nothing else in this image uses the
 // GPDMA, so the load is all sixteen, at the arbiter's highest level.
@@ -1711,11 +1670,17 @@ void throughput(bool load) {
     print(console, "  sent ", sent, " bytes in 3 s: ", sent / 3000u, " KB/s, the writes pended the vector ",
           write_pends, " times", flushed ? "" : "; the host left the last packet untaken", crlf);
     print_vector_cost(console, sent, in_entries, in_cycles);
-    // A floor at a quarter of the full-speed bus's bulk figure (19 packets
-    // of 64 bytes a frame, 1216 KB/s): a liveness floor, the rate itself is
-    // printed and compared in docs/stm32h5/usb.md.
-    bench.verdict("the device pours more than a quarter of the bus's figure (304 KB/s) into the port",
-                  sent > 912'000u && flushed);
+    // The floor, from the figures docs/stm32h5/usb.md states for this
+    // phase: 832 to 1024 KB/s over twelve runs on the two boards (letter v
+    // and letter l alike). The rate is the host's schedule - the device's
+    // vector, some 600 cycles a packet, could carry twenty times the bus -
+    // so the floor is the least run less the spread the runs showed, a run
+    // as far under the least as the most is over it: 832 x 832 / 1024 = 676
+    // KB/s, 2 028 000 bytes in the 3 s. A device that lost a third of the
+    // rate falls under it; the bus's own 1216 KB/s (19 packets of 64 bytes
+    // a frame) is the ceiling.
+    bench.verdict("the device pours more than the stated figures' floor (676 KB/s) into the port",
+                  sent > 2'028'000u && flushed);
     print(console, "  the writes took ", poured, " bytes", idle_before ? "" : "; the port was not idle at the start",
           crlf);
     bench.verdict("the counting stream is exact on the device's side: the port handed the controller every byte the "
@@ -1797,8 +1762,11 @@ void throughput(bool load) {
           since(q1.overruns, q0.overruns), ", packet-memory overruns ", since(b1.overruns, b0.overruns),
           ", the reads pended the vector ", read_pends, " times", started ? "" : "; no first byte within 5 s", crlf);
     print_vector_cost(console, got, out_entries, out_cycles);
-    bench.verdict("the device takes more than a quarter of the bus's figure (304 KB/s) with no overrun",
-                  started && got > 608'000u && since(q1.overruns, q0.overruns) == 0u &&
+    // The floor, as the pour's: docs/stm32h5/usb.md states 898 to 968 KB/s
+    // for this phase over the same twelve runs; 898 x 898 / 968 = 833 KB/s,
+    // 1 666 000 bytes in the 2 s.
+    bench.verdict("the device takes more than the stated figures' floor (833 KB/s) with no overrun",
+                  started && got > 1'666'000u && since(q1.overruns, q0.overruns) == 0u &&
                       since(b1.overruns, b0.overruns) == 0u);
     // THE VECTOR'S COUNT OVER THE DRAIN, against `out_packets`, (got + 63) /
     // 64, the fewest packets that carry `got`.
@@ -2218,6 +2186,94 @@ void tr_release() {
 }
 
 // =============================================================================
+// q - "configured" against the host's SET_CONFIGURATION
+// =============================================================================
+
+/// The packet endpoint zero offers on IN: STATTX reads VALID (11) from
+/// the device's offer until the host's IN token takes it, which sets NAK
+/// (RM0481 61.6.7, STATTX), and COUNT_TX in register 0's transmit
+/// descriptor, the first word of the packet memory, bits 25:16 (61.6.7's
+/// USB_CHEP_TXRXBD_n), is its length.
+bool ep0_offered() { return (UsbBlock::chep(0) & usb_chep_stattx) == usb_chep_stattx; }
+uint32_t ep0_offered_length() { return (reinterpret_cast<volatile uint32_t*>(usb_pma_base)[0] >> 16) & 0x3FFu; }
+
+/// One attach through every letter's way back, the answer judged: whether
+/// SET_CONFIGURATION's status stage was still owed when back_on_the_bus()
+/// answered. Owed, unambiguously: endpoint zero offering an empty packet
+/// with no setup packet counted since the last poll that read the device
+/// unconfigured - an empty packet offered after a later setup packet is
+/// that request's status, and a packet with bytes a later request's data,
+/// both meaning the host had finished SET_CONFIGURATION.
+struct ConfigAttach {
+    bool back;     ///< configured within the budget
+    bool owed;     ///< the status stage still owed at the answer
+};
+ConfigAttach config_attach() {
+    (void)detach<Device>();
+    (void)detach<SharedDevice>();
+    shared_mode.store(0u);
+    ConfigAttach a{};
+    if (!attach<Device>()) {
+        return a;
+    }
+    uint16_t setups_unconfigured = Device::tallies().setups.n;
+    a.back = pump_until(
+                 [&setups_unconfigured] {
+                     if (configured()) {
+                         return true;
+                     }
+                     setups_unconfigured = Device::tallies().setups.n;
+                     return false;
+                 },
+                 configure_budget_us)
+                 .has_value();
+    a.owed = a.back && ep0_offered() && ep0_offered_length() == 0u &&
+             Device::tallies().setups.n == setups_unconfigured;
+    return a;
+}
+
+/// back_on_the_bus() - every letter's way back - returns at configured():
+/// the device's state CONFIGURED and its port open. The device reads
+/// CONFIGURED once the host has taken SET_CONFIGURATION's status stage
+/// (util/usb/usb_device.hpp), so a letter that leaves the bus at once -
+/// letter n's detach behind letter r's way back, in the all-key's order -
+/// leaves after the host's request is over, never inside it (where the
+/// host fails the request: its log reads "can't set config #1"). Ten
+/// attaches the way back makes them, each answer judged (config_attach());
+/// five then wait for the configuration's status stage to be taken where
+/// it was owed (at most 50 ms: USB 2.0 9.2.6.4's limit), five leave the
+/// bus at once, as letter n does.
+void tq_config_window() {
+    constexpr uint8_t runs = 5;
+    uint8_t owed = 0;
+    uint8_t back = 0;
+    for (uint8_t i = 0; i < runs; ++i) {
+        const ConfigAttach a = config_attach();
+        back = static_cast<uint8_t>(back + (a.back ? 1u : 0u));
+        owed = static_cast<uint8_t>(owed + (a.owed ? 1u : 0u));
+        if (a.owed) {
+            (void)pump_until([] { return !ep0_offered(); }, 50'000u);
+        }
+    }
+    for (uint8_t i = 0; i < runs; ++i) {
+        const ConfigAttach a = config_attach();
+        (void)detach<Device>();   // letter n's first act
+        back = static_cast<uint8_t>(back + (a.back ? 1u : 0u));
+        owed = static_cast<uint8_t>(owed + (a.owed ? 1u : 0u));
+    }
+    print(console, "  ", back, " of ", 2u * runs, " attaches configured, SET_CONFIGURATION's status stage still owed "
+          "at the answer in ", owed, " (the host's log names each such attach the five left at once)", crlf);
+    bench.verdict("every attach configured within the budget", back == 2u * runs);
+    bench.verdict("when back_on_the_bus() answers, the host's SET_CONFIGURATION is over: its status stage owed in none "
+                  "of ten attaches",
+                  owed == 0u);
+    const bool again = back_on_the_bus();
+    pump_us(100'000u);
+    bench.verdict("the device attached and configured again", again);
+    (void)quiet_port("after the attaches");
+}
+
+// =============================================================================
 // p - a Stop with the device configured
 // =============================================================================
 void tp_stop() {
@@ -2352,7 +2408,9 @@ int main() {
     bench.letter('h', "the cost of the block's accesses", th_cost);
     bench.letter('r', "release() and a CRS the program started", tr_release);
     bench.letter('n', "print onto the port detached and unread returns at once", tn_print);
+    bench.letter('q', "configured against the host's SET_CONFIGURATION", tq_config_window);
     bench.letter('p', "a Stop with the device configured (the host attached, outside the all-key)", tp_stop, false);
+
     bench.letter('y', "echo for 10 s (host-assisted)", ty_echo, false);
     bench.letter('j', "halts and clears over a running echo (host-assisted)", tj_halts, false);
     bench.letter('w', "the line coding and DTR from the host (host-assisted)", tw_line, false);

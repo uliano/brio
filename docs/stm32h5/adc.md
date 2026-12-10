@@ -516,12 +516,16 @@ request before the FIFO's three stages fill - stops the requests
 `brio::Nvic::enable(Adc::irq())`, and binds the converter's vector, whose
 body is `isr()` - then calls `restart_stream<Ring>()`, which restarts the
 ring at its first element, and clears its view with `View::clear()`.
+Nothing converted before the recovery reaches the restarted ring, and the
+stream goes on from the next trigger in order (letter `n`, "Bench
+findings").
 
 ## Bench findings
 
-Run on both boards (the STM32H562RGT6 and the STM32H562VGT6) with the
-image as it stands: `z` ten times on each (`ALL: 59 pass, 0 fail`),
-letter `j` ten more on each (20 runs of the contention letter a board).
+Run on both boards (the STM32H562RGT6 and the STM32H562VGT6): the
+letters of `z` but `n` ten times on each (59 verdicts, all passing),
+letter `j` ten more on each (20 runs of the contention letter a board),
+letter `n` three times on the STM32H562RGT6.
 Figures are from these runs; where the two boards differ both are given,
 the RGT6's first. Every bound a verdict uses is derived in the suite,
 beside the verdict.
@@ -612,6 +616,18 @@ beside the verdict.
   underrun flag. The stream set up again after it was whole every time
   (judged). The priority is chosen per peripheral, at `claim_stream()`
   ([dma.md](dma.md), "The priority rule here").
+- **The overrun's recovery** (letter `n`, three runs on the
+  STM32H562RGT6): letter `i`'s stream, its ring channel suspended for
+  100 us - 50 conversions against the three-stage FIFO - raised OVR every
+  time; `restart_stream<Ring>()` then `View::clear()`, with TIM2 stopped
+  so that no conversion could follow, answered true and left OVR clear,
+  and the restarted ring held no element before the first trigger after
+  it, both with the channel running again at the recovery and with it
+  still suspended. So no conversion from before the recovery reaches the
+  new ring - with OVRMOD = 0 the FIFO keeps its three (28.4.26), and
+  ADSTP's flush of them is not stated in the chapter; the measurement is
+  the evidence. The 4096 samples from the restart's first were the
+  ramp's levels in order, none off a level, no overrun or transfer error.
 - **The dual regular simultaneous mode** (letter `m`): one start on the
   master converted both, ADC_CDR holding PA4's 1099..1102 low and PA5's
   2897..2899 high for 1100 and 2900; `dual()` refused MDMA with ADC2 at
@@ -651,6 +667,10 @@ Driver gaps, each with its reason:
 
 Implemented, not bench-verified - each with what would measure it:
 
+- **The overrun's recovery with the trigger running**, as a program runs
+  it (the bench findings' runs stopped TIM2 across it, to count what
+  reaches the ring exactly): letter `n`'s two cases with TIM2 running
+  would.
 - **ADC3 (the H543/H553)**: compiled on both headers; a board with one.
 - **Bulb and trigger-controlled sampling, AUTDLY, discontinuous mode,
   JAUTO, triggered and resumed oversampling**: a letter each, a timer

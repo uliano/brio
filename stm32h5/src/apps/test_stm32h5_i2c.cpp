@@ -79,6 +79,17 @@
 //      addressing it, the write whole once the clock is back
 //   j  the contention test: the engines under twelve copy engines (GPDMA
 //      memory-to-memory blocks), every byte, every interrupt, every answer
+//   l  a transfer error on the engines: a write whose channel reads past the
+//      SRAMs, a read whose channel writes to the core's private bus; the
+//      status, the bus released within a byte and the STOP, the peer's
+//      count of matches and STOPs, the next tenure exact with no recover()
+//   h  held lines: the peer stretches SCL 60 ms at the address (no
+//      completion within 20 ms, recover() under the hold, both lines sampled
+//      under it and after, and the arbiter's next request started at once
+//      under the hold - a probe of nobody, no unstick() - judged by its
+//      status and the peer's count); the peer holds SDA (a tenure into it, then after a PE
+//      cycle i2c_arb_lost, the bus free at the peer's STOP); SDA held until
+//      three SCL falls (unstick()); a tenure exact after each
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -103,6 +114,7 @@
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
+#include "copy_load_h5.hpp"
 #include "twi_link_h5.hpp"
 
 /// The board's clock, 250 MHz from the 8 MHz crystal, with PLL3's R output
@@ -1828,55 +1840,10 @@ void tx_wake() {
 // j - the contention test: the engines under twelve copies
 // =============================================================================
 
-constexpr uint32_t load_words = 512;
-
-template <uint8_t N, uint8_t C>
-struct Load {
-    using Engine = DmaCopyEngine<N, C>;
-    alignas(16) static inline uint32_t src[load_words];
-    alignas(16) static inline uint32_t dst[load_words];
-    static inline uint32_t blocks = 0;
-    static inline uint32_t faults0 = 0;
-    static void prime(uint32_t seed) {
-        faults0 = Engine::faults();
-        uint32_t x = seed;
-        for (uint32_t& w : src) {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            w = x;
-        }
-        blocks = 0;
-    }
-    static void pump() {
-        if (!Engine::busy() && Engine::copy(dst, src, load_words)) {
-            blocks = blocks + 1u;
-        }
-    }
-    static bool settle_and_check() {
-        while (Engine::busy()) {
-        }
-        for (uint32_t i = 0; i < load_words; ++i) {
-            if (dst[i] != src[i]) {
-                return false;
-            }
-        }
-        return Engine::faults() == faults0;
-    }
-};
-
-template <typename... L>
-struct LoadSet {
-    static void arm() { (L::Engine::arm(), ...); }
-    static void prime() {
-        uint32_t seed = 0x1234'5678u;
-        ((L::prime(seed), seed += 0x9E37'79B9u), ...);
-    }
-    static void pump() { (L::pump(), ...); }
-    static bool settle_and_check() { return (L::settle_and_check() && ...); }
-    static uint32_t blocks() { return (L::blocks + ...); }
-    static constexpr uint32_t count = sizeof...(L);
-};
+/// The copy load (copy_load_h5.hpp): its settle bounded once for every suite.
+template <uint8_t n, uint8_t ch>
+using Load = h5load::Load<Ruler, n, ch>;
+using h5load::LoadSet;
 using Copies = LoadSet<Load<1, 4>, Load<1, 5>, Load<1, 6>, Load<1, 7>, Load<2, 0>, Load<2, 1>, Load<2, 2>, Load<2, 3>,
                        Load<2, 4>, Load<2, 5>, Load<2, 6>, Load<2, 7>>;
 static_assert(Copies::count == 12u);
@@ -1970,6 +1937,283 @@ void tj_contention() {
     bench.verdict("one interrupt a tenure under the load (STOPF), none from a channel", extra_irq == 0u);
     bench.verdict("the copies ran throughout (more than 1000 blocks) and every last block is exact",
                   copies_ok && Copies::blocks() > 1000u);
+}
+
+// =============================================================================
+// l - a transfer error on the engines
+// =============================================================================
+
+/// The bus released after a tenure's end: SCL and SDA high and BUSY clear,
+/// waited for at most one byte and the STOP - 10 bits at 400 kHz, 25 us,
+/// the HSI 1.6 % slow (25.4 us), and the 0.2 us rise of the pair's bus
+/// (the file header): 26 us.
+constexpr uint32_t release_bound_us = 26;
+bool bus_released() {
+    return wait_until<Ruler>([] { return SclPin::read() && SdaPin::read() && !Raw1::busy(); }, release_bound_us);
+}
+
+/// One tenure on the engined I2C1 whose channel faults: a write whose bytes
+/// after the first (the one start() stores itself) are read from the first
+/// address past the SRAMs, 0x200A_0000 (RM0481 2.3's map: reserved up to the
+/// secure alias), so the transmit channel's first beat reports a bus error
+/// (16.4.17); or a read whose bytes go to 0xE000_E000, on the core's private
+/// bus, which no GPDMA master reaches. The peer serves eight bytes at Fm.
+struct Faulted {
+    bool armed;        ///< the peer took the serve
+    bool ended;        ///< the tenure completed within its bound
+    uint8_t status;    ///< its status
+    uint32_t span;     ///< start() to the completion, cycles
+    bool released;     ///< the bus released within release_bound_us of the completion
+    uint32_t isr;      ///< I2C_ISR after that wait
+    bool scl, sda;     ///< the lines after it
+    bool reported;     ///< the peer's report read
+    twilink::Report rep;
+    bool next;         ///< the next tenure on the same host, no recover(), exact
+};
+
+/// The whole tenure's wire at Fm: the address and eight bytes, 81 bits at
+/// 400 kHz, 203 us; the HSI 1.6 % slow, 206 us; and letter k's 1000 cycles
+/// for the start and the end: 51 500 + 1 000 cycles at 250 MHz.
+constexpr uint32_t fault_bound_cycles = 206u * (SysClock::hz / 1'000'000u) + 1'000u;
+
+Faulted fault_once(bool write) {
+    Faulted o{};
+    twilink::Params a = serve_params(8, 0, 60);
+    o.armed = peer_act(h5twi::serve_h5, a);
+    if (!o.armed) {
+        return o;
+    }
+    (void)bring<Host1D>();
+    tally.clear();
+    Host1D::Request r{};
+    r.addr = peer_addr;
+    if (write) {
+        r.tx = lend<Lease::reply>(reinterpret_cast<const uint8_t*>(0x2009'FFFFu));
+        r.tx_len = 8;
+    } else {
+        r.rx = lend<Lease::reply>(reinterpret_cast<uint8_t*>(0xE000'E000u));
+        r.rx_len = 8;
+    }
+    r.speed = I2cSpeed::fast_400k;
+    r.engine = I2cEngine::dma;
+    host_done = false;
+    const uint32_t t0 = CycleCounter::now();
+    if (Host1D::start(r)) {
+        o.ended = true;
+        o.status = Host1D::status();
+    } else {
+        o.ended = wait_until<Ruler>([] { return host_done; },
+                                    fault_bound_cycles / (SysClock::hz / 1'000'000u) + 1u);
+        o.status = o.ended ? host_status : tenure_timed_out;
+    }
+    o.span = CycleCounter::now() - t0;
+    o.released = bus_released();
+    o.isr = Raw1::flags();
+    o.scl = SclPin::read();
+    o.sda = SdaPin::read();
+    if (!o.released) {
+        // A held bus answers no command: the peer's count and the next
+        // tenure are not asked (their verdicts fail), and the bus is put
+        // back by the arbiter's verbs for the letters after this one.
+        (void)Host1D::recover();
+        (void)Host1D::unstick();
+        settle_ms(70);
+        return o;
+    }
+    settle_ms(70);   // the serve's 60 ms deadline, which a short tenure leaves to run out
+    o.reported = peer_report(o.rep);
+    o.next = clean_after<Host1D>(I2cEngine::dma);
+    return o;
+}
+
+void print_faulted(const char* name, const Faulted& o) {
+    print(serial, "  ", name, ": ", o.ended ? "ended, status " : "did not end within the bound, ",
+          o.ended ? o.status : 0u, " in ", o.span, " cycles (bound ", fault_bound_cycles, "); the bus ",
+          o.released ? "released" : "NOT released", " (ISR ", hex(o.isr), ", SCL ", o.scl ? 1 : 0, ", SDA ",
+          o.sda ? 1 : 0, ")", crlf);
+    if (o.reported) {
+        print(serial, "    the peer: matches ", o.rep.addr_hits, ", STOPs ", o.rep.stops, ", received ", o.rep.aux0,
+              ", sent ", o.rep.aux1, ", flags ", hex(o.rep.flags), crlf);
+    }
+}
+
+void tl_dma_fault() {
+    if (!need_peer()) {
+        return;
+    }
+    const Faulted w = fault_once(true);
+    print_faulted("a write whose channel reads past the SRAMs", w);
+    const Faulted rd = fault_once(false);
+    print_faulted("a read whose channel writes to the core's private bus", rd);
+    (void)bring<Host1>();
+    bench.verdict("the stage: each tenure ends i2c_dma_fault (the channel's transfer error reached dma_isr()), "
+                  "within the whole tenure's wire and 1000 cycles",
+                  w.armed && rd.armed && w.ended && rd.ended && w.status == i2c_dma_fault &&
+                      rd.status == i2c_dma_fault && w.span <= fault_bound_cycles && rd.span <= fault_bound_cycles);
+    bench.verdict("the bus is released within one byte and the STOP of the completion (26 us): SCL and SDA high, "
+                  "BUSY clear, both directions",
+                  w.released && rd.released);
+    bench.verdict("the peer saw the tenure end on the wire: one address match and one STOP, both directions",
+                  w.reported && rd.reported && w.rep.addr_hits == 1u && w.rep.stops == 1u &&
+                      rd.rep.addr_hits == 1u && rd.rep.stops == 1u);
+    bench.verdict("the next tenure on the same engines, with no recover() between, runs exact at both ends",
+                  w.next && rd.next);
+}
+
+// =============================================================================
+// h - held lines: a stretch past the bound, a held SDA, arbitration lost
+// =============================================================================
+
+/// Wait for a tenure on host H already started, at most `us`.
+bool done_within(uint32_t us) {
+    return wait_until<Ruler>([] { return host_done; }, us);
+}
+
+/// The bound the families' arbiters are shown with (design/i2c-bus.md, "The
+/// per-bus timeout"): 20 ms.
+constexpr uint32_t arbiter_limit_us = 20'000u;
+
+void th_held() {
+    if (!need_peer()) {
+        return;
+    }
+    static const uint8_t four[4] = {0x21, 0x22, 0x23, 0x24};
+
+    // ---- SCL held by the target: the peer stretches 60 ms at the address --
+    // twi_peer's hold_us is spent before it answers the match, with SCL held
+    // (53.4.8): 60 ms, three times the limit, against a write of four bytes.
+    twilink::Params a = serve_params(4, 0, 300);
+    a.hold_us = 60'000u;
+    const bool armed = peer_act(h5twi::serve_h5, a);
+    const uint32_t t_act = CycleCounter::now();
+    (void)bring<Host1>();
+    Host1::Request r{};
+    r.addr = peer_addr;
+    r.tx = lend<Lease::reply>(four);
+    r.tx_len = 4;
+    r.speed = I2cSpeed::fast_400k;
+    host_done = false;
+    const bool async = !Host1::start(r);
+    const bool early = done_within(arbiter_limit_us);
+    const bool scl_held = !SclPin::read();
+    const bool rec = Host1::recover();
+    const bool idle = Host1::idle();
+    tally.clear();   // the entries the tenure took before the recover() are its own
+    // Both lines sampled under the hold, right after the recover().
+    const bool scl_under = SclPin::read();
+    const bool sda_under = SdaPin::read();
+    const bool busy_under = Raw1::busy();
+    // THE ARBITER'S NEXT REQUEST, AT ONCE. A timed bus (util/bus_master.hpp)
+    // calls recover() and starts the next queued request in the same turn,
+    // with no unstick(): here a probe of the address nobody holds, started
+    // with the peer still holding SCL, whose one right answer is
+    // i2c_nack_addr. The tenure's own bound (200 ms) outlasts the hold's
+    // remaining 40 ms.
+    const uint32_t t_probe = CycleCounter::now();
+    const uint8_t probe = tenure<Host1>(nobody, nullptr, 0, nullptr, 0, I2cSpeed::fast_400k);
+    const uint32_t probe_us = (CycleCounter::now() - t_probe) / (SysClock::hz / 1'000'000u);
+    spin_us<Ruler>(100);
+    // And both lines after it.
+    const bool scl_after = SclPin::read();
+    const bool sda_after = SdaPin::read();
+    // The wire put back for what follows, as a program would after a fault
+    // (not judged: the probe above is the verdict).
+    const uint8_t pulses = Host1::unstick();
+    // The serve's 300 ms deadline from its start, then its report.
+    (void)wait_until<Ruler>([t_act] { return CycleCounter::now() - t_act > 320u * (SysClock::hz / 1000u); },
+                            400'000u);
+    twilink::Report rep{};
+    const bool got = peer_report(rep);
+    const bool next = clean_after<Host1>(I2cEngine::interrupt);
+    print(serial, "  a 60 ms stretch at the address: completion within 20 ms ", early ? "yes" : "no", ", SCL held ",
+          scl_held ? 1 : 0, "; recover() ", rec ? 1 : 0, " idle ", idle ? 1 : 0, "; under the hold SCL ",
+          scl_under ? "high" : "LOW", " SDA ", sda_under ? "high" : "LOW", " BUSY ", busy_under ? 1 : 0,
+          "; the next request at once (a probe of nobody): ", probe, " (i2c_nack_addr ", i2c_nack_addr, ") in ",
+          probe_us, " us, then SCL ", scl_after ? "high" : "LOW", " SDA ", sda_after ? "high" : "LOW",
+          "; unstick() after it ", pulses, "; the peer: matches ", rep.addr_hits, ", received ", rep.aux0,
+          ", STOPs ", rep.stops, ", flags ", hex(rep.flags), crlf);
+    bench.verdict("the stage: a write into a 60 ms stretch has no completion within the 20 ms limit, SCL held low "
+                  "by the peer",
+                  armed && async && !early && scl_held);
+    bench.verdict("recover() under the held SCL reads PE back clear and leaves the host idle", rec && idle);
+    bench.verdict("the arbiter's next request started at once after recover(), under the hold, no unstick() between, "
+                  "a probe of an address nobody holds: i2c_nack_addr, and the peer took no byte of it (one match, "
+                  "nothing received)",
+                  probe == i2c_nack_addr && got && rep.addr_hits == 1u && rep.aux0 == 0u);
+    bench.verdict("the next tenure on the same host, with no init(), runs exact at both ends", next);
+
+    // ---- SDA held by the peer, taken on a quiet wire ----------------------
+    // The peer releases I2C1 and pulls SDA low from its pad once both lines
+    // have been high 40 us, a START the DUT's peripheral sees (BUSY), and lets
+    // it go at its 200 ms deadline (aux8 = 0: no SCL edge releases it).
+    twilink::Params h{};
+    h.ms = 200;
+    h.aux8 = 0;
+    const bool held_armed = peer_act(Op::hold_sda, h);
+    const bool sda_low = wait_until<Ruler>([] { return !SdaPin::read(); }, 100'000u);
+    const bool busy_seen = Raw1::busy();
+    static const uint8_t one[1] = {0x55};
+    tally.clear();
+    host_done = false;
+    Host1::Request r1{};
+    r1.addr = peer_addr;
+    r1.tx = lend<Lease::reply>(one);
+    r1.tx_len = 1;
+    r1.speed = I2cSpeed::fast_400k;
+    const bool async1 = !Host1::start(r1);
+    const bool done1 = done_within(arbiter_limit_us);
+    const uint8_t st1 = done1 ? host_status : tenure_timed_out;
+    const bool rec1 = done1 || Host1::recover();
+    host_done = false;
+    const bool async2 = !Host1::start(r1);
+    const bool done2 = done_within(arbiter_limit_us);
+    const uint8_t st2 = done2 ? host_status : tenure_timed_out;
+    if (!done2) {
+        (void)Host1::recover();
+    }
+    // The hold's 200 ms deadline from the action's start, of which some 45 ms
+    // have gone: 200 ms more are waited for SDA to rise, which with SCL high
+    // is a STOP on the wire.
+    const bool sda_back = wait_until<Ruler>([] { return SdaPin::read() && SclPin::read(); }, 200'000u);
+    spin_us<Ruler>(100);
+    const bool free_after = !Raw1::busy();
+    twilink::Report hr{};
+    const bool hgot = peer_report(hr);
+    const bool next2 = clean_after<Host1>(I2cEngine::interrupt);
+    print(serial, "  SDA held by the peer: low ", sda_low ? 1 : 0, ", BUSY ", busy_seen ? 1 : 0,
+          "; a tenure into it: ", done1 ? "answered " : "no answer within 20 ms ", done1 ? st1 : 0u,
+          "; after recover() (", rec1 ? 1 : 0, ") another: ", done2 ? "answered " : "no answer within 20 ms ",
+          done2 ? st2 : 0u, "; SDA back ", sda_back ? 1 : 0, ", BUSY after it ", free_after ? 0 : 1,
+          "; the peer counted ", hr.aux0, " SCL falls", crlf);
+    bench.verdict("the stage: the peer holds SDA low and the host's peripheral reads the bus busy", held_armed &&
+                  sda_low && busy_seen);
+    bench.verdict("a tenure into the held SDA is never answered i2c_ok", async1 && (!done1 || st1 != i2c_ok));
+    bench.verdict("after a PE cycle the next tenure goes out and loses its address's first one bit to the held "
+                  "line: i2c_arb_lost, within the 20 ms limit",
+                  rec1 && async2 && done2 && st2 == i2c_arb_lost);
+    bench.verdict("when the peer lets SDA go (a STOP on the wire) BUSY clears, and the next tenure with no "
+                  "recover() runs exact at both ends",
+                  sda_back && free_after && hgot && next2);
+
+    // ---- SDA held until SCL clocks it free: unstick() ---------------------
+    // The peer lets go after three SCL falling edges; no tenure runs into the
+    // hold, so all three are unstick()'s pulses.
+    h.ms = 400;
+    h.aux8 = 3;
+    const bool u_armed = peer_act(Op::hold_sda, h);
+    const bool u_low = wait_until<Ruler>([] { return !SdaPin::read(); }, 100'000u);
+    const uint8_t freed_at = Host1::unstick();
+    const bool u_high = SdaPin::read() && SclPin::read();
+    settle_ms(5);
+    twilink::Report ur{};
+    const bool ugot = peer_report(ur);
+    const bool next3 = clean_after<Host1>(I2cEngine::interrupt);
+    print(serial, "  SDA held for three SCL falls: unstick() answered ", freed_at, ", the lines high ",
+          u_high ? 1 : 0, "; the peer counted ", ur.aux0, " falls", crlf);
+    bench.verdict("unstick() clocks a held SDA free: three pulses, the lines high after its STOP, the peer having "
+                  "counted three falls",
+                  u_armed && u_low && freed_at == 3u && u_high && ugot && ur.aux0 == 3u);
+    bench.verdict("and the next tenure runs exact at both ends", next3);
 }
 
 void banner() {
@@ -2077,6 +2321,9 @@ int main() {
     bench.second_letter('w', "this board's client, written and read by the peer's host", tw_client);
     bench.second_letter('x', "the wake from Stop on an address match", tx_wake);
     bench.second_letter('j', "the contention test: the engines under twelve copies", tj_contention);
+    bench.second_letter('l', "a transfer error on the engines: the status, the bus, the next tenure", tl_dma_fault);
+    bench.second_letter('h', "held lines: a stretch past the limit, a held SDA, arbitration lost, unstick()",
+                        th_held);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", brio::crlf);

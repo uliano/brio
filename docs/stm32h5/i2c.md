@@ -241,7 +241,9 @@ and, on the H562/H563, DS14258's cell for the signal.
   `i2c_bus_error` for a START left standing by a program's own use of the
   resource.
 - `isr()`, `error_isr()`, `dma_isr()` - the bodies of the event line, the
-  error line and the channels; each true on the tenure's end.
+  error line and the channels; each true on the tenure's end, which
+  `dma_isr()` never is: a channel's transfer error ends the tenure on the
+  wire, and its completion is the STOPF entry's (below).
 - `status()`, `speed_ok(s)`, `scl_hz(s)`, `timing_of(s)`, `kernel_hz()`,
   `reference_hz()` (the core rate last given), `fast_plus_drive()`,
   `idle()`, `spurious_bus_errors()` (ES0565 2.14.2's flags swept),
@@ -327,6 +329,29 @@ copy engines. A receive channel still running at STOPF is waited for,
 bounded: the byte still standing in RXDR is read by hand, or the tenure
 answers `i2c_dma_fault` when the channel stays starved past the bound,
 never a short buffer under `i2c_ok`.
+
+**A transfer error ends the tenure on the wire.** A channel the GPDMA
+stops on a bus error (16.4.17) leaves the controller where it found it:
+a write stretching SCL on an empty TXDR, or a read receiving on with no
+channel to empty RXDR (53.4.7). The channels' body (`dma_isr()`) resets
+the channels, drops the DMA enables and the pump's interrupts in one
+store, lets the requester's buffers go, and ends the tenure on the wire;
+it completes `i2c_dma_fault` at its STOPF entry. Measured: a write so cut
+ends with STOP alone, the peer seeing the preloaded byte and the STOP;
+a read is not ended by STOP alone while its byte counter still counts -
+STOP with one byte read away left SCL and SDA low, BUSY and RXNE set.
+Read, not yet measured (letter l measures it): a read is ended by moving
+its count to the next byte - NBYTES 1, AUTOEND and STOP in one CR2
+store, the vendor library's own abort - and reading a standing RXDR byte
+away, so that the byte in the shifter completes as the last, NACKed and
+followed by the STOP (53.9.2), wherever in the read the error fell; the
+receive interrupt stays up until STOPF and reads away every byte that
+lands after, so that none stretches SCL however late the channels'
+vector came. A
+receive channel that fails on the read's last beat can lose the race to
+STOPF (the controller has already NACKed and stopped by AUTOEND), so the
+STOPF entry also reads the receive channel's error flag, one load,
+before it trusts EN's fall.
 
 **The vendor's library**, read before this engine was written:
 `HAL_I2C_Master_Transmit_IT` arms NACKIE and loads no byte before the
@@ -547,6 +572,16 @@ boards.
   Fm+ on the engines with twelve copy engines (GPDMA memory-to-memory
   blocks) running back to back on the other channels: every byte at both
   ends, `i2c_ok`, one interrupt a tenure, no receive channel late at STOPF.
+- **Held lines** (h, three runs with the STM32H562RGT6 the host, the peer
+  holding a line from its pad): a write into a target stretching SCL 60 ms
+  at the address has no completion within 20 ms (no time-out armed), and
+  `recover()` under the held SCL reads PE back clear and leaves the host
+  idle; a START into an SDA the peer holds low parks, BUSY standing, with
+  no answer in 20 ms; after a PE cycle the next goes out and loses its
+  address's first one bit, `i2c_arb_lost`; when the peer lets SDA go (a
+  STOP on the wire) BUSY clears and the next tenure runs exact with no
+  `recover()`; `unstick()` frees an SDA held for three SCL falls in three
+  pulses, the peer counting three.
 
 ## Not covered yet
 
@@ -588,16 +623,22 @@ Implemented, not bench-verified:
   call and OAR2's narrower masks on the client (letter r runs the widest).
 - RELOAD in controller mode (`reload()` with a controller transfer past 255
   bytes): a letter writing more than 255 bytes on the resource would.
-- Arbitration lost (`i2c_arb_lost`) and a bus error in a tenure: a second
-  controller racing this one would.
+- A bus error in a tenure: a second controller racing this one would.
 - A receive channel late at STOPF (the bounded wait and its
   `i2c_dma_fault`): letter j's copies run below the channel; a load above
   it would.
-- `unstick()` and `recover()` on a held wire, and the per-bus timeout's two
-  cases on this host (design/i2c-bus.md's table: a client holding SCL, a
-  START into a held SDA): letter f runs the two verbs on a healthy wire; a
-  peer holding a line would measure the rest, and this family's peer does
-  not serve `hold_sda`.
+- A transfer error's exit (`dma_fault()`, the tenure ended on the wire in
+  both directions, the receive channel's error read at STOPF): letter l
+  stages both directions and judges the bus free within a byte and the
+  STOP, the peer's match and STOP, and the next tenure; its run on the pair
+  would establish them.
+- The wire a target leaves when `recover()` drops a tenure it was
+  stretching, and the request a timed bus starts right after the
+  `recover()` (util/bus_master.hpp, no `unstick()` between): letter h
+  stages a 60 ms stretch, samples both lines under it and after, and
+  starts a probe of an address nobody holds at once after the `recover()`,
+  under the hold, judged by its status and the peer's count; its run on
+  the pair would establish them.
 - The client's `isr()` and `error_isr()` bound to its vectors: letter x's
   glue reads the resource itself; a target driven from its vectors would.
 - The wake from Stop on the CSI kernel, with ADDRACLR, or with a Stop

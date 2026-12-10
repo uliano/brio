@@ -61,7 +61,18 @@
  *    raised_at(): readbacks from main context, plain loads of words the
  *    dispatch, the vector or the controller writes; tallies() is a
  *    snapshot copied with interrupts masked; sleep_ceiling() is the idle
- *    path's look, two loads, asked with interrupts masked.
+ *    path's look, two loads, asked with interrupts masked. state() reads
+ *    CONFIGURED once the host has taken SET_CONFIGURATION's status stage,
+ *    or once the next setup packet is a request other than
+ *    SET_CONFIGURATION or SET_ADDRESS (the host moved on: its handshake of
+ *    the status stage was lost), not when the request is answered; a
+ *    repeated SET_CONFIGURATION, a SET_ADDRESS or a bus reset drops it.
+ *    The configuration is applied (the classes' endpoints armed, their
+ *    ports open) before that status stage, because the host may use the
+ *    endpoints the moment it ends, but a program that acts on CONFIGURED -
+ *    a detach, a suite's next letter - acts on a request the host has
+ *    finished, as SET_ADDRESS's address takes effect at its status stage
+ *    (USB 2.0 9.4.6, 9.4.7).
  *
  * Every attach follows a detach the host is sure to see. The instant the
  * pull-up last left the wire is the CONTROLLER's: it stamps it where the
@@ -595,6 +606,7 @@ public:
 
     // ---- readbacks, main context ------------------------------------------------
     /// The dispatch's view and the vector's suspend flag: two loads.
+    /// CONFIGURED from SET_CONFIGURATION's status stage on (the header).
     static UsbDeviceStatus state() { return {state_.load(), suspended_.load() != 0u}; }
     /// The address the dispatch last gave, zero in a new session.
     static uint8_t address() { return address_.load(); }
@@ -713,6 +725,8 @@ private:
         lost_seen_ = supply_lost_count_.load();
         back_seen_ = supply_back_count_.load();
         refused_seen_ = config_refused_.load();
+        configured_seen_ = configured_count_.load();
+        config_owed_ = false;
         awaiting_data_ = false;
     }
 
@@ -737,6 +751,7 @@ private:
                 address_.store(0u);
                 (Classes::control_reset(), ...);
             }
+            config_owed_ = false;
             awaiting_data_ = false;
             worst_.store(0u);   // a new session: its worst wait starts over
         }
@@ -756,11 +771,13 @@ private:
         const uint8_t refused = config_refused_.load();
         if (refused != refused_seen_) {
             refused_seen_ = refused;
+            config_owed_ = false;
             if (state_.load() == UsbBusState::configured) {
                 state_.store(UsbBusState::addressed);
                 (Classes::control_reset(), ...);
             }
         }
+        take_configured();
         const uint8_t s = setup_seq_.load();
         if (s != setup_done_) {
             const uint32_t lo = setup_lo_.load();
@@ -789,6 +806,22 @@ private:
                 answer_data(setup_done_, std::span<const uint8_t>(bytes, n));
                 note_wait(at);
             }
+        }
+    }
+
+    /// SET_CONFIGURATION's status stage taken: the configuration the
+    /// dispatch answered is the host's now. A count with no answer owed is
+    /// an older request's, which a newer setup packet has overtaken in the
+    /// dispatch's view (its own answer clears the debt). From read_news()
+    /// and from answer_setup(), after the setup number's load.
+    static void take_configured() {
+        const uint8_t configured = configured_count_.load();
+        if (configured != configured_seen_) {
+            configured_seen_ = configured;
+            if (config_owed_ && state_.load() == UsbBusState::addressed) {
+                state_.store(UsbBusState::configured);
+            }
+            config_owed_ = false;
         }
     }
 
@@ -901,6 +934,7 @@ private:
         rest();
         address_.store(0u);
         awaiting_data_ = false;
+        config_owed_ = false;
     }
 
     /// The vector's words at rest, from the dispatch, the vector off (the
@@ -912,6 +946,7 @@ private:
         stage_ = Stage::idle;
         early_ = no_early;
         pending_address_ = no_address;
+        config_status_owed_ = false;
         ep0_offer_ = false;
         applied_tag_ = ans_tag_.load();   // an answer published and never carried out is not the next session's
         halted_.store(0u);
@@ -950,6 +985,18 @@ private:
     // ---- the requests -------------------------------------------------------------------
     static void answer_setup(uint8_t seq, const UsbSetup& s, uint32_t at) {
         pending_setup_ = s;
+        // The status stage may have gone just before this setup packet: the
+        // vector counts it before it numbers the setup packet, and this
+        // look comes after the number's, so it sees the count. A debt still
+        // standing was followed by this setup packet: a request that
+        // replaces it drops it; any other shows the host moved on past it -
+        // the status stage's handshake lost on the way - and makes it the
+        // host's.
+        take_configured();
+        if (config_owed_ && !usb_replaces_configuration(s) && state_.load() == UsbBusState::addressed) {
+            state_.store(UsbBusState::configured);
+        }
+        config_owed_ = false;
         Answer a;
         if (s.type() == UsbSetup::type_standard) {
             a = standard(s);
@@ -1053,7 +1100,10 @@ private:
             if (st == UsbBusState::configured) {
                 (Classes::control_reset(), ...);
             }
-            state_.store(UsbBusState::configured);
+            // CONFIGURED when the vector reports the status stage taken
+            // (read_news()): until then the device stays ADDRESSED.
+            state_.store(UsbBusState::addressed);
+            config_owed_ = true;
             return ack(Action::configure, 1u);
         case UsbRequest::get_configuration:
             scratch_[0] = st == UsbBusState::configured ? 1u : 0u;
@@ -1304,6 +1354,7 @@ private:
             Controller::deconfigure_endpoints();
             (Classes::reset(), ...);
             pending_address_ = no_address;
+            config_status_owed_ = false;
             stage_ = Stage::idle;
             early_ = no_early;
             halted_.store(0u);
@@ -1318,8 +1369,9 @@ private:
             // Endpoint zero unarmed until the dispatch answers (withdrawn
             // above): the host is answered NAK; and an address the abandoned
             // request was waiting to apply is dropped (its status stage
-            // never went).
+            // never went), and so is a configuration's status owed.
             pending_address_ = no_address;
+            config_status_owed_ = false;
             const UsbSetup s = Controller::setup();
             setup_lo_.store(static_cast<uint32_t>(s.request_type) | (static_cast<uint32_t>(s.request) << 8) |
                             (static_cast<uint32_t>(s.value) << 16));
@@ -1396,7 +1448,7 @@ private:
             if ((in & bit) != 0u) {
                 if (n == 0u) {
                     ep0_offer_ = false;   // taken; ep0_in_done() notes the next offer
-                    ep0_in_done();
+                    moved = ep0_in_done() || moved;
                 } else {
                     (deliver_in<Classes>(n) || ...);
                 }
@@ -1426,7 +1478,7 @@ private:
     /// abandoned request left offered).
     [[gnu::always_inline]] static void close_control(UsbReport& r) {
         if (stage_ == Stage::status_in && (r.in_done & 1u) != 0u) {
-            ep0_in_done();
+            (void)ep0_in_done();   // a news word it moves rings with the setup packet's
         }
         r.in_done = static_cast<uint16_t>(r.in_done & ~1u);
         early_ = no_early;
@@ -1509,6 +1561,7 @@ private:
                 if (!apply_configuration(value)) {
                     return true;
                 }
+                config_status_owed_ = value != 0u;
                 break;
             case Action::halt_set:
             case Action::halt_clear: {
@@ -1595,7 +1648,9 @@ private:
         tx_sent_ = static_cast<uint16_t>(tx_sent_ + n);
     }
 
-    static void ep0_in_done() {
+    /// An IN completion on endpoint zero, by stage. True when a news word
+    /// moved (a configuration's status stage taken).
+    static bool ep0_in_done() {
         switch (stage_) {
         case Stage::in_data:
             if (tx_sent_ < tx_length_) {
@@ -1608,22 +1663,28 @@ private:
                 stage_ = Stage::status_out;
                 ep0_submitted(Controller::submit_out(0, usb_full_speed_packet));
             }
-            return;
+            return false;
         case Stage::in_zlp:
             stage_ = Stage::status_out;
             ep0_submitted(Controller::submit_out(0, usb_full_speed_packet));
-            return;
+            return false;
         case Stage::status_in:
             // The status of an OUT request went: an address waiting for it
-            // takes effect now, at the old address it travelled at.
+            // takes effect now, at the old address it travelled at, and a
+            // configuration waiting for it is reported to the dispatch.
+            stage_ = Stage::idle;
             if (pending_address_ != no_address) {
                 Controller::set_address(pending_address_);
                 pending_address_ = no_address;
             }
-            stage_ = Stage::idle;
-            return;
+            if (config_status_owed_) {
+                config_status_owed_ = false;
+                configured_count_.store(static_cast<uint8_t>(configured_count_.load() + 1u));
+                return true;
+            }
+            return false;
         default:
-            return;
+            return false;
         }
     }
 
@@ -1731,6 +1792,9 @@ private:
     static inline uint8_t lost_seen_ = 0;
     static inline uint8_t back_seen_ = 0;
     static inline uint8_t refused_seen_ = 0;
+    static inline uint8_t configured_seen_ = 0;
+    // SET_CONFIGURATION(1) answered, its status stage not yet reported
+    static inline bool config_owed_ = false;
     static inline bool awaiting_data_ = false;
     static inline bool supply_ok_ = true;
     static inline BootCause boot_ = BootCause::power_on;
@@ -1746,6 +1810,7 @@ private:
     static inline Word<uint8_t, By::isr> supply_lost_count_{0};
     static inline Word<uint8_t, By::isr> supply_back_count_{0};
     static inline Word<uint8_t, By::isr> config_refused_{0};
+    static inline Word<uint8_t, By::isr> configured_count_{0};   // configurations whose status stage went
     static inline Word<uint8_t, By::isr> suspended_{0};
     static inline Word<uint8_t, By::isr> setup_seq_{0};
     static inline Word<uint32_t, By::isr> setup_lo_{0};
@@ -1779,6 +1844,7 @@ private:
     static inline uint8_t rx_got_ = 0;
     static inline uint8_t early_ = no_early;
     static inline uint8_t pending_address_ = no_address;
+    static inline bool config_status_owed_ = false;   // a configuration applied, its status stage not yet taken
     static inline bool ep0_offer_ = false;   // an offer stands on endpoint zero, made and not taken or withdrawn
     static inline uint8_t status_[2]{};
     // A pass is running: the vector's, read by polled() with interrupts

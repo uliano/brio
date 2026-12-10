@@ -485,6 +485,59 @@ TEST_CASE_TEMPLATE("the device enumerates to configured, the address written at 
     R::detach();
 }
 
+TEST_CASE_TEMPLATE("CONFIGURED is read once the host has taken SET_CONFIGURATION's status stage", R, One, Deep, H5) {
+    R::fresh();
+    R::attach();
+    R::Sim::host_reset();
+    R::settle();
+    (void)R::control_read(get_descriptor(UsbDescriptorType::device, 0, 64));
+    REQUIRE(R::control_write({0x00, UsbRequest::set_address, 7, 0, 0}));
+    (void)R::control_read(get_descriptor(UsbDescriptorType::configuration, 0, 255));
+    // The request answered and carried out: the configuration applied before
+    // its status stage (the port open, its receptions armed), the device
+    // still ADDRESSED - a program acting on CONFIGURED here would act on a
+    // request the host has not finished.
+    R::Sim::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    R::settle();
+    CHECK(R::Port::tx_state() == PortState::open);
+    CHECK(R::Device::state().state == UsbBusState::addressed);
+    // A request read back in that window answers the configuration not yet
+    // the host's either: nothing else changes until the status stage.
+    const auto status = R::Sim::host_in(0);
+    REQUIRE(status.has_value());
+    CHECK(status->empty());
+    R::settle();
+    CHECK(R::Device::state().state == UsbBusState::configured);
+    // The status stage's handshake lost: the device never sees its IN taken,
+    // the host moves on to another request - which makes the configuration
+    // the host's.
+    R::Sim::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    R::settle();
+    CHECK(R::Device::state().state == UsbBusState::addressed);
+    (void)R::control_read(get_descriptor(UsbDescriptorType::device, 0, 18));
+    CHECK(R::Device::state().state == UsbBusState::configured);
+    // A configuration followed by a request that replaces it is dropped:
+    // a repeated SET_CONFIGURATION, then a SET_ADDRESS.
+    R::Sim::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    R::settle();
+    R::Sim::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    R::settle();
+    CHECK(R::Device::state().state == UsbBusState::addressed);
+    R::Sim::host_setup({0x00, UsbRequest::set_address, 9, 0, 0});
+    R::settle();
+    CHECK(R::Device::state().state == UsbBusState::addressed);
+    REQUIRE(R::control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    CHECK(R::Device::state().state == UsbBusState::configured);
+    // A bus reset between the answer and the status stage leaves it DEFAULT.
+    R::Sim::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    R::settle();
+    R::Sim::host_reset();
+    R::settle();
+    CHECK(R::Device::state().state == UsbBusState::defaulted);
+    CHECK(R::Sim::violations == 0u);
+    R::detach();
+}
+
 TEST_CASE("a data stage ending on a packet boundary short of the request gets its zero-length packet") {
     One::fresh();
     One::attach();
@@ -1979,6 +2032,59 @@ TEST_CASE_TEMPLATE("a request's dispatch against the vector at every point: one 
         CHECK(R::Device::queue.size() == 1u);   // the first news event, and no second
         R::settle();
         CHECK_FALSE(R::Device::state().suspended);
+        R::detach();
+    }
+}
+
+TEST_CASE_TEMPLATE("the status stage and the next setup packet against the dispatch at every point: CONFIGURED kept",
+                   R, One, Deep) {
+    // SET_CONFIGURATION(1) answered, its status stage taken by the host,
+    // the vector not yet run; then a dispatch (an attach while attached
+    // reads the news first) with the vector run at each of its points,
+    // carrying the status stage's completion and the next setup packet
+    // together. However the two land against the dispatch's loads, the
+    // configuration must be reported.
+    const auto setup = [] {
+        R::fresh();
+        R::attach();
+        R::Sim::host_reset();
+        R::settle();
+        (void)R::control_read(get_descriptor(UsbDescriptorType::device, 0, 64));
+        REQUIRE(R::control_write({0x00, UsbRequest::set_address, 7, 0, 0}));
+        (void)R::control_read(get_descriptor(UsbDescriptorType::configuration, 0, 255));
+        R::Sim::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+        R::settle();
+        REQUIRE(R::Device::state().state == UsbBusState::addressed);
+        const auto status = R::Sim::host_in(0);
+        REQUIRE(status.has_value());
+        REQUIRE(post<typename R::Device>(UsbAttach{}));
+    };
+    const auto next_setup = [] { R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18)); };
+    setup();
+    const uint32_t points = points_of([] { (void)R::Kernel::step(); });
+    R::settle();
+    R::detach();
+    for (uint32_t k = 0; k <= points; ++k) {
+        setup();
+        static bool toggled;
+        toggled = false;
+        Explorer::reset({k}, [] {
+            if (R::Sim::in_vector) {
+                return;
+            }
+            toggled = true;
+            R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+            R::vector();
+        });
+        (void)R::Kernel::step();
+        Explorer::reset();
+        if (!toggled) {
+            next_setup();
+            R::vector();
+        }
+        R::settle();
+        INFO("point " << k);
+        CHECK(R::Device::state().state == UsbBusState::configured);
         R::detach();
     }
 }

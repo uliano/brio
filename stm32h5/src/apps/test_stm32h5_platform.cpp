@@ -584,9 +584,15 @@ void ts_console() {
     bench.verdict("the block drained", drained);
     bench.verdict("the span is the frames' time at the actual baud (within -1 bit .. +1 frame)",
                   span + bit_cycles >= frames_cycles && span <= frames_cycles + 10u * bit_cycles);
-    // With the 8-deep transmit FIFO refilled from its threshold, an entry
-    // moves several bytes: fewer interrupts than bytes by at least half.
-    bench.verdict("the FIFO batches: at most one interrupt per two bytes", entries * 2u <= n + 2u);
+    // The 8-deep transmit FIFO refilled at its threshold, the transport's
+    // default "TXFIFO empty" (st_usart/usart.hpp, tx_on_threshold): every
+    // entry while the block streams finds eight places free and the ring,
+    // filled far faster than the wire drains it, holding more than eight, so
+    // n / 8 = 32 entries refill; one more where the threshold's interrupt is
+    // armed with the FIFO already empty, and one at the end that finds the
+    // ring empty and disarms it: n / 8 + 2 = 34 at most.
+    bench.verdict("the FIFO batches: at most one interrupt per eight bytes, and two (n / 8 + 2)",
+                  entries <= n / 8u + 2u);
     console_drain();
     const uint32_t cross = crossover_bytes();
     print(serial, "  memcpy wins from ", cross, " bytes; the transport's copy_crossover is ",

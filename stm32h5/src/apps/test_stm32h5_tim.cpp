@@ -701,6 +701,12 @@ void to_one_pulse() {
     // states - which test_stm32h5_exti's letter l sees on its first edge).
     (void)Line0::trigger();
     spin_nops(1'000);
+    // One pulse first, its edges discarded: fire()'s own lines into the
+    // instruction cache, so the measured call finds them warm (a cold line
+    // costs up to 8 cycles, the line above).
+    Shot::fire();
+    spin_nops(20'000);
+    const bool warmed = !Shot::busy();
     edge_count = 0;
     const uint32_t t0 = CycleCounter::now();
     Shot::fire();
@@ -716,15 +722,23 @@ void to_one_pulse() {
     const uint32_t width = (rise && fall) ? *fall - *rise : 0u;
     print(serial, "  fire() to the rising edge ", delay, " cycles (27 of them the EXTI's entry), width ", width,
           " cycles", crlf);
-    bench.verdict("the pulse armed, two edges, and the counter stopped itself", ok && stopped && edges == 2u);
+    bench.verdict("the pulse armed, two edges, and the counter stopped itself", ok && warmed && stopped && edges == 2u);
     // The width: rise at CNT = 2500, fall at the update after CNT = 7499,
     // 5000 counts; both edges stamped the same way: +-2.
     bench.verdict("width 5000 cycles (+-2)", width >= 4'998u && width <= 5'002u);
-    // The delay: 2500 counts, the counter starting one clock after CEN
-    // (43.6.1), fire()'s two register stores (CNT, then CR1's
-    // read-modify-write: three APB accesses of a few cycles each) and the
-    // EXTI's 27 cycles of entry: within 2527 .. 2560.
-    bench.verdict("delay 2500 counts plus the entry (2527 .. 2560 cycles)", delay >= 2'527u && delay <= 2'560u);
+    // The delay. At least the 2500 counts of a counter on the 250 MHz PCLK1
+    // that cannot start before CEN is stored, and the EXTI handler's entry,
+    // a constant 27 cycles from a NOP (test_stm32h5_exti's letter l): 2527.
+    // At most that, plus the counter starting one clock after CEN (43.6.1),
+    // plus fire() from the cycle counter's read to CEN's store - warm, as
+    // stm32h5/usb.hpp's cost model counts a path: at most eight
+    // instructions (the counter's read, two base addresses, CNT's store,
+    // CR1's load, the OR, CR1's store and one more) at two cycles each, 16,
+    // two literal loads at two more, 4, and three accesses to TIM2 at four
+    // HCLK and two PCLK1 cycles each, 18 (every bus at the system clock,
+    // stm32h5/clock.hpp) - 38 - plus the edge's synchronization into the
+    // EXTI, 4 cycles (letter h's edges): 2527 + 1 + 38 + 4 = 2570.
+    bench.verdict("delay 2500 counts plus the entry (2527 .. 2570 cycles)", delay >= 2'527u && delay <= 2'570u);
     T2::release();
     TimPad<tim2_ch1>::release();
 }

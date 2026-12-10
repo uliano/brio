@@ -76,6 +76,18 @@ restriction the model does not express appeared: the kernel tick stops
 in standby, so a plain site may only arm standby with no time event
 armed ([the SAM C21 platform page](../samc21/platform.md)).
 
+A clock that does not come back is a fault, not a slower program: where
+a site puts the clock task's tree back after a Stop or a Standby (the
+STM32G0, STM32F4, STM32H5, CH32V00x and CH32V203/V303 sites, in
+`disarm()` and in the timed sites' interrupt bodies), a restore that
+answers false - the crystal did not start, a PLL did not lock, within
+their bounded waits - goes to the site's last template argument,
+`OnClockFault`, whose default, `SleepClockPanic` (`util/power.hpp`),
+panics on the platform with the breadcrumb `PanicCode::assert_failed`
+and `sleep_clock_fault_context`, rather than let the program run on the
+wake clock with every rate computed for the promised one. A program that
+would rather carry on names a type of its own.
+
 On the STM32G0 the site's two functions absorbed everything that
 family asks of a sleeper, a SYSCLK restore after a Stop (the part comes
 back on HSI16, 5.3 of its manual) and a kernel-ticker pause across it,

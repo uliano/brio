@@ -56,6 +56,13 @@
 //      with the buffer off and the factory trims they load
 //   m  the dual regular simultaneous mode, ADC1 on PA4 and ADC2 on PA5,
 //      one start, both data in ADC_CDR
+//   n  the overrun's recovery: letter i's stream, its ring channel
+//      suspended 100 us so the converter overruns, then adc.md's recovery
+//      (restart_stream() and the view cleared) as a program runs it and,
+//      as the instrument, with TIM2 stopped across it (nothing converted
+//      before it may reach the restarted ring); 4096 samples from its first
+//      judged against the ramp; the channel resumed before the recovery,
+//      and still suspended at it
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -83,6 +90,8 @@
 #include "util/ring.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
+
+#include "copy_load_h5.hpp"
 
 using SysClock = board::Clock;
 constexpr SysClock clock;
@@ -830,56 +839,11 @@ Tally player_tally{};
 volatile bool streaming = false;
 
 // ---- the copy load: fourteen copy engines --------------------------------------------------
-constexpr uint32_t load_words = 512;   // 2 Kbytes a block
 
+/// The copy load (copy_load_h5.hpp): its settle bounded once for every suite.
 template <uint8_t n, uint8_t ch>
-struct Load {
-    using Engine = DmaCopyEngine<n, ch>;
-    alignas(16) static inline uint32_t src[load_words];
-    alignas(16) static inline uint32_t dst[load_words];
-    static inline uint32_t blocks = 0;
-    static inline uint32_t faults0 = 0;
-
-    static void prime(uint32_t seed) {
-        faults0 = Engine::faults();
-        uint32_t x = seed;
-        for (uint32_t& w : src) {
-            x ^= x << 13;
-            x ^= x >> 17;
-            x ^= x << 5;
-            w = x;
-        }
-        blocks = 0;
-    }
-    static void pump() {
-        if (!Engine::busy() && Engine::copy(dst, src, load_words)) {
-            blocks = blocks + 1u;
-        }
-    }
-    static bool settle_and_check() {
-        while (Engine::busy()) {
-        }
-        for (uint32_t i = 0; i < load_words; ++i) {
-            if (dst[i] != src[i]) {
-                return false;
-            }
-        }
-        return Engine::faults() == faults0;
-    }
-};
-
-template <typename... L>
-struct LoadSet {
-    static void arm(DmaPriority p) { (L::Engine::arm(p), ...); }
-    static void prime() {
-        uint32_t seed = 0x1234'5678u;
-        ((L::prime(seed), seed += 0x9E37'79B9u), ...);
-    }
-    static void pump() { (L::pump(), ...); }
-    static bool settle_and_check() { return (L::settle_and_check() && ...); }
-    static uint32_t blocks() { return (L::blocks + ...); }
-    static constexpr uint32_t count = sizeof...(L);
-};
+using Load = h5load::Load<Ruler, n, ch>;
+using h5load::LoadSet;
 
 using Copies = LoadSet<Load<1, 2>, Load<1, 3>, Load<1, 4>, Load<1, 5>, Load<1, 6>, Load<1, 7>, Load<2, 0>, Load<2, 1>,
                        Load<2, 2>, Load<2, 3>, Load<2, 4>, Load<2, 5>, Load<2, 6>, Load<2, 7>>;
@@ -921,11 +885,12 @@ struct StreamSetup {
     DmaPriority copies = DmaPriority::low_weight_low;
 };
 
-template <bool load>
-StreamResult run_stream(uint32_t n, const StreamSetup& setup = {}) {
-    StreamResult r{};
-    r.first_break = 0xFFFFFFFFu;
-    using T2 = Tim<2>;
+using T2 = Tim<2>;
+
+/// The stream's parts as letter i runs them, nothing started: TIM2 pacing
+/// the DAC and the ADC, the DAC's player bound over the ramp, ADC1 on PA4
+/// bound to its ring, the flags cleared. False when a part refused.
+bool stream_parts(const StreamSetup& setup) {
     T2::init();
     (void)T2::configure({.prescaler = 0, .period = tim_period - 1u});
     (void)T2::output_channel(1, {.mode = TimOutputMode::pwm1, .compare = tim_adc_at, .preload = true});
@@ -948,7 +913,14 @@ StreamResult run_stream(uint32_t n, const StreamSetup& setup = {}) {
     (void)A1::select_channel(ch_out1);
     const bool as = A1::claim_stream<AdcRing>(adc_ring, setup.ring);
     A1::clear_flags(AdcFlag::all);
-    if (!(dc && ds && de && ai && as)) {
+    return dc && ds && de && ai && as;
+}
+
+template <bool load>
+StreamResult run_stream(uint32_t n, const StreamSetup& setup = {}) {
+    StreamResult r{};
+    r.first_break = 0xFFFFFFFFu;
+    if (!stream_parts(setup)) {
         return r;
     }
     if constexpr (load) {
@@ -1125,6 +1097,218 @@ void tj_contention() {
     print(serial, "  the stream alone after it:", crlf);
     print_stream(after);
     bench.verdict("after it the stream, set up again, is whole", stream_whole(after, 4096u) && lo.copies_ok);
+}
+
+// =============================================================================
+// n - the overrun's recovery: restart_stream()
+// =============================================================================
+
+/// Samples read from the stream's view and judged as letter i judges them:
+/// each against the nearest level, and each the level after the one before
+/// it from the sample `skip` on.
+struct Judged {
+    uint32_t samples = 0;
+    uint32_t bad = 0;
+    uint32_t breaks = 0;
+    uint32_t first_break = 0xFFFFFFFFu;
+    uint32_t overruns = 0;
+    uint32_t expect = 0xFFFFFFFFu;
+    uint32_t head[6] = {};
+};
+
+/// Read `n` more samples into `j` from the view, at most letter i's budget
+/// for them (twice the pace, and 10 ms).
+void read_judged(Judged& j, uint32_t n, uint32_t skip) {
+    const uint32_t want = j.samples + n;
+    const uint32_t t0 = CycleCounter::now();
+    const uint32_t budget = 2u * n * tim_period + SysClock::hz / 100u;
+    while (j.samples < want && CycleCounter::now() - t0 < budget) {
+        const std::span<const uint16_t> run = AdcView::read_span();
+        uint32_t used = 0;
+        for (const uint16_t s : run) {
+            if (j.samples >= want) {
+                break;
+            }
+            if (j.samples < 6u) {
+                j.head[j.samples] = s;
+            }
+            uint32_t off = 0;
+            const uint32_t lk = level_of(s, off);
+            if (off > loop_bound) {
+                j.bad = j.bad + 1u;
+            }
+            if (j.samples >= skip && j.expect != 0xFFFFFFFFu && lk != j.expect) {
+                j.breaks = j.breaks + 1u;
+                if (j.first_break == 0xFFFFFFFFu) {
+                    j.first_break = j.samples;
+                }
+            }
+            j.expect = (lk + 1u) % ramp_len;
+            j.samples = j.samples + 1u;
+            used = used + 1u;
+        }
+        if (used != 0u && !AdcView::consume(used)) {
+            j.overruns = j.overruns + 1u;
+        }
+    }
+}
+
+/// One staged overrun and its recovery.
+struct Restart {
+    bool parts;         ///< the stream's parts set up
+    bool before_ok;     ///< the 256 samples before the hold whole
+    bool held;          ///< SUSPF read while the hold stood
+    bool overran;       ///< OVR standing at the hold's end
+    bool restarted;     ///< restart_stream() answered true
+    bool ovr_down;      ///< OVR clear after it
+    uint32_t stale;     ///< elements in the ring before any trigger after the restart
+    Judged after;       ///< the 4096 samples from the restart's first
+    bool ovr_end;       ///< OVR at the end of the 4096
+    uint32_t faults;    ///< the ring's transfer errors over the run
+};
+
+/// The stream of letter i alone; 256 samples read; then the ring's channel
+/// (GPDMA1 channel 1) suspended for 100 us (CxCR.SUSP, 16.4.4): 50
+/// conversions at 500 ksps against the converter's three-stage FIFO
+/// (28.4.26) and the channel's own FIFO of 8 bytes (four samples), so OVR
+/// rises, and with OVRMOD = 0 the three oldest unserved conversions stay in
+/// the FIFO with the requests blocked until OVR is cleared (28.4.26). With
+/// `resume`, the channel runs again before the recovery (a starvation that
+/// ended); without, it is still suspended when the recovery begins (one that
+/// lasts). Then adc.md's recovery runs as the page prints it:
+/// restart_stream<Ring>(), then View::clear(), and 4096 samples are judged
+/// from the first. With `freeze` - the instrument's, not a program's step -
+/// TIM2 is stopped across the recovery, so no conversion follows it until
+/// TIM2 runs again, and what the ring holds before then can only be data
+/// converted before the recovery: counted exactly. Without it the trigger
+/// runs on, as in a program, and stale data would show as a sample out of
+/// the ramp's order at the head (one chance in 26 of landing on the right
+/// level, which the frozen case does not leave).
+Restart restart_once(bool resume, bool freeze) {
+    Restart o{};
+    o.parts = stream_parts({});
+    if (!o.parts) {
+        return o;
+    }
+    const uint32_t faults0 = AdcRing::faults();
+    ring_tally.reset();
+    player_tally.reset();
+    AdcView::clear();
+    AdcView::clear_overruns();
+    streaming = true;
+    (void)Player::start(ramp);
+    (void)AdcRing::start();
+    A1::start();
+    T2::enable(true);
+    Judged before{};
+    // The first three samples are the cold start's (letter i's reason).
+    read_judged(before, 256u, 3u);
+    o.before_ok = before.samples == 256u && before.bad == 0u && before.breaks == 0u && before.overruns == 0u;
+
+    // SUSP written with EN clear, as DmaChannel::reset() writes it (a write
+    // of EN = 0 is ignored on a running channel, 16.8.9).
+    DMA_Channel_TypeDef& ch = DmaChannel<1, 1>::regs();
+    const uint32_t cr = ch.CCR;
+    ch.CCR = (cr & ~DMA_CCR_EN) | DMA_CCR_SUSP;
+    spin_us<Ruler>(100);
+    o.held = (ch.CSR & DMA_CSR_SUSPF) != 0u;
+    o.overran = A1::overrun();
+    if (resume) {
+        ch.CCR = cr & ~(DMA_CCR_EN | DMA_CCR_SUSP);
+        ch.CFCR = DMA_CFCR_SUSPF;
+        spin_us<Ruler>(10);
+    }
+    if (freeze) {
+        // No trigger from here: a conversion begun at the last edge ends
+        // within its 37 ADC cycles at 62.5 MHz (592 ns); 2 us are waited.
+        T2::enable(false);
+        spin_us<Ruler>(2);
+    }
+    o.restarted = A1::restart_stream<AdcRing>();
+    AdcView::clear();
+    AdcView::clear_overruns();
+    o.ovr_down = !A1::overrun();
+    if (freeze) {
+        // 20 us with TIM2 stopped: anything the ring holds now was converted
+        // before the recovery.
+        spin_us<Ruler>(20);
+        o.stale = AdcView::count();
+        T2::enable(true);
+    }
+    // Judged from the first: TIM2 runs, or only paused, so its updates (the
+    // DAC's next level) and its OC2 edges (a conversion) go on alternating,
+    // and every sample after the first is the level after the one before
+    // it - no sample after the restart is exempt.
+    read_judged(o.after, 4096u, 0u);
+
+    T2::enable(false);
+    (void)A1::stop();
+    o.ovr_end = A1::overrun();
+    AdcRing::stop();
+    Dac::release();   // DMAEN cleared before the channel stops
+    Player::stop();
+    streaming = false;
+    o.after.overruns = o.after.overruns + AdcView::overruns();
+    o.faults = AdcRing::faults() - faults0;
+    T2::release();
+    (void)A1::disable();
+    return o;
+}
+
+void print_restart(const char* name, const Restart& o) {
+    print(serial, "  ", name, ": parts ", o.parts ? 1 : 0, ", the 256 before ", o.before_ok ? "whole" : "NOT whole",
+          "; SUSPF ", o.held ? 1 : 0, ", OVR ", o.overran ? 1 : 0, "; restart_stream() ", o.restarted ? 1 : 0,
+          ", OVR after it ", o.ovr_down ? 0 : 1, "; in the ring before any trigger ", o.stale, crlf);
+    print(serial, "    after: samples ", o.after.samples, " (head ", o.after.head[0], " ", o.after.head[1], " ",
+          o.after.head[2], " ", o.after.head[3], " ", o.after.head[4], " ", o.after.head[5], "), off the levels ",
+          o.after.bad, ", out of order ", o.after.breaks);
+    if (o.after.first_break != 0xFFFFFFFFu) {
+        print(serial, " (first at ", o.after.first_break, ")");
+    }
+    print(serial, ", view overruns ", o.after.overruns, ", OVR at the end ", o.ovr_end ? 1 : 0, ", faults ", o.faults,
+          crlf);
+}
+
+void tn_restart() {
+    if (!drain_console()) {
+        bench.verdict("the console drained before the window", false);
+        return;
+    }
+    const Restart a = restart_once(true, true);
+    print_restart("TIM2 stopped, the channel resumed before the recovery", a);
+    if (!drain_console()) {
+        return;
+    }
+    const Restart b = restart_once(false, true);
+    print_restart("TIM2 stopped, the channel still suspended at the recovery", b);
+    if (!drain_console()) {
+        return;
+    }
+    const Restart c = restart_once(true, false);
+    print_restart("as a program runs it, the channel resumed before the recovery", c);
+    if (!drain_console()) {
+        return;
+    }
+    const Restart d = restart_once(false, false);
+    print_restart("as a program runs it, the channel still suspended at the recovery", d);
+    const auto staged = [](const Restart& o) { return o.parts && o.before_ok && o.held && o.overran; };
+    bench.verdict("the stage: the stream whole for 256 samples, then 100 us of a suspended ring channel (SUSPF) "
+                  "overruns the converter (OVR), all four cases",
+                  staged(a) && staged(b) && staged(c) && staged(d));
+    bench.verdict("restart_stream() answers true and leaves OVR clear, all four cases",
+                  a.restarted && b.restarted && c.restarted && d.restarted && a.ovr_down && b.ovr_down &&
+                      c.ovr_down && d.ovr_down);
+    bench.verdict("nothing converted before the recovery reaches the restarted ring: with TIM2 stopped it holds no "
+                  "element before the first trigger after the restart, both cases",
+                  a.stale == 0u && b.stale == 0u);
+    constexpr uint32_t n = 4096;
+    const auto whole = [](const Restart& o) {
+        return o.after.samples == n && o.after.bad == 0u && o.after.breaks == 0u && o.after.overruns == 0u &&
+               !o.ovr_end && o.faults == 0u;
+    };
+    bench.verdict("the 4096 samples from the restart's first are the ramp's levels in order, none off a level, no "
+                  "overrun or transfer error, all four cases (two as a program runs the recovery, TIM2 running)",
+                  whole(a) && whole(b) && whole(c) && whole(d));
 }
 
 // =============================================================================
@@ -1386,6 +1570,7 @@ int main() {
     bench.letter('k', "the DAC's own: waves, signed format, trimming, sample and hold", tk_dac);
     bench.letter('l', "VREFBUF, what is safe", tl_vrefbuf);
     bench.letter('m', "the dual regular simultaneous mode", tm_dual);
+    bench.letter('n', "the overrun's recovery through restart_stream()", tn_restart);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", brio::crlf);

@@ -41,9 +41,9 @@
  *    that task's own bounded waits: the crystal's start-up where the
  *    rate runs on the HSE, and the PLL's lock where it runs on the PLL -
  *    together about 2 ms on the CH32V203C8T6 and 1344 to 1389 us on the
- *    CH32V303VCT6 on the board's crystal, docs/ch32vx03/sleep.md) and
- *    discards its answer, so a tree that does not come back leaves the
- *    program on the HSI with no report.
+ *    CH32V303VCT6 on the board's crystal, docs/ch32vx03/sleep.md); a
+ *    tree that does not come back goes to the site's OnClockFault, whose
+ *    default panics (util/power.hpp's SleepClockPanic).
  *  - The timed site's arm() also places the alarm, and `Rtc::alarm()`
  *    spins, bounded, for the RTC's write window (36 to 56 us measured on
  *    the two parts); a placement that fails or lands in the past makes
@@ -62,9 +62,9 @@
  *    (`rtc_alarm_handler`, the crt's name) and runs nowhere else. Its
  *    first act is the clock restore above, so with a PLL clock the
  *    handler spends the PLL's lock inside the interrupt (and the
- *    crystal's start-up first, when the PLL runs on the HSE), and it
- *    discards that answer too; its last act is the plain site's
- *    disarm().
+ *    crystal's start-up first, when the PLL runs on the HSE), and a false
+ *    answer goes to OnClockFault there too; its last act is the plain
+ *    site's disarm().
  *  - What masks interrupts: `resync()`'s test-and-clear of its baseline,
  *    under the platform's critical section, and `Ticker::advance()`'s
  *    own guard around the counters it adds to; nothing else here masks.
@@ -264,6 +264,7 @@
 #include "ch32vx03/device.hpp"
 #include "ch32vx03/exti.hpp"
 #include "ch32vx03/pfic.hpp"
+#include "ch32vx03/platform.hpp"
 #include "ch32vx03/pwr.hpp"
 #include "ch32vx03/rtc.hpp"
 #include "ch32vx03/ticker.hpp"
@@ -304,7 +305,7 @@ constexpr bool sleep_site_config_valid(const SleepSiteConfig& c) {
  * clock.hpp) - not for the rate, but because a Stop drops SYSCLK to the
  * HSI and something has to put it back (fact 6).
  */
-template <class C, SleepSiteConfig cfg = SleepSiteConfig{}>
+template <class C, SleepSiteConfig cfg = SleepSiteConfig{}, class OnClockFault = SleepClockPanic<Ch32vx03Platform<>>>
 struct Ch32vx03SleepSite {
     static_assert(sleep_site_config_valid(cfg),
                   "brio Ch32vx03SleepSite: RAMLV is valid only with the low-power regulator "
@@ -332,7 +333,7 @@ struct Ch32vx03SleepSite {
      * 2 ms on the CH32V203C8T6 and 1344 to 1389 us on the CH32V303VCT6
      * on the board's crystal, docs/ch32vx03/sleep.md). Answers what the
      * task answered: false means the tree is not at the task's rate,
-     * which disarm() and isr() discard.
+     * which disarm() and isr() hand to OnClockFault.
      */
     static bool resume_clock() {
         if constexpr (C::is_static) {
@@ -387,12 +388,14 @@ struct Ch32vx03SleepSite {
     /// that reaches the manager after a Stop is the first thing that can
     /// put either back. The manager's, from its handler, and the timed
     /// site's isr()'s, from the RTC alarm's interrupt; it waits in
-    /// resume_clock() when a Stop left the HSI running, and discards that
-    /// answer, so a tree that did not come back is not reported here.
+    /// resume_clock() when a Stop left the HSI running, and hands a tree
+    /// that did not come back to OnClockFault (the default panics).
     static void disarm() {
         (void)Pwr::arm(PwrMode::sleep);
         armed_ = SleepDepth::none;
-        (void)resume_clock();
+        if (!resume_clock()) {
+            OnClockFault::fault();   // the clock did not come back (util/power.hpp, SleepClockPanic)
+        }
     }
 
     /**
@@ -498,7 +501,7 @@ constexpr bool timed_sleep_config_valid(const TimedSleepConfig& c) {
  * docs/design/power.md records that.
  */
 template <Platform P, class C, TimedSleepConfig cfg = TimedSleepConfig{},
-          SleepSiteConfig site_cfg = SleepSiteConfig{}>
+          SleepSiteConfig site_cfg = SleepSiteConfig{}, class OnClockFault = SleepClockPanic<P>>
 struct Ch32vx03TimedSleepSite {
     static_assert(timed_sleep_config_valid(cfg),
                   "brio Ch32vx03TimedSleepSite: the RTC's prescaler is twenty bits and its "
@@ -520,7 +523,7 @@ struct Ch32vx03TimedSleepSite {
 
     Ch32vx03TimedSleepSite() = delete;
 
-    using Plain = Ch32vx03SleepSite<C, site_cfg>;
+    using Plain = Ch32vx03SleepSite<C, site_cfg, OnClockFault>;
 
     /// The prescaler reload this config asks for, and the TR_CLK it
     /// makes - an upper bound on the true rate (the file header).
@@ -739,10 +742,13 @@ struct Ch32vx03TimedSleepSite {
     /// The four-act ISR body an app's RTC alarm handler binds. See the
     /// file header for why each act is there. Called from the bound
     /// vector and nowhere else; with a PLL clock act 0 spends the
-    /// clock task's start-up inside the handler, and its answer and
-    /// act 1's are discarded.
+    /// clock task's start-up inside the handler; a clock that does not
+    /// come back is OnClockFault's (the default panics), and act 1's
+    /// answer is discarded.
     [[gnu::always_inline]] static void isr() {
-        (void)Plain::resume_clock();   // act 0
+        if (!Plain::resume_clock()) {   // act 0
+            OnClockFault::fault();   // the clock did not come back (util/power.hpp, SleepClockPanic)
+        }
         (void)Rtc::alarm_isr();        // act 1: the EXTI line's flag and ALRF
         alarm_armed_ = false;
         resync();                      // act 2

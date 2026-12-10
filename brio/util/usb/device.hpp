@@ -55,7 +55,18 @@
  *    its endpoints' disabling sequences, the contract below);
  *  - the readbacks (state(), configured(), the counters) are plain reads
  *    of what the handler wrote, legal from main context as snapshots: a
- *    loop waiting for configured() sees the state arrive;
+ *    loop waiting for configured() sees the state arrive. configured()
+ *    turns true once the host has taken SET_CONFIGURATION's status stage,
+ *    or once the next setup packet is a request other than
+ *    SET_CONFIGURATION or SET_ADDRESS (the host moved on: its handshake of
+ *    the status stage was lost on the way), and a repeated
+ *    SET_CONFIGURATION, a SET_ADDRESS or a bus reset drops it. The
+ *    classes are configured (their endpoints armed) before the status
+ *    stage, since
+ *    the host may use them the moment it ends, but a program that acts on
+ *    configured() - a stop(), a suite's next step - acts on a request the
+ *    host has finished, as an address takes effect at its status stage
+ *    (USB 2.0 9.4.6, 9.4.7);
  *  - the descriptors are the program's constexpr bytes, sent from where
  *    they are; a class's answer to a request is a span of its own
  *    storage, which the stack reads from until the data stage ends (a
@@ -172,6 +183,14 @@ struct UsbRequest {
     static constexpr uint8_t set_interface = 11;
     static constexpr uint8_t synch_frame = 12;
 };
+
+/// A request that replaces a configuration still waiting for its status
+/// stage (SET_CONFIGURATION, SET_ADDRESS), rather than one that shows the
+/// host has moved on past it.
+constexpr bool usb_replaces_configuration(const UsbSetup& s) {
+    return s.type() == UsbSetup::type_standard &&
+           (s.request == UsbRequest::set_configuration || s.request == UsbRequest::set_address);
+}
 
 /// Descriptor types (wValue's high byte of GET_DESCRIPTOR).
 struct UsbDescriptorType {
@@ -442,6 +461,7 @@ public:
         state_ = UsbDeviceState::defaulted;
         stage_ = Stage::idle;
         pending_address_ = 0xFF;
+        pending_configured_ = false;
         (Classes::reset(), ...);
         Controller::connect(true);
     }
@@ -453,6 +473,7 @@ public:
         Controller::connect(false);
         Controller::deconfigure_endpoints();
         (Classes::reset(), ...);
+        claimed_ = false;
         state_ = UsbDeviceState::detached;
     }
 
@@ -540,6 +561,7 @@ private:
         Controller::deconfigure_endpoints();
         (Classes::reset(), ...);
         released_ = true;
+        claimed_ = false;
     }
 
     static void on_reset() {
@@ -548,6 +570,7 @@ private:
         Controller::set_address(0);
         address_ = 0;
         pending_address_ = 0xFF;
+        pending_configured_ = false;
         state_ = UsbDeviceState::defaulted;
         stage_ = Stage::idle;
     }
@@ -576,6 +599,15 @@ private:
         setups_ = setups_ + 1u;
         last_request_ = s.request;
         stage_ = Stage::idle;
+        // A configuration whose status stage this setup packet followed
+        // (close_control() settled one that went): a request that replaces
+        // it drops it; any other shows the host moved on past it - the
+        // status stage's handshake lost on the way - and makes it the
+        // host's.
+        if (pending_configured_ && !usb_replaces_configuration(s)) {
+            state_ = UsbDeviceState::configured;
+        }
+        pending_configured_ = false;
         setup_ = s;
         UsbControlAnswer answer = UsbControlAnswer::stall();
         if (s.type() == UsbSetup::type_standard) {
@@ -660,6 +692,11 @@ private:
                 Controller::set_address(address_);
                 state_ = address_ != 0u ? UsbDeviceState::addressed : UsbDeviceState::defaulted;
             }
+            // and a configuration waiting for it is the host's now.
+            if (pending_configured_) {
+                pending_configured_ = false;
+                state_ = UsbDeviceState::configured;
+            }
             stage_ = Stage::idle;
             return;
         default:
@@ -713,7 +750,12 @@ private:
             if (s.value != 1u || state_ == UsbDeviceState::defaulted) {
                 return UsbControlAnswer::stall();
             }
-            if (state_ == UsbDeviceState::configured) {
+            // What the classes hold is released whatever the state reads: a
+            // configuration answered and not yet CONFIGURED (its status stage
+            // owed, or overtaken) holds its endpoints too, and a controller
+            // that allocates per claim (the STM32F4's FIFO slices) would run
+            // out under a second claim.
+            if (claimed_) {
                 release_endpoints();
             }
             released_ = true;   // nothing taken in this pass is the fresh endpoints'
@@ -727,7 +769,11 @@ private:
                 state_ = UsbDeviceState::addressed;
                 return UsbControlAnswer::stall();
             }
-            state_ = UsbDeviceState::configured;
+            claimed_ = true;
+            // Configured at the status stage (ep0_in_done()): until then
+            // the device stays ADDRESSED.
+            state_ = UsbDeviceState::addressed;
+            pending_configured_ = true;
             return UsbControlAnswer::ack();
         case UsbRequest::get_configuration:
             scratch_[0] = state_ == UsbDeviceState::configured ? 1u : 0u;
@@ -826,6 +872,9 @@ private:
     // them from the program: volatile, so those stores are made.
     static inline volatile Stage stage_ = Stage::idle;
     static inline bool released_ = false;   // isr() and what it calls alone: this pass released the endpoints
+    // The classes' endpoints are claimed (a configuration applied, not yet
+    // released); the vector's, written by stop() from the program.
+    static inline volatile bool claimed_ = false;
     static inline UsbSetup setup_{};
     static inline std::span<const uint8_t> tx_{};
     static inline size_t tx_sent_ = 0;
@@ -836,6 +885,9 @@ private:
     static inline uint8_t scratch_[2]{};
     static inline volatile uint8_t address_ = 0;
     static inline volatile uint8_t pending_address_ = 0xFF;
+    // SET_CONFIGURATION(1) answered, its status stage not yet taken; the
+    // vector's, written by start() from the program as pending_address_ is.
+    static inline volatile bool pending_configured_ = false;
     static inline volatile uint8_t last_request_ = 0;
     static inline volatile uint32_t resets_ = 0;
     static inline volatile uint32_t setups_ = 0;

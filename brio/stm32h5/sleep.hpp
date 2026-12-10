@@ -39,7 +39,10 @@
  * clock task's tree back after a Stop (its restore()), which waits for the
  * crystal and every PLL the type runs to start (bounded by
  * Rcc::ready_spins) and masks interrupts for the change of voltage scale
- * (stm32h5/pwr.hpp). `isr()` is the body the program binds
+ * (stm32h5/pwr.hpp); when the tree does not come back within those bounds
+ * disarm() and isr() hand it to the site's OnClockFault, which by default
+ * panics (SleepClockPanic), and resume_clock() called by hand answers
+ * false. `isr()` is the body the program binds
  * to the RTC's vector and it runs as the wake itself. `resync()` is shared
  * by isr() and disarm(), whichever gets there first, and holds the
  * platform's critical section (interrupts masked) for the counter read and
@@ -248,10 +251,12 @@ constexpr StopConfig stop_deep_default() {
  * platform's template argument, `Ticker` by default): the site pauses its
  * periodic interrupt across a Stop where it has one (fact 4), and on a
  * tickless one keeps both Stop prices at SVOS3. `standby_cfg` and
- * `deep_cfg` are the two Stop prices.
+ * `deep_cfg` are the two Stop prices. `OnClockFault` is what disarm() does
+ * when the clock does not come back (util/power.hpp's SleepClockPanic: a
+ * panic on the platform over TB).
  */
 template <class C, class TB = Ticker, StopConfig standby_cfg = stop_fast,
-          StopConfig deep_cfg = stop_deep_default<TB>()>
+          StopConfig deep_cfg = stop_deep_default<TB>(), class OnClockFault = SleepClockPanic<Stm32h5Platform<TB>>>
 struct Stm32h5SleepSite {
     static_assert(rm0481_class, "brio Stm32h5SleepSite: the low-power modes are RM0481's, and this part's "
                                 "reference manual was not read (the H503's RM0492, the H5Ex/H5Fx classes')");
@@ -335,10 +340,13 @@ struct Stm32h5SleepSite {
     }
 
     /// Back to the kernel's own idle: Sleep armed, the clock the program
-    /// was promised, the tick running again where there is one.
+    /// was promised, the tick running again where there is one. A clock
+    /// that does not come back is OnClockFault's (the default panics).
     static void disarm() {
         (void)Pwr::arm(PwrMode::sleep);
-        (void)resume_clock();
+        if (!resume_clock()) {
+            OnClockFault::fault();
+        }
         if constexpr (pauses_tick) {
             TB::resume();
         }
@@ -414,7 +422,7 @@ constexpr bool timed_sleep_config_valid(const TimedSleepConfig& c) {
  * has (docs/design/power.md records that).
  */
 template <Platform P, class C, TimedSleepConfig cfg = TimedSleepConfig{}, StopConfig standby_cfg = stop_fast,
-          StopConfig deep_cfg = stop_low_power>
+          StopConfig deep_cfg = stop_low_power, class OnClockFault = SleepClockPanic<P>>
 struct Stm32h5TimedSleepSite {
     static_assert(timed_sleep_config_valid(cfg),
                   "brio Stm32h5TimedSleepSite: the RTC runs on the LSE (stated at 32768 Hz or above) or the "
@@ -433,7 +441,7 @@ struct Stm32h5TimedSleepSite {
 
     Stm32h5TimedSleepSite() = delete;
 
-    using Plain = Stm32h5SleepSite<C, typename P::Timebase, standby_cfg, deep_cfg>;
+    using Plain = Stm32h5SleepSite<C, typename P::Timebase, standby_cfg, deep_cfg, OnClockFault>;
 
     static constexpr uint32_t rate_hz = timed_sleep_rate_hz(cfg);
     /// The binary setup: PREDIV_A = 0, so the 32-bit counter counts RTCCLK
@@ -603,7 +611,9 @@ struct Stm32h5TimedSleepSite {
 
     /// The four-act body a program's RTC_IRQHandler binds (the file header).
     [[gnu::always_inline]] static void isr() {
-        (void)Plain::resume_clock();      // act 0
+        if (!Plain::resume_clock()) {     // act 0
+            OnClockFault::fault();
+        }
         (void)Rtc::isr();                 // act 1
         Rtc::clear_wakeup();
         alarm_armed_ = false;

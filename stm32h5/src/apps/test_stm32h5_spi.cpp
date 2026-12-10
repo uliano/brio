@@ -120,6 +120,8 @@
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
+#include "copy_load_h5.hpp"
+
 #include "spi_link_h5.hpp"
 
 /// The board's clock, 250 MHz from the 8 MHz crystal, with two kernel
@@ -2340,8 +2342,11 @@ void tx_truncation() {
     {
         InterruptGuard g;
         S::start();
-        while ((S::status() & SPI_SR_EOT) == 0u) {
-        }
+        // One frame of 8 bits at /256: starved_bound()'s wire at the HSI's
+        // slowest and 1000 cycles, in whole microseconds rounded up.
+        raw_ok = wait_until<Ruler>([] { return (S::status() & SPI_SR_EOT) != 0u; },
+                                   starved_bound(SpiClock::div256, 8) / (SysClock::hz / 1'000'000u) + 1u) &&
+                 raw_ok;
         S::disable();
     }
     brio::spin_us<Ruler>(50);
@@ -2712,52 +2717,10 @@ void tw_pll_hosts() {
 // j - the engines under twelve copies
 // =============================================================================
 
-constexpr uint32_t load_words = 512;
-
-template <uint8_t N, uint8_t C>
-struct Load {
-    using Engine = DmaCopyEngine<N, C>;
-    alignas(16) static inline uint32_t src[load_words];
-    alignas(16) static inline uint32_t dst[load_words];
-    static inline uint32_t blocks = 0;
-    static inline uint32_t faults0 = 0;
-    static void prime(uint32_t seed) {
-        faults0 = Engine::faults();
-        uint32_t x = seed;
-        for (uint32_t& w : src) {
-            w = xorshift(x);
-        }
-        blocks = 0;
-    }
-    static void pump() {
-        if (!Engine::busy() && Engine::copy(dst, src, load_words)) {
-            blocks = blocks + 1u;
-        }
-    }
-    static bool settle_and_check() {
-        while (Engine::busy()) {
-        }
-        for (uint32_t i = 0; i < load_words; ++i) {
-            if (dst[i] != src[i]) {
-                return false;
-            }
-        }
-        return Engine::faults() == faults0;
-    }
-};
-
-template <typename... L>
-struct LoadSet {
-    static void arm() { (L::Engine::arm(), ...); }
-    static void prime() {
-        uint32_t seed = 0x1234'5678u;
-        ((L::prime(seed), seed += 0x9E37'79B9u), ...);
-    }
-    static void pump() { (L::pump(), ...); }
-    static bool settle_and_check() { return (L::settle_and_check() && ...); }
-    static uint32_t blocks() { return (L::blocks + ...); }
-    static constexpr uint32_t count = sizeof...(L);
-};
+/// The copy load (copy_load_h5.hpp): its settle bounded once for every suite.
+template <uint8_t n, uint8_t ch>
+using Load = h5load::Load<Ruler, n, ch>;
+using h5load::LoadSet;
 using Copies = LoadSet<Load<1, 4>, Load<1, 5>, Load<1, 6>, Load<1, 7>, Load<2, 0>, Load<2, 1>, Load<2, 2>,
                        Load<2, 3>, Load<2, 4>, Load<2, 5>, Load<2, 6>, Load<2, 7>>;
 static_assert(Copies::count == 12u);

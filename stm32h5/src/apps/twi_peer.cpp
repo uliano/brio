@@ -42,8 +42,14 @@
 // port, observability only:
 //   ? help | i status and counters | 0 back to command mode | 3 trace
 //
-// `hold_sda` is answered with a nak: no letter of the STM32H5 suite asks
-// for it. The ident label is the 96-bit unique ID's first word in hex;
+// `hold_sda` is a stuck target by hand: I2C1 off the pads, SDA pulled low
+// from its pad once both lines have been high for 40 us (a START every
+// peripheral on the bus sees, and never inside a byte or under the DUT's
+// STOP of the read that collected the ack), let go after `aux8` SCL falling
+// edges or at the `ms` deadline (aux16 is not used: the deadline covers
+// every hold the suite asks). Its report: aux0 the falls counted, aux1 SDA's
+// level after the release, report_timed_out when the deadline ended it.
+// The ident label is the 96-bit unique ID's first word in hex;
 // ident.xtal is 1 (the boards' 8 MHz crystal under PLL1).
 //
 // build: boards = h562rg,h562vg
@@ -233,7 +239,7 @@ void prepare(const twilink::Frame& f) {
     if (trace) {
         print(console, "  [cmd op=", hex(twilink::byte_of(f.op)), " len=", f.len, "]", crlf);
     }
-    if ((h5twi::is_action(f.op) && f.len < twilink::params_size) || f.op == Op::hold_sda) {
+    if (h5twi::is_action(f.op) && f.len < twilink::params_size) {
         prepare_nak(f.op, f.sum);
         return;
     }
@@ -572,6 +578,62 @@ twilink::Report run_host(const twilink::Params& a, bool read) {
     return r;
 }
 
+/// Both lines high for `quiet_us` microseconds in a row, before the
+/// deadline `ms` from `t0`: false when the deadline came first.
+bool wait_wire_quiet(uint32_t t0, uint32_t ms, uint32_t quiet_us) {
+    uint32_t quiet = 0;
+    while (Ticker::millis() - t0 < ms) {
+        if (SclPin::read() && SdaPin::read()) {
+            (void)delay_us(clock, 1);
+            ++quiet;
+            if (quiet >= quiet_us) {
+                return true;
+            }
+        } else {
+            quiet = 0;
+        }
+    }
+    return false;
+}
+
+/// THE STUCK TARGET (the header): SDA held low from the pad, open drain over
+/// a clear output bit; released as a floating input, the pair's pull-ups
+/// taking the line back.
+twilink::Report run_hold_sda(const twilink::Params& a) {
+    twilink::Report r{};
+    Client1::release();
+    SclPin::input(PinPull::none);
+    SdaPin::input(PinPull::none);
+    const uint32_t t0 = Ticker::millis();
+    if (!wait_wire_quiet(t0, a.ms, 40u)) {
+        r.flags |= twilink::report_timed_out;
+        return r;
+    }
+    SdaPin::output(false, PinConfig{.pull = PinPull::none, .open_drain = true});
+    r.flags |= twilink::report_host_ran;
+    uint16_t falls = 0;
+    bool prev = SclPin::read();
+    for (;;) {
+        const bool now = SclPin::read();
+        if (prev && !now) {
+            ++falls;
+            if (a.aux8 != 0u && falls >= a.aux8) {
+                break;
+            }
+        }
+        prev = now;
+        if (Ticker::millis() - t0 >= a.ms) {
+            r.flags |= twilink::report_timed_out;
+            break;
+        }
+    }
+    SdaPin::input(PinPull::none);
+    r.count = falls;
+    r.aux0 = static_cast<uint8_t>(falls);
+    r.aux1 = SdaPin::read() ? 1u : 0u;
+    return r;
+}
+
 twilink::Report run_quiet(const twilink::Params& a) {
     twilink::Report r{};
     Client1::release();
@@ -635,6 +697,8 @@ void run_pending() {
         r = run_host(a, false);
     } else if (op == Op::host_read) {
         r = run_host(a, true);
+    } else if (op == Op::hold_sda) {
+        r = run_hold_sda(a);
     } else if (op == Op::quiet) {
         r = run_quiet(a);
     }

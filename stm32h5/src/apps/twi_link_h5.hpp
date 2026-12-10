@@ -64,7 +64,7 @@ inline constexpr uint8_t dma_transmit = 0x02;
 constexpr bool is_command(twilink::Op op) { return twilink::is_extended_command(op) || op == serve_h5; }
 constexpr bool is_action(twilink::Op op) { return twilink::is_extended_action(op) || op == serve_h5; }
 
-/// The peer's firmware: kind 0x0A, revision 1.
-inline constexpr uint16_t firmware_version = static_cast<uint16_t>((twilink::peer_stm32h5 << 8) | 0x01u);
+/// The peer's firmware: kind 0x0A, revision 2 (hold_sda served).
+inline constexpr uint16_t firmware_version = static_cast<uint16_t>((twilink::peer_stm32h5 << 8) | 0x02u);
 
 }  // namespace h5twi

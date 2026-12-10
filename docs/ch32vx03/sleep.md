@@ -86,8 +86,10 @@ What decides correctness even there:
   why the model asks a wake path with nothing else to say to post the
   manager `SleepRequested{none}`
   ([design/power.md, "The first event after a wake disarms"](../design/power.md#the-first-event-after-a-wake-disarms)).
-  `disarm()` discards the clock task's answer: a tree that does not
-  come back leaves the program on the HSI with no report.
+  A tree that does not come back - the clock task's answer false - goes
+  to the site's last template argument, `OnClockFault`, whose default
+  panics (`SleepClockPanic`, [design/power.md](../design/power.md)); a
+  program that would rather carry on names a type of its own.
 - **No armed time event across a Stop on the plain site.** The core's
   STK counter counts HCLK, which a Stop stops, so kernel time stands
   still for the whole Stop; a program with an armed time event must

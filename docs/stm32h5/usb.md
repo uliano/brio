@@ -970,6 +970,22 @@ letters would establish of them is under "Not covered yet".
   `resume_clock()` the block counts no frame in 20 ms on the HSI48 and 20 of
   20 ms once the HSI48 is started, and 20 of 20 at once on a PLL output; the
   device is still configured, with no reset, no request and no bus error.
+- THE THROUGHPUT (letters v and l, the port's pour and the host's, twelve
+  runs of each letter over the two boards): the device poured 832 to 1024
+  KB/s into the port in 3 s and took 898 to 968 KB/s from the host in 2 s,
+  with sixteen copy engines (letter l) as without (letter v); the vector
+  spent some 600 cycles a packet pouring and some 920 taking, so the rate
+  is the host's schedule against the bus's 1216 KB/s. The letters' floors
+  are these figures' least less their spread (676 and 833 KB/s, the
+  arithmetic beside the verdicts).
+- CONFIGURED AFTER THE HOST (letter q): the host took SET_CONFIGURATION's
+  status stage 800 to 810 us after the device had answered it, on the
+  STM32H562RGT6, ten attaches; the device reads CONFIGURED only once it
+  has, or once the host's next request shows it moved on
+  (util/usb/usb_device.hpp, [design/usb.md](../design/usb.md)), so a
+  program that leaves the bus on CONFIGURED leaves after the host's
+  request, never inside it, where the host fails the request ("can't set
+  config #1": error -32 behind one hub chip, -71 behind another).
 
 ## Not covered yet
 

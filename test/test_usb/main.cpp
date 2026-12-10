@@ -253,6 +253,88 @@ TEST_CASE("set configuration claims the class's three endpoints and arms the bul
     CHECK(SimUsb::deconfigures >= 1u);
 }
 
+TEST_CASE("configured() turns true once the host has taken SET_CONFIGURATION's status stage") {
+    fresh();
+    (void)control_read(get_descriptor(UsbDescriptorType::device, 0, 64));
+    REQUIRE(control_write({0x00, UsbRequest::set_address, 7, 0, 0}));
+    (void)control_read(get_descriptor(UsbDescriptorType::configuration, 0, 255));
+    // Answered: the class configured, its endpoints armed, the device still
+    // ADDRESSED until the status stage goes.
+    SimUsb::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    Device::isr();
+    CHECK(Cdc::configured());
+    CHECK(SimUsb::out_armed(2));
+    CHECK(!Device::configured());
+    CHECK(Device::state() == UsbDeviceState::addressed);
+    const auto status = SimUsb::host_in(0);
+    REQUIRE(status.has_value());
+    CHECK(status->empty());
+    Device::isr();
+    CHECK(Device::configured());
+    // The status stage's handshake lost: the device never sees its IN taken,
+    // the host moves on to another request - which makes the configuration
+    // the host's.
+    SimUsb::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    Device::isr();
+    CHECK(!Device::configured());
+    (void)control_read(get_descriptor(UsbDescriptorType::device, 0, 18));
+    CHECK(Device::configured());
+    // A configuration followed by a request that replaces it is dropped: a
+    // repeated SET_CONFIGURATION, then a SET_ADDRESS.
+    SimUsb::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    Device::isr();
+    SimUsb::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    Device::isr();
+    CHECK(!Device::configured());
+    SimUsb::host_setup({0x00, UsbRequest::set_address, 9, 0, 0});
+    Device::isr();
+    CHECK(!Device::configured());
+    CHECK(Device::state() == UsbDeviceState::addressed);
+    // The status taken in one pass with the next request: it went first.
+    SimUsb::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    Device::isr();
+    REQUIRE(SimUsb::host_in(0).has_value());
+    SimUsb::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+    Device::isr();
+    CHECK(Device::configured());
+    // A bus reset between the answer and the status stage leaves it DEFAULT.
+    enumerate();
+    SimUsb::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    Device::isr();
+    SimUsb::host_reset();
+    Device::isr();
+    CHECK(Device::state() == UsbDeviceState::defaulted);
+}
+
+TEST_CASE("a configuration answered and not yet the host's is released before the next one claims") {
+    // The controller allocates an IN FIFO slice per claim (SimUsb, as the
+    // STM32F4's): a configuration whose endpoints were not released first
+    // runs out of slices and the request stalls.
+    fresh();
+    (void)control_read(get_descriptor(UsbDescriptorType::device, 0, 64));
+    REQUIRE(control_write({0x00, UsbRequest::set_address, 7, 0, 0}));
+    // Three SET_CONFIGURATION(1) in a row, each overtaken before its status
+    // stage by the next: the device reads ADDRESSED throughout, its classes'
+    // endpoints claimed.
+    const uint32_t stalls0 = Device::stalls();
+    for (int i = 0; i < 3; ++i) {
+        SimUsb::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+        Device::isr();
+        CHECK(Device::state() == UsbDeviceState::addressed);
+    }
+    REQUIRE(control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    CHECK(Device::configured());
+    CHECK(Device::stalls() == stalls0);
+    CHECK(SimUsb::claims_over_live == 0u);
+    CHECK(SimUsb::in_slices == 2u);
+    // And a configuration repeated once configured, the same way.
+    REQUIRE(control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    REQUIRE(control_write({0x00, UsbRequest::set_configuration, 1, 0, 0}));
+    CHECK(Device::configured());
+    CHECK(SimUsb::claims_over_live == 0u);
+    CHECK(Device::stalls() == stalls0);
+}
+
 TEST_CASE("a class that cannot claim its endpoints makes SET_CONFIGURATION stall") {
     fresh();
     (void)control_read(get_descriptor(UsbDescriptorType::device, 0, 64));

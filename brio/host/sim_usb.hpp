@@ -74,12 +74,26 @@ struct SimUsb {
     // ---- the UsbController contract ---------------------------------------------------
     static void connect(bool on) { pulled_up = on; }
     static void set_address(uint8_t a) { address = a; }
+    /// A claim allocates as the STM32F4's OTG core does: an IN claim takes a
+    /// FIFO slice of its own whether or not the endpoint was claimed already
+    /// (stm32f4/usb.hpp's configure_endpoint()), refused once
+    /// `in_slice_budget` slices are taken, and only deconfigure_endpoints()
+    /// gives them back. A claim over a live endpoint is counted.
     static bool configure_endpoint(uint8_t addr, UsbEndpointType type, uint16_t max) {
         const uint8_t n = usb_ep_number(addr);
         if (n == 0u || n >= endpoint_count || max > 64u || refuse_configure) {
             return false;
         }
+        if (usb_ep_is_in(addr)) {
+            if (in_slices >= in_slice_budget) {
+                return false;
+            }
+            ++in_slices;
+        }
         Endpoint& e = ep(addr);
+        if (e.configured) {
+            ++claims_over_live;
+        }
         e = Endpoint{};
         e.configured = true;
         e.type = type;
@@ -92,6 +106,7 @@ struct SimUsb {
             in_[n] = Endpoint{};
             out_[n] = Endpoint{};
         }
+        in_slices = 0;
         ++deconfigures;
     }
     static void stall(uint8_t addr, bool on) {
@@ -203,6 +218,8 @@ struct SimUsb {
         pulled_up = false;
         address = 0;
         stalls = naks = host_saw_stalls = double_submits = configured_count = deconfigures = 0;
+        in_slices = 0;
+        claims_over_live = 0;
         refuse_configure = false;
         overwrites = false;
         keeps_offers = false;
@@ -220,6 +237,12 @@ struct SimUsb {
     static inline uint32_t double_submits = 0;
     static inline uint32_t configured_count = 0;
     static inline uint32_t deconfigures = 0;
+    /// The IN FIFO slices a controller like the STM32F4's has after
+    /// endpoint zero's: two configurations of the CDC class's two IN
+    /// endpoints (configure_endpoint()).
+    static constexpr uint8_t in_slice_budget = 4;
+    static inline uint8_t in_slices = 0;
+    static inline uint32_t claims_over_live = 0;
     static inline bool refuse_configure = false;
     /// An IN already offered is replaced by the next submit_in() instead of
     /// refusing it, as the silicon's controllers do: the packet in it is

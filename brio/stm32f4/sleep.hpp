@@ -260,7 +260,8 @@ constexpr bool sleep_site_config_valid(const SleepSiteConfig& c) {
  * presence is what would let one site serve a timebase without one, the
  * day this family has a tickless timebase to offer.
  */
-template <class C, class TB = Ticker, SleepSiteConfig cfg = SleepSiteConfig{}>
+template <class C, class TB = Ticker, SleepSiteConfig cfg = SleepSiteConfig{},
+          class OnClockFault = SleepClockPanic<Stm32f4Platform<TB>>>
 struct Stm32f4SleepSite {
     static_assert(sleep_site_config_valid(cfg),
                   "brio Stm32f4SleepSite: a Stop configuration asks for the low-voltage "
@@ -352,7 +353,9 @@ struct Stm32f4SleepSite {
     static void disarm() {
         (void)Pwr::arm(PwrMode::sleep);
         armed_ = SleepDepth::none;
-        (void)resume_clock();
+        if (!resume_clock()) {
+            OnClockFault::fault();   // the clock did not come back (util/power.hpp, SleepClockPanic)
+        }
         if constexpr (pauses_tick) {
             TB::resume();
         }
@@ -439,7 +442,7 @@ constexpr bool timed_sleep_config_valid(const TimedSleepConfig& c) {
  * docs/design/power.md records that.
  */
 template <Platform P, class C, TimedSleepConfig cfg = TimedSleepConfig{},
-          SleepSiteConfig site_cfg = SleepSiteConfig{}>
+          SleepSiteConfig site_cfg = SleepSiteConfig{}, class OnClockFault = SleepClockPanic<P>>
 struct Stm32f4TimedSleepSite {
     static_assert(timed_sleep_config_valid(cfg),
                   "brio Stm32f4TimedSleepSite: the RTC rate must be at least 1024 Hz; it "
@@ -459,7 +462,7 @@ struct Stm32f4TimedSleepSite {
 
     Stm32f4TimedSleepSite() = delete;
 
-    using Plain = Stm32f4SleepSite<C, typename P::Timebase, site_cfg>;
+    using Plain = Stm32f4SleepSite<C, typename P::Timebase, site_cfg, OnClockFault>;
 
     /// THE OTHER PRESCALER SPLIT - the file header says why the chapter's
     /// own advice is the wrong one here.
@@ -664,7 +667,9 @@ struct Stm32f4TimedSleepSite {
     /// with its bounded waits. See the file header for why each act is
     /// there.
     [[gnu::always_inline]] static void isr() {
-        (void)Plain::resume_clock();   // act 0
+        if (!Plain::resume_clock()) {   // act 0
+            OnClockFault::fault();   // the clock did not come back (util/power.hpp, SleepClockPanic)
+        }
         (void)Rtc::wakeup_isr();       // act 1: the EXTI line and the flag
         Rtc::clear_wakeup();
         alarm_armed_ = false;

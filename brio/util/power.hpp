@@ -105,11 +105,34 @@
 
 #include "kernel/event_queue.hpp"
 #include "kernel/fsm.hpp"
+#include "kernel/panic.hpp"
 #include "kernel/platform.hpp"
 #include "kernel/post.hpp"
 #include "kernel/time_event.hpp"
 
 namespace brio {
+
+/// The panic context a sleep site's clock fault writes (kernel/panic.hpp's
+/// breadcrumb), under PanicCode::assert_failed.
+inline constexpr uint8_t sleep_clock_fault_context = 0xC1;
+
+/**
+ * What a target's sleep site does when the clock does not come back after
+ * a Stop or a Standby: the clock task's restore false - the crystal did not
+ * start, a PLL did not lock, the scale did not settle, each within its
+ * bounded wait. That is a hardware fault, and the program would go on at
+ * the wake clock with every baud rate, timer and tick computed for the
+ * clock it was promised, so every site's default stops it there: panic()
+ * on platform P with the reporter the program names (HaltReporter by
+ * default), the breadcrumb PanicCode::assert_failed with
+ * sleep_clock_fault_context. A program that would rather carry on gives
+ * the site a type of its own with a static fault() (the sites' last
+ * template argument, `OnClockFault`).
+ */
+template <Platform P, typename Reporter = HaltReporter>
+struct SleepClockPanic {
+    [[noreturn, gnu::cold]] static void fault() { panic<P, Reporter>(PanicCode::assert_failed, sleep_clock_fault_context); }
+};
 
 /**
  * The ladder, shallowest first (docs/design/power.md, "The ladder"; a

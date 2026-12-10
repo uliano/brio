@@ -123,7 +123,8 @@ controller contract is drawn at the packet and nowhere else:
 Everything above the packet is written once: the control transfer's
 stages, the descriptors, the address that takes effect only after its
 own status stage (the status travels at the old address), the
-configuration that claims the classes' endpoints, the routing of a
+configuration that claims the classes' endpoints before its status
+stage and is reported configured only after it, the routing of a
 class request to the interface it names, of a packet to the endpoint
 that owns it. The stack is proven on the host first against a scripted
 controller (`host/sim_usb.hpp`: the test plays the host one packet at
@@ -295,7 +296,20 @@ the host sees.
 `defaulted`, `addressed`, `configured`, `dead`, and whether the bus is
 suspended), updated at the device's dispatch; a bus reset, a detach and
 the cable's supply lost end a suspend (a controller reports the idle bus
-before the host's first reset as one).
+before the host's first reset as one). `configured` is read once the
+host has taken SET_CONFIGURATION's status stage, not when the request is
+answered: the vector reports that status stage as it reports the
+others, and until then the device reads `addressed`. A setup packet
+that follows with the configuration still pending decides it: a request
+other than SET_CONFIGURATION or SET_ADDRESS means the host has moved on
+- the status stage went and its handshake was lost on the way back - and
+the configuration is reported; a repeated SET_CONFIGURATION, a
+SET_ADDRESS or a bus reset drops it. A program acting on
+`configured` - a detach, a test's next step - so acts on a request the
+host has finished; one that acted on the answer could leave the bus
+inside the request, and the host fails it (measured on the STM32H5,
+[its USB page](../stm32h5/usb.md)). The device machine of
+`util/usb/device.hpp` keeps the same rule in `configured()`.
 
 **The vector tells the device with one event, and keeps the facts in
 words.** A reset, a setup packet, a control data packet, a suspend or a
