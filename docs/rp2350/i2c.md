@@ -959,6 +959,3 @@ Implemented but not bench-verified, each with what would measure it:
 
 - `rebase()`: this stratum has no dynamic clock; measured when the
   clock chapter grows one, a tenure exact after a switch.
-- The QFN-60's pin table: the stratum compiles for that package and
-  refuses the pads it has not got, but no suite has run yet on the
-  QFN-60 board of the bench, the WeAct RP2350A.

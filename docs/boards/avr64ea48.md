@@ -38,13 +38,12 @@ this board.
   at firmware 1.46 or later: 1.41 acknowledges every NVM version 3
   write and loses it (fuses read back unchanged, flash reads 0xFF),
   [../probes/atmel-ice.md](../probes/atmel-ice.md).
-- **LED and button**: the LED on PF2, the button on PF3 (to ground,
-  pulled up), each through a jumper. No app drives the LED or reads the
-  button by default; one that does names the pin itself
-  (`board::pf2_led_pf3_button` states that they are fitted). The
-  pin-check tool, the hand-soldering check, waves both pads like every
-  free pin: the LED shows PF2's wave, and the button, pressed meanwhile,
-  would short PF3's high drive to ground.
+- **No LED and no button stated**: the PCB carries a LED and a button,
+  joined to a pin by a removable wire; they serve a quick experiment
+  that wires them where it wants, the board file states neither and no
+  suite counts on them. The pin-check tool, the hand-soldering check,
+  waves PF2 and PF3 like every free pin, so a wire left there carries
+  the wave.
 - **No standard I2C bus on PF2/PF3**: those are TWI1's pads on the AVR
   DA and DB, and the AVR64EA48's one TWI never reaches PORTF
   ([../avrxt/twi.md](../avrxt/twi.md)); the board file says so

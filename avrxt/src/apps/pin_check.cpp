@@ -20,10 +20,9 @@
 // there): on a board whose file fits a device on the bus
 // (board::i2c_eeprom) they stay inputs with no pull, and the banner says
 // so - a wave there would talk to the device. On every other board they
-// wave like any free pin; where the PCB also fits a LED and a button on
-// them (board::pf2_led_pf3_button), the LED shows PF2's wave through its
-// jumper, and the button, if its jumper is in, stays unpressed meanwhile:
-// it shorts PF3's drive to ground.
+// wave like any free pin, so a part an experiment has wired to either
+// pad (a LED, a button to ground) is taken off before the check: a
+// button pressed meanwhile would short PF3's drive to ground.
 //
 // THE AVR64EA48 BOARD (the REV 1.2 PCB with a 20 MHz quartz on PA0/PA1
 // and a 32.768 kHz crystal on PF0/PF1) never drives either crystal's
@@ -210,10 +209,6 @@ void banner() {
                       "console), PF6 (RESET), UPDI", crlf);
     } else {
         print(serial, "not driven: PF4/PF5 (this console), PF6 (RESET), UPDI", crlf);
-    }
-    if constexpr (board::pf2_led_pf3_button && !board::i2c_eeprom) {
-        print(serial, "PF2/PF3 wave: the LED on PF2 shows it; do not press the button on PF3",
-              crlf);
     }
     if constexpr (has_mvio) {
         print(serial, "PORTC is MVIO: flat PORTC with the rest alive = VDDIO2", crlf);

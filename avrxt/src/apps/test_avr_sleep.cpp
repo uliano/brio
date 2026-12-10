@@ -469,7 +469,8 @@ SleepRun power_down_once(uint8_t stage, bool sync = true) {
 // with no wire: an EVOUT position, or a LUT's output on an asynchronous
 // path (FILTSEL = 0, EDGEDET = 0: table 13-3 note 3). Each pad senses its
 // own drive. On this board PA2/PA3 and PC2/PC3 are the I2C bus, PC6 is the
-// peer's stimulus net, PF2/PF3 the LED's and button's pads, PF6 RESET, and
+// peer's stimulus net, PF2/PF3 left alone (a removable wire may join
+// them to the PCB's LED and button), PF6 RESET, and
 // PD1/PD6/PD7 the analog net (board.hpp's board::analog_net: VREFA's
 // 100 nF and the DAC's resistor) - none of them is driven here, so
 // EVOUTD's ALT1 (PD7) and LUT2's ALT1 (PD6) are not among the pads.

@@ -80,15 +80,6 @@ inline constexpr brio::TwiRoute i2c_route = brio::TwiRoute::def;
 /// brings its devices, and their pull-ups.
 inline constexpr bool i2c_eeprom = false;
 
-/// The PCB also fits a LED on PF2 and a button on PF3 (to ground, the pin
-/// pulled up), each through a jumper - on the standard I2C bus's pads, so
-/// the bus works with both jumpers open, and a program that drives the
-/// LED or reads the button names PF2 or PF3 itself and gives the bus up.
-/// While the pin-check tool waves the two pads, a LED whose jumper is in
-/// shows PF2's wave, and a button pressed meanwhile shorts PF3's high
-/// drive to ground.
-inline constexpr bool pf2_led_pf3_button = true;
-
 /// THE ANALOG NET: PD1, PD6 (the DAC's output) and PD7 (VREFA) wired
 /// together, one net for the DAC-to-ADC and DAC-to-AC loops; a program
 /// that drives one of the three drives the net, and a leg that needs one

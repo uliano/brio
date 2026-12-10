@@ -352,7 +352,9 @@ Implemented but not bench-verified, each with what would measure it:
   relationship "determined by the initial counter values"): two outputs
   started with different counters, the offset read off the two pads' own
   inputs, sampled in one SIO word - no wire needed, letter i's method.
-- Everything about this chapter in the QFN-60, where slices 8..11 have
-  no pad: the stratum compiles for that package and refuses those pads,
-  and no suite has run yet on the QFN-60 board of the bench, the WeAct
-  RP2350A.
+- Letters f and h in the QFN-60: their wire, GP17 to GP9, ends on two
+  of the WeAct RP2350A's link pads (the I2C link's SCL and the SPI
+  link's select), so the suite does not register them on that board; a
+  QFN-60 board with those two pads free, wired as on the RP2350B, would
+  run them. The rest of the suite runs there, letter j judging slices
+  8..11, which have no pad in that package, as timers.

@@ -1331,9 +1331,6 @@ Implemented but not bench-verified, each with what would measure it:
   (rp2040/src/apps/rp_uart_peer.hpp). A peer speaking the usart_link
   protocol on the two Raspberry Pi chips would run the other families'
   full key, its 460800 and 921600 legs and the blast into its sink.
-- The QFN-60's run-time refusals: the stratum compiles for that package
-  and the suite checks the die's own PACKAGE_SEL against the build's, but
-  no suite has run yet on the QFN-60 board of the bench, the WeAct RP2350A.
 - The idle path through the DORMANT hook: its wake list is the dormant's
   own (a GPIO event, the always-on timer's alarm), and a wake already
   latched when the oscillator stops is not shown to end it at once. A

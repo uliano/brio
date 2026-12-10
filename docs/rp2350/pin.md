@@ -171,7 +171,10 @@ enable**, so disarming a pad does not end a force - only unforcing does.
 register exists on both packages; what the QFN-60 has not got is the
 wire. A build that states its package refuses GP30..GP47 at compile
 time; a build that states none compiles them and refuses at run time
-against SYSINFO's PACKAGE_SEL.
+against SYSINFO's PACKAGE_SEL. Erratum RP2350-E3, the QFN-60's alone
+(GPIO_NSMASK applied to the wrong pads, stepping A2, fixed in A3), is
+not reached: no driver of this stratum grants Non-secure access to a
+pad, and the bench's QFN-60 die is stepping A4.
 
 ## Types and verbs
 
@@ -410,11 +413,11 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The QFN-60 package**: the stratum compiles for it, the negative
-  tests prove it refuses GP30 and a pin interrupt on GP40, and no suite
-  has run yet on the QFN-60 board of the bench, the WeAct RP2350A.
-  Erratum RP2350-E3, which is that package's alone, is therefore
-  untouched as well.
+- **Letters b and f to j in the QFN-60**: six of their wires' eight
+  pads are the WeAct RP2350A's links (SPI1 on GP8..GP11, I2C0 on GP16
+  and GP17), so the suite does not register them on that board; a
+  QFN-60 board with those pads free, wired as the suite's header says,
+  would run them. The rest of the suite runs there.
 - **Drive strength and slew as EFFECTS.** The four strengths and both
   slew settings are written and read back, and this chip has no way to
   witness an edge rate or a source impedance from the inside: a scope on

@@ -30,7 +30,7 @@
 // | c the deadline guard | d the voters | e the standing restrictions
 // | f a power-down round slept, and a lock taken in an ISR | z = a..f
 
-// build: boards = db48,da48,ea48
+// build: boards = db48,da48,ea48,db64
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>

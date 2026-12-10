@@ -80,14 +80,6 @@ inline constexpr bool i2c_bus = false;
 /// No I2C EEPROM.
 inline constexpr bool i2c_eeprom = false;
 
-/// The PCB fits a LED on PF2 and a button on PF3 (to ground, the pin
-/// pulled up), each through a jumper. No app drives the LED or reads the
-/// button by default, and one that does names PF2 or PF3 itself; the
-/// pin-check tool, the hand-soldering check, waves both pads like every
-/// free pin, so a LED whose jumper is in shows PF2's wave, and a button
-/// pressed meanwhile shorts PF3's high drive to ground.
-inline constexpr bool pf2_led_pf3_button = true;
-
 /// THE ANALOG NET: PD1, PD6 (the DAC's output) and PD7 (VREFA) wired
 /// together, one net for the DAC-to-ADC and DAC-to-AC loops; a program
 /// that drives one of the three drives the net, and a leg that needs one

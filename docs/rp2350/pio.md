@@ -444,8 +444,10 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- The tasks on the QFN-60 package, which the stratum compiles for and
-  on which only letter o has run: the whole suite on the WeAct RP2350A.
+- Letter e in the QFN-60: its wire, GP17 to GP9, ends on two of the
+  WeAct RP2350A's link pads, so the suite does not register it on that
+  board; a QFN-60 board with those two pads free would run it. The rest
+  of the suite runs there.
 - `overrun()` judged by letter o (both full-FIFO episodes report it, the
   eight-frame control does not), the episode read only after the line
   went idle, and the push completing inside a zero data bit (the nine

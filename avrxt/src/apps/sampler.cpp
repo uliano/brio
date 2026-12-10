@@ -33,6 +33,13 @@
 //   STAT                  sample rate, queue drops, unknown codes, serial errors
 //   HELP
 //
+// The answer follows the bench's console protocol (cli/bench/console.py):
+// the line is echoed on a line of its own right after the "> " prompt it
+// arrived at, then comes the reply, then a fresh "> " alone on its line,
+// so `brio run <board> $'STAT\n' --expect q_drops=` drives it; the
+// Monitor's report line, once a second until QUIET, may fall between the
+// echo and the reply.
+//
 // What it shows on the bench: the result path ISR -> post -> AO at the
 // hardware pace, attribution by the reported input code, publish to
 // two subscribers by value, the queue as the ammortizer (STAT), the
@@ -232,6 +239,8 @@ struct Console : brio::Fsm<Console, brio::LineReceived> {
 
 private:
     static void handle_line(char* line) {
+        // The echo first: the parser cuts the line into its words in place.
+        brio::print(serial, line, brio::crlf);
         Cmd cmd;
         if (Parser::parse(line, cmd)) {
             if (!Router::dispatch(cmd, routes, route_count, serial)) {

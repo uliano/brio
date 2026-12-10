@@ -39,9 +39,9 @@
 // PIT / 64 through the PIT's SECOND slot (the first carries the static
 // route's divider: two routes of the PIT at once are two slots), the
 // level source PA6 (pulled up, grounded by hand: PA2 is the I2C pair's
-// SDA on that board, and the board's button on PF3 is not read - no app
-// reads it by default), the software pulses on EVOUTC's ALT1 PC7 (PC2 is
-// the I2C pair's dual pad on that board) and on channel 5. With no
+// SDA on that board, and PF2/PF3 are left alone), the software pulses
+// on EVOUTC's ALT1 PC7 (PC2 is the I2C pair's dual pad on that board)
+// and on channel 5. With no
 // analyzer on that desk, each phase also prints what the chip sees on
 // its own EVOUT pads: the edges counted on PD2 and PB2 over 300 ms.
 

@@ -43,11 +43,10 @@ using Clock = brio::Clock<brio::ClockSource::crystal, 24'000'000>;
 /// A 32.768 kHz crystal on PF0/PF1.
 inline constexpr bool xosc32k = true;
 
-/// Whether the 32.768 kHz crystal oscillates: not yet measured on this
-/// board, so a program that needs it running declines, and the Ticker
-/// runs from OSC32K (RtcClock::preferred() names a crystal only once it
-/// runs).
-inline constexpr bool xosc32k_runs = false;
+/// Whether the 32.768 kHz crystal oscillates: it does, measured by its
+/// status bit (CLKCTRL.MCLKSTATUS.XOSC32KS) set within the pin-check
+/// tool's wait (docs/boards/avr128db64.md).
+inline constexpr bool xosc32k_runs = true;
 
 /// Nothing fitted on PA7: CLKOUT, a TCD's WOD on its DEFAULT route and
 /// EVOUTA ALT1 may drive it and be read back as a level.
@@ -80,10 +79,6 @@ inline constexpr bool i2c_eeprom = true;
 inline constexpr uint8_t i2c_eeprom_address = 0x50;
 inline constexpr uint32_t i2c_eeprom_bytes = 32'768;
 inline constexpr uint8_t i2c_eeprom_page_bytes = 64;
-
-/// No LED and no button on PF2/PF3: the design's LED and button options
-/// are jumpered elsewhere, and PF2/PF3 carry the bus alone.
-inline constexpr bool pf2_led_pf3_button = false;
 
 /// No PC-PE jumpers: PC4..PC7 and PE0..PE3 are separate pads.
 inline constexpr bool pc_pe_jumpers = false;

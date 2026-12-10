@@ -28,6 +28,11 @@
 // the old rate), then set() drains and switches. Bytes received during
 // the switch may be garbled - type after the prompt comes back.
 //
+// The answer follows the bench's console protocol (cli/bench/console.py):
+// the line is echoed on a line of its own right after the "> " prompt it
+// arrived at, then comes the reply, then a fresh "> " alone on its line,
+// so `brio run <board> $'HELP\n' --expect commands:` drives it.
+//
 // It drives no pad but the console's own TX (PF4): no LED, so PF2/PF3,
 // the board's standard I2C bus, are never touched.
 
@@ -86,6 +91,8 @@ struct Console : brio::Fsm<Console, brio::LineReceived> {
 
 private:
     static void handle_line(char* line) {
+        // The echo first: the parser cuts the line into its words in place.
+        brio::print(serial, line, brio::crlf);
         Cmd cmd;
         if (Parser::parse(line, cmd)) {
             if (!Router::dispatch(cmd, routes, route_count, serial)) {

@@ -4289,8 +4289,8 @@ void banner() {
     print(serial, crlf, "test_vx03_i2c - the I2C of RM ch. 19 on I2C1 (PB6/PB7), on ",
           device::part_name, crlf,
           "  the bus goes to a peer board running `twi_peer` (command address ",
-          hex(twilink::command_addr), ") - every letter but a and j skips when it does not "
-          "answer",
+          hex(twilink::command_addr), ") - every letter but a, j and u needs it, and fails "
+          "in words when it does not answer",
           crlf, "  PB1 runs at ", SysClock::pclk1_hz / 1'000'000u,
           " MHz: CTLR2.FREQ cannot state more than 60 (19.12.2)", crlf,
           "  the wire now: SCL ", SclPin::read() ? "high" : "LOW", ", SDA ",

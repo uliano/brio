@@ -63,9 +63,9 @@ write over UPDI to an AVR64EA (fuses, flash, a chip erase) and loses it
 
 | Board | Part | Memory | Clock | Console | PF2/PF3 |
 |---|---|---|---|---|---|
-| [an AVR128DB48 board](../boards/avr128db48.md), the bench board | AVR128DB48, 48 pins | 128 KB flash, 16 KB SRAM | a 24 MHz crystal on PA0/PA1, no 32 kHz crystal | USART2 ALT1, PF4/PF5, a CH340 at 460800 | TWI1, the standard I2C bus, no device on it; a LED on PF2 through a solder jumper, bridged on this board |
-| [an AVR128DA48 board](../boards/avr128da48.md) | AVR128DA48, the same memories, no crystal oscillator and no MVIO | 128 KB flash, 16 KB SRAM | a 24 MHz external clock into PA0, a 32.768 kHz crystal on PF0/PF1 | the same pads, an isolated CH340B | TWI1, the standard I2C bus, no device on it; a LED and a button on the same pads through jumpers |
-| [an AVR64EA48 board](../boards/avr64ea48.md) | AVR64EA48: OSCHF at the rate its OSCCFG fuse chooses, no PLL, no TCD, no OPAMP, NVM version 3, a differential ADC | 64 KB flash, 6 KB SRAM, 512 B EEPROM | a 20 MHz crystal on PA0/PA1, a 32.768 kHz crystal that does not start | the same pads, an isolated CH340B | no I2C bus (the EA has no TWI on PORTF); a LED and a button through jumpers |
+| [an AVR128DB48 board](../boards/avr128db48.md), the bench board | AVR128DB48, 48 pins | 128 KB flash, 16 KB SRAM | a 24 MHz crystal on PA0/PA1, no 32 kHz crystal | USART2 ALT1, PF4/PF5, a CH340 at 460800 | TWI1, the standard I2C bus, no device on it |
+| [an AVR128DA48 board](../boards/avr128da48.md) | AVR128DA48, the same memories, no crystal oscillator and no MVIO | 128 KB flash, 16 KB SRAM | a 24 MHz external clock into PA0, a 32.768 kHz crystal on PF0/PF1 | the same pads, an isolated CH340B | TWI1, the standard I2C bus, no device on it |
+| [an AVR64EA48 board](../boards/avr64ea48.md) | AVR64EA48: OSCHF at the rate its OSCCFG fuse chooses, no PLL, no TCD, no OPAMP, NVM version 3, a differential ADC | 64 KB flash, 6 KB SRAM, 512 B EEPROM | a 20 MHz crystal on PA0/PA1, a 32.768 kHz crystal that does not start | the same pads, an isolated CH340B | no I2C bus (the EA has no TWI on PORTF) |
 | [an AVR128DB64 board](../boards/avr128db64.md) | AVR128DB64, 64 pins: PORTG and the upper halves of PORTB and PORTE besides | 128 KB flash, 16 KB SRAM | a 24 MHz crystal on PA0/PA1, a 32.768 kHz crystal on PF0/PF1 | the same pads, an isolated CH340B | TWI1, the standard I2C bus, with a CAT24C256 EEPROM and its pull-ups |
 
 The bench board's crystal is the clock type every app of this project
@@ -602,14 +602,12 @@ of the AVR DA and DB boards in the same sense: the board file states
 them (`board::i2c_bus`, `board::i2c_twi`, `board::i2c_route`) as it
 states the console's USART and route, and states a device fitted on the
 bus (`board::i2c_eeprom`, the AVR128DB64 board's CAT24C256). No program
-of this project drives PF2 or reads PF3 for another purpose by default:
-the older PCBs also fit a LED and a button on those pads through jumpers
-(`board::pf2_led_pf3_button`), and a program that wants either names the
-pin itself, giving the bus up. The one program that drives them anyway
-is the pin-check tool, the hand-soldering check: on a board with no
-device on the bus it waves both like every free pin, so a LED whose
-jumper is in shows the wave, and a button pressed meanwhile shorts PF3's
-high drive to ground. The AVR64EA48 board has no such bus: the
+of this project drives PF2 or reads PF3 for another purpose by default,
+and none counts on a LED or a button: a program that wants one names
+its pin itself, beside its purpose, and a board file states neither.
+The one program that drives PF2/PF3 anyway is the pin-check tool, the
+hand-soldering check: on a board with no device on the bus it waves
+both like every free pin. The AVR64EA48 board has no such bus: the
 AVR EA's one TWI never reaches PORTF ([twi.md](twi.md)), and its board
 file says so (`board::i2c_bus` false).
 

@@ -241,8 +241,6 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- Both instances on the QFN-60 package, which the stratum compiles for
-  and no board of this bench carries.
 - `lock()` against a bus master that is not the processor - a DMA channel
   writing the block, or a second core: the bit refuses nothing from the
   core that set it, and whether it refuses anything at all on this

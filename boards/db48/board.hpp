@@ -65,10 +65,6 @@ inline constexpr bool pc_pe_jumpers = false;
 /// program drives them for another purpose by default; the pin-check
 /// tool, the hand-soldering check, waves both like every free pin on a
 /// board with no device on the bus (i2c_eeprom below).
-/// On this board the LED's solder jumper on PF2 is bridged
-/// (docs/boards/avr128db48.md: "on PF2 through a solder jumper, bridged
-/// on this board"), so a bus here carries the LED and its resistor on SDA
-/// until the jumper is opened.
 inline constexpr bool i2c_bus = true;
 inline constexpr uint8_t i2c_twi = 1;
 inline constexpr brio::TwiRoute i2c_route = brio::TwiRoute::def;
@@ -76,15 +72,6 @@ inline constexpr brio::TwiRoute i2c_route = brio::TwiRoute::def;
 /// No device on the standard I2C bus: a program that uses the bus
 /// brings its devices, and their pull-ups.
 inline constexpr bool i2c_eeprom = false;
-
-/// The PCB also fits a LED on PF2 and a button on PF3 (to ground, the pin
-/// pulled up), each through a jumper - on the standard I2C bus's pads, so
-/// the bus works with both jumpers open, and a program that drives the
-/// LED or reads the button names PF2 or PF3 itself and gives the bus up.
-/// While the pin-check tool waves the two pads, a LED whose jumper is in
-/// shows PF2's wave, and a button pressed meanwhile shorts PF3's high
-/// drive to ground.
-inline constexpr bool pf2_led_pf3_button = true;
 
 /// No analog net: PD1, PD6 and PD7 are separate pads.
 inline constexpr bool analog_net = false;

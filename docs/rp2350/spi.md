@@ -1017,8 +1017,3 @@ Implemented but not bench-verified, each with what would measure it:
   an instrument that leaves the image's code where it is would count them.
 - Where this driver's 779 / 727 goes against the vendor's 405 / 452: stamps
   through `start()` and the completion's handler in the same transfer would split it.
-- The QFN-60's pin table and its compile-time refusals: the stratum
-  compiles for that package and refuses the pads it has not got, and no
-  suite has run yet on the QFN-60 board of the bench, the WeAct RP2350A.
-  The suite's letter a on that board, against a pin table of thirty
-  pads.
