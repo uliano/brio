@@ -170,7 +170,7 @@ engines do with each:
 | the address alignment of 8.3.5/8.3.6 | yes | a run off its beat's boundary is refused: the engine answers false, and the SPI host answers such a request `spi_rejected` before it touches anything |
 | the increments | yes | MINC per block (a run, or one fixed cell a bus write clocks out or a discard cell a bus read fills); PINC for the copy |
 | memory to memory | yes | `DmaCopyEngine`: no request, the channel runs from its enable |
-| circular mode | the receive engine's circular shape (`arm_ring()`) | a byte transport's receive ring: the channel writes the whole storage lap after lap, its count the producer index of util/ring.hpp's `HardwareRing`, the completion a lap counted by `lap()` (the transport's vector); a transfer engine's block has an end, and a circular player waits for its first block-stream user |
+| circular mode | the receive engine's circular shape (`arm_ring()`) | a byte transport's receive ring: the channel writes the whole storage lap after lap, its count the producer index of util/ring.hpp's `HardwareRing`, the half and full marks counted as laps by `count_marks()` (the transport's vector; util/ring.hpp's `ring_laps_of_marks()`, so a handler held past half a lap skips rather than hands out a lap it missed); a transfer engine's block has an end, and a circular player waits for its first block-stream user |
 | the half-transfer flag | no | no engine acts on a midpoint before a stream does |
 | the completion interrupt | per binding | `arm()` names the flags whose interrupt the binding wants: a transport whose completion another event proves arms the errors alone - the SPI host's transmit block (the receive block's end proves it); the I2C host arms both of its blocks for completion, the transmit block's handing its half back to the event vector ([i2c.md](i2c.md)) |
 | one flag register for seven channels | yes | a transport serving two channels in one handler body reads INTFR once |
@@ -232,15 +232,18 @@ of one channel to another: there is nothing more to use or decline.
   receive side of a bus write); it answers `take()` (how many arrived
   since last asked: one CNTR read, nothing suspended), `full()`,
   `capacity()`, `idle()` (EN clear: stopped, or halted by a transfer
-  error). Its circular shape, `arm_ring(data, storage, half_mark,
-  priority)`, binds the channel to a caller's whole ring storage and
-  starts it for good - CIRC, MINC, the beat, the lap's completion and
-  the error, and with `half_mark` the half lap - and makes the engine
+  error). Its circular shape, `arm_ring(data, storage, priority)`, binds
+  the channel to a caller's whole ring storage and starts it for good -
+  CIRC, MINC, the beat, the half lap, the lap's completion and the error,
+  the half mark on every ring because the count is wrong without it - and
+  makes the engine
   util/ring.hpp's `RingCounter`: `remaining()` is CNTR (8.2.1's order:
   the store before the decrement, so the count never counts an element
-  not yet in memory), `laps()` the completions `lap()` counted in the
-  channel's handler, lagging the count by a handler's latency and never
-  leading it. Both publish `present`, `channel`, `width`, `element`, the
+  not yet in memory), `laps()` the marks `count_marks()` counted in the
+  channel's handler, lagging the count by a handler's latency and leading
+  it only by the lap it counts for both marks at one entry, which the view
+  reads as an overrun ([ring.md](../design/ring.md), "A handler held past
+  half a lap"). Both publish `present`, `channel`, `width`, `element`, the
   flag names, `service()` - the channel's ISR body over its armed
   flags - with an overload taking an INTFR the caller read once for
   two channels, and `block_flags()` to read it; `abandon()` halts the
@@ -606,9 +609,9 @@ Driver gaps, each with its reason:
   a source the ADC's stall makes worth measuring first (adc.md).
 - Half-transfer as a verb of the transfer engines: the flag and its
   enable are the channel's (`DmaFlag::half`, `arm()`), and the receive
-  engine's circular shape takes it on request (`arm_ring()`'s
-  `half_mark`, a byte transport's edge); no other engine acts on it
-  until a stream needs the midpoint.
+  engine's circular shape takes it on every ring (the lap count's second
+  mark, and a byte transport's edge); no other engine acts on it until a
+  stream needs the midpoint.
 
 Implemented but not bench-verified, each with what would measure it:
 

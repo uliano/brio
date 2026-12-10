@@ -733,18 +733,19 @@ private:
  * the channel reloads CNTR and its two addresses and goes on with no CPU
  * in the path): arm_ring() is handed the ring's whole storage and binds it
  * for good - PADDR, MADDR, the count every lap reloads, the word with
- * CIRC, MINC, the beat, the lap's completion and the transfer error, and
- * with `half_mark` the half lap's flag - and starts it. Nothing re-arms it
+ * CIRC, MINC, the beat, the lap's completion, the half lap's flag and the
+ * transfer error - and starts it. Nothing re-arms it
  * afterwards. The producer index of that ring is the channel's own count,
  * and this engine is util/ring.hpp's RingCounter for it: remaining() is
  * CNTR, one load (9.2.1 orders a transfer as the read, the store and then
  * the decrement, so the count never counts an element whose store has not
- * been made), and laps() the completions lap() or count_marks() counted in
- * the channel's handler - lagging the count by a handler's latency, leading
+ * been made), and laps() the laps count_marks() counted in the
+ * channel's handler - lagging the count by a handler's latency, leading
  * it only by the lap count_marks() counts for both marks found at one entry:
- * a flag latches any number of wraps, so a transport arms both marks and
- * counts them with util/ring.hpp's ring_laps_of_marks(), and the view reads
- * that lap as an overrun.
+ * a flag latches any number of wraps, so both marks are armed on every ring
+ * and counted with util/ring.hpp's ring_laps_of_marks(), and the view reads
+ * that lap as an overrun. The half mark is not an option of the binding:
+ * the count is wrong without it.
  * util/ring.hpp's HardwareRing is the consumer half. A circular channel
  * never stops on its own: idle() after a transfer error (the hardware
  * clears EN, 9.2.1) is what says it has.
@@ -878,7 +879,7 @@ public:
      * one-shot shape's level.
      */
     template <typename Owner = DmaRxOwner<ch>, typename T, size_t N>
-    static bool arm_ring(volatile void* data, T (&storage)[N], bool half_mark = false,
+    static bool arm_ring(volatile void* data, T (&storage)[N],
                          DmaPriority priority = DmaPriority::very_high) {
         [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
             vector_need{};   // util/vector_need.hpp: completion and error, every time
@@ -890,7 +891,7 @@ public:
         if (!dma_aligned(m, dma_width_of<T>())) {
             return false;
         }
-        armed_ = DmaFlag::complete | DmaFlag::error | (half_mark ? DmaFlag::half : 0u);
+        armed_ = DmaFlag::complete | DmaFlag::half | DmaFlag::error;
         word_ = dma_cfgr_priority(priority) | armed_;
         capacity_ = 0;
         taken_ = 0;
@@ -903,18 +904,15 @@ public:
 
     /// CNTR, live: the elements still to land in the current lap.
     [[gnu::always_inline]] static uint32_t remaining() { return Channel::count(); }
-    /// The completions lap() counted since arm_ring(): the ring's laps.
+    /// The laps count_marks() counted since arm_ring().
     [[gnu::always_inline]] static uint32_t laps() { return laps_; }
-    /// The circular shape's completion, counted - from the channel's
-    /// handler, after service() reported it.
-    [[gnu::always_inline]] static void lap() { laps_ = laps_ + 1u; }
 
-    /// The ring's verb in a transport's handler, in place of lap(): the marks
+    /// The ring's verb in the channel's handler, after service(): the marks
     /// service() handed back for one entry (`f`) counted as laps - the full
     /// mark alone one, the half mark alone none, both two, one more than they
     /// prove, so a lap a held handler missed reads to the view as an overrun
     /// and a skip, never as the stream (util/ring.hpp's ring_laps_of_marks();
-    /// a flag latches any number of wraps). Needs both marks armed. Always
+    /// a flag latches any number of wraps; arm_ring() arms both). Always
     /// inline: a handler calls it.
     [[gnu::always_inline]] static void count_marks(uint8_t f) {
         laps_ = laps_ + ring_laps_of_marks((f & flag_half) != 0u, (f & flag_complete) != 0u);

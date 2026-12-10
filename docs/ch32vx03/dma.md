@@ -409,12 +409,13 @@ bears on what a block costs is used or declined here with its reason:
   one circular block, the count its producer index and the completion a
   lap counted (below) - and declined by the block source for the
   contract's reason (below).
-- **The half-transfer flag**: taken on request by the receive engine's
-  circular shape (`half_mark`), for a byte transport whose ring wants the
-  lap's half and full marks as the receive edge of a stream that never
-  falls silent ([usart.md](usart.md)); declined elsewhere - the block
-  source stops at every block, and a ring's consumer reads the count
-  whenever it looks, the wrap being the one edge the lap count needs.
+- **The half-transfer flag**: taken on every ring of the receive engine's
+  circular shape, because a flag latches any number of wraps and the two
+  marks are what tells a handler held past half a lap
+  (`count_marks()`, [ring.md](../design/ring.md), "A handler held past
+  half a lap"); the same marks are a byte transport's receive edge of a
+  stream that never falls silent ([usart.md](usart.md)). Declined
+  elsewhere - the block source stops at every block.
 - **Chaining, a linked descriptor, a self-trigger, a FIFO, a burst, a
   double buffer**: this controller has none of them; a block is restarted
   by software, and the four stores above are the whole of it.
@@ -741,13 +742,12 @@ arithmetic without consuming it -, `idle()`, `full()`, `capacity()`,
 ever: `arm(data, storage, priority)` is handed the ring's whole storage -
 the caller's array, its element the beat and its length, checked at
 compile time, the count every lap reloads - and keeps the address, the
-length and the ring's word (CIRC, MINC, the beat, the priority, the lap
-and the error armed, the half only when its `half_mark` argument asks
-for it), refusing a storage misaligned for
+length and the ring's word (CIRC, MINC, the beat, the priority, the half
+lap, the lap and the error armed), refusing a storage misaligned for
 its element or, on the CH32V303's DMA1, one across 64 KB; `start()` with
 no run starts the ring from its first element with the lap count at
 zero, the binding's five stores; `remaining()` (CNTR, one load) and
-`laps()` (what `lap()`, the completion's verb on a ring, counted) make
+`laps()` (what `count_marks()`, the marks' verb on a ring, counted) make
 the engine util/ring.hpp's `RingCounter`, so
 `HardwareRing<storage, DmaRxEngine<c, ch, Elem>>` is the ring's
 consumer half; and `bounded_to_64k` says whether the channel is held to

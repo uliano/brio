@@ -45,6 +45,11 @@
 //   n  the circular receive's two edges: a lap the consumer slept
 //      through, counted and skipped, and the vectors' edge re-opened by a
 //      drain
+//   o  the receive ring's vector held under PRIMASK for 1.5 laps of the
+//      wire from the second lap's last four elements (one completion flag
+//      for two wraps), at 115200: the bytes judged by content, a stream
+//      whose bytes say where they stand, every gap they show required
+//      in the skip epoch, and the lap count equal to the wraps
 //   r  a released requester: USART6's transmit, SPI1's transmit, TIM1's
 //      update and ADC1's conversion, each with its request standing and
 //      released five ways, then a stream on its own cell - what the reset
@@ -1490,6 +1495,256 @@ void tn_receive_edges() {
     bench.verdict("no overrun in silicon, no fault", hw == 0u && faults == 0u);
 }
 
+// ---- o  the receive ring's vector held past a lap -----------------------------------
+//
+// Letter n's consumer sleeps while the vectors run, and the lap count sees
+// every wrap. Here the VECTORS sleep: the receive stream's handler held off
+// under PRIMASK while the stream wraps twice, which leaves one completion
+// flag latched for two laps. The bytes say where they stand in the stream,
+// so what the ring hands out is judged by content: every gap it shows must
+// be a skip the ring counted.
+
+/// Byte `p` of letter o's stream: a hash of its position folded into the
+/// 94 printable characters from '!' to '~' (the host sees the shared pad,
+/// and a control character in its transcript is noise), so that after a
+/// gap the reader finds where it is from the bytes alone. A counting byte
+/// would hide a gap of its own period, and a lap of the 64-byte ring is
+/// the one gap this letter looks for.
+constexpr uint8_t lap_byte(uint32_t p) {
+    uint32_t x = p * 0x9E37'79B1u;
+    x ^= x >> 15;
+    x *= 0x85EB'CA77u;
+    x ^= x >> 13;
+    x *= 0xC2B2'AE3Du;
+    x ^= x >> 16;
+    return static_cast<uint8_t>(0x21u + x % 94u);
+}
+
+/// What the bytes received say against the stream, by content alone.
+struct LapJudge {
+    uint32_t matched = 0;   ///< bytes that are the stream's next one
+    uint32_t gaps = 0;      ///< places where the stream jumped ahead, its missing tail one of them
+    uint32_t lost = 0;      ///< bytes the jumps passed over
+    uint32_t strays = 0;    ///< bytes that are no byte of the stream ahead
+};
+
+/// The bytes received judged against the first `length` bytes of the
+/// stream. In step, a byte is the next one's. Out of step, the eight bytes
+/// from there are looked for in the stream ahead of the byte expected:
+/// found, the jump is one gap of that many bytes; not found, the first of
+/// them is a stray and the window moves on by one. Eight bytes of 94
+/// values match a wrong place with odds of 94^-8, under 2 x 10^-16, for
+/// each of the at most 255 places tried.
+LapJudge judge_lap_stream(const uint8_t* got, uint32_t count, uint32_t length) {
+    constexpr uint32_t window = 8;
+    LapJudge j{};
+    uint32_t expect = 0;
+    uint32_t i = 0;
+    while (i < count) {
+        if (expect < length && got[i] == lap_byte(expect)) {
+            expect = expect + 1u;
+            i = i + 1u;
+            j.matched = j.matched + 1u;
+            continue;
+        }
+        bool found = false;
+        if (count - i >= window) {
+            for (uint32_t p = expect + 1u; p + window <= length && !found; ++p) {
+                uint32_t k = 0;
+                while (k < window && got[i + k] == lap_byte(p + k)) {
+                    k = k + 1u;
+                }
+                if (k == window) {
+                    j.gaps = j.gaps + 1u;
+                    j.lost += p - expect;
+                    expect = p;
+                    found = true;
+                }
+            }
+        }
+        if (!found) {
+            j.strays = j.strays + 1u;
+            i = i + 1u;
+        }
+    }
+    if (expect < length) {
+        j.gaps = j.gaps + 1u;
+        j.lost += length - expect;
+    }
+    return j;
+}
+
+/// The stream: the transmit ring's capacity, which init() leaves empty at
+/// its first slot, so write_bulk() hands the idle transmit stream the whole
+/// of it as one block, and the block runs on with every interrupt masked.
+constexpr uint32_t lap_stream = LoopSerial::tx_capacity();
+static_assert(lap_stream == 255u, "the window arithmetic below is for a 255-byte stream");
+static_assert(rx_ring_bytes == 64u, "the window arithmetic below is for a 64-byte receive ring");
+/// The one rate the shared pad carries legibly to the host, the console's.
+constexpr uint32_t lap_baud = 115200;
+/// The least the transmit stream must read under the mask for the hold to
+/// span both wraps, derived: SxNDTR 1..4 with laps() at 1 under the mask
+/// puts the head at 124..127, so the wraps at 128 and 192 need 68 bytes
+/// landed under the mask or more. The transmit stream reads at most four
+/// bytes ahead of the receive stream's last write - its direct mode's one
+/// preloaded datum (10.3.11), DR, the frame in the shifter, and the
+/// receiver's DR before its stream moves it - so 68 + 4.
+constexpr uint32_t lap_moved_floor = 68u + 4u;
+
+struct LapStage {
+    bool up = false;            ///< init() and the whole stream queued as one block
+    bool staged = false;        ///< the mask came up inside the window, laps() still 1
+    uint32_t remaining_at = 0;  ///< the receive stream's SxNDTR under the mask, at its start
+    uint32_t left_at = 0;       ///< items the transmit block still had to read then
+    uint32_t moved = 0;         ///< items the transmit stream read while the mask was up
+    uint32_t laps_end = 0;      ///< laps() after the stream: three wraps in 255 bytes
+    uint32_t received = 0;      ///< bytes captured from runs released intact
+    uint32_t skips = 0;         ///< the skip epoch's moves
+    uint8_t hw_overruns = 0;
+    uint8_t faults = 0;
+    LapJudge judge{};
+};
+
+/// The bytes of one pass, captured for the judge.
+uint8_t lap_captured[lap_stream];
+
+/// One pass, with LoopSerial's owner already set: the stream through the
+/// half-duplex loop, the receive vector held under PRIMASK for 1.5 laps
+/// of the wire from the second lap's last four elements, every byte of
+/// every run released intact captured and judged after the window closes.
+LapStage lap_stage() {
+    LapStage st{};
+    static uint8_t block[lap_stream];
+    for (uint32_t p = 0; p < lap_stream; ++p) {
+        block[p] = lap_byte(p);
+    }
+    if (!LoopSerial::init(clock, lap_baud)) {
+        return st;
+    }
+    LoopSerial::clear_errors();
+    const uint32_t skips0 = LoopSerial::rx_skips();
+    st.up = LoopSerial::write_bulk(std::span<const uint8_t>(block, lap_stream)) == lap_stream;
+    // One frame in core cycles: 8680 at 100 MHz, 15 625 at 180 MHz.
+    const uint32_t frame = 10u * SysClock::hz / lap_baud;
+    // The hold: 1.5 laps of the wire, 96 frames, 8333 us. From the second
+    // lap's last four elements (the head at 124..127) the ring wraps at 128
+    // and again at 192, 68 frames or fewer later, and the hold ends near
+    // the head's 223, short of the stream's end at 255: both wraps under
+    // one hold, one completion flag latched for the two (the half mark at
+    // 160 latched beside it).
+    const uint32_t hold_us =
+        static_cast<uint32_t>(uint64_t{3u * rx_ring_bytes / 2u} * 10u * 1'000'000u / lap_baud);
+    // 24 frames, 2083 us: the window's wait (below).
+    const uint32_t window_us = 24u * 10u * 1'000'000u / lap_baud;
+    // The stream and 64 frames more, then 10 ms: the loop's whole budget.
+    const uint32_t budget = (lap_stream + 64u) * frame + SysClock::hz / 100u;
+    bool armed = st.up;
+    uint32_t got = 0;
+    const uint32_t t0 = Ruler::now();
+    while (Ruler::now() - t0 < budget) {
+        if (armed && ConsoleRxEngine::laps() == 1u && ConsoleRxEngine::remaining() <= 16u) {
+            armed = false;
+            // The window is the lap's last four elements, four frames, and a
+            // turn of the wait is a few cycles. Bounded at 24 frames: the
+            // twelve from SxNDTR's 16 to its 4, and as many again. A wait
+            // that runs out leaves the pass unstaged, which the verdict
+            // below reads under the mask, so its answer is not needed here.
+            (void)wait_until<Ruler>(
+                [] { return ConsoleRxEngine::laps() != 1u || ConsoleRxEngine::remaining() <= 4u; },
+                window_us);
+            disable_interrupts();
+            const uint32_t laps_at = ConsoleRxEngine::laps();
+            st.remaining_at = ConsoleRxEngine::remaining();
+            st.left_at = ConsoleTxStream::count();
+            spin_us<Ruler>(hold_us);
+            const uint32_t left_after = ConsoleTxStream::count();
+            enable_interrupts();
+            st.moved = st.left_at - left_after;
+            st.staged = laps_at == 1u && st.remaining_at <= 4u;
+        }
+        const auto run = LoopSerial::read_span();
+        if (!run.empty()) {
+            const uint32_t size = static_cast<uint32_t>(run.size());
+            const uint32_t room = lap_stream - got;
+            const uint32_t take = size < room ? size : room;
+            for (uint32_t k = 0; k < take; ++k) {
+                lap_captured[got + k] = run[k];
+            }
+            // A run released false was written over while it was held: the
+            // ring counted it and it is not the stream, so it is dropped.
+            if (LoopSerial::consume(size)) {
+                got += take;
+            }
+        }
+    }
+    st.laps_end = ConsoleRxEngine::laps();
+    st.received = got;
+    st.skips = LoopSerial::rx_skips() - skips0;
+    st.hw_overruns = LoopSerial::hw_overruns();
+    st.faults = LoopSerial::dma_faults();
+    LoopSerial::release();
+    st.judge = judge_lap_stream(lap_captured, got, lap_stream);
+    return st;
+}
+
+void to_held_lap() {
+    Block::init();
+    Dma<1>::init();
+    constexpr uint32_t passes = 5;
+    LapStage stages[passes];
+    console_drain();
+    Serial::release();
+    engined_console = 2;
+    for (uint32_t k = 0; k < passes; ++k) {
+        stages[k] = lap_stage();
+    }
+    engined_console = 0;
+    (void)Serial::init(clock, 115200);
+    // The stream's bytes reached the host on the shared pad, unterminated.
+    print(serial, crlf);
+
+    bool staged = true;
+    bool lost = true;
+    bool counted = true;
+    bool laps_counted = true;
+    bool clean = true;
+    for (const LapStage& st : stages) {
+        print(serial, "  SxNDTR ", st.remaining_at, " at the mask, ", st.moved,
+              " bytes read by the transmit stream under it (the floor ", lap_moved_floor, ", ", st.left_at,
+              " left), laps ", st.laps_end,
+              " for 3 wraps; received ", st.received, ", gaps ", st.judge.gaps, " (", st.judge.lost,
+              " bytes), strays ", st.judge.strays, ", skips ", st.skips, ", ORE ", st.hw_overruns,
+              ", dma faults ", st.faults, crlf);
+        // The window: lap_moved_floor read under the mask or more (its
+        // arithmetic beside it), and the block still running when the mask
+        // went down, so the stream goes on after it.
+        staged = staged && st.up && st.staged && st.moved >= lap_moved_floor && st.moved < st.left_at;
+        // The ring holds 63 unread bytes; the mask put 65 or more over the
+        // tail, which stood at the head or behind it: some bytes are gone,
+        // and the content must show at least one gap.
+        lost = lost && st.judge.gaps >= 1u;
+        counted = counted && st.judge.gaps <= st.skips;
+        // The marks, derived: under the hold the full mark at 128, the half
+        // at 160 and the full at 192 (and the half at 224 if the hold reaches
+        // it), so the entry after it finds both and counts two laps; the one
+        // before it counted the full mark at 64, and after it the half mark
+        // at 224 alone counts none, the stream ending at 255 short of the
+        // wrap at 256: three laps, the count equal to the wraps.
+        laps_counted = laps_counted && st.laps_end == 3u;
+        clean = clean && st.judge.strays == 0u && st.hw_overruns == 0u && st.faults == 0u;
+    }
+    bench.verdict("every pass held the receive vector from the second lap's last four elements across two wraps "
+                  "(both wraps' bytes read under the mask, the block still running after it)",
+                  staged);
+    bench.verdict("the hold lost bytes: the content shows a gap in every pass", lost);
+    bench.verdict("every gap the content shows is counted in the skip epoch (gaps <= skips), every pass", counted);
+    bench.verdict("the entry after the hold counts both marks as two laps: three for the three wraps, every pass",
+                  laps_counted);
+    bench.verdict("between the gaps every byte is the stream's, with no ORE and no fault (the stream ran under "
+                  "the mask)",
+                  clean);
+}
+
 // ---- u  brio stress: the host's stream into the receive engine (OUTSIDE z) ------------
 //
 // brio stress (cli/bench/stress.py) is the host end: the board prints one
@@ -2444,6 +2699,7 @@ int main() {
     bench.letter('m', "the circular receive, on the transmitter's own echo", tm_receive);
     bench.letter('n', "the circular receive's two edges: a lap missed, the drain",
                  tn_receive_edges);
+    bench.letter('o', "the receive ring's vector held past a lap", to_held_lap);
     bench.letter('s', "the copy engine at every width and misalignment, and abandon()",
                  ts_copy_widths);
     bench.letter('r', "a released requester: what its own stream sees after init(), and the control",

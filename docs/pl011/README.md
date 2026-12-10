@@ -386,6 +386,19 @@ completes never, so it would take even the completion away) nor a chain
 of two channels (half-ring marks, no burst end) would give the engine a
 burst's end, and both are declined for that reason.
 
+A HELD VECTOR LOSES NO LAP UNSEEN under the engine, because there is no
+lap: each run is a one-shot block over the ring's FREE run
+(`rearm_rx()`, from the ring's `write_span()`), so the channel never
+writes over a byte the consumer has not read. A run that fills while
+the DMA line's vector is held off leaves the channel idle, the 32-entry
+FIFO fills behind it, and the next frame raises OE, which the error
+vector counts in `hw_overruns()` and reports to the ring when it runs:
+a skip, not a tear. What a circular ring has to infer from its
+half-transfer and transfer-complete marks (docs/design/ring.md, "A
+handler held past half a lap") is the peripheral's own overrun here; the
+one inexactness is the overrun's place under an engine (below, "Not
+covered yet").
+
 THE ERRORS UNDER AN ENGINE are the vector's: the channel moves an
 entry's byte and not its flags (bits 8..11 of `UARTDR`), and `UARTRSR`
 speaks for the last character READ - the channel's - so the transport

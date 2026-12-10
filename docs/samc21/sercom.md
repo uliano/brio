@@ -595,6 +595,23 @@ The engines are a policy, not a feature of the task:
   empty look included: one that skipped past a loss emptied the ring, and
   a consumer handed nothing releases nothing, so `read_byte()` and
   `read_span()` re-arm on their empty path too.
+- **A held vector loses no lap unseen.** The engine has no lap: each
+  block is the ring's free run, so the channel never writes over a byte
+  the consumer has not read. A block that fills while the DMAC's vector
+  is held off leaves its channel idle, the receiver's two levels fill
+  behind it and the next character overflows. With IBON off, the
+  default, BUFOVF travels with the data: the completion's STATUS read,
+  when the vector runs, finds nothing yet, and the flag appears once the
+  re-armed block's first beats have taken the two characters standing in
+  the receiver. The next STATUS read - the next completion's, or
+  `harvest()`'s - counts it in `hw_overruns()` and reports the loss to the
+  ring after publishing the run that reaches past it, in the same handler
+  or masked section, so the consumer's next look skips that run whole - a
+  skip, not a tear. What a circular ring has to infer from its half and
+  full marks (docs/design/ring.md, "A handler held past half a lap") is
+  the receiver's own overflow here. Letter x stages exactly this hold,
+  every run (Bench findings, "A receive re-arm held past the receiver's
+  three frames").
 - **The receive channel first, and the rate it holds.** A filled receive
   block leaves its channel idle until the handler's re-arm, and the
   receiver's two levels and its shifter are all that covers the gap: the

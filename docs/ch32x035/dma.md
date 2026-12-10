@@ -145,7 +145,7 @@ engines do with each:
 | the address alignment of 9.3.5/9.3.6 | yes | a run off its beat's boundary is refused: the engine answers false, and the SPI host answers such a request `spi_rejected` before it touches anything |
 | the increments | yes | MINC per block (a run, or one fixed cell a bus write clocks out or a discard cell a bus read fills); PINC for the copy |
 | memory to memory | yes | `DmaCopyEngine`: no request, the channel runs from its enable |
-| circular mode | the receive engine's circular shape (`arm_ring()`) | a byte transport's receive ring: the channel writes the whole storage lap after lap, its count the producer index of util/ring.hpp's `HardwareRing`, the completion a lap counted by `lap()`; a transmit ring declined - a circular channel cannot be stopped at the producer's head; a circular player waits for its first block-stream user |
+| circular mode | the receive engine's circular shape (`arm_ring()`) | a byte transport's receive ring: the channel writes the whole storage lap after lap, its count the producer index of util/ring.hpp's `HardwareRing`, the half and full marks counted as laps by `count_marks()` (util/ring.hpp's `ring_laps_of_marks()`, so a handler held past half a lap skips rather than hands out a lap it missed); a transmit ring declined - a circular channel cannot be stopped at the producer's head; a circular player waits for its first block-stream user |
 | the half-transfer flag | the receive ring's | the ring's half mark: the edge twice a lap of a stream with no silence; no other engine acts on a midpoint |
 | the completion interrupt | per binding | `arm()` names the flags whose interrupt the binding wants |
 | one flag register for eight channels | yes | a transport serving two channels in one handler body reads INTFR once |
@@ -193,10 +193,12 @@ defaults - with eight channels:
   the two together; `start_fixed(cell, n)` sends `n` copies of one
   element. The receive engine's `start(run)`, `start_discard(cell, n)`,
   `take()`, `full()`, `capacity()`, `idle()`; its circular shape,
-  `arm_ring(data, storage, half_mark, priority)`, binds a caller's whole
-  ring storage and starts it for good, and makes the engine util/ring.hpp's
-  `RingCounter`: `remaining()` is CNTR, `laps()` the completions `lap()`
-  counted in the channel's handler. Both publish `present`, `channel`,
+  `arm_ring(data, storage, priority)`, binds a caller's whole ring storage
+  with the half mark, the completion and the error armed and starts it for
+  good, and makes the engine util/ring.hpp's `RingCounter`: `remaining()`
+  is CNTR, `laps()` the marks `count_marks()` counted in the channel's
+  handler (the half mark is not an option: the count is wrong without it,
+  [ring.md](../design/ring.md), "A handler held past half a lap"). Both publish `present`, `channel`,
   `width`, `element`, the flag names, `service()` (with an overload over
   an INTFR read once for two channels) and `block_flags()`; `abandon()`,
   `faults()`, `stop()`.

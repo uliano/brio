@@ -404,8 +404,9 @@ using RingView = HardwareRing<ring_storage, RingRx>;
 /// Channel 2's vector serves the ring while letter o runs.
 volatile bool ring_mode = false;
 
-/// The ring's completion, as a transport's handler does it: a lap counted,
-/// an error abandoned. False while the ring is not running.
+/// The ring's marks, as a transport's handler takes them: counted as laps
+/// (the full mark one, both at one entry two), an error abandoned. False
+/// while the ring is not running.
 [[gnu::always_inline]] inline bool ring_vector() {
     if (!ring_mode) {
         return false;
@@ -413,8 +414,8 @@ volatile bool ring_mode = false;
     const uint8_t f = RingRx::service();
     if ((f & RingRx::flag_error) != 0u) {
         (void)RingRx::abandon();
-    } else if ((f & RingRx::flag_complete) != 0u) {
-        RingRx::lap();
+    } else {
+        RingRx::count_marks(f);
     }
     return true;
 }
@@ -542,12 +543,12 @@ void to_ring() {
           ", bus masters ", masters_before, " -> ", masters_running, crlf);
     bench.verdict("the circular shape: arm() binds the ring's whole storage and leaves the "
                   "channel stopped, and start() runs it - circular, the memory side "
-                  "incrementing, half-words both sides, the lap and the error armed and not the "
-                  "half, the count at the storage's length and one bus master counted",
+                  "incrementing, half-words both sides, the half lap, the lap and the error armed, "
+                  "the count at the storage's length and one bus master counted",
                   armed && started && before_start == 0u && cfg.circular && cfg.memory_increment &&
                       !cfg.peripheral_increment && cfg.peripheral_width == DmaWidth::half &&
                       cfg.memory_width == DmaWidth::half &&
-                      irqs == (DmaFlag::complete | DmaFlag::error) &&
+                      irqs == (DmaFlag::complete | DmaFlag::half | DmaFlag::error) &&
                       first_count == ring_length && masters_running == masters_before + 1u);
 
     // A CONSUMER THAT KEEPS UP, at two paces: every element in order, the

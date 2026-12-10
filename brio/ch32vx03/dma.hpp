@@ -64,7 +64,7 @@
  *     DmaChannel::isr() are called from the program's binding of the
  *     channel's vector, `BRIO_CH32_VECTOR(name) { body }` (pfic.hpp), and
  *     nowhere else, and so are the verbs that act on what service()
- *     returned: DmaRxEngine::lap(), DmaLoopEngine's lap() and fail(),
+ *     returned: DmaRxEngine::count_marks(), DmaLoopEngine's lap() and fail(),
  *     DmaPingPongEngine's complete() and fail(). A vector left unbound
  *     runs the crt's weak default_handler, a spin loop, with no fault and
  *     no message. On the CH32V303's images (built with the F extension
@@ -1291,8 +1291,8 @@ private:
  * reloads CNTR AND BOTH INTERNAL ADDRESSES and goes on, with no CPU in the
  * path. The circular arm() is handed the ring's whole storage and keeps it
  * - the address, the length every lap reloads, and the word with CIRC,
- * MINC, the beat, the priority and the two interrupts the ring needs, the
- * lap and the error - and start() runs it from the storage's first element
+ * MINC, the beat, the priority and the three interrupts the ring needs,
+ * the half lap, the lap and the error - and start() runs it from the storage's first element
  * with the binding's five stores. Nothing re-arms it afterwards, so nothing
  * is lost between runs: there are none. The producer index of that ring is
  * no variable anybody stores - it is the channel's own count - and this
@@ -1303,24 +1303,24 @@ private:
  *                THEN the decrement, so the count never counts an item
  *                whose store has not been made;
  *   laps()       the laps completed since start(): the transfer-complete
- *                flag, raised at every wrap, turned into a count by lap()
- *                or count_marks() in the channel's handler - so it lags
- *                the count by a handler's latency, and leads it only by
+ *                flag, raised at every wrap, turned into a count with
+ *                the half mark's by count_marks() in the channel's
+ *                handler - so it lags the count by a handler's latency,
+ *                and leads it only by
  *                the lap count_marks() counts for both marks found at one
  *                entry (util/ring.hpp's ring_laps_of_marks()), which the
  *                view reads as an overrun. A flag latches any number of
- *                wraps: lap() alone, on a handler held a lap and more,
- *                counts one where two passed (measured on the CH32V203C8T6:
- *                a lap of 512 bytes gone with no skip), which is why a
- *                transport arms both marks and counts them.
+ *                wraps: the full mark alone, on a handler held a lap and
+ *                more, counts one where two passed (measured on the
+ *                CH32V203C8T6: a lap of 512 bytes gone with no skip), which
+ *                is why every ring arms both marks and counts them.
  *
  * util/ring.hpp's HardwareRing<storage, DmaRxEngine<c, ch, Elem>> is the
  * consumer half, and a lap the consumer did not keep up with is that view's
  * accounting (its overruns()), because only the consumer knows where its
- * tail is. The half-transfer flag is armed on request (`half_mark`): the
- * view reads the count whenever it looks and the wrap is the one edge the
- * lap count needs, but a byte transport's ring wants the lap's half and
- * full marks as the edge of a stream that never falls silent. A
+ * tail is. The half-transfer flag is armed on every ring, not on request:
+ * the lap count is wrong without it (above), and the same two marks are a
+ * byte transport's edge of a stream that never falls silent. A
  * circular channel never stops on its own - EN stands, and with it the
  * bus-master count the channel holds (a program with a ring running does
  * not sleep on this family, the file header) - so the one way it stops by
@@ -1401,10 +1401,10 @@ public:
      * storage, for good: the CIRCULAR shape. `storage` is the caller's
      * array - the consumer view's own, named in its type - and its element
      * is the beat; its length, the count every lap reloads, is a compile-
-     * time fact and is checked here (CNTR counts 65535 at most). The lap and
-     * the error are armed, with `half_mark` the half lap too (service()
-     * hands it back; lap() is the completion's alone), and the PFIC line
-     * enabled; the channel comes out
+     * time fact and is checked here (CNTR counts 65535 at most). The half
+     * lap, the lap and the error are armed (service() hands the marks
+     * back, count_marks() counts them), and the PFIC line enabled; the
+     * channel comes out
      * stopped, and start() runs the ring. False, and nothing armed, when
      * `data` is not aligned to Elem, the storage not aligned to its element,
      * or - on the CH32V303's DMA1 - the storage across a 64 KB boundary.
@@ -1414,7 +1414,7 @@ public:
      */
     template <typename T, size_t N>
     static bool arm(volatile void* data, T (&storage)[N],
-                    DmaPriority priority = DmaPriority::very_high, bool half_mark = false) {
+                    DmaPriority priority = DmaPriority::very_high) {
         [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Channel::irq())>
             vector_need{};   // util/vector_need.hpp: completion and error, every time
         static_assert(sizeof(T) <= sizeof(Elem),
@@ -1427,8 +1427,7 @@ public:
                       "reloads, and it is sixteen bits (11.3.4)");
         ring_length_ = 0;
         if (!arm(data,
-                 static_cast<uint8_t>(DmaFlag::complete | DmaFlag::error |
-                                      (half_mark ? DmaFlag::half : 0u)),
+                 static_cast<uint8_t>(DmaFlag::complete | DmaFlag::half | DmaFlag::error),
                  priority)) {
             return false;
         }
@@ -1474,24 +1473,20 @@ public:
         return static_cast<uint16_t>(Channel::regs().CNTR);
     }
 
-    /// The laps completed since start(): lap()'s count. A volatile word, so
-    /// a consumer polling it sees the handler's store.
+    /// The laps completed since start(): count_marks()'s count. A volatile
+    /// word, so a consumer polling it sees the handler's store.
     [[gnu::always_inline]] static uint32_t laps() { return laps_; }
 
-    /// The completion flag's verb ON A RING - called from the channel's
-    /// handler when service() reports it. A lap, counted; the controller
-    /// has already reloaded itself and nothing is re-armed. (A one-shot
-    /// block's completion is complete(), which stops the channel.) Always
-    /// inline: an ISR body's verb, so the handler stays free of a call.
-    [[gnu::always_inline]] static void lap() { laps_ = laps_ + 1u; }
-
-    /// The ring's verb in a transport's handler, in place of lap(): the marks
+    /// The marks' verb ON A RING - called from the channel's handler after
+    /// service(): the marks
     /// service() handed back for one entry (`f`) counted as laps - the full
     /// mark alone one, the half mark alone none, both two, one more than they
     /// prove, so a lap a held handler missed reads to the view as an overrun
     /// and a skip, never as the stream (util/ring.hpp's ring_laps_of_marks();
-    /// a flag latches any number of wraps). Needs both marks armed. Always
-    /// inline: a handler calls it.
+    /// a flag latches any number of wraps). The controller has already
+    /// reloaded itself and nothing is re-armed; a one-shot block's
+    /// completion is complete(), which stops the channel. Always inline:
+    /// an ISR body's verb, so the handler stays free of a call.
     [[gnu::always_inline]] static void count_marks(uint8_t f) {
         laps_ = laps_ + ring_laps_of_marks((f & flag_half) != 0u, (f & flag_complete) != 0u);
     }

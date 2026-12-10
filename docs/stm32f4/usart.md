@@ -365,7 +365,14 @@ TX and RX inside the chip and leaves the RX pad alone.
   consumer can lose is a LAP it did not keep up with, which the view
   counts in `rx_overruns()` - one count a lap, up to a ring's worth of
   bytes skipped - and a consumer looking once a millisecond keeps up when
-  the ring holds a millisecond of the line (92 bytes at 921600). The ring
+  the ring holds a millisecond of the line (92 bytes at 921600). A vector
+  held off past half a lap - a masked section, a longer handler - finds
+  both of the stream's marks at one entry, and the engine counts a lap
+  more than they prove (util/ring.hpp's `ring_laps_of_marks()`, dma.md),
+  so a lap it missed is counted and skipped as well, never handed out as
+  the stream; the half lap's wire time is therefore the longest hold-off
+  the ring rides without a skip, 2.8 ms for a 64-byte ring at 115200, and
+  the ring is sized for it. The ring
   must be read from one context, the consumer's. It runs no parity
   format: the stream's byte transfers drop an eight-bit frame's parity
   bit, so no word is left to judge against the errata's full-duplex
@@ -1147,7 +1154,9 @@ surveyed on the Nucleo-F446RE alone), `tx_room()`, `tx_drained()`
 and `in_handler()` (letter h, run on the Nucleo-F446RE alone), and the
 word's parity check against the residual race of the full-duplex parity
 item on the F429, F411 and F469 - the race is measured on the
-STM32F446RE alone; letter `p` on that part's pair would measure it.
+STM32F446RE alone; letter `p` on that part's pair would measure it. The
+receive engine's count of a held vector's two marks is in
+[dma.md](dma.md)'s list, with the letter that would measure it.
 
 Implemented, not bench-verified, in the peer: the half stop codes as a
 SENDER, which no letter judges (its `send_mpcm`, `stage`, `autobaud_tx`,

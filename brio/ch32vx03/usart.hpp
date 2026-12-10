@@ -1476,8 +1476,7 @@ struct Uart {
             // told.
             [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(RxEngine::irq_line)>
                 vector_need_rx{};   // util/vector_need.hpp
-            if (!RxEngine::arm(Resource::data_address(), RxRing::storage, opts.rx_priority,
-                               true)) {
+            if (!RxEngine::arm(Resource::data_address(), RxRing::storage, opts.rx_priority)) {
                 return false;
             }
             m_rx_drained = true;

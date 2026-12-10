@@ -145,7 +145,12 @@
  * the stream's own SxNDTR and the lap count its completion handler keeps.
  * Nothing re-arms anything between bytes, so no byte is lost between two
  * runs - there are no runs; what the consumer can lose is a lap it did
- * not keep up with, which the view counts and reports as rx_overruns().
+ * not keep up with, which the view counts and reports as rx_overruns(). A
+ * vector held off past half a lap finds both marks at one entry and counts
+ * a lap more than they prove (util/ring.hpp's ring_laps_of_marks()), so a
+ * lap it missed is counted and skipped as well, never handed out as the
+ * stream; the half lap's wire time is therefore the longest hold-off a
+ * ring rides without a skip, and the ring is sized for it.
  *
  * A stream and a channel are not free here. On this family's controller
  * a peripheral reaches exactly the one or two (controller, stream,
@@ -1262,11 +1267,12 @@ public:
     ///
     /// On the transmit stream a completion means the block has left the
     /// ring, so exactly that many bytes are released and the next
-    /// contiguous run started. On the receive stream a completion is the
-    /// end of a LAP, and the engine's service_ring() has already counted it -
-    /// that count is half of the receive ring's producer index - and the
-    /// lap's half and full marks are the edge of a stream that does not
-    /// fall silent; a transfer error stops the stream (10.3.18), and the
+    /// contiguous run started. On the receive stream the engine's
+    /// service_ring() has already counted the marks as laps - the full mark
+    /// one, both at one entry two, util/ring.hpp's ring_laps_of_marks() -
+    /// and that count is half of the receive ring's producer index; the
+    /// lap's half and full marks are also the edge of a stream that does
+    /// not fall silent; a transfer error stops the stream (10.3.18), and the
     /// consumer's next look binds it again, the vector calling it.
     ///
     /// Returns true when the receive ring holds bytes its consumer has not
@@ -1288,7 +1294,7 @@ public:
             }
         }
         if constexpr (has_rx_engine) {
-            const uint8_t f = RxEngine::service_ring();   // a completion: one lap, counted there
+            const uint8_t f = RxEngine::service_ring();   // the marks counted as laps there
             if ((f & RxEngine::flag_error) != 0u) {
                 (void)RxEngine::abandon();
                 bump(m_dma_faults);
@@ -1882,7 +1888,7 @@ private:
             // At the options' level, very_high unless the program says
             // otherwise (UartOptions::rx_priority): DR holds one character.
             (void)RxEngine::arm(S::data_address(), std::span<uint8_t>(m_rx_storage),
-                                opts.rx_priority, true);
+                                opts.rx_priority);
             m_rx.clear();
             m_rx_drained = true;
         }

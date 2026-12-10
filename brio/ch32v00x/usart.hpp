@@ -1001,7 +1001,7 @@ struct Uart {
             // (UartOptions::rx_priority).
             [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(RxEngine::irq_line)>
                 vector_need_rx{};   // util/vector_need.hpp
-            if (!RxEngine::template arm_ring<RxOwner>(&regs().DATAR, RxRing::storage, true, opts.rx_priority)) {
+            if (!RxEngine::template arm_ring<RxOwner>(&regs().DATAR, RxRing::storage, opts.rx_priority)) {
                 return false;
             }
         }
@@ -1643,7 +1643,7 @@ private:
         if constexpr (has_rx_engine) {
             if (RxEngine::idle() || m_rx_given_up) {
                 m_rx_given_up = false;
-                (void)RxEngine::template arm_ring<RxOwner>(&regs().DATAR, RxRing::storage, true, opts.rx_priority);
+                (void)RxEngine::template arm_ring<RxOwner>(&regs().DATAR, RxRing::storage, opts.rx_priority);
                 m_rx.clear();
                 m_rx_lost = m_rx_lost + 1u;   // the unread bytes went with the stopped lap
                 typename P::CriticalSection cs;

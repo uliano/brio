@@ -482,10 +482,17 @@ STM32G0's and the STM32H5's receive engines carry the rule as
 and the handlers those families' pages teach, and so do the three WCH
 families' receive engines, which their transports call (measured on the
 CH32V203C8T6, whose ring lost a whole lap uncounted while it counted the
-full mark alone); `test_ring` stages the held handler on a scripted
-channel with both marks, up to eight marks at one entry. The STM32F4's
-UART rings count the full mark alone and carry the hole until swept on
-its board.
+full mark alone), and the STM32F4's receive engine in the ISR body its
+USART transport calls, `service_ring()` (measured on the STM32F411CE the
+same way: 64 bytes gone with no skip while it counted the full mark
+alone); `test_ring` stages the held handler on a scripted channel with
+both marks, up to eight marks at one entry. A receive engine that
+re-arms a one-shot block over the ring's free run - the PL011's on the
+RP2040 and the RP2350, the SAM C21's SERCOM - has no lap to lose: a held
+vector leaves its channel idle at the block's end, the peripheral's
+receive FIFO overflows, and the overrun is counted and skipped like any
+other ([the PL011 page](../pl011/README.md), [the SERCOM
+page](../samc21/sercom.md)).
 
 ### No critical section, no platform
 

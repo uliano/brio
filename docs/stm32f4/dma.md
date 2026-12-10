@@ -351,14 +351,27 @@ automatically reloaded ... and the DMA requests continue to be served"
 (10.3.8). Nothing re-arms the stream between two laps, so there is no
 moment at which a byte can arrive with the receiver unserved. The engine
 is then a `RingCounter`: `remaining()` is SxNDTR read live and `laps()`
-the completions its ISR body `service_ring()` has counted - each one the
-end of a lap, the flag raised as the count reaches zero, so the lap count
-lags the counter by the handler's latency and never leads it, the order
-util/ring.hpp's `HardwareRing` is built on. The half-transfer flag is
-armed on request (the binding's `half_mark`), and `service_ring()` hands
-it back without counting it: a byte transport's receive ring takes it, so
-a stream that never falls silent tells its consumer twice a lap. What the
-circular shape cannot do is wait for
+the laps its ISR body `service_ring()` has counted - the completion flag
+the end of a lap, raised as the count reaches zero, so the lap count lags
+the counter by the handler's latency, the order util/ring.hpp's
+`HardwareRing` is built on. The half-transfer flag is armed always, and
+the two marks are counted together: a flag latches any number of wraps,
+so a handler held for a lap and more finds one completion for two, and
+the half mark is what tells it. The full mark alone is one lap, the half
+mark alone none, and both at one entry two, one more than they prove,
+which the view reads as an overrun and skips (util/ring.hpp's
+`ring_laps_of_marks()`, [ring.md](../design/ring.md), "A handler held
+past half a lap"). The price is a skip for a hold past half a lap even
+when nothing was lost, so a ring is sized for its half lap to outlast
+the handler's worst hold-off. The count costs the vector little, read in
+the release listing of `test_stm32f4_dma` on the STM32F411CE (the count
+inline in the vector, no call): an entry with the half mark alone tests
+and branches, two instructions and no store of `laps()`; one with the
+full mark runs nine - the test and branch, the load, a test of the half
+mark, an IT block of two conditional moves choosing one lap or two, the
+add and the store. The same marks are a byte transport's
+receive edge: a stream that never falls silent tells its consumer twice
+a lap. What the circular shape cannot do is wait for
 a consumer: one that falls a lap behind is written over, and the view
 counts that as its overrun and skips. Its own ISR body, so the one-shot
 shape's drivers pay nothing for a count they have no use for.
@@ -372,7 +385,7 @@ shape's drivers pay nothing for a count they have no use for.
 | direct mode | yes, the transfer engines | "an immediate and single transfer after each DMA request" (10.3.12) is a peripheral register's shape |
 | the FIFO, threshold and bursts (table 49) | the copy engine alone | memory to memory forbids direct mode (10.3.12), and sixteen-byte bursts are a third faster; a transport's runs have no length the burst rules could rely on |
 | circular mode, NDTR reloaded (10.3.8) | the receive engine's second shape | an unbounded stream (a serial line) wants a ring the stream never stops writing: SxNDTR is the producer index of a `HardwareRing` ([ring.md](../design/ring.md)), the completion the lap; the transmit side and a bounded block keep the one-shot shape |
-| the half-transfer flag | on request, the circular binding's `half_mark` | the lap's half and full marks are the receive edge of a stream with no silence in it, a byte transport's; the USART's idle line is the edge of one that pauses ([usart.md](usart.md)); a lap is otherwise one interrupt |
+| the half-transfer flag | always, at the circular binding | the two marks tell a handler held past half a lap, whose one completion flag may stand for two wraps, and `service_ring()` counts them as laps, so a binding without the half mark would count a missed lap as none; they are also the receive edge of a stream with no silence in it, a byte transport's, the USART's idle line being the edge of one that pauses ([usart.md](usart.md)); the cost is a second interrupt a lap |
 | the double buffer (10.3.9) | declined | a `BlockSource`, born with its first block user (below) |
 | a software trigger or a chain | none on this controller | memory to memory starts on EN; no stream triggers another |
 | the gate (RCC_AHB1ENR) | once, at the binding | ES0206 2.2.7's read-back costs an AHB round trip every time it is paid |
@@ -529,7 +542,7 @@ static_assert(brio::dma_claim<brio::DmaSlotId<2, 2>,
                               brio::DmaOwner<brio::DmaPeriph::usart, 1, brio::DmaSignal::rx>>);
 static uint8_t ring[256];                       // a power of two, one lap
 using Bytes = brio::HardwareRing<ring, Rx>;     // remaining() and laps() are the producer
-extern "C" void DMA2_Stream2_IRQHandler() { (void)Rx::service_ring(); }   // a lap counted
+extern "C" void DMA2_Stream2_IRQHandler() { (void)Rx::service_ring(); }   // the marks counted as laps
 
 brio::Usart<1>::dma_receive(true);
 (void)Rx::arm(brio::Usart<1>::data_address(), std::span<uint8_t>(ring));
@@ -904,6 +917,15 @@ counts ONE overrun and skips to the head (nothing offered), and the 32
 bytes sent after it read whole and in order. The run engine in the same
 place offered nothing, counted nothing and raised ORE.
 
+**A vector held past a lap loses the lap unseen when only the full mark
+is counted.** Letter `o` holds the receive stream's vector under PRIMASK
+for 1.5 laps of a 64-byte ring at 115200, from the second lap's last four
+bytes, and judges what the ring hands out by content. On the STM32F411CE,
+with the lap count taking the completion flag alone, every pass of ten
+runs read the same: 96 bytes moved under the mask, the lap count at 2 for
+3 wraps, one gap of exactly 64 bytes in what was handed out, and the skip
+epoch unmoved. `service_ring()` therefore counts both marks (above).
+
 **What one `harvest()` costs** (the least of three, the ruler's own pair
 taken off): 65 core cycles with nothing new and 88 with bytes waiting -
 the restart flag, one look of the view (SxNDTR and the lap count) and the
@@ -1030,6 +1052,12 @@ Implemented but not bench-verified, each with what would measure it:
   transfer error stopped the stream is never taken here, a receive
   stream's bus error wanting an address no DMA master reaches - a ring
   placed at letter j's 0x1000 0000 under the transport would take it.
+- **Both marks counted, the held vector's lap skipped.** `service_ring()`
+  counting the two marks with `ring_laps_of_marks()`, with the half mark
+  armed at every circular binding, is compiled on every part and run on
+  no board; letter `o` on the STM32F411CE would measure it: every gap the
+  content shows counted in the skip epoch and three laps counted for the
+  three wraps, ten to twenty runs.
 - **ES0287 2.2.11** (the F411's DMA2 corruption on concurrent AHB and APB2
   requests) is stated as a caller obligation and not measured: it wants a
   QUADSPI, an FSMC or a GPIO register as a DMA destination on that part.

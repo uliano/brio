@@ -163,10 +163,10 @@ void engine_verbs() {
     (void)Rx::abandon();
     (void)Rx::faults();
     Rx::stop();
-    (void)Rx::arm_ring<Fix<2>>(&data_register, ring8, true, DmaPriority::very_high);
+    (void)Rx::arm_ring<Fix<2>>(&data_register, ring8, DmaPriority::very_high);
     (void)Rx::remaining();
     (void)Rx::laps();
-    Rx::lap();
+    Rx::count_marks(Rx::service());
 
     static uint32_t w[8];
     static const uint32_t cell = 7;
