@@ -119,9 +119,11 @@ The two chapters and the two device headers (`stm32g0b1xx.h` and
   of which the driver depends on: read through the closed gate, WWDG_CR
   answers 0x7F (its reset value) on the STM32H562 and 0 on the
   STM32G0B1RE; and a write to WWDG_CR restarts the prescaler on the
-  STM32H562 - the early flag 63 steps after a refresh, exactly, every
-  run - while on the STM32G0B1RE it lands 62 to 63 steps after, the
-  prescaler's phase at the write unknown as RM0444 29.3.3 says
+  STM32H562 after a change of timebase from /1 to /8 - the early flag 63
+  steps after a refresh, exactly, every run - but not after one from /8
+  to /1, where the first step came up to 128 steps of /1 after the
+  refresh, while on the STM32G0B1RE the flag lands 62 to 63 steps after,
+  the prescaler's phase at the write unknown as RM0444 29.3.3 says
   ([../stm32h5/reset.md](../stm32h5/reset.md),
   [../stm32g0/reset.md](../stm32g0/reset.md)).
 

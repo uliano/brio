@@ -270,7 +270,10 @@ struct StWwdg {
      * all, both registers being on the bus clock. EWI is a set-only bit,
      * so a configuration that clears it does not disarm an interrupt
      * already enabled (fact 3): `early_wakeup` reads back as a promise
-     * only in the direction that can be kept.
+     * only in the direction that can be kept. When a new prescaler takes
+     * effect is the silicon's: on the STM32H562 a change from /8 to /1 put
+     * the next step up to 128 steps of /1 after the following refresh
+     * (docs/stm32h5/reset.md, "Bench findings").
      */
     static bool configure(const WwdgConfig& cfg) {
         if (!wwdg_config_valid(cfg)) {

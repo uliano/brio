@@ -360,8 +360,16 @@ refresh below), every verdict passing.
   field the refresh writes) at 0x40 132120 us after `start()`, and the
   reset came 134217 us after `start()` - 63 and 64 steps of 2097.15 us
   to the microsecond, every run. The chapter's caution about the
-  prescaler's unknown phase at a write did not show: the write restarts
-  it here. The suite's bounds keep the chapter's one-step allowance.
+  prescaler's unknown phase at a write did not show there: after a
+  change of timebase from /1 to /8, the refresh restarts it. After a
+  change from /8 to /1 it does not: the first step after the refresh
+  came a whole number of /1 steps later, eight values only - one step
+  (4109 cycles) in 3 runs of 30 on the two boards, 122 to 128 steps
+  (499 725 to 524 301 cycles, up to the step of /128) in the other 27,
+  as if the second divider counted on from its /8 phase to its wrap.
+  RM0481 states no bound for it; the suite prints it and waits at most
+  twice /128's step. The
+  suite's other bounds keep the chapter's one-step allowance.
 - **Read through the closed gate, WWDG_CR answers 0x7F**, the reset
   value, where the STM32G0 answers 0; not judged.
 - **The debug freeze bits** (DBGMCU_APB1LFZR's DBG_IWDG_STOP and

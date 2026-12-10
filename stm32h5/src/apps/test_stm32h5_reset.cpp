@@ -235,26 +235,80 @@ void tc_wwdg_idle() {
     bench.verdict("a window below 0x40 or above 0x7F is refused",
                   !Wwdg::configure(WwdgConfig{.window = 0x3F}) && !Wwdg::configure(WwdgConfig{.window = 0x80}));
     // The step: 4096 x 2^WDGTB PCLK cycles. At /1 a step is 4096 cycles;
-    // time 32 steps from one counter edge to another: 131072 cycles, the
-    // edges seen through a polling loop late by one turn each (under 20
-    // cycles), so within 64 cycles.
+    // time 32 steps from one counter edge to another: 131072 cycles, each
+    // edge stamped in the turn of the polling loop that sees it, late by
+    // at most one turn (TURN below), so within 64 cycles.
+    //
+    // THE BUDGETS, a counter that never steps failing the verdict instead
+    // of hanging the suite under the mask. The first edge after the
+    // configure() at /1 and the refresh, the letter having configured /8
+    // above: RM0481 states no bound for it (50.4.4 says only that the
+    // prescaler's state at a write to CR is unknown), and on both STM32H562
+    // boards it came a whole number of /1 steps later, eight values only:
+    // one step in 3 runs of 30, 122 to 128 steps (499 725 to 524 301
+    // cycles) in the other 27 - up to the longest step any timebase has,
+    // /128's 524 288, and past it by the poll. So it is printed, not
+    // judged, and its budget only stops a hang:
+    // twice that longest step, 256 x 4096 = 1 048 576 cycles (4.2 ms). The
+    // 32 steps take 131 072 cycles from the crystal's clock:
+    // 33 steps, 135 168 - a run that reaches it is already outside the
+    // verdict's 64.
+    //
+    // TURN. Each turn reads the counter and the cycle counter and makes
+    // both compares, so the stamp of the turn that sees an edge is that
+    // edge's time, late by at most one turn. Written by hand rather than
+    // through util/test_wait.hpp: there the stamp is a call and a return
+    // away from the read that saw the edge. In the release listing, under
+    // stm32h5/usb.hpp's cost model (six cycles an access), a turn of the
+    // first loop is 8 instructions, 2 taken branches and 2 accesses (CR on
+    // the APB, the cycle counter), 34 cycles; of the second 10, 1 and 2, 35
+    // cycles. The stamp follows the CR read by the same instructions at
+    // both ends, so the span is the true one, less up to 34 and plus up to
+    // 35: inside the 64.
+    constexpr uint32_t wwdg_step_cycles = 4096u;   // at /1, PCLK1 at the system clock
+    constexpr uint32_t first_edge_budget = 256u * wwdg_step_cycles;
+    constexpr uint32_t span_budget = 33u * wwdg_step_cycles;
     (void)Wwdg::configure(WwdgConfig{.prescaler = WwdgPrescaler::div1, .window = 0x7F});
-    uint32_t span = 0;
+    uint32_t armed = 0;
+    uint32_t t0 = 0;
+    uint32_t t1 = 0;
+    bool stepped = true;
     {
         InterruptGuard g;
         Wwdg::refresh(0x7F);
+        armed = CycleCounter::now();
         uint8_t c0 = Wwdg::counter();
-        while (Wwdg::counter() == c0) {
+        for (;;) {
+            const uint8_t c = Wwdg::counter();
+            t0 = CycleCounter::now();
+            if (c != c0) {
+                c0 = c;
+                break;
+            }
+            if (t0 - armed >= first_edge_budget) {
+                stepped = false;
+                break;
+            }
         }
-        const uint32_t t0 = CycleCounter::now();
-        c0 = Wwdg::counter();
-        while (static_cast<uint8_t>(c0 - Wwdg::counter()) < 32u) {
+        t1 = t0;
+        while (stepped) {
+            const uint8_t c = Wwdg::counter();
+            t1 = CycleCounter::now();
+            if (static_cast<uint8_t>(c0 - c) >= 32u) {
+                break;
+            }
+            if (t1 - t0 >= span_budget) {
+                stepped = false;
+            }
         }
-        span = CycleCounter::now() - t0;
     }
-    print(serial, "  32 steps at /1: ", span, " cycles (4096 x 32 = 131072)", crlf);
+    const uint32_t span = t1 - t0;
+    print(serial, "  the first step after configure() and the refresh: ", t0 - armed,
+          " cycles (not judged, the budget ", first_edge_budget, ")", crlf);
+    print(serial, "  32 steps at /1: ", span, " cycles (4096 x 32 = 131072)", stepped ? "" : ", A BUDGET RAN OUT",
+          crlf);
     bench.verdict("the counter steps every 4096 PCLK cycles at /1, WDGA clear",
-                  span >= 131'072u - 64u && span <= 131'072u + 64u);
+                  stepped && span >= 131'072u - 64u && span <= 131'072u + 64u);
     // EWIF at 0x40: from a refresh to 0x7F, 63 steps; at /8 that is 63 x
     // 32768 = 2064384 cycles, the first step anywhere in its period (the
     // prescaler's phase at the refresh, 50.4.4), so between 62 and 63

@@ -1444,7 +1444,10 @@ typename H::Request starved_request(uint16_t frames, SpiDataSize bits, SpiClock 
 /// core cycles a kernel cycle), at the HSI's slowest
 /// (hsi_tolerance_permille), plus letter k's 1000 cycles for the start and
 /// the end (start(), CSTART's latency, the vector, the exception, EOT's
-/// crossing).
+/// crossing). CSTART's latency is some five SCK periods (letter i), inside
+/// the 1000 cycles only at a fast rate - 39 cycles at the bypass, 78 at /2,
+/// letter o's rates; at a slow rate it is counted in `sck` (letter x's
+/// 40 000 cycles at /256).
 constexpr uint32_t starved_bound(SpiClock c, uint32_t sck) {
     return wire_cycles(spi_division(c), sck) * (1000u + hsi_tolerance_permille) / 1000u + 1000u;
 }
@@ -2327,7 +2330,7 @@ void tx_truncation() {
     a.aux8 = 8;
     a.ms = 60;
     // The raw sequence: SPE cleared as soon as EOT reads set.
-    bool raw_ok = peer_act(h5link::watch, a);
+    const bool raw_act = peer_act(h5link::watch, a);
     release_all();
     using S = Spi<1>;
     raw_on<1>();
@@ -2339,14 +2342,34 @@ void tx_truncation() {
     *S::txdr8() = 0x81;
     LinkCs::clear();
     brio::spin_us<Ruler>(50);
+    // THE BUDGET, a frame that never ends failing the leg instead of
+    // hanging the suite. EOT reads set at most 14 SCK periods after CSTART:
+    // the select falls four to five periods after CSTART and the first edge
+    // comes one period after the fall (letter i), half a period into the
+    // frame in mode 0, whose last pulse is 7.5 periods on - 13.5, taken as
+    // 14 (letter k's one-frame request at /256, 26 287 cycles with its
+    // software, is 13.1 periods of 2000 cycles). starved_bound(): 14 x 2000
+    // = 28 000 cycles, 28 448 at the HSI's slowest, and 1000 for start()
+    // and EOT's crossing, 29 448 - 118 whole microseconds.
+    //
+    // THE POLL inside the window (wait_until()'s loop, out of line, in the
+    // release listing; stm32h5/usb.hpp's cost model, six cycles an access to
+    // SPI1 or to the cycle counter): a turn that finds EOT clear is SR's
+    // load, its test, the counter's load and compare - 7 instructions, 2
+    // taken branches, 2 accesses, 32 cycles; from the SR load that finds EOT
+    // set to the CR1 store that clears SPE, the loop's exit and return, the
+    // answer kept in a register and disable() - 12 instructions, 3 taken
+    // branches, a literal, a pop of two, 3 accesses (SR, CR1 read and
+    // written), 54 cycles. SPE clears within 32 + 54 = 86 cycles of EOT's
+    // rise, under a tenth of the 1000-cycle half period the verdict compares
+    // the cut pulse against.
+    constexpr uint32_t raw_budget_us = starved_bound(SpiClock::div256, 8u + 6u) / (SysClock::hz / 1'000'000u) + 1u;
+    static_assert(raw_budget_us == 118u, "the arithmetic above is for 250 MHz and a 32 MHz HSI");
+    bool raw_eot = false;
     {
         InterruptGuard g;
         S::start();
-        // One frame of 8 bits at /256: starved_bound()'s wire at the HSI's
-        // slowest and 1000 cycles, in whole microseconds rounded up.
-        raw_ok = wait_until<Ruler>([] { return (S::status() & SPI_SR_EOT) != 0u; },
-                                   starved_bound(SpiClock::div256, 8) / (SysClock::hz / 1'000'000u) + 1u) &&
-                 raw_ok;
+        raw_eot = wait_until<Ruler>([] { return (S::status() & SPI_SR_EOT) != 0u; }, raw_budget_us);
         S::disable();
     }
     brio::spin_us<Ruler>(50);
@@ -2355,8 +2378,11 @@ void tx_truncation() {
     S::bus_clock(false);
     LinkSck::release();
     LinkMosi::release();
+    // The peer's report is read whenever its watch was started, so a leg
+    // that failed still prints what the wire carried.
     spilink::Report r1{};
-    raw_ok = raw_ok && peer_report(r1);
+    const bool raw_report = raw_act && peer_report(r1);
+    const bool raw_ok = raw_act && raw_eot && raw_report;
     // The host's own end: the request ends after the idle pad, the block
     // left enabled.
     bool own_ok = peer_act(h5link::watch, a);
@@ -2372,6 +2398,8 @@ void tx_truncation() {
     spilink::Report r2{};
     own_ok = own_ok && peer_report(r2);
     const uint32_t half = 4u * r2.aux3;
+    print(serial, "  the raw leg: watch started ", raw_act, ", EOT within ", raw_budget_us, " us ", raw_eot,
+          ", report ", raw_report, crlf);
     print(serial, "  the last SCK pulse: after SPE cleared at EOT ", 4u * r1.aux2, " cycles, after the host's end ",
           4u * r2.aux2, " cycles; the half period ", half, " (", 4u * r1.aux3, ")", crlf);
     // The full last pulse is a half period: 1000 cycles, the HSI's 1.6 % (16),
