@@ -1,16 +1,22 @@
 // test_avr_serial - the USART test SUITE for the AVR DA/DB/EA target, in
 // two halves.
 //
-// SINGLE BOARD (a..i, I, T, R, `z`): instance and route handling (including
+// SINGLE BOARD (a..i, I, T, R, C, D, E, `z`): instance and route handling (including
 // the pinless NONE route and the teardown), the whole frame-format matrix
 // through the internal loop-back, the receive FIFO's overflow, the
 // multiprocessor filter, the TXC/DRE semantics, an ELECTRICAL check of
 // the fractional baud generator (the start bit measured by a TCB
-// through the event system), the clock rebase, auto-baud and Host SPI;
+// through the event system), the clock commit, auto-baud and Host SPI;
 // then the Uart task's own two contracts - errors injected into a stream
 // cost exactly the frames they hit (I), tx_idle() is the wire's,
 // timed on the pad (T), and a clock change after release() waits for
-// nothing the released port still holds (R). Every lower-case letter was
+// nothing the released port still holds (R); and the two refusals that
+// never wait - a baud change answered busy under a queued run and made
+// once the wire is idle, judged by the run's content round the loop-back
+// (C), and a dynamic clock's switch answered busy under the console's own
+// line and made once the console is idle (D), both util/test_rate.hpp's
+// letters; and the forced commit after a clock failure the detector's
+// test bit stages (E, on the DB and the EA). Every lower-case letter was
 // taken, hence the capitals.
 //
 // THE RATE ON THE WIRE, which a loop alone cannot tell (both ends share
@@ -88,7 +94,7 @@
 // and DB build one image.
 //
 // build: boards = db48,db64,da48,ea48
-// build: groups = abcdefghiITRF,jklmnopq,rstuvwxB
+// build: groups = abcdefghiITRF,jklmnopq,rstuvwxBCDE
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -105,6 +111,7 @@
 #include "avrxt/userrow.hpp"
 #include "kernel/time.hpp"
 #include "util/print.hpp"
+#include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -206,7 +213,7 @@ struct Cycles {
     static constexpr uint32_t hz() { return SysClock::hz; }
 };
 
-// The transport task, used only by the rebase test (its ISRs are bound
+// The transport task, used only by the commit test (its ISRs are bound
 // unconditionally; they are harmless while USART4 is configured as a
 // bare resource, because the resource never enables those interrupts).
 using UlTx = Uart<link_n, link_route, 32, 32>;
@@ -215,7 +222,35 @@ using DynClock = DynamicClock<SysClock, Serial, UlTx, Meter>;
 /// z runs the single-board letters, y the two-board ones; v, w and x are
 /// run by name. The table holds every letter of the suite where the
 /// image carries them all, a group's where it carries one group.
-constexpr uint8_t letters_max = test_letters == nullptr ? 28 : test_letters_default_max();
+///
+/// suite_keys is every key register_tests() registers, under the same
+/// conditions: the whole suite's table is sized from it, and every
+/// registration names its key through key<>(), which fails the build for
+/// a key missing here - so the table cannot be too small for the suite.
+constexpr char suite_keys[] = "abcdefghiITR"
+#if !defined(USART4)
+                              "F"
+#endif
+                              "jklmnopqrstuvwxBCD"
+#if defined(CLKCTRL_CFDEN_bm)
+                              "E"
+#endif
+    ;
+constexpr bool suite_lists(char k) {
+    for (const char c : suite_keys) {
+        if (c == k) {
+            return true;
+        }
+    }
+    return false;
+}
+template <char K>
+constexpr char key() {
+    static_assert(suite_lists(K), "test_avr_serial: a registered key missing from suite_keys");
+    return K;
+}
+constexpr uint8_t letters_max = test_letters == nullptr ? static_cast<uint8_t>(sizeof suite_keys - 1u)
+                                                        : test_letters_default_max();
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
 constexpr char second_key = brio::second_key_for("jklmnopqrstuB", 'y');
@@ -255,6 +290,15 @@ using P = AvrPlatform;
 /// (the TCBs belong to the letters): false on a wedged console.
 bool console_drain() {
     return brio::wait_ticks<P>([] { return Serial::tx_idle(); }, brio::ticks_from_ms<P>(200));
+}
+
+/// A switch of the dynamic clock from a letter: the console - one of the
+/// clock's users, kept busy by the letter's own prints - drained first,
+/// then the switch once, its answer judged (docs/design/clock.md: a user
+/// with a byte in flight answers busy and nothing moves).
+bool switched(uint32_t hz) {
+    (void)console_drain();
+    return DynClock::set(hz) == brio::RateChange::done;
 }
 
 /// The drain a timed window opens with, acted on: a console that did not
@@ -509,7 +553,15 @@ void ta_instances() {
             Ul::txd(UsartRoute::def).port == 'E' && Ul::txd(UsartRoute::def).pin == 0 &&
             Ul::rxd(UsartRoute::def).pin == 1 && Ul::xck(UsartRoute::def).pin == 2 &&
             Ul::xdir(UsartRoute::def).pin == 3);
-    verdict("this package has no USART4 ALT1", !Ul::has_route(UsartRoute::alt1));
+    // USART4's ALT1 pads are PE4..PE7 (the device headers' route enum),
+    // which only the 64-pin packages bond (port_exists() says the port,
+    // the data sheets' pinout its upper half): the route is offered
+    // exactly where its pads are, at PE4 and up.
+    constexpr bool alt1_pads = brio::port_exists('E') && brio::package_pins >= 64u;
+    verdict(alt1_pads ? "this package bonds PE4..PE7: USART4 ALT1 offered, TXD on PE4"
+                      : "this package bonds no PE4..PE7: no USART4 ALT1",
+            Ul::has_route(UsartRoute::alt1) == alt1_pads &&
+                (!alt1_pads || (Ul::txd(UsartRoute::alt1).port == 'E' && Ul::txd(UsartRoute::alt1).pin == 4)));
     Ul::release();
     verdict("release() routes back to NONE", Ul::routed() == UsartRoute::none);
     verdict("release() hands PE0 back as an input", !TxPin::is_output());
@@ -971,7 +1023,7 @@ void tf_baud_on_the_wire() {
     quiesce();
 }
 
-// ---- g: the clock rebase under traffic ---------------------------------------
+// ---- g: the clock commit under traffic ---------------------------------------
 
 void tg_rebase() {
     print(serial, at24 ? "g rebase 24 -> 12 -> 24 MHz with " LINK_USART " among the clock's users"
@@ -1018,7 +1070,7 @@ void tg_rebase() {
     const uint32_t pm24 = task_wire_permille<UlTx>(115'200u, 1024u, 0xFF);
     drain();
 
-    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", DynClock::set(SysClock::hz / 2u));
+    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", switched(SysClock::hz / 2u));
     clear_captures();
     bool clean12 = true;
     for (uint8_t i = 0; i < 8; ++i) clean12 = clean12 && exchange();
@@ -1045,7 +1097,7 @@ void tg_rebase() {
                  1024u, pm24);
     wire_verdict(at24 ? "at 12 MHz, through the task" : "at 10 MHz, through the task", 115'200u,
                  1024u, pm12);
-    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", DynClock::set(SysClock::hz));
+    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
     clear_captures();
     bool back = true;
     for (uint8_t i = 0; i < 8; ++i) back = back && exchange();
@@ -1063,7 +1115,7 @@ void tg_rebase() {
 
 // ---- R: a clock change after a release with bytes still queued -------------------
 // release() hands the instance back and discards what the transmit ring
-// still held, so the port's rebase() - it stays one of the DynamicClock's
+// still held, so the port's commit() - it stays one of the DynamicClock's
 // users - has nothing to wait for and no rate to keep. The letter fills the
 // ring at 9600 baud and releases at once, then judges three things.
 //  - What was queued: the ring's room plus two or three. The transmitter
@@ -1084,7 +1136,7 @@ void tg_rebase() {
 //    to NONE), which this letter does not watch on the pad - a capture on
 //    the TXD pin across the release would.
 //  - The clock switch waits for nothing: the console drained first, every
-//    other user's rebase() is register writes, so set() returns within the
+//    other user's commit() is register writes, so set() returns within the
 //    tick it started in, plus one tick of quantization on P::now() (the
 //    RTC's 1024 Hz, which the switch does not touch). A port that waited
 //    for the ring and the transmitter to drain would read some 35 ticks
@@ -1114,7 +1166,7 @@ void tR_release_rebase() {
 
     const bool drained = console_drain();
     const uint32_t t0 = P::now();
-    const bool down = DynClock::set(SysClock::hz / 2u);
+    const bool down = switched(SysClock::hz / 2u);
     const uint32_t took = P::now() - t0;
     verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", down);
     print(serial, "  the switch took ", took, " ticks", crlf);
@@ -1142,7 +1194,7 @@ void tR_release_rebase() {
     print(serial, "  after the re-init: ", echoed, " echoed, ", stale, " stale, ", other, " other", crlf);
     verdict("the re-init's run comes back whole, nothing queued before the release",
             echoed == 8u && stale == 0u && other == 0u);
-    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", DynClock::set(SysClock::hz));
+    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
 
     Ul::enable_rxc_interrupt(false);
     quiesce();
@@ -3587,7 +3639,7 @@ void ts_irda() {
     (void)link_command_mode();
 }
 
-// ---- t: a clock rebase under real traffic ---------------------------------------
+// ---- t: a clock commit under real traffic ---------------------------------------
 
 void tt_rebase_traffic() {
     print(serial, at24 ? "t 24 -> 12 -> 24 MHz mid-stream, the peer counting every byte"
@@ -3618,10 +3670,10 @@ void tt_rebase_traffic() {
     };
     stream(0, 32);
     verdict(at24 ? "switch to 12 MHz under traffic" : "switch to 10 MHz under traffic",
-            DynClock::set(SysClock::hz / 2u));
+            switched(SysClock::hz / 2u));
     stream(32, 64);
     verdict(at24 ? "back to 24 MHz under traffic" : "back to 20 MHz under traffic",
-            DynClock::set(SysClock::hz));
+            switched(SysClock::hz));
     stream(64, 96);
     // The ring's last bytes onto the wire (32 at 115200: 3 ms); a stall
     // shows in the peer's count, judged below.
@@ -3897,12 +3949,169 @@ bool blast_on_task(uint32_t rate, uint16_t block, uint16_t repeats, uint8_t valu
     a.pattern = link::pattern_counting;
     for (uint8_t k = 0; k < 3; ++k) {
         if (task_command(link::Op::blast, a)) {
-            return UlTx::set_baud(SysClock::hz, rate);
+            // What the link queued goes out at the command rate first:
+            // set_baud() answers busy, and writes nothing, until it has.
+            (void)brio::wait_ticks<P>([] { return UlTx::tx_idle(); }, brio::ticks_from_ms<P>(50));
+            return UlTx::set_baud(SysClock::hz, rate) == brio::BaudChange::done;
         }
         delay_us(clock, 70'000);
     }
     return false;
 }
+
+/// C: a baud change never waits. The task on USART4 in internal loop-back
+/// at 9600, a 24-byte run queued (the 32-entry rings hold it whole), then
+/// util/test_rate.hpp's letter: busy and nothing written under the run,
+/// the tail timed from the dry ring, the run back whole at 9600, done, a
+/// run at 115200. The ruler is the cascaded pair at the board clock.
+void tC_baud_change() {
+    print(serial, "C set_baud() under a queued run, then on an idle wire (9600 -> 115200, " LINK_USART
+                  " in loop-back)", crlf);
+    quiesce();
+    UlTx::init(clock, 9600u);
+    Ul::loop_back(true);
+    ruler_up();
+    brio::baud_change_letter<Cycles, UlTx, 24>(bench, SysClock::hz, 9600u, 115'200u);
+    UlTx::release();
+    quiesce();
+}
+
+/// D: a dynamic clock's switch refused while the console - one of its
+/// users - has a line on its way out, made once it has not, and back
+/// (util/test_rate.hpp's letter), the board clock to half of it.
+void tD_busy_switch() {
+    print(serial, at24 ? "D DynamicClock::set() under the console's line, then on an idle console (24 -> 12 MHz)"
+                       : "D DynamicClock::set() under the console's line, then on an idle console (20 -> 10 MHz)",
+          crlf);
+    quiesce();
+    UlTx::release();   // a listed user not running answers ready
+    verdict("DynamicClock init (boot = the crystal)", DynClock::init());
+    ruler_up();
+    brio::busy_switch_letter<Cycles, DynClock, Serial>(bench, SysClock::hz, SysClock::hz / 2u);
+    quiesce();
+}
+
+/// E: the forced commit after a clock failure. The clock failure detector
+/// watches the main clock and its test bit forces the failure (12.3.7.1:
+/// CLKSEL to OSCHF at its reset frequency, the prescaler kept); the
+/// letter runs DynClock::failure_isr() itself, polled with the
+/// detector's interrupt off (a vector bound in every image this suite
+/// splits into would move them all), and the body records the state and
+/// the rate; follow_failure() then tells every user - on the DB the
+/// console (460800, no BAUD at 4 MHz) answering it cannot, on the EA (the
+/// fuse's 16 or 20 MHz) following - and every switch is refused
+/// until init() brings the crystal back. Judged: the body ran and
+/// the clock said `failed` at the fallback's rate before the forced commit,
+/// the main clock on OSCHF after it, the users' divisors were rewritten for that rate (the link's BAUD is the
+/// arithmetic's for 4 MHz), CLK_PER really is the fallback's rate on
+/// the kernel tick (the cascaded ruler counts CLK_PER over 12 tick
+/// periods; the bound's arithmetic is beside it: 37107 to 54942 cycles at
+/// the DB's 4 MHz, the same arithmetic at the EA's fuse rate), the state
+/// back to `boot` after; then the crystal
+/// again and the users told it. The console at 460800 cannot run at 4 MHz
+/// (BAUD would be under 64), so nothing is printed between the fall and
+/// the recovery: the readings are kept and printed after.
+#if defined(CLKCTRL_CFDEN_bm)
+void tE_forced_commit() {
+    print(serial, "E the forced commit after a clock failure (CFDTST over the crystal)", crlf);
+    if constexpr (SysClock::source != ClockSource::crystal && SysClock::source != ClockSource::external) {
+        bench.skip("the board clock is internal: there is no external source to fail");
+        return;
+    } else {
+        // The fallback is the part's: OSCHF's reset 4 MHz on the DB, the
+        // fuse's rate on the EA, over the prescaler DynClock::init() left
+        // (1). Whether the console's 460800 baud has a BAUD there decides
+        // what the forced commit must answer.
+        constexpr uint32_t fallback_hz = SysClock::cfd_source_hz;
+        constexpr bool console_follows = Serial::can_baud(fallback_hz, 460'800u);
+        quiesce();
+        UlTx::init(clock, 9600u);
+        Ul::loop_back(true);
+        verdict("DynamicClock init (boot = the crystal)", DynClock::init());
+        (void)console_drain();
+        ruler_up();
+        ClockFailure::clear();
+        ClockFailure::interrupt(false);   // the body run from here, polled: no vector bound
+        ClockFailure::watch(CfdSource::main);
+        ClockFailure::test(true);   // the failure, forced
+        uint16_t bodies = 0;
+        const bool fell = brio::wait_ticks<P>([&bodies] {
+            if (DynClock::failure_isr()) {
+                bodies = static_cast<uint16_t>(bodies + 1u);
+            }
+            return DynClock::state() == ClockState::failed;
+        }, brio::ticks_from_ms<P>(20));
+        const uint32_t hz_failed = DynClock::hz();
+        // The 20 ms budget above: the detector answers its test bit within
+        // ten OSC32K cycles, 305 us (avrxt/clock.hpp's opening comment),
+        // some sixty times less.
+        const RateChange followed = DynClock::follow_failure();
+        const ClockState after = DynClock::state();
+        const bool fallen = DynClock::fallen();
+        const MainSource fell_to = MainClock::source();
+        const RateChange refused = DynClock::set(SysClock::hz / 2u);   // the crystal's set is not the silicon's
+        const uint16_t link_baud = Ul::baud_reg();
+        // CLK_PER on the kernel tick: the cascaded ruler counts CLK_PER.
+        // wait_ticks(n) ends on the (n + 1)th tick edge after its start, so
+        // the first wait ends just past an edge and the second, started
+        // there, spans `window` tick periods to within one loop turn at
+        // each end.
+        constexpr uint32_t window = brio::ticks_from_ms<P>(10) + 1u;   // 12 at 1024 ticks a second
+        (void)brio::wait_ticks<P>([] { return false; }, 1u);           // to a tick's edge
+        const uint32_t c0 = Ruler::read();
+        (void)brio::wait_ticks<P>([] { return false; }, window - 1u);
+        const uint32_t cycles = Ruler::read() - c0;
+        // Recovery: the detector off, the crystal again, the users told.
+        ClockFailure::test(false);
+        ClockFailure::interrupt(false);
+        ClockFailure::stop();
+        ClockFailure::clear();
+        const bool booted = DynClock::init();
+        const RateChange told = DynClock::set(SysClock::hz);
+        print(serial, "  the body ran ", bodies, " times; the clock said ",
+              fell ? "failed" : "NOT failed", " at ", hz_failed, " Hz; the link's BAUD ", link_baud,
+              " (", usart_baud_reg(fallback_hz, 9600u, 16), " for the fallback); ", cycles,
+              " CLK_PER cycles over ", window, " ticks", crlf);
+        verdict("the failure's body answered the detector's flag (DynClock::failure_isr(), polled)", bodies >= 1u);
+        verdict("the clock said failed, at the fallback's rate: OSCHF's reset rate over the prescaler in force",
+                fell && hz_failed == fallback_hz);
+        verdict("the forced commit answered done where the console's 460800 baud has a BAUD at the "
+                "fallback, failed where it has none (the DB's 4 MHz: its fail_over() false, the port "
+                "left as it was) - and the state is boot again",
+                followed == (console_follows ? RateChange::done : RateChange::failed) &&
+                    after == ClockState::boot);
+        verdict("the main clock is OSCHF after the fall (CLKSEL read back)", fell_to == MainSource::oschf);
+        verdict("fallen until init(): a switch to a rate of the crystal's set is refused",
+                fallen && refused == RateChange::refused);
+        verdict("the users were told the fallback's rate: the link's BAUD is the arithmetic's for it",
+                link_baud == usart_baud_reg(fallback_hz, 9600u, 16));
+        // The bound: `window` tick periods of CLK_PER, each tick 32 cycles
+        // of CLK_RTC. CLK_PER is OSCHF within 5 % (avrxt/clock.hpp's opening
+        // comment, the DB at >= 4 MHz; the EA's 35.10.1 says under 3 %);
+        // CLK_RTC is OSC32K within 10 % (both data sheets' 35.10.1), or a
+        // crystal inside that. Low end: one period less than the window
+        // (a full period's slack for the two loop turns), the slowest
+        // OSCHF over the fastest OSC32K - 3906 * 11 * 95 / 110 = 37107 at
+        // 4 MHz. High end: the fastest OSCHF over the slowest OSC32K across
+        // the window, rounded up, plus a sixteenth of a period (244 cycles
+        // at 4 MHz, several turns of a loop of one P::now() and a compare)
+        // - 3907 * 12 * 105 / 90 + 244 = 54942. A prescaler a step off
+        // (half or double) is outside, and on the DB the crystal still
+        // running (six times); on the EA the crystal and the fuse's rate
+        // are both 20 MHz, so the source is judged by its own verdict
+        // above, the main clock's selection read back.
+        constexpr uint32_t per_tick_lo = fallback_hz / P::ticks_per_second;
+        constexpr uint32_t per_tick_hi = (fallback_hz + P::ticks_per_second - 1u) / P::ticks_per_second;
+        bench.within("CLK_PER after the fall, over the window of kernel ticks", cycles,
+                     per_tick_lo * (window - 1u) * 95u / 110u,
+                     (per_tick_hi * window * 105u + 89u) / 90u + per_tick_hi / 16u, "cycles");
+        verdict("back on the crystal and every user told it", booted && told == RateChange::done &&
+                                                                 MainClock::source() == MainSource::extclk);
+        UlTx::release();
+        quiesce();
+    }
+}
+#endif
 
 void tB_blast() {
     print(serial, "B the peer's repeated blast through the Uart task: a second of it per "
@@ -4075,37 +4284,42 @@ void register_tests() {
     if constexpr (brio::test_letters_carry_any("jklmnopqrstuB")) {
         bench.peer_proof(ensure_link, peer_wire);
     }
-    bench.letter('a', "instances", prelude<ta_instances>);
-    bench.letter('b', "frames", prelude<tb_frames>);
-    bench.letter('c', "overflow", prelude<tc_overflow>);
-    bench.letter('d', "mpcm", prelude<td_mpcm>);
-    bench.letter('e', "txc/dre", prelude<te_txc_dre>);
-    bench.letter('f', "baud on the wire", prelude<tf_baud_on_the_wire>);
-    bench.letter('g', "rebase", prelude<tg_rebase>);
-    bench.letter('h', "auto-baud", prelude<th_autobaud>);
-    bench.letter('i', "host spi", prelude<ti_mspi>);
-    bench.letter('I', "injected errors", prelude<tI_injected>);
-    bench.letter('T', "tx_idle on the pad", prelude<tT_tx_idle>);
-    bench.letter('R', "a clock change after release() with bytes queued", prelude<tR_release_rebase>);
+    bench.letter(key<'a'>(), "instances", prelude<ta_instances>);
+    bench.letter(key<'b'>(), "frames", prelude<tb_frames>);
+    bench.letter(key<'c'>(), "overflow", prelude<tc_overflow>);
+    bench.letter(key<'d'>(), "mpcm", prelude<td_mpcm>);
+    bench.letter(key<'e'>(), "txc/dre", prelude<te_txc_dre>);
+    bench.letter(key<'f'>(), "baud on the wire", prelude<tf_baud_on_the_wire>);
+    bench.letter(key<'g'>(), "rebase", prelude<tg_rebase>);
+    bench.letter(key<'h'>(), "auto-baud", prelude<th_autobaud>);
+    bench.letter(key<'i'>(), "host spi", prelude<ti_mspi>);
+    bench.letter(key<'I'>(), "injected errors", prelude<tI_injected>);
+    bench.letter(key<'T'>(), "tx_idle on the pad", prelude<tT_tx_idle>);
+    bench.letter(key<'R'>(), "a clock change after release() with bytes queued", prelude<tR_release_rebase>);
 #if !defined(USART4)
-    bench.letter('F', "SFDEN in Active mode (the AVR EA)", prelude<tF_sfden_active>);
+    bench.letter(key<'F'>(), "SFDEN in Active mode (the AVR EA)", prelude<tF_sfden_active>);
 #endif
-    bench.second_letter('j', "link", prelude<tj_link>);
-    bench.second_letter('k', "baud matrix", prelude<tk_baud>);
-    bench.second_letter('l', "frame matrix", prelude<tl_frames_cross>);
-    bench.second_letter('m', "errors", prelude<tm_errors>);
-    bench.second_letter('n', "waveforms", prelude<tn_waveforms>);
-    bench.second_letter('o', "auto-baud foreign", prelude<to_autobaud_foreign>);
-    bench.second_letter('p', "mpcm", prelude<tp_mpcm_cross>);
-    bench.second_letter('q', "sync roles", prelude<tq_sync>);
-    bench.second_letter('r', "rs-485", prelude<tr_rs485>);
-    bench.second_letter('s', "ircom", prelude<ts_irda>);
-    bench.second_letter('t', "rebase", prelude<tt_rebase_traffic>);
-    bench.second_letter('u', "lbme pad", prelude<tu_lbme_pad>);
-    bench.letter('v', "wiring probe (with the peer board's '2')", prelude<tv_wiring>, false);
-    bench.letter('w', "one-wire (a PE0-PE0 jumper, or a samc21 peer)", prelude<tw_onewire>, false);
-    bench.letter('x', "clock comparison (ppm)", prelude<tx_clocks>, false);
-    bench.second_letter('B', "the repeated blast through the Uart task", prelude<tB_blast>);
+    bench.second_letter(key<'j'>(), "link", prelude<tj_link>);
+    bench.second_letter(key<'k'>(), "baud matrix", prelude<tk_baud>);
+    bench.second_letter(key<'l'>(), "frame matrix", prelude<tl_frames_cross>);
+    bench.second_letter(key<'m'>(), "errors", prelude<tm_errors>);
+    bench.second_letter(key<'n'>(), "waveforms", prelude<tn_waveforms>);
+    bench.second_letter(key<'o'>(), "auto-baud foreign", prelude<to_autobaud_foreign>);
+    bench.second_letter(key<'p'>(), "mpcm", prelude<tp_mpcm_cross>);
+    bench.second_letter(key<'q'>(), "sync roles", prelude<tq_sync>);
+    bench.second_letter(key<'r'>(), "rs-485", prelude<tr_rs485>);
+    bench.second_letter(key<'s'>(), "ircom", prelude<ts_irda>);
+    bench.second_letter(key<'t'>(), "rebase", prelude<tt_rebase_traffic>);
+    bench.second_letter(key<'u'>(), "lbme pad", prelude<tu_lbme_pad>);
+    bench.letter(key<'v'>(), "wiring probe (with the peer board's '2')", prelude<tv_wiring>, false);
+    bench.letter(key<'w'>(), "one-wire (a PE0-PE0 jumper, or a samc21 peer)", prelude<tw_onewire>, false);
+    bench.letter(key<'x'>(), "clock comparison (ppm)", prelude<tx_clocks>, false);
+    bench.second_letter(key<'B'>(), "the repeated blast through the Uart task", prelude<tB_blast>);
+    bench.letter(key<'C'>(), "a baud change never waits", prelude<tC_baud_change>);
+    bench.letter(key<'D'>(), "a dynamic clock's switch never waits", prelude<tD_busy_switch>);
+#if defined(CLKCTRL_CFDEN_bm)
+    bench.letter(key<'E'>(), "the forced commit after a clock failure", prelude<tE_forced_commit>);
+#endif
 }
 
 } // namespace

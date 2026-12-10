@@ -225,7 +225,7 @@ overhead is about 150 cycles at 180 MHz and 50 at 100 MHz (measured:
 - `Ticker` = `BasicTicker<1000>` (`cortexm/ticker.hpp`): `init(clock)`
   (the reload from the clock's rate, refused when it does not fit),
   `tick()` (the ISR body the app binds to `SysTick_Handler`), `ticks()`,
-  `millis()`, `secs()`, `now(TimeStamp&)`, `rebase(hz)` for a dynamic
+  `millis()`, `secs()`, `now(TimeStamp&)`, `commit(hz)` for a dynamic
   clock, `advance(n)` for a sleep site's resync.
 - `delay_us(clock, us)` / `delay_us(DelayRate, us)`, `delay_rate(hz)`
   (`cortexm/delay.hpp`).

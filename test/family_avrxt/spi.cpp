@@ -219,7 +219,7 @@ void use_tasks() {
     refused.engine = SpiEngine::dma;
     (void)Host0::start(refused);   // asynchronous: refused, spi_rejected
     (void)Host0::status();
-    Host0::rebase(12'000'000u);
+    Host0::commit(12'000'000u);
     (void)Host0::max_sck_hz();
     (void)Host0::ceiling_clock();
     (void)Host0::sck_hz(SpiClock::div4);
@@ -248,7 +248,7 @@ void use_tasks() {
            v.end == Client1::RunEnd::complete || v.end == Client1::RunEnd::stalled);
     (void)Client1::flags();
     (void)Client1::take_buffer();
-    Client1::rebase(24'000'000u);
+    Client1::commit(24'000'000u);
     (void)Client1::max_sck_hz();
     (void)Client1::can_follow(1'000'000u);
     Client1::release();

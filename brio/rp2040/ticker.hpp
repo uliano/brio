@@ -36,7 +36,7 @@
  * writes), so its reload is a function of the clock's rate - and
  * init()'s clock_follows assertion refuses a dynamic clock that forgot
  * to list the ticker. This stratum has no dynamic clock; a rate switch
- * through a second Clock::init() owes the ticker a rebase(hz)
+ * through a second Clock::init() owes the ticker a commit(hz)
  * (docs/rp2040/clock.md). The reference clock the core would otherwise
  * count (CLKSOURCE = 0) is the chip's 1 us tick from the watchdog's
  * tick generator (4.7.2), never used here: the reload comes from

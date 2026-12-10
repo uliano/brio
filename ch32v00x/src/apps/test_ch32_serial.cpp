@@ -1501,9 +1501,9 @@ void ti_dma() {
     // And at the rates the engine is for: the port moved live, 1024 frames
     // through the 256-byte ring - four laps, a block restarted from the
     // channel's vector at each - at 115200 and at 3 Mbaud.
-    const bool moved = DmaUart::set_baud(SysClock::pclk_hz, 115200);
+    const bool moved = DmaUart::set_baud(SysClock::pclk_hz, 115200) == BaudChange::done;
     const uint32_t pm_115 = transport_permille<DmaUart>(115200, 1024);
-    const bool moved_3m = DmaUart::set_baud(SysClock::pclk_hz, 3'000'000);
+    const bool moved_3m = DmaUart::set_baud(SysClock::pclk_hz, 3'000'000) == BaudChange::done;
     const uint32_t pm_3m = transport_permille<DmaUart>(3'000'000, 1024);
     print(serial, "  1024 frames through the engine: ", pm_115, " thousandths of their wire time at 115200, ", pm_3m,
           " at 3 Mbaud; faults ", DmaUart::dma_faults(), crlf);
@@ -1977,8 +1977,8 @@ void tt_rate_verbs() {
     const bool idle_before = brio::wait_until<Ruler>([] { return PlainUart::tx_idle(); }, 5'000);
     // The run at the rate init() set, through the interrupt transmitter.
     const uint32_t pm_before = transport_permille<PlainUart>(115200, run_frames(115200));
-    const bool moved = PlainUart::set_baud(hz, 9600);
-    const bool refused = !PlainUart::set_baud(hz, 4'000'000);
+    const bool moved = PlainUart::set_baud(hz, 9600) == BaudChange::done;
+    const bool refused = PlainUart::set_baud(hz, 4'000'000) == BaudChange::unreachable;
     ruler_arm(true);
     (void)PlainUart::write_bulk(std::span<const uint8_t>(ff, 1));
     const auto after = ruler_read(50'000);

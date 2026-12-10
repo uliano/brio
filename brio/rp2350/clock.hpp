@@ -21,7 +21,7 @@
  * Who calls what. Clock::init() is a setup verb, main context; called
  * again on a running tree it is the rate switch, and the drivers on
  * clk_sys (the Cortex-M33 half's SysTick timebase, a UART whose clk_peri
- * is clk_sys) are then owed a rebase(hz) by the caller. The waits of
+ * is clk_sys) are then owed a commit(hz) by the caller. The waits of
  * init() and of the switches are bounded polls whose running-out is
  * reported (false, or no count): the crystal's STABLE, the ring
  * oscillator's, a PLL's LOCK, a mux's SELECTED, a generator's ENABLED,
@@ -1610,7 +1610,7 @@ struct Clock {
     /// knows the rate is not the one `hz` claims. Call first in main(),
     /// before any driver init; main context, every wait bounded, no
     /// interrupt masked. Called again on a running tree it is the rate
-    /// switch, and the drivers on clk_sys are then owed a rebase(hz).
+    /// switch, and the drivers on clk_sys are then owed a commit(hz).
     ///
     /// The whole sequence is re-stated rather than assumed, and the
     /// parking is the first act (the file header says why): a debugger's

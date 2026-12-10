@@ -154,7 +154,7 @@ reading of `is_full`, and the silicon settles it (below).
 **Four kernel clocks, and two of them do not move with SYSCLK.** CCIPR's
 USARTnSEL picks PCLK, SYSCLK, HSI16 or LSE for USART1..3 (and for both
 LPUARTs); the rest run on PCLK, full stop. A console on HSI16 or LSE
-keeps its rate through a `DynamicClock` change and `rebase()` rewrites
+keeps its rate through a `DynamicClock` change and `commit()` rewrites
 NOTHING for it, which is the whole point of naming one.
 
 **The rest is the block's**, the same on every family that carries it,
@@ -673,7 +673,7 @@ PCLK, keeping 115200 throughout with not one framing, parity, noise or
 overrun error counted. **USART1 ran off the 32768 Hz crystal**: 2048
 baud at USARTDIV 16 byte-exact, and 4096 baud with OVER8, because eight
 samples a bit halves the floor. And a `Uart` on HSI16 told that SYSCLK
-moved to 16 MHz kept BRR 1667 - `rebase()` rewrote NOTHING, which is
+moved to 16 MHz kept BRR 1667 - `commit()` rewrote NOTHING, which is
 what an application asks for when it names a kernel clock.
 
 ### The FIFOs
@@ -1710,8 +1710,8 @@ Implemented, not bench-verified:
   that part (above); and on the STM32G031K8 the console's kernel-clock
   legs and the wake from Stop, its USART2 being BASIC (above).
 - `SyncHost`, `IrdaLink` and `Smartcard` under a `DynamicClock`: no
-  `rebase`, refused at `init` by `clock_follows`. (The `Uart` on PCLK
-  IS driven through the ladder as the dynamic clock's rebased user -
+  `commit`, refused at `init` by `clock_follows`. (The `Uart` on PCLK
+  IS driven through the ladder as the dynamic clock's committed user -
   byte-exact on its loop at 64, 16 and 2 MHz, [clock.md](clock.md);
   `init` reads the rate through `clock_hz(clock)`, a constant for a
   static clock.)

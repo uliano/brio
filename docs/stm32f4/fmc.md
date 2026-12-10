@@ -155,9 +155,9 @@ while 2.3.15 has three.
 **The SDRAM clock is made here, not by the RCC.** `SDCR1.SDCLK` divides
 HCLK by two or three for both banks, so a program that changes HCLK
 changes the memory clock and every one of the seven SDTR delays under
-it. The driver is deliberately not a `ClockUser`: rebasing those delays
+it. The driver is deliberately not a `ClockUser`: committing those delays
 means re-running the initialization sequence, which is a program-wide
-decision and not a fan-out.
+decision and not a switch.
 
 **Fields that are not per bank, though the register pair suggests they
 are.** SDCLK, RBURST and RPIPE live in SDCR1 for both banks (SDCR2's

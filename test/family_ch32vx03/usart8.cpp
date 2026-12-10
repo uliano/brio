@@ -145,7 +145,7 @@ void uart_tasks() {
     (void)Port8::read_byte(b);
     (void)Port6::parity_errors();
     (void)Port8::set_baud(SysClock::hz, 19200);
-    Port8::rebase(SysClock::hz);
+    Port8::commit(SysClock::hz);
     (void)Dma5::init(clock, 115200);
     (void)Dma5::harvest();
     (void)Dma5::dma_isr();

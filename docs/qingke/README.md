@@ -109,7 +109,7 @@ until the five belong to one instant, so a read that falls between a
 restart and the handler's count is not torn. `pause()` and `resume()`
 hold the tick off across a deep sleep, `advance()` serves a sleep site
 that stopped the counter (it hands the slept span back to kernel time),
-and `rebase()` a clock that changes rate at run time (a `DynamicClock`).
+and `commit()` a clock that changes rate at run time (a `DynamicClock`).
 Each family's `ticker.hpp` names the project-wide `Ticker`, 1000 Hz on
 all three.
 

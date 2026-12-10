@@ -224,7 +224,7 @@ CH32V303VCT6, where letters k to s are compiled).
   back out of RCC as a witness.
 - **The timers take a static clock.** Every period, prescaler and
   capture a timer holds is in TIMxCLK cycles, and a `DynamicClock` would
-  move all of them at once with no rebase able to promise the same
+  move all of them at once with no commit able to promise the same
   periods; the driver's own static_assert says so, as on the two other
   F1-lineage strata.
 

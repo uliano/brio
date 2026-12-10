@@ -67,7 +67,7 @@ void usart_verbs() {
     Console::clear_errors();
     (void)Console::actual_baud(SysClock::pclk_hz);
     (void)Console::can_baud(SysClock::pclk_hz, 3'000'000);
-    Console::rebase(16'000'000);
+    Console::commit(16'000'000);
     Console::release();
 
     Usart<2>::bus_clock(true);
@@ -219,7 +219,7 @@ void usart_tail_verbs() {
     (void)Fifo::isr();
     (void)Loop::isr();
     (void)Waker::wakes();
-    Loop::rebase(16'000'000);
+    Loop::commit(16'000'000);
     (void)Loop::actual_baud(SysClock::pclk_hz);
     (void)Loop::can_baud(SysClock::pclk_hz, 9600);
     (void)Loop::set_baud(SysClock::pclk_hz, 4800);

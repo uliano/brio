@@ -75,7 +75,9 @@ template <typename H>
 void host_verbs(uint8_t* buf) {
     constexpr SysClock clock;
     (void)H::init(clock, 8'000'000);
-    H::rebase(24'000'000);
+    H::commit(24'000'000);
+    (void)H::fail_over(24'000'000);
+    (void)H::clock_lost();
     (void)H::clock_for(1'000'000);
     (void)H::sck_hz(SpiClock::div4);
     (void)H::max_sck_hz(); (void)H::ceiling_clock(); (void)H::reference_hz();

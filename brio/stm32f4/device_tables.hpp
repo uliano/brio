@@ -66,7 +66,8 @@
  *    second PLL's names (PLLI2S everywhere, PLLSAI where an LTDC or a
  *    SAI needs it): what stm32f4/clock.hpp's audio-PLL and PLLSAI verbs
  *    need of them is asked here (plli2s_has_m(), pllsai_has_r()), with
- *    the I2S clock selector a part has (i2s_clock_select()).
+ *    the I2S clock selector a part has (i2s_clock_select()); the R
+ *    output as a system clock is pll_r_facts().
  *
  * The frequency ladders are the exception. How fast a part may run at
  * each regulator scale, with and without over-drive, how many flash
@@ -1879,6 +1880,22 @@ constexpr bool plli2s_has_m() {
     return true;
 #else
     return false;
+#endif
+}
+
+/// The main PLL's R output as the system clock (SWS 11 in CFGR, the
+/// divider in PLLCFGR.PLLR; the F446's and F469's): the field's mask and
+/// position and the SWS code, all zero where the part has no R output.
+struct PllRFacts {
+    uint32_t mask = 0;   ///< PLLCFGR.PLLR
+    uint8_t pos = 0;     ///< its position
+    uint32_t sws = 0;    ///< CFGR.SWS's code for SYSCLK on PLLR
+};
+constexpr PllRFacts pll_r_facts() {
+#if defined(RCC_PLLCFGR_PLLR) && defined(RCC_CFGR_SWS_PLLR)
+    return {RCC_PLLCFGR_PLLR, RCC_PLLCFGR_PLLR_Pos, RCC_CFGR_SWS_PLLR};
+#else
+    return {};
 #endif
 }
 

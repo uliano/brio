@@ -81,7 +81,7 @@ void pl022_host_verbs() {
     constexpr Clock clock;
     (void)Plain::init(clock, 10'000'000);
     (void)Plain::init(clock);
-    Plain::rebase(12'000'000, 48'000'000);
+    Plain::commit(12'000'000, 48'000'000);
     (void)Plain::clock_for(1'000'000);
     (void)Plain::sck_hz(SpiClocks::div4);
     (void)Plain::max_sck_hz();

@@ -60,10 +60,11 @@
  * through CR1's bit-band alias, one store a handler cannot split; with a
  * transmit engine the claim of the stream is taken masked, a dozen
  * cycles, and the block starts with interrupts on (pump_tx() below).
- * Beyond release(), nothing in the task waits except rebase() and
- * set_baud(), main-context verbs that spin until the queued bytes have
- * left the wire, each wait bounded so a wedged line cannot hang them
- * (print()'s own wait for room in the ring is util/print.hpp's).
+ * Beyond release(), nothing in the task waits: set_baud() and a
+ * dynamic clock's prepare() answer busy while a byte is still on its
+ * way out, the drain being the caller's (the transmit edge, then
+ * tx_tail_frames frames; print()'s own wait for room in the ring is
+ * util/print.hpp's).
  * Storage: the rings are the
  * task's own static arrays; write_bulk() copies the caller's span, which
  * is free again when it returns; read_span() hands out the ring's own
@@ -962,7 +963,7 @@ struct UartOptions {
  * `SerialLines` stands for the program's LineReader active object
  * (util/line_reader.hpp), told of received bytes by the edge isr()
  * returns. The shared Uart surface - same verbs, same return contracts:
- * init/rebase/set_baud/isr/write_byte/write_bulk/read_byte/read_bulk/
+ * init/prepare/commit/set_baud/isr/write_byte/write_bulk/read_byte/read_bulk/
  * read_span/consume, the error counters, release().
  */
 template <uint8_t instance, UartPins pins, uint32_t rx_size = 64, uint32_t tx_size = 256,
@@ -1073,7 +1074,7 @@ class Uart {
     // or PE frame is delivered: the stream moves it) - never cleared:
     // rx_skips() is the view's skips plus this.
     static inline volatile uint32_t m_rx_lost = 0;
-    static inline uint32_t m_baud = 0;                  // for rebase()
+    static inline uint32_t m_baud = 0;                  // for prepare() and commit()
     // The receive engine's two flags. `m_rx_drained`: the consumer has
     // found the ring empty since harvest() last reported the edge - what
     // re-arms the edge. `m_rx_restart`: a transfer error stopped the
@@ -1372,21 +1373,42 @@ public:
         }
     }
 
-    /// The core clock changed (DynamicClock fan-out): keep the same bit
-    /// rate at the new APB rate. `hz` is SYSCLK, and the bus rate is
-    /// DERIVED from it (`apb_hz_at`, clock.hpp's one statement of the
-    /// prescaler rule) and NOT read back from the RCC - the fan-out runs
-    /// before anything moves, so the register still holds the divider of
-    /// the rate being left. Drains what is in flight first, at the old
-    /// rate, which is why the fan-out is where it is. Main context only.
-    static void rebase(uint32_t hz) {
-        constexpr uint32_t ring_drain_spins = 8'000'000u;
-        constexpr uint32_t frame_spins = 200'000u;
-        uint32_t spins = ring_drain_spins;
-        while (!m_tx.empty() && spins-- != 0u) {
+    /// The frames the transmitter still holds when the transmit ring runs
+    /// dry: DR and the shift register (TC rises when the last frame has
+    /// left the shift register, RM0090 30.6.1). util/stream.hpp's
+    /// tx_tail_us() turns it into the time between the transmit edge
+    /// (tx_drained()) and tx_idle().
+    static constexpr uint8_t tx_tail_frames = 2;
+
+    /// A dynamic clock's user (util/clock.hpp's ClockUser). serves() is
+    /// true for every rate: the baud is a run-time value, so whether the
+    /// new rate makes it is prepare()'s question.
+    static constexpr bool serves(uint32_t) { return true; }
+
+    /// Whether the clock may switch to SYSCLK `hz` now: `cannot` when no
+    /// divisor makes this port's baud at the APB rate `hz` gives
+    /// (`apb_hz_at`, clock.hpp's one statement of the prescaler rule),
+    /// `busy` while a byte is in the ring or the transmitter (tx_idle()
+    /// false: a switch would cut a frame meant for the old rate), else
+    /// `ready`; a port not running is always ready. Never waits, writes
+    /// nothing; main context.
+    static ClockReady prepare(uint32_t hz) {
+        if (!S::enabled()) {
+            return ClockReady::ready;
         }
-        spins = frame_spins;
-        while ((S::status() & UsartFlag::tc) == 0u && spins-- != 0u) {
+        if (!divisor_for(apb_hz_at(hz, S::on_apb2), m_baud)) {
+            return ClockReady::cannot;
+        }
+        return tx_idle() ? ClockReady::ready : ClockReady::busy;
+    }
+
+    /// The clock has reached SYSCLK `hz`: load the divisor that keeps this
+    /// port's baud at the new APB rate, derived from `hz` (`apb_hz_at`).
+    /// Never waits; a port not running, or a rate prepare() would have
+    /// answered `cannot` for, is left as it is. Main context.
+    static void commit(uint32_t hz) {
+        if (!S::enabled()) {
+            return;
         }
         const std::optional<uint16_t> reg = divisor_for(apb_hz_at(hz, S::on_apb2), m_baud);
         if (!reg) {
@@ -1394,27 +1416,45 @@ public:
         }
         S::regs().BRR = *reg;
     }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): no prepare() - what the transmitter held goes out at the
+    /// wrong rate, the far end's to discard - then the divisor for `hz`.
+    /// False, and the port left as it was, when no divisor makes its baud
+    /// at `hz` (prepare()'s `cannot`): the clock's follow_failure() then
+    /// answers failed rather than leave a stale divisor unsaid. Main context.
+    static bool fail_over(uint32_t hz) {
+        const bool follows = prepare(hz) != ClockReady::cannot;
+        if (follows) {
+            commit(hz);
+        }
+        return follows;
+    }
 
-    /// Move the LINK to a different bit rate, the clock staying put -
-    /// the mirror of rebase(). `hz` is SYSCLK, as rebase() takes it.
-    /// False, and nothing written, when the new rate is unreachable.
-    static bool set_baud(uint32_t hz, uint32_t baud) {
+    /// Move the LINK to a different bit rate, the clock staying put.
+    /// `hz` is SYSCLK, as commit() takes it. Never waits
+    /// (util/stream.hpp's BaudChange): `closed` when the instance is not
+    /// running, `unreachable` when no divisor makes `baud` at this clock,
+    /// `busy` while a byte is in the ring or the transmitter (tx_idle()
+    /// false), and nothing is written in any of the three; `done` once
+    /// BRR is written. The drain is the caller's: the transmit edge
+    /// (tx_drained()) says the ring ran dry, and tx_tail_frames frames
+    /// are then still to go, tx_tail_us() long at the old baud. Main
+    /// context; the caller owns the agreement with the other end.
+    static BaudChange set_baud(uint32_t hz, uint32_t baud) {
+        if (!S::enabled()) {
+            return BaudChange::closed;
+        }
         const uint32_t fck = hz / (S::on_apb2 ? Rcc::apb2_divider() : Rcc::apb1_divider());
         const std::optional<uint16_t> reg = divisor_for(fck, baud);
         if (!reg) {
-            return false;
+            return BaudChange::unreachable;
         }
-        constexpr uint32_t ring_drain_spins = 8'000'000u;
-        constexpr uint32_t frame_spins = 200'000u;
-        uint32_t spins = ring_drain_spins;
-        while (!m_tx.empty() && spins-- != 0u) {
-        }
-        spins = frame_spins;
-        while ((S::status() & UsartFlag::tc) == 0u && spins-- != 0u) {
+        if (!tx_idle()) {
+            return BaudChange::busy;
         }
         S::regs().BRR = *reg;
         m_baud = baud;
-        return true;
+        return BaudChange::done;
     }
 
     /// The divisor `fck` and `baud` ask for, in the options' oversampling.

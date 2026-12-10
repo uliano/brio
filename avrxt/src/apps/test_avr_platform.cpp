@@ -25,7 +25,7 @@
 // one ALL: line. It is always run last.
 //
 // Commands: ? | a folded delay | b runtime delay | c delay across a
-// rebase | d delay_cycles | e critical section | f idle | g ring and
+// commit | d delay_cycles | e critical section | f idle | g ring and
 // queue on the silicon | h timebase | k the kernel's turns | w the idle
 // path against an edge placed to the cycle | i panic breadcrumb across
 // real resets | z = all
@@ -256,6 +256,15 @@ bool drained_for_window() {
     return false;
 }
 
+/// A switch of the dynamic clock from a letter: the console - one of the
+/// clock's users, kept busy by the letter's own prints - drained first,
+/// then the switch once, its answer judged (docs/design/clock.md: a user
+/// with a byte in flight answers busy and nothing moves).
+bool switched(uint32_t hz) {
+    (void)console_drain();
+    return DynClock::set(hz) == brio::RateChange::done;
+}
+
 /// A spin on a flag an interrupt handler sets, or on the tick count,
 /// bounded with no clock read in the loop: TCB3 counts CLK_PER / 2 to
 /// TOP, a period of 131072 cycles (5.46 ms at 24 MHz, 6.55 ms at 20 MHz),
@@ -423,7 +432,7 @@ void tb_runtime() {
     quiesce();
 }
 
-// ---- c across a clock rebase -----------------------------------------------------
+// ---- c across a clock commit -----------------------------------------------------
 // A DynamicClock's rate is one of a DISCRETE set the type knows
 // (source_hz over the twelve prescalers), so delay_us dispatches on the
 // current rate INDEX into per-rate branches folded at compile time: no
@@ -462,13 +471,13 @@ void tc_rebase() {
     legs[0].d1 = cycles_of(cost, [&] { delay_us(DynClock{}, v); });
     v = 2000;
     legs[0].d2 = cycles_of(cost, [&] { delay_us(DynClock{}, v); });
-    verdict(at24 ? "switch to 12 MHz" : "switch to half the board rate", DynClock::set(crystal_hz / 2u));
+    verdict(at24 ? "switch to 12 MHz" : "switch to half the board rate", switched(crystal_hz / 2u));
     legs[1].hz = crystal_hz / 2u;
     v = 1000;
     legs[1].d1 = cycles_of(cost, [&] { delay_us(DynClock{}, v); });
     v = 2000;
     legs[1].d2 = cycles_of(cost, [&] { delay_us(DynClock{}, v); });
-    verdict(at24 ? "back to 24 MHz" : "back to the board rate", DynClock::set(crystal_hz));
+    verdict(at24 ? "back to 24 MHz" : "back to the board rate", switched(crystal_hz));
     legs[2].hz = crystal_hz;
     v = 1000;
     legs[2].d1 = cycles_of(cost, [&] { delay_us(DynClock{}, v); });
@@ -556,13 +565,17 @@ void tc_rebase() {
         return;
     }
     uint32_t s1 = 0, s2 = 0;
-    bool slow_ok = DynClock::set(slow_hz);
+    // The console released for the leg: a listed user that is not running
+    // answers ready, where a running one at 460800 answers cannot and the
+    // switch is refused. Serial::init() below brings it back.
+    Serial::release();
+    bool slow_ok = switched(slow_hz);
     if (slow_ok) {
         v = 1000;
         s1 = cycles_of(cost, [&] { delay_us(DynClock{}, v); });
         v = 2000;
         s2 = cycles_of(cost, [&] { delay_us(DynClock{}, v); });
-        slow_ok = DynClock::set(crystal_hz);
+        slow_ok = switched(crystal_hz);
     }
     Serial::init(clock, 460800);
     verdict(at24 ? "the rate really reached 1.5 MHz and came back"

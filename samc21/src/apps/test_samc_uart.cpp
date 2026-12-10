@@ -160,7 +160,7 @@
 //      collide: the abort, and what restarts the transmitter after it
 //
 // build: boards = c21j
-// build: groups = abcgoqrtuvwx2JKLMNOQSCRW,cdefhijklmnps3
+// build: groups = abcgoqrtuvwx2JKLMNOQSCRW4,cdefhijklmnps3
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -180,6 +180,7 @@
 #include "samc21/ticker.hpp"
 #include "util/print.hpp"
 #include "util/line_writer.hpp"
+#include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -6543,6 +6544,20 @@ extern "C" void DMAC_Handler() {
     }
 }
 
+
+/// 4: the console's baud change, judged by the reader at the far end
+/// (util/test_rate.hpp's console_baud_letter): busy under a 64-byte line,
+/// done on the idle wire. The console in its plain mode (the boot's), its
+/// reference the 48 MHz the core runs at.
+static void t4_baud_change() {
+    print(plain, "4 set_baud() under the console's own line, then on the idle wire", crlf);
+    if (live != Mode::plain) {
+        bench.skip("the console is on its transmit engine: the letter runs on the plain mode");
+        return;
+    }
+    brio::console_baud_letter<Ruler, UPlain>(bench, SysClock::hz, 115'200u);
+}
+
 int main() {
     // Taken FIRST and once: the record is fetch-and-clear.
     boot_record = brio::take_panic_record<brio::SamPlatform>();
@@ -6558,6 +6573,7 @@ int main() {
     }
 
     bench.letter('a', "the baud generator's arithmetic", ta_baud);
+    bench.letter('4', "a baud change never waits: the console under a line, then idle", t4_baud_change);
     bench.letter('b', "every frame format, written and read back", tb_format);
     bench.letter('c', "the transmit ring's contract under pressure", tc_ring);
     bench.letter('d', "the transmit engine's facts", td_engine);

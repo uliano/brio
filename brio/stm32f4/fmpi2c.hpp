@@ -7,7 +7,7 @@
  * stm32f4/i2c.hpp, the one to choose for a 1 MHz bus or for a rate held
  * through a change of the core's clock (its kernel clock can be the HSI,
  * which holds its rate and refuses 1 MHz; the default, its APB clock, moves
- * with the core and needs rebase()). It comes in the two layers every brio bus driver has
+ * with the core and needs commit()). It comes in the two layers every brio bus driver has
  * (docs/design/i2c-bus.md):
  *
  *   FmpI2c<n>                  the resource: the register block, its APB1
@@ -45,7 +45,7 @@
  *         if (Bus::error_isr()) { post<BusAo>(TransferDone{Bus::status()}); }
  *     }
  *
- * Who calls what, and from where. init(), rebase(), unstick(), recover()
+ * Who calls what, and from where. init(), commit(), unstick(), recover()
  * and release() are main-context verbs; init(), unstick() and recover()
  * take the instance's two NVIC lines down while they work and enable them
  * again, release() leaves them down, and none of them masks interrupts
@@ -1948,7 +1948,7 @@ inline constexpr uint8_t fmpi2c_dma_fault = bus_engine_status + 4;
  *
  * WHAT A CLOCK SWITCH DOES: TIMINGR is solved against the KERNEL clock, so
  * a port on PCLK or SYSCLK must be re-solved when the rate moves and a port
- * on the HSI must not (rebase() does both). A transfer in flight is the
+ * on the HSI must not (commit() does both). A transfer in flight is the
  * caller's problem - the bus AO is the natural place to enforce that, and
  * util/bus_master.hpp's PrepareSleep voter is the pattern.
  *
@@ -2060,7 +2060,7 @@ public:
      * numbers and the floor alone for the SCL detection (the file's opening
      * says what that charges and what tables 134 and 135 charge instead).
      *
-     * The three speeds' TIMINGR values are resolved here (and at rebase());
+     * The three speeds' TIMINGR values are resolved here (and at commit());
      * one this kernel clock cannot produce is marked unreachable -
      * speed_ok() tells, and a Request naming it is answered i2c_rejected
      * rather than run at a rate nobody asked for.
@@ -2081,7 +2081,7 @@ public:
         if (!S::kernel_clock(cfg.kernel)) {
             return false;
         }
-        rebase_rates(apb_hz(clock, false), clock_hz(clock));
+        solve_rates(apb_hz(clock, false), clock_hz(clock));
         if (!valid_[0]) {
             return false;   // not even a 100 kHz bus is legal at this kernel clock
         }
@@ -2118,31 +2118,76 @@ public:
     }
 
     /**
-     * The core clock changed (DynamicClock fan-out): re-solve the three
+     * The core clock changed (a DynamicClock's commit): re-solve the three
      * speeds' TIMINGR values against the new KERNEL rate. `hz` is SYSCLK, as
-     * every other task's rebase takes it - the APB1 divider in force is read
-     * back from the RCC.
+     * every other task's commit takes it, and the APB1 rate is derived from
+     * it, never read back from the RCC.
      *
      * A port on the HSI FOLDS TO NOTHING - its kernel clock did not move -
      * which is the whole reason a bus can outlive a rate change that would
      * otherwise refuse it. A speed this kernel clock cannot produce is
      * marked unreachable, not an error.
      *
-     * THE BUS MUST BE IDLE: TIMINGR is PE-gated, so applying a new value
-     * costs a PE cycle, and a PE cycle mid-tenure releases both lines.
+     * THE BUS MUST BE IDLE, which prepare() makes sure of: TIMINGR is
+     * PE-gated, so applying a new value costs a PE cycle, and a PE cycle
+     * mid-tenure releases both lines.
      *
-     * VOID, because util/clock.hpp's ClockUser concept says so - the fan-out
+     * VOID, because util/clock.hpp's ClockUser concept says so - the clock
      * has no caller to report to. What a rate change can COST is asked
      * afterwards, and speed_ok() is the verb.
      */
-    static void rebase(uint32_t hz) {
+    /// The ClockUser trio (util/clock.hpp): serves() is true for every
+    /// rate (a speed the new rate cannot make is refused per request
+    /// afterwards); prepare() answers busy while a transfer is in flight
+    /// on an engine and ready otherwise, never waiting, so a commit() that
+    /// follows a ready prepare() finds the bus idle; commit() is the body
+    /// below, after the switch, and fail_over() the forced commit after a
+    /// crystal's failure, which ends a transfer it finds.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return !idle() ? ClockReady::busy : ClockReady::ready; }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a transfer in flight is claimed under the mask (its
+    /// state set idle, so a completion racing the claim ends nothing),
+    /// then silenced by recover() outside it and owed
+    /// its requester the answer clock_lost_status, told once by
+    /// clock_lost(); then commit(), which now finds the bus idle. Main
+    /// context; recover()'s own bounded waits.
+    static bool fail_over(uint32_t hz) {
+        bool cut = false;
+        {
+            // The decision under the mask, the work after it: a completion
+            // that lands once the engine's state reads idle is no completion
+            // (the vector tests that state before it ends a transfer), so
+            // the transfer gets one answer, clock_lost_status, never two.
+            InterruptGuard guard;
+            cut = !idle();
+            if (cut) {
+                phase_ = Phase::idle;
+            }
+        }
+        if (cut) {
+            (void)recover();
+            clock_lost_ = true;
+        }
+        commit(hz);
+        return true;
+    }
+    /// True once after fail_over() ended a transfer: the program then posts
+    /// TransferDone{clock_lost_status} to the bus object that waits for it.
+    static bool clock_lost() {
+        const bool lost = clock_lost_;
+        clock_lost_ = false;
+        return lost;
+    }
+    static inline bool clock_lost_ = false;
+    static void commit(uint32_t hz) {
         const bool was_enabled = S::enabled();
-        // The APB1 rate DERIVED from the new SYSCLK (`apb_hz_at`): the
-        // fan-out runs before the RCC moves, and its divider is the rate
-        // being left: read back, a switch from 180 to 48 MHz would solve
-        // TIMINGR for 12 MHz where 24 runs (docs/stm32f4/fmpi2c.md has the
-        // rate measured with that line taken out).
-        rebase_rates(apb_hz_at(hz, false), hz);
+        // The APB1 rate DERIVED from the new SYSCLK (`apb_hz_at`, the one
+        // statement of the prescaler rule), never read back from the RCC:
+        // read back at the wrong moment, a switch from 180 to 48 MHz
+        // solved TIMINGR for 12 MHz where 24 runs (docs/stm32f4/fmpi2c.md
+        // has the rate measured with that line taken out).
+        solve_rates(apb_hz_at(hz, false), hz);
         if (was_enabled && valid_[static_cast<uint8_t>(applied_)]) {
             const FmpI2cSpeed keep = applied_;
             applied_ = static_cast<FmpI2cSpeed>(0xFFu);   // force apply() to act
@@ -2917,7 +2962,7 @@ private:
         S::enable();
     }
 
-    static void rebase_rates(uint32_t pclk, uint32_t sysclk) {
+    static void solve_rates(uint32_t pclk, uint32_t sysclk) {
         pclk_hz_ = pclk;
         ker_hz_ = S::kernel_hz(pclk, sysclk);
         for (uint8_t i = 0; i < fmpi2c_speed_count; ++i) {

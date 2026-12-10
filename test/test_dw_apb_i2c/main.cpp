@@ -1350,7 +1350,8 @@ TEST_CASE("a rate change re-solves the table and rewrites the applied row") {
 
     // Down to a clock fast-mode-plus cannot reach: the row goes
     // unreachable and the applied one is rewritten for the new rate.
-    Host::rebase(12'000'000);
+    CHECK(Host::prepare(12'000'000) == ClockReady::ready);
+    Host::commit(12'000'000);
     CHECK(Host::reference_hz() == 12'000'000u);
     CHECK_FALSE(Host::speed_ok(I2cSpeed::fast_plus_1m));
     CHECK(Host::speed_ok(I2cSpeed::fast_400k));

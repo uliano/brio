@@ -84,10 +84,12 @@
  *    the engines (on the RP chips a channel's abort waits, bounded, for
  *    the channel to settle) and puts the block into reset. The DMA line
  *    the engines report on is not masked by it.
- *  - set_baud(), set_format(), loopback() and rebase() are main-context
- *    verbs that first wait for the transmit ring and the shifter to
- *    empty (drain(): bounded spins, so a wedged line cannot hang them)
- *    and then disable the port around the change.
+ *  - set_baud(), set_format(), loopback() and a clock's prepare(),
+ *    commit() and fail_over() are main-context verbs that never wait:
+ *    set_baud() and prepare() answer busy, set_format() and loopback()
+ *    false, while a byte is still on its way out, the drain being the
+ *    caller's (the transmit edge, then tx_tail_frames frames). Each
+ *    disables the port around its change.
  *  - isr() is the instance's interrupt body: the program's handler for
  *    the instance's line calls it and nothing else does; dma_isr() is
  *    the body of the DMA line the engines report on, called from that
@@ -739,7 +741,7 @@ class Pl011Transport {
     // Under a receive engine: the overrun interrupt masked by isr() after
     // a loss, until publish_rx() hands the next run over.
     static inline volatile bool m_overrun_quiet = false;
-    static inline uint32_t m_baud = 0;                  // for rebase()
+    static inline uint32_t m_baud = 0;                  // for prepare() and commit()
 
 public:
     /// Instances are empty tags for concept-based call sites (print(serial, ...)).
@@ -879,47 +881,106 @@ public:
         return true;
     }
 
-    /// The core clock changed (DynamicClock fan-out): keep the same bit
-    /// rate at the new rate. Called BEFORE the clock changes, so the
-    /// drain below runs at the rate the queued bytes were meant for. A
-    /// byte being RECEIVED during the switch may still be garbled: the
-    /// caller picks a quiet moment. Main context only.
-    static void rebase(uint32_t hz) {
+    /// The frames the transmitter still holds when the transmit ring runs
+    /// dry: the transmit FIFO's places and the shift register (BUSY stays
+    /// set until the last stop bit has left it, UARTFR). util/stream.hpp's
+    /// tx_tail_us() turns it into the time between the transmit edge
+    /// (tx_drained()) and tx_idle().
+    static constexpr uint8_t tx_tail_frames = static_cast<uint8_t>(Chip::fifo_depth + 1u);
+
+    /// The port is running: its block out of reset and UARTEN set.
+    static bool running() { return U::released() && U::enabled(); }
+
+    /// A clock's user (util/clock.hpp's ClockUser), for a program that
+    /// moves the rate this port's divisor divides. serves() is true for
+    /// every rate: the baud is a run-time value, so whether the new rate
+    /// makes it is prepare()'s question.
+    static constexpr bool serves(uint32_t) { return true; }
+
+    /// Whether the clock may move to `hz` now: `cannot` when the
+    /// generator cannot express this port's baud at `hz`, `busy` while a
+    /// byte is in the ring, an engine's block, the FIFO or the shift
+    /// register (tx_idle() false), else `ready`; a port not running is
+    /// always ready. Never waits, writes nothing; main context.
+    static ClockReady prepare(uint32_t hz) {
+        if (!running()) {
+            return ClockReady::ready;
+        }
+        if (!uart_divisor(hz, m_baud)) {
+            return ClockReady::cannot;
+        }
+        return tx_idle() ? ClockReady::ready : ClockReady::busy;
+    }
+
+    /// The clock has reached `hz`: load the divisor that keeps this
+    /// port's baud, the port stopped around the write (a frame arriving
+    /// in that window may be garbled, the far end's to avoid). Never
+    /// waits; a port not running, or a rate prepare() would have answered
+    /// `cannot` for, is left as it is. Main context.
+    static void commit(uint32_t hz) {
+        if (!running()) {
+            return;
+        }
         const std::optional<UartDivisor> d = uart_divisor(hz, m_baud);
         if (!d) {
-            return;   // the new rate cannot carry this baud: nothing better to do
+            return;
         }
-        drain();
         port(false);
         (void)U::divisor(*d);
         port(true);
     }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): no prepare() - what the transmitter held goes out at the
+    /// wrong rate, the far end's to discard - then the divisor for `hz`.
+    /// False, and the port left as it was, when no divisor makes its baud
+    /// at `hz` (prepare()'s `cannot`): the clock's follow_failure() then
+    /// answers failed rather than leave a stale divisor unsaid. Main context.
+    static bool fail_over(uint32_t hz) {
+        const bool follows = prepare(hz) != ClockReady::cannot;
+        if (follows) {
+            commit(hz);
+        }
+        return follows;
+    }
 
-    /// Change the rate under the running port, once the TX side is
-    /// idle. False, and nothing written, when the generator cannot
-    /// express the rate. Main context only; the caller owns the
-    /// agreement with the other end.
-    static bool set_baud(uint32_t hz, uint32_t baud) {
+    /// Move the link to a different bit rate, the clock staying put.
+    /// Never waits (util/stream.hpp's BaudChange): `closed` when the port
+    /// is not running, `unreachable` when the generator cannot express
+    /// `baud` at `hz`, `busy` while a byte is in the ring, an engine's
+    /// block, the FIFO or the shift register (tx_idle() false), and
+    /// nothing is written in any of the three; `done` once the divisor is
+    /// written, the port stopped around the write. The drain is the
+    /// caller's: the transmit edge (tx_drained()) says the ring ran dry,
+    /// and tx_tail_frames frames are then still to go, tx_tail_us() long
+    /// at the old baud. Main context only; the caller owns the agreement
+    /// with the other end.
+    static BaudChange set_baud(uint32_t hz, uint32_t baud) {
+        if (!running()) {
+            return BaudChange::closed;
+        }
         const std::optional<UartDivisor> d = uart_divisor(hz, baud);
         if (!d) {
-            return false;
+            return BaudChange::unreachable;
         }
-        drain();
+        if (!tx_idle()) {
+            return BaudChange::busy;
+        }
         port(false);
         (void)U::divisor(*d);
         port(true);
         m_baud = baud;
-        return true;
+        return BaudChange::done;
     }
 
-    /// Change the frame format under the running port, once the TX side
-    /// is idle; false and nothing written for a format the block has
-    /// not got. Main context only.
+    /// Change the frame format under the running port. Never waits: false,
+    /// and nothing written, for a format the block has not got or while a
+    /// byte is in the ring, a transmit block, the FIFO or the shift
+    /// register (tx_idle() false - the drain is the caller's, as
+    /// set_baud()'s is). Main context only.
     static bool set_format(const UartFormat& format) {
-        if (!uart_format_valid(format)) {
+        if (!uart_format_valid(format) || !tx_idle()) {
             return false;
         }
-        drain();
         port(false);
         const bool ok = U::line_control(format, true);
         port(true);
@@ -929,9 +990,13 @@ public:
     /// The loop-back on or off under the running port: the transmitter
     /// into the receiver, the RX pad ignored while on. What the receiver
     /// took from its pad before the switch is still delivered; a loop
-    /// from the first byte is init()'s UartRx::loopback. Main context.
+    /// from the first byte is init()'s UartRx::loopback. Never waits:
+    /// false, nothing written, while a byte is on its way out (tx_idle()
+    /// false). Main context.
     static bool loopback(bool on) {
-        drain();
+        if (!tx_idle()) {
+            return false;
+        }
         port(false);
         const bool ok = U::loopback(on);
         port(true);
@@ -1608,20 +1673,6 @@ private:
             if (moved < run.size()) {
                 return;
             }
-        }
-    }
-
-    /// Wait, bounded, for the ring and the shifter to empty: what a
-    /// divisor change needs first. A full 256-byte ring at 9600 baud is
-    /// a quarter of a second; the budgets are generous at any rate.
-    static void drain() {
-        constexpr uint32_t ring_drain_spins = 8'000'000u;
-        constexpr uint32_t frame_spins = 200'000u;
-        uint32_t spins = ring_drain_spins;
-        while (!m_tx.empty() && spins-- != 0u) {
-        }
-        spins = frame_spins;
-        while (U::busy() && spins-- != 0u) {
         }
     }
 };

@@ -59,7 +59,7 @@ makes every settle time a different number of microseconds, and
 nothing refuses it; a rate that is not a whole number of MHz makes one
 TIMEBASE tick longer than a microsecond (`opamp_timebase_ns()`). With
 a `DynamicClock`, the clock must list `OpampSystem` among the users it
-rebases, which `init()`'s static_assert checks. `wait_settled()` has
+commits, which `init()`'s static_assert checks. `wait_settled()` has
 no bound: it never returns while the op amp is not running - disabled,
 in the `event` regime before its first ENABLE event, or with the
 block's ENABLE off - and while it spins it holds the caller, so a wait
@@ -96,7 +96,7 @@ the group of verdicts it runs: in `test_avr_opamp`, `a` the block, the
 registers and IRSEL, `b` the voltage follower, `c` the non-inverting
 gain table, `d` the inverting gain table, `e` the internal sources and
 the op-to-op links, `f` the instrumentation amplifier, `g` the internal
-timer, READY and a rebase, `h` the offset calibration and `i` the four
+timer, READY and a commit, `h` the offset calibration and `i` the four
 event users; `z` runs them all (the suite has no partner-board set).
 
 ## What the silicon does
@@ -170,7 +170,7 @@ OPnCTRLA, OPnINMUX or OPnRESMUX restarts the timer** - which is why
 `init()` writes CTRLA last and why `restart()` exists as a verb.
 Because TIMEBASE is a CLK_PER divider, `OpampSystem` is the chapter's
 ClockUser: a `DynamicClock` that carries op amps lists it once (there
-is one TIMEBASE register, not three) and `rebase()` rewrites it, so a
+is one TIMEBASE register, not three) and `commit()` rewrites it, so a
 settle time keeps meaning the microseconds it says.
 
 **Three enable regimes** (35.3.2.7), which the driver names as one
@@ -210,7 +210,7 @@ in standby sleep, with its enable behaviour unchanged.
 
 | Entity | Verbs |
 |--------|-------|
-| `OpampSystem` | `init(clock, reduced_range, debug_run)` (TIMEBASE for the clock, PWRCTRL, DBGCTRL, then the block's ENABLE; static_asserts `clock_follows`), `enable`/`disable`/`enabled`, `timebase()`/`timebase(v)`, `rebase(hz)` (the ClockUser hook) + `clock_hz_timebase()`, `reduced_input_range(bool)` -> what the silicon took / `reduced_input_range()`, `debug_run(bool)` |
+| `OpampSystem` | `init(clock, reduced_range, debug_run)` (TIMEBASE for the clock, PWRCTRL, DBGCTRL, then the block's ENABLE; static_asserts `clock_follows`), `enable`/`disable`/`enabled`, `timebase()`/`timebase(v)`, `commit(hz)` (the ClockUser hook) + `clock_hz_timebase()`, `reduced_input_range(bool)` -> what the silicon took / `reduced_input_range()`, `debug_run(bool)` |
 | `OpampConfig` | `positive` (`OpampPos`: inp, wiper, dac, gnd, vdd_div2, link_out, link_wip), `negative` (`OpampNeg`: inn, wiper, out, dac), `top` (`OpampTop`: off, out, vdd), `bottom` (`OpampBot`: off, inp, inn, dac, link_out, gnd), `wiper` (`OpampWiper`: wip0..wip7), `output` (`OpampOutput`: off, normal), `mode` (`OpampMode`: off, software, event, software_with_events), `settle_us` (0..127), `run_standby` |
 | `Opamp<n>` | `init<cfg>()` / `init(cfg)` (pads to analog, INMUX/RESMUX/SETTLE, then CTRLA last so the settle timer restarts with everything in place; the compile-time form static_asserts `opamp_config_valid`, the run-time form returns false, touching nothing), `release()` (op amp off, its pads back to PORT), `enable`/`disable`/`always_on`, `mode()`/`mode(m)`, `restart()` (rewrite CTRLA: re-arm SETTLED and READY without changing anything), `events(bool)`, `output()`/`output(m)`, `run_standby(bool)`, `positive(p)` -> bool / `negative(p)` / `wiper()`/`wiper(w)` / `ladder(top, bot, wip)`, `settle_us()`/`settle_us(v)`, `settled()`, `wait_settled()`, `cal()`/`cal(v)`, `enable_on(ch)` / `disable_on(ch)` / `dump_on(ch)` / `drive_on(ch)` and the four `*_off()`, the raw register references `ctrla()`/`status()`/`resmux()`/`inmux()`/`settle_reg()`/`cal_reg()`; types `ReadyEvent`, `EnableIn`/`DisableIn`/`DumpIn`/`DriveIn`, `inp_pin`/`out_pin`/`inn_pin` |
 | `OpampFollower<Op>` | `init(source, settle_us, out, mode)`, `gain()` (1/1), `settled`/`wait_settled`, `release` |
@@ -395,7 +395,7 @@ either, as expected.
 SETTLED is cleared and the timer restarted by a write to **any** of
 OPnCTRLA, OPnINMUX and OPnRESMUX - all three confirmed.
 
-**TIMEBASE follows a clock rebase.** 24 -> 12 -> 24 MHz under a
+**TIMEBASE follows a clock commit.** 24 -> 12 -> 24 MHz under a
 running op amp: TIMEBASE reads 23, 11, 23 and a SETTLE of 80 us
 measures 2272 / 1148 / 2288 ticks, i.e. 94 / 95 / 95 microseconds -
 the tick count halves with the ruler and the TIME does not move.

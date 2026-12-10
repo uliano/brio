@@ -147,8 +147,8 @@ void lpuart_verbs() {
     (void)Lp::actual_baud(SysClock::pclk_hz);
     (void)Lp::can_baud(SysClock::pclk_hz, 9600);
     (void)Lp::set_baud(SysClock::pclk_hz, 9600);
-    Lp::rebase(16'000'000);
-    LpLse::rebase(16'000'000);   // a kernel clock that does not follow: a no-op
+    Lp::commit(16'000'000);
+    LpLse::commit(16'000'000);   // a kernel clock that does not follow: a no-op
     Lp::release();
     LpLse::release();
     LpFifo::release();

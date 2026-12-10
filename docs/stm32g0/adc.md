@@ -119,7 +119,7 @@ silicon and not of the `Clock<>` type), and refuses any combination
 above DS13560 table 62's 35 MHz ceiling. Range 2's 16 MHz ceiling holds
 BY CONSTRUCTION under the clock task's rates (a Range 2 rate has PCLK <=
 16 MHz and no PLL). Under a `DynamicClock` the converter FOLLOWS:
-`rebase(hz)` keeps the config's own division while fADC stays under the
+`commit(hz)` keeps the config's own division while fADC stays under the
 ceiling and moves it to the next larger one when it would not - a pure
 function of the config and the rate, so a ladder walked down and back
 up lands on the mode it started with - written the only way CKMODE can
@@ -464,8 +464,8 @@ VREF+ below 3.0 V and this rail is above it.
 RES or CKMODE) are answered STRUCTURALLY, and the audit is worth stating
 because it is a property of the file and not of a letter: every CFGR1 and
 CFGR2 store in `adc.hpp` sits under a cleared ADEN - `configure()`
-refuses while the converter is enabled, and `rebase()`'s store is behind
-a `disable()` whose failure aborts the rebase. There is no third store.
+refuses while the converter is enabled, and `commit()`'s store is behind
+a `disable()` whose failure aborts the commit. There is no third store.
 `configure_while_enabled()` is the deliberate staging ground and is named
 for what it is. 2.6.6 corrects the trigger latency figures to 6.5 / 12.5
 / 3.5 PCLK cycles typical; no letter of this suite measures a trigger

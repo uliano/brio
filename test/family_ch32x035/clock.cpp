@@ -38,7 +38,7 @@ static_assert(!SysClock::is_static);
 static_assert(SysClock::rate_count == 16);
 static_assert(SysClock::rate_hz(0) == 48'000'000 && SysClock::rate_hz(5) == 8'000'000);
 static_assert(SysClock::can_run_at(12'000'000) && !SysClock::can_run_at(7'000'000));
-static_assert(SysClock::rebases<Ticker> && SysClock::rebases<Serial>);
+static_assert(SysClock::lists<Ticker> && SysClock::lists<Serial>);
 
 void static_verbs() {
     (void)Top::init();

@@ -34,7 +34,7 @@
 // voltage follower | c the non-inverting gain table | d the inverting
 // gain table | e the internal sources and the op-to-op links | f the
 // instrumentation amplifier | g the internal timer, the READY event and
-// a clock rebase | h offset calibration | i the four event users
+// a clock commit | h offset calibration | i the four event users
 // | z = a..i
 
 // build: monitor_speed = 460800
@@ -80,9 +80,28 @@ using ChEnable = EventChannel<1>;   ///< software strobe -> ENABLE (edge)
 using ChDisable = EventChannel<2>;  ///< software strobe -> DISABLE (edge)
 using ChLevel = EventChannel<3>;    ///< PD0 -> DUMP / DRIVE (level); PORTD pins are 2-3
 
-/// The clock the rebase leg needs. Everything else runs on the static
+/// The clock the commit leg needs. Everything else runs on the static
 /// one; the users are exactly the drivers whose arithmetic must follow.
 using DynClock = DynamicClock<SysClock, Serial, Meter, OpampSystem>;
+
+/// Every queued console byte off the wire, bounded on the delay verb (at
+/// least 10 us a turn, 20000 turns: 200 ms): false on a wedged console.
+bool console_drain() {
+    for (uint16_t turn = 0; turn < 20000u; ++turn) {
+        if (Serial::tx_idle()) return true;
+        delay_us(clock, 10);
+    }
+    return Serial::tx_idle();
+}
+
+/// A switch of the dynamic clock from a letter: the console - one of the
+/// clock's users, kept busy by the letter's own prints - drained first,
+/// then the switch once, its answer judged (docs/design/clock.md: a user
+/// with a byte in flight answers busy and nothing moves).
+bool switched(uint32_t hz) {
+    (void)console_drain();
+    return DynClock::set(hz) == brio::RateChange::done;
+}
 
 // ---- the pads ------------------------------------------------------------------
 using Op0Inp = Pin<'D', 1>;
@@ -258,9 +277,9 @@ void ta_block() {
     print(serial, "  TIMEBASE for 24 MHz = ", OpampSystem::timebase(),
           " (one tick = ", opamp_timebase_ns(SysClock::hz), " ns)", crlf);
     verdict("TIMEBASE = ceil(CLK_PER / 1 MHz) - 1 = 23", OpampSystem::timebase() == 23);
-    OpampSystem::rebase(12'000'000u);
-    verdict("rebase(12 MHz) writes 11", OpampSystem::timebase() == 11);
-    OpampSystem::rebase(SysClock::hz);
+    OpampSystem::commit(12'000'000u);
+    verdict("commit(12 MHz) writes 11", OpampSystem::timebase() == 11);
+    OpampSystem::commit(SysClock::hz);
     verdict("and back to 23", OpampSystem::timebase() == 23);
     OpampSystem::timebase(0x7F);
     verdict("TIMEBASE is 7 bits (0x7F reads back whole)", OpampSystem::timebase() == 0x7F);
@@ -673,7 +692,7 @@ void tf_instrumentation() {
     quiesce();
 }
 
-// ---- g: the internal timer, the READY event, and a clock rebase -----------------------
+// ---- g: the internal timer, the READY event, and a clock commit -----------------------
 
 /// The longest a settle measurement waits, in counts of the stopwatch
 /// (CLK_PER from zero): SETTLE at most 127 us plus the warm-up of a dozen
@@ -833,7 +852,7 @@ void tg_timer() {
     verdict("with EVENTEN clear the op amp issues no READY event",
             !Ready::capt_flag());
 
-    // The rebase: TIMEBASE follows CLK_PER, so a settle time keeps
+    // The commit: TIMEBASE follows CLK_PER, so a settle time keeps
     // meaning the microseconds it says. Measured event to event.
     verdict("back to EVENT_ENABLED for the rebase",
             Op0::init({.positive = OpampPos::vdd_div2, .negative = OpampNeg::out,
@@ -843,13 +862,13 @@ void tg_timer() {
     const uint16_t at24 = event_settling();
     const uint32_t us24 = at24 / cycles_per_us;
     verdict("DynamicClock init (boot = the crystal)", DynClock::init());
-    verdict("switch to 12 MHz", DynClock::set(12'000'000u));
+    verdict("switch to 12 MHz", switched(12'000'000u));
     delay_us(DynClock{}, 2000);
     print(serial, "  after the switch TIMEBASE reads ", OpampSystem::timebase(), crlf);
     verdict("TIMEBASE followed the clock down to 11", OpampSystem::timebase() == 11);
     const uint16_t at12 = event_settling();
     const uint32_t us12 = at12 / (cycles_per_us / 2);   // the TCB halved too
-    verdict("back to 24 MHz", DynClock::set(SysClock::hz));
+    verdict("back to 24 MHz", switched(SysClock::hz));
     delay_us(DynClock{}, 2000);
     const uint16_t back = event_settling();
     const uint32_t usb = back / cycles_per_us;

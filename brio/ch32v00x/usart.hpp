@@ -85,9 +85,10 @@
  *    guard covers the engine's claim alone (pump_tx()); the restart of
  *    a stopped receive ring takes it for two read-modify-writes. Every
  *    other path stores bare.
- *  - What waits: rebase() and set_baud() drain the transmit ring and
- *    wait for TC first, each wait bounded (2 000 000 turns). Nothing
- *    else in the transport waits.
+ *  - What waits: nothing in the transport. set_baud() and a
+ *    DynamicClock's prepare() answer busy while a byte is still on its
+ *    way out; the drain is the caller's (the transmit edge, then
+ *    tx_tail_frames frames).
  *
  * Half duplex is a bus here, not a loop. With HDSEL the receiver
  * listens on the TX pad through the alternate-function mux, and hears
@@ -923,8 +924,8 @@ struct Uart {
     static bool init(C clock, uint32_t baud) {
         static_assert(clock_follows<C, Uart>(),
                       "brio Uart: the baud divisor is derived from the peripheral "
-                      "clock, so a dynamic clock must list this port among the users "
-                      "it rebases");
+                      "clock, so a dynamic clock must list this port among its "
+                      "users");
 
         const uint32_t pclk = clock_hz(clock);
         const uint32_t brr = divisor_for(pclk, baud);
@@ -1412,33 +1413,86 @@ struct Uart {
         m_hw_overruns = 0;
     }
 
-    /// Follow a clock that changed rate - called by a DynamicClock that
-    /// lists this port among its users, in the context of its set().
-    /// Drains what is in flight first, each wait bounded (drain()): a
-    /// byte half out at the old rate would finish at the new one.
-    static void rebase(uint32_t hz) {
-        drain();
-        const uint32_t baud = actual_baud_cached();
-        const uint32_t brr = divisor_for(hz, baud);
+    /// The frames the transmitter still holds when the transmit ring runs
+    /// dry: DATAR and the shift register (TC rises when the last frame
+    /// has left the shift register). util/stream.hpp's tx_tail_us() turns
+    /// it into the time between the transmit edge (tx_drained()) and
+    /// tx_idle().
+    static constexpr uint8_t tx_tail_frames = 2;
+
+    /// A DynamicClock's user (util/clock.hpp's ClockUser). serves() is
+    /// true for every rate: the baud is a run-time value, so whether the
+    /// new rate makes it is prepare()'s question.
+    static constexpr bool serves(uint32_t) { return true; }
+
+    /// Whether the clock may switch to `hz` now: `cannot` when no divisor
+    /// makes this port's baud at `hz`, `busy` while a byte is in the ring,
+    /// an engine's block or the transmitter (tx_idle() false: a switch
+    /// would cut a frame meant for the old rate), else `ready`; a port
+    /// not running (UE clear) is always ready. Never waits, writes
+    /// nothing; main context.
+    static ClockReady prepare(uint32_t hz) {
+        if ((regs().CTLR1 & usart_ue) == 0u) {
+            return ClockReady::ready;
+        }
+        if (!usart_divisor_valid(divisor_for(hz, actual_baud_cached()))) {
+            return ClockReady::cannot;
+        }
+        return tx_idle() ? ClockReady::ready : ClockReady::busy;
+    }
+
+    /// The clock has reached `hz`: load the divisor that keeps this
+    /// port's baud. Never waits; a port not running, or a rate prepare()
+    /// would have answered `cannot` for, is left as it is. Main context.
+    static void commit(uint32_t hz) {
+        if ((regs().CTLR1 & usart_ue) == 0u) {
+            return;
+        }
+        const uint32_t brr = divisor_for(hz, actual_baud_cached());
         if (usart_divisor_valid(brr)) {
             regs().BRR = static_cast<uint16_t>(brr);
         }
     }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): no prepare() - what the transmitter held goes out at the
+    /// wrong rate, the far end's to discard - then the divisor for `hz`.
+    /// False, and the port left as it was, when no divisor makes its baud
+    /// at `hz` (prepare()'s `cannot`): the clock's follow_failure() then
+    /// answers failed rather than leave a stale divisor unsaid. Main context.
+    static bool fail_over(uint32_t hz) {
+        const bool follows = prepare(hz) != ClockReady::cannot;
+        if (follows) {
+            commit(hz);
+        }
+        return follows;
+    }
 
-    /// Move the link to a different bit rate, the clock staying put - the
-    /// mirror of rebase(), `hz` the peripheral clock as rebase() takes it
-    /// (HCLK: this family has no bus prescaler on the USARTs' path, 14.3).
-    /// Drains what is in flight at the old rate first, bounded. False, and
-    /// nothing written, when the new rate is unreachable.
-    static bool set_baud(uint32_t hz, uint32_t baud) {
+    /// Move the link to a different bit rate, the clock staying put, `hz`
+    /// the peripheral clock as commit() takes it (HCLK: this family has no
+    /// bus prescaler on the USARTs' path, 14.3). Never waits
+    /// (util/stream.hpp's BaudChange): `closed` when the port is not
+    /// running (UE clear), `unreachable` when no divisor makes `baud` at
+    /// this clock, `busy` while a byte is in the ring, an engine's block
+    /// or the transmitter (tx_idle() false), and nothing is written in
+    /// any of the three; `done` once BRR is written. The drain is the
+    /// caller's: the transmit edge (tx_drained()) says the ring ran dry,
+    /// and tx_tail_frames frames are then still to go, tx_tail_us() long
+    /// at the old baud. Main context; the caller owns the agreement with
+    /// the other end.
+    static BaudChange set_baud(uint32_t hz, uint32_t baud) {
+        if ((regs().CTLR1 & usart_ue) == 0u) {
+            return BaudChange::closed;
+        }
         const uint32_t brr = divisor_for(hz, baud);
         if (!usart_divisor_valid(brr)) {
-            return false;
+            return BaudChange::unreachable;
         }
-        drain();
+        if (!tx_idle()) {
+            return BaudChange::busy;
+        }
         regs().BRR = static_cast<uint16_t>(brr);
         m_baud = baud;
-        return true;
+        return BaudChange::done;
     }
 
     /// Whether `baud` is reachable from a peripheral clock `pclk`, and the
@@ -1578,21 +1632,6 @@ private:
             }
             Resource::clear_flags(usart_tc);   // TC from the frame before this block, written 0
             (void)TxEngine::launch(run);
-        }
-    }
-
-    /// The transmit ring out to the wire, bounded: what rebase() and
-    /// set_baud() wait for before the divisor moves.
-    static void drain() {
-        constexpr uint32_t drain_spins = 2'000'000UL;
-        uint32_t spins = drain_spins;
-        while (!m_tx.empty() && spins-- != 0u) {
-            if constexpr (has_tx_engine) {
-                pump_tx();
-            }
-        }
-        spins = drain_spins;
-        while ((regs().STATR & usart_tc) == 0u && spins-- != 0u) {
         }
     }
 

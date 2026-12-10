@@ -359,6 +359,14 @@ void print_across(const char* label, const Across& a) {
 
 bool quiet(const Across& a) { return !a.latched && a.resumed; }
 
+/// A switch with the console - one of the clock's users, kept busy by the
+/// letter's own prints - drained first (200 ticks at most), then the switch
+/// once, its answer judged.
+bool switched_to(uint8_t i) {
+    (void)wait_ticks<P>([] { return Serial::tx_idle(); }, 200u);
+    return SysClock::set_index(i) == RateChange::done;
+}
+
 void tc_clock() {
     if (!running()) {
         bench.verdict("the generator runs", false);
@@ -368,13 +376,13 @@ void tc_clock() {
     // every switch parks on the HSI and stops the PLL (clock.hpp), which
     // under chapter 29's reading would take the 48 MHz away for a moment.
     const WordTime w144 = word_time(128);
-    const bool mid = SysClock::set_index(mid_rate);
+    const bool mid = switched_to(mid_rate);
     const Across to_96 = across_switch();
     const WordTime w96 = word_time(128);
-    const bool low = SysClock::set_index(low_rate);
+    const bool low = switched_to(low_rate);
     const Across to_48 = across_switch();
     const WordTime w48 = word_time(128);
-    const bool top = SysClock::set_index(top_rate);
+    const bool top = switched_to(top_rate);
     const Across to_144 = across_switch();
     print_word_time("at 144 MHz", w144);
     print_word_time("at  96 MHz", w96);
@@ -419,7 +427,7 @@ void tc_clock() {
 
     // THE BARE HSI: no PLL, so no USB clock. init() asks nothing of the
     // clock tree, and the block is started there from off.
-    const bool bare = SysClock::set_index(bare_rate);
+    const bool bare = switched_to(bare_rate);
     Rng::release();
     const bool started = Rng::init();
     uint32_t words = 0;
@@ -439,7 +447,7 @@ void tc_clock() {
     // Sampled only where words came: a sample that waits for a word that
     // never comes waits with interrupts masked.
     const WordTime w8 = words != 0u ? word_time(32) : WordTime{};
-    const bool back = SysClock::set_index(top_rate);
+    const bool back = switched_to(top_rate);
     const Across from_bare = across_switch();
     const bool cecs_after = Rng::clock_error();
     const bool again = Rng::read_blocking().has_value();

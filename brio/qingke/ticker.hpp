@@ -56,9 +56,10 @@
  * joins; advance() masks and is a timed sleep site's (ch32v00x/sleep.hpp,
  * ch32vx03/sleep.hpp; the CH32X035 has none); pause() and resume() are
  * the platform's deep idle path's (qingke/platform.hpp); cycles_to_tick()
- * is the CH32V003's idle()'s, read masked; rebase() is called by a
- * dynamic clock's set(), in main context, first and at the old rate,
- * before the new rate's sequence runs (the family's clock.hpp). Nothing
+ * is the CH32V003's idle()'s, read masked; prepare() and commit() are a
+ * dynamic clock's, in main context, commit() after the new rate's
+ * sequence has run (the family's clock.hpp), or from the non-maskable
+ * interrupt's handler after a crystal's failure. Nothing
  * here waits, except cycles(), which retries until its reads are
  * consistent.
  *
@@ -107,9 +108,9 @@
  *
  * ## The clock and the low-power modes
  * STK is clocked from HCLK, so its compare value is a function of the
- * clock's rate: a program that changes HCLK at run time rebases the
+ * clock's rate: a program that changes HCLK at run time commits the
  * ticker, and that is what the ClockUser contract (util/clock.hpp) is
- * for - a family's DynamicClock calls rebase() on every user it lists,
+ * for - a family's DynamicClock calls commit() on every user it lists,
  * and the assertion in init() refuses a dynamic clock that does not list
  * the ticker. In the plain Sleep the kernel's idle hook enters, the
  * counter keeps counting and its interrupt is the usual wake. A deeper
@@ -200,7 +201,7 @@ public:
     static bool init(C clock) {
         static_assert(clock_follows<C, BasicTicker>(),
                       "brio BasicTicker: STK is clocked from HCLK, so a dynamic clock "
-                      "must list the ticker among the users it rebases");
+                      "must list the ticker among its users");
 
         const uint32_t period = clock_hz(clock) / tps;
         if (period == 0u) {
@@ -274,7 +275,7 @@ public:
     /// STK's position in its period, with CNTIF saying whether a restart
     /// the handler has not counted yet is in (util/cycle_count.hpp). Wraps
     /// at 2^32 - a difference of two reads is exact under 2^32 cycles -
-    /// and means cycles of the standing compare: a rebase restarts the
+    /// and means cycles of the standing compare: a commit restarts the
     /// period, and a paused ticker counts nothing.
     static uint32_t cycles() {
         // A braced list is evaluated in its written order, so these are
@@ -351,10 +352,23 @@ public:
     static void pause() { stk()->CTLR = stk()->CTLR & ~stk_stie; }
     static void resume() { stk()->CTLR = stk()->CTLR | stk_stie; }
 
-    /// Follow a clock that changed rate: reprogram the compare, keeping
-    /// the counters. The tick in progress loses its phase - late, never
-    /// early, the same promise kernel/time.hpp makes.
-    static void rebase(uint32_t hz) {
+    /// The ClockUser verbs (util/clock.hpp). serves(hz): a period of one
+    /// count or more. prepare() is always ready: the tick never waits for
+    /// anything. commit(hz) follows a clock that changed rate: the compare
+    /// reprogrammed, the counters kept. The tick in progress loses its
+    /// phase - late, never early, the same promise kernel/time.hpp makes.
+    /// The ticker is the clock's tick user (`clock_tick`): the clock calls
+    /// hold() before the hardware moves, which stops the count (STE
+    /// clear), so no tick runs at the new rate on the old compare, and
+    /// commit() restarts it (STE set) - the switch's time lost to kernel
+    /// time, late and never early; a crystal's failure commits it from the
+    /// non-maskable interrupt's handler, legal because commit() is a few
+    /// stores to the STK and touches nothing another handler shares.
+    static constexpr bool clock_tick = true;
+    static void hold() { stk()->CTLR = stk()->CTLR & ~stk_ste; }
+    static constexpr bool serves(uint32_t hz) { return hz / tps != 0u; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t hz) {
         const uint32_t period = hz / tps;
         if (period == 0u) {
             return;
@@ -368,6 +382,7 @@ public:
             regs()->CNT = 0;
             regs()->CMP = period - 1u;
         }
+        stk()->CTLR = stk()->CTLR | stk_ste;
     }
 };
 

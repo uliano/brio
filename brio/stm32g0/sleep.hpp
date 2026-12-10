@@ -290,7 +290,7 @@ struct Stm32g0SleepSite {
      * because HSIDIV survives a Stop - so a program on `internal` pays
      * zero for this call, every time. Under a DynamicClock the same
      * test and the same re-run are the clock's own restore(), for the
-     * rate IN FORCE - the one the users were rebased to - and never the
+     * rate IN FORCE - the one the users were committed to - and never the
      * boot one. Either way the re-run is the rate's apply() and not
      * init(): a Stop keeps FLASH_ACR, and the prefetch is the program's
      * standing choice, set at boot.

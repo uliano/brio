@@ -85,16 +85,15 @@
  *    event at a time by the kernel) - and never an interrupt handler:
  *    Uart's write_byte(), write_bulk() and print() over them, tx_room(),
  *    read_byte(), read_span() with consume(), rx_pending(), tx_idle(), rx_skips(),
- *    rebase() and set_baud(). Each ring has one producer and one
+ *    prepare(), commit() and set_baud(). Each ring has one producer and one
  *    consumer, and the interrupt body is the other end of both; nothing
  *    checks for a second one. The error counters are single bytes,
  *    readable from any context.
  *  - What waits: Uart's transmit and receive verbs never do (print()
- *    spins on a full ring, util/print.hpp). Uart::rebase() and
- *    Uart::set_baud() spin, with no bound, until tx_idle(): the ring is
- *    drained by dre(), so they are called with interrupts enabled once
- *    anything was queued. On a released port they wait for nothing:
- *    release() discards what the ring held. The resource's send(), wait(), wait_line_idle()
+ *    spins on a full ring, util/print.hpp), and neither do
+ *    Uart::set_baud() and a DynamicClock's prepare(): they answer busy
+ *    until tx_idle(), the drain being the caller's (the transmit edge,
+ *    then tx_tail_frames frames). The resource's send(), wait(), wait_line_idle()
  *    and the polled tasks' verbs over them spin a bounded count (500'000
  *    turns by default) and answer false or an empty optional when it
  *    runs out.
@@ -1142,7 +1141,7 @@ class Uart {
     static inline volatile uint8_t m_frame_errors = 0;  // FERR: byte dropped
     static inline volatile uint8_t m_parity_errors = 0; // PERR: byte dropped
     static inline volatile uint8_t m_hw_overruns = 0;   // BUFOVF: bytes lost in HW
-    static inline uint32_t m_baud = 0;                   // for rebase()
+    static inline uint32_t m_baud = 0;                   // for prepare() and commit()
     // TXCIF speaks for this transport: set by dre() when it hands TXDATA
     // a run's last byte and clears the flag behind it, false from init()
     // until then - the flag's reset value is 0, so before the first run
@@ -1209,51 +1208,87 @@ public:
         delay_us(clock, 10'000);
     }
 
-    /**
-     * The peripheral clock changed (DynamicClock fan-out): keep the
-     * same baud rate at the new rate.
-     *
-     * Waits for the TX side to go idle first (ring drained by the DRE
-     * ISR, shifter empty: TXCIF), so nothing already queued is sent at
-     * a half-changed rate; a byte being received during the switch may
-     * be garbled - the caller picks a quiet moment. Main context only, and
-     * the wait has no bound: dre() drains the ring, so interrupts are on.
-     */
-    static void rebase(uint32_t hz) {
-        // A released port (or one never started) has no rate to keep, and
-        // its transmitter is off: release() discarded the ring, and a wait
-        // here could only be for bytes nothing will ever send.
+    /// The frames the transmitter still holds when dre() runs the ring
+    /// dry: the byte it just handed TXDATA and up to two before it, in
+    /// the buffer and the shift register (27.3.2.3). util/stream.hpp's
+    /// tx_tail_us() turns it into the time between the transmit edge
+    /// (tx_drained()) and tx_idle().
+    static constexpr uint8_t tx_tail_frames = 3;
+
+    /// A DynamicClock's user (util/clock.hpp's ClockUser). serves() is
+    /// true for every rate: the baud is a run-time value, so whether the
+    /// new rate makes it is prepare()'s question.
+    static constexpr bool serves(uint32_t) { return true; }
+
+    /// Whether the clock may switch to `hz` now: `cannot` when BAUD cannot
+    /// express this port's rate at `hz`, `busy` while a byte is in the
+    /// ring or the transmitter (tx_idle() false: writing BAUD corrupts
+    /// anything in flight, 27.5.10), else `ready`; a port not running
+    /// (released, or never started) is always ready. Never waits, writes
+    /// nothing; main context.
+    static ClockReady prepare(uint32_t hz) {
+        if (m_baud == 0) {
+            return ClockReady::ready;
+        }
+        if (!can_baud(hz, m_baud)) {
+            return ClockReady::cannot;
+        }
+        return tx_idle() ? ClockReady::ready : ClockReady::busy;
+    }
+
+    /// The clock has reached `hz`: load the BAUD that keeps this port's
+    /// rate. Never waits; a port not running is left as it is. A rate
+    /// prepare() would have answered `cannot` for writes the register's
+    /// zero (the arithmetic's refusal), as init() does. Main context.
+    static void commit(uint32_t hz) {
+        // A released port (or one never started) has no rate to keep.
         if (m_baud == 0) {
             return;
         }
-        // Called BEFORE the clock actually changes (DynamicClock::set
-        // fans out first, then switches), so the drain below runs at the
-        // rate the bytes were queued for. tx_idle() is the wire's: the
-        // ring drained by the DRE ISR and the last stop bit out (TXCIF,
-        // owned by this transport since its first run) - a BAUD written
-        // a cycle later corrupts nothing in flight (27.5.10).
-        while (!tx_idle()) {
-        }
         U::baud_reg(usart_baud_reg(hz, m_baud));
+    }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): no prepare() - what the transmitter held goes out at the
+    /// wrong rate, the far end's to discard - then the divisor for `hz`.
+    /// False, and the port left as it was, when no divisor makes its baud
+    /// at `hz` (prepare()'s `cannot`): the clock's follow_failure() then
+    /// answers failed rather than leave a stale divisor unsaid. Main context.
+    static bool fail_over(uint32_t hz) {
+        const bool follows = prepare(hz) != ClockReady::cannot;
+        if (follows) {
+            commit(hz);
+        }
+        return follows;
     }
 
     /**
      * Change the rate under the running port: BAUD rewritten for `baud`
-     * at the peripheral clock `hz`, once the TX side has gone idle the
-     * way rebase() waits for it. False, and nothing written, when the
-     * generator cannot express the rate or the port is not running
-     * (released, or never started: init() sets the rate then). Main
-     * context only, and the
-     * caller owns the agreement with whatever is on the other end: a
-     * receiver still at the old rate reads noise.
+     * at the peripheral clock `hz`. Never waits (util/stream.hpp's
+     * BaudChange): `closed` when the port is not running (released, or
+     * never started: init() sets the rate then), `unreachable` when the
+     * generator cannot express the rate, `busy` while a byte is in the
+     * ring or the transmitter (tx_idle() false: a BAUD written under a
+     * frame corrupts it, 27.5.10), and nothing is written in any of the
+     * three; `done` once BAUD is written. The drain is the caller's: the
+     * transmit edge (tx_drained()) says the ring ran dry, and
+     * tx_tail_frames frames are then still to go, tx_tail_us() long at
+     * the old baud. Main context only, and the caller owns the agreement
+     * with whatever is on the other end: a receiver still at the old rate
+     * reads noise.
      */
-    static bool set_baud(uint32_t hz, uint32_t baud) {
-        if (m_baud == 0 || !can_baud(hz, baud)) return false;
-        while (!tx_idle()) {
+    static BaudChange set_baud(uint32_t hz, uint32_t baud) {
+        if (m_baud == 0) {
+            return BaudChange::closed;
+        }
+        if (!can_baud(hz, baud)) {
+            return BaudChange::unreachable;
+        }
+        if (!tx_idle()) {
+            return BaudChange::busy;
         }
         U::baud_reg(usart_baud_reg(hz, baud));
         m_baud = baud;
-        return true;
+        return BaudChange::done;
     }
 
     /// Stop the transport and hand the instance back: the RXC interrupt
@@ -1261,8 +1296,8 @@ public:
     /// pins returned to inputs). What the transmit ring still held is
     /// discarded - the transmitter is off and would never send it - and
     /// TXCIF is no longer this transport's, so tx_idle() answers true and
-    /// nothing waits on the released port: rebase() does nothing and
-    /// set_baud() answers false until init(). The receive ring is left
+    /// nothing waits on the released port: commit() does nothing and
+    /// set_baud() answers closed until init(). The receive ring is left
     /// as it is, its bytes readable until init() empties it. The ISR
     /// bodies bound to the vectors stay bound and simply see nothing.
     /// Main context.
@@ -1277,8 +1312,8 @@ public:
     }
 
     /// The minimum usable rate for a baud: BAUD must be >= 64 (16 * baud
-    /// per the normal-speed formula). rebase() to a slower clock than
-    /// this leaves the USART unable to hit the baud - check before.
+    /// per the normal-speed formula). Below it prepare() answers
+    /// `cannot`.
     static constexpr uint32_t min_hz_for(uint32_t baud) { return usart_min_clock_hz(baud); }
 
     /// True if the USART can produce `baud` at `hz` (BAUD >= 64).
@@ -1614,7 +1649,7 @@ static_assert(ByteTransport<Uart<0>> && BulkSink<Uart<0>> && EdgeSink<Uart<0>> &
               "Uart must satisfy the transport concepts");
 
 /// The polled half-duplex and synchronous tasks share this much: a
-/// configured resource, a bounded send/receive pair, and a rebase that
+/// configured resource, a bounded send/receive pair, and a commit that
 /// recomputes BAUD from the rate the task was configured with.
 template <uint8_t n, UsartRoute route, UsartMode task_mode>
 struct UsartTaskBase {
@@ -1627,21 +1662,68 @@ struct UsartTaskBase {
         (task_mode == UsartMode::async || task_mode == UsartMode::ircom ||
          (route != UsartRoute::none && usart_pin(n, route, UsartSignal::xck).bonded));
 
-    static bool send(uint16_t v, uint32_t spins = 500'000u) { return Resource::send(v, spins); }
+    /// Wait (bounded by `spins`) for room in TXDATA, then load the frame
+    /// and clear TXCIF, those two under the interrupt mask for a few
+    /// cycles. False, nothing written, when the spin budget ran out. Main
+    /// context.
+    static bool send(uint16_t v, uint32_t spins = 500'000u) {
+        while (!Resource::dre_flag()) {
+            if (spins-- == 0) {
+                return false;
+            }
+        }
+        {
+            // The frame into TXDATA, then TXCIF cleared (write one), with
+            // nothing between them. Once the frame is in, the frame before
+            // can no longer raise TXCIF (27.3.2.3: it rises only with no new
+            // data behind the shifter), so the clear takes whatever that
+            // frame left and nothing else; and this frame's own TXCIF needs
+            // a whole frame time to rise, which an interrupt between the two
+            // stores could outlast and the clear would then erase - hence
+            // the mask over the pair. Cleared first instead, the frame
+            // before could complete between the clear and the store and
+            // leave a TXCIF that says the line is idle under this frame.
+            AvrPlatform::CriticalSection pair;
+            Resource::transmit(v);
+            Resource::clear_txc();
+        }
+        tx_open_ = true;   // a frame on its way out until TXCIF says it left
+        return true;
+    }
     static std::optional<UsartFrame> poll() { return Resource::poll(); }
     static std::optional<UsartFrame> wait(uint32_t spins = 500'000u) { return Resource::wait(spins); }
-    static bool wait_line_idle(uint32_t spins = 500'000u) { return Resource::wait_line_idle(spins); }
+    static bool wait_line_idle(uint32_t spins = 500'000u) {
+        const bool idle = Resource::wait_line_idle(spins);
+        if (idle) {
+            tx_open_ = false;
+        }
+        return idle;
+    }
     /// Hand the instance back. The task forgets its rate, so a later
-    /// rebase() writes nothing into an instance that may have another
+    /// commit() writes nothing into an instance that may have another
     /// owner by then.
     static void release() {
         baud_ = 0;
+        tx_open_ = false;
         Resource::release();
     }
 
-    /// ClockUser: keep the rate the task was asked for. The transmitter
-    /// must be idle - writing BAUD corrupts what is in flight (27.5.10).
-    static void rebase(uint32_t hz) {
+    /// ClockUser (util/clock.hpp): keep the rate the task was asked for.
+    /// serves() is true for every rate (the rate is a run-time value);
+    /// prepare() answers `busy` while a frame sent through send() has not
+    /// left - TXDATA full (DREIF clear), or the shift register still going
+    /// (TXCIF, which every send() clears behind its frame, still clear) -
+    /// because writing BAUD corrupts what is in flight (27.5.10), and
+    /// `ready` for a task not running or one that has sent nothing since
+    /// wait_line_idle() saw the line go idle. commit()
+    /// loads the register for the rate reached. Neither waits; main
+    /// context.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) {
+        if (baud_ == 0 || !tx_open_) return ClockReady::ready;
+        return Resource::dre_flag() && Resource::txc_flag() ? ClockReady::ready : ClockReady::busy;
+    }
+    static void commit(uint32_t hz) {
         if (baud_ == 0) return;
         (void)Resource::set_baud(hz, baud_);
     }
@@ -1650,6 +1732,7 @@ struct UsartTaskBase {
 
 protected:
     static inline uint32_t baud_ = 0;
+    static inline bool tx_open_ = false;   // send() took a frame wait_line_idle() has not seen leave
 };
 
 /**
@@ -1708,7 +1791,7 @@ struct OneWire : UsartTaskBase<n, route, UsartMode::async> {
     /// Turnaround: let go (the pull-up holds the line, other devices
     /// may drive it). Waits for the last frame to leave first.
     static bool listen(uint32_t spins = 500'000u) {
-        const bool idle = Resource::wait_line_idle(spins);
+        const bool idle = Base::wait_line_idle(spins);
         Resource::enable_tx(false);
         return idle;
     }
@@ -1795,7 +1878,7 @@ struct SyncHost : UsartTaskBase<n, route, UsartMode::sync> {
                                    .two_stop = fmt.two_stop, .baud = r});
         }
     }
-    static void rebase(uint32_t hz) {
+    static void commit(uint32_t hz) {
         if (Base::baud_ == 0) return;
         const uint16_t r = usart_baud_reg(hz, Base::baud_, 2);
         if (r != 0) Resource::baud_reg(r);
@@ -1888,7 +1971,7 @@ struct MspiHost : UsartTaskBase<n, route, UsartMode::mspi> {
             return true;
         }
     }
-    static void rebase(uint32_t hz) {
+    static void commit(uint32_t hz) {
         if (Base::baud_ == 0) return;
         const uint16_t r = usart_baud_reg(hz, Base::baud_, 2);
         if (r != 0) Resource::baud_reg(r);
@@ -2038,9 +2121,9 @@ struct AutoBaud : UsartTaskBase<n, route, UsartMode::async> {
         }
         return Resource::poll();
     }
-    /// The rebase of an auto-baud receiver only restores the fallback:
+    /// The commit of an auto-baud receiver only restores the fallback:
     /// a rate measured from the wire is not the driver's to recompute.
-    static void rebase(uint32_t hz) {
+    static void commit(uint32_t hz) {
         if (Base::baud_ == 0) return;
         (void)Resource::set_baud(hz, Base::baud_);
     }

@@ -19,7 +19,7 @@
 //
 // SPI mode 0, MSb first, CLK_PER/`command_division` (750 kHz at
 // 24 MHz - still inside a 24 MHz client's CLK_PER/6 ceiling when the
-// DUT rebases to 12 MHz). The host owns SS as a plain GPIO chip select
+// DUT switches to 12 MHz). The host owns SS as a plain GPIO chip select
 // (it runs with CTRLB.SSD = 1, so the peripheral leaves the pin alone)
 // and drives it low for exactly one frame; between bytes it waits
 // `gap_us` so the client's polled loop can drain the byte it just

@@ -156,6 +156,14 @@ bool drained_for_window() {
     return false;
 }
 
+// The console retuned for a rate the letter sets by hand: what it queued
+// drained first - it was meant for the old rate - then the divisor for the
+// next (Uart::commit(), which waits for nothing).
+void retune(uint32_t hz) {
+    (void)console_drain();
+    Serial::commit(hz);
+}
+
 #if defined(CLKCTRL_FRQSEL_gm)   // the AVR DA/DB: OSCHF's rate a register field, the PLL, the TCD
 
 // ---- running at another rate for a while ------------------------------------
@@ -183,6 +191,7 @@ void hold_ms(uint32_t ms) {
     while (Ticker::millis() - t0 < ms) {}
 }
 
+
 // Announce the next rate, retune the console for it (drains TX first),
 // then the caller switches. If the console cannot follow, say so
 // before going silent.
@@ -194,16 +203,16 @@ void before_switch(uint32_t next_hz, const char* what) {
         print(serial, "  -> ", what, " = ", next_hz, " Hz",
               console_ok(next_hz) ? "" : " (console silent)", crlf);
     }
-    Serial::rebase(next_hz);                 // drains TX, then BAUD for the next rate
+    retune(next_hz);                 // drains TX, then BAUD for the next rate
     current_hz = next_hz;
 }
 
 // Back on the boot clock: the 24 MHz source, console retuned.
 void back_to_boot() {
-    Serial::rebase(SysClock::hz);
+    retune(SysClock::hz);
     (void)SysClock::init();
     if constexpr (board::clkout) MainClock::clkout(true);
-    Serial::rebase(SysClock::hz);
+    retune(SysClock::hz);
     current_hz = SysClock::hz;
 }
 
@@ -225,7 +234,7 @@ void t1_oschf() {
         hold_ms(2000);
         if (console_ok(hz)) print(serial, "     running ", hz, " stable=", Oschf::stable(), crlf);
     }
-    Serial::rebase(24'000'000);
+    retune(24'000'000);
     Oschf::set_hz(24'000'000);
     back_to_boot();
     verdict("OSCHF sweep completed and boot clock restored (check the scope)", MainClock::source() == MainSource::extclk);
@@ -248,7 +257,7 @@ void t2_prescalers() {
         hold_ms(2000);
         if (console_ok(hz)) print(serial, "     running ", hz, crlf);
     }
-    Serial::rebase(SysClock::hz);
+    retune(SysClock::hz);
     MainClock::prescale(ClockDiv::div1);
     back_to_boot();
     verdict("prescaler sweep completed: back at /1 on the boot clock (check the scope)",
@@ -263,7 +272,7 @@ void t3_tune() {
     } else {
         print(serial, "  bench (DB A5): 14.56, 15.22, 15.97, ~17.0, 17.96 MHz - asymmetric, not 0.4 %/step", crlf);
     }
-    Serial::rebase(16'000'000);
+    retune(16'000'000);
     current_hz = 16'000'000;
     Oschf::set_hz(16'000'000);
     (void)MainClock::select(MainSource::oschf);
@@ -280,16 +289,16 @@ void t3_tune() {
         const uint32_t expected = st.measured_hz;
         print(serial, "  tune ", static_cast<int16_t>(s), " -> bench ~", expected, " Hz (0.4 %/step would be ",
               linear, ")", crlf);
-        Serial::rebase(expected);
+        retune(expected);
         current_hz = expected;
         Oschf::tune(s);
         hold_ms(2000);
         print(serial, "     (console alive at the tuned rate)", crlf);
     }
-    Serial::rebase(16'000'000);
+    retune(16'000'000);
     Oschf::tune(0);
     const int8_t back = Oschf::tune();
-    Serial::rebase(24'000'000);
+    retune(24'000'000);
     Oschf::set_hz(24'000'000);
     back_to_boot();
     print(serial, "  tune register reads back ", static_cast<int16_t>(back), " after reset to 0", crlf);
@@ -313,7 +322,7 @@ void t4_crystal_vs_oschf() {
     }
     hold_ms(3000);
     print(serial, "  switching to OSCHF 24 MHz (same baud)", crlf);
-    Serial::rebase(24'000'000);
+    retune(24'000'000);
     Oschf::set_hz(24'000'000);
     (void)MainClock::select(MainSource::oschf);
     hold_ms(3000);
@@ -337,7 +346,7 @@ void t5_32k() {
     } else {
         print(serial, "5 OSC32K as the main clock for 2 s (silent): ~32.768 kHz (+-10 %)", crlf);
     }
-    Serial::rebase(32'768);                 // cannot make the baud there: just drains TX
+    retune(32'768);                 // cannot make the baud there: drains TX, BAUD the arithmetic's refusal
     current_hz = 32'768;                    // hold() stays timed: the console cannot talk
     Osc32k::run_standby(true);
     // At 32 kHz a 1024 Hz tick interrupt would never return (32 cycles
@@ -345,7 +354,7 @@ void t5_32k() {
     Ticker::pause();
     (void)MainClock::select(MainSource::osc32k);
     delay_cycles(2u * 32768u);              // 2 s at 32.768 kHz
-    Serial::rebase(24'000'000);
+    retune(24'000'000);
     (void)SysClock::init();
     Ticker::resume();
     back_to_boot();
@@ -392,7 +401,7 @@ void t6_cfd() {
     // OSCHFCTRLA right after the event; the console is retuned for 4 MHz
     // on the data sheet's word, and this hold is TIMED (no key) because
     // we cannot know the rate until we read the register back.
-    Serial::rebase(4'000'000);
+    retune(4'000'000);
     ClockFailure::test(true);               // force the failure
     const bool saved_step = step_mode;
     step_mode = false;
@@ -408,7 +417,7 @@ void t6_cfd() {
     ClockFailure::interrupt(false);
     ClockFailure::stop();
     ClockFailure::clear();
-    Serial::rebase(24'000'000);
+    retune(24'000'000);
     back_to_boot();
     print(serial, "  after the forced failure: source=", hex(static_cast<uint8_t>(after)),
           " (OSCHF=0)  CLKOUT bit=", (a & CLKCTRL_CLKOUT_bm) ? 1 : 0, "  flag=", flagged,
@@ -806,7 +815,7 @@ void t9_xosc32k_main() {
 
     using Xtal32 = Clock<ClockSource::xosc32k, 32768>;
     constexpr uint8_t n = 32;
-    Serial::rebase(32'768);                 // cannot make the baud there: just drains TX
+    retune(32'768);                 // cannot make the baud there: drains TX, BAUD the arithmetic's refusal
     current_hz = 32'768;
     Ticker::pause();                        // a 1024 Hz tick cannot be served at 32 kHz
     const bool init_ok = Xtal32::init();
@@ -817,7 +826,7 @@ void t9_xosc32k_main() {
     // switch and are dropped.
     const uint32_t sum = ruler_sum(n, 2, static_cast<uint16_t>(ticks_from_ms<P>(200)), true);
     const bool stable = Xosc32k::stable();
-    Serial::rebase(24'000'000);
+    retune(24'000'000);
     (void)SysClock::init();
     Ticker::resume();
     back_to_boot();
@@ -1116,7 +1125,10 @@ void tr_reset() {
 // leave TIMEBASE at ceil(rate / 1 MHz) on every switch; the four
 // fractional ones Dyn::set() must refuse, and they are reached with the
 // prescaler alone.
-using Dyn = DynamicClock<SysClock, Serial>;
+// No user listed: the console is retuned by hand (retune()) on every rung,
+// so the ladder walks the rungs it cannot follow too (a listed console
+// would refuse them, its prepare() answering cannot).
+using Dyn = DynamicClock<SysClock>;
 
 void t1_ladder() {
     print(serial, "1 the twelve prescalers from the 20 MHz crystal, CLK_PER timed on the 32 kHz crystal", crlf);
@@ -1138,11 +1150,11 @@ void t1_ladder() {
         const uint32_t hz = board_hz / div;                 // truncated for a fractional rate
         const bool whole = board_hz % div == 0;
         print(serial, "  /", div, ": ", hz, " Hz", whole ? "" : " (fractional)", crlf);
-        Serial::rebase(hz);
+        retune(hz);
         if (whole) {
-            if (!Dyn::set(hz)) refusals_right = false;
+            if (Dyn::set(hz) != RateChange::done) refusals_right = false;
         } else {
-            if (Dyn::set(hz)) refusals_right = false;           // must refuse, write nothing
+            if (Dyn::set(hz) != RateChange::refused) refusals_right = false;   // must refuse, write nothing
             MainClock::prescale(d);
             ClockTimebase::write(clock_timebase_for(hz + 1u));  // ceil of the true rate
         }
@@ -1162,7 +1174,7 @@ void t1_ladder() {
         if (ruler) print(serial, " ", ppm, " ppm against the crystal;");
         print(serial, " TIMEBASE ", tb, " (want ", tb_want, ")", crlf);
     }
-    Serial::rebase(board_hz);
+    retune(board_hz);
     (void)Dyn::set(board_hz);
     if (ruler) {
         verdict("every rate is 20 MHz over its divider, within 250 ppm of the crystal", all_close);
@@ -1327,12 +1339,12 @@ void t5_32k() {
         // OSC32K as CLK_PER untimed: its init, TIMEBASE at 32 kHz, the way
         // back. The crystal as the main clock is not tried.
         if (!drained_for_window()) return;
-        Serial::rebase(32'768);
+        retune(32'768);
         Ticker::pause();
         const bool osc_ok = Clock<ClockSource::osc32k, 32'768>::init();
         const MainSource src = MainClock::source();
         const uint8_t tb = ClockTimebase::read();
-        Serial::rebase(board_hz);
+        retune(board_hz);
         (void)SysClock::init();
         Ticker::resume();
         print(serial, "  OSC32K: source ", hex(static_cast<uint8_t>(src)), ", TIMEBASE ", tb, crlf);
@@ -1345,7 +1357,7 @@ void t5_32k() {
     const bool ruler = ruler_up();
     verdict("ruler B runs", ruler);
     if (!ruler) return;
-    Serial::rebase(32'768);                  // cannot make the baud there: just drains TX
+    retune(32'768);                  // cannot make the baud there: drains TX, BAUD the arithmetic's refusal
     Ticker::pause();
     const bool osc_ok = Clock<ClockSource::osc32k, 32'768>::init();
     (void)xtal_window(1);
@@ -1355,7 +1367,7 @@ void t5_32k() {
     (void)xtal_window(1);
     const uint32_t x = xtal_window(2);
     const uint8_t tb = ClockTimebase::read();
-    Serial::rebase(board_hz);
+    retune(board_hz);
     (void)SysClock::init();
     Ticker::resume();
     const int32_t osc_ppm = osc ? static_cast<int32_t>((static_cast<int64_t>(osc) - 65'536LL) *
@@ -1463,7 +1475,7 @@ void t6_cfd() {
     const uint16_t b_hits = cfd_hits;
     (void)SysClock::init();
     if constexpr (board::clkout) MainClock::clkout(true);
-    Serial::rebase(board_hz);
+    retune(board_hz);
     print(serial, "  B: after the forced failure: MCLKCTRLA ", hex(a), " MCLKCTRLB ", hex(b),
           " -> CLK_PER = OSCHF / ", div);
     if (ruler) print(serial, ": ", b_ppm, " ppm of that against the crystal");

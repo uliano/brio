@@ -198,8 +198,8 @@
 // is the CH32V303RC's and VC's and in no group.
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abcdefghij,klmqrs
-// build: groups.v203c8 = abcdefghijklmqrs,123456789
+// build: groups = abcdefghij,klmqrst
+// build: groups.v203c8 = abcdefghijklmqrst,123456789
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -217,6 +217,7 @@
 #include "ch32vx03/tim.hpp"
 #include "ch32vx03/usart.hpp"
 #include "util/print.hpp"
+#include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -2300,7 +2301,11 @@ void tl_loopback() {
     // Four kilobytes at the highest rate the loop takes clean.
     constexpr uint32_t run_bytes = 4096;
     constexpr uint32_t fast_baud = 921600;
-    (void)Loop::set_baud(SysClock::hz, fast_baud);
+    // The answer can only be busy here: the rate is one the suite's baud
+    // letters prove reachable, the port is running, and busy means it did
+    // not go idle in the drain's 200 ms - a wedged port, which the verdicts
+    // on the bytes after this line already fail.
+    (void)brio::drained_set_baud<Ruler, Loop>(SysClock::hz, fast_baud);
     Loop::clear_errors();
     uint32_t tx_state = 0x1234'5678UL;
     uint32_t rx_state = 0x1234'5678UL;
@@ -5285,6 +5290,14 @@ BRIO_CH32_LEAF_VECTOR(uart6_handler) { upper_vector<6>(); }
 BRIO_CH32_LEAF_VECTOR(uart7_handler) { upper_vector<7>(); }
 BRIO_CH32_LEAF_VECTOR(uart8_handler) { upper_vector<8>(); }
 
+/// t: the console's baud change, judged by the reader at the far end
+/// (util/test_rate.hpp's console_baud_letter): busy under a 64-byte line,
+/// done on the idle wire; `hz` is HCLK, set_baud()'s argument here.
+static void tt_baud_change() {
+    print(serial, "t set_baud() under the console's own line, then on the idle wire", crlf);
+    brio::console_baud_letter<Ruler, Serial>(bench, SysClock::hz, 115'200u);
+}
+
 int main() {
     crystal_ok = SysClock::init();
     const bool clock_ok = crystal_ok || HsiClock::init();
@@ -5317,6 +5330,7 @@ int main() {
                      tq_errors);
     }
     bench.letter('r', "tx_idle() against the last stop bit on the pad", tr_tx_idle);
+    bench.letter('t', "a baud change never waits: the console under a line, then idle", tt_baud_change);
     if constexpr (crossed_pair_part) {
         bench.letter('s', "the burst edge from the vector on the pair, nothing polled", ts_edge);
     }

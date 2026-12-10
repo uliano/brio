@@ -6075,13 +6075,13 @@ void tr_next_request() {
 }
 
 // ===========================================================================
-// o - rebase(): the engine under a DynamicClock (y)
+// o - commit(): the engine under a DynamicClock (y)
 // ===========================================================================
 
 /// The suite's own rate first - so the pack starts where main() left the
 /// machine - then two lower PLL rates on the same HSI. The console and the
 /// tick are users so the letter speaks at every rate, and the pair's host
-/// is the one this letter rebases.
+/// is the one this letter commits.
 using Dyn = DynamicClock<Rates<Clock<ClockSource::pll, 144'000'000>, Clock<ClockSource::pll, 96'000'000>,
                                Clock<ClockSource::pll, 48'000'000>>,
                          Ticker, Serial, PairHost>;
@@ -6098,13 +6098,13 @@ void to_rebase() {
     bool wires = true;
     for (uint8_t i = 0; i < Dyn::rate_count; ++i) {
         // The ceiling stands from an init() at the rate in force; then the
-        // switch, whose fan-out is the rebase() this letter is about.
+        // switch, whose switch is the commit() this letter is about.
         console_drain_ticks();
         (void)PairHost::init(Dyn{}, rebase_ceiling);
-        const bool switched = Dyn::set_index(i);
+        const bool switched = brio::drained_switch<Ruler, Serial>([&] { return Dyn::set_index(i); }) == RateChange::done;
         const uint32_t hz = Dyn::rate_hz(i);
         const uint32_t bus = Dyn::rate_pclk1_hz(i);
-        // What rebase() must have computed, from first principles.
+        // What commit() must have computed, from first principles.
         uint8_t want_code = 0;
         while (want_code < 7u && bus / (2UL << want_code) > rebase_ceiling) {
             ++want_code;
@@ -6135,7 +6135,7 @@ void to_rebase() {
               " at least), ", exact(e, o) ? "exact both ways" : "NOT EXACT", crlf);
     }
     console_drain_ticks();
-    (void)Dyn::set_index(0);
+    (void)brio::drained_switch<Ruler, Serial>([&] { return Dyn::set_index(0); });
     (void)link_command_mode();
     bench.verdict("REBASE() FOLLOWS THE CLOCK: at 144, 96 and 48 MHz the engine's bus rate, the declared ceiling's "
                   "code and the rate /2 really runs at are what the new bus makes them",

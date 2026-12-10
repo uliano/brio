@@ -659,7 +659,7 @@ and the three interrupt enables. It decides nothing.
 `I2cHost<n, pins, TxEngine, RxEngine>` is what `util/i2c_bus.hpp`'s
 `I2cBus` (= `BusMaster`) drives. Its `Request` is one tenure: a write, a read, a write-then-read with a
 repeated START, or the empty probe. `init()` solves both speeds for the
-bus clock and claims the pads open-drain; `rebase()` re-solves them
+bus clock and claims the pads open-drain; `commit()` re-solves them
 after a clock change; `speed_ok()`, `timing_of()` and `scl_hz()` report
 what a speed resolved to. The Request's `engine` field names the
 mechanism of its data halves (`I2cEngine::interrupt` by default,
@@ -1583,7 +1583,7 @@ Implemented, not bench-verified (each with what would measure it):
 - **NOSTRETCH, and the overrun it admits.** The option is written and
   read back; measuring it wants a controller that will not wait, which
   the peer's host is not.
-- **`rebase()` under a `DynamicClock`.** The fan-out is written and
+- **`commit()` under a `DynamicClock`.** The switch is written and
   compiled; no suite drives this chapter under a dynamic clock, and one
   would have to stay inside the 4..60 MHz window at every rate.
 - **I2C1's second column, PB8/PB9.** The pads are bonded on both

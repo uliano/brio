@@ -339,7 +339,7 @@ The silicon's offer, each item used or declined:
 | the cache's direct-mapped mode | offered (`Icache::two_way(false)`), not used | lower power, lower hit rate (8.5); a program's choice |
 | the cache's hit and miss monitors | used by the suite | `Icache::monitors_start()`, `hits()`, `misses()` |
 | the cache's address remapping | declined | it serves external memories (OCTOSPI, FMC), out of this stratum |
-| the clock security system on the HSE | declined | its NMI and its fall back to the HSI are a fault policy no program here has yet; born with its first user |
+| the clock security system on the HSE | offered | `Rcc::css_arm()` (HSECSSON clears only by a reset or a Standby, 11.4.10); `Clock::failure_isr<P>()`, the NMI handler's body, answers the fall to the HSI (or the CSI, by STOPWUCK) with a clock fault, `CrystalFaultPanic<P>` by default - a fixed clock cannot follow a new rate |
 | MCO1/MCO2 | declined | an output for a scope; the suite measures against the LSE instead |
 | the LSE | used by `LseRuler` (the core clock counted against it, a suite's instrument) | `Rcc::lse_enable(LseDrive)`, never the lowest drive (ES0565 2.2.17); the RTC's clock is the RTC chapter's |
 | SysTick's external clock (HCLK/8, LSI, LSE) | used by `LseRuler` only | the instrument borrows SysTick; the kernel's SysTick counts HCLK |
@@ -473,7 +473,7 @@ moderate rate; neither is good enough for the USB (0.25 %), which trims
 the HSI48 or takes a PLL on the crystal.
 
 A second `Clock` type's `init()` later moves the chip to that rate from
-whatever state it is in, but nothing rebases the drivers set up for the
+whatever state it is in, but nothing commits the drivers set up for the
 first one; that is a dynamic clock's job ("Not covered yet").
 
 **A kernel clock from a PLL.** The output's rate goes in the type, and
@@ -743,7 +743,7 @@ fifteen times on each board, every run green:
 Driver gaps:
 
 - **A dynamic clock** (`DynamicClock`, rates switched at run time with
-  the drivers that depend on the rate rebased): the platform suite
+  the drivers that depend on the rate committed): the platform suite
   switches rates with `Clock::init()` alone, re-initializing nothing
   but what it measures. Born with the first program that changes rate
   while it runs.
@@ -762,12 +762,15 @@ Driver gaps:
   for the kernel clocks): a PLL's dividers take a write only while it is
   off, so a new rate is a new `init()` with its users set up again; born
   with a dynamic clock.
-- **The clock security system on the HSE**: a fault policy (an NMI, a
-  fall back to the HSI) no program here has needed.
 - **MCO1 and MCO2**: declined, the LSE ruler measures what a scope on
   MCO would.
 
 Implemented but not bench-verified:
+
+- **The clock security system's fault** (`Rcc::css_arm()`,
+  `Clock::failure_isr<P>()`): compiled on every header; firing it wants
+  the crystal stopped on a running board, a wire cut or a shorted pad
+  that no suite stages.
 
 - **The HSE bypasses** (`HseMode::bypass`, `bypass_digital`): both
   boards carry a crystal; a board with a clock driven into OSC_IN, its

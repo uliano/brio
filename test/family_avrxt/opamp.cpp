@@ -52,7 +52,7 @@ void opamp_common() {
     OpampSystem::timebase(23);
     (void)OpampSystem::reduced_input_range(true);   // read-only on rev. A4 (errata 2.8.2)
     OpampSystem::debug_run(true);
-    OpampSystem::rebase(12'000'000);
+    OpampSystem::commit(12'000'000);
 
     // OP0 and OP1 exist on every DB package.
     Opamp<0>::init<OpampConfig{.positive = OpampPos::inp, .negative = OpampNeg::out,

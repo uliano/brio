@@ -308,7 +308,7 @@ own `spi_peer` is that board's suite's instrument (below).
   compares as one word with the last request's, then the reply. `init(clock,
   Config)` - `Config` the bus's SCK ceiling, `open_drain` and
   `high_speed_read`, written once - or `init(clock, max_sck_hz)`;
-  `rebase()`, `clock_for(hz)`, `sck_hz()`,
+  `commit()`, `clock_for(hz)`, `sck_hz()`,
   `prime()` for a caller framing its own select, `bit_order()`,
   `dma_isr()` - the two channels' interrupt body -, `error_isr()` - SPI1's
   own vector's body on a host with engines, which raises ERRIE with the two

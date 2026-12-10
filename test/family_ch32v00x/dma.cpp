@@ -256,7 +256,7 @@ void uart_verbs() {
     uint8_t b;
     (void)U::read_byte(b);
     (void)U::tx_idle();
-    U::rebase(24'000'000);
+    U::commit(24'000'000);
     print(serial, "x=", hex(0x1234u), crlf);
 }
 

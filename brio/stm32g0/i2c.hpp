@@ -59,7 +59,7 @@
  * Lease::reply (kernel/borrowed.hpp): the client that posted the
  * request keeps them valid and unchanged until the reply event lands,
  * and the engine reads and writes them from the interrupt until then.
- * rebase() is the clock fan-out's and wants an idle bus. recover() and
+ * commit() is the dynamic clock's and wants an idle bus (prepare() answers busy otherwise). recover() and
  * unstick() are the recovery ladder's - a timed I2cBus calls recover()
  * itself - and unstick() is the one verb that spins: about 5 us per
  * half bit, nine pulses and a STOP at most. No verb here masks
@@ -1962,7 +1962,7 @@ inline constexpr uint8_t i2c_dma_fault = bus_engine_status + 4;
  *
  * WHAT A CLOCK SWITCH DOES: TIMINGR is solved against the KERNEL clock,
  * so a port on PCLK or SYSCLK must be re-solved when the rate moves and
- * a port on HSI16 must not (rebase() does both). A transfer in flight is
+ * a port on HSI16 must not (commit() does both). A transfer in flight is
  * the caller's problem - the bus AO is the natural place to enforce that
  * (it knows when the queue is empty) and util/bus_master.hpp's
  * PrepareSleep voter is the pattern; no engine can enforce it from below,
@@ -2088,7 +2088,7 @@ public:
     /// its measured tSYNC runs at the asked rate itself.
     ///
     /// The three speeds' TIMINGR values are resolved here (and at
-    /// rebase()); one this kernel clock cannot produce is marked
+    /// commit()); one this kernel clock cannot produce is marked
     /// unreachable - speed_ok() tells, and a Request naming it is
     /// answered i2c_rejected rather than run at a rate nobody asked
     /// for: refused, never silently slowed.
@@ -2112,7 +2112,7 @@ public:
             return false;   // this instance has no multiplexer: PCLK or nothing
         }
         on_hsi16_ = (kernel == I2cClock::hsi16);
-        rebase(clock_hz(clock));
+        commit(clock_hz(clock));
         if (!valid_[0]) {
             return false;   // not even a 100 kHz bus is legal at this kernel clock
         }
@@ -2149,7 +2149,7 @@ public:
         return true;
     }
 
-    /// The core clock changed (the DynamicClock fan-out, in main
+    /// The core clock changed (the DynamicClock's commit, in main
     /// context): re-solve the three speeds' TIMINGR values against the
     /// new kernel rate.
     ///
@@ -2159,16 +2159,60 @@ public:
     /// produce is marked unreachable, not an error: speed_ok() answers,
     /// and only a request naming it is refused.
     ///
-    /// The bus must be idle, and that is the caller's duty: TIMINGR is
+    /// The bus must be idle, which prepare() makes sure of: TIMINGR is
     /// PE-gated, so applying a new value costs a PE cycle, and a PE cycle
     /// mid-tenure releases both lines.
     ///
     /// Void, because util/clock.hpp's ClockUser concept says so - the
-    /// fan-out has no caller to report to. What a rate change can cost is
+    /// clock has no caller to report to. What a rate change can cost is
     /// asked afterwards, and speed_ok() is the verb: at 2 MHz on PCLK it
     /// answers false for all three speeds, which is the whole finding of
     /// this driver's ladder.
-    static void rebase(uint32_t hz) {
+    /// The ClockUser trio (util/clock.hpp): serves() is true for every
+    /// rate (a speed the new rate cannot make is refused per request
+    /// afterwards); prepare() answers busy while a transfer is in flight
+    /// on an engine and ready otherwise, never waiting, so a commit() that
+    /// follows a ready prepare() finds the bus idle; commit() is the body
+    /// below, after the switch, and fail_over() the forced commit after a
+    /// crystal's failure, which ends a transfer it finds.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return !idle() ? ClockReady::busy : ClockReady::ready; }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a transfer in flight is claimed under the mask (its
+    /// state set idle, so a completion racing the claim ends nothing),
+    /// then silenced by recover() outside it and owed
+    /// its requester the answer clock_lost_status, told once by
+    /// clock_lost(); then commit(), which now finds the bus idle. Main
+    /// context; recover()'s own bounded waits.
+    static bool fail_over(uint32_t hz) {
+        bool cut = false;
+        {
+            // The decision under the mask, the work after it: a completion
+            // that lands once the engine's state reads idle is no completion
+            // (the vector tests that state before it ends a transfer), so
+            // the transfer gets one answer, clock_lost_status, never two.
+            InterruptGuard guard;
+            cut = !idle();
+            if (cut) {
+                phase_ = Phase::idle;
+            }
+        }
+        if (cut) {
+            (void)recover();
+            clock_lost_ = true;
+        }
+        commit(hz);
+        return true;
+    }
+    /// True once after fail_over() ended a transfer: the program then posts
+    /// TransferDone{clock_lost_status} to the bus object that waits for it.
+    static bool clock_lost() {
+        const bool lost = clock_lost_;
+        clock_lost_ = false;
+        return lost;
+    }
+    static inline bool clock_lost_ = false;
+    static void commit(uint32_t hz) {
         pclk_hz_ = hz;
         ker_hz_ = on_hsi16_ ? 16'000'000UL : hz;
         for (uint8_t i = 0; i < 3u; ++i) {

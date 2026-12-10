@@ -226,13 +226,13 @@ RUNSTDBY control of its own.
 | `spi_max_host_sck_hz`, `spi_max_client_sck_hz` | the two ceilings of the timing tables |
 | `SpiConfig`, `spi_config_valid<n>` | the whole configuration, and what this package and the errata allow |
 | `Spi<n>` | the RESOURCE: `init<cfg>()`/`init(cfg)`/`release()`, enable, role and demotion, rate, mode, SSD, buffer mode, DATA, both flag sets with their clear verbs, `flush_receive()` (the receive FIFO emptied whatever RXCIF says), the interrupt enables, `take_normal()`/`take_buffer()` ISR bodies, `routed()` |
-| `SpiHost<n, route>` | the transfer ENGINE, the instance in BUFFER MODE: `Request` descriptors (21 bytes, no padding: two `PinRef`s, three pointers, the lengths, the reply, four settings - the field names every stratum shares), `has_dma` (false: no DMA on these parts), `start()` (a request completes inside it, reading the lent request and copying nothing; one naming `SpiEngine::dma` is refused before the registers or the select are touched), `status()` (`spi_rejected` after a refusal, `spi_ok` otherwise - a polled transfer has no fault of its own to report here), an optional SCK ceiling with `clock_for(max_sck_hz)` as the chooser at the engine's own clock, `prime(mode, clock)` for a caller framing the select by hand (a CPOL change moves the SCK pad to its new idle level, one edge a selected client counts), `rebase()`, and `recover()` - the verb a timed `SpiBus` calls on a transaction that never answered (util/bus_master.hpp), which no transaction of this host can be: a demoted host re-armed and the FIFO read out whatever RXCIF says, nothing waited for |
+| `SpiHost<n, route>` | the transfer ENGINE, the instance in BUFFER MODE: `Request` descriptors (21 bytes, no padding: two `PinRef`s, three pointers, the lengths, the reply, four settings - the field names every stratum shares), `has_dma` (false: no DMA on these parts), `start()` (a request completes inside it, reading the lent request and copying nothing; one naming `SpiEngine::dma` is refused before the registers or the select are touched), `status()` (`spi_rejected` after a refusal, `spi_ok` otherwise - a polled transfer has no fault of its own to report here), an optional SCK ceiling with `clock_for(max_sck_hz)` as the chooser at the engine's own clock, `prime(mode, clock)` for a caller framing the select by hand (a CPOL change moves the SCK pad to its new idle level, one edge a selected client counts), `commit()`, and `recover()` - the verb a timed `SpiBus` calls on a transaction that never answered (util/bus_master.hpp), which no transaction of this host can be: a demoted host re-armed and the FIFO read out whatever RXCIF says, nothing waited for |
 | `SpiClient<n, route>` | the client side: `init()` (in buffer mode the receive FIFO emptied, the resource's `flush_receive()`), `selected()`, THE RUNS `answer()`, `exchange()` and `receive()` - a transaction's bytes in one polled call, eight-bit characters (a run of `uint16_t` does not compile, nor one on a client the package cannot bond), in buffer mode READ BY COUNT and the read before the write (The client's runs, below), each returning `Run{count, end}` with `RunEnd` `complete`, `closed`, `stalled` and this family's fourth, `late` (a turn that missed its transfer: TXCIF or BUFOVF in buffer mode, WRCOL in normal mode, whose run leaves that turn's byte out of the count) -, the per-byte verbs `preload()`, `poll()`, `wait()` and `exchange(byte)` (paced by RXCIF: one byte at a time for a host that leaves a gap), the buffer-mode readbacks and `flags()`, the ISR bodies, `max_sck_hz()`, and `frames_ahead` (ONE: how many answers a pump must keep queued ahead of the host's clock - the one integer that differs between this family's client pump and the other strata's) |
 
-Both tasks are `ClockUser`s. The engine's `rebase` recomputes the
+Both tasks are `ClockUser`s. The engine's `commit` recomputes the
 `cs_setup_us` timing base and re-picks the division that honours its
 ceiling; the client's only records the peripheral clock, because the
-fastest SCK it can follow is CLK_PER/6. Neither may be rebased with a
+fastest SCK it can follow is CLK_PER/6. Neither may be committed with a
 transfer in flight.
 
 ## How to use it
@@ -389,7 +389,7 @@ back: the same at every division, in all four modes (514.001 at
 CLK_PER/64 in each), and through the bare sequence as through the
 engine - the chapter does not state them. Under a ceiling the frame is
 the ceiling's division: 130.001 for CLK_PER/2 asked under 1.5 MHz at
-24 MHz, 66.000 of the 12 MHz CLK_PER after a rebase (the ruler counting
+24 MHz, 66.000 of the 12 MHz CLK_PER after a commit (the ruler counting
 the clock in force), 514.000 for CLK_PER/4 asked under 400 kHz. At
 CLK_PER/2 a frame leaves the loop three cycles of slack: an interrupt
 inside the block costs frames there - the console's transmit vector
@@ -468,7 +468,7 @@ between them - and then silence.
 select comes back high after it, a command phase reaches the wire, a
 zero-length request completes without touching it, and a request faster
 than the engine's ceiling is slowed to the ceiling. Under a 24 -> 12 ->
-24 MHz rebase a 1.5 MHz ceiling re-picks CLK_PER/16 -> CLK_PER/8 ->
+24 MHz commit a 1.5 MHz ceiling re-picks CLK_PER/16 -> CLK_PER/8 ->
 CLK_PER/16 and the measured SCK stays at 1.5 MHz. These verdicts are
 the engine in buffer mode (below); test `t` adds the engine through the
 read below. THE REFUSAL (test `j`): a request naming `SpiEngine::dma`, asking
@@ -830,7 +830,7 @@ against the SAM C21's `spi_peer`.
 - **The cycles are the DB's.** A frame inside a block (letter b): 18, 34,
   66, 130, 258, 514 and 1026 CLK_PER at the seven divisions, the wire's
   eight periods and the block's two cycles at each, 1000 thousandths of
-  the wire; the rebase (letter i) re-picks CLK_PER/16 at 20 MHz and
+  the wire; the commit (letter i) re-picks CLK_PER/16 at 20 MHz and
   CLK_PER/8 at 10 MHz under the 1.5 MHz ceiling, the same divisions as
   24 and 12 MHz.
 - **Back to back against the SAM C21's client** (letter u): the crystal's
@@ -951,7 +951,7 @@ at 0, and only stuck once the wire was released (measured 19 ms later,
 against the peer's 20 ms hold). A post-recovery exchange was exact.
 Test `q`.
 
-**The command channel is a DIVISION of CLK_PER and follows a rebase by
+**The command channel is a DIVISION of CLK_PER and follows a commit by
 itself.** Across 24 -> 12 -> 24 MHz on the host with the client left at
 24 MHz, the SCK period measured 32 CLK_PER ticks at every step (750 kHz,
 375 kHz, 750 kHz) and every exchange stayed exact (test `s`).

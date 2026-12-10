@@ -228,7 +228,9 @@ void host_smoke() {
                                              .standard_rise_ns = 400,
                                              .fast_rise_ns = 120,
                                              .filter = {.analog = true, .digital = 1}});
-    Bus::rebase(16'000'000UL);
+    Bus::commit(16'000'000UL);
+    (void)Bus::fail_over(16'000'000UL);
+    (void)Bus::clock_lost();
     (void)Bus::speed_ok(I2cSpeed::fast_400k);
     (void)Bus::timing_of(I2cSpeed::standard_100k);
     (void)Bus::scl_hz(I2cSpeed::standard_100k);

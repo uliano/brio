@@ -110,7 +110,7 @@
  * generator PRESCALER must be 3..23. `init()` refuses a prescaler that
  * leaves the range when it is told the generator's rate.
  *
- * No `rebase()` and no `ClockUser`: this converter has its own generic
+ * No `commit()` and no `ClockUser`: this converter has its own generic
  * clock channel and a main-clock change does not move CLK_SDADC
  * (docs/samc21/clock.md).
  *

@@ -569,7 +569,7 @@ since reset.
 The timebase is [ticker.hpp](../../brio/ch32x035/ticker.hpp)'s
 `BasicTicker<tps>` over the STK (`Ticker` at 1000 Hz; `init`, `tick`,
 `ticks/millis/secs/now`, `pause/resume`, `advance` for a sleep site that
-stopped the counter, `rebase` for a clock that changes rate at run
+stopped the counter, `commit` for a clock that changes rate at run
 time), counting HCLK - STCLK set - up to a compare of hz/tps - 1, where
 hz is HCLK's rate as the clock type states it and tps the ticks per
 second, with the hardware restart, the high halves never moving. A rate

@@ -43,7 +43,7 @@ void platform_verbs() {
     TimeStamp stamp{};
     Ticker::now(stamp);
     Ticker::advance(3u);
-    Ticker::rebase(12'000'000u);
+    Ticker::commit(12'000'000u);
     Ticker::pause();
     Ticker::resume();
     (void)CoreTicker<1>::ticks();

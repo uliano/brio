@@ -24,35 +24,233 @@
  * A clock type C is one of two kinds (docs/design/clock.md, "Two
  * regimes, one shape"):
  *  - static:  `C::is_static == true`, `C::hz` a compile-time constant;
- *  - dynamic: `C::is_static == false`, `C::hz()` a value, `C::set<hz>()`
- *    / `C::set(hz)` to change it, and a compile-time list of ClockUsers
- *    it rebases synchronously, in list order, before the hardware
- *    switches (docs/design/clock.md, "A rate change is a synchronous
- *    fan-out, not an event").
+ *  - dynamic: `C::is_static == false`, `C::hz()` a value, and a
+ *    compile-time list of ClockUsers it asks before a switch and tells
+ *    after it (docs/design/clock.md, "A rate change asks, then tells").
  * Drivers read the rate with clock_hz(clock), which folds to a constant
  * for the static kind, and, in their init(clock), assert
  * clock_follows<C, Driver>(): a driver fed by a dynamic clock must be
- * among the users that clock rebases, or it would keep the old rate
- * with nothing to say so. The assertion makes that a compile error.
+ * among the users that clock lists, or it would keep the old rate with
+ * nothing to say so. The assertion makes that a compile error.
+ *
+ * Beside the concept and the helpers, the vocabulary every family's
+ * dynamic clock answers in (ClockReady, RateChange, ClockState), the key
+ * a power manager will hold (RateKey), and the default answer to a
+ * crystal's failure under a clock that cannot follow it
+ * (CrystalFaultPanic). The helpers that fan a switch out over a users
+ * pack (users_serve, users_prepare, users_commit, users_commit_tick) are
+ * what every family's DynamicClock calls; they hold no state.
  */
 
 #pragma once
 
 #include <stdint.h>
 #include <concepts>
+#include <type_traits>
+
+#include "kernel/panic.hpp"
+#include "kernel/platform.hpp"
 
 namespace brio {
 
-/// What a driver must offer to be listed among a dynamic clock's users:
-/// a static rebase(hz) that makes it follow the new rate (recomputing
-/// divisors, first draining what it has in flight at the old rate if it
-/// must). The clock's set() calls it in main context, before the
-/// hardware switches; it may wait for its own hardware to go idle. The
-/// concept is applied where the users list is written: a type without
-/// rebase(hz) is refused there, at compile time.
+/// A user's answer to a dynamic clock that asks whether it may switch
+/// (ClockUser's prepare): `ready`, nothing of the user's runs on the
+/// clock now and the switch may happen; `busy`, something does (a byte in
+/// a transmitter, a conversion, a transfer) and the switch must wait for
+/// it, asked again later; `cannot`, the user cannot follow this rate at
+/// all (a divisor out of range), so asking again is pointless.
+enum class ClockReady : uint8_t { ready, busy, cannot };
+
+/// A dynamic clock's answer to a switch (set(), commit()): `done`, the
+/// rate is in force and every user follows it; `busy`, a user answered
+/// busy and nothing moved; `refused`, nothing moved because the rate is
+/// not in the clock's set, a user cannot follow it, or the switch is not
+/// the caller's to make now (ClockState::running, below); `failed`, the
+/// hardware did not reach the rate (an oscillator that did not start, a
+/// PLL that did not lock) and the users follow the rate the silicon is
+/// on, which the clock's hz() names.
+enum class RateChange : uint8_t { done, busy, refused, failed };
+
+/// The situation a dynamic clock's switch is in, one byte of the clock's
+/// state (docs/design/clock.md, "Three situations"): `boot`, the reset
+/// value, before the program's kernel runs, where a direct set() is the
+/// only way to switch; `running`, once the program has said its kernel
+/// runs (the clock's run_begins()), where a direct set() is refused and a
+/// switch is a power manager's, through the key below; `failed`, after a
+/// crystal's failure moved the core to the internal oscillator, where the
+/// clock's rate is the fallback's and the users are owed a forced commit.
+enum class ClockState : uint8_t { boot, running, failed };
+
+/// The key a dynamic clock's keyed switch takes: only `Manager` can make
+/// one, so a switch while the clock is `running` is that type's to make
+/// and nobody else's. No manager exists yet (docs/design/clock.md, "Three
+/// situations"); the key is the seam the power manager's clock round will
+/// use, and the check that the kernel's pack holds that manager will sit
+/// beside it.
+template <class Manager>
+class RateKey {
+    friend Manager;
+    constexpr RateKey() = default;
+};
+
+/// What a driver must offer to be listed among a dynamic clock's users,
+/// three static members (docs/design/clock.md, "A rate change asks, then
+/// tells"):
+///  - serves(hz), constexpr: whether the driver can follow a clock at
+///    `hz` at all, from what it knows at compile time (a divisor's range,
+///    a converter's ceiling); a clock with a compile-time set of rates
+///    checks it for every rate of the set, and for the rate a crystal's
+///    failure falls back to, where the users are listed;
+///  - prepare(hz): whether the driver may be switched now, ClockReady,
+///    from the state it already keeps; it never waits and changes
+///    nothing, not even for the frame in a transmitter's shift register;
+///  - commit(hz): load the dividers for `hz`, the rate the clock has
+///    just reached; it never waits either.
+/// The clock calls prepare() on every user, switches only when all are
+/// ready, then commit() on every user, in list order, all in the
+/// caller's context. A type without the three, or whose serves() is not
+/// a constant expression, is refused where the list is written.
 template <typename U>
 concept ClockUser = requires(uint32_t hz) {
-    { U::rebase(hz) } -> std::same_as<void>;
+    { U::serves(hz) } -> std::same_as<bool>;
+    { U::prepare(hz) } -> std::same_as<ClockReady>;
+    { U::commit(hz) } -> std::same_as<void>;
+    typename std::integral_constant<bool, U::serves(uint32_t{1})>;
+};
+
+/// What a user may add for a crystal's failure (the forced commit,
+/// docs/design/clock.md "Three situations"): `bool fail_over(hz)`, called
+/// with no prepare() over whatever the user had in flight. It ends that
+/// work - a transfer on an engine silenced and owed its requester the
+/// answer clock_lost_status, a conversion stopped - loads the dividers
+/// for `hz`, and answers whether the user follows `hz` (false: a divisor
+/// out of range, the user left as it was). A user without it is told by
+/// commit() and follows by definition.
+template <typename U>
+inline constexpr bool fail_over_user = requires(uint32_t hz) {
+    { U::fail_over(hz) } -> std::same_as<bool>;
+};
+
+/// The answer a transfer cut by a crystal's failure is owed (a bus
+/// object's TransferDone status, util/bus_master.hpp's vocabulary): the
+/// top of the range but one, beside bus_timeout (255), above every
+/// engine's own codes. A host that ended a transfer in fail_over() says
+/// so once through its clock_lost() edge, and the program posts the
+/// completion to the bus object that waits for it.
+inline constexpr uint8_t clock_lost_status = 254;
+
+/// A user a crystal's failure must move at once, in the failure's own
+/// interrupt handler, before anything else runs: the kernel tick where it
+/// rides the core clock, which would otherwise run early or late until
+/// the program's forced commit. Marked by `static constexpr bool
+/// clock_tick = true` beside its three members, and `hold()`, which stops
+/// its count for the length of a switch (the clock calls it before the
+/// hardware moves, and the commit that follows restarts the count), so a
+/// tick never runs at the new rate on the old reload - late, never early.
+template <typename U>
+inline constexpr bool clock_tick_user = requires { requires U::clock_tick; };
+
+/// Every user serves `hz` (a constant expression where the users are
+/// listed: a clock's static_assert over its set).
+template <ClockUser... Users>
+constexpr bool users_serve(uint32_t hz) {
+    (void)hz;   // an empty pack reads nothing
+    return (Users::serves(hz) && ...);
+}
+
+/// Ask every user (none is skipped, so a later `cannot` is not hidden by
+/// an earlier `busy`): `cannot` if any cannot, else `busy` if any is,
+/// else `ready`. Never waits; the caller's context.
+template <ClockUser... Users>
+ClockReady users_prepare(uint32_t hz) {
+    (void)hz;   // an empty pack reads nothing
+    bool busy = false;
+    bool cannot = false;
+    ([&] {
+        const ClockReady r = Users::prepare(hz);
+        busy = busy || r == ClockReady::busy;
+        cannot = cannot || r == ClockReady::cannot;
+    }(), ...);
+    if (cannot) {
+        return ClockReady::cannot;
+    }
+    return busy ? ClockReady::busy : ClockReady::ready;
+}
+
+/// Tell every user the rate reached, in list order; `skip_ticks` leaves
+/// out the clock-tick users a failure handler has already moved.
+template <bool skip_ticks, ClockUser... Users>
+void users_commit(uint32_t hz) {
+    (void)hz;   // an empty pack reads nothing
+    ([&] {
+        if constexpr (!(skip_ticks && clock_tick_user<Users>)) {
+            Users::commit(hz);
+        }
+    }(), ...);
+}
+
+/// Stop the clock-tick users' count before the hardware moves (their
+/// commit, or users_commit_tick(), restarts it).
+template <ClockUser... Users>
+[[gnu::always_inline]] inline void users_hold_tick() {
+    ([&] {
+        if constexpr (clock_tick_user<Users>) {
+            Users::hold();
+        }
+    }(), ...);
+}
+
+/// The forced commit over every user, in list order: fail_over(hz) where
+/// the user has it, commit(hz) otherwise; `skip_ticks` leaves out the tick
+/// users a failure handler has already moved. True when every user
+/// follows `hz`. Main context.
+template <bool skip_ticks, ClockUser... Users>
+bool users_fail_over(uint32_t hz) {
+    (void)hz;   // an empty pack reads nothing
+    bool all = true;
+    ([&] {
+        if constexpr (!(skip_ticks && clock_tick_user<Users>)) {
+            if constexpr (fail_over_user<Users>) {
+                all = Users::fail_over(hz) && all;
+            } else {
+                Users::commit(hz);
+            }
+        }
+    }(), ...);
+    return all;
+}
+
+/// Tell the clock-tick users alone (a failure handler's step).
+template <ClockUser... Users>
+[[gnu::always_inline]] inline void users_commit_tick(uint32_t hz) {
+    (void)hz;   // a pack with no tick reads nothing
+    ([&] {
+        if constexpr (clock_tick_user<Users>) {
+            Users::commit(hz);
+        }
+    }(), ...);
+}
+
+/// The panic context a crystal's failure writes under a clock that cannot
+/// follow it (kernel/panic.hpp's breadcrumb), under
+/// PanicCode::assert_failed.
+inline constexpr uint8_t crystal_fault_context = 0xC2;
+
+/**
+ * What a static clock's crystal-failure body does by default: the
+ * security system (a clock security system or a clock failure detector)
+ * has already moved the core to the internal oscillator, and nothing in a
+ * program with a fixed clock can follow a new rate - every divisor, tick
+ * and delay was computed for the crystal's - so the program stops there:
+ * panic() on platform P with the reporter the program names (HaltReporter
+ * by default), the breadcrumb PanicCode::assert_failed with
+ * crystal_fault_context. A program that would rather carry on names a
+ * type of its own with a static fault(), as a sleep site's
+ * `OnClockFault` (util/power.hpp's SleepClockPanic).
+ */
+template <Platform P, typename Reporter = HaltReporter>
+struct CrystalFaultPanic {
+    [[noreturn, gnu::cold]] static void fault() { panic<P, Reporter>(PanicCode::assert_failed, crystal_fault_context); }
 };
 
 /// The rate of any clock type, in hertz: a constant for a static clock,
@@ -69,8 +267,8 @@ constexpr uint32_t clock_hz(C) {
 }
 
 /// For a clocked driver's init(clock): true when the clock is static
-/// (nothing to follow) or when the dynamic clock lists Driver among the
-/// users it rebases. The driver writes
+/// (nothing to follow) or when the dynamic clock lists Driver among its
+/// users. The driver writes
 /// static_assert(clock_follows<Clock, Driver>()), so a forgotten user
 /// stops the build with the driver's message.
 template <typename C, typename Driver>
@@ -78,7 +276,7 @@ constexpr bool clock_follows() {
     if constexpr (C::is_static) {
         return true;
     } else {
-        return C::template rebases<Driver>;
+        return C::template lists<Driver>;
     }
 }
 

@@ -11,7 +11,7 @@ root, the 48 MHz internal RC oscillator (the HSI), and one divider
 exactly and is the one truth every driver derives from: a driver asks
 the clock type for its rate and computes its own divisors from it,
 nothing is read from the hardware. A `DynamicClock` moves the divider at
-run time with its users rebased first. `Rcc` beside them is the block
+run time with its users committed first. `Rcc` beside them is the block
 itself: the root and its trim, the divider as it stands, the clock
 output, the peripheral gates and resets, and the reset flags.
 
@@ -168,14 +168,18 @@ the tree.
 `DynamicClock<Boot, Users...>`, the runtime regime - the CH32V00x's
 shape: `Boot` names the root undivided (`Clock<internal, 48'000'000>`,
 enforced), `set<hz>()` and `set(hz)` name the new rate - a rate no
-divider reaches is a compile error or a false - and fan it out to the
-`Users` (each a `ClockUser`, a driver with a `rebase(hz)` verb, checked
-where the list is written) in list order, synchronously, before the
-divider moves, so a user can drain what it has in flight at the old
-rate; the wait states are raised before a rise and lowered after a
-fall. A driver that derives a rate from the clock and is not in the
+divider reaches is a compile error or `refused` - ask the `Users` (each
+a `ClockUser`: `serves(hz)`, `prepare(hz)`, `commit(hz)`, checked where
+the list is written) whether they may move, waiting for none, move the
+divider and tell every user in list order, answering a `RateChange`
+(`done`, or `busy` with nothing moved when a user had work in flight);
+`prepare(hz)`, `commit()` and `abandon()` are the three apart, and
+`state()`, `run_begins()` and the keyed `set(RateKey<M>, hz)` tell the
+situations apart (`failed` never arises: the series has no crystal
+oscillator); the wait states are raised before a rise and lowered after
+a fall. A driver that derives a rate from the clock and is not in the
 list is refused where it is initialized with the dynamic clock's tag.
-`hz()`, `pclk_hz()`, `can_run_at(hz)`, `rebases<U>`, and the
+`hz()`, `pclk_hz()`, `can_run_at(hz)`, `lists<U>`, and the
 discrete-rate surface a delay table is indexed by: `rate_count` (16),
 `rate_hz(i)`, `rate_index()`. `restore()` puts the current rate back
 after a sleep that stopped the tree, telling the users nothing - their
@@ -208,7 +212,7 @@ using SysClock = brio::DynamicClock<Boot, brio::Ticker, Serial>;
 constexpr SysClock clock;
 
 SysClock::init();                 // 48 MHz
-SysClock::set<6'000'000>();       // the ticker and the port rebased, then HPRE /8
+(void)SysClock::set<6'000'000>();   // done, or busy with nothing moved: the ticker and the port asked, HPRE /8, both told
 ```
 
 The clock output, where the package has PB9:
@@ -262,7 +266,7 @@ letter `a`. What they measured:
   served and the rung's line read clean - at 8 MHz with the divisor's own
   rate 0.64 per cent fast. The letter also times twenty 500 us waits
   against the tick at each rung, the ticker and the delay's table both
-  rebased by the switch, and holds them to 10 to 12 ticks (the bound's
+  committed by the switch, and holds them to 10 to 12 ticks (the bound's
   arithmetic is beside the letter); the tick's own period at every rung
   is letter `h`'s, below. The switch writes nothing of the tree but HPRE and FLASH_ACTLR,
   so every divided rung ran with nothing turned on for the prefetch

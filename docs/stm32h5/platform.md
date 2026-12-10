@@ -187,7 +187,7 @@ The silicon's offer, each item used or declined:
   `places_fast_text` (true), `panic_record()`.
 - `Ticker` (= `BasicTicker<1000>`, cortexm/ticker.hpp) - `init(clock)`,
   `tick()`, `ticks()`, `millis()`, `secs()`, `now(TimeStamp&)`,
-  `cycles()`, `advance(n)`, `pause()`, `resume()`, `rebase(hz)`.
+  `cycles()`, `advance(n)`, `pause()`, `resume()`, `commit(hz)`.
 - `delay_us(clock, us)`, `delay_rate(hz)` (cortexm/delay.hpp).
 - `CycleCounter` - `init()`, `now()` (cortexm/dwt.hpp).
 - `InterruptGuard`, `enable_interrupts()`, `disable_interrupts()`,
@@ -265,8 +265,8 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **`Ticker::rebase(hz)`**: compiled, run by no letter (no clock task
-  here changes rate at run time); a letter that rebases the tick under a
+- **`Ticker::commit(hz)`**: compiled, run by no letter (no clock task
+  here changes rate at run time); a letter that commits the tick under a
   second clock would measure it. `pause()`, `resume()` and `advance()`
   are run across every Stop of the power suite ([pwr.md](pwr.md)).
 - **A driver's hot path in SRAM** (`InRam`, `.fast_text`): the section is

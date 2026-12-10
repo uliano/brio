@@ -488,7 +488,7 @@ void td_frame_time() {
     WireBounds wb[3] = {};
     bool moved = opened;
     for (uint8_t k = 0; k < 3u; ++k) {
-        moved = moved && Loop::set_baud(SysClock::hz, rates[k]);
+        moved = moved && Loop::set_baud(SysClock::hz, rates[k]) == BaudChange::done;
         pm[k] = moved ? wire_permille<U4>(rates[k], 1024) : 0u;
         wb[k] = wire_bounds(rates[k], 1024, U4::brr(), step);
     }

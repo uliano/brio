@@ -37,12 +37,12 @@ void delay_verbs() {
     (void)delay_us(slow, 5);
     (void)delay_us(dyn, 50);
     (void)SysTickCounter::start(dyn);
-    SysTickCounter::rebase(16'000'000);
-    Ticker::rebase(2'000'000);
+    SysTickCounter::commit(16'000'000);
+    Ticker::commit(2'000'000);
     (void)delay_us(fast, 65'535);          // refused at run time, not here
     (void)delay_us(delay_rate(SysClock::hz), 12);
 
-    // The rate a driver rebased at run time would carry.
+    // The rate a driver committed at run time would carry.
     DelayRate rate = delay_rate(clock_hz(fast));
     (void)delay_us(rate, 3);
 }

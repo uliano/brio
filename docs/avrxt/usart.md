@@ -259,8 +259,8 @@ The chapter offers the receive path these, each used or declined:
 ## Types and verbs
 
 The resource owns the registers and speaks BAUD register values; the
-tasks speak hertz and are `ClockUser`s (a type a `DynamicClock` tells
-of a rate change through its static `rebase(hz)`,
+tasks speak hertz and are `ClockUser`s (a type a `DynamicClock` asks
+before a rate change, `prepare(hz)`, and tells after it, `commit(hz)`,
 [clkctrl.md](clkctrl.md)).
 
 | Entity | Verbs |
@@ -275,7 +275,7 @@ of a rate change through its static `rebase(hz)`,
 | `Usart<n>` interrupts | `enable_rxc_interrupt`, `enable_txc_interrupt`, `enable_dre_interrupt`, `enable_rxs_interrupt`, `enable_autobaud_error_interrupt` |
 | `Usart<n>` data | `receive()` / `receive_as<bits>()` -> `UsartFrame` (ISR body of `USARTn_RXC_vect`), `transmit(v)` / `transmit_as<bits>(v)`, `clear_txc()` (ISR body of `USARTn_TXC_vect`), the bounded `send`/`poll`/`wait`/`wait_line_idle` |
 | `Usart<n>` events | `XckEvent` (generator), `IrdaIn` (user) |
-| `Uart<n, Route, rx, tx>` | the interrupt-driven transport: `init(clock, baud)`, `rebase(hz)`, `set_baud(hz, baud)` (a new rate under the running port, once `tx_idle()`; false on a released one), `release()` (the transmit ring discarded and the rate forgotten: nothing waits on a released port, the receive ring kept until `init()`), `can_baud`, `min_hz_for`, `actual_baud(hz)`, `write_byte`/`write_bulk` (a run: as many as fit, its first byte pushed and DREIE set before the rest is copied, the rest copied in parts of at most `copy_part` (32) bytes, each published and DREIE set behind it), `read_byte`/`read_span`/`consume` (the receive run in place), `rx_pending`, `tx_idle` (the WIRE is idle: the ring empty and the last stop bit out - TXCIF, which the transport owns), the error counters, `rx_skips` (the gaps in the stream the receive ring hands out, never cleared - util/line_reader.hpp's epoch: the SkipRing's skips, modulo 2^8, one at the consumer's look after `rxc()` reported a frame refused by a full ring, dropped for FERR or PERR, or a BUFOVF - on the rare paths alone, the RXC vector saving no register for them), ISR bodies `rxc()` (takes every frame the buffer holds, returns the empty -> non-empty edge) and `dre()` |
+| `Uart<n, Route, rx, tx>` | the interrupt-driven transport: `init(clock, baud)`, `commit(hz)`, `set_baud(hz, baud)` (a new rate under the running port: `busy` until `tx_idle()`, `closed` on a released one, `unreachable`, `done` - it never waits), `tx_tail_frames` (3: the frames behind the transmit edge), `release()` (the transmit ring discarded and the rate forgotten: nothing waits on a released port, the receive ring kept until `init()`), `can_baud`, `min_hz_for`, `actual_baud(hz)`, `write_byte`/`write_bulk` (a run: as many as fit, its first byte pushed and DREIE set before the rest is copied, the rest copied in parts of at most `copy_part` (32) bytes, each published and DREIE set behind it), `read_byte`/`read_span`/`consume` (the receive run in place), `rx_pending`, `tx_idle` (the WIRE is idle: the ring empty and the last stop bit out - TXCIF, which the transport owns), the error counters, `rx_skips` (the gaps in the stream the receive ring hands out, never cleared - util/line_reader.hpp's epoch: the SkipRing's skips, modulo 2^8, one at the consumer's look after `rxc()` reported a frame refused by a full ring, dropped for FERR or PERR, or a BUFOVF - on the rare paths alone, the RXC vector saving no register for them), ISR bodies `rxc()` (takes every frame the buffer holds, returns the empty -> non-empty edge) and `dre()` |
 | `Uart` transmit room and edge | `tx_room()` (the bytes `write_bulk()` would take now: the transmit ring's free count, util/stream.hpp's `RoomSink`, growing a byte at a time as `dre()` hands TXDATA the ring's bytes), `tx_drained()` (the transmit edge, `EdgeSink`: true once each time `dre()` hands TXDATA the ring's last byte and clears DREIE, the read clearing it; the program's glue reads it in the `USARTn_DRE_vect` handler right after `dre()`) |
 | `OneWire<n, route>` | `available`, `init(clock, baud, fmt)`, `talk()`/`listen()`, `line()`, `echo_matches(sent)` |
 | `Rs485<n, route>` | `available`, `init(clock, baud, fmt, one_wire)`, `drive_enable()`, `guard_bits` |
@@ -559,9 +559,10 @@ the listing's count above.
   on a ring that overflowed inside its own init - the first look skips,
   the stream a hundred frames on at 115200. A receiver that must catch a
   stream from its first frame is brought up before the far end starts,
-  or moved there with `set_baud()`, which waits only for the transmitter
-  (letter B takes its command and the ack through the task itself, then
-  `set_baud()`s it to the blast's rate).
+  or moved there with `set_baud()`, which answers busy until the
+  transmitter is idle (letter B takes its command and the ack through the
+  task itself, lets the link's own bytes out, then `set_baud()`s it to the
+  blast's rate).
 
 On the AVR64EA48 at 20 MHz (rev B1, the same image; its loop is USART1
 on its DEFAULT route, TXD PC0, where TCA0's PORTC route puts WO0, and
@@ -856,7 +857,7 @@ nothing, as on the DB at 2 and 3.
   milliseconds were high at an XCK of 100 kHz, with INVEN and without
   (`test_samc_uart` C, this board the peer, a synchronous host idling).
   An idle host's XCK is no level a far end can lean on.
-- **Rebase is transparent, under real traffic too.** 24 -> 12 -> 24 MHz
+- **Commit is transparent, under real traffic too.** 24 -> 12 -> 24 MHz
   with the USART among a `DynamicClock`'s users: loop-back traffic stays
   clean across every switch and the bit time holds at 8.7 us (208
   CLK_PER ticks at 24 MHz, 104 at 12 MHz). Streaming 96 counted bytes
@@ -1022,7 +1023,7 @@ OSCHF with the regulator asleep (313 us) and OSCHF with `PMODE = FULL`
     legs, the bit-banged operational range (FERR from -6 % and nothing up
     to +6 %), a stretched cell surviving to +50 %, the synchronous roles,
     RS-485's XDIR guard, IrDA both ways against the SAM C21's coder, and a
-    20 -> 10 -> 20 MHz rebase under the peer's count.
+    20 -> 10 -> 20 MHz commit under the peer's count.
   - **One extra 0xFF frame** at the synchronous client's 100 kHz leg
     (letter q), in one run of 31, with the client armed in the
     rendezvous window's last two milliseconds: it counted nine frames
@@ -1077,7 +1078,7 @@ three AVR64EA packages, but NOT bench-verified:
   switch waits for nothing the released port held and the next `init()`
   starts with an empty ring - `test_avr_serial` letter R judges both on
   an AVR128DB64 and has not run on the driver as it stands; a polled
-  task's `release()` forgetting its rate, so a later `rebase()` writes
+  task's `release()` forgetting its rate, so a later `commit()` writes
   nothing into the instance, has no letter, and a `DynamicClock` listing
   a task and a `Uart` on one instance, the task released first, would
   measure it;

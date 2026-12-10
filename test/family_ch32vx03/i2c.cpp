@@ -214,7 +214,9 @@ void host_engine() {
     (void)Host::init(clock);
     (void)Host::init(clock, I2cDuty::ratio_16_9);
     (void)Host::init(clock, I2cDuty::ratio_2, 1000);
-    Host::rebase(SysClock::hz);
+    Host::commit(SysClock::hz);
+    (void)Host::fail_over(SysClock::hz);
+    (void)Host::clock_lost();
     (void)Host::speed_ok(I2cSpeed::fast_400k);
     (void)Host::timing_of(I2cSpeed::standard_100k);
     (void)Host::scl_hz(I2cSpeed::standard_100k);

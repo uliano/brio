@@ -359,16 +359,50 @@ TEST_CASE("the ORE storm: an overrun is cleared through ICR and the handler ends
     CHECK(Port::rx_pending() == 8u);
 }
 
-TEST_CASE("set_baud and rebase write BRR with the instance stopped around it") {
+TEST_CASE("set_baud never waits: closed, busy and unreachable write nothing, done writes BRR stopped") {
     fresh();
+    CHECK(Port::set_baud(64'000'000, 9600) == BaudChange::closed);   // never brought up
     REQUIRE(Port::init(clk, 115200));
-    REQUIRE(Port::set_baud(64'000'000, 9600));
+    const uint32_t brr = regs(0).BRR.last;
+
+    // A byte on its way out: busy, and BRR is not touched.
+    REQUIRE(Port::write_byte(0x5A));
+    CHECK_FALSE(Port::tx_idle());
+    CHECK(Port::set_baud(64'000'000, 9600) == BaudChange::busy);
+    CHECK(Port::set_baud(64'000'000, 50) == BaudChange::unreachable);
+    CHECK(regs(0).BRR.last == brr);
+
+    // The wire takes it: TC, idle, and the change is made with UE down.
+    uint8_t out[4];
+    REQUIRE(drain_wire<Port>(0, out, sizeof out) == 1u);
+    REQUIRE(Port::tx_idle());
+    REQUIRE(Port::set_baud(64'000'000, 9600) == BaudChange::done);
     CHECK(regs(0).BRR.last == 3333u);             // 32 MHz / 9600
-    Port::rebase(32'000'000);                     // the core halved: the bus clock with it
+    CHECK((regs(0).CR1.last & UsartBits::cr1_ue) != 0u);
+    CHECK(SimStUsartBench::protected_writes[0] == 0u);
+
+    // The tail behind the transmit edge: the TXFIFO's places and the
+    // shift register.
+    CHECK(Port::tx_tail_frames == Sim::fifo_depth + 1u);
+
+    Port::release();
+    CHECK(Port::set_baud(64'000'000, 9600) == BaudChange::closed);
+}
+
+TEST_CASE("a clock's user: prepare asks without waiting, commit writes BRR stopped") {
+    fresh();
+    CHECK(Port::prepare(32'000'000) == ClockReady::ready);   // a port not running
+    REQUIRE(Port::init(clk, 9600));
+    static_assert(Port::serves(32'000'000));
+    REQUIRE(Port::write_byte(0x5A));
+    CHECK(Port::prepare(32'000'000) == ClockReady::busy);
+    CHECK(Port::prepare(1'000) == ClockReady::cannot);        // no divisor makes 9600 there
+    uint8_t out[4];
+    REQUIRE(drain_wire<Port>(0, out, sizeof out) == 1u);
+    CHECK(Port::prepare(32'000'000) == ClockReady::ready);
+    Port::commit(32'000'000);                     // the core halved: the bus clock with it
     CHECK(regs(0).BRR.last == 1667u);
     CHECK((regs(0).CR1.last & UsartBits::cr1_ue) != 0u);
-    CHECK_FALSE(Port::set_baud(64'000'000, 50));  // unreachable: nothing written
-    CHECK(regs(0).BRR.last == 1667u);
     CHECK(SimStUsartBench::protected_writes[0] == 0u);
 }
 
@@ -387,7 +421,8 @@ TEST_CASE("the LPUART: its own divisor, the idle tail, a clock that does not fol
     CHECK(LowPower::isr());
     CHECK((Sim::status(3) & UsartFlag::idle) == 0u);
     // A kernel clock on the LSE does not move with the core.
-    LowPower::rebase(16'000'000);
+    CHECK(LowPower::prepare(16'000'000) == ClockReady::ready);
+    LowPower::commit(16'000'000);
     CHECK(regs(3).BRR.last == 874u);
     CHECK(SimStUsartBench::protected_writes[3] == 0u);
 }

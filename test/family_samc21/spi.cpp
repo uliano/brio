@@ -323,7 +323,9 @@ void host_verbs() {
     constexpr SysClock clock;
     (void)Host::init(clock);
     (void)Host::init(clock, 4'000'000);   // with a bus-wide SCK ceiling
-    Host::rebase(24'000'000);
+    Host::commit(24'000'000);
+    (void)Host::fail_over(24'000'000);
+    (void)Host::clock_lost();
     (void)Host::baud_for(1'000'000);
     (void)Host::sck_hz(23);
     (void)Host::max_sck_hz();

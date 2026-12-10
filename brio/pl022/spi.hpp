@@ -83,9 +83,9 @@
  *   }
  *
  * Who calls what, and from where.
- *  - init(), rebase() and release() are setup verbs, in main: init()
+ *  - init(), commit() and release() are setup verbs, in main: init()
  *    after the clock and before interrupts are enabled globally,
- *    rebase() with the bus idle. init() turns the ceiling it is given
+ *    commit() with the bus idle (prepare() tells). init() turns the ceiling it is given
  *    into a divisor of the rate the family's traits call SSPCLK, so the
  *    clock comes first.
  *  - A requester - an active object that uses the bus, not the SPI
@@ -1065,7 +1065,7 @@ public:
                       "among its Users: its SCK ceiling and its cs_setup timing would go stale");
         Chip::Interrupts::disable(S::irq());
         ceiling_hz_ = max_sck_hz;
-        rebase(Chip::sspclk_hz(clock), clock_hz(clock));
+        commit(Chip::sspclk_hz(clock), clock_hz(clock));
         if (max_sck_hz != 0u && !ceiling_) {
             return false;
         }
@@ -1111,11 +1111,17 @@ public:
         return true;
     }
 
-    /// The reference rate and the core rate changed. A Request's `clock`
-    /// is a DIVISION of SSPCLK and scales by itself; what is recomputed
-    /// is the ceiling, the cs_setup timing and the two bounds on a wait
-    /// (wire_end_for()). The bus must be idle.
-    static void rebase(uint32_t pclk_hz, uint32_t sys_hz) {
+    /// The clock-user pair of this host, in its two-rate shape (SSPCLK
+    /// and the core rate move apart on the RP chips, so it is not
+    /// util/clock.hpp's one-rate ClockUser): prepare() answers busy while a
+    /// transfer is in flight on the engines and ready otherwise, never
+    /// waiting; commit(), once the reference rate and the core rate have
+    /// changed, recomputes what depends on them. A Request's `clock` is a
+    /// DIVISION of SSPCLK and scales by itself; what is recomputed is the
+    /// ceiling, the cs_setup timing and the two bounds on a wait
+    /// (wire_end_for()). The bus must be idle, which prepare() tells.
+    static ClockReady prepare() { return dma_active_ ? ClockReady::busy : ClockReady::ready; }
+    static void commit(uint32_t pclk_hz, uint32_t sys_hz) {
         pclk_hz_ = pclk_hz;
         ceiling_ = ceiling_hz_ != 0u ? spi_clock_for(pclk_hz, ceiling_hz_) : std::optional<SpiClock>{};
         cs_rate_ = Chip::delay_rate(sys_hz);
@@ -1587,7 +1593,7 @@ private:
     }
 
     /// THE BOUNDS, derived from the two clocks whenever a rate is applied (init(),
-    /// rebase(), a change of mode, rate or width) and read and never computed where
+    /// commit(), a change of mode, rate or width) and read and never computed where
     /// they are spent; a count of reads of SSPSR, which take at least a core cycle
     /// each, so a bound is a time no shorter than the one it covers on any core and
     /// whatever the compiler emitted, and never a number of a loop's turns chosen by
@@ -1853,7 +1859,7 @@ private:
     /// critical section: the interrupt writes it only while a transaction is
     /// in flight, and main context reads and clears it only when none is.
     static inline volatile bool reset_owed_ = false;
-    /// SSPCLK's cycle in the core's, in 256ths (rebase()).
+    /// SSPCLK's cycle in the core's, in 256ths (commit()).
     static inline uint32_t core_per_sspclk_q8_ = 256u;
     /// The vector's bound on the shifter's end at the rate in force, in reads
     /// of SSPSR, and a frame's share of a polled budget as a shift (wire_end_for()).

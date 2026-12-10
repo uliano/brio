@@ -306,7 +306,9 @@ void spi_tasks() {
     (void)Host::max_sck_hz();
     (void)Host::ceiling_clock();
     (void)Host::reference_hz();
-    Host::rebase(16'000'000);
+    Host::commit(16'000'000);
+    (void)Host::fail_over(16'000'000);
+    (void)Host::clock_lost();
     Host::prime(SpiMode::mode3, SpiClock::div4);
     Host::prime(SpiMode::mode0, SpiClock::div4, SpiDataSize::bits12);
 

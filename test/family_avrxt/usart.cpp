@@ -268,7 +268,7 @@ void usart_transport() {
         using T = Uart<n, UsartRoute::def>;
         constexpr SysClock clock;
         T::init(clock, 115'200u);
-        T::rebase(12'000'000u);
+        T::commit(12'000'000u);
         (void)T::set_baud(24'000'000u, 9'600u);
         (void)T::can_baud(24'000'000u, 460'800u);
         (void)T::min_hz_for(460'800u);
@@ -310,7 +310,7 @@ void usart_tasks() {
             (void)W::send(0x5A, 10);
             (void)W::echo_matches(0x5A, 10);
             (void)W::line();
-            W::rebase(12'000'000u);
+            W::commit(12'000'000u);
             W::release();
             static_assert(ClockUser<W>);
         }
@@ -320,7 +320,7 @@ void usart_tasks() {
             (void)R::init(clock, 19'200u, {}, /*one_wire=*/true);
             (void)R::drive_enable();
             static_assert(R::guard_bits == 1);
-            R::rebase(12'000'000u);
+            R::commit(12'000'000u);
             R::release();
             static_assert(ClockUser<R>);
         }
@@ -329,7 +329,7 @@ void usart_tasks() {
             (void)H::init(clock, 1'000'000u);
             H::invert_xck(true);
             (void)H::clock_pin();
-            H::rebase(12'000'000u);
+            H::commit(12'000'000u);
             static_assert(ClockUser<H>);
 
             using C = SyncClient<n, route>;
@@ -342,7 +342,7 @@ void usart_tasks() {
             (void)M::init(clock, 4'000'000u, {.lsb_first = true, .sample_trailing = true,
                                               .invert_sck = true});
             (void)M::transfer(0xA5, 10);
-            M::rebase(12'000'000u);
+            M::commit(12'000'000u);
             static_assert(ClockUser<M>);
         }
         if constexpr (IrdaLink<n, route>::available) {
@@ -351,7 +351,7 @@ void usart_tasks() {
             (void)I::init(clock, 115'200u, 0xFF, 5);
             (void)I::init(clock, 1'000'000u);          // refused at run time: above IrDA's ceiling
             I::receive_on(EventChannel<0>{});
-            I::rebase(12'000'000u);
+            I::commit(12'000'000u);
             static_assert(ClockUser<I>);
         }
         if constexpr (AutoBaud<n, route>::available) {
@@ -367,7 +367,7 @@ void usart_tasks() {
             (void)A::measured_baud_reg();
             (void)A::measured_baud(24'000'000u);
             (void)A::poll();
-            A::rebase(12'000'000u);
+            A::commit(12'000'000u);
             A::release();
             static_assert(ClockUser<A>);
         }

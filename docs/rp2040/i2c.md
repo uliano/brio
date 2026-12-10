@@ -243,7 +243,7 @@ enable in this chip's IC_CON: the unstick is by hand.
   (`I2cEngine::interrupt` by default, or `I2cEngine::dma`); `has_dma` says
   whether engines are bound.
   `init(clock)`
-  (clk_sys, the three speeds solved), `rebase(hz)`, `speed_ok`,
+  (clk_sys, the three speeds solved), `commit(hz)`, `speed_ok`,
   `timing_of`, `scl_hz`, `reference_hz`, `idle` (the host's phase),
   `start` (false when the wire moves; true for the refusals that
   move nothing, i2c_rejected for an unreachable speed, an address
@@ -854,7 +854,7 @@ Implemented but not bench-verified, each with what would measure it:
   call's first data byte and reports one event. No brio host sends a general call, the partner's included, so no suite reaches it; a
   controller that sends one would measure it.
 
-- `rebase()`: this stratum has no dynamic clock yet; measured when the
+- `commit()`: this stratum has no dynamic clock yet; measured when the
   clock chapter grows one, a tenure exact after a switch.
 - BUSY's fall as the last byte in memory at a write stall: RP2350 12.6.1 has the RP2040's channel
   complete on the first cycle of its last write's data phase, earlier than its end when the write

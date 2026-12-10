@@ -107,7 +107,9 @@ void host_verbs() {
     (void)H::idle();
     (void)H::spurious_bus_errors();
     H::claim_smba_pad(true);
-    H::rebase(64'000'000u);
+    H::commit(64'000'000u);
+    (void)H::fail_over(64'000'000u);
+    (void)H::clock_lost();
     (void)H::unstick();
     (void)H::recover();
     H::release();

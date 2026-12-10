@@ -328,7 +328,7 @@ void use_resource() {
     (void)T0::set_speed(I2cSpeed::standard_100k);
     (void)T0::speed();
     (void)T0::actual_scl_hz(0);
-    (void)T0::rebase(24'000'000u);
+    (void)T0::follow_clock(24'000'000u);
     (void)T0::routed();
     (void)T0::route();
     T0::release();
@@ -344,7 +344,9 @@ void use_tasks() {
         0x60, lend<Lease::reply>(tx_buf), 2, lend<Lease::reply>(rx_buf), 4, {}, I2cSpeed::standard_100k});
     (void)Host0::isr();
     (void)Host0::status();
-    Host0::rebase(12'000'000u);
+    Host0::commit(12'000'000u);
+    (void)Host0::fail_over(12'000'000u);
+    (void)Host0::clock_lost();
     (void)Host0::actual_scl_hz(300u);
     (void)Host0::baud();
     (void)Host0::speed();
@@ -384,7 +386,7 @@ void use_tasks() {
     Client0::second_address(0x45);
     Client0::promiscuous(true);
     (void)Client0::isr().collision();
-    Client0::rebase(24'000'000u);
+    Client0::commit(24'000'000u);
     (void)Client0::max_scl_hz();
     (void)Client0::can_follow(400'000u);
     Client0::release();

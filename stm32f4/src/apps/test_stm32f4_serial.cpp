@@ -1580,7 +1580,7 @@ void ti_stray() {
     bool down_clean = true;
     uint32_t left_total = 0;
     for (const uint32_t baud : {uint32_t{5'625'000}, uint32_t{1'000'000}}) {
-        up_ok = up_ok && LoopDma::set_baud(clock_hz(clock), baud);
+        up_ok = up_ok && LoopDma::set_baud(clock_hz(clock), baud) == BaudChange::done;
         const uint32_t frame_cycles = 10u * (clock_hz(clock) / baud);
         print(serial, "  at ", baud, " baud, a frame ", frame_cycles, " core cycles", crlf);
         StopRow enable_up{};
@@ -4940,7 +4940,7 @@ void tu_baud_irqs() {
             link_task_down();
             link_owner = 1;
             const bool up = acted && LinkIrq::init(clock, 115'200);
-            const bool moved = up && LinkIrq::set_baud(SysClock::hz, rate);
+            const bool moved = up && LinkIrq::set_baud(SysClock::hz, rate) == BaudChange::done;
             uint8_t ore = 0;
             const uint32_t got = moved ? task_receive<LinkIrq>(64, 100u + bound_ms(rate, 64) + 200u, ore) : 0u;
             const uint32_t now_baud = LinkIrq::actual_baud(u1_hz);
@@ -4964,7 +4964,7 @@ void tu_baud_irqs() {
             link_task_down();
             link_owner = 1;
             const bool up = acted && LinkIrq::init(clock, 115'200);
-            const bool moved = up && LinkIrq::set_baud(SysClock::hz, rate);
+            const bool moved = up && LinkIrq::set_baud(SysClock::hz, rate) == BaudChange::done;
             if (moved) {
                 wait_for_peer_window();
                 // Room for each byte within 50 ms (fifty frames at 9600): a

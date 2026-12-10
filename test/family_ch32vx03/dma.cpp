@@ -391,7 +391,7 @@ void transport_verbs() {
     (void)Fed::harvest();
     (void)Fed::dma_faults();
     (void)Fed::tx_idle();
-    Fed::rebase(24'000'000UL);
+    Fed::commit(24'000'000UL);
     (void)Ranked::init(clock, 115200);
     (void)Ranked::isr();
     (void)Ranked::dma_isr();

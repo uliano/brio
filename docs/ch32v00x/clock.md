@@ -10,7 +10,7 @@ divider. A static `Clock<src, hz, xtal_hz>` names the root and the rate
 and is the one truth every driver derives from: a driver asks the clock
 type for its rate and computes its own divisors from it, nothing is
 read from the hardware. A `DynamicClock` walks the HPRE ladder at run
-time with its users rebased first. `Rcc`, under both, is the block
+time with its users committed first. `Rcc`, under both, is the block
 itself: the roots, the switch, the output, the monitor, the peripheral
 gates. The program's clock type, with `init()` called once at the top
 of `main()`, is what the other pages call the clock task.
@@ -119,8 +119,13 @@ the crystal pads to the oscillator and returning false for a root that
 never comes ready. `DynamicClock<Boot,
 Users...>` is the runtime regime in the AVR's shape: Boot names the
 root at its undivided rate, `set<hz>()` / `set(hz)` name the new rate,
-rebase every user in list order, then move HPRE - wait states raised
-before a rise and lowered after a fall - and the discrete-rate surface
+ask every user (one with work in flight answers busy and nothing
+moves), move HPRE - wait states raised before a rise and lowered after
+a fall - and tell every user, answering `done`, `busy` or `refused`;
+over an HSE boot, `failure_isr()` (the NMI's body) and
+`follow_failure()` take the security system's fall to the HSI
+([../design/clock.md](../design/clock.md), "Three situations"); and the
+discrete-rate surface
 (`rate_count` 16, `rate_hz(i)`, `rate_index()`) is what
 [brio/ch32v00x/delay.hpp](../../brio/ch32v00x/delay.hpp)'s per-rate
 table indexes by. `Rcc` is the resource: the HSI and its trim, the
@@ -142,7 +147,9 @@ constexpr SysClock clock;
 SysClock::init();                 // 48 MHz, two wait states
 Serial::init(clock, 115200);      // asserts it is among the users
 brio::Ticker::init(clock);
-SysClock::set<6'000'000>();       // the users rebased, then HPRE /8, then 0 waits
+if (SysClock::set<6'000'000>() == brio::RateChange::busy) {
+    // the console had a byte on its way out: nothing moved, ask again
+}                                 // done: HPRE /8, 0 waits, the users told
 ```
 
 A program with one rate names `Clock<...>` alone and every driver
@@ -160,7 +167,7 @@ its first proof. On the CH32V006K8 it is two images: the second, letters
 - **The ladder holds at every rung.** 48 -> 24 -> 16 -> 12 -> 6 -> 3 MHz
   and back: at each rate the HPRE code and the wait states are what
   the tables say, twenty 500-us waits are exactly ten ticks (the
-  ticker and the delay table rebased), and the console - rebased to
+  ticker and the delay table committed), and the console - committed to
   the new HCLK - prints its line clean, which is the proof that HCLK
   landed within the UART's tolerance of the claim (the actual baud
   reads 115384 or 115107 at every rung). A rate no divider reaches is
@@ -223,9 +230,10 @@ Implemented but not bench-verified, each with what would measure it:
   clocks, and the roots are measured against the host (above); letter
   `k` at a divided rung, or the trim stepped on the HSI's image, would
   put the rest in parts per million.
-- The system clock monitor's failure path and the CSS's: a failure
-  needs a crystal that stops, which a soldered one does not; the CSS's
-  NMI also needs a handler bound by the program that arms it.
+- The system clock monitor's failure path and the CSS's, with the
+  dynamic clock's `failure_isr()` and `follow_failure()` behind it: a
+  failure needs a crystal that stops, which a soldered one does not;
+  the CSS's NMI also needs a handler bound by the program that arms it.
 - The bypass (`ClockSource::external`, a clock into PA1 with HSEBYP):
   compiled and refused where the chapter refuses (the rate outside
   4..25 MHz, a PLL past 48 MHz, a rate not named); both bench boards

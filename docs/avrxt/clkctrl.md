@@ -108,7 +108,7 @@ below. Driver: `avrxt/clock.hpp` (resources `Oschf`, `Osc32k`,
 `Xosc32k`, `Xoschf`, `Pll`, `MainClock`, `ClockTimebase` (EA),
 `ClockFailure`; tasks `Clock`, `DynamicClock`), `avrxt/delay.hpp`; the target-independent contracts in
 `util/clock.hpp`. The clock model (one rate truth, static and dynamic
-regimes, the rebase fan-out) is [design/clock.md](../design/clock.md); this page is the
+regimes, the switch that asks, then tells) is [design/clock.md](../design/clock.md); this page is the
 peripheral. Reference test: `test_avr_clock` (CLKOUT on PA7 to an
 oscilloscope, on the board whose PA7 is free); the dynamic regime is bench-verified under a running
 console (24 -> 12 -> 2 MHz at 115200). The suite is driven from its
@@ -202,7 +202,7 @@ Tasks - what an application names ([design/clock.md](../design/clock.md)):
 | Task | Verbs |
 |------|-------|
 | `Clock<ClockSource, source_hz, ClockDiv, oschf_hz>` | `init()` -> bool (running from the requested source), `matches_fuse()` (true where FRQSEL sets OSCHF's rate; the EA's one fuse read), `hz`, `is_static = true`; `oschf_hz` the fallback's OSCHF rate, the source's own on the DA/DB and the fuse's claim on the EA (below); sources `internal`, `crystal` (DB, EA), `external` (DB and EA via XOSCHF; DA directly on PA0, asked of TCD0 first because EXTS answers only while the clock is requested, and selected only when it answers), `osc32k`, `xosc32k` (forced on while it is waited for, the force dropped once the main clock requests it; the wait runs on OSC32K, selected first and forced for it, the force given back when the crystal takes over and kept with OSC32K as the fallback) |
-| `DynamicClock<Boot, Users...>` | `init()`, `hz()`, `set<hz>()` / `set(hz)` -> bool, `can_run_at(hz)`, `rebases<U>`; `is_static = false` |
+| `DynamicClock<Boot, Users...>` | `init()`, `hz()`, `prepare(hz)` -> `ClockReady`, `commit()` / `set<hz>()` / `set(hz)` -> `RateChange`, `abandon()`, `state()`, `run_begins()`, the keyed `prepare`/`set(RateKey<M>, hz)`, `failure_isr()` and `follow_failure()` (the DB and the EA), `can_run_at(hz)`, `lists<U>`; `is_static = false` |
 | vocabulary | `ClockDiv`, `clock_divisor()`, `div_for()`, `oschf_frqsel()` (DA/DB), `clock_timebase_for()`, `MainSource`, `CfdSource`, `PllSource`, `PllMultiplier`, `Xosc32kStartup`, `XoschfStartup` |
 | waits | `delay_us(clock, us)`, `delay_us_runtime(cycles_per_us, us)`, `cycles_per_us(hz)`, `delay_cycles(n)` (raw cycles: for clocks below 1 MHz) (`avrxt/delay.hpp`) |
 
@@ -232,8 +232,8 @@ hardware keeps counting).
 
 ```cpp
 using Boot = brio::Clock<brio::ClockSource::crystal, 24'000'000>;
-using SysClock = brio::DynamicClock<Boot, Serial, Adc<0>>;   // the users it rebases
-SysClock::set<4'000'000>();          // users rebased, then the prescaler
+using SysClock = brio::DynamicClock<Boot, Serial, Adc<0>>;   // the users it commits
+(void)SysClock::set<4'000'000>();    // done, or busy with nothing moved: the users asked, the prescaler, then told
 ```
 
 **A 32 kHz crystal** for the RTC and for OSCHF auto-tune, started
@@ -260,14 +260,25 @@ MainClock::clkout(true);
 
 **Clock failure detection** in a safety-minded application: watch the
 crystal, take an interrupt, let the hardware fall back to OSCHF, and
-let a supervisor decide.
+answer through the clock type. A fixed `Clock`'s `failure_isr<P>()`
+answers with a clock fault (`CrystalFaultPanic<P>`, a panic by
+default); a `DynamicClock`'s `failure_isr()` records the fall - the
+state `failed`, the rate OSCHF's reset rate over the prescaler in force
+(4 MHz over it on the DB, the fuse's rate on the EA) - and
+`follow_failure()` tells every user, in main context
+([../design/clock.md](../design/clock.md), "Three situations"):
 
 ```cpp
+// excerpt: SysClock a DynamicClock over a crystal boot, Supervisor an
+// active object of the program's whose ClockLost handler calls
+// SysClock::follow_failure()
 ClockFailure::interrupt(true);              // regular interrupt (nmi=true locks the config)
 ClockFailure::watch(CfdSource::main);
-ISR(CLKCTRL_CFD_vect) { brio::post<Supervisor>(ClockLost{ClockFailure::cfd()}); }
-// in Supervisor: every clocked driver is now off-rate (OSCHF 4 MHz on the DB, the fuse's rate on the EA):
-// rebase or re-init, or degrade gracefully; the kernel tick (RTC) is unaffected.
+ISR(CLKCTRL_CFD_vect) {
+    if (SysClock::failure_isr()) { brio::post<Supervisor>(ClockLost{}); }
+}
+// the kernel tick (RTC) is unaffected; until the forced commit every
+// delay_us() runs on the failed rate's index, longer, never shorter
 ```
 
 **The PLL** - the TCD is its only consumer on this silicon, and the
@@ -332,7 +343,7 @@ TcdPwm<TcdRoute::def>::init(clock, {.clock = TcdClock::pll, .source_hz = 48'000'
   removes it and leaves the data sheet's 24-30 us). That is what the
   task's hard-wired RUNSTDBY buys, and what it costs is standby
   current.
-- `Uart::rebase` needs TWO frame times after DREIF before the clock
+- `Uart::commit` needs TWO frame times after DREIF before the clock
   may change (measured: one frame plus 1 us corrupts the last byte at
   several rates) - the contract is stated in [usart.md](usart.md).
 

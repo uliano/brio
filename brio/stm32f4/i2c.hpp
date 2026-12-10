@@ -50,10 +50,10 @@
  * and under the arbiter the vectors post the completion instead:
  * `if (Bus::isr()) { post<Arb>(TransferDone{Bus::status()}); }`.
  *
- * Who calls what, and from where. init(), rebase(), unstick(), recover()
+ * Who calls what, and from where. init(), commit(), unstick(), recover()
  * and release() are main-context verbs: init(), unstick() and recover()
  * take the instance's two NVIC lines down while they work and enable them
- * again, release() leaves them down, rebase() touches neither, and none
+ * again, release() leaves them down, commit() touches neither, and none
  * of them masks interrupts globally. init()
  * computes the timing from the APB1 rate the clock type claims, so it
  * runs after the clock task's init(); it answers false when not even
@@ -890,7 +890,7 @@ public:
      * Bring the instance up as a bus host. `clock` is the app's Clock tag,
      * and the rate this chapter's three timing registers divide is THE
      * INSTANCE'S OWN APB1 CLOCK, never SYSCLK. Both speeds are solved here
-     * and at rebase(); one the clock cannot produce is marked unreachable
+     * and at commit(); one the clock cannot produce is marked unreachable
      * (speed_ok()) and a Request naming it is answered i2c_rejected. False
      * when not even standard_100k is legal - which is every APB1 clock
      * below 2 MHz (27.6.2).
@@ -906,7 +906,7 @@ public:
         (void)CycleCounter::init();   // start()'s two bounds (wait_for_us())
         S::bus_clock(true);
         S::reset();
-        rebase_pclk(apb_hz(clock, S::on_apb2), clock_hz(clock));
+        solve_pclk(apb_hz(clock, S::on_apb2), clock_hz(clock));
         if (!valid_[0]) {
             return false;
         }
@@ -954,18 +954,72 @@ public:
         return true;
     }
 
-    /// The core clock changed (DynamicClock fan-out): both rows solved
+    /// The core clock changed (a DynamicClock's commit): both rows solved
     /// again and the applied one rewritten. `hz` is SYSCLK, as every other
-    /// task's rebase takes it, and the APB1 rate is DERIVED from it
-    /// (`apb_hz_at`, clock.hpp's one statement of the prescaler rule): the
-    /// fan-out runs before the RCC moves, so the divider in force is the
-    /// rate being left. MEASURED the other way round: read back from the
-    /// RCC, a switch from 180 to 48 MHz solved for 12 MHz of APB1 where 24
-    /// ran, and the bus went 1.9 times the rate asked. THE BUS MUST BE IDLE.
-    static void rebase(uint32_t hz) {
+    /// task's commit takes it, and the APB1 rate is DERIVED from it
+    /// (`apb_hz_at`, clock.hpp's one statement of the prescaler rule),
+    /// never read back from the RCC. MEASURED the other way round: read
+    /// back while the RCC still held the rate being left, a switch from 180
+    /// to 48 MHz solved for 12 MHz of APB1 where 24 ran, and the bus went
+    /// 1.9 times the rate asked. THE BUS MUST BE IDLE.
+    /// The ClockUser trio (util/clock.hpp): serves() is true for every
+    /// rate (a speed the new rate cannot make is refused per request
+    /// afterwards); prepare() answers busy while a transfer is in flight
+    /// on an engine and ready otherwise, never waiting, so a commit() that
+    /// follows a ready prepare() finds the bus idle; commit() is the body
+    /// below, after the switch, and fail_over() the forced commit after a
+    /// crystal's failure, which ends a transfer it finds.
+    static constexpr bool serves(uint32_t) { return true; }
+    /// Busy too while a STOP the tenure asked for is still to leave: CR1's
+    /// STOP stands until the hardware has sent it (27.6.1), and commit()
+    /// clears PE, which would cut it.
+    static ClockReady prepare(uint32_t) {
+        return t_.phase != Phase::idle || S::stopping() ? ClockReady::busy : ClockReady::ready;
+    }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a transfer in flight is claimed under the mask (its
+    /// state set idle, so a completion racing the claim ends nothing),
+    /// then silenced by recover() outside it and owed
+    /// its requester the answer clock_lost_status, told once by
+    /// clock_lost(); then commit(), which now finds the bus idle. Main
+    /// context; recover()'s own bounded waits.
+    static bool fail_over(uint32_t hz) {
+        bool cut = false;
+        {
+            // The decision under the mask, the work after it: a completion
+            // that lands once the engine's state reads idle is no completion
+            // (the vector tests that state before it ends a transfer), so
+            // the transfer gets one answer, clock_lost_status, never two.
+            InterruptGuard guard;
+            cut = t_.phase != Phase::idle;
+            if (cut) {
+                // The event, buffer and error vectors down with the
+                // claim, in one CR2 store: a flag the cut transfer
+                // leaves standing (SB, BTF, TxE, RxNE) would otherwise
+                // enter the vector before recover() disables the lines.
+                t_.phase = Phase::idle;
+                S::control2(t_.freq, 0u);
+            }
+        }
+        if (cut) {
+            (void)recover();
+            clock_lost_ = true;
+        }
+        commit(hz);
+        return true;
+    }
+    /// True once after fail_over() ended a transfer: the program then posts
+    /// TransferDone{clock_lost_status} to the bus object that waits for it.
+    static bool clock_lost() {
+        const bool lost = clock_lost_;
+        clock_lost_ = false;
+        return lost;
+    }
+    static inline bool clock_lost_ = false;
+    static void commit(uint32_t hz) {
         const uint32_t pclk = apb_hz_at(hz, S::on_apb2);
         const bool was_enabled = S::enabled();
-        rebase_pclk(pclk, hz);
+        solve_pclk(pclk, hz);
         if (was_enabled && valid_[static_cast<uint8_t>(applied_)]) {
             S::timing(table_[static_cast<uint8_t>(applied_)]);
             S::enable();
@@ -1144,10 +1198,16 @@ public:
             case Phase::idle:
                 // Nothing in flight: an ADDR here is the target half's too,
                 // and its sequence (SR1 read above, then SR2) writes
-                // nothing.
+                // nothing. Whatever brought the vector here, the vector is
+                // a tenure's and none is open: the event and buffer
+                // enables go down to their rest (one CR2 store), since SB,
+                // BTF, TxE and RxNE clear only by data-register accesses no
+                // idle bus may make, and a level left armed re-enters for
+                // ever.
                 if ((s1 & I2cFlag::address) != 0u) {
                     (void)S::status2();
                 }
+                S::control2(t_.freq, idle_enables);
                 return false;
 
             case Phase::start_tx:
@@ -1935,7 +1995,7 @@ private:
         S::enable();
     }
 
-    static void rebase_pclk(uint32_t pclk, uint32_t sysclk) {
+    static void solve_pclk(uint32_t pclk, uint32_t sysclk) {
         pclk_hz_ = pclk;
         for (uint8_t i = 0; i < i2c_speed_count; ++i) {
             const I2cSpeed s = static_cast<I2cSpeed>(i);

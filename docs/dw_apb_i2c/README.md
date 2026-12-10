@@ -305,7 +305,7 @@ It promises that and no more:
   `dma_isr()`, the vector table, the arbiter that calls `start()`, the kernel that runs the
   arbiter and posts its reply, and the requester.
 - **The other verbs stay in the flash:** `init()`, `recover()`, `release()`, `unstick()`,
-  `rebase()` and the client.
+  `commit()` and the client.
 - **One call stays, on a path no correct program takes.** A receive start that finds its
   channel still busy aborts it from the flash, and the channel is busy there only behind
   an abort whose poll ran out, `i2c_dma_fault` already answered.

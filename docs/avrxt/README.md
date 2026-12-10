@@ -307,7 +307,7 @@ the EA, its letter m's largest run) and stays one image.
 ## Clock, delay and timebase
 
 The target-independent model (one rate truth, static and dynamic
-regimes, the rebase fan-out and its checks) is
+regimes, the switch that asks, then tells, and its checks) is
 [../design/clock.md](../design/clock.md); this section is the AVR
 realization.
 
@@ -326,13 +326,13 @@ way). `is_static` is true.
 
 The runtime regime is `brio::DynamicClock<Boot, Users...>`: `Boot` is a
 static `Clock<...>` naming the source, `Users` types satisfying the
-`ClockUser` concept (a static `rebase(hz)`, checked where the list is
-written). `set<hz>()` and `set(hz)` name the new rate in Hz (the
-prescaler that produces it is the silicon's detail; an unreachable rate
-is a compile error or a false), fan it out to every listed user
-(`Uart`, `Twi` and `Spi` expose `rebase(hz)`; `Uart` drains its TX at
-the old rate first) and then reprogram the main prescaler; `hz()` is a
-value, `is_static` false, and `clock_hz(clock)` reads either kind.
+`ClockUser` concept (static `serves(hz)`, `prepare(hz)` and
+`commit(hz)`, checked where the list is written). `set<hz>()` and
+`set(hz)` name the new rate in Hz (the prescaler that produces it is the
+silicon's detail; an unreachable rate is a compile error or `refused`),
+ask every listed user whether it may move (a `Uart` with a byte on its
+way out answers busy, and the switch then moves nothing), reprogram the
+main prescaler and tell every user; `hz()` is a value, `is_static` false, and `clock_hz(clock)` reads either kind.
 `delay_us` takes the runtime path. The RTC/PIT timebase does not move.
 The subscription is explicit and checked: a clocked driver initialized
 with a DynamicClock that does not list it fails to compile at its
@@ -660,5 +660,5 @@ in the document.
 | [tcd.md](tcd.md) | TCD: the `Tcd<0>` resource, the full chapter with its three synchronization disciplines enforced by the verbs, the per-package route table, the input-mode validity table and the errata that shrink it, the 12-bit captures and their read discipline, dithering; plus `TcdPwm`, the complementary pair with dead time, and the PLL made observable through it, from OSCHF and, on the DA, from its external clock. Not covered: the usage types waiting for their first user, the DB's external clock source, errata that would not reproduce on either die |
 | [ccl.md](ccl.md) | CCL: the `Ccl` and `Lut<n>` resources (the inputs menu, the truth table, filter and edge, clocks, pins, the whole-block reconfiguration erratum) plus `ToggleFlipFlop`; the AVR EA's four LUTs and its input menu (AC1 on input 2) measured. Not covered: typed per-input instance legality |
 | [ac.md](ac.md) | AC (DA, DB, EA): the `Ac<n>` resource (inputs and DACREF, hysteresis and power, pin, event and interrupt, window; the EA's AINP4/AINN3) plus `Threshold` and `Window`. Not covered: pin-level bonding (PD0, PC6 on small packages) |
-| [opamp.md](opamp.md) | OPAMP (DB only): the `OpampSystem` block (the one ENABLE, the TIMEBASE that makes a settle time mean microseconds, and the ClockUser hook that keeps it true across a rebase) plus `Opamp<n>`: both input multiplexers with their per-instance link codes, the 16R ladder and its eight exact gains, the output driver, the three enable regimes, the internal timer and READY, the four event users and the offset trim; plus the tasks `OpampFollower`, `OpampPga`, `OpampInvertingPga` and the chapter's three-op-amp `InstrumentationAmp`. Not covered: the integrator usage type (external R and C, and a DUMP policy), RUNSTBY, IRSEL's electrical effect |
+| [opamp.md](opamp.md) | OPAMP (DB only): the `OpampSystem` block (the one ENABLE, the TIMEBASE that makes a settle time mean microseconds, and the ClockUser hook that keeps it true across a commit) plus `Opamp<n>`: both input multiplexers with their per-instance link codes, the 16R ladder and its eight exact gains, the output driver, the three enable regimes, the internal timer and READY, the four event users and the offset trim; plus the tasks `OpampFollower`, `OpampPga`, `OpampInvertingPga` and the chapter's three-op-amp `InstrumentationAmp`. Not covered: the integrator usage type (external R and C, and a DUMP policy), RUNSTBY, IRSEL's electrical effect |
 | [vendor/README.md](vendor/README.md) | The datasheets and errata the stratum is written against, by document number (PDFs kept local, not in git) |

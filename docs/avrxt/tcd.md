@@ -248,7 +248,7 @@ B. Two interrupt vectors: TCD0_OVF (once per TCD cycle) and TCD0_TRIG
 | events | `input_a_on(channel)` / `input_b_on(channel)` / `input_a_off()` / `input_b_off()`; the types `CmpBClrEvent`, `CmpASetEvent`, `CmpBSetEvent`, `ProgEvent`, `InputA`, `InputB` |
 | readback | `route()`, `claimed_outputs()`, `input_blanking_enabled()`, `output_event_enabled()`, `delay_cycles()`, `fault_control()` |
 | helpers | `tcd_route_exists`, `tcd_pin(route, output)`, `package_pins` (the device tables'), `tcd_sync_divisor`/`tcd_count_divisor`/`tcd_delay_divisor`, `tcd_sync_hz`/`tcd_counter_hz`, `tcd_cycle_ticks`, `tcd_input_mode_valid`, `tcd_dither_cycle_cost`, `tcd_config_valid`, `tcd_compare_max` |
-| `TcdPwm<route>` | `init(clock, TcdPwmConfig)` -> bool, `rebase(hz)` (a ClockUser), `duty(ticks)` -> bool / `duty()`, `max()`, `period_ticks()`, `dead_ticks()`, `counter_hz()`, `cycle_hz()`, `sync()`, `sync_at_end()`, `start()`, `stop()`, `stop_at_end()`, `release()` |
+| `TcdPwm<route>` | `init(clock, TcdPwmConfig)` -> bool, `commit(hz)` (a ClockUser), `duty(ticks)` -> bool / `duty()`, `max()`, `period_ticks()`, `dead_ticks()`, `counter_hz()`, `cycle_hz()`, `sync()`, `sync_at_end()`, `start()`, `stop()`, `stop_at_end()`, `release()` |
 
 `tcd_config_valid()` is the one place the legality lives: the route
 must exist on this package, every ENABLED output must have a bonded
@@ -355,7 +355,7 @@ CMPAVAL = 0b0001 puts WOA high in dead-time A only and CMPBVAL =
 8, 4, 8, 32 and 128 gives a 300-tick cycle measured at 300, 600, 1200,
 2400, 1200, 2400, 9600 and 38400 CLK_PER ticks.
 
-**A TCD on OSCHF is immune to a main-clock rebase and a TCD on
+**A TCD on OSCHF is immune to a main-clock commit and a TCD on
 CLK_PER is not** - both sides measured under a live 24 -> 12 -> 24 MHz
 switch: on OSCHF the period stays 50 us and the tick count halves;
 on CLK_PER the tick count stays 1200 and the period doubles to 100 us.

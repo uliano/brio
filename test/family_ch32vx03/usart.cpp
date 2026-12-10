@@ -244,7 +244,7 @@ void uart_task_verbs() {
     (void)Serial::baud();
     (void)Serial::actual_baud(48'000'000UL);
     (void)Serial::set_baud(48'000'000UL, 9600);
-    Serial::rebase(24'000'000UL);
+    Serial::commit(24'000'000UL);
     (void)Serial::rx_overruns();
     (void)Serial::hw_overruns();
     (void)Serial::frame_errors();

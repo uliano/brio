@@ -9,10 +9,12 @@
 // ACKs, the chapter's host cases M1..M3 and client cases S1..S3, both
 // Smart modes, Quick Command counted in SCL edges, the bus state
 // machine driven by a bit-banged injector on a third tap of the same
-// bus, the two ISR bodies, and a clock rebase under traffic with the
+// bus, the two ISR bodies, and a clock commit under traffic with the
 // I2cBus/BusMaster stack riding the engine - including the speed the
 // slowed clock cannot make, refused inside start() and answered
-// i2c_rejected through the arbiter. Letter w runs a bus error through
+// i2c_rejected through the arbiter, where the clock has a rate both slow
+// enough for that and fast enough for the console (the AVR EA's 10 MHz;
+// none on the AVR DA and DB, where the leg is skipped). Letter w runs a bus error through
 // Host::start() and the vector - a write held behind the injector's START,
 // its STOP landing mid-byte - and asks unstick() about a clock the injector
 // holds low.
@@ -25,7 +27,7 @@
 // (29.3.2.2.1, equation 29-5): b at the three speeds with the
 // specification's edges charged and with this bus's declared, j at 24,
 // 12 and 24 MHz again, r the three speeds against the peer's client, s
-// the rebase against it. The 100 kHz of letters c to i and of the
+// the commit against it. The 100 kHz of letters c to i and of the
 // command channel k to q is b's.
 //
 // Reference test of avrxt/twi.hpp (docs/avrxt/twi.md): keep it passing.
@@ -33,7 +35,7 @@
 // Bench diagnostic, NOT a kernel app (sequential, blocking). Console on
 // USART2 ALT1 (PF4/PF5) at 460800 - USART2 is never reconfigured here.
 // The kernel's tick (avrxt/ticker.hpp: the RTC PIT at 1024 Hz, on OSC32K,
-// so a CLK_PER rebase leaves it alone) runs from boot: every time-out
+// so a CLK_PER commit leaves it alone) runs from boot: every time-out
 // below is a time on it (util/test_wait.hpp's wait_ticks), and letter t's
 // timed arbiter counts it. The letters that time a span with a TCB either
 // mask interrupts for it (v's legs) or carry a bound that a tick handler
@@ -67,7 +69,7 @@
 // the collision case S4 with two clients on one address, a
 // really stuck SDA against `Twi<0>::unstick()`, the general call and
 // a 10-bit prefix refused inside start() with two clients listening
-// for the first, the three bus speeds, a clock rebase, and a
+// for the first, the three bus speeds, a clock commit, and a
 // tenure parked behind the peer's held SDA answered by the timed I2cBus
 // (letter t, the one letter that runs the kernel's clock under an arbiter).
 // The peer's command-mode client answers ONE address exactly, with no
@@ -222,6 +224,41 @@ void verdict(const char* a, const char* b, bool ok) { bench.verdict(a, b, ok); }
 bool console_drain() {
     return brio::wait_ticks<P>([] { return Serial::tx_idle(); }, brio::ticks_from_ms<P>(200));
 }
+
+/// A switch of the dynamic clock from a letter: the console - one of the
+/// clock's users, kept busy by the letter's own prints - drained first,
+/// then the switch once, its answer judged (docs/design/clock.md: a user
+/// with a byte in flight answers busy and nothing moves) and, when it is
+/// not done, printed - after the switch, so the line cannot be what made
+/// it busy. util/test_wait.hpp's drained_set() would want a cycle ruler of
+/// a constant rate, and this suite's TCBs belong to its letters: the drain
+/// here is on the kernel tick.
+bool switched(uint32_t hz) {
+    (void)console_drain();
+    const brio::RateChange r = DynClock::set(hz);
+    if (r != brio::RateChange::done) {
+        print(serial, "  DynamicClock::set(", hz, ") answered ", static_cast<uint8_t>(r),
+              " (0 done, 1 busy, 2 refused, 3 failed)", crlf);
+    }
+    return r == brio::RateChange::done;
+}
+
+/// The rate letter j's refusal leg runs at: the fastest of the dynamic
+/// clock's rates at which the console's 460800 baud still has a BAUD (at
+/// least 64, so CLK_PER of 7.37 MHz or more) and Fm+ has no MBAUD with the
+/// host's default rise and fall budgets (twi_baud_for()). 0 where no rate
+/// is both: on the AVR DA and DB the console needs 12 MHz of the crystal's
+/// 24, and there equation 29-3 still leaves Fm+ an MBAUD of 1; on the AVR
+/// EA, 10 MHz is under its Fm+ floor of 12 MHz.
+constexpr uint32_t refusal_hz = [] -> uint32_t {
+    for (uint8_t i = 0; i < DynClock::rate_count; ++i) {
+        const uint32_t r = DynClock::rate_hz(i);
+        if (Serial::can_baud(r, 460'800u) && !twi_baud_for(r, I2cSpeed::fast_plus_1m)) {
+            return r;
+        }
+    }
+    return 0u;
+}();
 // ---- the client half, serviced by polling (and by the vector in test i) ------
 
 volatile uint16_t cl_addr_hits = 0;
@@ -1625,7 +1662,7 @@ void ti_interrupts() {
     quiesce();
 }
 
-// ---- j: a rebase under traffic, and the arbiter -------------------------------
+// ---- j: a commit under traffic, and the arbiter -------------------------------
 
 /// A tiny AO: somewhere for the arbiter's reply to land.
 struct Sink {
@@ -1679,9 +1716,9 @@ void tj_rebase() {
             Client::init(DynClock{}, {.address = client_addr}));
 
     (void)rebase_step(SysClock::hz, at24 ? "at 24 MHz" : "at 20 MHz");
-    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", DynClock::set(SysClock::hz / 2u));
+    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", switched(SysClock::hz / 2u));
     (void)rebase_step(SysClock::hz / 2u, at24 ? "at 12 MHz" : "at 10 MHz");
-    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", DynClock::set(SysClock::hz));
+    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
     (void)rebase_step(SysClock::hz, at24 ? "back at 24 MHz" : "back at 20 MHz");
 
     // The arbiter, on the real bus, against this instance's own client.
@@ -1725,36 +1762,45 @@ void tj_rebase() {
     verdict("the arbiter rejected nothing", Bus::rejected_count() == 0);
 
     // A speed the clock in force cannot make is refused INSIDE start()
-    // and reaches the requester through the arbiter as i2c_rejected: at
-    // a quarter of the board's clock (6 or 5 MHz) a 1 MHz bus would need
-    // a negative MBAUD. Nothing moves on the wire, and the arbiter's own
-    // tally stays (its rejection is the full FIFO's, a different fact).
-    verdict(at24 ? "switch to 6 MHz" : "switch to 5 MHz", DynClock::set(SysClock::hz / 4u));
-    verdict(at24 ? "speed_ok says no to 1 MHz at 6 MHz, yes to 100 kHz"
-                 : "speed_ok says no to 1 MHz at 5 MHz, yes to 100 kHz",
-            !Host::speed_ok(I2cSpeed::fast_plus_1m) && Host::speed_ok(I2cSpeed::standard_100k));
-    cl_reset();
-    status = 0xFF;
-    post<Bus>(Host::Request{client_addr, lend<Lease::reply>(tx_buf), 1, {}, 0, reply_to<Sink, I2cDone>(),
-                            I2cSpeed::fast_plus_1m});
-    // The refusal comes inside start(), in the first dispatch: 50 ms is
-    // generous; the answer is the verdict's `replied` below.
-    replied = brio::wait_ticks<P>(
-        [&] {
-            (void)serve_one<Bus>();   // in its slot: the arbiter holds what waits
-            if (const auto r = Sink::queue.pop()) {
-                status = r->status;
-                return true;
-            }
-            return false;
-        },
-        brio::ticks_from_ms<P>(50));
-    print(serial, at24 ? "  a 1 MHz request at 6 MHz replied " : "  a 1 MHz request at 5 MHz replied ",
-          status, " (i2c_rejected = ", i2c_rejected,
-          "), the client saw ", cl_rx_n, " bytes", crlf);
-    verdict("the request is answered i2c_rejected inside start(), the wire untouched",
-            replied && status == i2c_rejected && cl_rx_n == 0 && Bus::rejected_count() == 0);
-    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", DynClock::set(SysClock::hz));
+    // and reaches the requester through the arbiter as i2c_rejected:
+    // nothing moves on the wire, and the arbiter's own tally stays (its
+    // rejection is the full FIFO's, a different fact). The clock goes to
+    // refusal_hz, where Fm+ has no MBAUD and the console still runs; where
+    // no rate is both, the leg is not run - a switch the console cannot
+    // follow is refused (its prepare() answers cannot), and a 1 MHz request
+    // at a rate that makes Fm+ goes on the wire to a client this loop does
+    // not serve, which holds SCL until the per-bus timeout answers
+    // i2c_timeout (255).
+    if constexpr (refusal_hz == 0u) {
+        bench.skip("a speed the clock in force cannot make, refused inside start(): no rate of "
+                   "this clock lets the console's 460800 baud run and leaves Fm+ without an MBAUD");
+    } else {
+        print(serial, "  the refusal leg at ", refusal_hz, " Hz", crlf);
+        verdict("switch to the refusal leg's rate", switched(refusal_hz));
+        verdict("speed_ok says no to 1 MHz there, yes to 100 kHz",
+                !Host::speed_ok(I2cSpeed::fast_plus_1m) && Host::speed_ok(I2cSpeed::standard_100k));
+        cl_reset();
+        status = 0xFF;
+        post<Bus>(Host::Request{client_addr, lend<Lease::reply>(tx_buf), 1, {}, 0, reply_to<Sink, I2cDone>(),
+                                I2cSpeed::fast_plus_1m});
+        // The refusal comes inside start(), in the first dispatch: 50 ms is
+        // generous; the answer is the verdict's `replied` below.
+        replied = brio::wait_ticks<P>(
+            [&] {
+                (void)serve_one<Bus>();   // in its slot: the arbiter holds what waits
+                if (const auto r = Sink::queue.pop()) {
+                    status = r->status;
+                    return true;
+                }
+                return false;
+            },
+            brio::ticks_from_ms<P>(50));
+        print(serial, "  a 1 MHz request there replied ", status, " (i2c_rejected = ", i2c_rejected,
+              "), the client saw ", cl_rx_n, " bytes", crlf);
+        verdict("the request is answered i2c_rejected inside start(), the wire untouched",
+                replied && status == i2c_rejected && cl_rx_n == 0 && Bus::rejected_count() == 0);
+        verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
+    }
 
     quiesce();
 }
@@ -2175,7 +2221,7 @@ void wait_ms(uint16_t ms) { delay_us(clock, static_cast<uint32_t>(ms) * 1000u); 
 /// The path twi_link_client.hpp drives the command channel over: one
 /// tenure is one run_request() of the polled host (the vectors silent),
 /// a failed attempt is followed by the engine's recover() - an ENABLE
-/// cycle that keeps the baud the letter set, a rebased one included - and
+/// cycle that keeps the baud the letter set, a committed one included - and
 /// the client's waits are fixed delays on this clock.
 struct LinkPort {
     static uint8_t tenure(uint8_t addr, const uint8_t* tx, uint8_t tx_len, uint8_t* rx,
@@ -2941,7 +2987,7 @@ void tr_speeds() {
     quiesce();
 }
 
-// ---- s: a clock rebase under two-board traffic -------------------------------
+// ---- s: a clock commit under two-board traffic -------------------------------
 
 bool two_board_step(uint32_t hz, const char* what) {
     twilink::Params a{};
@@ -3010,10 +3056,10 @@ void ts_rebase() {
     verdict(at24 ? "the peer answers at 24 MHz" : "the peer answers at 20 MHz", link_cmd(Op::ping));
 
     (void)two_board_step(SysClock::hz, at24 ? "at 24 MHz" : "at 20 MHz");
-    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", DynClock::set(SysClock::hz / 2u));
+    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", switched(SysClock::hz / 2u));
     verdict("the command channel survived the switch", link_cmd(Op::ping));
     (void)two_board_step(SysClock::hz / 2u, at24 ? "at 12 MHz" : "at 10 MHz");
-    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", DynClock::set(SysClock::hz));
+    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
     verdict("the command channel survived the switch back", link_cmd(Op::ping));
     (void)two_board_step(SysClock::hz, at24 ? "back at 24 MHz" : "back at 20 MHz");
 

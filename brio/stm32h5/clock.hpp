@@ -49,7 +49,7 @@
  * other occasion, the same type put back after a Stop: the CSI a driver had
  * started comes back with the tree, and no driver whose kernel clock it
  * brings back is to be set up again (docs/stm32h5/pwr.md, "The clock a Stop
- * gives back"). A rate change with its users rebased is a DynamicClock's
+ * gives back"). A rate change that tells its users is a DynamicClock's
  * business, which this stratum does not have yet (docs/stm32h5/clock.md,
  * "Not covered yet"). The Rcc verbs are register accessors with no guard
  * of their own: setup verbs, and a read-modify-write of a register another
@@ -604,6 +604,16 @@ struct Rcc {
     static bool hse_ready() { return (RCC->CR & RCC_CR_HSERDY) != 0u; }
     static bool hse_wait_ready() { return wait(RCC->CR, RCC_CR_HSERDY, true); }
     static bool hse_bypassed() { return (RCC->CR & RCC_CR_HSEBYP) != 0u; }
+    /// The HSE's clock security system (11.4.10): armed, it watches the
+    /// HSE once it is ready, and a failure stops the HSE (and the PLLs it
+    /// feeds), moves the system clock to the HSI or the CSI as STOPWUCK
+    /// says, and raises the non-maskable interrupt, HSECSSF standing until
+    /// HSECSSC clears it (RCC_CIFR, RCC_CICR) - the NMI runs again until
+    /// then. HSECSSON cannot be cleared by software: only a reset or a
+    /// Standby disarms it, so this verb only arms.
+    static void css_arm() { RCC->CR |= RCC_CR_HSECSSON; }
+    static bool css_failed() { return (RCC->CIFR & RCC_CIFR_HSECSSF) != 0u; }
+    static void clear_css() { RCC->CICR = RCC_CICR_HSECSSC; }
 
     // ---- PLL1 (11.4.5, 11.8.7, 11.8.10, 11.8.11) ------------------------------------------
     static void pll1_enable(bool on) { bit(RCC->CR, RCC_CR_PLL1ON, on); }
@@ -926,9 +936,9 @@ struct Rcc {
     /// RCC_CFGR1.STOPWUCK: the system clock a wake from Stop starts on - the
     /// HSI at the rate HSIDIV gave it before the Stop (clear, the reset
     /// value) or the CSI at 4 MHz (set), which 10.8.5 says wakes sooner.
-    /// 11.8.5's caution - not to be changed while the HSE's clock security
-    /// system is on with the HSE the system clock - concerns nothing brio
-    /// arms (the CSS is not built, docs/stm32h5/clock.md).
+    /// 11.8.5's caution: not to be changed while the HSE's clock security
+    /// system is on (css_arm()) with the HSE the system clock - a program
+    /// that arms the system sets this first.
     static void stop_wake_on_csi(bool on) { bit(RCC->CFGR1, RCC_CFGR1_STOPWUCK, on); }
     static bool stop_wake_on_csi() { return (RCC->CFGR1 & RCC_CFGR1_STOPWUCK) != 0u; }
     /// RCC_CFGR1.STOPKERWUCK: the kernel clock a wake from Stop starts, the
@@ -1230,6 +1240,27 @@ struct Clock {
         uses_pll ? SysclkSource::pll1
                  : (src == ClockSource::hse ? SysclkSource::hse
                                             : (src == ClockSource::csi ? SysclkSource::csi : SysclkSource::hsi));
+
+    /// The clock security system's interrupt body under this fixed clock,
+    /// for a program that armed the system (Rcc::css_arm()) over an HSE
+    /// rate: its NMI handler calls it. False when the security system was
+    /// not the reason (its flag down: the caller's to handle). Otherwise
+    /// the flag is cleared and OnFault::fault() runs: the silicon has moved
+    /// the system clock to the HSI (or the CSI, by STOPWUCK), nothing in a program with a fixed clock
+    /// can follow the new rate, so the default (util/clock.hpp's
+    /// CrystalFaultPanic) stops the program on platform P; a program that
+    /// would rather carry on names a type of its own with a static fault().
+    /// True if fault() returns.
+    template <Platform P, class OnFault = CrystalFaultPanic<P>>
+    [[gnu::always_inline]] static bool failure_isr() {
+        static_assert(uses_hse, "brio Clock: the failure body watches the HSE, and this rate does not use it");
+        if (!Rcc::css_failed()) {
+            return false;
+        }
+        Rcc::clear_css();
+        OnFault::fault();
+        return true;
+    }
 
     /// Bring the tree to the named rate, from whatever state it is in (the
     /// header comment's steps). False, and the tree left where it stopped,

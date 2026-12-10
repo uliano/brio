@@ -270,7 +270,7 @@ and, on the H562/H563, DS14258's cell for the signal.
   `reference_hz()` (the core rate last given), `fast_plus_drive()`,
   `idle()`, `spurious_bus_errors()` (ES0565 2.14.2's flags swept),
   `late_reads()` (reads whose receive channel was still running at the
-  STOP), `claim_smba_pad()`, `rebase(hz)`, `unstick()`, `recover()`,
+  STOP), `claim_smba_pad()`, `commit(hz)`, `unstick()`, `recover()`,
   `release()`, `has_dma`.
 
 A bus that states its edges, for the 250 MHz PCLK (the figures the suite
@@ -407,7 +407,7 @@ letter g); a plain `SysClock::init()` later turns it off unless the type
 uses it, and asks for every driver to be set up again. The PLL output is
 checked at
 `init()`, which answers false where the type does not run it, and its rate
-is read from the type there, so `rebase()` keeps it; table 21 gives the
+is read from the type there, so `commit()` keeps it; table 21 gives the
 I2C the PLL's own ceiling at every scale, which the type already
 enforces. The pair runs PLL3's R at 50 MHz: the three speeds at the
 arithmetic's floor plus the 29 to 33 cycles the bus adds, as on the PCLK
@@ -672,4 +672,4 @@ Implemented, not bench-verified:
 - The wake from Stop on the CSI kernel, with ADDRACLR, or with a Stop
   entered while a tenure to this target is in flight: letter x wakes on
   the HSI with ADDR standing, from a bus idle at the Stop.
-- `rebase()` under a dynamic clock (this stratum has no DynamicClock).
+- `commit()` under a dynamic clock (this stratum has no DynamicClock).

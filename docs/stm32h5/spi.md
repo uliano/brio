@@ -320,7 +320,7 @@ SpiKernel::hsi>`:
 - `prime(mode, clock, bits)` (for a caller that frames the select: SCK at
   the new idle level before the select falls), `bit_order(lsb)`,
   `clock_for(hz)`, `sck_hz(c)`, `max_sck_hz()`, `ceiling_clock()`,
-  `reference_hz()` (the kernel clock), `rebase(hz)`, `recover()` (the
+  `reference_hz()` (the kernel clock), `commit(hz)`, `recover()` (the
   arbiter's verb after its timeout; false when the configuration does not
   read back), `release()`, `has_dma`, `has_ready`. `prime()`,
   `bit_order()`, `recover()` and `release()` want an idle bus; nothing
@@ -734,7 +734,7 @@ Implemented, not bench-verified:
 - An enabled idle host's current in Stop (the host leaves SPE set between
   requests): a meter. Its first request after the wake is measured on
   PLL3's P with no new `init()` (`test_stm32h5_pll` letter g).
-- `rebase()` under a dynamic clock (this stratum has no DynamicClock).
+- `commit()` under a dynamic clock (this stratum has no DynamicClock).
 - `spi_overrun`: letter o requires every starved request to end
   `spi_overrun` within its bound, at 8, 16 and 32 bits at the bypass and
   at 4 bits at /2, and the request after it exact; it has not run with the

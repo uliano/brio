@@ -232,7 +232,7 @@ park is what a switch costs, and it is measured.
 - `apb_hz(clock, on_apb2)` - the bus rate a peripheral's divisor
   divides, folding for a static clock; `apb_divider_at(hclk, on_apb2)`
   and `apb_hz_at(hclk, on_apb2)` - THE PRESCALER RULE IN ONE PLACE,
-  which `Clock`'s `apb1_div`/`apb2_div` fold and which a driver rebased
+  which `Clock`'s `apb1_div`/`apb2_div` fold and which a driver committed
   by the dynamic clock calls with the NEW rate (the RCC still holds the
   old divider at that moment).
 - `Rates<R0, R1, ...>` - the pack of rates a `DynamicClock` may run at,
@@ -242,9 +242,18 @@ park is what a switch costs, and it is measured.
   `rate_count`, `rate_hz(i)`, `rate_index()`, `rate_pclk1_hz(i)`,
   `rate_pclk2_hz(i)`, `rate_source(i)`, `rate_regime(i)`,
   `rate_wait_states(i)`, `regime()`; `index_of(hz)`, `can_run_at(hz)`,
-  `rebases<U>`; `init()` (the boot rate, no fan-out), `set<hz>()`,
-  `set(hz)`, `set_index<i>()`, `set_index(i)`, `restore()` (the CURRENT
-  rate again after a Stop, no fan-out) and `switching()`. Refused at
+  `lists<U>`; `init()` (the boot rate, no switch); `prepare(hz)` /
+  `prepare_index(i)` (`ClockReady`), `commit()`, `abandon()`, `set<hz>()`,
+  `set(hz)`, `set_index<i>()`, `set_index(i)` (each a `RateChange`:
+  `done`, `busy` with nothing moved, `refused`, `failed` with the rate it
+  left back); `state()`, `run_begins()` and the keyed
+  `prepare`/`set(RateKey<M>, hz)` (the three situations); `fallback_index()`,
+  `failure_isr()` (the NMI's body: the fall to the HSI recorded, the tick
+  reloaded) and `follow_failure()` (the forced commit, main context);
+  `restore()` (the CURRENT rate again after a Stop, no switch) and
+  `switching()`. A fixed `Clock`'s `failure_isr<P>()` answers the same
+  fall with a clock fault, `CrystalFaultPanic<P>` by default; `Rcc`
+  adds `css_failed()` and `clear_css()` beside `css(on)`. Refused at
   compile time: an empty or over-long pack, a rate that is not a static
   `Clock`, a rate the pack does not name, a position past its end,
   `F_CPU` defined.
@@ -288,7 +297,7 @@ gives 45 MHz at 180; `clock_hz(clock)` stays 180 MHz for the
 timebase and `delay_us`.
 
 A program that moves between rates names the pack and the users it
-rebases; the first rate is the boot rate, and a driver left out of the
+commits; the first rate is the boot rate, and a driver left out of the
 list does not compile:
 
 ```cpp
@@ -300,12 +309,12 @@ using SysClock = brio::DynamicClock<brio::Rates<Top, Mid, Rest>, brio::Ticker, S
 constexpr SysClock clock;
 
 SysClock::init();                 // Top: 180 MHz in over-drive
-SysClock::set<16'000'000>();      // the users rebased, then the park and the HSI
-SysClock::set_index(0);           // ... and back up
+(void)SysClock::set<16'000'000>();   // done, or busy with nothing moved: the users asked, the park and the HSI, then told
+(void)SysClock::set_index(0);        // ... and back up
 ```
 
 `restore()` is what a sleep site calls after a Stop
-([pwr.md](pwr.md)): the CURRENT rate again, with no fan-out, because
+([pwr.md](pwr.md)): the CURRENT rate again, with no switch, because
 the users already hold the divisors for it.
 
 ## Bench findings
@@ -352,7 +361,7 @@ four boards:
 
 **The dynamic clock, walked** (`test_stm32f4_power` letter f, on the
 Nucleo-F446RE): a pack of six rates from the top down to the HSI, the
-kernel ticker and the console among the users it rebases. Each rate
+kernel ticker and the console among the users it commits. Each rate
 weighed as 100 kernel ticks against the LSE crystal, which is what says
 the PLL, the prescalers and the ticker's reload all followed:
 

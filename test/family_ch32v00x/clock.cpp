@@ -99,7 +99,9 @@ void rcc_verbs() {
 // ---- the runtime regime ----------------------------------------------------
 struct Follower {
     static inline uint32_t hz = 0;
-    static void rebase(uint32_t next) { hz = next; }
+    static constexpr bool serves(uint32_t) { return true; }
+    static brio::ClockReady prepare(uint32_t) { return brio::ClockReady::ready; }
+    static void commit(uint32_t next) { hz = next; }
 };
 static_assert(ClockUser<Follower>);
 
@@ -110,8 +112,8 @@ static_assert(Dyn::rate_count == 16);
 static_assert(Dyn::rate_hz(0) == 48'000'000 && Dyn::rate_hz(2) == 16'000'000);
 static_assert(Dyn::rate_hz(11) == 3'000'000 && Dyn::rate_hz(15) == 187'500);
 static_assert(Dyn::can_run_at(6'000'000) && !Dyn::can_run_at(10'000'000));
-static_assert(Dyn::rebases<Follower>);
-static_assert(!Dyn::rebases<int>);
+static_assert(Dyn::lists<Follower>);
+static_assert(!Dyn::lists<int>);
 static_assert(clock_follows<Dyn, Follower>());
 static_assert(!clock_follows<Dyn, int>());
 
@@ -123,3 +125,13 @@ void dynamic_verbs() {
     (void)Dyn::rate_index();
     (void)clock_hz(Dyn{});
 }
+
+// ---- a crystal's failure (ch32v00x/clock.hpp's dynamic body) ----------------------
+// Boot on the PLL doubling a crystal; the body and its forced commit
+// compiled.
+using CssClock = DynamicClock<PllXtal, Follower>;
+bool css_body() { return CssClock::failure_isr(); }
+bool css_follow() { return CssClock::follow_failure() == RateChange::done; }
+// The fixed clock's clock fault over a crystal, compiled.
+#include "ch32v00x/platform.hpp"
+bool css_fixed() { return Xtal::failure_isr<Ch32v00xPlatform<>>(); }

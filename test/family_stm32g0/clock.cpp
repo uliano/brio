@@ -64,8 +64,16 @@ static_assert(flash_wait_states_for(PowerRegime::low_power_run, 2'000'000) == 0)
 // The dynamic clock over a pack of three tuples: the discrete-rate
 // surface, the users list, the first-match rule of set<hz>() and the
 // by-position verbs.
-struct UserA { static void rebase(uint32_t) {} };
-struct UserB { static void rebase(uint32_t) {} };
+struct UserA {
+    static constexpr bool serves(uint32_t) { return true; }
+    static brio::ClockReady prepare(uint32_t) { return brio::ClockReady::ready; }
+    static void commit(uint32_t) {}
+};
+struct UserB {
+    static constexpr bool serves(uint32_t) { return true; }
+    static brio::ClockReady prepare(uint32_t) { return brio::ClockReady::ready; }
+    static void commit(uint32_t) {}
+};
 struct NotAUser {};
 using Dyn = DynamicClock<Rates<Fast, Mid, Lpr>, UserA, UserB>;
 static_assert(!Dyn::is_static);
@@ -77,7 +85,7 @@ static_assert(Dyn::rate_source(0) == SysclkSource::pllrclk &&
               Dyn::rate_source(1) == SysclkSource::hsisys);
 static_assert(Dyn::can_run_at(16'000'000) && !Dyn::can_run_at(8'000'000));
 static_assert(Dyn::index_of(2'000'000) == 2 && Dyn::index_of(1) == Dyn::rate_count);
-static_assert(Dyn::rebases<UserA> && Dyn::rebases<UserB> && !Dyn::rebases<NotAUser>);
+static_assert(Dyn::lists<UserA> && Dyn::lists<UserB> && !Dyn::lists<NotAUser>);
 static_assert(clock_follows<Dyn, UserA>() && !clock_follows<Dyn, NotAUser>());
 static_assert(clock_follows<Fast, NotAUser>());   // a static clock follows nothing
 // Two rates sharing an hz: set<hz>() takes the first, set_index() names one.

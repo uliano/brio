@@ -168,7 +168,7 @@ void spi_host_verbs() {
     constexpr SysClock clock;
     (void)Host::init(clock, 10'000'000);
     (void)Host::init(clock);
-    Host::rebase(SysClock::pclk_hz, SysClock::hz);
+    Host::commit(SysClock::pclk_hz, SysClock::hz);
     (void)Host::clock_for(1'000'000);
     (void)Host::sck_hz(SpiClocks::div4);
     (void)Host::max_sck_hz();

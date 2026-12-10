@@ -1,15 +1,15 @@
 // clock_console - the console app on a RUNTIME-VARIABLE clock: the
 // bench test of brio::DynamicClock. Type CLOCK <div> and CLK_PER changes
-// under the running program; if the console keeps talking, the rebase
-// fan-out did its job (Serial drained its TX at the old rate and took a
-// new BAUD before the switch), and if UPTIME keeps counting true
+// under the running program; if the console keeps talking, the switch
+// did its job (Serial let its reply out at the old rate, then took a new
+// BAUD after the switch), and if UPTIME keeps counting true
 // seconds the kernel timebase (RTC/PIT, time events) did not even
 // notice.
 //
 //   SysClock = DynamicClock<Boot, Serial>: Boot is the static 24 MHz
 //   crystal configuration; Serial is the one clocked user here (a Twi
-//   or Spi engine would be listed too). SysClock::set(hz) fans the new
-//   rate out to the users, THEN reprograms the main prescaler. The
+//   or Spi engine would be listed too). SysClock::set(hz) asks the
+//   users, reprograms the main prescaler, then tells the users. The
 //   app speaks Hz; which prescaler produces them is the clock's detail.
 //
 // build: monitor_speed = 115200
@@ -25,7 +25,8 @@
 //
 // A rate change happens INSIDE the Console dispatch, main context, in
 // the middle of nothing: the reply is printed first (so it goes out at
-// the old rate), then set() drains and switches. Bytes received during
+// the old rate), then the console waits for its own reply to leave and
+// set() switches. Bytes received during
 // the switch may be garbled - type after the prompt comes back.
 //
 // The answer follows the bench's console protocol (cli/bench/console.py):
@@ -55,7 +56,7 @@
 using P = brio::AvrPlatform;
 
 // The clock, runtime regime: Boot names the source (24 MHz crystal on
-// PA0/PA1, OSCHF fallback), DynamicClock lists the users to rebase on
+// PA0/PA1, OSCHF fallback), DynamicClock lists the users to ask and tell on
 // every change. Declared after Serial below - it must know the type.
 using Boot = brio::Clock<brio::ClockSource::crystal, 24'000'000>;
 
@@ -64,7 +65,7 @@ namespace {
 using Serial = brio::Uart<2, brio::Route::alt1>;  // rings 64/256 (defaults)
 constexpr Serial serial;                          // tag for print(serial, ...)
 
-using SysClock = brio::DynamicClock<Boot, Serial>;   // Serial rebased on set()
+using SysClock = brio::DynamicClock<Boot, Serial>;   // Serial asked and told on set()
 constexpr SysClock clock;
 constexpr uint32_t baud = 115200;
 
@@ -133,9 +134,17 @@ private:
             return;
         }
         brio::print(s, "switching to ", next, " Hz", brio::crlf);
-        // Reply is queued at the old rate; set() drains it (Serial::rebase
-        // waits for TX idle), reprograms BAUD, then switches.
-        SysClock::set(next);
+        // The reply is queued at the old rate, and the switch answers busy
+        // while a byte of it is on the wire (Serial::prepare()): this
+        // console, which does nothing else meanwhile, lets its own reply
+        // out first - a few milliseconds at 115200 baud, bounded so a
+        // wedged line cannot hold the dispatch - then switches once.
+        for (uint32_t spins = 0; !Serial::tx_idle() && spins < 2'000'000u; ++spins) {
+        }
+        if (SysClock::set(next) != brio::RateChange::done) {
+            brio::print(s, "not switched: the console was still busy", brio::crlf);
+            return;
+        }
         brio::print(s, "now at ", SysClock::hz(), " Hz", brio::crlf);
     }
 

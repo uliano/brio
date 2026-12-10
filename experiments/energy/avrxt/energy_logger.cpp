@@ -166,6 +166,22 @@ uint16_t adc_single() {
 
 // ---- the live phase ---------------------------------------------------------
 
+/// A rate switch the run counts on: the console's last line let out
+/// first (bounded), a converter's conversion stopped (its prepare()
+/// answers busy while one runs, and the commit restarts a free-running
+/// watch), then set(); a switch still refused is counted and reported.
+uint16_t refused_switches = 0;
+void switch_rate(uint32_t hz) {
+    for (uint32_t spins = 0; !Serial::tx_idle() && spins < 2'000'000u; ++spins) {
+    }
+    Adc0::stop();
+    for (uint16_t turn = 0; Adc0::busy() && turn < 256u; ++turn) {
+    }
+    if (SysClock::set(hz) != brio::RateChange::done) {
+        refused_switches = static_cast<uint16_t>(refused_switches + 1u);
+    }
+}
+
 struct LiveResult {
     uint16_t bursts = 0;
     bool detector_ok = true;
@@ -175,8 +191,8 @@ LiveResult live_strategy(uint8_t strat, uint32_t ms, uint16_t iters) {
     LiveResult r{};
     const bool watch = (strat == 0u || strat == 2u);
 
-    if (strat == 1u) { (void)SysClock::set(3'000'000); }
-    if (strat == 2u) { (void)SysClock::set(6'000'000); }
+    if (strat == 1u) { switch_rate(3'000'000); }
+    if (strat == 2u) { switch_rate(6'000'000); }
     if (strat == 4u) {
         // sprint_duty: the frugal watch the first map point demanded -
         // STANDBY between PIT ticks, ONE single conversion per wake
@@ -219,7 +235,7 @@ LiveResult live_strategy(uint8_t strat, uint32_t ms, uint16_t iters) {
 
     if (!detector_init(watch)) {
         r.detector_ok = false;
-        (void)SysClock::set(24'000'000);
+        switch_rate(24'000'000);
         return r;
     }
 
@@ -259,11 +275,11 @@ LiveResult live_strategy(uint8_t strat, uint32_t ms, uint16_t iters) {
         }
 
         // -- the burst: work at full (or the strategy's) speed --
-        if (strat == 1u) { (void)SysClock::set(24'000'000); }
+        if (strat == 1u) { switch_rate(24'000'000); }
         work(iters);
         Witness::toggle();
         ++r.bursts;
-        if (strat == 1u) { (void)SysClock::set(3'000'000); }
+        if (strat == 1u) { switch_rate(3'000'000); }
 
         // -- wait for the stimulus to drop before re-arming --
         while (brio::Ticker::millis() - t0 < ms) {
@@ -276,7 +292,7 @@ LiveResult live_strategy(uint8_t strat, uint32_t ms, uint16_t iters) {
     }
 
     Adc0::window_off();
-    (void)SysClock::set(24'000'000);
+    switch_rate(24'000'000);
     return r;
 }
 
@@ -364,6 +380,7 @@ private:
 
         brio::print(s, "RUN done: t=", t_ms, " ms, bursts=", res.bursts,
                     res.detector_ok ? "" : ", DETECTOR REFUSED",
+                    refused_switches != 0u ? ", RATE SWITCHES REFUSED" : "",
                     brio::crlf);
     }
 

@@ -71,7 +71,7 @@
  * ## The caveat that outlives this file
  * SysTick is clocked from the CPU clock, so its reload is a function of
  * Clock::hz. There is no DynamicClock on this target; if one arrives,
- * this ticker must either become a ClockUser (rebase the reload) or
+ * this ticker must either become a ClockUser (commit the reload) or
  * move to the RTC. init()'s clock_follows assertion below is what will
  * refuse to compile on that day, which is the point.
  *

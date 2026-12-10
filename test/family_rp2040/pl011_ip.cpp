@@ -95,7 +95,7 @@ void pl011_transport_verbs() {
     (void)Plain::set_baud(Clock::hz, 9600);
     (void)Plain::set_format({.bits = UartBits::five});
     (void)Plain::loopback(true);
-    Plain::rebase(12'000'000);
+    Plain::commit(12'000'000);
     (void)Plain::harvest();
     (void)Plain::dma_faults();
     Plain::release();

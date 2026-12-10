@@ -119,6 +119,7 @@
 
 #include "kernel/platform.hpp"
 #include "util/bench.hpp"
+#include "util/clock.hpp"
 #include "util/stream.hpp"
 
 namespace brio {
@@ -357,6 +358,42 @@ template <CycleRuler R, TxIdleSink Console>
 [[nodiscard, gnu::always_inline]] inline bool console_drain(uint32_t budget_us = 200'000u) {
     auto idle = [] { return Console::tx_idle(); };
     return test_wait_detail::wait_cycles<R>(idle, us_cycles<R>(budget_us));
+}
+
+/**
+ * A dynamic clock's switch from a letter whose own prints keep the
+ * console - one of the clock's users - busy: the console drained first
+ * (console_drain(), at most budget_us microseconds on ruler R), then
+ * change() called once and its answer returned as it is: `busy` when the
+ * drain ran out of its budget or another user had work in flight, which
+ * the letter judges like any other answer. change() is a callable that
+ * makes the switch and returns its RateChange - a set(), a set_index(), a
+ * keyed set(). Main context; never masks; nothing waits after the drain.
+ */
+template <CycleRuler R, TxIdleSink Console, typename F>
+[[nodiscard]] inline RateChange drained_switch(F&& change, uint32_t budget_us = 200'000u) {
+    (void)console_drain<R, Console>(budget_us);
+    return change();
+}
+
+/// drained_switch() for the commonest change, DynClock::set(hz).
+template <CycleRuler R, TxIdleSink Console, typename DynClock>
+[[nodiscard]] inline RateChange drained_set(uint32_t hz, uint32_t budget_us = 200'000u) {
+    return drained_switch<R, Console>([hz] { return DynClock::set(hz); }, budget_us);
+}
+
+/**
+ * A baud change from a letter: the port drained first (console_drain() on
+ * the port itself, at most budget_us microseconds on ruler R - what it
+ * queued was meant for the old rate), then Port::set_baud(hz, baud) once,
+ * its answer returned as it is: `busy` when the drain ran out of its
+ * budget, which the letter judges like any other answer. Main context;
+ * never masks.
+ */
+template <CycleRuler R, TxIdleSink Port>
+[[nodiscard]] inline BaudChange drained_set_baud(uint32_t hz, uint32_t baud, uint32_t budget_us = 200'000u) {
+    (void)console_drain<R, Port>(budget_us);
+    return Port::set_baud(hz, baud);
 }
 
 /**

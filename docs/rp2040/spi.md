@@ -230,7 +230,7 @@ its reset state, whose pull-down would fight the host's pull-up.
   `SpiEngine::dma` runs on the DMA engines at any length, refused
   (`spi_rejected`) on a host with none and for what they cannot carry. The
   request is 28 bytes here, laid out words first. `init(clock, max_sck_hz)`,
-  `rebase(pclk, sys)`, `clock_for(hz)`, `sck_hz`, `ceiling_clock`,
+  `commit(pclk, sys)`, `clock_for(hz)`, `sck_hz`, `ceiling_clock`,
   `prime()` for a caller framing its own select, `frame_select` (the
   pin set names `cs`: the block's own frame signal drives that pad - a
   select a frame in modes 0 and 2, one a run of back-to-back frames in

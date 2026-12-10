@@ -134,7 +134,7 @@ which is the SAM D21's power-of-two prescaler. A power-of-two reading
 cannot reach 39.5.3's own /512 from an eight-bit field at all. Measured
 (below), and `sdadc_prescaler_divisor()` follows the datasheet.
 
-There is no `rebase()` and no `ClockUser`: the converter has its own
+There is no `commit()` and no `ClockUser`: the converter has its own
 generic clock channel, so a main-clock change does not move CLK_SDADC
 (the DynamicClock deferral in [clock.md](clock.md)).
 

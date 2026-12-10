@@ -20,8 +20,9 @@
  * }
  * ```
  *
- * Who calls what: init() and rebase() are the main context's (setup, and
- * the dynamic clock's fan-out); tick() is the SysTick handler's and
+ * Who calls what: init(), prepare() and commit() are the main context's
+ * (setup, and the dynamic clock's switch; commit() also a crystal
+ * failure's handler, cortexm/ticker.hpp); tick() is the SysTick handler's and
  * nobody else's; the readings are callable from any context, and now()
  * masks interrupts for the two loads it must take together. The
  * ticker is a monostate - a class with static state and no instances:
@@ -68,7 +69,7 @@
  * ## The caveat that outlives this file
  * SysTick is clocked from HCLK, so its reload is a function of the
  * clock's rate. Under this target's DynamicClock (stm32g0/clock.hpp)
- * the ticker is a ClockUser - rebase(hz) reprograms the reload and
+ * the ticker is a ClockUser - commit(hz) reprograms the reload and
  * restarts the period, losing the phase of the tick in progress, late
  * and never early (cortexm/ticker.hpp) - and a program that minds that
  * runs tickless on the LPTIM instead, off SYSCLK altogether. init()'s

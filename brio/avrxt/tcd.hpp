@@ -1134,10 +1134,10 @@ struct TcdPwmConfig {
  * dead times), and the concept wants a compile-time one. A half-bridge
  * driver is not a dimmable LED.
  *
- * A ClockUser: rebase() re-derives the period from the new CLK_PER when
+ * A ClockUser: commit() re-derives the period from the new CLK_PER when
  * the TCD is clocked from CLK_PER and the caller asked for a frequency;
  * a TCD on OSCHF, the PLL or EXTCLK does not move with the main clock at
- * all, and rebase() then leaves it alone.
+ * all, and commit() then leaves it alone.
  *
  *   using Pwm = brio::TcdPwm<brio::TcdRoute::def>;
  *   Pwm::init(clock, {.clock = brio::TcdClock::pll, .source_hz = 48'000'000,
@@ -1170,7 +1170,9 @@ struct TcdPwm {
 
     /// ClockUser: only a TCD clocked from CLK_PER and asked for a rate
     /// in hertz has anything to follow.
-    static void rebase(uint32_t clk_per_hz) {
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t clk_per_hz) {
         if (cfg_.clock != TcdClock::clkper || cfg_.hz == 0) return;
         (void)apply(clk_per_hz);
     }

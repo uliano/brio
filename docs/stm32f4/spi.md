@@ -362,7 +362,7 @@ completion moves those pads.
 
 The verbs: `init(clock, max_sck_hz)` (the shared surface) and `init(clock,
 Config)` - `Config` being `max_sck_hz`, `sck_speed` and `mosi_speed`, the
-classes of the two pads a host drives ("The pads") - `rebase(sysclk)`,
+classes of the two pads a host drives ("The pads") - `commit(sysclk)`,
 `clock_for`, `sck_hz`, `max_sck_hz`, `ceiling_clock`, `reference_hz`
 (the instance's APB clock), `prime`, `bit_order`, `lsb_first`, `start`,
 `dma_isr` (the streams' interrupt body), `error_isr` (the instance's own
@@ -1616,9 +1616,9 @@ Implemented, not bench-verified (each with what would measure it):
 - The DCS link's commands and pixel rows over the transmit-only shape
   against a panel: the STM32F411CE's display (the breadboard finding)
   wants a run of its probe over this host.
-- `rebase()` and the SCK ceiling across a clock change: the family's
+- `commit()` and the SCK ceiling across a clock change: the family's
   `DynamicClock` ([clock.md](clock.md)) exists, and no program here makes
-  an `SpiHost` one of its users. `rebase()` derives the APB rate from
+  an `SpiHost` one of its users. `commit()` derives the APB rate from
   the new SYSCLK (`apb_hz_at`) - reading the divider back, the I2C hosts
   measured, reads the rate being left. What would measure it is a
   transfer timed against the partner at every rate of a pack.

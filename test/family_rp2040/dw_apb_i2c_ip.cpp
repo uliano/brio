@@ -99,7 +99,7 @@ void dw_apb_i2c_resource_verbs() {
 void dw_apb_i2c_host_verbs() {
     constexpr Clock clock;
     (void)Plain::init(clock);
-    Plain::rebase(48'000'000);
+    Plain::commit(48'000'000);
     (void)Plain::speed_ok(I2cSpeed::fast_plus_1m);
     (void)Plain::timing_of(I2cSpeed::fast_400k);
     (void)Plain::scl_hz(I2cSpeed::standard_100k);

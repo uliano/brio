@@ -145,12 +145,17 @@ families with no single prescaler to index. So `DynamicClock<Rates<R0,
 R1, ...>, Users...>` names its discrete set as an explicit pack of static
 `Clock` tasks (R0 the boot rate), and a switch is DIRECTION-AWARE around
 the regulator: rising, low-power run is left (REGLPF clear) and the
-range raised (VOSF clear) BEFORE the fan-out and the rate's `apply()`
-(wait states up, then the root); falling, the fan-out and the rate's
-`apply()` go first (the root, then wait states down) and the range and
-LPR follow inside it. A Stop drops SYSCLK to HSISYS with the PLL off and
+range raised (VOSF clear) BEFORE the rate's `apply()` (wait states up,
+then the root); falling, the rate's `apply()` goes first (the root, then
+wait states down) and the range and LPR follow inside it. In both
+directions the users are asked first (`prepare()`, a switch with a user
+busy moving nothing) and told after (`commit()`), and the switch answers
+`done`, `busy`, `refused` or `failed` ([../design/clock.md](../design/clock.md),
+"A rate change asks, then tells"); the HSE's clock security system has
+nothing to watch here, every rate running on HSI16 or the PLL fed by
+it. A Stop drops SYSCLK to HSISYS with the PLL off and
 HSIDIV and LPR kept (pwr.md fact 4); `restore()` re-runs the CURRENT
-rate's `apply()` with no fan-out, or finds it in force and does nothing.
+rate's `apply()` with no switch, or finds it in force and does nothing.
 The design and its reasons: [../design/clock.md](../design/clock.md).
 
 **HSISYS is not left divided behind a PLL rate.** A PLL rate takes
@@ -182,7 +187,7 @@ Stop 0 at HSIDIV = /4, where the RTC does (usart.md, pwr.md).
 **The KERNEL clocks are the other half of RCC_CCIPR and they are what a
 serial port really divides.** USARTnSEL picks PCLK / SYSCLK / HSI16 /
 LSE for USART1..3 and for both LPUARTs (5.4.21), and a port on HSI16 or
-LSE does not move when SYSCLK does - which is what makes `rebase()` a
+LSE does not move when SYSCLK does - which is what makes `commit()` a
 no-op for it, on purpose. `kernel_clock(pos, code)` is the one verb, and
 each peripheral publishes its own field position from the reserve
 (`stm32g0/device_tables.hpp`, the table of what each part has, read off
@@ -191,8 +196,9 @@ the device header).
 **Who follows a SYSCLK change, and who refuses one** - the inventory
 the build enforces through `clock_follows` (a driver initialized with a
 dynamic clock must be among its users, or it does not compile): the
-`Uart` FOLLOWS (a `ClockUser` whose `rebase` drains and reloads BRR,
-folded to nothing for a port on HSI16 or LSE - which is how a console
+`Uart` FOLLOWS (a `ClockUser` that is busy while a byte is on its way
+out and reloads BRR at the commit, folded to ready and nothing for a
+port on HSI16 or LSE - which is how a console
 survives every switch untouched); the SysTick `BasicTicker` and
 `SysTickCounter` FOLLOW (a new reload; the ticker restarts its period
 and loses the phase of the tick in progress - under a tick, late, never
@@ -202,9 +208,9 @@ timebase on the crystal never asks); the `Adc` FOLLOWS in a PCLK mode
 35 MHz, a pure function of config and rate; a no-op in the asynchronous
 mode); the timers REFUSE (`tim_clock_hz` asserts a static clock: a
 timer's periods, prescalers and captures are all in PCLK cycles and no
-`rebase` can keep them - a rescaling program keeps its timers on what
+`commit` can keep them - a rescaling program keeps its timers on what
 does not move, the LPTIM on LSE and the RTC); `SyncHost`, `IrdaLink`
-and `Smartcard` REFUSE (no `rebase`); the FDCAN and the window watchdog
+and `Smartcard` REFUSE (no `commit`); the FDCAN and the window watchdog
 take the bus rate as a number and keep it; the LPTIM, the RTC and the
 IWDG never see SYSCLK at all. `delay_us` dispatches on the rate index
 into a per-rate table built at compile time - no division at wait time
@@ -266,15 +272,20 @@ difference. (It is also NOT a way round 2.2.4 - measured, usart.md.)
 - `DynamicClock<Rates<...>, Users...>` - `is_static` false, `hz()`,
   `pclk_hz()`, the discrete-rate surface `rate_count` / `rate_hz(i)` /
   `rate_index()` / `rate_regime(i)` / `rate_source(i)` /
-  `power_regime()`, `rebases<U>`, `index_of(hz)` / `can_run_at(hz)`,
-  `init()` (the boot rate, no fan-out, then the prefetch on as
-  `Clock::init()` sets it), `set<hz>()` (a rate outside the
-  pack does not compile) / `set(hz)` (false, nothing changed) - the
-  FIRST rate at that hz - and `set_index<i>()` / `set_index(i)` to name
-  one exactly; each fans the new rate out to the users in list order and
-  then runs the rate's `apply()` inside the direction-aware ladder;
-  `restore()` (the current rate after a Stop, no fan-out; nothing done
-  when SWS already reports its root, or while a `set()` is in progress
+  `power_regime()`, `lists<U>`, `index_of(hz)` / `can_run_at(hz)`,
+  `init()` (the boot rate, no switch, then the prefetch on as
+  `Clock::init()` sets it), `prepare(hz)` / `prepare_index(i)`
+  (`ClockReady`, the users asked, nothing waited for), `commit()`,
+  `abandon()`, `set<hz>()` (a rate outside the pack does not compile) /
+  `set(hz)` - the FIRST rate at that hz - and `set_index<i>()` /
+  `set_index(i)` to name one exactly, each answering `RateChange`
+  (`done`, `busy` with nothing moved, `refused`, `failed` with the rate
+  it left back); each asks the users, runs the rate's `apply()` inside
+  the direction-aware ladder, then tells the users in list order;
+  `state()` and `run_begins()` (the three situations, `failed` never
+  arising here), the keyed `prepare`/`set(RateKey<M>, hz)`;
+  `restore()` (the current rate after a Stop, no switch; nothing done
+  when SWS already reports its root, or while a `commit()` is in progress
   - legal from an ISR); `switching()`.
 - `Rcc` - `hsi_enable`/`hsi_ready`/`hsi_wait_ready`, `hsi_div` (code
   0..7 = divide by 2^code), `pll_enable`/`pll_ready`/`pll_wait`,
@@ -368,8 +379,8 @@ using Site = brio::Stm32g0SleepSite<SysClock, brio::LptimTicker<>>;
 SysClock::init();                    // Fast, the pack's first
 Serial::init(clock, 115200);         // every user asks the same tag
 ...
-SysClock::set<2'000'000>();          // the users rebased, then Slow: LPR last
-SysClock::set_index<0>();            // LPR left, Range 1, then the PLL
+(void)SysClock::set<2'000'000>();    // the users asked, then Slow: LPR last, then the users told
+(void)SysClock::set_index<0>();      // LPR left, Range 1, then the PLL
 ```
 
 After a Stop the plain site's `disarm()` calls `SysClock::restore()` -
@@ -423,7 +434,7 @@ and write bank 2 while the code runs from bank 1, are green on it.
 **The dynamic clock on silicon** (`test_stm32_clock`, ten letters, 41
 verdicts - a letter is one command key of the suite's console and the
 group of verdicts it runs - on the tickless platform with the console on HSI16 and USART1
-as a single-wire loop on PCLK as the rebased user; TIM2 on MCO =
+as a single-wire loop on PCLK as the committed user; TIM2 on MCO =
 HSI16/64 as the wall, weighed at 250 kHz against the crystal inside
 DS13560 table 44's band for HSI16, -1.85..+1.56 %; it reads +0.23..0.28 %):
 
@@ -450,7 +461,7 @@ DS13560 table 44's band for HSI16, -1.85..+1.56 %; it reads +0.23..0.28 %):
   2 -> 16 MHz 260 us (leaving LPR at 2 MHz, where every polled wait is
   slow); 16 -> 64 MHz 76..80 us.
 - **The ADC follows**: a converter on PCLK/1 brought up at 16 MHz reads
-  VREFINT at 16, 64 (its division moved to /2 by the rebase, disabled
+  VREFINT at 16, 64 (its division moved to /2 by the commit, disabled
   and re-enabled - fADC 32 MHz where /1 would be 64), 2 MHz in low-power
   run (/1 again, fADC 2 MHz) and 16 again, VDDA 3310..3316 mV across the
   four; the asynchronous mode at 2 MHz LPR (HSI16/2) reads 3316 with its
@@ -479,12 +490,12 @@ DS13560 table 44's band for HSI16, -1.85..+1.56 %; it reads +0.23..0.28 %):
   register, and only a meter would tell.
 - **The SysTick ticker as a user**: SysTick handed from the
   interrupt-less counter to `BasicTicker` for one letter, its
-  `rebase()` reloading it at every switch - 501..502 ticks per 500 ms
+  `commit()` reloading it at every switch - 501..502 ticks per 500 ms
   of crystal at 16 MHz Range 2, 2 MHz low-power run, 16 MHz on the PLL
   and 64 MHz, inside table 44's band for HSI16 (489..509) - then handed
   back with the handler silent again. (The suite lists BOTH SysTick writers as users for that
-  letter, which no program would do; the two `rebase()` write the same
-  reload and neither touches CTRL - a rebase that reprogrammed CTRL
+  letter, which no program would do; the two `commit()` write the same
+  reload and neither touches CTRL - a commit that reprogrammed CTRL
   would turn the other writer's interrupt off.)
 - **A PLL rate in Range 2**: 16 MHz as PLLRCLK from a VCO at 128 MHz
   (M 1 / N 8 / R 8, exactly table 47's Range 2 ceiling, the driver's
@@ -513,7 +524,7 @@ DS13560 table 44's band for HSI16, -1.85..+1.56 %; it reads +0.23..0.28 %):
 
 `test_stm32_clock` runs on the Nucleo-G071RB (DEV_ID 0x460, REV_ID
 0x2000): the four rungs of the pack, the regimes, the wait states, the
-PLL's refusals, the rebased users and the Stop rounds all behave as the
+PLL's refusals, the committed users and the Stop rounds all behave as the
 type claims.
 
 **THE ONE THING THAT MOVES IS THE WALL.** This suite weighs every rung
@@ -676,7 +687,7 @@ Driver gaps:
   nothing resets a GPIO port); the sleep-mode clock enables (IOPSMENR
   and friends), which come out of reset all set and nothing here
   clears.
-- The dynamic clock's fan-out for the timers (a `rebase` that keeps
+- The dynamic clock's switch for the timers (a `commit` that keeps
   periods across a PSC change is not promisable at the prescaler's
   granularity - refused, stated) and for the USART personalities
   without one (`SyncHost`, `IrdaLink`, `Smartcard` - refused); a
@@ -706,7 +717,7 @@ or flushes it); the prefetch default on the STM32G071RB and the
 STM32G031K8, whose suites have not run with it on (one run of each
 board's suites, and of `bench_stm32`'s letter `f` for its gain, would
 measure it); a `BasicTicker` program (the SysTick
-platform) rescaling under a kernel - the ticker's `rebase` is measured
+platform) rescaling under a kernel - the ticker's `commit` is measured
 as a user, the tick's lateness across a switch (under one tick, by
 construction) is not; and, on the STM32G071RB and the STM32G031K8,
 **`delay_us` at every rung** (letter `h`): judging a 20 us wait needs

@@ -2726,7 +2726,7 @@ StressLeg stress_leg(const char* op, uint32_t baud, uint32_t window_ms,
     // (a wedged console garbles only its own line).
     console_drain();
     brio::spin_us<Ruler>(50'000);   // 50 ms: the script's own settle
-    if (!Serial::set_baud(SysClock::pclk_hz, baud)) {
+    if (Serial::set_baud(SysClock::pclk_hz, baud) != BaudChange::done) {
         return leg;
     }
     brio::spin_us<Ruler>(50'000);
@@ -2767,7 +2767,11 @@ StressLeg stress_leg(const char* op, uint32_t baud, uint32_t window_ms,
     leg.us = cycles_to_us(Ruler::now() - t0);
     // Back to the console rate before anything is printed.
     brio::spin_us<Ruler>(20'000);
-    (void)Serial::set_baud(SysClock::pclk_hz, 115200);
+    // The answer can only be busy here: the rate is one the suite's baud
+    // letters prove reachable, the port is running, and busy means it did
+    // not go idle in the drain's 200 ms - a wedged port, which the verdicts
+    // on the bytes after this line already fail.
+    (void)brio::drained_set_baud<Ruler, Serial>(SysClock::pclk_hz, 115200);
     // AND THEN A LONG SILENCE, which is not politeness but the script's
     // own contract: it collects the leg's traffic until the wire has been
     // quiet for a while, so a report printed too soon is read as payload.
@@ -3959,7 +3963,7 @@ LoadedLeg loaded_leg(uint32_t baud, uint16_t pair) {
     // garbles only its own line).
     (void)brio::console_drain<Ruler, Port>();
     brio::spin_us<Ruler>(50'000);
-    if (!Port::set_baud(SysClock::pclk_hz, baud)) {
+    if (Port::set_baud(SysClock::pclk_hz, baud) != BaudChange::done) {
         return leg;
     }
     brio::spin_us<Ruler>(50'000);
@@ -4029,7 +4033,11 @@ LoadedLeg loaded_leg(uint32_t baud, uint16_t pair) {
     leg.frame = Port::frame_errors();
 
     brio::spin_us<Ruler>(20'000);
-    (void)Port::set_baud(SysClock::pclk_hz, 115200);
+    // The answer can only be busy here: the rate is one the suite's baud
+    // letters prove reachable, the port is running, and busy means it did
+    // not go idle in the drain's 200 ms - a wedged port, which the verdicts
+    // on the bytes after this line already fail.
+    (void)brio::drained_set_baud<Ruler, Port>(SysClock::pclk_hz, 115200);
     for (uint8_t i = 0; i < 5; ++i) {
         brio::spin_us<Ruler>(100'000);   // brio stress's silence, as stress_leg()
     }

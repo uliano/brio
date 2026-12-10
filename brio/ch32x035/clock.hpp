@@ -17,11 +17,12 @@
  * the type claims and nothing reads the hardware - a driver initialized
  * on a chip still at its 8 MHz reset rate with a 48 MHz type runs six
  * times too slowly, and nothing refuses it; init() waits, bounded, for
- * the oscillator's ready flag. DynamicClock's set<hz>() and set(hz) are
- * main-context verbs for a moment when nothing that depends on the rate
- * is mid-transfer; they call every listed user's rebase() in turn before
- * the divider moves. restore() is a sleep site's, and no sleep site
- * exists in this stratum yet. Rcc's verbs are plain register accesses,
+ * the oscillator's ready flag. DynamicClock's set<hz>(), set(hz),
+ * prepare(), commit() and abandon() are main-context verbs that wait for
+ * nothing: they ask every listed user (one with work in flight answers
+ * busy and nothing moves), move the divider, then tell each one in turn.
+ * restore() is a sleep site's, and no sleep site exists in this stratum
+ * yet. Rcc's verbs are plain register accesses,
  * read-modify-writes of a shared register with no guard of their own:
  * a driver opens its gate from its init(), main context, and a program
  * that touches a gate from an interrupt handler masks the other side.
@@ -61,9 +62,9 @@
  *
  * The runtime regime. `DynamicClock<Boot, Users...>` is the CH32V00x's
  * shape, and the simplest there is: one root, one divider, and
- * set<hz>() / set(hz) that name the new rate, fan it out to the users
- * synchronously and in list order, and then move the divider - with the
- * flash wait states raised before a rise and lowered after a fall. The
+ * set<hz>() / set(hz) that name the new rate, ask the users, move the
+ * divider - with the flash wait states raised before a rise and lowered
+ * after a fall - and then tell the users, in list order. The
  * discrete-rate surface (rate_count, rate_hz, rate_index) is what a delay
  * table indexes by.
  */
@@ -356,26 +357,48 @@ struct Clock {
 };
 
 /**
- * The runtime regime. Boot is a static Clock<ClockSource::internal,
- * 48'000'000> naming the root at its undivided rate; set<hz>() / set(hz)
- * name the new rate (the app speaks Hz - the HPRE code that produces it
- * is this silicon's detail, resolved by hpre_for; a rate no divider
- * reaches is a compile error / a false), fan it out to Users (each a
- * ClockUser, checked where the list is written) in list order,
- * synchronously, and THEN move the divider - so a user can drain what it
- * has in flight at the old rate before adopting the new one. The flash
- * wait states are raised before a rise and lowered after a fall, so the
- * array is never read with fewer waits than its rate needs. Call set()
- * from main context only, when nothing that depends on the rate is
- * mid-transfer; a driver that takes this clock's tag and is not among
- * the Users is refused where it is initialized (its init()'s
- * static_assert).
+ * The runtime regime. Boot is a static Clock<...> naming the root and
+ * its undivided rate; the dynamic set is that rate over the sixteen HPRE
+ * codes (the app speaks Hz - the code that produces it is this silicon's
+ * detail, resolved by hpre_for). Users are the drivers whose divisors
+ * follow HCLK, each a ClockUser (util/clock.hpp: serves, prepare,
+ * commit), checked by the concept where the list is written. Their
+ * serves() is checked for the rate a set<hz>() names, at compile time,
+ * and for any other at prepare(): the set is implied by the divider
+ * rather than chosen, so a user that cannot serve its slowest rungs (the
+ * tick at a period under a count) refuses those rungs, not the type.
+ *
+ * A switch asks, then tells (docs/design/clock.md): prepare(hz) asks
+ * every user whether it may move now and answers ready, busy or cannot,
+ * waiting for nothing; commit() moves the divider - the flash wait states
+ * raised before a rise and lowered after a fall, so the array is never
+ * read with fewer waits than its rate needs - and then tells every user
+ * the rate reached, in list order; abandon() drops a prepared switch.
+ * set(hz) is the three in one call and answers RateChange: done, busy (a
+ * user had work in flight - a byte in a transmitter, a transfer - and
+ * nothing moved: ask again later), refused (no divider reaches the rate
+ * from the 48 MHz HSI, a user cannot follow it, or the switch is not the
+ * caller's: below), or failed (never, on this family: the divider always
+ * takes). Main context only: main(), or an active object's handler; a
+ * driver that takes this clock's tag and is not among the Users is
+ * refused where it is initialized (its init()'s static_assert).
+ *
+ * The three situations (util/clock.hpp's ClockState): `boot`, the reset
+ * value, where set() is the program's; `running`, from run_begins() on - a
+ * call the program makes as its kernel starts - where a direct set() is
+ * refused and the keyed set(RateKey<M>, hz) is the one switch, made by the
+ * power manager M (the seam a power manager's clock round uses; no manager
+ * exists yet). The third,
+ * `failed`, never arises here: the series has no crystal oscillator and
+ * no clock security system.
  *
  *   using Boot = brio::Clock<brio::ClockSource::internal, 48'000'000>;
  *   using SysClock = brio::DynamicClock<Boot, brio::Ticker, Serial>;
  *   constexpr SysClock clock;
  *   SysClock::init();                 // Boot's init: 48 MHz
- *   SysClock::set<6'000'000>();       // the users rebased, then HPRE /8
+ *   if (SysClock::set<6'000'000>() == brio::RateChange::busy) {
+ *       // a user had work in flight: nothing moved, ask again later
+ *   }
  */
 template <typename Boot, ClockUser... Users>
 struct DynamicClock {
@@ -391,17 +414,22 @@ struct DynamicClock {
     static uint32_t pclk_hz() { return hz_; }
 
     /// The discrete-rate surface: this clock only ever runs at source_hz
-    /// divided by one of the sixteen HPRE codes, so per-rate arithmetic can
-    /// be expanded per index at compile time, and the one runtime fact is
-    /// which code is current. (Three rates have two codes; the low one is
-    /// the spelling hpre_for() picks.)
+    /// divided by one of the sixteen HPRE codes, so per-rate arithmetic
+    /// can be expanded per index at compile time, and the one runtime
+    /// fact is WHICH code is current. (Three rates have two codes; the
+    /// low one is the spelling hpre_for() picks.)
     static constexpr uint8_t rate_count = 16;
     static constexpr uint32_t rate_hz(uint8_t i) { return source_hz / hpre_divider(i); }
     static uint8_t rate_index() { return idx_; }
 
+    /// Is U one of the users this clock lists? Drivers assert this in
+    /// init(clock) (clock_follows).
     template <typename U>
-    static constexpr bool rebases = (std::same_as<U, Users> || ...);
+    static constexpr bool lists = (std::same_as<U, Users> || ...);
 
+    /// Boot's init(): the root at its undivided rate, HPRE 1, rate index
+    /// 0. Its answer is Boot::init()'s; called once in main() as
+    /// Clock::init() is.
     static bool init() {
         const bool ok = Boot::init();
         hz_ = Boot::hz;
@@ -421,26 +449,101 @@ struct DynamicClock {
 
     static constexpr bool can_run_at(uint32_t hz) { return hpre_for(source_hz, hz) != 0xFF; }
 
+    // ---- the three situations ----------------------------------------------
+
+    /// The situation a switch is in (util/clock.hpp's ClockState).
+    static ClockState state() { return running_ ? ClockState::running : ClockState::boot; }
+    /// The program's kernel runs from now on: a direct set() is refused
+    /// from here, and a switch is the keyed one. One store; main context,
+    /// called once as run() begins.
+    static void run_begins() { running_ = true; }
+
+    // ---- the switch: ask, then tell -----------------------------------------
+
+    /// Ask every user whether the clock may move to `hz` now, waiting for
+    /// nothing: `ready` (the switch is prepared: commit() makes it),
+    /// `busy` (a user has work in flight: nothing prepared, ask again),
+    /// `cannot` (no divider reaches `hz`, a user cannot follow it, or the
+    /// clock is `running` - see run_begins() - so the switch is not this
+    /// caller's). Main context.
+    static ClockReady prepare(uint32_t hz) {
+        if (running_) {
+            pending_ = no_rate;
+            return ClockReady::cannot;
+        }
+        return prepare_rate(hz);
+    }
+    /// The keyed form, the power manager's (util/clock.hpp's RateKey): the
+    /// same question in `boot` or `running`.
+    template <class Manager>
+    static ClockReady prepare(RateKey<Manager>, uint32_t hz) { return prepare_rate(hz); }
+
+    /// Make the prepared switch: the divider and the wait states, then
+    /// every user told the rate reached, in list order. `done`; `refused`
+    /// when nothing is prepared (no ready prepare() since the last commit
+    /// or abandon). Call it right after the prepare() that answered ready,
+    /// in the same handler: the users' readiness is a fact of that moment.
+    /// Main context; never waits.
+    static RateChange commit() {
+        if (pending_ == no_rate) {
+            return RateChange::refused;
+        }
+        const uint8_t code = pending_;
+        pending_ = no_rate;
+        users_hold_tick<Users...>();
+        apply(code);
+        users_commit<false, Users...>(hz_);
+        return RateChange::done;
+    }
+    /// Drop a prepared switch: nothing moves.
+    static void abandon() { pending_ = no_rate; }
+
+    /// Switch to a rate checked at compile time: prepare, then commit, the
+    /// answers of set(hz).
     template <uint32_t hz>
-    static void set() {
+    static RateChange set() {
         static_assert(can_run_at(hz),
                       "DynamicClock: this rate is not the root divided by an HPRE "
                       "divider (1..8, then 16, 32, 64, 128, 256)");
-        apply(hpre_for(source_hz, hz), hz);
+        static_assert(users_serve<Users...>(hz),
+                      "brio DynamicClock: a listed user cannot serve this rate (its "
+                      "serves() says no)");
+        return set(hz);
     }
-
-    static bool set(uint32_t hz) {
-        const uint8_t code = hpre_for(source_hz, hz);
-        if (code == 0xFF) {
-            return false;
-        }
-        apply(code, hz);
-        return true;
-    }
+    /// Switch to a rate chosen at run time: prepare, then commit, in one
+    /// call. `done`; `busy` (a user had work in flight, nothing moved);
+    /// `refused` (no divider reaches the rate, a user cannot follow it, or
+    /// the clock is `running`). Main context; never waits.
+    static RateChange set(uint32_t hz) { return finish(prepare(hz)); }
+    /// The keyed switch, the power manager's (util/clock.hpp's RateKey).
+    template <class Manager>
+    static RateChange set(RateKey<Manager> key, uint32_t hz) { return finish(prepare(key, hz)); }
 
 private:
-    static void apply(uint8_t code, uint32_t next) {
-        (Users::rebase(next), ...);
+    static constexpr uint8_t no_rate = 0xFFu;
+
+    static ClockReady prepare_rate(uint32_t hz) {
+        pending_ = no_rate;
+        const uint8_t code = hpre_for(source_hz, hz);
+        if (code == 0xFF || !users_serve<Users...>(hz)) {
+            return ClockReady::cannot;
+        }
+        const ClockReady r = users_prepare<Users...>(hz);
+        if (r == ClockReady::ready) {
+            pending_ = code;
+        }
+        return r;
+    }
+
+    static RateChange finish(ClockReady r) {
+        if (r == ClockReady::ready) {
+            return commit();
+        }
+        return r == ClockReady::busy ? RateChange::busy : RateChange::refused;
+    }
+
+    static void apply(uint8_t code) {
+        const uint32_t next = rate_hz(code);
         const bool rising = next > hz_;
         if (rising) {
             flash_ctl()->ACTLR = flash_latency_for(next);
@@ -455,6 +558,8 @@ private:
 
     static inline uint32_t hz_ = Boot::hz;
     static inline uint8_t idx_ = 0;
+    static inline uint8_t pending_ = no_rate;
+    static inline bool running_ = false;
 };
 
 } // namespace brio

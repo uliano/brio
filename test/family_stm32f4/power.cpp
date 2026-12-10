@@ -101,7 +101,7 @@ static_assert(BootDynamic::index_of(48'000'000u) == BootDynamic::rate_count);
 static_assert(BootDynamic::rate_source(0) == SysclkSource::hsi);
 static_assert(BootDynamic::rate_pclk1_hz(0) == 16'000'000u);
 static_assert(BootDynamic::rate_wait_states(0) == 0);
-static_assert(BootDynamic::rebases<Ticker> && !BootDynamic::rebases<Boot>);
+static_assert(BootDynamic::lists<Ticker> && !BootDynamic::lists<Boot>);
 static_assert(clock_follows<BootDynamic, Ticker>());
 static_assert(!clock_follows<BootDynamic, Boot>());
 

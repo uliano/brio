@@ -25,7 +25,7 @@ void analog_common() {
     (void)Adc<0>::select(AdcInput::gnd, AdcInput::dac0);
     (void)Adc<0>::select(AdcInput::temp, AdcInput::temp);   // refused at run time (false)
     Adc<0>::window_signed(Adc<0>::Window::below, -500, 500);
-    Adc<0>::rebase(12'000'000);
+    Adc<0>::commit(12'000'000);
     (void)Adc<0>::clock_ok();
     static_assert(!adc_neg_valid(AdcInput::temp));
     static_assert(adc_neg_valid(AdcInput::dac0));
@@ -88,7 +88,7 @@ void analog_common() {
     (void)A::error();
     A::start_on(EventChannel<2>{});
     A::start_on_select(true);
-    A::rebase(10'000'000);
+    A::commit(10'000'000);
     (void)A::clock_ok();
     (void)A::temp_kelvin(2000);
     static_assert(adc_result_bits(series_sum) == 22 && adc_result_bits(scaled_burst) == 16);
@@ -115,3 +115,7 @@ void sampler_common() {
 }
 
 #endif // ADC_PGAEN_bm
+
+// The forced commit's form of the clock user (a crystal's failure), on
+// both halves.
+bool adc_fail_over() { return brio::Adc<0>::fail_over(4'000'000); }

@@ -161,7 +161,7 @@ void tcd_task() {
     using Pwm = TcdPwm<TcdRoute::def>;
     (void)Pwm::init(Dyn{}, {.clock = TcdClock::clkper, .hz = 50'000, .dead_time_ticks = 8,
                             .woc = true, .wod = true, .auto_update = true});
-    Pwm::rebase(12'000'000);
+    Pwm::commit(12'000'000);
     (void)Pwm::duty(Pwm::max() / 4);
     (void)Pwm::duty();
     (void)Pwm::max();

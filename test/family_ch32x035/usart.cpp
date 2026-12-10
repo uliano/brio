@@ -153,7 +153,7 @@ void transport_verbs() {
     static_assert(Serial::divisor_for(48'000'000, 115200) == 417);
     static_assert(Serial::min_hz_for(115200) == 1'843'200);
     static_assert(Serial::can_baud(48'000'000, 3'000'000) && !Serial::can_baud(8'000'000, 1'000'000));
-    Serial::rebase(24'000'000);
+    Serial::commit(24'000'000);
     (void)Serial::set_baud(48'000'000, 57600);
     Serial::release();
 }

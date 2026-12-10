@@ -74,7 +74,7 @@ void spi_verbs() {
     S::dma_requests(true, true);
 
     (void)Host::init(clock, 10'000'000);
-    Host::rebase(12'000'000, 48'000'000);
+    Host::commit(12'000'000, 48'000'000);
     (void)Host::clock_for(1'000'000);
     (void)Host::sck_hz(SpiClocks::div4);
     (void)Host::max_sck_hz();

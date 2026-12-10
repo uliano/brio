@@ -490,7 +490,7 @@ go on the engines: no DMA master reaches it, so a request naming `dma` over one
 should end `i2c_dma_fault` (read from [dma.md](dma.md)'s measured transfer
 error, not staged on I2C). `init(clock, config)`
 takes an `I2cHostConfig` - the duty shape, the two rise times and the
-filters - and solves both speed rows; `rebase(hz)` solves them again
+filters - and solves both speed rows; `commit(hz)` solves them again
 after a clock change. `speed_ok`, `timing_of`, `scl_hz`,
 `reference_hz`, `digital_filter_max` and
 `repeated_start_setup_at_risk` are what it will answer about the rate;
@@ -759,13 +759,13 @@ test: letter `n`, 13 verdicts, green in every run of `t` (below).
   event vector re-entering without end, SR1 SB, SR2 MSL and BUSY, CR1 PE alone,
   CR2 the event and error enables, the host in its address phase of the next
   tenure - twice in two runs. The core
-  switches are `rebase()`'s fan-out - the two hosts are the DynamicClock's
+  switches are `commit()`'s switch - the two hosts are the DynamicClock's
   users - so these tenures at 48 and 16 MHz run on the timing it
   re-derives; how fast is set `t`'s question (below).
-- **`rebase()` derives the APB1 rate** from
-  the new SYSCLK (`apb_hz_at`, [clock.md](clock.md)): the fan-out runs
-  before the RCC moves, so a divider read back there is the rate being
-  left. With the divider read back, a switch from 180 to 48 MHz solves FREQ, CCR
+- **`commit()` derives the APB1 rate** from
+  the new SYSCLK (`apb_hz_at`, [clock.md](clock.md)), never read back
+  from the RCC: a divider read back while the RCC still held the rate
+  being left measured wrong. With the divider read back, a switch from 180 to 48 MHz solves FREQ, CCR
   and TRISE for 12 MHz where 24 runs, and the partner's tenures go at
   **1935 thousandths** of 100 kHz (and 1839 at 16 MHz) - byte-exact, which
   letter `m` cannot see. Derived, **989, 982 and 958

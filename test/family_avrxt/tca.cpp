@@ -23,7 +23,7 @@ void tca_common() {
     (void)TcaPwm16<0, 'D', 24000>::max;
     (void)TcaPwmCentered<0, 'D', 12000>::init();
     TcaPwmCentered<0, 'D', 12000>::duty<0>(3000);
-    FrequencyGenerator<0, 'D'>::rebase(12'000'000);
+    FrequencyGenerator<0, 'D'>::commit(12'000'000);
 }
 
 #if defined(__AVR_AVR128DB48__) || defined(__AVR_AVR128DB64__) || \
@@ -81,7 +81,7 @@ void tca_ea() {
     (void)TcaPwmCentered<1, 'D', 12000>::init();
     TcaPwmCentered<1, 'D', 12000>::duty<2>(3000);
     (void)TcaPwm16<1, 'A', 20000>::max;
-    FrequencyGenerator<1, 'D'>::rebase(10'000'000);
+    FrequencyGenerator<1, 'D'>::commit(10'000'000);
     EventChannel<0>::source(Tca<1>::OvfEvent{});
 }
 #if defined(__AVR_AVR64EA48__)

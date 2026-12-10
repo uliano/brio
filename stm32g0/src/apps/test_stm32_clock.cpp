@@ -1,14 +1,14 @@
 // test_stm32_clock - THE DYNAMIC CLOCK: SYSCLK moved under the running
 // program between three tuples of (root, VCORE range, regulator) - 64 MHz
 // on the PLL in Range 1, 16 MHz on HSISYS in Range 2, 2 MHz on HSISYS/8
-// in low-power run - with every driver that follows the rate rebased
+// in low-power run - with every driver that follows the rate committed
 // before each switch and the kernel timebase off the core clock. No
 // wires on any board.
 //
 // This whole image runs on Stm32g0Platform<LptimTicker<>> (the tickless
 // timebase: kernel time on a 32 kHz root, unmoved by SYSCLK) with the
-// CONSOLE ON HSI16 (its kernel clock, so its rebase folds to nothing and
-// the report never depends on the switch under test) and the rebased
+// CONSOLE ON HSI16 (its kernel clock, so its commit folds to nothing and
+// the report never depends on the switch under test) and the committed
 // user under test on PCLK: USART1 as a single wire on PA9 (HDSEL,
 // single-wire half-duplex), which reads back what it sent only if its
 // divisor followed.
@@ -45,8 +45,8 @@
 //      exchanging bytes at every rung - zero errors, the worst durations
 //   e  THE ADC ACROSS THE LADDER: a converter on PCLK/1 configured at
 //      16 MHz reads VREFINT at 16, 64 (its division moved to /2 by the
-//      rebase), 2 MHz in low-power run (/1 again) and 16 again; the four
-//      VDDA readings agree, and the asynchronous mode (HSI16, no rebase)
+//      commit), 2 MHz in low-power run (/1 again) and 16 again; the four
+//      VDDA readings agree, and the asynchronous mode (HSI16, no commit)
 //      agrees with them at 2 MHz
 //   f  A KERNEL THROUGH THE SWITCHES: a 50-tick periodic and an AO that
 //      walks the ladder on a 300-tick periodic, three seconds - every
@@ -133,7 +133,7 @@ static_assert(Pll16::pll.m == 1 && Pll16::pll.n == 8 && Pll16::pll.r == 8);
 
 // The console: USART2 on HSI16, so that its divisor never moves and the
 // report is never a function of the thing under test. It is still
-// LISTED (clock_follows demands it) and its rebase() folds to nothing.
+// LISTED (clock_follows demands it) and its commit() folds to nothing.
 constexpr UartOptions console_opts{.kernel_clock = UsartClock::hsi16};
 
 // AND ON A PART WHOSE USART2 HAS NO KERNEL-CLOCK MULTIPLEXER, THAT COSTS
@@ -172,7 +172,7 @@ using Serial = std::conditional_t<
     Uart<2, console_pins, 128, 1024, NoDmaEngine, NoDmaEngine, console_opts>>;
 static_assert(Serial::options.kernel_clock == UsartClock::hsi16);
 
-// The rebased user under test: USART1 on PCLK as a single wire on PA9.
+// The committed user under test: USART1 on PCLK as a single wire on PA9.
 constexpr UartOptions loop_opts = uart_half_duplex();
 constexpr UartPins loop_pins{
     .tx = {'A', 9, PinFunction::af1},
@@ -184,7 +184,7 @@ static_assert(Loop::options.kernel_clock == UsartClock::pclk && Loop::options.ha
 // BOTH SysTick writers are listed, which no program would do: letter i
 // hands SysTick from the interrupt-less counter to the BasicTicker and
 // back, and each must follow the rate while it holds the register. The
-// two rebase() write the same reload; the counter's, last in the list,
+// two commit() write the same reload; the counter's, last in the list,
 // is what stands after every switch outside that letter.
 using SysClock = DynamicClock<Rates<Fast, Mid, Slow, Pll16>, Ticker, SysTickCounter, Serial, Loop, Adc>;
 constexpr SysClock clock;
@@ -576,13 +576,13 @@ Switch go(uint8_t index) {
     console_drain();
     Switch s{};
     const uint32_t t0 = mono();
-    s.ok = SysClock::set_index(index);
+    s.ok = SysClock::set_index(index) == RateChange::done;
     s.us = mono_us(mono_delta(t0, mono()));
     return s;
 }
 
 /// Move `count` bytes round the single wire and say how many came back
-/// exact - the Uart TASK, whose divisor the switch rebased.
+/// exact - the Uart TASK, whose divisor the switch committed.
 uint32_t loop_run(uint32_t count) {
     uint8_t v = 0x31;
     uint32_t good = 0;
@@ -733,7 +733,7 @@ struct Walker : Fsm<Walker, Step> {
             [](Exit) { return handled(); },
             [](Step) {
                 const uint8_t next = static_cast<uint8_t>((SysClock::rate_index() + 1u) % SysClock::rate_count);
-                if (!SysClock::set_index(next)) ++failures;
+                if (SysClock::set_index(next) != RateChange::done) ++failures;
                 ++switches;
                 return handled();
             });
@@ -908,11 +908,11 @@ void tb_fall_mid() {
     print(serial, "  the single-wire loop at 16 MHz: ", good, " of 64 bytes exact (BRR ",
           hex(Usart<1>::brr()), ")", crlf);
     bench.verdict("THE REBASED USART READS BACK WHAT IT SENDS at the new rate: its divisor "
-                  "followed (rebase() drained, then reloaded BRR)",
+                  "followed (prepare() found it idle, commit() reloaded BRR)",
                   good == 64u);
     const uint32_t ms = delay_rounds_ms(500);
     print(serial, "  500 x delay_us(999) at 16 MHz: ", ms, " ms on the RTC wall", crlf);
-    bench.verdict("the CPU is at 16 MHz: the SysTick counter rebased, delay_us's table "
+    bench.verdict("the CPU is at 16 MHz: the SysTick counter committed, delay_us's table "
                   "indexed by the rate, 500 waits in 500 ms within the band",
                   delay_rounds_ok(500, ms));
     bench.verdict("the switch took under a millisecond", sw.us < 1000u);
@@ -939,7 +939,7 @@ void tc_fall_slow() {
     const uint32_t good = loop_run(64);
     print(serial, "  the single-wire loop at 2 MHz: ", good, " of 64 bytes exact (BRR ",
           hex(Usart<1>::brr()), ")", crlf);
-    bench.verdict("the rebased USART reads back what it sends at 2 MHz (BRR 17: 117647 "
+    bench.verdict("the committed USART reads back what it sends at 2 MHz (BRR 17: 117647 "
                   "baud, self-consistent on a loop)",
                   good == 64u);
     const uint32_t ms = delay_rounds_ms(500);
@@ -985,7 +985,7 @@ void td_rise_and_ladder() {
         for (uint8_t k = 0; k < 3; ++k) {
             const uint8_t target = order[k];
             const uint32_t t0 = mono();
-            if (!SysClock::set_index(target)) ++failed_switches;
+            if (SysClock::set_index(target) != RateChange::done) ++failed_switches;
             const uint32_t us = mono_us(mono_delta(t0, mono()));
             if (us > worst_us[target]) worst_us[target] = us;
             const ClockState st = state();
@@ -998,7 +998,7 @@ void td_rise_and_ladder() {
           " bad bytes of ", rounds * 48u, "; worst durations into fast ", worst_us[r_fast],
           " us, into mid ", worst_us[r_mid], " us, into slow ", worst_us[r_slow], " us", crlf);
     bench.verdict("SEVENTY-TWO SWITCHES ROUND THE LADDER: none refused, the silicon's state "
-                  "right after every one, and the rebased USART exact at every rung",
+                  "right after every one, and the committed USART exact at every rung",
                   failed_switches == 0u && bad_states == 0u && bad_bytes == 0u);
     bench.verdict("every transition under two milliseconds",
                   worst_us[0] < 2000u && worst_us[1] < 2000u && worst_us[2] < 2000u);
@@ -1035,7 +1035,7 @@ uint16_t vrefint_raw() {
 void te_adc() {
     feed();
     (void)go(r_mid);
-    // A converter on PCLK/1 is LEGAL at 16 MHz and not at 64: the rebase
+    // A converter on PCLK/1 is LEGAL at 16 MHz and not at 64: the commit
     // is what carries it up the ladder.
     const bool up = Adc::init(clock, cfg_pclk);
     Adc::vrefint(true);
@@ -1066,7 +1066,7 @@ void te_adc() {
               vdda[i], " mV", crlf);
     }
     bench.verdict("THE DIVISION FOLLOWS THE RATE: /1 at 16 MHz, /2 at 64 (fADC would be 64 "
-                  "MHz - the rebase moved it, converter disabled and re-enabled), /1 "
+                  "MHz - the commit moved it, converter disabled and re-enabled), /1 "
                   "again at 2 MHz and at 16 - a pure function of the config and the rate",
                   modes_ok && enabled_ok);
     uint16_t lo = 0xFFFF, hi = 0;
@@ -1080,7 +1080,7 @@ void te_adc() {
                   lo > 3000u && static_cast<uint16_t>(hi - lo) <= 30u);
 
     // The control: the asynchronous mode at 2 MHz in low-power run - HSI16/2
-    // whatever the bus does, and a rebase that does nothing.
+    // whatever the bus does, and a commit that does nothing.
     (void)go(r_slow);
     const bool re = Adc::disable() && Adc::configure(cfg_async) && Adc::enable();
     Adc::vrefint(true);
@@ -1095,7 +1095,7 @@ void te_adc() {
           vdda_async, " mV; CKMODE ", static_cast<uint8_t>(m_async), " before and ",
           static_cast<uint8_t>(m_async_after), " after a rise to 64 MHz", crlf);
     bench.verdict("THE ASYNCHRONOUS CONVERTER AGREES (within 30 mV) at 2 MHz in low-power "
-                  "run and its rebase is the no-op it should be: CKMODE async before and "
+                  "run and its commit is the no-op it should be: CKMODE async before and "
                   "after a switch",
                   re && vdda_async > 3000u &&
                       static_cast<uint16_t>(vdda_async > lo ? vdda_async - lo : lo - vdda_async) <= 30u &&
@@ -1398,7 +1398,7 @@ void ti_systick_ticker() {
             rate_held = false;
         }
     }
-    bench.verdict("THE SYSTICK TICKER HOLDS 1000 Hz ACROSS THE LADDER: rebase() reloads it "
+    bench.verdict("THE SYSTICK TICKER HOLDS 1000 Hz ACROSS THE LADDER: commit() reloads it "
                   "at every switch, 500 ticks per 500 ms of the RTC wall at 16, "
                   "2, 16 (PLL) and 64 MHz within the oscillator's data-sheet band "
                   "(printed), one handler run a tick",
@@ -1436,7 +1436,7 @@ void tj_pll_range2() {
     const uint32_t ms = delay_rounds_ms(500);
     print(serial, "  the single-wire loop: ", good, " of 64 exact; 500 x delay_us(999): ", ms,
           " ms on the RTC wall", crlf);
-    bench.verdict("the rebased USART exact and the CPU at 16 MHz on the RTC wall's scale, "
+    bench.verdict("the committed USART exact and the CPU at 16 MHz on the RTC wall's scale, "
                   "within the band",
                   good == 64u && delay_rounds_ok(500, ms));
 

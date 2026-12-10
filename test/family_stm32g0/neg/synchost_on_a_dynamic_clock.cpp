@@ -1,7 +1,7 @@
 // mcu: stm32g0b1xx stm32g071xx stm32g031xx
-// The three USART personalities without a rebase() - SyncHost, IrdaLink,
+// The three USART personalities without a commit() - SyncHost, IrdaLink,
 // Smartcard - take a static clock only; listing one as a user is
-// impossible (no rebase, the ClockUser concept) and initializing it
+// impossible (no commit, the ClockUser concept) and initializing it
 // with a dynamic clock is refused by clock_follows.
 #include "stm32g0/clock.hpp"
 #include "stm32g0/usart.hpp"

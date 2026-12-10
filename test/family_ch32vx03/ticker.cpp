@@ -29,7 +29,7 @@ void ticker_verbs() {
     Ticker::advance(3);
     Ticker::pause();
     Ticker::resume();
-    Ticker::rebase(24'000'000UL);
+    Ticker::commit(24'000'000UL);
     Ticker::tick();
 }
 

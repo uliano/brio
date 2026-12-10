@@ -553,31 +553,70 @@ TEST_CASE("a ring running dry disarms TXIM and leaves TXRIS as it stands") {
     CHECK((regs().UARTIMSC & UartInterrupt::tx) == 0u);
 }
 
-TEST_CASE("a rate change drains, reprograms and comes back up") {
+TEST_CASE("a baud change never waits: busy while a byte is out, done once the wire is idle") {
     fresh();
     constexpr Clock clock;
+    CHECK(Port::set_baud(Clock::hz, 9600) == BaudChange::closed);   // never brought up
     REQUIRE(Port::init(clock, 115200));
+    const uint32_t ibrd = regs().UARTIBRD;
 
-    REQUIRE(Port::set_baud(Clock::hz, 9600));
+    // A byte in the FIFO: the transmitter is busy, and nothing is written.
+    REQUIRE(Port::write_byte(0x55));
+    CHECK_FALSE(Port::tx_idle());
+    CHECK(Port::set_baud(Clock::hz, 9600) == BaudChange::busy);
+    CHECK(regs().UARTIBRD == ibrd);
+    CHECK(regs().UARTCR == (UartControl::enable | UartControl::tx_enable |
+                            UartControl::rx_enable));
+    // A rate no divisor makes is refused first, busy or not.
+    CHECK(Port::set_baud(1'000'000, 8'000'000) == BaudChange::unreachable);
+    CHECK(regs().UARTIBRD == ibrd);
+
+    // The wire takes it: idle, and the change is made.
+    REQUIRE(SimPl011::shift<0>().has_value());
+    REQUIRE(Port::tx_idle());
+    REQUIRE(Port::set_baud(Clock::hz, 9600) == BaudChange::done);
     CHECK(regs().UARTIBRD == 813u);
     CHECK(regs().UARTFBRD == 51u);
     CHECK(Port::actual_baud(Clock::hz) == 9600u);
     CHECK(regs().UARTCR == (UartControl::enable | UartControl::tx_enable |
                             UartControl::rx_enable));
 
-    // A rate the new clock cannot carry changes nothing.
-    CHECK_FALSE(Port::set_baud(1'000'000, 8'000'000));
-    CHECK(regs().UARTIBRD == 813u);
-
-    // rebase() keeps the BIT RATE across a clock change.
-    Port::rebase(48'000'000);
-    CHECK(Port::actual_baud(48'000'000) == 9600u);
+    // The tail the owner waits after the transmit edge: the FIFO and the
+    // shift register, at the old baud.
+    CHECK(Port::tx_tail_frames == SimPl011::fifo_depth + 1u);
+    CHECK(tx_tail_us(Port::tx_tail_frames, 9600) == (33u * 13u * 1'000'000u + 9599u) / 9600u);
 
     // And the format changes under the running port.
     REQUIRE(Port::set_format({.bits = UartBits::seven, .parity = UartParity::odd}));
     CHECK(regs().UARTLCR_H == ((2u << 5) | UartLineControl::parity_enable |
                                UartLineControl::fifos));
     CHECK_FALSE(Port::set_format({.stop_bits = 3}));
+
+    Port::release();
+    CHECK(Port::set_baud(Clock::hz, 9600) == BaudChange::closed);
+}
+
+TEST_CASE("a clock's user: prepare asks without waiting, commit keeps the bit rate") {
+    fresh();
+    constexpr Clock clock;
+    CHECK(Port::prepare(48'000'000) == ClockReady::ready);   // a port not running
+    REQUIRE(Port::init(clock, 9600));
+    static_assert(Port::serves(48'000'000));
+
+    REQUIRE(Port::write_byte(0xA5));
+    CHECK(Port::prepare(48'000'000) == ClockReady::busy);
+    CHECK(Port::prepare(100) == ClockReady::cannot);        // no divisor makes 9600 there
+    REQUIRE(SimPl011::shift<0>().has_value());
+    CHECK(Port::prepare(48'000'000) == ClockReady::ready);
+
+    Port::commit(48'000'000);
+    CHECK(Port::actual_baud(48'000'000) == 9600u);
+    CHECK(regs().UARTCR == (UartControl::enable | UartControl::tx_enable |
+                            UartControl::rx_enable));
+    // A rate prepare() would refuse leaves the divisor as it was.
+    const uint32_t ibrd = regs().UARTIBRD;
+    Port::commit(100);
+    CHECK(regs().UARTIBRD == ibrd);
 }
 
 TEST_CASE("the engine slots carry the requests and the blocks") {

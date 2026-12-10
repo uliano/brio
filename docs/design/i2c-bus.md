@@ -167,7 +167,7 @@ but the STM32F4's FMPI2C1, whose type is `FmpI2cSpeed`, so a request
 naming `I2cSpeed` does not compile against that one host (the CH32V00x's,
 the CH32V203's and CH32V303's, the CH32X035's and the STM32F4's classic
 host stop at `fast_400k`, those peripherals having no Fm+); the
-host's functions `init`, `start`, `isr`, `status`, `rebase`,
+host's functions `init`, `start`, `isr`, `status`, `commit`,
 `recover`, `release`, `unstick`; the empty probe (both lengths zero)
 served by every row, on the DesignWare peripheral as a one-byte read, its
 command FIFO having no address-only entry; `start()`'s refusal of an

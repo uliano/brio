@@ -524,7 +524,7 @@ constexpr uint32_t tim_clock_hz(Clock, bool on_apb2, bool timpre = false) {
     static_assert(Clock::is_static,
                   "brio Tim: a timer counts TIMxCLK and every period, prescaler and "
                   "capture it holds is in those cycles - a DynamicClock would move all "
-                  "of them at once and no rebase() can promise the same periods (the "
+                  "of them at once and no commit() can promise the same periods (the "
                   "prescaler's granularity), so the timers take a static clock only. "
                   "A rescaling program keeps its timers on what does not move: the RTC, "
                   "an LPTIM on LSE - docs/design/clock.md");

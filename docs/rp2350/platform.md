@@ -420,7 +420,7 @@ bootrom hands over:
 - `Ticker` / `CoreTicker<core>` - the kernel timebase at 1000 Hz, one per
   core: `init(clock)`, `tick()` (the handler's body, bound as
   `isr_systick` on both halves), `ticks`, `millis`, `secs`, `now`,
-  `advance`, `pause`, `resume`, `rebase`, `ticks_per_second`. This
+  `advance`, `pause`, `resume`, `commit`, `ticks_per_second`. This
   suite runs `pause` and `resume` around letter `w`'s passes and judges
   neither; `Ticker::advance` is the sleep sites' resync, measured in
   [sleep.md](sleep.md), and `pause` and `resume` are judged per core in

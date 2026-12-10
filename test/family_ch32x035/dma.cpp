@@ -220,7 +220,7 @@ void transport_verbs() {
     (void)S::rx_skips();
     (void)S::rx_overruns();
     S::clear_errors();
-    S::rebase(24'000'000);
+    S::commit(24'000'000);
     (void)S::set_baud(48'000'000, 57600);
     S::release();
 }

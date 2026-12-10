@@ -302,7 +302,9 @@ void host_smoke() {
                                                 .filters = {.analog = true, .digital = 1},
                                                 .internal_pull_up = true,
                                                 .bus = FmpI2cBusTiming{200, 200, 250, 1000}});
-    Bus::rebase(16'000'000UL);
+    Bus::commit(16'000'000UL);
+    (void)Bus::fail_over(16'000'000UL);
+    (void)Bus::clock_lost();
     (void)Bus::speed_ok(FmpI2cSpeed::fast_plus_1m);
     (void)Bus::timing_of(FmpI2cSpeed::standard_100k);
     (void)Bus::scl_hz(FmpI2cSpeed::standard_100k);

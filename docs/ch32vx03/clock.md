@@ -18,7 +18,7 @@ ADC and the USB blocks get - never from the hardware
 ([design/clock.md](../design/clock.md) is the model). A
 `DynamicClock<Rates<...>, Users...>` is a pack of such types the program
 switches between at run time, every driver that follows the tree listed
-as a user and rebased before the tree moves. `Rcc` is the resource under
+as a user and committed before the tree moves. `Rcc` is the resource under
 both, the block itself, and `Mco` the small task over the clock output
 pad.
 
@@ -86,7 +86,7 @@ What decides correctness even there:
   outside the part's ranges, an HCLK above the part's ceiling: each is a
   compile error in `Clock`, never a rounded rate.
 - **A dynamic clock's users.** `DynamicClock::init()` enters the pack's
-  first rate with no fan-out and runs first in `main()` the same way. A
+  first rate with no switch and runs first in `main()` the same way. A
   driver that follows the tree and takes a dynamic clock (the serial
   port, the ticker, the SPI and I2C hosts) does not compile unless it is
   listed among the users; the timers, the ADC and the I2S take a static
@@ -244,7 +244,7 @@ to the HSI.
 
 `Rates<R0, R1, ...>` + `DynamicClock<Rates<...>, Users...>` is the
 runtime regime, the STM32F4's shape: R0 is the boot rate, the Users are
-the drivers a switch rebases in list order before anything moves, and
+the drivers a switch commits in list order before anything moves, and
 every switch is a rate's own `init()` - which parks on the HSI, so one
 order serves both directions. The rate in force answers `hz()`,
 `pclk1_hz()`, `pclk2_hz()`, `usb_hz()`, `adc_hz()`, `adc_in_spec()`;
@@ -253,14 +253,19 @@ the pack answers `rate_count`, `rate_hz(i)`, `rate_index()`,
 `rate_source(i)` - the discrete-rate surface
 [ch32vx03/delay.hpp](../../brio/ch32vx03/delay.hpp) indexes its
 per-rate table by. `set<hz>()` and `set(hz)` take the first rate at
-that rate, `set_index<i>()` and `set_index(i)` name one exactly (two
+that rate, `set_index<i>()` and `set_index(i)` name one exactly, each
+answering a `RateChange` (`done`, `busy` with nothing moved, `refused`,
+`failed` with the rate it left back; `prepare`, `commit()` and
+`abandon()` the three apart; `state()`, `run_begins()` and the keyed
+`set(RateKey<M>, hz)` the situations; `fallback_index()`, `failure_isr()`
+and `follow_failure()` the security system's fall, the section above) (two
 rates may share an hz: 48 MHz from the HSI's PLL and from a crystal's
 are different tuples), `restore()` puts the current rate back with no
-fan-out, `switching()` says a switch is between its first and its last
-store, and `rebases<U>` is what a clocked driver asserts about itself.
+switch, `switching()` says a switch is between its first and its last
+store, and `lists<U>` is what a clocked driver asserts about itself.
 **A user is handed HCLK**, never a bus rate: `pclk1_hz_at(hclk)` and
 `pclk2_hz_at(hclk)` are the arithmetic it derives its own from, because
-the RCC still holds the old prescalers when the fan-out runs.
+the RCC still holds the old prescalers when the users are asked.
 
 `Rcc` is the resource under both. The roots: `hsi_enable`/`hsi_start`/
 `hsi_stop`/`hsi_ready`/`hsi_trim`/`hsi_calibration`, `hse_enable`/
@@ -275,9 +280,16 @@ program time a ramp. The PLL: `pll_start(from_hse, divided, mul)`,
 every other class it writes nothing and answers false), `eth_prescaler`,
 `usb_prescaler`. The security system: `clock_monitor`, `clock_failed`
 and `css_isr()`, the non-maskable interrupt's body - which clears the
-flag and says whether the CSS was the reason, leaving what to do about
-the rate to the program, since by then SYSCLK is already back on the
-HSI. The ready interrupts: `ready_interrupts`, `interrupt_flags`,
+flag and says whether the CSS was the reason - and the two clock types'
+answers over it: a fixed `Clock`'s `failure_isr<P>()`, a clock fault
+(`CrystalFaultPanic<P>` by default), and a `DynamicClock`'s
+`failure_isr()`, which records the fall (the state `failed`, HCLK the
+HSI's over the HPRE in force, the kernel tick reloaded) for
+`follow_failure()` to tell every user in main context, the pack naming
+the bare HSI rate it enters ([../design/clock.md](../design/clock.md),
+"Three situations"). The dynamic clock's switch asks its users first
+and answers `done`, `busy`, `refused` or `failed`, a failed one going
+back to the rate it left. The ready interrupts: `ready_interrupts`, `interrupt_flags`,
 `clear_interrupt_flags` and `ready_isr()`, the RCC vector's body. The
 gates: `enable`, `disable`, `enabled` and `reset` over `Bus::hb`,
 `Bus::pb2` and `Bus::pb1`, which is what every configuring driver opens
@@ -324,15 +336,15 @@ using SysClock = brio::DynamicClock<brio::Rates<Top, Mid, Boot>,
 constexpr SysClock clock;
 
 SysClock::init();                  // Top, the pack's first
-SysClock::set<48'000'000>();       // the users rebased, then the switch
+(void)SysClock::set<48'000'000>();   // done, or busy with nothing moved: the users asked, the switch, then told
 SysClock::restore();               // after a wake that dropped the tree
 ```
 
-A driver that follows the rate offers `static void rebase(uint32_t
+A driver that follows the rate offers `static void commit(uint32_t
 hclk)` and derives its own bus rate from what it is handed:
 
 ```cpp
-static void rebase(uint32_t hclk) {
+static void commit(uint32_t hclk) {
     const uint32_t pclk = brio::pclk1_hz_at(hclk);   // this block is on PB1
     // ... drain what is in flight, then program the divisor
 }
@@ -348,9 +360,12 @@ brio::Mco::off();
 The clock security system, once the crystal is running:
 
 ```cpp
+// excerpt: SysClock a DynamicClock whose pack names the bare HSI rate,
+// Supervisor an active object of the program's that calls
+// SysClock::follow_failure() on ClockLost
 BRIO_CH32_VECTOR(nmi_handler) {
-    if (brio::Rcc::css_isr()) {
-        // SYSCLK is already back on the HSI and the PLL is off
+    if (SysClock::failure_isr()) {          // the tick already reloaded
+        brio::post<Supervisor>(ClockLost{});
     }
 }
 
@@ -529,9 +544,12 @@ Implemented but not bench-verified:
   pads carry a crystal, so an external clock into OSC_IN wants a signal
   generator or a second board's clock output on a wire. Its failure is
   measured (letter j, below).
-- **The clock security system's FAILURE.** Arming it is measured;
-  firing it wants the crystal killed on a running board, which is a
-  wire cut or a shorted pad and not something a suite can stage.
+- **The clock security system's FAILURE, and the forced commit behind
+  it** (`DynamicClock::failure_isr()`, `follow_failure()`, a fixed
+  clock's `failure_isr<P>()`). Arming it is measured; firing it wants
+  the crystal killed on a running board, which is a wire cut or a
+  shorted pad and not something a suite can stage (a root that never
+  starts, letter j, never arms the system: it arms on HSERDY).
 - **The clock output's frequency on the CH32V303VCT6's board**, which
   has no strap from PA8 to a timer's pad: the multiplexer is read back
   there and the letter says it does not count. What would measure it is

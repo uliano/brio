@@ -37,8 +37,8 @@
  * (a component of the program with its own event queue, served one
  * event at a time by the kernel) that reconfigures. The peripheral has
  * no interrupt, so nothing here is an interrupt body. OpampSystem's
- * rebase() is the DynamicClock's to call, from its set(), before the
- * rate changes. The run-time verbs (enable(), mode(), restart(),
+ * prepare() and commit() are the DynamicClock's to call, from its set(),
+ * before and after the rate changes. The run-time verbs (enable(), mode(), restart(),
  * events(), output(), positive(), wiper(), set(), the *_on() event
  * bindings) are unguarded read-modify-writes of one op amp's registers,
  * for main and active objects; settled(), cal() and the register
@@ -52,7 +52,7 @@
  *  The resources - OpampSystem: the block every op amp shares (the one
  *  ENABLE, the TIMEBASE that turns CLK_PER into microseconds for the
  *  settle timers, PWRCTRL.IRSEL, DBGCTRL). It is the ClockUser of the
- *  chapter: rebase() rewrites TIMEBASE so a settle time keeps meaning
+ *  chapter: commit() rewrites TIMEBASE so a settle time keeps meaning
  *  the same microseconds after a CLK_PER change. Opamp<n>, n < 2 or 3
  *  by package: one op amp - a config struct owns the two input
  *  multiplexers, the three resistor-ladder multiplexers, the output
@@ -403,10 +403,16 @@ struct OpampSystem {
     static uint8_t timebase() { return OPAMP.TIMEBASE; }
     static void timebase(uint8_t v) { OPAMP.TIMEBASE = static_cast<uint8_t>(v & OPAMP_TIMEBASE_gm); }
 
-    /// The peripheral clock changed (DynamicClock fan-out): TIMEBASE
-    /// again, so a settle time keeps meaning the microseconds it says.
-    /// Nothing else in the chapter depends on CLK_PER.
-    static void rebase(uint32_t hz) {
+    /// A DynamicClock's user (util/clock.hpp's ClockUser): every rate is
+    /// served (TIMEBASE's seven bits count up to 128 MHz), a switch is
+    /// always ready (nothing of the block runs on a count a switch could
+    /// cut short beyond the settle time in progress, which the new
+    /// TIMEBASE finishes), and commit() writes TIMEBASE again, so a settle
+    /// time keeps meaning the microseconds it says. Nothing else in the
+    /// chapter depends on CLK_PER. Never waits; main context.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t hz) {
         OPAMP.TIMEBASE = opamp_timebase(hz);
         timebase_hz_ = hz;
     }

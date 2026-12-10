@@ -530,7 +530,7 @@ its own.
 The timebase is [brio/ch32vx03/ticker.hpp](../../brio/ch32vx03/ticker.hpp)'s
 `BasicTicker<tps>` over the STK (`Ticker` at 1000 Hz; `init`, `tick`,
 `ticks/millis/secs/now`, `pause/resume`, `advance` for a site that
-froze time, `rebase` for a clock that changed rate), and the busy-wait
+froze time, `commit` for a clock that changed rate), and the busy-wait
 [brio/ch32vx03/delay.hpp](../../brio/ch32vx03/delay.hpp)'s `delay_us`:
 at least, never early, no division at wait time, and refused - with no
 time spent and a `[[nodiscard]]` answer - for a request of one tick

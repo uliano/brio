@@ -309,10 +309,12 @@ TX and RX inside the chip and leaves the RX pad alone.
   the counters `rx_overruns`,
   `frame_errors`, `parity_errors`, `noise_errors`, `hw_overruns` - each
   SATURATING at 255, so a storm of errors never reads as a few -
-  `clear_errors`, `rebase(hz)` (the ClockUser verb: `hz` is SYSCLK and
-  the bus rate is DERIVED from it with `apb_hz_at`, not read back from
-  the RCC, because a dynamic clock fans the new rate out BEFORE the
-  prescalers move), `set_baud(hz, baud)`, `divisor_for`,
+  `clear_errors`, `serves`/`prepare(hz)`/`commit(hz)` (the ClockUser
+  verbs: `hz` is SYSCLK and the bus rate is DERIVED from it with
+  `apb_hz_at`, never read back from the RCC, which still holds the old
+  prescalers at `prepare()`; busy while a byte is on its way out),
+  `set_baud(hz, baud)` (never waiting: `busy`, `unreachable`, `closed`
+  or `done`), `tx_tail_frames` (2), `divisor_for`,
   `min_hz_for`, `can_baud`, `actual_baud(fck)`, `kernel_hz<Clock>()`,
   `release()` (the streams stopped, the interrupts off, UE clear, the
   clock gated, no reset pulse: a raised request is held through a gated
@@ -555,7 +557,7 @@ verbs on the same instance.
 - The black pill's RX pad, unconnected before the bridge's wires were
   crossed right, read idle under its pull-up: an empty RX ring and no
   framing noise, which is what pointed at the wiring.
-- `rebase(hz)` carries the console across a whole rate ladder: six
+- `commit(hz)` carries the console across a whole rate ladder: six
   rates from 180 MHz down to the 16 MHz HSI and back, the bus divider
   changing from /4 to /1 under it, every line legible
   ([clock.md](clock.md), `test_stm32f4_power` letter f).
@@ -756,7 +758,7 @@ but the program's expectation. With DMAR down ahead of the read, nothing moves, 
 `release()`, which gates the block with DR unread, `init()` then starting from the reset; and a
 transfer error, which stops it in hardware (`dma_isr()`, `abandon()`, then the consumer's look
 through `arm_rx()`), with DR unread again, so the ring takes what stands as a real byte.
-`rebase()` and `set_baud()` stop nothing: they write BRR under a running stream. The vector's
+`commit()` and `set_baud()` stop nothing: they write BRR under a running stream. The vector's
 one read of DR under the engine, the overrun with nothing to take (`rx_vector()`), is on a stream
 that has not stopped: a transfer error there is the one way to reach it, and the frame then stands with
 RXNE up, which that branch does not take. A transfer error needs a ring no DMA master can reach, which

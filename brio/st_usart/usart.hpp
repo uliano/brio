@@ -93,9 +93,9 @@
  * transmit interrupt masks interrupts for a few instructions (the
  * resource's interrupt-enable verbs read, modify and write a register
  * the handler also writes, under the family's Guard). Nothing in the
- * task waits, except rebase() and set_baud(), main-context verbs that
- * spin until the queued bytes have left the wire, each wait bounded so
- * a wedged line cannot hang them. Storage: the rings are the task's own
+ * task waits: set_baud() and a dynamic clock's prepare() answer busy
+ * while a byte is still on its way out, and the drain is the caller's
+ * (the transmit edge, then tx_tail_frames frames). Storage: the rings are the task's own
  * static arrays; write_bulk() copies the caller's span, which is free
  * again when it returns; read_span() hands out the ring's own bytes,
  * valid until consume() releases them. The resource's configuring verbs
@@ -125,7 +125,7 @@
  *    written only with UE = 0 (33.8.x "can only be written when the USART
  *    is disabled" - for CR3 bit by bit, 33.8.4, and DMAT and DMAR carry
  *    no such clause); the task disables around every configuration,
- *    including rebase(), and every resource verb below that touches such
+ *    including a clock's commit(), and every resource verb below that touches such
  *    a field refuses while the instance is enabled rather than storing
  *    into a register the silicon ignores - "enable-protected", or
  *    "UE-protected", in the comments below;
@@ -814,7 +814,7 @@ concept StUsartChip =
         { C::template dma_tx_request<StUsartKind::usart, 1>() }
             -> std::same_as<typename C::DmaRequest>;
         /// What a kernel-clock code is worth: whether it follows the
-        /// program's clock (a clock change moves it, and rebase() follows)
+        /// program's clock (a clock change moves it, and commit() follows)
         /// and then by which constant divisor of the clock tag's rate, the
         /// fixed rate of one that does not, and whether it keeps running
         /// in Stop. A fixed rate of 0 says the rate is not one constant:
@@ -1091,7 +1091,7 @@ struct StUsart {
 
     /// BRR as it stands, and a raw write of it. set_brr() checks nothing:
     /// BRR is UE-protected, and clearing UE around the write is the
-    /// caller's (the task's rebase() and set_baud() do).
+    /// caller's (the task's commit() and set_baud() do).
     static uint16_t brr() { return static_cast<uint16_t>(regs().BRR); }
     static void set_brr(uint16_t v) { regs().BRR = v; }
 
@@ -1819,7 +1819,7 @@ template <typename C>
 struct StUartOptions {
     /// The family's kernel-clock multiplexer: which clock feeds the baud
     /// generator. A kernel clock that does not follow the program's clock
-    /// (HSI16 or LSE on the STM32G0) does not move with it, so rebase()
+    /// (HSI16 or LSE on the STM32G0) does not move with it, so commit()
     /// rewrites nothing for one - which is the point of having one.
     typename C::KernelClock kernel_clock = C::KernelClock::pclk;
     UsartPrescaler prescaler = UsartPrescaler::div1;
@@ -2003,7 +2003,7 @@ struct UartRxRing<true, Owner, size, Engine, P> {
  *   Serial::init(clock, 115200);
  *
  * The shared Uart surface - same verbs, same return contracts:
- * init/rebase/isr/write_byte/write_bulk/read_byte/read_bulk/read_span/
+ * init/prepare/commit/set_baud/isr/write_byte/write_bulk/read_byte/read_bulk/read_span/
  * consume, the error counters, release(). isr() answers true on the
  * receive edge - the moment the receive ring holds bytes the consumer
  * has not been told of - and the program's handler posts an event on
@@ -2251,7 +2251,7 @@ class UartTask {
     // channel never takes them), one a restart after a transfer error -
     // never cleared: rx_skips() is the ring's skips plus this.
     static inline volatile uint32_t m_rx_lost = 0;
-    static inline uint32_t m_baud = 0;                  // for rebase()
+    static inline uint32_t m_baud = 0;                  // for prepare() and commit()
 
     /// DMA blocks this transport had to throw away. Touched only from
     /// inside `if constexpr (has_*_engine)` branches, so an engineless
@@ -2730,30 +2730,59 @@ public:
         }
     }
 
-    /// The core clock changed (DynamicClock fan-out): keep the
-    /// same bit rate at the new rate. Called before the clock changes,
-    /// so the drain runs at the rate the queued bytes were meant for;
-    /// TC answers "the shifter is empty" exactly. BRR is UE-protected,
-    /// so the instance is stopped around the write. Main context only,
-    /// and it waits: first for the transmit ring to empty, then for TC,
-    /// each wait a bounded spin (tail_spins) so a wedged line gives up
-    /// rather than hanging the clock change; a rate unreachable at the
-    /// new clock leaves BRR as it was.
-    ///
-    /// A kernel clock that does not follow the program's clock (the
-    /// traits' follows_core) is not moved, and this verb then rewrites
-    /// nothing - which is exactly what an application asks for when it
-    /// puts a console on HSI16 or LSE.
-    static void rebase(uint32_t hz) {
+    /// The frames the transmitter still holds when the transmit ring runs
+    /// dry: the data register, or the TXFIFO's places in FIFO mode, and
+    /// the shift register (TC rises when the last frame has left the
+    /// shift register AND, in FIFO mode, the TXFIFO is empty, 33.5.5 step
+    /// 8). util/stream.hpp's tx_tail_us() turns it into the time between
+    /// the transmit edge (tx_drained()) and tx_idle().
+    static constexpr uint8_t tx_tail_frames =
+        fifo_mode ? static_cast<uint8_t>(S::fifo_depth + 1u) : uint8_t{2};
+
+    /// A dynamic clock's user (util/clock.hpp's ClockUser), for an
+    /// instance whose kernel clock follows the program's clock (the
+    /// traits' follows_core); one on HSI16, the HSI, the CSI or the LSE
+    /// is not moved by a switch and answers ready and commits nothing,
+    /// which is what a program asks for when it puts a console there.
+    /// serves() is true for every rate: the baud is a run-time value, so
+    /// whether the new rate makes it is prepare()'s question.
+    static constexpr bool serves(uint32_t) { return true; }
+
+    /// Whether the clock may switch to `hz` now: `cannot` when no divisor
+    /// makes this port's baud at `hz`, `busy` while a byte is in the ring,
+    /// an engine's block or the transmitter (tx_idle() false: a switch
+    /// would cut a frame meant for the old rate), else `ready`; a port
+    /// not running is always ready. Never waits, writes nothing; main
+    /// context.
+    static ClockReady prepare(uint32_t hz) {
+        if constexpr (!follows_sysclk) {
+            (void)hz;
+            return ClockReady::ready;
+        } else {
+            if (!S::enabled()) {
+                return ClockReady::ready;
+            }
+            const Divisor reg = plain ? Divisor{usart_brr(hz, m_baud)}
+                                      : divisor_for(baud_clock(hz), m_baud);
+            if (!reg) {
+                return ClockReady::cannot;
+            }
+            return tx_idle() ? ClockReady::ready : ClockReady::busy;
+        }
+    }
+
+    /// The clock has reached `hz`: load the divisor that keeps this
+    /// port's baud. BRR is UE-protected, so the instance is stopped
+    /// around the write (a frame arriving in that window is lost, the
+    /// far end's to avoid). Never waits; a port not running, or a rate
+    /// prepare() would have answered `cannot` for, is left as it is.
+    /// Main context.
+    static void commit(uint32_t hz) {
         if constexpr (!follows_sysclk) {
             (void)hz;
         } else {
-            constexpr uint32_t ring_drain_spins = 8'000'000u;
-            uint32_t spins = ring_drain_spins;
-            while (!m_tx.empty() && spins-- != 0u) {
-            }
-            spins = tail_spins;
-            while ((S::status() & UsartFlag::tc) == 0u && spins-- != 0u) {
+            if (!S::enabled()) {
+                return;
             }
             const Divisor reg = plain ? Divisor{usart_brr(hz, m_baud)}
                                       : divisor_for(baud_clock(hz), m_baud);
@@ -2765,73 +2794,68 @@ public:
             S::enable(true);
         }
     }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): no prepare() - what the transmitter held goes out at the
+    /// wrong rate, the far end's to discard - then the divisor for `hz`.
+    /// False, and the port left as it was, when no divisor makes its baud
+    /// at `hz` (prepare()'s `cannot`): the clock's follow_failure() then
+    /// answers failed rather than leave a stale divisor unsaid. Main context.
+    static bool fail_over(uint32_t hz) {
+        const bool follows = prepare(hz) != ClockReady::cannot;
+        if (follows) {
+            commit(hz);
+        }
+        return follows;
+    }
 
-    /// Move the link to a different bit rate, the clock staying put
-    /// - the mirror of rebase(), which moves the clock and keeps the rate.
+    /// Move the link to a different bit rate, the clock staying put.
+    /// Never waits (util/stream.hpp's BaudChange): `closed` when the
+    /// instance is not running, `unreachable` when no divisor makes `baud`
+    /// at this clock, `busy` while a byte is in the ring, an engine's
+    /// block or the transmitter (tx_idle() false), and nothing is written
+    /// in any of the three; `done` once BRR is written, with the instance
+    /// stopped around the write since BRR is UE-protected like every
+    /// other frame field.
     ///
     /// `hz` is the clock tag's rate (SYSCLK on the STM32G0, where PCLK
-    /// equals it), the same argument rebase() takes;
-    /// what the divisor divides is derived from it through the options'
-    /// kernel clock and prescaler, so a caller never has to know which.
+    /// equals it), the rate commit() takes; what the divisor divides is
+    /// derived from it through the options' kernel clock and prescaler, so
+    /// a caller never has to know which.
     ///
-    /// The queued bytes are drained at the old rate first (they were meant
-    /// for it) - a wait, bounded by spin counts like rebase()'s - then BRR
-    /// is written with the instance stopped, since it is UE-protected like
-    /// every other frame field. False, and nothing written, when the new
-    /// rate is unreachable at this clock.
-    ///
-    /// Main context only, and the caller owns the agreement with whatever
-    /// is on the other end: a receiver still at the old rate reads noise.
+    /// The drain is the caller's: what it queued goes out at the old rate
+    /// first. The transmit edge (tx_drained()) says the ring ran dry;
+    /// tx_tail_frames frames are then still to go, tx_tail_us() long at
+    /// the old baud, after which tx_idle() turns true. Main context only,
+    /// and the caller owns the agreement with whatever is on the other
+    /// end: a receiver still at the old rate reads noise.
     ///
     /// A kernel clock whose rate the clock type decides (the traits'
     /// fixed_kernel_hz is 0 for it: the STM32H5's HSI) has no answer
     /// from a rate alone, so this form does not compile for it; the
     /// form below, which takes the clock tag, does.
-    static bool set_baud(uint32_t hz, uint32_t baud) {
+    static BaudChange set_baud(uint32_t hz, uint32_t baud) {
+        if (!S::enabled()) {
+            return BaudChange::closed;
+        }
         const Divisor reg = plain ? Divisor{usart_brr(hz, baud)}
                                   : divisor_for(baud_clock(hz), baud);
-        if (!reg) {
-            return false;
-        }
-        constexpr uint32_t ring_drain_spins = 8'000'000u;
-        uint32_t spins = ring_drain_spins;
-        while (!m_tx.empty() && spins-- != 0u) {
-        }
-        spins = tail_spins;
-        while ((S::status() & UsartFlag::tc) == 0u && spins-- != 0u) {
-        }
-        S::enable(false);
-        S::regs().BRR = *reg;
-        S::enable(true);
-        m_baud = baud;
-        return true;
+        return write_baud(reg, baud);
     }
 
     /// set_baud() with the program's clock tag in place of its rate: the
-    /// same drain, the same write, the same answer, and the form that
-    /// serves every kernel clock - the divisor's input comes from the
-    /// clock type exactly as init()'s does.
+    /// same answers and the same write, and the form that serves every
+    /// kernel clock - the divisor's input comes from the clock type
+    /// exactly as init()'s does.
     template <typename Clock>
         requires requires { Clock::is_static; }
-    static bool set_baud(Clock clock, uint32_t baud) {
+    static BaudChange set_baud(Clock clock, uint32_t baud) {
+        if (!S::enabled()) {
+            return BaudChange::closed;
+        }
         const uint32_t hz = clock_hz(clock);
         const Divisor reg = plain ? Divisor{usart_brr(hz, baud)}
                                   : divisor_for(baud_clock_for<Clock>(hz), baud);
-        if (!reg) {
-            return false;
-        }
-        constexpr uint32_t ring_drain_spins = 8'000'000u;
-        uint32_t spins = ring_drain_spins;
-        while (!m_tx.empty() && spins-- != 0u) {
-        }
-        spins = tail_spins;
-        while ((S::status() & UsartFlag::tc) == 0u && spins-- != 0u) {
-        }
-        S::enable(false);
-        S::regs().BRR = *reg;
-        S::enable(true);
-        m_baud = baud;
-        return true;
+        return write_baud(reg, baud);
     }
 
     /// The baud arithmetic of this instantiation, for a program that asks
@@ -3449,6 +3473,22 @@ public:
 private:
     static inline volatile uint8_t m_wakes = 0;
 
+    /// set_baud()'s tail, the instance known running: the refusals that
+    /// write nothing, then BRR with the instance stopped around it.
+    static BaudChange write_baud(const Divisor& reg, uint32_t baud) {
+        if (!reg) {
+            return BaudChange::unreachable;
+        }
+        if (!tx_idle()) {
+            return BaudChange::busy;
+        }
+        S::enable(false);
+        S::regs().BRR = *reg;
+        S::enable(true);
+        m_baud = baud;
+        return BaudChange::done;
+    }
+
     /// `Divisor{...}` around the plain arm is the C++ conditional
     /// operator's doing and not a conversion anyone wants: for a USART
     /// the two arms are already the same type and the braces are a copy
@@ -3540,18 +3580,6 @@ private:
     /// empty - and TXFNF where the threshold is `none`.
     static constexpr bool tx_on_threshold =
         fifo_mode && opts.tx_threshold != UartFifoThreshold::none;
-
-    /// The bound of the TC wait rebase() and set_baud() make before a
-    /// BRR write, in spins - a guard against a wedge, not a time. TC
-    /// rises when the last frame has left the shift register AND, in FIFO
-    /// mode, the TXFIFO is empty (33.5.5, step 8), so what is still to go
-    /// once the ring is empty is two frames without the FIFO (the data
-    /// register and the shift register) and up to nine with it (eight
-    /// places and the shift register): the FIFO's depth scales the bound,
-    /// so the margin the one-register transport had over its tail is the
-    /// margin the FIFO's tail gets.
-    static constexpr uint32_t tail_spins =
-        fifo_mode ? 200'000u * (uint32_t{S::fifo_depth} + 1u) : 200'000u;
 
     /// write_bulk()'s copy into the ring's free run. THE RUNTIME'S memcpy
     /// WHERE ITS FIXED COST PAYS, the byte loop below it: a run of
@@ -3792,7 +3820,7 @@ struct StSyncHost {
     static bool init(Clock clock, uint32_t baud, const SyncConfig& sync,
                      const UartFormat& format = {}) {
         static_assert(clock_follows<Clock, StSyncHost>(),
-                      "brio SyncHost: no rebase() - a dynamic clock is refused");
+                      "brio SyncHost: no commit() - a dynamic clock is refused");
         const std::optional<uint16_t> reg = usart_brr(clock_hz(clock), baud);
         if (!reg) {
             return false;
@@ -3899,7 +3927,7 @@ struct StIrdaLink {
     static bool init(Clock clock, uint32_t baud, const IrdaConfig& cfg,
                      UartParity parity = UartParity::none, IrdaInversion inv = {}) {
         static_assert(clock_follows<Clock, StIrdaLink>(),
-                      "brio IrdaLink: no rebase() - a dynamic clock is refused");
+                      "brio IrdaLink: no commit() - a dynamic clock is refused");
         const std::optional<uint16_t> reg = usart_brr(clock_hz(clock), baud);
         if (!reg) {
             return false;
@@ -4071,7 +4099,7 @@ struct StSmartcard {
     template <typename Clock>
     static bool init(Clock clock, uint32_t baud, const SmartcardConfig& cfg) {
         static_assert(clock_follows<Clock, StSmartcard>(),
-                      "brio Smartcard: no rebase() - a dynamic clock is refused");
+                      "brio Smartcard: no commit() - a dynamic clock is refused");
         const std::optional<uint16_t> reg = usart_brr(clock_hz(clock), baud);
         if (!reg) {
             return false;

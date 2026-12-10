@@ -7,6 +7,10 @@
 using namespace brio;
 constexpr UartPins u2{.tx = {'A', 2, PinFunction::af1}, .rx = {'A', 3, PinFunction::af1}};
 using Console = Uart<2, u2>;
-struct Other { static void rebase(uint32_t) {} };
+struct Other {
+    static constexpr bool serves(uint32_t) { return true; }
+    static brio::ClockReady prepare(uint32_t) { return brio::ClockReady::ready; }
+    static void commit(uint32_t) {}
+};
 using Dyn = DynamicClock<Rates<Clock<ClockSource::pll, 64'000'000>>, Other>;
 bool f() { return Console::init(Dyn{}, 115200); }

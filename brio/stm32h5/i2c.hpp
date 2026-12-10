@@ -62,7 +62,7 @@
  * TransferDone{status()} there. A Request's tx and rx buffers are loans
  * with Lease::reply (kernel/borrowed.hpp): the requester keeps them valid and unchanged
  * until the reply lands, and the host reads and writes them from the
- * interrupts until then. rebase() wants an idle bus. recover() and
+ * interrupts until then. commit() wants an idle bus. recover() and
  * unstick() are the recovery ladder's - a timed I2cBus calls recover()
  * itself - and unstick() is the one verb that spins: about 5 us a half
  * bit, nine pulses and a STOP at most. No verb here masks interrupts;
@@ -1447,7 +1447,7 @@ constexpr uint32_t i2c_kernel_hz(uint8_t n, I2cClock k) {
  * The GPDMA needs no init() of its own: an engine's arm() opens its gate.
  *
  * A CLOCK SWITCH: TIMINGR is solved against the kernel clock, so a host on
- * the PCLK is re-solved by rebase() and one on the HSI or CSI is not. The
+ * the PCLK is re-solved by commit() and one on the HSI or CSI is not. The
  * bus must be idle, which the bus active object knows and this task cannot.
  */
 template <uint8_t n, I2cPins pins, typename TxEngine = NoDmaEngine, typename RxEngine = NoDmaEngine>
@@ -1546,7 +1546,7 @@ public:
      * means the standard's limits and the floor, each speed a ceiling.
      *
      * The three speeds' TIMINGR values are resolved here (and at
-     * rebase()); Fm or Fm+ when the kernel clock cannot produce it is
+     * commit()); Fm or Fm+ when the kernel clock cannot produce it is
      * marked unreachable, and a Request naming it is answered i2c_rejected
      * (speed_ok() says which). Sm is the Request's default speed, so a
      * kernel clock that cannot produce Sm is refused here, where the choice
@@ -1589,7 +1589,7 @@ public:
         S::bus_clock(true);
         S::reset();
         (void)S::kernel_clock(kernel);
-        rebase(apb_hz(clock, S::apb()));
+        commit(apb_hz(clock, S::apb()));
         if (!st_.valid[static_cast<uint8_t>(I2cSpeed::standard_100k)]) {
             return false;   // Sm, every Request's default speed, not reachable here
         }
@@ -1626,7 +1626,51 @@ public:
     /// refuses one; speed_ok(I2cSpeed::standard_100k) says). The bus must be idle: applying a new value is a PE
     /// cycle, and a PE cycle mid-tenure releases both lines. Void, as
     /// util/clock.hpp's ClockUser says; speed_ok() answers afterwards.
-    static void rebase(uint32_t hz) {
+    /// The ClockUser trio (util/clock.hpp): serves() is true for every
+    /// rate (a speed the new rate cannot make is refused per request
+    /// afterwards); prepare() answers busy while a transfer is in flight
+    /// on an engine and ready otherwise, never waiting, so a commit() that
+    /// follows a ready prepare() finds the bus idle; commit() is the body
+    /// below, after the switch, and fail_over() the forced commit after a
+    /// crystal's failure, which ends a transfer it finds.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return !idle() ? ClockReady::busy : ClockReady::ready; }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a transfer in flight is claimed under the mask (its
+    /// state set idle, so a completion racing the claim ends nothing),
+    /// then silenced by recover() outside it and owed
+    /// its requester the answer clock_lost_status, told once by
+    /// clock_lost(); then commit(), which now finds the bus idle. Main
+    /// context; recover()'s own bounded waits.
+    static bool fail_over(uint32_t hz) {
+        bool cut = false;
+        {
+            // The decision under the mask, the work after it: a completion
+            // that lands once the engine's state reads idle is no completion
+            // (the vector tests that state before it ends a transfer), so
+            // the transfer gets one answer, clock_lost_status, never two.
+            InterruptGuard guard;
+            cut = !idle();
+            if (cut) {
+                st_.phase = Phase::idle;
+            }
+        }
+        if (cut) {
+            (void)recover();
+            clock_lost_ = true;
+        }
+        commit(hz);
+        return true;
+    }
+    /// True once after fail_over() ended a transfer: the program then posts
+    /// TransferDone{clock_lost_status} to the bus object that waits for it.
+    static bool clock_lost() {
+        const bool lost = clock_lost_;
+        clock_lost_ = false;
+        return lost;
+    }
+    static inline bool clock_lost_ = false;
+    static void commit(uint32_t hz) {
         st_.pclk_hz = hz;
         if (st_.kernel != I2cClock::pll3_r) {   // a PLL output keeps the rate init() read from the type
             st_.ker_hz = st_.kernel == I2cClock::pclk ? hz : (st_.kernel == I2cClock::hsi ? Rcc::hsi_hz() : csi_hz);
@@ -1658,7 +1702,7 @@ public:
     static I2cTiming timing_of(I2cSpeed s) { return st_.table[static_cast<uint8_t>(s)]; }
     /// The rate the arithmetic divides: the kernel clock.
     static uint32_t kernel_hz() { return st_.ker_hz; }
-    /// The core rate the host was last given (init(), rebase()).
+    /// The core rate the host was last given (init(), commit()).
     static uint32_t reference_hz() { return st_.pclk_hz; }
 
     /// The Fm+ drive (I2C_CR1.FMP, 53.9.1): the pads' 20 mA sink. DS14258

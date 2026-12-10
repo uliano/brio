@@ -8,7 +8,7 @@
 using namespace brio;
 
 // The clock contract: the microsecond-speaking tasks are ClockUsers -
-// a DynamicClock can list them (which requires their rebase), and
+// a DynamicClock can list them (which requires their commit), and
 // their init(clock) asserts clock_follows.
 using Boot = Clock<ClockSource::internal, has_oschf_frqsel ? 24'000'000 : 20'000'000>;
 using Dyn = DynamicClock<Boot, PeriodicTick<Tcb<0>>, Timeout<Tcb<1>>,
@@ -22,7 +22,7 @@ void tcb_clock_users() {
     FrequencyMeter<Tcb<0>>::init(Dyn{}, EventChannel<2>{});
     PulseWidthMeter<Tcb<1>>::init(Dyn{}, EventChannel<2>{});
     DutyMeter<Tcb<2>>::init(Dyn{}, EventChannel<2>{});
-    FrequencyMeter<Tcb<0>>::rebase(12'000'000);
+    FrequencyMeter<Tcb<0>>::commit(12'000'000);
     PulseCounter<Tcb<1>>::init(EventChannel<2>{});
     PulseCounter<Tcb<1>>::snapshot_on(EventChannel<3>{}, true, true);
 }

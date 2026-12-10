@@ -54,7 +54,7 @@ What decides correctness even there:
   (`SysClock::init()`, [clkctrl.md](clkctrl.md)) for the rate in the
   comment, and every later change of CLK_PER moves the frequency:
   `TcaPwm` is not a ClockUser, a type a `DynamicClock` tells of a rate
-  change through its `rebase()` ([design/clock.md](../design/clock.md)).
+  change through its `commit()` ([design/clock.md](../design/clock.md)).
 - **`init()` takes the six pins and the instance.** It makes them
   outputs and moves TCA0's route; nothing checks that another driver
   uses those pins, or that another task already runs on TCA0 (a second
@@ -221,8 +221,8 @@ it; split mode is reached by the `TcaPwm` task through the resource's
 | `TcaPwm<n, port>` | split mode, six 8-bit channels WO0..5 on pins 0..5: `init(TcaClock)`, `clock(c)`, `duty<ch>(uint8_t)` (0/255 from PORT), `Channel<ch>` (PwmChannel, max 255); `channels = 6` |
 | `TcaPwm16<n, port, steps>` | single-slope, three 16-bit channels of one period: `init(TcaClock, outputs)`, `clock(c)`, `duty<ch>(v)` (buffered; 0 = low, steps = high), `Channel<ch>` (PwmChannel, max = steps). The clean endpoints use CMP > TOP, so PER = MAX (65536 steps) is deliberately not expressible: the last step buys glitch-free rails |
 | `TcaPwmCentered<n, port, steps>` | dual-slope (center-aligned): three 16-bit PwmChannels of one period, pulse symmetric around BOTTOM, f = CLK_PER / N / (2 steps); `init(TcaClock, outputs, EventAt::top/both/bottom)` places the OVF event at the electrically quiet instants (pulse centre / low centre) - the ADC-pacing knob (EvTcaOvf -> EvAdc0Start); `duty<ch>(v)` buffered, endpoints from PORT; ratiometric, not a ClockUser; works on the three-channel TCA1 routes |
-| `FrequencyGenerator<n, port>` | FRQ on WO0: `init(clock, hz)`, `set_hz(hz)` (buffered), `actual_hz`, `rebase` (ClockUser), `start`/`stop` |
-| `Heartbeat<n, port>` | a period at a rate with pulses: `init(clock, hz, outputs, interrupt)`, `pulse_us<ch>(us)` (from the start of each period, buffered), `beat` (ISR body), `rebase` (ClockUser), `tick_hz` |
+| `FrequencyGenerator<n, port>` | FRQ on WO0: `init(clock, hz)`, `set_hz(hz)` (buffered), `actual_hz`, `commit` (ClockUser), `start`/`stop` |
+| `Heartbeat<n, port>` | a period at a rate with pulses: `init(clock, hz, outputs, interrupt)`, `pulse_us<ch>(us)` (from the start of each period, buffered), `beat` (ISR body), `commit` (ClockUser), `tick_hz` |
 | `EventCounter<n>` | `init(source_channel, action)`, `direction_on(channel)` (input B level: down while high), `count`, `reset`, `overflowed`, `ovf` (ISR body) |
 | helpers | `tca_divisor(c)`, `tca_route_code(n, p)`, `tca_wo_pin(n, p, wo)`, `tca_pin_mask`, `tca_timing(ticks_at_div1)` (the smallest prescaler that fits), `tca_period_ticks(clk_per, hz)` |
 

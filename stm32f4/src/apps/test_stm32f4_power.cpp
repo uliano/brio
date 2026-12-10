@@ -27,7 +27,7 @@
 // THE CLOCK IS DYNAMIC, and that is a subject too: the suite's SysClock
 // is a DynamicClock over a pack of rates from the board's own root down
 // to the 16 MHz HSI, with the kernel ticker and the console among the
-// users it rebases. Letter f walks it; letter d USES it, dropping to the
+// users it commits. Letter f walks it; letter d USES it, dropping to the
 // HSI so that a Stop's wake can be weighed without the PLL's restart
 // buried in the same number.
 //
@@ -95,6 +95,7 @@
 #include "stm32f4/usart.hpp"
 #include "util/power.hpp"
 #include "util/print.hpp"
+#include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -627,7 +628,8 @@ void td_variants() {
     // the only thing between two laps is the alarm, the wake and a
     // handful of instructions.
     const uint8_t was = SysClock::rate_index();
-    const bool down = SysClock::set_index(hsi_rate_index);
+    console_drain();   // the console is a user: a byte in flight answers busy
+    const bool down = SysClock::set_index(hsi_rate_index) == RateChange::done;
     console_drain();
 
     const uint32_t fast_hz = rtcclk_hz / 16u;
@@ -669,7 +671,8 @@ void td_variants() {
         measured[v] = true;
     }
 
-    const bool back = SysClock::set_index(was);
+    console_drain();
+    const bool back = SysClock::set_index(was) == RateChange::done;
     Nvic::disable(Rtc::wakeup_irq());
 
     const uint32_t alarm_us = ((reload + 1u) * 1'000'000u) / fast_hz;
@@ -861,7 +864,7 @@ void tf_ladder() {
         feed();
         console_drain();
         const uint32_t s0 = wall();
-        const bool ok = SysClock::set_index(i);
+        const bool ok = SysClock::set_index(i) == RateChange::done;
         const uint32_t s1 = wall();
         down_us += wall_us(wall_delta(s0, s1));
         const uint32_t measured = weigh_rate();
@@ -921,14 +924,14 @@ void tf_ladder() {
         feed();
         console_drain();
         const uint32_t s0 = wall();
-        const bool ok = SysClock::set_index(static_cast<uint8_t>(i - 1u));
+        const bool ok = SysClock::set_index(static_cast<uint8_t>(i - 1u)) == RateChange::done;
         const uint32_t s1 = wall();
         up_us += wall_us(wall_delta(s0, s1));
         if (!ok) {
             every_rate_ran = false;
         }
     }
-    (void)SysClock::set_index(start);
+    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(start); });
     console_drain();
 
     print(serial, "  ", static_cast<uint32_t>(SysClock::rate_count),
@@ -968,12 +971,13 @@ void tf_ladder() {
 #endif
 
     // The rate a program NAMES rather than indexes.
+    console_drain();
     bench.verdict("set(hz) finds a rate by its number",
-                  SysClock::set(SysClock::rate_hz(start)) &&
+                  SysClock::set(SysClock::rate_hz(start)) == RateChange::done &&
                       SysClock::rate_index() == start);
     bench.verdict("and a rate the pack does not name is refused with nothing "
                   "changed",
-                  !SysClock::set(37u) && SysClock::rate_index() == start);
+                  SysClock::set(37u) == RateChange::refused && SysClock::rate_index() == start);
 }
 
 // =============================================================================
@@ -1587,6 +1591,24 @@ extern "C" void RTC_WKUP_IRQHandler() {
     }
 }
 
+/// u: the console's baud change, judged by the reader at the far end
+/// (util/test_rate.hpp's console_baud_letter): busy under a 64-byte line,
+/// done on the idle wire. `hz` is SYSCLK, set_baud()'s argument here.
+static void tu_baud_change() {
+    print(serial, "u set_baud() under the console's own line, then on the idle wire", crlf);
+    brio::console_baud_letter<Ruler, Serial>(bench, SysClock::hz(), 115'200u);
+}
+
+/// v: the dynamic clock refused while the console - one of its users -
+/// has a line on its way out, done once it has not, and back
+/// (util/test_rate.hpp's busy_switch_letter), the pack's boot rate to its
+/// HSI rate.
+static void tv_busy_switch() {
+    print(serial, "v DynamicClock::set() under the console's line, then on an idle console", crlf);
+    brio::busy_switch_letter<Ruler, SysClock, Serial>(bench, SysClock::rate_hz(0),
+                                                      SysClock::rate_hz(hsi_rate_index));
+}
+
 int main() {
     dbg_sleep_at_boot = brio::Pwr::debug_in_sleep();
     dbg_stop_at_boot = brio::Pwr::debug_in_stop();
@@ -1627,6 +1649,9 @@ int main() {
     bench.letter('g', "a Stop through a real kernel", tg_kernel_stop);
     bench.letter('h', "the timed site: the deadline met on the wall", th_timed_site);
     bench.letter('i', "the surface nothing here can stage", ti_surface);
+    bench.letter('u', "a baud change never waits: the console under a line, then idle", tu_baud_change);
+    bench.letter('v', "a dynamic clock's switch never waits: busy under the console's line, then done",
+                 tv_busy_switch);
     bench.letter('s', "STANDBY: the wake is a reboot", ts_standby, false);
 
     if (serial_ok) {

@@ -39,9 +39,10 @@
  * interrupt enables go through the atomic set/clear aliases. With a
  * transmit engine the engine's claim is taken under the platform's
  * guard (interrupts masked for the test-and-set alone); harvest() runs
- * under the guard too. set_baud(), set_format(), loopback() and
- * rebase() wait, bounded, for the transmit ring and the shifter to
- * empty before they touch the line. No transmit or receive verb waits:
+ * under the guard too. set_baud(), set_format() and loopback() never
+ * wait: they refuse, writing nothing, until the transmit ring and the
+ * shifter are empty (the drain is the caller's: pl011/uart.hpp's
+ * tx_tail_frames). No transmit or receive verb waits:
  * write_byte() answers false when the transmit ring is full,
  * write_bulk() returns how many bytes it took (short of the run when
  * the ring filled), and print() is the caller that spins until every

@@ -151,9 +151,9 @@ else (38.8.9).
 f_adc at 160 kHz .. 16 MHz - so **at a 48 MHz generator DIV2 is illegal**
 (24 MHz) and DIV4 is the fastest legal setting. `init()` refuses a
 prescaler that leaves the range when told the generator's rate. There is
-no `rebase()` and no `ClockUser` here: on this family the converter has
+no `commit()` and no `ClockUser` here: on this family the converter has
 its own generic clock channel, so a main-clock change does not move
-CLK_ADC and a `ClockUser` fan-out would have nothing to fan out to.
+CLK_ADC and a `ClockUser` would have nothing to be told.
 
 **The INTREF channel wants a long sample.** 38.8.9 says MUXPOS = INTREF
 requires SAMPCTRL.SAMPLEN "written with a corresponding value" and table
@@ -610,7 +610,7 @@ Driver gaps:
   TSENS peripheral (ch. 43), not an ADC channel; its driver is
   `samc21/tsens.hpp` ([tsens.md](tsens.md)), fed the calibration
   `samc21/nvm.hpp` reads.
-- **No rebase / ClockUser**, deliberately: the converter has its own
+- **No commit / ClockUser**, deliberately: the converter has its own
   generic clock channel and a main-clock change does not move CLK_ADC.
 - **The DMA request** (RESRDY, 38.6.4): declined - this stratum drives
   the DMAC for the serial transports' engines alone, within a budget of

@@ -168,9 +168,11 @@ function 2: UART0 transmits on GPIO 0, 12, 16, 28 and receives on 1,
   loop-back from the first sample), `isr()` (true on the receive ring's
   empty-to-non-empty edge), `write_byte`, `write_bulk`, `read_byte`,
   `read_bulk`, `read_span` and `consume` (the receive run in place),
-  `rx_pending`, `tx_idle`, `rebase(hz)`, `set_baud(hz, baud)`,
-  `set_format(format)`, `loopback(on)` (each under the running port,
-  after a drain), `min_hz_for`, `can_baud`, `actual_baud(hz)`,
+  `rx_pending`, `tx_idle`, `serves`/`prepare(hz)`/`commit(hz)`,
+  `set_baud(hz, baud)` (never waiting: `busy` while a byte is in the ring,
+  the FIFO or the shifter, `unreachable`, `closed`, `done`),
+  `tx_tail_frames` (33: the FIFO and the shift register), `set_format(format)`,
+  `loopback(on)` (each under the running port, false while a byte is on its way out), `min_hz_for`, `can_baud`, `actual_baud(hz)`,
   `release()`; the counters `rx_overruns` (ring), `frame_errors`,
   `parity_errors`, `break_errors` (a break entry carries FE too, and
   both are counted), `hw_overruns` (one per overrun event: UARTRSR's
@@ -268,8 +270,8 @@ extern "C" void isr_uart0() {
     115200 against 360, 7 us at the ceiling against 5); the line
     unmasked, the transport's vector hands the byte to the program 7 to
     19 us later (eighty bytes, ten runs);
-  - `rebase` UNDER A RUNNING PORT (letter r): clk_peri moved from clk_sys
-    to the crystal under both UARTs, each rebased to its baud - the
+  - `commit` UNDER A RUNNING PORT (letter r): clk_peri moved from clk_sys
+    to the crystal under both UARTs, each committed to its baud - the
     console printing on, the loop byte-exact, 1024 frames in their wire
     time at 115107 baud (6 + 33/64 of 12 MHz) - and back; `set_baud`
     under a running port is how letter c climbs its ladder, every rung

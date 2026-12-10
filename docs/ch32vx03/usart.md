@@ -93,7 +93,7 @@ What decides correctness even there:
   written once (derived from the divisor arithmetic, not measured).
   Nothing refuses it: `init()` judges the divisor's range against the
   claimed rate alone. What the compiler does check is that a dynamic
-  clock lists the port among the users it rebases (`init()`'s
+  clock lists the port among the users it commits (`init()`'s
   `clock_follows` assertion, [clock.md](clock.md)).
 - **The vector bound by the program.** `init()` arms the receive
   interrupt and enables the line, and the first byte written arms the
@@ -792,7 +792,11 @@ edges and one DMA beat an edge.
   or with a receive engine a lap or a held run the ring skipped -,
   `frame_errors()`, `parity_errors()`, `noise_errors()`,
   `hw_overruns()`, `clear_errors()`), `baud()`/`actual_baud()`/
-  `set_baud()`/`rebase()`/`divisor_for()`/`can_baud()`/`min_hz_for()`,
+  `set_baud()` (never waiting: `busy` while a byte is on its way out,
+  `unreachable`, `closed`, `done`, nothing written but on `done`),
+  `serves()`/`prepare()`/`commit()` (the ClockUser trio, busy on the same
+  condition), `tx_tail_frames` (2), `divisor_for()`/`can_baud()`/
+  `min_hz_for()`,
   `release()`, `rx_skips()` (the gaps in the stream the receive ring
   hands out, never cleared - util/line_reader.hpp's epoch: without an
   engine the SkipRing's skips, one at the consumer's look after `isr()`

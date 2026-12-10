@@ -64,7 +64,9 @@ template <typename H>
 void host_verbs(uint8_t* buf) {
     constexpr SysClock clock;
     (void)H::init(clock, I2cDuty::ratio_16_9);
-    H::rebase(24'000'000);
+    H::commit(24'000'000);
+    (void)H::fail_over(24'000'000);
+    (void)H::clock_lost();
     (void)H::speed_ok(I2cSpeed::fast_400k);
     (void)H::timing_of(I2cSpeed::standard_100k);
     (void)H::scl_hz(I2cSpeed::fast_400k);

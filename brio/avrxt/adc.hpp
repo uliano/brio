@@ -52,8 +52,8 @@
  * until RESRDY with no time-out, a conversion's length on an enabled
  * converter (on the EA plus the initialization table 31-5 times, up to
  * 60 us with LOWLAT off), and a disabled converter never raises RESRDY;
- * reconfigure() and the DA/DB's rebase() spin on busy() until the
- * converter is idle; the EA's select under an event pace spins the
+ * reconfigure() spins on busy() until the converter is idle (a
+ * DynamicClock's prepare() answers busy instead); the EA's select under an event pace spins the
  * output latency, 36 CLK_PER at most, with interrupts on. One converter, one owner: the window match a
  * result read captures, and on the EA the TEMP registers its 16- and
  * 32-bit registers share, are state for one context at a time. The
@@ -80,7 +80,8 @@
  * timed in hardware against CLKCTRL.MCLKTIMEBASE, its own reference
  * selection, and an unbuffered input mux. The two share the surface
  * where the operation is the same (init<cfg>/init(cfg), select, start,
- * read, the window, the ISR bodies, event start, rebase) and nothing of
+ * read, the window, the ISR bodies, event start, the ClockUser trio)
+ * and nothing of
  * the engine; each half below is written from its own chapter, and the
  * part's header decides which half compiles (ADC_PGAEN_bm is the EA's
  * own bit). docs/avrxt/adc.md holds both halves' findings.
@@ -144,13 +145,13 @@
 //
 // The clock: CLK_ADC = CLK_PER / prescaler must stay within 125 kHz ..
 // 2 MHz - init() refuses (compile time for a static clock) a prescaler
-// that does not. Adc is a ClockUser (a driver a DynamicClock tells of
-// every rate change through its rebase(hz)): on a DynamicClock change
-// rebase() re-picks the prescaler (stopped, idle, rewritten,
-// free-running resumed); the owner pauses event-started conversions
-// around the switch. The intent is the CLK_ADC chosen at init; the code
-// aims at the one in effect before the switch (clk_adc_hz_ is rewritten
-// by every rebase), so a round trip of the clock can leave it slower -
+// that does not. Adc is a ClockUser (a driver a DynamicClock asks before
+// a rate change, prepare(hz), and tells after it, commit(hz)): prepare()
+// answers busy while a conversion runs, and commit() re-picks the
+// prescaler (rewritten, free-running resumed); the owner stops a stream
+// and pauses event-started conversions around the switch. The intent is
+// the CLK_ADC chosen at init; the code aims at the one in effect before
+// the switch (clk_adc_hz_ is rewritten by every commit), so a round trip of the clock can leave it slower -
 // a gap docs/avrxt/adc.md lists.
 //
 // Bench facts (the AVR DB's silicon A5): the converter needs its warm-up (t_ADC_INIT
@@ -335,7 +336,7 @@ public:
         ref_ = cfg.reference;
         steps_ = cfg.resolution == AdcRes::bits12 ? 4096u : 1024u;
         acc_ = cfg.accumulate;
-        clk_adc_hz_ = adc_clock_hz(clock_hz(clock), cfg.prescaler);   // what rebase() preserves
+        clk_adc_hz_ = adc_clock_hz(clock_hz(clock), cfg.prescaler);   // what commit() preserves
         free_running_ = cfg.free_running;
         r.MUXPOS = ADC_MUXPOS_GND_gc;
         r.MUXNEG = ADC_MUXNEG_GND_gc;
@@ -374,36 +375,67 @@ public:
         return init(clock, cfg);
     }
 
-    /// The peripheral clock changed (DynamicClock fan-out): keep CLK_ADC
-    /// as close as possible to the one in effect before the switch,
-    /// within range - init's on the first rebase, the last rebase's
-    /// after it (clk_adc_hz_ below is rewritten here; aiming at init's
-    /// is the intent, a gap docs/avrxt/adc.md lists).
-    /// PRESC must not change during a conversion: this stops, waits for
-    /// idle, rewrites, and restarts free-running if it was on. The owner
-    /// must have paused event-started conversions (start_on_events(false))
-    /// before the clock switches - a conversion can begin at any time
-    /// otherwise. Sample and init delays are in CLK_ADC cycles: they
-    /// scale with the new CLK_ADC like everything else.
-    /// clock_ok() tells whether the last rebase found an in-range
-    /// prescaler: rebase() itself must stay void (the ClockUser
-    /// contract) and best-effort, but a CLK_PER too slow for
-    /// 125 kHz .. 2 MHz must not fail in silence.
+    /// A DynamicClock's user (util/clock.hpp's ClockUser). serves(hz):
+    /// some prescaler puts CLK_ADC in 125 kHz .. 2 MHz at `hz` (the
+    /// smallest division, /2, is the one that can fall short). prepare(hz)
+    /// answers `cannot` when the prescaler nearest the CLK_ADC in effect
+    /// leaves the range, `busy` while a conversion runs (STCONV: PRESC
+    /// must not change during one, and a free-running stream is always
+    /// converting, so its owner stops it first), else `ready`; it never
+    /// waits. commit(hz) keeps CLK_ADC as close as possible to the one in
+    /// effect before the switch, within range - init's on the first
+    /// commit, the last commit's after it (aiming at init's is the intent,
+    /// a gap docs/avrxt/adc.md lists) - and restarts free-running if the
+    /// configuration asked for it, a new run. The owner must have paused
+    /// event-started conversions (start_on_events(false)) before the
+    /// clock switches: a conversion can begin at any time otherwise, and
+    /// commit() stops whatever it finds and does not wait for it. Sample
+    /// and init delays are in CLK_ADC cycles: they scale with the new
+    /// CLK_ADC like everything else. Main context.
+    /// clock_ok() tells whether the last commit found an in-range
+    /// prescaler.
     static bool clock_ok() { return clock_ok_; }
-    static void rebase(uint32_t hz) {
+    static constexpr bool serves(uint32_t hz) {
+        return adc_clock_hz(hz, AdcPresc::div2) >= adc_clock_min_hz;
+    }
+    static ClockReady prepare(uint32_t hz) {
+        if (!adc_clock_in_range(hz, adc_presc_for(hz, clk_adc_hz_))) {
+            return ClockReady::cannot;
+        }
+        return busy() ? ClockReady::busy : ClockReady::ready;
+    }
+    static void commit(uint32_t hz) {
         const AdcPresc p = adc_presc_for(hz, clk_adc_hz_);
         clock_ok_ = adc_clock_in_range(hz, p);
         stop();
-        while (busy()) {
-        }
         regs().CTRLC = static_cast<uint8_t>(p);
         clk_adc_hz_ = adc_clock_hz(hz, p);
         if (free_running_) {
             start();
         }
     }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a conversion in flight is stopped and lost - a read()
+    /// waiting on its RESRDY is the caller's to time out - the stop
+    /// awaited, bounded, then commit(). The bound: the data sheet gives no
+    /// figure for how long the busy flag outlives the stop, so the wait
+    /// covers four CLK_ADC cycles (the stop's crossing into the
+    /// converter's clock and the cycle in progress): a poll takes at least
+    /// one CLK_PER cycle, so 4 x (CLK_PER / CLK_ADC) + 1 polls, the
+    /// prescaler in force read back, outlast them at any rate - a time-out,
+    /// whose expiry costs a PRESC write over a conversion already stopped.
+    /// True when CLK_ADC is in range at `hz` (clock_ok()). Main context;
+    /// masks nothing.
+    static bool fail_over(uint32_t hz) {
+        stop();
+        const uint32_t polls = 4u * adc_presc_divisor(static_cast<AdcPresc>(regs().CTRLC & ADC_PRESC_gm)) + 1u;
+        for (uint32_t turn = 0; busy() && turn < polls; ++turn) {
+        }
+        commit(hz);
+        return clock_ok_;
+    }
 
-    /// CLK_ADC in effect (after init/rebase).
+    /// CLK_ADC in effect (after init or a commit).
     static uint32_t clock_hz_adc() { return clk_adc_hz_; }
 
     // ---- input selection --------------------------------------------------
@@ -1000,7 +1032,7 @@ public:
     static uint32_t steps() { return steps_; }
     static uint16_t accumulate() { return cfg_.accumulate; }
     static Ref reference() { return cfg_.reference; }
-    /// The configuration in effect (after init, rebase).
+    /// The configuration in effect (after init, a commit).
     static const AdcConfig& config() { return cfg_; }
     /// Nothing is truncated on this converter (the 32-bit RESULT holds the
     /// whole sum): the shift is 0, kept for the surface the DA/DB share.
@@ -1083,7 +1115,7 @@ public:
         cfg_ = cfg;
         steps_ = cfg.accumulate <= 1 && cfg.resolution == AdcRes::bits8 ? 256u : 4096u;
         clk_adc_hz_ = adc_clock_hz(hz, cfg.prescaler);
-        target_adc_hz_ = clk_adc_hz_;                     // what rebase() returns to
+        target_adc_hz_ = clk_adc_hz_;                     // what commit() returns to
         latency_loops_ = latency_loops(cfg.prescaler);
         clock_ok_ = true;
         start_ = ADC_START_STOP_gc;
@@ -1106,19 +1138,38 @@ public:
         return init(clock, cfg);
     }
 
-    /// The peripheral clock changed (DynamicClock fan-out): keep CLK_ADC as
-    /// close as possible to the one chosen at init - not to the last
-    /// rebase's, so a round trip of the clock brings it back (20 -> 10 ->
-    /// 20 MHz: 2 -> 1.67 -> 2 MHz) - within the range the reference and
-    /// the PGA bias allow. Aborts a conversion in flight,
-    /// rewrites PRESC, re-arms the start mode in effect (free-running, the
-    /// event pace, the select start). The owner pauses an event pace
-    /// (start_on_events(false)) around the switch (docs/design/clock.md).
-    /// MCLKTIMEBASE is the clock's: it moves with the switch. clock_ok()
-    /// tells whether the last rebase found a valid CLK_ADC and SAMPDUR's
-    /// floor still holds.
+    /// A DynamicClock's user (util/clock.hpp's ClockUser). serves(hz):
+    /// some prescaler puts CLK_ADC at 300 kHz or more at `hz` (the
+    /// smallest division, /2, is the one that can fall short; the
+    /// ceiling, which depends on the reference and the PGA bias, is
+    /// prepare()'s). prepare(hz) answers `cannot` when no prescaler gives
+    /// a valid CLK_ADC with SAMPDUR's floor at `hz`, `busy` while the
+    /// converter is converting or settling (ADCBUSY: a free-running or
+    /// paced stream is its owner's to stop first), else `ready`; it never
+    /// waits. commit(hz) keeps CLK_ADC as close as possible to the one
+    /// chosen at init - not to the last commit's, so a round trip of the
+    /// clock brings it back (20 -> 10 -> 20 MHz: 2 -> 1.67 -> 2 MHz) -
+    /// within the range the reference and the PGA bias allow; aborts a
+    /// conversion an event started meanwhile, rewrites PRESC, re-arms the
+    /// start mode in effect (free-running, the event pace, the select
+    /// start). The owner pauses an event pace (start_on_events(false))
+    /// around the switch (docs/design/clock.md). MCLKTIMEBASE is the
+    /// clock's: it moves with the switch. clock_ok() tells whether the
+    /// last commit found a valid CLK_ADC and SAMPDUR's floor still holds.
+    /// Main context.
     static bool clock_ok() { return clock_ok_; }
-    static void rebase(uint32_t hz) {
+    static constexpr bool serves(uint32_t hz) {
+        return adc_clock_hz(hz, AdcPresc::div2) >= adc_clock_min_hz;
+    }
+    static ClockReady prepare(uint32_t hz) {
+        AdcConfig c = cfg_;
+        c.prescaler = adc_presc_for(hz, target_adc_hz_, cfg_);
+        if (!adc_clock_valid(hz, c)) {
+            return ClockReady::cannot;
+        }
+        return busy() ? ClockReady::busy : ClockReady::ready;
+    }
+    static void commit(uint32_t hz) {
         const AdcPresc p = adc_presc_for(hz, target_adc_hz_, cfg_);
         cfg_.prescaler = p;
         clock_ok_ = adc_clock_valid(hz, cfg_);
@@ -1133,8 +1184,28 @@ public:
             r.COMMAND = static_cast<uint8_t>(cmd_ | start_);
         }
     }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a conversion in flight is stopped and lost - a read()
+    /// waiting on its RESRDY is the caller's to time out - the stop
+    /// awaited, bounded, then commit(). The bound: the data sheet gives no
+    /// figure for how long the busy flag outlives the stop, so the wait
+    /// covers four CLK_ADC cycles (the stop's crossing into the
+    /// converter's clock and the cycle in progress): a poll takes at least
+    /// one CLK_PER cycle, so 4 x (CLK_PER / CLK_ADC) + 1 polls, the
+    /// prescaler in force read back, outlast them at any rate - a time-out,
+    /// whose expiry costs a PRESC write over a conversion already stopped.
+    /// True when CLK_ADC is in range at `hz` (clock_ok()). Main context;
+    /// masks nothing.
+    static bool fail_over(uint32_t hz) {
+        stop();
+        const uint32_t polls = 4u * adc_presc_divisor(cfg_.prescaler) + 1u;
+        for (uint32_t turn = 0; busy() && turn < polls; ++turn) {
+        }
+        commit(hz);
+        return clock_ok_;
+    }
 
-    /// CLK_ADC in effect (after init/rebase).
+    /// CLK_ADC in effect (after init or a commit).
     static uint32_t clock_hz_adc() { return clk_adc_hz_; }
 
     // ---- input selection --------------------------------------------------
@@ -1452,7 +1523,7 @@ private:
     static inline AdcConfig cfg_{};
     static inline uint32_t steps_ = 4096;
     static inline uint32_t clk_adc_hz_ = 0;
-    /// CLK_ADC as init() chose it: the target of every rebase.
+    /// CLK_ADC as init() chose it: the target of every commit.
     static inline uint32_t target_adc_hz_ = 0;
     /// The COMMAND image: DIFF | MODE, START = STOP.
     static inline uint8_t cmd_ = 0;

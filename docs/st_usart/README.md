@@ -252,7 +252,7 @@ The clock, the pads and the engines:
 
 | Member | Why it exists |
 |--------|---------------|
-| `follows_core(code)`, `core_divisor(code)` | whether a kernel clock follows the program's clock (a clock change moves it, and `rebase()` rewrites BRR), and by which constant divisor of the clock tag's rate; the default arrangement asks a divisor of 1 of `pclk` |
+| `follows_core(code)`, `core_divisor(code)` | whether a kernel clock follows the program's clock (a clock change moves it, and `commit()` rewrites BRR), and by which constant divisor of the clock tag's rate; the default arrangement asks a divisor of 1 of `pclk` |
 | `fixed_kernel_hz(code)` | the rate of one that does not follow; 0 where that rate is not one constant - the clock type decides it (the STM32H5's HSI, after the divider its clock task sets) or the clock does not run - and then the task asks `kernel_clock_hz<Clock>()` in `init()` and in the clock-tag forms of its baud verbs, refuses the forms that take a rate alone at compile time, and refuses a code worth 0 under the clock at `init()` |
 | `survives_stop(code)` | whether it runs in Stop, which a wake from Stop needs |
 | `kernel_clock_running(code)` | whether the source behind a code runs now; `init()` asks it of every code but the bus clock and answers false, touching nothing, when it does not. The STM32H5 reads the ready flags; the STM32G0 answers true, unmeasured |
@@ -550,8 +550,11 @@ refusal in the task.
   hands out, never cleared: the epoch util/line_reader.hpp watches;
   what counts as a gap is the next item),
   `rx_pending`, `tx_idle` (the wire's: nothing queued, no block in
-  flight, TC set), `rebase(hz)`,
-  `set_baud(hz, baud)`, `actual_baud(hz)`, `can_baud(hz, baud)` and
+  flight, TC set), `serves`/`prepare(hz)`/`commit(hz)` (busy while a
+  byte is on its way out, BRR written with UE down at the commit),
+  `set_baud(hz, baud)` (never waiting: `busy`, `unreachable`, `closed`
+  or `done`, nothing written but on `done`), `tx_tail_frames` (two
+  without the FIFO, its depth plus one with it), `actual_baud(hz)`, `can_baud(hz, baud)` and
   their clock-tag forms `set_baud(clock, baud)`, `actual_baud(clock)`,
   `can_baud(clock, baud)` (the only ones that compile for a kernel
   clock whose rate the clock type decides), `min_hz_for`,
@@ -655,7 +658,7 @@ before UE rises; the FIFO transmitter refilling eight places an entry,
 the one-register one a byte an entry, the wire in order, the edge told
 once; the paced receiver drained by RXFT and its tail by the time-out;
 the errors counted and the dropped bytes told to the ring; the ORE storm
-cleared and ended on both receivers; `set_baud` and `rebase`; the
+cleared and ended on both receivers; `set_baud` and `commit`; the
 LPUART's divisor, its idle tail and a clock that does not follow; the
 half-duplex wire, the wake from Stop and the release; and the
 smartcard, synchronous and IrDA personalities' words. What it does not

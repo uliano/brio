@@ -1,7 +1,7 @@
 # energy - was deferring DynamicClock on the SAM the right call?
 
 An energy experiment on the question brio answered differently on its
-two targets: the AVR stratum has `DynamicClock` (rebase fan-out, the
+two targets: the AVR stratum has `DynamicClock` (its users asked, then told, the
 app speaks Hz); the SAM stratum deliberately does not (the position: per-
 peripheral GCLK channels make "one rate for everything" an AVR
 assumption - the question reopens with its first real consumer). This
@@ -57,7 +57,7 @@ Three strategies, one DUT binary (`experiments/energy/avrxt/energy_logger.cpp`):
    its window comparator as the only wake. Peripherals watch.
 2. `pace` - DynamicClock; quiet at 1-2 MHz always awake (software
    threshold), set(24M) on detection, back down after. Pays the
-   switch/rebase cost (measured by its own letter) and the idle floor.
+   switch/commit cost (measured by its own letter) and the idle floor.
 3. `static_low` - the minimum fixed clock that meets T_proc (4-8 MHz),
    standby + window-compare watching like sprint. The true SAM-side
    alternative: if it beats pace everywhere, the position stands.

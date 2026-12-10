@@ -139,7 +139,7 @@ constexpr uint16_t delay_mult(uint32_t rate_hz) {
 
 /// Runtime busy-wait: at least `us` microseconds at `cpu` cycles/us -
 /// the stored-byte driver pattern, for a caller that holds a cpu byte
-/// across a rebase and a setup time it read out of a request. Two
+/// across a clock commit and a setup time it read out of a request. Two
 /// shapes, by the length:
 ///
 ///  - `us` under 256 (every setup time a driver stores in a byte): the

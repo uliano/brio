@@ -199,6 +199,7 @@
 #include <stdint.h>
 #include <optional>
 #include <type_traits>
+#include <avr/interrupt.h>
 #include <avr/io.h>
 
 #include "avrxt/delay.hpp"
@@ -1214,7 +1215,7 @@ public:
         return static_cast<TwiRoute>((PORTMUX.TWIROUTEA & gm) >> gp);
     }
 
-    /// The peripheral clock last seen by init()/rebase().
+    /// The peripheral clock last seen by init() or a clock commit.
     static uint32_t clk_per_hz() { return clk_per_hz_; }
     /// Record the peripheral clock without reprogramming anything (the
     /// baud arithmetic reads it). init() does it itself; the half that
@@ -1281,7 +1282,7 @@ public:
     /// for the speed in force. False when that speed no longer fits -
     /// MBAUD then stays as it was, and speed_ok() says no for that
     /// speed until the clock moves again, so no request runs on it.
-    static bool rebase(uint32_t hz) {
+    static bool follow_clock(uint32_t hz) {
         clk_per_hz_ = hz;
         refresh_reachable();
         return set_speed(speed_);
@@ -1612,10 +1613,58 @@ public:
         }
     }
 
-    /// The peripheral clock changed (DynamicClock fan-out): MBAUD is
-    /// derived from CLK_PER, so it is recomputed for the speed in force.
-    /// The bus must be idle - the rewrite costs an ENABLE cycle.
-    static void rebase(uint32_t hz) { (void)T::rebase(hz); }
+    /// A DynamicClock's user (util/clock.hpp's ClockUser). Every rate is
+    /// served (a speed MBAUD cannot make at the new rate is refused per
+    /// request afterwards, speed_ok()); prepare() answers busy while a
+    /// transaction is in flight on the interrupt engine and ready
+    /// otherwise, never waiting; commit() recomputes MBAUD, derived from
+    /// CLK_PER, for the speed in force - the rewrite costs an ENABLE
+    /// cycle, which is why the bus must be idle. Main context.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) {
+        return phase_ == Phase::idle ? ClockReady::ready : ClockReady::busy;
+    }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a transfer in flight is claimed under the mask (its
+    /// state set idle, so a completion racing the claim ends nothing),
+    /// then silenced by recover() outside it and owed
+    /// its requester the answer clock_lost_status, told once by
+    /// clock_lost(); then commit(), which now finds the bus idle. Main
+    /// context; recover()'s own bounded waits.
+    static bool fail_over(uint32_t hz) {
+        bool cut = false;
+        {
+            // The decision under the mask, the work after it: a completion
+            // that lands once the engine's state reads idle is no completion
+            // (the vector tests that state before it ends a transfer), so
+            // the transfer gets one answer, clock_lost_status, never two.
+            // SREG saved and I cleared by hand: avrxt/platform.hpp's
+            // CriticalSection is the same two instructions, and including
+            // it here would carry its .noinit record into every image.
+            const uint8_t sreg = SREG;
+            cli();
+            cut = phase_ != Phase::idle;
+            if (cut) {
+                phase_ = Phase::idle;
+            }
+            SREG = sreg;
+        }
+        if (cut) {
+            (void)recover();
+            clock_lost_ = true;
+        }
+        commit(hz);
+        return true;
+    }
+    /// True once after fail_over() ended a transfer: the program then posts
+    /// TransferDone{clock_lost_status} to the bus object that waits for it.
+    static bool clock_lost() {
+        const bool lost = clock_lost_;
+        clock_lost_ = false;
+        return lost;
+    }
+    static inline bool clock_lost_ = false;
+    static void commit(uint32_t hz) { (void)T::follow_clock(hz); }
 
     /// The SCL the host really produces at the speed in force, on a bus
     /// whose rise time is `t_rise_ns` (0 = the divider's own limit).
@@ -2207,8 +2256,12 @@ public:
     /// ClockUser: a client derives no rate from CLK_PER - the host does
     /// the clocking - but the bus error detector and the Stop interrupt
     /// need CLK_PER >= 4 x f_SCL (29.5.12, 29.5.10), so the peripheral
-    /// clock is kept for that readback. Nothing is reprogrammed.
-    static void rebase(uint32_t hz) { clk_per_hz_ = hz; }
+    /// clock is kept for that readback. Always ready (the far end drives
+    /// the bus, and quieting it is the protocol's); nothing is
+    /// reprogrammed.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t hz) { clk_per_hz_ = hz; }
     static uint32_t max_scl_hz() { return clk_per_hz_ / 4u; }
     /// Can this client see bus errors and STOPs at this SCL?
     static bool can_follow(uint32_t scl_hz) {

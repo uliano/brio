@@ -88,7 +88,7 @@
 //      host's own read of RXDR, the next read judged
 //
 // and against the desk partner's `twi_peer` (the second set, `t`):
-//   n  Fast-mode Plus acknowledged, a held SDA and a held clock, the rebase
+//   n  Fast-mode Plus acknowledged, a held SDA and a held clock, the commit
 //   o  ES0298 2.12.8: writes in and out of the clock-ratio band, on the
 //      interrupt and on the DMA engines, the partner's count and sum judging
 //      every byte, no stall on the host's own path, and the erratum's stall
@@ -2056,7 +2056,7 @@ void tm_self_link() {
 // classic I2C cannot: a TARGET SOLVED FOR FAST-MODE PLUS, a clock held low
 // on command, SDA held from its own GPIO until a count of SCL edges.
 
-/// THE CORES the rebase leg walks: the boot rate, the PLL at 48 MHz and the
+/// THE CORES the commit leg walks: the boot rate, the PLL at 48 MHz and the
 /// HSI alone at 16 MHz - a DynamicClock over the three, the console, the
 /// tick and this host its users (the DMA host left out: two sets of statics
 /// over one instance would each re-apply their own cached speed).
@@ -2066,7 +2066,7 @@ using Cores = DynamicClock<Rates<SysClock, Core48, Core16>, Ticker, Serial, Host
 
 /// A fixed span of `ms` on the kernel tick, the shared wait with a condition
 /// that never holds. The tick and not the ruler: the DynamicClock above
-/// rebases the ticker, so the span holds at every core rate.
+/// commits the ticker, so the span holds at every core rate.
 void wait_ms(uint32_t ms) { (void)brio::wait_ticks<P>([] { return false; }, ms); }
 
 struct LinkPort {
@@ -2297,9 +2297,9 @@ void tn_partner() {
                   (seen & FmpI2cFlag::timeout) != 0u && first_er >= 24u && first_er <= 27u);
     bench.verdict("the command channel is back after it", need_twi_peer());
 
-    // ---- rebase() across the core's rate ----
+    // ---- commit() across the core's rate ----
     // The host is a user of the DynamicClock below, so every switch runs
-    // its rebase(): the kernel clock (APB1 here) re-read and TIMINGR
+    // its commit(): the kernel clock (APB1 here) re-read and TIMINGR
     // re-derived. A wrong derivation still moves bytes - at a wrong rate -
     // so each rung reads TIMINGR back against the chooser's answer for the
     // rung's own APB1 and TIMES its write against the rate it makes.
@@ -2323,9 +2323,9 @@ void tn_partner() {
                                               Core16::pclk1_hz};
     uint8_t rungs_ok = 0;
     for (uint8_t i = 0; i < 3u; ++i) {
-        const bool up = i == 0u   ? Cores::template set_index<0>()
-                        : i == 1u ? Cores::template set_index<1>()
-                                  : Cores::template set_index<2>();
+        const bool up = i == 0u   ? (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<0>(); }) == RateChange::done)
+                        : i == 1u ? (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<1>(); }) == RateChange::done)
+                                  : (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<2>(); }) == RateChange::done);
         twilink::Params sv{};
         sv.count = 64;
         sv.ms = 250;
@@ -2377,7 +2377,7 @@ void tn_partner() {
             ++rungs_ok;
         }
     }
-    (void)Cores::template set_index<0>();
+    (void)brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<0>(); });
     (void)host_ready();
     bench.verdict("at 180, 48 and 16 MHz of core the host's rebase() puts the chooser's TIMINGR "
                   "for the rung's APB1, the write never faster than the ceiling it makes nor a "

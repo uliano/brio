@@ -8,7 +8,9 @@ using Top = brio::Clock<brio::ClockSource::pll, 96'000'000>;
 using Boot = brio::Clock<brio::ClockSource::internal, 8'000'000>;
 
 struct User {
-    static void rebase(uint32_t) {}
+    static constexpr bool serves(uint32_t) { return true; }
+    static brio::ClockReady prepare(uint32_t) { return brio::ClockReady::ready; }
+    static void commit(uint32_t) {}
 };
 
 using SysClock = brio::DynamicClock<brio::Rates<Top, Boot>, User>;

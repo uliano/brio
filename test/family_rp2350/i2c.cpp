@@ -149,7 +149,7 @@ void i2c_verbs() {
     S::command_block(false);
 
     (void)Host::init(clock);
-    Host::rebase(48'000'000);
+    Host::commit(48'000'000);
     (void)Host::speed_ok(I2cSpeed::fast_plus_1m);
     (void)Host::timing_of(I2cSpeed::fast_400k);
     (void)Host::scl_hz(I2cSpeed::standard_100k);

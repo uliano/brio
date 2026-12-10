@@ -202,7 +202,7 @@ volatile uint32_t flash_irq_flags = 0;
 /// rate is the WORKING rate's, the one the suite boots at and returns
 /// to: a wait in microseconds on it is right there and nowhere else, so
 /// a wait at another rate of the pack goes on the kernel tick (the
-/// ticker is rebased with the clock, a tick stays a millisecond). A span
+/// ticker is committed with the clock, a tick stays a millisecond). A span
 /// in cycles taken wholly inside one rate is right at any rate (the
 /// cycles of the rate standing), so letter f's spans at 48 MHz use it.
 struct Ruler {
@@ -632,7 +632,7 @@ void tf_sckmod() {
 
     // Down to 48 MHz, where both settings are legal, and the same two
     // runs timed under each.
-    const bool stepped = SysClock::set_index(slow_rate);
+    const bool stepped = brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(slow_rate); }) == RateChange::done;
     volatile uint32_t sink = 0;
 
     const uint32_t ctlr_boot = Flash::regs().CTLR;
@@ -676,7 +676,7 @@ void tf_sckmod() {
     (void)Flash::unlock();
     (void)Flash::access_clock_whole(clock, false);
     Flash::lock();
-    const bool back = SysClock::set_index(work_rate);
+    const bool back = brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(work_rate); }) == RateChange::done;
 
     const uint32_t fetch_gain = fetch_half > fetch_whole
                                     ? ((fetch_half - fetch_whole) * 100u) / fetch_half
@@ -714,14 +714,14 @@ void tf_sckmod() {
 void tg_rate() {
     // 144 MHz: above flash_safe_sysclk_hz, so the engine refuses with
     // its own code rather than halving HCLK behind the program's back.
-    const bool up = SysClock::set_index(full_rate);
+    const bool up = brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(full_rate); }) == RateChange::done;
     (void)Flash::unlock();
     const uint32_t refused = Flash::erase_page(clock, test_page);
     const uint32_t refused_program =
         Flash::program_half_word(clock, test_page, 0x1234u);
     const bool media_refused = !Store::erase(test_page);
     Flash::lock();
-    const bool down = SysClock::set_index(work_rate);
+    const bool down = brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(work_rate); }) == RateChange::done;
     print(serial, "  at 144 MHz: erase_page ", hex(refused), ", program_half_word ",
           hex(refused_program), ", the medium's erase() ",
           media_refused ? "false" : "TRUE", crlf);
@@ -1354,9 +1354,9 @@ void ti_tail_read() {
         const uint32_t sector_past = Flash::erase_sector(clock, Flash::tail_end);
         const uint32_t half_past = Flash::program_half_word(clock, Flash::tail_end, 0x1234u);
         Flash::lock();
-        const bool up = SysClock::set_index(full_rate);
+        const bool up = brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(full_rate); }) == RateChange::done;
         const uint32_t at_144 = Flash::read_tail(clock, sector, {small, 16u});
-        const bool down = SysClock::set_index(work_rate);
+        const bool down = brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(work_rate); }) == RateChange::done;
         print(serial, "  the tail runs ", hex(Flash::tail_base), "..", hex(Flash::tail_end),
               "; refused: a read across the line ", hex(straddle), ", past the end ",
               hex(past), ", at 144 MHz ", hex(at_144), crlf);
@@ -1382,7 +1382,7 @@ void ti_tail_read() {
         const std::optional<uint32_t> verb_sum = tail_sum(clock, sector);
 
         // At 48 MHz, where SCKMOD may take both positions.
-        const bool slow = SysClock::set_index(slow_rate);
+        const bool slow = brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(slow_rate); }) == RateChange::done;
         (void)Flash::unlock();
         const bool half = Flash::access_clock_whole(clock, false);
         const ReadRun win_48h = timed_read(Flash::array_base + window_probe);
@@ -1392,7 +1392,7 @@ void ti_tail_read() {
         const ReadRun tail_48w = timed_read(Flash::array_base + sector);
         (void)Flash::access_clock_whole(clock, false);
         Flash::lock();
-        const bool work = SysClock::set_index(work_rate);
+        const bool work = brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(work_rate); }) == RateChange::done;
 
         // The enhanced read mode, where it engages: 32.3 offers it to a
         // program running out of what the split left outside the window.
@@ -1621,7 +1621,7 @@ void tr_tail_fast_read() {
             return;
         }
         const ReadRun at_96 = timed_read(Flash::array_base + sector);
-        const bool up = SysClock::set_index(full_rate);
+        const bool up = brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(full_rate); }) == RateChange::done;
         uint8_t small[16];
         const uint32_t refused = Flash::read_tail(clock, sector, {small, 16u});
         // By hand, which the verb refuses: the access clock is 72 MHz here.
@@ -1634,7 +1634,7 @@ void tr_tail_fast_read() {
                 mismatches += p[i] != page_buffer[i] ? 1u : 0u;
             }
         }
-        const bool down = SysClock::set_index(work_rate);
+        const bool down = brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(work_rate); }) == RateChange::done;
         const ReadRun after = timed_read(Flash::array_base + sector);
         print_run("THE TAIL at 96 MHz", at_96);
         print_run("THE TAIL at 144 MHz, read by hand (access clock 72)", at_144);

@@ -273,7 +273,7 @@ put away and the select and the D/C raised in the vector, which does no more, th
 peripheral's reset left to the next `start()`; or `spi_stalled` when a polled wait
 ran out of its budget, no frame back within it, the select and the D/C raised and
 then the peripheral reset and reconfigured, inside `start()`; the next paragraph says what follows both), `prime()`,
-`bit_order()`, `recover()`, `rebase(hz)`, `clock_for(hz)`,
+`bit_order()`, `recover()`, `commit(hz)`, `clock_for(hz)`,
 `sck_hz(code)`, `release()`. The constants state the engine's numbers:
 `has_dma` (whether engines are bound: a request naming them needs them,
 `static_assert(Bus::has_dma)`), `ahead_bytes` / `ahead_halfwords` (3 and

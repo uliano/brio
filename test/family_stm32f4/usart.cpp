@@ -124,7 +124,7 @@ void task_verbs() {
     (void)Serial1::noise_errors();
     (void)Serial1::hw_overruns();
     Serial1::clear_errors();
-    Serial1::rebase(16'000'000u);
+    Serial1::commit(16'000'000u);
     (void)Serial1::set_baud(16'000'000u, 57'600u);
     (void)Serial1::actual_baud(16'000'000u);
     (void)Serial1::min_hz_for(115'200u);

@@ -247,6 +247,41 @@ its chapter says). It turns true no earlier than the last stop bit and
 within a bit time after it, so a caller that switches a direction pin,
 a baud rate or a power state on it cuts no frame.
 
+### A baud change never waits
+
+`set_baud(hz, baud)` moves a running port to another bit rate, the
+clock staying put, and waits for nothing on any family. It answers a
+`BaudChange` (`util/stream.hpp`) and writes nothing unless it answers
+`done`: `busy` while a byte is in the transmit ring, the FIFO or the
+shift register (`tx_idle()` false: the change would cut a frame meant
+for the old rate), `unreachable` when no divisor makes the rate at this
+clock, `closed` when the port is not running. What it queued before the
+change is the program's: it knows what it wrote, and it owns the
+agreement with the far end.
+
+The drain is known by what every transport already has. The transmit
+edge (`tx_drained()`, above) is raised when the ring runs dry; behind
+it the transmitter still holds `tx_tail_frames` frames - the FIFO's
+places, or the one data register, and the shift register: two on the
+ST and WCH USARTs and the SAM C21's SERCOM, three on the AVR's USART,
+the FIFO's depth plus one on the PL011 and on an ST USART in FIFO
+mode - and `tx_tail_us(frames, baud)` turns them into a time at the old
+baud, 13 bits a frame so the bound holds whatever the format. An owner
+takes the edge, arms one time event for the tail and asks again;
+`tx_idle()` stays the query. No transmit-complete interrupt is added:
+the PL011 has none, and a baud change is rare. A dynamic clock's switch
+asks the same question of every port it lists (`prepare()` answers
+busy on the same condition, [clock.md](clock.md)), so a switch and a
+baud change wait for the wire the same way; after a crystal's failure
+the forced commit asks nothing and calls the port's `fail_over()`,
+which loads the divisor for the fallback - the frames in the
+transmitter going out at the wrong rate - or answers false, the port
+left as it was, when the fallback cannot make the baud. Bench code
+drains through `util/test_wait.hpp`'s `drained_set_baud()`.
+
+The cost is one test of state the port keeps and no RAM: the bounded
+spins the transports used to make before the divisor write are gone.
+
 ### The interrupt receiver is the console's default
 
 A console reads lines a human or a script types: a few bytes a burst,
@@ -259,16 +294,19 @@ in the transport's slot. `LineReader` runs over either.
 
 ### Realizations
 
-Common to all: fifteen functions spelled identically. The run and the
+Common to all: eighteen functions spelled identically. The run and the
 byte both ways (`write_bulk`, `write_byte`, `read_span` with `consume`,
 and `read_byte`), then `init(clock, baud)`, `rx_pending`, `tx_idle`
-(the wire's, on every family), `actual_baud`, `rebase`, `clear_errors`
+(the wire's, on every family), `actual_baud`, a clock user's three
+(`serves`, `prepare`, `commit`, [clock.md](clock.md)) with
+`fail_over`, `clear_errors`
 and the four counters `frame_errors`, `parity_errors`, `rx_overruns`,
 `hw_overruns`; the two rings and the edge contract above; and five
-more, `set_baud(hz, baud)`, `release`, `can_baud`, `min_hz_for` and
+more, `set_baud(hz, baud)` (above), `release`, `can_baud`, `min_hz_for` and
 `rx_skips`, every byte the receive ring will not deliver, never
 cleared (`LineReader`'s epoch, below); and the transmit pair,
-`tx_room` and `tx_drained` (above). What differs is how the pins
+`tx_room` and `tx_drained` (above), with the constant `tx_tail_frames`
+beside them. What differs is how the pins
 are named, how many vectors the silicon gives the port, and what each
 family's port has that the others' has not.
 

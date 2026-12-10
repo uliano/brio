@@ -362,9 +362,9 @@ a number is given for each.
   `init()`; and under the loop-back the GP4 pad still carries every frame
   (eight start bits for eight frames) - the IP's findings
   ([../pl011/README.md](../pl011/README.md)).
-- `rebase` UNDER A RUNNING PORT (letter r, ten runs on each half):
+- `commit` UNDER A RUNNING PORT (letter r, ten runs on each half):
   clk_peri moved from clk_sys to the crystal under both UARTs, each
-  rebased to its baud - the console printing on, the loop byte-exact,
+  committed to its baud - the console printing on, the loop byte-exact,
   1024 frames in their wire time at 115107 baud (6 + 33/64 of 12 MHz) -
   and back to clk_sys.
 - THROUGH THE DEBUG PROBE'S BRIDGE, the console's own ladder fed by the
@@ -473,6 +473,6 @@ Implemented but not bench-verified, each with what would measure it:
   rule over both instances and letter f exercises UART1's; UART0 is the
   console on every image of this target, so its alternate pads want a
   program that gives the console up.
-- `rebase` under a dynamic clock: this target has no dynamic clock,
+- `commit` under a dynamic clock: this target has no dynamic clock,
   so the verb is exercised by moving clk_peri (letter r, above), never
   by a clk_sys that changes under a running port.

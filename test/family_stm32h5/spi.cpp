@@ -224,4 +224,7 @@ void verbs() {
     static_assert(gpdma_spi_rx_request(4) == 47u && gpdma_spi_tx_request(4) == 48u);
 #endif
 }
+
+// The forced commit's form of the clock user, on an engined host.
+bool spi_fail_over() { return ReadyHost::fail_over(64'000'000u) && !ReadyHost::clock_lost(); }
 #endif

@@ -108,6 +108,25 @@ using Edges = PulseCounter<CountTcb>;
 
 using DynClock = DynamicClock<SysClock, Serial, Cycle, WidthA, WidthB, TcdPwm<TcdRoute::def>>;
 
+/// Every queued console byte off the wire, bounded on the delay verb (at
+/// least 10 us a turn, 20000 turns: 200 ms): false on a wedged console.
+bool console_drain() {
+    for (uint16_t turn = 0; turn < 20000u; ++turn) {
+        if (Serial::tx_idle()) return true;
+        delay_us(clock, 10);
+    }
+    return Serial::tx_idle();
+}
+
+/// A switch of the dynamic clock from a letter: the console - one of the
+/// clock's users, kept busy by the letter's own prints - drained first,
+/// then the switch once, its answer judged (docs/design/clock.md: a user
+/// with a byte in flight answers busy and nothing moves).
+bool switched(uint32_t hz) {
+    (void)console_drain();
+    return DynClock::set(hz) == brio::RateChange::done;
+}
+
 // ---- verdicts ----------------------------------------------------------------
 
 uint16_t passed = 0, failed = 0;
@@ -758,7 +777,7 @@ void te_clocks() {
     }
     quiesce();
 
-    // A TCD on OSCHF is IMMUNE to a CLK_PER rebase; a TCD on CLK_PER
+    // A TCD on OSCHF is IMMUNE to a CLK_PER commit; a TCD on CLK_PER
     // follows it. Both sides measured, in microseconds (the meters are
     // ClockUsers, so their arithmetic follows the main clock).
     verdict("DynamicClock init (boot = the crystal)", DynClock::init());
@@ -776,11 +795,11 @@ void te_clocks() {
 
         const Stat at24 = gather<CycleTcb>([] { return Cycle::period_ticks(); }, 6);
         const uint32_t us24 = Cycle::us(at24.mean());
-        verdict("switch to 12 MHz", DynClock::set(12'000'000u));
+        verdict("switch to 12 MHz", switched(12'000'000u));
         delay_us(DynClock{}, 2000);
         const Stat at12 = gather<CycleTcb>([] { return Cycle::period_ticks(); }, 6);
         const uint32_t us12 = Cycle::us(at12.mean());
-        verdict("back to 24 MHz", DynClock::set(24'000'000u));
+        verdict("back to 24 MHz", switched(24'000'000u));
         delay_us(DynClock{}, 2000);
         const Stat back = gather<CycleTcb>([] { return Cycle::period_ticks(); }, 6);
         const uint32_t usb = Cycle::us(back.mean());

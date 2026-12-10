@@ -538,7 +538,7 @@ struct Regs {
 #if defined(STM32F469xx) || defined(STM32F446xx)
 /// A fixed span of `ms` on the kernel tick, the shared wait with a condition
 /// that never holds. The tick and not the ruler: letter m's DynamicClock
-/// rebases the ticker, so the span holds at every core rate.
+/// commits the ticker, so the span holds at every core rate.
 void spin_ms(uint32_t ms) { (void)brio::wait_ticks<P>([] { return false; }, ms); }
 #endif
 
@@ -1595,7 +1595,7 @@ using Core48 = Clock<ClockSource::pll_hse, 48'000'000, 8'000'000, HseMode::bypas
 using Core16 = Clock<ClockSource::hsi, 16'000'000>;
 // THE LIVE ENGINE LAST IN THE FAN-OUT: both hosts re-apply their own
 // cached speed to the one CCR and TRISE they share, so the last one
-// rebased decides what the registers hold - Host, which letter n's rebase
+// committed decides what the registers hold - Host, which letter n's commit
 // leg times.
 using Cores = DynamicClock<Rates<SysClock, Core48, Core16>, Ticker, Serial, DmaHost, Host>;
 constexpr Cores cores;
@@ -1703,11 +1703,11 @@ bool refusal_report(const char* core, I2cSpeed speed, bool engines) {
            t.let_go == t.refused && t.next_ok == t.refused;
 }
 
-/// Every core of the letter: the switch rebases the console, the tick and
+/// Every core of the letter: the switch commits the console, the tick and
 /// the two hosts; the target is brought up again at the new rate.
 template <uint8_t i>
 bool refusal_core(const char* core) {
-    const bool up = Cores::template set_index<i>();
+    const bool up = (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<i>(); }) == RateChange::done);
     (void)Regs::up(cores);
     print(serial, "  the core at ", core, " (", up ? "up" : "FAILED", "), APB1 ",
           Cores::pclk1_hz() / 1'000'000u, " MHz", crlf);
@@ -1735,7 +1735,7 @@ void tm_refusal() {
     const bool fast = refusal_core<0>("180 MHz");
     const bool mid = refusal_core<1>(" 48 MHz");
     const bool slow = refusal_core<2>(" 16 MHz");
-    (void)Cores::template set_index<0>();
+    (void)brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<0>(); });
     (void)Regs::up(clock);
     (void)host_ready();
     bench.verdict("the LAST WRITTEN byte of a write-then-read refused - one to four written, "
@@ -2072,9 +2072,9 @@ void tn_partner() {
                       Link::command_once(Op::ping, none, 0));
     }
 
-    // ---- rebase() across the core's rate ----
+    // ---- commit() across the core's rate ----
     // The host is a user of letter m's DynamicClock, so every switch runs
-    // its rebase(): FREQ, CCR and TRISE re-derived for the new APB1. A
+    // its commit(): FREQ, CCR and TRISE re-derived for the new APB1. A
     // wrong derivation still moves bytes - at a wrong rate - so each rung
     // reads the registers back against the rung's own APB1 and TIMES its
     // write against the rate they make.
@@ -2098,9 +2098,9 @@ void tn_partner() {
                                               Core16::pclk1_hz};
     uint8_t rungs_ok = 0;
     for (uint8_t i = 0; i < 3u; ++i) {
-        const bool up = i == 0u   ? Cores::template set_index<0>()
-                        : i == 1u ? Cores::template set_index<1>()
-                                  : Cores::template set_index<2>();
+        const bool up = i == 0u   ? (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<0>(); }) == RateChange::done)
+                        : i == 1u ? (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<1>(); }) == RateChange::done)
+                                  : (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<2>(); }) == RateChange::done);
         twilink::Params sv{};
         sv.count = 64;
         sv.ms = 250;
@@ -2146,7 +2146,7 @@ void tn_partner() {
             ++rungs_ok;
         }
     }
-    (void)Cores::template set_index<0>();
+    (void)brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<0>(); });
     (void)Regs::up(clock);
     bench.verdict("at 180, 48 and 16 MHz of core the host's rebase() puts FREQ and CCR for the "
                   "rung's APB1, the write never faster than the rate they make nor a quarter "

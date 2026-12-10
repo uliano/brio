@@ -648,8 +648,8 @@ constexpr uint32_t spi_bus_hz(C clock) {
 }
 
 /// The same answer from an HCLK, which is what a dynamic clock hands a
-/// user it is about to rebase (the prescalers still hold the rate being
-/// left, so this is arithmetic and not a read).
+/// user it asks or tells (the arithmetic of the bus rate, never a read of
+/// the prescalers, which hold the rate being left at prepare()).
 template <uint8_t instance>
 constexpr uint32_t spi_bus_hz_at(uint32_t hclk) {
     return instance == 1u ? pclk2_hz_at(hclk) : pclk1_hz_at(hclk);
@@ -1385,7 +1385,7 @@ public:
      * the engines' binding. `clock` is the app's Clock tag; the rate this
      * instance's BR field divides is ITS OWN BUS'S, which the tag
      * answers. `max_sck_hz` is an optional CEILING for the whole bus,
-     * re-resolved on rebase(); 0 = none. False when the ceiling cannot
+     * re-resolved on commit(); 0 = none. False when the ceiling cannot
      * be produced at this clock, the column's remap is refused, or the
      * boot configuration is refused.
      *
@@ -1408,7 +1408,7 @@ public:
                       "would go stale on a clock change");
         Pfic::disable(S::irq);
         ceiling_hz_ = max_sck_hz;
-        rebase(clock_hz(clock));
+        commit(clock_hz(clock));
         if (max_sck_hz != 0u && !ceiling_) {
             return false;   // not even the bus over 256 honours it
         }
@@ -1456,10 +1456,54 @@ public:
         return true;
     }
 
-    /// The bus clock changed (DynamicClock fan-out). A Request's `clock`
+    /// The bus clock changed (a DynamicClock's commit). A Request's `clock`
     /// is a DIVISION of it and scales by itself; what is recomputed is
     /// the ceiling and the cs_setup timing. THE BUS MUST BE IDLE.
-    static void rebase(uint32_t hz) {
+    /// The ClockUser trio (util/clock.hpp): serves() is true for every
+    /// rate (a speed the new rate cannot make is refused per request
+    /// afterwards); prepare() answers busy while a transfer is in flight
+    /// on an engine and ready otherwise, never waiting, so a commit() that
+    /// follows a ready prepare() finds the bus idle; commit() is the body
+    /// below, after the switch, and fail_over() the forced commit after a
+    /// crystal's failure, which ends a transfer it finds.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return busy() ? ClockReady::busy : ClockReady::ready; }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a transfer in flight is claimed under the mask (its
+    /// state set idle, so a completion racing the claim ends nothing),
+    /// then silenced by recover() outside it and owed
+    /// its requester the answer clock_lost_status, told once by
+    /// clock_lost(); then commit(), which now finds the bus idle. Main
+    /// context; recover()'s own bounded waits.
+    static bool fail_over(uint32_t hz) {
+        bool cut = false;
+        {
+            // The decision under the mask, the work after it: a completion
+            // that lands once the engine's state reads idle is no completion
+            // (the vector tests that state before it ends a transfer), so
+            // the transfer gets one answer, clock_lost_status, never two.
+            InterruptGuard guard;
+            cut = busy();
+            if (cut) {
+                dma_active_ = false;
+            }
+        }
+        if (cut) {
+            (void)recover();
+            clock_lost_ = true;
+        }
+        commit(hz);
+        return true;
+    }
+    /// True once after fail_over() ended a transfer: the program then posts
+    /// TransferDone{clock_lost_status} to the bus object that waits for it.
+    static bool clock_lost() {
+        const bool lost = clock_lost_;
+        clock_lost_ = false;
+        return lost;
+    }
+    static inline bool clock_lost_ = false;
+    static void commit(uint32_t hz) {
         hclk_hz_ = hz;
         pclk_hz_ = spi_bus_hz_at<n>(hz);
         ceiling_ = ceiling_hz_ != 0u ? spi_rate_for(pclk_hz_, ceiling_hz_)
@@ -2109,7 +2153,7 @@ private:
     /// THE POLLED BUDGET, derived from the clocks whenever a rate is applied
     /// and kept as a shift, so a request pays one shift of its frames: a frame
     /// is 8 or 16 bits (DFF) of 2^(BR + 1) bus cycles each, and a bus cycle
-    /// 2^pclk_shift_ core cycles (rebase()); the budget is twice the request's
+    /// 2^pclk_shift_ core cycles (commit()); the budget is twice the request's
     /// frames in core cycles, plus 256, counted in polls of STATR, each at
     /// least one core cycle. So it never runs out before the wire has had
     /// twice its own time, a handler that lands in the loop costing time and
@@ -2257,7 +2301,7 @@ private:
     static inline uint32_t ceiling_hz_ = 0;
     static inline std::optional<SpiClock> ceiling_{};
     static inline DelayRate cs_rate_{};
-    static inline uint8_t pclk_shift_ = 0;   ///< log2(HCLK / this bus), rebase()
+    static inline uint8_t pclk_shift_ = 0;   ///< log2(HCLK / this bus), commit()
     static inline uint8_t budget_shift_ = 0; ///< take_budget(): the polled budget's shift
     static inline PinSpeed pad_speed_ = PinSpeed::fast;
 };

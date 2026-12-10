@@ -783,7 +783,7 @@ reset takes CPOL down with CTLR1, so in modes 2 and 3 it moves the SCK pad, and
 the device must have seen the transaction end. A stall holds the core for its
 whole budget, every other active object waiting under `Tenuto`. The budget is
 derived from the clocks, never sized by hand, and kept as one shift that
-`init()`, `rebase()` and every applied change of rate or width work out: twice
+`init()`, `commit()` and every applied change of rate or width work out: twice
 the request's frames in core cycles (a frame is 8 or 16 bits of 2^(BR + 1) bus
 cycles, the bus's cycle 1, 2, 4, 8 or 16 core cycles by its prescaler), plus 256,
 counted in polls of STATR of at least a core cycle each. So it never runs out before the wire has had
@@ -833,7 +833,7 @@ frame.
 
 Beside it: `has_dma` (= `has_engines`);
 `init(clock, max_sck_hz)` with an optional
-bus-wide SCK ceiling, `rebase()` for a dynamic clock's fan-out (the
+bus-wide SCK ceiling, `commit()` for a dynamic clock's switch (the
 ceiling and the chip-select setup's busy-wait follow the new bus),
 `clock_for()` / `sck_hz()` / `reference_hz()`, `prime()` (mode and rate
 now, moving no data - a CPOL flip is an edge, so prime before the select
@@ -1627,9 +1627,9 @@ direction was not run with today's suite).
   next transaction `spi_ok` and the command channel answering. Ten runs
   each way. So `error_isr()` ends such a block on MODF, at once, with
   `spi_dma_fault` and the reset owed to the next request.
-- **`rebase()` UNDER A DYNAMICCLOCK** (letter o): the pair's host a user
+- **`commit()` UNDER A DYNAMICCLOCK** (letter o): the pair's host a user
   of a DynamicClock of 144, 96 and 48 MHz on the HSI's PLL, a ceiling of
-  6 MHz declared at init(), each switch's fan-out leaving the engine's
+  6 MHz declared at init(), each switch's commit leaving the engine's
   bus at 72, 48 and 48 MHz and the ceiling at /16, /8 and /8 (4.5, 6 and
   6 MHz) - each what the new bus makes it; and at every rate a request at
   /2 ran clamped to the
@@ -1637,7 +1637,7 @@ direction was not run with today's suite).
   8431, 5009 to 5190 and 2804 to 2894 cycles (the two parts together)
   against floors of 6144, 4096 and 2048 - no bit shorter than HCLK over
   6 MHz. Ten runs each
-  way. The cs_setup timing rebase() also recomputes is not observed by
+  way. The cs_setup timing commit() also recomputes is not observed by
   the letter.
 - **The rest, against a foreign client**: a bit-order mismatch an exact two-way reversal; a client that
   never drains keeps ONE frame and raises OVR; the select a real wire; a
@@ -1742,7 +1742,7 @@ Implemented but not bench-verified, each with what would measure it:
   them, every stalled block reading SPE clear, and after a fault they wait out
   at most the frame leaving the block. A stall with SPE reading set would
   measure them, 400 000 polls at the outside.
-- **`rebase()`'s cs_setup timing**: the delay rate it recomputes is
+- **`commit()`'s cs_setup timing**: the delay rate it recomputes is
   written and compiled, and letter o's requests carry no setup time; a
   request with `cs_setup_us` timed from the select's fall to the first
   edge at two rates would measure it.

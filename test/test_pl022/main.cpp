@@ -259,8 +259,9 @@ TEST_CASE("the ceiling clamps from below, and a no-op re-application writes noth
     Host::loopback(false);
     CHECK((regs().SSPCR1 & SpiControl1::loopback) == 0u);
 
-    // A rebase moves the ceiling and the busy-wait's factor with the tree.
-    Host::rebase(48'000'000, 48'000'000);
+    // A commit moves the ceiling and the busy-wait's factor with the tree.
+    CHECK(Host::prepare() == ClockReady::ready);
+    Host::commit(48'000'000, 48'000'000);
     CHECK(Host::reference_hz() == 48'000'000u);
     CHECK(Host::ceiling_clock()->divisor() == 6u);   // 8 MHz, the fastest under 10
 }

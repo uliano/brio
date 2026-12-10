@@ -122,7 +122,7 @@
  *
  * The clock. CK_INT is HCLK - this family has no APB prescaler, so
  * `tim_clock_hz(clock)` is the Clock's hz, and a static clock only: a
- * DynamicClock would move every period at once and no rebase() can
+ * DynamicClock would move every period at once and no commit() can
  * promise the same periods.
  *
  * The vectors. TIM1 has four (break, update, trigger/commutation,
@@ -494,7 +494,7 @@ constexpr uint32_t tim_clock_hz(Clock) {
     static_assert(Clock::is_static,
                   "brio Tim: a timer counts HCLK and every period, prescaler and capture "
                   "it holds is in those cycles - a DynamicClock would move all of them at "
-                  "once and no rebase() can promise the same periods, so the timers take "
+                  "once and no commit() can promise the same periods, so the timers take "
                   "a static clock only");
     return Clock::hz;
 }

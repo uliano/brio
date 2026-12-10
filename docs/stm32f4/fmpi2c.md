@@ -6,7 +6,7 @@ F413/F423 and F446, beside the classic I2C of [i2c.md](i2c.md). It is
 the one to reach for when the bus needs Fast-mode Plus (1 MHz), or a rate
 held through a change of the core's clock. Its kernel clock, the input its
 timing is divided from, is selectable: the default, its APB clock, moves with
-the core and needs `rebase()` at every change; the HSI holds its rate and
+the core and needs `commit()` at every change; the HSI holds its rate and
 refuses Fast-mode Plus. `brio/stm32f4/fmpi2c.hpp` has it in the layers
 every brio bus driver has: `FmpI2c<n>`, the resource, one function per
 register fact; `FmpI2cHost<n, pins, TxEngine, RxEngine>`, the host task,
@@ -252,7 +252,7 @@ code 3, "same as 00"), SYSCLK (1) or the HSI (2). A bus on the HSI keeps
 its rate through every change of the core's, and holds a speed the
 kernel-clock floor of ES0298 2.12.2 (below) would refuse at a slow core; a bus on
 SYSCLK gets a kernel clock far above what an APB prescaler leaves. A bus on the APB
-clock or SYSCLK moves with the core, and `rebase()` solves its timing again. The other I2C of
+clock or SYSCLK moves with the core, and `commit()` solves its timing again. The other I2C of
 this family has no such selector: FREQ, CCR and TRISE all divide its own
 APB clock and nothing else.
 
@@ -486,7 +486,7 @@ settles it ("The receive stream at STOPF" below).
 
 The host's verbs:
 
-- `init` brings the host up; `rebase` solves the three speeds again when the core's
+- `init` brings the host up; `commit` solves the three speeds again when the core's
   clock changes (below); `release` stops the streams, gates the clock and gives the
   pads back.
 - `speed_ok` says whether this kernel clock can make a speed, `timing_of` and
@@ -611,7 +611,7 @@ if (!Bus::init(clock)) {
 // and every request that should ride them: .engine = I2cEngine::dma
 ```
 
-**When the core's clock changes.** A program does nothing itself. `rebase()` is
+**When the core's clock changes.** A program does nothing itself. `commit()` is
 called by the `DynamicClock` the program lists this host under, as one of its users,
 before the RCC moves ([clock.md](clock.md)), and `init()` does not compile under a
 `DynamicClock` that does not list it. A program on a static `Clock` never meets it.
@@ -1196,10 +1196,10 @@ partner's command address would answer one of them.
   it, so when the holds are over the write completes `i2c_ok`, in 147 ms for two
   bytes: the three holds, at the address and on each byte, are 120 ms of that, and the
   rest is not broken down.
-- **`rebase()` derives the APB1 rate** from
-  the new SYSCLK (`apb_hz_at`, [clock.md](clock.md)): the fan-out of the `DynamicClock`
-  runs before the RCC moves, so a divider read back at that point is the rate being
-  left. With that derivation taken out and the divider read back, a switch from 180 to
+- **`commit()` derives the APB1 rate** from
+  the new SYSCLK (`apb_hz_at`, [clock.md](clock.md)), never read back from the RCC:
+  measured when the users were told before the RCC moved, a divider read back then
+  was the rate being left. With that derivation taken out and the divider read back, a switch from 180 to
   48 MHz solves TIMINGR for 12 MHz where 24 runs and the bus goes at **1809
   thousandths** of 100 kHz, and at 16 MHz at 1713, on a kernel clock read as 8 MHz.
   Derived, at core rates of 180, 48 and 16 MHz the bus goes at **954, 942 and 904

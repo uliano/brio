@@ -81,6 +81,7 @@
 #include "stm32h5/usart.hpp"
 #include "kernel/time.hpp"
 #include "util/print.hpp"
+#include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 #include "rt/selftest.hpp"
@@ -715,6 +716,14 @@ extern "C" void SysTick_Handler() {
     tick_cycles_last = brio::CycleCounter::now() - t0;
 }
 
+/// u: the console's baud change, judged by the reader at the far end
+/// (util/test_rate.hpp's console_baud_letter): busy under a 64-byte line,
+/// done on the idle wire, the console on PCLK at HCLK.
+static void tu_baud_change() {
+    brio::print(serial, "u set_baud() under the console's own line, then on the idle wire", brio::crlf);
+    brio::console_baud_letter<Ruler, Serial>(bench, SysClock::hz, 115'200u);
+}
+
 int main() {
     boot_record = brio::take_panic_record<P>();
 
@@ -736,6 +745,7 @@ int main() {
     bench.letter('m', "the platform's own costs: the critical section, the tick, idle()", tm_costs);
     bench.letter('g', "the panic breadcrumb, no reset", tg_breadcrumb);
     bench.letter('t', "the runtime's six testable functions at every alignment (rt/rt.cpp)", tt_runtime);
+    bench.letter('u', "a baud change never waits: the console under a line, then idle", tu_baud_change);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", " tick=",

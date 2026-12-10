@@ -48,9 +48,10 @@
  * the vector rewrites that register too (a receive engine without a
  * transmit one), where it takes the platform's guard for three
  * instructions; claiming the transmit engine takes the guard for the
- * claim alone. Nothing in the task waits, except rebase() and set_baud(),
- * main-context verbs that spin until the queued bytes have left the wire,
- * each wait bounded so a wedged line cannot hang them. Storage: the rings
+ * claim alone. Nothing in the task waits: set_baud() and a DynamicClock's
+ * prepare() answer busy while a byte is still on its way out, the drain
+ * being the caller's (the transmit edge, then tx_tail_frames frames).
+ * Storage: the rings
  * are the task's own static arrays; write_bulk() copies the caller's
  * span, which is free again when it returns; read_span() hands out the
  * ring's own bytes, valid until consume() releases them. The resource's
@@ -926,7 +927,7 @@ struct Uart {
     static bool init(C clock, uint32_t baud) {
         static_assert(clock_follows<C, Uart>(),
                       "brio Uart: the baud divisor is derived from HCLK, so a dynamic clock must "
-                      "list this port among the users it rebases");
+                      "list this port among its users");
 
         const uint32_t brr = usart_divisor(clock_hz(clock), baud);
         if (!usart_divisor_valid(brr)) {
@@ -1482,34 +1483,85 @@ public:
         return usart_divisor_valid(usart_divisor(hclk, baud));
     }
 
-    /// Follow a clock that changed rate. The argument is HCLK, which is what
-    /// the divisor counts on this series.
-    ///
-    /// It is called before the rate moves, with the old clock still running,
-    /// so the queue is drained here: a byte still in the shift register when
-    /// HCLK changes goes out at neither baud rate. The drain is bounded - a
-    /// port whose line is held off must not hang the switch - and the
-    /// divisor is written whatever the drain found.
-    static void rebase(uint32_t hz) {
-        drain();
+    /// The frames the transmitter still holds when the transmit ring runs
+    /// dry: DATAR and the shift register (TC rises when the last frame
+    /// has left the shift register). util/stream.hpp's tx_tail_us() turns
+    /// it into the time between the transmit edge (tx_drained()) and
+    /// tx_idle().
+    static constexpr uint8_t tx_tail_frames = 2;
+
+    /// A DynamicClock's user (util/clock.hpp's ClockUser). The argument
+    /// of all three is HCLK, which is what the divisor counts on this
+    /// series. serves() is true for every rate: the baud is a run-time
+    /// value, so whether the new rate makes it is prepare()'s question.
+    static constexpr bool serves(uint32_t) { return true; }
+
+    /// Whether the clock may switch to `hz` now: `cannot` when no divisor
+    /// makes this port's baud at `hz`, `busy` while a byte is in the ring,
+    /// an engine's block or the transmitter (tx_idle() false: a byte still
+    /// in the shift register when HCLK changes goes out at neither baud
+    /// rate), else `ready`; a port not running (UE clear) is always ready.
+    /// Never waits, writes nothing; main context.
+    static ClockReady prepare(uint32_t hz) {
+        if ((regs().CTLR1 & usart_ue) == 0u) {
+            return ClockReady::ready;
+        }
+        if (!usart_divisor_valid(usart_divisor(hz, m_baud))) {
+            return ClockReady::cannot;
+        }
+        return tx_idle() ? ClockReady::ready : ClockReady::busy;
+    }
+
+    /// The clock has reached `hz`: load the divisor that keeps this
+    /// port's baud. Never waits; a port not running, or a rate prepare()
+    /// would have answered `cannot` for, is left as it is. Main context.
+    static void commit(uint32_t hz) {
+        if ((regs().CTLR1 & usart_ue) == 0u) {
+            return;
+        }
         const uint32_t brr = usart_divisor(hz, m_baud);
         if (usart_divisor_valid(brr)) {
             regs().BRR = static_cast<uint16_t>(brr);
         }
     }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): no prepare() - what the transmitter held goes out at the
+    /// wrong rate, the far end's to discard - then the divisor for `hz`.
+    /// False, and the port left as it was, when no divisor makes its baud
+    /// at `hz` (prepare()'s `cannot`): the clock's follow_failure() then
+    /// answers failed rather than leave a stale divisor unsaid. Main context.
+    static bool fail_over(uint32_t hz) {
+        const bool follows = prepare(hz) != ClockReady::cannot;
+        if (follows) {
+            commit(hz);
+        }
+        return follows;
+    }
 
-    /// Move the link to a different bit rate, the clock staying put - the
-    /// mirror of rebase(), `hz` being HCLK as rebase() takes it. False, and
-    /// nothing written, when the rate is unreachable.
-    static bool set_baud(uint32_t hz, uint32_t baud) {
+    /// Move the link to a different bit rate, the clock staying put, `hz`
+    /// being HCLK as commit() takes it. Never waits (util/stream.hpp's
+    /// BaudChange): `closed` when the port is not running (UE clear),
+    /// `unreachable` when no divisor makes `baud` at this clock, `busy`
+    /// while a byte is in the ring, an engine's block or the transmitter
+    /// (tx_idle() false), and nothing is written in any of the three;
+    /// `done` once BRR is written. The drain is the caller's: the transmit
+    /// edge (tx_drained()) says the ring ran dry, and tx_tail_frames
+    /// frames are then still to go, tx_tail_us() long at the old baud.
+    /// Main context; the caller owns the agreement with the other end.
+    static BaudChange set_baud(uint32_t hz, uint32_t baud) {
+        if ((regs().CTLR1 & usart_ue) == 0u) {
+            return BaudChange::closed;
+        }
         const uint32_t brr = usart_divisor(hz, baud);
         if (!usart_divisor_valid(brr)) {
-            return false;
+            return BaudChange::unreachable;
         }
-        drain();
+        if (!tx_idle()) {
+            return BaudChange::busy;
+        }
         regs().BRR = static_cast<uint16_t>(brr);
         m_baud = baud;
-        return true;
+        return BaudChange::done;
     }
 
     /// Stop the port and park its pads: the vector off, the engines'
@@ -1593,21 +1645,6 @@ private:
             return;                // pump_tx() would find the ring empty and return
         }
         pump_tx();
-    }
-
-    /// The transmit ring out to the wire, bounded: what rebase() and
-    /// set_baud() wait for before the divisor moves.
-    static void drain() {
-        constexpr uint32_t drain_spins = 2'000'000UL;
-        uint32_t spins = drain_spins;
-        while (!m_tx.empty() && spins-- != 0u) {
-            if constexpr (has_tx_engine) {
-                pump_tx();
-            }
-        }
-        spins = drain_spins;
-        while ((regs().STATR & usart_tc) == 0u && spins-- != 0u) {
-        }
     }
 
     /// TXEIE armed from the thread. With a receive engine and no transmit

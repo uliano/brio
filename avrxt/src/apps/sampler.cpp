@@ -88,7 +88,7 @@ constexpr Serial serial;
 using Adc = brio::Adc<0>;
 using Dac = brio::Dac<0>;
 
-using SysClock = brio::DynamicClock<Boot, Serial, Adc>;   // both rebased on set()
+using SysClock = brio::DynamicClock<Boot, Serial, Adc>;   // both asked and told on set()
 constexpr SysClock clock;
 constexpr uint32_t baud = 115200;
 
@@ -327,8 +327,18 @@ private:
         }
         brio::print(s, "switching to ", next, " Hz", brio::crlf);
         Pace::suspend();             // the owner's duty: no event-started conversion mid-switch
-        SysClock::set(next);         // Serial then Adc rebased, then the prescaler
+        // The reply is a byte in flight and the switch answers busy until
+        // it is off the wire (Serial::prepare()): the console lets it out
+        // first, bounded, then switches once - Serial and Adc asked, the
+        // prescaler, then both told.
+        for (uint32_t spins = 0; !Serial::tx_idle() && spins < 2'000'000u; ++spins) {
+        }
+        const brio::RateChange r = SysClock::set(next);
         Pace::resume();
+        if (r != brio::RateChange::done) {
+            brio::print(s, "not switched: a user was busy", brio::crlf);
+            return;
+        }
         brio::print(s, "now at ", SysClock::hz(), " Hz, CLK_ADC ", Adc::clock_hz_adc(), " Hz",
                     brio::crlf);
     }

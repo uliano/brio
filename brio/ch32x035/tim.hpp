@@ -284,7 +284,7 @@ constexpr uint32_t tim_clock_hz(Clock) {
     static_assert(Clock::is_static,
                   "brio Tim: a timer counts HCLK and every period, prescaler and compare it "
                   "holds is in those cycles - a DynamicClock would move all of them at once "
-                  "and no rebase() can promise the same periods, so the timers take a static "
+                  "and no commit() can promise the same periods, so the timers take a static "
                   "clock only");
     return Clock::hz;
 }

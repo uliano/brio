@@ -18,7 +18,7 @@
  * `isr_dma_0` posting `TransferDone` when `Bus::dma_isr()` says the
  * transaction ended.
  *
- * Who calls what. init(), rebase() and release() are setup verbs, main
+ * Who calls what. init(), commit() and release() are setup verbs, main
  * context, after the clock task's init(); init() answers false when the
  * ceiling cannot be produced at this clk_peri or the block did not come
  * up. start() is the arbiter's, called from its dispatch, and returns

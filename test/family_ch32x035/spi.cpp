@@ -83,7 +83,9 @@ void host_verbs(uint8_t* buf) {
     constexpr SysClock clock;
     (void)H::init(clock, 12'000'000);
     (void)H::init(clock, {.max_sck_hz = 0, .open_drain = true, .high_speed_read = true});
-    H::rebase(24'000'000);
+    H::commit(24'000'000);
+    (void)H::fail_over(24'000'000);
+    (void)H::clock_lost();
     (void)H::clock_for(1'000'000);
     (void)H::sck_hz(SpiClock::div4);
     (void)H::max_sck_hz();

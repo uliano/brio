@@ -1,7 +1,7 @@
 // test_x035_clock - the reference bench suite for the CLOCK TREE of the
 // CH32X035 (RM ch. 3 with the flash's wait states of 20.3.1): the one
 // root, the HSI and its trim, the HPRE ladder walked at run time with the
-// kernel tick and the console itself rebased at every rung, the clock
+// kernel tick and the console itself committed at every rung, the clock
 // output, and the peripheral gates.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
@@ -31,7 +31,7 @@
 //   b  the HPRE ladder, 48 -> 24 -> 16 -> 12 -> 9.6 -> 8 -> 6 -> 3 MHz and
 //      back up: at each rung the code, the wait states the rate needs,
 //      twenty 500 us waits served in 10 to 12 ticks - the tick and the
-//      delay's table rebased together - and a console line
+//      delay's table committed together - and a console line
 //   c  the HSI trim: one step each way, the console still reading, the
 //      centre restored
 //   d  the rate against the HOST's clock: a bracket of 3000 ticks at
@@ -116,7 +116,7 @@ uint32_t boot_armed = armed_none;
 // budgets last longer in real time by the divider (a drain's 200 ms
 // becomes up to 3.2 s at 3 MHz), which only ever makes a time-out more
 // generous. No wait spans a switch: cycles() multiplies the tick count by
-// the period of the moment, so a rebase moves it by a jump. Nothing timed
+// the period of the moment, so a commit moves it by a jump. Nothing timed
 // here is read on it.
 struct Ruler {
     static uint32_t now() { return Ticker::cycles(); }
@@ -172,11 +172,11 @@ constexpr uint8_t rungs = sizeof(ladder) / sizeof(ladder[0]);
 
 bool rung(uint32_t hz, const char* way) {
     const bool quiet = console_drain();
-    const bool set = SysClock::set(hz);
+    const bool set = (SysClock::set(hz) == RateChange::done);
     const bool code = Rcc::hpre_code() == hpre_for(hsi_hz, hz);
     const bool waits = wait_states_follow(hz);
     // Twenty 500 us waits against the tick: the ticker and the delay's
-    // table, both rebased by set(), must agree. The bound, 10 to 12 ticks:
+    // table, both committed by set(), must agree. The bound, 10 to 12 ticks:
     // the waits are never early, and at 9.6 MHz the table rounds up to 10
     // cycles a microsecond, so they span at least 10 ms and at most 10.42
     // ms, plus each wait's lateness - 108 to 140 cycles at 48 MHz behind
@@ -213,7 +213,7 @@ void tb_ladder() {
     }
     bench.verdict("and back up to 48 MHz the same way", up);
     bench.verdict("a rate no divider reaches is refused, nothing changed",
-                  !SysClock::set(7'000'000) && SysClock::hz() == 48'000'000);
+                  SysClock::set(7'000'000) == RateChange::refused && SysClock::hz() == 48'000'000);
 }
 
 // ---------------------------------------------------------------------------
@@ -273,19 +273,19 @@ void td_bracket() {
     for (uint8_t i = 0; i < 2u * rungs; ++i) {
         const uint8_t r = i < rungs ? i : static_cast<uint8_t>(2u * rungs - 1u - i);
         all = console_drain() && all;
-        all = SysClock::set(ladder[r]) && all;
+        all = (SysClock::set(ladder[r]) == RateChange::done) && all;
         all = bracket(3000) && all;
     }
     // The same oscillator at one rate, the core spinning and the core
     // asleep between ticks: what the core does is the only difference.
     for (const uint32_t hz : {48'000'000UL, 3'000'000UL}) {
         all = console_drain() && all;
-        all = SysClock::set(hz) && all;
+        all = (SysClock::set(hz) == RateChange::done) && all;
         all = bracket(3000, false) && all;
         all = bracket(3000, true) && all;
     }
     all = console_drain() && all;
-    const bool back = SysClock::set(48'000'000);
+    const bool back = (SysClock::set(48'000'000) == RateChange::done);
     bench.verdict("the brackets ran at every rung of the ladder and asleep, and the tree is back",
                   all && back && SysClock::hz() == 48'000'000);
 }
@@ -328,7 +328,7 @@ void th_tick_period() {
     bool all = true;
     for (uint8_t i = 0; i < rungs; ++i) {
         all = console_drain() && all;
-        const bool set = SysClock::set(ladder[i]);
+        const bool set = (SysClock::set(ladder[i]) == RateChange::done);
         const uint32_t got = tim_counts_over_ticks(200);
         const uint32_t want = 200u * (ladder[i] / 1000u);
         const uint32_t off = got > want ? got - want : want - got;
@@ -337,7 +337,7 @@ void th_tick_period() {
         all = all && set && off <= 200u;
     }
     all = console_drain() && all;
-    const bool back = SysClock::set(48'000'000);
+    const bool back = (SysClock::set(48'000'000) == RateChange::done);
     bench.verdict("at every rung the tick's period is HCLK / 1000 exactly, counted by TIM1 over 200 ticks to "
                   "within 200 counts", all && back);
 }
@@ -522,7 +522,7 @@ int main() {
     brio::enable_interrupts();
 
     bench.letter('a', "the tree as the registers hold it", ta_tree);
-    bench.letter('b', "the HPRE ladder, down and up, the users rebased", tb_ladder);
+    bench.letter('b', "the HPRE ladder, down and up, the users committed", tb_ladder);
     bench.letter('c', "the HSI trim", tc_trim);
     bench.letter('d', "the rate against the host's clock", td_bracket);
     bench.letter('e', "the clock output", te_mco);

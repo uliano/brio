@@ -51,7 +51,7 @@
  * per-rate TABLE at compile time for a DynamicClock and selected by its
  * rate index (the discrete-rate surface of docs/design/clock.md), paid
  * once per clock change by a caller that only has a runtime rate (the
- * SpiHost's rebase shape) - and everything else runs in 32 bits, because
+ * SpiHost's commit shape) - and everything else runs in 32 bits, because
  * this core taxes WIDTH too: a 64-bit product is another libcall of the
  * same size (measured).
  *
@@ -92,7 +92,7 @@ namespace brio {
 
 /// The cycles-per-microsecond factor, precomputed. delay_us(clock, us)
 /// folds it at compile time; a caller with only a RUNTIME rate (a
-/// driver rebased by a DynamicClock) stores one of these at each clock
+/// driver a DynamicClock commits) stores one of these at each clock
 /// change and never divides at wait time.
 struct DelayRate {
     uint32_t cycles_per_us = 0;

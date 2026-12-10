@@ -333,7 +333,9 @@ void use() {
     One::release();
 
     (void)Host::init(clock, I2cClock::hsi16);
-    Host::rebase(16'000'000UL);
+    Host::commit(16'000'000UL);
+    (void)Host::fail_over(16'000'000UL);
+    (void)Host::clock_lost();
     (void)Host::speed_ok(I2cSpeed::fast_400k);
     (void)Host::scl_hz(I2cSpeed::fast_400k);
     (void)Host::timing_of(I2cSpeed::fast_400k);

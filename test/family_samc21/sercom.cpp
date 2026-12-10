@@ -383,7 +383,7 @@ void task_verbs() {
     (void)Serial::init(clock, 115200);
     (void)Serial::init(clock, 9600, {.bits = UartBits::seven, .parity = UartParity::even,
                                      .two_stop = true});
-    Serial::rebase(24'000'000);
+    Serial::commit(24'000'000);
     (void)Serial::actual_baud(48'000'000);
 
     (void)Serial::isr();

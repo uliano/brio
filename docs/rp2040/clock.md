@@ -49,7 +49,7 @@ SPIs have no clock before it. The clock tree is one for the chip: on a
 program with a kernel on each core, core 0 owns it
 ([multicore.md](multicore.md)). And a second `init()` of another `Clock`
 type under a running program is a rate switch (about 200 us): the
-drivers on clk_sys are then owed a `rebase()` to the new rate, which
+drivers on clk_sys are then owed a `commit()` to the new rate, which
 nothing performs for them.
 
 The rest of this page, in order: the documents of record; what the
@@ -116,7 +116,7 @@ oscillators are unreliable; E10: ROSC's BADWRITE is.
   leaving the tree on clk_ref. Called on a running tree it is THE RATE
   SWITCH: the stable crystal is kept, clk_sys parks on clk_ref while
   the PLL re-locks, and the drivers on clk_sys (the ticker, a UART on
-  `PeriSource::sys`) are owed a `rebase(hz)` - a UART on a crystal-fed
+  `PeriSource::sys`) are owed a `commit(hz)` - a UART on a crystal-fed
   clk_peri is owed nothing. `count_hz(what)` counts a source against
   the crystal.
 - `pll_config_for(ref_hz, out_hz)` - the exact ratio at compile time
@@ -172,7 +172,7 @@ using Slow = brio::Clock<brio::ClockSource::pll, 48'000'000, 12'000'000, brio::P
 Serial::init(Fast{}, 115200);      // divides clk_peri = 12 MHz, once
 ...
 const bool ok = Slow::init();      // clk_sys to 48 MHz, ~200 us
-brio::Ticker::rebase(Slow::hz);    // the ticker is on clk_sys
+brio::Ticker::commit(Slow::hz);    // the ticker is on clk_sys
 ```
 
 A clock on a wire, and the wire counted by another board:
@@ -219,7 +219,7 @@ const auto hz = SysClock::count_hz(brio::ClockIn<0>::count_source);
     902..913 us and 100 us as 103..129 us - the excess is the
     bracket's own ~350 CPU cycles (two timer reads and the calls),
     dearest at 12 MHz; a whole tick refused at every rate;
-  - the SysTick ticker rebased: 100 ticks span 100000 us (99992 at
+  - the SysTick ticker committed: 100 ticks span 100000 us (99992 at
     12 MHz) at every rate;
   - the ring oscillator stopped counts 0 Hz (not DIED: that flag is
     for a source that dies MID-count), restarted within 0.1 % of its

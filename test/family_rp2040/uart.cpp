@@ -69,7 +69,7 @@ void uart_verbs() {
     (void)Console::actual_baud(SysClock::pclk_hz);
     (void)Console::can_baud(SysClock::pclk_hz, 3'000'000);
     (void)Console::set_baud(SysClock::pclk_hz, 9600);
-    Console::rebase(12'000'000);
+    Console::commit(12'000'000);
     Console::release();
 
     (void)Pl011<1>::reset();

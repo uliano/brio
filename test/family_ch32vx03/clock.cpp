@@ -3,6 +3,7 @@
 // has. The crystal half is clock_hse.cpp, because two packages of the
 // nine bring out no oscillator pad at all.
 #include "ch32vx03/clock.hpp"
+#include "ch32vx03/platform.hpp"
 
 using namespace brio;
 
@@ -32,7 +33,7 @@ static_assert(Full::pclk1_hz == 72'000'000UL && Full::pclk2_hz == 144'000'000UL)
 static_assert(Full::timclk1_hz == 144'000'000UL && Full::timclk2_hz == 144'000'000UL);
 static_assert(Usb48::pclk1_hz == 48'000'000UL && Usb48::pclk2_hz == 48'000'000UL);
 static_assert(Usb48::timclk1_hz == 48'000'000UL);
-// The same arithmetic a rebased driver does from the HCLK it is handed.
+// The same arithmetic a committed driver does from the HCLK it is handed.
 static_assert(pclk1_hz_at(144'000'000UL) == 72'000'000UL);
 static_assert(pclk1_hz_at(72'000'000UL) == 72'000'000UL);
 static_assert(pclk1_hz_at(96'000'000UL) == 48'000'000UL);
@@ -158,14 +159,18 @@ void clock_verbs() {
 // ---- the dynamic regime ----------------------------------------------------
 // A pack of rate tuples with a user that follows them. The user is a
 // stand-in for the ticker and the port a real program lists: what is
-// checked here is that the fan-out compiles, that the pack's surface is
+// checked here is that the switch compiles, that the pack's surface is
 // constexpr and that a driver can ask whether it is in the list.
 struct RebasedUser {
     static inline uint32_t seen = 0;
-    static void rebase(uint32_t hz) { seen = hz; }
+    static constexpr bool serves(uint32_t) { return true; }
+    static brio::ClockReady prepare(uint32_t) { return brio::ClockReady::ready; }
+    static void commit(uint32_t hz) { seen = hz; }
 };
 struct StrangerUser {
-    static void rebase(uint32_t) {}
+    static constexpr bool serves(uint32_t) { return true; }
+    static brio::ClockReady prepare(uint32_t) { return brio::ClockReady::ready; }
+    static void commit(uint32_t) {}
 };
 
 using SysClock = DynamicClock<Rates<Full, Usb48, Boot>, RebasedUser>;
@@ -178,7 +183,7 @@ static_assert(SysClock::rate_usb_hz(1) == 48'000'000UL && SysClock::rate_usb_hz(
 static_assert(SysClock::rate_source(2) == SysclkSource::hsi);
 static_assert(SysClock::can_run_at(48'000'000UL) && !SysClock::can_run_at(72'000'000UL));
 static_assert(SysClock::index_of(8'000'000UL) == 2u);
-static_assert(SysClock::rebases<RebasedUser> && !SysClock::rebases<StrangerUser>);
+static_assert(SysClock::lists<RebasedUser> && !SysClock::lists<StrangerUser>);
 // The contract every clocked driver asserts in its own init().
 static_assert(clock_follows<SysClock, RebasedUser>());
 static_assert(!clock_follows<SysClock, StrangerUser>());
@@ -201,3 +206,27 @@ void dynamic_clock_verbs() {
     (void)SysClock::rate_index();
     (void)clock_hz(SysClock{});
 }
+
+// ---- a crystal's failure (ch32vx03/clock.hpp's two bodies) -------------------------
+// A crystal's rate and the bare HSI the security system falls to; the
+// dynamic clock's body and its forced commit, and the fixed clock's clock
+// fault, compiled.
+// Compiled where the package brings out the crystal's pads (an HSE rate
+// is refused by name elsewhere); the rate depends on the template's
+// argument, so the branch a part discards is never instantiated.
+template <bool pads>
+bool css_bodies_on() {
+    if constexpr (pads) {
+        // The crystal straight at the top of the part's HSE range (25 MHz,
+        // or the CH32V203RB's one 32 MHz), never below the HSI.
+        constexpr uint32_t xtal = pads ? device::hse_max_hz : 0u;
+        using XtalPll = Clock<ClockSource::crystal, xtal, xtal>;
+        using CssClock = DynamicClock<Rates<XtalPll, Boot>, RebasedUser>;
+        static_assert(CssClock::fallback_index() == 1u);
+        return CssClock::failure_isr() && CssClock::follow_failure() == RateChange::done &&
+               XtalPll::template failure_isr<Ch32vx03Platform<>>();
+    } else {
+        return false;
+    }
+}
+bool css_bodies() { return css_bodies_on<device::has_hse_pins>(); }

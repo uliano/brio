@@ -31,7 +31,7 @@ void platform_verbs() {
     (void)Ticker::ticks();
     (void)Ticker::cycles();
     (void)Ticker::millis();
-    Ticker::rebase(12'000'000);
+    Ticker::commit(12'000'000);
     Ticker::pause();
     Ticker::resume();
     (void)SysTickCounter::start(clock);

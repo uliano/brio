@@ -321,11 +321,13 @@ layers above, not what the peripheral is.
   build: a second truth would be unflagged, so vendor headers that
   need one stop compiling on purpose. "Always at maximum" is not a
   rule; a low rate is a legitimate choice. At run time, only when an
-  application needs it, a rate change is a synchronous fan-out to every
-  clocked driver (`Users::rebase(hz)`, applied to all before the next
-  byte: publish semantics, fold mechanics, never a queued event that
-  would arrive late), coordinated with the bus active objects so
-  nothing changes in the middle of a transfer. The RTC-based tick does
+  application needs it, a rate change asks every clocked driver whether
+  it may move (`Users::prepare(hz)`, waiting for none: one with work in
+  flight answers busy and nothing moves), switches, then tells every one
+  (`Users::commit(hz)`, before the next byte: publish semantics, fold
+  mechanics, never a queued event that would arrive late), to be
+  coordinated with the bus active objects by a power manager so nothing
+  changes between two tenures either ([clock.md](clock.md)). The RTC-based tick does
   not move. The kernel never knows the clock.
 - **Clock and delay, concretely.** `Clock` is templated on the
   parameters of the tree (source, multiplier, dividers), never on a
@@ -638,7 +640,7 @@ timer, and an application picks one in its board file:
 |---|---|---|
 | avrxt | `TcaPwm<n, port>::Channel<ch>` (six 8-bit channels of a split TCA), `TcaPwm16`, `TcaPwmCentered` (dual slope, OVF at the centre), `Pwm8<Tcb>`, `TcdPwm<route>` (the complementary pair with dead time, on the TCD, which the AVR EA has not got) | the TCA and TCB channels are ratiometric on purpose (the duty is a fraction of the period, so it survives a clock change while the frequency moves with it) and not `ClockUser`s, the types a dynamic clock notifies ([clock.md](clock.md)); `TcdPwm` is one when the TCD runs on CLK_PER and was asked for a rate in hertz, and follows nothing otherwise |
 | samc21 | `TcPwm`, `TcPwm8`, `TccPwm` (a caller-chosen max), `TccPairPwm` (the complementary pair with dead time) | - |
-| stm32g0 | `TimPwm`, `TimPairPwm` (the complementary pair, on the timers with a break and dead-time unit), `LptimPwm` (on a timer that keeps counting in Stop) | the timers refuse a dynamic clock: their periods are PCLK cycles and no rebase can keep them |
+| stm32g0 | `TimPwm`, `TimPairPwm` (the complementary pair, on the timers with a break and dead-time unit), `LptimPwm` (on a timer that keeps counting in Stop) | the timers refuse a dynamic clock: their periods are PCLK cycles and no commit can keep them |
 | stm32f4 | `TimPwm<Tim, ch, top>`, `TimPairPwm<Tim, ch, top>` (the complementary pair with dead time, on TIM1 and TIM8 alone) (`stm32f4/tim.hpp`) | the G0's two names on this family's timers; the dead time is counted in tDTS, the timer clock divided by CR1.CKD and not by the counter's prescaler, so a pair holds the same absolute dead time at every PWM frequency; the timers take a static clock alone, as on the G0, and what they count is HCLK or twice their APB clock (RCC_DCKCFGR's TIMPRE), never the bus rate |
 | stm32h5 | none yet | the timers are one of this stratum's next chapters; until they are written `Pin` is the one-step channel |
 | ch32v00x | `TimPwm<Tim, ch, top>`, `TimPairPwm<Tim, ch, top>` (the complementary pair: under TIM1's break unit as OCx/OCxN, or on TIM2 as channel ch with channel ch + 2 under DTCR, the dead time in each block's own unit) (`ch32v00x/tim.hpp`) | the G0's two names on the F1's timers; a TIM2 pair costs two channels where a TIM1 pair costs one; the timers take a static clock alone, as on the G0 |

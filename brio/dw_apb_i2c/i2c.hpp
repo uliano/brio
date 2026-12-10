@@ -79,10 +79,10 @@
  *   }
  *
  * Who calls what, and from where.
- *  - init(), rebase() and release() are setup verbs, in main: init()
+ *  - init(), commit() and release() are setup verbs, in main: init()
  *    after the clock and before interrupts are enabled globally (the SCL
  *    counts are solved from the rate the family's traits call ic_clk -
- *    clk_sys on both RP chips - so the clock comes first), rebase() with
+ *    clk_sys on both RP chips - so the clock comes first), commit() with
  *    the bus idle.
  *  - A requester - an active object that uses the bus, not the I2C
  *    client role below - never calls the host: it posts a Request to the
@@ -199,7 +199,7 @@
  * path a correct program takes: the late read's settling and the channels
  * put away at a NACK, each one more instance there, and the word the
  * transmit channel pours. It stops at the three: init(), recover(),
- * release(), unstick() and rebase() stay in the flash, and so do the vector
+ * release(), unstick() and commit() stay in the flash, and so do the vector
  * that calls isr(), the arbiter that calls start(), the kernel around them
  * and the client, the program's own code to place (docs/dw_apb_i2c/README.md,
  * "What `InRam` promises").
@@ -1103,7 +1103,7 @@ public:
 
     /// Bring the instance up as a bus host. `clock` is the app's Clock
     /// tag, and the family's traits say which of its rates is ic_clk.
-    /// The three speeds are solved here and at rebase(); one the clock
+    /// The three speeds are solved here and at commit(); one the clock
     /// cannot produce is marked unreachable (speed_ok()) and a Request
     /// naming it is answered i2c_rejected. False when not even
     /// standard_100k is legal (a clock under 2.7 MHz) or the block did
@@ -1153,9 +1153,18 @@ public:
         return true;
     }
 
-    /// ic_clk changed (DynamicClock fan-out): the three rows solved
+    /// ic_clk changed (a DynamicClock's commit): the three rows solved
     /// again and the applied one rewritten. The bus must be idle.
-    static void rebase(uint32_t hz) {
+    /// The ClockUser trio (util/clock.hpp): serves() is true for every
+    /// rate (a speed the new rate cannot make is refused per request
+    /// afterwards); prepare() answers busy while a transfer is in flight
+    /// on an engine and ready otherwise, never waiting, so a commit() that
+    /// follows a ready prepare() finds the bus idle; commit() is the body
+    /// below, after the switch. No fail_over(): no family with this block
+    /// has a dynamic clock, so no forced commit reaches it.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return !idle() ? ClockReady::busy : ClockReady::ready; }
+    static void commit(uint32_t hz) {
         solve(hz);
         if (S::enabled() && valid_[static_cast<uint8_t>(applied_)]) {
             (void)S::disable();

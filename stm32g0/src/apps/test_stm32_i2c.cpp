@@ -282,9 +282,9 @@ using HostTx = DmaTxEngine<1, 1>;
 using HostRx = DmaRxEngine<1, 2>;
 using DmaHost = I2cHost<1, host_pins, HostTx, HostRx>;
 
-// THE LIVE ENGINE LAST IN THE FAN-OUT. A rate switch rebases both sets
+// THE LIVE ENGINE LAST IN THE FAN-OUT. A rate switch commits both sets
 // of statics, and each re-applies ITS cached speed to the one TIMINGR they
-// share - so the last one rebased decides what the register holds, while
+// share - so the last one committed decides what the register holds, while
 // the other's cache still names its own. With DmaHost last, letter h's
 // 400 kHz stood in TIMINGR after every later switch and Host, caching
 // 100 kHz, never rewrote it: letter d's 16 MHz rung then read its 100 kHz
@@ -781,7 +781,7 @@ bool link_alive() {
 
 /// A fixed span of `ms` on the kernel tick: the shared wait with a condition
 /// that never holds. The tick and not the ruler, so the span holds at every
-/// rung of the DynamicClock (the ticker is rebased with it).
+/// rung of the DynamicClock (the ticker is committed with it).
 static_assert(P::ticks_per_second == 1000u, "settle_ms() counts a tick as a millisecond");
 void settle_ms(uint32_t ms) { (void)brio::wait_ticks<P>([] { return false; }, ms); }
 
@@ -1821,7 +1821,7 @@ void td_speeds() {
     (void)peer_arm(answers, 8, I2cSpeed::fast_400k);
     uint32_t mid_timingr = 0;   // 100 kHz's TIMINGR on the 16 MHz rung's kernel
     for (uint8_t rung = 0; rung < 3u; ++rung) {
-        SysClock::set_index(rung);
+        (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(rung); });
         console_drain();
         const uint32_t hz = SysClock::hz();
         print(serial, "  --- core ", hz / 1000u, " kHz, host kernel on PCLK ---", crlf);
@@ -1912,7 +1912,7 @@ void td_speeds() {
     // which is right - so the rate goes back first and the host is
     // brought up after: a host left down here is a host letter e finds
     // silent.
-    SysClock::set_index(r_fast);
+    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(r_fast); });
     console_drain();
     (void)Host::init(clock, I2cClock::pclk);
     peer_stop();
@@ -3278,7 +3278,7 @@ void tB_band() {
     uint8_t serve[8];
     fill_pattern(serve, 8, 0x60);
     (void)peer_arm(serve, 8);
-    SysClock::set_index(r_band);
+    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(r_band); });
     console_drain();
     dma_host_live = true;
     const bool up = DmaHost::init(clock, I2cClock::hsi16);
@@ -3337,7 +3337,7 @@ void tB_band() {
 
     dma_host_live = false;
     DmaHost::release();
-    SysClock::set_index(r_fast);
+    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(r_fast); });
     console_drain();
     (void)Host::init(clock, I2cClock::pclk);
     peer_stop();
@@ -6026,7 +6026,7 @@ void late_end() {
     late_rung(I2cSpeed::fast_400k);
     dma_host_live = false;
     DmaHost::release();
-    SysClock::set_index(r_fast);
+    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(r_fast); });
     console_drain();
     (void)Host::init(clock, I2cClock::pclk);
     peer_stop();
@@ -6451,7 +6451,7 @@ void tD_late_load() {
     const uint8_t rungs[2] = {r_mid, r_slow};
     const char* const rung_names[2] = {"core 16 MHz, kernel HSI16", "core 2 MHz, kernel HSI16"};
     for (uint8_t i = 0; i < 2u; ++i) {
-        SysClock::set_index(rungs[i]);
+        (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(rungs[i]); });
         console_drain();
         if (!DmaHost::init(clock, I2cClock::hsi16)) {
             all.reads = all.reads + 1u;   // no verdict can pass over a refused rung
@@ -6461,7 +6461,7 @@ void tD_late_load() {
         late_load_on(late_loads_copies);
         late_census_row("400 kHz, three copies", speeds[0], all);
         late_load_off();
-        SysClock::set_index(r_fast);
+        (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(r_fast); });
         console_drain();
     }
     const uint32_t all_reads = all.reads;

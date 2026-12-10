@@ -323,9 +323,11 @@ the key that runs the single-board set, `w` the two-board key, below).
   restart after a transfer error), the counters (`rx_overruns()` - a byte a full
   ring refused, or with an engine a lap or a held run the ring skipped -,
   `frame_errors()`, `parity_errors()`, `noise_errors()`, `hw_overruns()`,
-  `clear_errors()`), `rebase()`, `set_baud(hz, baud)` (the link moved
-  with the clock standing still, the ring drained first, false and
-  nothing written when unreachable), `can_baud(pclk, baud)`,
+  `clear_errors()`), `commit()`, `set_baud(hz, baud)` (the link moved
+  with the clock standing still, never waiting: `busy` while a byte is
+  on its way out, `unreachable`, `closed`, nothing written but on `done`),
+  `tx_tail_frames` (2: DATAR and the shift register behind the transmit
+  edge), `can_baud(pclk, baud)`,
   `min_hz_for(baud)`, `release()` (the vector off, the channels stopped,
   CTLR1 cleared, the gate closed, the pads released, no reset: `init()`
   starts from the block's reset line, the one act that withdraws a DMA

@@ -24,9 +24,9 @@
 //
 // THE SWITCH DISCIPLINE, the same in every letter that moves clk_sys:
 // the console is drained and its divisor set for the rate to come
-// (Serial::rebase, BEFORE the switch - on PeriSource::sys clk_peri
+// (Serial::commit, BEFORE the switch - on PeriSource::sys clk_peri
 // follows clk_sys), then Clock::init() of the new rate, then the
-// ticker rebased; a failure of the switch is followed by a return to
+// ticker committed; a failure of the switch is followed by a return to
 // the boot rate before anything is printed. `z` always ends where it
 // started: 125 MHz on the PLL, clk_peri on clk_sys.
 //
@@ -54,7 +54,7 @@
 //      calls and timer reads - allowed at each rate's price), the
 //      cold first call spent before the measure; a whole tick, 1000 us,
 //      refused at every rate (the cap)
-//   f  the SysTick ticker rebased across rates: 100 ticks against the
+//   f  the SysTick ticker committed across rates: 100 ticks against the
 //      timer at 12, 48 and 133 MHz, within 0.1 %
 //   g  the ring oscillator: counted, stopped (the counter reports it
 //      DEAD), restarted, counted again within 20 % of before
@@ -178,24 +178,32 @@ bool count(const char* label, CountSource what, uint32_t expected, uint32_t perm
     return ok;
 }
 
+/// The console re-divided for a rate the letter is about to set by hand:
+/// what it queued drained first - it was meant for the old rate - then the
+/// divisor for the next (commit(), which waits for nothing).
+void retune(uint32_t pclk_hz) {
+    (void)brio::console_drain<Ruler, Serial>();
+    Serial::commit(pclk_hz);
+}
+
 /// The switch discipline (the file header): the console re-divided for
-/// the rate to come, the switch timed, the ticker rebased. False, and
+/// the rate to come, the switch timed, the ticker committed. False, and
 /// the board back at the boot rate, when init() failed.
 template <typename C>
 bool switch_to(C, const char* name, uint32_t* took_us = nullptr) {
-    Serial::rebase(C::pclk_hz);
+    retune(C::pclk_hz);
     const uint32_t t0 = Ruler::now();
     const bool ok = C::init();
     const uint32_t took = Ruler::now() - t0;
     if (!ok) {
-        Serial::rebase(Boot::pclk_hz);
+        retune(Boot::pclk_hz);
         (void)Boot::init();
-        Ticker::rebase(Boot::hz);
+        Ticker::commit(Boot::hz);
         print(serial, "  switch to ", name, " FAILED after ", took, " us: back at the boot rate",
               crlf);
         return false;
     }
-    Ticker::rebase(C::hz);
+    Ticker::commit(C::hz);
     if (took_us != nullptr) {
         *took_us = took;
     }
@@ -309,7 +317,7 @@ void td_peri() {
     const uint32_t t0 = Ruler::now();
     const bool ok = X48::init();
     const uint32_t took = Ruler::now() - t0;
-    Ticker::rebase(X48::hz);
+    Ticker::commit(X48::hz);
     print(serial, "  clk_sys moved to 48 MHz in ", took, " us with the UART untouched - this "
           "line is the proof", crlf);
     bench.verdict("Clock<pll, 48 MHz, crystal-fed clk_peri>::init() switched", ok);
@@ -318,7 +326,7 @@ void td_peri() {
 
     (void)console_drain();   // as above
     const bool back = X125::init();
-    Ticker::rebase(X125::hz);
+    Ticker::commit(X125::hz);
     print(serial, "  and back to 125 MHz, the UART still untouched", crlf);
     bench.verdict("back at 125 MHz on the crystal-fed clk_peri", back);
     count("clk_sys at 125", CountSource::clk_sys, X125::hz);
@@ -438,20 +446,20 @@ void th_divider_and_refusal() {
     }
     (void)console_drain();   // a wedged console costs only its own lines
     Clocks::sys_divider(2);
-    Ticker::rebase(X125::hz / 2u);
+    Ticker::commit(X125::hz / 2u);
     print(serial, "  clk_sys divided by 2 under a crystal-fed console: this line is the proof",
           crlf);
     count("clk_sys / 2", CountSource::clk_sys, X125::hz / 2u);
     count("clk_peri meanwhile", CountSource::clk_peri, X125::pclk_hz);
     Clocks::sys_divider(1);
-    Ticker::rebase(X125::hz);
+    Ticker::commit(X125::hz);
     count("clk_sys undivided again", CountSource::clk_sys, X125::hz);
 
     // The PLL asked for the impossible, with clk_sys parked on clk_ref
     // (the crystal, 12 MHz) so nothing runs on the PLL meanwhile.
     (void)console_drain();   // as above
     const bool parked = Clocks::sys_from_ref();
-    Ticker::rebase(X125::xtal_hz);
+    Ticker::commit(X125::xtal_hz);
     bench.verdict("clk_sys parks on clk_ref", parked);
     const PllConfig low_vco{.refdiv = 1, .fbdiv = 16, .postdiv1 = 7, .postdiv2 = 7};   // 192 MHz VCO
     const uint32_t t0 = Ruler::now();

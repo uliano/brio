@@ -24,7 +24,7 @@
  * reads, any context; now() reads two counters under a critical section
  * so they belong to one instant. advance() is the resync verb of a sleep
  * site (rp2350/sleep.hpp), main context, under a critical section;
- * pause(), resume() and rebase() are main-context verbs. Nothing here
+ * pause(), resume(), prepare() and commit() are main-context verbs. Nothing here
  * waits but the RISC-V init(), through Mtime::start(): the tick
  * generator stopped, a poll of its RUNNING bit with no bound, then
  * restarted with a bounded wait.
@@ -46,7 +46,7 @@
  *    one for one.
  *
  * Both offer ticks() / millis() / secs() / now() / tick() / advance() /
- * pause() / resume() / rebase() / ticks_per_second, so everything above
+ * pause() / resume() / serves() / prepare() / commit() / ticks_per_second, so everything above
  * - the kernel's TimeEvents, the power model, an app - is written once.
  * And so is the vector binding: on both halves the timebase's interrupt
  * is the name `isr_systick` (rp2350/src/glue/ has the two crts and the
@@ -77,14 +77,14 @@
  *
  * What the two do not share: SysTick
  * counts CPU cycles, so its reload is a function of clk_sys and a rate
- * change is a rebase (the caveat cortexm/ticker.hpp states at length);
+ * change is a commit (the caveat cortexm/ticker.hpp states at length);
  * the platform timer counts a tick off clk_ref, so a change of clk_sys
- * does not touch it at all and `rebase()` there has nothing to do. The
+ * does not touch it at all and `commit()` there has nothing to do. The
  * first is why a dynamic clock must list the ticker among its users; the
  * second is why the RISC-V half would not have to - and yet the RISC-V
  * init() asks for the listing too, so that one program compiles on both.
  * (A dynamic clock is util/clock.hpp's clock that changes rate at run
- * time and names, as its pack of users, the drivers it rebases; this
+ * time and names, as its pack of users, the drivers it asks and tells; this
  * target has none - docs/rp2350/clock.md says why - so for an RP2350
  * program the check passes and a rate switch is a second
  * Clock<...>::init().)
@@ -184,8 +184,8 @@ public:
     template <typename C>
     static bool init(C clock) {
         static_assert(clock_follows<C, MtimeTicker>(),
-                      "brio MtimeTicker: a dynamic clock must list the ticker among the "
-                      "users it rebases - even where, as here, the rebase has nothing "
+                      "brio MtimeTicker: a dynamic clock must list the ticker among its "
+                      "users - even where, as here, the commit has nothing "
                       "to do, because the pack is what proves it was considered");
         if (!Mtime::start(clock)) {
             return false;
@@ -250,11 +250,13 @@ public:
         m_frac = static_cast<uint16_t>(f % tps);
     }
 
-    /// The ClockUser verb, and here it has nothing to do: this timebase
-    /// counts a tick divided out of clk_ref, so a change of clk_sys does
-    /// not move it. The verb exists so that the two halves of this
-    /// target present one surface.
-    static void rebase(uint32_t) {}
+    /// The ClockUser verbs, and here they have nothing to do: this
+    /// timebase counts a tick divided out of clk_ref, so a change of
+    /// clk_sys does not move it. The verbs exist so that the two halves of
+    /// this target present one surface.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t) {}
 
     /// Stop the periodic interrupt without losing the counters. Time
     /// stands still while paused; resume() picks up from the count as it

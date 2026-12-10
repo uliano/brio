@@ -80,7 +80,7 @@
 //      pad whoever owns it), and the block byte-exact on the loop there,
 //      its line timed against the wire
 //   r  REBASE UNDER A RUNNING PORT: clk_peri moved from clk_sys to the
-//      crystal under both UARTs, each rebased, the loop exact and the
+//      crystal under both UARTs, each committed, the loop exact and the
 //      line at the baud asked on each clock, and back
 //   t  tx_idle() ON THE PAD: eight frames on GP4 with the loop-back off,
 //      the pad read through SIO, and tx_idle() turning true at the last
@@ -132,6 +132,7 @@
 #include "rp2350/ticker.hpp"
 #include "rp2350/uart.hpp"
 #include "util/print.hpp"
+#include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -455,6 +456,7 @@ void tb_loopback_formats() {
         for (uint8_t stops = 1; stops <= 2; ++stops) {
             for (UartParity parity : parities) {
                 const UartFormat f{.bits = bits, .parity = parity, .stop_bits = stops};
+                (void)brio::console_drain<Ruler, Instrument>();   // set_format() refuses under a frame
                 const bool set = Instrument::set_format(f);
                 Instrument::clear_errors();
                 const uint32_t good = set ? round_trip<Instrument>(48, bits, 100'000u) : 0u;
@@ -480,6 +482,7 @@ void tb_loopback_formats() {
           " thousandths of their wire time at 115200", crlf);
     bench.verdict("EVERY FORMAT TAKES ITS FRAME'S LENGTH ON THE WIRE: start, data, parity and stops "
                   "at the rate asked, -1 % to +3 %", timed);
+    (void)brio::console_drain<Ruler, Instrument>();
     (void)Instrument::set_format({});
 }
 
@@ -494,7 +497,7 @@ void tc_ladder() {
     constexpr uint32_t rungs[] = {144, 300, 9600, 115200, 921600, 2'000'000, 4'000'000,
                                   9'375'000};
     for (uint32_t baud : rungs) {
-        const bool set = Instrument::set_baud(SysClock::pclk_hz, baud);
+        const bool set = Instrument::set_baud(SysClock::pclk_hz, baud) == BaudChange::done;
         const uint32_t actual = Instrument::actual_baud(SysClock::pclk_hz);
         const uint32_t count = baud < 1000u ? 8u : 64u;
         // 8N1: ten bit periods a frame, at the rate the divisor really
@@ -538,9 +541,13 @@ void tc_ladder() {
                       "to +3 %", wire_ok(pm));
     }
     bench.verdict("set_baud refuses 143 and 9500000",
-                  !Instrument::set_baud(SysClock::pclk_hz, 143) &&
-                      !Instrument::set_baud(SysClock::pclk_hz, 9'500'000));
-    (void)Instrument::set_baud(SysClock::pclk_hz, 115200);
+                  Instrument::set_baud(SysClock::pclk_hz, 143) == BaudChange::unreachable &&
+                      Instrument::set_baud(SysClock::pclk_hz, 9'500'000) == BaudChange::unreachable);
+    // The answer can only be busy here: the rate is one the suite's baud
+    // letters prove reachable, the port is running, and busy means it did
+    // not go idle in the drain's 200 ms - a wedged port, which the verdicts
+    // on the bytes after this line already fail.
+    (void)brio::drained_set_baud<Ruler, Instrument>(SysClock::pclk_hz, 115200);
 }
 
 // =============================================================================
@@ -607,7 +614,11 @@ void td_fifos() {
     // THE OVERRUN: 48 frames into the 32-deep receive FIFO with the line
     // masked - the resource's own write, the transport's handler asleep.
     Instrument::clear_errors();
-    (void)Instrument::set_baud(SysClock::pclk_hz, 921600);
+    // The answer can only be busy here: the rate is one the suite's baud
+    // letters prove reachable, the port is running, and busy means it did
+    // not go idle in the drain's 200 ms - a wedged port, which the verdicts
+    // on the bytes after this line already fail.
+    (void)brio::drained_set_baud<Ruler, Instrument>(SysClock::pclk_hz, 921600);
     Irq::disable(U1::irq());
     for (uint8_t i = 0; i < 32u; ++i) {
         U1::write_data(i);
@@ -642,7 +653,11 @@ void td_fifos() {
                   "joined across the frames it swallowed; the stream after it is whole",
                   Instrument::hw_overruns() >= 1u && delivered == 0u && skips == 1u &&
                       in_order);
-    (void)Instrument::set_baud(SysClock::pclk_hz, 115200);
+    // The answer can only be busy here: the rate is one the suite's baud
+    // letters prove reachable, the port is running, and busy means it did
+    // not go idle in the drain's 200 ms - a wedged port, which the verdicts
+    // on the bytes after this line already fail.
+    (void)brio::drained_set_baud<Ruler, Instrument>(SysClock::pclk_hz, 115200);
 }
 
 // =============================================================================
@@ -811,7 +826,11 @@ void host_announce(const char* op, uint32_t baud, const char* fmt, uint32_t wind
 
 void host_settle() {
     brio::spin_us<Ruler>(20'000);
-    (void)Serial::set_baud(SysClock::pclk_hz, 115200);
+    // The answer can only be busy here: the rate is one the suite's baud
+    // letters prove reachable, the port is running, and busy means it did
+    // not go idle in the drain's 200 ms - a wedged port, which the verdicts
+    // on the bytes after this line already fail.
+    (void)brio::drained_set_baud<Ruler, Serial>(SysClock::pclk_hz, 115200);
     const uint32_t due = (host_window_ms + 900u) * 1000u;
     const uint32_t spent = Ruler::now() - host_window_t0;
     if (spent < due) {
@@ -827,7 +846,11 @@ void host_settle() {
 /// Returns the bytes matched before the first wrong one.
 uint32_t host_sink(uint32_t baud, uint32_t window_ms, uint32_t* received, bool* wrong) {
     host_announce("sink", baud, "8N1", window_ms, 0);
-    (void)Serial::set_baud(SysClock::pclk_hz, baud);
+    // The answer can only be busy here: the rate is one the suite's baud
+    // letters prove reachable, the port is running, and busy means it did
+    // not go idle in the drain's 200 ms - a wedged port, which the verdicts
+    // on the bytes after this line already fail.
+    (void)brio::drained_set_baud<Ruler, Serial>(SysClock::pclk_hz, baud);
     Serial::clear_errors();
     Lfsr rx;
     uint32_t got = 0;
@@ -855,7 +878,11 @@ uint32_t host_sink(uint32_t baud, uint32_t window_ms, uint32_t* received, bool* 
 /// verdict, printed on the host). Returns the bytes queued.
 uint32_t host_source(uint32_t baud, uint32_t window_ms, uint32_t count) {
     host_announce("source", baud, "8N1", window_ms, count);
-    (void)Serial::set_baud(SysClock::pclk_hz, baud);
+    // The answer can only be busy here: the rate is one the suite's baud
+    // letters prove reachable, the port is running, and busy means it did
+    // not go idle in the drain's 200 ms - a wedged port, which the verdicts
+    // on the bytes after this line already fail.
+    (void)brio::drained_set_baud<Ruler, Serial>(SysClock::pclk_hz, baud);
     brio::spin_us<Ruler>(200'000);
     Lfsr tx;
     uint32_t sent = 0;
@@ -923,7 +950,7 @@ void tw_console_errors() {
 }
 
 // ---------------------------------------------------------------------------
-// r: rebase() under a running port - clk_peri moved under both UARTs
+// r: commit() under a running port - clk_peri moved under both UARTs
 // ---------------------------------------------------------------------------
 /// 64 bytes round the loop exact and 1024 frames out timed: one leg of r.
 bool rebase_leg(const char* name, uint32_t hz) {
@@ -952,15 +979,15 @@ void tr_rebase() {
     const bool before = rebase_leg("clk_peri = clk_sys", SysClock::pclk_hz);
     console_drain();
     (void)Clocks::peri_select(PeriAux::xosc);
-    Instrument::rebase(SysClock::xtal_hz);
-    Serial::rebase(SysClock::xtal_hz);
+    Instrument::commit(SysClock::xtal_hz);
+    Serial::commit(SysClock::xtal_hz);
     print(serial, "  (this line printed with clk_peri on the crystal, the console rebased)", crlf);
     const bool on_xtal = rebase_leg("clk_peri = the crystal", SysClock::xtal_hz);
     const uint32_t div_x = Instrument::Resource::divisor().integer;
     console_drain();
     (void)Clocks::peri_select(PeriAux::clk_sys);
-    Instrument::rebase(SysClock::pclk_hz);
-    Serial::rebase(SysClock::pclk_hz);
+    Instrument::commit(SysClock::pclk_hz);
+    Serial::commit(SysClock::pclk_hz);
     const bool after = rebase_leg("clk_peri = clk_sys again", SysClock::pclk_hz);
     bench.verdict("REBASE UNDER A RUNNING PORT: clk_peri moved from clk_sys to the crystal under both UARTs, each "
                   "rebased - the console prints on, the loop is byte-exact and the line runs at the baud asked - "
@@ -1059,6 +1086,14 @@ extern "C" void isr_uart1() {
 }
 extern "C" void isr_systick() { brio::Ticker::tick(); }
 
+/// u: the console's baud change, judged by the reader at the far end
+/// (util/test_rate.hpp's console_baud_letter): busy under a 64-byte line in
+/// the ring and the FIFO, done on the idle wire, the console on clk_peri.
+static void tu_baud_change() {
+    print(serial, "u set_baud() under the console's own line, then on the idle wire", crlf);
+    brio::console_baud_letter<Ruler, Serial>(bench, SysClock::pclk_hz, 115'200u);
+}
+
 int main() {
     const bool clock_ok = SysClock::init();
     const bool ruler_ok = brio::Mtime::start(clock);
@@ -1075,7 +1110,7 @@ int main() {
     bench.letter('d', "the FIFOs: timeout vs level, a break, an overrun", pair::guarded<bench, clock, td_fifos>);
     bench.letter('e', "bulk traffic on the loop, five rungs to 3 Mbaud", pair::guarded<bench, clock, te_bulk>);
     bench.letter('t', "tx_idle() on the pad: the last stop bit", pair::guarded<bench, clock, tt_tx_idle>);
-    bench.letter('r', "rebase() under a running port: clk_peri moved", pair::guarded<bench, clock, tr_rebase>);
+    bench.letter('r', "commit() under a running port: clk_peri moved", pair::guarded<bench, clock, tr_rebase>);
     bench.letter('f', "THE SECOND FUNCTION COLUMN: UART1 on GP6/GP7", tf_second_column);
     bench.second_letter('p', "the wire against the partner's uart_peer, 512 bytes", pair::guarded_peer<bench, clock, tp_wire>);
     bench.second_letter('s', "the error attribution on the wire: 7E1 against the peer's 8N1",
@@ -1084,6 +1119,7 @@ int main() {
                  ty_console_ladder, false);
     bench.letter('w', "HOST: the console at 8N1 fed 8E1 (brio stress)", tw_console_errors,
                  false);
+    bench.letter('u', "a baud change never waits: the console under a line, then idle", tu_baud_change);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL150" : "FAILED",

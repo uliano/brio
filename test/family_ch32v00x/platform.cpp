@@ -79,7 +79,7 @@ void ticker_verbs() {
     (void)Ticker::secs();
     TimeStamp stamp{};
     Ticker::now(stamp);
-    Ticker::rebase(24'000'000);
+    Ticker::commit(24'000'000);
 
     using SlowTicker = BasicTicker<125>;
     (void)SlowTicker::init(clock);

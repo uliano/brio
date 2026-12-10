@@ -39,9 +39,10 @@
  * receive verbs belong to the main context - setup, or the handler of an
  * active object - and never to an interrupt handler: each ring has one
  * producer and one consumer, and the interrupt body is the other end of
- * both. Nothing in the task waits except rebase(), set_baud(),
- * set_format() and loopback(), main-context verbs that spin, bounded,
- * until the queued bytes have left the wire; print() waits above it,
+ * both. Nothing in the task waits: set_baud(), set_format() and
+ * loopback() refuse, writing nothing, until the queued bytes have left
+ * the wire, the drain being the caller's (pl011/uart.hpp's
+ * tx_tail_frames); print() waits above it,
  * until the ring has taken every byte. Arming the transmit interrupt is
  * one store through the SET alias of UARTIMSC (2.1.3), so the interrupt
  * transport masks nothing; with a transmit engine in its slot, the

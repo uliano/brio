@@ -107,3 +107,21 @@ void clock_xoschf() {
     ClockFailure::stop();
 }
 #endif
+
+// ---- a crystal's failure (avrxt/clock.hpp's two bodies, the DB and the EA) ---------
+// The dynamic clock's body and its forced commit over a crystal boot, and
+// the fixed clock's clock fault, compiled where the detector exists. A
+// crystal at OSCHF's fallback rate or above: 16 MHz, under the EA's 16 or
+// 20 MHz fuse claim as the fourth argument.
+#if defined(CLKCTRL_CFDEN_bm) && defined(CLKCTRL_XOSCHFCTRLA)
+#include "avrxt/platform.hpp"
+#if defined(CLKCTRL_FRQSEL_gm)
+using CfdBoot = Clock<ClockSource::crystal, 16'000'000>;
+#else
+using CfdBoot = Clock<ClockSource::crystal, 16'000'000, ClockDiv::div1, 16'000'000>;
+#endif
+using CfdClock = DynamicClock<CfdBoot>;
+bool cfd_body() { return CfdClock::failure_isr(); }
+bool cfd_follow() { return CfdClock::follow_failure() == RateChange::done; }
+bool cfd_fixed() { return CfdBoot::failure_isr<AvrPlatform>(); }
+#endif

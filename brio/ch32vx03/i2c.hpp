@@ -122,7 +122,7 @@
  * arbiter replies with: the vectors read and write them in place, so
  * they stay untouched and in scope until then, which nothing checks.
  * status() and busy() are one load each, legal from any context;
- * rebase() is a DynamicClock's fan-out, with the bus idle. The client's
+ * commit() is a DynamicClock's, after a prepare() that found the bus idle. The client's
  * polled verbs are the loop's; its service() and error_service() are
  * the vectors' bodies for a client whose interrupts are armed, and a
  * polled client calls service() from its loop (docs/ch32vx03/i2c.md's
@@ -588,8 +588,8 @@ constexpr uint32_t i2c_bus_hz(C clock) {
 }
 
 /// The same answer from an HCLK, which is what a dynamic clock hands a
-/// user it is about to rebase (the prescalers still hold the rate being
-/// left, so this is arithmetic and not a read).
+/// user it asks or tells (the arithmetic of the bus rate, never a read of
+/// the prescalers, which hold the rate being left at prepare()).
 constexpr uint32_t i2c_bus_hz_at(uint32_t hclk) { return pclk1_hz_at(hclk); }
 
 /// Which pads carry the two lines, and the REMAP CODE that puts the
@@ -1010,7 +1010,7 @@ public:
     /// Bring the instance up as a bus host. `clock` is the app's Clock
     /// tag, whose PB1 rate is the one truth of the bus clock. `duty` is
     /// fast mode's shape and `rise_ns` the WIRE's rise time (0 = each
-    /// mode's own maximum). Both speeds are solved here and at rebase();
+    /// mode's own maximum). Both speeds are solved here and at commit();
     /// one the clock cannot produce is marked unreachable (speed_ok())
     /// and a Request naming it is answered i2c_rejected. False when not
     /// even standard_100k is legal - which is every PB1 outside
@@ -1038,7 +1038,7 @@ public:
         if (!S::remap(pins.remap)) {
             return false;
         }
-        rebase(clock_hz(clock));
+        commit(clock_hz(clock));
         if (!valid_[0]) {
             return false;
         }
@@ -1080,10 +1080,59 @@ public:
         return true;
     }
 
-    /// The HCLK changed (DynamicClock fan-out): the bus rate is derived
+    /// The HCLK changed (a DynamicClock's commit): the bus rate is derived
     /// from it, both rows solved again and the applied one rewritten.
     /// THE BUS MUST BE IDLE.
-    static void rebase(uint32_t hz) {
+    /// The ClockUser trio (util/clock.hpp): serves() is true for every
+    /// rate (a speed the new rate cannot make is refused per request
+    /// afterwards); prepare() answers busy while a transfer is in flight
+    /// on an engine and ready otherwise, never waiting, so a commit() that
+    /// follows a ready prepare() finds the bus idle; commit() is the body
+    /// below, after the switch, and fail_over() the forced commit after a
+    /// crystal's failure, which ends a transfer it finds.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return busy() ? ClockReady::busy : ClockReady::ready; }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a transfer in flight is claimed under the mask (its
+    /// state set idle, so a completion racing the claim ends nothing),
+    /// then silenced by recover() outside it and owed
+    /// its requester the answer clock_lost_status, told once by
+    /// clock_lost(); then commit(), which now finds the bus idle. Main
+    /// context; recover()'s own bounded waits.
+    static bool fail_over(uint32_t hz) {
+        bool cut = false;
+        {
+            // The decision under the mask, the work after it: a completion
+            // that lands once the engine's state reads idle is no completion
+            // (the vector tests that state before it ends a transfer), so
+            // the transfer gets one answer, clock_lost_status, never two.
+            InterruptGuard guard;
+            cut = busy();
+            if (cut) {
+                // The event, buffer and error vectors down with the
+                // claim, in one CTLR2 store: a flag the cut transfer
+                // leaves standing (SB, BTF, TxE, RxNE) would otherwise
+                // enter the vector before recover() disables the lines.
+                t_.phase = Phase::idle;
+                S::control2(t_.freq, 0u);
+            }
+        }
+        if (cut) {
+            (void)recover();
+            clock_lost_ = true;
+        }
+        commit(hz);
+        return true;
+    }
+    /// True once after fail_over() ended a transfer: the program then posts
+    /// TransferDone{clock_lost_status} to the bus object that waits for it.
+    static bool clock_lost() {
+        const bool lost = clock_lost_;
+        clock_lost_ = false;
+        return lost;
+    }
+    static inline bool clock_lost_ = false;
+    static void commit(uint32_t hz) {
         pclk_hz_ = i2c_bus_hz_at(hz);
         for (uint8_t i = 0; i < i2c_speed_count; ++i) {
             const auto t =
@@ -1253,10 +1302,16 @@ public:
             case Phase::idle:
                 // Nothing in flight: an ADDR here is the client half's
                 // too, and its sequence (STAR1 read above, then STAR2)
-                // writes nothing.
+                // writes nothing. Whatever brought the vector here, the
+                // vector is a tenure's and none is open: the event and
+                // buffer enables go down to their rest (one CTLR2 store),
+                // since SB, BTF, TxE and RxNE clear only by data-register
+                // accesses no idle bus may make, and a level left armed
+                // re-enters for ever.
                 if ((s1 & i2c_addr) != 0u) {
                     (void)S::status2();
                 }
+                S::control2(t_.freq, idle_enables);
                 return false;
 
             case Phase::start_tx:
@@ -1408,7 +1463,7 @@ public:
     [[gnu::always_inline]] static bool dma_isr() {
         if constexpr (has_engines) {
             const uint8_t tx = TxEngine::service();
-            if ((tx & TxEngine::flag_error) != 0u) {
+            if ((tx & TxEngine::flag_error) != 0u && t_.phase != Phase::idle) {
                 put_engines_away();
                 S::stop();
                 return finish(i2c_dma_fault);
@@ -1427,7 +1482,7 @@ public:
                 }
             }
             const uint8_t rx = RxEngine::service();
-            if ((rx & RxEngine::flag_error) != 0u) {
+            if ((rx & RxEngine::flag_error) != 0u && t_.phase != Phase::idle) {
                 put_engines_away();
                 S::stop();
                 return finish(i2c_dma_fault);

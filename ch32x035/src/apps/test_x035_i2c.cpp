@@ -1678,13 +1678,13 @@ void th_kernel() {
 
 /// A speed the clock in force cannot make is refused INSIDE start() and
 /// reaches the requester through the arbiter as i2c_rejected, with the
-/// wire and the vector untouched. The clock itself is not moved: rebase()
+/// wire and the vector untouched. The clock itself is not moved: commit()
 /// is told a rate below 15.9.2's window, which empties the timing table.
 void ti_refusal() {
     host_ready();
     kl::BusKernel::init_all();
     owner = Owner::bus_ao;
-    Host::rebase(3'000'000UL);
+    Host::commit(3'000'000UL);
     bench.verdict("told 3 MHz, speed_ok says no to both speeds (below 15.9.2's window)",
                   !Host::speed_ok(I2cSpeed::standard_100k) && !Host::speed_ok(I2cSpeed::fast_400k));
     kl::Probe::clear_tally();
@@ -1701,7 +1701,7 @@ void ti_refusal() {
                       host_isr_entries == entries && (H::status2() & i2c_msl) == 0u);
     bench.verdict("the arbiter's own tally stays at zero (its rejection is the full queue's)",
                   kl::I2cArb::rejected_count() == 0u);
-    Host::rebase(SysClock::hz);
+    Host::commit(SysClock::hz);
     bench.verdict("told 48 MHz again, both speeds are back",
                   Host::speed_ok(I2cSpeed::standard_100k) && Host::speed_ok(I2cSpeed::fast_400k));
     owner = Owner::host;

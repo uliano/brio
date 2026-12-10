@@ -52,7 +52,7 @@ did not take, and then the rate is not the one `hz` claims; every wait
 in it is bounded, and it masks no interrupts. Called again on a running
 tree, `init()` is the rate switch, and the drivers on clk_sys - the
 Cortex-M33 half's timebase, a UART on clk_sys - are then owed a
-`rebase(hz)`. And the chapter's one trap for a program that writes the
+`commit(hz)`. And the chapter's one trap for a program that writes the
 oscillators' registers by hand: their `CTRL` fields are passwords, so a
 write through the atomic set, clear or XOR alias is refused ("Two
 registers in this chapter are passwords", below).
@@ -179,7 +179,7 @@ that stopped.
   and it is written to come back from any tree a previous image can
   leave: it parks clk_sys on clk_ref and clk_ref on a ring oscillator it
   started before it touches a PLL. The drivers on clk_sys (the Cortex-M33
-  half's timebase, a UART on `PeriSource::sys`) are owed a `rebase(hz)`;
+  half's timebase, a UART on `PeriSource::sys`) are owed a `commit(hz)`;
   a UART on a crystal-fed clk_peri is owed nothing. `count_hz(what)`
   counts a source against the crystal.
 - `pll_config_for(ref_hz, out_hz)` - the exact ratio at compile time
@@ -289,7 +289,7 @@ using Slow = brio::Clock<brio::ClockSource::pll, 48'000'000, 12'000'000, brio::P
 Serial::init(Fast{}, 115200);      // divides clk_peri = 12 MHz, once
 ...
 const bool ok = Slow::init();      // clk_sys to 48 MHz, ~150 us
-brio::Ticker::rebase(Slow::hz);    // the Cortex-M33 half's timebase is on clk_sys
+brio::Ticker::commit(Slow::hz);    // the Cortex-M33 half's timebase is on clk_sys
 ```
 
 The USB PLL and the two generators that want its 48 MHz:
@@ -371,7 +371,7 @@ letter g's last, the randomiser given back as it booted.
   waits in a row span 90 kernel ticks - the check that does not share a
   counter with the wait on the Cortex-M33 half.
 - **The kernel timebase across rates**: 100 ticks span 100 000 us
-  (100 001 at 12 MHz) at 12, 48 and 150 MHz - rebased on the Cortex-M33
+  (100 001 at 12 MHz) at 12, 48 and 150 MHz - committed on the Cortex-M33
   half, where SysTick counts clk_sys, and untouched on the Hazard3 one,
   where the timebase rides a tick divided out of clk_ref and a change of
   clk_sys moves nothing.

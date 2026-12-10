@@ -1,6 +1,6 @@
 // test_ch32_clock - the reference bench suite for the CH32V00x's RCC
 // chapter: the tree as it stands, the LSI, the HSI trim, the DynamicClock
-// walking the HPRE ladder with the ticker and the console rebased at
+// walking the HPRE ladder with the ticker and the console committed at
 // every rung, the system clock monitor, the MCO, the peripheral gates.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
@@ -8,7 +8,7 @@
 // (util/testbench.hpp). It is a REFERENCE test.
 //
 // NOTHING TO WIRE for `z`. The rate ladder's proof is the console
-// itself: at every rung the USART is rebased to the new HCLK and prints
+// itself: at every rung the USART is committed to the new HCLK and prints
 // a line, and a line that reads clean means HCLK landed within the
 // UART's tolerance of what the clock type claims. A counter on PC4
 // (the MCO) would put a number on it - that is a desk job for a scope.
@@ -21,7 +21,7 @@
 //   c  the HSI trim: one step up and down takes and the console still
 //      reads, then the centre restored
 //   d  the DynamicClock ladder: 48 -> 24 -> 16 -> 12 -> 6 -> 3 MHz and
-//      back up, the ticker and the console rebased at each rung, ten
+//      back up, the ticker and the console committed at each rung, ten
 //      500-us waits still ten ticks, the wait states following the rate
 //   e  the system clock monitor and the MCO
 //   f  the peripheral gates: a clock opened, seen, reset, closed
@@ -70,7 +70,7 @@ using Serial = Uart<1, P>;
 constexpr Serial serial;
 
 // The dynamic clock: the PLL's 48 MHz as the root, the ticker and the
-// console as the users it rebases. The root's source is the 24 MHz
+// console as the users it commits. The root's source is the 24 MHz
 // crystal the module and the CH32V003 board carry on PA1/PA2 (docs/boards/;
 // the HSI on a board with none, the header), so every
 // letter runs on the HSE through the PLL and the console alive at
@@ -184,12 +184,12 @@ void tc_trim() {
 // ---------------------------------------------------------------------------
 bool rung(uint32_t hz) {
     console_drain();
-    const bool switched = SysClock::set(hz);
+    const bool switched = SysClock::set(hz) == RateChange::done;
     if (!switched) {
         return false;
     }
     // Ten 500-us waits are ten ticks whatever the rate: the ticker and
-    // the delay table were both rebased.
+    // the delay table were both committed.
     const uint32_t t0 = Ticker::ticks();
     bool served = true;
     for (uint8_t i = 0; i < 20u; ++i) {
@@ -213,7 +213,7 @@ void td_ladder() {
     }
     bench.verdict("every rung of the ladder switched, timed and printed clean", ok);
     bench.verdict("a rate no divider reaches is refused, nothing changed",
-                  !SysClock::set(10'000'000u) && SysClock::hz() == 48'000'000u);
+                  SysClock::set(10'000'000u) == RateChange::refused && SysClock::hz() == 48'000'000u);
     bench.verdict("back at 48 MHz with the part's wait states",
                   Rcc::hpre_code() == 0u && (flash_ctl()->ACTLR & 0x3u) == flash_latency_for(48'000'000));
 }

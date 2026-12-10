@@ -298,6 +298,21 @@ leaves the ring empty, and read by the program's glue right after that
 body, in the same handler (the instance's line's, or the DMA line's). A
 run the FIFO took whole queued nothing in the ring and raises none.
 
+`set_baud(hz, baud)` never waits ([design/serial.md](../design/serial.md),
+"A baud change never waits"): `busy` while a byte is in the ring, a
+transmit block, the FIFO or the shift register (`tx_idle()` false),
+`unreachable` when the generator cannot express the rate, `closed` when
+the block is held in reset or `UARTEN` is clear, and the divisor
+written, the port stopped around it, only on `done`. Behind the edge the
+transmitter still holds `tx_tail_frames` frames - the FIFO's 32 places
+and the shift register, 33 - which `tx_tail_us()` turns into a time at
+the old baud; this block has no transmit-complete interrupt, so the
+tail is time and `tx_idle()` the query. A clock's `prepare(hz)` answers
+busy on the same condition and `cannot` where the new rate cannot carry
+the baud; `commit(hz)` writes the divisor with the port stopped around
+it. `set_format()` and `loopback()` refuse the same way: false, nothing
+written, while a byte is on its way out.
+
 ## The receive side
 
 The receive interrupt stands while the FIFO holds its trigger level or

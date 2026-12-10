@@ -1176,7 +1176,7 @@ public:
     /// wants a core a notch above its top SCL and no more.
     ///
     /// The three speeds' register pairs are resolved HERE (and at
-    /// rebase()); one this core cannot produce is marked unreachable -
+    /// commit()); one this core cannot produce is marked unreachable -
     /// speed_ok() tells, and a Request naming it completes on the spot
     /// with i2c_rejected rather than running at a rate nobody asked for.
     ///
@@ -1193,7 +1193,7 @@ public:
         Nvic::disable(S::irq());
         rise_ns_ = rise_ns;
         core_override_ = core_hz;
-        if (!rebase(clock_hz(clock))) {
+        if (!solve(clock_hz(clock))) {
             return false;
         }
         S::bus_clock(true);
@@ -1236,14 +1236,60 @@ public:
         return true;
     }
 
-    /// The core clock changed (DynamicClock fan-out): recompute the
-    /// three speeds' register pairs against the CORE rate (the override
-    /// when one was stated - a divided generator does not follow the
-    /// CPU - and the new CPU rate otherwise). A speed the core cannot
-    /// produce is marked UNREACHABLE, not an error: speed_ok() answers,
-    /// and only a request naming it is refused. False only when even
-    /// standard_100k is unreachable - a core that slow serves nothing.
-    static bool rebase(uint32_t hz) {
+    /// The ClockUser shape (util/clock.hpp), for a program that moves the
+    /// core clock this host's baud divides (this family has no dynamic
+    /// clock, so the program calls the pair itself around its own move):
+    /// serves() is true for every rate (a speed the new rate cannot make
+    /// is refused per request afterwards), prepare() answers busy while a
+    /// transaction is in flight and ready otherwise, never waiting, and
+    /// commit() is solve() below for the rate reached.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return idle() ? ClockReady::ready : ClockReady::busy; }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a transfer in flight is claimed under the mask (its
+    /// state set idle, so a completion racing the claim ends nothing),
+    /// then silenced by recover() outside it and owed
+    /// its requester the answer clock_lost_status, told once by
+    /// clock_lost(); then commit(), which now finds the bus idle. Main
+    /// context; recover()'s own bounded waits.
+    static bool fail_over(uint32_t hz) {
+        bool cut = false;
+        {
+            // The decision under the mask, the work after it: a completion
+            // that lands once the engine's state reads idle is no completion
+            // (the vector tests that state before it ends a transfer), so
+            // the transfer gets one answer, clock_lost_status, never two.
+            InterruptGuard guard;
+            cut = !idle();
+            if (cut) {
+                phase_ = Phase::idle;
+            }
+        }
+        if (cut) {
+            (void)recover();
+            clock_lost_ = true;
+        }
+        commit(hz);
+        return true;
+    }
+    /// True once after fail_over() ended a transfer: the program then posts
+    /// TransferDone{clock_lost_status} to the bus object that waits for it.
+    static bool clock_lost() {
+        const bool lost = clock_lost_;
+        clock_lost_ = false;
+        return lost;
+    }
+    static inline bool clock_lost_ = false;
+    static void commit(uint32_t hz) { (void)solve(hz); }
+
+    /// Recompute the three speeds' register pairs against the CORE rate
+    /// (the override when one was stated - a divided generator does not
+    /// follow the CPU - and the new CPU rate otherwise). A speed the core
+    /// cannot produce is marked UNREACHABLE, not an error: speed_ok()
+    /// answers, and only a request naming it is refused. False only when
+    /// even standard_100k is unreachable - a core that slow serves
+    /// nothing.
+    static bool solve(uint32_t hz) {
         ref_hz_ = core_override_ != 0u ? core_override_ : hz;
         for (uint8_t i = 0; i < 3u; ++i) {
             const auto s = static_cast<I2cSpeed>(i);

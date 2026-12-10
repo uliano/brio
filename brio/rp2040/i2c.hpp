@@ -20,7 +20,7 @@
  * program's `isr_i2c0` posts `TransferDone{Bus::status()}` when
  * `Bus::isr()` says the tenure ended.
  *
- * Who calls what. init(), rebase() and release() are setup verbs, main
+ * Who calls what. init(), commit() and release() are setup verbs, main
  * context, after the clock task's init(); init() solves the three
  * speeds from clk_sys and answers false when not even standard_100k is
  * legal (a clock under 2.7 MHz) or the block did not come up. start()

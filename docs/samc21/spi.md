@@ -319,7 +319,7 @@ item a reader would apply without checking the row.
   BAUD value and `SpiMode`, `engine`, and `cs_setup_us` - the
   microseconds between the CS assertion and the first clock, spent
   spinning in start() in main context on samc21/delay.hpp's rate, which
-  `rebase()` keeps current so it follows a clock change; measured
+  `commit()` keeps current so it follows a clock change; measured
   spending 100 asked as 101..103). The Request is forty bytes and no
   padding on this family - the two pin references, the three spans, the
   lengths and the settings packed, the reply capsule last; the field
@@ -329,7 +329,7 @@ item a reader would apply without checking the row.
   only on a change, so a run of requests to one device costs no register
   write at all; the SCK ceiling clamps the rate as one byte compare.
   `start()` per the bus_master contract, `baud_for()`/`sck_hz()` and the
-  optional bus-wide SCK ceiling that `rebase()` re-resolves, `prime()`
+  optional bus-wide SCK ceiling that `commit()` re-resolves, `prime()`
   for callers that frame CS by hand.
   - **The engine slots**: `NoDmaEngine` both (the default: `has_dma`
     false), `DmaTxEngine<ch>` alone (writes on the engines, `has_dma`

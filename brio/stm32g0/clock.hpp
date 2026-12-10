@@ -26,18 +26,20 @@
  * task is wrong by the ratio of the two rates, and nothing refuses it.
  * Read the answer: false means a root did not report ready, a switch
  * did not take or the wait states did not land, and the program is
- * then not at the rate its type says. A DynamicClock's set() is called
- * from an active object's handler (an active object is a component of
- * a brio program with its own event queue, served one event at a time
- * by the kernel) or from main(), never from an interrupt handler, and
- * never from two contexts at once: it rewrites every listed user's
- * divisors and runs the rate's sequence, which spins, bounded, on the
- * oscillator's and the regulator's ready flags (`Rcc::ready_spins`) and
+ * then not at the rate its type says. A DynamicClock's set() (and its
+ * prepare(), commit() and abandon()) is called from an active object's
+ * handler (an active object is a component of a brio program with its
+ * own event queue, served one event at a time by the kernel) or from
+ * main(), never from an interrupt handler, and never from two contexts
+ * at once: it asks every listed user, waiting for none (a user with work
+ * in flight answers busy and nothing moves), runs the rate's sequence,
+ * then rewrites every user's divisors; the sequence spins, bounded, on
+ * the oscillator's and the regulator's ready flags (`Rcc::ready_spins`) and
  * on the flash latency's readback; a switch measures 48..384 us on the
  * bench (docs/stm32g0/clock.md). restore() is the one verb legal from
  * an interrupt handler, the wake's own: it finds the current rate in
- * force and does nothing, or re-runs its sequence with no fan-out, and
- * it does nothing while a set() is in progress. The `Rcc` verbs are
+ * force and does nothing, or re-runs its sequence telling no user, and
+ * it does nothing while a commit() is in progress. The `Rcc` verbs are
  * plain register accesses with no guard: the enable verbs are
  * read-modify-writes of a register every driver's init() shares, so
  * they belong to setup and to an active object's handler, not to an
@@ -113,16 +115,18 @@
  * names, each member a static Clock task with its regime, and the switch
  * is direction-aware around the flash latency and the regulator:
  *   rising:  leave low-power run (REGLPF clear), the range up (VOSF
- *            clear), the fan-out, then the rate's own apply() - wait
- *            states up, then the root;
- *   falling: the fan-out, the rate's apply() - the root, then wait states
- *            down - the range down, and low-power run last, because 4.3.2
- *            wants SYSCLK at or below 2 MHz before it.
+ *            clear), then the rate's own apply() - wait states up, then
+ *            the root;
+ *   falling: the rate's apply() - the root, then wait states down - the
+ *            range down, and low-power run last, because 4.3.2 wants
+ *            SYSCLK at or below 2 MHz before it;
+ * and in both directions the users are asked before (prepare) and told
+ * after (commit).
  * A rate in Range 2 takes its wait states from table 13's Range 2 column
  * inside its own apply(), which is why the range is safe to lower after
  * it: the stricter column is already in force. What a Stop leaves behind
  * (HSISYS, the PLL off, HSIDIV and LPR kept) is put back by restore() -
- * the current rate, no fan-out, the sleep site's verb.
+ * the current rate, no user told, the sleep site's verb.
  *
  * The flash prefetch is on by default, set once by the boot verbs
  * (Clock::init(), DynamicClock::init()) and by nothing else: a rate's
@@ -132,11 +136,11 @@
  * and why the erratum that forbids it on a dual-bank part cannot bite:
  * Clock::init().
  *
- * The fan-out is small by construction: RCC_CCIPR takes a peripheral off
+ * The list of users is small by construction: RCC_CCIPR takes a peripheral off
  * SYSCLK (a USART on HSI16 or LSE, the LPTIM on the crystal, the ADC on
  * HSI16, the RTC and the IWDG never on it), and a tickless program's
- * kernel timebase is off it too. What follows SYSCLK and says so with a
- * rebase(): the Uart on PCLK/SYSCLK (a no-op on HSI16/LSE), the Adc in a
+ * kernel timebase is off it too. What follows SYSCLK and says so as a
+ * ClockUser (prepare() and commit()): the Uart on PCLK/SYSCLK (a no-op on HSI16/LSE), the Adc in a
  * PCLK mode (a divider that keeps its clock in range), and SysTick as
  * BasicTicker or SysTickCounter (a new reload). The timers take a static
  * clock only (tim.hpp says why), the FDCAN and the WWDG take the bus
@@ -783,13 +787,23 @@ struct Rates {
 /**
  * The runtime regime: `Rates<R0, R1, ...>` names the rates - each a
  * static `Clock<source, hz, regime>`, R0 the boot rate - and Users the
- * drivers a switch fans the new rate out to (each a ClockUser: `static
- * void rebase(uint32_t hz)`, checked by the concept where the list is
- * written) IN LIST ORDER, synchronously, BEFORE the rate changes - so a
- * user can drain what it has in flight at the old rate. Then the target
- * rate's own apply() runs, with this file's direction-aware steps around
- * it (the file header): a rise leaves low-power run and raises the
- * range FIRST, a fall lets the rate's apply() lower them LAST.
+ * drivers whose divisors follow SYSCLK, each a ClockUser (util/clock.hpp:
+ * serves, prepare, commit), checked by the concept where the list is
+ * written and their serves() checked here for every rate of the pack.
+ *
+ * A switch asks, then tells (docs/design/clock.md): prepare(hz) asks every
+ * user whether it may move now and answers ready, busy or cannot, waiting
+ * for nothing; commit() runs the target rate's own apply(), with this
+ * file's direction-aware steps around it (the file header: a rise leaves
+ * low-power run and raises the range FIRST, a fall lets the rate's apply()
+ * lower them LAST), and then tells every user the rate reached, in list
+ * order; abandon() drops a prepared switch. set(hz) is the three in one
+ * call and answers RateChange: done; busy (a user had work in flight - a
+ * byte in a transmitter, a transfer, a conversion - and nothing moved: ask
+ * again later); refused (not a rate of the pack, a user cannot follow it,
+ * or the switch is not the caller's: below); failed (the rate's sequence
+ * ran out of a bounded wait - the PLL did not lock, VOSF did not clear -
+ * and the clock went back to the rate it left, the users untouched).
  *
  *   using Fast = brio::Clock<brio::ClockSource::pll, 64'000'000>;
  *   using Mid  = brio::Clock<brio::ClockSource::internal, 16'000'000,
@@ -800,7 +814,9 @@ struct Rates {
  *                                       brio::SysTickCounter, Link, brio::Adc>;
  *   constexpr SysClock clock;
  *   SysClock::init();                 // Fast: 64 MHz, Range 1, the prefetch on
- *   SysClock::set<2'000'000>();       // the users rebased, then Slow
+ *   if (SysClock::set<2'000'000>() == brio::RateChange::busy) {
+ *       // a user had work in flight: nothing moved, ask again later
+ *   }
  *
  * The discrete-rate surface (docs/design/clock.md) is the pack's:
  * rate_count, rate_hz(i), rate_index() - what cortexm/delay.hpp
@@ -809,13 +825,19 @@ struct Rates {
  * set<hz>() and set(hz) take the FIRST that matches, set_index<i>() /
  * set_index(i) name one exactly.
  *
- * Call set() only when nothing that depends on the rate is
- * mid-transfer (a bus transaction in flight is the caller's problem -
- * in an AO system, ask the bus AOs first). Main context only.
+ * The three situations (util/clock.hpp's ClockState): `boot`, the reset
+ * value, where set() is the program's; `running`, from run_begins() on - a
+ * call the program makes as its kernel starts - where a direct set() is
+ * refused and the keyed set(RateKey<M>, hz) is the one switch, made by the
+ * power manager M (the seam a power manager's clock round uses; no manager
+ * exists yet). The third, `failed`, never arises here: every rate of this
+ * stratum runs on HSI16 or the PLL fed by it, so the HSE's clock security
+ * system has nothing to watch. Main context only: main(), or an active
+ * object's handler.
  *
  * WHAT A STOP DOES TO THIS: the part comes out of Stop 0/1 on HSISYS
  * with the PLL off, HSIDIV kept, LPR kept (pwr.hpp fact 4). restore()
- * re-runs the CURRENT rate's apply() with no fan-out - the users were
+ * re-runs the CURRENT rate's apply() and tells nobody - the users were
  * configured for that rate and it is that rate that comes back - and
  * is what stm32g0/sleep.hpp's site calls first thing after a wake; a
  * rate already in force (SWS says so: every HSISYS rate, since HSIDIV
@@ -831,6 +853,9 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     static_assert(rate_count >= 1, "brio DynamicClock: at least the boot rate");
     static_assert(rate_count <= 16, "brio DynamicClock: sixteen rates is more than any program needs");
     static_assert((Rs::is_static && ...), "brio DynamicClock: every rate is a static Clock task");
+    static_assert((users_serve<Users...>(Rs::hz) && ...),
+                  "brio DynamicClock: a listed user cannot serve one of the pack's rates (its "
+                  "serves() says no)");
 #if defined(F_CPU)
     static_assert(false, "brio DynamicClock: F_CPU must not be defined with a runtime clock");
 #endif
@@ -849,11 +874,12 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     /// readbacks are Pwr::range() and Pwr::low_power_run()).
     static PowerRegime power_regime() { return rate_regime_[idx_]; }
 
-    /// Is U one of the users that set() rebases? Drivers assert this in
-    /// init(clock): a clocked driver forgotten in the list would keep
-    /// running at the old rate in silence - a compile error instead.
+    /// Is U one of the users this clock lists? Drivers assert this in
+    /// init(clock) (clock_follows): a clocked driver forgotten in the list
+    /// would keep running at the old rate in silence - a compile error
+    /// instead.
     template <typename U>
-    static constexpr bool rebases = (std::same_as<U, Users> || ...);
+    static constexpr bool lists = (std::same_as<U, Users> || ...);
 
     /// The position of the first rate at `hz`, or rate_count when none.
     static constexpr uint8_t index_of(uint32_t hz) {
@@ -866,58 +892,116 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     }
     static constexpr bool can_run_at(uint32_t hz) { return index_of(hz) < rate_count; }
 
-    /// The boot rate (the pack's first), no fan-out: nothing is
+    /// The boot rate (the pack's first), telling nobody: nothing is
     /// initialized yet - and then the flash PREFETCH on, once, for
     /// Clock::init()'s reasons and with its rule (refused or failed, it
     /// leaves PRFTEN as it found it). A switch and restore() run the
     /// rate's apply(), which keeps PRFTEN as it stands. See Clock::init
     /// for the return.
     static bool init() {
-        const bool ok = enter(0, false);
+        const bool ok = enter(0);
         if (ok) {
             FlashAccel::prefetch(true);
         }
         return ok;
     }
 
-    /// Switch to a rate known at compile time (checked: a rate the pack
-    /// does not name does not compile). From main() or an active
-    /// object's handler, one caller at a time; the rate's sequence runs
-    /// with its bounded waits and the listed users are rebased at the
-    /// point in it the opening comment gives (on a rise the regulator
-    /// first, on a fall last); false means the rate did not take and
-    /// the mirror names what was asked.
-    template <uint32_t hz>
-    static bool set() {
-        static_assert(can_run_at(hz), "brio DynamicClock: this rate is not in the Rates pack");
-        return enter(index_of(hz), true);
-    }
-    /// Switch to a rate chosen at run time; false (nothing changed) when
-    /// the pack has no such rate, otherwise as set<hz>().
-    static bool set(uint32_t hz) {
-        const uint8_t i = index_of(hz);
-        if (i >= rate_count) {
-            return false;
+    // ---- the three situations ----------------------------------------------
+
+    /// The situation a switch is in (util/clock.hpp's ClockState).
+    static ClockState state() { return running_ ? ClockState::running : ClockState::boot; }
+    /// The program's kernel runs from now on: a direct set() is refused
+    /// from here, and a switch is the keyed one. One store; main context,
+    /// called once as run() begins.
+    static void run_begins() { running_ = true; }
+
+    // ---- the switch: ask, then tell -----------------------------------------
+
+    /// Ask every user whether the clock may move to the pack's first rate
+    /// at `hz` now, waiting for nothing: `ready` (the switch is prepared:
+    /// commit() makes it), `busy` (a user has work in flight: nothing
+    /// prepared, ask again), `cannot` (the pack has no such rate, a user
+    /// cannot follow it, or the clock is `running` - see run_begins() - so
+    /// the switch is not this caller's). Main context.
+    static ClockReady prepare(uint32_t hz) { return prepare_index(index_of(hz)); }
+    /// The same by position, for a program whose rates share an hz.
+    static ClockReady prepare_index(uint8_t i) {
+        if (running_) {
+            pending_ = no_rate;
+            return ClockReady::cannot;
         }
-        return enter(i, true);
+        return prepare_rate(i);
     }
+    /// The keyed forms, the power manager's (util/clock.hpp's RateKey):
+    /// the same question in `boot` or `running`.
+    template <class Manager>
+    static ClockReady prepare(RateKey<Manager>, uint32_t hz) { return prepare_rate(index_of(hz)); }
+    template <class Manager>
+    static ClockReady prepare_index(RateKey<Manager>, uint8_t i) { return prepare_rate(i); }
+
+    /// Make the prepared switch: the clock-tick users' count held, the
+    /// rate's sequence, then every user told the rate reached, in list
+    /// order. `done`; `failed` (a bounded wait of the sequence ran out: the
+    /// clock went back to the rate it left and told nobody but the tick,
+    /// restarted there - or, if even that did not take, it landed on the
+    /// internal oscillator's undivided rate, park_index() naming it, and
+    /// told every user that); `refused` when
+    /// nothing is prepared (no ready prepare() since the last commit or
+    /// abandon). Call it right after the prepare() that answered ready,
+    /// in the same handler: the users' readiness is a fact of that
+    /// moment. Main context; the sequence's own waits are bounded
+    /// (Rcc::ready_spins) and nothing else waits.
+    static RateChange commit() {
+        if (pending_ >= rate_count) {
+            return RateChange::refused;
+        }
+        const uint8_t i = pending_;
+        const uint8_t from = idx_;
+        pending_ = no_rate;
+        users_hold_tick<Users...>();
+        if (enter(i)) {
+            users_commit<false, Users...>(hz_);
+            return RateChange::done;
+        }
+        if (enter(from)) {
+            users_commit_tick<Users...>(hz_);   // the held count restarted at the rate left
+            return RateChange::failed;
+        }
+        land();
+        users_commit<false, Users...>(hz_);
+        return RateChange::failed;
+    }
+    /// Drop a prepared switch: nothing moves.
+    static void abandon() { pending_ = no_rate; }
+
+    /// Switch to a rate known at compile time (checked: a rate the pack
+    /// does not name does not compile): prepare, then commit, the answers
+    /// of set(hz).
+    template <uint32_t hz>
+    static RateChange set() {
+        static_assert(can_run_at(hz), "brio DynamicClock: this rate is not in the Rates pack");
+        return finish(prepare_index(index_of(hz)));
+    }
+    /// Switch to a rate chosen at run time: prepare, then commit, in one
+    /// call. `done`; `busy` (a user had work in flight, nothing moved);
+    /// `refused` (the pack has no such rate, a user cannot follow it, or
+    /// the clock is `running`); `failed` (commit()'s). Main context.
+    static RateChange set(uint32_t hz) { return finish(prepare(hz)); }
     /// The same by position, for a program whose rates share an hz.
     template <uint8_t i>
-    static bool set_index() {
+    static RateChange set_index() {
         static_assert(i < rate_count, "brio DynamicClock: no such rate");
-        return enter(i, true);
+        return finish(prepare_index(i));
     }
-    static bool set_index(uint8_t i) {
-        if (i >= rate_count) {
-            return false;
-        }
-        return enter(i, true);
-    }
+    static RateChange set_index(uint8_t i) { return finish(prepare_index(i)); }
+    /// The keyed switch, the power manager's (util/clock.hpp's RateKey).
+    template <class Manager>
+    static RateChange set(RateKey<Manager> key, uint32_t hz) { return finish(prepare(key, hz)); }
 
     /// Put the CURRENT rate back after a Stop dropped SYSCLK to HSISYS -
-    /// no fan-out (the users hold the divisors for exactly this rate).
+    /// telling nobody (the users hold the divisors for exactly this rate).
     /// True at once when SWS already reports the rate's root, and true
-    /// with nothing done while a set() is in progress in thread mode
+    /// with nothing done while a commit() is in progress in thread mode
     /// (this verb is legal from an ISR - the wake's own, if a program
     /// wants the rate back before the first AO runs - and a switch
     /// parks SYSCLK on HSISYS for a moment on its way to the PLL).
@@ -925,24 +1009,65 @@ struct DynamicClock<Rates<Rs...>, Users...> {
         if (switching_ || Rcc::sysclk_status() == rate_source_[idx_]) {
             return true;
         }
-        return enter(idx_, false);
+        return enter(idx_);
     }
-    /// A set() is between its first and its last store.
+    /// A commit() is between its first and its last store.
     static bool switching() { return switching_; }
 
 private:
+    static constexpr uint8_t no_rate = 0xFFu;
     static constexpr uint32_t rate_hz_[rate_count] = {Rs::hz...};
     static constexpr PowerRegime rate_regime_[rate_count] = {Rs::power_regime...};
     static constexpr SysclkSource rate_source_[rate_count] = {Rs::sysclk_source...};
 
+
+    /// Where a switch lands when neither the rate asked nor the rate left
+    /// would take: HSI16 undivided in Range 1, which waits for nothing but an
+    /// oscillator already running. Its position in the pack when the pack
+    /// names it; otherwise the pack's fastest rate, so delay_us(), which
+    /// dispatches on the index, waits longer and never shorter than asked.
+    using Park = Clock<ClockSource::internal, hsi16_hz>;
+    static constexpr uint8_t park_index() {
+        uint8_t fastest = 0;
+        for (uint8_t i = 0; i < rate_count; ++i) {
+            if (rate_source_[i] == SysclkSource::hsisys && rate_hz_[i] == hsi16_hz) {
+                return i;
+            }
+            if (rate_hz_[i] > rate_hz_[fastest]) {
+                fastest = i;
+            }
+        }
+        return fastest;
+    }
+    static void land() { (void)enter_rate<Park>(park_index()); }
+
+    static ClockReady prepare_rate(uint8_t i) {
+        pending_ = no_rate;
+        if (i >= rate_count || !users_serve<Users...>(rate_hz_[i])) {
+            return ClockReady::cannot;
+        }
+        const ClockReady r = users_prepare<Users...>(rate_hz_[i]);
+        if (r == ClockReady::ready) {
+            pending_ = i;
+        }
+        return r;
+    }
+
+    static RateChange finish(ClockReady r) {
+        if (r == ClockReady::ready) {
+            return commit();
+        }
+        return r == ClockReady::busy ? RateChange::busy : RateChange::refused;
+    }
+
     /// The switch, for one rate of the pack, in the order the file
-    /// header states. The mirror is written BEFORE the rate's apply()
-    /// so that a user rebased for the new rate and a delay_us
-    /// dispatching on the index agree from the first instruction after
-    /// the switch; a failed apply() returns false and the mirror then
-    /// names what was ASKED, which is Clock::apply's own contract.
+    /// header states. The mirror is written BEFORE the rate's apply() so
+    /// that a delay_us dispatching on the index agrees from the first
+    /// instruction after the switch; a failed apply() returns false and
+    /// the mirror then names what was ASKED, which is Clock::apply's own
+    /// contract.
     template <typename R>
-    static bool enter_rate(uint8_t i, bool fan_out) {
+    static bool enter_rate(uint8_t i) {
         switching_ = true;
         bool ok = true;
         if constexpr (R::power_regime == PowerRegime::range1) {
@@ -958,9 +1083,6 @@ private:
         }
         // (A Range 2 rate's apply() leaves LPR itself and lowers the
         // range last - nothing to do here in that direction.)
-        if (fan_out) {
-            (Users::rebase(R::hz), ...);
-        }
         hz_ = R::hz;
         idx_ = i;
         ok = R::apply() && ok;
@@ -981,15 +1103,17 @@ private:
 
     /// Dispatch by position: a fold over the pack that stops at the
     /// i-th member (no table, no RAM).
-    static bool enter(uint8_t i, bool fan_out) {
+    static bool enter(uint8_t i) {
         bool ok = false;
         uint8_t k = 0;
-        ((k == i ? (ok = enter_rate<Rs>(k, fan_out), true) : (++k, false)) || ...);
+        ((k == i ? (ok = enter_rate<Rs>(k), true) : (++k, false)) || ...);
         return ok;
     }
 
     static inline uint32_t hz_ = rate_hz_[0];
     static inline uint8_t idx_ = 0;
+    static inline uint8_t pending_ = no_rate;
+    static inline bool running_ = false;
     static inline volatile bool switching_ = false;
 };
 

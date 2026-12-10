@@ -28,7 +28,7 @@
 // Commands: ? | 1 frequency | 2 PWM16 duty | 3 heartbeat | 4 one-shot
 // | 5 Pwm8 | 6 pulse counter | 7 32-bit cascade | 8 tick + timeout
 // | 9 event counter | c CCL | m comparators | n timeout duration
-// | o meter variants | r live rebase | s TCA split escape
+// | o meter variants | r live commit | s TCA split escape
 // | d centered PWM | l CCL logic | i CCL inputs | w AC extras
 // | t TCA modes | e EVSYS generators and positions | k CCL extras | a all
 //
@@ -1108,14 +1108,23 @@ void to_meter_variants() {
     quiesce();
 }
 
-// ---- r live rebase ---------------------------------------------------------------
-// The whole clock fan-out under fire: a DynamicClock rebases the
+// ---- r live commit ---------------------------------------------------------------
+// The whole clock switch under fire: a DynamicClock commits the
 // console, the signal source (Heartbeat keeps its 1 kHz) and the
 // meter (its conversions follow), then the prescaler switches. The
 // ticks must track CLK_PER while the microseconds stand still.
 // Holds run on the static `clock`, so real time doubles at 12 MHz -
 // harmless here.
 using DynClock = DynamicClock<SysClock, Serial, Beat, FrequencyMeter<T0>>;
+
+/// A switch of the dynamic clock from a letter: the console - one of the
+/// clock's users, kept busy by the letter's own prints - drained first,
+/// then the switch once, its answer judged (docs/design/clock.md: a user
+/// with a byte in flight answers busy and nothing moves).
+bool switched(uint32_t hz) {
+    (void)console_drain();
+    return DynClock::set(hz) == brio::RateChange::done;
+}
 
 void tr_rebase_live() {
     if constexpr (at24) {
@@ -1135,7 +1144,7 @@ void tr_rebase_live() {
     const uint16_t t24 = cap_a;
     const uint32_t us24 = FrequencyMeter<T0>::us(cap_a);
     verdict(at24 ? "at 24 MHz: 24000 ticks" : "at the board rate: 1 ms of ticks", near(t24, tpms, 1));
-    verdict(at24 ? "switch to 12 MHz" : "switch to half the rate", DynClock::set(SysClock::hz / 2u));
+    verdict(at24 ? "switch to 12 MHz" : "switch to half the rate", switched(SysClock::hz / 2u));
     clear_captures(); await_captures(3, 40);
     const uint16_t t12 = cap_a;
     const uint32_t us12 = FrequencyMeter<T0>::us(cap_a);
@@ -1147,7 +1156,7 @@ void tr_rebase_live() {
     }
     verdict(at24 ? "ticks follow CLK_PER (12000 +-2)" : "ticks follow CLK_PER (half, +-2)", near(t12, tpms / 2u, 2));
     verdict("microseconds stand still (1000 +-1)", near(us12, 1000, 1));
-    verdict(at24 ? "back to 24 MHz" : "back to the board rate", DynClock::set(SysClock::hz));
+    verdict(at24 ? "back to 24 MHz" : "back to the board rate", switched(SysClock::hz));
     clear_captures(); await_captures(3, 20);
     verdict(at24 ? "restored (24000 +-1)" : "restored (1 ms +-1)", near(cap_a, tpms, 1));
     quiesce();

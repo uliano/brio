@@ -206,3 +206,6 @@ bool dma_host_isr_body() { return DmaHost::isr(); }
 bool dma_host_dma_isr_body() { return DmaHost::dma_isr(); }
 bool dma_host_recover() { return DmaHost::recover(); }
 void dma_host_release() { DmaHost::release(); }
+
+// The forced commit's form of the clock user.
+bool i2c_fail_over() { return Host::fail_over(48'000'000u) && !Host::clock_lost(); }

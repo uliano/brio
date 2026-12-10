@@ -38,7 +38,7 @@ ARMv6-M, ARMv7-M and ARMv8-M architectures.
   Thumb instructions on an M0+ and no call. And `SysTickCounter`,
   SysTick as a bare cycle counter with no interrupt, for a program whose
   kernel timebase is elsewhere, such as the STM32G0's tickless LPTIM
-  one. Both are `ClockUser`s whose `rebase(hz)` reprograms the reload
+  one. Both are `ClockUser`s whose `commit(hz)` reprograms the reload
   for a dynamic clock, a new LOAD and a restarted period with CTRL
   untouched by either, so the ticker loses the phase of the tick in
   progress: under a tick, late and never early. Both were measured at

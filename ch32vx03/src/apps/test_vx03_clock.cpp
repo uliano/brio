@@ -4,7 +4,7 @@
 // roots, the PLL and its two input dividers, the switch, the four
 // prescalers, the clock output, the security system, the peripheral
 // gates - and the dynamic regime over all of it, with the kernel tick
-// and the console itself rebased at every step.
+// and the console itself committed at every step.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
 // the console, judged by brio's "ALL: N pass, M fail" grammar
@@ -53,7 +53,7 @@
 //      switch taken, HCLK and the kernel tick counted against the RTC on
 //      the 32 kHz crystal at every rung, delay_us timed on the core's
 //      counter (never early, not past a sixteenth late), and the console
-//      rebased at each step
+//      committed at each step
 //   d  the LSI: stopped, started, and the time to LSIRDY measured
 //   e  the HSE: the crystal's start-up time to HSERDY measured with the
 //      ready INTERRUPT armed over the same ramp, and the HSI stopped and
@@ -91,7 +91,7 @@
 // flash.
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abcdefghi,j
+// build: groups = abcdefghik,j
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -106,6 +106,7 @@
 #include "ch32vx03/tim.hpp"
 #include "ch32vx03/usart.hpp"
 #include "util/print.hpp"
+#include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -239,7 +240,7 @@ uint32_t wait_us(Fn ready, uint32_t limit_us) {
 /// byte is in the shift register when the divisor changes.
 bool go_to(uint8_t i) {
     console_drain();
-    return SysClock::set_index(i);
+    return SysClock::set_index(i) == RateChange::done;
 }
 
 /// The two lines whoever timed them turns into a rate. Between them the
@@ -587,7 +588,8 @@ void tc_dynamic() {
                   delay_near);
 
     bench.verdict("set() by rate refuses a rate the pack does not name",
-                  !SysClock::set(37'000'000UL) && !SysClock::set_index(99));
+                  SysClock::set(37'000'000UL) == RateChange::refused &&
+                      SysClock::set_index(99) == RateChange::refused);
 
     (void)go_to(boot_rate);
     bench.verdict("the boot rate is back", rate_in_force(boot_rate));
@@ -1101,9 +1103,8 @@ void th_gates() {
 /// 16 MHz into OSC_IN (HSEBYP, RM 3.4.1), where the boards fit an 8 MHz
 /// crystal and nothing drives the pin - the oscillator's inverter is off in
 /// bypass, so the crystal does not oscillate and the pin sees no edge.
-/// 16 MHz and not the crystal's 8, so that the rate the users are rebased
-/// for differs from the HSI's 8 MHz the failed switch leaves running: the
-/// console's divisor is then wrong, the state a program must recover from.
+/// 16 MHz and not the crystal's 8, so that the rate asked differs from the
+/// HSI's 8 MHz the failed switch leaves running.
 using ExtAbsent = Clock<ClockSource::external, 16'000'000, 16'000'000>;
 /// The failure's own pack: the bare HSI to come back to, and the absent
 /// root; the same two users as the suite's pack.
@@ -1130,23 +1131,27 @@ void tj_failures() {
     }
 
     // THE FAILED SWITCH, and nothing printed until the console is back:
-    // the users are rebased for 16 MHz first, then the switch fails past
-    // the park on the HSI, so the console runs at half its rate meanwhile.
+    // the switch fails past the park on the HSI and goes back to the rate
+    // this pack left (its own first rate, the bare HSI), telling no user,
+    // so the console keeps the boot rate's divisor at 8 MHz meanwhile.
     console_drain();
-    const bool ext_ok = FailClock::set(ExtAbsent::hz);
+    const bool ext_ok = FailClock::set(ExtAbsent::hz) == RateChange::done;
+    const bool ext_failed = !ext_ok && FailClock::rate_index() == 0u;
     const SysclkSource after_src = Rcc::sysclk_status();
     const uint32_t mirror = FailClock::hz();
     const bool hse_up = Rcc::hse_ready();
-    const bool back = FailClock::set(HsiBare::hz);
+    const bool back = FailClock::set(HsiBare::hz) == RateChange::done;
     const SysclkSource back_src = Rcc::sysclk_status();
     Rcc::hse_stop();
     print(serial, "  set(16 MHz external) answered ", ext_ok ? "TRUE" : "false", ", SYSCLK then on ",
           source_name(after_src), ", the mirror at ", mirror, " Hz, HSERDY ", hse_up, "; set(8 MHz HSI) answered ",
           back ? "true" : "FALSE", ", SYSCLK on ", source_name(back_src), crlf);
-    bench.verdict("a switch to a root that never starts answers false", !ext_ok);
+    bench.verdict("a switch to a root that never starts answers failed, the pack's index back on the rate it left",
+                  ext_failed);
     bench.verdict("and leaves SYSCLK parked on the HSI, the root it took first", after_src == SysclkSource::hsi);
-    bench.verdict("its mirror names the rate asked (DynamicClock's contract for a failed init())",
-                  mirror == ExtAbsent::hz);
+    bench.verdict("its mirror names the rate it went back to, the HSI's 8 MHz (DynamicClock's contract for a "
+                  "failed commit())",
+                  mirror == HsiBare::hz);
     bench.verdict("A SET() TO AN HSI RATE BRINGS THE CONSOLE BACK: it answers true, SYSCLK runs on the HSI and this "
                   "line came through at the divisor computed for it",
                   back && back_src == SysclkSource::hsi && FailClock::hz() == HsiBare::hz);
@@ -1182,6 +1187,17 @@ BRIO_CH32_VECTOR(nmi_handler) {
     }
 }
 
+/// k: the dynamic clock refused while the console - one of its users -
+/// has a line on its way out, done once it has not, and back
+/// (util/test_rate.hpp's busy_switch_letter), the boot rate to the bare
+/// HSI.
+static void tk_busy_switch() {
+    print(serial, "k DynamicClock::set() under the console's line, then on an idle console", crlf);
+    (void)go_to(boot_rate);
+    brio::busy_switch_letter<Ruler, SysClock, Serial>(bench, SysClock::rate_hz(boot_rate),
+                                                      SysClock::rate_hz(SysClock::index_of(8'000'000UL)));
+}
+
 int main() {
     const bool clock_ok = SysClock::init();
     const bool serial_ok = Serial::init(clock, 115200);
@@ -1199,6 +1215,8 @@ int main() {
     bench.letter('h', "the peripheral gates, one at a time", th_gates);
     bench.letter('i', "the ready interrupts of the LSI, the HSI, the PLL and the LSE", ti_ready);
     bench.letter('j', "the failure states: a root that never starts, and the console back", tj_failures, false);
+    bench.letter('k', "a dynamic clock's switch never waits: busy under the console's line, then done",
+                 tk_busy_switch);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=",

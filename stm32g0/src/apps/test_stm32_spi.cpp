@@ -247,7 +247,7 @@ using Slow = Clock<ClockSource::internal, 2'000'000, PowerRegime::low_power_run>
 
 /// The console on HSI16: its divisor never moves, so the report is never
 /// a function of the thing letter l is switching. It is still LISTED
-/// among the users (clock_follows demands it) and its rebase() folds to
+/// among the users (clock_follows demands it) and its commit() folds to
 /// nothing.
 constexpr UartOptions console_opts{.kernel_clock = UsartClock::hsi16};
 
@@ -3625,7 +3625,7 @@ void tl_dynamic() {
     uint8_t codes_ok = 0;
     for (const auto& r : rungs) {
         console_drain();
-        if (!SysClock::set_index(r.index)) {
+        if (SysClock::set_index(r.index) != RateChange::done) {
             continue;
         }
         const auto code = Host::ceiling_clock();
@@ -3646,7 +3646,7 @@ void tl_dynamic() {
         }
     }
     peer_stop();
-    (void)SysClock::set_index(r_fast);
+    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(r_fast); });
     console_drain();
     bench.verdict("THE BR CODE FOLLOWS THE CLOCK: at 64, 16 and 2 MHz a 1 MHz "
                   "ceiling resolves to PCLK/64, PCLK/16 and PCLK/2 - three "
@@ -4086,7 +4086,7 @@ void ts_shapes() {
     bool rungs_ok = true;
     for (uint8_t k = 0; k < 2u; ++k) {
         console_drain();
-        if (!SysClock::set_index(rung_ix[k])) {
+        if (SysClock::set_index(rung_ix[k]) != RateChange::done) {
             rungs_ok = false;
             continue;
         }
@@ -4097,7 +4097,7 @@ void ts_shapes() {
         DmaHost::release();
         rungs_ok = rungs_ok && wire_ok(rung_pm[k]);
     }
-    (void)SysClock::set_index(r_fast);
+    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(r_fast); });
     console_drain();
     (void)Host::init(clock);
     print(serial, "  a 1 MHz ceiling on the engines, a PCLK/2 request clamped to it: at "

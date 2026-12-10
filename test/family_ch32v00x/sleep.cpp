@@ -14,7 +14,11 @@ using namespace brio;
 
 using P = Ch32v00xPlatform<>;
 using Fast = Clock<ClockSource::pll, 48'000'000>;
-struct Follower { static void rebase(uint32_t) {} };
+struct Follower {
+    static constexpr bool serves(uint32_t) { return true; }
+    static brio::ClockReady prepare(uint32_t) { return brio::ClockReady::ready; }
+    static void commit(uint32_t) {}
+};
 using Dyn = DynamicClock<Fast, Follower>;
 
 static_assert(awu_prescaler_divider(0) == 1 && awu_prescaler_divider(1) == 1);

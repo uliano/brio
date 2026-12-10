@@ -1757,7 +1757,7 @@ void frame_table() {
             Spi2Plain::pad_speed(PinSpeed::fast);
             Spi2Plain::release();
         }
-        Ticker::rebase(SysClock::hz);
+        Ticker::commit(SysClock::hz);
         stk()->CTLR = stk()->CTLR | stk_stre;
     }
     print(serial, "  spi.frame: HCLK/bus SPI1 ", Ruler::hz() / Spi<1>::bus_hz(clock), " SPI", second_spi, " ",

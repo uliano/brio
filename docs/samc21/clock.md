@@ -430,8 +430,8 @@ Driver gaps:
   family where every peripheral has its own generic clock channel,
   "one rate for everything" is an AVR assumption, and no real need for
   run-time rescaling has appeared. The question reopens with its first
-  genuine consumer, together with the discrete-rate surface, the rebase
-  fan-out and the ticker's ClockUser question (`samc21/ticker.hpp`
+  genuine consumer, together with the discrete-rate surface, the commit
+  switch and the ticker's ClockUser question (`samc21/ticker.hpp`
   documents that caveat and refuses the combination mechanically). The
   position is measured on the AVR DA/DB and holds for a family without
   voltage scaling; the STM32G0, which has a second voltage range and a

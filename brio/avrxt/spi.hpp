@@ -93,8 +93,8 @@
  * masked only around the burst's last DATA store and the TXCIF clear
  * behind it (AvrPlatform::CriticalSection). A refused request returns
  * at once. recover() waits for nothing: no byte is in flight between
- * two start()s. rebase() is the DynamicClock's fan-out,
- * with the bus idle. SpiClient's runs and per-byte verbs are polled
+ * two start()s. prepare() and commit() are the DynamicClock's, a
+ * polled host being always ready between two start()s. SpiClient's runs and per-byte verbs are polled
  * main-context verbs (setup, or an active object's handler): a run
  * spins until its bytes have moved, the host raises the select, a turn
  * comes late or its `spins` budget runs out, and wait() and the per-byte
@@ -1179,7 +1179,7 @@ public:
      *
      * `max_sck_hz` is an optional ceiling for the whole bus: with it set
      * the engine slows any request that would exceed it (and re-picks
-     * the division after a clock change), which is what makes rebase()
+     * the division after a clock change), which is what makes commit()
      * meaningful. 0 = no ceiling, the request's division is used as it
      * stands.
      *
@@ -1201,7 +1201,7 @@ public:
             return false;
         } else {
             ceiling_hz_ = max_sck_hz;
-            rebase(clock_hz(clock));
+            commit(clock_hz(clock));
             if (max_sck_hz != 0 && !ceiling_) return false;   // even /128 is too fast
             if (!S::init({.route = route, .role = SpiRole::host, .mode = SpiMode::mode0,
                           .clock = ceiling_ ? *ceiling_ : SpiClock::div16,
@@ -1223,13 +1223,15 @@ public:
         }
     }
 
-    /// The peripheral clock changed (DynamicClock fan-out): the SCK
+    /// The peripheral clock changed (a DynamicClock's commit): the SCK
     /// divisions travel per request and scale with CLK_PER by
     /// themselves, so what is recomputed here is the cs_setup_us timing
     /// base and - when a ceiling was asked for - the slowest division
     /// that still honours it. The bus must be idle: a transfer in
     /// flight keeps the old division for its remaining bytes.
-    static void rebase(uint32_t hz) {
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t hz) {
         clk_per_hz_ = hz;
         cycles_per_us_ = cycles_per_us(hz);
         ceiling_ = ceiling_hz_ ? spi_clock_for(hz, ceiling_hz_) : std::optional<SpiClock>{};
@@ -1815,7 +1817,9 @@ public:
     /// the clocking - but the fastest SCK it can follow is CLK_PER/6
     /// (errata clarification 3.7.3), so the peripheral clock is kept for
     /// that readback. Nothing is reprogrammed.
-    static void rebase(uint32_t hz) { clk_per_hz_ = hz; }
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t hz) { clk_per_hz_ = hz; }
     static uint32_t max_sck_hz() { return spi_max_client_sck_hz(clk_per_hz_); }
     /// Can this client follow a host running at `sck_hz`?
     static bool can_follow(uint32_t sck_hz) {

@@ -8,7 +8,7 @@
 // idle levels, the write-collision flag and its documented clear
 // sequence, the buffer mode's four flags and their clear disciplines,
 // the host demotion an SS pin can force, the two ISR bodies, the clock
-// rebase with an SCK ceiling, the transfer engine (SpiHost) - its polled
+// commit with an SCK ceiling, the transfer engine (SpiHost) - its polled
 // requests, and its refusal of an asynchronous one (no DMA on these
 // parts: spi_rejected, nothing on the wire) -, and the read the silicon
 // does not take - its own sweep and the sweep of the repair read a cure
@@ -34,7 +34,7 @@
 // client's CLK_PER/6 ceiling and above it, deliberate CPOL/CPHA/DORD
 // mismatches, the select wire raised mid-byte, a client that never
 // drains, a REAL host demotion driven by the other board, the USART's
-// own Host SPI mode against this peripheral, a clock rebase under
+// own Host SPI mode against this peripheral, a clock commit under
 // two-board traffic, and (u) the client's answers BACK TO BACK - one
 // engine request per exchange, beside a gapped control, from 1.5 to
 // 12 MHz with this board's own source switched to 16 and 20 MHz for the
@@ -300,6 +300,15 @@ template <typename F>
 /// 6 ms; a fifth of a second): false on a wedged console.
 bool console_drain() {
     return wait_us([] { return Serial::tx_idle(); }, 200'000u);
+}
+
+/// A switch of the dynamic clock from a letter: the console - one of the
+/// clock's users, kept busy by the letter's own prints - drained first,
+/// then the switch once, its answer judged (docs/design/clock.md: a user
+/// with a byte in flight answers busy and nothing moves).
+bool switched(uint32_t hz) {
+    (void)console_drain();
+    return DynClock::set(hz) == brio::RateChange::done;
 }
 bool near(int32_t a, int32_t b, int32_t tol) {
     const int32_t d = a > b ? a - b : b - a;
@@ -1193,7 +1202,7 @@ void th_interrupts() {
     quiesce();
 }
 
-// ---- i: the clock rebase with an SCK ceiling ---------------------------------
+// ---- i: the clock commit with an SCK ceiling ---------------------------------
 
 uint16_t measure_now() {
     cli();
@@ -1235,7 +1244,7 @@ void ti_rebase() {
                        : "CLK_PER/2 asked under the ceiling at 20 MHz", 16, frame_mc(SpiClock::div2));
     T0::enable_capt_interrupt(true);
 
-    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", DynClock::set(SysClock::hz / 2u));
+    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", switched(SysClock::hz / 2u));
     verdict("the ceiling now resolves to CLK_PER/8",
             Host::ceiling_clock() && *Host::ceiling_clock() == SpiClock::div8);
     verdict("a request faster than the ceiling is clamped",
@@ -1259,7 +1268,7 @@ void ti_rebase() {
             near(static_cast<int32_t>(t24 ? SysClock::hz / t24 : 0),
                  static_cast<int32_t>(t12 ? SysClock::hz / 2u / t12 : 0), 1000));
 
-    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", DynClock::set(SysClock::hz));
+    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
     verdict(at24 ? "engine re-init at 24 MHz" : "engine re-init at 20 MHz",
             Host::init(DynClock{}, ceiling));
     const uint16_t back = measure_now();
@@ -1929,7 +1938,7 @@ SpiMode mode_of(uint8_t m) {
 
 /// The inter-byte pause that lets the peer's polled loop turn a byte
 /// around, and the pause between two select windows. Both are timed off
-/// the CONSTEXPR 24 MHz clock, so a rebase to 12 MHz makes them twice as
+/// the CONSTEXPR 24 MHz clock, so a commit to 12 MHz makes them twice as
 /// long in real time - slower, never shorter.
 void gap() { delay_us(clock, spilink::gap_us); }
 void settle() { delay_us(clock, static_cast<uint32_t>(spilink::settle_ms) * 1000u); }
@@ -3021,7 +3030,7 @@ void tr_mspi() {
     quiesce();
 }
 
-// ---- s: a rebase under two-board traffic --------------------------------------------
+// ---- s: a commit under two-board traffic --------------------------------------------
 
 bool rebase_step(uint32_t hz, const char* what) {
     Exchange e{};
@@ -3060,9 +3069,9 @@ void ts_rebase() {
         return;
     }
     (void)rebase_step(SysClock::hz, at24 ? "at 24 MHz" : "at 20 MHz");
-    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", DynClock::set(SysClock::hz / 2u));
+    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", switched(SysClock::hz / 2u));
     (void)rebase_step(SysClock::hz / 2u, at24 ? "at 12 MHz" : "at 10 MHz");
-    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", DynClock::set(SysClock::hz));
+    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
     (void)rebase_step(SysClock::hz, at24 ? "back at 24 MHz" : "back at 20 MHz");
     quiesce();
 }

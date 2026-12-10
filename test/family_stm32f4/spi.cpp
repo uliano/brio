@@ -423,7 +423,9 @@ void host_smoke() {
                                            .sck_speed = PinSpeed::medium,
                                            .mosi_speed = PinSpeed::high});
     (void)Bus::init(sys_clock, {.mosi_speed = PinSpeed::low});
-    Bus::rebase(16'000'000u);
+    Bus::commit(16'000'000u);
+    (void)Bus::fail_over(16'000'000u);
+    (void)Bus::clock_lost();
     (void)Bus::clock_for(1'000'000u);
     (void)Bus::sck_hz(SpiClock::div8);
     (void)Bus::max_sck_hz();

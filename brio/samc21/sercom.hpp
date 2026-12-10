@@ -37,9 +37,8 @@
  * reservation is taken under the platform's critical section and the channel
  * programmed unmasked (pump_tx(), rearm_rx()), the enable itself masked
  * for its two stores (samc21/dmac.hpp). Nothing in the task waits
- * except init() above, rebase() and set_baud(), main-context verbs
- * that spin, bounded, until the queued bytes have left the wire, and
- * release(), which with the engine waits, bounded by that block's wire
+ * except init() above (set_baud() answers busy while a byte is still on
+ * its way out, the drain being the caller's) and release(), which with the engine waits, bounded by that block's wire
  * time, for the transmit block in flight to end.
  * Storage: the rings are the task's own static arrays; write_bulk()
  * copies the caller's span, which is free again when it returns;
@@ -145,7 +144,7 @@
  *    reading DATA is also what clears INTFLAG.RXC;
  *  - INTFLAG.TXC is cleared by writing DATA and set when the shifter
  *    has emptied with nothing new queued (31.8.8) - which makes it an
- *    exact "the last byte is on the wire" answer, and is why rebase()
+ *    exact "the last byte is on the wire" answer, and is why tx_idle()
  *    needs no timing guesswork;
  *  - erratum 1.17.15: the ERROR interrupt does not wake the device, and
  *    the documented work-around is to take the errors on RXC and read
@@ -1224,6 +1223,10 @@ public:
 
     /// The APB bus clock: without it the registers do not answer at all.
     static void bus_clock(bool on) { Mclk::apb_c(apb_mask(), on); }
+    /// Whether the instance is running: its bus clock on (MCLK.APBCMASK
+    /// asked first, so a gated instance's registers are never read) and
+    /// CTRLA.ENABLE set.
+    static bool running() { return (MCLK_REGS->MCLK_APBCMASK & apb_mask()) != 0u && enabled(); }
 
     /// The core clock: which GCLK generator drives the serial engine
     /// (and therefore every synchronization in this file). f_ref of the
@@ -1820,7 +1823,7 @@ class Uart {
     /// comes, and the consumer's next look is what starts the next (resume_rx());
     /// cleared by the re-arm that starts a block.
     static inline volatile bool m_rx_stalled = false;
-    static inline uint32_t m_baud = 0;                  // for rebase()
+    static inline uint32_t m_baud = 0;                  // for prepare() and commit()
     /// A byte was handed to the transmitter since init(). TXC is clear out
     /// of configure() and only a frame's departure sets it, so a port that
     /// has sent nothing reads idle by this and not by the flag. Written by
@@ -1832,8 +1835,6 @@ class Uart {
     /// read.
     static inline volatile bool m_tx_drained = false;
 
-    /// The bound on a wait for the wire to fall idle (rebase(), set_baud()).
-    static constexpr uint32_t tx_drain_spins = 8'000'000u;
     /// The longest run the engine moves as one block: half the ring. A
     /// block's completion is where its slots are freed, so the producer
     /// fills one half while the channel drains the other.
@@ -1966,62 +1967,102 @@ public:
         return true;
     }
 
-    /// The core clock changed (DynamicClock fan-out): keep the
-    /// same bit rate at the new rate.
-    ///
-    /// Called BEFORE the clock actually changes, so the drain below runs
-    /// at the rate the queued bytes were meant for. TXC answers "the last
-    /// byte has left the shifter" exactly - it is cleared by every write
-    /// to DATA and set only when the shifter empties with nothing
-    /// queued - so no timing guess is needed here, as it would be on a
-    /// transmit-complete flag that cannot tell "done" from "idle since a
-    /// while". A byte being RECEIVED during the switch may still be
-    /// garbled: the caller picks a quiet moment.
-    ///
-    /// BAUD is enable-protected, so the instance is stopped around the
-    /// write. Main context only.
-    static void rebase(uint32_t hz) {
-        // Bounded, like every wait in this stratum: a full 256-byte ring
-        // at 9600 baud is a quarter of a second, and the budget is
-        // generous at any rate this transport reaches. tx_idle() is the
-        // wire's answer - the ring empty and the last stop bit gone.
-        uint32_t spins = tx_drain_spins;
-        while (!tx_idle() && spins-- != 0u) {
+    /// The frames the transmitter still holds when the transmit ring runs
+    /// dry: DATA and the shift register (TXC is set when the shifter has
+    /// emptied with nothing new queued, 31.8.8). util/stream.hpp's
+    /// tx_tail_us() turns it into the time between the transmit edge
+    /// (tx_drained()) and tx_idle().
+    static constexpr uint8_t tx_tail_frames = 2;
+
+    /// The ClockUser shape (util/clock.hpp), for a program that moves the
+    /// generator this port's baud divides (this family has no dynamic
+    /// clock, so the program calls the pair itself around its own move).
+    /// serves() is true for every rate: the baud is a run-time value, so
+    /// whether the new rate makes it is prepare()'s question.
+    static constexpr bool serves(uint32_t) { return true; }
+
+    /// Whether the reference clock may move to `hz` now: `cannot` when the
+    /// generator cannot express this port's baud at `hz`, `busy` while a
+    /// byte is in the ring, an engine's block or the transmitter
+    /// (tx_idle() false: TXC answers "the last byte has left the shifter"
+    /// exactly, so no timing guess is needed), else `ready`; a port not
+    /// running is always ready. Never waits, writes nothing; main context.
+    static ClockReady prepare(uint32_t hz) {
+        if (!S::running()) {
+            return ClockReady::ready;
+        }
+        if (!sercom_baud_reg(hz, m_baud)) {
+            return ClockReady::cannot;
+        }
+        return tx_idle() ? ClockReady::ready : ClockReady::busy;
+    }
+
+    /// The reference clock has reached `hz`: load the BAUD that keeps this
+    /// port's rate. BAUD is enable-protected, so the instance is stopped
+    /// around the write (a byte being received in that window may be
+    /// garbled, the far end's to avoid). Never waits beyond the enable's
+    /// bounded synchronization; a port not running, or a rate prepare()
+    /// would have answered `cannot` for, is left as it is. Main context.
+    static void commit(uint32_t hz) {
+        if (!S::running()) {
+            return;
         }
         const std::optional<uint16_t> reg = sercom_baud_reg(hz, m_baud);
         if (!reg) {
-            return;   // the new rate cannot carry this baud: nothing better to do
+            return;
         }
         (void)S::enable(false);
         S::baud_reg(*reg);
         (void)S::enable(true);
     }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): no prepare() - what the transmitter held goes out at the
+    /// wrong rate, the far end's to discard - then the divisor for `hz`.
+    /// False, and the port left as it was, when no divisor makes its baud
+    /// at `hz` (prepare()'s `cannot`): the clock's follow_failure() then
+    /// answers failed rather than leave a stale divisor unsaid. Main context.
+    static bool fail_over(uint32_t hz) {
+        const bool follows = prepare(hz) != ClockReady::cannot;
+        if (follows) {
+            commit(hz);
+        }
+        return follows;
+    }
 
     /**
      * Change the rate under the running port: BAUD rewritten for `baud`
-     * at the reference clock `hz`, once the TX side has gone idle the
-     * way rebase() waits for it (the same bounded wait). False, and
-     * nothing written, when the generator cannot express the rate. Main
-     * context only; the caller owns the agreement with the other end.
+     * at the reference clock `hz`. Never waits (util/stream.hpp's
+     * BaudChange) beyond the enable's bounded synchronization: `closed`
+     * when the port is not running, `unreachable` when the generator
+     * cannot express the rate, `busy` while a byte is in the ring, an
+     * engine's block or the transmitter (tx_idle() false), and nothing is
+     * written in any of the three; `done` once BAUD is written, the
+     * instance stopped around the write. The drain is the caller's: the
+     * transmit edge (tx_drained()) says the ring ran dry, and
+     * tx_tail_frames frames are then still to go, tx_tail_us() long at
+     * the old baud. Main context only; the caller owns the agreement with
+     * the other end.
      */
-    static bool set_baud(uint32_t hz, uint32_t baud) {
+    static BaudChange set_baud(uint32_t hz, uint32_t baud) {
+        if (!S::running()) {
+            return BaudChange::closed;
+        }
         const std::optional<uint16_t> reg = sercom_baud_reg(hz, baud);
         if (!reg) {
-            return false;
+            return BaudChange::unreachable;
         }
-        uint32_t spins = tx_drain_spins;
-        while (!tx_idle() && spins-- != 0u) {
+        if (!tx_idle()) {
+            return BaudChange::busy;
         }
         (void)S::enable(false);
         S::baud_reg(*reg);
         (void)S::enable(true);
         m_baud = baud;
-        return true;
+        return BaudChange::done;
     }
 
     /// The slowest core clock that can still produce `baud` (the mode's
-    /// own f_baud <= f_ref/16). A rebase() below this leaves the USART
-    /// unable to hit the rate - check before.
+    /// own f_baud <= f_ref/16). Below it prepare() answers `cannot`.
     static constexpr uint32_t min_hz_for(uint32_t baud) { return sercom_min_ref_hz(baud); }
 
     /// True if the generator can produce `baud` at `hz`.

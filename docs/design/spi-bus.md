@@ -73,7 +73,7 @@ the arbiter shared with I2C ([i2c-bus.md](i2c-bus.md)); `SpiDone` and
 
 Common to all but the simulated host: the `Request` field for field (`cs`,
 `dc`, `cmd`, `cmd_len`, `tx`, `rx`, `len`, `reply`, `mode`, `engine`,
-`cs_setup_us`), the engine's functions `init`, `start`, `rebase`, `recover`,
+`cs_setup_us`), the engine's functions `init`, `start`, `commit`, `recover`,
 `release`, `sck_hz`, `max_sck_hz`, the `has_dma` constant (whether the host
 can run an asynchronous request at all, "Two ways to run a request" below),
 on a host with engines the interrupt body the application's vector glue
@@ -107,7 +107,7 @@ holds the one fact that decides a reader's choice.
 | ch32x035 | `SpiHost<1, pins, TxEngine, RxEngine, Placement>` (`ch32x035/spi.hpp`) | one-deep receive register, the channels fixed, one pad class |
 | rp2040 | `SpiHost<n, pins, TxEngine, RxEngine, Placement>` (`rp2040/spi.hpp`), the family's alias of `pl022/spi.hpp`'s engine | eight-deep FIFOs, any two channels, the rate a pair |
 | rp2350 | `SpiHost<n, pins, TxEngine, RxEngine, Placement>` (`rp2350/spi.hpp`), the same engine | as the RP2040, over pads that come up isolated |
-| host | `SimSpiHost<n, trace_depth, dma>` (`host/sim_spi_host.hpp`) | no silicon: at the request and not at the register block, so no rate, no mode and no `rebase`, `sck_hz` or `max_sck_hz` |
+| host | `SimSpiHost<n, trace_depth, dma>` (`host/sim_spi_host.hpp`) | no silicon: at the request and not at the register block, so no rate, no mode and no `commit`, `sck_hz` or `max_sck_hz` |
 
 One of those differences is one thing spelled several ways and is
 recorded as such: the rate's unit, a division enum on most strata, a
@@ -839,7 +839,7 @@ family's SPI page's.
 ### avrxt
 
 The rate is a `SpiClock` division enum, with `ceiling_clock()` the optional
-SCK ceiling a rebase re-resolves and `clock_for(hz)` the chooser
+SCK ceiling a commit re-resolves and `clock_for(hz)` the chooser
 (`spi_clock_for(clk_per_hz, hz)` is the same arithmetic with the clock
 stated). Polled only: the AVR DA, DB and EA have no DMA controller, so
 `has_dma` is false and every request naming `SpiEngine::dma` is refused

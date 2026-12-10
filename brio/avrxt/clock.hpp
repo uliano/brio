@@ -68,8 +68,8 @@
  *                 composes the resources and reports whether the
  *                 requested source runs
  *    DynamicClock<Boot, Users...>    the runtime regime: set<hz>()/set(hz)
- *                 move the prescaler and rebase the listed users first
- *                 (docs/design/clock.md)
+ *                 ask the listed users, move the prescaler, then tell
+ *                 them (docs/design/clock.md)
  *
  * Who calls what, and from where.
  *  - Clock::init() (and DynamicClock::init(), which runs Boot's) is
@@ -90,12 +90,14 @@
  *    5.3 s at most whatever rate the part was left at. None hangs; an external
  *    source's wait that runs out is the false above, while the answer of
  *    the wait for OSCHF itself is not looked at.
- *  - DynamicClock::set<hz>() and set(hz) belong to the main context -
+ *  - DynamicClock's prepare(), commit(), abandon(), set<hz>(), set(hz),
+ *    run_begins() and follow_failure() belong to the main context -
  *    main(), or the handler of an active object (a component of a brio
  *    program with its own event queue, served one event at a time by the
- *    kernel) - never to an interrupt handler: each listed user's
- *    rebase() runs first and may wait (a Uart's waits, with no bound,
- *    until its transmit side is idle, avrxt/usart.hpp).
+ *    kernel) - never to an interrupt handler; none of them waits: a user
+ *    with work in flight answers busy and nothing moves.
+ *    DynamicClock::failure_isr() and Clock::failure_isr() are interrupt
+ *    bodies, the clock failure detector's.
  *  - hz, hz(), rate_index() and matches_fuse() read a constant, a
  *    variable or a fuse: any context.
  *  - The resources' verbs are setup verbs with no guard of their own;
@@ -263,6 +265,26 @@ struct Oschf {
     }
 #endif
     static void run_standby(bool on) { flag(CLKCTRL_RUNSTDBY_bm, on); }
+
+    /// The rate OSCHF runs at now, read back: OSCHFCTRLA's FRQSEL where
+    /// the rate is a register field, FUSE.OSCCFG where a fuse chooses it.
+    /// 0 for a FRQSEL code the chapter reserves. Any context; it writes
+    /// nothing.
+    static uint32_t running_hz() {
+#if defined(CLKCTRL_FRQSEL_gm)
+        const uint8_t sel = static_cast<uint8_t>(CLKCTRL.OSCHFCTRLA & CLKCTRL_FRQSEL_gm);
+        constexpr uint32_t rates[] = {1'000'000u,  2'000'000u,  3'000'000u,  4'000'000u, 8'000'000u,
+                                      12'000'000u, 16'000'000u, 20'000'000u, 24'000'000u};
+        for (const uint32_t r : rates) {
+            if (oschf_frqsel(r) == sel) {
+                return r;
+            }
+        }
+        return 0u;
+#else
+        return (FUSE.OSCCFG & FUSE_OSCHFFRQ_bm) ? oschf_fuse_hz_set : oschf_fuse_hz_clear;
+#endif
+    }
 
     /// Auto-tune the frequency against a running 32.768 kHz crystal
     /// (Xosc32k must be started and stable). Locks the manual tune.
@@ -632,6 +654,10 @@ struct MainClock {
     MainClock() = delete;
 
     static void prescale(ClockDiv d) { _PROTECTED_WRITE(CLKCTRL.MCLKCTRLB, static_cast<uint8_t>(d)); }
+    /// The prescaler in force, read back (PEN and PDIV, MCLKCTRLB).
+    static ClockDiv prescaler() {
+        return static_cast<ClockDiv>(CLKCTRL.MCLKCTRLB & (CLKCTRL_PDIV_gm | CLKCTRL_PEN_bm));
+    }
 
     /// Select the source; keeps CLKOUT as it is. Returns false when the
     /// switch did not complete within the spin bound (SOSC still set).
@@ -711,9 +737,10 @@ enum class CfdSource : uint8_t {
 ///
 /// ISR body: `cfd()` clears the flag and returns the source in effect
 /// - the app binds CLKCTRL_CFD_vect (or NMI_vect) and decides what to
-/// do: a brio app posts to a supervising active object; the kernel keeps running
-/// from the start-up clock, with every driver now off-rate until a
-/// rebase/re-init.
+/// do. The clock types' own bodies are the usual answer: a fixed
+/// Clock's failure_isr() answers with a clock fault (a panic by
+/// default), a DynamicClock's records the fall for follow_failure() to
+/// tell every user.
 struct ClockFailure {
     ClockFailure() = delete;
 
@@ -785,6 +812,16 @@ struct Clock {
 
     static constexpr bool hf = src == ClockSource::internal || src == ClockSource::crystal ||
                                src == ClockSource::external;
+    /// The source the clock failure detector falls back to when it watches
+    /// the main clock and the external source fails (12.3.7.1): OSCHF "at
+    /// its reset frequency", which is 4 MHz where OSCHF's rate is a
+    /// register field (the DB) and the fuse's rate where the fuse chooses
+    /// it (the EA). The main prescaler is not touched by the fall.
+#if defined(CLKCTRL_FRQSEL_gm)
+    static constexpr uint32_t cfd_source_hz = 4'000'000;
+#else
+    static constexpr uint32_t cfd_source_hz = oschf_hz;
+#endif
     static_assert(divisor > 0, "invalid main prescaler");
 #if defined(CLKCTRL_FRQSEL_gm)
     static_assert(!hf || oschf_frqsel(src_hz) != 0xFF,
@@ -821,6 +858,28 @@ struct Clock {
     static_assert(src != ClockSource::crystal,
                   "brio Clock: the HF crystal (XOSCHF) exists on the DB and the EA; the "
                   "DA takes an external CLOCK on PA0 directly (ClockSource::external)");
+#endif
+
+#if defined(CLKCTRL_CFDEN_bm)
+    /// The clock failure detector's interrupt body under a fixed clock,
+    /// for a program whose detector watches the main clock: the program's
+    /// ISR(CLKCTRL_CFD_vect) or ISR(NMI_vect) calls it. False when the
+    /// detector was not the reason (its flag down: the caller's to
+    /// handle). Otherwise the flag is cleared and OnFault::fault() runs:
+    /// the silicon has moved CLK_MAIN to OSCHF at cfd_source_hz, nothing
+    /// in a program with a fixed clock can follow the new rate, so the
+    /// default (util/clock.hpp's CrystalFaultPanic) stops the program on
+    /// platform P; a program that would rather carry on names a type of
+    /// its own with a static fault(). True if fault() returns.
+    template <Platform P, class OnFault = CrystalFaultPanic<P>>
+    [[gnu::always_inline]] static bool failure_isr() {
+        if (!ClockFailure::failed()) {
+            return false;
+        }
+        ClockFailure::clear();
+        OnFault::fault();
+        return true;
+    }
 #endif
 
     /// Whether the part runs OSCHF at the rate this type claims. Where the
@@ -999,26 +1058,46 @@ private:
 
 /**
  * The runtime regime. Boot is a static Clock<...> naming the source and
- * its rate; set<hz>() / set(hz) name the new rate (the app speaks Hz -
- * the prescaler that produces it is this silicon's detail, resolved by
- * div_for; a rate no prescaler reaches is a compile error / a false),
- * fan it out to Users (each a ClockUser: `static void rebase(uint32_t
- * hz)`, checked by the concept where the list is written) in list
- * order, synchronously, and then reprogram the main prescaler - so a
- * user can drain what it has in flight at the old rate before adopting
- * the new one. Call set() from the main context, and only when nothing
- * that depends on the rate is mid-transfer (a driver's rebase() may
- * wait for its own hardware to go idle; a bus transaction in flight is
- * the caller's problem - in a program of active objects, ask the
- * active objects that own the buses before switching). F_CPU must not
- * be defined for this type: no rate is fixed any more.
+ * its rate; the dynamic set is that rate over the twelve main prescalers
+ * (the app speaks Hz - the prescaler that produces it is this silicon's
+ * detail, resolved by div_for). Users are the drivers whose divisors
+ * follow CLK_PER, each a ClockUser (util/clock.hpp: serves, prepare,
+ * commit), checked by the concept where the list is written. Their
+ * serves() is checked for the rate a set<hz>() names, at compile time,
+ * and for any other at prepare(): the set is implied by the prescaler
+ * ladder rather than chosen, so a user that cannot serve its slowest
+ * rungs (a converter's minimum clock) refuses those rungs, not the type.
+ *
+ * A switch asks, then tells (docs/design/clock.md): prepare(hz) asks
+ * every user whether it may move now and answers ready, busy or cannot,
+ * waiting for nothing; commit() reprograms the main prescaler and then
+ * tells every user the rate reached, in list order; abandon() drops a
+ * prepared switch. set(hz) is the three in one call and answers
+ * RateChange: done, busy (a user had work in flight - a byte in a
+ * transmitter, a transaction, a conversion - and nothing moved: ask again
+ * later), refused (not a rate of the set, a user cannot follow it, or
+ * the clock is running and the switch is not the caller's), or failed
+ * (never, on this family: the prescaler always takes). Main context
+ * only: main(), or an active object's handler.
+ *
+ * The three situations (util/clock.hpp's ClockState): `boot`, the reset
+ * value, where set() is the program's; `running`, from run_begins() on -
+ * a call the program makes as its kernel starts - where a direct set()
+ * is refused and the keyed set(RateKey<M>, hz) is the one switch, made by
+ * the power manager M (the seam a power manager's clock round uses; no
+ * manager exists yet); `failed`, after the clock failure detector moved
+ * CLK_MAIN to OSCHF (failure_isr(), below), until follow_failure() has
+ * told every user. F_CPU must not be defined for this type: no rate is
+ * fixed any more.
  *
  *   using Boot = brio::Clock<brio::ClockSource::crystal, 24'000'000>;
  *   using SysClock = brio::DynamicClock<Boot, Serial, Twi0>;
  *   constexpr SysClock clock;
  *   ...
  *   SysClock::init();                 // Boot's init: 24 MHz
- *   SysClock::set<4'000'000>();       // Serial and Twi0 rebased, then 4 MHz
+ *   if (SysClock::set(4'000'000) == brio::RateChange::busy) {
+ *       // a byte still on its way out: ask again after its drain
+ *   }
  */
 template <typename Boot, ClockUser... Users>
 struct DynamicClock {
@@ -1045,55 +1124,267 @@ struct DynamicClock {
     }
     static uint8_t rate_index() { return idx_; }
 
-    /// Is U one of the users that set() rebases? Drivers assert this in
-    /// init(clock): a clocked driver forgotten in the list would keep
-    /// running at the old rate in silence - a compile error instead.
+    /// Is U one of the users this clock lists? Drivers assert this in
+    /// init(clock) (clock_follows): a clocked driver forgotten in the list
+    /// would keep running at the old rate in silence - a compile error
+    /// instead.
     template <typename U>
-    static constexpr bool rebases = (std::same_as<U, Users> || ...);
+    static constexpr bool lists = (std::same_as<U, Users> || ...);
 
-    /// Boot configuration, then Boot::hz. See Clock::init for the return.
+    /// Boot configuration, then Boot::hz, telling nobody; after a failure
+    /// it brings the crystal back and lifts fallen() - only when the root
+    /// truly came back - and a set() then tells the users the rate they
+    /// are at. A false answer after a failure keeps fallen(), so no set()
+    /// can follow: Boot::init() has moved OSCHF and the prescaler to its
+    /// fallback under the users, and the rate the silicon then runs, read
+    /// back, is recorded and told to every user here, by the forced
+    /// commit's verbs. See Clock::init for the return.
     static bool init() {
         const bool ok = Boot::init();
+#if defined(CLKCTRL_CFDEN_bm)
+        if ((state_ & fell_bit) != 0u && !ok) {
+            record_running();
+            (void)users_fail_over<false, Users...>(hz_);   // init()'s false already says the root is dead
+            return ok;
+        }
+#endif
         hz_ = Boot::hz;
         idx_ = 0;
+        state_ = static_cast<uint8_t>(state_ & running_bit);
         return ok;
     }
 
     /// Can this clock run at `hz` (source_hz / an existing prescaler)?
     static constexpr bool can_run_at(uint32_t hz) { return div_for(source_hz, hz).ok; }
 
-    /// Switch to a rate known at compile time (checked: unreachable
-    /// rates do not compile).
+    // ---- the three situations ----------------------------------------------
+
+    /// The situation a switch is in (util/clock.hpp's ClockState).
+    static ClockState state() {
+        if ((state_ & failed_bit) != 0u) {
+            return ClockState::failed;
+        }
+        return (state_ & running_bit) != 0u ? ClockState::running : ClockState::boot;
+    }
+    /// The program's kernel runs from now on: a direct set() is refused
+    /// from here, and a switch is the keyed one. One store; main context,
+    /// called once as run() begins.
+    static void run_begins() { state_ = static_cast<uint8_t>(state_ | running_bit); }
+    /// After a failure the clock runs on OSCHF over the prescaler, and
+    /// the rates of its set - the crystal's over the prescalers - are not
+    /// the silicon's any more: follow_failure() leaves this true, every
+    /// switch refused, until init() brings the crystal back.
+    static bool fallen() { return (state_ & fell_bit) != 0u; }
+
+    // ---- the switch: ask, then tell -----------------------------------------
+
+    /// Ask every user whether the clock may move to `hz` now, waiting for
+    /// nothing: `ready` (the switch is prepared: commit() makes it),
+    /// `busy` (a user has work in flight: nothing prepared, ask again),
+    /// `cannot` (no prescaler reaches `hz`, a user cannot follow it, or the
+    /// clock is not in `boot` - see run_begins() - or has fallen, so the
+    /// switch is not this caller's). Main context.
+    static ClockReady prepare(uint32_t hz) {
+        if (state_ != 0u) {
+            return ClockReady::cannot;
+        }
+        return prepare_rate(hz);
+    }
+    /// The keyed form, the power manager's (util/clock.hpp's RateKey): the
+    /// same question in `boot` or `running`; `cannot` only after a failure
+    /// that follow_failure() has not followed yet.
+    template <class Manager>
+    static ClockReady prepare(RateKey<Manager>, uint32_t hz) {
+        if ((state_ & (failed_bit | fell_bit)) != 0u) {
+            return ClockReady::cannot;
+        }
+        return prepare_rate(hz);
+    }
+
+    /// Make the prepared switch: the main prescaler, then every user told
+    /// the rate reached, in list order. `done`; `refused` when nothing is
+    /// prepared (no ready prepare() since the last commit or abandon);
+    /// `failed` when the clock failure detector's body ran while the
+    /// prescaler moved - its record (OSCHF over the prescaler in force,
+    /// read back) wins, and the users are follow_failure()'s to tell. Call
+    /// it right after the prepare() that answered ready, in the same
+    /// handler: the users' readiness is a fact of that moment. Main
+    /// context; never waits.
+    static RateChange commit() {
+        if (pending_ >= rate_count) {
+            return RateChange::refused;
+        }
+        const uint8_t i = pending_;
+        pending_ = no_rate;
+        users_hold_tick<Users...>();
+        apply(i);
+#if defined(CLKCTRL_CFDEN_bm)
+        if ((state_ & failed_bit) != 0u) {
+            record_fall();
+            return RateChange::failed;
+        }
+#endif
+        users_commit<false, Users...>(hz_);
+        return RateChange::done;
+    }
+    /// Drop a prepared switch: nothing moves.
+    static void abandon() { pending_ = no_rate; }
+
+    /// Switch to a rate known at compile time (checked: unreachable rates
+    /// do not compile): prepare, then commit. The answers of set(hz).
     template <uint32_t hz>
-    static void set() {
+    static RateChange set() {
         static_assert(can_run_at(hz),
                       "DynamicClock: this rate is not source_hz divided by an "
                       "available main prescaler");
-        apply(div_for(source_hz, hz).div, hz);
+        static_assert(users_serve<Users...>(hz),
+                      "brio DynamicClock: a listed user cannot serve this rate (its "
+                      "serves() says no)");
+        return set(hz);
+    }
+    /// Switch to a rate chosen at run time: prepare, then commit, in one
+    /// call. `done`; `busy` (a user had work in flight, nothing moved);
+    /// `refused` (not a rate of the set, a user cannot follow it, or the
+    /// clock is not in `boot`). Main context; never waits.
+    static RateChange set(uint32_t hz) {
+        return finish(prepare(hz));
+    }
+    /// The keyed switch, the power manager's (util/clock.hpp's RateKey).
+    template <class Manager>
+    static RateChange set(RateKey<Manager> key, uint32_t hz) {
+        return finish(prepare(key, hz));
     }
 
-    /// Switch to a rate chosen at run time; false (nothing changed) when
-    /// the rate is not reachable.
-    static bool set(uint32_t hz) {
-        const DivFor d = div_for(source_hz, hz);
-        if (!d.ok) {
+    // ---- the failure of the crystal -----------------------------------------
+
+#if defined(CLKCTRL_CFDEN_bm)
+    /**
+     * The clock failure detector's interrupt body, for a program whose
+     * detector watches the main clock (ClockFailure::watch(CfdSource::
+     * main) and ClockFailure::interrupt(true), regular or NMI): the
+     * program's ISR(CLKCTRL_CFD_vect) or ISR(NMI_vect) calls it. True when
+     * the detector was the reason - its flag stood and is cleared - and
+     * false otherwise, the caller's to handle.
+     *
+     * By the time it runs the silicon has already moved CLK_MAIN to OSCHF
+     * at its reset frequency (Boot::cfd_source_hz) with the main prescaler
+     * kept (12.3.7.1). The body records that: the state `failed` and the
+     * rate in force, cfd_source_hz over the prescaler READ BACK, so a body
+     * that lands inside a switch records what the silicon holds, and the
+     * switch, seeing the state, keeps the record. Nothing of
+     * this family's kernel tick rides CLK_PER (the RTC's PIT is the
+     * timebase), so there is no tick to reload here, and the rest - every
+     * user told the new rate - is follow_failure()'s, in main context.
+     * Until then delay_us() keeps the rate index of the rate that failed,
+     * whose rate is never below the fallback's (checked here), so every
+     * delay stays "at least".
+     */
+    [[gnu::always_inline]] static bool failure_isr() {
+        static_assert(source == ClockSource::crystal || source == ClockSource::external,
+                      "brio DynamicClock: the failure body is for a clock whose source is "
+                      "external - an internal one has nothing to fail");
+        static_assert(Boot::cfd_source_hz <= source_hz,
+                      "brio DynamicClock: the detector's fallback runs faster than the "
+                      "source, and every delay_us() before follow_failure() would be short");
+        if (!ClockFailure::failed()) {
             return false;
         }
-        apply(d.div, hz);
+        ClockFailure::clear();
+        state_ = static_cast<uint8_t>(state_ | failed_bit);
+        record_fall();
         return true;
     }
 
-private:
-    /// Rebase every user for the new rate (each may first drain what
-    /// it has in flight at the old rate), then switch the prescaler.
-    /// Where the clock owns MCLKTIMEBASE it moves on the side of the
-    /// switch that keeps it covering a microsecond throughout: before the
-    /// prescaler when the rate rises, after it when the rate falls. One
-    /// STS of a value per rate index, a table built from the type.
-    static void apply(ClockDiv d, uint32_t next) {
-        (Users::rebase(next), ...);
+    /// The forced commit after a failure, in main context: the clock's own
+    /// MCLKTIMEBASE (where it owns one), then every user moved to the rate
+    /// in force with no prepare() (util/clock.hpp's users_fail_over(): a
+    /// user's fail_over() where it has one, which ends what it had in
+    /// flight - a host's transfer owed clock_lost_status - its commit()
+    /// otherwise), the state back to `boot` or `running` and fallen() set,
+    /// so every switch is refused until init() brings the crystal back.
+    /// `done` when every user follows the fallback; `failed` when one
+    /// cannot (a port whose baud the fallback cannot make, left as it
+    /// was); `refused`, nothing done, when there was no failure to follow.
+    /// A program calls it from the active object its failure body posted
+    /// to; a power manager will call it from its next dispatch.
+    static RateChange follow_failure() {
+        if ((state_ & failed_bit) == 0u) {
+            return RateChange::refused;
+        }
 #if defined(CLKCTRL_TIMEBASE_gm)
-        const uint8_t i = clock_div_index(d);
+        ClockTimebase::write(clock_timebase_for(hz_));
+#endif
+        pending_ = no_rate;
+        const bool all = users_fail_over<false, Users...>(hz_);
+        state_ = static_cast<uint8_t>((state_ & ~failed_bit) | fell_bit);
+        return all ? RateChange::done : RateChange::failed;
+    }
+#endif
+
+private:
+    static constexpr uint8_t no_rate = 0xFFu;
+    static constexpr uint8_t running_bit = 1u;
+    static constexpr uint8_t failed_bit = 2u;
+    static constexpr uint8_t fell_bit = 4u;
+
+#if defined(CLKCTRL_CFDEN_bm)
+    /// The fall's record: the rate OSCHF's reset frequency over the
+    /// prescaler the silicon holds, and that prescaler's index (the
+    /// delay's dispatch: a rate of the crystal's never below the
+    /// fallback's, checked where failure_isr() is bound).
+    [[gnu::always_inline]] static void record_fall() {
+        const uint8_t i = clock_div_index(MainClock::prescaler());
+        idx_ = i;
+        hz_ = fallback_hz_[i];
+    }
+
+    /// The record of what the silicon runs, every term read back: the
+    /// main clock's selection (OSCHF at the rate Oschf::running_hz()
+    /// reads, the high-frequency source at source_hz, either 32 kHz
+    /// source at 32768 Hz) over the prescaler in force, whose index is
+    /// the delay's dispatch as in record_fall().
+    static void record_running() {
+        const ClockDiv div = MainClock::prescaler();
+        uint32_t root = 32'768u;
+        switch (MainClock::source()) {
+        case MainSource::oschf: root = Oschf::running_hz(); break;
+        case MainSource::extclk: root = source_hz; break;
+        default: break;
+        }
+        idx_ = clock_div_index(div);
+        hz_ = root / clock_divisor(div);
+    }
+#endif
+
+    static ClockReady prepare_rate(uint32_t hz) {
+        pending_ = no_rate;
+        const DivFor d = div_for(source_hz, hz);
+        if (!d.ok || !users_serve<Users...>(hz)) {
+            return ClockReady::cannot;
+        }
+        const ClockReady r = users_prepare<Users...>(hz);
+        if (r == ClockReady::ready) {
+            pending_ = clock_div_index(d.div);
+        }
+        return r;
+    }
+
+    static RateChange finish(ClockReady r) {
+        if (r == ClockReady::ready) {
+            return commit();
+        }
+        return r == ClockReady::busy ? RateChange::busy : RateChange::refused;
+    }
+
+    /// Switch the prescaler to rate i. Where the clock owns MCLKTIMEBASE
+    /// it moves on the side of the switch that keeps it covering a
+    /// microsecond throughout: before the prescaler when the rate rises,
+    /// after it when the rate falls. One STS of a value per rate index, a
+    /// table built from the type.
+    static void apply(uint8_t i) {
+        const ClockDiv d = clock_divs[i];
+        const uint32_t next = rate_hz(i);
+#if defined(CLKCTRL_TIMEBASE_gm)
         if (next > hz_) {
             ClockTimebase::write(timebase_.v[i]);
             MainClock::prescale(d);
@@ -1101,13 +1392,11 @@ private:
             MainClock::prescale(d);
             ClockTimebase::write(timebase_.v[i]);
         }
-        hz_ = next;
-        idx_ = i;
 #else
         MainClock::prescale(d);
-        hz_ = next;
-        idx_ = clock_div_index(d);
 #endif
+        hz_ = next;
+        idx_ = i;
     }
 
 #if defined(CLKCTRL_TIMEBASE_gm)
@@ -1122,8 +1411,29 @@ private:
     static constexpr TimebaseTable timebase_ = timebase_table();
 #endif
 
+#if defined(CLKCTRL_CFDEN_bm)
+    /// The rate after a fall, per prescaler: the fallback source over it.
+    static constexpr uint32_t fallback_hz_[clock_div_count] = {
+        Boot::cfd_source_hz / clock_divisor(clock_divs[0]),
+        Boot::cfd_source_hz / clock_divisor(clock_divs[1]),
+        Boot::cfd_source_hz / clock_divisor(clock_divs[2]),
+        Boot::cfd_source_hz / clock_divisor(clock_divs[3]),
+        Boot::cfd_source_hz / clock_divisor(clock_divs[4]),
+        Boot::cfd_source_hz / clock_divisor(clock_divs[5]),
+        Boot::cfd_source_hz / clock_divisor(clock_divs[6]),
+        Boot::cfd_source_hz / clock_divisor(clock_divs[7]),
+        Boot::cfd_source_hz / clock_divisor(clock_divs[8]),
+        Boot::cfd_source_hz / clock_divisor(clock_divs[9]),
+        Boot::cfd_source_hz / clock_divisor(clock_divs[10]),
+        Boot::cfd_source_hz / clock_divisor(clock_divs[11]),
+    };
+    static_assert(clock_div_count == 12, "brio DynamicClock: the fallback table names twelve prescalers");
+#endif
+
     static inline uint32_t hz_ = Boot::hz;
     static inline uint8_t idx_ = 0;
+    static inline uint8_t pending_ = no_rate;
+    static inline volatile uint8_t state_ = 0;
 };
 
 } // namespace brio

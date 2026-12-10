@@ -1877,19 +1877,21 @@ void td_kernel_clocks() {
     td_lse_legs();
 
     // A kernel clock that DOES NOT FOLLOW SYSCLK: the whole point of
-    // having one. The task's rebase() must rewrite nothing.
+    // having one. The task's commit() must rewrite nothing, and its
+    // prepare() always answers ready.
     feed();
     loop_down();
     const bool hsi_up = HsiUart::init(clock, 9600);
     const uint16_t before = U1::brr();
-    HsiUart::rebase(16'000'000u);   // a SYSCLK change to a quarter of the rate
+    const bool ready = HsiUart::prepare(16'000'000u) == ClockReady::ready;
+    HsiUart::commit(16'000'000u);   // a SYSCLK change to a quarter of the rate
     const uint16_t after = U1::brr();
     print(serial, "  a Uart on HSI16, told SYSCLK moved to 16 MHz: BRR ",
           before, " -> ", after, crlf);
     bench.verdict("a kernel clock that is not PCLK or SYSCLK does not follow "
-                  "a clock change, and rebase() rewrites NOTHING - which is "
+                  "a clock change, and commit() rewrites NOTHING - which is "
                   "what an application asks for when it names one",
-                  hsi_up && before == after && before == 1667u);
+                  hsi_up && ready && before == after && before == 1667u);
     HsiUart::release();
     loop_down();
 }
@@ -4534,7 +4536,11 @@ void host_announce(const char* op, uint8_t mode, uint32_t baud, const char* fmt,
 /// second of silence, so nothing is still arriving when it runs.
 void host_settle() {
     spin_us<Ruler>(20000);
-    (void)Serial::set_baud(SysClock::pclk_hz, 115200);
+    // The answer can only be busy here: the rate is one the suite's baud
+    // letters prove reachable, the port is running, and busy means it did
+    // not go idle in the drain's 200 ms - a wedged port, which the verdicts
+    // on the bytes after this line already fail.
+    (void)brio::drained_set_baud<Ruler, Serial>(SysClock::pclk_hz, 115200);
     // THE WHOLE ANNOUNCED WINDOW IS WAITED OUT, AND THEN SOME. The
     // script's contract is that it runs the op for LESS than the window,
     // but it also spends a collect phase AT THE OP'S OWN RATE after the

@@ -296,9 +296,11 @@ and the look count); the counters `rx_overruns` (a full ring, or a lap of
 the channel's ring written over unread bytes), `hw_overruns`,
 `frame_errors`, `noise_errors`, `parity_errors` (saturating) and
 `clear_errors()`; `baud()`, `actual_baud(hclk)`, `divisor_for`,
-`min_hz_for`, `can_baud`; `rebase(hz)` - the port as a `ClockUser`,
-draining what it holds at the old rate before writing the new divisor -
-`set_baud(hz, baud)` for the link's own rate, and `release()`, which
+`min_hz_for`, `can_baud`; `serves`, `prepare(hz)` and `commit(hz)` - the
+port as a `ClockUser`, busy while a byte is on its way out, the divisor
+written at the commit - `set_baud(hz, baud)` for the link's own rate
+(never waiting: `busy`, `unreachable`, `closed` or `done`), the constant
+`tx_tail_frames` (2), and `release()`, which
 stops the engines, clears UE and closes the gate with no reset: `init()`
 starts from the block's reset line, before it writes a register or arms a
 channel, because a raised request outlives every other release on this

@@ -1375,6 +1375,15 @@ void ts_select_engine() {
 // ---- x: extras -------------------------------------------------------------------------
 using DynClock = DynamicClock<SysClock, Serial, A>;
 
+/// A switch of the dynamic clock from a letter: the console - one of the
+/// clock's users, kept busy by the letter's own prints - drained first,
+/// then the switch once, its answer judged (docs/design/clock.md: a user
+/// with a byte in flight answers busy and nothing moves).
+bool switched(uint32_t hz) {
+    (void)console_drain();
+    return DynClock::set(hz) == brio::RateChange::done;
+}
+
 void tx_extras() {
     print(serial, "x extras: DAC readback, a live rebase 20 -> 10 MHz, MCLKTIMEBASE 0 against 20 (A7)", crlf);
     dac_to(Ref::v2048, 512);
@@ -1383,13 +1392,13 @@ void tx_extras() {
     (void)A::init(DynClock{}, at(Ref::v2048, sd_internal));
     A::select(AdcInput::dac0);
     const uint16_t at20 = read_avg(8);
-    verdict("switch to 10 MHz", DynClock::set(10'000'000u));
+    verdict("switch to 10 MHz", switched(10'000'000u));
     const uint16_t at10 = read_avg(8);
     print(serial, "  DAC0: ", at20, " at 20 MHz (CLK_ADC 2 MHz), ", at10, " at 10 MHz (CLK_ADC ",
           A::clock_hz_adc(), " Hz)", crlf);
     verdict("CLK_ADC kept and in range (clock_ok)", A::clock_ok());
     verdict("the reading does not move across the switch (+-8)", near(at10, at20, 8));
-    verdict("back to 20 MHz", DynClock::set(20'000'000u));
+    verdict("back to 20 MHz", switched(20'000'000u));
     verdict("CLK_ADC back to init's 2 MHz (rebase aims at init's, not the last)",
             A::clock_hz_adc() == 2'000'000u);
     // A7: MCLKTIMEBASE 0 (its reset value) against the clock's 20: the
@@ -2272,8 +2281,27 @@ void t14_vrefa() {
 #endif
 }
 
-// ---- 15: extras (dacref inputs, signed window, DAC readback, live rebase) --------
+// ---- 15: extras (dacref inputs, signed window, DAC readback, live commit) --------
 using DynClock = DynamicClock<SysClock, Serial, A>;
+
+/// Every queued console byte off the wire, bounded on the delay verb (at
+/// least 10 us a turn, 20000 turns: 200 ms): false on a wedged console.
+bool console_drain() {
+    for (uint16_t turn = 0; turn < 20000u; ++turn) {
+        if (Serial::tx_idle()) return true;
+        delay_us(clock, 10);
+    }
+    return Serial::tx_idle();
+}
+
+/// A switch of the dynamic clock from a letter: the console - one of the
+/// clock's users, kept busy by the letter's own prints - drained first,
+/// then the switch once, its answer judged (docs/design/clock.md: a user
+/// with a byte in flight answers busy and nothing moves).
+bool switched(uint32_t hz) {
+    (void)console_drain();
+    return DynClock::set(hz) == brio::RateChange::done;
+}
 
 void t15_extras() {
     print(serial, "x extras: dacref0..2 inputs (30 us), signed window, DAC readback, live rebase", crlf);
@@ -2323,7 +2351,7 @@ void t15_extras() {
     verdict("signed below -2000 does not hit", !A::window_hit());
     A::window_off();
 
-    // live rebase: the conversion result must not move with CLK_PER
+    // live commit: the conversion result must not move with CLK_PER
     verdict("DynamicClock init", DynClock::init());
     (void)A::init(DynClock{}, AdcConfig{.reference = Ref::v2048, .prescaler = AdcPresc::div16,
                                         .sample_length = 64});
@@ -2332,10 +2360,10 @@ void t15_extras() {
     A::select(AdcInput::dacref1);
     A::flush();
     const uint16_t at24 = read_avg(8);
-    verdict("switch to 12 MHz", DynClock::set(12'000'000u));
+    verdict("switch to 12 MHz", switched(12'000'000u));
     A::flush();
     const uint16_t at12 = read_avg(8);
-    verdict("back to 24 MHz", DynClock::set(24'000'000u));
+    verdict("back to 24 MHz", switched(24'000'000u));
     print(serial, "  dacref1: ", at24, " counts at 24 MHz, ", at12, " at 12 MHz", crlf);
     // Two means of eight of one level: 2 x 3 x 3.7 / sqrt(8) = 7.9 of
     // noise (letter 5's figure) and two truncations: 9.9, in whole counts 9.

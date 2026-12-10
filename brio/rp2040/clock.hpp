@@ -28,7 +28,7 @@
  * the rate switch it is called from main or an active object's handler on
  * core 0 (an active object being a brio component with its own event
  * queue, served one event at a time by the kernel), with the drivers on
- * clk_sys rebased after it: that context is the programmer's duty,
+ * clk_sys told by commit() after it: that context is the programmer's duty,
  * checked by nothing and measured by nothing. It waits, each wait a
  * bounded spin: the crystal's STABLE, the PLL's LOCK, each glitchless
  * mux's SELECTED; it masks nothing. count_hz() waits, bounded, for the
@@ -136,7 +136,7 @@
  * switch too: a program on `Clock<pll, 125 MHz>` that calls
  * `Clock<pll, 48 MHz>::init()` is at 48 MHz when it returns, with the
  * drivers on clk_sys (the SysTick ticker, a UART on PeriSource::sys) owed
- * a rebase to the new `hz` - measured on the bench in a few hundred
+ * a commit() at the new `hz` - measured on the bench in a few hundred
  * microseconds. The ring oscillator is left running: the resus circuit
  * (2.15.5) and the bootrom's next life are on it; `Rosc::stop()` is the
  * program's verb when it wants the microamps.

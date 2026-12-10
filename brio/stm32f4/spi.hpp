@@ -65,7 +65,7 @@
  * (the TxEngine and RxEngine slots, stm32f4/dma.hpp) move its frames
  * without the CPU.
  *
- * Who calls what, and from where. init(), release(), rebase(),
+ * Who calls what, and from where. init(), release(), commit(),
  * bit_order(), sck_speed() and mosi_speed() are setup verbs of the main
  * context, the last four on an idle bus. start() is called from main
  * context (setup, or an active object's dispatch, which run there) - by
@@ -1508,7 +1508,7 @@ public:
      * the hardware) and before the first request. `clock` is the app's
      * Clock tag and the rate the BR field divides is THE INSTANCE'S OWN APB
      * CLOCK, never SYSCLK. `cfg.max_sck_hz` is an optional CEILING for the
-     * whole bus, re-resolved on rebase(); the two pads go out at the
+     * whole bus, re-resolved on commit(); the two pads go out at the
      * classes `cfg` names, whatever a verb set before. A class below the
      * erratum's for this APB clock is accepted, as sck_speed() accepts it:
      * within_errata_ceiling() answers. A host with engines enables the
@@ -1529,7 +1529,7 @@ public:
         s.ceiling_hz = cfg.max_sck_hz;
         s.sck_speed = cfg.sck_speed;
         s.mosi_speed = cfg.mosi_speed;
-        rebase_pclk(apb_hz(clock, S::on_apb2), clock_hz(clock));
+        solve_pclk(apb_hz(clock, S::on_apb2), clock_hz(clock));
         if (cfg.max_sck_hz != 0u && !s.ceiling) {
             return false;   // not even PCLK/256 honours it
         }
@@ -1577,17 +1577,60 @@ public:
         return init(clock, Config{.max_sck_hz = max_sck_hz});
     }
 
-    /// The core clock changed (DynamicClock fan-out). A Request's `clock`
+    /// The core clock changed (a DynamicClock's commit). A Request's `clock`
     /// is a DIVISION of the instance's APB clock and scales by itself;
     /// what is recomputed is the ceiling, the cs_setup timing and the ratio the
     /// vector's wait for the wire's end counts in. `hz` is SYSCLK,
-    /// as every other task's rebase takes it, and the APB rate is DERIVED
-    /// from it (`apb_hz_at`): the fan-out runs before the RCC moves, so the
-    /// divider in force is the rate being left (the I2C hosts measured
-    /// what reading it back costs). THE BUS MUST BE IDLE.
-    static void rebase(uint32_t hz) {
+    /// as every other task's commit takes it, and the APB rate is DERIVED
+    /// from it (`apb_hz_at`), never read back from the RCC (the I2C hosts
+    /// measured what reading it back costs). THE BUS MUST BE IDLE.
+    /// The ClockUser trio (util/clock.hpp): serves() is true for every
+    /// rate (a speed the new rate cannot make is refused per request
+    /// afterwards); prepare() answers busy while a transfer is in flight
+    /// on an engine and ready otherwise, never waiting, so a commit() that
+    /// follows a ready prepare() finds the bus idle; commit() is the body
+    /// below, after the switch, and fail_over() the forced commit after a
+    /// crystal's failure, which ends a transfer it finds.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return st_.dma_active ? ClockReady::busy : ClockReady::ready; }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a transfer in flight is claimed under the mask (its
+    /// state set idle, so a completion racing the claim ends nothing),
+    /// then silenced by recover() outside it and owed
+    /// its requester the answer clock_lost_status, told once by
+    /// clock_lost(); then commit(), which now finds the bus idle. Main
+    /// context; recover()'s own bounded waits.
+    static bool fail_over(uint32_t hz) {
+        bool cut = false;
+        {
+            // The decision under the mask, the work after it: a completion
+            // that lands once the engine's state reads idle is no completion
+            // (the vector tests that state before it ends a transfer), so
+            // the transfer gets one answer, clock_lost_status, never two.
+            InterruptGuard guard;
+            cut = st_.dma_active;
+            if (cut) {
+                st_.dma_active = false;
+            }
+        }
+        if (cut) {
+            (void)recover();
+            clock_lost_ = true;
+        }
+        commit(hz);
+        return true;
+    }
+    /// True once after fail_over() ended a transfer: the program then posts
+    /// TransferDone{clock_lost_status} to the bus object that waits for it.
+    static bool clock_lost() {
+        const bool lost = clock_lost_;
+        clock_lost_ = false;
+        return lost;
+    }
+    static inline bool clock_lost_ = false;
+    static void commit(uint32_t hz) {
         const uint32_t pclk = apb_hz_at(hz, S::on_apb2);
-        rebase_pclk(pclk, hz);
+        solve_pclk(pclk, hz);
     }
 
     /// The BR code that produces at most `hz` of SCK at the APB clock last
@@ -1756,7 +1799,7 @@ public:
     [[gnu::always_inline]] static bool dma_isr() {
         if constexpr (has_engines) {
             const uint8_t tx = TxEngine::service();
-            if ((tx & TxEngine::flag_error) != 0u) {
+            if ((tx & TxEngine::flag_error) != 0u && st_.dma_active) {
                 (void)TxEngine::abandon();
                 finish_dma(spi_dma_fault);
                 return true;
@@ -2039,7 +2082,7 @@ private:
         }
     }
 
-    static void rebase_pclk(uint32_t pclk, uint32_t sysclk) {
+    static void solve_pclk(uint32_t pclk, uint32_t sysclk) {
         State& s = st_;
         s.pclk_hz = pclk;
         s.ceiling = s.ceiling_hz != 0u ? spi_rate_for(pclk, s.ceiling_hz) : std::optional<SpiClock>{};

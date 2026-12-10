@@ -536,7 +536,7 @@ Driver gaps:
   what it wants is the module's, not the display controller's. The
   bench suite carries the sequence for the one panel this desk has,
   in its own source, because a measurement needs a live panel.
-- **LCD_CLK is not rebased by a clock change** - the driver is
+- **LCD_CLK is not committed by a clock change** - the driver is
   deliberately not a `ClockUser`, for the same reason
   [fmc.md](fmc.md)'s is not: PLLSAI divides the MAIN PLL's M, so a
   dynamic clock that changes M changes the pixel clock and every

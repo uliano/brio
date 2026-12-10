@@ -144,7 +144,7 @@ using Host2Dma = SpiHost<second_spi, spi_default_pins<second_spi>,
                          DmaRxEngine<1, Spi<second_spi>::dma_rx_channel>>;
 
 /// An image that declares its own hold-off (the class comment): the
-/// write-ahead codes rebase() derives move with it, the header's
+/// write-ahead codes commit() derives move with it, the header's
 /// static_asserts pinning both the default's and a longer one's.
 
 static_assert(!Host1::has_engines && Host1Dma::has_engines);
@@ -246,7 +246,9 @@ void hosts()
     constexpr SysClock clock{};
     (void)Host1::init(clock);
     (void)Host1::init(clock, 1'000'000UL);
-    Host1::rebase(SysClock::hz);
+    Host1::commit(SysClock::hz);
+    (void)Host1::fail_over(SysClock::hz);
+    (void)Host1::clock_lost();
     (void)Host1::clock_for(500'000UL);
     (void)Host1::sck_hz(SpiClock::div16);
     (void)Host1::max_sck_hz();

@@ -27,7 +27,7 @@
  * microseconds (the regulator's start-up, the calibration, the enable
  * handshake, each bounded) and is called once from main() before the
  * sampler runs. The configuring verbs - configure(), the watchdogs'
- * channel selections, rebase() - want the converter disabled and refuse
+ * channel selections, commit() - want the converter disabled and refuse
  * otherwise; disable() and stop() wait for the silicon, bounded. The
  * channel verbs select(), select_sync(), sequence() and
  * sequence_ordered() wait, bounded, for the CCRDY handshake (fact 3).
@@ -421,7 +421,7 @@ constexpr uint32_t adc_max_hz_range2 = 16'000'000UL;
 /// The PCLK division a config's mode becomes at bus rate `pclk_hz`: the
 /// caller's own while fADC stays under the ceiling, the next larger one
 /// otherwise - a pure function of (config, rate), so that a rate walked
-/// down and back up lands on the same mode (Adc::rebase's rule).
+/// down and back up lands on the same mode (Adc::commit's rule).
 /// `async` is returned as it is: the bus rate does not reach it.
 constexpr AdcClockMode adc_effective_clock_mode(AdcClockMode m, uint32_t pclk_hz) {
     if (m == AdcClockMode::async) {
@@ -711,8 +711,8 @@ public:
      * The same answer covers the G071's own pair, ES0418 2.6.2 and 2.6.4:
      * the second says a CFGR2 write with ADEN set resets CKMODE, and
      * every CFGR2 store in this file is under a cleared ADEN - this one
-     * behind the refusal above, and `rebase()`'s behind a `disable()`
-     * whose failure aborts the rebase. There is no third.
+     * behind the refusal above, and `commit()`'s behind a `disable()`
+     * whose failure aborts the commit. There is no third.
      */
     static bool configure(const AdcConfig& c) {
         if (!adc_config_valid(c) || enabled() || (regs().CR & ADC_CR_ADCAL) != 0u) {
@@ -761,7 +761,7 @@ public:
     template <typename Clock>
     static bool init(Clock clock, const AdcConfig& c, uint32_t async_hz = 16'000'000UL) {
         // The clock is read here for the division; under a DynamicClock
-        // rebase() below keeps it legal, and the clock must list this
+        // commit() below keeps it legal, and the clock must list this
         // driver or the division would go stale in silence.
         static_assert(clock_follows<Clock, Adc>(),
                       "brio Adc: initialized with a DynamicClock that does not list "
@@ -799,8 +799,8 @@ public:
     }
 
     /**
-     * The ClockUser verb (util/clock.hpp): the bus rate is about to
-     * become `hz`, keep fADC legal. Nothing to do in the asynchronous
+     * The ClockUser verbs (util/clock.hpp): the bus rate has become `hz`
+     * (commit), keep fADC legal. Nothing to do in the asynchronous
      * mode (the root is not the bus) and nothing while the config's own
      * division still fits; otherwise the division becomes the next one
      * that does - adc_effective_clock_mode(), a pure function of the
@@ -810,12 +810,19 @@ public:
      * stopped first, the enable put back if it was on. The chapter ties
      * the calibration factor to the supply and the temperature, not to
      * the clock, so none is redone here (the bench weighs VREFINT across
-     * the ladder: docs/stm32g0/clock.md). What a rebase costs the caller
+     * the ladder: docs/stm32g0/clock.md). What a commit costs the caller
      * is one disable/enable round; what it does not keep is the
      * conversion time in seconds, which follows the clock - that is what
-     * "follows" means.
+     * "follows" means. prepare() answers busy while a conversion runs
+     * (ADSTART: a sequence or a stream is its owner's to stop first) and
+     * ready otherwise, never waiting; commit()'s disable and enable are
+     * the converter's own bounded waits (15.3.4, a few microseconds), the
+     * one wait the chapter forces on a CKMODE write. serves() is true for
+     * every rate: adc_effective_clock_mode() always finds a division.
      */
-    static void rebase(uint32_t hz) {
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return converting() ? ClockReady::busy : ClockReady::ready; }
+    static void commit(uint32_t hz) {
         if (cfg_.clock_mode == AdcClockMode::async) {
             return;
         }
@@ -836,7 +843,7 @@ public:
     }
 
     /// CKMODE as the register holds it - the config's own mode, or the
-    /// larger division rebase() moved it to.
+    /// larger division commit() moved it to.
     static AdcClockMode clock_mode() {
         return static_cast<AdcClockMode>((regs().CFGR2 & ADC_CFGR2_CKMODE_Msk) >>
                                          ADC_CFGR2_CKMODE_Pos);

@@ -106,7 +106,7 @@
  * divider 2 (38.6.2.4). Table 45-22 bounds f_adc at 160 kHz .. 16 MHz,
  * so at a 48 MHz generator DIV2 is illegal (24 MHz) and DIV4 is the
  * fastest legal setting - `adc_clock_in_range()` says so and `init()`
- * refuses a prescaler that leaves the range. There is no `rebase()` and
+ * refuses a prescaler that leaves the range. There is no `commit()` and
  * no ClockUser here: on this family the converter has its own generic
  * clock channel, so a main-clock change does not move CLK_ADC at all
  * and there is nothing to fan out to (docs/samc21/clock.md).

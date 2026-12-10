@@ -94,8 +94,8 @@
  *    handler alone. TcaPwm::duty() and TcaPwmCentered::duty() also
  *    read-modify-write CTRLB, and FrequencyGenerator::set_hz() CTRLA:
  *    one context per instance.
- *  - rebase() is called by the DynamicClock that lists the task, from
- *    its set().
+ *  - prepare() and commit() are called by the DynamicClock that lists
+ *    the task, from its set().
  *
  * Facts that shape the code (23.3, 23.5, errata DS80000915F 2.12.1 and,
  * for the DA parts, DS80000882C 2.11.1/2.11.2):
@@ -852,7 +852,7 @@ public:
 /// FrequencyGenerator<n, port>: a square wave of a frequency on WO0
 /// (pin 0 of the route), FRQ mode: f = CLK_PER / (2 N (CMP0 + 1)) - the
 /// prescaler is the smallest that fits, the frequency is rounded to the
-/// nearest achievable (actual_hz() tells). A ClockUser: rebase() keeps
+/// nearest achievable (actual_hz() tells). A ClockUser: commit() keeps
 /// the frequency on a clock change. set_hz() under a running output is
 /// buffered (lands at the next toggle).
 template <uint8_t n, char PortLetter>
@@ -889,7 +889,9 @@ public:
         R::template compare_buffered<0>(static_cast<uint16_t>(w.ticks - 1));
         return true;
     }
-    static void rebase(uint32_t clk_per_hz) {
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t clk_per_hz) {
         clk_per_ = clk_per_hz;
         set_hz(hz_);
     }
@@ -920,7 +922,7 @@ private:
 /// from BOTTOM for the width pulse_us<ch>(us) sets) that mark moments
 /// inside the period - the shape of a synchronized sequence (fire a one-shot
 /// here, sample there, the OVF event clocks the rest). A ClockUser:
-/// rebase() keeps the rate; the pulses are re-derived from their
+/// commit() keeps the rate; the pulses are re-derived from their
 /// microseconds. ISR body: beat() clears OVF.
 template <uint8_t n, char PortLetter>
 class Heartbeat {
@@ -951,7 +953,9 @@ public:
         pulse_us_[ch] = us;
         R::template compare_buffered<ch>(ticks_for(us, R::period()));
     }
-    static void rebase(uint32_t clk_per_hz) {
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t clk_per_hz) {
         clk_per_ = clk_per_hz;
         const bool irq = (R::single().INTCTRL & TCA_SINGLE_OVF_bm) != 0;
         set();

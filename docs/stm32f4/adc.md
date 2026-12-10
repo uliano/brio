@@ -646,7 +646,7 @@ Driver gaps:
   them was proved to be what loads ADC_CDR at all; none has moved a byte
   through a stream, because their point is a PAIR per request and that is
   the same circular arrangement the item above waits for.
-- **A `rebase()` for a dynamic clock.** The ADC prescaler divides PCLK2,
+- **A `commit()` for a dynamic clock.** The ADC prescaler divides PCLK2,
   so a clock that changes rate must recompute it - and this family has no
   `DynamicClock` yet (it is the power chapter's). `init()`
   static_asserts `clock_follows<>`, so the day one arrives the compiler

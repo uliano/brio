@@ -62,7 +62,7 @@
  * SysTick is clocked from the CPU clock, so its reload is a function of
  * the clock's rate. Under a DynamicClock (the STM32G0 has one,
  * stm32g0/clock.hpp; the SAM C21 has none) this ticker is a
- * ClockUser: `rebase(hz)` reprograms the reload and RESTARTS the period,
+ * ClockUser: `commit(hz)` reprograms the reload and RESTARTS the period,
  * so the tick in progress at a switch is lost - kernel time runs up to
  * one tick LATE per switch, never early (the kernel's own direction) -
  * and a rescaling program that minds that runs on a timebase off the
@@ -148,7 +148,7 @@ public:
     static bool init(C clock) {
         static_assert(clock_follows<C, BasicTicker>(),
                       "brio BasicTicker: SysTick is clocked from the CPU clock, so a "
-                      "dynamic clock must list the ticker among the users it rebases "
+                      "dynamic clock must list the ticker among its users "
                       "- see the caveat in this file's header");
 
         const uint32_t reload = clock_hz(clock) / tps;
@@ -216,7 +216,7 @@ public:
     /// position alone (period - 1 - VAL), which is exact between two reads
     /// of one period. Wraps at 2^32 - a difference of two reads is exact
     /// under 2^32 cycles - and means cycles of the standing reload: a
-    /// rebase restarts the period, and a paused ticker counts nothing.
+    /// commit restarts the period, and a paused ticker counts nothing.
     static uint32_t cycles() {
         const uint32_t period = SysTick->LOAD + 1u;
         for (;;) {
@@ -267,25 +267,39 @@ public:
     }
 
     /**
-     * The ClockUser verb: a new reload for a new CPU rate, the counters
-     * and the interrupt kept. The period is RESTARTED (a VAL write clears
-     * the counter and the next cycle reloads it), because a countdown
-     * begun at the old rate would otherwise finish at the new one and a
-     * fall from 64 to 2 MHz would stretch that one tick to 32 - so the
-     * cost of a switch is the phase of the tick in progress, under one
-     * tick, and it lands LATE. A rate this counter cannot serve (the same
-     * 24-bit rule as init()) writes nothing and the tick then runs at the
-     * old reload: there is no return value in the contract to say so,
-     * and a program's rates are known at build time - a pack is checked
-     * against the ticker where it is written, not here.
+     * The ClockUser verbs (util/clock.hpp). serves(hz): the reload fits
+     * the 24-bit counter (init()'s rule), a constant a dynamic clock
+     * checks over its whole set where it lists the ticker. prepare() is
+     * always ready: the tick never waits for anything. commit(hz): a new
+     * reload for the new CPU rate, the counters and the interrupt kept.
+     * The period is RESTARTED (a VAL write clears the counter and the
+     * next cycle reloads it), because a countdown begun at the old rate
+     * would otherwise finish at the new one and a fall from 64 to 2 MHz
+     * would stretch that one tick to 32 - so the cost of a switch is the
+     * phase of the tick in progress, under one tick, and it lands LATE.
+     * A rate serves() refuses writes nothing. The ticker is the clock's
+     * tick user (`clock_tick`): the clock calls hold() before the hardware
+     * moves, which stops the count (ENABLE clear), so no tick runs at the
+     * new rate on the old reload, and commit() restarts it (ENABLE set) -
+     * the time the switch takes is lost to kernel time, late and never
+     * early; a crystal's failure commits it from the failure's own
+     * handler, before anything else runs, which is legal here because
+     * commit() is three stores and touches nothing a handler shares.
      */
-    static void rebase(uint32_t hz) {
+    static constexpr bool clock_tick = true;
+    static void hold() { SysTick->CTRL = SysTick->CTRL & ~SysTick_CTRL_ENABLE_Msk; }
+    static constexpr bool serves(uint32_t hz) {
+        return hz / tps != 0u && hz / tps <= SysTick_LOAD_RELOAD_Msk + 1u;
+    }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t hz) {
         const uint32_t reload = hz / tps;
         if (reload == 0u || reload > SysTick_LOAD_RELOAD_Msk + 1u) {
             return;
         }
         SysTick->LOAD = reload - 1u;
         SysTick->VAL = 0;
+        SysTick->CTRL = SysTick->CTRL | SysTick_CTRL_ENABLE_Msk;
     }
 
     /// Stop the periodic interrupt without losing the counters. Time
@@ -325,18 +339,23 @@ struct SysTickCounter {
     static bool start(C clock) {
         static_assert(clock_follows<C, SysTickCounter>(),
                       "brio SysTickCounter: SysTick is clocked from the CPU clock, so a "
-                      "dynamic clock must list the counter among the users it rebases");
+                      "dynamic clock must list the counter among its users");
         return program(clock_hz(clock));
     }
 
-    /// The ClockUser verb: a new reload for the new rate, the period
+    /// The ClockUser verbs: serves(hz) the 24-bit reload rule, prepare()
+    /// always ready, commit(hz) a new reload for the new rate, the period
     /// restarted, CTRL untouched - the BasicTicker's own shape, so that
-    /// the two writers agree on what a rebase IS (a program that hands
+    /// the two writers agree on what a commit IS (a program that hands
     /// SysTick from one to the other keeps whichever interrupt setting
     /// stands). No phase to keep here (nothing counts ticks on this
     /// counter); a rate it cannot serve leaves it STOPPED, so that
     /// delay_us refuses instead of waiting on a wrong period.
-    static void rebase(uint32_t hz) {
+    static constexpr bool serves(uint32_t hz) {
+        return hz / 1000u != 0u && hz / 1000u <= SysTick_LOAD_RELOAD_Msk + 1u;
+    }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t hz) {
         const uint32_t reload = hz / 1000u;
         if (reload == 0u || reload > SysTick_LOAD_RELOAD_Msk + 1u) {
             stop();

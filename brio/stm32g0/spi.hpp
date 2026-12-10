@@ -73,7 +73,7 @@
  * frame its receive channel lost ends the block there (SpiHost's
  * comment). The verbs
  * that reshape the bus (prime(), bit_order(), the pad classes,
- * rebase(), recover(), release()) want an idle bus and belong to setup
+ * commit(), recover(), release()) want an idle bus and belong to setup
  * or to the arbiter's dispatch. Spi<n>'s own verbs are plain register
  * accesses with no guard of their own, so two contexts configuring one
  * instance race on CR1 and CR2; the interrupt enables are the one place
@@ -181,7 +181,7 @@
  *
  *  - There is no kernel-clock multiplexer for SPI. The baud prescaler
  *    divides PCLK and nothing else (35.9.1's BR field says fPCLK), which
- *    is why init() takes the app's Clock tag and rebase() is a pure
+ *    is why init() takes the app's Clock tag and commit() is a pure
  *    re-resolution of the ceiling. The I2S half does have one - I2S1SEL
  *    / I2S2SEL, in CCIPR on the small parts and CCIPR2 on the G0Bx/G0Cx
  *    - and it is a resource verb of its own (i2s_kernel_clock()).
@@ -1890,7 +1890,7 @@ private:
  * THE PER-REQUEST CHIP-SELECT DELAY:
  * cs_setup_us is spent spinning in start() (main context, bounded by the
  * byte) between the CS assertion and the first clock, timed by
- * cortexm/delay.hpp on a rate init()/rebase() keep current. It is served
+ * cortexm/delay.hpp on a rate init()/commit() keep current. It is served
  * only while a Ticker runs (delay_us's own contract) and is capped below
  * one kernel tick - both stated there, neither reachable with a uint8_t
  * of microseconds on a 1000 Hz ticker. A zero costs one test and no
@@ -1943,7 +1943,7 @@ private:
  *
  * WHAT A CLOCK SWITCH DOES TO A TRANSFER IN FLIGHT: it breaks it. BR is
  * a DIVISION of PCLK, so a rate change moves SCK under the frame being
- * shifted and the client's sampling point with it; rebase() therefore
+ * shifted and the client's sampling point with it; commit() therefore
  * only re-resolves the ceiling and the cs_setup timing, and A DYNAMIC
  * CLOCK MUST NOT BE SWITCHED WITH A TRANSACTION IN FLIGHT. The bus AO
  * is the natural place to enforce that (it knows when the queue is
@@ -2123,7 +2123,7 @@ public:
     /// `cfg.max_sck_hz` is an optional CEILING for the whole bus: with it
     /// set the engine slows any request that would exceed it and
     /// re-resolves the limit after a clock change, which is what makes
-    /// rebase() meaningful. 0 = no ceiling. SCK and MOSI go out at the
+    /// commit() meaningful. 0 = no ceiling. SCK and MOSI go out at the
     /// classes `cfg` names, whatever a verb set before.
     ///
     /// Returns false when the ceiling cannot be produced at this clock,
@@ -2145,7 +2145,7 @@ public:
         // one - is the whole answer. stm32g0/clock.hpp states the
         // pinning; a family that ever unpinned it would have to hand the
         // bus prescaler in here.
-        rebase(clock_hz(clock));
+        commit(clock_hz(clock));
         if (max_sck_hz != 0 && !ceiling_) {
             return false;   // not even PCLK/256 honours it
         }
@@ -2201,14 +2201,58 @@ public:
         return init(clock, Config{.max_sck_hz = max_sck_hz});
     }
 
-    /// PCLK changed (DynamicClock fan-out).
+    /// PCLK changed (a DynamicClock's commit).
     ///
     /// A Request's `clock` is a DIVISION of PCLK and scales with it by
     /// itself, so what is recomputed here is the CEILING and the
     /// cs_setup timing. The bus must be idle: a rate change under a
     /// frame in flight breaks it (the class comment's paragraph on what
     /// a clock switch does to a transfer in flight).
-    static void rebase(uint32_t hz) {
+    /// The ClockUser trio (util/clock.hpp): serves() is true for every
+    /// rate (a speed the new rate cannot make is refused per request
+    /// afterwards); prepare() answers busy while a transfer is in flight
+    /// on an engine and ready otherwise, never waiting, so a commit() that
+    /// follows a ready prepare() finds the bus idle; commit() is the body
+    /// below, after the switch, and fail_over() the forced commit after a
+    /// crystal's failure, which ends a transfer it finds.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return dma_active_ ? ClockReady::busy : ClockReady::ready; }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a transfer in flight is claimed under the mask (its
+    /// state set idle, so a completion racing the claim ends nothing),
+    /// then silenced by recover() outside it and owed
+    /// its requester the answer clock_lost_status, told once by
+    /// clock_lost(); then commit(), which now finds the bus idle. Main
+    /// context; recover()'s own bounded waits.
+    static bool fail_over(uint32_t hz) {
+        bool cut = false;
+        {
+            // The decision under the mask, the work after it: a completion
+            // that lands once the engine's state reads idle is no completion
+            // (the vector tests that state before it ends a transfer), so
+            // the transfer gets one answer, clock_lost_status, never two.
+            InterruptGuard guard;
+            cut = dma_active_;
+            if (cut) {
+                dma_active_ = false;
+            }
+        }
+        if (cut) {
+            (void)recover();
+            clock_lost_ = true;
+        }
+        commit(hz);
+        return true;
+    }
+    /// True once after fail_over() ended a transfer: the program then posts
+    /// TransferDone{clock_lost_status} to the bus object that waits for it.
+    static bool clock_lost() {
+        const bool lost = clock_lost_;
+        clock_lost_ = false;
+        return lost;
+    }
+    static inline bool clock_lost_ = false;
+    static void commit(uint32_t hz) {
         pclk_hz_ = hz;
         ceiling_ = ceiling_hz_ ? spi_rate_for(hz, ceiling_hz_) : std::optional<SpiClock>{};
         // The one division delay_rate() costs is paid here, never at
@@ -2382,7 +2426,7 @@ public:
     [[gnu::always_inline]] static bool dma_isr() {
         if constexpr (has_engines) {
             const uint8_t tx = TxEngine::service();
-            if ((tx & TxEngine::flag_error) != 0u) {
+            if ((tx & TxEngine::flag_error) != 0u && dma_active_) {
                 (void)TxEngine::abandon();
                 finish_dma(spi_dma_fault);
                 return true;

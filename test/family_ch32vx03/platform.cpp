@@ -99,7 +99,7 @@ void ticker_verbs() {
     Ticker::advance(4);
     Ticker::pause();
     Ticker::resume();
-    Ticker::rebase(72'000'000);
+    Ticker::commit(72'000'000);
 
     using SlowTicker = BasicTicker<125>;
     (void)SlowTicker::init(clock);

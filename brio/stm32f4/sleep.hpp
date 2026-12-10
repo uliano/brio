@@ -292,7 +292,7 @@ struct Stm32f4SleepSite {
      * one there is nothing to detect and nothing to do, so a program on
      * `hsi` pays one register read. Under a DynamicClock the same test and
      * the same re-run are the clock's own restore(), for the rate IN FORCE
-     * - the one the users were rebased to - and never the boot one.
+     * - the one the users were committed to - and never the boot one.
      *
      * Returns true when the clock is the one `C` promises.
      */

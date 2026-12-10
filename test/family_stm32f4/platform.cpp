@@ -84,5 +84,17 @@ void ticker_verbs() {
     (void)Ticker::secs();
     TimeStamp ts{};
     Ticker::now(ts);
-    Ticker::rebase(16'000'000u);
+    Ticker::commit(16'000'000u);
 }
+
+// ---- a crystal's failure (stm32f4/clock.hpp's two bodies) --------------------------
+// The HSE alone at 8 MHz and the HSI the security system falls to, on every
+// header (neither rate consults a ladder); the dynamic clock's body and its
+// forced commit, and the fixed clock's clock fault, compiled.
+using HseRate = Clock<ClockSource::hse, 8'000'000, 8'000'000, HseMode::bypass>;
+using HsiRate = Clock<ClockSource::hsi, 16'000'000>;
+using CssClock = DynamicClock<Rates<HseRate, HsiRate>, Ticker>;
+static_assert(CssClock::fallback_index() == 1u);
+bool css_body() { return CssClock::failure_isr(); }
+bool css_follow() { return CssClock::follow_failure() == RateChange::done; }
+bool css_fixed() { return HseRate::failure_isr<P>(); }

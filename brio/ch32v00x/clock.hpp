@@ -28,8 +28,9 @@
  * from main or an active object's handler (an active object is a
  * component of a brio program with its own event queue, served one
  * event at a time by the kernel) when nothing that depends on the rate
- * is mid-transfer; it calls every listed user's rebase() synchronously
- * and waits for nothing else. The Rcc verbs carry no guard of their
+ * is mid-transfer; it asks every listed user (one with work in flight
+ * answers busy and nothing moves), moves the divider, tells each user,
+ * and waits for nothing. The Rcc verbs carry no guard of their
  * own: each is a read-modify-write of a shared RCC register, so two
  * contexts that configure gates or roots at once race.
  *
@@ -66,9 +67,9 @@
  *
  * The runtime regime. `DynamicClock<Boot, Users...>`: one root (Boot's,
  * the HSI, the HSE or the PLL), one divider (HPRE), and set<hz>() /
- * set(hz) that name the new rate, fan it out to the users synchronously and in
- * list order, and then move the divider - with the flash wait states
- * raised before a rise and lowered after a fall. The discrete-rate
+ * set(hz) that name the new rate, ask the users, move the divider - with
+ * the flash wait states raised before a rise and lowered after a fall -
+ * and then tell the users, in list order. The discrete-rate
  * surface (rate_count, rate_hz, rate_index) is what a delay table
  * indexes by.
  *
@@ -309,6 +310,28 @@ struct Clock {
     /// init() again, which is what a sleep site calls on its way out.
     static bool restore() { return init(); }
 
+    /// The clock security system's interrupt body under this fixed clock,
+    /// for a program that armed the system (Rcc::css(true)) over an HSE
+    /// rate: its non-maskable interrupt handler calls it. False when the
+    /// security system was not the reason (CSSF down: the caller's to
+    /// handle). Otherwise the flag is cleared and OnFault::fault() runs:
+    /// the silicon has moved SYSCLK to the HSI and stopped the HSE and the
+    /// PLL (RM 3.3.6), nothing in a program with a fixed clock can follow
+    /// the new rate, so the default (util/clock.hpp's CrystalFaultPanic)
+    /// stops the program on platform P; a program that would rather carry
+    /// on names a type of its own with a static fault(). True if fault()
+    /// returns.
+    template <Platform P, class OnFault = CrystalFaultPanic<P>>
+    [[gnu::always_inline]] static bool failure_isr() {
+        static_assert(uses_hse, "brio Clock: the failure body watches the HSE, and this rate does not use it");
+        if (!Rcc::css_failed()) {
+            return false;
+        }
+        Rcc::clear_css_failed();
+        OnFault::fault();
+        return true;
+    }
+
     /**
      * Take the clock to `hz`: the wait states, the divider, then the
      * root and the switch, each wait bounded. Returns true when the
@@ -397,22 +420,47 @@ private:
 
 /**
  * The runtime regime. Boot is a static Clock<...> naming the root and
- * its undivided rate; set<hz>() / set(hz) name the new rate (the app
- * speaks Hz - the HPRE code that produces it is this silicon's detail,
- * resolved by hpre_for; a rate no divider reaches is a compile error /
- * a false), fan it out to Users (each a ClockUser, checked where the
- * list is written) in list order, synchronously, and then move the
- * divider - so a user can drain what it has in flight at the old rate
- * before adopting the new one. The flash wait states are raised before
- * a rise and lowered after a fall, so the array is never read with
- * fewer waits than its rate needs. Call set() only when nothing that
- * depends on the rate is mid-transfer.
+ * its undivided rate; the dynamic set is that rate over the sixteen HPRE
+ * codes (the app speaks Hz - the code that produces it is this silicon's
+ * detail, resolved by hpre_for). Users are the drivers whose divisors
+ * follow HCLK, each a ClockUser (util/clock.hpp: serves, prepare,
+ * commit), checked by the concept where the list is written. Their
+ * serves() is checked for the rate a set<hz>() names, at compile time,
+ * and for any other at prepare(): the set is implied by the divider
+ * rather than chosen, so a user that cannot serve its slowest rungs (the
+ * tick at a period under a count) refuses those rungs, not the type.
+ *
+ * A switch asks, then tells (docs/design/clock.md): prepare(hz) asks
+ * every user whether it may move now and answers ready, busy or cannot,
+ * waiting for nothing; commit() moves the divider - the flash wait states
+ * raised before a rise and lowered after a fall, so the array is never
+ * read with fewer waits than its rate needs - and then tells every user
+ * the rate reached, in list order; abandon() drops a prepared switch.
+ * set(hz) is the three in one call and answers RateChange: done, busy (a
+ * user had work in flight - a byte in a transmitter, a transfer - and
+ * nothing moved: ask again later), refused (no divider reaches the rate
+ * from the HSI, or the PLL doubling it, a user cannot follow it, or the switch is not the
+ * caller's: below), or failed (never, on this family: the divider always
+ * takes). Main context only: main(), or an active object's handler; a
+ * driver that takes this clock's tag and is not among the Users is
+ * refused where it is initialized (its init()'s static_assert).
+ *
+ * The three situations (util/clock.hpp's ClockState): `boot`, the reset
+ * value, where set() is the program's; `running`, from run_begins() on - a
+ * call the program makes as its kernel starts - where a direct set() is
+ * refused and the keyed set(RateKey<M>, hz) is the one switch, made by the
+ * power manager M (the seam a power manager's clock round uses; no manager
+ * exists yet); `failed`, after the HSE's clock security system moved
+ * SYSCLK to the HSI (failure_isr(), below), until follow_failure() has
+ * told every user.
  *
  *   using Boot = brio::Clock<brio::ClockSource::pll, 48'000'000>;
  *   using SysClock = brio::DynamicClock<Boot, brio::Ticker, Serial>;
  *   constexpr SysClock clock;
  *   SysClock::init();                 // Boot's init: 48 MHz
- *   SysClock::set<6'000'000>();       // the users rebased, then HPRE /8
+ *   if (SysClock::set<6'000'000>() == brio::RateChange::busy) {
+ *       // a user had work in flight: nothing moved, ask again later
+ *   }
  */
 template <typename Boot, ClockUser... Users>
 struct DynamicClock {
@@ -434,16 +482,36 @@ struct DynamicClock {
     static constexpr uint32_t rate_hz(uint8_t i) { return source_hz / hpre_divider(i); }
     static uint8_t rate_index() { return idx_; }
 
+    /// Is U one of the users this clock lists? Drivers assert this in
+    /// init(clock) (clock_follows).
     template <typename U>
-    static constexpr bool rebases = (std::same_as<U, Users> || ...);
+    static constexpr bool lists = (std::same_as<U, Users> || ...);
 
     /// Boot's init(): the root at its undivided rate, HPRE 1, rate index
     /// 0. Its answer is Boot::init()'s; called once in main() as
-    /// Clock::init() is.
+    /// Clock::init() is. After a failure, fallen() says whom it tells.
     static bool init() {
         const bool ok = Boot::init();
-        hz_ = Boot::hz;
-        idx_ = 0;
+        if (!fell_) {
+            hz_ = Boot::hz;
+            idx_ = 0;
+            return ok;
+        }
+        // After a fall: the crystal back, or still dead. Boot::init() put
+        // HPRE at 1 before it tried the root, so HCLK moved under the
+        // users either way. A root that came back lifts fallen(), the tick
+        // is told, and a set() tells the rest. A root still dead keeps
+        // fallen(), so no set() can follow: every user is told here the
+        // rate the silicon holds, by the forced commit's verbs.
+        if (ok) {
+            hz_ = Boot::hz;
+            idx_ = 0;
+            fell_ = false;
+            users_commit_tick<Users...>(hz_);
+        } else {
+            record_fall();
+            (void)users_fail_over<false, Users...>(hz_);   // init()'s false already says the root is dead
+        }
         return ok;
     }
 
@@ -461,31 +529,198 @@ struct DynamicClock {
 
     static constexpr bool can_run_at(uint32_t hz) { return hpre_for(source_hz, hz) != 0xFF; }
 
-    /// Move to `hz`, a rate checked at compile time: every user rebased
-    /// in list order, then HPRE and the wait states. Waits for nothing
-    /// but the users' own rebase().
+    // ---- the three situations ----------------------------------------------
+
+    /// The situation a switch is in (util/clock.hpp's ClockState).
+    static ClockState state() {
+        if (failed_) {
+            return ClockState::failed;
+        }
+        return running_ ? ClockState::running : ClockState::boot;
+    }
+    /// The program's kernel runs from now on: a direct set() is refused
+    /// from here, and a switch is the keyed one. One store; main context,
+    /// called once as run() begins.
+    static void run_begins() { running_ = true; }
+    /// After a failure the clock runs on the HSI over HPRE, and the rates
+    /// of its set - Boot's root over the divider - are not the silicon's
+    /// any more: follow_failure() leaves this true, every switch refused,
+    /// until an init() whose root truly comes back (a set() then tells the
+    /// users; a false init() keeps it and tells every user the rate the
+    /// silicon then holds).
+    static bool fallen() { return fell_; }
+
+    // ---- the switch: ask, then tell -----------------------------------------
+
+    /// Ask every user whether the clock may move to `hz` now, waiting for
+    /// nothing: `ready` (the switch is prepared: commit() makes it),
+    /// `busy` (a user has work in flight: nothing prepared, ask again),
+    /// `cannot` (no divider reaches `hz`, a user cannot follow it, or the
+    /// clock is `running` - see run_begins() - so the switch is not this
+    /// caller's). Main context.
+    static ClockReady prepare(uint32_t hz) {
+        if (running_ || failed_ || fell_) {
+            pending_ = no_rate;
+            return ClockReady::cannot;
+        }
+        return prepare_rate(hz);
+    }
+    /// The keyed form, the power manager's (util/clock.hpp's RateKey): the
+    /// same question in `boot` or `running`; `cannot` only after a failure
+    /// that follow_failure() has not followed yet.
+    template <class Manager>
+    static ClockReady prepare(RateKey<Manager>, uint32_t hz) {
+        if (failed_ || fell_) {
+            pending_ = no_rate;
+            return ClockReady::cannot;
+        }
+        return prepare_rate(hz);
+    }
+
+    /// Make the prepared switch: the divider and the wait states, then
+    /// every user told the rate reached, in list order. `done`; `refused`
+    /// when nothing is prepared (no ready prepare() since the last commit
+    /// or abandon); `failed` when a crystal's failure landed during the
+    /// switch. Call it right after the prepare() that answered ready,
+    /// in the same handler: the users' readiness is a fact of that moment.
+    /// Main context; never waits.
+    static RateChange commit() {
+        if (pending_ == no_rate) {
+            return RateChange::refused;
+        }
+        const uint8_t code = pending_;
+        pending_ = no_rate;
+        users_hold_tick<Users...>();
+        apply(code);
+        if (failed_) {
+            // The security system's body ran while the divider moved: its
+            // record, read back from the silicon, wins; the users are
+            // follow_failure()'s to tell, and the tick the switch held runs
+            // again at the record whatever the order of the two.
+            record_fall();
+            users_commit_tick<Users...>(hz_);
+            return RateChange::failed;
+        }
+        users_commit<false, Users...>(hz_);
+        return RateChange::done;
+    }
+    /// Drop a prepared switch: nothing moves.
+    static void abandon() { pending_ = no_rate; }
+
+    /// Switch to a rate checked at compile time: prepare, then commit, the
+    /// answers of set(hz).
     template <uint32_t hz>
-    static void set() {
+    static RateChange set() {
         static_assert(can_run_at(hz),
                       "DynamicClock: this rate is not the root divided by an HPRE "
                       "divider (1..8, then 16, 32, 64, 128, 256)");
-        apply(hpre_for(source_hz, hz), hz);
+        static_assert(users_serve<Users...>(hz),
+                      "brio DynamicClock: a listed user cannot serve this rate (its "
+                      "serves() says no)");
+        return set(hz);
     }
+    /// Switch to a rate chosen at run time: prepare, then commit, in one
+    /// call. `done`; `busy` (a user had work in flight, nothing moved);
+    /// `refused` (no divider reaches the rate, a user cannot follow it, or
+    /// the clock is `running`). Main context; never waits.
+    static RateChange set(uint32_t hz) { return finish(prepare(hz)); }
+    /// The keyed switch, the power manager's (util/clock.hpp's RateKey).
+    template <class Manager>
+    static RateChange set(RateKey<Manager> key, uint32_t hz) { return finish(prepare(key, hz)); }
 
-    /// The same at run time: false, and nothing changed, for a rate no
-    /// HPRE divider reaches from the root.
-    static bool set(uint32_t hz) {
-        const uint8_t code = hpre_for(source_hz, hz);
-        if (code == 0xFF) {
+    // ---- the failure of the crystal -----------------------------------------
+
+    /**
+     * The clock security system's interrupt body, for a program whose
+     * Boot runs on the HSE (a crystal or a clock, or the PLL doubling it)
+     * and that armed the system (Rcc::css(true)) once the HSE was ready:
+     * its non-maskable interrupt handler calls it. True when the security
+     * system was the reason - its flag stood and is cleared - and false
+     * otherwise, the caller's to handle.
+     *
+     * By then the silicon has moved SYSCLK to the HSI and stopped the HSE
+     * and the PLL (RM 3.3.6), HPRE as it was, so HCLK is the HSI's 24 MHz
+     * over the divider in force, READ BACK (Rcc::hpre_code()), so a body
+     * that lands inside a switch records what the silicon holds. The body
+     * records that - the state `failed` and that HCLK - and reloads the kernel tick (the users
+     * marked `clock_tick`, a few stores to the STK). The rate index stays
+     * the failed rate's: Boot's root is never slower than the HSI
+     * (checked), so delay_us(), which dispatches on the index, stays "at
+     * least" - longer, by the ratio of the two roots, until the program
+     * brings its root back with init() and a switch.
+     */
+    [[gnu::always_inline]] static bool failure_isr() {
+        static_assert(Boot::uses_hse,
+                      "brio DynamicClock: the failure body watches the HSE, and Boot does not use it");
+        static_assert(source_hz >= hsi_hz,
+                      "brio DynamicClock: a root slower than the HSI would leave every delay_us() "
+                      "short after a failure");
+        if (!Rcc::css_failed()) {
             return false;
         }
-        apply(code, hz);
+        Rcc::clear_css_failed();
+        failed_ = true;
+        record_fall();
+        users_commit_tick<Users...>(hz_);
         return true;
     }
 
+    /// The forced commit after a failure, in main context: the wait states
+    /// for the rate in force, then every user moved to it with no prepare()
+    /// (util/clock.hpp's users_fail_over(): a user's fail_over() where it
+    /// has one, ending what it had in flight - a host's transfer owed
+    /// clock_lost_status - its commit() otherwise; the tick users told
+    /// again, so the tick runs at the rate in force whatever happened since
+    /// the body), the state back to what it was and
+    /// fallen() set. `done` when every user follows the fallback; `failed`
+    /// when one cannot (a port whose baud the fallback cannot make, left as
+    /// it was); `refused`, nothing done, when there was no failure.
+    static RateChange follow_failure() {
+        if (!failed_) {
+            return RateChange::refused;
+        }
+        pending_ = no_rate;
+        flash_ctl()->ACTLR = flash_latency_for(hz_);
+        const bool all = users_fail_over<false, Users...>(hz_);
+        failed_ = false;
+        fell_ = true;
+        return all ? RateChange::done : RateChange::failed;
+    }
+
 private:
-    static void apply(uint8_t code, uint32_t next) {
-        (Users::rebase(next), ...);
+    static constexpr uint8_t no_rate = 0xFFu;
+
+    /// The fall's record: the HSI over the divider the silicon holds; the
+    /// rate index that divider's code (the delay's dispatch, a rate of
+    /// Boot's root never below the HSI's, checked where the body is bound).
+    [[gnu::always_inline]] static void record_fall() {
+        const uint8_t code = Rcc::hpre_code();
+        idx_ = code;
+        hz_ = hsi_hz / hpre_divider(code);
+    }
+
+    static ClockReady prepare_rate(uint32_t hz) {
+        pending_ = no_rate;
+        const uint8_t code = hpre_for(source_hz, hz);
+        if (code == 0xFF || !users_serve<Users...>(hz)) {
+            return ClockReady::cannot;
+        }
+        const ClockReady r = users_prepare<Users...>(hz);
+        if (r == ClockReady::ready) {
+            pending_ = code;
+        }
+        return r;
+    }
+
+    static RateChange finish(ClockReady r) {
+        if (r == ClockReady::ready) {
+            return commit();
+        }
+        return r == ClockReady::busy ? RateChange::busy : RateChange::refused;
+    }
+
+    static void apply(uint8_t code) {
+        const uint32_t next = rate_hz(code);
         const bool rising = next > hz_;
         if (rising) {
             flash_ctl()->ACTLR = flash_latency_for(next);
@@ -500,6 +735,10 @@ private:
 
     static inline uint32_t hz_ = Boot::hz;
     static inline uint8_t idx_ = 0;
+    static inline uint8_t pending_ = no_rate;
+    static inline bool running_ = false;
+    static inline volatile bool failed_ = false;
+    static inline bool fell_ = false;
 };
 
 } // namespace brio

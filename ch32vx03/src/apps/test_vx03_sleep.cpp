@@ -816,7 +816,7 @@ StopRun one_stop(SleepDepth depth, uint32_t counts) {
         ++r.turns;
     }
     // Back, on the HSI, with the STK counting its cycles again - HSI
-    // cycles, the timebase not rebased: STK's own count, not the ruler.
+    // cycles, the timebase not committed: STK's own count, not the ruler.
     StkWatch w;
     const bool synced = Rtc::synchronize();
     r.sync_us = w.us(brio::hsi_hz);
@@ -1600,7 +1600,7 @@ void tg_resume() {
 /// The suite's own tree first - so the pack starts where main() left the
 /// machine - then the top rate, a lower PLL rate and the bare HSI, every
 /// PLL rate on the crystal. The console and the tick are its users, so a
-/// switch rebases both and the letter speaks at every rate.
+/// switch commits both and the letter speaks at every rate.
 using Dyn = DynamicClock<Rates<Clock<ClockSource::pll, 96'000'000, xtal_hz>,
                                Clock<ClockSource::pll, 144'000'000, xtal_hz>,
                                Clock<ClockSource::pll, 48'000'000, xtal_hz>,
@@ -1636,7 +1636,7 @@ uint32_t hclk_by_rtc() {
             return 0;
         }
     }
-    // Cycles of the rate standing, on the ruler: the ticker was rebased
+    // Cycles of the rate standing, on the ruler: the ticker was committed
     // with the clock, and nothing here converts with the ruler's rate.
     brio::Stopwatch<Ruler> w;
     w.start();
@@ -1662,7 +1662,7 @@ void tk_dynamic() {
     bool all_back = true;
     bool all_near = true;
     for (uint8_t i = 0; i < Dyn::rate_count; ++i) {
-        const bool switched = Dyn::set_index(i);
+        const bool switched = brio::drained_switch<Ruler, Serial>([&] { return Dyn::set_index(i); }) == RateChange::done;
         // The drain on the kernel tick: the ruler's rate is the boot
         // rate's, and this one is the pack's rate i. A wedged console
         // shows as missing lines.
@@ -1708,7 +1708,7 @@ void tk_dynamic() {
               back ? "its root" : "ANOTHER root", ", and the core's counter measures ",
               measured / 1000u, " kHz against the RTC", crlf);
     }
-    (void)Dyn::set_index(0);
+    (void)brio::drained_switch<Ruler, Serial>([&] { return Dyn::set_index(0); });
     bench.verdict("a Stop at every rate of the DynamicClock comes back on the HSI and the "
                   "site's disarm() - the clock's own restore() - puts back the root of the "
                   "rate IN FORCE and not the boot one",

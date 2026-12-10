@@ -117,7 +117,7 @@ void usart_verbs() {
     (void)Serial::hw_overruns();
     (void)Serial::actual_baud(SysClock::pclk_hz);
     Serial::clear_errors();
-    Serial::rebase(24'000'000);
+    Serial::commit(24'000'000);
     print(serial, "x=", hex(0x1234u), " ", fixed(3.14f, 6, 2), " ", sci(0.00123f), crlf);
     (void)Swapped::init(clock, 9600);
 #if BRIO_CH32_HAS_USART2

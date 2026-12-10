@@ -114,6 +114,37 @@ struct PrintOutcome {
     PortState state = PortState::open;
 };
 
+// ---- a baud change -----------------------------------------------------------
+
+/// What a serial transport's set_baud(hz, baud) answers (docs/design/
+/// serial.md, "A baud change never waits"). It never waits, and it writes
+/// nothing unless it answers `done`: `done`, the divisor for `baud` is
+/// written; `busy`, a byte is still in the transmit ring, the FIFO or the
+/// shift register (tx_idle() is false), so the change would cut a frame
+/// meant for the old rate - ask again once the transmitter is idle;
+/// `unreachable`, no divisor makes `baud` at this clock; `closed`, the
+/// port is not running (never brought up, or released).
+enum class BaudChange : uint8_t { done, busy, unreachable, closed };
+
+/// The time the frames a transmitter still holds when its ring runs dry
+/// take on the wire, in microseconds, rounded up: `frames` frames (the
+/// transport's `tx_tail_frames`, its FIFO's depth, or one data register,
+/// plus the shift register) of `frame_bits` bits each at `baud`. The
+/// default of 13 bits is the longest frame any transport here sends (a
+/// start bit, nine data bits, parity and two stop bits), so the answer
+/// bounds the tail whatever the format. An owner that waits for a drain
+/// before set_baud() takes the transmit edge (tx_drained()), arms one
+/// time event for this long, then asks again; tx_idle() stays the
+/// query. Pure arithmetic, any context, in 32 bits: exact while
+/// frames * frame_bits stays under 4295 (255 frames of 13 bits is 3315).
+constexpr uint32_t tx_tail_us(uint8_t frames, uint32_t baud, uint8_t frame_bits = 13) {
+    const uint32_t bits = uint32_t{frames} * frame_bits;
+    if (baud == 0u) {
+        return 0u;
+    }
+    return (bits * 1'000'000u + baud - 1u) / baud;
+}
+
 namespace detail {
 template <typename T, typename... U>
 concept one_of = (std::same_as<T, U> || ...);

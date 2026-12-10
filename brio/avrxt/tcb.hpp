@@ -90,7 +90,7 @@
  *    OneShotPulse::fire() (one store to the software-event register) are
  *    single loads or stores, legal from any context; the meters' hz(),
  *    us(), duty_permille() and tick_hz() are arithmetic over the rate
- *    kept at init() (and moved by rebase()). The 16-bit accesses - count(), compare(),
+ *    kept at init() (and moved by commit()). The 16-bit accesses - count(), compare(),
  *    capture() and the reads above built on them, Pwm8::duty() on the
  *    DA/DB - pass through the instance's one TEMP register: a
  *    main-context access racing an interrupt handler's 16-bit access of
@@ -101,8 +101,8 @@
  *  - CascadedCounter::read() pulses the snapshot channel and polls both
  *    CAPT flags at most 16 times: a miswired pair returns stale values
  *    instead of hanging. Main context or an active object's handler.
- *  - rebase() is called by the DynamicClock that lists the task, from
- *    its set().
+ *  - prepare() and commit() are called by the DynamicClock that lists
+ *    the task, from its set().
  *
  * Facts that shape the code (24.3, 24.5, errata DS80000915F 2.13.x and,
  * for the DA, DS80000882C 2.12.1):
@@ -432,7 +432,7 @@ constexpr TcbTiming tcb_timing_for_hz(uint32_t clk_per_hz, uint32_t hz) {
 /// PeriodicTick<Tcb>: a CAPT interrupt (and event) at a rate - the TCB
 /// as the timebase of something that is not the kernel's Ticker (a
 /// sampling pace, a heartbeat). Periodic mode, TOP = ticks - 1. A
-/// ClockUser: rebase() keeps the rate on a clock change (the phase
+/// ClockUser: commit() keeps the rate on a clock change (the phase
 /// restarts). ISR body: tick() clears the flag.
 template <typename T>
 struct PeriodicTick {
@@ -456,7 +456,9 @@ struct PeriodicTick {
         hz_ = 0;
         return set(clock_hz(clock), interrupt);
     }
-    static void rebase(uint32_t clk_per_hz) { set(clk_per_hz, (T::regs().INTCTRL & TCB_CAPT_bm) != 0); }
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t clk_per_hz) { set(clk_per_hz, (T::regs().INTCTRL & TCB_CAPT_bm) != 0); }
 
     /// ISR body for TCBn_INT_vect.
     [[gnu::always_inline]] static void tick() { T::clear_capt(); }
@@ -486,8 +488,9 @@ private:
 /// TOP = ticks: CAPT fires when CNT reaches TOP, i.e. `ticks` periods
 /// after the (synchronized) start edge - never before `us` ("at
 /// least"; same comparison as single-shot, bench-measured exact).
-/// A ClockUser: rebase() keeps the microseconds on a clock change.
-/// ISR body: expired() clears CAPT.
+/// A ClockUser: commit() keeps the microseconds on a clock change, and
+/// prepare() answers busy while a time-out is pending (counted in the
+/// old rate's ticks). ISR body: expired() clears CAPT.
 template <typename T>
 struct Timeout {
     Timeout() = delete;
@@ -502,7 +505,9 @@ struct Timeout {
         T::capture_on(c);
         return true;
     }
-    static void rebase(uint32_t clk_per_hz) { (void)set(clk_per_hz); }
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return pending() ? ClockReady::busy : ClockReady::ready; }
+    static void commit(uint32_t clk_per_hz) { (void)set(clk_per_hz); }
     [[gnu::always_inline]] static void expired() { T::clear_capt(); }
     /// Still between the start edge and the stop edge.
     static bool pending() { return T::running(); }
@@ -542,7 +547,8 @@ struct OneShotPulse {
 
     /// Width in microseconds ("at least"); false if it does not fit
     /// or the package does not bond the requested pin position.
-    /// This form makes the task a ClockUser: rebase() keeps the width.
+    /// This form makes the task a ClockUser: commit() keeps the width, and
+    /// prepare() answers busy while a pulse is out (busy()).
     template <typename Clock, uint8_t ch>
     static bool init(Clock clock, uint32_t width_us, EventChannel<ch> trigger, Options o = {}) {
         static_assert(clock_follows<Clock, OneShotPulse>(),
@@ -554,7 +560,7 @@ struct OneShotPulse {
         return true;
     }
     /// Width in ticks of the chosen clock (div1/div2/a TCA's clock) -
-    /// the tick domain is the caller's, so rebase() leaves it alone.
+    /// the tick domain is the caller's, so commit() leaves it alone.
     /// False when this package does not bond the requested pin position.
     template <uint8_t ch>
     static bool init_ticks(TcbClock clock, uint16_t width_ticks, EventChannel<ch> trigger, Options o = {}) {
@@ -568,7 +574,9 @@ struct OneShotPulse {
     }
     /// Recompute the microsecond width on the new CLK_PER (best effort,
     /// like PeriodicTick: an unexpressible width keeps the old pulse).
-    static void rebase(uint32_t clk_per_hz) {
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return busy() ? ClockReady::busy : ClockReady::ready; }
+    static void commit(uint32_t clk_per_hz) {
         if (width_us_ == 0) return;                  // tick-domain init: the owner converts
         const TcbTiming w = tcb_timing_for_us(clk_per_hz, width_us_);
         if (w.ticks == 0 || w.ticks > 0xFFFFu) return;
@@ -713,7 +721,9 @@ struct CaptureMeterBase {
     /// ClockUser: on a CLK_PER change only the conversion arithmetic
     /// moves (hz()/us()/tick_hz()); the counter keeps its divisor and
     /// a capture in flight across the switch is the caller's garbage.
-    static void rebase(uint32_t clk_per_hz) { tick_hz_ = tcb_tick_hz(clk_per_hz, tclk_); }
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static void commit(uint32_t clk_per_hz) { tick_hz_ = tcb_tick_hz(clk_per_hz, tclk_); }
 
 protected:
     template <typename Clock, uint8_t ch>

@@ -364,7 +364,7 @@ The route table as constants (`sda`, `scl`, `dual_sda`, `dual_scl`,
 | MCTRLB | `host_command(cmd, ack)` - ACKACT and MCMD in one store, as the register description allows - and `ack_action` alone. **No FLUSH**: `recover()` is the errata's ENABLE cycle plus `force_idle()` |
 | (the wire) | `unstick(max_pulses = 9)` - the classic recovery, which `recover()` cannot do: both halves down, SCL read first, then up to nine bit-banged SCL pulses over the route's own pins until a stuck client lets SDA go, then a STOP, then the halves back and the bus Idle. Returns the pulse count, `unstick_failed` when the line never came back, or `unstick_clock_held` when SCL read low before a pulse or at a release - the pulses stopped then, no STOP, and the bus not declared Idle |
 | MSTATUS | `host_status` and the flags one by one, `clear_host_flags(mask)` as a plain store, `bus_state`, `force_idle` |
-| MBAUD | `set_baud` (which performs the disable/write/enable/force-idle dance the register demands), `baud`, and above it `set_speed`, `bus_timing`, `actual_scl_hz`, `rebase`, `clock_ok` |
+| MBAUD | `set_baud` (which performs the disable/write/enable/force-idle dance the register demands), `baud`, and above it `set_speed`, `bus_timing`, `actual_scl_hz`, `follow_clock`, `clock_ok` |
 | MADDR / MDATA | `address_write`, `address_read`, raw `maddr`, `host_write`, `host_read` |
 | SCTRLA | `client_enable`, `enable_data_interrupt`, `enable_address_interrupt`, `enable_stop_interrupt`, `promiscuous`, `client_smart` |
 | SCTRLB | `client_command(cmd, ack)`, `client_ack_action` |
@@ -402,7 +402,8 @@ general call and the 10-bit prefixes among them, which every host
 refuses ([../design/i2c-bus.md](../design/i2c-bus.md)) - is answered
 `i2c_rejected` inside `start()`, no byte moved, and the arbiter delivers that status like any
 outcome of the wire - the contract every stratum's host follows. It
-is a `ClockUser`: `rebase` re-derives MBAUD, and when the speed in force
+is a `ClockUser`: `prepare()` answers busy while a transaction is in
+flight on the interrupt engine, `commit` re-derives MBAUD, and when the speed in force
 no longer fits the new clock MBAUD stays as it was and every request at
 that speed is refused until the clock moves again. A speed change costs
 an ENABLE cycle and a force-idle, because MBAUD may not be written under
@@ -503,7 +504,7 @@ if (pulses == brio::Twi<0>::unstick_clock_held) { /* SCL held low: not ours to c
 
 **Three verbs declare the bus Idle, which on a bus with another host is a
 claim about that host's tenure.** A speed change (`set_speed()`, through
-`start()` when a request names another speed, and `rebase()`), `recover()`
+`start()` when a request names another speed, and `commit()`), `recover()`
 and `unstick()` each cycle the host's ENABLE, which leaves BUSSTATE Unknown
 (29.3.2.2.2), and then force it to Idle - all but `unstick()`'s held-clock
 answer, which leaves it Unknown. Idle while another host owns the wire lets
@@ -694,7 +695,7 @@ within a quarter below it. In thousandths of the rate asked:
 | Sm, this bus declared (206/206 ns) | 113 | 99.40 kHz | 994 | 100.00 kHz |
 | Fm, this bus declared (206/206 ns) | 32 | 307.69 kHz | 769 | 307.69 kHz |
 | Fm+, this bus declared (206/40 ns) | 8 | 800.00 kHz | 800 | 800.00 kHz |
-| Sm at 24, 12 and 24 MHz again (a rebase) | 115, 55, 115 | 98.18, 98.36, 98.16 kHz | 981, 983, 981 | 98.36 kHz |
+| Sm at 24, 12 and 24 MHz again (a commit) | 115, 55, 115 | 98.18, 98.36, 98.16 kHz | 981, 983, 981 | 98.36 kHz |
 
 Nothing runs above the rate asked. Fm and Fm+ with the specification's
 edges charged run more than a quarter below it, and that is this TWI's
@@ -806,7 +807,7 @@ raises exactly 7 host interrupts (the address and six data bytes) and 8
 client interrupts (one address, six data, one Stop with PIEN); five
 milliseconds of idle bus with both enables on raise none at all.
 
-**A clock rebase re-derives MBAUD and the wire does not notice.** Across
+**A clock commit re-derives MBAUD and the wire does not notice.** Across
 24 -> 12 -> 24 MHz under traffic MBAUD moved 115 -> 55 -> 115 and the
 measured SCL period stayed at 98.36 kHz at every step, with every
 exchange exact. The `I2cBus`/`BusMaster` stack rides the host
@@ -949,7 +950,7 @@ register's 120 / 39 / 15. **The data is exact at all three speeds** -
 which is the protocol working as designed: stretching costs time, never
 correctness.
 
-**A clock rebase does not notice the second chip either.** Across
+**A clock commit does not notice the second chip either.** Across
 24 -> 12 -> 24 MHz with the command channel and the peer's client live,
 MBAUD moved 115 -> 55 -> 115, `actual_scl_hz` stayed at 100 kHz, the
 mean in-byte SCL read 983 thousandths at every step, and every exchange
@@ -1084,7 +1085,7 @@ pass), ten runs of ten. 27.5.6's BUSERR text is the DA/DB's word for word.
 **Against the SAM C21's client** (`y`): the three speeds read 994, 909
 and 952 thousandths of the rate asked; a 1 ms hold a byte stretches six
 bytes by 121033 ticks against a model of 120000 (100 us a byte: 12051
-against 12000); the 20 -> 10 -> 20 MHz rebase under two-board traffic
+against 12000); the 20 -> 10 -> 20 MHz commit under two-board traffic
 reads 994, 1009 and 994; every other letter as on the DA/DB. Letter n
 (multi-host arbitration) is skipped against this peer, as it is on the
 DA/DB.

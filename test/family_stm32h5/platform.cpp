@@ -92,7 +92,7 @@ void ticker_verbs() {
     (void)Ticker::secs();
     TimeStamp ts{};
     Ticker::now(ts);
-    Ticker::rebase(32'000'000u);
+    Ticker::commit(32'000'000u);
 }
 
 void delay_and_counter_verbs() {
@@ -100,3 +100,20 @@ void delay_and_counter_verbs() {
     (void)CycleCounter::init();
     (void)CycleCounter::now();
 }
+
+// ---- a crystal's failure under a fixed clock (stm32h5/clock.hpp) -------------------
+// The clock fault the security system's body answers with, compiled where
+// the reserve knows the part's tree (an HSE rate is refused by name
+// elsewhere); the rate depends on the template's argument, so the branch
+// a header discards is never instantiated.
+template <bool known>
+bool css_fixed_on() {
+    if constexpr (known) {
+        using HseFixed = Clock<ClockSource::hse, known ? 8'000'000u : 0u, 8'000'000, HseMode::bypass>;
+        return HseFixed::template failure_isr<Stm32h5Platform<>>();
+    } else {
+        return false;
+    }
+}
+bool css_fixed() { return css_fixed_on<rm0481_class>(); }
+void css_arm() { Rcc::css_arm(); }

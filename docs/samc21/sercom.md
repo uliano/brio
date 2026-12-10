@@ -445,8 +445,10 @@ taking a burst, and what this driver does with each:
   ring held. A step an event, not a character: the hardware reports an overflow, not how
   many it lost. Moved on those rare paths alone, nothing on a clean
   character's),
-  `rebase(hz)` for the day a dynamic clock exists, `set_baud(hz,
-  baud)` (a new rate under the running port, once TX is idle),
+  `serves`/`prepare(hz)`/`commit(hz)` for a program that moves the
+  reference itself (no dynamic clock exists here), `set_baud(hz, baud)`
+  (a new rate under the running port, never waiting: `busy` while TX is
+  not idle, `unreachable`, `closed`, `done`), `tx_tail_frames` (2),
   `release()` - the engine first, then the SERCOM disabled and its
   clocks gated, with no reset: a gated instance left enabled holds its
   transmit request, and `init()` withdraws it, whatever left the block so
@@ -1357,7 +1359,7 @@ Implemented but not bench-verified:
   where letter O measures that it does.
 - Collision detection's failing clock pairing (erratum 1.17.12, an APB
   clock not above the core clock): refused at configuration, so never run.
-- `rebase()` (no dynamic clock exists on this target to drive it);
+- `commit()` (no dynamic clock exists on this target to drive it);
   nine-bit frames (this transport's rings are bytes); the USART
   personality on SERCOM0, 2, 3 and 4 (SERCOM5 runs the console, SERCOM1
   the loop's letters; SERCOM3 runs the I2C personality on silicon,

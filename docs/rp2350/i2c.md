@@ -977,5 +977,5 @@ Implemented but not bench-verified, each with what would measure it:
   says what the RP2040 showed of it); a controller that sends one would
   measure it.
 
-- `rebase()`: this stratum has no dynamic clock; measured when the
+- `commit()`: this stratum has no dynamic clock; measured when the
   clock chapter grows one, a tenure exact after a switch.

@@ -896,7 +896,7 @@ public:
      * the app's Clock tag, the one truth of the bus clock (HCLK: every bus
      * runs at it on this series; the timing is computed from the rate the
      * type claims, nothing is read from the hardware). `duty` is fast
-     * mode's shape. Both speeds are solved here and at rebase(); one the
+     * mode's shape. Both speeds are solved here and at commit(); one the
      * clock cannot produce is marked unreachable (speed_ok()) and a
      * Request naming it is answered i2c_rejected. The pads are handed to
      * the peripheral here and the two PFIC lines enabled; the vectors are
@@ -922,7 +922,7 @@ public:
         duty_ = duty;
         S::bus_clock(true);
         S::reset();
-        rebase(clock_hz(clock));
+        commit(clock_hz(clock));
         if (!valid_[0]) {
             S::bus_clock(false);
             return false;
@@ -969,9 +969,53 @@ public:
         return true;
     }
 
-    /// The bus clock changed (DynamicClock fan-out): both rows solved
+    /// The bus clock changed (a DynamicClock's commit): both rows solved
     /// again and the applied one rewritten. The bus must be idle.
-    static void rebase(uint32_t hz) {
+    /// The ClockUser trio (util/clock.hpp): serves() is true for every
+    /// rate (a speed the new rate cannot make is refused per request
+    /// afterwards); prepare() answers busy while a transfer is in flight
+    /// on an engine and ready otherwise, never waiting, so a commit() that
+    /// follows a ready prepare() finds the bus idle; commit() is the body
+    /// below, after the switch, and fail_over() the forced commit after a
+    /// crystal's failure, which ends a transfer it finds.
+    static constexpr bool serves(uint32_t) { return true; }
+    static ClockReady prepare(uint32_t) { return busy() ? ClockReady::busy : ClockReady::ready; }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): a transfer in flight is claimed under the mask (its
+    /// state set idle, so a completion racing the claim ends nothing),
+    /// then silenced by recover() outside it and owed
+    /// its requester the answer clock_lost_status, told once by
+    /// clock_lost(); then commit(), which now finds the bus idle. Main
+    /// context; recover()'s own bounded waits.
+    static bool fail_over(uint32_t hz) {
+        bool cut = false;
+        {
+            // The decision under the mask, the work after it: a completion
+            // that lands once the engine's state reads idle is no completion
+            // (the vector tests that state before it ends a transfer), so
+            // the transfer gets one answer, clock_lost_status, never two.
+            InterruptGuard guard;
+            cut = busy();
+            if (cut) {
+                t_.phase = Phase::idle;
+            }
+        }
+        if (cut) {
+            (void)recover();
+            clock_lost_ = true;
+        }
+        commit(hz);
+        return true;
+    }
+    /// True once after fail_over() ended a transfer: the program then posts
+    /// TransferDone{clock_lost_status} to the bus object that waits for it.
+    static bool clock_lost() {
+        const bool lost = clock_lost_;
+        clock_lost_ = false;
+        return lost;
+    }
+    static inline bool clock_lost_ = false;
+    static void commit(uint32_t hz) {
         pclk_hz_ = hz;
         for (uint8_t i = 0; i < i2c_speed_count; ++i) {
             const auto t = i2c_timing_for(hz, static_cast<I2cSpeed>(i), duty_);
@@ -1271,7 +1315,8 @@ public:
             const uint32_t intfr = RxEngine::block_flags();
             const uint8_t tx = TxEngine::service(intfr);
             const uint8_t rx = RxEngine::service(intfr);
-            if (((tx & TxEngine::flag_error) | (rx & RxEngine::flag_error)) != 0u) {
+            if (((tx & TxEngine::flag_error) | (rx & RxEngine::flag_error)) != 0u &&
+                t_.phase != Phase::idle) {
                 put_engines_away();
                 S::stop();
                 return finish(i2c_dma_fault);

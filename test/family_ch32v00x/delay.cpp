@@ -14,7 +14,9 @@ static_assert(delay_rate(48'000'001).cycles_per_us == 49);   // ceil: late, neve
 static_assert(delay_rate(0).cycles_per_us == 0);
 
 struct Follower {
-    static void rebase(uint32_t) {}
+    static constexpr bool serves(uint32_t) { return true; }
+    static brio::ClockReady prepare(uint32_t) { return brio::ClockReady::ready; }
+    static void commit(uint32_t) {}
 };
 using Dyn = DynamicClock<Fast, Follower>;
 static_assert(delay_rates<Dyn>.size() == 16);

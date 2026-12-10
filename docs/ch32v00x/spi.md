@@ -295,7 +295,7 @@ no `y` and runs its letter by name).
   transaction's count of polls);
   after the last two the host has put the block back or will at the next
   request that moves something, and the program calls nothing.
-  `init(clock, max_sck_hz)`, `rebase()`, `clock_for(hz)`,
+  `init(clock, max_sck_hz)`, `commit()`, `clock_for(hz)`,
   `prime()` for a caller framing its own select, `bit_order()`,
   `dma_isr()`, `recover()`, `release()` (the engines stopped, the drain, SPE
   down, the gate closed, no reset: `init()` starts from the block's reset

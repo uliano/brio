@@ -259,7 +259,7 @@ no engines bound (`i2c_rejected` too) - complete inside `start()` and reach
 the requester through the arbiter all the same. A START still standing completes
 there too, as `i2c_bus_error`; only a program's own use of the resource can leave
 one, because the arbiter's `recover()` takes a parked one.
-`init(clock, kernel, filters, bus)`, `rebase(hz)` (a ClockUser),
+`init(clock, kernel, filters, bus)`, `commit(hz)` (a ClockUser),
 `speed_ok()`, `scl_hz()`, `start()`, `isr()`, `dma_isr()`, `status()`,
 `recover()`, `unstick()`, `fast_plus_drive()` and
 `spurious_bus_errors()`. A tenure writes its interrupt and DMA enables
