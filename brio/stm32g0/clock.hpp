@@ -613,6 +613,10 @@ struct Clock {
     /// The RCC_CFGR.SWS value this task's root reports once in force.
     static constexpr SysclkSource sysclk_source =
         src == ClockSource::pll ? SysclkSource::pllrclk : SysclkSource::hsisys;
+    /// Fed by a crystal or an external clock rather than an RC oscillator
+    /// (what a pack's figure resolves by: DynamicClock's index_of(hz)).
+    static constexpr bool from_crystal =
+        src == ClockSource::crystal || src == ClockSource::external || src == ClockSource::lse;
 
     static_assert(src == ClockSource::internal || src == ClockSource::pll,
                   "brio Clock: only ClockSource::internal (HSI16 / HSIDIV) and "
@@ -823,9 +827,11 @@ struct Rates {
  * The discrete-rate surface (docs/design/clock.md) is the pack's:
  * rate_count, rate_hz(i), rate_index() - what cortexm/delay.hpp
  * dispatches on so that no division runs at wait time. Two rates may
- * share an hz (16 MHz in Range 1 and in Range 2 are different tuples):
- * set<hz>() and set(hz) take the FIRST that matches, set_index<i>() /
- * set_index(i) name one exactly.
+ * share an hz (16 MHz in Range 1 and in Range 2 are different tuples).
+ * A figure names a rate by the family-wide rule (index_of(hz)): the
+ * crystal's of a crystal rate and its RC twin, and none where two rates
+ * fed alike share it - here every rate runs on HSI16, so every such pair
+ * is named by index, set_index<i>() / set_index(i).
  *
  * The three situations (util/clock.hpp's ClockState): `boot`, the reset value, where
  * the clock starts at init() or init(hz) and no program code switches it
@@ -884,16 +890,32 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     template <typename U>
     static constexpr bool lists = (std::same_as<U, Users> || ...);
 
-    /// The position of the first rate at `hz`, or rate_count when none.
+    /// Whether rate i is fed by a crystal or an external clock (the HSE or
+    /// the LSE) rather than by an RC oscillator: false for every rate this
+    /// stratum builds today (Clock's sources, above).
+    static constexpr bool rate_from_crystal(uint8_t i) { return rate_crystal_[i]; }
+    /// The position of the rate `hz` names, or rate_count when it names
+    /// none (util/clock.hpp's rate_named_by_hz, docs/design/clock.md "A
+    /// rate named by its frequency"): the one rate at `hz`; of a crystal's
+    /// rate and its RC twin, the crystal's; none where two rates fed alike
+    /// share the figure - those are named by index, which on this stratum,
+    /// every rate on HSI16, is every pair at one figure.
     static constexpr uint8_t index_of(uint32_t hz) {
-        for (uint8_t i = 0; i < rate_count; ++i) {
-            if (rate_hz_[i] == hz) {
-                return i;
+        if constexpr (!rate_figures_twin(rate_hz_)) {
+            for (uint8_t i = 0; i < rate_count; ++i) {
+                if (rate_hz_[i] == hz) {
+                    return i;
+                }
             }
+            return rate_count;
+        } else {
+            return rate_named_by_hz(rate_hz_, rate_crystal_, hz);
         }
-        return rate_count;
     }
     static constexpr bool can_run_at(uint32_t hz) { return index_of(hz) < rate_count; }
+    /// Whether every figure of the pack names a rate by that rule: where
+    /// one does not, the power manager takes a clock round by index alone.
+    static constexpr bool rates_named_by_hz() { return rate_figures_name_rates(rate_hz_, rate_crystal_); }
 
     /// The boot rate (the pack's first), telling nobody: nothing is
     /// initialized yet - and then the flash PREFETCH on, once, for
@@ -912,7 +934,7 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     /// Start at `hz`, a rate of the set, instead of the boot rate: the
     /// boot's own act - starting at a rate is not a change, so nobody is
     /// asked or told (call it before any user's init(), as init()). False
-    /// when `hz` is not a rate of the set, or as init()'s false, and false
+    /// when `hz` names no rate of the set (index_of(hz)), or as init()'s false, and false
     /// with nothing done once the kernel runs (the clock's `running`
     /// state) or after a crystal's failure. The
     /// template form refuses a rate the set has not got at compile time.
@@ -935,7 +957,10 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     }
     template <uint32_t hz>
     static bool init() {
-        static_assert(can_run_at(hz), "brio DynamicClock: this rate is not in the Rates pack");
+        static_assert(can_run_at(hz), "brio DynamicClock: this frequency names no rate of the Rates "
+                                      "pack - none runs at it, or two fed alike do (on this stratum, two "
+                                      "on HSI16), which only an index tells apart; start at the "
+                                      "pack's first rate with init()");
         return init(hz);
     }
 
@@ -951,8 +976,8 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     // ---- the switch: ask, then tell -----------------------------------------
 
 private:   // the switch is the power manager's: its key below, nothing else (util/clock.hpp)
-    /// Ask every user whether the clock may move to the pack's first rate
-    /// at `hz` now, waiting for nothing: `ready` (the switch is prepared:
+    /// Ask every user whether the clock may move to the rate `hz` names
+    /// (index_of(hz)) now, waiting for nothing: `ready` (the switch is prepared:
     /// commit() makes it), `busy` (a user has work in flight: nothing
     /// prepared, ask again), `cannot` (the pack has no such rate, a user
     /// cannot follow it, or the clock is `running` - see run_begins() - so
@@ -1011,7 +1036,9 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
     /// of set(hz).
     template <uint32_t hz>
     static RateChange set() {
-        static_assert(can_run_at(hz), "brio DynamicClock: this rate is not in the Rates pack");
+        static_assert(can_run_at(hz), "brio DynamicClock: this frequency names no rate of the Rates "
+                                      "pack - none runs at it, or two fed alike do (on this stratum, two "
+                                      "on HSI16): set_index<i>()");
         return finish(prepare_index(index_of(hz)));
     }
     /// Switch to a rate chosen at run time: prepare, then commit, in one
@@ -1067,6 +1094,7 @@ public:
 private:
     static constexpr uint8_t no_rate = 0xFFu;
     static constexpr uint32_t rate_hz_[rate_count] = {Rs::hz...};
+    static constexpr bool rate_crystal_[rate_count] = {Rs::from_crystal...};
     static constexpr PowerRegime rate_regime_[rate_count] = {Rs::power_regime...};
     static constexpr SysclkSource rate_source_[rate_count] = {Rs::sysclk_source...};
 

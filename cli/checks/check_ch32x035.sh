@@ -107,6 +107,7 @@ for tu in test/family_ch32x035/neg/*.cpp; do
             0) line="$line $part:COMPILED(BAD)"; fail=1 ;;
             1) line="$line $part:refused" ;;
             2) line="$line $part:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+            4) line="$line $part:REFUSED-WITHOUT-ITS-MESSAGE"; fail=1 ;;
             *) line="$line $part:UNKNOWN"; fail=1 ;;
         esac
     done

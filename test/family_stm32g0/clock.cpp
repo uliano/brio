@@ -88,9 +88,12 @@ static_assert(Dyn::index_of(2'000'000) == 2 && Dyn::index_of(1) == Dyn::rate_cou
 static_assert(Dyn::lists<UserA> && Dyn::lists<UserB> && !Dyn::lists<NotAUser>);
 static_assert(clock_follows<Dyn, UserA>() && !clock_follows<Dyn, NotAUser>());
 static_assert(clock_follows<Fast, NotAUser>());   // a static clock follows nothing
-// Two rates sharing an hz: set<hz>() takes the first, set_index() names one.
+// Two rates sharing an hz, both on HSI16: the frequency names neither
+// (docs/design/clock.md, "A rate named by its frequency"), set_index()
+// names one.
 using Twins = DynamicClock<Rates<Boot, Mid>>;
-static_assert(Twins::index_of(16'000'000) == 0 && Twins::rate_regime(1) == PowerRegime::range2);
+static_assert(Twins::index_of(16'000'000) == Twins::rate_count && !Twins::rates_named_by_hz() &&
+              Twins::rate_regime(1) == PowerRegime::range2);
 // The boot rate alone is a legal pack.
 using Lone = DynamicClock<Rates<Fast>, UserA>;
 static_assert(Lone::rate_count == 1);

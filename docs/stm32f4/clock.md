@@ -241,8 +241,14 @@ park is what a switch costs, and it is measured.
   `pclk1_hz()`, `pclk2_hz()`, `usb_hz()`; the discrete-rate surface
   `rate_count`, `rate_hz(i)`, `rate_index()`, `rate_pclk1_hz(i)`,
   `rate_pclk2_hz(i)`, `rate_source(i)`, `rate_regime(i)`,
-  `rate_wait_states(i)`, `regime()`; `index_of(hz)`, `can_run_at(hz)`,
-  `lists<U>`; `init()` (the boot rate, no switch) and `init<hz>()` /
+  `rate_wait_states(i)`, `regime()`, `rate_from_crystal(i)` (the rate is
+  on the HSE, bare or through the PLL); `index_of(hz)` - the rate a
+  frequency names: of an HSE rate and its HSI twin, the HSE's, and none
+  where two HSE rates or two HSI rates share it
+  ([the design's rule](../design/clock.md#a-rate-named-by-its-frequency)),
+  so a clock round by hertz lands on the crystal's PLL and the HSI's twin
+  is asked for by `index_of<Rate>()` - `can_run_at(hz)`,
+  `rates_named_by_hz()`, `lists<U>`; `init()` (the boot rate, no switch) and `init<hz>()` /
   `init(hz)` (another rate of the pack to start at); `state()`,
   `run_begins()` and the keyed `set(RateKey, hz)`, the power manager's
   clock round and the one switch (a `RateChange`: `done`, `busy` with

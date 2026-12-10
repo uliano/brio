@@ -52,7 +52,8 @@ idiom as `print(serial, ...)`.
   fold; a wrong assumption is a compile error.
 - **Dynamic.** `is_static == false`, `hz()` a value; `init()` starts it
   at its boot rate and `init<hz>()` or `init(hz)` at another rate of its
-  set (starting at a rate is not a change: nobody is asked or told).
+  set (starting at a rate is not a change: nobody is asked or told; the
+  rate a frequency names where two share it, [below](#a-rate-named-by-its-frequency)).
   It has no public switch: during `run()` a rate changes through the
   power manager's clock round alone (`RateRequested`,
   [power.md](power.md#the-clock-round)), whose keyed switch answers a
@@ -153,6 +154,56 @@ change of scale runs from SRAM with interrupts masked (35 us measured at
 read-only and OTP area non-cacheable, since a cached CPU read there is a
 bus fault (measured). The page of the silicon's facts is
 [the STM32H5 clock page](../stm32h5/clock.md).
+
+## A rate named by its frequency
+
+A dynamic clock whose set is an explicit pack (the STM32F4, the STM32G0,
+the CH32V203 and CH32V303) may hold two rates at one frequency: 48 MHz
+from a PLL on the internal RC oscillator and 48 MHz from a PLL on the
+board's crystal are different tuples, with different accuracy, start-up
+and behaviour across a Stop. A program that asks for a rate by its
+frequency - `init(hz)`, a clock round's `RateRequested{hz, reply}`
+([power.md](power.md#the-clock-round)) - is then answered by one rule,
+`util/clock.hpp`'s `rate_named_by_hz()`, which every such clock's
+`index_of(hz)` applies:
+
+- one rate at that frequency: that rate;
+- **the crystal is the default**: where the twins are one rate fed by the
+  crystal or an external clock (bare, or through a PLL) and the others by
+  an internal RC oscillator, the frequency names the crystal's rate. A
+  board that fits a crystal fits it to be used, and a rate on it is the
+  accurate one;
+- twins fed alike (two from the crystal, or two from an RC oscillator,
+  such as 16 MHz in two voltage ranges on the STM32G0): the frequency
+  names no rate, and the request by frequency does not compile - the
+  power manager takes the request by index alone, and posting the
+  frequency's form stops the build with a message that names the remedy
+  (`util/power.hpp`'s `post()` for that case). A run-time `init(hz)`
+  answers false there, and `init<hz>()` does not compile.
+
+The RC twin of a crystal's rate, and either of two twins fed alike, is
+named exactly by its index, `RateIndexRequested{SysClock::index_of<Rate>(),
+reply}`, `index_of<Rate>()` reading the index from the rate's type. The
+RC rate has real uses the default does not take away: it is running
+already when a Stop ends (the STM32F4 and the CH32 wake on the HSI), so a
+program that wakes, works briefly and stops again avoids the crystal's
+start-up and the PLL's lock each time; and at a low rate, where an
+oscillator's own current is a large share of the chip's, a program may
+choose the RC's draw over the crystal's accuracy (the data sheet's
+figures decide, part by part). Where every
+rate of the pack is at a frequency of its own, the request by index is not
+taken either (the frequency says everything), and a clock whose set is a
+prescaler ladder over one root (the AVR, the CH32V00x, the CH32X035) names
+its equal rungs one divider, so its frequency always names a rate.
+
+**The one stated exception is the STM32H5's USB clock**: there the
+48 MHz the USB device needs comes by default from the HSI48, the internal
+RC oscillator trimmed against the host's frames by the clock recovery
+system, and a PLL on the crystal is chosen by name - the RC is the default
+there because it needs no crystal and no PLL output, and both paths were
+clean on the bench ([the STM32H5 USB page](../stm32h5/usb.md)). It concerns
+a peripheral's kernel clock, not a rate of a dynamic clock's pack, and no
+other family's USB is concerned.
 
 ## A rate change asks, then tells
 

@@ -132,7 +132,7 @@ datasheet V3.5 (tables 4-12 and 4-14 to 4-16). Driver:
 [brio/ch32vx03/clock.hpp](../../brio/ch32vx03/clock.hpp). Reference
 suite: `test_vx03_clock` (a suite's letter is one command key of its
 console and the group of verdicts it runs; `z` the key that runs the
-suite's single-board set, here every letter, `a` to `i`).
+suite's single-board set, here every letter but `j`, from `a` to `l`).
 
 ## What the silicon does
 
@@ -251,15 +251,20 @@ the pack answers `rate_count`, `rate_hz(i)`, `rate_index()`,
 `rate_source(i)` - the discrete-rate surface
 [ch32vx03/delay.hpp](../../brio/ch32vx03/delay.hpp) indexes its
 per-rate table by. `init<hz>()` and `init(hz)` start at another rate of
-the pack (the first at that hz); `index_of<Rate>()` names a rate's index
-from its type; the one switch is the power manager's clock round, the
+the pack (the one the frequency names, below); `index_of<Rate>()` names a
+rate's index from its type; the one switch is the power manager's clock round, the
 keyed `set(RateKey, hz)` or `set_index(RateKey, i)`, answering a `RateChange`
 (`done`, `busy` with nothing moved, `refused`, `failed` with the rate it
 left back; `state()` and `run_begins()` the situations; `fallback_index()`, `failure_isr()`
 and `follow_failure()` the security system's fall, the section above) (two
 rates may share an hz: 48 MHz from the HSI's PLL and from a crystal's
-are different tuples, and on such a pack a round is asked by index,
-`RateIndexRequested`, the hertz form not compiling), `restore()` puts the current rate back with no
+are different tuples, and the crystal is the default -
+`rate_from_crystal(i)` says which rates the HSE feeds, `index_of(hz)`
+names the crystal's of such a pair and a round asked by hertz lands on
+it, the HSI's twin asked for by index, `RateIndexRequested`; two crystal
+rates or two HSI rates at one figure are named by index alone, the
+hertz form not compiling, [the design's rule](../design/clock.md#a-rate-named-by-its-frequency)),
+`restore()` puts the current rate back with no
 switch, `switching()` says a switch is between its first and its last
 store, and `lists<U>` is what a clocked driver asserts about itself.
 **A user is handed HCLK**, never a bus rate: `pclk1_hz_at(hclk)` and
@@ -376,7 +381,8 @@ brio::Rcc::clock_monitor(true);
 
 The reference suite is `test_vx03_clock` (57 pass, 0 fail in `z` on the
 CH32V203C8T6 and on the CH32V303CBT6, ten runs alike on each; the
-CH32V303VCT6 was not run with today's suite - the boards carry an 8 MHz
+CH32V303VCT6 was not run with today's suite, and letter `l` has not run
+yet - the boards carry an 8 MHz
 crystal and a 32.768 kHz one; the CH32V203C8T6's board straps PA8 to
 PA6, which counts the clock output, and nothing else is wired). Its rate pack is the ten trees those boards can
 make: the bare HSI, the PLL on the HSI at 48, 52, 96 and 144 MHz, the
@@ -540,6 +546,13 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified:
 
+- **The crystal as the default of a twin pair**: a clock round asked by
+  hertz on a pack that holds a frequency from the HSI and from the
+  crystal lands on the crystal's rate (`index_of(hz)`), proved on the
+  host's simulated clock and compiled for every part; the suite's letter
+  `l` measures it - a round asked for 144 MHz and for 8 MHz from the HSI's
+  trees, SWS and the PLL's source read back from RCC, and each HSI twin
+  reached by its index - and has not run on a board yet.
 - **The HSE in bypass running** (`ClockSource::external`): the board's
   pads carry a crystal, so an external clock into OSC_IN wants a signal
   generator or a second board's clock output on a wire. Its failure is

@@ -272,10 +272,16 @@ difference. (It is also NOT a way round 2.2.4 - measured, usart.md.)
 - `DynamicClock<Rates<...>, Users...>` - `is_static` false, `hz()`,
   `pclk_hz()`, the discrete-rate surface `rate_count` / `rate_hz(i)` /
   `rate_index()` / `rate_regime(i)` / `rate_source(i)` /
-  `power_regime()`, `lists<U>`, `index_of(hz)` / `can_run_at(hz)`,
+  `power_regime()`, `lists<U>`, `rate_from_crystal(i)`, `index_of(hz)` /
+  `can_run_at(hz)` / `rates_named_by_hz()` - the rate a frequency names
+  by [the design's rule](../design/clock.md#a-rate-named-by-its-frequency):
+  the crystal's of a crystal rate and its RC twin, and none where two
+  rates fed alike share it, which on this stratum, every rate on HSI16,
+  is every pair at one frequency (16 MHz in Range 1 and in Range 2):
+  such a pack takes a clock round by index alone -
   `init()` (the boot rate, no switch, then the prefetch on as
-  `Clock::init()` sets it) and `init<hz>()` (a rate outside the pack
-  does not compile) / `init(hz)` - the FIRST rate at that hz - to start
+  `Clock::init()` sets it) and `init<hz>()` (a frequency that names no
+  rate of the pack does not compile) / `init(hz)` (false there) to start
   at another; `state()` and `run_begins()` (the three situations,
   `failed` never arising here); the keyed `set(RateKey, hz)`, the power
   manager's clock round and the one switch, answering `RateChange`

@@ -29,7 +29,7 @@
 #
 # A NEGATIVE goes through par_neg, which counts as a refusal only the
 # compiler's own: exit status 1 and an error diagnostic with a source
-# location. A compile that died by a signal, hit an internal compiler
+# location, holding every text the negative's `// expect:` lines name. A compile that died by a signal, hit an internal compiler
 # error or could not start answers "did not compile cleanly", which fails
 # the script with the exit status and the first lines of the output.
 #
@@ -161,7 +161,12 @@ par_run() {
 # when it compiled, 1 when the compiler refused it (exit status 1 and an
 # error with a source location, no internal error, no signal), 2 when it
 # did not compile cleanly - after printing the exit status and the first
-# lines of the output - and 3 when par_run already reported the job.
+# lines of the output - 3 when par_run already reported the job, and 4
+# when it was refused without a message the negative expects: a
+# `// expect: <text>` line in the negative's source (an argument of the
+# command that is a .cpp file under a neg/ directory) names a text the
+# compiler's output must hold, word for word, and a negative may carry
+# several; the refusal without one is printed with the text it lacked.
 par_neg() {
     local rc
     par_run "$@"; rc=$?
@@ -170,6 +175,19 @@ par_neg() {
     [ "$rc" -eq 0 ] && return 0
     if [ "$rc" -eq 1 ] && grep -Eq ':[0-9]+(:[0-9]+)?: error: ' "$PAR_OUT" \
             && ! grep -Eq 'internal compiler error|signal terminated program|Killed signal' "$PAR_OUT"; then
+        local arg want
+        for arg in "$@"; do
+            case "$arg" in */neg/*.cpp) ;; *) continue ;; esac
+            [ -f "$arg" ] || continue
+            while IFS= read -r want; do
+                [ -n "$want" ] || continue
+                if ! grep -Fq -- "$want" "$PAR_OUT"; then
+                    echo "    refused, but without the expected message: $want"
+                    sed "s/^/    /" "$PAR_OUT" | grep -F 'error: ' | head -5
+                    return 4
+                fi
+            done < <(sed -n 's|^// expect: ||p' "$arg")
+        done
         return 1
     fi
     echo "    did not compile cleanly: exit status $rc, without the compiler's own refusal"

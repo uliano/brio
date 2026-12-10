@@ -1,8 +1,10 @@
 // mcu: stm32g0b1xx stm32g071xx stm32g031xx
+// expect: RateRequested{hz, reply} names no single rate of this clock
 // A clock round asked by hertz on a pack that holds two rates at that
-// figure is REFUSED: the manager takes RateIndexRequested there, the rate
-// named exactly (SysClock::index_of<Rate>()), so a crystal's rung cannot
-// land on the internal oscillator's twin.
+// figure fed alike - here two on HSI16, in Range 1 and in Range 2 - is
+// REFUSED, with util/power.hpp's message: no frequency chooses between
+// them, so the manager takes RateIndexRequested alone, the rate named
+// exactly (SysClock::index_of<Rate>()).
 #include <stdint.h>
 
 #include "stm32g0/clock.hpp"

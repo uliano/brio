@@ -289,12 +289,17 @@ struct RateOutcome {
     RateResult result;
 };
 
-/// A clock round, posted to the power manager: switch to `hz`, a rate of
-/// the clock's set (refused when the set has no such rate). The form of a
-/// clock whose rates are each at a hertz figure of their own - the
-/// common case; where two rates of the set share one (48 MHz from an
-/// internal oscillator's PLL and from a crystal's), the manager takes
-/// RateIndexRequested instead, and this form does not compile.
+/// A clock round, posted to the power manager: switch to the rate `hz`
+/// names in the clock's set (refused when it names none). Where two rates
+/// share the figure, the crystal is the default: of a rate the board's
+/// crystal feeds (bare or through a PLL) and its twin on an internal RC
+/// oscillator - 48 MHz from a crystal's PLL and from the HSI's - this
+/// form names the crystal's, and the RC twin is asked for by
+/// RateIndexRequested (docs/design/clock.md, "A rate named by its
+/// frequency"). Where two rates fed alike share a figure - two from the
+/// crystal, or two from an RC oscillator - no frequency can choose, the
+/// manager takes RateIndexRequested alone, and posting this form does not
+/// compile, with a message that says so.
 struct RateRequested {
     uint32_t hz;
     ReplyTo<RateOutcome> reply;
@@ -302,7 +307,9 @@ struct RateRequested {
 
 /// A clock round for a clock whose set holds two rates at one hertz
 /// figure: switch to the rate at `index` of the set, named exactly -
-/// `SysClock::index_of<Rate>()` gives a rate's index from its type.
+/// `SysClock::index_of<Rate>()` gives a rate's index from its type. The
+/// way to an internal oscillator's rate whose crystal twin the hertz form
+/// names, and the one way to either of two rates fed alike.
 struct RateIndexRequested {
     uint8_t index;
     ReplyTo<RateOutcome> reply;
@@ -572,9 +579,10 @@ private:
     static constexpr RateKey make() { return RateKey{}; }
 };
 
-/// Whether a hertz figure names one rate of clock C's set: true for a
+/// Whether every hertz figure of clock C's set is a rate's own: true for a
 /// prescaler ladder (`hz_names_rate`, its equal rungs one divider), else
-/// whether every rate of the pack is at a figure of its own.
+/// whether every rate of the pack is at a figure of its own - where it is
+/// not, the manager also takes a clock round by index.
 template <typename C>
 constexpr bool rates_unique() {
     if constexpr (requires { requires C::hz_names_rate; }) {
@@ -590,19 +598,44 @@ constexpr bool rates_unique() {
     return true;
 }
 
-/// The manager's Fsm base: the clock round's two events exist only where
-/// the clock is declared dynamic, the request by hertz where its rates are
-/// unique and by index where they are not.
+/// Whether a clock round may be asked by hertz on clock C: where every
+/// figure is a rate's own, and where twins resolve by the clock's rule -
+/// a crystal's rate over its RC twin (C::rates_named_by_hz(),
+/// docs/design/clock.md "A rate named by its frequency"); not where two
+/// rates fed alike share a figure.
+template <typename C>
+constexpr bool rates_by_hz() {
+    if constexpr (rates_unique<C>()) {
+        return true;
+    } else if constexpr (requires { requires C::rates_named_by_hz(); }) {
+        return true;
+    } else {
+        return false;
+    }
+}
+
+/// The manager's Fsm base: the clock round's events exist only where the
+/// clock is declared dynamic - the request by hertz where a figure names
+/// a rate (rates_by_hz), by index where two rates share a figure, both
+/// where both hold.
 template <typename P, typename Self, bool rates = declares_dynamic_clock<P>()>
 struct PowerManagerFsmOf {
     using type = Fsm<Self, SleepRequested, SleepVote, RoundRetry>;
-    using Request = void;
+    static constexpr bool by_hz = false;
+    static constexpr bool by_index = false;
 };
 template <typename P, typename Self>
 struct PowerManagerFsmOf<P, Self, true> {
-    using Request = std::conditional_t<rates_unique<typename P::DeclaredClock>(), RateRequested,
-                                       RateIndexRequested>;
-    using type = Fsm<Self, SleepRequested, SleepVote, RoundRetry, Request, ClockFailed>;
+    using C = typename P::DeclaredClock;
+    static constexpr bool by_hz = rates_by_hz<C>();
+    static constexpr bool by_index = !rates_unique<C>();
+    using type = std::conditional_t<
+        !by_index, Fsm<Self, SleepRequested, SleepVote, RoundRetry, RateRequested, ClockFailed>,
+        std::conditional_t<by_hz,
+                           Fsm<Self, SleepRequested, SleepVote, RoundRetry, RateRequested,
+                               RateIndexRequested, ClockFailed>,
+                           Fsm<Self, SleepRequested, SleepVote, RoundRetry, RateIndexRequested,
+                               ClockFailed>>>;
 };
 
 /// The declared clock of P, `void` where P declares no dynamic one.
@@ -650,9 +683,13 @@ class PowerManager
 public:
     using Event = typename Base::Event;
     using Status = typename Base::Status;
-    /// The clock round's request this manager takes (RateRequested, or
-    /// RateIndexRequested where two rates share a hertz figure).
-    using RateRequest = typename detail::PowerManagerFsmOf<P, Self>::Request;
+    /// The clock round's requests this manager takes: RateRequested where
+    /// a hertz figure names a rate of the clock's set (every figure a
+    /// rate's own, or a crystal's rate over its RC twin), and
+    /// RateIndexRequested where two rates share a figure - both on a pack
+    /// that holds a crystal's rate beside its RC twin.
+    static constexpr bool rate_by_hz = detail::PowerManagerFsmOf<P, Self>::by_hz;
+    static constexpr bool rate_by_index = detail::PowerManagerFsmOf<P, Self>::by_index;
 
     /// The kernel's check on its pack (kernel/tenuto.hpp): this manager
     /// runs the declared clock's rounds, the one switch during run().
@@ -1152,9 +1189,18 @@ private:
                 r->reply.send(SleepVote{false});
             }
         } else if constexpr (rates) {
-            if (const RateRequest* q = std::get_if<RateRequest>(&e)) {
-                if (!post<Self>(*q)) {
-                    q->reply.send(RateOutcome{RateResult::busy});
+            if constexpr (rate_by_hz) {
+                if (const RateRequested* q = std::get_if<RateRequested>(&e)) {
+                    if (!post<Self>(*q)) {
+                        q->reply.send(RateOutcome{RateResult::busy});
+                    }
+                }
+            }
+            if constexpr (rate_by_index) {
+                if (const RateIndexRequested* q = std::get_if<RateIndexRequested>(&e)) {
+                    if (!post<Self>(*q)) {
+                        q->reply.send(RateOutcome{RateResult::busy});
+                    }
                 }
             }
         }
@@ -1163,13 +1209,17 @@ private:
 
     /// A clock request met while another round runs: answered busy.
     static void refuse_rate(const Event& e) {
-        if constexpr (rates) {
-            if (const RateRequest* q = std::get_if<RateRequest>(&e)) {
+        if constexpr (rate_by_hz) {
+            if (const RateRequested* q = std::get_if<RateRequested>(&e)) {
                 q->reply.send(RateOutcome{RateResult::busy});
             }
-        } else {
-            (void)e;
         }
+        if constexpr (rate_by_index) {
+            if (const RateIndexRequested* q = std::get_if<RateIndexRequested>(&e)) {
+                q->reply.send(RateOutcome{RateResult::busy});
+            }
+        }
+        (void)e;
     }
 
     // ---- the clock round ---------------------------------------------------
@@ -1178,8 +1228,12 @@ private:
         requires rates
     {
         uint8_t i = 0;
-        while (i < Clock::rate_count && Clock::rate_hz(i) != r.hz) {
-            ++i;
+        if constexpr (rate_by_index) {
+            i = Clock::index_of(r.hz);   // twins at one figure: the crystal's rate (the clock's rule)
+        } else {
+            while (i < Clock::rate_count && Clock::rate_hz(i) != r.hz) {
+                ++i;
+            }
         }
         return begin_rate_at(i, r.reply);
     }
@@ -1330,5 +1384,33 @@ private:
 /// a program writes, PowerManager's other arguments taken as they are.
 template <Platform P, typename... Voters>
 using RateManager = PowerManager<P, NoSleepSite, PowerConfig{}, Voters...>;
+
+/// A clock round posted in a form the manager does not take: chosen by
+/// overload resolution exactly where kernel/post.hpp's post() is not (the
+/// manager's Event cannot hold the request), so its one effect is to say
+/// why the program does not compile and how to fix it, instead of the
+/// compiler's own failed constraint.
+template <typename Ao, typename Ev>
+    requires(std::same_as<Ev, RateRequested> || std::same_as<Ev, RateIndexRequested>) &&
+            requires { requires Ao::rate_manager; } && (!std::constructible_from<typename Ao::Event, Ev>)
+bool post(const Ev&) {
+    if constexpr (std::same_as<Ev, RateRequested>) {
+        static_assert(!std::same_as<Ev, RateRequested>,
+                      "brio PowerManager: RateRequested{hz, reply} names no single rate of this "
+                      "clock. Two rates of its Rates pack run at one frequency from the same kind "
+                      "of source - two fed by the crystal, or two by an internal RC oscillator - "
+                      "so a frequency cannot choose between them (a crystal's rate beside its RC "
+                      "twin would resolve by itself, to the crystal's). Name the rate exactly: "
+                      "post RateIndexRequested{SysClock::index_of<TheRate>(), reply} "
+                      "(docs/design/clock.md, \"A rate named by its frequency\").");
+    } else {
+        static_assert(!std::same_as<Ev, RateIndexRequested>,
+                      "brio PowerManager: RateIndexRequested{index, reply} is taken where two rates "
+                      "of the clock's Rates pack share a frequency, and on this pack every "
+                      "frequency is one rate's own. Ask by hertz: post RateRequested{"
+                      "SysClock::rate_hz(index), reply}.");
+    }
+    return false;
+}
 
 } // namespace brio

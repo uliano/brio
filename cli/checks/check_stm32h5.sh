@@ -101,6 +101,7 @@ for tu in test/family_stm32h5/neg/*.cpp; do
             0) line="$line $v:COMPILED(BAD)"; fail=1 ;;
             1) line="$line $v:refused" ;;
             2) line="$line $v:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+            4) line="$line $v:REFUSED-WITHOUT-ITS-MESSAGE"; fail=1 ;;
             *) line="$line $v:UNKNOWN"; fail=1 ;;
         esac
     done

@@ -784,16 +784,64 @@ TEST_CASE("init(hz) is refused once the kernel runs; a bench round is refused in
 }
 
 namespace {
-/// A pack with two rates at one figure, as a family's PLL from an internal
-/// oscillator and from a crystal give: the manager takes the request by
-/// index, and the hertz form does not compile (a negative fixture per
-/// family with such packs).
+/// A pack with two rates at one figure fed alike, two on an internal RC
+/// oscillator: no frequency chooses between them, so the manager takes the
+/// request by index alone, and the hertz form does not compile (a negative
+/// fixture per family with such packs).
 using DupClock = brio::SimDynamicClock<brio::SimRates<48'000'000, 24'000'000, 24'000'000, 8'000'000>, FakeUart>;
 using DupP = brio::Managed<ExploringHost, DupClock>;
 using DupRound = brio::RateRound<DupP>;
-static_assert(std::same_as<typename DupRound::Pm::RateRequest, brio::RateIndexRequested>);
-static_assert(std::same_as<typename Pm::RateRequest, RateRequested>);
+static_assert(DupRound::Pm::rate_by_index && !DupRound::Pm::rate_by_hz);
+static_assert(Pm::rate_by_hz && !Pm::rate_by_index);
+static_assert(DupClock::index_of(24'000'000) == DupClock::rate_count);   // the figure names none
+
+/// A pack with a crystal's rate beside its RC twin at 48 MHz (rate 1 the
+/// crystal's PLL, rate 0 the internal oscillator's) and at 8 MHz (rate 3
+/// the bare crystal, rate 2 the bare RC): the crystal is the default, so
+/// the hertz form compiles and names the crystal's, and the RC twin is
+/// named by index - the manager takes both.
+using TwinClock = brio::SimDynamicClock<
+    brio::SimCrystalRates<0b1010u, 48'000'000, 48'000'000, 8'000'000, 8'000'000, 24'000'000>, FakeUart>;
+using TwinP = brio::Managed<ExploringHost, TwinClock>;
+using TwinRound = brio::RateRound<TwinP>;
+static_assert(TwinRound::Pm::rate_by_hz && TwinRound::Pm::rate_by_index);
+static_assert(TwinClock::index_of(48'000'000) == 1u && TwinClock::index_of(8'000'000) == 3u);
+static_assert(TwinClock::index_of(24'000'000) == 4u && TwinClock::index_of(12'000'000) == TwinClock::rate_count);
+/// Two crystal rates and one RC rate at a figure: open again.
+using OpenClock = brio::SimDynamicClock<brio::SimCrystalRates<0b011u, 48'000'000, 48'000'000, 48'000'000>, FakeUart>;
+static_assert(OpenClock::index_of(48'000'000) == OpenClock::rate_count && !OpenClock::rates_named_by_hz());
+static_assert(!brio::detail::rates_by_hz<OpenClock>() && brio::detail::rates_by_hz<TwinClock>());
 } // namespace
+
+TEST_CASE("a crystal's rate and its RC twin: the round by hertz lands on the crystal's, by index on either") {
+    HostPlatform::reset();
+    brio::SimClockBench::reset();
+    FakeUart::reset();
+    (void)TwinClock::init();                      // rate 0, the RC's 48 MHz
+    CHECK(TwinClock::rate_index() == 0u);
+    CHECK(TwinRound::set(48'000'000) == RateChange::done);
+    CHECK(TwinClock::rate_index() == 1u);         // the crystal's 48 MHz, not the RC's at index 0
+    CHECK(TwinRound::set(8'000'000) == RateChange::done);
+    CHECK(TwinClock::rate_index() == 3u);         // the bare crystal
+    CHECK(TwinRound::set_index(TwinClock::index_of(48'000'000) - 1u) == RateChange::done);
+    CHECK(TwinClock::rate_index() == 0u);         // the RC twin, by index
+    CHECK(TwinRound::set_index(2) == RateChange::done);
+    CHECK(TwinClock::rate_index() == 2u);
+    CHECK(TwinRound::set(24'000'000) == RateChange::done);
+    CHECK(TwinClock::rate_index() == 4u);         // a figure of its own
+    CHECK(TwinRound::set(12'000'000) == RateChange::refused);
+    CHECK(TwinClock::rate_index() == 4u);
+}
+
+TEST_CASE("init(hz) names a rate by the same rule") {
+    using Boot = brio::SimDynamicClock<brio::SimCrystalRates<0b10u, 48'000'000, 48'000'000, 8'000'000>, FakeUart>;
+    brio::SimClockBench::reset();
+    CHECK(Boot::init(48'000'000));
+    CHECK(Boot::rate_index() == 1u);              // the crystal's twin
+    (void)DupClock::init();                       // back to `boot`: init(hz) is a boot's verb
+    CHECK_FALSE(DupClock::init(24'000'000));      // twins fed alike: the figure names no rate
+    CHECK(DupClock::rate_index() == 0u);
+}
 
 TEST_CASE("two rates at one figure: the round names the rate by index and lands on that one") {
     HostPlatform::reset();

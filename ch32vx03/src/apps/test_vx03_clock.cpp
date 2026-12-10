@@ -84,6 +84,11 @@
 //      divisor wrong - and then a set() to an HSI rate, which must bring
 //      the console back (the lines after it are the proof), and the boot
 //      rate again
+//   k  a round asked while the console has a line on its way out waits
+//      for the line (util/test_rate.hpp's busy_switch_letter)
+//   l  the crystal is the default: a round asked by hertz at 144 MHz and
+//      at 8 MHz lands on the crystal's rate of each twin pair, SWS and the
+//      PLL's source read back from RCC, and the HSI's twin by its index
 //
 // On the four 32 KB parts letter j is an image of its own (the groups line
 // below; design/overview.md, "A suite's image fits the family's smallest
@@ -91,7 +96,7 @@
 // flash.
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abdefghi,cjk
+// build: groups = abdefghi,cjkl
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -123,8 +128,9 @@ constexpr Serial serial;
 // HPRE, both peripheral prescalers, the ADC divider and the USB one -
 // and the pack is how one image reaches them all. The board's crystal is
 // 8 MHz, which is also the HSI's rate, so the two roots reach the same
-// four PLL rates and the pack names each of them twice: that is what
-// set_index() is for.
+// four PLL rates and the pack names each of them twice: a round asked by
+// hertz takes the crystal's of each pair (letter l), and set_index() names
+// either.
 //
 // 52 MHz is not decoration: it is the one rate here that the PLL can
 // only make from the HALVED input (4 MHz times thirteen), so it is what
@@ -1200,6 +1206,53 @@ static void tk_busy_switch() {
                                                             SysClock::index_of<HsiBare>());
 }
 
+/// l: THE CRYSTAL IS THE DEFAULT (docs/design/clock.md, "A rate named by
+/// its frequency"). The pack holds every PLL rate twice, from the HSI and
+/// from the crystal, and the bare 8 MHz twice too: a round asked by hertz
+/// lands on the crystal's rate of each pair - SWS and the PLL's source
+/// read back from RCC, not the mirror - and the HSI's twin is reached by
+/// its index. Starts and ends at the boot rate, the HSI's 144 MHz.
+static_assert(SysClock::index_of(144'000'000) == SysClock::index_of<PllXtal144>());
+static_assert(SysClock::index_of(8'000'000) == SysClock::index_of<XtalBare>());
+static_assert(SysClock::index_of(52'000'000) == SysClock::index_of<PllHsi52>());   // a figure of its own
+static_assert(SysClockRounds::Pm::rate_by_hz && SysClockRounds::Pm::rate_by_index);
+static void tl_crystal_default() {
+    const bool at_boot = go_to(boot_rate) && rate_in_force(boot_rate);
+    console_drain();
+    const RateChange by_hz = SysClockRounds::set(144'000'000);
+    const SysclkSource sws = Rcc::sysclk_status();
+    const bool pll_hse = Rcc::pll_from_hse();
+    const uint8_t idx = SysClock::rate_index();
+    print(serial, "  set(144 MHz) from the HSI's 144 MHz: SWS ", source_name(sws), ", the PLL from the ",
+          pll_hse ? "HSE" : "HSI", ", rate ", idx, " (", rate_names[idx], ")", crlf);
+    bench.verdict("a round asked by hertz at 144 MHz lands on the crystal's PLL: SWS the PLL, its source "
+                  "the HSE, the pack's index the crystal's",
+                  at_boot && by_hz == RateChange::done && sws == SysclkSource::pll && pll_hse &&
+                      rate_in_force(SysClock::index_of<PllXtal144>()));
+
+    console_drain();
+    const RateChange by_index = SysClockRounds::set_index(SysClock::index_of<PllHsi144>());
+    const bool back_hsi = !Rcc::pll_from_hse() && Rcc::sysclk_status() == SysclkSource::pll;
+    bench.verdict("its HSI twin by index: the PLL from the HSI again",
+                  by_index == RateChange::done && back_hsi && rate_in_force(SysClock::index_of<PllHsi144>()));
+
+    console_drain();
+    const RateChange bare = SysClockRounds::set(8'000'000);
+    const SysclkSource bare_sws = Rcc::sysclk_status();
+    print(serial, "  set(8 MHz): SWS ", source_name(bare_sws), ", rate ", SysClock::rate_index(), crlf);
+    bench.verdict("at 8 MHz, a figure the bare HSI shares with the bare crystal, by hertz: SWS the HSE",
+                  bare == RateChange::done && bare_sws == SysclkSource::hse &&
+                      rate_in_force(SysClock::index_of<XtalBare>()));
+
+    console_drain();
+    const RateChange bare_hsi = SysClockRounds::set_index(SysClock::index_of<HsiBare>());
+    bench.verdict("and the bare HSI by index: SWS the HSI",
+                  bare_hsi == RateChange::done && Rcc::sysclk_status() == SysclkSource::hsi &&
+                      rate_in_force(SysClock::index_of<HsiBare>()));
+
+    bench.verdict("and the boot rate again", go_to(boot_rate) && rate_in_force(boot_rate));
+}
+
 int main() {
     const bool clock_ok = SysClock::init();
     const bool serial_ok = Serial::init(clock, 115200);
@@ -1219,6 +1272,8 @@ int main() {
     bench.letter('j', "the failure states: a root that never starts, and the console back", tj_failures, false);
     bench.letter('k', "a dynamic clock's switch never waits: busy under the console's line, then done",
                  tk_busy_switch);
+    bench.letter('l', "the crystal is the default: a round by hertz lands on the crystal's twin",
+                 tl_crystal_default);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=",

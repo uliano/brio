@@ -97,6 +97,7 @@ for tu in test/family_rp2350/neg/*.cpp; do
             0) line="$line $arch/$pins:COMPILED(BAD)"; fail=1 ;;
             1) line="$line $arch/$pins:refused" ;;
             2) line="$line $arch/$pins:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+            4) line="$line $arch/$pins:REFUSED-WITHOUT-ITS-MESSAGE"; fail=1 ;;
             *) line="$line $arch/$pins:UNKNOWN"; fail=1 ;;
         esac
     done

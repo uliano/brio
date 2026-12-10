@@ -22,6 +22,11 @@
  *     (void)Clock::failure_isr();                 // the body a family's NMI handler calls
  *     (void)Clock::follow_failure();              // the forced commit, main context: done, or failed
  *
+ * A pack whose rates are all on an internal oscillator is SimRates<hz...>;
+ * SimCrystalRates<mask, hz...> marks the rates a simulated crystal feeds,
+ * bit i for rate i, so a frequency two rates share resolves as on a family
+ * (index_of(hz), docs/design/clock.md "A rate named by its frequency").
+ *
  * The tree has one fact, the rate in force (SimClockBench::hz), and the
  * faults a test arms: `fail_next`, a switch whose root never starts (the
  * clock goes back to the rate it left), `fail_return` beside it, the rate
@@ -39,8 +44,10 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include <concepts>
+#include <utility>
 
 #include "util/clock.hpp"
 
@@ -86,15 +93,23 @@ struct SimClockBench {
 };
 
 /// The pack of rates, in hertz, the first the boot rate and the last the
-/// fallback a crystal's failure lands on.
+/// fallback a crystal's failure lands on; bit i of `crystal_mask` set says
+/// rate i is fed by the simulated crystal, clear by an internal RC
+/// oscillator - what a figure two rates share resolves by
+/// (docs/design/clock.md, "A rate named by its frequency").
+template <uint32_t crystal_mask, uint32_t... Hz>
+struct SimCrystalRates {
+    static_assert(sizeof...(Hz) <= 32u, "SimCrystalRates: a bit of the mask per rate");
+};
+/// A pack whose every rate is fed by an internal RC oscillator.
 template <uint32_t... Hz>
-struct SimRates {};
+using SimRates = SimCrystalRates<0u, Hz...>;
 
 template <typename RateList, ClockUser... Users>
 struct SimDynamicClock;
 
-template <uint32_t... Hz, ClockUser... Users>
-struct SimDynamicClock<SimRates<Hz...>, Users...> {
+template <uint32_t crystal_mask, uint32_t... Hz, ClockUser... Users>
+struct SimDynamicClock<SimCrystalRates<crystal_mask, Hz...>, Users...> {
     static constexpr bool is_static = false;
     static constexpr uint8_t rate_count = sizeof...(Hz);
     static_assert(rate_count >= 1, "SimDynamicClock: at least the boot rate");
@@ -109,14 +124,25 @@ struct SimDynamicClock<SimRates<Hz...>, Users...> {
 
     friend struct SimClockBench;
 
+    /// Whether rate i is fed by the simulated crystal.
+    static constexpr bool rate_from_crystal(uint8_t i) { return crystal_[i]; }
+    /// The rate `hz` names by the families' rule (util/clock.hpp's
+    /// rate_named_by_hz): the one at `hz`, the crystal's of a crystal rate
+    /// and its RC twin, rate_count for none or for twins fed alike.
     static constexpr uint8_t index_of(uint32_t hz) {
-        for (uint8_t i = 0; i < rate_count; ++i) {
-            if (rates_[i] == hz) {
-                return i;
+        if constexpr (!rate_figures_twin(rates_)) {
+            for (uint8_t i = 0; i < rate_count; ++i) {
+                if (rates_[i] == hz) {
+                    return i;
+                }
             }
+            return rate_count;
+        } else {
+            return rate_named_by_hz(rates_, crystal_, hz);
         }
-        return rate_count;
     }
+    /// Whether every figure of the pack names a rate by that rule.
+    static constexpr bool rates_named_by_hz() { return rate_figures_name_rates(rates_, crystal_); }
 
     /// The boot rate, telling nobody; the bench's fallback set to the
     /// pack's last rate. The state back to `boot`.
@@ -259,6 +285,13 @@ private:
     static constexpr uint8_t running_bit = 1u;
     static constexpr uint8_t failed_bit = 2u;
     static constexpr uint32_t rates_[rate_count] = {Hz...};
+    template <typename Seq>
+    struct CrystalBits;
+    template <size_t... I>
+    struct CrystalBits<std::index_sequence<I...>> {
+        static constexpr bool bits[sizeof...(I)] = {(((crystal_mask >> I) & 1u) != 0u)...};
+    };
+    static constexpr const bool (&crystal_)[rate_count] = CrystalBits<std::make_index_sequence<rate_count>>::bits;
 
     static ClockReady prepare_rate(uint8_t i) {
         pending_ = no_rate;

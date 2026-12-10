@@ -39,12 +39,16 @@
  * crystal's failure under a clock that cannot follow it
  * (CrystalFaultPanic). The helpers that fan a switch out over a users
  * pack (users_serve, users_prepare, users_commit, users_commit_tick) are
- * what every family's DynamicClock calls; they hold no state.
+ * what every family's DynamicClock calls; they hold no state. And the
+ * rule by which a frequency names a rate of an explicit pack where two
+ * rates share it - the crystal's over an RC twin, none between twins fed
+ * alike (rate_named_by_hz).
  */
 
 #pragma once
 
 #include <stdint.h>
+#include <stddef.h>
 #include <concepts>
 #include <type_traits>
 
@@ -261,6 +265,71 @@ template <Platform P, typename Reporter = HaltReporter>
 struct CrystalFaultPanic {
     [[noreturn, gnu::cold]] static void fault() { panic<P, Reporter>(PanicCode::assert_failed, crystal_fault_context); }
 };
+
+/**
+ * The rate a hertz figure names in a dynamic clock's explicit pack
+ * (docs/design/clock.md, "A rate named by its frequency"): `rates` the
+ * pack's figures in its order, `crystal` whether each rate is fed by the
+ * board's crystal or external clock - bare, or through a PLL - rather
+ * than by an internal RC oscillator. The answer is the one rate at `hz`;
+ * where several share it, the one the crystal feeds when exactly one is
+ * and every other is fed by an RC oscillator - the crystal is the
+ * default, and the RC twin is named by its index, for what it is good at
+ * (a fast wake from Stop, energy at a low rate). Else n: no rate at `hz`,
+ * or twins that leave the choice open (two fed by the crystal, or two by
+ * an RC oscillator). Pure and constexpr; a clock's index_of(hz) answers
+ * with it.
+ */
+template <size_t n>
+constexpr uint8_t rate_named_by_hz(const uint32_t (&rates)[n], const bool (&crystal)[n], uint32_t hz) {
+    static_assert(n < 0xFFu, "brio rate_named_by_hz: a pack's index is a byte");
+    uint8_t at = 0;                                  // rates at hz
+    uint8_t fed = 0;                                 // ... of them fed by the crystal
+    uint8_t only = static_cast<uint8_t>(n);          // the last at hz
+    uint8_t crystal_at = static_cast<uint8_t>(n);    // the crystal's at hz
+    for (uint8_t i = 0; i < n; ++i) {
+        if (rates[i] != hz) {
+            continue;
+        }
+        ++at;
+        only = i;
+        if (crystal[i]) {
+            ++fed;
+            crystal_at = i;
+        }
+    }
+    if (at == 1u) {
+        return only;
+    }
+    return fed == 1u ? crystal_at : static_cast<uint8_t>(n);
+}
+
+/// Whether two rates of a pack share a hertz figure.
+template <size_t n>
+constexpr bool rate_figures_twin(const uint32_t (&rates)[n]) {
+    for (size_t i = 0; i < n; ++i) {
+        for (size_t j = i + 1u; j < n; ++j) {
+            if (rates[i] == rates[j]) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Whether every figure of a pack names one of its rates by
+/// rate_named_by_hz()'s rule: where it does, a request by hertz compiles
+/// (util/power.hpp's RateRequested); where a figure leaves the choice
+/// open, the rates are named by index alone.
+template <size_t n>
+constexpr bool rate_figures_name_rates(const uint32_t (&rates)[n], const bool (&crystal)[n]) {
+    for (size_t i = 0; i < n; ++i) {
+        if (rate_named_by_hz(rates, crystal, rates[i]) == n) {
+            return false;
+        }
+    }
+    return true;
+}
 
 /// The rate of any clock type, in hertz: a constant for a static clock,
 /// the current value for a dynamic one. Drivers write the same

@@ -99,6 +99,7 @@ for tu in test/family_stm32f4/neg/*.cpp; do
             0) line="$line $mcu:COMPILED(BAD)"; fail=1 ;;
             1) line="$line $mcu:refused" ;;
             2) line="$line $mcu:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+            4) line="$line $mcu:REFUSED-WITHOUT-ITS-MESSAGE"; fail=1 ;;
             *) line="$line $mcu:UNKNOWN"; fail=1 ;;
         esac
     done

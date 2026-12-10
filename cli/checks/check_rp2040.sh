@@ -62,6 +62,7 @@ for tu in test/family_rp2040/neg/*.cpp; do
         0) line="$line rp2040:COMPILED(BAD)"; fail=1 ;;
         1) line="$line rp2040:refused" ;;
         2) line="$line rp2040:DID-NOT-COMPILE-CLEANLY"; fail=1 ;;
+        4) line="$line rp2040:REFUSED-WITHOUT-ITS-MESSAGE"; fail=1 ;;
         *) line="$line rp2040:UNKNOWN"; fail=1 ;;
     esac
     echo "NEG $line"

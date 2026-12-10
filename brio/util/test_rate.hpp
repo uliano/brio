@@ -230,13 +230,19 @@ struct RateRound {
     using Pm = PowerManager<DP, Site, PowerConfig{.rate_deadline_ticks = deadline_ticks}>;
     using K = Tenuto<DP, Asker, Pm>;
 
-    /// Switch to `hz`, a rate of the clock's set (refused otherwise). A
-    /// clock whose set holds two rates at one figure has no such form:
+    /// Switch to the rate `hz` names in the clock's set (refused when it
+    /// names none): of a crystal's rate and its RC twin, the crystal's
+    /// (docs/design/clock.md, "A rate named by its frequency"). A clock
+    /// whose set holds two rates fed alike at one figure has no such form:
     /// set_index() names the rate exactly.
     static RateChange set(uint32_t hz) {
-        static_assert(detail::rates_unique<Clock>(),
-                      "brio RateRound: two rates of this clock share a hertz figure - name the "
-                      "rate exactly, set_index(Clock::index_of<Rate>())");
+        static_assert(detail::rates_by_hz<Clock>(),
+                      "brio RateRound: set(hz) names no single rate of this clock. Two rates of "
+                      "its Rates pack run at one frequency from the same kind of source - two fed "
+                      "by the crystal, or two by an internal RC oscillator - so a frequency cannot "
+                      "choose between them (a crystal's rate beside its RC twin would resolve by "
+                      "itself, to the crystal's). Name the rate exactly: "
+                      "set_index(Clock::index_of<TheRate>())");
         return round(RateRequested{hz, reply_to<Asker, RateOutcome>()});
     }
 
@@ -291,7 +297,8 @@ private:
 public:
     template <uint32_t hz>
     static RateChange set() {
-        static_assert(Clock::can_run_at(hz), "brio RateRound: this rate is not in the clock's set");
+        static_assert(Clock::can_run_at(hz), "brio RateRound: this frequency names no rate of the "
+                                             "clock's set (none at it, or twins fed alike)");
         return set(hz);
     }
     /// Switch to the rate at index `i` of the clock's set, named exactly.

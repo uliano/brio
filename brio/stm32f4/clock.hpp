@@ -1227,8 +1227,11 @@ struct Rates {
  * rate_count, rate_hz(i), rate_index() - what cortexm/delay.hpp dispatches
  * on so that no division runs at wait time. Two rates may share an hz (the
  * same 84 MHz from the HSI's PLL and from the HSE's are different tuples):
- * set<hz>() and set(hz) take the FIRST that matches, set_index<i>() /
- * set_index(i) name one exactly.
+ * the crystal is the default, so init(hz), set(hz) and a round asked by
+ * hertz take the HSE's rate of such a pair, and set_index<i>() /
+ * set_index(i) name either exactly - the HSI's for what it is good at, a
+ * fast wake from Stop or energy at a low rate; two HSE rates or two HSI
+ * rates at one figure are named by index alone (index_of(hz)).
  *
  * The three situations (util/clock.hpp's ClockState): `boot`, the reset value, where
  * the clock starts at init() or init(hz) and no program code switches it
@@ -1294,16 +1297,30 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     template <typename U>
     static constexpr bool lists = (std::same_as<U, Users> || ...);
 
-    /// The position of the first rate at `hz`, or rate_count when none.
+    /// Whether rate i is fed by the HSE - the board's crystal or external
+    /// clock, bare or through the PLL - rather than by the HSI.
+    static constexpr bool rate_from_crystal(uint8_t i) { return rate_crystal_[i]; }
+    /// The position of the rate `hz` names, or rate_count when it names
+    /// none (util/clock.hpp's rate_named_by_hz, docs/design/clock.md "A
+    /// rate named by its frequency"): the one rate at `hz`; of an HSE rate
+    /// and its HSI twin, the HSE's; none where two HSE rates or two HSI
+    /// rates share the figure - those are named by index.
     static constexpr uint8_t index_of(uint32_t hz) {
-        for (uint8_t i = 0; i < rate_count; ++i) {
-            if (rate_hz_[i] == hz) {
-                return i;
+        if constexpr (!rate_figures_twin(rate_hz_)) {
+            for (uint8_t i = 0; i < rate_count; ++i) {
+                if (rate_hz_[i] == hz) {
+                    return i;
+                }
             }
+            return rate_count;
+        } else {
+            return rate_named_by_hz(rate_hz_, rate_crystal_, hz);
         }
-        return rate_count;
     }
     static constexpr bool can_run_at(uint32_t hz) { return index_of(hz) < rate_count; }
+    /// Whether every figure of the pack names a rate by that rule: where
+    /// one does not, the power manager takes a clock round by index alone.
+    static constexpr bool rates_named_by_hz() { return rate_figures_name_rates(rate_hz_, rate_crystal_); }
 
     /// The boot rate (the pack's first), telling nobody: nothing is
     /// initialized yet. See Clock::init for the return.
@@ -1312,7 +1329,7 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     /// Start at `hz`, a rate of the set, instead of the boot rate: the
     /// boot's own act - starting at a rate is not a change, so nobody is
     /// asked or told (call it before any user's init(), as init()). False
-    /// when `hz` is not a rate of the set, or as init()'s false, and false
+    /// when `hz` names no rate of the set (index_of(hz)), or as init()'s false, and false
     /// with nothing done once the kernel runs (the clock's `running`
     /// state) or after a crystal's failure. The
     /// template form refuses a rate the set has not got at compile time.
@@ -1328,7 +1345,10 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     }
     template <uint32_t hz>
     static bool init() {
-        static_assert(can_run_at(hz), "brio DynamicClock: this rate is not in the Rates pack");
+        static_assert(can_run_at(hz), "brio DynamicClock: this frequency names no rate of the Rates "
+                                      "pack - none runs at it, or two do from the same kind of source "
+                                      "(two on the HSE, or two on the HSI), which only an index tells "
+                                      "apart; start at the pack's first rate with init()");
         return init(hz);
     }
 
@@ -1349,8 +1369,8 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     // ---- the switch: ask, then tell -----------------------------------------
 
 private:   // the switch is the power manager's: its key below, nothing else (util/clock.hpp)
-    /// Ask every user whether the clock may move to the pack's first rate
-    /// at `hz` now, waiting for nothing: `ready` (the switch is prepared:
+    /// Ask every user whether the clock may move to the rate `hz` names
+    /// (index_of(hz)) now, waiting for nothing: `ready` (the switch is prepared:
     /// commit() makes it), `busy` (a user has work in flight: nothing
     /// prepared, ask again), `cannot` (the pack has no such rate, a user
     /// cannot follow it, or the clock is not in `boot` - see run_begins()
@@ -1435,7 +1455,9 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
     /// of set(hz).
     template <uint32_t hz>
     static RateChange set() {
-        static_assert(can_run_at(hz), "brio DynamicClock: this rate is not in the Rates pack");
+        static_assert(can_run_at(hz), "brio DynamicClock: this frequency names no rate of the Rates "
+                                      "pack - none runs at it, or two do from the same kind of source "
+                                      "(two on the HSE, or two on the HSI): set_index<i>()");
         return finish(prepare_index(index_of(hz)));
     }
     /// Switch to a rate chosen at run time: prepare, then commit, in one
@@ -1570,6 +1592,7 @@ private:
     static constexpr uint8_t running_bit = 1u;
     static constexpr uint8_t failed_bit = 2u;
     static constexpr uint32_t rate_hz_[rate_count] = {Rs::hz...};
+    static constexpr bool rate_crystal_[rate_count] = {Rs::uses_hse...};
     /// The crystal or external clock the pack's rates name, 0 when none
     /// does: one board, one HSE, asserted.
     static constexpr uint32_t hse_hz_ = [] {

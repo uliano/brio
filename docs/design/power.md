@@ -385,12 +385,16 @@ requests start in arrival order.
 
 ### The clock round
 
-`RateRequested{hz, reply}` posted to the manager asks for `hz`, a rate
-of the clock's set (refused when the set has none). Where two rates of
-the set share one hertz figure (a PLL's 48 MHz from an internal
-oscillator and from a crystal), the hertz form does not compile and the
-program names the rate exactly, `RateIndexRequested{SysClock::index_of<Rate>(),
-reply}`; the round itself switches by index either way:
+`RateRequested{hz, reply}` posted to the manager asks for the rate `hz`
+names in the clock's set (refused when it names none). Where two rates of
+the set share one hertz figure, the crystal is the default: of a PLL's
+48 MHz from the crystal and from an internal RC oscillator, the hertz
+form names the crystal's, and the program names the RC twin exactly,
+`RateIndexRequested{SysClock::index_of<Rate>(), reply}`; where the twins
+are fed alike (two from the crystal, or two from an RC oscillator), the
+index is the only form, and posting the hertz form stops the build with
+a message that says so ([clock.md](clock.md#a-rate-named-by-its-frequency)).
+The round itself switches by index either way:
 
 1. `PrepareRate{hz, reply}` to every voter; the deadline, the program's
    `PowerConfig::rate_deadline_ticks` (100 ms of its ticks when it says
