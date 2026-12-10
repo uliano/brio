@@ -365,10 +365,9 @@ extern "C" void isr_uart0() {
 
 - THE RECEIVE SIDE AND ITS EDGE (`bench_rp2040` letter u, UART1 under
   LBE at 125 MHz, the meter's stamps inside `isr`, ten runs): 256 bytes
-  through the interrupt receiver in 16 entries of its vector, which takes
-  10016 to 10663 cycles at 115200 and 10000 to 10183 at 1 Mbaud - 39 to
-  42 a byte, moving between runs of one image with the XIP cache; the
-  receive engine 1179 to 1742 cycles for the same 256, two completions.
+  through the interrupt receiver in 16 entries of its vector, its cycles
+  a byte owed (below); the receive engine 1179 to 1742 cycles for the
+  same 256, two completions.
   The last edge of a burst of 17, from its last stop bit (BUSY falling,
   stamped by a loop that does nothing else and read within 119 cycles,
   the consumer draining only after it): the time-out's 3.18 to 3.19 frames
@@ -380,16 +379,16 @@ extern "C" void isr_uart0() {
   owner's poll - 0.62 to 10.5 frames at 115200 and 41.7 to 98.3 at 1 Mbaud
   on a 1 ms tick, a poll that fits the tick's period at each rate.
 - THE MASKED WINDOW OF `harvest()` (the same letter, the ruler read
-  around the one call, best of 8; the ruler's own `stopwatch` floor, 41
-  cycles, is inside each figure): 151 cycles with nothing landed - the
-  owner's poll from a tick -, 175 with 16 bytes published, 263 when the
-  run has filled with the DMA line masked, so the verb serves the owed
-  completion, publishes the run and re-arms the channel inside the
-  window: about 1.8 us at 125 MHz at the longest, the whole verb being a
-  straight line with no loop and no spin
-  ([../pl011/README.md](../pl011/README.md), "The engine parameters"). For
-  scale, the interrupt receiver's own entry for a FIFO level costs 39 to
-  42 cycles a byte, 16 bytes a level.
+  around the one call; the ruler's own `stopwatch` floor, 41 cycles, is
+  inside each figure), its WARM BEST of 8 - the code in the XIP cache, so
+  not the worst: 151 cycles with nothing landed - the owner's poll from a
+  tick -, 175 with 16 bytes published, 263 when the run has filled with
+  the DMA line masked, so the verb serves the owed completion, publishes
+  the run and re-arms the channel inside the window, the whole verb being
+  a straight line with no loop and no spin
+  ([../pl011/README.md](../pl011/README.md), "The engine parameters"). The
+  worst, cold - each call after an XIP cache flush, the letter's
+  `uart.harvest.*.cold` lines - is owed (below).
 - THE TRANSMIT SIDE through the same letter: 4096 bytes in 146 entries
   of the transmitter's vector (127 to 128 at UARTCLK / 16), 22 to 23
   cycles a byte, wire-bound (x 1.00) to UARTCLK / 16 = 7.8125 Mbaud;
@@ -411,9 +410,9 @@ extern "C" void isr_uart0() {
   loops (a flag test and a data access a byte), run on the same board
   and loop in a scratch program: 58 cycles a byte reading characters
   already in the FIFO and 53 writing into an empty one, every cycle of
-  the wire's time the CPU's. This transport's interrupt receiver costs
-  39 to 42 a byte and its transmitter 22 to 23, and the core is free
-  between entries.
+  the wire's time the CPU's. This transport's transmitter costs 22 to 23
+  a byte, its interrupt receiver's figure is owed (below), and the core
+  is free between entries.
 
 ## Not covered yet
 
@@ -430,6 +429,12 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The masked window of `harvest()` at its worst, cold: `bench_rp2040`
+  letter u's `uart.harvest.*.cold` lines (the XIP cache flushed before
+  each call, the worst of four in each state).
+- The interrupt receiver's cycles a byte, its drain filling the ring's
+  free run and publishing once: `bench_rp2040` letter u's `uart.rx`
+  lines, and `test_rp2040_serial` whole.
 - `tx_room()` and `tx_drained()` on this silicon: the IP file's own
   verbs, judged on the host over the simulated PL011 (test/test_pl011:
   the room falling by what the ring queued and rising a FIFO refill at a
@@ -439,7 +444,6 @@ Implemented but not bench-verified, each with what would measure it:
   writes a run with interrupts masked, reads the room under the mask and
   the edge after the wire time would measure them here.
 - The 7 to 19 us from a masked time-out's line unmasked to the byte in
-  the program's hands (letter c), some 900 to 2400 cycles where the
-  receive path costs 39 to 42 a byte in a burst: the vector's entry and the
-  copy timed warm and cold on the meter (`bench_rp2040` letter u's
-  instrument) would split it.
+  the program's hands (letter c), some 900 to 2400 cycles: the vector's
+  entry and the copy timed warm and cold on the meter (`bench_rp2040`
+  letter u's instrument) would split it.

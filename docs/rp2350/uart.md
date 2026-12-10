@@ -395,10 +395,8 @@ a number is given for each.
 - THE RECEIVE SIDE AND ITS EDGE (`bench_rp2350` letter u, UART1 under
   LBE at 150 MHz, one source on both architectures, the meter's stamps
   inside `isr`): 256 bytes through the interrupt receiver in 16 level
-  entries and the time-out's - 6783 cycles at 1 Mbaud on the M33 and
-  6971 on Hazard3, 27 a byte on each, where the level read with a flag
-  test before every character took 9074 and 8970 (35 a byte on each);
-  the receive engine about 200 cycles for the same 256. The edge from
+  entries and the time-out's, its cycles a byte owed (below); the
+  receive engine about 200 cycles for the same 256. The edge from
   the burst's last stop bit: the time-out's 3.2 frames at 115200 and 1
   Mbaud on both; under the engine `UARTRIS.RTRIS` never rose, so the
   engine's burst edge is its owner's poll
@@ -436,8 +434,9 @@ a number is given for each.
   `uart_write_blocking`, POLLED loops, on the same board and loop in a
   scratch program: 34 and 29 cycles a byte reading characters already in
   the FIFO (M33, Hazard3), 29 and 25 writing into an empty one, the CPU
-  the loop's for the whole wire time; this transport 27 a byte
-  receiving on each, 17 transmitting, the core free between entries.
+  the loop's for the whole wire time; this transport 17 a byte
+  transmitting, its receiving figure owed (below), the core free between
+  entries.
 
 ## Not covered yet
 
@@ -453,6 +452,9 @@ signals, the stick-parity bit - are in
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The interrupt receiver's cycles a byte, its drain filling the ring's
+  free run and publishing once: `bench_rp2350` letter u's receive lines
+  on both halves, and `test_rp2350_serial` whole.
 - `tx_room()` and `tx_drained()` on this silicon: the IP file's own
   verbs, judged on the host over the simulated PL011 (test/test_pl011:
   the room falling by what the ring queued and rising a FIFO refill at a

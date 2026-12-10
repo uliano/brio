@@ -307,7 +307,11 @@ read. The interrupt receiver is built on exactly that: it drains the
 FIFO whole on either, and AN ENTRY FOR THE LEVEL READS THE LEVEL BLIND -
 half the FIFO's depth with no `UARTFR` read between, the handler being
 the FIFO's one reader - because on this block a character's cost is its
-peripheral loads, and the flag test made two of each one. One entry per
+peripheral loads, and the flag test made two of each one. Each good
+character is one store into the ring's free run, which the drain asks for
+once and publishes once at its end (and once more where the run stops at
+the ring's end), so the ring's head is neither loaded nor stored a
+character at a time. One entry per
 sixteen characters plus the time-out's, the tail of a burst delivered 32
 bit periods - 3.2 frames - after its last stop bit: the block's own
 time-out, which nothing programs.
@@ -421,9 +425,10 @@ this path: a run is re-armed only once it has ended) - and the mask is
 kept over all of it because the three acts must be one against the
 line's handler: a completion served in two halves would send the
 handler to re-arm over the run `harvest()` has just begun. Its length
-is a family figure, read on the family's bench and stated on its page
-([../rp2040/uart.md](../rp2040/uart.md), "Bench findings": under two
-microseconds at the longest on that chip).
+is a family figure, read on the family's bench warm (the best of a few
+calls) and cold (the worst, the instruction cache flushed before each)
+and stated on its page ([../rp2040/uart.md](../rp2040/uart.md), "Bench
+findings").
 
 What the transport asks of an engine, so a family's engines are written
 to it: `present`, `channel`, `arm(data, request, high_priority)` - the

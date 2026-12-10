@@ -1467,6 +1467,17 @@ channels disabled, USART2's gate closed, BUSY clear and PB6 and PB7
 reading high on their pads; on the CH32V303VCT6 mstatus.FS Clean, three
 runs of three.
 
+- **The bus error, staged** (letter u, this board alone, three runs on
+  the CH32V203C8T6 and the CH32V303CBT6): a write to an address nobody
+  answers, at 100 kHz, with this board's own SDA pad held low across the
+  address's ninth clock and let go 1 us into its high half - an
+  acknowledge, so no NACK, and then a STOP where none belongs (RM 19.5.1).
+  BERR alone rose, through both hosts on every run: the tenure ended
+  `i2c_bus_error` from the error vector (one entry on the plain host, one
+  or two on the DMA host), and 2 ms on CTLR1 held PE alone (no START or
+  STOP left requested), STAR2 read 0 (not master, not busy), both lines
+  high, and the next write to the same address answered `i2c_nack_addr`.
+
 ## Not covered yet
 
 Driver gaps:

@@ -486,6 +486,18 @@ HALVED input, which is what exercises the EXTEN bit.
   full-speed controller that part has is the host/device one of ch. 23,
   on the HB gate.
 
+- **A root that never starts, and the way back** (letter j, by name, three
+  runs on each board): the HSE asked in bypass over the board's crystal,
+  the inverter off and nothing driving OSC_IN, never sets HSERDY, and
+  `hse_start()` answers false after its 100 000 polls, 4862 us at
+  144 MHz. A DynamicClock `set()` to a 16 MHz external rate then answers
+  false with SYSCLK parked on the HSI, the mirror naming the rate asked
+  and the console's divisor computed for 16 MHz on an 8 MHz bus, as
+  "Its answer" above says; a `set()` to the bare HSI's rate answers true
+  and the console speaks again at the divisor computed for it. The PLL
+  that never locks and the switch that never takes are not staged: no
+  board here makes either.
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
@@ -513,9 +525,10 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified:
 
-- **The HSE in bypass** (`ClockSource::external`): the board's pads
-  carry a crystal, so an external clock into OSC_IN wants a signal
-  generator or a second board's clock output on a wire.
+- **The HSE in bypass running** (`ClockSource::external`): the board's
+  pads carry a crystal, so an external clock into OSC_IN wants a signal
+  generator or a second board's clock output on a wire. Its failure is
+  measured (letter j, below).
 - **The clock security system's FAILURE.** Arming it is measured;
   firing it wants the crystal killed on a running board, which is a
   wire cut or a shorted pad and not something a suite can stage.

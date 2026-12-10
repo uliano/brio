@@ -112,6 +112,17 @@
 //      interfaces 2 and 3 (endpoints 3 and 4), enumerated to CONFIGURED;
 //      fifteen seconds of port A echoing and port B echoing each byte
 //      plus one, the host writing both; then the one-port device back
+//   l  (host-assisted) LATE ANSWERS: sixteen rounds of the kernel held 30 ms
+//      after a marker, the host's request abandoned at 5 ms and another
+//      asked - after the late answer was offered, or inside the hold - its
+//      answer judged byte for byte by the host; the setup packets counted,
+//      then a re-attach (rp_usb_stage.hpp)
+//   r  (host-assisted) A BUS RESET UNDER TRAFFIC: an echo through three host
+//      resets, each inside a pour of packets, the resumption judged exact;
+//      the numbered stream judged on the host, the resets counted here
+//   s  (host-assisted) A SUSPEND UNDER TRAFFIC: an echo through two
+//      autosuspends with the echo queued and in flight, each resumed; the
+//      stream judged on the host, the suspends and resumes counted here
 //
 // build: boards = weact2350b,weact2350b-rv,weact2350a,weact2350a-rv
 // build: monitor_speed = 115200
@@ -1242,6 +1253,11 @@ void tx_two_ports() {
     bench.verdict("and the one-port device enumerates again after it", back && again.has_value());
 }
 
+// =============================================================================
+// l, r, s - the recoveries staged by the host (host-assisted)
+// =============================================================================
+#include "../../../rp2040/src/apps/rp_usb_stage.hpp"
+
 void banner() {
     print(console, crlf, "test_rp2350_usb - the RP2350 USB device controller under the active-object device and its CDC "
                         "port on ",
@@ -1286,6 +1302,12 @@ int main() {
     bench.letter('w', "the line coding and DTR from the host (host-assisted)", tw_line, false);
     bench.letter('v', "throughput both ways (host-assisted)", tv_throughput, false);
     bench.letter('x', "two ports in one device, an echo on each (host-assisted)", tx_two_ports, false);
+    bench.letter('l', "late answers: a request abandoned, the next one answered with its own bytes (host-assisted)",
+                 usb_stage::tl_late_answers, false);
+    bench.letter('r', "an echo through three bus resets under traffic (host-assisted)", usb_stage::tr_reset_traffic,
+                 false);
+    bench.letter('s', "an echo through two suspends under traffic (host-assisted)", usb_stage::ts_suspend_traffic,
+                 false);
 
     if (serial_ok) {
         brio::print(console, brio::crlf, "boot: clk=", clock_ok ? "PLL150" : "FAILED",

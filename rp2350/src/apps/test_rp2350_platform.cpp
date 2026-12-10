@@ -489,11 +489,31 @@ void te_resets() {
     bench.verdict("hold(): the block's RESET bit is set and its RESET_DONE clears",
                   Resets::held(ResetBlock::pwm) && !Resets::released(ResetBlock::pwm));
 
+    // THE BOUND, derived. release() is one store through the clear alias
+    // and a poll of RESET_DONE, which rises within a handful of clk_sys
+    // cycles (rp2350/resets.hpp): with the poll's bus reads, under 1 us
+    // at 150 MHz once the path is warm - so it is run once untimed first,
+    // filling the XIP cache, and the block held again. The console is
+    // drained, so no UART entry lands in the window; a kernel tick may:
+    // its handler, counted in the release listings, is 26 instructions on
+    // the Cortex-M33 with the core's entry and return around them, and 21
+    // on Hazard3 inside the crt's trap_timer, whose save and restore of
+    // the sixteen caller-saved registers and mret make some 60 in all -
+    // under 150 cycles, 1 us at 150 MHz, warm since it runs every
+    // millisecond. The ruler reads whole microseconds, a difference of two
+    // reads over by under one: at most 1 + 1 + 1 us.
+    constexpr uint32_t release_bound_us = 3u;
+    const bool warmed = Resets::release(ResetBlock::pwm);
+    Resets::hold(ResetBlock::pwm);
+    if (!console_drain()) {
+        return;
+    }
     const uint32_t t0 = Ruler::now();
     const bool released = Resets::release(ResetBlock::pwm);
     const uint32_t took = Ruler::now() - t0;
-    print(serial, "  release(): RESET_DONE within ", took, " us", crlf);
-    bench.verdict("release() reports the block ready, and quickly", released && took <= 20u);
+    print(serial, "  release(): RESET_DONE within ", took, " us (warm, the console drained)", crlf);
+    bench.verdict("release() reports the block ready within 3 us (release_bound_us, derived)",
+                  warmed && released && took <= release_bound_us);
     bench.verdict("RESET_DONE stands and RESET is clear",
                   Resets::released(ResetBlock::pwm) && !Resets::held(ResetBlock::pwm));
     bench.verdict("cycle() takes a released block through reset and back",

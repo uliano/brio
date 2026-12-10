@@ -1482,11 +1482,25 @@ private:
     /// The receive level init() programs, half the FIFO, in entries.
     static constexpr uint32_t rx_level_entries = Chip::fifo_depth / 2u;
 
-    /// One receive FIFO entry into the ring, its own error flags
+    /// The run of the receive ring a drain fills: the free run the ring
+    /// handed out and how much of it is written, published once at the
+    /// drain's end (and at the ring's end, where the free run stops).
+    struct RxFill {
+        std::span<uint8_t> room;
+        uint32_t filled = 0;
+    };
+
+    /// One receive FIFO entry into the drain's run, its own error flags
     /// attributed to it: a framed, parity-failed or break entry counted,
     /// dropped and reported lost; an entry the full ring refuses counted
-    /// and reported the same - each on its rare path.
-    [[gnu::always_inline]] static void take(uint32_t entry) {
+    /// and reported the same - each on its rare path. A good entry is one
+    /// store into the run and an increment: the ring's head is neither
+    /// loaded nor stored per byte, publish() moving it once (util/ring.hpp,
+    /// write_span() with publish()). Where the run ends with entries still
+    /// coming - the ring's end, or the ring full - what is written is
+    /// published and the next run asked for, once.
+    [[gnu::always_inline]] static void take(uint32_t entry, RxFill& f) {
+        using index_t = typename decltype(m_rx)::index_t;
         if ((entry & UartDataError::dropped) != 0u) [[unlikely]] {
             if ((entry & UartDataError::frame) != 0u) {
                 bump(m_frame_errors);
@@ -1500,10 +1514,20 @@ private:
             m_rx.lost();
             return;
         }
-        if (!m_rx.push(static_cast<uint8_t>(entry))) [[unlikely]] {
-            bump(m_rx_overruns);
-            m_rx.lost();
+        if (f.filled == f.room.size()) [[unlikely]] {
+            if (f.filled != 0u) {
+                m_rx.publish(static_cast<index_t>(f.filled));
+            }
+            f.room = m_rx.write_span();
+            f.filled = 0;
+            if (f.room.empty()) {
+                bump(m_rx_overruns);
+                m_rx.lost();
+                return;
+            }
         }
+        f.room[f.filled] = static_cast<uint8_t>(entry);
+        ++f.filled;
     }
 
     /// Drain the receive FIFO into the ring. Returns the ring's empty ->
@@ -1524,14 +1548,19 @@ private:
     /// consumer's look after it skips everything queued (util/ring.hpp's
     /// SkipRing), and nothing is kept across the drain for it.
     [[gnu::always_inline]] static bool receive(bool level) {
+        using index_t = typename decltype(m_rx)::index_t;
         const bool was_empty = m_rx.empty();
+        RxFill f{m_rx.write_span(), 0};
         if (level) {
             for (uint32_t i = 0; i < rx_level_entries; ++i) {
-                take(U::read_data());
+                take(U::read_data(), f);
             }
         }
         while (!U::rx_empty()) {
-            take(U::read_data());
+            take(U::read_data(), f);
+        }
+        if (f.filled != 0u) {
+            m_rx.publish(static_cast<index_t>(f.filled));
         }
         // THE OVERRUN IS READ FROM UARTRSR, NOT FROM THE ENTRIES: the OE
         // bit of a FIFO entry is a LIVE condition (cleared once there is

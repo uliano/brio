@@ -1569,8 +1569,7 @@ void tk_tim8_capture() {
         const bool wired = strap_present<out_pad, in_pad>();
         print(serial, "  PC6 driven, PB8 read: the jumper is ", wired ? "THERE" : "absent", crlf);
         if (!wired) {
-            bench.verdict("the PC6-PB8 jumper was tested for (no jumper: TIM8's wave is not "
-                          "captured)", true);
+            bench.skip("TIM8's wave wants the jumper PC6 to PB8, absent");
             return;
         }
         // Five duties at 1 kHz on a 1 MHz count, then three more rates -

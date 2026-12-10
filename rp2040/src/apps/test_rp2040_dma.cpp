@@ -84,7 +84,9 @@
 //   o  THE OVERRUN A STALLED RECEIVE ENGINE LEAVES: three episodes of a
 //      ring nobody reads, the FIFO full behind the idle channel and four
 //      thousand frames lost on it - each episode one UART1 entry and one
-//      overrun counted, the vector quiet after it
+//      overrun counted, the vector quiet after it, the loss one gap to the
+//      reader, and a numbered run of 4096 bytes after each episode back
+//      whole
 //   r  A RELEASED REQUESTER, THE SAME OWNER AGAIN (the release contract, no
 //      wire): UART1 released with both DMA enables set and four frames
 //      standing, initialized again, one block exact - and the control with no
@@ -937,7 +939,14 @@ void tv_breaks() {
 // the FIFO filling behind the idle channel, and four thousand frames more
 // at 3 Mbaud landing on it; then the consumer comes back, and the next
 // episode. Every UART1 entry is counted, during each and in the silence
-// after it.
+// after it. AND THE RECEIVER AFTER EACH EPISODE IS JUDGED BY CONTENT: the
+// consumer's return reads what the episode left (the ring's first lap and
+// the FIFO's tail behind the one gap the overrun leaves), then a numbered
+// run of 4096 bytes goes round the loop while it is read - a xorshift
+// stream, whose period of 2^32 - 1 lets no loss, repeat or stale byte
+// pass as the stream - and it must come back whole, in order, with
+// nothing before it and nothing after it, the receiver's skips moved by
+// exactly one over the episode and by none over the run.
 
 volatile uint32_t uart1_entries = 0;
 
@@ -963,6 +972,92 @@ uint32_t overrun_episode() {
     return uart1_entries - e0;
 }
 
+/// What the receiver did after one episode (to_stalled_overrun()).
+struct AfterEpisode {
+    uint32_t skips_episode = 0;   ///< the ring's skips over the episode and the consumer's return
+    uint32_t good = 0;            ///< bytes of the numbered run received in order before the first wrong one
+    bool wrong = false;           ///< a received byte was not the run's next
+    uint32_t sent = 0;            ///< bytes of the run the transmit ring took
+    uint32_t skips_run = 0;       ///< the ring's skips over the run
+    uint32_t after = 0;           ///< bytes received once the run was whole
+    uint8_t first_wrong = 0;      ///< the byte that broke the run, when one did
+    uint8_t wanted = 0;           ///< the byte the run wanted there
+};
+
+/// The consumer's return after an episode, then the numbered run. The
+/// return reads the ring and the FIFO empty: four looks, each a harvest()
+/// and read_bulk() until the ring is empty, 500 us apart - the first finds
+/// the ring full and the engine idle, the second re-arms it over the room
+/// the first freed and takes the FIFO's 32 frames, the last two find
+/// nothing (32 frames at 3 Mbaud are 107 us). The run: 4096 bytes of the
+/// xorshift stream from `seed`, queued as the transmit ring takes them and
+/// read as they come, for at most 500 ms (4096 frames at 3 Mbaud are
+/// 13.7 ms of wire); then 200 us of line time (60 frames) and one more
+/// look, which must find nothing.
+AfterEpisode after_episode(uint32_t seed, uint32_t skips0) {
+    AfterEpisode a{};
+    uint8_t sink[64];
+    for (uint8_t pass = 0; pass < 4u; ++pass) {
+        (void)Instrument::harvest();
+        while (Instrument::read_bulk(sink) != 0u) {
+        }
+        brio::spin_us<Ruler>(500);
+    }
+    a.skips_episode = (Instrument::rx_skips() - skips0) & 0xFFu;
+    const uint32_t skips1 = Instrument::rx_skips();
+    uint32_t tx_state = seed;
+    uint32_t rx_state = seed;
+    auto next = [](uint32_t& s) {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        return static_cast<uint8_t>(s);
+    };
+    const uint32_t t0 = Ruler::now();
+    while (a.good < 4096u && !a.wrong && Ruler::now() - t0 < 500'000u) {
+        while (a.sent < 4096u) {
+            uint8_t chunk[128];
+            uint32_t n = 0;
+            uint32_t peek = tx_state;
+            while (n < sizeof chunk && a.sent + n < 4096u) {
+                chunk[n++] = next(peek);
+            }
+            const uint32_t queued = Instrument::write_bulk(std::span<const uint8_t>(chunk, n));
+            for (uint32_t i = 0; i < queued; ++i) {
+                (void)next(tx_state);
+            }
+            a.sent += queued;
+            if (queued < n) {
+                break;
+            }
+        }
+        (void)Instrument::harvest();
+        uint8_t got[128];
+        const uint32_t n = Instrument::read_bulk(got);
+        for (uint32_t i = 0; i < n && !a.wrong; ++i) {
+            const uint8_t want = next(rx_state);
+            if (got[i] != want) {
+                a.wrong = true;
+                a.first_wrong = got[i];
+                a.wanted = want;
+            } else {
+                ++a.good;
+            }
+        }
+    }
+    brio::spin_us<Ruler>(200);
+    (void)Instrument::harvest();
+    while (true) {
+        const uint32_t n = Instrument::read_bulk(sink);
+        if (n == 0u) {
+            break;
+        }
+        a.after += n;
+    }
+    a.skips_run = (Instrument::rx_skips() - skips1) & 0xFFu;
+    return a;
+}
+
 void to_stalled_overrun() {
     uart1_isr = &Instrument::isr;
     const bool up = Instrument::init(clock, 3'000'000, {}, UartRx::loopback);
@@ -971,22 +1066,18 @@ void to_stalled_overrun() {
     uint32_t during[3] = {0, 0, 0};
     uint32_t after = 0;
     uint8_t oe[3] = {0, 0, 0};
+    AfterEpisode runs[3]{};
     for (uint8_t k = 0; k < 3u; ++k) {
+        const uint32_t skips0 = Instrument::rx_skips();
         during[k] = overrun_episode();
         const uint32_t e1 = uart1_entries;
         brio::spin_us<Ruler>(10'000);
         after += uart1_entries - e1;
         oe[k] = Instrument::hw_overruns();
         // The consumer comes back: the ring read empty and the engine
-        // re-armed by harvest(), the FIFO taken - the next episode starts
-        // from a receiver that has room again.
-        uint8_t sink[64];
-        for (uint8_t pass = 0; pass < 4u; ++pass) {
-            (void)Instrument::harvest();
-            while (Instrument::read_bulk(sink) != 0u) {
-            }
-            brio::spin_us<Ruler>(500);
-        }
+        // re-armed by harvest(), the FIFO taken - and the receiver it
+        // leaves is judged by a numbered run before the next episode.
+        runs[k] = after_episode(0x9E3779B9u + k, skips0);
     }
     const uint8_t ring = Instrument::rx_overruns();
     print(serial, "  three episodes of 5120 frames at 3 Mbaud into a 1024-byte ring nobody reads: ",
@@ -1006,6 +1097,27 @@ void to_stalled_overrun() {
                   "vector is quiet once the line is",
                   during[0] >= 1u && during[0] <= 4u && during[1] <= 4u && during[2] <= 4u &&
                       after == 0u);
+    bool runs_whole = true;
+    bool one_skip = true;
+    for (uint8_t k = 0; k < 3u; ++k) {
+        const AfterEpisode& a = runs[k];
+        print(serial, "  after episode ", k + 1u, ": skips over the episode ", a.skips_episode,
+              "; the run of 4096 numbered bytes: ", a.sent, " queued, ", a.good, " back in order",
+              a.wrong ? " then a WRONG byte " : "", crlf);
+        if (a.wrong) {
+            print(serial, "    ", hex(a.first_wrong), " where the run wanted ", hex(a.wanted), crlf);
+        }
+        print(serial, "    skips over the run ", a.skips_run, ", bytes after it ", a.after, crlf);
+        runs_whole = runs_whole && a.sent == 4096u && a.good == 4096u && !a.wrong && a.after == 0u &&
+                     a.skips_run == 0u;
+        one_skip = one_skip && a.skips_episode == 1u;
+    }
+    bench.verdict("THE RECEIVER AFTER EACH EPISODE: the numbered run of 4096 bytes back whole and in "
+                  "order, nothing stale before it and nothing after it, no skip over it",
+                  runs_whole);
+    bench.verdict("and each episode's loss is ONE gap to the reader: the ring's skips moved by exactly "
+                  "one over the episode and the consumer's return",
+                  one_skip);
     Instrument::release();
     uart1_isr = nullptr;
 }

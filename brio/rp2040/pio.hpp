@@ -810,6 +810,25 @@ private:
  * a flag, not a count), the FIFO joined
  * into eight; the DMA request is `Sm::dreq_rx` on
  * `rx_top_byte_address()` for a byte engine.
+ *
+ * A FULL FIFO LOSES FRAMES, AND overrun() SAYS SO. The program ends each
+ * good frame on a blocking push: with the eight entries full the machine
+ * waits there, and every frame that crosses the pad meanwhile is never
+ * sampled; when a read frees an entry the push completes and the machine
+ * waits for the next start bit wherever the line is. The wait sets the
+ * machine's RXSTALL in FDEBUG (FDEBUG's description, 3.7), which stays set
+ * until written: overrun() reads it and clears it, so it answers whether
+ * the machine waited on a full FIFO since init() or the last overrun(),
+ * the may-have-lost flag a reader polls - frames were lost if any began
+ * during the wait. A reader that keeps the FIFO from filling never sees
+ * it. AND THE BYTES AFTER AN OVERRUN ARE SUSPECT UNTIL THE LINE IDLES: a
+ * push that completes while a frame is on the wire leaves the machine
+ * waiting for a start bit in the middle of that frame, where the next
+ * data bit at zero passes for one; its samples then straddle two frames,
+ * and when the bit its stop check falls on is one, it pushes a byte
+ * nobody sent (the program's arithmetic, pio_uart_rx_program; letter o of
+ * the PIO suite stages it). The machine is back in step at the first
+ * start bit after an idle stretch of a frame.
  */
 template <uint8_t n, uint8_t sm, uint8_t pin>
 struct PioUartRx {
@@ -818,6 +837,8 @@ struct PioUartRx {
     using Block = Pio<n>;
     using Sm = PioSm<n, sm>;
     static constexpr uint8_t frame_flag = static_cast<uint8_t>(4u + sm);
+    /// The machine's RXSTALL bit in FDEBUG.
+    static constexpr uint32_t rx_stall_bit = 1u << sm;
 
     /// The program placed, the pad an input under `pull` (the idle line
     /// high by default) handed to the block, the frame flag cleared, the
@@ -845,6 +866,7 @@ struct PioUartRx {
             return false;
         }
         Block::clear_flags(static_cast<uint8_t>(1u << frame_flag));
+        Block::clear_fifo_debug(rx_stall_bit);   // a stall left by an earlier program is not this receiver's
         Sm::enable(true);
         return true;
     }
@@ -869,6 +891,18 @@ struct PioUartRx {
         const bool up = Block::flag(frame_flag);
         if (up) {
             Block::clear_flags(static_cast<uint8_t>(1u << frame_flag));
+        }
+        return up;
+    }
+    /// The machine waited on a full FIFO since init() or the last call
+    /// (the struct's comment): RXSTALL read and, when set, cleared. Any
+    /// frame that began during the wait was lost. One register read, and
+    /// a write-one-to-clear when set (idempotent), from any context; the
+    /// caller decides what a loss means to its stream.
+    static bool overrun() {
+        const bool up = (Block::fifo_debug() & rx_stall_bit) != 0u;
+        if (up) {
+            Block::clear_fifo_debug(rx_stall_bit);
         }
         return up;
     }

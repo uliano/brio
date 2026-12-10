@@ -451,19 +451,37 @@ void td_delay() {
                   "the cold call under 40 us, the warm one within 10 us of its span",
                   cold >= 5u && cold <= 40u && warm >= 5u && warm <= 15u);
 
+    // THE BOUND, derived. The wait counts SysTick at clk_sys, 125 cycles
+    // a microsecond exactly (cortexm/delay.hpp's ceil adds nothing at
+    // 125 MHz), and ends at the first poll past its count: a poll is a few
+    // cycles, the call's entry and return a few dozen, all warm (the call
+    // above filled the XIP cache) - under 1 us. The console is drained
+    // before each span, so no UART entry lands in it; a kernel tick may
+    // (one a millisecond, the 500 and 900 us spans may meet one): SysTick's
+    // handler is 17 instructions on its common path in the release
+    // listing, some 30 cycles, and the core's entry and return some 30
+    // more - under 60 cycles, half a microsecond at 125 MHz, warm in the
+    // XIP cache since it runs every millisecond. The ruler reads whole
+    // microseconds, its empty bracket measured as zero_max. So a span
+    // lasts at most spans[i] + 1 + 1 us, read as at most that plus
+    // zero_max.
+    constexpr uint32_t late_us = 2u;
     static const uint32_t spans[] = {5, 30, 100, 500, 900};
     bool all_exact = true;
     for (uint8_t i = 0; i < sizeof(spans) / sizeof(spans[0]); ++i) {
+        if (!console_drain()) {
+            return;
+        }
         const uint32_t t0 = Ruler::now();
         const bool ok = delay_us(clock, spans[i]);
         const uint32_t took = Ruler::now() - t0;
         print(serial, "  delay_us(", spans[i], ") -> ", took, " us measured", crlf);
-        if (!ok || took < spans[i] || took > spans[i] + zero_max + 10u) {
+        if (!ok || took < spans[i] || took > spans[i] + zero_max + late_us) {
             all_exact = false;
         }
     }
     bench.verdict("delay_us serves 5..900 us AT LEAST and within the bracket's "
-                  "zero plus 10 us, on the ruler",
+                  "zero plus 2 us (late_us, derived), on the ruler, the console drained",
                   all_exact);
 
     uint32_t min_took = 0xFFFFFFFFu;
@@ -535,11 +553,27 @@ void te_resets() {
     bench.verdict("hold(): the block's RESET bit is set and its RESET_DONE clears",
                   Resets::held(ResetBlock::pwm) && !Resets::released(ResetBlock::pwm));
 
+    // THE BOUND, derived. release() is one store through the clear alias
+    // and a poll of RESET_DONE, which rises within a handful of clk_sys
+    // cycles (rp2040/resets.hpp): with the poll's bus reads, under 1 us
+    // at 125 MHz once the path is warm - so it is run once untimed first,
+    // filling the XIP cache, and the block held again. The console is
+    // drained, so no UART entry lands in the window; a kernel tick may,
+    // SysTick's handler under 60 cycles (counted above, in letter d's
+    // derivation). The ruler reads whole microseconds, a difference of two
+    // reads over by under one: at most 1 + 1 + 1 us.
+    constexpr uint32_t release_bound_us = 3u;
+    const bool warmed = Resets::release(ResetBlock::pwm);
+    Resets::hold(ResetBlock::pwm);
+    if (!console_drain()) {
+        return;
+    }
     const uint32_t t0 = Ruler::now();
     const bool released = Resets::release(ResetBlock::pwm);
     const uint32_t took = Ruler::now() - t0;
-    print(serial, "  release(): RESET_DONE within ", took, " us", crlf);
-    bench.verdict("release() reports the block ready, and quickly", released && took <= 10u);
+    print(serial, "  release(): RESET_DONE within ", took, " us (warm, the console drained)", crlf);
+    bench.verdict("release() reports the block ready within 3 us (release_bound_us, derived)",
+                  warmed && released && took <= release_bound_us);
     bench.verdict("RESET_DONE stands and RESET is clear",
                   Resets::released(ResetBlock::pwm) && !Resets::held(ResetBlock::pwm));
 

@@ -2299,7 +2299,15 @@ extern "C" void isr_systick() {
     // THE OWNER'S POLL, a TimeEvent's worth: under the receive engine no
     // vector ends a burst on this block (pl011/uart.hpp's dma_isr()), so
     // the burst edge of letter u's engined op is harvest() asked once a
-    // tick.
+    // tick. OUTSIDE harvest()'s stated context (main only), and safe here
+    // for what this one program does: harvest() runs its whole body under
+    // the family's critical section, so the tick cannot land inside the
+    // main loop's own harvest(); this handler is an interrupt body, over
+    // which no other handler nests on any platform brio runs on
+    // (docs/design/kernel.md, section 1), so the DMA line's completion cannot land inside
+    // this harvest() either; and the ring's consumer side stays main's.
+    // A program with a preemptive kernel, or the transport on the other
+    // core, keeps harvest() in main context.
     if (loop_mode == LoopMode::rx_engined && RxEngined::harvest()) {
         edge_at = Ruler::now();
         edge_count = edge_count + 1u;

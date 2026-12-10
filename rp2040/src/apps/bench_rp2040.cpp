@@ -191,7 +191,8 @@
 //      (UARTRIS read raw after ten frames of silence), the copy into
 //      the ring: write_bulk's byte loop against the runtime's memcpy,
 //      and uart.harvest: THE MASKED WINDOW of harvest() on the ruler
-//      around the one call, best of 8, in its three states - quiet
+//      around the one call, the warm best and the cold worst
+//      (the XIP cache flushed first) of four each, in its three states - quiet
 //      (nothing landed), partial (16 bytes published) and ended (the
 //      run filled with the DMA line masked, so the owed completion is
 //      served, the run published and the channel re-armed inside the
@@ -1504,8 +1505,11 @@ void run_uart_edge(const char* op, LoopMode mode, uint32_t baud) {
 
 /// uart.harvest: THE MASKED WINDOW of harvest() (pl011/uart.hpp), whose
 /// guard covers the whole verb, read on the ruler around the one call
-/// (the guard's own instructions inside it) in the three states the verb
-/// meets, each the best of 8:
+/// (the guard's own instructions inside it)
+/// in the three states the verb meets, eight calls each, alternately COLD
+/// - the XIP cache flushed first (Xip::flush()), the path fetched from the
+/// flash as a program meets it after other code evicted it - and warm;
+/// each state's line gives the warm best and the cold WORST:
 ///   quiet    the run filling and nothing landed since the last look -
 ///            the owner's poll from a tick, the common call;
 ///   partial  16 bytes landed in the run: published (index arithmetic,
@@ -1544,25 +1548,33 @@ void run_harvest_window() {
     // handler out of the picture (no completion fires in the quiet and the
     // partial states, and the line is masked in the ended one) what the
     // drain returns is what the call published.
-    const auto window = [&](uint32_t& best, uint32_t& published) {
+    const auto window = [&](uint32_t& best, uint32_t& worst_cold, uint32_t& published, bool cold) {
+        if (cold) {
+            Xip::flush();
+        }
         const uint32_t t0 = Ruler::now();
         (void)RxEngined::harvest();
         const uint32_t t1 = Ruler::now();
         published = RxEngined::read_bulk(got);
-        best = t1 - t0 < best ? t1 - t0 : best;
+        if (cold) {
+            worst_cold = t1 - t0 > worst_cold ? t1 - t0 : worst_cold;
+        } else {
+            best = t1 - t0 < best ? t1 - t0 : best;
+        }
     };
     uint32_t quiet = 0xFFFFFFFFu, partial = 0xFFFFFFFFu, ended = 0xFFFFFFFFu;
+    uint32_t quiet_cold = 0, partial_cold = 0, ended_cold = 0;
     uint32_t published = 0;
     uint32_t quiet_published = 0, partial_published = 0, ended_published = 0;
     uint32_t idle_before = 0, busy_after = 0, runs_ended = 0;
     for (uint8_t i = 0; i < 8u; ++i) {
-        window(quiet, published);
+        window(quiet, quiet_cold, published, (i & 1u) == 0u);
         quiet_published += published;
     }
     for (uint8_t i = 0; i < 8u; ++i) {
         (void)RxEngined::write_bulk(payload_bytes(0, 16));
         settle();
-        window(partial, published);
+        window(partial, partial_cold, published, (i & 1u) == 0u);
         partial_published += published;
     }
     for (uint8_t i = 0; i < 8u; ++i) {
@@ -1602,7 +1614,7 @@ void run_harvest_window() {
         if (LoopRx::idle()) {
             ++idle_before;
         }
-        window(ended, published);
+        window(ended, ended_cold, published, (i & 1u) == 0u);
         ended_published += published;
         if (!LoopRx::idle()) {
             ++busy_after;
@@ -1614,14 +1626,20 @@ void run_harvest_window() {
     }
     tick_harvest = true;
     loop_down<RxEngined>();
-    print(serial, "  uart.harvest: the masked window of harvest(), best of 8 - quiet ", quiet,
+    print(serial, "  uart.harvest: the masked window of harvest(), warm best of 4 - quiet ", quiet,
           " cycles (", quiet_published, " bytes published over the 8), partial ", partial, " (",
           partial_published, "), ended ", ended, " (", ended_published, "; the engine idle before ",
           idle_before, " of 8, busy after ", busy_after, ", the run's tail published whole ", runs_ended,
-          ")", crlf);
+          "); cold worst of 4 - quiet ", quiet_cold, ", partial ", partial_cold, ", ended ", ended_cold, crlf);
     print(serial, "bench uart.harvest.quiet n=0 wall=", quiet, " busy=- irq=- isr=- rate=- wire=- x=-", crlf);
     print(serial, "bench uart.harvest.partial n=16 wall=", partial, " busy=- irq=- isr=- rate=- wire=- x=-", crlf);
     print(serial, "bench uart.harvest.ended n=0 wall=", ended, " busy=- irq=- isr=- rate=- wire=- x=-", crlf);
+    print(serial, "bench uart.harvest.quiet.cold n=0 wall=", quiet_cold, " busy=- irq=- isr=- rate=- wire=- x=-",
+          crlf);
+    print(serial, "bench uart.harvest.partial.cold n=16 wall=", partial_cold,
+          " busy=- irq=- isr=- rate=- wire=- x=-", crlf);
+    print(serial, "bench uart.harvest.ended.cold n=0 wall=", ended_cold, " busy=- irq=- isr=- rate=- wire=- x=-",
+          crlf);
 }
 
 /// THE QUESTION THE ENGINE'S EDGE STANDS ON: does the receive time-out
@@ -2273,7 +2291,15 @@ extern "C" void isr_systick() {
     // THE OWNER'S POLL, a TimeEvent's worth: under the receive engine no
     // vector ends a burst on this block (pl011/uart.hpp's dma_isr()), so
     // the burst edge of letter u's engined op is harvest() asked once a
-    // tick.
+    // tick. OUTSIDE harvest()'s stated context (main only), and safe here
+    // for what this one program does: harvest() runs its whole body under
+    // the family's critical section, so the tick cannot land inside the
+    // main loop's own harvest(); this handler is an interrupt body, over
+    // which no other handler nests on any platform brio runs on
+    // (docs/design/kernel.md, section 1), so the DMA line's completion cannot land inside
+    // this harvest() either; and the ring's consumer side stays main's.
+    // A program with a preemptive kernel, or the transport on the other
+    // core, keeps harvest() in main context.
     if (loop_mode == LoopMode::rx_engined && tick_harvest && RxEngined::harvest()) {
         edge_at = Ruler::now();
         edge_count = edge_count + 1u;

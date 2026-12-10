@@ -76,8 +76,22 @@
 //      none behind - and the HSI (stopped under the crystal's PLL),
 //      whose restart mostly raises no flag on this silicon, against the
 //      manual: what it raised is printed, not judged
+//   j  (by name, outside z) THE FAILURE STATES: a root that never starts,
+//      staged by naming an external clock (HSE bypass) over the board's
+//      crystal, which puts no clock on OSC_IN - first Rcc::hse_start()'s
+//      own answer, then a DynamicClock set() to that rate: false, SYSCLK
+//      parked on the HSI, the rate asked in the mirror, the console's
+//      divisor wrong - and then a set() to an HSI rate, which must bring
+//      the console back (the lines after it are the proof), and the boot
+//      rate again
+//
+// On the four 32 KB parts letter j is an image of its own (the groups line
+// below; design/overview.md, "A suite's image fits the family's smallest
+// chip"): beside letters a to i it left the CH32V203C6's image 2 % of its
+// flash.
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
+// build: groups = abcdefghi,j
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -1079,6 +1093,66 @@ void th_gates() {
     Rcc::disable(Bus::hb, rcc_hb_crc);
 }
 
+// ---------------------------------------------------------------------------
+// j - the failure states: a root that never starts, and the way back
+// ---------------------------------------------------------------------------
+
+/// A rate whose root never starts on these boards: an EXTERNAL clock of
+/// 16 MHz into OSC_IN (HSEBYP, RM 3.4.1), where the boards fit an 8 MHz
+/// crystal and nothing drives the pin - the oscillator's inverter is off in
+/// bypass, so the crystal does not oscillate and the pin sees no edge.
+/// 16 MHz and not the crystal's 8, so that the rate the users are rebased
+/// for differs from the HSI's 8 MHz the failed switch leaves running: the
+/// console's divisor is then wrong, the state a program must recover from.
+using ExtAbsent = Clock<ClockSource::external, 16'000'000, 16'000'000>;
+/// The failure's own pack: the bare HSI to come back to, and the absent
+/// root; the same two users as the suite's pack.
+using FailClock = DynamicClock<Rates<HsiBare, ExtAbsent>, Ticker, Serial>;
+static_assert(FailClock::rate_hz(0) == 8'000'000u && FailClock::rate_hz(1) == 16'000'000u);
+
+void tj_failures() {
+    const bool at_boot = go_to(boot_rate) && rate_in_force(boot_rate);
+    // THE ROOT ALONE FIRST: the bounded wait of hse_start() answers. Should
+    // the bypass start after all (an edge from somewhere on OSC_IN), the
+    // switch below would run the core from it, so the letter stops here.
+    console_drain();
+    const uint32_t c0 = Ruler::now();
+    const bool started = Rcc::hse_start(true);
+    const uint32_t probe_cycles = Ruler::now() - c0;
+    Rcc::hse_stop();
+    print(serial, "  HSE in bypass over the board's crystal: HSERDY ", started ? "ROSE" : "never rose", " in ",
+          probe_cycles / (Ruler::hz() / 1'000'000u), " us (", clock_timeout_turns, " polls at 144 MHz)", crlf);
+    bench.verdict("an external clock named over the board's crystal never starts: hse_start(bypass) answers false",
+                  at_boot && !started);
+    if (started) {
+        bench.skip_rest("the bypass root started, so this board cannot stage a root that never starts this way");
+        return;
+    }
+
+    // THE FAILED SWITCH, and nothing printed until the console is back:
+    // the users are rebased for 16 MHz first, then the switch fails past
+    // the park on the HSI, so the console runs at half its rate meanwhile.
+    console_drain();
+    const bool ext_ok = FailClock::set(ExtAbsent::hz);
+    const SysclkSource after_src = Rcc::sysclk_status();
+    const uint32_t mirror = FailClock::hz();
+    const bool hse_up = Rcc::hse_ready();
+    const bool back = FailClock::set(HsiBare::hz);
+    const SysclkSource back_src = Rcc::sysclk_status();
+    Rcc::hse_stop();
+    print(serial, "  set(16 MHz external) answered ", ext_ok ? "TRUE" : "false", ", SYSCLK then on ",
+          source_name(after_src), ", the mirror at ", mirror, " Hz, HSERDY ", hse_up, "; set(8 MHz HSI) answered ",
+          back ? "true" : "FALSE", ", SYSCLK on ", source_name(back_src), crlf);
+    bench.verdict("a switch to a root that never starts answers false", !ext_ok);
+    bench.verdict("and leaves SYSCLK parked on the HSI, the root it took first", after_src == SysclkSource::hsi);
+    bench.verdict("its mirror names the rate asked (DynamicClock's contract for a failed init())",
+                  mirror == ExtAbsent::hz);
+    bench.verdict("A SET() TO AN HSI RATE BRINGS THE CONSOLE BACK: it answers true, SYSCLK runs on the HSI and this "
+                  "line came through at the divisor computed for it",
+                  back && back_src == SysclkSource::hsi && FailClock::hz() == HsiBare::hz);
+    bench.verdict("and the suite's pack takes the boot rate again", go_to(boot_rate) && rate_in_force(boot_rate));
+}
+
 void banner() {
     print(serial, crlf, "test_vx03_clock on ", device::part_name, " - the clock tree",
           crlf, crlf);
@@ -1124,6 +1198,7 @@ int main() {
     bench.letter('g', "the clock output on its pad", tg_mco);
     bench.letter('h', "the peripheral gates, one at a time", th_gates);
     bench.letter('i', "the ready interrupts of the LSI, the HSI, the PLL and the LSE", ti_ready);
+    bench.letter('j', "the failure states: a root that never starts, and the console back", tj_failures, false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=",

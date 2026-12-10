@@ -157,7 +157,9 @@ program wants.
   `write_wait`, `idle`, `tx_address`), `PioUartRx<n, sm, pin>`
   (init(clock, baud, pull): 3.6.4's program with the frame check;
   `read` (the top byte), `readable`, `read_wait`, `frame_error()` -
-  flag 4 + sm -, `rx_top_byte_address`), `PioSquareWave<n, sm, pin>`
+  flag 4 + sm -, `overrun()` - the machine waited on a full receive
+  FIFO since the last call, FDEBUG's RXSTALL read and cleared -,
+  `rx_top_byte_address`), `PioSquareWave<n, sm, pin>`
   (init(clock, hz): a four-cycle wave), `PioPwm<n, sm, pin, period>`
   (a PwmChannel: `init(divider)`, `duty`; a pulse of (period + 1) x 3
   machine cycles). Every other program is the application's, written
@@ -203,7 +205,7 @@ Sm::enable(true);
 ## Bench findings
 
 The reference suite is `test_rp2040_pio`, green on the WeAct board:
-two letters wireless in z (13 verdicts), six by name on two wires (GP13
+letters a and h wireless in z (13 verdicts) beside letter o (below), six by name on two wires (GP13
 into GP15, GP17 into GP9) with the PWM block's counters at the far ends.
 
 - THE ENCODINGS: the transmitter's four words (0x9FA0 0xF727 0x6001
@@ -253,6 +255,16 @@ into GP15, GP17 into GP9) with the PWM block's counters at the far ends.
     set up first and the transmitter after, the receiver reading the
     transmitter's output through the pad's input: 64 bytes exact at
     115200 and at 1 Mbaud, no frame error.
+- THE RECEIVER'S FULL FIFO (letter o, wireless, the same pad): the
+  program's blocking push stalls the machine on a full FIFO, and the
+  frames that cross the pad meanwhile are never sampled. Forty numbered
+  frames read from 20 frames after the first start bit - the push
+  completing in the twentieth frame's stop bit, the line high: 29
+  delivered, 11 lost, RXSTALL set and the frame flag down, on three runs,
+  every byte read a frame sent, in order. A loss was then reported by
+  nothing; `overrun()` is that RXSTALL. A push completing inside a frame
+  can make a byte up (`overrun()`'s comment): the letter now stages it,
+  owed below.
 
 ## Not covered yet
 
@@ -272,3 +284,11 @@ Driver gaps, each with its reason:
   pads, phase-compared through the pads' own inputs by a sampler
   machine (no wire needed - letter h reads a pad that way), would
   measure it.
+
+Implemented but not bench-verified, each with what would measure it:
+
+- `overrun()` judged by letter o (both full-FIFO episodes report it, the
+  eight-frame control does not), the episode read only after the line
+  went idle, and the push completing inside a zero data bit (the nine
+  bytes before it whole, the receiver back in step by frame 21, what lies
+  between printed): ten runs of the letter.

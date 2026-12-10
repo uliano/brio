@@ -156,6 +156,14 @@
 //      them, up before the START, caught at the third byte and on a read's second-
 //      last byte, writes and reads: the status, the far end's count, the next read's
 //      bytes, the event vector's entries
+// and in this board's set, no peer needed:
+//   u  THE BUS ERROR, staged: a write to an address nobody answers, through the
+//      plain host and the DMA host, and this board's own SDA pad pulled low
+//      across the address's ninth clock and let go while SCL is still high - a
+//      STOP where none belongs, which RM 19.5.1 calls a bus error (BERR), with
+//      no NACK and no lost arbitration beside it: the status, the error
+//      vector's entry, the controller two milliseconds on (START, STOP, MSL,
+//      BUSY, both lines high), the next tenure on the same host
 //
 // With the peer attached `x` outlasts `brio run`'s default 60 s (the
 // peer's command windows are hundreds of milliseconds each): pass
@@ -175,7 +183,7 @@
 // and its proof did not fit beside all four.
 //
 // THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
-// of this board alone, a and j, whatever image the far board runs; `x` runs
+// of this board alone, a, j and u, whatever image the far board runs; `x` runs
 // every other letter but r, which runs by name, with that board on
 // `twi_peer`. Each letter of `x` proves its peer first - the pull-ups read
 // high, then a ping twi_peer alone acknowledges with an ack frame
@@ -185,8 +193,8 @@
 // fails the same way without the peer, and its `z` says it runs nothing.
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = ab,cd,ef,gh,ij,kr,ln,o,qs,tw,y
-// build: groups.v203c8 = abcdefgh,ijklnr,oqstw,y
+// build: groups = ab,cd,ef,gh,ij,kr,ln,o,qs,tw,y,u
+// build: groups.v203c8 = abcdefgh,ijklnru,oqstw,y
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -4123,6 +4131,157 @@ void ts_same_owner() {
 }
 
 // ===========================================================================
+// u - the bus error, staged on this board's own SDA pad
+// ===========================================================================
+
+/// What one staged bus error left.
+struct BusErrorRun {
+    bool staged = false;          ///< the nine rises seen and the misplaced STOP made inside the ninth's high
+    uint8_t rises = 0;            ///< SCL rises counted before the STOP was made (nine when staged)
+    uint8_t status = no_answer;   ///< the tenure's answer
+    uint32_t er_entries = 0;      ///< the error vector's entries over the tenure
+    uint16_t ctlr1 = 0;           ///< CTLR1 two milliseconds after the answer
+    uint16_t star2 = 0;           ///< STAR2 then
+    bool lines_high = false;      ///< SCL and SDA both high then
+    uint8_t next = no_answer;     ///< the next tenure on the same host: a write to nobody
+};
+
+/// One SCL edge waited for, the level `high`, bounded: 100 us on the ruler
+/// is ten periods at 100 kHz, so a missing edge is a stage that failed, not
+/// a slow bus.
+bool scl_reaches(bool high) {
+    return brio::cycles_until<Ruler>([high] { return SclPin::read() == high; }, 100u).has_value();
+}
+
+/// The same with interrupts masked, where the ruler, built on the kernel
+/// tick, may not be read (util/test_wait.hpp, "Who calls what"): bounded
+/// in TURNS instead. A turn is one pad read through the GPIO port's input
+/// register and a compare and a branch, two cycles at the least at 96 MHz,
+/// so 4800 turns last 100 us at the least - ten SCL periods at 100 kHz, an
+/// edge that does not come being a stage that failed - and, at the bus
+/// read's few cycles a turn, well under a millisecond masked at the most.
+bool scl_reaches_masked(bool high) {
+    constexpr uint32_t turns = 4800u;   // 100 us x 96 cycles / 2 cycles a turn at the least
+    for (uint32_t i = 0; i < turns; ++i) {
+        if (SclPin::read() == high) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// A WRITE OF TWO BYTES TO AN ADDRESS NOBODY ANSWERS, at 100 kHz, through
+/// the host `HostT` on the engine its requests name, and a STOP made where
+/// none belongs (RM 19.5.1, BERR: "a START or STOP condition ... detected
+/// in a non-valid position"). The ninth clock of the address is the
+/// acknowledge: the controller lets SDA go for it, so nothing but this
+/// board's pad drives SDA there and no arbitration is judged on it. The pad
+/// pulls SDA low after the eighth clock falls (the address acknowledged:
+/// no NACK) and lets it go once the ninth has risen and 1 us has passed -
+/// SDA rising with SCL high, 4 us before SCL falls (CCR 240 at PB1 48 MHz:
+/// 5 us high). The first rise is waited for with interrupts open (the
+/// event vector writes the address at SB, before any clock); the eight
+/// after it are counted with interrupts masked, some 80 us, so no handler
+/// moves the pad's moment out of the ninth clock's high half.
+template <typename HostT>
+BusErrorRun bus_error_run() {
+    BusErrorRun run{};
+    tx_buf[0] = 0xA5;
+    tx_buf[1] = 0x5A;
+    typename HostT::Request r{};
+    r.addr = nobody_addr;
+    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+    r.tx_len = 2;
+    r.rx = lend<Lease::reply>(static_cast<uint8_t*>(nullptr));
+    r.rx_len = 0;
+    r.speed = I2cSpeed::standard_100k;
+    r.engine = engine_of<HostT>;
+    host_done = false;
+    host_isr_entries = 0;
+    const uint32_t er0 = error_isr_entries;
+    const bool at_once = HostT::start(r);
+    if (!at_once && scl_reaches(false) && scl_reaches(true)) {
+        run.rises = 1;
+        InterruptGuard guard;
+        bool edges = true;
+        while (edges && run.rises < 8u) {
+            edges = scl_reaches_masked(false) && scl_reaches_masked(true);
+            run.rises = static_cast<uint8_t>(run.rises + (edges ? 1u : 0u));
+        }
+        if (edges && scl_reaches_masked(false)) {
+            inject_start();   // SDA low through the eighth clock's low half: the address acknowledged
+            if (scl_reaches_masked(true)) {
+                run.rises = 9;
+                (void)delay_us(clock, 1);   // the STK's own count: right with interrupts masked (qingke/delay.hpp)
+                inject_stop();              // SDA rising with SCL high: the misplaced STOP
+                // Staged only if SCL was still high once SDA had risen: a
+                // release that slipped past the high half is a legal level
+                // change under a low clock, no misplaced STOP.
+                run.staged = SclPin::read();
+            }
+        }
+        if (!run.staged) {
+            inject_stop();
+        }
+    }
+    const bool answered =
+        at_once || brio::wait_ticks<P>([] { return host_done; }, tenure_bound_ms);   // judged as the status
+    run.status = answered ? HostT::status() : no_answer;
+    run.er_entries = error_isr_entries - er0;
+    if (!answered) {
+        (void)HostT::recover();
+    }
+    settle_ms(2);
+    run.ctlr1 = H::regs().CTLR1;
+    run.star2 = H::status2();
+    run.lines_high = SclPin::read() && SdaPin::read();
+    uint8_t w[2] = {0x11, 0x22};
+    if constexpr (HostT::has_dma) {
+        run.next = dma_tenure(nobody_addr, w, 2, nullptr, 0, I2cSpeed::standard_100k);
+    } else {
+        run.next = host_tenure(nobody_addr, w, 2, nullptr, 0, I2cSpeed::standard_100k);
+    }
+    return run;
+}
+
+void print_bus_error(const char* name, const BusErrorRun& run) {
+    print(serial, "  ", name, ": ", run.staged ? "the misplaced STOP made" : "NOT STAGED", " (", run.rises,
+          " SCL rises), status ", run.status, " (i2c_bus_error = ", i2c_bus_error, "), error vector entries ",
+          run.er_entries, crlf);
+    print(serial, "    2 ms on: CTLR1 ", hex(run.ctlr1), " STAR2 ", hex(run.star2), ", lines ",
+          run.lines_high ? "high" : "NOT BOTH HIGH", "; the next write to nobody answered ", run.next,
+          " (i2c_nack_addr = ", i2c_nack_addr, ")", crlf);
+}
+
+bool bus_error_whole(const BusErrorRun& run) {
+    return run.staged && run.status == i2c_bus_error && run.er_entries >= 1u &&
+           (run.ctlr1 & (i2c_start | i2c_stop)) == 0u && (run.star2 & (i2c_msl | i2c_busy)) == 0u &&
+           run.lines_high && run.next == i2c_nack_addr;
+}
+
+void tu_bus_error() {
+    host_ready();
+    if (!wire_pulled_up()) {
+        bench.verdict("the I2C wires are held up (the pair's pull-ups): the bus error wants a bus", false);
+        return;
+    }
+    const BusErrorRun plain = bus_error_run<Host>();
+    print_bus_error("the plain host, its event vector", plain);
+    dma_host_up();
+    const BusErrorRun engined = bus_error_run<DmaHost>();
+    dma_host_down();
+    print_bus_error("the DMA host, its engines named", engined);
+    bench.verdict("the misplaced STOP was made inside the address's ninth clock, both hosts",
+                  plain.staged && engined.staged);
+    bench.verdict("THE BUS ERROR ENDS THE TENURE: i2c_bus_error through the error vector, the controller "
+                  "out of master mode with no START or STOP left requested, both lines high two "
+                  "milliseconds on, and the next tenure on the same host exact (i2c_nack_addr) - the "
+                  "plain host",
+                  bus_error_whole(plain));
+    bench.verdict("and the same through the DMA host", bus_error_whole(engined));
+}
+
+// ===========================================================================
 // the banner
 // ===========================================================================
 
@@ -4948,6 +5107,8 @@ int main() {
     bench.second_letter('t', "THE TWO BOUNDS OF start() against their names, and with the STK stopped", tt_bounds);
     bench.second_letter('w', "A REQUEST INTO A TENURE ANOTHER CONTROLLER IS CLOCKING: the resets taken, what each side saw",
                  tw_live_tenure);
+    bench.letter('u', "THE BUS ERROR staged on this board's SDA pad: the status, the controller, the next "
+                      "tenure, both hosts", tu_bus_error);
     bench.letter('r', "THE LATE REPEATED START against the peer: the START after BTF by hand, "
                       "the target's tally printed and nothing judged",
                  tr_late_start, false);

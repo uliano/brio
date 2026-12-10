@@ -243,8 +243,10 @@ and every pad of this chip offers all three (9.4).
   cycles a bit, the FIFO joined; `write`, `writable`, `write_wait`,
   `idle`, `tx_address`), `PioUartRx<n, sm, pin>` (init(clock, baud,
   pull): 11.6.4's program with the frame check; `read` (the top byte),
-  `readable`, `read_wait`, `frame_error()` - flag 4 + sm -,
-  `rx_top_byte_address`), `PioSquareWave<n, sm, pin>` (init(clock, hz): a
+  `readable`, `read_wait`, `frame_error()` - flag 4 + sm -, `overrun()` -
+  the machine waited on a full receive FIFO since the last call, FDEBUG's
+  RXSTALL read and cleared -, `rx_top_byte_address`),
+  `PioSquareWave<n, sm, pin>` (init(clock, hz): a
   four-cycle wave), `PioPwm<n, sm, pin, period>` (a PwmChannel:
   `init(divider)`, `duty`; a pulse of (period + 1) x 3 machine cycles).
   Every other program is the application's, written with the encoders.
@@ -308,11 +310,11 @@ brio::Pio<0>::enable_across(0x1, {.next = 0x8});
 
 ## Bench findings
 
-All of them on an RP2350 in the QFN-80 package, **stepping A2**, clk_sys
+All of them but the last on an RP2350 in the QFN-80 package, **stepping A2**, clk_sys
 at 150 MHz, and all of them on BOTH architectures: `test_rp2350_pio`
 reported **30 pass, 0 fail** on the Cortex-M33 pair and on the Hazard3
 pair, from one source, each on three flash-and-run cycles, with the two
-wires fitted; its z, the five wireless letters, reports 25 on each half. No verdict of
+wires fitted; its z, the five wireless letters before letter o, reports 25 on each half. No verdict of
 this chapter reads differently between the halves.
 
 - **VERSION 1 ON ALL THREE BLOCKS**, with thirty-two instructions, four
@@ -411,6 +413,16 @@ this chapter reads differently between the halves.
   0x69B97F71) on the first run after a flash. And WAIT 1 GPIO 6 is
   released by GP6 with GPIOBASE 0 and by **GP22** with GPIOBASE 16: the
   index moves with the window.
+- **THE RECEIVER'S FULL FIFO** (letter o, wireless, PIO2's machines 2 and
+  3 on one pad), on the RP2350A, stepping A4, both halves: the program's
+  blocking push stalls the machine on a full FIFO, and the frames that
+  cross the pad meanwhile are never sampled. Forty numbered frames read
+  from 20 frames after the first start bit - the push completing in the
+  twentieth frame's stop bit, the line high: 29 delivered, 11 lost,
+  RXSTALL set and the frame flag down, on five runs, every byte read a
+  frame sent, in order. A loss was then reported by nothing; `overrun()`
+  is that RXSTALL. A push completing inside a frame can make a byte up
+  (`overrun()`'s comment): the letter now stages it, owed below.
 
 ## Not covered yet
 
@@ -433,4 +445,9 @@ Driver gaps, each with its reason:
 Implemented but not bench-verified, each with what would measure it:
 
 - The tasks on the QFN-60 package, which the stratum compiles for and
-  no suite has run on yet: the suite on the WeAct RP2350A.
+  on which only letter o has run: the whole suite on the WeAct RP2350A.
+- `overrun()` judged by letter o (both full-FIFO episodes report it, the
+  eight-frame control does not), the episode read only after the line
+  went idle, and the push completing inside a zero data bit (the nine
+  bytes before it whole, the receiver back in step by frame 21, what lies
+  between printed): ten runs of the letter on each half.

@@ -134,7 +134,10 @@ What this chip offers that bears on cost, each used or declined:
   between packets); declined on the bulk IN, where the device keeps one
   packet in flight (`in_slots` one, "Not covered yet").
 - The dual-port RAM as the packet's only home: a packet sent is copied
-  into it by the core, a byte at a time, and a packet received is copied
+  into it by the core a word a store (`copy_in()`: whole words while four
+  bytes remain, the tail as bytes; an unaligned source read a byte a
+  load, since the Cortex-M0+ faults on an unaligned word load), and a
+  packet received is copied
   out of it into the port's ring with `memcpy` (the RAM takes 8-, 16- and
   32-bit reads); no DMA - the copy is 64 bytes inside the vector that
   serves the completion, and a channel would need its own vector and its
@@ -449,7 +452,26 @@ on this controller with the WeAct board. The device and port of this page
 have their host suite green (`test_usb_device`: both simulated
 controller shapes, the interleavings at the shared words) and the
 reference suite built for both boards; their measurements on the board
-are the second list below.
+are the second list below, but for the recoveries the host stages:
+
+- **A request abandoned, answered late** (letter l, three runs): sixteen
+  rounds, each the kernel held 30 ms so the dispatch answers late, the
+  host's request abandoned at 5 ms and another asked - after the late
+  answer was offered on endpoint zero with nobody to take it, or inside
+  the hold. Every second answer was its own, byte for byte, on every
+  round: the stale offer withdrawn under EP_ABORT as the new setup packet
+  was reported; two setup packets a round, no fault, no stale answer.
+- **A bus reset under traffic** (letter r, three runs): three
+  USBDEVFS_RESETs between the packets of an echo, the numbered stream back with no word
+  twice or out of order, judged by a host that allowed two breaks after
+  each reset (the judge of the resumption is owed below). The device counts
+  two bus resets for each, as it does at an attach (letter a): the
+  bench's Linux host resets the port twice in one enumeration, which the
+  STM32H5's controller counts too.
+- **A suspend under traffic** (letter s, three runs): two autosuspends,
+  each with the echo queued and the port closed under it, each resumed;
+  two suspends and two resumes counted, no bus reset, the stream in order
+  under the same host (the judge of the resumption owed below).
 
 ## Not covered yet
 
@@ -490,13 +512,19 @@ Implemented but not bench-verified, each with what would measure it:
   power cycle of the hub's port, a watchdog reset and a core reset under
   a configured session, the host's disconnect at the reset and its
   connect timed.
-- Endpoint zero's withdraw at a setup packet, the `overtaken` refusal of
-  an offer and of a stall, and the pass's last look (played on the
-  simulated controller at every point of a pass and between the steps of
-  a hand-over); the windows' figures above are counted in the listing,
-  not timed: a host that abandons a transfer mid-data-stage, which the
-  bench's hosts do not, driven by a host script, and the hand-over and
-  the path to the next withdraw timed on a pin against the bus.
+- The `overtaken` refusal of an offer and of a stall, and the pass's last
+  look (played on the simulated controller at every point of a pass and
+  between the steps of a hand-over; the withdraw of a standing offer is
+  measured, letter l): a host cannot place a setup packet inside the few
+  dozen cycles of a hand-over, so a build holding the vector off across
+  one would; the windows' figures above are counted in the listing, not
+  timed - the hand-over and the path to the next withdraw timed on a pin
+  against the bus would.
+- Letters r and s under the host's judge of the resumption (a word
+  missing only inside a cut's range, the new session's first OUT packet
+  among what may not be missing), r with each reset inside a pour of
+  packets back to back and its bus resets judged as three equal groups:
+  ten runs each.
 - A freeze that runs out ending the session `dead`: no run has made the
   controller hold an endpoint past 200 us.
 - `Usb::sie_errors` reporting a real error: a cable pulled mid-packet,

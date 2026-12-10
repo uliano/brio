@@ -54,6 +54,13 @@
 //      counted on its own pad's input; and the serial port on PIO1's
 //      machines 2 and 3 sharing ONE pad - the receiver reads the
 //      transmitter's output through the pad's input, no wire
+//   o  THE RECEIVER'S FULL FIFO, WIRELESS (PIO1's machines 2 and 3 on GP14,
+//      as h): frames sent with nobody reading, the blocking push stalled,
+//      then read with the line idle and with the push completing inside a
+//      zero data bit of a frame on the wire; the bytes judged against the
+//      frames sent, the resumption back in step where the program's
+//      arithmetic puts it, and a loss reported
+//      (rp_pio_overrun.hpp)
 //
 // build: boards = pico,weact2040
 // build: monitor_speed = 115200
@@ -848,6 +855,13 @@ extern "C" void isr_dma_0() {
     }
 }
 
+// =============================================================================
+// o - the receiver's full FIFO, wireless
+// =============================================================================
+#include "rp_pio_overrun.hpp"
+
+void to_overrun() { pio_overrun::run<PioUartTx<1, 2, 14>, PioUartRx<1, 3, 14>, 14>(); }
+
 int main() {
     const bool clock_ok = SysClock::init();
     const bool timer_ok = brio::Timer::init(clock);
@@ -865,6 +879,8 @@ int main() {
     bench.letter('f', "the interrupts and the flags", tf_interrupts, false);
     bench.letter('g', "the sampler", tg_sampler, false);
     bench.letter('h', "the corners: relative IRQ, STATUS, the 65536 divider, PIO1's machines 2 and 3 (wireless)", th_corners);
+    bench.letter('o', "the receiver's full FIFO: the resume idle and mid-frame, a loss reported (wireless)",
+                 to_overrun);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL125" : "FAILED", " timer=", timer_ok ? "1us" : "FAILED",
