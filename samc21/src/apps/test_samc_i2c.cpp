@@ -1,6 +1,6 @@
 // THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs letter a, the
 // block alone, whatever image the far board runs; `y` runs the two-board
-// letters, b to q with that board on `twi_peer`. Each letter of `y` proves
+// letters, b to r with that board on `twi_peer`. Each letter of `y` proves
 // its peer first - a ping on the command address, which twi_peer alone
 // acknowledges with an ack frame (ensure_link()) - and fails on "no peer
 // answered" without it.
@@ -36,13 +36,16 @@
 // a clock that runs fast. Every other letter runs at the standard rate f
 // times.
 //
-// THE ENGINED HOST (letters p, q and s): the same SERCOM with a
+// THE ENGINED HOST (letters p, q, r and s): the same SERCOM with a
 // DmaTxEngine on channel 1, the two host types taking SERCOM3 in turn
 // (switch_to(), the vectors following `mode`). p proves the engine named
 // by the Request - a write from one byte on the engine, what it cannot
 // carry on the pump, the refusal on the host with no engine, the NACKs, a
 // transfer error; q re-runs c, d and o with every tenure naming
-// I2cEngine::dma; s, not in `z`, writes for ten minutes beside the
+// I2cEngine::dma; r puts a timed I2cBus over the engined host and wedges a
+// write in flight (the peer stretching 60 ms a byte): i2c_timeout, recover()
+// abandoning the block once, the next engined write exact at the peer; s,
+// not in `z`, writes for ten minutes beside the
 // console moved onto its own transmit engine (channel 0), every console
 // line numbered and carrying its CRC for the host to judge.
 //
@@ -184,6 +187,7 @@ volatile uint8_t xfer_status = i2c_ok;
 volatile uint32_t isr_completions = 0;
 bool bus_ao_live = false;
 bool timed_ao_live = false;   ///< letter l's TIMED arbiter takes the completions
+bool timed_dma_live = false;  ///< letter r's TIMED arbiter over the engined host takes them
 
 /// Which host owns SERCOM3: the pump-only I2cHw, or I2cDma - every helper
 /// below (tenure(), engine_up(), host_start()) and the two vectors follow
@@ -232,19 +236,69 @@ void host_release() {
     }
 }
 
+/// The first failing tenure since diag_arm(), as it stood: the bus state and
+/// the pads (and whether they were muxed) before the start, the start's own
+/// answer, and - for one that never finished - STATUS and INTFLAG at the
+/// deadline and whether the re-init after it came up. ensure_link() prints
+/// it when no peer answered.
+struct TenureDiag {
+    bool armed = false;
+    bool taken = false;
+    uint8_t mode = 0;
+    uint8_t busstate = 0xFF;
+    uint8_t sda = 0xFF, scl = 0xFF;   ///< 2 = the pad not muxed to the SERCOM
+    bool ended_in_start = false;
+    uint8_t status = 0xFF;
+    uint16_t st_reg = 0;
+    uint8_t intflag = 0;
+    bool reinit = false;
+};
+TenureDiag diag{};
+void diag_arm() { diag = TenureDiag{.armed = true}; }
+
+uint8_t pad_state(bool muxed, bool level) { return muxed ? (level ? 1u : 0u) : 2u; }
+
 uint8_t tenure(const I2cHw::Request& r, uint16_t deadline_ms = 300) {
     xfer_done = false;
+    TenureDiag d{};
+    d.mode = static_cast<uint8_t>(mode);
+    d.busstate = static_cast<uint8_t>(Raw::bus_state());
+    d.sda = pad_state(Pin<bus_pads.sda_pin.port, bus_pads.sda_pin.pin>::has_function(),
+                      Pin<bus_pads.sda_pin.port, bus_pads.sda_pin.pin>::read());
+    d.scl = pad_state(Pin<bus_pads.scl_pin.port, bus_pads.scl_pin.pin>::has_function(),
+                      Pin<bus_pads.scl_pin.port, bus_pads.scl_pin.pin>::read());
     if (host_start(r)) {
+        d.ended_in_start = true;
+        d.status = host_status();
+        if (diag.armed && !diag.taken && d.status != i2c_ok) {
+            diag = d;
+            diag.armed = true;
+            diag.taken = true;
+        }
         return host_status();   // the degenerate synchronous failure
     }
     if (!brio::wait_until<Ruler>([] { return xfer_done; }, deadline_ms * 1000u)) {
+        d.st_reg = Raw::status();
+        d.intflag = Raw::flags();
+        d.status = 0xEE;
         // The engine is MID-TENURE (a parked START against a busy
         // bus, usually): abandoning it without recovery would hand
         // every later letter a wedged engine. Release and re-init -
         // the deadline is the suite's own, so the cleanup is too.
         host_release();
-        (void)engine_up();
+        d.reinit = engine_up();
+        if (diag.armed && !diag.taken) {
+            diag = d;
+            diag.armed = true;
+            diag.taken = true;
+        }
         return 0xEE;   // the suite's own "it did not finish" marker
+    }
+    if (diag.armed && !diag.taken && xfer_status != i2c_ok) {
+        d.status = xfer_status;
+        diag = d;
+        diag.armed = true;
+        diag.taken = true;
     }
     return xfer_status;
 }
@@ -287,6 +341,12 @@ twilink::Decoder dec;
 bool link_quiet = false;
 
 
+/// The command channel's last two tenures, as the host answered them: what a
+/// peer that does not answer is read by (ensure_link()'s message). 0xEE is
+/// tenure()'s own "did not finish".
+uint8_t link_write_st = 0xFF;
+uint8_t link_read_st = 0xFF;
+
 bool send_frame(Op op, const uint8_t* p, uint8_t len) {
     uint8_t n = 0;
     twilink::write_frame(
@@ -294,12 +354,14 @@ bool send_frame(Op op, const uint8_t* p, uint8_t len) {
             if (n < sizeof frame_buf) frame_buf[n++] = b;
         },
         op, p, len);
-    return write_tenure(twilink::command_addr, frame_buf, n) == i2c_ok;
+    link_write_st = write_tenure(twilink::command_addr, frame_buf, n);
+    return link_write_st == i2c_ok;
 }
 
 bool recv_frame(twilink::Frame& out) {
     dec.reset();
-    if (read_tenure(twilink::command_addr, twilink::response_bytes) != i2c_ok) {
+    link_read_st = read_tenure(twilink::command_addr, twilink::response_bytes);
+    if (link_read_st != i2c_ok) {
         return false;
     }
     for (uint8_t i = 0; i < twilink::response_bytes; ++i) {
@@ -332,8 +394,8 @@ bool command(Op op, const uint8_t* p = no_payload, uint8_t len = 0) {
     }
     if (!link_quiet) {
         print(serial, "    LINK FAILURE op ", hex(twilink::byte_of(op)),
-              ": the peer board must be running `twi_peer` (brio "
-              "flash C twi_peer); check the two I2C wires and the pull-ups.",
+              ": the peer board must be running `twi_peer` (samc21's or "
+              "avrxt's); check the two I2C wires and the pull-ups.",
               crlf);
     }
     return false;
@@ -379,7 +441,19 @@ bool switch_to(Mode m) {
     return engine_up();
 }
 
+/// The peer proof, which the bench runs before a two-board letter's body as
+/// well as the letter's need_peer() inside it - so on a letter run by name
+/// after a boot it is the first code to touch SERCOM3, and it brings the
+/// host of the current `mode` up itself (engine_up(): a reset and a
+/// configure, cheap, the same call every letter opens with), as the AVR
+/// suite's link_up() does. A ping through a host nobody brought up meets a
+/// disabled SERCOM and an empty speed table: start() refuses it.
 bool ensure_link() {
+    diag_arm();
+    if (!engine_up()) {
+        print(serial, "  the I2C host did not come up for the peer proof (SERCOM3)", crlf);
+        return false;
+    }
     link_quiet = true;
     for (uint8_t k = 0; k < 3; ++k) {
         if (command(Op::ping)) {
@@ -390,9 +464,28 @@ bool ensure_link() {
     link_quiet = false;
     print(serial,
           "  THE PEER DID NOT ANSWER. The peer board must be running `twi_peer` "
-          "(brio flash C twi_peer). Check the desk's two I2C "
-          "wires (PA22-PA22, PA23-PA23), the pull-ups and the GND.",
+          "(samc21's or avrxt's). Check the two I2C wires from PA22 (SDA) and "
+          "PA23 (SCL) to its bus, the pull-ups and the GND.",
           crlf);
+    // What the last attempt met, for the reader to tell a deaf peer (the
+    // address NACKed, i2c_nack_addr) from a wire that breaks the host's tenure
+    // (i2c_bus_error or i2c_arb_lost: a glitch or a second driver) or a bus
+    // that never comes back (0xEE): the two tenures' answers, then the bus
+    // state and the two pads as they stand.
+    print(serial, "  the last ping: write ", hex(link_write_st), ", read ", hex(link_read_st),
+          " (nack_addr ", hex(i2c_nack_addr), ", bus_error ", hex(i2c_bus_error), ", arb_lost ",
+          hex(i2c_arb_lost), "); BUSSTATE ", static_cast<uint8_t>(Raw::bus_state()), ", SDA ",
+          Pin<bus_pads.sda_pin.port, bus_pads.sda_pin.pin>::read() ? 1 : 0, ", SCL ",
+          Pin<bus_pads.scl_pin.port, bus_pads.scl_pin.pin>::read() ? 1 : 0, crlf);
+    if (diag.taken) {
+        print(serial, "  its first failing tenure: mode ", diag.mode, ", BUSSTATE before ",
+              diag.busstate, " (0 unknown, 1 idle, 2 owner, 3 busy), SDA ", diag.sda, " SCL ",
+              diag.scl, " (2 = pad not muxed); ", diag.ended_in_start ? "ended in start(), " : "",
+              "status ", hex(diag.status), ", STATUS ", hex(diag.st_reg), " INTFLAG ",
+              hex(diag.intflag),
+              diag.status == 0xEEu ? (diag.reinit ? ", re-init after it up" : ", re-init after it FAILED")
+                                   : "", crlf);
+    }
     return false;
 }
 
@@ -3071,6 +3164,174 @@ void tq_under_dma() {
 }
 
 // ===========================================================================
+// r - THE TIMED BUS OVER AN ENGINED WRITE: recover() with a block in flight
+// ===========================================================================
+//
+// Letter l times the engineless host; this one puts util/bus_master.hpp's
+// per-bus timeout over I2cDma, whose write rides the transmit engine
+// (channel 1), and wedges it while the block is in flight: the peer serves
+// stretching SCL 60 ms after each data byte, past the 35 ms limit. The
+// arbiter's clock answers i2c_timeout and calls recover(), which abandons
+// the block in flight first (samc21/i2c.hpp: TxEngine::abandon(), counted in
+// DmaTxEngine::faults()) - a channel disabled mid-block, the rule's case
+// with no other channel running here. Then the peer's own deadline (400 ms)
+// restores it, and the next engined write through the same arbiter is judged
+// at the peer: its report's count, sum and first byte, one address match.
+//
+// THE BOUND on the reply is letter l's: 35 ticks of the 1000 Hz tick, the
+// event maturing on the 35th tick boundary after the post, read by the pump
+// within its turn - [35, 55) ms. The stretch ends no earlier than 60 ms.
+
+namespace tr {
+
+constexpr uint32_t timeout_ms = 35;
+using TimedDmaBus = I2cBus<I2cDma, P, 3, BusPassThrough, ticks_from_ms<P>(timeout_ms)>;
+
+struct Send {
+    uint8_t len;
+};
+
+class Driver : public Fsm<Driver, I2cDone, Send> {
+public:
+    static inline EventQueue<Event, 8, P> queue;
+    static inline uint8_t replies = 0;
+    static inline uint8_t last_status = 0xEE;
+    static inline uint32_t last_at = 0;
+
+    static void init() {
+        replies = 0;
+        last_status = 0xEE;
+        last_at = 0;
+        start(&running);
+    }
+    static void dispatch(const Event& e) { Fsm::dispatch(e); }
+
+private:
+    static Status running(const Event& e) {
+        return brio::match(
+            e,
+            [](const Send& s) {
+                post<TimedDmaBus>(I2cDma::Request{
+                    .addr = twilink::dut_addr,
+                    .tx = lend<Lease::reply>(static_cast<const uint8_t*>(bigbuf)),
+                    .tx_len = s.len,
+                    .rx = {},
+                    .rx_len = 0,
+                    .reply = reply_to<Driver, I2cDone>(),
+                    .speed = I2cSpeed::standard_100k,
+                    .engine = I2cEngine::dma,
+                });
+                return handled();
+            },
+            [](const I2cDone& d) {
+                ++replies;
+                last_status = d.status;
+                last_at = Ticker::millis();
+                return handled();
+            },
+            [](auto) { return unhandled(); });
+    }
+};
+
+using Kernel = Tenuto<P, Driver, TimedDmaBus>;
+
+/// The kernel loop's turn, as letter l's: the timeout matures in
+/// TimeEvents<P>::process(), where Tenuto::run() has it.
+void pump_until(uint8_t replies, uint32_t deadline_ms) {
+    const uint32_t t0 = Ticker::millis();
+    while (Ticker::millis() - t0 < deadline_ms) {
+        TimeEvents<P>::process();
+        while (Kernel::step()) {
+        }
+        if (Driver::replies >= replies) {
+            break;
+        }
+    }
+}
+
+/// One engined write of `len` bytes of bigbuf through the timed arbiter: its
+/// status and the milliseconds to its reply.
+uint8_t send(uint8_t len, uint32_t deadline_ms, uint32_t& ms) {
+    Driver::init();
+    timed_dma_live = true;
+    post<Driver>(Send{len});
+    const uint32_t t0 = Ticker::millis();
+    pump_until(1, deadline_ms);
+    timed_dma_live = false;
+    ms = Driver::last_at - t0;
+    return Driver::replies == 1u ? Driver::last_status : 0xEEu;
+}
+
+}  // namespace tr
+
+void tr_timed_engine() {
+    if (!switch_to(Mode::engined)) {
+        bench.verdict("the engined host comes up (channel 1 armed)", false);
+        (void)switch_to(Mode::pump);
+        return;
+    }
+    link_engine = I2cEngine::interrupt;   // the command channel on the pump
+    if (!need_peer()) {
+        (void)switch_to(Mode::pump);
+        return;
+    }
+    tr::Kernel::init_all();
+
+    // The cut: eight bytes on the engine, the peer stretching 60 ms a byte.
+    twilink::Params st{};
+    st.count = 64;
+    st.ms = 400;
+    st.addr = twilink::dut_addr;
+    st.hold_us = 60000;
+    st.pattern = twilink::pattern_counting;
+    if (!peer_act(Op::serve, st)) {
+        bench.verdict("the peer accepted the 60 ms stretched serve", false);
+        (void)switch_to(Mode::pump);
+        return;
+    }
+    fill(bigbuf, 8, 0x31);
+    const uint32_t f0 = DmaTxEngine<1>::faults();
+    uint32_t cut_ms = 0;
+    const uint8_t cut = tr::send(8, 200, cut_ms);
+    const uint32_t abandoned = DmaTxEngine<1>::faults() - f0;
+    brio::spin_us<Ruler>(450'000u);   // the peer's own deadline restores it
+    twilink::Report rep{};
+    const bool got = peer_report(rep);
+    print(serial, "  an engined write of 8 under a ", tr::timeout_ms, " ms arbiter, the peer "
+          "stretching 60 ms a byte: status=", hex(cut), " at ", cut_ms, " ms, blocks abandoned ",
+          abandoned, ", the peer took ", got ? rep.count : 0xFFFFu, " bytes, stale ",
+          tr::TimedDmaBus::stale_events(), crlf);
+    bench.verdict("the engined write in flight comes back i2c_timeout ON THE ARBITER'S CLOCK, "
+                  "inside [35, 55) ms",
+                  cut == i2c_timeout && cut_ms >= tr::timeout_ms && cut_ms < 55u);
+    bench.verdict("recover() abandoned its block, once", abandoned == 1u);
+    bench.verdict("and the peer took fewer than the eight bytes: the write was cut, not finished",
+                  got && rep.count < 8u);
+
+    // The next engined write, through the same arbiter, judged at the peer.
+    fill(bigbuf, 16, 0x52);
+    if (!serve_count(16)) {
+        bench.verdict("the peer accepted the give-back serve", false);
+        (void)switch_to(Mode::pump);
+        return;
+    }
+    const uint32_t f1 = DmaTxEngine<1>::faults();
+    uint32_t next_ms = 0;
+    const uint8_t next = tr::send(16, 400, next_ms);
+    const bool took = peer_took(bigbuf, 16);
+    print(serial, "  the next engined write of 16: status=", hex(next), " at ", next_ms,
+          " ms, the peer took them ", took ? "exact" : "NOT EXACT", ", abandoned ",
+          DmaTxEngine<1>::faults() - f1, ", stale ", tr::TimedDmaBus::stale_events(), crlf);
+    bench.verdict("THE NEXT ENGINED WRITE AFTER recover() OVER A BLOCK IN FLIGHT IS EXACT AT THE "
+                  "PEER: i2c_ok, sixteen bytes, their sum and first byte, one address match, "
+                  "nothing abandoned",
+                  next == i2c_ok && took && DmaTxEngine<1>::faults() == f1);
+    bench.verdict("no stale event: the cut write left no straggler completion",
+                  tr::TimedDmaBus::stale_events() == 0u);
+    (void)switch_to(Mode::pump);
+}
+
+// ===========================================================================
 // s - THE SOAK: engined writes beside the console on its own engine, ten
 //     minutes (not in z)
 // ===========================================================================
@@ -3270,8 +3531,12 @@ extern "C" void SERCOM3_Handler() {
     sercom3_entries = sercom3_entries + 1u;
     if (mode == Mode::engined) {
         if (I2cDma::isr()) {
-            xfer_status = I2cDma::status();
-            xfer_done = true;
+            if (timed_dma_live) {
+                brio::post<tr::TimedDmaBus>(brio::TransferDone{I2cDma::status()});
+            } else {
+                xfer_status = I2cDma::status();
+                xfer_done = true;
+            }
         }
         return;
     }
@@ -3296,8 +3561,12 @@ extern "C" void DMAC_Handler() {
         (void)SerialDma::dma_isr();
     }
     if (I2cDma::dma_isr()) {
-        xfer_status = I2cDma::status();
-        xfer_done = true;
+        if (timed_dma_live) {
+            brio::post<tr::TimedDmaBus>(brio::TransferDone{I2cDma::status()});
+        } else {
+            xfer_status = I2cDma::status();
+            xfer_done = true;
+        }
     }
 }
 
@@ -3366,6 +3635,9 @@ int main() {
                  tp_engine);
     bench.second_letter('q', "THE PROTOCOL UNDER I2cEngine::dma: letters c, d and o again (peer)",
                  tq_under_dma);
+    bench.second_letter('r', "THE TIMED BUS OVER AN ENGINED WRITE: recover() with a block in flight "
+                             "(peer)",
+                        tr_timed_engine);
     bench.letter('s', "THE SOAK: engined writes beside the console's engine, ten minutes (peer)",
                  ts_soak, false);
 

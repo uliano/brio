@@ -39,8 +39,9 @@
 // mask interrupts for it (v's legs) or carry a bound that a tick handler
 // of a few microseconds cannot reach (h, l).
 //
-// Wires: ONE open-drain I2C bus with 1.5k pull-ups to +5 V, two taps of
-// THIS board on it:
+// Wires: ONE open-drain I2C bus with external pull-ups to +5 V (1.5k on the
+// AVR128DB48's node), two taps of THIS board on it - the AVR128DB48 and the
+// AVR128DB64 boards build it, each with the same two pairs on its node:
 //     SDA node   PA2 + PC2        SCL node   PA3 + PC3
 // PA2/PA3 is TWI0's DEFAULT (and ALT1) pin pair - the host, and the
 // client of the combined loop. PC2/PC3 is that route's DUAL pair - the
@@ -94,7 +95,7 @@
 // left under 5 % of the tier with it). The 128 KB DA and DB build one
 // image.
 //
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: groups = abcdefghijuv,klmnopqrst,w
 // build: monitor_speed = 460800
 
@@ -3069,13 +3070,16 @@ void ts_rebase() {
 // util/bus_master.hpp's per-bus timeout over THIS engine on a real wedge:
 // the peer holds SDA low from its PORT, a START written into that bus
 // parks in hardware (letter p: the address never goes out) and no
-// interrupt follows, so only the arbiter's own clock can answer. Three
-// legs on one timed I2cBus: a client stretching every byte by 1 ms (flow
-// control: completes i2c_ok under the limit); a tenure into the held wire
+// interrupt follows, so only the arbiter's own clock can answer. Legs on
+// one timed I2cBus: a client stretching every byte by 1 ms (flow control:
+// completes i2c_ok under the limit); a tenure into the held wire
 // (i2c_timeout ON THE ARBITER'S CLOCK, recover() - the ENABLE cycle and
-// force-idle - run in the same dispatch, SDA still held at the reply); and
-// the give-back, the same bus AO carrying the next tenure once the wire is
-// free. The kernel's clock is the RTC PIT at 1024 Hz, running since boot
+// force-idle - run in the same dispatch, SDA still held at the reply); a
+// tenure posted into that still-held SDA behind the forced Idle (the
+// host's ARBLOST, i2c_arb_lost from its own vector); the give-back, the
+// same bus AO carrying the next tenure once the wire is free; and
+// recover() as the bus's Owner mid-byte, the peer stretching 60 ms a byte,
+// the next tenure judged by the peer's report. The kernel's clock is the RTC PIT at 1024 Hz, running since boot
 // (main()); this letter is the one that arms time events on it.
 //
 // THE BOUND on the reply, derived: the limit is ticks_from_ms(35) = 36
@@ -3167,6 +3171,26 @@ void tt_timed() {
             "release's",
             held_after);
 
+    // Leg 2b: a tenure posted into the still-held SDA behind recover()'s forced
+    // Idle. The bus is declared Idle, so the host's START goes out onto a wire
+    // the peer holds low: its first address bit, a one (command_addr's top bit
+    // after the shift), reads low, and the host's ARBLOST - slow()'s branch -
+    // answers i2c_arb_lost by the host itself, inside a frame, not on the
+    // arbiter's clock. Posted at the reply above, some 24 ms of the 60 ms hold
+    // remain; judged: that answer, once, in under the limit.
+    cli();
+    host_completions = 0;
+    sei();
+    const TimedRun lost = timed_request(2, 100);
+    wait_ms(10);
+    const uint8_t lost_answers = host_completions;
+    print(serial, "  a tenure into the held SDA behind the forced Idle: status ", lost.status,
+          " (i2c_arb_lost = ", i2c_arb_lost, ") at ", lost.ms, " ms, host answers ", lost_answers,
+          ", stale ", TimedBus::stale_events(), crlf);
+    verdict("A TENURE INTO A HELD SDA BEHIND THE FORCED IDLE LOSES THE BUS: i2c_arb_lost from the "
+            "host's own vector, once, inside the arbiter's limit",
+            lost.replied && lost.status == i2c_arb_lost && lost.ms < timed_ms && lost_answers == 1u);
+
     // Leg 3: the give-back, through the same arbiter.
     wait_ms(120);     // the hold over, the peer back on its command address
     verdict("SDA is free again", Sda::read());
@@ -3184,6 +3208,46 @@ void tt_timed() {
             g.replied && g.status == i2c_ok);
     verdict("no stale event: the parked tenure never completed, there was no straggler",
             TimedBus::stale_events() == 0u);
+
+    // Leg 4: recover() AS OWNER MID-BYTE. The peer serves stretching 60 ms after
+    // each data byte, past the 35 ms limit: the host owns the bus, the first
+    // data byte gone, SCL held by the peer, when the arbiter's clock answers
+    // i2c_timeout and runs recover() - the ENABLE cycle and the forced Idle on a
+    // tenure this host owns. The bound on the reply is leg 2's, [34, 38] ms.
+    // Then the peer's own deadline (400 ms) restores it, and the next tenure
+    // through the same arbiter is judged by what the peer received: its
+    // report's count, sum and first byte, one address match.
+    twilink::Params own{};
+    own.count = 64;
+    own.ms = 400;
+    own.addr = twilink::command_addr;
+    own.hold_us = 60000;
+    verdict("the peer commanded to stretch every byte by 60 ms", peer_action(Op::serve, own));
+    const TimedRun cut = timed_request(4, 200);
+    wait_ms(450);
+    twilink::Report cut_rep{};
+    const bool cut_got = peer_report(cut_rep);
+    if (cut_got) print_report(cut_rep);
+    print(serial, "  a tenure cut as Owner mid-byte: status ", cut.status, " at ", cut.ms, " ms", crlf);
+    verdict("the owned tenure comes back i2c_timeout on the arbiter's clock, inside [34, 38] ms",
+            cut.replied && cut.status == i2c_timeout && cut.ms >= 34u && cut.ms <= 38u);
+    verdict("and the peer took fewer than its four bytes: the tenure was cut, not finished",
+            cut_got && cut_rep.count < 4u);
+    twilink::Params next{};
+    next.count = 64;
+    next.ms = 300;
+    next.addr = twilink::command_addr;
+    verdict("the peer commanded to serve", peer_action(Op::serve, next));
+    const TimedRun after = timed_request(4, 300);
+    wait_ms(320);
+    twilink::Report after_rep{};
+    const bool after_got = peer_report(after_rep);
+    if (after_got) print_report(after_rep);
+    // timed_request() writes 0x11, 0x22, 0x33, 0x44: their sum 0xAA.
+    verdict("THE NEXT TENURE AFTER A recover() AS OWNER IS EXACT AT THE PEER: i2c_ok, four bytes, "
+            "their sum and first byte, one address match",
+            after.replied && after.status == i2c_ok && after_got && after_rep.count == 4u &&
+                after_rep.sum == 0xAAu && after_rep.first == 0x11u && after_rep.addr_hits == 1u);
     verdict("and the command channel is whole", link_cmd(Op::ping));
     quiesce();
 }
@@ -3194,9 +3258,9 @@ void tt_timed() {
 // DA/DB host raises BUSERR when a STOP lands inside a foreign byte while it
 // holds a START, and that clearing BUSERR and declaring the bus Idle then lets
 // the held START go (docs/avrxt/twi.md, "Where the bus is left matters"). The
-// host's interrupt body answers BUSERR in slow() with exactly those two stores
-// and i2c_bus_error. This leg runs the same bus through Host::start() and the
-// vector: the injector's START and one clock leave the bus Busy, a six-byte
+// host's interrupt body answers BUSERR in slow() by cycling the host
+// (recover(), which drops what it held) and answers a tenure once. This leg
+// runs the same bus through Host::start() and the vector: the injector's START and one clock leave the bus Busy, a six-byte
 // write is started and held behind it, the injector's STOP lands mid-byte, and
 // the request's answers are counted. Judged on any family: one answer; an
 // answer of i2c_bus_error followed by nothing on the wire (the client's
