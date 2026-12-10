@@ -201,7 +201,7 @@ Tasks - what an application names ([design/clock.md](../design/clock.md)):
 
 | Task | Verbs |
 |------|-------|
-| `Clock<ClockSource, source_hz, ClockDiv, oschf_hz>` | `init()` -> bool (running from the requested source), `matches_fuse()` (true where FRQSEL sets OSCHF's rate; the EA's one fuse read), `hz`, `is_static = true`; `oschf_hz` the fallback's OSCHF rate, the source's own on the DA/DB and the fuse's claim on the EA (below); sources `internal`, `crystal` (DB, EA), `external` (DB and EA via XOSCHF; DA directly on PA0, asked of TCD0 first because EXTS answers only while the clock is requested, and selected only when it answers), `osc32k`, `xosc32k` (forced on while it is waited for, the force dropped once the main clock requests it) |
+| `Clock<ClockSource, source_hz, ClockDiv, oschf_hz>` | `init()` -> bool (running from the requested source), `matches_fuse()` (true where FRQSEL sets OSCHF's rate; the EA's one fuse read), `hz`, `is_static = true`; `oschf_hz` the fallback's OSCHF rate, the source's own on the DA/DB and the fuse's claim on the EA (below); sources `internal`, `crystal` (DB, EA), `external` (DB and EA via XOSCHF; DA directly on PA0, asked of TCD0 first because EXTS answers only while the clock is requested, and selected only when it answers), `osc32k`, `xosc32k` (forced on while it is waited for, the force dropped once the main clock requests it; the wait runs on OSC32K, selected first and forced for it, the force given back when the crystal takes over and kept with OSC32K as the fallback) |
 | `DynamicClock<Boot, Users...>` | `init()`, `hz()`, `set<hz>()` / `set(hz)` -> bool, `can_run_at(hz)`, `rebases<U>`; `is_static = false` |
 | vocabulary | `ClockDiv`, `clock_divisor()`, `div_for()`, `oschf_frqsel()` (DA/DB), `clock_timebase_for()`, `MainSource`, `CfdSource`, `PllSource`, `PllMultiplier`, `Xosc32kStartup`, `XoschfStartup` |
 | waits | `delay_us(clock, us)`, `delay_us_runtime(cycles_per_us, us)`, `cycles_per_us(hz)`, `delay_cycles(n)` (raw cycles: for clocks below 1 MHz) (`avrxt/delay.hpp`) |
@@ -585,6 +585,16 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- `Clock<xosc32k>::init()`'s wait for a crystal that never starts, a
+  time: OSC32K selected first, then 11090 polls of 13 to 14 cycles -
+  4 s at OSC32K's fastest, 5.3 s at its slowest (`xosc32k_start_polls`,
+  its arithmetic beside it in `avrxt/clock.hpp`, the poll's cycles read in
+  one -Os listing for the AVR128DB48) - the answer false and OSC32K
+  running. A watchdog the fuses start with a shorter period (FUSE.WDTCFG)
+  resets the part inside that wait, before the fallback: nothing in
+  `init()` kicks it. A board whose 32 kHz crystal does not oscillate (the
+  AVR64EA48 board's) would time the wait; the crystal that runs is
+  measured above.
 - On the AVR EA, the verdicts of `test_avr_clock` that need the 32 kHz
   crystal running (the bench board's does not run - its page): the
   prescaler ladder's rates, OSCHF's accuracy at the fuse's rate, the

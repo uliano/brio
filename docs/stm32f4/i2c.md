@@ -1254,6 +1254,10 @@ Driver gaps, each with its reason:
   target object.
 
 Implemented, not bench-verified (each with what would measure it):
+- `unstick()` reads the clock first and at every release: SCL low answers
+  `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
+  No letter of this target holds the clock while `unstick()` runs; a partner's
+  `twi_peer` stretching a byte (its `hold_us`) during the call would measure it.
 - `release()` under a client that holds SCL past its 5 ms. Measured only where the STOP
   goes out within microseconds; with SCL held past the bound the code disables the block
   anyway, against 27.6.1's notes on PE and on CR1 writes while STOP stands, and the STOP

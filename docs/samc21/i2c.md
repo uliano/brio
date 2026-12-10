@@ -445,7 +445,9 @@ with no workaround, and no bench wire here could carry 3.4 MHz).
   configuration the engine runs, what a caller that reconfigures the
   resource behind it starts from. `unstick()` - nine open-drain pulses
   and a Stop by hand, which leaves a healthy wire untouched (SDA read
-  first; zero pulses is the answer and the action) - and `recover()`,
+  first; zero pulses is the answer and the action) and a held clock too
+  (SCL read before SDA and at every release: low, `i2c_unstick_clock_held`,
+  the pulses stopped, no Stop and the bus not forced idle) - and `recover()`,
   the init() tail re-run from the cached configuration, an engined
   write's block abandoned first: what a timed I2cBus calls on a tenure that never answered,
   and the only way out of a START parked behind a phantom hold on this
@@ -1012,6 +1014,11 @@ Driver gaps (not built), each with its reason:
 
 Implemented but not bench-verified:
 
+- `unstick()` reads the clock first and at every release: SCL low answers
+  `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped, no Stop and
+  the bus state left as the SERCOM saw it. `test_samc_i2c` letter i asks it
+  inside the partner `twi_peer`'s 40 ms stretch; it wants the I2C wire to that
+  board, and is not run.
 - **The engined write's cost with its whole path in SRAM**: the bench's
   SRAM image places the vectors but calls the engined host's SERCOM body
   out of line from the flash (its figure above is that hybrid's); a

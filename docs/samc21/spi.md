@@ -398,10 +398,16 @@ item a reader would apply without checking the row.
     however long the load stands, and a last beat landing around that store
     has its frame waited out there, bounded. In that vector,
     TXC and DRE up with the transmit channel enabled and nothing pending
-    is a channel that lost its trigger, ended `spi_dma_fault`. A channel that loses it after
-    the first dry entry cleared TXC gets no such entry: only `SpiBus`'s timeout answers, and
+    is a channel that lost its trigger, ended `spi_dma_fault`. A channel that lost it
+    before its first beat raises no TXC at all, so the launch looks at the transmit
+    channel right after its enable: waiting with DRE standing, and still so at 64
+    more looks, each a turn later than the step before - hundreds of core cycles
+    against a beat's few, at phases no frame period holds still - it ends the request inside
+    `start()`, true, `spi_dma_fault`, the select and the D/C released (letter u, the
+    trigger source cleared by hand between two requests). A channel that loses it after
+    a dry entry cleared TXC gets no entry either: only `SpiBus`'s timeout answers, and
     with none, its default, nothing does; it needs another channel disabled mid-block
-    beside one a load is starving (dmac.md), read from the code and not staged; a bus
+    beside one a load is starving (dmac.md), outside the rule, and is not staged; a bus
     error on either channel (the DMAC's vector) and a receive channel
     whose last beat does not land within 64 turns of a masked select and
     load, hundreds of core cycles against a beat's few, end the same way.
@@ -934,6 +940,12 @@ request's shape and the SERCOM's own latencies, stated above.
 
 Implemented but not bench-verified:
 
+- The launch's look at the transmit channel (a trigger lost before the
+  first beat ends the request inside `start()`): letter u stages it on
+  every run and judges the end, the select and D/C, the abandon and the
+  next request; not run on the board, and its cost on
+  every request on the engines (one masked select-and-read pair and one
+  load) is read from the code, not timed.
 - The D/C's rise after a command in the loop ahead of the engines: it runs
   the same `command_phase()` as the polled rows of letter s, whose sampler
   reacts too late there to fail without the wait; a logic analyzer on the

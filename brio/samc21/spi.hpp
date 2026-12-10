@@ -993,6 +993,16 @@ public:
  * too: TXC up, DRE up, and a transmit channel enabled with nothing pending has lost its
  * trigger, and no beat would ever come.
  *
+ * A TRIGGER LOST BEFORE THE FIRST BEAT raises no TXC at all - TXC needs a frame - so no
+ * vector would come; the block's launch looks at the channel once, right after its
+ * enable (born_dead()), and a channel waiting with DRE standing is looked at 64 times
+ * more at growing spacings and, still so, ends the request inside start(), spi_dma_fault, the select and
+ * D/C released and the reset owed as at any fault. One case keeps no event: a trigger
+ * lost after a dry entry cleared TXC, the channel behind a load above it - another
+ * owner's channel disabled mid-block beside a starved one, which the rule forbids
+ * (docs/samc21/dmac.md, "The rule"). Only a timed SpiBus answers it (util/spi_bus.hpp's
+ * timeout_ticks, which calls recover()); with none, its default, nothing does.
+ *
  * THE TWO VECTORS ARE BOTH THE PROGRAM'S, each calling dma_isr(): the SERCOM's for TXC
  * and the DMAC's for a channel's bus error, the second shared with every other owner of a
  * channel (samc21/dmac.hpp):
@@ -1862,14 +1872,14 @@ private:
     /// A request onto the engines, once a transaction, out of start()'s polled path: the
     /// two pins kept for the end, a command followed by data in the loop with no channel
     /// armed (so a stall there has nothing to put away), a command alone on the engines, and
-    /// the block. False: dma_isr() ends it. True only when the command loop stalled.
+    /// the block. False: dma_isr() ends it. True only when the command loop stalled or the
+    /// transmit channel was born dead (born_dead()).
     [[gnu::noinline]] static bool start_engines(const Request& r) {
         tenure_cs_ = r.cs;
         tenure_dc_ = r.dc;
         if (r.cmd_len != 0u) {
             if (r.len == 0u) {
-                launch_engines(r.cmd.get(), nullptr, r.cmd_len);
-                return false;
+                return launch_engines(r.cmd.get(), nullptr, r.cmd_len);
             }
             if (!command_loop(r)) {
                 status_ = spi_stalled;
@@ -1881,14 +1891,14 @@ private:
             }
             r.dc.set();
         }
-        launch_engines(r.tx.get(), r.rx.get(), r.len);
-        return false;
+        return launch_engines(r.tx.get(), r.rx.get(), r.len);
     }
 
     /// One block: TXC cleared and armed before anything can raise it, the receive channel
     /// first where there is one to fill, the transmit channel last, its first beat the
-    /// standing DRE's. Whether this request reads travels with it for the end.
-    static void launch_engines(const uint8_t* tx, uint8_t* rx, uint16_t len) {
+    /// standing DRE's. Whether this request reads travels with it for the end. True when
+    /// the transmit channel was born dead and the request ended here (born_dead()).
+    static bool launch_engines(const uint8_t* tx, uint8_t* rx, uint16_t len) {
         dma_active_ = true;
         S::clear_flags(SpiFlag::txc);
         S::enable_txc_interrupt(true);
@@ -1905,6 +1915,41 @@ private:
         } else {
             TxEngine::start_fixed(&tx_dummy_, len);
         }
+        return born_dead();
+    }
+
+    /// THE BLOCK'S BIRTH, LOOKED AT ONCE (the class comment, "A trigger lost before the
+    /// first beat"): enabled with nothing pending or moving while DRE stands - the
+    /// transmit_complete() predicate less TXC, which no frame has raised yet. A live
+    /// channel read right after its enable shows a beat pending or moving, or has taken
+    /// one and holds DATA full; one that reads dead is looked at 64 times more,
+    /// born_dead_confirmed() spacing the looks so that a look caught between a DRE's
+    /// rise and the arbiter's PEND - the one instant a live channel reads that way - is
+    /// never all of them. Dead every time, the request ends here: no frame would raise
+    /// TXC, so no vector would ever end it. On every request on the engines: one masked
+    /// select-and-read pair and one load.
+    [[gnu::always_inline]] static bool born_dead() {
+        if (!TxEngine::waiting() || !S::dre_flag()) [[likely]] {
+            return false;
+        }
+        return born_dead_confirmed();
+    }
+
+    /// born_dead()'s looks, out of line: the rare path. Look k follows a spin of k
+    /// turns, so the step between looks grows by one each time: equal steps could
+    /// keep every look at one phase of a frame whose period divides the step (a
+    /// frame is 16 core cycles at BAUD 0), and growing ones move the phase through
+    /// every residue of any period up to 64 turns and past the few cycles of a
+    /// longer one's window within a few looks.
+    [[gnu::noinline, gnu::cold]] static bool born_dead_confirmed() {
+        for (uint8_t k = 0; k < 64u; ++k) {
+            for (volatile uint8_t spin = 0; spin < k; spin = static_cast<uint8_t>(spin + 1u)) {
+            }
+            if (!TxEngine::waiting() || !S::dre_flag()) {
+                return false;
+            }
+        }
+        return end_on_fault();
     }
 
     /// TXC stands on a request on the engines (the class comment): the last frame's when

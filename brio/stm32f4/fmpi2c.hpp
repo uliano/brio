@@ -2439,8 +2439,10 @@ public:
      * duration. RECOVER() FIXES THE PERIPHERAL, THIS FIXES THE WIRE.
      *
      * Returns the number of pulses it took a stuck client to release SDA
-     * (0 = the wire was never stuck), or 0xFF when nine pulses and a STOP
-     * left SDA still low - a short, not a client.
+     * (0 = the wire was never stuck), i2c_unstick_clock_held when SCL read
+     * low before a pulse or at a release (no STOP), or i2c_unstick_short (0xFF)
+     * when nine pulses and a STOP left SDA still low - a short, not a
+     * client (util/i2c_bus.hpp).
      *
      * A HEALTHY WIRE IS LEFT ALONE: SDA already high means nothing is stuck,
      * and zero pulses is both the answer and the action.
@@ -2453,27 +2455,43 @@ public:
         SclPin::output(true, pad_config());
         SdaPin::output(true, pad_config());
 
+        // THE CLOCK FIRST (util/i2c_bus.hpp, i2c_unstick_clock_held): both
+        // pads released, half a bit for the pull-up, then SCL read - low, it
+        // is held by something no pulse of ours moves, and nothing is driven.
+        spin_half_bit();
+        bool clock_held = !SclPin::read();
         uint8_t released_at = 0xFF;
         bool free_now = SdaPin::read();
-        if (!free_now) {
+        if (clock_held) {
+            free_now = true;
+        } else if (!free_now) {
             uint8_t pulses = 0;
             for (uint8_t i = 0; i < 9u && released_at == 0xFF; ++i) {
                 SclPin::clear();
                 spin_half_bit();
                 SclPin::set();
                 spin_half_bit();
+                if (!SclPin::read()) {   // held at a release: not ours to clock
+                    clock_held = true;
+                    break;
+                }
                 ++pulses;
                 if (SdaPin::read()) {
                     released_at = pulses;
                 }
             }
-            // A STOP: SDA low while SCL is high, then SDA released.
-            SdaPin::clear();
-            spin_half_bit();
-            SclPin::set();
-            spin_half_bit();
-            SdaPin::set();
-            spin_half_bit();
+            if (!clock_held) {
+                // A STOP: SDA low while SCL is high, then SDA released.
+                SdaPin::clear();
+                spin_half_bit();
+                SclPin::set();
+                spin_half_bit();
+                if (!SclPin::read()) {   // held under the STOP: no STOP was made
+                    clock_held = true;
+                }
+                SdaPin::set();
+                spin_half_bit();
+            }
             free_now = SdaPin::read();
         } else {
             released_at = 0;
@@ -2483,8 +2501,11 @@ public:
         S::clear(FmpI2cClear::all);
         Nvic::enable(S::event_irq);
         Nvic::enable(S::error_irq);
+        if (clock_held) {
+            return i2c_unstick_clock_held;
+        }
         if (!free_now) {
-            return 0xFF;
+            return i2c_unstick_short;
         }
         return released_at == 0xFF ? 0u : released_at;
     }

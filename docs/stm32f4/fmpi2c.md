@@ -1430,6 +1430,10 @@ Driver gaps, each with its reason:
   cost letter yet. Born with the first measurement of them.
 
 Implemented, not bench-verified (each with what would measure it):
+- `unstick()` reads the clock first and at every release: SCL low answers
+  `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
+  No letter of this target holds the clock while `unstick()` runs; a partner's
+  `twi_peer` stretching a byte (its `hold_us`) during the call would measure it.
 - ST's HAL on this peripheral beside this host: read, not run (the inventory); a
   scratch program on the HAL alone with the same crt, clock and target would take its
   column, as [i2c.md](i2c.md) has for the classic I2C.

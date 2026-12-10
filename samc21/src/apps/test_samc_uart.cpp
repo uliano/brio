@@ -71,7 +71,7 @@
 //   4. the board hands the console back at 115200 8N1 and prints its
 //      verdicts.
 //
-// What is exercised, letter by letter - a..d, g, q, r, t and w need
+// What is exercised, letter by letter - a..d, g, o, q, r, t..x need
 // nothing outside the board and are what z runs (c and d in the second
 // image, the others in the first); e..p and s stream traffic over the
 // console and are driven by brio stress; 2 and 3 run for minutes by their
@@ -120,6 +120,17 @@
 //      nothing more (the release contract, docs/design/dma.md)
 //   u  the both-engine pair on the loop at 115200, 1 and 2 Mbaud, and at
 //      3 Mbaud printed (the vector in the flash cannot hold it)
+//   v  the pair's receive engine stalled on a full ring with a loss reported
+//      behind it: one overrun a stall, and a consumer taking a byte a look -
+//      read_byte(), or read_span() and consume(1) - handed the stream after
+//      the skip
+//   x  the pair's receive re-arm held past the receiver's three frames at
+//      three block ends: each loss told, no run joined across it
+//   o  a transmit block that lost its trigger (channel 0's trigger source
+//      cleared between two blocks), each repair path on a leg of its own:
+//      the launch's look (the first block after init() born dead), the
+//      refused write and util/line_writer.hpp's wait (a block made past the
+//      launch's look), the stream read on the loop
 //   2  the pair's shape for minutes, the console on its interrupt
 //   3  the console's transmit engine alone for minutes
 //
@@ -149,7 +160,7 @@
 //      collide: the abort, and what restarts the transmitter after it
 //
 // build: boards = c21j
-// build: groups = abcgqrtuw2JKLMNOQSCRW,cdefhijklmnps3
+// build: groups = abcgoqrtuvwx2JKLMNOQSCRW,cdefhijklmnps3
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -168,6 +179,7 @@
 #include "samc21/sercom.hpp"
 #include "samc21/ticker.hpp"
 #include "util/print.hpp"
+#include "util/line_writer.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -2132,9 +2144,18 @@ void tr_receiver_edge() {
 /// look skips what it holds: the consumer here reads as fast as it can,
 /// so most skips find the ring empty - at most n - K delivered, in order,
 /// the counter K, one skip a loss at most.
+///
+/// WHAT IS PREDICTED EXACTLY: every frame is framed on its own start bit
+/// (the real stop bit, a one, follows the misplaced parity bit before the
+/// next start), so K is the count of pattern bytes with an even number of
+/// ones - their even parity bit is zero - and a byte handed out is one
+/// whose parity bit was a one: an odd number of ones. A receiver that
+/// kept a hit character, or lost a clean one, is told apart from one that
+/// is exact.
 struct ErrorLeg {
     uint32_t received;
     bool in_order;         ///< the received bytes are the pattern's, in order, some skipped
+    bool odd_only;         ///< every received byte has an odd number of ones
     ErrTally err;
     uint32_t skips;        ///< how far rx_skips() moved, widened (ErrTally)
 };
@@ -2164,6 +2185,12 @@ ErrorLeg error_leg(uint32_t n) {
     r.skips = r.err.skips;
     back_to_console();
     r.in_order = true;
+    r.odd_only = true;
+    for (uint32_t i = 0; i < r.received; ++i) {
+        if ((__builtin_popcount(got[i]) & 1) == 0) {
+            r.odd_only = false;
+        }
+    }
     uint32_t at = 0;   // pattern position
     uint32_t sy = lfsr_seed;
     for (uint32_t i = 0; i < r.received; ++i) {
@@ -2201,6 +2228,12 @@ void ts_errors() {
                   i.skips != 0u && i.skips <= static_cast<uint32_t>(i.err.frame + i.err.parity));
     bench.verdict("what it delivered is the pattern, in order, the hit ones skipped",
                   i.in_order);
+    bench.verdict("EVERY HIT COUNTED: the frame errors are exactly the characters whose parity bit "
+                  "is zero, no parity error",
+                  i.err.frame == zero_parity && i.err.parity == 0u);
+    bench.verdict("and every clean character handed out, no hit one among them: n - K bytes, each "
+                  "with an odd number of ones",
+                  i.received == n - zero_parity && i.odd_only && i.err.hw_overrun == 0u);
 }
 
 // ---- t - the interrupt receiver at the top rate ------------------------------
@@ -2697,6 +2730,793 @@ void t3_console_shape() {
     bench.verdict("THE CONSOLE ALONE: no transmit block abandoned, the ring drained at the end (the "
                   "lines are the host's to count)",
                   faults == 0u && drained);
+}
+
+// =============================================================================
+// The engines' recoveries, staged on the loop: v, x and o
+// =============================================================================
+//
+// Each letter below makes ONE fault happen on every run and judges what the
+// consumer of the stream is handed, by content: the stream is the file
+// header's xorshift from lfsr_seed, and StreamCheck (letter n's judge) tells a
+// run that follows on from one behind a move of the skip epoch, and either
+// from a silent join. A consumer is handed the stream in order, or told that
+// it was not.
+
+/// The stream offered to a transport's transmit ring as the ring takes it:
+/// the generator advances by what write_bulk() took. An offer that finds the
+/// ring full is write_bulk()'s refusal, nudge included - print()'s way.
+template <typename U>
+struct Offer {
+    uint32_t s = lfsr_seed;
+    uint32_t sent = 0;
+    uint32_t to(uint32_t total) {
+        if (sent >= total) {
+            return 0;
+        }
+        uint8_t chunk[64];
+        uint32_t want = total - sent;
+        if (want > sizeof chunk) {
+            want = sizeof chunk;
+        }
+        uint32_t t = s;
+        for (uint32_t i = 0; i < want; ++i) {
+            chunk[i] = lfsr_next(t);
+        }
+        const uint32_t put = U::write_bulk(std::span<const uint8_t>(chunk, want));
+        for (uint32_t i = 0; i < put; ++i) {
+            (void)lfsr_next(s);
+        }
+        sent += put;
+        return put;
+    }
+};
+
+/// The generator after the stream's first `n` bytes: where a consumer handed
+/// the stream through its last byte leaves StreamCheck's own.
+uint32_t stream_state_after(uint32_t n) {
+    uint32_t s = lfsr_seed;
+    for (uint32_t i = 0; i < n; ++i) {
+        (void)lfsr_next(s);
+    }
+    return s;
+}
+
+/// A consumer's look in place, a run at a time (LineReader's shape): every
+/// run handed out judged and released, until a look finds nothing.
+template <typename U>
+void look_runs(StreamCheck& c) {
+    for (;;) {
+        const auto run = U::read_span();
+        c.look(run, U::rx_skips());
+        if (run.empty()) {
+            return;
+        }
+        U::consume(static_cast<uint32_t>(run.size()));
+    }
+}
+
+// ---- v - the receive engine stalled on a full ring, a drop pending ----------
+//
+// THE STALL: a receive engine whose re-arm finds the ring full leaves its
+// channel idle - no block, so no completion - and the consumer's release
+// starts it again (sercom.hpp's resume_rx()). THE DROP: a loss reported to the
+// ring, which the consumer's next look skips, everything queued discarded. The
+// two meet when the line overflows the receiver behind a stalled engine: a
+// consumer taking a byte at a time frees one slot, its release re-arms a block
+// of that one slot, the receiver's levels complete it at once, the re-arm
+// stalls again, and the completion that read the second level finds BUFOVF
+// (under IBON 0 it appears as the second read makes room: 31.6.2.6.2,
+// docs/samc21/sercom.md, "Errors with known causes") and reports the loss.
+// The consumer's next look skips and finds the ring empty, the engine stalled.
+//
+// THE LEG, at 1 Mbaud on the pair (LPair, rings of 1024 slots, 1023 held):
+// the ring filled exactly, nobody reading - two blocks, 512 and 511, and the
+// re-arm finding no room; the owner's verbs asked on the full ring (three
+// harvest(), two consume(0), one empty read_bulk()); 64 frames more onto the
+// full ring, the receiver keeping three (its two levels and its shifter) and
+// losing the rest; then the consumer, a byte a look and never harvest(): it
+// drains the ring to the skip, then a fresh 768 bytes go out while it goes on
+// looking, and only at the stream's end does the owner call harvest(), twice,
+// 100 us apart (the second publishes what the first one's re-arm took). Run
+// twice: through read_byte(), and through read_span() and consume(1) - a
+// parser walking the ring in place a byte at a time.
+//
+// THE BOUNDS. 1023 frames are 10.2 ms of wire, 64 are 0.64 ms, 768 are
+// 7.7 ms; each wait is given four times its wire and 10 ms more, a stream cut
+// short judged by its counts. The settle after a send, 100 us, is ten frames
+// after the last stop bit, for the last block's completion to land. The 768
+// are fewer than the ring holds, so a consumer that keeps looking loses none
+// of them, and more than a block, so a completion hands them over before the
+// owner's harvest.
+
+constexpr uint32_t stall_baud = 1'000'000u;
+constexpr uint32_t pair_holds = 1023;   // LPair's receive ring: 1024 slots, one kept empty
+constexpr uint32_t stall_flood = 64;
+constexpr uint32_t stall_fresh = 768;
+constexpr uint32_t stall_total = pair_holds + stall_flood + stall_fresh;
+
+struct StallLeg {
+    bool up;
+    uint32_t pending;         ///< rx_pending() with the ring full
+    uint8_t overruns_full;    ///< rx_overruns() then
+    uint8_t overruns_asked;   ///< after the owner's six verbs on the full ring
+    uint8_t hw;
+    uint32_t sent;
+    uint32_t after_gap;       ///< bytes handed out after the first move of the epoch
+    StreamCheck check;
+    bool end_exact;           ///< the consumer's generator at the stream's end
+};
+
+/// One look of a consumer taking a byte at a time; true when it got one.
+bool look_byte(StreamCheck& c, bool in_place, uint32_t& after_gap) {
+    uint8_t b = 0;
+    bool got = false;
+    if (in_place) {
+        const auto run = LPair::read_span();
+        got = !run.empty();
+        if (got) {
+            b = run[0];
+        }
+        c.look(std::span<const uint8_t>(&b, got ? 1u : 0u), LPair::rx_skips());
+        if (got) {
+            LPair::consume(1);
+        }
+    } else {
+        got = LPair::read_byte(b);
+        c.look(std::span<const uint8_t>(&b, got ? 1u : 0u), LPair::rx_skips());
+    }
+    if (got && c.gaps != 0u) {
+        ++after_gap;
+    }
+    return got;
+}
+
+StallLeg stall_leg(bool in_place) {
+    StallLeg r{};
+    loop_live = Loop::pair;
+    r.up = LPair::init(clock, stall_baud);
+    loop_settle(stall_baud);
+    Offer<LPair> tx{};
+    r.check.start(LPair::rx_skips());
+    if (r.up) {
+        // The ring filled, nobody reading.
+        (void)brio::wait_until<Ruler>(
+            [&tx] {
+                (void)tx.to(pair_holds);
+                return tx.sent >= pair_holds && LPair::tx_idle();
+            },
+            51'000u);
+        brio::spin_us<Ruler>(100);
+        r.pending = static_cast<uint32_t>(LPair::rx_pending());
+        r.overruns_full = LPair::rx_overruns();
+        // The owner's verbs on the ring still full.
+        for (uint8_t k = 0; k < 3u; ++k) {
+            (void)LPair::harvest();
+        }
+        LPair::consume(0);
+        LPair::consume(0);
+        (void)LPair::read_bulk(std::span<uint8_t>());
+        r.overruns_asked = LPair::rx_overruns();
+        // The flood onto the full ring.
+        (void)brio::wait_until<Ruler>(
+            [&tx] {
+                (void)tx.to(pair_holds + stall_flood);
+                return tx.sent >= pair_holds + stall_flood && LPair::tx_idle();
+            },
+            13'000u);
+        brio::spin_us<Ruler>(100);
+        // The consumer drains to the first look that finds nothing: 1023 looks of
+        // a few microseconds each, bounded at 50 ms.
+        (void)brio::wait_until<Ruler>(
+            [&r, in_place] { return !look_byte(r.check, in_place, r.after_gap); }, 50'000u);
+        // The fresh run, looked at all along; then 2 ms more of looks (a span, not
+        // a condition: the wait always runs out).
+        (void)brio::wait_until<Ruler>(
+            [&r, &tx, in_place] {
+                (void)tx.to(stall_total);
+                (void)look_byte(r.check, in_place, r.after_gap);
+                return tx.sent >= stall_total && LPair::tx_idle();
+            },
+            41'000u);
+        (void)brio::wait_until<Ruler>(
+            [&r, in_place] {
+                (void)look_byte(r.check, in_place, r.after_gap);
+                return false;
+            },
+            2'000u);
+        // The owner, at the stream's end.
+        (void)LPair::harvest();
+        brio::spin_us<Ruler>(100);
+        (void)LPair::harvest();
+        (void)brio::wait_until<Ruler>(
+            [&r, in_place] { return !look_byte(r.check, in_place, r.after_gap); }, 50'000u);
+    }
+    r.sent = tx.sent;
+    r.hw = LPair::hw_overruns();
+    r.end_exact = r.check.s == stream_state_after(stall_total);
+    LPair::release();
+    loop_live = Loop::none;
+    return r;
+}
+
+void tv_stall() {
+    for (const bool in_place : {false, true}) {
+        const StallLeg r = stall_leg(in_place);
+        const StreamCheck& c = r.check;
+        print(plain, "  ", in_place ? "read_span() and consume(1)" : "read_byte()",
+              ": the full ring held ", r.pending, ", rx_overrun ", r.overruns_full, " then ",
+              r.overruns_asked, " after the owner's six verbs; sent ", r.sent, ", handed out ",
+              c.delivered, " (", r.after_gap, " after the skip), gaps ", c.gaps, ", resyncs ",
+              c.resyncs, ", lost ", c.lost, ", silent join at ", c.first_silent, ", hw_overrun ",
+              r.hw, r.end_exact ? ", the stream's last byte reached" : ", the stream's last byte NOT reached",
+              crlf);
+        bench.verdict("the stage: the ring filled to its 1023 and the engine stalled, one overrun; the "
+                      "whole stream sent",
+                      r.up && r.pending == pair_holds && r.overruns_full == 1u &&
+                          r.sent == stall_total);
+        bench.verdict("ONE STALL IS ONE OVERRUN: three harvest(), two consume(0) and an empty "
+                      "read_bulk() on the ring still full count none",
+                      r.overruns_asked == r.overruns_full);
+        bench.verdict("the flood lost in the receiver and told: BUFOVF counted, one skip",
+                      r.hw >= 1u && c.gaps == 1u);
+        bench.verdict("A CONSUMER TAKING A BYTE A LOOK GOES ON RECEIVING AFTER THE SKIP: the 768 sent "
+                      "after it handed out whole, to the stream's last byte",
+                      r.after_gap >= stall_fresh && r.end_exact);
+        bench.verdict("and no silent join: the stream found again at the first byte after the skip",
+                      c.first_silent == 0u && c.lost == 0u && c.resyncs == c.gaps);
+    }
+}
+
+// ---- x - the receive re-arm held past the receiver's three frames ------------
+//
+// THE LOSS PATH: a receive block's completion re-arms the channel in the
+// DMAC's vector, and the receiver's two levels and its shifter cover the gap,
+// three frames (31.6.2.6). A vector held longer loses frames in the receiver,
+// BUFOVF, which the next look at STATUS reports to the ring, so the consumer's
+// next look discards what is queued (docs/samc21/sercom.md, "RX fills the ring
+// in blocks"). Letter u meets it by chance at 3 Mbaud from the flash; this
+// letter makes it happen on every run: the main loop masks interrupts within
+// eight beats of a receive block's end, waits under the mask for the channel to
+// finish the block, holds six frames more, and lets the vector run.
+//
+// THE LEG, at 1 Mbaud on the pair: 8192 bytes, the consumer asking harvest()
+// and looking in place a run at a time between holds; three holds, each at a
+// receive block's end once 2048 more bytes are offered. A hold is taken only
+// with the transmit channel 16 frames or more from its own block's end, so the
+// wire runs through it; the transmit ring is offered 64 bytes at a time only
+// while it holds fewer than 300 queued, which keeps its blocks off the receive
+// side's 512-byte boundaries (a full ring would send blocks of 512 that end two
+// frames before the receive block they feed, letter u's comment).
+//
+// THE BOUNDS. Eight beats to the block's end and six frames held are 140 us
+// under the mask at 1 Mbaud, under the SysTick period (1 ms), so the ruler -
+// Ticker::cycles(), which counts one pending reload - reads through it; the
+// wait for the channel's end is bounded at 200 us, its eight beats' 80 us and
+// more. Six frames held past the end lose three at least: the receiver keeps
+// three. The wait for a boundary to hold is 60 ms, a dozen blocks of 5.1 ms;
+// 8192 frames are 82 ms and the leg is bounded at 600 ms.
+
+constexpr uint32_t hold_baud = 1'000'000u;
+constexpr uint32_t hold_total = 8192;
+constexpr uint8_t hold_count = 3;
+constexpr uint32_t hold_every = 2048;
+constexpr uint32_t hold_frames_us = 6u * 10'000'000u / hold_baud;   // six frames of ten bits: 60 us
+
+struct HoldLeg {
+    bool up;
+    uint8_t holds;       ///< holds taken
+    uint8_t ends_seen;   ///< of them, the receive channel's end seen under the mask
+    uint8_t misses;      ///< holds taken again because the end was not seen
+    uint8_t wire_busy;   ///< of them, the transmit channel still running at the hold's end
+    uint32_t sent;
+    uint8_t hw, over, frame, faults;
+    StreamCheck check;
+    bool end_exact;
+};
+
+/// The transmit side fed in runs that keep its blocks off the receive side's.
+void hold_feed(Offer<LPair>& tx) {
+    if (LPair::tx_capacity() - LPair::tx_room() < 300u) {
+        (void)tx.to(hold_total);
+    }
+}
+
+/// The holds one hold may take before it is counted as it fell.
+constexpr uint8_t hold_attempts = 4;
+
+/// One hold (the comment above). No harvest() while it waits: its turn stays a
+/// look at the published runs and two readings, short against the eight
+/// beats' window it polls for.
+///
+/// THE DECISION IS TAKEN UNDER THE MASK THE HOLD KEEPS: read outside it, the
+/// DMAC's vector could retire the block between the reading and the mask and
+/// start the next, 512 beats from its end, which the 200 us wait then never
+/// sees. Under the mask no completion runs, and observe() reads behind the
+/// beats at worst, so a reading of eight or fewer is the block in flight with
+/// eight or fewer left. A hold that still does not see the end is taken again
+/// (counted in `misses`), hold_attempts in all, and the last counted as it fell.
+void hold_once(HoldLeg& r, Offer<LPair>& tx) {
+    for (uint8_t attempt = 0; attempt < hold_attempts; ++attempt) {
+        bool ended = false;
+        bool busy = false;
+        const bool found = brio::wait_until<Ruler>(
+            [&r, &tx, &ended, &busy] {
+                hold_feed(tx);
+                look_runs<LPair>(r.check);
+                SamPlatform::CriticalSection cs;
+                const auto rx = DmaChannel<1>::observe();
+                const auto txr = DmaChannel<0>::observe();
+                if (!(rx && *rx != 0u && *rx <= 8u && DmaChannel<0>::enabled() && txr &&
+                      *txr >= 16u)) {
+                    return false;
+                }
+                ended = brio::wait_until<Ruler>([] { return !DmaChannel<1>::enabled(); }, 200u);
+                brio::spin_us<Ruler>(hold_frames_us);
+                busy = DmaChannel<0>::enabled();
+                return true;
+            },
+            60'000u);
+        if (!found) {
+            return;
+        }
+        if (ended || attempt + 1u == hold_attempts) {
+            r.holds = static_cast<uint8_t>(r.holds + 1u);
+            r.ends_seen = static_cast<uint8_t>(r.ends_seen + (ended ? 1u : 0u));
+            r.wire_busy = static_cast<uint8_t>(r.wire_busy + (busy ? 1u : 0u));
+            return;
+        }
+        r.misses = static_cast<uint8_t>(r.misses + 1u);
+    }
+}
+
+HoldLeg hold_leg() {
+    HoldLeg r{};
+    loop_live = Loop::pair;
+    r.up = LPair::init(clock, hold_baud);
+    loop_settle(hold_baud);
+    Offer<LPair> tx{};
+    r.check.start(LPair::rx_skips());
+    if (r.up) {
+        uint32_t next_hold = hold_every;
+        uint8_t tries = 0;
+        (void)brio::wait_until<Ruler>(
+            [&] {
+                hold_feed(tx);
+                (void)LPair::harvest();
+                look_runs<LPair>(r.check);
+                if (tries < hold_count && tx.sent >= next_hold) {
+                    hold_once(r, tx);
+                    ++tries;
+                    next_hold += hold_every;
+                }
+                return tx.sent >= hold_total && LPair::tx_idle();
+            },
+            600'000u);
+        brio::spin_us<Ruler>(100);
+        (void)LPair::harvest();
+        look_runs<LPair>(r.check);
+    }
+    r.sent = tx.sent;
+    r.hw = LPair::hw_overruns();
+    r.over = LPair::rx_overruns();
+    r.frame = LPair::frame_errors();
+    r.faults = LPair::dma_faults();
+    r.end_exact = r.check.s == stream_state_after(hold_total);
+    LPair::release();
+    loop_live = Loop::none;
+    return r;
+}
+
+void tx_held_rearm() {
+    const HoldLeg r = hold_leg();
+    const StreamCheck& c = r.check;
+    print(plain, "  1 Mbaud, ", hold_total, " bytes: holds ", r.holds, " (the block's end seen ",
+          r.ends_seen, ", the wire running through ", r.wire_busy, ", taken again ", r.misses,
+          "); sent ", r.sent, ", handed out ",
+          c.delivered, ", gaps ", c.gaps, ", resyncs ", c.resyncs, " jumping ", c.jumped,
+          " positions, lost ", c.lost, ", silent join at ", c.first_silent, crlf);
+    print(plain, "     hw_overrun ", r.hw, ", rx_overrun ", r.over, ", frame ", r.frame, ", DMA faults ",
+          r.faults, r.end_exact ? ", the stream's last byte reached" : ", the stream's last byte NOT reached",
+          crlf);
+    bench.verdict("the stage: three holds, each over a receive block's end with the wire running "
+                  "through it; the whole stream sent",
+                  r.up && r.holds == hold_count && r.ends_seen == hold_count &&
+                      r.wire_busy == hold_count && r.sent == hold_total);
+    bench.verdict("each hold lost frames in the receiver and the loss was told: BUFOVF counted, the "
+                  "epoch moved once a hold",
+                  r.hw >= hold_count && c.gaps == hold_count);
+    bench.verdict("NO SILENT JOIN ACROSS A HELD RE-ARM: every run handed out follows on, or follows a "
+                  "move of the epoch with the stream's place at its first byte",
+                  c.first_silent == 0u && c.lost == 0u && c.resyncs == c.gaps);
+    bench.verdict("and the stream handed out to its last byte, nothing else lost",
+                  r.end_exact && r.over == 0u && r.frame == 0u && r.faults == 0u);
+}
+
+// ---- o - a transmit block that lost its trigger ------------------------------
+//
+// THE DEAD BLOCK: a transmit channel enabled with nothing pending and nothing
+// moving while the SERCOM's DRE stands - a lost trigger, which on this silicon
+// is another channel's disable beside it (docs/samc21/dmac.md, "The rule":
+// 0.7 % of such disables, not a thing a letter can stage on demand). Made here
+// on every run, by hand: CHCTRLB is enable-protected (25.8.19), so channel 0's
+// trigger source is cleared on the disabled channel between two blocks, and
+// the next block's enable leaves it waiting for the software trigger TRIGSRC 0
+// answers alone (25.8.19), which never comes. The engine's abandon() resets
+// the channel and writes the trigger back (DmaChannel::take()).
+//
+// THREE REPAIRS, A LEG EACH, on the loop's transmit engine (LTxDma, its
+// interrupt receiver reading the loop):
+//  - THE LAUNCH'S LOOK (sercom.hpp's tx_born_dead()): no prelude, the first
+//    block after init() launched onto the cleared trigger with DRE standing;
+//    the look right after its enable finds it dead and relaunches it.
+//  - THE REFUSED WRITE (nudge_blocked_tx()): the block must outlive the
+//    launch's look, so the stream's next two bytes are written into DATA by
+//    hand - the first moves to the idle shifter, the second stays - and the
+//    rest queued at once, interrupts masked from the first write to the
+//    look: the block launches with DRE low, which the look reads as alive,
+//    and dies once the two frames are out, DRE and TXC up. A writer offering
+//    the stream to write_bulk() again on every refusal (print()'s way) is
+//    what must find it. At 115200, as the LineWriter's leg.
+//  - THE LINEWRITER'S WAIT (util/line_writer.hpp's wait_room()): the same
+//    block made behind two '#' written by hand, the first line printed at
+//    once, the rest printed until the ring is full; the writer's wait hands
+//    the transport an empty run each turn, which must reach the same repair.
+//    A RESCUE stands in the SysTick handler in case it does not: once the
+//    lines have run 50 ms with the block still dead, it disables channel 0
+//    (the only channel running), writes its CHCTRLB back and enables it over
+//    the slot as it stands; the letter judges whether it was needed.
+// Each repair's leg judges its own stage - the block dead where that path,
+// and no earlier one, is the one to find it - and then the bytes on the loop.
+//
+// THE BOUNDS. The prelude, 16 frames (at most 1.4 ms at 115200, bounded at
+// 2 ms), puts TXC up behind it. The hand bytes leave DATA full for a frame:
+// 87 us at 115200, where both hand-fed legs run, against the queue and the
+// launch's look (some hundreds of core cycles, under 10 us at 48 MHz, masked)
+// or the LineWriter's first print; at 1 Mbaud the frame, 10 us, did not hold
+// the look off on the board. The dead block is read 500 us after its launch,
+// the two frames out and three more. The writer's 1516 bytes are 132 ms at
+// 115200 and 15 ms at 1 Mbaud (the launch look's leg), waited for 400 ms; the
+// forty lines of 40 bytes are 139 ms at 115200, waited for 500 ms.
+
+constexpr uint32_t dead_baud = 1'000'000u;
+constexpr uint32_t lines_baud = 115'200u;
+constexpr uint32_t dead_prelude = 16;
+constexpr uint32_t dead_total = dead_prelude + 1500u;
+constexpr uint32_t dead_lines = 40;
+constexpr uint32_t dead_line_len = 40;   // "L0000 ", 32 hex digits, CRLF
+constexpr uint8_t dead_preamble = 2;     // the LineWriter leg's two '#' by hand
+
+namespace dead {
+/// Channel 0's CHCTRLB, read under the mask (the selector is shared,
+/// samc21/dmac.hpp's file header).
+uint32_t chctrlb() {
+    SamPlatform::CriticalSection cs;
+    DMAC_REGS->DMAC_CHID = DMAC_CHID_ID(0u);
+    return DMAC_REGS->DMAC_CHCTRLB;
+}
+/// Channel 0's trigger source cleared, the rest of CHCTRLB kept: legal on the
+/// disabled channel alone (enable-protected). Returns what it read.
+uint32_t lose_trigger() {
+    SamPlatform::CriticalSection cs;
+    DMAC_REGS->DMAC_CHID = DMAC_CHID_ID(0u);
+    const uint32_t b = DMAC_REGS->DMAC_CHCTRLB;
+    DMAC_REGS->DMAC_CHCTRLB = b & ~static_cast<uint32_t>(DMAC_CHCTRLB_TRIGSRC_Msk);
+    return b;
+}
+/// The dead block's state: the channel waiting, DRE and TXC up.
+bool standing() { return DmaTxEngine<0>::waiting() && Sc1::dre_flag() && Sc1::txc_flag(); }
+
+volatile bool armed = false;
+volatile bool rescued = false;
+volatile uint32_t from_ms = 0;
+volatile uint32_t restore = 0;
+constexpr uint32_t after_ms = 50;
+
+/// The rescue, in the SysTick handler once the lines have run after_ms with the
+/// block still dead: channel 0 disabled - bounded, the bit clears once the
+/// channel's internal buffer has drained (25.8.18) -, its CHCTRLB written back,
+/// and enabled again over the slot as it stands. The main loop's own DMAC
+/// accesses meanwhile are masked select-and-use pairs (samc21/dmac.hpp), so
+/// this handler never lands inside one.
+void rescue() {
+    DMAC_REGS->DMAC_CHID = DMAC_CHID_ID(0u);
+    DMAC_REGS->DMAC_CHCTRLA = 0u;
+    for (uint32_t left = 0xFFFFu;
+         (DMAC_REGS->DMAC_CHCTRLA & DMAC_CHCTRLA_ENABLE_Msk) != 0u && left != 0u; --left) {
+    }
+    DMAC_REGS->DMAC_CHCTRLB = restore;
+    DMAC_REGS->DMAC_CHCTRLA = static_cast<uint8_t>(DMAC_CHCTRLA_ENABLE_Msk);
+    rescued = true;
+    armed = false;
+}
+}   // namespace dead
+
+/// LTxDma up on the loop at `baud`, a prelude out and read back (TXC up behind
+/// it) when `prelude`, and the trigger lost on the idle channel. `trigsrc` is
+/// the source it had.
+bool dead_stage(Offer<LTxDma>& tx, StreamCheck& c, uint32_t& trigsrc, bool prelude, uint32_t baud) {
+    loop_live = Loop::txdma;
+    if (!LTxDma::init(clock, baud)) {
+        return false;
+    }
+    loop_settle(baud);
+    c.start(LTxDma::rx_skips());
+    bool idle = true;
+    if (prelude) {
+        (void)tx.to(dead_prelude);
+        idle = brio::wait_until<Ruler>([] { return LTxDma::tx_idle(); }, 2'000u);
+        loop_settle(baud);
+        look_runs<LTxDma>(c);
+    }
+    const uint32_t before = dead::lose_trigger();
+    trigsrc = before & DMAC_CHCTRLB_TRIGSRC_Msk;
+    dead::restore = before;
+    return idle && tx.sent == (prelude ? dead_prelude : 0u) && !DmaTxEngine<0>::running() &&
+           trigsrc != 0u && (dead::chctrlb() & DMAC_CHCTRLB_TRIGSRC_Msk) == 0u;
+}
+
+/// Two bytes into DATA by hand, the second left there (DRE low). The first
+/// moves to the idle shifter within three APB cycles of its write (31.6.2.5),
+/// which a DRE read right behind the write may not show yet: 2 us are spun
+/// first - 96 core cycles, and a fortieth of a frame at 115200 - then DRE
+/// waited for, bounded at a millisecond. True when the second stays in DATA.
+bool fill_data(uint8_t first, uint8_t second) {
+    Sc1::data(first);
+    brio::spin_us<Ruler>(2);
+    const bool moved = brio::wait_until<Ruler>([] { return Sc1::dre_flag(); }, 1'000u);
+    Sc1::data(second);
+    return moved && !Sc1::dre_flag();
+}
+
+struct DeadWriter {
+    bool stood;
+    bool past_look;   ///< the refused-write leg: the block launched with DRE low
+    bool dead_seen;   ///< then the channel waiting, DRE and TXC up
+    uint32_t sent;
+    StreamCheck check;
+    uint8_t faults_at_launch;   ///< dma_faults() right after the launch
+    uint8_t faults;
+    bool restored;
+    bool end_exact;
+};
+
+/// The writer's leg: `refused` the refused write's (the block made past the
+/// launch's look), else the launch look's (no prelude, born dead).
+DeadWriter dead_writer(bool refused) {
+    DeadWriter r{};
+    Offer<LTxDma> tx{};
+    uint32_t trigsrc = 0;
+    const uint32_t baud = refused ? lines_baud : dead_baud;
+    r.stood = dead_stage(tx, r.check, trigsrc, refused, baud);
+    if (r.stood) {
+        if (refused) {
+            // The stream's next 64 bytes: two by hand into DATA, then the rest
+            // queued at once, so the block launches while DATA is full - with
+            // interrupts masked from the first write to the launch's look, so
+            // no handler stretches the queue past the frame that keeps DRE low.
+            uint8_t chunk[64];
+            uint32_t t = tx.s;
+            for (uint8_t& b : chunk) {
+                b = lfsr_next(t);
+            }
+            uint32_t put = 0;
+            {
+                SamPlatform::CriticalSection cs;
+                r.past_look = fill_data(chunk[0], chunk[1]);
+                put = LTxDma::write_bulk(std::span<const uint8_t>(chunk + 2, sizeof chunk - 2u));
+            }
+            r.faults_at_launch = LTxDma::dma_faults();
+            for (uint32_t i = 0; i < 2u + put; ++i) {
+                (void)lfsr_next(tx.s);
+            }
+            tx.sent += 2u + put;
+            brio::spin_us<Ruler>(500);   // the two frames out and three more at 115200
+            r.dead_seen = dead::standing();
+        } else {
+            (void)tx.to(dead_total);
+            r.faults_at_launch = LTxDma::dma_faults();
+        }
+        (void)brio::wait_until<Ruler>(
+            [&r, &tx] {
+                (void)tx.to(dead_total);
+                look_runs<LTxDma>(r.check);
+                return tx.sent >= dead_total && LTxDma::tx_idle();
+            },
+            400'000u);
+        loop_settle(baud);
+        look_runs<LTxDma>(r.check);
+    }
+    r.sent = tx.sent;
+    r.faults = LTxDma::dma_faults();
+    r.restored = trigsrc != 0u && (dead::chctrlb() & DMAC_CHCTRLB_TRIGSRC_Msk) == trigsrc;
+    r.end_exact = r.check.s == stream_state_after(dead_total);
+    LTxDma::release();
+    loop_live = Loop::none;
+    return r;
+}
+
+using DeadLog = LineWriter<LTxDma, SamPlatform>;
+
+/// Line `i` without its CRLF: "L", i in four digits, a space, then 32 hex
+/// digits of the xorshift seeded from i; NUL-terminated.
+void dead_line(uint32_t i, char* out) {
+    out[0] = 'L';
+    uint32_t v = i;
+    for (int8_t k = 4; k >= 1; --k) {
+        out[k] = static_cast<char>('0' + v % 10u);
+        v /= 10u;
+    }
+    out[5] = ' ';
+    uint32_t s = (lfsr_seed ^ (i * 0x9E3779B9UL)) | 1u;   // never zero: xorshift stays at zero
+    for (uint8_t k = 0; k < 32u; ++k) {
+        const uint8_t nib = static_cast<uint8_t>(lfsr_next(s) & 0x0Fu);
+        out[6 + k] = static_cast<char>(nib < 10u ? '0' + nib : 'a' + nib - 10u);
+    }
+    out[38] = '\0';
+}
+
+/// The two '#' and then the lines as the loop's receiver must hand them out,
+/// compared byte by byte.
+struct LineCheck {
+    uint32_t line = 0, at = 0, got = 0, wrong = 0;
+    uint8_t pre = dead_preamble;
+    char buf[dead_line_len + 1];
+    bool have = false;
+    void feed(uint8_t b) {
+        ++got;
+        if (pre != 0u) {
+            --pre;
+            wrong += b != '#' ? 1u : 0u;
+            return;
+        }
+        if (line >= dead_lines) {
+            ++wrong;
+            return;
+        }
+        if (!have) {
+            dead_line(line, buf);
+            buf[38] = '\r';
+            buf[39] = '\n';
+            have = true;
+        }
+        if (static_cast<uint8_t>(buf[at]) != b) {
+            ++wrong;
+        }
+        if (++at == dead_line_len) {
+            at = 0;
+            ++line;
+            have = false;
+        }
+    }
+};
+
+void drain_lines(LineCheck& k) {
+    uint8_t in[64];
+    for (;;) {
+        const uint32_t n = LTxDma::read_bulk(std::span<uint8_t>(in, sizeof in));
+        if (n == 0u) {
+            return;
+        }
+        for (uint32_t i = 0; i < n; ++i) {
+            k.feed(in[i]);
+        }
+    }
+}
+
+struct DeadLines {
+    bool stood;
+    bool past_look;
+    bool dead_seen;
+    bool rescued;
+    uint32_t got, wrong, lines;
+    uint16_t refused;
+    uint8_t faults_at_launch;
+    uint8_t faults;
+    bool restored;
+};
+
+DeadLines dead_lines_leg() {
+    DeadLines r{};
+    Offer<LTxDma> tx{};
+    StreamCheck prelude{};
+    uint32_t trigsrc = 0;
+    r.stood = dead_stage(tx, prelude, trigsrc, true, lines_baud);
+    if (r.stood) {
+        LineCheck k{};
+        dead::rescued = false;
+        DeadLog::init();
+        char text[dead_line_len];
+        dead_line(0, text);
+        r.past_look = fill_data('#', '#');
+        print(DeadLog{}, static_cast<const char*>(text), crlf);
+        r.faults_at_launch = LTxDma::dma_faults();
+        brio::spin_us<Ruler>(500);
+        r.dead_seen = dead::standing();
+        dead::from_ms = Ticker::millis();
+        dead::armed = true;
+        drain_lines(k);
+        for (uint32_t i = 1; i < dead_lines; ++i) {
+            dead_line(i, text);
+            print(DeadLog{}, static_cast<const char*>(text), crlf);
+            drain_lines(k);
+        }
+        dead::armed = false;
+        DeadLog::drain_to_port();   // nothing left open; it gives the claim back
+        (void)brio::wait_until<Ruler>(
+            [&k] {
+                drain_lines(k);
+                return LTxDma::tx_idle();
+            },
+            500'000u);
+        loop_settle(lines_baud);
+        drain_lines(k);
+        r.got = k.got;
+        r.wrong = k.wrong;
+        r.lines = k.line;
+        r.refused = DeadLog::lost();
+    }
+    r.rescued = dead::rescued;
+    r.faults = LTxDma::dma_faults();
+    r.restored = trigsrc != 0u && (dead::chctrlb() & DMAC_CHCTRLB_TRIGSRC_Msk) == trigsrc;
+    LTxDma::release();
+    loop_live = Loop::none;
+    return r;
+}
+
+void to_dead_block() {
+    // The launch's look: the first block after init() born dead.
+    const DeadWriter b = dead_writer(false);
+    const StreamCheck& cb = b.check;
+    print(plain, "  the first block after init() born dead (no prelude): abandoned at its launch ",
+          b.faults_at_launch, "; sent ", b.sent, ", the loop handed out ", cb.delivered, ", gaps ",
+          cb.gaps, ", silent join at ", cb.first_silent, ", blocks abandoned ", b.faults, ", the trigger ",
+          b.restored ? "restored" : "NOT RESTORED", crlf);
+    bench.verdict("the launch's look: the trigger source cleared on the channel init() armed, nothing "
+                  "sent before",
+                  b.stood);
+    bench.verdict("A FIRST BLOCK BORN DEAD IS REPAIRED AT ITS LAUNCH: abandoned by the launch itself, "
+                  "the stream through whole and in order, the trigger given back",
+                  b.faults_at_launch == 1u && b.sent == dead_total && cb.delivered == dead_total &&
+                      cb.gaps == 0u && cb.first_silent == 0u && b.end_exact && b.faults == 1u &&
+                      b.restored);
+
+    // The refused write: the block made past the launch's look.
+    const DeadWriter w = dead_writer(true);
+    const StreamCheck& c = w.check;
+    print(plain, "  write_bulk() offered again on every refusal: the block launched with DATA ",
+          w.past_look ? "full" : "NOT FULL", ", abandoned at its launch ", w.faults_at_launch,
+          ", then ", w.dead_seen ? "dead (the channel waiting, DRE and TXC up)" : "NOT SEEN DEAD",
+          "; sent ", w.sent, ", the loop handed out ", c.delivered, ", gaps ", c.gaps,
+          ", silent join at ", c.first_silent, ", blocks abandoned ", w.faults, ", the trigger ",
+          w.restored ? "restored" : "NOT RESTORED",
+          w.end_exact ? ", the stream's last byte reached" : ", the stream's last byte NOT reached", crlf);
+    bench.verdict("the refused write's stage: the block launched with DATA full past the launch's "
+                  "look, then dead - the channel waiting, DRE and TXC up",
+                  w.stood && w.past_look && w.faults_at_launch == 0u && w.dead_seen);
+    bench.verdict("THE DEAD-BLOCK REPAIR ON THE REFUSED WRITE: the 1500 bytes through behind the "
+                  "prelude, in order, none lost or repeated, one block abandoned, the trigger given back",
+                  w.sent == dead_total && c.delivered == dead_total && c.gaps == 0u &&
+                      c.first_silent == 0u && w.end_exact && w.faults == 1u && w.restored);
+
+    // The LineWriter's wait.
+    const DeadLines l = dead_lines_leg();
+    print(plain, "  a LineWriter's forty lines at 115200: the first block launched with DATA ",
+          l.past_look ? "full" : "NOT FULL", ", abandoned at its launch ", l.faults_at_launch, ", then ",
+          l.dead_seen ? "dead" : "NOT SEEN DEAD", "; ",
+          l.rescued ? "the SysTick rescue WAS NEEDED" : "no rescue needed", "; the loop read ", l.got,
+          " bytes, ", l.lines, " whole lines, ", l.wrong, " wrong, lines refused ", l.refused,
+          ", blocks abandoned ", l.faults, ", the trigger ", l.restored ? "restored" : "NOT RESTORED",
+          crlf);
+    bench.verdict("the LineWriter's stage: its first block launched with DATA full past the launch's "
+                  "look, then dead",
+                  l.stood && l.past_look && l.faults_at_launch == 0u && l.dead_seen);
+    bench.verdict("A LINEWRITER ON A DEAD BLOCK COMES BACK BY ITSELF: its wait reaches the repair, no "
+                  "rescue from outside, one block abandoned, the trigger given back",
+                  l.stood && !l.rescued && l.faults == 1u && l.restored);
+    bench.verdict("and every line reached the loop whole and in order, none refused",
+                  l.lines == dead_lines && l.got == dead_preamble + dead_lines * dead_line_len &&
+                      l.wrong == 0u && l.refused == 0u);
 }
 
 // =============================================================================
@@ -5672,7 +6492,16 @@ void banner() {
 } // namespace
 
 // ---- target glue ------------------------------------------------------------
-extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
+extern "C" void SysTick_Handler() {
+    brio::Ticker::tick();
+    // Letter o's rescue of a LineWriter spinning on a dead block (its comment).
+    if constexpr (loop_image) {
+        if (dead::armed && brio::Ticker::millis() - dead::from_ms >= dead::after_ms &&
+            dead::standing()) {
+            dead::rescue();
+        }
+    }
+}
 
 extern "C" void SERCOM1_Handler() {
     switch (loop_live) {
@@ -5755,6 +6584,12 @@ int main() {
     bench.letter('w', "a released requester: what reaches the same Uart's next init()",
                  tw_released_requester);
     bench.letter('u', "the both-engine Uart on the loop at 115200, 1 Mbaud and 2 Mbaud", tu_pair);
+    bench.letter('v', "the pair's receive engine stalled on a full ring, a drop pending: a consumer "
+                      "taking a byte a look", tv_stall);
+    bench.letter('x', "the receive re-arm held past three frames: the loss told, no silent join",
+                 tx_held_rearm);
+    bench.letter('o', "a transmit block that lost its trigger: the repair under write_bulk() and "
+                      "under a LineWriter", to_dead_block);
     bench.letter('2', "the Uart pair's shape for minutes, the console on its interrupt", t2_pair_shape,
                  false);
     bench.letter('3', "the console alone on its transmit engine for minutes", t3_console_shape, false);

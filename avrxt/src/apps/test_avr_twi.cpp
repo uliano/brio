@@ -12,7 +12,10 @@
 // bus, the two ISR bodies, and a clock rebase under traffic with the
 // I2cBus/BusMaster stack riding the engine - including the speed the
 // slowed clock cannot make, refused inside start() and answered
-// i2c_rejected through the arbiter.
+// i2c_rejected through the arbiter. Letter w runs a bus error through
+// Host::start() and the vector - a write held behind the injector's START,
+// its STOP landing mid-byte - and asks unstick() about a clock the injector
+// holds low.
 //
 // THE RATE ON THE WIRE: every letter that sets an SCL rate judges the
 // mean SCL period inside the bytes of its run (TCB0's period meter on
@@ -87,10 +90,12 @@
 // Its groups (the line below; docs/avrxt/README.md, "The group axis")
 // are the images a board type of the split tier builds it as, held to
 // the ATmega4809's 48 KB: the single-board set in one, the two-board set
-// in the other. The 128 KB DA and DB build one image.
+// in the second, and letter w, single-board too, in a third (the first
+// left under 5 % of the tier with it). The 128 KB DA and DB build one
+// image.
 //
 // build: boards = db48,da48,ea48
-// build: groups = abcdefghijuv,klmnopqrst
+// build: groups = abcdefghijuv,klmnopqrst,w
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -1540,6 +1545,8 @@ volatile bool bus_mode = false;    ///< the completion also goes to the arbiter 
 volatile bool timed_mode = false;  ///< ... or to the TIMED arbiter (test t)
 volatile bool host_done = false;
 volatile uint16_t host_ints = 0;
+/// The completions the vector heard (isr() true), counted: letter w judges one a request.
+volatile uint8_t host_completions = 0;
 
 void ti_interrupts() {
     print(serial, "i the two vectors: one host interrupt per byte, the client's "
@@ -3181,6 +3188,109 @@ void tt_timed() {
     quiesce();
 }
 
+// ---- w: a bus error answered through the vector, and a held clock -------------
+//
+// THE BUS ERROR, THROUGH THE TASK: letter h measured on the resource that the
+// DA/DB host raises BUSERR when a STOP lands inside a foreign byte while it
+// holds a START, and that clearing BUSERR and declaring the bus Idle then lets
+// the held START go (docs/avrxt/twi.md, "Where the bus is left matters"). The
+// host's interrupt body answers BUSERR in slow() with exactly those two stores
+// and i2c_bus_error. This leg runs the same bus through Host::start() and the
+// vector: the injector's START and one clock leave the bus Busy, a six-byte
+// write is started and held behind it, the injector's STOP lands mid-byte, and
+// the request's answers are counted. Judged on any family: one answer; an
+// answer of i2c_bus_error followed by nothing on the wire (the client's
+// address count still zero 10 ms later); an answer of i2c_ok - the AVR EA,
+// whose host takes that STOP as the foreign tenure's end - carrying the six
+// bytes to the client; then the next six-byte write exact.
+//
+// THE HELD CLOCK: unstick() frees a client holding SDA by clocking SCL, and
+// reads the clock first. Here the injector holds SCL low with SDA free and
+// unstick() must answer unstick_clock_held, driving nothing.
+//
+// THE BOUNDS. A held START does not go out in 2 ms (letter h's own wait); the
+// answer is waited for 30 ms, a six-byte write at 100 kHz being 0.6 ms; the
+// look for a straggler is 10 ms more, sixteen times that write.
+void tw_bus_error_and_held_clock() {
+    print(serial, "w a bus error answered through the vector; unstick() against a held clock", crlf);
+    quiesce();
+    verdict("host init", Host::init(clock));
+    verdict("client init", Client::init(clock, {.address = client_addr,
+                                                .stop_interrupt = true,
+                                                .data_interrupt = true,
+                                                .address_interrupt = true}));
+    cl_reset();
+    cli();
+    host_done = false;
+    host_completions = 0;
+    isr_mode = true;
+    sei();
+
+    inject_start_and_leave();
+    const bool busy = T::bus_state() == TwiBusState::busy;
+    for (uint8_t i = 0; i < 6; ++i) tx_buf[i] = static_cast<uint8_t>(0x61 + i);
+    const bool started = !Host::start({client_addr, lend<Lease::reply>(tx_buf), 6, {}, 0, {}});
+    wait_ms(2);
+    const bool held = host_completions == 0u && cl_addr_hits == 0u;
+    inject_stop();
+    const uint8_t imm = T::host_status();
+    (void)brio::wait_ticks<P>([] { return host_done; }, brio::ticks_from_ms<P>(30));
+    const uint8_t first = Host::status();
+    const uint16_t hits_at_answer = cl_addr_hits;
+    wait_ms(10);
+    const uint8_t answers = host_completions;
+    const uint16_t hits_after = cl_addr_hits;
+    const uint8_t rx_n = cl_rx_n;
+    bool six = rx_n == 6;
+    for (uint8_t i = 0; i < 6; ++i) six = six && cl_rx[i] == tx_buf[i];
+    print(serial, "  held behind a foreign START, then its STOP mid-byte: MSTATUS ", hex(imm),
+          "; answers ", answers, ", the first ", first, " (", first == i2c_bus_error ? "bus error" : "",
+          first == i2c_ok ? "ok" : "", "), client addresses at it ", hits_at_answer, " and 10 ms on ",
+          hits_after, ", bytes ", rx_n, crlf);
+    verdict("the stage: the bus Busy, the write started and held 2 ms", busy && started && held);
+    verdict("THE HELD REQUEST IS ANSWERED ONCE, through the vector", answers == 1u);
+    verdict("an i2c_bus_error answer leaves nothing behind: no address reaches the client after it",
+            first != i2c_bus_error || hits_after == 0u);
+    verdict("an i2c_ok answer carried the six bytes to the client", first != i2c_ok || six);
+
+    // The next write, on the bus as the answer left it, after recover().
+    Host::recover();
+    wait_ms(1);
+    cl_reset();
+    host_done = false;
+    for (uint8_t i = 0; i < 6; ++i) tx_buf[i] = static_cast<uint8_t>(0x71 + i);
+    const bool started2 = !Host::start({client_addr, lend<Lease::reply>(tx_buf), 6, {}, 0, {}});
+    (void)brio::wait_ticks<P>([] { return host_done; }, brio::ticks_from_ms<P>(30));
+    wait_ms(2);
+    bool next = started2 && host_done && Host::status() == i2c_ok && cl_rx_n == 6;
+    for (uint8_t i = 0; i < 6; ++i) next = next && cl_rx[i] == tx_buf[i];
+    verdict("and the next six-byte write is exact", next);
+    cli();
+    isr_mode = false;
+    sei();
+    quiesce();
+
+    // The held clock.
+    verdict("host init, polled", host_polled());
+    inj_scl(true);
+    delay_us(clock, 20);
+    const bool scl_low = !Scl::read();
+    const bool sda_high = Sda::read();
+    const uint8_t answer = T::unstick();
+    inj_scl(false);
+    delay_us(clock, 20);
+    print(serial, "  SCL held low by the injector (read ", scl_low ? 0 : 1, "), SDA ", sda_high ? 1 : 0,
+          ": unstick() answered ", answer, crlf);
+    verdict("the stage: SCL held low, SDA free", scl_low && sda_high);
+    verdict("UNSTICK() DOES NOT CALL A HELD CLOCK HEALTHY: it answers unstick_clock_held",
+            answer == T::unstick_clock_held);
+    T::recover();
+    verdict("and once the clock is let go the bus is Idle and a write runs",
+            T::bus_state() == TwiBusState::idle && client_polled() &&
+                run_request<Client>({client_addr, lend<Lease::reply>(tx_buf), 2, {}, 0, {}}) == i2c_ok);
+    quiesce();
+}
+
 // ---- the menu ----------------------------------------------------------------
 
 void register_tests() {
@@ -3197,6 +3307,8 @@ void register_tests() {
     bench.letter('h', "bus state and the injector", th_busstate);
     bench.letter('i', "isr bodies", ti_interrupts);
     bench.letter('j', "rebase and the arbiter", tj_rebase);
+    bench.letter('w', "a bus error through the vector; unstick() against a held clock",
+                 tw_bus_error_and_held_clock);
 #if defined(TWI_FMEN_bm)
     bench.letter('u', "the AVR EA's SCL duty (FMEN)", tu_scl_duty);
     bench.letter('v', "the AVR EA's time base, SDA hold, OUT, FLUSH", tv_ea_facts);
@@ -3248,6 +3360,7 @@ ISR(TWI0_TWIM_vect) {
     }
     if (Host::isr()) {
         host_done = true;
+        host_completions = static_cast<uint8_t>(host_completions + 1u);
         if (bus_mode) post<Bus>(TransferDone{Host::status()});
         if (timed_mode) post<TimedBus>(TransferDone{Host::status()});
     }

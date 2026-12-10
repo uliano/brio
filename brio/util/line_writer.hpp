@@ -92,7 +92,10 @@
  * Who waits. A line is written when the transport's room holds it
  * whole. The sources allowed to wait - main context and `wait_from` -
  * spin on tx_room() for it while they hold the lock, as print() to a
- * transport spins; the transmit interrupt drains the ring under the
+ * transport spins, each turn handing the transport an empty run - the
+ * refused write's nudge, so a transport that repairs a stopped
+ * transmitter on its refused-write path gets the repair here too
+ * (wait_room()); the transmit interrupt drains the ring under the
  * spin, so a waiting source that prints with interrupts masked spins for
  * ever. The holder of the lock waits the same way for a pending line of
  * such a source, and, when it may wait itself, for every pending line it
@@ -418,6 +421,7 @@ private:
     static void drain_stages(Pump& pump) {
         while (Stage* const s = oldest_in<state>()) {
             while (Transport::tx_room() < s->len) {
+                (void)Transport::write_bulk({});   // the refusal's nudge (wait_room())
                 pump();
             }
             put(s->data, s->len);
@@ -589,8 +593,7 @@ private:
         mark[n++] = '\r';
         mark[n++] = '\n';
         if (waits) {
-            while (Transport::tx_room() < n) {
-            }
+            wait_room(n);
         } else if (Transport::tx_room() < n + line) {
             return;
         }
@@ -630,8 +633,7 @@ private:
             // while it holds it (no handler nests over another).
             const bool waits = holder_waits || (src != handler_source && may_wait(s->owner));
             if (waits) {
-                while (Transport::tx_room() < n) {
-                }
+                wait_room(n);
             }
             const bool fits = waits || Transport::tx_room() >= n;
             if (fits) {
@@ -653,6 +655,20 @@ private:
                 return;
             }
             s->state = st_publishing;
+        }
+    }
+
+    /// A waiting source's wait for `n` bytes of room. Each turn hands the
+    /// transport an empty run, which queues nothing and does what a refused
+    /// write does (util/stream.hpp, BulkSink): a transport that repairs a
+    /// stopped transmitter on its refused-write path - samc21/sercom.hpp's
+    /// dead transmit block - gets the repair while the writer waits, as
+    /// print() spinning on a refused write_byte() gives it. A spin on the room
+    /// alone never refuses anything, and over a dead block it never ends. The
+    /// caller holds the lock with its writes told to the debug check.
+    static void wait_room(uint32_t n) {
+        while (Transport::tx_room() < n) {
+            (void)Transport::write_bulk({});
         }
     }
 

@@ -1,5 +1,5 @@
 // build: boards = c21j
-// build: groups = abcdefghijklmnprs,ao,aqt
+// build: groups = abcdefghijklmnprsu,ao,aqt
 // build: monitor_speed = 115200
 //
 // test_samc_spi - the SERCOM in SPI mode (DS60001479M ch. 32) and, over
@@ -107,6 +107,10 @@
 //      level 3 above the write-only host's channel 1, up from the request's start,
 //      from its third frame and swept across its end, the SERCOM's entries counted
 //      and the answer judged against the load's end
+//   u  THE TRANSMIT CHANNEL'S TRIGGER LOST, no wire and no peer: channel 0's trigger
+//      source cleared between two requests, so a read on the engines takes no first beat
+//      and raises no TXC - whether the request ends by itself, what it leaves on the
+//      select, and the next request
 //   s  A REQUEST'S END, no wire and no peer: D/C and the select high after a
 //      stalled command (polled and on the engines), a stalled data phase, a
 //      transfer error and recover() over a request in flight; the one busy
@@ -127,7 +131,7 @@
 // hand while the loop Uart is down. Letter a, wireless, rides in all three.
 //
 // THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
-// of this board alone (a, f, g, l, n, s, t), whatever image the far board
+// of this board alone (a, f, g, l, n, s, t, u), whatever image the far board
 // runs; `y` runs the two-board letters b, c, d, e, h, i, j, k and m with
 // that board on `spi_peer`. Each letter of `y` proves its peer first - a
 // ping spi_peer alone acknowledges with an ack frame (ensure_link()) - and
@@ -3641,6 +3645,112 @@ void ts_request_end() {
     (void)link_command_mode();
 }
 
+// ---- u - the transmit channel's trigger lost before its first beat -------------
+//
+// THE FAULT, STAGED ON EVERY RUN: a block on the engines whose transmit channel never
+// takes its first beat. On the silicon that is a pending trigger another channel's
+// disable loses (docs/samc21/dmac.md, "The rule": 0.7 % of such disables, not a thing a
+// letter can stage on demand); here the same state is made by hand. CHCTRLB is
+// enable-protected (25.8.19), so its trigger source is cleared on the DISABLED channel,
+// between two requests: TRIGSRC 0 answers a software trigger alone (25.8.19), and the
+// next block's enable leaves the channel enabled, nothing pending, nothing moving, the
+// SERCOM's DRE standing - the transmit_complete() predicate's state. A TXC needs a frame,
+// so a block that never moved a beat raises no vector at all; the launch's own look at
+// the channel is what ends it (samc21/spi.hpp's born_dead(), docs/samc21/spi.md,
+// "SpiEngine::dma"), inside start() or by a vector, either accepted.
+//
+// THE BOUND: 64 frames at BAUD 255 (93.75 kHz, eight SCK periods of 512 core cycles a
+// frame) are 262144 cycles, 5.5 ms of wire; the request is given 100 ms, eighteen times
+// that, before the letter calls it unanswered and puts the host away with recover() -
+// which a request that ended by itself never needs.
+namespace lt {
+/// Channel 0's CHCTRLB, read under the mask (the selector is shared, the file header
+/// of samc21/dmac.hpp).
+uint32_t chctrlb() {
+    SamPlatform::CriticalSection cs;
+    DMAC_REGS->DMAC_CHID = DMAC_CHID_ID(0u);
+    return DMAC_REGS->DMAC_CHCTRLB;
+}
+/// Channel 0's trigger source cleared, the rest of CHCTRLB kept: legal on a disabled
+/// channel alone (enable-protected), so between two requests. Returns what it read.
+uint32_t lose_trigger() {
+    SamPlatform::CriticalSection cs;
+    DMAC_REGS->DMAC_CHID = DMAC_CHID_ID(0u);
+    const uint32_t b = DMAC_REGS->DMAC_CHCTRLB;
+    DMAC_REGS->DMAC_CHCTRLB = b & ~static_cast<uint32_t>(DMAC_CHCTRLB_TRIGSRC_Msk);
+    return b;
+}
+}  // namespace lt
+
+void tu_lost_trigger() {
+    dm::Fake::set();
+    dm::Fake::output();
+    dm::fill_stream(dm::big_tx, 64, 0x5B);
+    for (uint16_t i = 0; i < 64u; ++i) dm::big_rx[i] = 0xEE;
+    (void)dm::DLoop::init(clock);
+    dm::engage<dm::DLoop>();
+    dm::DLoop::prime(SpiMode::mode0, 255);
+    const uint32_t faults0 = DmaTxEngine<0>::faults();
+    const bool idle_before = !DmaTxEngine<0>::running();
+    const uint32_t before = lt::lose_trigger();
+    const uint32_t trigsrc = before & DMAC_CHCTRLB_TRIGSRC_Msk;
+    const bool lost = trigsrc != 0u && (lt::chctrlb() & DMAC_CHCTRLB_TRIGSRC_Msk) == 0u;
+
+    auto r = dm::request<dm::DLoop>(dm::big_tx, dm::big_rx, 64, 255, SpiMode::mode0, SpiEngine::dma);
+    r.cs = dm::spy(dm::spy_cs);
+    r.dc = dm::Fake::ref();
+    dm::spy_reset();
+    dm::dma_done = false;
+    // Ended inside start() (the launch's look at the channel), or by a vector within the
+    // bound, or not at all.
+    const bool in_start = dm::DLoop::start(r);
+    const bool ended = in_start || brio::wait_until<Ruler>([] { return dm::dma_done; }, 100'000u);
+    const uint8_t st = in_start ? dm::DLoop::status() : (ended ? dm::dma_status : 0xEEu);
+    const bool rose = (dm::spy_group.PORT_OUTSET & dm::spy_cs) != 0u;
+    const bool dc = dm::Fake::read();
+    const bool waiting = DmaTxEngine<0>::waiting();
+    const bool dre = Raw::dre_flag();
+    if (!ended) {
+        (void)dm::DLoop::recover();   // unanswered: the host put away so the next row can run
+    }
+    const uint32_t abandoned = DmaTxEngine<0>::faults() - faults0;
+    const bool restored = (lt::chctrlb() & DMAC_CHCTRLB_TRIGSRC_Msk) == trigsrc;
+
+    // The next request, the same 64 frames read back through the pad.
+    for (uint16_t i = 0; i < 64u; ++i) dm::big_rx[i] = 0xEE;
+    bool on = false;
+    const uint8_t next_st = dm::run<dm::DLoop>(
+        dm::request<dm::DLoop>(dm::big_tx, dm::big_rx, 64, 255, SpiMode::mode0, SpiEngine::dma), on, 100);
+    uint16_t wrong = 0;
+    for (uint16_t i = 0; i < 64u; ++i) {
+        if (dm::big_rx[i] != dm::big_tx[i]) ++wrong;
+    }
+    dm::disengage();
+    dm::DLoop::release();
+    dm::Fake::set();
+    dm::Fake::release();
+    (void)link_command_mode();
+
+    print(serial, "  channel 0's trigger source cleared (CHCTRLB ", hex(before), ", TRIGSRC ", hex(trigsrc),
+          " -> 0), a read of 64 frames at BAUD 255 on the engines: ",
+          in_start ? "ended inside start()" : (ended ? "ended by the vector" : "NOT ENDED within 100 ms"),
+          ", status ", st, "; at the look the channel ", waiting ? "waited" : "did not wait",
+          " with DRE ", dre ? "up" : "down", "; the select ", rose ? "rose" : "DID NOT RISE", ", D/C ",
+          dc ? "high" : "LOW", crlf);
+    print(serial, "  blocks abandoned ", abandoned, ", the trigger ", restored ? "restored" : "NOT RESTORED",
+          ", recover() ", ended ? "not called" : "CALLED", "; the next read ", wrong, " of 64 wrong, status ",
+          next_st, on ? "" : " (not on the engines)", crlf);
+    bench.verdict("the stage: the trigger source cleared on the idle channel", idle_before && lost);
+    bench.verdict("A TRANSMIT CHANNEL THAT LOST ITS TRIGGER BEFORE ITS FIRST BEAT ENDS THE REQUEST BY "
+                  "ITSELF: spi_dma_fault within 100 ms (the block's wire 5.5 ms)",
+                  ended && st == spi_dma_fault);
+    bench.verdict("and that end leaves the select and D/C high", ended && rose && dc);
+    bench.verdict("the dead block abandoned once, the channel's trigger given back by the abandon",
+                  ended && abandoned == 1u && restored);
+    bench.verdict("and the next request on the engines is exact, with no recover() called",
+                  ended && on && next_st == spi_ok && wrong == 0u);
+}
+
 // ---- o, p - the two SPI shapes, held for minutes ------------------------------
 
 /// The marked line a shape letter prints each second of its run, read by
@@ -4344,6 +4454,8 @@ int main() {
                  false);
     bench.letter('t', "THE TRANSMIT CHANNEL STARVED: a block on a channel above it, the entries counted",
                  tt_starved);
+    bench.letter('u', "THE TRANSMIT CHANNEL'S TRIGGER LOST before its first beat: the request's end",
+                 tu_lost_trigger);
 #endif
 
     bench.menu();

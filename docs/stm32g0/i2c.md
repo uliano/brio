@@ -1517,6 +1517,10 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- `unstick()` reads the clock first and at every release: SCL low answers
+  `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
+  No letter of this target holds the clock while `unstick()` runs; a partner's
+  `twi_peer` stretching a byte (its `hold_us`) during the call would measure it.
 - **The client's general call** (`general_call`, GCEN): written and read
   back, not taken on the wire - every brio host refuses address
   0x00, this chip's own and the peer board's. A controller that sends a

@@ -72,7 +72,7 @@
  * What is not offered, and what a driver here never does. No channel is
  * suspended: a software suspend of a running channel corrupts the OTHER
  * channel's live descriptor within a second (measured, dmac.md), so progress
- * is read with no suspend (DmaRxEngine::take_landed()) or at the block's end.
+ * is read with no suspend (DmaRxEngine::remaining()) or at the block's end.
  * No linked descriptor, no event-triggered channel, no memory copy, no
  * converter or timer stream: dmac.md's "Not covered yet" says why each.
  *
@@ -124,8 +124,8 @@
  * decides what is armed. A single block disables its channel at its end
  * (25.6.2.6), which is what makes a block start onto an idle channel safe with
  * no wait. A BUS ERROR disables the channel and sets TERR with the count written
- * back (25.6.2.8); an owner answers it as a block lost (abandon()), and a channel
- * that took one loses the first beat of its next block (measured, dmac.md).
+ * back (25.6.2.8); an owner answers it as a block lost (abandon()), whose channel
+ * reset (take()) leaves the channel ready for the next block.
  *
  * The standing request. A SERCOM's transmit request is a level - "set when the
  * transmit buffer is empty", "cleared when DATA is written" (31.6.4.1) - and the
@@ -495,12 +495,18 @@ public:
      * VALID is invariant - and nothing is answered when it disagrees (erratum
      * 1.10.4's fingerprint, counted in violations()). A write-back with VALID clear
      * is a finished descriptor or the zeros take() left, and the count is the
-     * slot's: a block's end is its completion's to report. Nothing is masked here:
-     * the caller holds the block, so no other context rewrites the slot under it.
+     * slot's: a block's end is its completion's to report. Nothing is masked here,
+     * and the caller may read while the owner's completion vector retires the
+     * block and writes the next one's slot (samc21/sercom.hpp's harvest() does,
+     * and drops a reading of a block that changed): so the slot's moving words are
+     * read first and again at a refusal, and a disagreement found while they moved
+     * is a slot rewritten under the reading - answered nothing, counted nowhere.
      */
     static std::optional<uint16_t> observe() {
         const volatile dmac_descriptor_registers_t& s = Dmac::slots_[ch];
         const uint16_t length = s.DMAC_BTCNT;
+        const uint32_t src = s.DMAC_SRCADDR;
+        const uint32_t dst = s.DMAC_DSTADDR;
         uint16_t remaining = length;
         const uint32_t a = Dmac::regs().DMAC_ACTIVE;
         if ((a & DMAC_ACTIVE_ABUSY_Msk) != 0u && (a & DMAC_ACTIVE_ID_Msk) == DMAC_ACTIVE_ID(ch)) {
@@ -511,23 +517,32 @@ public:
             if ((control & DMAC_BTCTRL_VALID_Msk) != 0u) {
                 if (control != s.DMAC_BTCTRL || w.DMAC_SRCADDR != s.DMAC_SRCADDR ||
                     w.DMAC_DSTADDR != s.DMAC_DSTADDR || w.DMAC_DESCADDR != s.DMAC_DESCADDR) {
-                    violations_ = violations_ + 1u;
-                    return std::nullopt;
+                    return refused(length, src, dst);
                 }
                 remaining = w.DMAC_BTCNT;
             }
         }
         if (remaining > length) {
-            violations_ = violations_ + 1u;
-            return std::nullopt;
+            return refused(length, src, dst);
         }
         return remaining;
     }
 
-    /// Readings observe() refused.
+    /// Readings observe() refused on a slot that stood still across them.
     static uint32_t violations() { return violations_; }
 
 private:
+    /// observe()'s refusal: counted only when the slot's moving words still read
+    /// what they read at its start (the comment there); out of line, the rare path.
+    [[gnu::noinline, gnu::cold]] static std::optional<uint16_t> refused(uint16_t length, uint32_t src,
+                                                                       uint32_t dst) {
+        const volatile dmac_descriptor_registers_t& s = Dmac::slots_[ch];
+        if (s.DMAC_BTCNT == length && s.DMAC_SRCADDR == src && s.DMAC_DSTADDR == dst) {
+            violations_ = violations_ + 1u;
+        }
+        return std::nullopt;
+    }
+
     static constexpr uint8_t flag_all = static_cast<uint8_t>(
         DMAC_CHINTFLAG_TERR_Msk | DMAC_CHINTFLAG_TCMPL_Msk | DMAC_CHINTFLAG_SUSP_Msk);
 
@@ -770,7 +785,7 @@ private:
  * `ch`, one beat per trigger. The transmit engine's mirror, with one asymmetry: the
  * arrival of data is not an event anyone is told about. A receive block completes
  * only when its run is full, which on an idle line may be never, so what has landed
- * so far is read by asking (take_landed(), DmaChannel::observe(): no suspend).
+ * so far is read by asking (remaining(), DmaChannel::observe(): no suspend).
  *
  * A block starts on an idle channel: its previous block completed (a single block
  * disables its channel at its end, 25.6.2.6) or it never ran, so the start writes the
@@ -829,6 +844,7 @@ public:
         s.DMAC_DSTADDR = reinterpret_cast<uint32_t>(run) + count;
         capacity_ = count;
         taken_ = 0;
+        block_ = static_cast<uint8_t>(block_ + 1u);
     }
     [[gnu::always_inline]] static void launch() { Channel::enable(); }
 
@@ -850,18 +866,28 @@ public:
     /// DmaChannel::take_interrupt(): the completion body's first look.
     [[gnu::always_inline]] static uint8_t take_interrupt() { return Channel::take_interrupt(); }
 
+    /// The block in flight, numbered: every prepare() moves the number (modulo
+    /// 2^8), so an owner that reads remaining() outside its critical section and
+    /// finds the number unchanged inside it knows no completion retired the block
+    /// and started the next one between the two.
+    [[gnu::always_inline]] static uint8_t block() { return block_; }
+
+    /// The beats still to move in the block the slot describes, read WITHOUT
+    /// suspending the channel (DmaChannel::observe(): behind the beats at worst, the
+    /// slot's whole count for a finished block); nothing when the reading was
+    /// refused. Any context; nothing is masked (observe() reads ACTIVE and the
+    /// descriptor sections, no selector).
+    static std::optional<uint16_t> remaining() { return Channel::observe(); }
+
     /**
-     * The beats landed since the last take, read WITHOUT suspending the channel
-     * (DmaChannel::observe()), and taken. Zero when none landed or the reading was
-     * refused. The caller holds the block: no completion may retire it and start the
-     * next one between the reading and the take.
+     * The beats a reading of remaining() says have landed since the last take, and
+     * taken: a subtraction, a compare and one store. Zero when none landed. The
+     * caller holds the block the reading was taken of: no completion may retire it
+     * and start the next one between the reading and the take (block() unchanged,
+     * checked where the take is decided).
      */
-    static uint16_t take_landed() {
-        const auto remaining = Channel::observe();
-        if (!remaining) {
-            return 0u;
-        }
-        const uint16_t done = static_cast<uint16_t>(capacity_ - *remaining);
+    [[gnu::always_inline]] static uint16_t take_landed(uint16_t remaining) {
+        const uint16_t done = static_cast<uint16_t>(capacity_ - remaining);
         if (done <= taken_) {
             return 0u;
         }
@@ -911,6 +937,9 @@ private:
     static inline volatile void* data_ = nullptr;
     static inline uint16_t capacity_ = 0;
     static inline uint16_t taken_ = 0;
+    /// Written by prepare(), in whichever context starts the block (the owner's
+    /// completion vector among them), and read by the owner's main context: volatile.
+    static inline volatile uint8_t block_ = 0;
     static inline volatile uint32_t faults_ = 0;
 };
 

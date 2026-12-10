@@ -86,7 +86,8 @@
  *    polls), XOSCHF's start-up for a crystal or a clock
  *    (Xoschf::wait_stable(), 0xFFFF polls), on the DA the external clock
  *    asked of TCD0 (extclk_seen() below), and for the 32 kHz crystal
- *    Xosc32k::wait_stable()'s 0x00FFFFFF polls. None hangs; an external
+ *    xosc32k_start_polls on OSC32K, selected first: 4 s at least and
+ *    5.3 s at most whatever rate the part was left at. None hangs; an external
  *    source's wait that runs out is the false above, while the answer of
  *    the wait for OSCHF itself is not looked at.
  *  - DynamicClock::set<hz>() and set(hz) belong to the main context -
@@ -319,6 +320,7 @@ struct Osc32k {
     static void run_standby(bool on) {
         _PROTECTED_WRITE(CLKCTRL.OSC32KCTRLA, static_cast<uint8_t>(on ? CLKCTRL_RUNSTDBY_bm : 0));
     }
+    static bool forced_on() { return (CLKCTRL.OSC32KCTRLA & CLKCTRL_RUNSTDBY_bm) != 0; }
     static bool stable() { return (CLKCTRL.MCLKSTATUS & CLKCTRL_OSC32KS_bm) != 0; }
 };
 
@@ -372,13 +374,40 @@ struct Xosc32k {
     static bool forced_on() { return (CLKCTRL.XOSC32KCTRLA & CLKCTRL_RUNSTDBY_bm) != 0; }
     static bool enabled() { return (CLKCTRL.XOSC32KCTRLA & CLKCTRL_ENABLE_bm) != 0; }
     static bool stable() { return (CLKCTRL.MCLKSTATUS & CLKCTRL_XOSC32KS_bm) != 0; }
-    /// Wait for stable() with a bound (a few cycles per spin; a 1 s
-    /// crystal start-up at 24 MHz needs millions). Meaningful only while
-    /// the oscillator is forced on or requested (above).
+    /// Wait for stable() with a bound of `spins` polls, which is a time only
+    /// at a known CPU rate (a poll is some ten cycles: a 1 s crystal start-up
+    /// at 24 MHz needs millions). Meaningful only while the oscillator is
+    /// forced on or requested (above). Clock<xosc32k>::init() waits on OSC32K
+    /// with xosc32k_start_polls, a bound in time.
     static bool wait_stable(uint32_t spins = 0x00FFFFFFu) {
         return clkctrl_wait(CLKCTRL_XOSC32KS_bm, spins);
     }
 };
+
+/// The polls Clock<xosc32k>::init() gives the crystal, the CPU on OSC32K
+/// undivided (the init divides them by its prescaler): at least
+/// xosc32k_start_ms at OSC32K's fastest, 36045 Hz (the chapter's +-10 % on
+/// 32.768 kHz), and the fewest cycles a poll of clkctrl_wait() takes
+/// (xosc32k_poll_cycles_least), so a crystal that starts inside that time is
+/// never refused: 4000 x 36.045 / 13 = 11090 polls. At OSC32K's slowest,
+/// 29491 Hz, and the loop's most cycles the same polls last
+/// 11090 x 14 / 29491 = 5.3 s at most. The poll, read in the -Os listing of
+/// Clock<xosc32k, 32768>::init() for the AVR128DB48: LDS, MOV, ANDI, SBRC
+/// skipping the exit, ADIW, CPI, LDI, CPC, BRNE taken - 13 cycles with LDS
+/// at two, 14 at three (DS40002198B, the AVRxt column), the count sixteen
+/// bits wide because the bound fits.
+/// The time: CSUT's 64K cycles, 2 s of the crystal once it oscillates
+/// (the start the driver writes), the oscillation's own start - about
+/// 300 ms typical, 1 s in low-power mode (above) - and a second over. A
+/// watchdog the fuses start with a period under 5.3 s (FUSE.WDTCFG) resets
+/// the part inside this wait when the crystal does not start, before the
+/// fallback: nothing here kicks it, the wait being the boot's and the reset
+/// the watchdog's answer to a boot that does not finish in its period.
+inline constexpr uint32_t xosc32k_start_ms = 4000;
+inline constexpr uint32_t xosc32k_poll_cycles_least = 13;
+inline constexpr uint32_t xosc32k_poll_cycles_most = 14;
+inline constexpr uint32_t xosc32k_start_polls =
+    xosc32k_start_ms * 36045u / 1000u / xosc32k_poll_cycles_least;
 
 // ---- XOSCHF -----------------------------------------------------------------
 
@@ -935,20 +964,33 @@ private:
             // yet, so XOSC32KS would never be set), then selected -
             // the main clock is a requester - and the force dropped
             // unless whoever started it had asked for it.
+            //
+            // THE WAIT IS A TIME: it runs on OSC32K, the fallback, selected
+            // first, so its polls count a clock whose rate the chapter
+            // bounds instead of whatever the part was left at (the DA/DB's
+            // reset 4 MHz over the prescaler just written, the EA's fuse
+            // rate) - xosc32k_start_polls's arithmetic, over the prescaler
+            // already written.
             const bool was_forced = Xosc32k::enabled() && Xosc32k::forced_on();
+            const bool osc32k_was_forced = Osc32k::forced_on();
             if (!Xosc32k::enabled()) {
                 Xosc32k::start_crystal(Xosc32kStartup::cycles64k, false, true);
             } else {
                 Xosc32k::force_on(true);
             }
-            if (!Xosc32k::wait_stable()) {
+            Osc32k::run_standby(true);
+            (void)clkctrl_wait(CLKCTRL_OSC32KS_bm, 0xFFFFu);
+            (void)MainClock::select(MainSource::osc32k);
+            if (!Xosc32k::wait_stable(xosc32k_start_polls / divisor)) {
                 Xosc32k::stop();
-                (void)MainClock::select(MainSource::osc32k);   // fallback: the internal 32k
-                return false;
+                return false;                       // the fallback runs: OSC32K, forced as the osc32k source leaves it
             }
             const bool ok = MainClock::select(MainSource::xosc32k);
             if (!was_forced) {
                 Xosc32k::force_on(false);
+            }
+            if (!osc32k_was_forced) {
+                Osc32k::run_standby(false);         // the wait's own force, given back
             }
             return ok;
         }

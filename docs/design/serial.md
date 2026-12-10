@@ -77,7 +77,11 @@ not left idle while a whole run is copied
 writes an idle FIFO directly. Where the transmitter starts on a block
 (a DMA engine, a USB packet) the run is queued whole and nudged once
 behind it. A run that finds no room does what a refused byte does on
-the same transport.
+the same transport, and so does an empty run: it queues nothing and is
+the refusal's nudge alone, which is how a writer waiting for room gives
+a transport what a refusal gives it (the SAM C21's repair of a transmit
+block that lost its trigger runs on its refused-write path,
+[the SAM C21 SERCOM page](../samc21/sercom.md)).
 
 `print` hands a `string_view` over as one run, and a C string (every
 formatted number is one) as its first byte through `write_byte`, then
@@ -505,8 +509,11 @@ right; the debug build checks the first, nothing checks the others:
   whole. Main context (the code outside every dispatch and every
   handler: `main()` before the kernel runs and the kernel's idle turn
   after) and the one object the `wait_from` option names wait for that
-  room, spinning on `tx_room()` as `print` to a transport spins, the
-  transmit interrupt draining under them; every other line that finds
+  room, spinning on `tx_room()` as `print` to a transport spins and
+  handing the transport an empty run at each turn - the refused write's
+  nudge, without which a spin on the room alone never reaches a repair
+  that lives on the refused-write path - the transmit interrupt
+  draining under them; every other line that finds
   no room is refused whole and counted. The holder of the lock (below)
   also waits for a pending line of a waiting source it relays, so
   `wait_from` names the lowest object that prints, a console whose

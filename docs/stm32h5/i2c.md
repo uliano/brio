@@ -577,6 +577,10 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
+- `unstick()` reads the clock first and at every release: SCL low answers
+  `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
+  No letter of this target holds the clock while `unstick()` runs; a partner's
+  `twi_peer` stretching a byte (its `hold_us`) during the call would measure it.
 - I2C2 and I2C3 (compiled on every header; no pad of theirs is wired).
 - The SMBus time-outs, the PEC and the alert on the wire, and ES0565
   2.14.3's sequence: an SMBus partner, or a peer arming them, would.

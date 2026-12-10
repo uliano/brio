@@ -564,7 +564,10 @@ multi-host backoff remain on demand.
 
 - **The recovery ladder.** The mechanical functions exist at host
   level (`unstick()` clocks SCL up to nine times until a stuck client
-  releases SDA, [the AVR TWI page](../avrxt/twi.md)) and the timeout
+  releases SDA, [the AVR TWI page](../avrxt/twi.md); it reads SCL first
+  and at every release, and a clock held low is no pulse's to move: every
+  host answers it `i2c_unstick_clock_held`, the pulses stopped and no STOP
+  made, `util/i2c_bus.hpp`) and the timeout
   above notices the wedge and reports it; the policy connecting them,
   when to unstick, when to retry, when to take the bus out of service,
   is the application's, or a future policy type's, born with the

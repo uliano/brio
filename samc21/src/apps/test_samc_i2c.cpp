@@ -1287,6 +1287,44 @@ void ti_unstick() {
                   pulses >= 4u && pulses <= 5u);
     bench.verdict("and the bus is whole again: a command round trip is clean",
                   command(Op::ping));
+
+    // A HELD CLOCK: the peer serves a write stretching SCL 40 ms after each
+    // data byte, and unstick() is asked inside the first stretch, 10 ms in -
+    // SCL held low by the peer, SDA wherever the byte left it. unstick()
+    // reads the clock first, and a held one is no pulse's to move: it must
+    // answer i2c_unstick_clock_held. The tenure is put away after it (recover())
+    // and the peer's two stretches, 80 ms, waited out with 70 ms more.
+    twilink::Params st{};
+    st.count = 64;
+    st.ms = 400;
+    st.addr = twilink::dut_addr;
+    st.hold_us = 40000;
+    if (!peer_act(Op::serve, st)) {
+        bench.verdict("the peer accepted the stretched serve", false);
+        return;
+    }
+    for (uint8_t i = 0; i < 2u; ++i) txbuf[i] = static_cast<uint8_t>(0x21u + i);
+    xfer_done = false;
+    const bool engaged = !I2cHw::start({.addr = twilink::dut_addr,
+                                        .tx = lend<Lease::reply>(static_cast<const uint8_t*>(txbuf)),
+                                        .tx_len = 2,
+                                        .rx = {},
+                                        .rx_len = 0,
+                                        .reply = {},
+                                        .speed = I2cSpeed::standard_100k});
+    brio::spin_us<Ruler>(10'000u);
+    const bool scl_held = !SclPad::read();
+    const uint8_t answer = I2cHw::unstick();
+    (void)I2cHw::recover();
+    brio::spin_us<Ruler>(150'000u);
+    print(serial, "  unstick() inside the peer's 40 ms stretch: SCL read ", scl_held ? 0 : 1,
+          ", the answer ", answer, crlf);
+    bench.verdict("the stage: the write on the wire and SCL held low by the peer's stretch",
+                  engaged && scl_held);
+    bench.verdict("UNSTICK() DOES NOT CALL A HELD CLOCK HEALTHY: it answers i2c_unstick_clock_held",
+                  answer == i2c_unstick_clock_held);
+    bench.verdict("and once the stretch is over the bus is whole: a command round trip is clean",
+                  command(Op::ping));
 }
 
 

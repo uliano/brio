@@ -60,6 +60,18 @@ inline constexpr uint8_t i2c_bus_error = bus_engine_status + 3;  ///< any other 
 /// measurements are in docs/design/i2c-bus.md, "The per-bus timeout").
 inline constexpr uint8_t i2c_timeout = bus_timeout;
 
+/// What a host's unstick() answers beside the pulse count (0 to 9: the
+/// clocks a client holding SDA took to let it go, 0 for a wire that was
+/// never stuck). The clock is read first, both pads released and half a
+/// standard-mode bit let pass for the pull-up, and again after each
+/// pulse's release and before the STOP's SDA rise: SCL low at any of them
+/// is held by something no pulse of ours can move - a client stretching, a
+/// short, a host mid-tenure - and the answer is i2c_unstick_clock_held,
+/// the pulses stopped, no STOP made, and the bus not declared idle. SDA still low after nine pulses and a
+/// STOP is i2c_unstick_short: something that does not count clocks.
+inline constexpr uint8_t i2c_unstick_clock_held = 0xFE;
+inline constexpr uint8_t i2c_unstick_short = 0xFF;
+
 /// The 7-bit addresses a Request may name: 0x08 to 0x77, the range the
 /// I2C specification leaves to devices (NXP UM10204 3.1.12). The sixteen
 /// outside it are reserved: 0x00 is the general call and, with the read

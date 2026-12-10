@@ -144,7 +144,9 @@ concept ByteSink = requires(uint8_t b) {
 /// and the transmitter nudged once behind it. A refused run does what a
 /// refused write_byte() does on the same transport: whatever keeps a
 /// caller that spins on the refusal from spinning on a transmitter
-/// nobody drains, and nothing more.
+/// nobody drains, and nothing more. An empty run queues nothing, returns
+/// zero and does the same: the refusal's nudge alone, which a writer
+/// waiting for room hands the transport on every turn of its wait.
 template <typename S>
 concept BulkSink = ByteSink<S> && requires(std::span<const uint8_t> run) {
     { S::write_bulk(run) } -> detail::one_of<uint32_t, Taken>;
@@ -175,7 +177,10 @@ concept PortSink = BulkSink<S> && requires(uint8_t b, std::span<const uint8_t> r
 /// drains. Where the ring's consumer is an engine (a DMA block, a USB
 /// packet) the engine releases a whole run at once, so the room grows in
 /// steps of a run. A writer that queues a piece only where it fits whole
-/// asks this first.
+/// asks this first, and while the room is short hands write_bulk() an
+/// empty run each turn (BulkSink): a spin on the room alone refuses
+/// nothing, so a transport that repairs a stopped transmitter on its
+/// refused-write path (samc21/sercom.hpp) would never be asked to.
 template <typename S>
 concept RoomSink = ByteSink<S> && requires {
     { S::tx_room() } -> std::same_as<uint32_t>;

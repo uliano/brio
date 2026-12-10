@@ -53,7 +53,12 @@ bool masked_copy_seen = false;
 /// oldest bytes to the wire. With drain_on_poll, every tx_room() moves one
 /// byte first - the transmitter running while a waiting source polls.
 /// `on_copy` runs once, inside the next write_bulk(), before it copies:
-/// a preemption landing in the publisher's copy.
+/// a preemption landing in the publisher's copy. With `stopped` the
+/// transmitter moves nothing until a write is refused - an empty run, the
+/// refusal's nudge alone (util/stream.hpp's BulkSink) - which repairs it:
+/// samc21/sercom.hpp's dead transmit block. A wait that never hands it one
+/// would spin for ever, so after `stopped_most` polls the script gives up,
+/// marks `stuck` and drains, and the case's verdict reads the mark.
 template <int id, uint32_t cap = 255>
 struct Script {
     static inline std::string ring;
@@ -61,11 +66,20 @@ struct Script {
     static inline bool drain_on_poll = false;
     static inline uint32_t polls = 0;
     static inline void (*on_copy)() = nullptr;
+    static inline bool stopped = false;
+    static inline bool stuck = false;
+    static inline uint32_t stopped_polls = 0;
+    static constexpr uint32_t stopped_most = 100000;
 
     static constexpr uint32_t tx_capacity() { return cap; }
     static uint32_t tx_room() {
         ++polls;
-        if (drain_on_poll && !ring.empty()) {
+        if (stopped) {
+            if (++stopped_polls >= stopped_most) {
+                stuck = true;
+                stopped = false;
+            }
+        } else if (drain_on_poll && !ring.empty()) {
             shift(1);
         }
         return cap - static_cast<uint32_t>(ring.size());
@@ -89,6 +103,9 @@ struct Script {
             on_copy = nullptr;
             f();
         }
+        if (run.empty()) {
+            stopped = false;   // the repair a refused write carries
+        }
         const size_t room = cap - ring.size();
         const size_t take = run.size() < room ? run.size() : room;
         ring.append(reinterpret_cast<const char*>(run.data()), take);
@@ -109,6 +126,9 @@ struct Script {
         drain_on_poll = false;
         polls = 0;
         on_copy = nullptr;
+        stopped = false;
+        stuck = false;
+        stopped_polls = 0;
         WriterClaim<Script>::claimed = false;
         WriterClaim<Script>::writing = false;
     }
@@ -485,6 +505,26 @@ TEST_CASE("a waiting source with the ring full waits, and its line is written wh
     T8::ring.assign(30, '.');
     as(2, [] { print(W8{}, "a line of thirty-two bytes '''''", crlf); });
     CHECK(W8::lost() == 1u);
+}
+
+/// The same ring with its transmitter stopped: the repair is on the
+/// transport's refused-write path, and a waiting source reaches it only by
+/// handing the transport the empty run while it waits.
+using T8s = Script<81, 40>;
+using W8s = LineWriter<T8s, RP, LineWriterOptions{.max_sources = 8, .wait_from = con_index, .long_size = 40,
+                                                  .small_size = 40}>;
+
+TEST_CASE("a waiting source over a stopped transmitter reaches the transport's repair through its wait") {
+    fresh_host();
+    T8s::reset();
+    W8s::init();
+    T8s::ring.assign(30, '.');   // ten bytes of room: the line below waits
+    T8s::stopped = true;
+    T8s::drain_on_poll = true;
+    as(no_dispatch, [] { print(W8s{}, "main context waits", crlf); });
+    CHECK_FALSE(T8s::stuck);   // repaired by the wait itself, not by the script's give-up
+    CHECK(T8s::taken() == std::string(30, '.') + "main context waits\r\n");
+    CHECK(W8s::lost() == 0u);
 }
 
 // =============================================================================

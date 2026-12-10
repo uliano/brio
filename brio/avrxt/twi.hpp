@@ -878,7 +878,8 @@ public:
     /// The work-around for a wedged host: an ENABLE cycle (which is what
     /// the errata prescribe instead of FLUSH), then the bus declared
     /// idle again - an ENABLE cycle leaves BUSSTATE Unknown (29.3.2.2.2).
-    static void recover() {
+    /// Inline: the host's interrupt body calls it on a bus error.
+    [[gnu::always_inline]] static void recover() {
         const uint8_t m = regs().MCTRLA;
         regs().MCTRLA = static_cast<uint8_t>(m & ~TWI_ENABLE_bm);
         regs().MCTRLA = m;
@@ -887,8 +888,12 @@ public:
 
     // ---- the stuck wire (not the peripheral) -------------------------------
 
-    /// What unstick() returns when SDA never came back high.
-    static constexpr uint8_t unstick_failed = 0xFF;
+    /// What unstick() returns when SDA never came back high
+    /// (util/i2c_bus.hpp's i2c_unstick_short).
+    static constexpr uint8_t unstick_failed = i2c_unstick_short;
+    /// What unstick() returns when SCL read low before a pulse or at a release
+    /// (util/i2c_bus.hpp's i2c_unstick_clock_held).
+    static constexpr uint8_t unstick_clock_held = i2c_unstick_clock_held;
     /// The half period of unstick()'s bit-banged SCL, in microseconds
     /// (100 kHz - slow enough for any client that is worth recovering).
     static constexpr uint8_t unstick_half_us = 5;
@@ -921,6 +926,17 @@ public:
      * wire, a dead driver) is not a recoverable condition and the caller
      * has to be told so.
      *
+     * THE CLOCK FIRST, AND AT EVERY RELEASE. With both halves down and
+     * both lines released, half a bit is let pass for the pull-up and SCL
+     * is read, and read again after each pulse's release and before the
+     * STOP's SDA rise: low, it is held by something no pulse of ours moves
+     * (a client stretching, a short, another host mid-tenure), and the
+     * answer is `unstick_clock_held` - the pulses stopped, no STOP. The halves go
+     * back as they were and the bus is not declared Idle: the host's
+     * ENABLE cycle leaves BUSSTATE Unknown (29.3.2.2.2), so it starts again
+     * once the bus monitor sees a STOP or the inactive-bus time-out, or
+     * when recover() declares the bus Idle once the clock is free.
+     *
      * The policy above this is split. Noticing that a transaction is
      * stuck is the timed arbiter's (util/bus_master.hpp's timeout_ticks,
      * which calls recover(), not this); deciding to spend this on the
@@ -947,30 +963,48 @@ public:
         scl_port.DIRCLR = scl_bm;
 
         const uint8_t cpu = cycles_per_us(clk_per_hz_ ? clk_per_hz_ : 1'000'000u);
+        delay_us_runtime(cpu, unstick_half_us);
+        if ((scl_port.IN & scl_bm) == 0) {
+            regs().SCTRLA = s;
+            regs().MCTRLA = m;
+            return unstick_clock_held;
+        }
         uint8_t pulses = 0;
+        bool held = false;
         while ((sda_port.IN & sda_bm) == 0 && pulses < max_pulses) {
             scl_port.DIRSET = scl_bm;       // SCL low
             delay_us_runtime(cpu, unstick_half_us);
             scl_port.DIRCLR = scl_bm;       // and back to the pull-up
             delay_us_runtime(cpu, unstick_half_us);
+            if ((scl_port.IN & scl_bm) == 0) {   // held at a release: not ours to clock
+                held = true;
+                break;
+            }
             ++pulses;
         }
         const bool freed = (sda_port.IN & sda_bm) != 0;
 
         // The closing STOP: SDA taken low while SCL is LOW (a data bit,
         // not a START), then SCL released, then SDA released - the SDA
-        // rise against a high SCL that every device reads as Stop.
-        scl_port.DIRSET = scl_bm;
-        delay_us_runtime(cpu, unstick_half_us);
-        sda_port.DIRSET = sda_bm;
-        delay_us_runtime(cpu, unstick_half_us);
-        scl_port.DIRCLR = scl_bm;
-        delay_us_runtime(cpu, unstick_half_us);
-        sda_port.DIRCLR = sda_bm;
-        delay_us_runtime(cpu, unstick_half_us);
+        // rise against a high SCL that every device reads as Stop. SCL is
+        // read before that rise: held low, no Stop was made.
+        if (!held) {
+            scl_port.DIRSET = scl_bm;
+            delay_us_runtime(cpu, unstick_half_us);
+            sda_port.DIRSET = sda_bm;
+            delay_us_runtime(cpu, unstick_half_us);
+            scl_port.DIRCLR = scl_bm;
+            delay_us_runtime(cpu, unstick_half_us);
+            held = (scl_port.IN & scl_bm) == 0;
+            sda_port.DIRCLR = sda_bm;
+            delay_us_runtime(cpu, unstick_half_us);
+        }
 
         regs().SCTRLA = s;
         regs().MCTRLA = m;
+        if (held) {
+            return unstick_clock_held;      // the bus not declared Idle (the comment above)
+        }
         if (m & TWI_ENABLE_bm) force_idle();
         return freed ? pulses : unstick_failed;
     }
@@ -1410,7 +1444,12 @@ private:
  * START's - and i2c_nack_data a written byte refused. On any NACK the
  * host still issues the STOP so the bus is released; on arbitration
  * lost the bus belongs to the other host and no STOP is sent; on bus
- * error the peripheral is forced back to the idle bus state.
+ * error the host is cycled (recover(): what it held is dropped, the bus
+ * declared Idle) and the tenure ends there. A tenure is answered once:
+ * an entry after its answer - a launch the host held across it, a flag
+ * left over - is refused, a STOP releasing a wire the host owns. A held
+ * START whose BUSERR raises no WIF enters no vector at all: only the timed
+ * arbiter's timeout answers that request (docs/avrxt/twi.md).
  *
  * Buffer ownership travels with the request (the client hands the spans
  * off until its I2cDone comes back). Bus speed travels per request, as
@@ -1721,7 +1760,12 @@ public:
 
     /// The errata's work-around for a wedged host (FLUSH is not usable:
     /// DB 2.15.2 / DA 2.14.3): an ENABLE cycle, then the bus idle again.
-    static void recover() { T::recover(); }
+    /// Also ends the tenure in software: a completion of the tenure it cut
+    /// that arrives later is refused (isr(), "A TENURE ENDS ONCE").
+    static void recover() {
+        phase_ = Phase::idle;
+        T::recover();
+    }
     /// The other half of recovery: the wire, not the peripheral. See
     /// Twi<n>::unstick() - up to `max_pulses` bit-banged SCL pulses
     /// until a stuck client releases SDA, then a STOP. Returns the pulse
@@ -1733,10 +1777,15 @@ public:
     static void release() { T::release(); }
 
 private:
-    enum class Phase : uint8_t { writing, reading, quick };
+    enum class Phase : uint8_t { writing, reading, quick, idle };
 
+    /// A TENURE ENDS ONCE: the answer written and the phase put to idle, so
+    /// that no later entry - a held START launched behind an answer, a
+    /// stray flag - is taken for this tenure's next byte or its completion
+    /// (slow()'s idle branch).
     [[gnu::always_inline]] static bool finish(uint8_t code) {
         status_ = code;
+        phase_ = Phase::idle;
         return true;
     }
 
@@ -1744,14 +1793,15 @@ private:
     /// lost arbitration or a bus error first (M4: the flags say nothing
     /// else is valid), then a NACK, then a quick command's flag.
     [[gnu::always_inline]] static bool slow(uint8_t st) {
+        if (phase_ == Phase::idle) [[unlikely]] {
+            return stray(st);
+        }
         if ((st & TWI_ARBLOST_bm) != 0u) {      // another host won: not our bus
             T::clear_host_flags(TWI_ARBLOST_bm | TWI_WIF_bm);
             return finish(i2c_arb_lost);
         }
-        if ((st & TWI_BUSERR_bm) != 0u) {       // protocol violation: force idle
-            T::clear_host_flags(TWI_BUSERR_bm | TWI_WIF_bm);
-            T::force_idle();
-            return finish(i2c_bus_error);
+        if ((st & TWI_BUSERR_bm) != 0u) {       // protocol violation: the tenure ended for good
+            return bus_error();
         }
         if ((st & TWI_WIF_bm) != 0u) {
             // WIF with RXACK set (M3, or a data byte refused), or WIF
@@ -1774,6 +1824,38 @@ private:
         return false;                           // spurious: nothing to do
     }
 
+    /// BUSERR (29.5.6: a START or STOP at an illegal place). The flags
+    /// cleared and the bus forced Idle alone would let a START this host
+    /// holds behind a foreign tenure go out after the answer - measured on
+    /// the DA/DB (docs/avrxt/twi.md, "Where the bus is left matters") - its
+    /// address and bytes from buffers the requester has had back. So the
+    /// host is cycled (Twi::recover(): the errata's ENABLE cycle, which
+    /// drops what it held, then the bus declared Idle) and the tenure ends
+    /// here, once. Inline like every verb of the body: a call anywhere in
+    /// the vector would make its prologue save the whole call-clobbered set
+    /// on every byte's entry (isr()'s comment).
+    [[gnu::always_inline]] static bool bus_error() {
+        T::clear_host_flags(TWI_BUSERR_bm | TWI_WIF_bm | TWI_RIF_bm | TWI_ARBLOST_bm);
+        T::recover();
+        return finish(i2c_bus_error);
+    }
+
+    /// An entry with no tenure in flight: whatever raised it - a launch the
+    /// host held across an answer, a flag left over - belongs to no
+    /// request. A WIF or RIF means this host owns the wire and holds SCL, so
+    /// a STOP lets it go - after a RIF with NACK as its acknowledge action
+    /// (table 29-2 note 1: taken first), so a client sending is told to stop
+    /// and leaves SDA free for the STOP; every flag is cleared; nothing is
+    /// answered.
+    [[gnu::always_inline]] static bool stray(uint8_t st) {
+        if ((st & (TWI_WIF_bm | TWI_RIF_bm)) != 0u && (st & TWI_ARBLOST_bm) == 0u) {
+            T::host_command(TwiHostCmd::stop,
+                            (st & TWI_RIF_bm) != 0u ? TwiAck::nack : TwiAck::ack);
+        }
+        T::clear_host_flags(TWI_BUSERR_bm | TWI_WIF_bm | TWI_RIF_bm | TWI_ARBLOST_bm);
+        return false;
+    }
+
     static inline uint8_t* rx_ = nullptr;
     static inline uint8_t addr_ = 0;
     static inline uint8_t tx_len_ = 0;
@@ -1781,7 +1863,7 @@ private:
     static inline const uint8_t* tx_next_ = nullptr;
     static inline uint8_t* rx_next_ = nullptr;
     static inline uint8_t left_ = 0;
-    static inline Phase phase_ = Phase::writing;
+    static inline Phase phase_ = Phase::idle;
     static inline volatile uint8_t status_ = i2c_ok;   ///< written by the vector, read by the thread
     static inline bool smart_ = false;
 };

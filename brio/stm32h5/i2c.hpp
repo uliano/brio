@@ -1880,34 +1880,52 @@ public:
     /// the wire. Main context, no tenure in flight; it spins (about 5 us a
     /// half bit) with the two NVIC lines off. Returns the pulses a stuck
     /// client took to release SDA (0: never stuck, and then nothing is
-    /// pulsed), or 0xFF when SDA is still low after nine and a STOP.
+    /// pulsed), i2c_unstick_clock_held when SCL read low before a pulse or at a release
+    /// (nothing driven), or i2c_unstick_short (0xFF) when SDA is still low
+    /// after nine and a STOP (util/i2c_bus.hpp).
     static uint8_t unstick() {
         Nvic::disable(S::event_irq);
         Nvic::disable(S::error_irq);
         SclPin::output(true, pad_config());
         SdaPin::output(true, pad_config());
+        // THE CLOCK FIRST (util/i2c_bus.hpp, i2c_unstick_clock_held): both
+        // pads released, half a bit for the pull-up, then SCL read - low, it
+        // is held by something no pulse of ours moves, and nothing is driven.
+        spin_half_bit();
+        bool clock_held = !SclPin::read();
         uint8_t released_at = 0xFF;
         bool free_now = SdaPin::read();
-        if (!free_now) {
+        if (clock_held) {
+            free_now = true;
+        } else if (!free_now) {
             uint8_t pulses = 0;
             for (uint8_t i = 0; i < 9u && released_at == 0xFF; ++i) {
                 SclPin::clear();
                 spin_half_bit();
                 SclPin::set();
                 spin_half_bit();
+                if (!SclPin::read()) {   // held at a release: not ours to clock
+                    clock_held = true;
+                    break;
+                }
                 ++pulses;
                 if (SdaPin::read()) {
                     released_at = pulses;
                 }
             }
-            SclPin::clear();
-            spin_half_bit();
-            SdaPin::clear();
-            spin_half_bit();
-            SclPin::set();
-            spin_half_bit();
-            SdaPin::set();
-            spin_half_bit();
+            if (!clock_held) {
+                SclPin::clear();
+                spin_half_bit();
+                SdaPin::clear();
+                spin_half_bit();
+                SclPin::set();
+                spin_half_bit();
+                if (!SclPin::read()) {   // held under the STOP: no STOP was made
+                    clock_held = true;
+                }
+                SdaPin::set();
+                spin_half_bit();
+            }
             free_now = SdaPin::read();
         } else {
             released_at = 0;
@@ -1917,8 +1935,11 @@ public:
         S::clear(I2cClear::all);
         Nvic::enable(S::event_irq);
         Nvic::enable(S::error_irq);
+        if (clock_held) {
+            return i2c_unstick_clock_held;
+        }
         if (!free_now) {
-            return 0xFF;
+            return i2c_unstick_short;
         }
         return released_at == 0xFF ? 0u : released_at;
     }

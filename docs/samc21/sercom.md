@@ -101,8 +101,8 @@ handles the rest itself, where `print` waits for it; and on the
 transport without an engine nothing masks interrupts (the transmit
 interrupt is armed by a plain INTENSET store), where an engined one
 masks a few short decisions - an engine's reservation, a channel register's
-select and use, who retires a finished receive block, the dead-block
-test's three readings - and never a copy or a wait ("The optional
+select and use, whether a receive count still belongs to the block in
+flight, the dead-block test's three readings - and never a copy or a wait ("The optional
 engines" below).
 
 The page is long because the chapter is. In order: the documents of
@@ -563,15 +563,38 @@ The engines are a policy, not a feature of the task:
   shorter than the block waits for the consumer to ask (a line protocol at
   its terminator's expected time, a stream at its end, a time event).
   `harvest()` reads the count with no suspend (dmac.md's rule forbids
-  one), the decision of who retires a finished block under the mask and
-  the next run's stores outside it. STATUS is read at each publish, and
+  one) and with interrupts enabled, beside the number of the block it
+  read (`DmaRxEngine::block()`); under the mask it compares the number -
+  unchanged, no completion retired that block and started the next in
+  between - reads STATUS, takes the landed beats and publishes them: the
+  decision alone, the reading outside it - 59 instructions masked on the
+  clean path in the release listing of `test_samc_uart` (40 inline and
+  the ring's publish, 19, out of line), the reading - `observe()`, 54
+  more - unmasked before it; the cycles are not timed. An error in STATUS
+  may belong to a frame that landed after the reading, so behind one the
+  count is read again under the mask before the publish, and the run
+  published reaches the hit frame the loss then discards - as far as the
+  re-read count reaches: the count runs behind the beats at worst, so a hit
+  frame whose beat has landed and is not yet counted is still published
+  after the loss, clean. The completion reads STATUS before its re-arm:
+  read after it, an error could belong to the next block's first frames,
+  and the skip would land before the hit byte; read before it, the frames
+  standing in the receiver's two levels, the next block's first, can still
+  carry an error raised at their reception, with the same result. Both
+  residues are listed under "Not covered yet". It never retires a block: a finished one
+  reads its whole count, and its completion publishes and re-arms it in
+  the handler. STATUS is read at each publish, and
   an error found there - an overflow, a frame or parity error - is
   reported to the receive ring as a loss after the run is published, so
   the consumer's next look discards everything queued, the run with it:
   per-byte attribution is what a receive engine trades away, and a
   console that wants it keeps the interrupt receiver. A full ring leaves
-  the channel idle, counted in `rx_overruns()`, and the consumer's next
-  release starts it again.
+  the channel idle, the stall counted once in `rx_overruns()` however
+  often the owner asks while the ring stays full (the re-arm that starts
+  a block ends it), and the consumer's next look starts it again - an
+  empty look included: one that skipped past a loss emptied the ring, and
+  a consumer handed nothing releases nothing, so `read_byte()` and
+  `read_span()` re-arm on their empty path too.
 - **The receive channel first, and the rate it holds.** A filled receive
   block leaves its channel idle until the handler's re-arm, and the
   receiver's two levels and its shifter are all that covers the gap: the
@@ -623,7 +646,16 @@ The engines are a policy, not a feature of the task:
   handler has just started: with main context preempted for a character
   time across a completion, that test abandoned live blocks at 2 Mbaud
   with one channel in the image (Bench findings). The three readings are
-  taken under the mask.
+  taken under the mask. A writer that waits for room instead of writing
+  reaches the predicate through an empty run at each turn of its wait
+  (util/line_writer.hpp; the next item). The predicate needs TXC, which
+  only a frame's departure raises, so a block that dies before its first
+  beat - the first after `init()` - never meets it: the launch looks at
+  the channel itself, once, right after the enable (waiting with DRE
+  standing, then 64 more looks at growing spacings that no frame period
+  holds still), and a block born dead is abandoned, counted and launched
+  once more on the reset channel; one masked pair and one load a block on
+  the clean path.
 - **A refused byte still nudges.** `write_byte()` returning false is
   the state in which nothing is draining the ring, and `print()`
   answers that false by trying again for ever - so the refusal path
@@ -949,9 +981,10 @@ bridge between the pads and the PC - as much as of the driver.
   answers on a TXC its previous frame left.
 - **No byte is taken by a clear** (letter s, the host sending 256
   characters at 8E1 into an 8N1 receiver - every zero parity bit lands
-  on the receiver's stop sample): 126 delivered in order and 130
-  counted - exactly the characters whose parity bit is zero - three runs
-  of three: STATUS clears by being written, never by a read of DATA.
+  on the receiver's stop sample): 126 delivered in order, each with an
+  odd number of ones, and 130 counted - exactly the characters whose
+  parity bit is zero, the count the letter predicts from its pattern and
+  judges - three runs of three: STATUS clears by being written, never by a read of DATA.
 - **The skip epoch, provoked**: letter s's 130 frame errors moved it
   130 times, once a dropped character, the consumer reading faster than
   the characters land so that every skip found the ring empty (three
@@ -994,6 +1027,14 @@ bridge between the pads and the PC - as much as of the driver.
   same pair with the count read by no suspend is clean (64 MB, zero
   faults), and putting the suspend back reproduces the failure (1,263 of
   1,855 windows): the receive engine reads with no suspend.
+- **A receive re-arm held past the receiver's three frames is told, and
+  nothing is joined across it** (letter x, three runs, the same each run):
+  interrupts masked within eight beats of a receive block's end until the
+  block was over and six frames more, three times in 8192 bytes at 1 Mbaud
+  on the pair, the wire running through each hold - three holds, three
+  moves of the skip epoch, the consumer's stream found again after each
+  (418 positions jumped in all), no silent join, the stream handed out to
+  its last byte. The 3 Mbaud loss of the vector in the flash is this path.
 - **The dead-block predicate, asked of the engine alone, fired on live
   blocks.** Tested as the engine's `busy()` and the two flags, unmasked,
   it abandoned blocks in nine runs of twenty of letter h's 2 Mbaud echo,
@@ -1256,6 +1297,32 @@ Driver gaps (not built):
 
 Implemented but not bench-verified:
 
+- **The two residues of a receive error's attribution under the engine**,
+  unstaged and unmeasured: a hit frame landed but not yet counted when
+  `harvest()` re-reads the count behind an error, and a hit frame standing
+  in the receiver's two levels when a completion reads STATUS - each
+  published after the loss it caused, so handed out clean. A letter: the
+  pair's receiver against a sender at 8E1 (the far AVR's `usart_peer`),
+  `harvest()` asked in a tight loop, StreamCheck requiring no delivered
+  byte with an even number of ones.
+- **A receive engine stalled with a loss behind it** (letter v): the
+  empty look's re-arm in `read_byte()` and `read_span()`, the stall counted
+  once however often the owner asks while the ring stays full, both judged
+  by letter v on every run with a byte-a-look consumer of each form; not
+  run on the board.
+- **`harvest()`'s narrowed mask**: the reading taken unmasked, the block's
+  number compared, STATUS read and the landed beats published under the
+  mask, the count read again there behind an error; judged by letters u,
+  v and x, not run with it; the error's window behind the reading is the
+  residue above.
+- **The three repairs of a transmit block that lost its trigger**, a leg
+  of letter o each, the trigger source cleared by hand: the launch's look
+  (the first block after `init()` born dead), and, on a block launched
+  past that look with DATA held full by hand, the refused write's
+  predicate under `write_bulk()` and a LineWriter's wait handing the
+  transport an empty run each turn (util/line_writer.hpp; the host case
+  in test/test_line_writer runs it over a scripted transport). Not run on
+  the board in this shape.
 - **`tx_room()` and `tx_drained()` on this silicon**, with and without
   the transmit engine: the same ring and the same dry branch are judged
   on the host over the simulated PL011 (test/test_pl011) and measured on

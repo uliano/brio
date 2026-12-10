@@ -728,5 +728,9 @@ family's own document.
 
 Implemented but not bench-verified, each with what would measure it:
 
+- `unstick()` reads the clock first and at every release: SCL low answers
+  `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
+  No letter of this target holds the clock while `unstick()` runs; a partner's
+  `twi_peer` stretching a byte (its `hold_us`) during the call would measure it.
 - An abort whose poll runs out (`i2c_dma_fault`, the next `start()`'s disable): no load or stage reaches it,
   letter `s` staging the short count alone; a channel held past the 100 000 polls would measure it.

@@ -764,7 +764,8 @@ for (;;) {
 The bus back from a stuck target, and the host back from a lost tenure:
 
 ```cpp
-const uint8_t pulses = Bus::unstick();   // 0 = never stuck, 0xFF = SDA still low: a short
+const uint8_t pulses = Bus::unstick();   // 0 = never stuck, i2c_unstick_short = SDA still low,
+                                         // i2c_unstick_clock_held = SCL held: nothing driven
 (void)Bus::recover();                    // always answers true: SWRST, the timing, PE back
 ```
 
@@ -1502,6 +1503,10 @@ Driver gaps:
 
 Implemented, not bench-verified (each with what would measure it):
 
+- `unstick()` reads the clock first and at every release: SCL low answers
+  `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
+  No letter of this target holds the clock while `unstick()` runs; a partner's
+  `twi_peer` stretching a byte (its `hold_us`) during the call would measure it.
 - **`release()` under a target that holds SCL past `stop_drain_us`.** Measured only
   where the STOP goes out within microseconds; with SCL held past the bound the code
   disables the block anyway and the STOP never goes out (read from the code). A letter

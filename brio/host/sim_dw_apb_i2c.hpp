@@ -183,9 +183,11 @@ struct SimDwApbI2cPadConfig {
  * The pads and the wire. Each pad remembers what it was handed to and
  * whether this side is pulling it down; the level of a line is the wire's
  * answer - low while somebody drives it, high through the pull-up
- * otherwise - with one staged fault: SDA is held low by an imaginary
+ * otherwise - with two staged faults: SDA is held low by an imaginary
  * client until `release_after` hand-driven SCL pulses have gone by
- * (0 = a healthy wire, 0xFF = one nothing will free).
+ * (0 = a healthy wire, 0xFF = one nothing will free), and SCL held low by
+ * something else while `scl_held` stands, or from the `scl_held_from`-th
+ * hand-driven pulse on (0 = never).
  */
 struct SimDwApbI2cBench {
     SimDwApbI2cBench() = delete;
@@ -203,6 +205,8 @@ struct SimDwApbI2cBench {
     static inline uint8_t scl_pad = 0xFFu;        ///< which pad the wire counts pulses on
     static inline uint8_t sda_pad = 0xFFu;
     static inline uint8_t release_after = 0;      ///< SCL pulses a stuck client needs
+    static inline bool scl_held = false;          ///< SCL held low by something else
+    static inline uint8_t scl_held_from = 0;      ///< ... from this pulse on (0 = never)
     static inline uint8_t pulses = 0;             ///< SCL low periods driven by hand
 
     static inline uint32_t stamp = 0;             ///< ticks on every recorded act
@@ -226,6 +230,9 @@ struct SimDwApbI2cBench {
         if (pin == sda_pad && pulses < release_after) {
             return false;
         }
+        if (pin == scl_pad && (scl_held || (scl_held_from != 0u && pulses >= scl_held_from))) {
+            return false;
+        }
         return true;
     }
 
@@ -242,6 +249,8 @@ struct SimDwApbI2cBench {
         scl_pad = 0xFFu;
         sda_pad = 0xFFu;
         release_after = 0;
+        scl_held = false;
+        scl_held_from = 0;
         pulses = 0;
         stamp = 0;
         enabled_at = 0;

@@ -345,7 +345,7 @@ The route table as constants (`sda`, `scl`, `dual_sda`, `dual_scl`,
 | DBGCTRL | `debug_run` |
 | MCTRLA | `host_enable`, `enable_read_interrupt`, `enable_write_interrupt`, `quick_command`, `timeout`, `host_smart` |
 | MCTRLB | `host_command(cmd, ack)` - ACKACT and MCMD in one store, as the register description allows - and `ack_action` alone. **No FLUSH**: `recover()` is the errata's ENABLE cycle plus `force_idle()` |
-| (the wire) | `unstick(max_pulses = 9)` - the classic recovery, which `recover()` cannot do: both halves down, then up to nine bit-banged SCL pulses over the route's own pins until a stuck client lets SDA go, then a STOP, then the halves back and the bus Idle. Returns the pulse count, or `unstick_failed` when the line never came back |
+| (the wire) | `unstick(max_pulses = 9)` - the classic recovery, which `recover()` cannot do: both halves down, SCL read first, then up to nine bit-banged SCL pulses over the route's own pins until a stuck client lets SDA go, then a STOP, then the halves back and the bus Idle. Returns the pulse count, `unstick_failed` when the line never came back, or `unstick_clock_held` when SCL read low before a pulse or at a release - the pulses stopped then, no STOP, and the bus not declared Idle |
 | MSTATUS | `host_status` and the flags one by one, `clear_host_flags(mask)` as a plain store, `bus_state`, `force_idle` |
 | MBAUD | `set_baud` (which performs the disable/write/enable/force-idle dance the register demands), `baud`, and above it `set_speed`, `bus_timing`, `actual_scl_hz`, `rebase`, `clock_ok` |
 | MADDR / MDATA | `address_write`, `address_read`, raw `maddr`, `host_write`, `host_read` |
@@ -481,7 +481,19 @@ is holding SDA low let go. Only clocks can:
 ```cpp
 const uint8_t pulses = I2cHw::unstick();          // <= 9 SCL pulses, then a STOP
 if (pulses == brio::Twi<0>::unstick_failed) { /* the line is not clocked free */ }
+if (pulses == brio::Twi<0>::unstick_clock_held) { /* SCL held low: not ours to clock */ }
 ```
+
+**Three verbs declare the bus Idle, which on a bus with another host is a
+claim about that host's tenure.** A speed change (`set_speed()`, through
+`start()` when a request names another speed, and `rebase()`), `recover()`
+and `unstick()` each cycle the host's ENABLE, which leaves BUSSTATE Unknown
+(29.3.2.2.2), and then force it to Idle - all but `unstick()`'s held-clock
+answer, which leaves it Unknown. Idle while another host owns the wire lets
+this host's next START go out into that tenure; a bus shared with another
+host calls them only when it knows the wire is free (its own tenure just
+ended, or the inactive-bus time-out armed and run out). On a bus where this
+host is the only one they are what they say.
 
 Noticing that a transaction is stuck at all is the timed arbiter's: an
 `I2cBus` with a non-zero `timeout_ticks` answers the requester
@@ -784,6 +796,30 @@ exchange exact. The `I2cBus`/`BusMaster` stack rides the host
 unchanged: one arbitrated write-then-read against the instance's own
 client replied `i2c_ok` with the right bytes in both directions.
 
+**The bus-error branch is not reached through the vector on a bus of one
+host and one client** (`test_avr_i2c_bus` letter a on the AVR128DB64 board,
+its CAT24C256 on TWI1, three runs, the same every run): a 32-byte read of a
+page of zeros cut by `recover()` at eight points of a data byte left the
+EEPROM holding SDA after seven; the next request, through `start()` and the
+vector, met ARBLOST in six and BUSERR in the vector in none - BUSERR stood
+in MSTATUS, read by polling, in four, with no entry for it; every request
+was answered once with nothing on the vector after its answer, and
+`unstick()` then `recover()` gave back a bus whose page read clean. The
+host's BUSERR branch in its interrupt body is met on a bus with a second
+host, where a STOP lands inside a byte (letter h above). There the flags
+cleared and the bus forced Idle would launch the START the host holds, so
+the branch cycles the host (`recover()`: the ENABLE cycle drops it) and
+answers `i2c_bus_error`, and the host answers a tenure once - an entry
+after the answer is refused, with a STOP where the host owns the wire.
+`test_avr_twi` letter w runs that case through the vector, not run on a
+board. A held START whose BUSERR raises no WIF - the naked BUSERR above,
+measured when the inactive-bus time-out matures over a held START, and
+not yet known for the STOP inside a byte - enters no vector: that request
+is never answered by the host, and the timed arbiter's `timeout_ticks` is
+what answers it (`i2c_timeout`, then `recover()`), as for any tenure
+parked on a held wire; with no timeout it is never answered. A program on
+a bus shared with another host names one ("Not covered yet").
+
 ### With a second chip on the wire
 
 Every figure below is `test_avr_twi y` against the SAM C21's
@@ -1077,6 +1113,13 @@ SDA node follows, instead of assuming either way.
 **Driver gaps** (the chapter's own features this driver does not
 implement):
 
+- **A request whose held START dies in a BUSERR with no WIF is never
+  answered by the host** (above, "the timed arbiter's"): no interrupt
+  source of the host reports it, so its bound is the arbiter's
+  `timeout_ticks`, and an `I2cBus` without one leaves it unanswered.
+  Closing it in the host - `start()` refusing a bus it reads Busy instead
+  of holding a START behind it - changes what every host does with a
+  parked tenure, and is a decision posed, not taken.
 - **The AVR DA/DB's Fm+ clock floor.** DS40002247B's TWI electricals
   give 1 MHz only over 10 MHz of CLK_PER; `twi_fm_plus_min_clk_hz` is 0
   there, so the divider alone decides (it reaches 1 MHz's floor from
@@ -1125,6 +1168,13 @@ implement):
 
 **Implemented but not bench-verified**:
 
+- `unstick()` reads the clock first and at every release: SCL low answers
+  `unstick_clock_held`, the pulses stopped, no STOP and the bus not declared
+  Idle. `test_avr_twi` letter w holds SCL with the injector on the AVR128DB48
+  board's bus node and judges the answer, and runs a bus error through
+  `start()` and the vector (a write held behind the injector's START, its
+  STOP mid-byte: one answer, nothing after an `i2c_bus_error`); not run on
+  a board.
 - letters `d` and `q`'s refusal of the reserved addresses on the AVR DA
   and DB: run on the AVR64EA48 only, no DA or DB board being on the
   bench; a run of the two letters on each would close it;

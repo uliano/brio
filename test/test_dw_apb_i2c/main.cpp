@@ -426,28 +426,51 @@ TEST_CASE("the unstick owns the wire, counts the pulses and hands the pads back"
     SimDwApbI2cBench::scl_pad = pins.scl;
     SimDwApbI2cBench::sda_pad = pins.sda;
 
+    // Every answer starts with one half-bit for the released pads'
+    // pull-ups before SCL is read (util/i2c_bus.hpp, i2c_unstick_clock_held).
     SUBCASE("a healthy wire is left alone") {
         SimDwApbI2cBench::release_after = 0;   // SDA reads high at once
         CHECK(Host::unstick() == 0u);
         CHECK(SimDwApbI2cBench::pulses == 0u);
-        CHECK(SimDwApbI2cBench::spins == 0u);
+        CHECK(SimDwApbI2cBench::spins == 1u);   // the settle alone: no pulse
+    }
+
+    SUBCASE("a held clock is no pulse's to move: it says so and drives nothing") {
+        SimDwApbI2cBench::scl_held = true;
+        SimDwApbI2cBench::release_after = 3;   // SDA held too: still not pulsed
+        CHECK(Host::unstick() == i2c_unstick_clock_held);
+        CHECK(SimDwApbI2cBench::pulses == 0u);
+        CHECK(SimDwApbI2cBench::spins == 1u);
+        SimDwApbI2cBench::scl_held = false;
+        SimDwApbI2cBench::release_after = 0;
+    }
+
+    SUBCASE("a clock held during the pulses stops them: no STOP, the held answer") {
+        SimDwApbI2cBench::release_after = 5;
+        SimDwApbI2cBench::scl_held_from = 2;   // the second pulse's release finds SCL low
+        CHECK(Host::unstick() == i2c_unstick_clock_held);
+        CHECK(SimDwApbI2cBench::pulses == 2u);
+        // The settle and two pulses' four half-bits: no STOP's two.
+        CHECK(SimDwApbI2cBench::spins == 5u);
+        SimDwApbI2cBench::scl_held_from = 0;
+        SimDwApbI2cBench::release_after = 0;
     }
 
     SUBCASE("a client holding SDA is clocked out, and the pulses are the answer") {
         SimDwApbI2cBench::release_after = 3;
         CHECK(Host::unstick() == 3u);
         CHECK(SimDwApbI2cBench::pulses == 3u);
-        // Two half-bits a pulse and two for the STOP, five
+        // The settle, two half-bits a pulse and two for the STOP, five
         // microseconds each: half a bit of standard mode.
-        CHECK(SimDwApbI2cBench::spins == 8u);
-        CHECK(SimDwApbI2cBench::micros == 40u);
+        CHECK(SimDwApbI2cBench::spins == 9u);
+        CHECK(SimDwApbI2cBench::micros == 45u);
     }
 
     SUBCASE("a line nine pulses and a STOP cannot free is a short, and says so") {
         SimDwApbI2cBench::release_after = 20;
-        CHECK(Host::unstick() == 0xFFu);
+        CHECK(Host::unstick() == i2c_unstick_short);
         CHECK(SimDwApbI2cBench::pulses == 9u);
-        CHECK(SimDwApbI2cBench::spins == 20u);
+        CHECK(SimDwApbI2cBench::spins == 21u);
     }
 
     // Whatever the wire answered, the pads go back to the peripheral and

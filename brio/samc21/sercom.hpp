@@ -1814,10 +1814,11 @@ class Uart {
     static inline volatile uint8_t m_dma_faults = 0;
     /// The receive engine's block in flight: set under the mask with its
     /// enable (rearm_rx()), so nobody sees a block on a channel not yet
-    /// started; cleared by whoever retires it, the completion or harvest().
+    /// started; cleared by the completion that retires it.
     static inline volatile bool m_rx_armed = false;
     /// The receive ring was full at a re-arm: no block runs, so no completion
-    /// comes, and the consumer's release is what starts the next (resume_rx()).
+    /// comes, and the consumer's next look is what starts the next (resume_rx());
+    /// cleared by the re-arm that starts a block.
     static inline volatile bool m_rx_stalled = false;
     static inline uint32_t m_baud = 0;                  // for rebase()
     /// A byte was handed to the transmitter since init(). TXC is clear out
@@ -2168,14 +2169,23 @@ public:
     ///
     /// THE READING NEEDS NO SUSPEND: a software suspend of a running channel
     /// corrupts the other channel's live descriptor (docs/samc21/dmac.md, "The
-    /// rule"), so the count is DmaRxEngine::take_landed()'s, ACTIVE's or the
-    /// write-back's, behind the beats at worst and caught up by the next ask.
+    /// rule"), so the count is DmaRxEngine::remaining()'s, ACTIVE's or the
+    /// write-back's, behind the beats at worst and caught up by the next ask. It
+    /// is read with interrupts enabled.
     ///
     /// THE MASK COVERS THE DECISION: two contexts produce into the ring, this
-    /// verb and the completion's handler, so the reading, the publish and the
-    /// choice of who retires a finished block are one claim under the mask. A
-    /// block found over is retired here, its completion's flag taken with it so
-    /// the handler never sees it; the next run's stores are made unmasked.
+    /// verb and the completion's handler. The reading is taken first, unmasked,
+    /// with the number of the block it read (DmaRxEngine::block()); under the
+    /// mask the number is compared - unchanged, no completion retired that block
+    /// and started the next between the two - STATUS is read, and the landed
+    /// beats are taken and published: a compare, a load, a store and the ring's
+    /// publish. An error in STATUS may belong to a frame that landed after the
+    /// reading, so it has the count read again under the mask before the
+    /// publish (the rare path): the run published reaches the hit frame, and
+    /// the loss reported behind it discards it with the rest. A reading of another block is dropped, the
+    /// completion having published that block whole. A block found over is left
+    /// to its completion (a finished block reads its whole count, so nothing is
+    /// taken here), which re-arms it in the handler.
     ///
     /// WHAT IS TRADED AWAY, and it cannot be given back: per-byte error
     /// attribution. With the channel consuming RXC nobody reads STATUS per
@@ -2191,32 +2201,35 @@ public:
             return false;
         } else {
             bool edge = false;
-            bool retired = false;
+            const uint8_t block = RxEngine::block();
+            const std::optional<uint16_t> left = RxEngine::remaining();
             {
                 typename SamPlatform::CriticalSection cs;
-                if (m_rx_armed) {
-                    const bool was_empty = m_rx.empty();
-                    uint16_t fresh = 0;
-                    if (RxEngine::idle()) {
-                        (void)RxEngine::take_interrupt();
-                        m_rx_armed = false;
-                        retired = true;
-                        fresh = RxEngine::complete();
-                    } else {
-                        fresh = RxEngine::take_landed();
+                if (m_rx_armed && left && RxEngine::block() == block) {
+                    // STATUS before the publish, and an error re-reads the count:
+                    // the frame it belongs to may have landed after the reading,
+                    // and the run published must reach it, or the skip the error
+                    // causes would discard the bytes before it and leave the hit
+                    // byte to a later run, handed out clean.
+                    // A re-reading refused (observe()'s erratum check) publishes
+                    // nothing and leaves the error in STATUS for the next
+                    // publish, whose run reaches the frame.
+                    const uint16_t errors = status_now();
+                    const std::optional<uint16_t> count = errors == 0u ? left : recount();
+                    if (count) {
+                        const bool was_empty = m_rx.empty();
+                        const uint16_t fresh = RxEngine::take_landed(*count);
+                        if (fresh != 0u) {
+                            m_rx.publish(static_cast<typename decltype(m_rx)::index_t>(fresh));
+                            edge = was_empty;
+                        }
+                        if (errors != 0u) [[unlikely]] {
+                            status_errors(errors);
+                        }
                     }
-                    if (fresh != 0u) {
-                        m_rx.publish(static_cast<typename decltype(m_rx)::index_t>(fresh));
-                        edge = was_empty;
-                    }
-                    take_status();
                 }
             }
-            if (retired) {
-                rearm_rx();
-            } else {
-                resume_rx();
-            }
+            resume_rx();
             return edge;
         }
     }
@@ -2251,14 +2264,17 @@ public:
     }
 
     /// Fetch one received byte; false when nothing is pending. Main
-    /// context only (the receive ring's one consumer); it never waits.
+    /// context only (the receive ring's one consumer); it never waits. Every
+    /// look releases, an empty one included: a look that skipped past a loss
+    /// emptied the ring, and a receive engine stalled on it full starts again
+    /// here (resume_rx()) - with no block running nothing else would.
     static bool read_byte(uint8_t& b) {
         const auto v = m_rx.pop();
+        resume_rx();
         if (!v) {
             return false;
         }
         b = *v;
-        resume_rx();
         return true;
     }
 
@@ -2372,8 +2388,16 @@ public:
     /// The received bytes IN PLACE: the contiguous run ready to be read,
     /// never wrapping - the receive ring's consumer half under the ring's
     /// own names. With consume() it is util/stream.hpp's SpanSource,
-    /// which LineReader drains a run at a time with no copy at all.
-    static std::span<const uint8_t> read_span() { return m_rx.read_span(); }
+    /// which LineReader drains a run at a time with no copy at all. An empty
+    /// look releases as read_byte()'s does: one that skipped past a loss
+    /// emptied the ring, and a consumer handed nothing calls no consume().
+    static std::span<const uint8_t> read_span() {
+        const std::span<const uint8_t> run = m_rx.read_span();
+        if (run.empty()) {
+            resume_rx();
+        }
+        return run;
+    }
 
     /// Release the first `count` bytes of read_span(), oldest first, clamped
     /// to what is queued.
@@ -2660,13 +2684,83 @@ private:
             // a kick that came after it had started was a second beat
             // into a full DATA (one byte of a block lost, sercom.md).
             (void)TxEngine::launch(run);
+            // BORN DEAD (tx_born_dead()): abandoned, counted, and the run
+            // offered once more on the reset channel; dead again, the engine is
+            // left free and the next write or nudge starts it.
+            if (tx_born_dead()) [[unlikely]] {
+                relaunch_born_dead();
+            }
+        }
+    }
+
+    /// THE BLOCK'S BIRTH, LOOKED AT ONCE. The dead-block predicate of the
+    /// refused write (nudge_blocked_tx()) needs TXC, which only a frame's
+    /// departure raises: a block that dies before its first beat, as the
+    /// first one after init(), never meets it, and every writer would spin.
+    /// So the launch looks: enabled, nothing pending or moving and DRE
+    /// standing. A live channel read right after its enable shows the first
+    /// beat pending or moving (measured on 3376 starts, the predicate's
+    /// comment), or has taken it. One masked pair and one load a block on the
+    /// clean path, the confirmation out of line.
+    [[gnu::always_inline]] static bool tx_born_dead() {
+        if (!TxEngine::waiting() || !S::dre_flag()) [[likely]] {
+            return false;
+        }
+        return tx_born_dead_confirmed();
+    }
+
+    /// The look taken 64 times more, look k after a spin of k turns: the steps
+    /// between looks grow by one, so their phase against any frame period
+    /// moves and no frame keeps them all inside the few cycles between a
+    /// DRE's rise and the arbiter's PEND, the one instant a live channel reads
+    /// that way. Dead at every look, it is dead.
+    [[gnu::noinline, gnu::cold]] static bool tx_born_dead_confirmed() {
+        for (uint8_t k = 0; k < 64u; ++k) {
+            for (volatile uint8_t spin = 0; spin < k; spin = static_cast<uint8_t>(spin + 1u)) {
+            }
+            if (!TxEngine::waiting() || !S::dre_flag()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// A born-dead block abandoned (counted in dma_faults(); the channel reset
+    /// and its trigger written back, DmaChannel::take()) and its run - the
+    /// ring's, unconsumed - launched once more; dead again, abandoned and left.
+    [[gnu::noinline, gnu::cold]] static void relaunch_born_dead() {
+        for (uint8_t tries = 0; tries < 2u; ++tries) {
+            if (TxEngine::abandon()) {
+                m_dma_faults = m_dma_faults + 1;
+            }
+            if (tries != 0u) {
+                return;
+            }
+            {
+                typename SamPlatform::CriticalSection cs;
+                if (!TxEngine::reserve()) {
+                    return;
+                }
+            }
+            auto run = m_tx.read_span();
+            if (run.empty()) {
+                TxEngine::cancel();
+                return;
+            }
+            if (run.size() > tx_block_most) {
+                run = run.first(tx_block_most);
+            }
+            (void)TxEngine::launch(run);
+            if (!tx_born_dead()) {
+                return;
+            }
         }
     }
 
     /// The receive channel's flags, in the DMAC's vector: a completion
     /// publishes its run and re-arms, and the re-arm is the race against the
-    /// receiver's two levels (dma_isr()). A harvest() that retired the block
-    /// took its flag with it, so a completion here is always the armed block's.
+    /// receiver's two levels (dma_isr()). harvest() never retires a block, so
+    /// a completion here is always the armed block's.
     /// A bus error loses what the block held, abandoned and counted. True when
     /// the ring went from empty to non-empty.
     [[gnu::always_inline]] static bool receive_block_over(uint8_t flags) {
@@ -2681,17 +2775,25 @@ private:
             edge = was_empty;
         }
         m_rx_armed = false;
-        rearm_rx();
-        // After the re-arm, the race being what it is, and after the publish: an
-        // error discards what the ring holds at the consumer's next look, this
-        // run with the rest, so no run that holds it is handed over.
+        // STATUS BEFORE THE RE-ARM: read after it, an error could belong to a
+        // frame the next block's first beats have already taken, and the skip
+        // would land before the hit byte, leaving it to that block's run,
+        // handed out clean. Read before it, the frames it can belong to are
+        // those of the block just published and those standing in the
+        // receiver's two levels, which the next block's first beats will take:
+        // for the latter the same window stays open - an error raised at a
+        // frame's reception and read here (31.6.2.6) reports a loss whose hit
+        // byte the next block hands out after the skip. Not staged by any
+        // letter (docs/samc21/sercom.md, "Not covered yet"). The clean path's
+        // cost ahead of the race is a load, a mask and a branch.
         take_status();
+        rearm_rx();
         return edge;
     }
 
     /// The next contiguous run of FREE space in the receive ring on the channel:
     /// half the ring at most, the three descriptor stores unmasked, the enable and
-    /// the claim it sets one step under the mask. Only the context that retired
+    /// the claim it sets one step under the mask. Only the completion that retired
     /// the last block calls this, or init(), or the consumer resuming a stalled
     /// engine, so neither the handler nor harvest() touches the slot meanwhile.
     ///
@@ -2701,7 +2803,14 @@ private:
     /// stall counted in rx_overruns(), and what the line carries beyond the
     /// receiver's two levels is lost in the hardware, BUFOVF counted and reported at
     /// the next look at STATUS. Nothing would re-arm it, no block running, so the
-    /// consumer's release does (resume_rx()).
+    /// consumer's next look does (resume_rx()), an empty one included.
+    ///
+    /// ONE STALL, ONE OVERRUN: the stall lasts from the re-arm that found no room
+    /// to the one that starts a block, and that one clears it - under the mask,
+    /// before the enable, so a block of one slot completing at once (the
+    /// receiver's levels standing) finds the stall over and may count the next.
+    /// A re-arm asked on a ring still full (an owner's harvest(), consume(0), an
+    /// empty read_bulk()) finds the stall standing and counts nothing.
     [[gnu::always_inline]] static void rearm_rx() {
         if constexpr (has_rx_engine) {
             auto room = m_rx.write_span();
@@ -2717,6 +2826,7 @@ private:
             RxEngine::prepare(room.data(), static_cast<uint16_t>(count));
             typename SamPlatform::CriticalSection cs;
             m_rx_armed = true;
+            m_rx_stalled = false;
             RxEngine::launch();
         }
     }
@@ -2726,10 +2836,22 @@ private:
     /// mode has. The bits clear by being written (31.8.9); DATA is the channel's
     /// alone. Reported to the SkipRing.
     [[gnu::always_inline]] static void take_status() {
-        const uint16_t errors = static_cast<uint16_t>(S::status() & SercomStatus::receive_errors);
+        const uint16_t errors = status_now();
         if (errors != 0u) [[unlikely]] {
             status_errors(errors);
         }
+    }
+
+    /// The receive errors STATUS holds now.
+    [[gnu::always_inline]] static uint16_t status_now() {
+        return static_cast<uint16_t>(S::status() & SercomStatus::receive_errors);
+    }
+
+    /// harvest()'s count read again, inside its mask, behind an error: the
+    /// rare path, out of line (observe()'s loads are the work the mask was
+    /// spared on the clean path).
+    [[gnu::noinline, gnu::cold]] static std::optional<uint16_t> recount() {
+        return RxEngine::remaining();
     }
     [[gnu::noinline, gnu::cold]] static void status_errors(uint16_t errors) {
         S::clear_status(errors);
@@ -2746,13 +2868,13 @@ private:
         rx_lost();
     }
 
-    /// The consumer freed slots: a receive engine left idle on a full ring gets its
-    /// run now. A flag test on the consumer's path, and no mask: a stalled engine has
+    /// The consumer looked: a receive engine left idle on a full ring gets its run
+    /// now if the look freed room (rearm_rx() ends the stall only by starting a
+    /// block). A flag test on the consumer's path, and no mask: a stalled engine has
     /// no block, so no completion can come and the handler cannot touch it.
     [[gnu::always_inline]] static void resume_rx() {
         if constexpr (has_rx_engine) {
             if (m_rx_stalled) {
-                m_rx_stalled = false;
                 rearm_rx();
             }
         }

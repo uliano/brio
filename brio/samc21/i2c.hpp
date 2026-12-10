@@ -1424,10 +1424,19 @@ public:
     /// duration. RECOVER() FIXES THE PERIPHERAL, THIS FIXES THE WIRE.
     ///
     /// Returns the number of pulses it took a stuck client to release SDA
-    /// (0 = the wire was never stuck), or 0xFF when nine pulses and a
-    /// Stop left SDA still low - a short, not a client.
+    /// (0 = the wire was never stuck), i2c_unstick_clock_held when SCL read
+    /// low before a pulse or at a release, or i2c_unstick_short (0xFF) when nine pulses
+    /// and a Stop left SDA still low - a short, not a client
+    /// (util/i2c_bus.hpp).
     ///
-    /// The bus is then re-inited from force_idle(); the caller re-inits
+    /// THE CLOCK FIRST, AND AT EVERY RELEASE: both pads released, half a bit
+    /// for the pull-up, SCL read, and read again after each pulse's release
+    /// and before the Stop's SDA rise. Low, it is held by something no pulse
+    /// of ours moves (a client stretching, a short, a host mid-tenure): the
+    /// pulses stop, no Stop is made, the pads go back to the SERCOM, and the
+    /// bus state is left as the SERCOM saw it - not declared idle on a wire
+    /// somebody holds.
+    /// Otherwise the bus is re-inited from force_idle(); the caller re-inits
     /// nothing.
     static uint8_t unstick() {
         Nvic::disable(S::irq());
@@ -1440,6 +1449,13 @@ public:
         SclPin::clear();
         SdaPin::configure({.input_enable = true});
         SclPin::configure({.input_enable = true});
+        spin_half_bit();
+        if (!SclPin::read()) {
+            SdaPin::function(pads.sda_pin.function, {.input_enable = true});
+            SclPin::function(pads.scl_pin.function, {.input_enable = true});
+            Nvic::enable(S::irq());
+            return i2c_unstick_clock_held;
+        }
         // A HEALTHY WIRE IS LEFT ALONE: SDA already high means nothing
         // is stuck, and zero pulses is both the answer and the action.
         // Pulsing first and asking after would report a clean bus as
@@ -1454,30 +1470,44 @@ public:
         }
         uint8_t pulses = 0;
         uint8_t released_at = 0xFF;
+        bool held = false;
         for (uint8_t i = 0; i < 9u && released_at == 0xFF; ++i) {
             SclPin::output();       // SCL low
             spin_half_bit();
             SclPin::input();        // SCL released high
             spin_half_bit();
+            if (!SclPin::read()) {  // held at a release: not ours to clock
+                held = true;
+                break;
+            }
             ++pulses;
             if (SdaPin::read()) {
                 released_at = pulses;
             }
         }
-        // A Stop: SDA low, SCL high, SDA released while SCL is high.
-        SdaPin::output();
-        spin_half_bit();
-        SdaPin::input();
-        spin_half_bit();
+        // A Stop: SDA low, SCL high, SDA released while SCL is high - SCL
+        // read before the release: held low, no Stop was made.
+        if (!held) {
+            SdaPin::output();
+            spin_half_bit();
+            held = !SclPin::read();
+            SdaPin::input();
+            spin_half_bit();
+        }
         const bool free_now = SdaPin::read();
-        // Hand the pads back and put the bus state machine at IDLE.
+        // Hand the pads back and put the bus state machine at IDLE - unless
+        // the clock was held, which leaves it as the SERCOM saw it.
         SdaPin::function(pads.sda_pin.function, {.input_enable = true});
         SclPin::function(pads.scl_pin.function, {.input_enable = true});
+        if (held) {
+            Nvic::enable(S::irq());
+            return i2c_unstick_clock_held;
+        }
         (void)S::force_idle();
         S::clear_flags(I2cmFlag::all);
         Nvic::enable(S::irq());
         if (!free_now) {
-            return 0xFF;
+            return i2c_unstick_short;
         }
         return released_at == 0xFF ? 0u : released_at;
     }

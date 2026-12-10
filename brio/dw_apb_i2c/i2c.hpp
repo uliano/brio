@@ -1496,11 +1496,12 @@ public:
     /// low or released to the pull-up), with the pads reclaimed from the
     /// peripheral for the duration. recover() fixes the peripheral, this
     /// fixes the wire. Returns the pulses it took a stuck client to
-    /// release SDA (0 = the wire was never stuck), or 0xFF when nine
-    /// pulses and a STOP left SDA low - which it reads as a short rather
-    /// than a client. A healthy wire is left alone. It judges SDA alone:
-    /// a client that holds SCL low is not freed here, and with SDA high
-    /// the answer is 0. The instance's line is masked throughout, and
+    /// release SDA (0 = the wire was never stuck), or i2c_unstick_short
+    /// (0xFF) when nine pulses and a STOP left SDA low - which it reads as
+    /// a short rather than a client. A healthy wire is left alone. A clock
+    /// held low is no pulse's to move: SCL is read first, both pads
+    /// released, and low it answers i2c_unstick_clock_held with nothing
+    /// driven (util/i2c_bus.hpp). The instance's line is masked throughout, and
     /// the pulses are spun at half a bit of standard mode (5 us) an edge.
     static uint8_t unstick() {
         Chip::Interrupts::disable(S::irq());
@@ -1511,25 +1512,41 @@ public:
         SclPad::clear();
         SdaPad::clear();
 
+        // THE CLOCK FIRST (util/i2c_bus.hpp, i2c_unstick_clock_held): both
+        // pads released, half a bit for the pull-up, then SCL read - low, it
+        // is held by something no pulse of ours moves, and nothing is driven.
+        spin_half_bit();
+        bool clock_held = !SclPad::read();
         uint8_t released_at = 0xFF;
         bool free_now = SdaPad::read();
-        if (!free_now) {
+        if (clock_held) {
+            free_now = true;
+        } else if (!free_now) {
             uint8_t pulses = 0;
             for (uint8_t i = 0; i < 9u && released_at == 0xFF; ++i) {
                 SclPad::drive_low();
                 spin_half_bit();
                 SclPad::release_drive();
                 spin_half_bit();
+                if (!SclPad::read()) {   // held at a release: not ours to clock
+                    clock_held = true;
+                    break;
+                }
                 ++pulses;
                 if (SdaPad::read()) {
                     released_at = pulses;
                 }
             }
-            // A STOP: SDA low while SCL is high, then SDA released.
-            SdaPad::drive_low();
-            spin_half_bit();
-            SdaPad::release_drive();
-            spin_half_bit();
+            if (!clock_held) {
+                // A STOP: SDA low while SCL is high, then SDA released.
+                SdaPad::drive_low();
+                spin_half_bit();
+                if (!SclPad::read()) {   // held under the STOP: no STOP was made
+                    clock_held = true;
+                }
+                SdaPad::release_drive();
+                spin_half_bit();
+            }
             free_now = SdaPad::read();
         } else {
             released_at = 0;
@@ -1540,8 +1557,11 @@ public:
         [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq())>
             vector_need{};   // util/vector_need.hpp
         Chip::Interrupts::enable(S::irq());
+        if (clock_held) {
+            return i2c_unstick_clock_held;
+        }
         if (!free_now) {
-            return 0xFF;
+            return i2c_unstick_short;
         }
         return released_at == 0xFF ? 0u : released_at;
     }

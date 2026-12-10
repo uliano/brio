@@ -419,9 +419,12 @@ the silicon has already disabled.
   DATA, at level 3: `arm`, `release`, `prepare(run, count)` then
   `launch()` (the enable alone, for a transport whose critical section
   covers it),
-  `start(run, count)`, `idle()`, `take_landed()` (what landed since the
-  last take, through `observe()`), `complete()` (what the block's end
-  left untaken), `abandon()`.
+  `start(run, count)`, `idle()`, `remaining()` (the beats still to move,
+  through `observe()`, no mask), `block()` (the block in flight's number,
+  moved by every `prepare()`), `take_landed(remaining)` (what a reading
+  says landed since the last take - the owner takes it where it has
+  checked the number unchanged), `complete()` (what the block's end left
+  untaken), `abandon()`.
 - **`DmaCompletion`** - what a block's end does, chosen at `arm()`:
   `interrupt` (TCMPL armed: the Uart's engines, and the I2C host's,
   whose block's end re-arms the MB its write ends on) or `silent` (TERR
