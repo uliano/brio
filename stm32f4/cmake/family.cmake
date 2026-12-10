@@ -68,6 +68,9 @@ find_program(ARM_OBJCOPY arm-none-eabi-objcopy PATHS "${ARM_TOOLCHAIN_DIR}/bin" 
 find_program(ARM_SIZE arm-none-eabi-size PATHS "${ARM_TOOLCHAIN_DIR}/bin" NO_DEFAULT_PATH)
 find_program(ARM_OBJDUMP arm-none-eabi-objdump PATHS "${ARM_TOOLCHAIN_DIR}/bin" NO_DEFAULT_PATH)
 find_program(ARM_GDB arm-none-eabi-gdb PATHS "${ARM_TOOLCHAIN_DIR}/bin" NO_DEFAULT_PATH)
+# The vector needs guard (cli/vector_needs.py) runs on every image right
+# after its link: Python alone, no package beyond the standard library.
+find_program(BRIO_PYTHON python3 REQUIRED)
 
 set(STM32F4_OPENOCD "/sw/openocd/bin/openocd" CACHE FILEPATH "OpenOCD with ST-LINK + stm32f4x support")
 # The probe is cmake/probe.cmake's: BRIO_PROBE picks its kind (the
@@ -160,7 +163,18 @@ function(stm32_add_app name)
 
     set_target_properties(${name} PROPERTIES SUFFIX ".elf")
 
+    # First the vector needs guard (cli/vector_needs.py, util/vector_need.hpp):
+    # every input the link map shows linked is judged - a C++ unit must carry
+    # the recipe's -g in its debug information - or named in the program's
+    # BRIO_UNJUDGED target property, and every line a driver of the image
+    # states (on this stratum the SPI host's with engines, today) must be
+    # bound. The last build's .bin and .hex go first, so that a refused
+    # image - its build failed, its -upload target never run - leaves nothing
+    # stale beside it to flash.
     add_custom_command(TARGET ${name} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE_DIR:${name}>/${name}.bin $<TARGET_FILE_DIR:${name}>/${name}.hex
+        COMMAND ${BRIO_PYTHON} ${BRIO_ROOT}/cli/vector_needs.py --units --quiet
+            "--unjudged=$<JOIN:$<TARGET_PROPERTY:${name},BRIO_UNJUDGED>,,>" $<TARGET_FILE:${name}>
         COMMAND ${ARM_OBJCOPY} -O binary
             $<TARGET_FILE:${name}> $<TARGET_FILE_DIR:${name}>/${name}.bin
         COMMAND ${ARM_OBJCOPY} -O ihex

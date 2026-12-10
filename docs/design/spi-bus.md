@@ -77,8 +77,8 @@ Common to all but the simulated host: the `Request` field for field (`cs`,
 `release`, `sck_hz`, `max_sck_hz`, the `has_dma` constant (whether the host
 can run an asynchronous request at all, "Two ways to run a request" below),
 on a host with engines the interrupt body the application's vector glue
-calls, `dma_isr` (with, on the PL022, `error_isr` for its instance's own
-line), and the vocabulary `SpiMode`, `SpiDone` and the
+calls, `dma_isr` (with, on the PL022, the WCH families, the STM32F4 and
+the STM32G0, `error_isr` for its instance's own line), and the vocabulary `SpiMode`, `SpiDone` and the
 `spi_*` status codes. The rate is a field too, `clock` of the family's own
 type on every row but the SAM C21's, whose field is `baud`, the SERCOM's
 divisor; and every row but the AVR's and the SAM C21's adds the frame width,
@@ -553,8 +553,9 @@ and the same value on every one (the first of the range
 one the controller reports in error, on the SAM C21 also a transmit
 channel that lost its trigger or a receive channel whose last beat did not
 come, on the PL022 a frame lost on a full receive FIFO, and on the three
-WCH families a frame a starved receive channel lost (the block's
-overrun, which leaves that channel's count short for ever) - chip select
+WCH families, the STM32F4 and the STM32G0 a frame a starved receive
+channel or stream lost (the block's overrun, which leaves its count short
+for ever, met on the instance's own vector, `error_isr()`) - chip select
 raised, the code reaching the requester through
 `TransferDone`. A polled request never rides the engines, so it
 never answers it; a DMA block that simply never completes is the arbiter's
@@ -571,7 +572,7 @@ has run. So:
 |---|---|---|
 | `spi_rejected` | nothing on the wire and neither pin moved ("One busy check, before anything moves"); an owed reset may have been paid ("Two ways to run a request") | the client: a full FIFO clears, so it may post again; on a host with no engines it never clears |
 | `spi_stalled` | select and D/C released first, then the block reset and reconfigured, inside `start()`; when the wait for the wire's end ran out in the DMA interrupt (the STM32F4, the PL022), select and D/C released and a reset marked as owed, as for `spi_dma_fault` | nobody: the next request starts on a clean block |
-| `spi_dma_fault` | in the DMA interrupt: select and D/C released, both channels put away, a reset marked as owed, which a later `start()` or `prime()` pays (below) | nobody: each family with engines provokes a real transfer error in its suite and reads the next request back exact |
+| `spi_dma_fault` | in the DMA interrupt, or for a lost frame in the instance's own (`error_isr()`, the hosts named above): select and D/C released, both channels put away, a reset marked as owed, which a later `start()` or `prime()` pays (below) | nobody: each family with engines provokes a real transfer error in its suite and reads the next request back exact |
 | `spi_overrun` | in the DMA interrupt, at the receive block's end: the receive FIFO overran during the request, so frames were lost while the transmit side kept the clock running; select and D/C released, both channels put away, a reset marked as owed, as for `spi_dma_fault`. Answered by the hosts whose engines read the overrun (the STM32H5's) | the client: the bytes received are not the wire's; it may repeat the request |
 | `spi_timeout` | the arbiter has called `recover()`: the stale completion silenced, the select and the D/C raised, the peripheral reset | nobody for the engine; the wire and the device stay the application's to judge |
 
@@ -873,8 +874,10 @@ The `SpiClock` enum with `ceiling_clock()` and the chooser `clock_for(hz)`;
 `reference_hz()` is PCLK. A frame size in the Request (`bits`, 4 to 16, eight
 by default) with `cmd_len` and `len` counted in frames. Two optional DMA
 engine parameters, `has_dma` whether they are bound: a request naming `dma` rides
-them (`dma_isr()` the one interrupt body, the peripheral's own interrupts
-never armed and its NVIC line left alone). They refuse frames of 9 to 16
+them (`dma_isr()` the channels' interrupt body and `error_isr()` the
+instance's own line's, where each block on the engines arms the error
+interrupt: a frame a starved receive channel lost to a full RXFIFO ends the
+block `spi_dma_fault` instead of leaving it never to complete). They refuse frames of 9 to 16
 bits on byte engines and a wide buffer off a half-word. A polled
 read's tail waits for
 the SCK pad's idle level; the transmit-only tail ends on FTLVL and then BSY,
@@ -893,7 +896,11 @@ The `SpiClock` enum runs div2..div256 off the instance's own APB clock
 so `bits` is 8 or 16 as on the CH32V00x. The engine parameters take a (controller,
 stream, channel) cell of the request mapping, checked per part class and
 refused on a class whose manual was not read, `has_dma` whether they are bound:
-a request naming `dma` rides them (`dma_isr()` the one interrupt body). They
+a request naming `dma` rides them (`dma_isr()` the streams' interrupt body and
+`error_isr()` the instance's own line's, where each block on the engines arms
+the error interrupt: a frame a starved receive stream lost to OVR ends the
+block `spi_dma_fault` instead of leaving it never to complete, measured on the
+STM32F411CE beside copies on DMA2). They
 refuse a 16-bit frame on byte engines, a 16-bit buffer off a half-word and a
 buffer in 0x1000 0000 to 0x1FFF FFFF, the core-coupled memory's region, which
 the streams cannot reach. Each

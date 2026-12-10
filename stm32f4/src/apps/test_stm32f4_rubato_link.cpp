@@ -982,17 +982,26 @@ extern "C" void TIM2_IRQHandler() {
 }
 
 /// The SPI host's completion, from either stream's vector. The host arms
-/// no interrupt of the block: an asynchronous request is DMA, so SPI2's
-/// vector stays unbound.
+/// the error interrupt of the block for each block on its engines, so
+/// SPI2's own line carries a frame the receive stream lost
+/// (stm32f4/spi.hpp, error_isr()).
+[[gnu::always_inline]] inline void spi_end() {
+    done_from_dma = true;
+    dma_completions = dma_completions + 1u;
+    brio::post<SpiArb>(brio::TransferDone{Host::status()});
+}
 [[gnu::always_inline]] inline void spi_dma() {
     if (Host::dma_isr()) {
-        done_from_dma = true;
-        dma_completions = dma_completions + 1u;
-        brio::post<SpiArb>(brio::TransferDone{Host::status()});
+        spi_end();
     }
 }
 extern "C" void DMA1_Stream4_IRQHandler() { spi_dma(); }
 extern "C" void DMA1_Stream3_IRQHandler() { spi_dma(); }
+extern "C" void SPI2_IRQHandler() {
+    if (Host::error_isr()) {
+        spi_end();
+    }
+}
 
 extern "C" void USART1_IRQHandler() {
     if (link_live && LinkPort::isr()) {

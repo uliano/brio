@@ -187,10 +187,17 @@ the reason `UsbHs` exists here.
 - The readbacks: `address` (the value the driver wrote, never the
   field), `pulled_up`, `suspended`, `erratic_error`, `enumerated_speed`,
   `frame`, `session_valid`, `in_device_mode`, `core_id`,
-  `fifo_words_used`, `out_armed(number)`, and the counters
+  `fifo_words_used`, `out_armed(number)` (the packets the driver's OUT
+  transfer is programmed for, not the class's credit), and the counters
   `rx_entries`, `fifo_waits`, `stalls`, `timeouts`, `setup_overruns`,
   `early_suspends`, `mode_mismatches`, `sessions`, `otg_events`,
-  `enumerations`.
+  `enumerations`, `disable_runouts` (a wait of a disabling sequence that
+  ran its bound out) with `last_runout` and `release_runouts` (which wait,
+  the endpoint and the core's registers at the last one, and every one of the
+  last release in order, `OtgRunOut`), `released_packets` (data of released endpoints
+  dropped while they were disabled), `stale_answers` (control answers the
+  host gave up on, withdrawn) and `in_empty_tokens` (IN tokens that found
+  a data endpoint's FIFO empty).
 - The low-power verbs of 22.8: `gate_clocks(on)`, `phy_suspended`,
   `remote_wakeup(on)`.
 - The stack and the class are [../design/usb.md](../design/usb.md)'s:
@@ -198,7 +205,7 @@ the reason `UsbHs` exists here.
   `isr` and its counters, `UsbCdcAcm<UsbFs, P, interface, ep_notify,
   ep_data, rx, tx>` as a byte transport.
 
-### Three things the driver does that the contract does not ask for
+### Five things the driver does that the contract does not ask for
 
 **The OUT side counts packets.** A device that arms one OUT packet at a
 time NAKs the host between packets, and behind a hub a NAK is expensive.
@@ -230,6 +237,52 @@ endpoint needs STALL alone: what came lies in the receive FIFO, and the
 credits are the driver's. What is submitted while the halt stands is
 programmed as ever and waits behind STALL. Run on the STM32F411CE by
 letter j ("Bench findings").
+
+**An endpoint is released by the chapter's sequence, not a bare
+disable.** `deconfigure_endpoints()` - called by `connect(false)` before
+the pull-up goes down, by `stop()`, and inside the vector at a bus reset and
+at every SET_CONFIGURATION - disables an enabled IN endpoint by 22.17.6's
+transfer-stop form (EPDIS, then the EPDISD flag) and every enabled OUT
+endpoint under the global OUT NAK: SGONAK, then the receive FIFO popped
+by the driver itself until the NAK pattern comes out and GONAKEFF rises
+(a SETUP kept for the vector, endpoint zero's data held for the vector's
+next pass, the released endpoints' data dropped and counted), then EPDIS
+with SNAK and the EPDISD flag, then CGONAK. The endpoints are marked
+inactive before any of it, under the guard `submit_in()` and `submit_out()`
+test their state under, so a producer that preempts the release (an active
+object of a preemptive kernel) is refused and enables nothing the sequence
+has disabled. The core's own line is masked
+at the NVIC for the sequence when `stop()` runs it from the main context,
+every other interrupt left running; each wait is bounded by `flag_spins`
+polls and one that runs out is counted in `disable_runouts()` and recorded
+in `last_runout()`. Every wait of the release pops the receive FIFO while it
+waits, so nothing the core may want taken before it confirms a NAK or a
+disable waits behind it. An IN endpoint is disabled by the chapter's
+"Transfer Stop Programming" form, EPDIS alone and EPDISD, because the other
+form waits for a NAK the core makes effective only on an IN token, which a
+host not reading sends none of. A disconnect releases the endpoints before
+the pull-up goes down - `connect(false)` runs the release on the live bus,
+then sets SDIS - because the global OUT NAK takes effect when the core writes
+its pattern at the end of the packet under way, and with the pull-up down
+mid-packet it never did ("Bench findings"). At a bus reset the receive FIFO is
+flushed before the global OUT NAK, the transfer-stop sequence's first step.
+Without the global OUT NAK the OUT endpoint never disables ("Bench findings").
+The release first ungates the core's clocks when `gate_clocks(true)` left
+them stopped (only the register interface runs then, 22.8, and every wait
+would run out), so a `stop()` while gated should reach no run-out - read from
+the chapter, not measured ("Not covered yet"). An endpoint
+whose disable did run out still stands enabled, which no store clears:
+`configure_endpoint()` refuses to claim it, the class's `configure()`
+fails, the stack stalls the SET_CONFIGURATION and the port stays closed,
+which the class and the host see; the core's reset - `release()` and
+`init()` at the program's next attach - is the way back.
+
+**A control answer the host stopped waiting for is withdrawn.** A host
+whose control transfer times out sends nothing more for it, and a device
+that answered late has left the packet in endpoint zero's FIFO with the
+endpoint enabled. The next SETUP finds the endpoint still enabled, and
+the driver disables it by the same sequence, flushes FIFO 0 and counts it
+in `stale_answers()` before the stack answers the new request.
 
 ## The cost
 
@@ -271,8 +324,13 @@ buffer and from there into the class's ring; a sent one once, out of the
 ring into the FIFO.
 
 The masked section of a launched packet is `submit_in()`'s in the main:
-the copy into the core's FIFO. The driver's own section for ES0287
-2.12.1 lies inside the class's and adds nothing to it.
+the copy into the core's FIFO. The driver's own section for ES0287 2.12.1
+(an InterruptGuard across the register writes and the push) lies inside
+the class's, its PRIMASK save and restore a few instructions of it, and is
+counted in the table's figures. Whether the class's guard could mask the
+core's line alone instead of every interrupt is the CDC class's question
+for every controller it runs on, not this driver's, and has not been
+measured.
 
 Of the 254 instructions of an IN interrupt outside `submit_in()`, 82 are
 the class's `in_done()` and the ring's, and the rest `take_events()`'s
@@ -412,7 +470,11 @@ run on the black pill alone.
   with no overrun, some 15 packets a millisecond of the 19 the bus can
   carry. The transmit path never once had to wait for the empty-level
   interrupt: a transmit FIFO of one packet and one packet in flight means
-  the room is there by construction.
+  the room is there by construction. Where the other four packets a
+  millisecond go is not established: the letter prints the completions
+  that found an IN token met an empty FIFO (`in_empty_tokens()`, the
+  host asking before the next packet was there) beside the rate, which
+  tells a device late with its packet from a host that asks less often.
 - THE PORT ON THE HOST'S SIDE (letter v, three runs a port, the suite's
   image from before the FIFO copies were rewritten). Through a USB hub: 880
   to 883 KB/s in and 865 to 867 out. Plugged straight into a port on the
@@ -454,6 +516,29 @@ run on the black pill alone.
 - THE LINE CODING AND DTR: a port set to 19200 7E2 reads back
   19200/7/2/2 through the control data stage, and DTR and RTS lowered
   and raised move the line-state counter.
+- WITHOUT THE GLOBAL OUT NAK THE OUT ENDPOINT NEVER DISABLES (letter f,
+  two all-key runs, and letter r three runs, with EPDIS and SNAK written
+  alone): `stop()` with the bulk OUT armed took 18.9 ms, the 200 000
+  polls of one disable run out with EPENA standing, and after the host
+  configured the port again the class held its credit while the driver's
+  transfer stayed unprogrammed - `rearm_out()` refuses while EPENA stands -
+  so the port took no byte for the rest of the letter; a bus reset's
+  release held the vector 18.8 ms the same way.
+- THE GLOBAL OUT NAK NEVER TOOK EFFECT WITH THE PULL-UP DOWN (letter r, a
+  release after the soft disconnect under a running echo, five runs of ten):
+  `stop()` took 75 to 121 ms, two or three waits at their bound, the last
+  always the bulk OUT's EPDISD with DOEPCTL reading EPENA, EPDIS and NAKSTS
+  set, DOEPINT 0, the receive FIFO empty and GINTSTS's GONAKEFF clear - the
+  NAK pattern never written; the port came back and every byte was echoed.
+  The other five released in 10 us. The release now runs before the pull-up
+  goes down (`connect(false)`), and every run-out of a release is recorded in
+  order (`release_runouts()`) ("Not covered yet").
+- A CONTROL ANSWER LEFT IN FIFO 0 ANSWERS THE NEXT REQUEST (letter k,
+  three runs, with nothing withdrawing it): the controller's line masked 10 ms
+  in every 20, a GET_DESCRIPTOR with a 2 ms time-out timed out, and the
+  host's next request, for string descriptor 2, came back as the device
+  descriptor's eighteen bytes - the late answer to the request it had
+  given up on.
 - THE CONSOLE over the port (`console_usb`): HELP, UPTIME, LED, USB and
   ERR answered on /dev/ttyACM with no driver installed, the banner held
   until the host raises DTR. A HOST-SIDE TRAP, not the device's: on a
@@ -501,6 +586,22 @@ Implemented but not bench-verified, each with what would measure it:
 - `sense_vbus = true`: the code path is there and the GCCFG value
   differs, but a board that wires VBUS to the pad is what would show the
   session coming and going with the cable.
+- The release of the endpoints by 22.17.6's sequences and the
+  withdrawal of a control answer the host gave up on: letters f, r and k
+  judge them (`disable_runouts()` unchanged, the bulk OUT programmed again
+  after every event, a bus reset, a SET_CONFIGURATION and a suspend under
+  a running echo, the vector's longest entry under 1 ms, every answer
+  after a time-out the request's own); the runs of the three letters on
+  the STM32F411CE with the sequences in place would measure them.
+- `in_empty_tokens()` beside letter v's IN rate: printed, not yet read
+  on a run.
+- The release before the soft disconnect, the IN endpoints' transfer-stop
+  form, and the receive FIFO drained during every wait of a release: letter
+  r, ten runs, would judge them (no run-out under the echo, every run-out of
+  `stop()`'s release printed in order if one comes).
+- The release's ungating of clocks `gate_clocks(true)` stopped: read from
+  RM0383 22.8, not run; letter h's window gated, then a `stop()` with
+  `disable_runouts()` read before and after, would measure it.
 - `remote_wakeup`: a host that suspends the port and then lets the
   device wake it. The port here is never suspended by the host, only by
   the window before it notices the pull-up.

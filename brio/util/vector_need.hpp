@@ -8,10 +8,11 @@
  *
  *     [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq())> vector_need{};
  *
- * On the five strata the check covers - rp2040, rp2350, ch32v00x, ch32vx03
- * and ch32x035 (the drivers of avrxt, samc21 and the three STM32 strata state
- * nothing yet) - every driver that enables a line of the interrupt controller
- * writes it there, wherever the use of the line is fixed when the program is
+ * On five of the seven strata the check covers - rp2040, rp2350, ch32v00x,
+ * ch32vx03 and ch32x035 - every driver that enables a line of the interrupt
+ * controller writes it there (on stm32f4 and stm32g0, the SPI host with DMA
+ * engines alone, today; the drivers of avrxt, samc21 and stm32h5 state
+ * nothing), wherever the use of the line is fixed when the program is
  * compiled (docs/design/overview.md, "ISR binding pattern"; a line enabled on
  * a choice the program makes at run time states nothing, and the family's
  * platform page lists where): a line enabled and left unbound sends its first

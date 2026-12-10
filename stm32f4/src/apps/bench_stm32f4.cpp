@@ -2368,6 +2368,15 @@ extern "C" void DMA2_Stream3_IRQHandler() {
     }
     dma_meter.leave();
 }
+/// SPI1's own line, the engined host's error body: a frame its receive
+/// stream lost ends the block there (stm32f4/spi.hpp, error_isr()).
+extern "C" void SPI1_IRQHandler() {
+    dma_meter.enter();
+    if (FastSpi::error_isr()) {
+        spi_done = true;
+    }
+    dma_meter.leave();
+}
 #endif
 #if defined(STM32F446xx)
 extern "C" void USART6_IRQHandler() {

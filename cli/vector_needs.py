@@ -89,9 +89,11 @@ ELFCOMPRESS_ZLIB = 1
 # of interrupt line 0 in it (in words), the default handler's symbol, and
 # whether a slot holds a Thumb address (its bit 0 set, not compared).
 TABLES = (
-    # rp2040/src/glue/startup_rp2040.cpp and rp2350/src/glue/
-    # startup_rp2350_arm.cpp: the Cortex-M table, sixteen system words then
-    # the NVIC's lines, every unbound line a weak alias of Default_Handler.
+    # rp2040/src/glue/startup_rp2040.cpp, rp2350/src/glue/
+    # startup_rp2350_arm.cpp, stm32f4/src/glue/startup_stm32f4*.cpp and
+    # stm32g0/src/glue/startup_stm32g0*.cpp: the Cortex-M table, sixteen
+    # system words then the NVIC's lines, every unbound line a weak alias of
+    # Default_Handler.
     {"table": ("_ZL12vector_table", "vector_table"), "first": 16, "default": "Default_Handler", "thumb": True},
     # rp2350/src/glue/startup_rp2350_riscv.S: the software table the trap
     # dispatch reads, one word a system line, every unbound one a weak label

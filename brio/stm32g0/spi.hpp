@@ -43,6 +43,9 @@
  *     extern "C" void DMA1_Channel2_3_IRQHandler() {
  *         if (Bus::dma_isr()) { brio::post<Arb>(brio::TransferDone{Bus::status()}); }
  *     }
+ *     extern "C" void SPI1_IRQHandler() {
+ *         if (Bus::error_isr()) { brio::post<Arb>(brio::TransferDone{Bus::status()}); }
+ *     }
  *
  * Who calls what. An active object is an object the kernel serves one
  * event at a time, and a dispatch is the kernel's call of its handler
@@ -65,8 +68,10 @@
  * ends spi_stalled or spi_dma_fault leaves the next one a clean block and
  * the program nothing to call: the host resets the block itself (SpiHost's
  * comment). dma_isr() is the
- * interrupt body the program binds to the channels' vectors; the
- * instance's own vector is the client's, never the host's. The verbs
+ * interrupt body the program binds to the channels' vectors, and a host
+ * with engines has error_isr() bound to the instance's own vector: a
+ * frame its receive channel lost ends the block there (SpiHost's
+ * comment). The verbs
  * that reshape the bus (prime(), bit_order(), the pad classes,
  * rebase(), recover(), release()) want an idle bus and belong to setup
  * or to the arbiter's dispatch. Spi<n>'s own verbs are plain register
@@ -202,6 +207,7 @@
 #include "stm32g0/pin.hpp"
 #include "stm32g0/platform.hpp"
 #include "kernel/borrowed.hpp"
+#include "util/vector_need.hpp"
 #include "kernel/post.hpp"
 #include "util/clock.hpp"
 #include "util/placement.hpp"
@@ -1644,6 +1650,55 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
 // (the class comment).
 
 /**
+ * SpiLine<line>: the SPI tasks' hold on one NVIC line, keyed by the line
+ * itself. SPI2 and SPI3 share one where the part has a SPI3 (spi_irq(),
+ * stm32g0/device_tables.hpp: SPI2_3_IRQn), so a host with engines and a
+ * client on the other instance - or two host types over one instance -
+ * are users of the same line: it is enabled when its first user takes it
+ * and disabled when its last gives it back, never under another user. A
+ * user's own flag makes a second take() or a give() without a take()
+ * change nothing, so an init() repeated without a release() counts once.
+ * Called by the tasks' init() and release() alone, setup verbs; the count's
+ * test and change sit under one InterruptGuard, a few instructions, so
+ * that two active objects of a preemptive kernel releasing two instances
+ * cannot both read the same count. Where SPI1, or SPI2 on a part with no
+ * SPI3, has a line of its own, the count is that instance's alone and the
+ * line goes on and off with its one user, as a plain enable would.
+ */
+template <IRQn_Type line>
+struct SpiLine {
+    SpiLine() = delete;
+
+    static void take(bool& held) {
+        InterruptGuard guard;   // the decision: the count's test and change
+        if (held) {
+            return;
+        }
+        held = true;
+        if (users_++ == 0u) {
+            Nvic::enable(line);
+        }
+    }
+
+    static void give(bool& held) {
+        InterruptGuard guard;
+        if (!held) {
+            return;
+        }
+        held = false;
+        if (--users_ == 0u) {
+            Nvic::disable(line);
+        }
+    }
+
+    /// How many users hold the line now.
+    static uint8_t users() { return users_; }
+
+private:
+    static inline uint8_t users_ = 0;
+};
+
+/**
  * SpiHost<n, pins, TxEngine, RxEngine, Placement>
  *
  * The transfer ENGINE util/spi_bus.hpp drives (which owns arbitration,
@@ -1691,8 +1746,14 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  *    while this host's own block is still on the engines is refused
  *    spi_rejected before the select, the D/C or the block moves, polled or
  *    not - the only check there is, no other owner holding the channels
- *    (docs/design/dma.md, "The ownership rule"). The block's own
- *    interrupts are never armed: the instance's vector is not the host's.
+ *    (docs/design/dma.md, "The ownership rule"). A block on the engines
+ *    arms the instance's error interrupt (ERRIE) for its whole tenure, the
+ *    instance's line enabled at init(): a receive channel not served while
+ *    the TXFIFO's frames and the one in the shifter cross finds the RXFIFO
+ *    full, OVR (35.5.11), the frame and every one after it lost, and the
+ *    block's count short for ever; error_isr(), the body the program binds
+ *    to the instance's vector, ends the block with spi_dma_fault. A polled
+ *    request arms none of the block's interrupts.
  *    AT ITS END, OK OR FAILED, A REQUEST LEAVES THE SELECT AND THE D/C
  *    HIGH - a stall in a command phase and a transfer error included.
  *
@@ -1907,13 +1968,17 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  * receive tail's wait for the wire's end is the polled transaction's own,
  * in its placement.
  *
- * ISR wiring (app glue): the engines' vectors alone - the instance's own
- * vector is not the host's:
+ * ISR wiring (app glue): the engines' vectors and, a host with engines,
+ * the instance's own (the reserve derives the shared SPI2/SPI3 line's
+ * spelling, BRIO_STM32G0_SPI2_HANDLER):
  *   extern "C" void DMA1_Channel1_IRQHandler() {
  *       if (SpiHw::dma_isr()) { brio::post<SpiBus>(brio::TransferDone{SpiHw::status()}); }
  *   }
  *   extern "C" void DMA1_Channel2_3_IRQHandler() {
  *       if (SpiHw::dma_isr()) { brio::post<SpiBus>(brio::TransferDone{SpiHw::status()}); }
+ *   }
+ *   extern "C" void SPI1_IRQHandler() {
+ *       if (SpiHw::error_isr()) { brio::post<SpiBus>(brio::TransferDone{SpiHw::status()}); }
  *   }
  */
 template <uint8_t n, SpiPins pins, typename TxEngine = NoDmaEngine,
@@ -2043,10 +2108,11 @@ public:
     };
 
     /// Bring the instance up as a host: bus clock, reset, configuration,
-    /// the engines' binding, pads. The instance's NVIC line is neither
-    /// enabled nor disabled: the host arms no interrupt of the block, and
-    /// SPI2 and SPI3 share one line where the part has a SPI3 (the file
-    /// header), which the other instance may be using.
+    /// the engines' binding, pads. A host with engines takes the instance's
+    /// NVIC line for error_isr() (SpiLine: SPI2 and SPI3 share one line where
+    /// the part has a SPI3, and the line is on while any task holds it) and
+    /// raises the block's error interrupt for each block on the engines; an
+    /// engineless host touches neither the line nor the block's interrupts.
     ///
     /// Call AFTER the main clock is set up and before interrupts are
     /// enabled globally; `clock` is the app's brio::Clock tag, so the
@@ -2097,6 +2163,12 @@ public:
         if constexpr (has_engines) {
             reset_owed_ = false;   // the reset above covers it
             arm_engines();
+            // The line error_isr() is bound on: nothing of the block's is
+            // enabled under it until a block's ERRIE (launch_dma()). The
+            // program binds the instance's vector beside the channels'.
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq())>
+                vector_need{};   // util/vector_need.hpp
+            SpiLine<S::irq()>::take(line_held_);   // shared with SPI3 or SPI2 where the part has both
         }
 
         // The pads go to the peripheral only now, with the registers
@@ -2318,9 +2390,62 @@ public:
         return false;
     }
 
+    /// THE INSTANCE'S OWN VECTOR'S BODY, a host with engines - call it from
+    /// that vector (SPI1_IRQHandler, or the reserve's
+    /// BRIO_STM32G0_SPI2_HANDLER for SPI2 and SPI3), the program's binding,
+    /// and from nowhere else. A receive channel not served while the
+    /// TXFIFO's four frames and the one in the shifter cross - by two
+    /// channels of its level on lower numbers of its controller, such as
+    /// copies armed above the rule's low, or by the arbitration's latency -
+    /// finds the 32-bit RXFIFO full: OVR (35.5.11), the frame discarded and
+    /// every frame after it lost, and the block's count can then never
+    /// reach zero, so its completion never comes. So a block on the engines
+    /// raises ERRIE for its whole tenure, init() takes the instance's line
+    /// (SpiLine), and this body ends such a block with spi_dma_fault: ERRIE down, the
+    /// channels put away, the select released and the reset owed to the next
+    /// start(), as a transfer error leaves it. A mode fault ends the block the
+    /// same way: MODF takes SPE and MSTR away and no frame comes for the
+    /// receive count. A CRCERR a program left standing from its own use of the
+    /// resource is cleared (the host's blocks run with CRCEN off) and ERRIE
+    /// kept; an entry with no block on the engines drops ERRIE, there being
+    /// nothing to guard. Masks nothing; one load of SR and at most one store.
+    /// True when the transaction just ended: the edge the glue posts
+    /// TransferDone{status()} on. Compiles away on an engineless host.
+    [[gnu::always_inline]] static bool error_isr() {
+        if constexpr (has_engines) {
+            const uint32_t sr = S::regs().SR;
+            if (dma_active_) {
+                if ((sr & (SPI_SR_OVR | SPI_SR_MODF)) != 0u) {
+                    finish_dma(spi_dma_fault);
+                    return true;
+                }
+                if ((sr & SPI_SR_CRCERR) != 0u) {
+                    S::clear_crc_error();
+                }
+            } else {
+                block_errors(false);   // no block on the engines: nothing to guard
+            }
+        }
+        return false;
+    }
+
+    /// ERRIE raised or dropped around a block on the engines, with no mask:
+    /// launch_dma() raises it from the program's side after marking the block
+    /// in flight, and the vector drops it - finishing the block, or finding
+    /// none in flight. The two never write CR2 at once: the vector writes it
+    /// only with no block in flight or to end one, and launch_dma() only once
+    /// dma_active_ (volatile, stored first) says a block is, so the vector's
+    /// no-block drop cannot land inside launch_dma()'s read-modify-write. One
+    /// load and one store each, no masked cycle (Spi<n>::error_interrupt()'s
+    /// guarded form is for a program sharing CR2 with its own handler).
+    static void block_errors(bool on) {
+        auto& r = S::regs();
+        r.CR2 = on ? (r.CR2 | SPI_CR2_ERRIE) : (r.CR2 & ~SPI_CR2_ERRIE);
+    }
+
     /// The engine's status, for the TransferDone payload: read in the
-    /// vector right after dma_isr() answered true, or after a start() that
-    /// answered true.
+    /// vector right after dma_isr() or error_isr() answered true, or after a
+    /// start() that answered true.
     static uint8_t status() { return status_; }
 
     /// Put the ENGINE back where start() is legal: engines put
@@ -2363,6 +2488,7 @@ public:
     static void release() {
         if constexpr (has_engines) {
             reset_owed_ = false;   // init()'s reset covers it
+            SpiLine<S::irq()>::give(line_held_);   // off only when no other task holds it
             TxEngine::stop();
             RxEngine::stop();
         }
@@ -2902,6 +3028,10 @@ private:
     /// read: start_engines() says why neither can refuse.
     static void launch_dma(const uint8_t* tx, uint8_t* rx, uint16_t count, bool wide) {
         dma_active_ = true;
+        // The overrun's way to error_isr(), up for the block's tenure;
+        // finish_dma() drops it. The DMA enables are the applied
+        // configuration's (arm_engines()), raised once.
+        block_errors(true);
         // The RECEIVE channel goes first: its request rises only when a
         // frame has come back, and the transmit side is what starts the
         // clock.
@@ -2933,6 +3063,7 @@ private:
     /// has left its own answer there since.
     static void finish_dma(uint8_t st) {
         status_ = st;
+        block_errors(false);
         if (st != spi_ok) {
             (void)TxEngine::abandon();
             RxEngine::stop();
@@ -3037,6 +3168,9 @@ private:
     /// while a transaction is in flight, read and cleared in main context when
     /// none is (the class comment).
     static inline volatile bool reset_owed_ = false;
+    /// This host type's hold on the instance's line (SpiLine), from init()
+    /// to release(), a host with engines alone.
+    static inline bool line_held_ = false;
     /// The held cells of a null rx and a null tx, half-words so they serve
     /// either beat: a byte beat reads and writes their low byte (the CPU's
     /// order), so the dummy is 0xFF on a byte frame and 0xFFFF on a wide
@@ -3184,7 +3318,10 @@ public:
     template <typename Clock>
     static bool init(Clock clock, const Config& cfg = {}) {
         (void)clock;
-        Nvic::disable(S::irq());
+        // The vector kept out while the block is rebuilt - unless another
+        // task holds the shared line (SpiLine), whose vector body reads only
+        // its own instance.
+        SpiLine<S::irq()>::give(line_held_);
         S::bus_clock(true);
         S::reset();
         if (!S::configure(config_of(cfg))) {
@@ -3201,7 +3338,7 @@ public:
         miso_speed_ = cfg.miso_speed;
         drive_output(cfg.drive_output);
         S::flush_rx();
-        Nvic::enable(S::irq());
+        SpiLine<S::irq()>::take(line_held_);
         return true;
     }
 
@@ -3585,14 +3722,15 @@ public:
     /// width without the caller restating it.
     static SpiDataSize bits() { return bits_; }
 
-    /// Give the instance back: the vector disabled, the peripheral
+    /// Give the instance back: its hold on the vector's line given up (the
+    /// line off unless another task holds it, SpiLine), the peripheral
     /// disabled by its procedure, its bus clock off, every pad named in
     /// `pins` returned to analog - no reset pulse: the next use is a fresh
     /// init(), which starts from the reset line (the release contract, as
     /// SpiHost::release()). For a client no host is clocking, from setup
     /// or an active object's handler.
     static void release() {
-        Nvic::disable(S::irq());
+        SpiLine<S::irq()>::give(line_held_);   // off only when no other task holds it
         (void)S::disable();
         S::bus_clock(false);
         SckPin::release();
@@ -3776,6 +3914,9 @@ private:
 
     static inline SpiDataSize bits_ = SpiDataSize::bits8;
     static inline PinSpeed miso_speed_ = PinSpeed::very_high;
+    /// This client's hold on the instance's line (SpiLine), from init() to
+    /// release().
+    static inline bool line_held_ = false;
 };
 
 // =============================================================================

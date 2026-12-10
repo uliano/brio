@@ -554,9 +554,46 @@ crystal) prints at the WRONG BAUD - the divisor for a 90 MHz bus on a
 16 MHz one - which reads as one byte of noise on the host; the CLK
 verb, or a halted read of RCC_CR, tells the two apart.
 
+## The vectors a program binds
+
+A driver that enables a line of the NVIC leaves the vector to the program
+(the program binds the driver's body under the crt's name), and a vector it
+does not bind is the crt's weak alias of `Default_Handler`, a spin the line's
+first interrupt parks the core in. On this family one driver states its line in
+the image (`util/vector_need.hpp`): the SPI host with DMA engines, which enables
+the instance's own line at `init()` for `error_isr()` (stm32f4/spi.hpp), the body on
+which a block that lost a frame ends; the program binds it (SPI1_IRQHandler ... SPI6_IRQHandler) beside the
+DMA vectors.
+
+The recipe (`cmake/family.cmake`) runs `cli/vector_needs.py` on every image
+right after its link, as the RP2040's and the WCH families' do: every input the
+link map shows linked must be a C++ unit carrying the recipe's `-g` (its
+producer string records the switches), a C or assembly unit, libgcc, or an
+input the program names in its target's `BRIO_UNJUDGED` property; and every
+stated line must be bound. A refusal fails the build, naming the line or the
+unit, the last build's `.bin` and `.hex` deleted first so nothing stale stands
+beside the refused `.elf`. `brio check stm32f4` runs the guard again over every
+image and builds the fixture `test/vector_needs/` for every release preset,
+whose unbound, `-g1`, unnamed-library and renamed-member forms must each be
+refused and whose bound and named-library forms must build (the engine-default
+form is not built: this family's DMA engines state nothing). Which images
+state which lines, and that each is bound, is the check's own line (`brio
+check: vector needs guard`), which counts them at every run.
+
+What the guard does not see: the line of every other driver that enables one -
+a DMA engine armed with its interrupts, among them - which states nothing yet
+("Not covered yet"); a line the program enables itself through `Nvic::enable`;
+and the core's exceptions.
+
 ## Not covered yet
 
 Driver gaps (this chapter's option space the stratum does not touch):
+- Every driver's line but the engined SPI host's as a stated vector
+  ("The vectors a program binds"): the drivers that enable a line of the
+  NVIC themselves - a DMA engine armed with its interrupts among them - state
+  none yet; each is born stated with the sweep that gives the whole stratum
+  its records, as the RP2040's and the WCH families' were, and until then an
+  image that leaves one of those lines unbound is the program's to find.
 - VTOR relocation, which nothing here needs while the vector table is
   the crt's and sits where the part boots; born with its first user (a
   bootloader).

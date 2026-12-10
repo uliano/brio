@@ -567,7 +567,7 @@ counts it:
 | CH32V203's device controller | one packet: the service copies a packet out before it grants the next |
 | CH32's host/device controller | two packets on an OUT with its number to itself (both halves of its slot), one otherwise |
 | RP2040, RP2350 | two packets, 128 bytes: both halves of the double buffer |
-| STM32F4 | one packet, the oldest. Later ones may still come out of the core's receive FIFO, up to seven, into the ring: a hole in the middle of the stream (read in the code; whether the core keeps that FIFO across a bus reset was not run) |
+| STM32F4 | every packet of the released endpoint still in the core's receive FIFO, up to the eight an armed transfer holds: the release pops them under the global OUT NAK and drops them, counted (`released_packets()`), so none comes out into the ring after the reset (read in the code; letter r of the suite stages a bus reset under a running echo, its runs owed) |
 
 A host discards what it had sent before it reset the bus, so a protocol
 that must know its bytes arrived acknowledges them itself.

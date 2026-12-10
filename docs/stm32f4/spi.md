@@ -113,8 +113,14 @@ A request naming `SpiEngine::dma` runs on the DMA engines at any length. Three
 things make that work. The host's type names its two DMA engines. The host's
 `init()` arms both streams, which opens the controller's clock gate and their NVIC
 lines (`Dma<n>::init()` before it is the program's choice, a controller at its reset
-values; after another engine's arming it would undo that arming). The program binds the two streams' vectors to `Bus::dma_isr()`,
-whose true answer is the edge the glue posts `TransferDone` on. What the engines
+values; after another engine's arming it would undo that arming), and enables the
+instance's own NVIC line. The program binds the two streams' vectors to `Bus::dma_isr()`
+and the instance's vector (`SPI1_IRQHandler` ... `SPI6_IRQHandler`) to
+`Bus::error_isr()`; a true answer from either is the edge the glue posts
+`TransferDone` on. The instance's vector is where a frame the receive stream lost
+ends the block ("The engines" below); left at the startup code's default handler it
+would spin at the first lost frame, and the recipe's vector needs guard refuses
+such an image at its link (docs/stm32f4/platform.md). What the engines
 cannot carry - on a host with none, everything - is refused with `spi_rejected`
 before the select falls, and so is any request while this host's own block is still
 on the streams, the one busy check ("The engines" below). **The request runs on the engine it names and
@@ -359,8 +365,8 @@ Config)` - `Config` being `max_sck_hz`, `sck_speed` and `mosi_speed`, the
 classes of the two pads a host drives ("The pads") - `rebase(sysclk)`,
 `clock_for`, `sck_hz`, `max_sck_hz`, `ceiling_clock`, `reference_hz`
 (the instance's APB clock), `prime`, `bit_order`, `lsb_first`, `start`,
-`dma_isr` (the streams' interrupt body; the host arms no interrupt of
-the peripheral and binds no vector of its own), `status`, `recover`, `release`,
+`dma_isr` (the streams' interrupt body), `error_isr` (the instance's own
+vector's body, on which a block that lost a frame ends), `status`, `recover`, `release`,
 `claim_nss_pad`. The constant a program reads: `has_dma` (whether engines are
 bound: a request naming them needs them, `static_assert(Bus::has_dma)`).
 
@@ -375,7 +381,8 @@ peripheral reset and reconfigured, inside `start()` - or, on the engines, the ve
 wait for the wire's end run out, the select and the D/C released and the reset left
 to the next `start()`;
 `spi_dma_fault`, the DMA requests dropped, both streams put away and the select and the
-D/C released in the streams' vector, which does no more: the peripheral's reset is left
+D/C released in the streams' vector - or in the instance's, for a frame the receive
+stream lost - which does no more: the peripheral's reset is left
 to the next `start()`, which tests a flag first and pays it before anything else, so
 until then a frame can still be on the wire and another stand in the receive buffer.
 
@@ -404,7 +411,16 @@ controller's priority `very_high` and the transmit stream `high`** (DMA arbitrat
 priorities, not pad slew classes; docs/design/dma.md's rule): the receive
 buffer holds one frame, and a receive stream the transmit one outran finds it full -
 OVR, "all other subsequently transmitted bytes are lost" (RM0090 28.3.10) - where a
-waiting transmit only stops the clock between two frames. `release()` stops both
+waiting transmit only stops the clock between two frames. The priority is not a
+guarantee: a stream of the same level on a lower number of the same controller wins
+every tie (RM0383 9.3.4), and the arbitration's latency under copies at their own
+level is longer than two frames at PCLK2/2. So a block on the engines raises the
+instance's error interrupt (ERRIE) with its two DMA requests, in one store of CR2, and
+drops all three at its end; a frame the receive stream lost raises OVR, whose count
+can then never complete, and `error_isr()` ends the block `spi_dma_fault` there, as a
+transfer error leaves it. A mode fault ends it the same way, and a CRCERR the program
+left standing from its own use of the resource is cleared and the guard kept. Measured
+on the STM32F411CE ("Bench findings"). `release()` stops both
 streams, disables the peripheral and gates its clock, no reset pulse; `init()` starts
 from the RCC reset, which withdraws a DMA request held through the gated clock before the
 streams are armed - the release contract ([dma.md](dma.md)).
@@ -534,8 +550,11 @@ host's two engines at any length: `start()` keeps the select and the D/C,
 starts both streams and raises both DMA requests in one CR2 store, and returns
 false; the receive stream's completion is the one interrupt a request, and
 `dma_isr()` answering true is the edge the program's glue posts `TransferDone`
-on. The instance's own interrupt is never armed, and `init()` leaves its NVIC
-line as it finds it. In this order:
+on. A host with engines enables the instance's NVIC line at `init()` (each
+instance has a line of its own on this family; `release()` disables it) and arms
+the block's error interrupt for each block on the engines, where `error_isr()`
+ends a block that lost a frame (below); an engineless host leaves the line as it
+finds it. In this order:
 
 - THE ONE BUSY CHECK, first of all and the same for a polled request: while
   this host's own block is still on the streams, `start()` returns true at once
@@ -1515,6 +1534,26 @@ the G0's CRC frame sent as data with its last bit flipped raises CRCERR
 here (`report_crcerr`) on both serves, both widths, at PCLK/256 and
 PCLK/4, every data frame exact.
 
+On the STM32F411CE, `test_stm32f4_spi` letter `o`, SPI1 on PB3, PB4 and PB5 with
+nothing on the pads (the MISO pad's pull-up reads every frame 0xFF, so the frames a
+block stored are the 0xFF bytes from its start), 4096-frame requests on DMA2
+streams 3 and 2 beside copy engines on streams 0, 1, 4 and 6, three runs of the
+letter:
+
+- **A receive stream starves at PCLK2/2 beside copies, at either level.** With two
+  copies at `very_high` on streams 0 and 1 - the same level as the receive stream on
+  lower numbers, so they win every tie - 11 requests of 30 lost frames (up to 12 of
+  4096); with four copies at `low` - below the receive stream - 3 of 30 lost one
+  frame, the arbitration's latency alone; four copies at `very_high`, two of them
+  above the receive stream's number, lost none; at /8, one request of 30 lost a frame
+  beside two copies at `very_high`. With no copy, every request stored every frame.
+- **A block that lost a frame never completes unless the instance's vector ends it**:
+  with the block's error interrupt unarmed, each of those requests stood 50 ms past
+  its bound with OVR set and no completion, and only `recover()` freed the host. The
+  host arms ERRIE for each block on the engines ("The engines" above); the same letter
+  then requires every request that lost a frame to end `spi_dma_fault` within its
+  bound.
+
 ## Not covered yet
 
 Driver gaps:
@@ -1555,6 +1594,11 @@ Driver gaps:
   chapter's.
 
 Implemented, not bench-verified (each with what would measure it):
+- `error_isr()` ending a block that lost a frame `spi_dma_fault`, the instance's line
+  enabled at `init()`: letter `o` on the STM32F411CE judges it (every request that lost
+  a frame ended so within its bound, and at /2 at least one did), owed its runs; on
+  SPI2 and SPI5 (the STM32F446RE's and the STM32F429I-DISC1's suites bind the vector)
+  nothing stages the loss.
 - The instances other than SPI5, SPI2 and SPI1 (SPI3, SPI4, SPI6 -
   compiled on every header that has them, none driven): a wire between
   two of them, or a device on one. SPI1 is driven on the STM32F411CE

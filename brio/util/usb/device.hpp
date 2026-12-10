@@ -9,19 +9,20 @@
  * realizes (`UsbController`), the contract a class realizes
  * (`UsbClass`), and `UsbDevice`, the control-endpoint machine that
  * enumerates the device and routes everything else to its classes. The
- * design is docs/design/usb.md; the controllers that realize the
- * contract are its "Realizations" table: the STM32F4's, the STM32H5's and
- * the two WCH controllers. The RP2040's and the RP2350's run the
- * active-object device of util/usb/usb_device.hpp, which shares this
- * file's chapter 9 vocabulary and descriptor builders.
+ * design is docs/design/usb.md, whose "Realizations" table names the
+ * controllers: the STM32F4's OTG core realizes this contract (with the
+ * host's simulated controller, host/sim_usb.hpp); the STM32H5's, the two
+ * WCH controllers, the RP2040's and the RP2350's run the active-object
+ * device of util/usb/usb_device.hpp, which shares this file's chapter 9
+ * vocabulary and descriptor builders.
  *
- * The smallest use, a serial port over the STM32H5's own controller
- * (docs/stm32h5/usb.md writes out the program): the program states its
+ * The smallest use, a serial port over the STM32F4's full-speed core
+ * (docs/stm32f4/usb.md writes out the program): the program states its
  * descriptors, names the device over the controller and its classes,
  * binds the controller's vector to the stack's interrupt handler body
  * and raises the pull-up once the controller is up.
  *
- *     using Serial = brio::UsbCdcAcm<brio::Usb, P>;
+ *     using Serial = brio::UsbCdcAcm<brio::UsbFs, P>;
  *     struct Descriptors {
  *         static constexpr auto device = brio::usb_device_descriptor(
  *             {.vendor_id = 0x1209, .product_id = 0x0001, .device_class = 2});
@@ -30,11 +31,11 @@
  *             Serial::descriptors);
  *         static std::span<const uint8_t> string(uint8_t index);   // 0: the language list
  *     };
- *     using Device = brio::UsbDevice<brio::Usb, Descriptors, Serial>;
+ *     using Device = brio::UsbDevice<brio::UsbFs, Descriptors, Serial>;
  *
- *     extern "C" void USB_DRD_FS_IRQHandler() { Device::isr(); ... }
+ *     extern "C" void OTG_FS_IRQHandler() { Device::isr(); }
  *     ...
- *     if (brio::Usb::init<Descriptors>(clock)) {   // in main()
+ *     if (brio::UsbFs::init(clock)) {   // in main(), after the clock task's init()
  *         brio::enable_interrupts();  // a kernel's run() does it
  *         Device::start();
  *     }
@@ -50,8 +51,8 @@
  *    out_done, and reset, which start() and stop() also call from main
  *    context) run inside it, to completion. The stack itself never
  *    waits; a controller's verbs may, for a bounded number of polls of
- *    the silicon (the STM32F4's OTG core spins on a FIFO flush and an
- *    endpoint disable, the contract below);
+ *    the silicon (the STM32F4's OTG core spins on a FIFO flush and on
+ *    its endpoints' disabling sequences, the contract below);
  *  - the readbacks (state(), configured(), the counters) are plain reads
  *    of what the handler wrote, legal from main context as snapshots: a
  *    loop waiting for configured() sees the state arrive;
@@ -308,8 +309,10 @@ struct UsbEvents {
  * main context. The stack never waits on a verb; a realization's verb
  * may poll the silicon, bounded: the STM32F4's configure_endpoint() and
  * deconfigure_endpoints() spin on a FIFO flush and on each endpoint's
- * disable, the second inside isr() too, at a bus reset (stm32f4/usb.hpp
- * gives the bound, flag_spins), and its stall() waits for a transaction
+ * disabling sequence (the global OUT NAK, the IN NAK, each disable's
+ * confirmation), the second inside isr() too, at a bus reset and a
+ * SET_CONFIGURATION (stm32f4/usb.hpp gives the bound, flag_spins, and
+ * counts a wait that runs it out), and its stall() waits for a transaction
  * under way on the endpoint to end.
  *
  *  - configure_endpoint(address, type, max_packet): claim one
@@ -715,7 +718,13 @@ private:
             }
             released_ = true;   // nothing taken in this pass is the fresh endpoints'
             if (!(Classes::configure() && ...)) {
+                // Refused - a class or the controller could not claim its
+                // endpoints: everything released, and the device back to
+                // addressed, so configured() never answers true over a
+                // closed port (a SET_CONFIGURATION repeated over a
+                // configured device included).
                 release_endpoints();
+                state_ = UsbDeviceState::addressed;
                 return UsbControlAnswer::stall();
             }
             state_ = UsbDeviceState::configured;

@@ -144,6 +144,10 @@
 //   E  WHEN A REQUEST ENDS THE WIRE HAS ENDED: the SCK pad read right after
 //      the request ended, all four modes, every rate, read and write, both
 //      engines, through a select and through a null one
+//   O  THE STARVED RECEIVE CHANNEL, WIRELESS (the G0B1 alone): requests on
+//      the engines beside three
+//      copies on DMA1 at low and at very_high, each judged by the frames its
+//      receive channel counted in and whether it ended
 //   r  THE ROLES INVERT: this board as the CLIENT on the pads it hosts
 //      with, the peer clocking a bounded burst as the bus host
 //   u  16-BIT FRAMES against the peer (spi_link's extended exchange,
@@ -183,7 +187,7 @@
 // plus the console's two.
 //
 // THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
-// of this board alone (a to m, s and E, the self-link's), whatever image
+// of this board alone (a to m, s, E and O, the self-link's), whatever image
 // the far board runs; `P` runs the two-board letters n, o, p, q, r, u, v,
 // w, y, K, S and B with that board on `spi_peer`. Each letter of `P` proves
 // its peer first - a ping spi_peer alone acknowledges with an ack frame,
@@ -191,7 +195,7 @@
 // and fails on "no peer answered" without it.
 //
 // build: boards = g0b1re,g071rb,g031k8
-// build: groups = abcdefghijklmnopqsK,rtuvwxySEB
+// build: groups = abcdefghijklmnopqsK,rtuvwxySEBO
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -341,13 +345,14 @@ struct Ruler {
 static_assert(CycleRuler<Ruler>);
 
 Serial serial;
-// The table holds every letter registered in main(), 29 of them: a
+// The table holds every letter registered in main(), 30 of them where
+// letter O is carried (29 on the G071 and the G031): a
 // letter past its capacity is refused (letter() returns false), and the
 // suite does not check the return, so it would be missing in silence.
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
 constexpr char second_key = brio::second_key_for("nopqruvwyKSB", 'P');
-TwoKeyTestBench<Serial, second_key, 29> bench;
+TwoKeyTestBench<Serial, second_key, 30> bench;
 
 using CsPin = Pin<'A', 15>;          ///< the host's chip select, a GPIO
 using ClientNssPin = Pin<'B', 12>;   ///< the client's NSS - and letter e's witness
@@ -435,7 +440,6 @@ void peer_service() {
 /// two already in its FIFO. NSS must be HIGH when this is called.
 void peer_arm(const Peer::Config& cfg, const uint16_t* answers, uint16_t n,
               uint16_t filler = 0xFFFF) {
-    Nvic::disable(S2::irq());
     peer_pump_live = true;
     peer_rx_n = 0;
     peer_tx_n = 0;
@@ -452,11 +456,14 @@ void peer_arm(const Peer::Config& cfg, const uint16_t* answers, uint16_t n,
     Peer::enable(peer_next_answer(), peer_next_answer());
 }
 
+/// The client stopped and given back through its own release(), which
+/// gives up its hold on SPI2's line (SpiLine): the next peer_arm() takes it
+/// again with the client's init().
 void peer_stop() {
-    Nvic::disable(S2::irq());
     Peer::rxne_interrupt(false);
     Peer::error_interrupt(false);
     (void)Peer::disable();
+    Peer::release();
 }
 
 // ---------------------------------------------------------------------------
@@ -491,6 +498,10 @@ volatile bool host_swallow_completion = false;
 /// Whether the engined host owns the DMA vectors right now, and whether
 /// its completions go to the kernel letters' arbiter.
 volatile bool dma_host_live = false;
+/// Set by the engined host's completion path when SPI1's line read
+/// disabled at a block's end: error_isr() could not have ended a block that
+/// lost a frame. Letters i, j and O clear it first and judge it last.
+volatile bool engined_line_off = false;
 volatile bool bus_ao_live = false;
 /// Letter m owns SPI1's vector for its own bare RXNE: no host arms the
 /// block's interrupts, and the letter reads the frame there itself.
@@ -570,7 +581,6 @@ uint16_t raw_xfer(uint16_t out, SpiDataSize bits) {
 
 /// Configure SPI1 by hand and turn it on.
 bool host_raw_config(const SpiConfig& c) {
-    Nvic::disable(S1::irq());
     S1::bus_clock(true);
     S1::reset();
     const bool ok = S1::configure(c);
@@ -1232,7 +1242,6 @@ void judge(const Out& out, Bench& bench) {
 
 void ta_block() {
     peer_stop();
-    Nvic::disable(S1::irq());
     S1::bus_clock(true);
     S2::bus_clock(true);
     S1::reset();
@@ -2585,6 +2594,7 @@ void ti_dma() {
                   DmaHost::init(clock));
     dma_host_live = true;
     dma_completions = 0;
+    engined_line_off = false;
 
     for (uint16_t i = 0; i < n; ++i) {
         tx_buf[i] = static_cast<uint8_t>(0x11u + i * 3u);
@@ -2826,7 +2836,6 @@ void ti_dma() {
             peer_answers[i] = 0;
         }
         peer_arm({.mode = SpiMode::mode0, .bits = SpiDataSize::bits8}, peer_answers, 8);
-        Nvic::disable(S1::irq());
         S1::reset();
         (void)S1::configure(SpiConfig{.mode = SpiMode::mode0,
                                       .clock = SpiClock::div256,
@@ -2875,6 +2884,10 @@ void ti_dma() {
     peer_stop();
     peer_pump_live = true;
     software_cs_pads();
+    bench.verdict("SPI1's line was enabled at the end of every engined block of the letter: "
+                  "error_isr() could end one that lost a frame",
+                  !engined_line_off);
+    DmaHost::release();   // the engined host's hold on SPI1's line given back with it
     (void)Host::init(clock);
 }
 
@@ -3097,6 +3110,7 @@ void tj_kernel() {
     Dma<1>::bus_clock(true);
     bench.verdict("the engined host comes up for the kernel letter", DmaHost::init(clock));
     dma_host_live = true;
+    engined_line_off = false;
 
     for (uint8_t i = 0; i < kl::queued; ++i) {
         for (uint8_t k = 0; k < kl::payload; ++k) {
@@ -3239,6 +3253,9 @@ void tj_kernel() {
 
     bus_ao_live = false;
     dma_host_live = false;
+    bench.verdict("SPI1's line was enabled at the end of every engined block of the letter: "
+                  "error_isr() could end one that lost a frame",
+                  !engined_line_off);
     DmaHost::release();
     (void)Host::init(clock);
     peer_stop();
@@ -3253,6 +3270,8 @@ volatile uint16_t i2s_rx[i2s_cap];
 volatile uint16_t i2s_rx_n = 0;
 volatile uint8_t i2s_chside[i2s_cap];
 volatile bool i2s_live = false;
+/// The I2S letter's own hold on SPI2's line (SpiLine), while it plays.
+bool i2s_line_held = false;
 
 void i2s_service() {
     const uint32_t f = S2::isr();
@@ -3270,8 +3289,6 @@ void i2s_service() {
 /// Bring both instances up as an I2S pair on the self-link's three
 /// wires. Returns false if either configuration was refused.
 bool i2s_pair(const I2sConfig& master, const I2sConfig& slave) {
-    Nvic::disable(S1::irq());
-    Nvic::disable(S2::irq());
     // A LETTER MUST STAND ALONE. Both APB gates are opened here and not
     // assumed: run on its own, this letter is the first thing to touch
     // either instance, and a register block with no bus clock answers
@@ -3302,7 +3319,7 @@ uint16_t i2s_play(const uint16_t* src, uint16_t n) {
     i2s_rx_n = 0;
     i2s_live = true;
     S2::rxne_interrupt(true);
-    Nvic::enable(S2::irq());
+    SpiLine<S2::irq()>::take(i2s_line_held);   // the suite's own hold, given back below
     (void)S2::i2s_enable();
     (void)S1::i2s_enable();
     // The time-outs are time-outs only: a half-word slot is at most a few
@@ -3318,7 +3335,7 @@ uint16_t i2s_play(const uint16_t* src, uint16_t n) {
     (void)S1::i2s_stop_transmit();
     S2::rxne_interrupt(false);
     S2::i2s_disable();
-    Nvic::disable(S2::irq());
+    SpiLine<S2::irq()>::give(i2s_line_held);
     i2s_live = false;
     return got;
 }
@@ -3650,11 +3667,12 @@ void tl_dynamic() {
 // =============================================================================
 
 volatile bool sleep_woke = false;
+/// Letter m's own hold on SPI1's line, beside any task's (SpiLine).
+bool sleep_line_held = false;
 
 void tm_sleep() {
     peer_stop();
     software_cs_pads();
-    Nvic::disable(S1::irq());
     S1::bus_clock(true);
     S1::reset();
     (void)S1::configure(SpiConfig{.mode = SpiMode::mode0, .clock = SpiClock::div256});
@@ -3690,14 +3708,14 @@ void tm_sleep() {
         for (uint8_t attempt = 0; attempt < 4u; ++attempt) {
             sleep_woke = false;
             S1::rxne_interrupt(true);
-            Nvic::enable(S1::irq());
+            SpiLine<S1::irq()>::take(sleep_line_held);   // the suite's own hold on SPI1's line
             brio::disable_interrupts();
             const uint32_t tick0 = P::now();
             S1::data_byte(static_cast<uint8_t>(0x40u + k));
             P::idle();   // WFI masked, interrupts enabled on the way out
             const bool quiet = P::now() == tick0;
             S1::rxne_interrupt(false);
-            Nvic::disable(S1::irq());
+            SpiLine<S1::irq()>::give(sleep_line_held);
             S1::flush_rx();
             if (!quiet) {
                 ++lengthened;
@@ -4531,7 +4549,6 @@ PeerClient::Run client_run{};
 bool run_as_client(const spilink::Params& a) {
     crx_n = 0;
     peer_stop();
-    Nvic::disable(S1::irq());
     if (!PeerClient::init(clock, {.mode = SpiMode::mode0,
                                   .bits = SpiDataSize::bits8,
                                   .lsb_first = false,
@@ -5600,7 +5617,6 @@ SsmLeg ssm_leg(bool select_it, uint8_t seed_a, uint8_t seed_b) {
         return L;
     }
     peer_stop();
-    Nvic::disable(S1::irq());
     (void)SsmClient::init(clock, {.mode = SpiMode::mode0,
                                   .bits = SpiDataSize::bits8,
                                   .lsb_first = false,
@@ -5728,7 +5744,6 @@ ClientLeg client_leg(SpiDirection dir, uint8_t seed_a, uint8_t seed_b) {
         return L;
     }
     peer_stop();
-    Nvic::disable(S1::irq());
     const bool talks = dir == SpiDirection::bidi_transmit;
     (void)Client1::init(clock, {.mode = SpiMode::mode0,
                                 .bits = SpiDataSize::bits8,
@@ -7537,13 +7552,258 @@ void tB_stray() {
     bench.verdict("the command channel survives the letter", command(Op::ping));
 }
 
-/// SPI1's line is letter m's alone: no host arms the block's interrupts,
-/// so the sleep letter's bare RXNE is the one thing that raises it, and
-/// the frame is read here and the wake recorded.
+// =============================================================================
+// O - THE STARVED RECEIVE CHANNEL
+// =============================================================================
+//
+// Whether a request on the engines can lose a frame to a starved receive
+// channel and never end. The receive channel arms at very_high
+// (arm_engines(), DmaPriority's rule) and the RXFIFO holds 32 bits: a
+// receive channel not served while the TXFIFO's four frames and the one in
+// the shifter cross finds the RXFIFO full - OVR, "the frame discarded and
+// every frame after it lost" (35.5.11). The receive block then never reaches
+// its count and its completion never comes; what ends the request is the
+// block's error interrupt, which the host arms for each block on the
+// engines: error_isr(), bound to SPI1's vector, ends it with spi_dma_fault.
+//
+// WHAT THIS LETTER CAN STAGE, AND WHAT IT CANNOT. Letter i's engined host,
+// its transmit channel 1 and receive channel 2, beside three copies on DMA1
+// channels 5, 6 and 7 restarted the moment each block ends, at low and at
+// very_high: the arbitration's latency under copies, the copies losing every
+// tie of levels to the receive channel. What starves a channel at very_high
+// by the arbitration itself is two copies of equal level on LOWER channel
+// numbers (the arbiter serves one other requester between two transfers of
+// one channel, DmaPriority's rule), which needs the receive channel above two
+// free channels; this image gives SPI1's receive request channel 2 (letters
+// i, S and K, one channel per owner, util/dma_owner.hpp), so that case is
+// owed to an image of its own. Only the G0B1 carries the letter, probed by
+// its second DMA controller (DMA2_Channel1): the G031 has five DMA1 channels,
+// and the G071RB's image, seven channels and 128 KB, would keep under 5 % of
+// its flash with the letter in it (brio fit's census).
+//
+// THE COUNT, NOT THE BYTES: the self-link's MISO comes from SPI2's pad, idle
+// here, so the frames are not judged by content; the receive channel's own
+// count (CNDTR) read back at the end says how many it stored.
+//
+// THE BOARD: the self-link's wiring or the peer's, nothing driven but SCK
+// and MOSI and no select; NOT RUN on a board yet.
+
+#if defined(DMA2_Channel1)
+
+namespace starve {
+
+using CopyA = DmaCopyEngine<1, 5>;
+using CopyB = DmaCopyEngine<1, 6>;
+using CopyC = DmaCopyEngine<1, 7>;
+
+volatile bool live = false;
+
+constexpr uint16_t frames = 2048;
+uint8_t rx[frames];
+alignas(4) uint32_t src[3][512];
+alignas(4) uint32_t dst[3][512];
+
+struct Case {
+    SpiClock clock;
+    uint8_t copies;
+    DmaPriority level;
+    const char* name;
+};
+
+constexpr Case cases[] = {
+    {SpiClock::div2, 0, DmaPriority::low, "/2, no copy              "},
+    {SpiClock::div2, 3, DmaPriority::low, "/2, three copies at low  "},
+    {SpiClock::div2, 3, DmaPriority::very_high, "/2, three at very_high   "},
+    {SpiClock::div8, 0, DmaPriority::low, "/8, no copy              "},
+    {SpiClock::div8, 3, DmaPriority::low, "/8, three copies at low  "},
+    {SpiClock::div8, 3, DmaPriority::very_high, "/8, three at very_high   "},
+};
+constexpr uint8_t runs = 10;
+
+struct Tally {
+    uint8_t in_bound = 0;
+    uint8_t late = 0;
+    uint8_t never = 0;
+    uint8_t ok_whole = 0;
+    uint8_t ok_short = 0;
+    uint8_t lost = 0;           ///< runs whose receive channel counted fewer than all
+    uint8_t lost_faulted = 0;   ///< of those, ended spi_dma_fault within the bound
+    uint8_t overruns = 0;
+    uint16_t least_stored = frames;
+};
+
+/// A copy restarted the moment its last block ended.
+template <typename E>
+void keep(uint8_t i) {
+    if (E::poll()) {
+        (void)E::copy(dst[i], src[i], 512u);   // refused only while busy, and poll() said free
+    }
+}
+
+void load(uint8_t copies) {
+    if (copies >= 1u) { keep<CopyA>(0); }
+    if (copies >= 2u) { keep<CopyB>(1); }
+    if (copies >= 3u) { keep<CopyC>(2); }
+}
+
+/// The copies in flight let finish: a 2 KB block of words, 512 beats, is
+/// some thousands of cycles; 10 ms is a time-out.
+void unload() {
+    if (!brio::wait_until<Ruler>([] { return CopyA::poll() && CopyB::poll() && CopyC::poll(); }, 10'000u)) {
+        (void)CopyA::abandon();
+        (void)CopyB::abandon();
+        (void)CopyC::abandon();
+    }
+}
+
+void one(const Case& c, Tally& t) {
+    for (uint8_t& b : rx) {
+        b = 0;
+    }
+    host_done = false;
+    // The wire's time: eight bits a frame at PCLK / 2^(code+1), the boot
+    // rung's 64 MHz, where the letter runs.
+    const uint32_t wire_us = static_cast<uint32_t>(
+        (static_cast<uint64_t>(frames) * 8u * spi_division(c.clock) * 1'000'000u) / Fast::hz);
+    DmaHost::Request r{};
+    r.rx = lend<Lease::reply>(rx);
+    r.len = frames;
+    r.engine = SpiEngine::dma;
+    r.clock = c.clock;
+    r.mode = SpiMode::mode0;
+    const uint32_t t0 = Ruler::now();
+    const bool answered = DmaHost::start(r);
+    if (!answered && c.copies != 0u) {
+        while (!host_done && Ruler::now() - t0 < brio::us_cycles<Ruler>(2u * wire_us)) {
+            load(c.copies);
+        }
+    }
+    unload();
+    // THE BOUND, DERIVED. With the copies stopped nothing contends with the
+    // host's two channels, and the frames left - the whole block at worst -
+    // cross at the wire's rate; the completion's vector and this loop's poll
+    // turn take microseconds, 50 us covers them tenfold.
+    const bool in_bound = answered || brio::wait_until<Ruler>([] { return host_done; }, wire_us + 50u);
+    const bool late = !in_bound && brio::wait_until<Ruler>([] { return host_done; }, 50'000u);
+    const bool overrun = S1::overrun();
+    const uint16_t stored = static_cast<uint16_t>(frames - DmaChannel<1, 2>::count());
+    const uint8_t status = DmaHost::status();
+    if (in_bound) {
+        ++t.in_bound;
+    } else if (late) {
+        ++t.late;
+    } else {
+        ++t.never;
+        (void)DmaHost::recover();
+    }
+    if ((in_bound || late) && status == spi_ok) {
+        if (stored == frames) {
+            ++t.ok_whole;
+        } else {
+            ++t.ok_short;
+        }
+    }
+    if (stored != frames) {
+        ++t.lost;
+        if (in_bound && status == spi_dma_fault) {
+            ++t.lost_faulted;
+        }
+    }
+    if (overrun) {
+        ++t.overruns;
+    }
+    if (stored < t.least_stored) {
+        t.least_stored = stored;
+    }
+}
+
+}  // namespace starve
+
+void tO_starved_receive() {
+    using namespace starve;
+    software_cs_pads();
+    const bool up = DmaHost::init(clock);
+    dma_host_live = true;
+    live = true;
+    engined_line_off = false;
+    for (uint8_t i = 0; i < 3u; ++i) {
+        for (uint32_t k = 0; k < 512u; ++k) {
+            src[i][k] = 0xA5000000u + i * 512u + k;
+        }
+    }
+    bool control_whole = true;
+    bool all_in_bound = true;
+    bool no_short_ok = true;
+    bool losses_faulted = true;
+    uint32_t staged_losses = 0;
+    for (const Case& c : cases) {
+        CopyA::arm(c.level, DmaIrq::error_only);
+        CopyB::arm(c.level, DmaIrq::error_only);
+        CopyC::arm(c.level, DmaIrq::error_only);
+        Tally t{};
+        for (uint8_t i = 0; i < runs; ++i) {
+            one(c, t);
+        }
+        print(serial, "  ", c.name, ": ended in bound ", t.in_bound, ", late ", t.late, ", NEVER ",
+              t.never, " of ", runs, "; spi_ok whole ", t.ok_whole, ", spi_ok SHORT ", t.ok_short,
+              "; a frame lost ", t.lost, ", of them ended spi_dma_fault ", t.lost_faulted,
+              "; OVR standing ", t.overruns, "; least frames stored ", t.least_stored, " of ", frames,
+              crlf);
+        if (c.copies == 0u) {
+            control_whole = control_whole && t.in_bound == runs && t.ok_whole == runs;
+        }
+        all_in_bound = all_in_bound && t.in_bound == runs;
+        no_short_ok = no_short_ok && t.ok_short == 0u;
+        losses_faulted = losses_faulted && t.lost_faulted == t.lost;
+        staged_losses += t.lost;
+    }
+    live = false;
+    dma_host_live = false;
+    DmaHost::release();
+    (void)Host::init(clock);
+    bench.verdict("THE CONTROL: with no copy running, every request on the engines ended spi_ok within its "
+                  "bound with every frame counted in",
+                  up && control_whole);
+    bench.verdict("beside copies on DMA1 at either level, every request ended within its bound: a receive "
+                  "channel starved for a frame does not leave the request unanswered",
+                  all_in_bound);
+    bench.verdict("no request ended spi_ok with frames missing", no_short_ok);
+    bench.verdict("SPI1's line was enabled at the end of every engined block of the letter: "
+                  "error_isr() could end one that lost a frame",
+                  !engined_line_off);
+    // The fault path is judged only where a copy made a request lose a frame.
+    // Here the copies lose every tie to the receive channel (the letter's
+    // comment), so whether they starve it is the arbitration's latency alone,
+    // never measured on this family: a run with no loss has not staged what
+    // the verdict names, and is skipped in words instead of passing on it.
+    if (staged_losses == 0u) {
+        bench.skip("no request lost a frame beside the copies: the overrun's ending was not staged "
+                   "here (a receive channel above two copies of its level would stage it)");
+    } else {
+        bench.verdict("every request whose receive channel lost a frame ended spi_dma_fault within its "
+                      "bound (the instance's vector, error_isr())",
+                      losses_faulted);
+    }
+}
+
+#endif   // a part with the second DMA controller
+
+void dma_host_done();
+
+/// SPI1's line: letter m's bare RXNE while it sleeps (the frame read here
+/// and the wake recorded), and otherwise the engined host's error body,
+/// armed by the host for each block on the engines.
 extern "C" void SPI1_IRQHandler() {
     if (sleep_probe_live && S1::rxne()) {
         (void)S1::data_byte();
         sleep_woke = true;
+        return;
+    }
+    // The engined host's error body: a frame its receive channel lost ends
+    // the block (stm32g0/spi.hpp, error_isr()). Letter O's host and letter
+    // i's are the same type; ByteDmaHost never starts a block.
+    if (DmaHost::error_isr() && dma_host_live) {
+        dma_host_done();
     }
 }
 
@@ -7609,6 +7869,9 @@ extern "C" void EXTI4_15_IRQHandler() {
 void dma_host_vector() {
     const uint32_t t0 = time_vector ? Ruler::now() : 0u;
     const bool ended = DmaHost::dma_isr();
+    if (ended && !Nvic::enabled(S1::irq())) {
+        engined_line_off = true;   // a read of the NVIC, nothing written
+    }
     if (ended && wire_end::watching) {
         wire_end::sampled();
     }
@@ -7642,7 +7905,18 @@ extern "C" void DMA1_Channel2_3_IRQHandler() {
     (void)PeerTx::service();
 }
 
-extern "C" void BRIO_STM32G0_DMA1_CH4_UP_HANDLER() { (void)PeerRx::service(); }
+extern "C" void BRIO_STM32G0_DMA1_CH4_UP_HANDLER() {
+#if defined(DMA2_Channel1)
+    // Letter O's three copies (channels 5 to 7, armed for their errors
+    // alone) share this line with PeerRx's channel 4.
+    if (starve::live) {
+        (void)starve::CopyA::service();
+        (void)starve::CopyB::service();
+        (void)starve::CopyC::service();
+    }
+#endif
+    (void)PeerRx::service();
+}
 
 int main() {
     const bool clock_ok = SysClock::init();
@@ -7705,6 +7979,10 @@ int main() {
     bench.letter('E', "WHEN A REQUEST ENDS THE WIRE HAS ENDED: the SCK pad, every mode and rate, "
                       "both engines",
                  tE_wire_ended);
+#if defined(DMA2_Channel1)
+    bench.letter('O', "THE STARVED RECEIVE CHANNEL: requests on the engines beside copies on DMA1",
+                 tO_starved_receive);
+#endif
     bench.second_letter('B', "THE RECEIVE CHANNEL'S FIRST BLOCK BEHIND POLLED FRAMES against the peer", tB_stray);
     bench.letter('t', "THE CRCNEXT WINDOW against the peer: the walk, no verdict",
                  tt_crcnext_walk, false);

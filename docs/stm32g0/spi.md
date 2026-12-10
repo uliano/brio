@@ -48,13 +48,18 @@ extern "C" void DMA1_Channel1_IRQHandler() {
 extern "C" void DMA1_Channel2_3_IRQHandler() {
     if (Bus::dma_isr()) { brio::post<Arb>(brio::TransferDone{Bus::status()}); }
 }
+extern "C" void SPI1_IRQHandler() {
+    if (Bus::error_isr()) { brio::post<Arb>(brio::TransferDone{Bus::status()}); }
+}
 ```
 
 An excerpt: `cmd` and `rx` are the device's buffers, `Device` its active
 object, `P` the platform. The request names the DMA engines (its `engine`
 is `SpiEngine::dma`), and runs on them at any length: the host names its two
-engines and the program binds their channels' vectors to `dma_isr()`, the
-completion posted to the bus active object. Here the two command frames run in
+engines and the program binds their channels' vectors to `dma_isr()` and the
+instance's own vector to `error_isr()` (where a block that lost a frame ends,
+"The engines" below; the recipe's vector needs guard refuses an image that
+leaves it unbound), the completion posted to the bus active object. Here the two command frames run in
 the loop inside `start()` and the eight data frames ride the engines after them,
 the one fixed rule for a command before data ("The engines", below). The request
 runs on the engine it names and on no other: which costs the core less at a
@@ -260,8 +265,8 @@ moving its class between transactions), `start(req)` (true = ended
 inside start: a polled request, the empty one, a refused one, one whose
 command loop stalled; false = on the engines, `dma_isr()` posts
 `TransferDone`), `dma_isr()` (the channels'
-interrupt body; the host arms no interrupt of the block and binds no
-vector of its own), `status()` (`spi_ok`; `spi_rejected`, a request while this
+interrupt body), `error_isr()` (the instance's own vector's body, on which a
+block that lost a frame ends `spi_dma_fault`), `status()` (`spi_ok`; `spi_rejected`, a request while this
 host's own block is on the engines, or one naming the engines on a host with none
 or one they cannot carry; `spi_dma_fault`, both channels
 put away and the select and the D/C raised in the vector, which does no more, the
@@ -528,6 +533,7 @@ static_assert(Bus::has_dma);      // a request naming the engines needs them
 (void)Bus::init(clock);            // arms both engines: the gate, the requests, DR
 extern "C" void DMA1_Channel1_IRQHandler()   { if (Bus::dma_isr()) { /* post */ } }
 extern "C" void DMA1_Channel2_3_IRQHandler() { if (Bus::dma_isr()) { /* post */ } }
+extern "C" void SPI1_IRQHandler()            { if (Bus::error_isr()) { /* post */ } }
 ```
 
 **The host's hot paths in SRAM.** The placement is the last template
@@ -845,9 +851,25 @@ request"). A request naming `SpiEngine::dma` rides the host's two engines at any
 length: `start()` keeps the select and the D/C, starts both channels and returns
 false; the receive channel's completion is the one interrupt a request, and
 `dma_isr()` answering true is the edge the program's glue posts `TransferDone` on.
-The block's own interrupts are never armed, and `init()` leaves the instance's NVIC
-line as it finds it - SPI2 and SPI3 share one line where the part has a SPI3, and
-the other instance may be a client using it. In this order:
+A host with engines enables the instance's NVIC line at `init()` (and `release()`
+disables it) and raises the block's error interrupt, ERRIE, for each block on the
+engines, dropping it at the block's end: a receive channel not served while the
+TXFIFO's four frames and the one in the shifter cross finds the 32-bit RXFIFO full,
+OVR (35.5.11), the frame and every one after it lost and the block's count short for
+ever, and `error_isr()`, the body the program binds to the instance's vector, ends the
+block `spi_dma_fault`, as a transfer error leaves it (a mode fault the same way). SPI2
+and SPI3 share one line where the part has a SPI3 (the reserve's
+`BRIO_STM32G0_SPI2_HANDLER`), and a client on the other instance shares the vector
+with the host's body. **A shared line is enabled while any task needs it and never
+disabled under another**: every host with engines and every client holds the line
+from its `init()` to its `release()` through `SpiLine<line>`, a count keyed by the
+line the reserve gives the instance (`spi_irq()`), so SPI2's and SPI3's tasks share
+one count where they share the line and each instance has its own where it does
+not; the line is enabled by the first hold and disabled by the last release, and an
+`init()` repeated without a `release()` counts once. A refused client `init()`
+leaves the count as the other tasks hold it. The program's glue for a shared vector
+calls the body of each task it holds there (the host's `error_isr()`, the client's
+`isr()`). In this order:
 
 - THE ONE BUSY CHECK, first of all and the same for a polled request: while
   this host's own block is still on the engines, `start()` returns true at once
@@ -1569,6 +1591,16 @@ must reach the registers itself:
 **Implemented but not bench-verified** - the code is there and compiles
 on every header of the pack, but no silicon has run it:
 
+- **`error_isr()` ending a block that lost a frame `spi_dma_fault`**, the
+  instance's line enabled at `init()` and ERRIE raised for each block on the
+  engines: compiled on every part and judged by letter `O` of
+  `test_stm32_spi` (the G0B1 alone, the G071RB's image too full for it; three copies on DMA1 channels 5 to 7
+  beside letter i's host, every request ending within its bound and one that
+  lost a frame ending `spi_dma_fault`), which has not run on a board. The
+  starvation by the arbitration itself - two copies of the receive channel's
+  level on lower channel numbers - needs the receive channel above two free
+  channels, which this suite's image gives letter i's host on channel 2 and no
+  other (one channel per owner); an image of its own would stage it.
 - **the self-link letters as the engines reshaped them**: `b`'s
   sixteen frames on the engines and its command in the loop before the
   data block, `i`'s 16-bit request from an odd address refused, its LDMA_TX leg on the

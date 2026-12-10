@@ -54,9 +54,10 @@
  * length. SpiEngine::polled is the loop inside start(): it needs no
  * interrupt vector and no engine. SpiEngine::dma is the DMA engines: the
  * host names its two, and the program binds the two streams' vectors to
- * `Bus::dma_isr()` and posts TransferDone to the SpiBus active object when
- * it answers true; what the engines cannot carry - on a host with none,
- * everything - is refused (`spi_rejected`, nothing on the wire). Which way
+ * `Bus::dma_isr()` and the instance's own vector to `Bus::error_isr()`,
+ * and posts TransferDone to the SpiBus active object when either answers
+ * true; what the engines cannot carry - on a host with none, everything -
+ * is refused (`spi_rejected`, nothing on the wire). Which way
  * costs the core fewer cycles at a given length and rate is a figure
  * docs/stm32f4/spi.md gives as guidance; nothing here reads it.
  * "Engine" names two things here: SpiHost is the bus's engine, the task
@@ -85,8 +86,9 @@
  * dma_isr() - the body the program's handlers for the two streams'
  * vectors call, and nothing else does, running to completion like every
  * interrupt handler in brio - ends it; its command phase, when it has a
- * data phase too, runs in the loop inside start() first. A transfer error
- * ends it with `spi_dma_fault`, and the next start() resets the block
+ * data phase too, runs in the loop inside start() first. A transfer error,
+ * or a frame the receive stream lost to an overrun (error_isr(), the
+ * instance's vector), ends it with `spi_dma_fault`, and the next start() resets the block
  * before anything else (SpiHost's comment), so there too the program calls
  * nothing. WHEN A REQUEST ENDS THE WIRE HAS ENDED, on both engines: the
  * select rises, and start() or dma_isr() answers, after the last SCK edge
@@ -198,6 +200,7 @@
 #include "stm32f4/nvic.hpp"
 #include "stm32f4/pin.hpp"
 #include "kernel/borrowed.hpp"
+#include "util/vector_need.hpp"
 #include "kernel/post.hpp"
 #include "util/clock.hpp"
 #include "util/spi_bus.hpp"
@@ -682,6 +685,19 @@ struct Spi {
         uint32_t v = regs().CR2 & ~(SPI_CR2_TXDMAEN | SPI_CR2_RXDMAEN);
         if (tx) { v |= SPI_CR2_TXDMAEN; }
         if (rx) { v |= SPI_CR2_RXDMAEN; }
+        regs().CR2 = v;
+    }
+    /// The word a host on the engines raises around a block and drops at
+    /// its end: the two DMA requests and ERRIE in ONE store of CR2, ERRIE up
+    /// while either request is. A receive stream starved past two frames'
+    /// time finds the one-frame buffer full, OVR (RM0383 20.3.10), and the block's
+    /// count can then never reach zero; ERRIE carries the overrun to the
+    /// instance's vector.
+    static void engine_requests(bool tx, bool rx) {
+        uint32_t v = regs().CR2 & ~(SPI_CR2_TXDMAEN | SPI_CR2_RXDMAEN | SPI_CR2_ERRIE);
+        if (tx) { v |= SPI_CR2_TXDMAEN; }
+        if (rx) { v |= SPI_CR2_RXDMAEN; }
+        if (tx || rx) { v |= SPI_CR2_ERRIE; }
         regs().CR2 = v;
     }
     static void dma_transmit(bool on) { bit(regs().CR2, SPI_CR2_TXDMAEN, on); }
@@ -1246,8 +1262,15 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  *    is still on the streams is refused spi_rejected before the select,
  *    the D/C or the block moves, polled or not - the only check there is,
  *    no other owner holding the streams (docs/design/dma.md, "The
- *    ownership rule"). The block's own interrupts are never armed: the
- *    instance's vector is not the host's. AT ITS END, OK OR FAILED, A
+ *    ownership rule"). A block on the engines arms the instance's error
+ *    interrupt for its whole tenure (ERRIE, raised and dropped with the
+ *    two DMA requests in one store), the instance's line enabled at
+ *    init(): a frame the receive stream lost to OVR - a receive stream
+ *    starved past two frames' time, measured beside copies of its level
+ *    on lower DMA2 streams and beside copies at low - leaves its count
+ *    short for ever, and error_isr(), the body the program binds to the
+ *    instance's vector, ends the block with spi_dma_fault. A polled
+ *    request arms none of the block's interrupts. AT ITS END, OK OR FAILED, A
  *    REQUEST LEAVES THE SELECT AND THE D/C HIGH - a stall in a command
  *    phase and a transfer error included.
  *
@@ -1487,8 +1510,11 @@ public:
      * whole bus, re-resolved on rebase(); the two pads go out at the
      * classes `cfg` names, whatever a verb set before. A class below the
      * erratum's for this APB clock is accepted, as sck_speed() accepts it:
-     * within_errata_ceiling() answers. The instance's NVIC line is left as
-     * it is: the host arms no interrupt of the block. False when the
+     * within_errata_ceiling() answers. A host with engines enables the
+     * instance's NVIC line for error_isr() (each instance has a line of its
+     * own on this family) and raises the block's error interrupt for each
+     * block on the engines; an engineless host leaves the line as it is and
+     * arms no interrupt of the block. False when the
      * ceiling cannot be produced at this clock, or the boot configuration
      * is refused.
      */
@@ -1519,6 +1545,12 @@ public:
             s.reset_owed = false;   // the reset above covers it
             TxEngine::arm(S::data_address(), DmaPriority::high, DmaInterrupts::errors_only);
             arm_rx_engine();
+            // The line error_isr() is bound on: nothing of the block's is
+            // enabled under it until a block's ERRIE (launch_dma()). The
+            // program binds the instance's vector beside the two streams'.
+            [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(S::irq)>
+                vector_need{};   // util/vector_need.hpp
+            Nvic::enable(S::irq);
         }
         // The pads go to the peripheral only now, with the registers
         // already holding the idle polarity: a pad handed over first would
@@ -1728,9 +1760,48 @@ public:
         return false;
     }
 
+    /// THE INSTANCE'S OWN VECTOR'S BODY, a host with engines - call it from
+    /// that vector (SPI1_IRQHandler ... SPI6_IRQHandler), the program's
+    /// binding, and from nowhere else. A receive stream starved past two
+    /// frames' time - by a stream of its own level on a lower number of its
+    /// controller, such as a copy armed above the rule's low, or by the
+    /// arbitration's latency under copies (measured on the STM32F411CE at
+    /// PCLK2/2, docs/stm32f4/spi.md) - finds the one-frame receive buffer
+    /// full: OVR (RM0383 20.3.10), that frame lost, and the block's count can
+    /// then never reach zero, so its completion never comes. So a block on
+    /// the engines raises ERRIE with the two requests for its whole tenure,
+    /// init() enables the instance's line, and this body ends such a block
+    /// with spi_dma_fault: requests and ERRIE down, the streams put away, the
+    /// select released and the reset owed to the next start(), as a transfer
+    /// error leaves it. A mode fault ends the block the same way: MODF takes
+    /// SPE and MSTR away, and no frame comes for the receive count. A CRCERR
+    /// a program left standing from its own use of the resource is cleared
+    /// (the host's blocks run with CRCEN off and raise none) and ERRIE kept;
+    /// an entry with no block on the engines drops ERRIE, there being nothing
+    /// to guard. Masks nothing; one load of SR and at most one store. True
+    /// when the transaction just ended: the edge the glue posts
+    /// TransferDone{status()} on. Compiles away on an engineless host.
+    [[gnu::always_inline]] static bool error_isr() {
+        if constexpr (has_engines) {
+            const uint32_t sr = S::status();
+            if (st_.dma_active) {
+                if ((sr & (SPI_SR_OVR | SPI_SR_MODF)) != 0u) {
+                    finish_dma(spi_dma_fault);
+                    return true;
+                }
+                if ((sr & SPI_SR_CRCERR) != 0u) {
+                    S::clear_crc_error();   // rc_w0: the one write that clears it
+                }
+            } else {
+                S::error_interrupt(false);   // no block on the engines: nothing to guard
+            }
+        }
+        return false;
+    }
+
     /// The engine's status, for the TransferDone payload: read in the
-    /// vector right after dma_isr() answered true, or after a start() that
-    /// answered true.
+    /// vector right after dma_isr() or error_isr() answered true, or after a
+    /// start() that answered true.
     static uint8_t status() { return st_.status; }
 
     /// Put the ENGINE back where start() is legal: the select of the last
@@ -1746,7 +1817,7 @@ public:
         s.t.cs.set();
         s.t.dc.set();   // the end of a request, however it ended: both high
         if constexpr (has_engines) {
-            S::dma_requests(false, false);
+            S::engine_requests(false, false);
             (void)TxEngine::abandon();
             arm_rx_engine();
             s.reset_owed = false;   // paid below
@@ -1766,6 +1837,7 @@ public:
     static void release() {
         if constexpr (has_engines) {
             st_.reset_owed = false;   // init()'s reset covers it
+            Nvic::disable(S::irq);    // error_isr()'s line, enabled again by init()
             TxEngine::stop();
             RxEngine::stop();
         }
@@ -2214,7 +2286,8 @@ private:
         // enabled, so RXDMAEN raised before the receive stream is running
         // would hand the block the echo of a command frame as its first
         // datum. So both streams are enabled first and both requests
-        // raised after them, in ONE store of CR2; finish_dma() drops both.
+        // raised after them, in ONE store of CR2 with ERRIE, the overrun's
+        // way to error_isr(); finish_dma() drops all three.
         // The receive stream is started first all the same: its request
         // rises only when a frame has come back, and the transmit request
         // is what starts the clock.
@@ -2236,7 +2309,7 @@ private:
             (void)(tx != nullptr ? TxEngine::start(std::span<const uint8_t>(tx, len))
                                  : TxEngine::start_fixed(&tx_dummy_, len));
         }
-        S::dma_requests(true, true);
+        S::engine_requests(true, true);
     }
 
     /// The wire's end, in the vector: the receive block's completion is the
@@ -2285,7 +2358,7 @@ private:
     /// with spi_stalled.
     static void finish_dma(uint8_t st) {
         State& s = st_;
-        S::dma_requests(false, false);
+        S::engine_requests(false, false);
         // Written on every end, spi_ok too: a request the busy check refused
         // while this block was in flight has left its own answer there since.
         s.status = st;

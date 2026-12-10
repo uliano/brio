@@ -2318,6 +2318,15 @@ extern "C" void DMA1_Channel2_3_IRQHandler() {
         edge_count = edge_count + 1u;
     }
 }
+/// SPI1's own line, the engined host's error body: a frame its receive
+/// channel lost ends the block there (stm32g0/spi.hpp, error_isr()).
+extern "C" void SPI1_IRQHandler() {
+    dma_meter.enter();
+    if (SpiHw::error_isr() && spi_live) {
+        spi_done = true;
+    }
+    dma_meter.leave();
+}
 /// Letter u's loop. The switch picks the transport the letter brought up;
 /// the edge's stamp is taken after the meter's, outside the metered body.
 extern "C" void USART1_IRQHandler() {

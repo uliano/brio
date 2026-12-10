@@ -9,8 +9,8 @@
 // meant to keep passing through every later restructuring of the code
 // under it.
 //
-// THE SUITE CARRIES TWO INSTRUMENTS, ONE PER BOARD, and the device header
-// decides which half is compiled - the same letters where the subject is
+// THE SUITE CARRIES THREE INSTRUMENTS, ONE PER BOARD, and the device header
+// decides which part is compiled - the same letters where the subject is
 // the same, the instrument's own letters where it is not.
 //
 // ON THE STM32F429I-DISC1 THE INSTRUMENT IS TWO DEVICES SOLDERED TO THE
@@ -145,6 +145,13 @@
 //   x  (OUTSIDE z) slip statistics against the peer, each mode ten times,
 //      then thirty bursts of 32 frames on the DMA host at PCLK1/4
 //
+// ON THE STM32F411CE BLACK PILL THE INSTRUMENT IS NOTHING ON THE PADS:
+// SPI1 on PB3, PB4 and PB5 with the MISO pad's pull-up, and DMA2's copy
+// engines beside the host's streams. Its one letter:
+//   o  THE STARVED RECEIVE STREAM: requests on the engines beside copies on
+//      DMA2, each judged by the frames it stored and whether it ended
+// and `z` runs it.
+//
 // THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
 // of this board alone (a, b, c, e and j on the STM32F446RE; every letter on
 // the STM32F429I-DISC1, whose instruments are on its own board), whatever
@@ -154,7 +161,7 @@
 // alone acknowledges with an ack frame (peer_answers()) - and fails on "no
 // peer answered" without it.
 //
-// build: boards = f429zi,f446re
+// build: boards = f429zi,f446re,f411ce
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -4788,18 +4795,37 @@ void banner() {
 
 extern "C" void USART2_IRQHandler() { (void)Serial::isr(); }
 
-/// SPI2's line is letter g's client probe alone: no host arms the block's
-/// interrupts.
+/// The end of a block of the engined host, from a stream's vector or SPI2's
+/// own: to the kernel letter's arbiter, or - swallowed - nowhere (its lost
+/// interrupt), or to the waiting letter.
+void dma_host_ended() {
+    dma_completions = static_cast<uint16_t>(dma_completions + 1u);
+    if (bus_ao_live) {
+        if (!host_swallow_completion) {
+            brio::post<kl::SpiArb>(brio::TransferDone{DmaHost::status()});
+        }
+        return;
+    }
+    host_done = true;
+}
+
+/// SPI2's line: letter g's client probe while it runs, and otherwise the
+/// engined host's error body, armed by the host for each block on the
+/// engines (a frame its receive stream lost ends the block there). Letter
+/// s's byte host never starts a block.
 extern "C" void SPI2_IRQHandler() {
     if (probe_live) {
         probe_isr();
+        return;
+    }
+    if (DmaHost::error_isr()) {
+        dma_host_ended();
     }
 }
 
-/// The engined host's completion, from either stream's vector: to the
-/// kernel letter's arbiter, or - swallowed - nowhere (its lost interrupt),
-/// or to the waiting letter. Every entry with the receive stream's
-/// completion is one block ending; letter s counts them.
+/// The engined host's completion, from either stream's vector. Every entry
+/// with the receive stream's completion is one block ending; letter s
+/// counts them.
 void dma_host_vector() {
     const uint32_t t0 = time_vector ? CycleCounter::now() : 0u;
     const bool ended = DmaHost::dma_isr();
@@ -4810,14 +4836,7 @@ void dma_host_vector() {
         vector_cycles = CycleCounter::now() - t0;
     }
     if (ended) {
-        dma_completions = static_cast<uint16_t>(dma_completions + 1u);
-        if (bus_ao_live) {
-            if (!host_swallow_completion) {
-                brio::post<kl::SpiArb>(brio::TransferDone{DmaHost::status()});
-            }
-            return;
-        }
-        host_done = true;
+        dma_host_ended();
     }
 }
 extern "C" void DMA1_Stream4_IRQHandler() { dma_host_vector(); }
@@ -4837,6 +4856,12 @@ void spi1_vector() {
 }
 extern "C" void DMA2_Stream3_IRQHandler() { spi1_vector(); }
 extern "C" void DMA2_Stream2_IRQHandler() { spi1_vector(); }
+/// SPI1's own line, the same host's error body (stm32f4/spi.hpp, error_isr()).
+extern "C" void SPI1_IRQHandler() {
+    if (wire_end::Host1::error_isr()) {
+        host_done = true;
+    }
+}
 
 /// Letter s's witness of the command rule: SCK's edges counted when D/C rose.
 extern "C" void EXTI1_IRQHandler() {
@@ -4945,6 +4970,376 @@ int main() {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL 180 MHz" : "FAILED",
                     " tick=", tick_ok ? "SysTick" : "FAILED", " spi2=",
                     host_ok ? "host" : "FAILED", brio::crlf);
+        banner();
+        bench.prompt();
+    }
+
+    for (;;) {
+        uint8_t c = 0;
+        if (!Serial::read_byte(c)) {
+            continue;
+        }
+        if (c == '\r' || c == '\n') {
+            continue;
+        }
+        brio::print(serial, static_cast<char>(c), brio::crlf);
+        if (c == '?') {
+            banner();
+        } else {
+            bench.handle(static_cast<char>(c));   // a key it does not hold answered by the bench
+        }
+        bench.prompt();
+    }
+}
+
+#elif defined(STM32F411xE)
+
+// =============================================================================
+// =============================================================================
+// THE STM32F411CE HALF: SPI1 on its DMA engines beside copies on DMA2, no wire
+// =============================================================================
+// =============================================================================
+//
+// One letter, which needs nothing on the pads: whether a request on the
+// engines can lose a frame to a starved receive stream and never end.
+//
+// THE CLASS. The receive buffer holds one frame (26.3.9) and the host clocks
+// the next as soon as the transmit stream fills DR, so a receive stream not
+// served within about two frame times finds the buffer full: OVR, and "all
+// other subsequently transmitted bytes are lost" (28.3.10). The receive block
+// then never reaches its count and its completion - dma_isr() - never comes;
+// what ends the request is the block's error interrupt, ERRIE, which the host
+// arms for each block on the engines, OVR among its flags: error_isr(), bound
+// to SPI1's own vector, ends it with spi_dma_fault.
+// The receive stream arms at very_high (arm_rx_engine(), DmaPriority's rule),
+// so what can starve it is a stream that wins the arbitration over it: a
+// stream of equal level and a LOWER number on the same controller and port
+// (RM0383 9.3.4) - here a copy on DMA2 stream 0 or 1 armed at very_high,
+// which the copy engine's arm() accepts though the rule asks a copy for low -
+// or the arbitration's latency under copies at their own level.
+//
+// THE INSTRUMENT, WITH NO WIRE. SPI1 on PB3/PB4/PB5 (AF5, DS10314's
+// alternate-function table): the host's MISO pad has its pull-up
+// (SpiHost::init()), and with nothing on the pad every frame reads 0xFF. The
+// receive buffer is cleared to 0x00 before each request, so the frames the
+// receive stream stored are the 0xFF bytes from the start: a frame lost
+// leaves the buffer's tail at 0x00. The copies are four DmaCopyEngines on
+// DMA2 streams 0, 1, 4 and 6 (the host's are 2 and 3), 4 KB of words a
+// block, each restarted the moment its last block ends.
+//
+// What is exercised:
+//   o  THE STARVED RECEIVE STREAM: 4096-frame requests on the engines at
+//      PCLK2/2 and /8, alone and beside two or four copies at very_high and
+//      four at low; every request must end within its derived bound, one
+//      that ends spi_ok must have stored every frame, one that lost a frame
+//      must have ended spi_dma_fault, and at /2 the copies must have made at
+//      least one lose a frame
+//
+// THE PADS: the board's PB3 (TRACESWO under JTAG, unused under SWD), PB4
+// (NJTRST, the same) and PB5 carry SPI1; nothing is wired to them.
+
+#include "stm32f4/pin.hpp"
+
+/// The board's 25 MHz crystal through the PLL to 100 MHz: PCLK2 100 MHz,
+/// SPI1's /2 50 MHz - a frame of eight bits every 16 core cycles.
+using SysClock = brio::Clock<brio::ClockSource::pll_hse, 100'000'000, 25'000'000>;
+constexpr SysClock clock{};
+
+namespace {
+
+using namespace brio;
+
+constexpr UartPins console_pins{.tx = {'A', 9, PinFunction::af7}, .rx = {'A', 10, PinFunction::af7}};
+using Serial = Uart<1, console_pins>;
+constexpr Serial serial;
+
+TestBench<Serial> bench;
+
+struct Ruler {
+    static uint32_t now() { return CycleCounter::now(); }
+    static constexpr uint32_t hz() { return SysClock::hz; }
+};
+static_assert(CycleRuler<Ruler>);
+constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
+
+constexpr SpiPins spi1_pins{.sck = {'B', 3, PinFunction::af5}, .miso = {'B', 4, PinFunction::af5},
+                            .mosi = {'B', 5, PinFunction::af5}};
+/// SPI1_TX on DMA2 stream 3 channel 3 and SPI1_RX on stream 2 channel 3
+/// (RM0383 table 28); the reserve checks both cells at compile time.
+using Tx1 = DmaTxEngine<2, 3, 3>;
+using Rx1 = DmaRxEngine<2, 2, 3>;
+using Host1 = SpiHost<1, spi1_pins, Tx1, Rx1>;
+using S1 = Spi<1>;
+
+volatile bool host_done = false;
+
+// ---- the copies --------------------------------------------------------------
+
+alignas(16) uint32_t load_src[4][1024];
+alignas(16) uint32_t load_dst[4][1024];
+/// Streams 0 and 1 below the receive stream's 2 (they win a tie of levels),
+/// 4 and 6 above it (they lose one).
+using LoadA = DmaCopyEngine<2, 0>;
+using LoadB = DmaCopyEngine<2, 1>;
+using LoadC = DmaCopyEngine<2, 4>;
+using LoadD = DmaCopyEngine<2, 6>;
+uint32_t load_blocks = 0;
+
+template <typename E>
+void keep_loaded(uint8_t i) {
+    if (!E::busy() && E::copy(load_dst[i], load_src[i], 1024u)) {
+        ++load_blocks;
+    }
+}
+
+void arm_load(DmaPriority level) {
+    LoadA::arm(level);
+    LoadB::arm(level);
+    LoadC::arm(level);
+    LoadD::arm(level);
+}
+
+void run_load(uint8_t copies) {
+    if (copies >= 1u) { keep_loaded<LoadA>(0); }
+    if (copies >= 2u) { keep_loaded<LoadB>(1); }
+    if (copies >= 3u) { keep_loaded<LoadC>(2); }
+    if (copies >= 4u) { keep_loaded<LoadD>(3); }
+}
+
+/// The copies in flight let finish and none restarted. A 4 KB block of words
+/// takes about 21000 cycles with four copies sharing the controller's memory
+/// port (test_stm32f4_dma's figure), 210 us at 100 MHz; the time-out is 10 ms.
+/// False when one did not finish: it is abandoned.
+bool end_load() {
+    const bool drained = brio::wait_until<Ruler>(
+        [] { return !LoadA::busy() && !LoadB::busy() && !LoadC::busy() && !LoadD::busy(); }, 10'000);
+    if (!drained) {
+        (void)LoadA::abandon();
+        (void)LoadB::abandon();
+        (void)LoadC::abandon();
+        (void)LoadD::abandon();
+    }
+    return drained;
+}
+
+// =============================================================================
+// o - THE STARVED RECEIVE STREAM
+// =============================================================================
+
+constexpr uint16_t starve_frames = 4096;
+uint8_t starve_rx[starve_frames];
+
+struct StarveCase {
+    SpiClock clock;
+    uint8_t copies;
+    DmaPriority level;
+    uint8_t runs;
+    bool stages;   ///< one of the cases the stage verdict counts on
+    const char* name;
+};
+
+// THE RUNS, DERIVED. Before the host ended a starved block, the losses
+// measured on the STM32F411CE were 11 runs of 30 with two copies at
+// very_high at /2 and 3 of 30 with four at low at /2. Forty runs of each
+// of those two cases leave the chance that neither loses a frame, at a
+// fifth and a twentieth of a run (below what was seen), at
+// 0.8^40 x 0.95^40, under 2 in 100 000: the stage verdict below counts on
+// them. The other cases run ten times each.
+constexpr StarveCase starve_cases[] = {
+    {SpiClock::div2, 0, DmaPriority::low, 10, false, "/2, no copy             "},
+    {SpiClock::div2, 4, DmaPriority::low, 40, true, "/2, four copies at low  "},
+    {SpiClock::div2, 2, DmaPriority::very_high, 40, true, "/2, two at very_high    "},
+    {SpiClock::div2, 4, DmaPriority::very_high, 10, false, "/2, four at very_high   "},
+    {SpiClock::div8, 0, DmaPriority::low, 10, false, "/8, no copy             "},
+    {SpiClock::div8, 4, DmaPriority::low, 10, false, "/8, four copies at low  "},
+    {SpiClock::div8, 2, DmaPriority::very_high, 10, false, "/8, two at very_high    "},
+    {SpiClock::div8, 4, DmaPriority::very_high, 10, false, "/8, four at very_high   "},
+};
+
+struct StarveTally {
+    uint8_t ended_in_bound = 0;   ///< runs that ended within their bound
+    uint8_t ended_late = 0;       ///< ended past the bound, within 50 ms more
+    uint8_t never = 0;            ///< not ended 50 ms past the bound: recovered
+    uint8_t ok_whole = 0;         ///< ended spi_ok with every frame stored
+    uint8_t ok_short = 0;         ///< ended spi_ok with frames missing: the lie
+    uint8_t lost = 0;             ///< runs whose receive stream stored fewer than all
+    uint8_t lost_faulted = 0;     ///< of those, ended spi_dma_fault within the bound
+    uint8_t overruns = 0;         ///< OVR read standing at the end
+    uint16_t least_stored = starve_frames;
+    uint32_t longest_us = 0;
+};
+
+uint16_t stored_frames() {
+    uint16_t n = 0;
+    while (n < starve_frames && starve_rx[n] == 0xFFu) {
+        ++n;
+    }
+    return n;
+}
+
+/// One request beside the case's copies.
+void starve_run(const StarveCase& c, StarveTally& t) {
+    for (uint8_t& b : starve_rx) {
+        b = 0;
+    }
+    host_done = false;
+    load_blocks = 0;
+    // The wire's time for the block: eight bits a frame at PCLK2 / 2^(code+1).
+    const uint32_t wire_us = static_cast<uint32_t>(
+        (static_cast<uint64_t>(starve_frames) * 8u * (2u << static_cast<uint8_t>(c.clock)) * 1'000'000u) /
+        SysClock::pclk2_hz);
+    Host1::Request r{};
+    r.rx = lend<Lease::reply>(starve_rx);
+    r.len = starve_frames;
+    r.engine = SpiEngine::dma;
+    r.clock = c.clock;
+    r.mode = SpiMode::mode0;
+    const uint32_t t0 = Ruler::now();
+    const bool answered = Host1::start(r);
+    // The copies kept busy for twice the wire's time or until the request
+    // ends, whichever is first.
+    if (!answered && c.copies != 0u) {
+        while (!host_done && Ruler::now() - t0 < brio::us_cycles<Ruler>(2u * wire_us)) {
+            run_load(c.copies);
+        }
+    }
+    (void)end_load();
+    const uint32_t load_us = (Ruler::now() - t0) / cycles_per_us;
+    // THE BOUND, DERIVED. Once the copies have stopped nothing contends with
+    // the host's two streams, and the frames left - the whole block at worst -
+    // cross at the wire's rate: wire_us. The completion then runs the vector
+    // (an entry, dma_isr()'s flag reads, finish_dma() and wire_ended()'s half
+    // bit, a few microseconds) and this loop's poll turn: 50 us covers them
+    // more than tenfold. Copies may stall the transmit stream before that,
+    // which only stops the clock: they are inside load_us.
+    const uint32_t bound_us = load_us + wire_us + 50u;
+    const bool in_bound = answered || brio::wait_until<Ruler>([] { return host_done; }, bound_us - load_us);
+    const bool late = !in_bound && brio::wait_until<Ruler>([] { return host_done; }, 50'000u);
+    const uint32_t took_us = (Ruler::now() - t0) / cycles_per_us;
+    const bool overrun = S1::overrun();
+    const uint16_t stored = stored_frames();
+    const uint8_t status = Host1::status();
+    if (in_bound) {
+        ++t.ended_in_bound;
+    } else if (late) {
+        ++t.ended_late;
+    } else {
+        ++t.never;
+        (void)Host1::recover();
+    }
+    if ((in_bound || late) && status == spi_ok) {
+        if (stored == starve_frames) {
+            ++t.ok_whole;
+        } else {
+            ++t.ok_short;
+        }
+    }
+    if (stored != starve_frames) {
+        ++t.lost;
+        if (in_bound && status == spi_dma_fault) {
+            ++t.lost_faulted;
+        }
+    }
+    if (overrun) {
+        ++t.overruns;
+    }
+    if (stored < t.least_stored) {
+        t.least_stored = stored;
+    }
+    if ((in_bound || late) && took_us > t.longest_us) {
+        t.longest_us = took_us;
+    }
+}
+
+void to_starved_receive() {
+    (void)Host1::recover();
+    for (uint8_t i = 0; i < 4u; ++i) {
+        for (uint32_t k = 0; k < 1024u; ++k) {
+            load_src[i][k] = 0x5A5A0000u + i * 1024u + k;
+        }
+    }
+    bool control_whole = true;
+    bool all_in_bound = true;
+    bool no_short_ok = true;
+    bool losses_faulted = true;
+    uint32_t staged_losses = 0;
+    for (const StarveCase& c : starve_cases) {
+        arm_load(c.level);
+        StarveTally t{};
+        for (uint8_t i = 0; i < c.runs; ++i) {
+            starve_run(c, t);
+        }
+        print(serial, "  ", c.name, ": ended in bound ", t.ended_in_bound, ", late ", t.ended_late,
+              ", NEVER ", t.never, " of ", c.runs, "; spi_ok whole ", t.ok_whole, ", spi_ok SHORT ",
+              t.ok_short, "; a frame lost ", t.lost, ", of them ended spi_dma_fault ", t.lost_faulted,
+              "; OVR standing ", t.overruns, "; least frames stored ", t.least_stored, " of ",
+              starve_frames, "; longest ", t.longest_us, " us", crlf);
+        if (c.copies == 0u) {
+            control_whole = control_whole && t.ended_in_bound == c.runs && t.ok_whole == c.runs;
+        }
+        all_in_bound = all_in_bound && t.ended_in_bound == c.runs;
+        no_short_ok = no_short_ok && t.ok_short == 0u;
+        losses_faulted = losses_faulted && t.lost_faulted == t.lost;
+        if (c.stages) {
+            staged_losses += t.lost;
+        }
+    }
+    bench.verdict("THE CONTROL: with no copy running, every request on the engines ended spi_ok within its bound "
+                  "with every frame stored (the MISO pad's pull-up reads 0xFF)",
+                  control_whole);
+    bench.verdict("beside copies on DMA2 at either level, every request ended within its bound: a receive stream "
+                  "starved for a frame does not leave the request unanswered",
+                  all_in_bound);
+    bench.verdict("no request ended spi_ok with frames missing, and every request whose receive stream lost a "
+                  "frame ended spi_dma_fault within its bound (the instance's vector, error_isr())",
+                  no_short_ok && losses_faulted);
+    bench.verdict("THE STAGE STAGED: beside copies at PCLK2/2 at least one request lost a frame (the runs' "
+                  "arithmetic above starve_cases)",
+                  staged_losses != 0u);
+}
+
+void banner() {
+    print(serial, crlf, "test_stm32f4_spi - the STM32F411CE: SPI1 on its DMA engines beside copies, no wire",
+          crlf);
+    bench.menu();
+}
+
+}   // namespace
+
+extern "C" void DMA2_Stream2_IRQHandler() {
+    if (Host1::dma_isr()) {
+        host_done = true;
+    }
+}
+extern "C" void DMA2_Stream3_IRQHandler() {
+    if (Host1::dma_isr()) {
+        host_done = true;
+    }
+}
+/// SPI1's own line: the host's error body, where a frame the receive stream
+/// lost ends the block (stm32f4/spi.hpp, error_isr()) - letter o's subject.
+extern "C" void SPI1_IRQHandler() {
+    if (Host1::error_isr()) {
+        host_done = true;
+    }
+}
+extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
+extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
+
+int main() {
+    const bool clock_ok = SysClock::init();
+    const bool serial_ok = Serial::init(clock, 115200);
+    const bool tick_ok = brio::Ticker::init(clock);
+    (void)brio::CycleCounter::init();  // every Cortex-M4F here implements CYCCNT (DWT_CTRL.NOCYCCNT reads 0)
+    brio::enable_interrupts();
+    brio::Dma<2>::init();
+    const bool host_ok = Host1::init(clock);
+
+    bench.letter('o', "THE STARVED RECEIVE STREAM: requests on the engines beside copies on DMA2", to_starved_receive);
+
+    if (serial_ok) {
+        brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL 100 MHz" : "FAILED", " tick=",
+                    tick_ok ? "SysTick" : "FAILED", " spi1=", host_ok ? "host" : "FAILED", brio::crlf);
         banner();
         bench.prompt();
     }
@@ -6316,8 +6711,7 @@ void banner() {
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 
 /// The engined host's completion, from either stream's vector: to the
-/// kernel letter's arbiter, or nowhere (letter k waits on the select). No
-/// host arms SPI5's own interrupts, so its vector stays unbound.
+/// kernel letter's arbiter, or nowhere (letter k waits on the select).
 void dma_host_vector() {
     if (dma_host_live && DmaHost::dma_isr() && bus_ao_live) {
         brio::post<kl::SpiArb>(brio::TransferDone{DmaHost::status()});
@@ -6325,6 +6719,13 @@ void dma_host_vector() {
 }
 extern "C" void DMA2_Stream4_IRQHandler() { dma_host_vector(); }
 extern "C" void DMA2_Stream3_IRQHandler() { dma_host_vector(); }
+/// SPI5's own line, the engined host's error body: a frame its receive
+/// stream lost ends the block there (stm32f4/spi.hpp, error_isr()).
+extern "C" void SPI5_IRQHandler() {
+    if (DmaHost::error_isr() && dma_host_live && bus_ao_live) {
+        brio::post<kl::SpiArb>(brio::TransferDone{DmaHost::status()});
+    }
+}
 
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 

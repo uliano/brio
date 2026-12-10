@@ -12,7 +12,9 @@
 #    library_named  the same, the library named in BRIO_UNJUDGED must build
 #    engine_default  bound, and one more DMA engine armed through its     refused
 #                   plainest call, which arms its interrupts every
-#                   time, its line left unbound
+#                   time, its line left unbound (not built by
+#                   brio check where the stratum's DMA engines state
+#                   nothing yet, cli/check.py's NEEDS_SPI_ONLY)
 #    library_renamed  the same unnamed library, its member's object      refused
 #                   named as the program's own unit is (renamed/), so a
 #                   unit matched by base name would vouch for it

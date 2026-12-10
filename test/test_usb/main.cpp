@@ -266,6 +266,20 @@ TEST_CASE("a class that cannot claim its endpoints makes SET_CONFIGURATION stall
     SimUsb::refuse_configure = false;
 }
 
+TEST_CASE("a SET_CONFIGURATION repeated over a configured device that cannot claim its endpoints leaves it addressed, not configured over a closed port") {
+    enumerate();
+    REQUIRE(Device::configured());
+    SimUsb::refuse_configure = true;
+    const uint32_t stalls_before = Device::stalls();
+    SimUsb::host_setup({0x00, UsbRequest::set_configuration, 1, 0, 0});
+    Device::isr();
+    CHECK(Device::stalls() == stalls_before + 1u);
+    CHECK(!Cdc::configured());
+    CHECK(!Device::configured());
+    CHECK(Device::state() == UsbDeviceState::addressed);
+    SimUsb::refuse_configure = false;
+}
+
 TEST_CASE("the CDC requests: the line coding both ways through a data stage, the control line state, a break") {
     enumerate();
     const uint8_t coding[7] = {0x00, 0xC2, 0x01, 0x00, 0, 0, 8};   // 115200 8N1

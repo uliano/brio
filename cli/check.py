@@ -55,7 +55,7 @@ the image's debug information), and the guard fails the check on an image
 that left such a line at the startup code's default handler, or that
 states one and holds no table the guard knows. On the strata whose
 recipes run the same guard after every link (rp2040, rp2350, ch32v00x,
-ch32vx03 and ch32x035, NEEDS_GUARDED) every input its link map shows linked must be a unit the
+ch32vx03, ch32x035, stm32f4 and stm32g0, NEEDS_GUARDED) every input its link map shows linked must be a unit the
 guard can read at the recipe's -g, or one the program names as unjudged,
 or it fails; and the guard's fixture,
 test/vector_needs/, is built for every release preset, form by form: the
@@ -63,7 +63,9 @@ image that leaves the line unbound, the one at -g1, the one whose
 driver sits in an unnamed library of the program's own built without -g,
 the one whose library member carries the name of another unit of the
 image, and the one that arms one more DMA engine through its plainest call
-with its line unbound must each be refused by their own build, leaving no .bin, and the bound
+with its line unbound (not on the STM32F4 and the STM32G0, whose DMA engines
+state nothing yet, NEEDS_SPI_ONLY) must each be refused by their own build,
+leaving no .bin, and the bound
 image and the named library's must build, or the check fails - the
 guard's negative cases.
 
@@ -132,13 +134,18 @@ SCRIPTS = {
 
 # The strata whose linked images the vector guard reads.
 GUARDED = ("ch32vx03",)
-# The strata whose recipes run the vector needs guard after every link and
-# whose drivers all state, in the image, the lines they enable
+# The strata whose recipes run the vector needs guard after every link
 # (util/vector_need.hpp; cli/vector_needs.py has the startup codes it reads):
 # every input of their images' link maps is judged, and the fixture
-# test/vector_needs/ runs on them. Every other stratum's images are read too,
-# for a need stated.
-NEEDS_GUARDED = ("rp2040", "rp2350", "ch32v00x", "ch32vx03", "ch32x035")
+# test/vector_needs/ runs on them. On the first five every driver states, in
+# the image, the lines it enables; on the STM32F4 and the STM32G0 the SPI host
+# with engines alone does today (NEEDS_SPI_ONLY). Every other stratum's images
+# are read too, for a need stated.
+NEEDS_GUARDED = ("rp2040", "rp2350", "ch32v00x", "ch32vx03", "ch32x035", "stm32f4", "stm32g0")
+# The guarded strata whose DMA engines state nothing yet: the fixture's
+# engine_default form - an engine armed through its plainest call, its line
+# unbound - has no statement to be refused for there, and is not built.
+NEEDS_SPI_ONLY = ("stm32f4", "stm32g0")
 
 
 def vector_guard(project):
@@ -194,15 +201,17 @@ def vector_needs_guard(project):
             if cfg.returncode != 0:
                 return "the fixture does not configure: " + cfg.stderr.strip()[-300:]
             wrong = []
-            for form in NEEDS_FORMS_PASS + NEEDS_FORMS_REFUSED:
+            refused_forms = tuple(f for f in NEEDS_FORMS_REFUSED
+                                  if not (project in NEEDS_SPI_ONLY and f == "engine_default"))
+            for form in NEEDS_FORMS_PASS + refused_forms:
                 res = pool.run(["cmake", "--build", odir, "--target", form, "--"] + jobs.build_args())
                 refused = res.returncode != 0 and "vector needs guard FAILED" in res.stdout + res.stderr
                 stale = os.path.exists(os.path.join(odir, form + ".bin"))
                 if form in NEEDS_FORMS_PASS and res.returncode != 0:
                     wrong.append("%s did not build: %s" % (form, (res.stdout + res.stderr).strip()[-200:]))
-                elif form in NEEDS_FORMS_REFUSED and not refused:
+                elif form in refused_forms and not refused:
                     wrong.append("%s was not refused by the post-link guard" % form)
-                elif form in NEEDS_FORMS_REFUSED and stale:
+                elif form in refused_forms and stale:
                     wrong.append("%s was refused and left a .bin beside it" % form)
         return "; ".join(wrong) if wrong else None
 
@@ -217,9 +226,10 @@ def vector_needs_guard(project):
             told.append(preset)
     for preset, why in failed:
         print("brio check: vector needs fixture FAILED %s: %s" % (preset, why))
+    refused_named = tuple(f for f in NEEDS_FORMS_REFUSED if not (project in NEEDS_SPI_ONLY and f == "engine_default"))
     print("brio check: vector needs fixture (test/vector_needs) - %s built, %s refused at their link, on %d "
           "preset%s%s, %d failed"
-          % ("/".join(NEEDS_FORMS_PASS), "/".join(NEEDS_FORMS_REFUSED), len(told), "" if len(told) == 1 else "s",
+          % ("/".join(NEEDS_FORMS_PASS), "/".join(refused_named), len(told), "" if len(told) == 1 else "s",
              " (%s)" % ", ".join(told) if told else "", len(failed)))
     return status | (1 if failed or not told else 0)
 

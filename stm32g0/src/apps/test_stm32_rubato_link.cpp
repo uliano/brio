@@ -1148,14 +1148,22 @@ extern "C" void TIM14_IRQHandler() {
     pressure_landed();
 }
 
-/// The SPI host's completion, from either of its channels' vectors. The
-/// host arms no interrupt of the block: an asynchronous request is DMA,
-/// so SPI1's vector stays unbound.
+/// The SPI host's completion, from either of its channels' vectors, and
+/// from SPI1's own line, where a frame the receive channel lost ends the
+/// block (stm32g0/spi.hpp, error_isr()).
+[[gnu::always_inline]] inline void spi_end() {
+    done_from_dma = true;
+    dma_completions = dma_completions + 1u;
+    brio::post<SpiArb>(brio::TransferDone{Host::status()});
+}
 [[gnu::always_inline]] inline void spi_dma() {
     if (Host::dma_isr()) {
-        done_from_dma = true;
-        dma_completions = dma_completions + 1u;
-        brio::post<SpiArb>(brio::TransferDone{Host::status()});
+        spi_end();
+    }
+}
+extern "C" void SPI1_IRQHandler() {
+    if (Host::error_isr()) {
+        spi_end();
     }
 }
 

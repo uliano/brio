@@ -1615,8 +1615,18 @@ void tl_overrun() {
         return;
     }
     AdcCommon::internal_sources(true);
+    (void)delay_us(clock, 20);   // tSTART, the sensor's and the reference's
+    // The content the recovery is judged by: the two internal sources read
+    // settled before any overrun, single conversions on the same supply.
+    AdcConfig single = c;
+    single.continuous = false;
+    (void)Adc1::configure(single);
     Adc1::select(AdcInput::vrefint);
-    (void)delay_us(clock, 20);
+    const uint16_t ref_vrefint = Adc1::read_settled(4);
+    Adc1::select(AdcInput::temperature);
+    const uint16_t ref_sensor = Adc1::read_settled(4);
+    (void)Adc1::configure(c);
+    Adc1::select(AdcInput::vrefint);
 
     Adc1::clear_flags(AdcFlag::all);
     Adc1::start();
@@ -1626,14 +1636,49 @@ void tl_overrun() {
           crlf);
     bench.verdict("with EOC at every conversion, an unread result raises OVR (13.8.2)", over);
 
-    // The recovery the chapter gives: clear the flag and trigger again.
+    // The recovery the chapter gives: clear the flag and trigger again -
+    // judged by what the conversions after it deliver, not by the flag
+    // alone. Single conversions from here, the channel moved between them
+    // (a channel is never moved under a running continuous conversion,
+    // letter m's erratum): eight, the sensor and the reference in turn.
+    // WHAT IS JUDGED IS ATTRIBUTION, NOT CLOSENESS: each conversion must lie
+    // nearer the reading its own source gave before the overrun than the
+    // other source's. A result left standing from before - the reference's,
+    // the channel the overrun ran on - or a conversion of the source
+    // selected before the move lies nearer the other reference, so it fails;
+    // a fresh one of its own source passes however its settling at this
+    // sampling time or the drift between the two reads moves it, as long as
+    // it stays on its side of the midpoint - half the references' distance,
+    // some 275 counts with the sensor near 0.76 V and the reference near
+    // 1.21 V at 3.3 V (both printed). No closeness bound is set.
     Adc1::stop();
     Adc1::clear_flags(AdcFlag::all);
-    uint16_t after = 0;
-    const bool recovered = Adc1::read(after);
-    print(serial, "  after clearing OVR and starting again: ", after, crlf);
-    bench.verdict("clearing OVR and re-triggering is the whole recovery, and the flag stays "
-                  "down", recovered && !Adc1::overrun());
+    (void)Adc1::configure(single);
+    bool all_read = true;
+    bool attributed = true;
+    uint16_t worst = 0;
+    for (uint8_t k = 0; k < 8u; ++k) {
+        const bool sensor = (k % 2u) == 0u;
+        Adc1::select(sensor ? AdcInput::temperature : AdcInput::vrefint);
+        uint16_t v = 0;
+        all_read = Adc1::read(v) && all_read;
+        const uint16_t want = sensor ? ref_sensor : ref_vrefint;
+        const uint16_t other = sensor ? ref_vrefint : ref_sensor;
+        const uint16_t off = static_cast<uint16_t>(v > want ? v - want : want - v);
+        const uint16_t off_other = static_cast<uint16_t>(v > other ? v - other : other - v);
+        worst = off > worst ? off : worst;
+        attributed = attributed && off < off_other;
+    }
+    const uint16_t apart = static_cast<uint16_t>(ref_vrefint > ref_sensor ? ref_vrefint - ref_sensor
+                                                                         : ref_sensor - ref_vrefint);
+    print(serial, "  before: VREFINT ", ref_vrefint, ", sensor ", ref_sensor, " (", apart,
+          " apart); after clearing OVR, eight single conversions in turn: the farthest ", worst,
+          " from its own reference (", apart / 2u, " the midpoint), OVR ",
+          Adc1::overrun() ? "up" : "down", crlf);
+    bench.verdict("clearing OVR and triggering again is the whole recovery: every conversion "
+                  "after it is nearer its own source's reading than the other's - the selected "
+                  "source's own, a fresh result each time - and the flag stays down",
+                  all_read && attributed && !Adc1::overrun());
 
     // And the mode where the chapter says there is no detection at all.
     c.eoc_per_conversion = false;

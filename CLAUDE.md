@@ -576,15 +576,16 @@ brio check all                  # every stratum above, side by side (each one's 
                                 # through the VECTOR NEEDS GUARD (cli/vector_needs.py): a
                                 # line a driver enables, stated in the image
                                 # (util/vector_need.hpp), left at the crt's default handler
-                                # fatal - the rp2040, rp2350, ch32v00x, ch32vx03 and
-                                # ch32x035 recipes run it after every
+                                # fatal - the rp2040, rp2350, ch32v00x, ch32vx03,
+                                # ch32x035, stm32f4 and stm32g0 recipes run it after every
                                 # link too, and there every input of the link map is matched
                                 # to its own compile unit by path: a C++ unit must record the
                                 # recipe's -g, a C or assembly unit and libgcc pass (a record
                                 # is a C++ template, none can be in them), anything else is
-                                # fatal unless the app names it in BRIO_UNJUDGED; avrxt,
-                                # samc21 and the three STM32 strata are not guarded (their
-                                # drivers state nothing yet); and the fixture test/vector_needs/ is built
+                                # fatal unless the app names it in BRIO_UNJUDGED (on stm32f4
+                                # and stm32g0 only the engined SPI host states its line yet);
+                                # avrxt, samc21 and stm32h5 are not guarded (their drivers
+                                # state nothing yet); and the fixture test/vector_needs/ is built
                                 # per release preset, its refused forms refused and its bound
                                 # ones built or fatal; and each ends with the EXTERNAL GUARD: test/external_app/ builds the family's blink
                                 # (else console) through cmake/brio.cmake for every release

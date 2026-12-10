@@ -316,12 +316,15 @@ owner's next build. brio's other tools do not know it either: `brio
 apps`, `brio fit` and `brio flash <board> <app>` read the families'
 in-tree applications.
 
-What your own build does check, on the RP2040, the RP2350 and the three
-WCH families (the CH32V00x, the CH32V203/CH32V303, the CH32X035), is the
-vectors: the family's recipe runs `cli/vector_needs.py` on your image
-right after its link, as it does on every in-tree image. Every brio
-driver that enables an interrupt line states the line in the image, and
-an image that leaves such a line at the startup code's default handler -
+What your own build does check, on the RP2040, the RP2350, the three
+WCH families (the CH32V00x, the CH32V203/CH32V303, the CH32X035), the
+STM32F4 and the STM32G0, is the vectors: the family's recipe runs
+`cli/vector_needs.py` on your image right after its link, as it does on
+every in-tree image. On the first five every brio driver that enables an
+interrupt line states the line in the image; on the STM32F4 and the STM32G0
+the SPI host with DMA engines alone does today, for its instance's own line
+(each family's platform page says so). A stated line
+left at the startup code's default handler -
 a spin that stops the program at the line's first interrupt - fails the
 build, naming the line; the previous `.bin` and `.hex` are deleted first
 and the `-upload` target cannot run.
@@ -348,11 +351,12 @@ you make at run time, a DMA engine you arm with or without its interrupts
 among them (each family's platform page lists them).
 
 This step is verified: `brio check` builds, for each release preset of these
-five families and
+seven families and
 through this same `cmake/brio.cmake`, an image that leaves one line unbound,
 the same at `-g1`, one whose driver sits in a library of its own built
 without `-g`, the same library with its member named as the program's own
-unit, and one that arms a DMA engine through its plainest call with its line
+unit, and - but on the STM32F4 and the STM32G0, whose DMA engines state
+nothing - one that arms a DMA engine through its plainest call with its line
 unbound, and requires each build to fail; the bound image and the
 library named in `BRIO_UNJUDGED` must build (`test/vector_needs/`). The check
 needs `python3` on the machine that builds, standard library alone.

@@ -978,6 +978,12 @@ extern "C" void DMA2_Stream0_IRQHandler() {
         brio::post<Bus>(brio::TransferDone{Host::status()});
     }
 }
+// SPI1's own line: the engined host's error body (stm32f4/spi.hpp).
+extern "C" void SPI1_IRQHandler() {
+    if (Host::error_isr() && bus_live) {
+        brio::post<Bus>(brio::TransferDone{Host::status()});
+    }
+}
 extern "C" void OTG_FS_IRQHandler() { Device::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 

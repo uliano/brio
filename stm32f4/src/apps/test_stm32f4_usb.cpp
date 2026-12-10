@@ -39,7 +39,9 @@
 //   e  the start-of-frame counter: a frame a millisecond, within the
 //      host's and the crystal's tolerance and a frame of quantization
 //   f  a reconnect through the soft disconnect: the pull-up dropped and
-//      raised, the host's reset counted, the port configured again
+//      raised, the host's reset counted, the port configured again; the
+//      release of the endpoints timed, and the driver's bulk OUT transfer
+//      programmed again, not only the class's credit
 //   g  suspend and resume: with the pull-up down there is no activity on
 //      the lines, which is the suspend condition the chapter names
 //   h  the clock gating of 22.8: the PHY clock stopped while suspended
@@ -60,7 +62,8 @@
 //   v  (host-assisted) THROUGHPUT, once the host has opened the port (DTR
 //      up): the program side's masked window (util/usb/cdc_meter.hpp), three
 //      seconds of the device pouring into the port, then two seconds
-//      counting what the host pours in, the vector's entries and cycles of
+//      counting what the host pours in, its counting pattern judged in
+//      order, the vector's entries and cycles of
 //      each phase beside the rates, and the entries of each phase judged
 //      against its packets: one a packet at least, a bounded number more
 //      at most (the bounds are derived beside the verdicts)
@@ -73,6 +76,18 @@
 //      side (the run handed over, the transmitter idle after the
 //      zero-length packet), the host's script the run arriving whole and in
 //      order inside its time-out
+//   r  (host-assisted) THE BUS EVENTS UNDER A RUNNING ECHO: the device leaves
+//      the bus and rejoins it, then the host resets the bus, sets the
+//      configuration again and suspends and resumes the device, each with the
+//      bulk pair armed and bytes in flight; the host judges the echo after
+//      each event byte for byte, the device the time its release took, the
+//      vector's longest entry and its bulk OUT transfer programmed whenever
+//      the class holds receptions armed
+//   k  (host-assisted) A CONTROL ANSWER THE HOST STOPPED WAITING FOR: the
+//      controller's line masked 10 ms in every 20 while the host sends
+//      requests with a 2 ms time-out; every answer after a time-out compared
+//      byte for byte with the device's answer before it, the device counting
+//      the late answers it withdrew at the next SETUP
 //
 // build: boards = f411ce,f469ni
 // build: monitor_speed = 115200
@@ -153,6 +168,10 @@ static_assert(CycleRuler<Ruler>);
 using CdcPlatform = MeteredGuard<P, Ruler>;
 /// The vector's cost, letter v's: one meter around the stack's body.
 IsrMeter<Ruler> usb_meter;
+/// The vector's longest entry in ruler cycles, letter r's: what a bus reset
+/// or a SET_CONFIGURATION holds every other interrupt off for. Two ruler
+/// reads and a compare in the vector, outside the meter's stamps.
+volatile uint32_t usb_longest = 0;
 
 using Port = UsbCdcAcm<Usb, CdcPlatform, 0, 1, 2, 2048, 512>;
 
@@ -243,6 +262,24 @@ uint32_t bring_up(uint32_t budget_us) {
 }
 
 bool usb_up = false;
+
+/// The core's state at the last run-out of a disabling sequence, printed by
+/// letters f and r when one happened: which wait, the endpoint, GINTSTS, the
+/// endpoint's control and flag words, DSTS and the receive FIFO's top status
+/// word (Usb::last_runout()).
+void print_runouts(const char* which, std::span<const OtgRunOut> list) {
+    constexpr const char* waits[] = {"none", "IN NAK (INEPNE)", "IN disable (EPDISD)",
+                                     "global OUT NAK (GONAKEFF)", "OUT disable (EPDISD)",
+                                     "receive FIFO flush (RXFFLSH)"};
+    print(serial, "  ", which, " run-outs, in order: ", static_cast<uint32_t>(list.size()), crlf);
+    for (const OtgRunOut& r : list) {
+        const uint8_t w = static_cast<uint8_t>(r.wait);
+        print(serial, "    ", w < 6u ? waits[w] : "?", " on endpoint ", r.endpoint, ", GINTSTS ",
+              hex(r.gintsts), ", control ", hex(r.ctl), ", flags ", hex(r.flags), ", DSTS ", hex(r.dsts),
+              ", receive FIFO top ", hex(r.rx_top), crlf);
+    }
+}
+void print_runout() { print_runouts("the last release's", Usb::release_runouts()); }
 
 // =============================================================================
 // a - the controller, and the host enumerating the device
@@ -445,20 +482,54 @@ void tf_reconnect() {
     }
     const uint32_t resets = Device::resets();
     const uint8_t address = Device::address();
+    const uint8_t armed_before = Usb::out_armed(2);
+    const uint32_t runouts_before = Usb::disable_runouts();
+    // stop() from main context, timed: it drops the pull-up and releases
+    // every endpoint, the bulk OUT among them armed (a configured port
+    // always holds receptions armed).
+    const uint32_t t_stop = Ruler::now();
     Device::stop();
+    const uint32_t stop_us = (Ruler::now() - t_stop) / cycles_per_us;
     brio::spin_us<Ruler>(500'000);
     print(serial, "  the pull-up down for 500 ms: state=", state_name(Device::state()),
-          " suspended=", Usb::suspended(), "; start() again...", crlf);
+          " suspended=", Usb::suspended(), "; stop() took ", stop_us, " us with ", armed_before,
+          " OUT packets armed; start() again...", crlf);
     Device::start();
     const uint32_t took = wait_configured(3'000'000u);
     print(serial, "  resets ", resets, " -> ", Device::resets(), ", address ", address, " -> ",
           Device::address(), ", configured in ", took, " us, state=", state_name(Device::state()),
-          crlf);
+          "; the bulk OUT: the class's armed=", Port::out_armed(), ", the driver's transfer holds ",
+          Usb::out_armed(2), " packets", crlf);
     bench.verdict("dropping the pull-up detaches the device; raising it brings the host's bus reset "
                   "(counted) and a fresh enumeration",
                   Device::resets() > resets && took != 0u);
-    bench.verdict("the port is configured again with its bulk OUT armed",
-                  Port::configured() && Port::out_armed());
+    // THE BOUND, DERIVED. stop() drops the pull-up first, so no
+    // transaction is on the wire while deconfigure_endpoints() disables the
+    // three IN and three OUT endpoints and flushes the transmit FIFOs: each
+    // wait is the core's own reaction, and even one transaction in flight
+    // would end within a 64-byte packet and its handshake, about 50 us at
+    // 12 Mbit/s - six of them 0.3 ms. A disable that runs its bound out
+    // spins flag_spins = 200 000 turns, each at least one AHB2 register
+    // load, a test and a branch (4 cycles at the least; the release
+    // listing's loop is five instructions, the peripheral load and a taken
+    // branch among them): 800 000 cycles, 8.3 ms at 96 MHz. 1 ms lies
+    // between the two.
+    print(serial, "  disable run-outs ", runouts_before, " -> ", Usb::disable_runouts(),
+          ", released packets dropped ", Usb::released_packets(), crlf);
+    if (Usb::disable_runouts() != runouts_before) {
+        print_runout();
+    }
+    bench.verdict("stop() released the endpoints in under 1 ms and no wait of RM0383 22.17.6's "
+                  "disabling sequences ran its bound out (Usb::disable_runouts())",
+                  stop_us < 1'000u && Usb::disable_runouts() == runouts_before);
+    // The class's out_armed() is the credit it handed the driver;
+    // Usb::out_armed(2) is the transfer the driver actually programmed. An
+    // OUT endpoint whose enable never fell takes the credit and programs
+    // nothing (rearm_out() refuses while EPENA stands), so the host is
+    // NAKed for ever while the class believes it is armed.
+    bench.verdict("the port is configured again, the class holding receptions armed AND the "
+                  "driver's bulk OUT transfer programmed for them (Usb::out_armed(2))",
+                  Port::configured() && Port::out_armed() && Usb::out_armed(2) != 0u);
 }
 
 // =============================================================================
@@ -709,6 +780,7 @@ void tv_throughput() {
                       launch.wrapped.writes != 0u && launch.in_run.writes + launch.wrapped.writes == 32u);
     const uint32_t tx0 = Port::tx_bytes();
     const uint32_t waits0 = Usb::fifo_waits();
+    const uint32_t empty0 = Usb::in_empty_tokens();
     const uint32_t in_entries0 = usb_meter.count();
     const uint32_t in_cycles0 = usb_meter.cycles();
     Stopwatch<Ruler> sw;
@@ -730,7 +802,9 @@ void tv_throughput() {
     const uint32_t in_cycles = usb_meter.cycles() - in_cycles0;
     const uint32_t waits = Usb::fifo_waits() - waits0;
     print(serial, "  sent ", sent, " bytes in 3 s: ", sent / 3000u, " KB/s",
-          flushed ? "" : "; the host left the last packet untaken", crlf);
+          flushed ? "" : "; the host left the last packet untaken", "; completions finding an IN token "
+          "met an empty FIFO (ITTXFE) ", Usb::in_empty_tokens() - empty0, " of ", (sent + 63u) / 64u,
+          " packets", crlf);
     print_vector_cost(serial, sent, in_entries, in_cycles);
     bench.verdict("the device pours more than 100 KB/s into the port", sent > 300'000u);
     // THE VECTOR'S COUNT OVER THE POUR, against `in_packets`, the
@@ -783,20 +857,42 @@ void tv_throughput() {
     const uint32_t out_cycles0 = usb_meter.cycles();
     const uint32_t rx0 = Port::rx_bytes();
     uint32_t drained = 0;
+    // THE ORDER, AS LETTER x JUDGES IT. The host pours a counting pattern
+    // modulo 256 (4096-byte blocks, a whole number of laps, so the stream
+    // runs on across blocks; a write it cuts short or the output it
+    // discards at its end cuts only the stream's tail), so every byte is
+    // one above the last: a packet lost, repeated or moved breaks the
+    // count - one of 64 bytes always, a run of a whole number of 256-byte
+    // laps alone would alias, which this pattern cannot tell.
+    uint8_t expected = static_cast<uint8_t>(b + 1u);
+    uint32_t breaks = 0;
+    uint32_t first_break = 0;   // the byte at which the first break fell, 0 = none
     sw.start();
     while (sw.elapsed() < brio::us_cycles<Ruler>(2'000'000)) {
         if (Port::read_byte(b)) {
             ++drained;
+            if (b != expected) {
+                if (breaks == 0u) {
+                    first_break = drained;
+                }
+                ++breaks;
+            }
+            expected = static_cast<uint8_t>(b + 1u);
         }
     }
     const uint32_t got = Port::rx_bytes() - rx0;
     const uint32_t out_entries = usb_meter.count() - out_entries0;
     const uint32_t out_cycles = usb_meter.cycles() - out_cycles0;
     print(serial, "  received ", got, " bytes in 2 s: ", got / 2000u, " KB/s, drained ", drained,
-          ", overruns ", Port::rx_overruns(), crlf);
+          ", ", breaks, " breaks in the counting pattern (the first at byte ", first_break,
+          ", 0 = none), overruns ", Port::rx_overruns(), crlf);
     print_vector_cost(serial, got, out_entries, out_cycles);
     bench.verdict("the device takes more than 100 KB/s from the port with no overrun",
                   got > 200'000u && Port::rx_overruns() == 0u);
+    bench.verdict("every byte drained followed the last in the host's counting pattern, modulo 256: no "
+                  "packet lost, repeated or out of order, but for a loss of a whole number of 256-byte "
+                  "laps, which this pattern cannot show",
+                  drained > 0u && breaks == 0u);
     // THE VECTOR'S COUNT OVER THE DRAIN, against `out_packets`,
     // (got + 63) / 64, the fewest packets that carry `got`.
     //
@@ -928,6 +1024,281 @@ void tt_zlp() {
                   open && Port::tx_bytes() - tx0 == run && Port::tx_idle());
 }
 
+// =============================================================================
+// r - the bus events under a running echo (host-assisted)
+// =============================================================================
+//
+// What the host can do to a configured device while bytes are moving, each
+// staged once a run with the bulk pair armed and an echo in flight: the
+// device leaves the bus and rejoins it (stop() and start() from main, the
+// endpoints released with receptions armed), the host resets the bus
+// (USBDEVFS_RESET: a bus reset, the descriptors, the address and the same
+// configuration again, the endpoints released inside the vector), the host
+// sets the configuration again (a SET_CONFIGURATION of the configuration in
+// force, the endpoints released and claimed again inside the vector), and
+// the host suspends the device and resumes it. The host's script
+// (private/tools/usb_traffic_events_host.py, mode r) judges the echo after
+// each event byte for byte; the device judges what only it can see: the
+// time its own release took, the longest entry of the vector, and whether
+// the driver's bulk OUT transfer is programmed whenever the class holds
+// receptions armed.
+
+/// When letter r's device leaves the bus, from the host's first byte, and
+/// how long it waits at most for the host's script to end. THE END IS THE
+/// HOST'S SIGNAL, not a time: after the resume of its last event the script
+/// reopens the port (DTR up), echoes and closes it (DTR down), and that
+/// last fall of DTR ends the window, however long the script's steps took.
+/// The cap is a time-out for a script that never ends, sized for the
+/// turn's 60 s on the letter: a second of settle_port(), ten for the first
+/// byte, 40 s here and three for bring_up(), 54 s. Counted on the kernel
+/// tick's milliseconds, not the ruler: 40 s is past half the cycle
+/// counter's wrap at either rate, and so may be a stretch the letter times.
+constexpr uint32_t events_cap_ms = 40'000u;
+constexpr uint32_t events_detach_at_ms = 2'000u;
+
+void tr_events() {
+    if (!Device::configured()) {
+        bench.verdict("the device is configured (run a first)", false);
+        return;
+    }
+    settle_port();
+    print(serial, "  echoing from the host's first byte until its script ends (40 s at most): the "
+                  "device leaves the bus at 2 s, then the host resets it, sets its configuration again "
+                  "and suspends it: start the events script now",
+          crlf);
+    uint8_t buf[64];
+    uint32_t have = 0;   // bytes read and not yet written back: buf[done, have)
+    uint32_t done = 0;
+    // Ten seconds for the host's first byte; a host that never writes fails
+    // the verdict below and the letter ends.
+    const bool started = brio::wait_until<Ruler>([&buf] { return Port::read_byte(buf[0]); },
+                                                 10'000'000u);
+    if (!started) {
+        bench.verdict("the host's first byte within ten seconds", false);
+        return;
+    }
+    have = 1;
+    const uint32_t resets0 = Device::resets();
+    const uint32_t suspends0 = Device::suspends();
+    const uint32_t resumes0 = Device::resumes();
+    const uint32_t setups0 = Device::setups();
+    const uint8_t overruns0 = Port::rx_overruns();
+    const uint32_t rx0 = Port::rx_bytes();
+    const uint32_t runouts0 = Usb::disable_runouts();
+    usb_longest = 0;
+
+    // The events the device can count (a bus reset, a resume) and the bytes
+    // received since the last of them.
+    uint32_t events = 0;
+    uint32_t seen_resets = resets0;
+    uint32_t seen_resumes = resumes0;
+    uint32_t rx_at_last_event = rx0;
+
+    // The class's reception armed while the driver's transfer is not:
+    // the longest such stretch, in microseconds.
+    bool unprogrammed = false;
+    uint32_t unprogrammed_since = 0;
+    uint32_t unprogrammed_longest_ms = 0;
+
+    bool detached = false;
+    OtgRunOut stop_runouts[8]{};
+    uint8_t stop_runout_n = 0;
+    // The script's last event told from the device's side: a suspend counted
+    // while the port is configured (the attach window's suspend, at the
+    // rejoin, comes before the host has configured it), then a resume.
+    uint32_t seen_suspends = suspends0;
+    bool suspended_configured = false;
+    bool resumed = false;
+    uint32_t resumes_at_suspend = resumes0;
+    bool reopened = false;    // DTR seen up after that resume
+    bool host_done = false;   // ... and down again: the script's end
+    uint32_t stop_us = 0;
+    uint8_t armed_at_stop = 0;
+    uint32_t echoed = 0;
+    const uint32_t ms0 = Ticker::millis();
+    while (!host_done && Ticker::millis() - ms0 < events_cap_ms) {
+        if (done == have) {
+            done = 0;
+            have = 0;
+            while (have < sizeof buf && Port::read_byte(buf[have])) {
+                ++have;
+            }
+        }
+        if (done < have) {
+            const uint32_t w = Port::write_bulk(std::span<const uint8_t>(buf + done, have - done));
+            done += w;
+            echoed += w;
+        }
+        if (!detached && Ticker::millis() - ms0 >= events_detach_at_ms) {
+            armed_at_stop = Usb::out_armed(2);
+            const uint32_t t_stop = Ruler::now();
+            Device::stop();
+            stop_us = (Ruler::now() - t_stop) / cycles_per_us;
+            // stop()'s own run-outs, kept before a later release starts a
+            // fresh list.
+            for (const OtgRunOut& r : Usb::release_runouts()) {
+                stop_runouts[stop_runout_n] = r;
+                stop_runout_n = static_cast<uint8_t>(stop_runout_n + 1u);
+            }
+            brio::spin_us<Ruler>(500'000u);
+            Device::start();
+            detached = true;
+        }
+        const uint32_t resets = Device::resets();
+        const uint32_t resumes = Device::resumes();
+        const uint32_t suspends = Device::suspends();
+        if (suspends != seen_suspends) {
+            seen_suspends = suspends;
+            if (Device::configured() && !suspended_configured) {
+                suspended_configured = true;
+                resumes_at_suspend = resumes;
+            }
+        }
+        resumed = resumed || (suspended_configured && resumes != resumes_at_suspend);
+        if (resumed) {
+            const bool dtr = Port::dtr();
+            reopened = reopened || dtr;
+            host_done = reopened && !dtr;
+        }
+        if (resets != seen_resets || resumes != seen_resumes) {
+            events += (resets - seen_resets) + (resumes - seen_resumes);
+            seen_resets = resets;
+            seen_resumes = resumes;
+            rx_at_last_event = Port::rx_bytes();
+        }
+        const uint32_t now = Ticker::millis();
+        const bool gap = Port::configured() && Port::out_armed() && Usb::out_armed(2) == 0u;
+        if (gap && !unprogrammed) {
+            unprogrammed = true;
+            unprogrammed_since = now;
+        }
+        if (unprogrammed) {
+            const uint32_t span_ms = now - unprogrammed_since;
+            if (span_ms > unprogrammed_longest_ms) {
+                unprogrammed_longest_ms = span_ms;
+            }
+            unprogrammed = gap;
+        }
+    }
+    const uint32_t after_last = Port::rx_bytes() - rx_at_last_event;
+    const uint32_t longest_us = usb_longest / cycles_per_us;
+    print(serial, "  echoed ", echoed, " of ", Port::rx_bytes() - rx0, " bytes received; stop() took ",
+          stop_us, " us with ", armed_at_stop, " OUT packets armed; resets ", resets0, " -> ",
+          Device::resets(), ", suspends ", suspends0, " -> ", Device::suspends(), ", resumes ",
+          resumes0, " -> ", Device::resumes(), ", setups ", Device::setups() - setups0,
+          "; events counted ", events, ", bytes after the last ", after_last, crlf);
+    print(serial, "  the vector's longest entry ", usb_longest, " cycles (", longest_us,
+          " us); the longest stretch with the class's reception armed and the driver's transfer "
+          "unprogrammed ",
+          unprogrammed_longest_ms, " ms; now: the class armed=", Port::out_armed(),
+          ", the driver's transfer holds ", Usb::out_armed(2), " packets; overruns ", overruns0,
+          " -> ", Port::rx_overruns(), "; disable run-outs ", runouts0, " -> ", Usb::disable_runouts(),
+          ", released packets dropped ", Usb::released_packets(), crlf);
+    if (Usb::disable_runouts() != runouts0) {
+        print_runouts("stop()'s", std::span<const OtgRunOut>(stop_runouts, stop_runout_n));
+        print_runout();
+    }
+    bench.verdict("the host's script came to its end inside the 40 s cap: the port reopened after the "
+                  "resume and closed",
+                  host_done);
+    bench.verdict("the host's events reached the device: at least two bus resets (the device's own "
+                  "rejoin and the host's reset), a suspend and a resume",
+                  Device::resets() - resets0 >= 2u && Device::suspends() != suspends0 &&
+                      Device::resumes() != resumes0);
+    // The bound of letter f, derived there: six disables with no
+    // transaction on the wire, 0.3 ms at the most; one run out, 8.3 ms.
+    bench.verdict("stop() under the echo released the endpoints in under 1 ms, and no wait of the "
+                  "disabling sequences ran its bound out in the window (the bus reset's and the "
+                  "SET_CONFIGURATION's releases among them)",
+                  detached && stop_us < 1'000u && Usb::disable_runouts() == runouts0);
+    // THE BOUND, DERIVED. The class's credit is taken and the driver's
+    // transfer is unprogrammed, legitimately, only between the pop of the
+    // transfer's last packet and the service of its XFRC, which programs the
+    // next transfer from the credits - the two are one packet's entries of
+    // the vector, microseconds apart (a packet holds the wire 45.5 us). 10 ms
+    // is two hundred packet times; an endpoint whose enable never fell stays
+    // unprogrammed for the rest of the window. The stretch is read on the
+    // millisecond tick, so a reading may be a millisecond long or short:
+    // a legitimate stretch reads 0 or 1, a stuck one seconds.
+    bench.verdict("whenever the class held receptions armed, the driver's bulk OUT transfer was "
+                  "programmed within 10 ms (Usb::out_armed(2))",
+                  unprogrammed_longest_ms < 10u);
+    bench.verdict("the device took bytes after the last event it counted",
+                  events >= 3u && after_last != 0u);
+    // THE BOUND, DERIVED. The slowest thing the vector legitimately waits
+    // for at a bus reset or a SET_CONFIGURATION is the release of the
+    // endpoints: a transmit FIFO flush (eight PHY clocks, microseconds) and
+    // six endpoint disables, each at most the end of a transaction on the
+    // wire, about 50 us for a 64-byte packet and its handshake - 0.3 ms in
+    // all, and no transaction is on the wire during a bus reset at all. The
+    // body otherwise takes some 800 cycles, 8.4 us (letter v). A disable that
+    // runs its bound out holds the vector 8.3 ms at the least (letter f). 1 ms
+    // - a frame - lies between.
+    bench.verdict("no entry of the vector held the core for 1 ms or more (a bus reset and a "
+                  "SET_CONFIGURATION among them)",
+                  longest_us < 1'000u);
+    bench.verdict("no byte overran the receive ring", Port::rx_overruns() == overruns0);
+    const uint32_t took = bring_up(3'000'000u);
+    bench.verdict("the port comes back after the events", took != 0u && Port::configured());
+}
+
+// =============================================================================
+// k - a control answer the host stopped waiting for (host-assisted)
+// =============================================================================
+//
+// The host gives up on a control transfer when its time-out passes: it sends
+// nothing more for it, and its next request begins with a new SETUP. A device
+// that answers late - its vector held off past the host's time-out - has
+// pushed the answer into endpoint zero's transmit FIFO and enabled the
+// endpoint, and no IN token will ever take it. The next request's answer
+// must still be its own. This letter masks the controller's line at the NVIC
+// 10 ms in every 20 for twelve seconds; the host's script
+// (private/tools/usb_traffic_events_host.py, mode k) sends GET_DESCRIPTOR with
+// a 2 ms time-out until one times out, then reads three descriptors with a
+// long time-out and compares each, byte for byte, with what the device gave
+// before the first time-out. The device's side is that the requests reached
+// it.
+
+void tk_late_control() {
+    if (!Device::configured()) {
+        bench.verdict("the device is configured (run a first)", false);
+        return;
+    }
+    print(serial, "  the controller's line masked 10 ms in every 20 for 12 s: start the late-control "
+                  "script now",
+          crlf);
+    const uint32_t setups0 = Device::setups();
+    const uint32_t toc0 = Usb::timeouts();
+    const uint32_t stale0 = Usb::stale_answers();
+    uint32_t windows = 0;
+    Stopwatch<Ruler> sw;
+    sw.start();
+    while (sw.elapsed() < brio::us_cycles<Ruler>(12'000'000u)) {
+        Nvic::disable(Usb::irq_line);
+        brio::spin_us<Ruler>(10'000u);
+        Nvic::enable(Usb::irq_line);
+        brio::spin_us<Ruler>(10'000u);
+        ++windows;
+    }
+    const uint32_t setups = Device::setups() - setups0;
+    print(serial, "  ", windows, " masked windows; setups ", setups, ", control-IN time-outs (TOC) ",
+          Usb::timeouts() - toc0, ", answers withdrawn at the next SETUP ", Usb::stale_answers() - stale0,
+          ", FIFO waits ", Usb::fifo_waits(), ", stalls ", Device::stalls(), crlf);
+    // The host's script sends at least ten rounds of one short request and
+    // three long ones: 40 setup packets; 20 is half of that.
+    bench.verdict("the host's requests reached the device through the masked windows: at least 20 "
+                  "setup packets (the host's script judges the answers)",
+                  setups >= 20u);
+    // The host's script fails unless three of its requests timed out, and
+    // each leaves the device's late answer in FIFO 0 for the next SETUP to
+    // find: at least one withdrawn is the least a passing run shows.
+    bench.verdict("the answers the host stopped waiting for were found at the next SETUP and "
+                  "withdrawn (Usb::stale_answers())",
+                  Usb::stale_answers() - stale0 >= 1u);
+    const uint32_t took = bring_up(3'000'000u);
+    bench.verdict("the port comes back after the late answers", took != 0u && Port::configured());
+}
+
 void banner() {
     print(serial, crlf,
           "test_stm32f4_usb - the STM32F4 OTG FS device controller under the CDC ACM stack; the "
@@ -946,9 +1317,14 @@ extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 #endif
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 extern "C" void OTG_FS_IRQHandler() {
+    const uint32_t t0 = Ruler::now();
     usb_meter.enter();
     Device::isr();
     usb_meter.leave();
+    const uint32_t d = Ruler::now() - t0;
+    if (d > usb_longest) {
+        usb_longest = d;
+    }
 }
 
 int main() {
@@ -981,6 +1357,9 @@ int main() {
     bench.letter('v', "throughput both ways (host-assisted)", tv_throughput, false);
     bench.letter('x', "NAK flow control (host-assisted)", tx_nak, false);
     bench.letter('t', "the zero-length packet closing a full run (host-assisted)", tt_zlp, false);
+    bench.letter('r', "the bus events under a running echo (host-assisted)", tr_events, false);
+    bench.letter('k', "a control answer the host stopped waiting for (host-assisted)",
+                 tk_late_control, false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL96" : "FAILED",

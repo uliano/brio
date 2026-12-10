@@ -2468,6 +2468,12 @@ extern "C" void DMA2_Stream0_IRQHandler() {
         isr_done = true;
     }
 }
+// SPI1's own line: the engined host's error body (stm32f4/spi.hpp).
+extern "C" void SPI1_IRQHandler() {
+    if (DmaHost::error_isr() && dma_host_live) {
+        isr_done = true;
+    }
+}
 extern "C" void OTG_FS_IRQHandler() { Device::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 

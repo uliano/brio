@@ -736,7 +736,7 @@ under the attribute, keeps the attributed handler, held to being a
 leaf by the same check ([the CH32V203/CH32V303 platform
 page](../ch32vx03/platform.md)).
 
-On five strata - rp2040, rp2350, ch32v00x, ch32vx03 and ch32x035 - a
+On five strata - rp2040, rp2350, ch32v00x, ch32vx03 and ch32x035 - every
 driver that enables a line of the interrupt controller itself, so that the
 program must bind a body in that line's vector, says so in the image,
 wherever that use is fixed when the program is compiled (a line enabled on
@@ -745,7 +745,9 @@ choice may not need -, and each family's platform page lists where): it
 declares an unused constant of `util/vector_need.hpp`'s empty type over the
 line's number, whose name the compiler writes into the image's debug
 information - no instruction, no section, no symbol, so no byte the chip
-runs moves. Those five families' recipes run `cli/vector_needs.py` on every
+runs moves. On stm32f4 and stm32g0 one driver does so today, the SPI host with
+DMA engines for its instance's own line (the overrun's way to `error_isr()`).
+Those seven families' recipes run `cli/vector_needs.py` on every
 image right after its link, and refuse one whose table leaves a stated line
 at the startup code's default handler, a spin no time-out answers; `brio
 check` runs it again on every image of every stratum it links, with a
@@ -758,11 +760,12 @@ toolchain library, pass unread, because a record is a C++ template and
 cannot be in them; anything else is refused unless the program names it as
 unjudged and answers for its lines itself. Each family's platform page says
 which of its drivers state which lines ([the RP2040 platform
-page](../rp2040/platform.md)). The other strata - avrxt, samc21, stm32g0,
-stm32f4, stm32h5 - are not guarded: their drivers state nothing and their
-recipes run no check, though their drivers enable lines too; each is born
-guarded when its recipe takes the post-link step and its drivers their
-records, as the five were.
+page](../rp2040/platform.md)). On stm32f4 and stm32g0 every other driver's
+line is still unstated, and each is born stated with the sweep that gives the
+stratum its records. The other strata - avrxt, samc21, stm32h5 - are not
+guarded: their drivers state nothing and their recipes run no check, though
+their drivers enable lines too; each is born guarded when its recipe takes the
+post-link step and its drivers their records, as the five were.
 
 A family whose linker script carries a `.fast_text` section may place
 a binding in SRAM; the SAM C21's page says what it buys
