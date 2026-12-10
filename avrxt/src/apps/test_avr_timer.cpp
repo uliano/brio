@@ -100,7 +100,7 @@
 // the TCA and TCB letters in one, the CCL, AC and event-system letters
 // with the EA's own x in the other; the 128 KB DA and DB build one.
 //
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: groups = 123456789norsdt,cmliwekx
 // build: monitor_speed = 460800
 

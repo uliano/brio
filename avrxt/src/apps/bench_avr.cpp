@@ -313,7 +313,7 @@
 // as idle, and a handler landing between the SLEEP's wake and the
 // window's close counts in both.
 //
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: monitor_speed = 115200
 
 #include <avr/interrupt.h>

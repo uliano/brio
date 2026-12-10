@@ -110,4 +110,9 @@ inline constexpr uint8_t dac_load_tol_pct = 5;
 inline constexpr uint8_t console_usart = 2;
 inline constexpr brio::UsartRoute console_route = brio::UsartRoute::alt1;
 
+/// The USERROW carries a board label (avrxt/userrow.hpp's board_id(),
+/// docs/avrxt/userrow.md): provisioning written once over UPDI, which
+/// every suite's banner prints and test_avr_nvm letter a judges.
+inline constexpr bool userrow_label = true;
+
 }  // namespace board

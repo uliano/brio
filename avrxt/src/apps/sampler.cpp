@@ -4,7 +4,10 @@
 // an Alarm that drives a pad on a threshold); a console to move the
 // source, change the pace and the clock.
 //
-// Wiring: PD6 (DAC0 OUT) -> PD1 (AIN1), the jumper of test_avr_analog.
+// Wiring: PD6 (DAC0 OUT) -> PD1 (AIN1), the jumper of test_avr_analog -
+// on a board with the analog net (board.hpp's board::analog_net, the
+// AVR128DB64 and AVR64EA48 boards') the net is that jumper, with its
+// resistor and capacitor on it.
 // Console @ 115200 on USART2 ALT1 (PF4/PF5). The alarm's output on PA7,
 // which nothing on either board loads (board::pa7_free): a LED or a probe
 // there shows it. PF2/PF3, the board's standard I2C pads, stay untouched.
@@ -18,7 +21,7 @@
 // the driver's select aborts an event-started conversion before it moves
 // the unbuffered mux (adc.hpp).
 //
-// build: boards = db48,ea48
+// build: boards = db48,db64,ea48
 // build: monitor_speed = 115200
 //
 // Commands:

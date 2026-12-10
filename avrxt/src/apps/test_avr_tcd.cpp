@@ -38,15 +38,19 @@
 // USART2 ALT1 (PF4/PF5) at 460800 - PF4/PF5 are never claimed here, and
 // test a claims PF0..PF3 (the ALT2 route) only for as long as the
 // alternate-route erratum measurement takes - and only on a board whose
-// PF0/PF1 carry no 32 kHz crystal (board.hpp's board::xosc32k).
+// PF0/PF1 carry no 32 kHz crystal (board.hpp's board::xosc32k); a board
+// with that crystal takes the measurement on ALT1 instead, PB4/PB5.
+// Letter a's route table is the package's: ALT1's WOC/WOD (PB6/PB7) and
+// ALT3 (PORTG) exist on the 64-pin parts alone.
 //
 // Commands: ? for the menu, z runs a..l.
 
-// build: boards = db48,da48
+// build: boards = db48,db64,da48
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
 #include <stdint.h>
+#include <type_traits>
 
 #include "avrxt/clock.hpp"
 #include "avrxt/delay.hpp"
@@ -324,22 +328,34 @@ void ta_routes() {
             tcd_route_exists(TcdRoute::def) && tcd_pin(TcdRoute::def, TcdOutput::woa).port == 'A' &&
             tcd_pin(TcdRoute::def, TcdOutput::woa).pin == 4 &&
             tcd_pin(TcdRoute::def, TcdOutput::wod).bonded);
-    verdict("ALT1 exists here (PORTB) and bonds WOA/WOB only",
+    // The package decides the rest (the device headers' route comments,
+    // tcd.hpp's table): ALT1 is PB4..PB7, its WOC/WOD on PB6/PB7, which
+    // only the 64-pin packages bond; ALT3 is PORTG, a 64-pin port alone.
+    constexpr bool alt1_cd = package_pins >= 64 && port_exists('B');
+    constexpr bool alt3 = package_pins >= 64 && port_exists('G');
+    verdict(alt1_cd ? "ALT1 exists here (PORTB) and bonds all four (64 pins)"
+                    : "ALT1 exists here (PORTB) and bonds WOA/WOB only",
             tcd_route_exists(TcdRoute::alt1) &&
             tcd_pin(TcdRoute::alt1, TcdOutput::woa).port == 'B' &&
             tcd_pin(TcdRoute::alt1, TcdOutput::woa).pin == 4 &&
             tcd_pin(TcdRoute::alt1, TcdOutput::wob).bonded &&
-            !tcd_pin(TcdRoute::alt1, TcdOutput::woc).bonded &&
-            !tcd_pin(TcdRoute::alt1, TcdOutput::wod).bonded);
+            tcd_pin(TcdRoute::alt1, TcdOutput::woc).bonded == alt1_cd &&
+            tcd_pin(TcdRoute::alt1, TcdOutput::wod).bonded == alt1_cd);
     verdict("ALT2 exists (PORTF) and bonds all four here",
             tcd_route_exists(TcdRoute::alt2) &&
             tcd_pin(TcdRoute::alt2, TcdOutput::woa).port == 'F' &&
             tcd_pin(TcdRoute::alt2, TcdOutput::woa).pin == 0 &&
             tcd_pin(TcdRoute::alt2, TcdOutput::wod).bonded);
-    verdict("ALT3 (PORTG) does not exist on 48 pins", !tcd_route_exists(TcdRoute::alt3));
-    verdict("a WOC on ALT1 is refused at run time",
-            !D::init({.route = TcdRoute::alt1, .compare_b_clear = 999,
-                      .enable_woa = true, .enable_woc = true}));
+    verdict(alt3 ? "ALT3 (PORTG) exists on 64 pins" : "ALT3 (PORTG) does not exist on 48 pins",
+            tcd_route_exists(TcdRoute::alt3) == alt3);
+    // A WOC on ALT1 claims PB6 where it is bonded: a pad no board file
+    // gives a job, released again at once (a refused init claims nothing).
+    const bool alt1_woc = D::init({.route = TcdRoute::alt1, .compare_b_clear = 999,
+                                   .enable_woa = true, .enable_woc = true});
+    if constexpr (alt1_cd) (void)D::release();
+    verdict(alt1_cd ? "a WOC on ALT1 is accepted at run time (PB6 bonded, 64 pins)"
+                    : "a WOC on ALT1 is refused at run time",
+            alt1_woc == alt1_cd);
 
     // --- the PORTMUX code and the pin claim/teardown, per route
     {
@@ -456,43 +472,44 @@ void ta_routes() {
         quiesce();
 
         // ALT2: PF0 = WOA, PF1 = WOB. PORTF pin events live on channels
-        // 4-5. PF1 gets a pull-up so an UNDRIVEN pad reads a steady high
-        // (zero edges) instead of floating. A board whose 32.768 kHz
-        // crystal sits on PF0/PF1 (board.hpp's board::xosc32k) never
-        // has them driven: ALT2 is the only alternate route this package
-        // bonds, so the erratum's two verdicts are not taken there.
-        if constexpr (board::xosc32k) {
-            print(serial, "    ALT2 route (PF0/PF1) not driven: this board's 32 kHz crystal "
-                          "is there - errata ", has_xoschf ? "2.14.2" : "2.13.2",
-                  " not measured", crlf);
-        } else {
-            Pin<'F', 1>::pull(PinPull::up);
-            c.route = TcdRoute::alt2;
-            verdict("ALT2, WOB only: init", D::init(c));
-            ChTcd::source(EvPin<Pin<'F', 1>>{});
-            Edges::init(ChTcd{});
-            quiet_meters();
-            Edges::reset();
-            delay_us(clock, 20'000);
-            const uint16_t alt_b_only = Edges::count();
-            (void)D::release();
+        // 4-5. The probed pad gets a pull-up so an UNDRIVEN pad reads a
+        // steady high (zero edges) instead of floating. A board whose
+        // 32.768 kHz crystal sits on PF0/PF1 (board.hpp's board::xosc32k)
+        // never has them driven: there the same two legs run on ALT1
+        // instead, WOB on PB5 (WOA PB4), a PORTB pin event on channel 0 -
+        // the erratum names every alternate route, and PORTB carries no
+        // job on any board file.
+        constexpr bool on_alt1 = board::xosc32k;
+        using AltWob = std::conditional_t<on_alt1, Pin<'B', 5>, Pin<'F', 1>>;
+        using ChAlt = std::conditional_t<on_alt1, ChA, ChTcd>;
+        AltWob::pull(PinPull::up);
+        c.route = on_alt1 ? TcdRoute::alt1 : TcdRoute::alt2;
+        verdict(on_alt1 ? "ALT1, WOB only: init" : "ALT2, WOB only: init", D::init(c));
+        ChAlt::source(EvPin<AltWob>{});
+        Edges::init(ChAlt{});
+        quiet_meters();
+        Edges::reset();
+        delay_us(clock, 20'000);
+        const uint16_t alt_b_only = Edges::count();
+        (void)D::release();
 
-            c.enable_woa = true;                       // CMPAEN as well
-            verdict("ALT2, CMPAEN + CMPBEN: init", D::init(c));
-            Edges::reset();
-            delay_us(clock, 20'000);
-            const uint16_t alt_both = Edges::count();
-            (void)D::release();
-            Pin<'F', 1>::pull(PinPull::none);
+        c.enable_woa = true;                       // CMPAEN as well
+        verdict(on_alt1 ? "ALT1, CMPAEN + CMPBEN: init" : "ALT2, CMPAEN + CMPBEN: init", D::init(c));
+        Edges::reset();
+        delay_us(clock, 20'000);
+        const uint16_t alt_both = Edges::count();
+        (void)D::release();
+        AltWob::pull(PinPull::none);
 
-            print(serial, "    ALT2 route: CMPBEN alone -> ", alt_b_only,
-                  " WOB edges; CMPAEN + CMPBEN -> ", alt_both, " edges (20 ms)", crlf);
-            verdict(has_xoschf ? "errata 2.14.2: on ALT2 a WOB-only configuration drives NOTHING"
-                               : "errata 2.13.2: on ALT2 a WOB-only configuration drives NOTHING",
-                    alt_b_only == 0);
-            verdict(has_xoschf ? "errata 2.14.2: adding CMPAEN makes WOB drive again"
-                               : "errata 2.13.2: adding CMPAEN makes WOB drive again", alt_both > 100);
-        }
+        print(serial, on_alt1 ? "    ALT1 route: CMPBEN alone -> " : "    ALT2 route: CMPBEN alone -> ",
+              alt_b_only, " WOB edges; CMPAEN + CMPBEN -> ", alt_both, " edges (20 ms)", crlf);
+        verdict(on_alt1 ? (has_xoschf ? "errata 2.14.2: on ALT1 a WOB-only configuration drives NOTHING"
+                                      : "errata 2.13.2: on ALT1 a WOB-only configuration drives NOTHING")
+                        : (has_xoschf ? "errata 2.14.2: on ALT2 a WOB-only configuration drives NOTHING"
+                                      : "errata 2.13.2: on ALT2 a WOB-only configuration drives NOTHING"),
+                alt_b_only == 0);
+        verdict(has_xoschf ? "errata 2.14.2: adding CMPAEN makes WOB drive again"
+                           : "errata 2.13.2: adding CMPAEN makes WOB drive again", alt_both > 100);
     }
     quiesce();
 }
@@ -2069,7 +2086,13 @@ void help() {
                   "f the PLL | g capture | h input modes | i dithering | "
                   "j output plumbing | k the two vectors | l PROGEV, FIFTY with AUPDATE"
                   "    -> z = all of a..l", crlf);
-    print(serial, board::pa7_free
+    print(serial, board::pa7_free && board::xosc32k
+                      ? "  No wires: WOA..WOD on PA4..PA7 read back as pin events into TCB "
+                        "meters, the TCD's own CMPBCLR event as the cycle counter, PD3/PD4 "
+                        "driven from PORT as the two input-event sources. PF0/PF1 carry the "
+                        "32 kHz crystal and are never driven: test a takes the alternate route "
+                        "on ALT1 (PB4/PB5); PF4/PF5 are the console and are never touched."
+                  : board::pa7_free
                       ? "  No wires: WOA..WOD on PA4..PA7 read back as pin events into TCB "
                         "meters, the TCD's own CMPBCLR event as the cycle counter, PD3/PD4 "
                         "driven from PORT as the two input-event sources. PF0..PF3 (ALT2) are "

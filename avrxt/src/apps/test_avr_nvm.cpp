@@ -62,7 +62,7 @@
 // m (an AVR DA only, first after a reset) the data-space window's
 //   protection check, DS80000882C 2.7.1: two erase cycles of one page
 
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: monitor_speed = 460800
 // build: flmap_lock = 0
 
@@ -497,8 +497,21 @@ void ta_identity() {
             r.begin % flash_page_size == 0 && r.end % flash_page_size == 0);
     verdict("it is big enough for the largest erase command (32 pages)",
             !geometry || scratch_usable());
-    verdict("it is blank: nothing of the image is in it",
-            !scratch_usable() || Nvm::flash_blank(r.begin, r.begin + 64u));
+    // Nothing of THIS image lies in the region, judged by the linker's
+    // symbols: the low half (.text, the vectors, .data's initializers)
+    // ends at or below its start and .rodata loads at or above its end.
+    // Its bytes are not judged: the bench's avrdude page-erases only the
+    // pages it writes and leaves every other page as it was
+    // (cli/bench/flash.py, its three erase regimes), so an earlier image's
+    // bytes may stand there, which the board does not control.
+    // No letter relies on them: every leg erases the pages it uses before
+    // it reads them (d's single page, e's stall and latency pages, f's
+    // protection page, m's window page), and d's multi-page spans mark
+    // their first and last page with 0x0000 - a write that can only clear
+    // bits, so it marks any content - before the one erase they judge.
+    verdict("nothing of the image is linked into it (the low half ends below it, "
+            ".rodata loads above it)",
+            r.empty() || (Nvm::image_low_end() <= r.begin && Nvm::rodata_load_start() >= r.end));
 
     // FLMAP. This image opts out of the project-wide lock so the field
     // can be moved here; every other image is linked with it locked.
@@ -537,7 +550,11 @@ void ta_identity() {
     // whole row, so it is letter u and not part of z.
     auto board = board_id();
     print(serial, "  USERROW label \"", board.empty() ? "?" : board.data(), "\"", crlf);
-    verdict("the board carries a printable identity label", !board.empty());
+    // The board file states whether the row is provisioned with a label
+    // (board.hpp's board::userrow_label): the verdict judges that claim.
+    verdict(board::userrow_label ? "the board carries a printable identity label"
+                                 : "the board carries no label, as its board file says",
+            board.empty() != board::userrow_label);
     quiesce();
 }
 
@@ -888,7 +905,11 @@ void ta_identity() {
     // The User Row: read, never written from here.
     auto board = board_id();
     print(serial, "  USERROW label \"", board.empty() ? "?" : board.data(), "\"", crlf);
-    verdict("the board carries a printable identity label", !board.empty());
+    // The board file states whether the row is provisioned with a label
+    // (board.hpp's board::userrow_label): the verdict judges that claim.
+    verdict(board::userrow_label ? "the board carries a printable identity label"
+                                 : "the board carries no label, as its board file says",
+            board.empty() != board::userrow_label);
     uint8_t row[4];
     Nvm::userrow_read(0, row, sizeof row);
     verdict("the driver reads the row the label is read from",
@@ -2267,6 +2288,9 @@ void tu_userrow() {
 
     uint8_t saved[userrow_size];
     Nvm::userrow_read(0, saved, userrow_size);
+    // Whether the row held a board label before: a board provisioned
+    // without one (its banner reads "?") must read none again, not one.
+    const bool had_label = !board_id().empty();
     print(serial, "  the row before, so it can be put back by hand if this "
                   "run is interrupted:", crlf, "   ");
     for (uint8_t i = 0; i < userrow_size; ++i) {
@@ -2312,7 +2336,8 @@ void tu_userrow() {
     }
     verdict("the row is written back byte by byte and matches what it held",
             same);
-    verdict("board_id() reads the label again", !board_id().empty());
+    verdict(had_label ? "board_id() reads the label again" : "board_id() reads no label, as before",
+            board_id().empty() != had_label);
     print(serial, "  the label is \"", board_id().empty() ? "?" : board_id().data(),
           "\" again", crlf);
     quiesce();

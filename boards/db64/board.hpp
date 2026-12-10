@@ -114,4 +114,10 @@ inline constexpr uint8_t dac_load_tol_pct = 5;
 inline constexpr uint8_t console_usart = 2;
 inline constexpr brio::UsartRoute console_route = brio::UsartRoute::alt1;
 
+/// No board label in the USERROW (avrxt/userrow.hpp's board_id() reads
+/// none, and every suite's banner prints "?"): the board is told apart
+/// by its console's USB serial number. Writing one is provisioning over
+/// UPDI (docs/avrxt/userrow.md); test_avr_nvm letter a judges this fact.
+inline constexpr bool userrow_label = false;
+
 }  // namespace board

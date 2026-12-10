@@ -51,9 +51,10 @@
 //      prescaler changes - the PIT does not see PRESCALER;
 //   8  OSC1K as CLK_RTC: the same 1 s from a 1.024 kHz clock (PER =
 //      1023), and the Ticker's rate divided by 32.
-//   9  XOSC32K as CLK_RTC (the board with a 32.768 kHz crystal: the
-//      AVR128DA48 board; the AVR128DB48 board fits none and its build
-//      has no letter 9; the AVR64EA48 board's is fitted but does not run,
+//   9  XOSC32K as CLK_RTC (the boards with a 32.768 kHz crystal: the
+//      AVR128DA48 and AVR128DB64 boards, board.hpp's board::xosc32k; the
+//      AVR128DB48 board fits none and its build has no letter 9; the
+//      AVR64EA48 board's is fitted but does not run,
 //      board.hpp's board::xosc32k_runs, and the letter declines there with
 //      that reason): preferred() names the crystal once it runs, the
 //      counter's period against the 24 MHz external clock (printed: no
@@ -65,13 +66,13 @@
 //      second just measured; both slots at once; the divider chain still
 //      while neither RTCEN nor PITEN is set, running with PITEN (with
 //      RTCEN alone printed); a slot turned off carries nothing.
-// Not testable here: the RTC's external clock (no 32 kHz clock on either
+// Not testable here: the RTC's external clock (no 32 kHz clock on any
 // board's XTAL32K1; RtcSource::extclk is the EXTCLK pin, whose 24 MHz on
 // the DA board is far past the CLK_PER >= 4 x CLK_RTC rule of 26.3),
 // RUNSTDBY and the PIT as a power-down wake-up (no sleep in this suite),
 // DBGRUN (needs a halted CPU).
 
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>

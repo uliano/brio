@@ -16,14 +16,19 @@
 // times the holds (it does not depend on the main clock); at 32 kHz it
 // is paused (a 1024 Hz ISR cannot be served in 32 cycles).
 //
-// THE TWO BENCH BOARDS differ where this suite looks, and one board per
-// part sits on the desk (the manifest's board type IS the part), so the
-// part decides at compile time:
+// THE BENCH BOARDS differ where this suite looks, and the board file
+// decides at compile time (board.hpp's board::xosc32k, board::clkout):
 //   - the AVR128DB48 board: the 24 MHz crystal on XOSCHF (PA0/PA1), no
 //     32.768 kHz crystal;
 //   - the AVR128DA48 board: a 24 MHz quartz oscillator into EXTCLK (PA0)
-//     and a 32.768 kHz crystal on PF0/PF1, which letters 8 and 9 measure.
-// PA7 is free on both: CLKOUT runs there from boot. The AVR EA has
+//     and a 32.768 kHz crystal on PF0/PF1, which letters 8 and 9 measure;
+//   - the AVR128DB64 board: the 24 MHz crystal on XOSCHF and a
+//     32.768 kHz crystal on PF0/PF1, so letters 8 and 9 run there too,
+//     their "external clock" the crystal - the TCD's EXTCLK is "External
+//     Clock or external crystal oscillator" on the DB (DS40002247
+//     25.5.1, CTRLA.CLKSEL), which is also what MCLKCTRLA reads while it
+//     is CLK_PER (12.5.1, CLKSEL EXTCLK).
+// PA7 is free on all three: CLKOUT runs there from boot. The AVR EA has
 // letters of its own (r, 1..8, below the DA/DB ones), timed on the
 // 32.768 kHz crystal; a board whose crystal is fitted but does not run
 // (board.hpp's board::xosc32k_runs false, the AVR64EA48 board) declines
@@ -81,7 +86,7 @@
 // until reset: run once, on purpose, not in a suite). The PLL running is
 // test_avr_tcd's letter f, where the TCD requests it.
 
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: monitor_speed = 9600
 
 #include <avr/interrupt.h>

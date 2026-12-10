@@ -17,6 +17,7 @@
 // Console: USART2 ALT1 (PF4/PF5) 460800. 'r' repeats the sweep,
 // anything else prints help.
 
+// build: boards = db48,db64
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>

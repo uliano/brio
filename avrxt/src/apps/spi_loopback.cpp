@@ -16,6 +16,8 @@
 // engine (polled inside start(): the AVR has no DMA, so a request
 // naming SpiEngine::dma is refused, its SpiDone carrying spi_rejected) -> reply.
 
+// build: boards = db48,db64
+
 #include <avr/interrupt.h>
 #include <stdint.h>
 #include <variant>

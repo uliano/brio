@@ -23,7 +23,7 @@
 // Commands: ? | a a known signal, latched and paced | b staleness and
 // the overwrite count | c two sources in one sampler | z = a..c
 
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>

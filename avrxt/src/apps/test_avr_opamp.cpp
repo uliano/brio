@@ -16,11 +16,18 @@
 //
 // PINS IT CLAIMS, all of PORTD plus three of PORTE:
 //   PD0  the DUMP/DRIVE level source (driven from PORT, read as an event)
-//   PD1  OP0INP    PD2  OP0OUT (AIN2)    PD3  OP0INN
+//   PD1  OP0INP    PD2  OP0OUT (AIN2)    PD3  OP0INN (driven from PORT
+//        in letter i's open-loop leg)
 //   PD4  OP1INP    PD5  OP1OUT (AIN5)    PD7  OP1INN
 //   PD6  DAC0 OUT (AIN6) - the source, buffer ON as the op amps require
 //   PE1  OP2INP    PE2  OP2OUT (AIN10)   PE3  OP2INN
 // PE0 is NEVER touched: on this desk it is the wire to the other board.
+// On a board with the analog net (board.hpp's board::analog_net, the
+// AVR128DB64 board's: PD1, PD6 and PD7 joined, 10 kOhm and VREFA's
+// 100 nF on them) the net is the DAC's load: OP1INN carries the DAC's
+// level and no letter selects it, OP0INP carries it too and letter d
+// takes it as the inverting ladder's input, and every wait after a DAC
+// step is the net's (source(), below).
 //
 // Event channels 0 (READY), 1 (the ENABLE strobe), 2 (the DISABLE
 // strobe) and 4 (the PD0 level, PORTD pins are channels 2-3... see the
@@ -37,6 +44,7 @@
 // a clock commit | h offset calibration | i the four event users
 // | z = a..i
 
+// build: boards = db48,db64
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -59,6 +67,8 @@
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
+
+#include "board.hpp"
 
 namespace {
 
@@ -212,16 +222,38 @@ uint16_t read_vdd_mv() {
     return static_cast<uint16_t>(mv * 10u);
 }
 
-/// The source: a DAC code, given time to settle. The buffered output
-/// RISES in tens of microseconds but FALLS at the sink limit - about
-/// 1 uA into the pad's capacitance (dac.md) - so a downward step is
-/// given several times longer.
+/// The source: a DAC code, given time to settle. On bare pads the
+/// buffered output RISES in tens of microseconds but FALLS at the sink
+/// limit - about 1 uA into the pad's capacitance (dac.md) - so a
+/// downward step is given several times longer. On a board whose PD6 is
+/// on an analog net (board.hpp's board::analog_net: PD1, PD6 and PD7
+/// joined, a resistor to ground and VREFA's capacitor) both steps settle
+/// on the net's R C instead, and both wait what test_avr_analog's
+/// settle_us waits there: ten R C at the parts' tolerances added
+/// (board::dac_load_ohms x board::analog_net_nf, board::dac_load_tol_pct
+/// + board::analog_net_tol_pct: 10 x 1 ms x 1.25 = 12.5 ms), which
+/// leaves at most 5.5 V x e^-10 = 0.25 mV, a fifth of a 12-bit count at
+/// a 5 V rail, plus the reference's and the DAC's own settling at three
+/// typicals each (60 us; DS40002247 tables 39-17 and 39-26). The net
+/// carries the DAC's level to OP0INP (PD1), which letter d selects on
+/// such a board as the inverting ladder's input, and to OP1INN (PD7),
+/// which no letter selects; every other op amp input below is internal
+/// (the DAC, GND, VDD/2, the links) or OP0INN on PD3.
+static_assert(board::analog_net_nf == 0 || board::dac_load_ohms != 0,
+              "test_avr_opamp: a capacitor on the analog net needs the board's resistor to ground");
+constexpr bool net_rc = board::analog_net && board::analog_net_nf != 0;
+constexpr uint32_t net_settle_us =
+    3u * 10u + 3u * 10u +
+    10u * (static_cast<uint32_t>(board::dac_load_ohms) * board::analog_net_nf / 1000u) *
+        (100u + static_cast<uint32_t>(board::dac_load_tol_pct) + board::analog_net_tol_pct) / 100u;
+constexpr uint32_t rise_wait_us = net_rc ? net_settle_us : 1500u;
+constexpr uint32_t fall_wait_us = net_rc ? net_settle_us : 6000u;
 uint16_t source_code_ = 0;
 void source(uint16_t code) {
     const bool down = code < source_code_;
     Source::set(code);
     source_code_ = code;
-    delay_us(clock, down ? 6000 : 1500);
+    delay_us(clock, down ? fall_wait_us : rise_wait_us);
 }
 
 // ---- housekeeping ----------------------------------------------------------------
@@ -270,7 +302,10 @@ void ta_block() {
 
     print(serial, "  opamp_count = ", opamp_count, " (the device header's OP2 registers "
                   "decide), VDD ", vdd_mv_, " mV", crlf);
-    verdict("this 48-pin part has three op amps", opamp_count == 3);
+    // Three on the 48- and 64-pin parts, two on the 28- and 32-pin ones
+    // (DS40002247 table 2, Peripheral Overview).
+    verdict(package_pins == 64 ? "this 64-pin part has three op amps" : "this 48-pin part has three op amps",
+            opamp_count == (package_pins >= 48 ? 3 : 2));
 
     // TIMEBASE: reset value and the chapter's arithmetic.
     print(serial, "  TIMEBASE at boot ", timebase_at_boot, " (reset value 0x01 per 35.5.3)",
@@ -471,11 +506,10 @@ void tc_noninverting() {
 }
 
 // ---- d: the inverting gain table --------------------------------------------------
-void td_inverting() {
-    print(serial, "d the inverting PGA about VDD/2, its input the DAC on MUXBOT", crlf);
-    quiesce();
-    system_up();
-
+/// One sweep of the eight inverting gains with the ladder's bottom on
+/// `bot`, its table printed; true when every gain is within the +-10 %
+/// of 39-27's system gain accuracy.
+bool inverting_sweep(OpampBot bot) {
     // The sweep stays ABOVE VDD/2 on purpose. The ladder's bottom is the
     // DAC's buffered output, and that buffer SOURCES a milliampere but
     // SINKS about a microamp (dac.md): with the input above VDD/2 the
@@ -496,7 +530,7 @@ void td_inverting() {
         if (span > 1950) span = 1950;
         const uint16_t lo = static_cast<uint16_t>((2048 + 30) / 4);
         const uint16_t hi = static_cast<uint16_t>((2048 + span) / 4);
-        if (!OpampInvertingPga<Op0>::init(w, OpampBot::dac, 40)) {
+        if (!OpampInvertingPga<Op0>::init(w, bot, 40)) {
             verdict("inverting PGA init refused for ", wiper_name(w), false);
             all_ok = false;
             continue;
@@ -509,6 +543,46 @@ void td_inverting() {
         print_gain(g);
         print(serial, " = ", want, "/1000   ", got, "/1000   ",
               ((got - want) * 1000) / (want < 0 ? -want : want), " permille", crlf);
+    }
+    return all_ok;
+}
+
+void td_inverting() {
+    print(serial, "d the inverting PGA about VDD/2, its input the DAC on MUXBOT", crlf);
+    quiesce();
+    system_up();
+
+    // WHERE THE LADDER'S BOTTOM IS DRIVEN FROM. The slope is judged
+    // against the DAC's PAD (measure_slope()), so it is the ladder's own
+    // ratio only when the ladder's bottom sits on that pad's node. With
+    // MUXBOT on the DAC the bottom is the DAC's internal tap: at no
+    // current the tap and the pad agree (letter b: 0 mV), but under the
+    // ladder's current the AVR128DB64 board measured magnitudes too high
+    // by 32, 70 and 151 permille at -3, -7 and -15 - a fit of
+    // R2/(R1 - 0.13 R) at all three, a source that RISES with the current
+    // it delivers, about 520 Ohm of it (0.13 of 39-27's 4 kOhm unit). No
+    // load on the pad (the board's 10 kOhm and 100 nF, or none) can do
+    // that: a resistance carrying the pad's load current scales every
+    // gain by one factor, and one carrying the ladder's current lowers
+    // the magnitude - neither grows as R1 shrinks, and WIP0 and WIP1 read
+    // within the quantization. So it is the DAC-to-MUXBOT path under load, the
+    // silicon's (the AVR128DB48 board shows the same sign at the middle
+    // gains, docs/avrxt/opamp.md). On a board whose analog net joins
+    // OP0INP (PD1) to the DAC's pad (board.hpp's board::analog_net), the
+    // judged sweep takes MUXBOT on OP0INP: the ladder's bottom on the
+    // node the input is measured on, the source 39-27's gain accuracy
+    // speaks of; the sweep on the DAC's tap is printed beside it, not
+    // judged. A board with no net has only the DAC's tap, and judges it.
+    constexpr bool pad_route = board::analog_net;
+    bool all_ok = true;
+    if constexpr (pad_route) {
+        print(serial, "  MUXBOT on OP0INP (PD1), which the board's analog net joins to the "
+                      "DAC's pad (judged):", crlf);
+        all_ok = inverting_sweep(OpampBot::inp);
+        print(serial, "  MUXBOT on the DAC's internal tap (printed, not judged):", crlf);
+        (void)inverting_sweep(OpampBot::dac);
+    } else {
+        all_ok = inverting_sweep(OpampBot::dac);
     }
     verdict("every inverting gain is within +-10 %", all_ok);
 
@@ -985,7 +1059,20 @@ void th_calibration() {
           counts_uv_signed(before), " uV at ", hex(production), ")", crlf);
     const int32_t before_abs = before < 0 ? -before : before;
     const int32_t after_abs = after < 0 ? -after : after;
-    verdict("the trim does not make the offset worse", after_abs <= before_abs);
+    // "Worse" in the trim's own unit: the trim moves the offset in steps
+    // of step_uv (measured above, 39-27's 0.5 mV nominal), so a residual
+    // within half a step of the production one is the same trim point as
+    // far as the trim can resolve - and two readings of the SAME code
+    // differ by the measurement's noise (measured on the AVR128DB64
+    // board: CAL 0x81 read -174 uV, then -215 uV). Half a step in counts
+    // x256 at the measured rail: step_uv / 2 x 4096 x 256 / (VDD in uV);
+    // step_uv clamped to the 900 uV its verdict above allows.
+    const uint32_t step_clamped = step_uv < 0 ? 0u : (step_uv > 900 ? 900u : static_cast<uint32_t>(step_uv));
+    const int32_t half_step_x256 = static_cast<int32_t>(
+        (step_clamped / 2u) * 4096UL * 256UL / (static_cast<uint32_t>(vdd_mv_) * 1000UL));
+    print(serial, "  half a calibration step is ", half_step_x256, " counts x256", crlf);
+    verdict("the trim does not make the offset worse by half a calibration step or more",
+            after_abs < before_abs + half_step_x256);
     verdict("the trimmed residual is inside one ADC count", after_abs <= 256);
 
     Op0::cal(production);
@@ -1104,12 +1191,31 @@ void ti_events() {
     // DUMP, also a LEVEL. Open loop (MUXNEG = the INN pad, left
     // floating, ladder off) the output runs to a rail; DUMP shorts VOUT
     // to VINN and the op amp becomes a follower of VDD/2.
-    verdict("OP0 open loop: + on VDD/2, - on the floating INN pad",
+    // Open loop, the INN pad DRIVEN from PORT: low, then high. A floating
+    // INN is no instrument here either - its stray capacitance holds what
+    // the last leg left, and a node that happens to sit within the
+    // open-loop gain's reach of VDD/2 (95 dB: about 50 uV for the whole
+    // output range, 39-27's AOL) puts the output anywhere between the
+    // rails (measured on the AVR128DB64 board: 3063 mV). Driven, the
+    // inputs differ by VDD/2 and the output is at its swing limit: within
+    // 0.15 V of the rail, 39-27's VO at a 1.5 mA load, against the ADC's
+    // pad alone here. The pad is released before the DUMP leg below,
+    // which closes VOUT onto it.
+    verdict("OP0 open loop: + on VDD/2, - on the INN pad (PD3)",
             Op0::init({.positive = OpampPos::vdd_div2, .negative = OpampNeg::inn,
                        .mode = OpampMode::software_with_events, .settle_us = 20}));
     Op0::wait_settled();
+    Op0Inn::clear();
+    Op0Inn::output();
     delay_us(clock, 5000);
-    const int32_t open_loop = static_cast<int32_t>(measure_x256<Op0Out>());
+    const int32_t open_high = static_cast<int32_t>(measure_x256<Op0Out>());
+    Op0Inn::set();
+    delay_us(clock, 5000);
+    const int32_t open_low = static_cast<int32_t>(measure_x256<Op0Out>());
+    Op0Inn::input();
+    // 0.15 V in counts x256 at the measured rail: 4096 x 256 x 150 / VDD.
+    const int32_t swing_x256 =
+        static_cast<int32_t>((4096UL * 256UL * 150UL) / static_cast<uint32_t>(vdd_mv_));
     Op0::dump_on(ChLevel{});
     LevelPin::set();
     delay_us(clock, 5000);
@@ -1119,12 +1225,14 @@ void ti_events() {
     const int32_t after_5ms = static_cast<int32_t>(measure_x256<Op0Out>());
     for (uint8_t i = 0; i < 20; ++i) delay_us(clock, 20000);   // 400 ms
     const int32_t after_400ms = static_cast<int32_t>(measure_x256<Op0Out>());
-    print(serial, "  open loop PD2 ", counts_mv(open_loop),
-          " mV; DUMP level high: ", counts_mv(dumped),
+    print(serial, "  open loop PD2: INN low ", counts_mv(open_high), " mV, INN high ",
+          counts_mv(open_low), " mV; DUMP level high: ", counts_mv(dumped),
           " mV; 5 ms after the level drops: ", counts_mv(after_5ms),
           " mV; 400 ms after: ", counts_mv(after_400ms), " mV", crlf);
-    verdict("open loop the output sits at a rail",
-            open_loop > counts_x(3500) || open_loop < counts_x(400));
+    verdict("open loop, INN below VDD/2, the output sits at the top rail (within 0.15 V)",
+            open_high >= counts_x(4096) - swing_x256);
+    verdict("open loop, INN above VDD/2, the output sits at the bottom rail (within 0.15 V)",
+            open_low <= swing_x256);
     verdict("the DUMP event closes VOUT onto VINN: the op amp follows VDD/2",
             near_permille(dumped, counts_x(2048), 80));
     // This is the integrator, with the INN pad's own stray capacitance as

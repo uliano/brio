@@ -429,8 +429,14 @@ holds VDD/2 to 4 mV, a DISABLE event drops SETTLED, and an ENABLE
 event on an op amp that has already settled re-issues READY at once.
 
 **DUMP, and the integrator without an integrator.** OP0 open loop (+
-on VDD/2, - on the floating INN pad, ladder off) sits at the top rail,
-4976 mV. With the DUMP level high the switch closes VOUT onto VINN and
+on VDD/2, - on the floating INN pad, ladder off) sat at the top rail,
+4976 mV, on the AVR128DB48 board, and at 3063 mV on the AVR128DB64
+board: a floating INN holds whatever its stray capacitance kept, and
+within about 50 uV of VDD/2 (95 dB of open-loop gain, table 39-27) the
+output is anywhere between the rails. The suite therefore drives INN
+(PD3) from PORT for the open-loop verdicts, low then high, and judges
+the output within 0.15 V of each rail (39-27's output swing), then
+releases the pad. With the DUMP level high the switch closes VOUT onto VINN and
 the op amp becomes a follower of VDD/2: 2486 mV. When the level drops
 the output is an integrator whose only capacitor is the floating INN
 pad's stray, and what it does then is the pad's business, not the op
@@ -480,6 +486,17 @@ Implemented but not bench-verified:
   rail) is rev. A4 only and is a current figure: it cannot be observed
   on the A5 boards of this bench, and there is no work-around to
   encode.
+- **`test_avr_opamp` on a board with the analog net** (the AVR128DB64
+  board: PD1, PD6 and PD7 joined, 10 kOhm and 100 nF on them): the DAC
+  the letters source from drives that load, OP1INN carries its level
+  and is never selected, and every wait after a DAC step is ten of the
+  net's R C at its parts' tolerances, 12.6 ms. There the inverting
+  sweep on the DAC's internal tap read -3097, -7492 and -17267 permille
+  at -3, -7 and -15 (R2/(R1 - 0.13 R) at all three: the DAC-to-MUXBOT
+  path under the ladder's current), so letter `d` judges the sweep with
+  MUXBOT on OP0INP (PD1), which the net joins to the DAC's pad, and
+  prints the internal tap's beside it; that judged sweep, the driven
+  open loop and letter `h`'s half-step bound are not yet run there.
 - **DA silicon**: there is none - the family has no OPAMP - so the
   gating is verified by compilation on all four DA packages and by
   nothing else.

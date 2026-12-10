@@ -106,7 +106,7 @@
 // the single-board set z in one, the two-board set y in the other; the
 // 128 KB DA and DB build one.
 //
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: groups = abcdefgnop,hijklmq
 // build: monitor_speed = 460800
 

@@ -103,7 +103,7 @@
 // k..p in the second, q..w in the third. The 128 KB DA and DB build one
 // image.
 //
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: groups = abcdefghij,tklmnopx,qrsuvw
 // build: monitor_speed = 460800
 
@@ -631,9 +631,21 @@ void ta_routes() {
 
     // What must be refused at run time (the compile-time twins live in
     // test/family_avrxt/neg/).
-    verdict("SPI1 ALT2 refused on a 48-pin part (DB errata 2.11.1)",
-            !S1::init({.route = SpiRoute::alt2}));
-    verdict("SPI0 ALT2 refused (PORTG is 64-pin)", !S0::init({.route = SpiRoute::alt2}));
+    // ALT2 is the package's (spi.hpp's route table): SPI0's PG4..PG7 and
+    // SPI1's PB4..PB7 are both bonded on 64 pins alone, and SPI1's 48-pin
+    // listing is non-functional (DB errata 2.11.1). On 64 pins each host
+    // claims its pads - ones no board file gives a job - and hands them
+    // back at once; a refused init claims nothing.
+    constexpr bool alt2 = package_pins >= 64;
+    const bool s1_alt2 = S1::init({.route = SpiRoute::alt2});
+    if constexpr (alt2) S1::release();
+    verdict(alt2 ? "SPI1 ALT2 accepted on a 64-pin part (PB4..PB7)"
+                 : "SPI1 ALT2 refused on a 48-pin part (DB errata 2.11.1)",
+            s1_alt2 == alt2);
+    const bool s0_alt2 = S0::init({.route = SpiRoute::alt2});
+    if constexpr (alt2) S0::release();
+    verdict(alt2 ? "SPI0 ALT2 accepted on a 64-pin part (PG4..PG7)" : "SPI0 ALT2 refused (PORTG is 64-pin)",
+            s0_alt2 == alt2);
 #else
     ea_route_legs();
 

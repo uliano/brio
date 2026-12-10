@@ -45,7 +45,7 @@
 // analyzer on that desk, each phase also prints what the chip sees on
 // its own EVOUT pads: the edges counted on PD2 and PB2 over 300 ms.
 
-// build: boards = db48,ea48
+// build: boards = db48,db64,ea48
 
 #include <avr/interrupt.h>
 #include <stdint.h>

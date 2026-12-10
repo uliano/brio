@@ -13,7 +13,7 @@
 //
 // Wiring: PA7 -> ~330 ohm -> LED -> GND (or a probe on PA7).
 
-// build: boards = db28,db32,db48,ea48
+// build: boards = db28,db32,db48,db64,ea48
 
 #include "avrxt/clock.hpp"
 #include "avrxt/delay.hpp"

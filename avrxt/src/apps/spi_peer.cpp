@@ -46,7 +46,7 @@
 // the peer's clock sets its CLK_PER/6 client ceiling, so its quality is
 // itself a bench fact and the DUT asks for it with the `ident` command.
 
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>

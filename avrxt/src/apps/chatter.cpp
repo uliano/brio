@@ -7,6 +7,8 @@
 // Wiring: none. Console on USART2 ALT1 (PF4/PF5) at 460800, like every
 // bench app.
 
+// build: boards = db48,db64
+
 #include <avr/interrupt.h>
 
 #include "avrxt/clock.hpp"

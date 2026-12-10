@@ -524,22 +524,30 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **`TcdClock::extclk` on the DB.** That board boots from a crystal on
-  PA0/PA1 and has no external clock to give the TCD (measured on the
-  DA, above).
+- **`TcdClock::extclk` on the DB.** On the DB the field's EXTCLK is
+  "External Clock or external crystal oscillator" (DS40002247 25.5.1),
+  so a DB board's crystal clocks the TCD there (measured on the DA's
+  external clock, above). `test_avr_clock` letters 8 and 9 run a TCD on
+  it on the AVR128DB64 board, the DB board with the 32.768 kHz crystal
+  those letters need; not yet run there.
 - **The ALT1 and ALT3 routes as waveform sources.** ALT1's pin claim and
   release are verified but no waveform is measured on PB4/PB5; ALT3 is
-  PORTG, absent from the 48-pin bench chips. (ALT2 carries the
-  alternate-route erratum's measurement on the DB, on PF0/PF1.)
+  PORTG, which only the AVR128DB64 board bonds, and no letter drives it.
+  (ALT2 carries the alternate-route erratum's measurement on the DB, on
+  PF0/PF1.)
+- **The alternate-route erratum on ALT1.** On a board whose PF0/PF1
+  carry a 32.768 kHz crystal (`board::xosc32k`: the AVR128DB64 and
+  AVR128DA48 boards) letter `a` takes the erratum's two verdicts on
+  ALT1 instead, WOB on PB5; not yet run there.
+- **Letter `a`'s 64-pin route table.** ALT1's WOC/WOD on PB6/PB7 and
+  ALT3 judged present, and a WOC on ALT1 accepted, from `package_pins`;
+  not yet run on the AVR128DB64.
 - **WOC and WOD on the ALT2 route, PF2/PF3.** No letter drives them:
   PF2/PF3 are the boards' standard I2C bus, and on the AVR128DB64 board
   they carry an EEPROM. What would measure them: letter j's WOC/WOD
   block with the route set to ALT2 and PF2/PF3 read back as pin events
   into the TCB meters (event channels 4 and 5), on a board with no
   device on the bus and its LED and button jumpers open.
-- **Errata 2.13.2 on the DA.** The DA board's ALT2 pads PF0/PF1 carry
-  its 32.768 kHz crystal; a DA board with them free would take letter
-  `a`'s two verdicts.
 - **Input modes 1, 2, 3, 5 and 6.** Exposed and validity-checked
   against table 25-5; their signatures need per-state discrimination
   that the wireless rig does not have, so none of them is measured.

@@ -64,7 +64,7 @@
 // auto-baud and error-tolerance tests are measured against, so its
 // quality is itself a bench fact.
 
-// build: boards = db48,da48,ea48
+// build: boards = db48,db64,da48,ea48
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>

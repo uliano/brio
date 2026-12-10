@@ -1032,8 +1032,10 @@ client selects itself with INVEN on its own pulled-up SS pin.
 - SPI1 electrically: it is exercised on route NONE only - the
   register work, not a wire;
 - SPI0 DEFAULT and ALT2 electrically: the suite runs on ALT1 and leaves
-  DEFAULT (PA4-PA7) unwired, and ALT2 needs a 64-pin package this bench
-  does not have;
+  DEFAULT (PA4-PA7) unwired; on a 64-pin part letter `a` judges both
+  instances' ALT2 accepted (SPI0 on PG4-PG7, SPI1 on PB4-PB7), its pads
+  claimed and handed back, with no byte on them - not yet run on the
+  AVR128DB64;
 - the errata refusals are proven by what the driver REFUSES, not by what
   the silicon does: nobody has watched SPI1 ALT2 fail on a 48-pin part,
   or a pinless DA host lose Host mode with SSD = 0;

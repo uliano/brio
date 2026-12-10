@@ -364,7 +364,7 @@ XOSCHF in crystal mode `Pll::source_ok(xoschf)` is false and
 
 **On the AVR128DA48** (REVID 0x17, rev A7, the board's 24 MHz external
 clock into PA0, 5 V; `test_avr_clock` 25 verdicts with the two letters
-only that board builds, CLKOUT on PA7 from boot):
+only the boards with a 32.768 kHz crystal build, CLKOUT on PA7 from boot):
 
 - The OSCHF sweep, the twelve prescalers of the external clock and the
   manual tune behave as on the DB, the console following at 9600; the

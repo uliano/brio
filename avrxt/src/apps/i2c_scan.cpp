@@ -15,6 +15,8 @@
 // is printed with its code: it means the wire is misbehaving, not
 // merely empty. Serial console @ 460800 on USART2 ALT1 (PF4/PF5).
 
+// build: boards = db48,db64
+
 #include <avr/interrupt.h>
 #include <stdint.h>
 #include <variant>

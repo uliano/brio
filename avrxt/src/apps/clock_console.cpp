@@ -15,6 +15,7 @@
 //   is quiet, then tells them. The app speaks Hz; which prescaler
 //   produces them is the clock's detail.
 //
+// build: boards = db48,db64
 // build: monitor_speed = 115200
 //
 // Console @ 115200 (not 460800: the USART needs CLK_PER >= 16 x baud,
