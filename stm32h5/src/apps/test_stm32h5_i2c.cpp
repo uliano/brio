@@ -87,9 +87,11 @@
 //      completion within 20 ms, recover() under the hold, both lines sampled
 //      under it and after, and the arbiter's next request started at once
 //      under the hold - a probe of nobody, no unstick() - judged by its
-//      status and the peer's count); the peer holds SDA (a tenure into it, then after a PE
-//      cycle i2c_arb_lost, the bus free at the peer's STOP); SDA held until
-//      three SCL falls (unstick()); a tenure exact after each
+//      status, i2c_line_held inside start(), and the peer's count); the peer
+//      holds SDA (a tenure into it answered i2c_bus_busy inside start(), then
+//      after a PE cycle i2c_line_held inside start(), no SCL fall at the peer,
+//      the bus free at the peer's STOP); SDA held until three SCL falls
+//      (unstick()); a tenure exact after each
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -2106,9 +2108,15 @@ void th_held() {
     // THE ARBITER'S NEXT REQUEST, AT ONCE. A timed bus (util/bus_master.hpp)
     // calls recover() and starts the next queued request in the same turn,
     // with no unstick(): here a probe of the address nobody holds, started
-    // with the peer still holding SCL, whose one right answer is
-    // i2c_nack_addr. The tenure's own bound (200 ms) outlasts the hold's
-    // remaining 40 ms.
+    // with the peer still holding SCL. recover()'s PE cycle cleared BUSY, so
+    // the block reads the bus free over a low SCL: start() reads the pads and
+    // answers i2c_line_held at once, nothing written (util/i2c_bus.hpp). THE
+    // BOUND on "at once": under 20 us. The refusal is under a hundred
+    // instructions (the Request's fields, three compares, one ISR load, one
+    // IDR load, two stores), 5000 cycles at 250 MHz leave room for a tick and
+    // a console interrupt landing inside it, and the answer it is told from -
+    // a START into the held clock, bounded by the tenure's own 200 ms - is ten
+    // thousand times longer; the ruler's 1 us truncation is inside the room.
     const uint32_t t_probe = CycleCounter::now();
     const uint8_t probe = tenure<Host1>(nobody, nullptr, 0, nullptr, 0, I2cSpeed::fast_400k);
     const uint32_t probe_us = (CycleCounter::now() - t_probe) / (SysClock::hz / 1'000'000u);
@@ -2128,7 +2136,7 @@ void th_held() {
     print(serial, "  a 60 ms stretch at the address: completion within 20 ms ", early ? "yes" : "no", ", SCL held ",
           scl_held ? 1 : 0, "; recover() ", rec ? 1 : 0, " idle ", idle ? 1 : 0, "; under the hold SCL ",
           scl_under ? "high" : "LOW", " SDA ", sda_under ? "high" : "LOW", " BUSY ", busy_under ? 1 : 0,
-          "; the next request at once (a probe of nobody): ", probe, " (i2c_nack_addr ", i2c_nack_addr, ") in ",
+          "; the next request at once (a probe of nobody): ", probe, " (i2c_line_held ", i2c_line_held, ") in ",
           probe_us, " us, then SCL ", scl_after ? "high" : "LOW", " SDA ", sda_after ? "high" : "LOW",
           "; unstick() after it ", pulses, "; the peer: matches ", rep.addr_hits, ", received ", rep.aux0,
           ", STOPs ", rep.stops, ", flags ", hex(rep.flags), crlf);
@@ -2137,9 +2145,9 @@ void th_held() {
                   armed && async && !early && scl_held);
     bench.verdict("recover() under the held SCL reads PE back clear and leaves the host idle", rec && idle);
     bench.verdict("the arbiter's next request started at once after recover(), under the hold, no unstick() between, "
-                  "a probe of an address nobody holds: i2c_nack_addr, and the peer took no byte of it (one match, "
-                  "nothing received)",
-                  probe == i2c_nack_addr && got && rep.addr_hits == 1u && rep.aux0 == 0u);
+                  "a probe of an address nobody holds: i2c_line_held inside start(), under 20 us, and the peer took no "
+                  "byte of it (one match, nothing received)",
+                  probe == i2c_line_held && probe_us < 20u && got && rep.addr_hits == 1u && rep.aux0 == 0u);
     bench.verdict("the next tenure on the same host, with no init(), runs exact at both ends", next);
 
     // ---- SDA held by the peer, taken on a quiet wire ----------------------
@@ -2152,6 +2160,19 @@ void th_held() {
     const bool held_armed = peer_act(Op::hold_sda, h);
     const bool sda_low = wait_until<Ruler>([] { return !SdaPin::read(); }, 100'000u);
     const bool busy_seen = Raw1::busy();
+    // THE WIRE BEFORE THE START (util/i2c_bus.hpp): the peer's SDA fall with
+    // SCL high is a START the block saw, so BUSY stands - another owner's
+    // tenure as far as the block knows - and start() answers i2c_bus_busy at
+    // once; after recover()'s PE cycle BUSY is clear over the still-held SDA,
+    // and start() reads the pads and answers i2c_line_held at once. Neither
+    // puts a byte on the wire: the peer counts SCL falls (aux0), and none
+    // may come. The line_held answer's bound is the probe's above, 20 us. The
+    // bus_busy answer comes after judge_wire()'s watch with BUSY standing
+    // (i2c.hpp): 3125 polls at 250 MHz, each more than 8 cycles (100 us) and
+    // under 64 - some twenty instructions, three loads across the bus bridge at
+    // up to ten cycles each - so 100 to 800 us, plus the probe's 20: from 100 to
+    // under 900 us, still two hundred times inside the tenure's own bound it is
+    // told from.
     static const uint8_t one[1] = {0x55};
     tally.clear();
     host_done = false;
@@ -2160,18 +2181,20 @@ void th_held() {
     r1.tx = lend<Lease::reply>(one);
     r1.tx_len = 1;
     r1.speed = I2cSpeed::fast_400k;
-    const bool async1 = !Host1::start(r1);
-    const bool done1 = done_within(arbiter_limit_us);
-    const uint8_t st1 = done1 ? host_status : tenure_timed_out;
-    const bool rec1 = done1 || Host1::recover();
-    host_done = false;
-    const bool async2 = !Host1::start(r1);
-    const bool done2 = done_within(arbiter_limit_us);
-    const uint8_t st2 = done2 ? host_status : tenure_timed_out;
-    if (!done2) {
-        (void)Host1::recover();
-    }
-    // The hold's 200 ms deadline from the action's start, of which some 45 ms
+    const uint32_t t1 = CycleCounter::now();
+    const bool sync1 = Host1::start(r1);
+    const uint32_t us1 = (CycleCounter::now() - t1) / (SysClock::hz / 1'000'000u);
+    const uint8_t st1 = Host1::status();
+    const bool idle1 = Host1::idle();
+    const bool rec1 = Host1::recover();
+    const bool busy_after_rec = Raw1::busy();
+    const uint32_t t2 = CycleCounter::now();
+    const bool sync2 = Host1::start(r1);
+    const uint32_t us2 = (CycleCounter::now() - t2) / (SysClock::hz / 1'000'000u);
+    const uint8_t st2 = Host1::status();
+    const bool idle2 = Host1::idle();
+    const bool quiet = !done_within(1'000u) && tally.ev == 0u && tally.er == 0u;
+    // The hold's 200 ms deadline from the action's start, of which a few ms
     // have gone: 200 ms more are waited for SDA to rise, which with SCL high
     // is a STOP on the wire.
     const bool sda_back = wait_until<Ruler>([] { return SdaPin::read() && SclPin::read(); }, 200'000u);
@@ -2181,16 +2204,21 @@ void th_held() {
     const bool hgot = peer_report(hr);
     const bool next2 = clean_after<Host1>(I2cEngine::interrupt);
     print(serial, "  SDA held by the peer: low ", sda_low ? 1 : 0, ", BUSY ", busy_seen ? 1 : 0,
-          "; a tenure into it: ", done1 ? "answered " : "no answer within 20 ms ", done1 ? st1 : 0u,
-          "; after recover() (", rec1 ? 1 : 0, ") another: ", done2 ? "answered " : "no answer within 20 ms ",
-          done2 ? st2 : 0u, "; SDA back ", sda_back ? 1 : 0, ", BUSY after it ", free_after ? 0 : 1,
+          "; a tenure into it: ", sync1 ? "answered in start() " : "ON THE WIRE ", st1, " (i2c_bus_busy ",
+          i2c_bus_busy, ") in ", us1, " us; after recover() (", rec1 ? 1 : 0, ", BUSY ", busy_after_rec ? 1 : 0,
+          ") another: ", sync2 ? "answered in start() " : "ON THE WIRE ", st2, " (i2c_line_held ", i2c_line_held,
+          ") in ", us2, " us; SDA back ", sda_back ? 1 : 0, ", BUSY after it ", free_after ? 0 : 1,
           "; the peer counted ", hr.aux0, " SCL falls", crlf);
     bench.verdict("the stage: the peer holds SDA low and the host's peripheral reads the bus busy", held_armed &&
                   sda_low && busy_seen);
-    bench.verdict("a tenure into the held SDA is never answered i2c_ok", async1 && (!done1 || st1 != i2c_ok));
-    bench.verdict("after a PE cycle the next tenure goes out and loses its address's first one bit to the held "
-                  "line: i2c_arb_lost, within the 20 ms limit",
-                  rec1 && async2 && done2 && st2 == i2c_arb_lost);
+    bench.verdict("a tenure into the bus the block reads BUSY is answered i2c_bus_busy inside start(), in 100 to 900 us, "
+                  "the host idle",
+                  sync1 && st1 == i2c_bus_busy && us1 < 900u && us1 >= 100u && idle1);
+    bench.verdict("after a PE cycle (BUSY clear over the held SDA) the next is answered i2c_line_held inside start(), "
+                  "under 20 us, the host idle, no vector entered within 1 ms",
+                  rec1 && !busy_after_rec && sync2 && st2 == i2c_line_held && us2 < 20u && idle2 && quiet);
+    bench.verdict("nothing of either reached the wire: the peer counted no SCL fall under its hold",
+                  hgot && hr.aux0 == 0u);
     bench.verdict("when the peer lets SDA go (a STOP on the wire) BUSY clears, and the next tenure with no "
                   "recover() runs exact at both ends",
                   sda_back && free_after && hgot && next2);

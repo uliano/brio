@@ -102,6 +102,21 @@ below): on the Cortex-M33 nothing else starts it.
 
 
 
+**A held line is answered at once.** `start()` reads both pads (SIO's
+GPIO input, the pads left in their I2C function) before its first command,
+the one that puts the START on the wire, and answers a line low
+`i2c_line_held`, nothing on the wire and no source armed. After a tenure
+that ended on its own STOP the pads are read before the disable cycle, as
+close to the STOP as the request comes, so two hosts starting on one STOP
+both read it free and race for the bus; after any other end (an abort, an
+engine's completion, a `recover()`) they are read after the disable, which
+completes once the block has sent that tenure's STOP. The DesignWare block
+keeps no state for another controller's tenure, so it never answers
+`i2c_bus_busy`: a foreign tenure met with a line low is `i2c_line_held`,
+and one met with both high goes out and is arbitration's. On
+`i2c_line_held` freeing the wire is the program's (`unstick()`, or the
+client's power) before the next request ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free"). The check is two pad reads.
+
 ## Documents of record
 
 The RP2350 datasheet (build 80d627281ed5), 12.2 (the Synopsys DW_apb_i2c
@@ -889,7 +904,11 @@ not yet back. The parked one-entry tenure's false end on another node's
 STOP that the RP2040 measured ([../rp2040/i2c.md](../rp2040/i2c.md)) was
 not seen on this chip: none in twelve passes under pressure on the Cortex-M33
 of a build whose STOP test lacked the state machine's idle, and none in
-120 on the two architectures with it (ten runs of `y` each).
+120 on the two architectures with it (ten runs of `y` each). That is a START
+written into the held wire; `start()` writes none: it reads the wire first
+and answers `i2c_bus_busy` or `i2c_line_held` (the paragraph before
+"Documents of record"), which the held-wire letter of the preemptive suite
+accepts beside the codes above - its run is owed.
 
 **A client disabled to refuse needs some time before it answers again.** Letter
 `q`'s control pass writes six bytes to a peer refusing the third, then probes it at
@@ -944,6 +963,7 @@ here.
 
 Implemented but not bench-verified, each with what would measure it:
 
+- A held line answered by `start()`: letter i judges a request into the peer's held SDA answered `i2c_line_held` inside `start()` in under 50 us, the host idle; letter k races the two hosts on one STOP, each `start()` written after the window and never inside it, the peer's too. Their runs on the desk's RP2040 and RP2350A pair would establish them; the arbitration rounds may now miss when one host's START lands before the other reads the wire, a rate the run would state.
 - What a `dma` tenure costs the chip's SLEEP state: a meter on the rail, the same
   tenure under either value, would measure it.
 - A DMA load outlasting the arbiter's per-bus timeout: by the code `recover()` stops the channels and the

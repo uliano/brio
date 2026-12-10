@@ -359,7 +359,12 @@ own `spi_peer` is that board's suite's instrument (below).
   count and a branch, and no clock is read. The
   engine parameters are `DmaTxEngine<3, Elem>` and `DmaRxEngine<2, Elem>`,
   both or neither, on those two channels alone, the receive at very_high
-  and the transmit at high (armed for its errors alone).
+  and the transmit at high (armed for its errors alone). The refusal is in
+  `start()`'s returned value alone (util/spi_bus.hpp's `SpiStart`, its
+  `status`): `status()` is the word the transfer in flight's interrupt
+  writes, and a refusal stored there could be overwritten before the caller
+  read it ([design/spi-bus.md](../design/spi-bus.md), "One busy check,
+  before anything moves").
 - `SpiClient<1, pins>`: `init(clock, Config)` refusing an answering
   client LSb first (`config_served()`, `spi_client_answers()`), the
   per-frame verbs (`enable()`, `write()`, `writable()`, `poll()`,
@@ -986,6 +991,7 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The busy check's refusal answered in `start()`'s returned value, never in `status()`: its busy-check letter judges it over 64 leads on the engines whose end lands beside a refused call; owed, no board of this family on the desk.
 - **`error_isr()` ending a block whose receive channel was starved**: the
   host raises ERRIE with its two requests and ends a block on an overrun
   `spi_dma_fault`, the design measured on the CH32V203C8T6, where with no

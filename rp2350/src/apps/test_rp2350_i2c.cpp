@@ -65,7 +65,8 @@
 //      rejection, both votes, and THE TIMED BUS - the peer holding SCL -
 //      answered by the arbiter's per-bus timeout
 //   i  THE STUCK BUS: the peer holding SDA, unstick() counting the clocks
-//      until it lets go, then a line nine clocks cannot free
+//      until it lets go, then a line nine clocks cannot free, a request into
+//      it answered i2c_line_held inside start()
 //   j  THE PADS, which is where this chip differs from its predecessor,
 //      on the link's two: the link's pull-ups read the way E9 forces, the
 //      isolation latch dropped by the driver's own hand-over, the whole
@@ -75,7 +76,10 @@
 //      pads are above GP31, through the low half's on the A - and both
 //      pads left isolated again by release()
 //   k  ARBITRATION on the wire, both directions, and an engined read
-//      losing it
+//      losing it - the two hosts started after one STOP, never inside the
+//      window, this board's start() swept across the peer's lag in loop turns
+//      (coarse, then fine) so every run meets the race; the crossing, the
+//      collisions and their lags printed
 //   l  THE ROLES INVERT: this board's client written to and read from by
 //      the peer's host, and a general call commanded of that host refused
 //      there, nothing reaching this client
@@ -87,7 +91,8 @@
 //   n  a NACK in mid-write, at the first byte and on the address, the channel
 //      running; the control, the same write with nothing refused
 //   o  a lost arbitration with the channel launched; the control, the other
-//      direction
+//      direction - letter k's sweep of this board's start() across the peer's
+//      lag
 //   v  a bus error on the channel, a run that leaves the map; the control, the
 //      next write from RAM
 //   u  A READ'S CHANNEL BEHIND THE STOP, under load: reads of 1 to 255 at the three
@@ -210,6 +215,28 @@ const uint8_t* late_flash(uint8_t i) {
 const char* arch_name() { return core_kind == CoreKind::hazard3 ? "Hazard3" : "Cortex-M33"; }
 
 // THE TWO-BOARD LETTERS, over the names above.
+/// Letter k's collision bands below the crossing, in loop turns
+/// (rp_i2c_pair.hpp's seek), measured on this board against the RP2040's
+/// twi_peer over four runs: crossing 5888, aiming high 5880..5884 (4..8 below,
+/// centre 6), aiming low 5788..5794 (94..100, centre 97); the engined read,
+/// crossing 5824, 5778..5784 (40..46, centre 43).
+constexpr uint32_t race_band_high = 6;
+constexpr uint32_t race_band_low = 97;
+constexpr uint32_t race_band_dma = 43;
+/// Letter o's, a write of 255 under dma, over two runs: crossing 5824, aiming
+/// high 5726..5742 (82..98 below, centre 90), aiming low 5734..5748 (76..90,
+/// centre 83) - wider than k's, and its dwell collides in 0 to 6 of 96 rounds.
+/// SEEK, derived from that: the window is the measured spread, eight turns
+/// either side of the centre, and four more for the crossing's wander -
+/// race_o_half = 12; the band holds some sixteen lags at a rate near 3/96 a
+/// round, half a collision expected a lap, so a lap misses with odds about
+/// e^-0.5 = 0.6 and race_o_laps = 14 laps miss with odds 0.6^14 = 8e-4, the
+/// seeded k's figure; the fine passes are the fallback.
+constexpr uint32_t race_o_band_high = 90;
+constexpr uint32_t race_o_band_low = 83;
+constexpr uint32_t race_o_half = 12;
+constexpr uint8_t race_o_laps = 14;
+
 #include "../../../rp2040/src/apps/rp_i2c_pair.hpp"
 
 /// The second set's peer proof: the partner's rail first (pair_power.hpp: an
@@ -639,49 +666,35 @@ void to_write_arbitration() {
     if (!need_peer()) {
         return;
     }
-    struct Round {
-        uint8_t target;
-        bool lose;
-    };
     // Letter k's two addresses: 0x6B against the peer's 0x2C loses at the first
-    // bit, 0x11 wins at the second; letter k's window of 350 us.
-    const Round rounds[] = {{twilink::command_addr, true}, {twilink::low_addr, false}};
-    for (const Round& rd : rounds) {
-        twilink::Params a{};
-        a.ms = 600;
-        a.addr = twilink::dut_addr;
-        a.target = twilink::dut_addr;
-        a.count = 4;
-        a.seed = 0x40;
-        a.aux16 = 120;
-        if (!peer_act(Op::arb, a)) {
-            bench.verdict("the peer accepted the arbitration command", false);
-            return;
-        }
-        const uint32_t s0 = Ruler::now();
-        write_host_ready();
-        fill_pattern(tx_buf, 255, 0xD0);
-        const uint8_t st = arb_tenure<DmaHost>(rd.target, tx_buf, 255, nullptr, 0, 350, I2cEngine::dma);
-        const bool stopped = !DmaTx::busy();
-        twilink::Report r{};
-        const bool rep = write_host_done(a, s0, r);
-        const bool peer_lost = rep && (r.flags & twilink::report_arblost) != 0u;
-        const bool peer_ran = rep && (r.flags & twilink::report_host_ran) != 0u;
-        print(serial, "  a write of 255 under dma -> ", hex(rd.target), " against the peer -> 0x2C: this board ", st,
-              ", the channel ", stopped ? "stopped" : "RUNNING", "; the peer: flags ", hex(r.flags), " status ", r.mstatus, crlf);
-        if (rd.lose) {
-            bench.verdict("A LOST ARBITRATION ON THE CHANNEL: aiming at the higher address, i2c_arb_lost, the channel "
-                          "stopped, the peer's host keeping the bus",
-                          st == i2c_arb_lost && stopped && peer_ran && !peer_lost && r.mstatus == i2c_nack_addr);
-        } else {
-            bench.verdict("THE CONTROL, the other direction: aiming at the lower address this host keeps the bus and "
-                          "nobody answers (i2c_nack_addr), the peer's host the one that loses",
-                          st == i2c_nack_addr && stopped && peer_lost);
-        }
-    }
+    // bit, 0x11 wins at the second; letter k's window of 350 us and its sweep
+    // (rp_i2c_pair.hpp: the peer's lag after the STOP, this board's swept across
+    // it, coarse then fine), each round a write of 255 named for the channel.
+    fill_pattern(tx_buf, 255, 0xD0);
+    const auto up = [] { write_host_ready(); };
+    const auto down = [] {
+        owner = Owner::none;
+        DmaHost::release();
+        host_ready();
+    };
+    const Sweep lose = sweep<DmaHost>(twilink::command_addr, tx_buf, 255, nullptr, 0, I2cEngine::dma,
+                                      Race::lost_here, 0, up, down, race_o_band_high, race_o_half, race_o_laps);
+    print_sweep("a write of 255 under dma -> 0x6B against the peer -> 0x2C (this board must lose)", lose);
+    const Sweep win = sweep<DmaHost>(twilink::low_addr, tx_buf, 255, nullptr, 0, I2cEngine::dma, Race::lost_there,
+                                     lose.cross, up, down, race_o_band_low, race_o_half, race_o_laps);
+    print_sweep("a write of 255 under dma -> 0x11 against the peer -> 0x2C (the peer must lose)", win);
+    const bool stopped = !DmaTx::busy();
+    bench.verdict("A LOST ARBITRATION ON THE CHANNEL: aiming at the higher address, inside the window i2c_arb_lost "
+                  "while the peer's tenure completes, the channel stopped after the sweep; nothing broken",
+                  lose.cross != 0u && sweep_hit(lose, Race::lost_here) && lose.count[3] == 0u && lose.count[4] == 0u &&
+                      stopped);
+    bench.verdict("THE CONTROL, the other direction: aiming at the lower address, inside the window this host keeps "
+                  "the bus (i2c_nack_addr) and the peer's host is the one that loses; nothing broken",
+                  sweep_hit(win, Race::lost_there) && win.count[2] == 0u && win.count[4] == 0u);
     bench.verdict("the command channel is back after the races", command(Op::ping));
 }
 
+// =============================================================================
 // v - a bus error on the channel.
 void tv_write_fault() {
     if (!need_peer()) {

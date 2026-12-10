@@ -943,8 +943,8 @@ void td_dma() {
                 r.len = frames;
                 r.clock = g.clock;
                 r.bits = g.bits;
-                if (DmaHost::start(r)) {
-                    status = DmaHost::status();
+                if (const BusStart answer = bus_start<DmaHost>(r); answer.ended) {
+                    status = answer.status;
                     dma_done = true;
                 }
                 return true;

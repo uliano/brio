@@ -96,11 +96,14 @@
 //    whoever owns it.
 //  - THE HOST ACTION'S RENDEZVOUS is the DUT's window: SDA pulled low by
 //    hand under a high SCL, a START every node on the wire sees, then the
-//    STOP that closes it. This end's start() is written INSIDE the window,
-//    `aux16` microseconds after it opened: a DW master holds a START while
-//    the bus is busy (RP2040 4.3.8: "no other master can take control
-//    until the first master sends a STOP"), so both hosts' STARTs wait on
-//    the one STOP edge and race on it.
+//    STOP that closes it. This end's start() is written ON that STOP, the
+//    window's `aux16` microseconds served first: a host reads the wire
+//    before its START and answers a line held low i2c_line_held
+//    (util/i2c_bus.hpp), so a start() written inside the window would be
+//    refused where a DW master once held it. The DUT's host starts on the
+//    same STOP, and the two race for the bus that follows; `arb`'s `hold_us`
+//    delays this end's start() by that many loop turns after the STOP, the
+//    offset the DUT sweeps its own across.
 //  - THE TIMING: the client is configured for fast-mode-plus, the fastest
 //    bus the DUT walks (its spike filter and SDA setup follow it); the
 //    host action runs at 100 kHz.
@@ -498,7 +501,7 @@ twilink::Report run_serve(const twilink::Params& a, bool fixed_byte) {
 
 /// THE HOST ACTION, a ROLE SWITCH (the header): the client released, the
 /// host brought up, the DUT's window waited for, this end's start() written
-/// inside it. `arb` writes the pattern to `target` once; `host_read` reads
+/// on its STOP. `arb` writes the pattern to `target` once; `host_read` reads
 /// `count` bytes from it, `aux8` times back to back (four at most), and the
 /// Report carries the bytes read (twi_link.hpp).
 twilink::Report run_host(const twilink::Params& a, bool read) {
@@ -529,6 +532,25 @@ twilink::Report run_host(const twilink::Params& a, bool read) {
     }
     if (a.aux16 != 0u) {
         brio::spin_us<Ruler>(a.aux16);
+    }
+    // THE START ON THE WINDOW'S STOP, never inside it: a host reads the wire
+    // first and answers a line held low i2c_line_held (util/i2c_bus.hpp), so a
+    // start() written into the window would be refused, not parked.
+    if (!wait_wire(t0, a.ms, true)) {
+        r.flags |= twilink::report_timed_out;
+        host_live = false;
+        Host::release();
+        (void)go_command();
+        return r;
+    }
+    // THE LAG AFTER THE STOP, for `arb`: `hold_us` turns of a loop whose
+    // counter is volatile (a few cycles a turn, the same every time on one
+    // image), so the DUT can sweep its own start() across this end's - the
+    // race's offset (rp_i2c_pair.hpp's tk_arbitration()). Zero for none.
+    if (!read) {
+        for (volatile uint32_t i = 0; i < a.hold_us;) {
+            i = i + 1u;
+        }
     }
     r.flags |= twilink::report_host_ran;
     const auto tenure = [&]() -> bool {

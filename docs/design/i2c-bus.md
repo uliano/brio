@@ -94,8 +94,8 @@ the same thing from the host's refusal as from the arbiter's: nothing
 was executed and no byte moved. SPI has no
 wire-level outcome to report (no ACK, no arbitration), so the codes it
 adds to the arbiter's are its hosts' own ([spi-bus.md](spi-bus.md)); I2C
-adds the four an I2C host can observe, declared in
-`util/i2c_bus.hpp`:
+adds the four an I2C host can observe on the wire and the two it answers
+before it writes a START, declared in `util/i2c_bus.hpp`:
 
 | Code | Meaning |
 |------|---------|
@@ -103,6 +103,8 @@ adds the four an I2C host can observe, declared in
 | `i2c_nack_data` | no ACK on a written byte: the device would not take it, or had finished early |
 | `i2c_arb_lost` | lost arbitration to another host: not our bus, no STOP sent |
 | `i2c_bus_error` | the tenure is over on any other fault: a protocol violation, on a host that acts on one ("What a host does on the wire"), or, from `start()`, a peripheral out of its control ("The transaction descriptor") |
+| `i2c_line_held` | from `start()`, nothing on the wire: a line read low on a bus the peripheral reads free ("A wire that is not free") |
+| `i2c_bus_busy` | from `start()`, nothing on the wire: the peripheral reads the bus busy with another owner ("A wire that is not free") |
 
 A host with DMA engines adds a fifth, its own: `i2c_dma_fault`, the
 value `bus_engine_status + 4`. Every such host answers it when a DMA channel
@@ -281,7 +283,8 @@ operation that never settled on the SAM C21, a peripheral that would not
 disable on the two DesignWare families, and a START still standing on the STM32G0, which only a program's own use of the
 resource can leave. On the hosts of the F1 lineage a client holding the last
 tenure's STOP past `stop_drain_us` is answered the same way, `i2c_timeout` with
-nothing written. The
+nothing written. And on every host a wire that is not free for a START,
+`i2c_bus_busy` or `i2c_line_held` ("A wire that is not free"). The
 arbiter replies with `status()` on every synchronous
 return (`util/bus_master.hpp`'s contract), so the requester sees these
 in the same `I2cDone` as any outcome of the wire; the arbiter's retry hook
@@ -452,8 +455,11 @@ request that names it does not compile
   the bus is released first. The F1 lineage, the AVR and the SAM C21's
   pump report when the STOP is requested, and the DesignWare peripheral at
   TX_ABRT, so there the STOP may still be going out when the requester
-  hears; the next `start()` copes (the F1 lineage waits for it, the AVR's
-  silicon holds the START).
+  hears; the next `start()` copes (the F1 lineage waits for it, the AVR and
+  the SAM C21 read their bus state Owner and write the address as before,
+  and the DesignWare host, after a tenure that did not end on its own
+  STOP, reads the wire only after the disable that completes once that
+  STOP is out - "A wire that is not free").
 - Arbitration lost: the flag is cleared, no STOP (the other host
   owns the bus), `i2c_arb_lost` reported.
 - Bus error: the flag is cleared, the tenure ends and `i2c_bus_error` is
@@ -511,13 +517,17 @@ different stagings (a 4 ms limit and a 6 ms hold, a
 25 ms limit and a 40 ms hold at the address). What separates them is not
 established, and on both the tenure stands until the arbiter answers.
 
-So a START into a held SDA gets one of two answers, by host and by state:
-it parks and the arbiter times it out, or the silicon answers
-`i2c_arb_lost`. A requester reads both as "the bus
-is not mine", and the recovery ladder ("Not built, noted") stays the
-application's. And since the silicon answers only some of these cases, the
-timeout belongs to the arbiter: the one object that knows a completion is
-owed, living in the kernel that has time events.
+So a START set into a held SDA gets one of two answers, by peripheral and
+by state: it parks and only the arbiter's timeout answers it, or the
+silicon answers `i2c_arb_lost`. That is why no host sets one any more: each
+reads the wire first and answers a held line at once ("A wire that is not
+free", next). What the right-hand column keeps is the silicon's own
+behaviour, the reason for that check. A line held DURING a tenure - the
+left-hand column, a client stretching past every bound, or a DMA load
+starving a channel - no check before the START can see, and the silicon
+answers only some of those cases, so the timeout belongs to the arbiter:
+the one object that knows a completion is owed, living in the kernel that
+has time events.
 
 `timeout_ticks`, the fifth template argument of `BusMaster` and `I2cBus`
 (after `pending_depth` and `Policy`, whose default `BusPassThrough`
@@ -555,6 +565,95 @@ Three decisions worth their line:
 With `timeout_ticks = 0` (the default) none of this exists: the
 generated code is byte-identical to the untimed arbiter's.
 
+## A wire that is not free
+
+A START written into a line held low is a tenure no answer can end but the
+arbiter's timeout, and on most peripherals a START written while the bus is
+another host's waits in the silicon for a STOP that may never come (the
+table above). So every host's `start()`, after its refusals and before it
+writes anything that puts a START on the wire, reads the wire: the
+peripheral's own bus state where it keeps one, and both pads through their
+input register, the pads left in their peripheral function. When the wire
+is not free the request is answered at once, inside `start()`, with nothing
+on the wire and no tenure begun:
+
+- **`i2c_bus_busy`**: the peripheral reads the bus busy with another owner
+  between this host's tenures - a START seen on the wire and no STOP since.
+  A START written there would park behind it.
+- **`i2c_line_held`**: a line reads low on a bus the peripheral reads free.
+  A line low with no tenure on it is held by something no START moves: a
+  client holding SDA after a cut tenure, a clock still held after
+  `recover()`, a short.
+
+What each peripheral can tell apart differs, and each host's own page says
+it:
+
+| host | answered `i2c_bus_busy` | answered `i2c_line_held` |
+|---|---|---|
+| AVR TWI, SAM C21 | BUSSTATE Busy with a tenure on the wire (the AVR watches 100 us: the lines moving or one low; still and high, it forces Idle and goes; the SAM C21's armed inactive-bus time-out returns such a Busy to IDLE by itself) | a line low with BUSSTATE Idle or Unknown (Owner is this host's own STOP still going out, and is left to the address write as before) |
+| STM32G0, STM32H5, STM32F4's FMPI2C1 | BUSY standing through a 100 us watch with the lines moving or one low (it rises on a START and falls on a STOP or with PE; this host's own STOP after a transfer error falls in the watch; still and high, a PE cycle in place and the START goes) | a line low with BUSY clear |
+| STM32F4's classic I2C, CH32V00x, CH32V203/V303, CH32X035 | BUSY standing past `bus_free_us` (100 us) with the lines moving: another controller's clock (still and high, the block reset in place, SWRST, and the START goes) | BUSY standing past `bus_free_us` with the lines still and one low, or a line low with BUSY clear |
+| RP2040, RP2350 (DesignWare) | never: the block keeps no state for another controller's tenure | a line low before the first command |
+
+A held SDA that fell while SCL was high is a START to the peripherals that
+watch for one (the AVR, the SAM C21, the STM32G0, the STM32H5 and the
+FMPI2C1), so there it reads `i2c_bus_busy` until a STOP or a `recover()`,
+after which the same held line reads `i2c_line_held`. The F1 lineage's BUSY
+rises on a low line as well as on a START, and its host tells the two cases
+apart by the lines over the bound alone: a clock that moves is another
+controller's, a wire that stands still with a line low is held.
+
+A BUSY no tenure explains - standing over two lines high and still for the
+whole watch: a glitch read as a START, a line that went low and back with no
+STOP - is cleared in place by every host that keeps a bus state (the PE
+cycle, SWRST, or the AVR's forced Idle; the SAM C21's armed inactive-bus
+time-out does it by itself) and the START goes. Left alone it would answer
+every request `i2c_bus_busy` for ever: a synchronous answer arms no timeout,
+so no `recover()` would come. A clock high and still that long is taken
+for no tenure - SMBus calls a bus free after 50 us of it - with one limit: a
+foreign controller slower than about 5 kHz holds SCL high longer than the
+watch in each high phase, and a host that meets it there clears its BUSY and
+sends its START into that tenure, where arbitration decides.
+
+THE WATCH'S 100 US is twenty half bits of standard mode: a controller
+clocking at 5 kHz or faster moves SCL inside it, and so does every speed a
+Request names. Four stated limits. The read is an instant, so a line that
+goes low after it is the tenure's (arbitration, or the timeout), and a
+foreign START met in its first instants - its SDA fall on the pad before the
+peripheral's bus monitor has registered it - reads as a held line,
+`i2c_line_held`, where the answer an instant later would be `i2c_bus_busy`. On the
+DesignWare a foreign tenure met with both lines high goes out and is
+arbitration's. And a foreign tenure whose clock stands still longer than the
+watch - its client stretching past 100 us, or a controller slower than 5 kHz -
+reads as held: `i2c_line_held` on the F1 lineage with SCL low, `i2c_bus_busy`
+elsewhere. On a bus shared with another controller `unstick()` would clock
+into that tenure, so there the program retries after a while first and spends
+`unstick()` only on a line that stays held.
+
+What the application does. Nothing was `recover()`ed and nothing needs to
+be: the arbiter replies with the status like any synchronous answer
+(`util/bus_master.hpp`), arms no timeout for it - none is armed for a
+request that never went asynchronous - and starts the next request. On
+`i2c_bus_busy`, another controller's tenure ends by itself and the request
+may be posted again; a bus busy for longer than any tenure is a held line,
+and the arbiter will not recover() it - no timeout is armed for a synchronous
+answer - so the program calls the host's `recover()` itself, from main
+context between requests, which makes the next answer `i2c_line_held` where
+the peripheral took the held line for a START. On `i2c_line_held`, freeing the wire is the application's (on a bus with
+another controller, after the retry the limit above asks): the host's
+`unstick()` (nine clocks and a STOP for a held SDA,
+`i2c_unstick_clock_held` for a held clock), a power cycle of the client,
+re-probing the bus - the recovery ladder ("Not built, noted"). The next
+request after the wire is free runs as any other.
+
+The cost is paid by every request: on a free bus, one load of the
+peripheral's state where it keeps one and one load of the pads' input
+register where the two pads share a port (every route of the bench boards
+does; two loads otherwise), a compare and a branch each. The DesignWare host
+reads the two pads through its family's pad verb, one load each. Every host
+but the DesignWare one offers the pad read to a program as `lines_high()`,
+from any context.
+
 ## Not built, noted
 
 The arbiter carries the hook a recovery policy would hang from:
@@ -573,11 +672,11 @@ multi-host backoff remain on demand.
   when to unstick, when to retry, when to take the bus out of service,
   is the application's, or a future policy type's, born with the
   device that needs it.
-- **Multi-host policy.** The host reports `i2c_arb_lost` and the
-  arbiter passes it to the requester untouched. An arbiter
-  that knows it shares the wire (retrying a lost tenure, backing off,
-  refusing to start while another host is in the middle of a
-  transaction) is not designed.
+- **Multi-host policy.** The host reports `i2c_arb_lost`, and
+  `i2c_bus_busy` for a bus another host holds when the request starts
+  ("A wire that is not free"), and the arbiter passes both to the
+  requester untouched. An arbiter that knows it shares the wire
+  (retrying a lost tenure or a busy bus, backing off) is not designed.
 - 10-bit addressing: the arbiter's descriptor has no shape for it.
 - A DAC or sensor active object with word semantics:
   `util/wire.hpp` already gives the big-endian load and store; the

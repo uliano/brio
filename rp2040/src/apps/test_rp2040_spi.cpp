@@ -75,8 +75,10 @@
 //      select released, the reset paid by the next start(), that request
 //      exact with no recover(), directly and queued in SpiBus
 //   j  A REQUEST'S END AND THE ONE BUSY CHECK (rp_spi_async.hpp): a request
-//      over one on the engines refused with nothing moved; a command phase that
-//      stalls or faults leaves the select and the D/C high
+//      over one on the engines refused with nothing moved, the refusal in
+//      start()'s answer and never read as spi_ok over 256 leads whose end lands
+//      beside a refused call; a command phase that stalls or faults leaves the
+//      select and the D/C high
 //   u  A RELEASED REQUESTER, THE SAME OWNER AGAIN (rp_spi_async.hpp): SPI0 released with
 //      its DMA enables set and frames standing, initialized again, one request
 //      exact - and the control with no reset anywhere
@@ -136,6 +138,7 @@
 #include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"
+#include "util/test_spi_refusal.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -271,8 +274,8 @@ uint8_t xfer(const uint8_t* cmd, uint8_t cmd_len, const uint8_t* tx, uint8_t* rx
     transfer_done = false;
     spi0_isr_entries = 0;
     dma_isr_entries = 0;
-    if (H::start(r)) {
-        return H::status();
+    if (const BusStart answer = bus_start<H>(r); answer.ended) {
+        return answer.status;
     }
     return brio::wait_until<Ruler>([] { return transfer_done; }, 200'000u) ? transfer_status : 0xFEu;
 }

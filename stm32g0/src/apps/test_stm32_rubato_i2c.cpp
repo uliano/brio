@@ -40,16 +40,18 @@
 //   holds SCL while TXIS or RXNE waits for a late vector (32.4.8, 32.4.9).
 //   THE PREDICTION: strict at every speed, path and pass; letter x's
 //   landings inside start() find the wire idle.
-//   THE HELD WIRE has two signatures on this host (docs/stm32g0/i2c.md, "And
-//   the wedge has a second signature"): a START into a line already seen low
-//   parks with BUSY standing and only the arbiter's 20 ms answers
-//   (i2c_timeout), and a START put out at once into the held line loses its
-//   first one bit (i2c_arb_lost). A speed change is a PE cycle before the
-//   START (apply(): TIMINGR is PE-gated) and PE = 0 clears BUSY (32.9.7), so
-//   letter h meets the hold at the speed in force in its passes and, once
-//   after them, at another: the prediction is i2c_timeout for the first and
-//   i2c_arb_lost for the second, the requirement judged either way;
-//   recover() is 32.4.6's PE cycle.
+//   THE HELD WIRE: start() reads BUSY and the pads before its START
+//   (util/i2c_bus.hpp). A line already seen low falling under a high SCL
+//   leaves BUSY standing, and the request is answered i2c_bus_busy; after a
+//   PE cycle - recover(), 32.4.6's, or the one a speed change makes before
+//   its START (apply(): TIMINGR is PE-gated), PE = 0 clearing BUSY (32.9.7) -
+//   the pads read low and the answer is i2c_line_held. So letter h meets the
+//   hold at the speed in force in its passes and, once after them, at
+//   another: the prediction is i2c_bus_busy for the first and i2c_line_held
+//   for the second, the requirement judged either way. A START the wire took
+//   between that read and its write keeps the old signatures (a park answered
+//   by the arbiter's 20 ms, i2c_timeout; a loss of the first one bit,
+//   i2c_arb_lost).
 //   THE PRESSURE. TIM14's update interrupt, 16 bits on TIMPCLK = HCLK =
 //   64 MHz at prescaler 0: 97 / 193 / 389 us are 6208 / 12352 / 24896
 //   counts; its dispatch, a 3000-cycle spin and a road-2 post of 517

@@ -396,7 +396,7 @@ the handler of `Display`:
 
 | `status` | what happened | what it leaves | who acts |
 |---|---|---|---|
-| `spi_rejected` | the arbiter's FIFO was full; the host refused a request naming dma: it has no engines, or they cannot carry it (16-bit frames on byte engines, or off a half-word); or a program driving the host directly started a request over one on the engines, the one busy check | nothing on the wire, the select and the D/C unmoved, the request in flight going on | the program: a full FIFO may be tried again, and the busy check's refusal once the first request has ended; what the engines lack never as it stands (`static_assert(Bus::has_dma)`; half-word engines, a buffer aligned to a half-word, or the request named polled) |
+| `spi_rejected` | the arbiter's FIFO was full; the host refused a request naming dma: it has no engines, or they cannot carry it (16-bit frames on byte engines, or off a half-word); or a program driving the host directly started a request over one on the engines, the one busy check, answered in `start()`'s returned value alone (its `status`, util/spi_bus.hpp's `SpiStart`), `status()` left to the request in flight | nothing on the wire, the select and the D/C unmoved, the request in flight going on | the program: a full FIFO may be tried again, and the busy check's refusal once the first request has ended; what the engines lack never as it stands (`static_assert(Bus::has_dma)`; half-word engines, a buffer aligned to a half-word, or the request named polled) |
 | `spi_stalled` | a polled wait ran out of its budget, or the DMA line's wait for the end of the last frame (modes 0 and 2) ran out of its bound | select and D/C high; polled, the block reset and reconfigured to the state applied, both FIFOs empty; on the engines, the reset owed to the next `start()` | nobody: the next request starts on a clean block. Remove the cause: a reset does not start a stopped clock |
 | `spi_dma_fault` | a channel reported a bus error | requests down, both channels put away and bound again, select and D/C high, the block's reset owed to the next `start()`, frames perhaps still shifting until then with the select high | nobody: the arbiter answers and goes on, and the next request the host does not refuse resets the block before anything else |
 | `spi_timeout` | a timed arbiter's limit passed with no completion | the arbiter has already called `recover()` | the program judges the device |
@@ -993,6 +993,10 @@ than 8 and 16 in the Request, a client on the DMA engines - are in
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The busy check's refusal answered in `start()`'s returned value, never in
+  `status()`: letter j of `test_rp2350_spi` judges it over 256 leads on the
+  engines whose end lands beside a refused call (no refusal read as `spi_ok`,
+  the stage met at least once), at the board's next run.
 - A frame lost on the engines ending its request: `spi_dma_fault` from the
   instance's own line, or at a receive completion that finds RORRIS raised, the
   select and the D/C released, the next request exact with no `recover()` from

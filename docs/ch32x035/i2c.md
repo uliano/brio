@@ -127,6 +127,21 @@ What decides correctness even there:
   controller's tenure under a clock of 50 or 20 kHz mostly waits for the per-bus timeout
   ("A request into another controller's tenure", below).
 
+**A wire that is not free is answered at once.** `start()` never sets a
+START into a bus that is not free. BUSY is given `bus_free_us` (100 us)
+after the last tenure's STOP; standing past it, it is judged by the lines
+over that bound, since this BUSY rises on a low line as well as on a START:
+the lines moving - another controller's clock - answer the request
+`i2c_bus_busy`, the lines standing still with one low - a client holding
+SDA, a clock held past the bound - `i2c_line_held` (a BUSY standing over two high lines is 15.9.1's own case for SWRST, which `start()` takes before it sets the START). With BUSY clear
+both pads must read high (INDR, the pads left in their function),
+`i2c_line_held` otherwise. Nothing goes on the wire and nothing needs
+recovering: on `i2c_bus_busy` the request may be posted again, and on
+`i2c_line_held` freeing the wire is the program's (`unstick()`, or the
+client's power) before the next request ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free"). On a free bus the check is
+the BUSY load and one pad load; `lines_high()` offers the pad read to a
+program.
+
 ## Documents of record
 
 The CH32X035 reference manual V1.8 (15.3 for the host's event sequences
@@ -224,7 +239,9 @@ acknowledges) against a CH32V006F8U6 on WeAct's core board running its `twi_peer
   prints both answers; it judges the arbitration the chapter does state - once
   SB is up, the address's first one bit lost within two SCL periods at the
   slowest rate the suite's letter f passes - and the engine's outcome, letter
-  h's reply in its place.
+  h's reply in its place. `start()` sets no such START: it answers the held
+  line `i2c_line_held` (the paragraph before "Documents of record"), which
+  letter h judges through the timed arbiter.
 - **The host's own STOP stands in CTLR1 for under a bit** after the
   completion edge - 320 to 440 cycles at 100 kHz at 48 MHz, and at 400 kHz
   gone by the first look behind the edge (measured, thirteen runs; the
@@ -1103,6 +1120,7 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- A wire that is not free answered by `start()`: letter h judges the peer's held SDA answered `i2c_line_held` within 2 ticks; letter j races the two hosts on one STOP, a round answered `i2c_bus_busy` counted as a miss; letter w counts start()'s `i2c_bus_busy` into a live tenure. Their runs against a partner would establish them.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
   No letter of this target holds the clock while `unstick()` runs; a partner's

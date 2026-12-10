@@ -131,6 +131,21 @@ read of one or two bytes never does, and a write loses nothing. On a device
 whose reads have an effect, a FIFO or a register cleared by reading, name
 `interrupt` for that read or leave memory copies at their default `low`, below
 the channels.
+**A wire that is not free is answered at once.** `start()` never sets a
+START into a bus that is not free. BUSY is given `bus_free_us` (100 us)
+after the last tenure's STOP; standing past it, it is judged by the lines
+over that bound, since this BUSY rises on a low line as well as on a START:
+the lines moving - another controller's clock - answer the request
+`i2c_bus_busy`, the lines standing still with one low - a client holding
+SDA, a clock held past the bound - `i2c_line_held` (a BUSY standing over two high lines is 15.10.1's own case for SWRST, which `start()` takes before it sets the START). With BUSY clear
+both pads must read high (INDR, the pads left in their function),
+`i2c_line_held` otherwise. Nothing goes on the wire and nothing needs
+recovering: on `i2c_bus_busy` the request may be posted again, and on
+`i2c_line_held` freeing the wire is the program's (`unstick()`, or the
+client's power) before the next request ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free"). On a free bus the check is
+the BUSY load and one pad load; `lines_high()` offers the pad read to a
+program.
+
 ## Documents of record
 
 The CH32V00X reference manual V1.5 (15.3 for the host's event
@@ -190,7 +205,9 @@ no `x` and runs its letter by name).
   on this family: the pull-ups are the wire's.
 - **A START into a line held low is answered ARLO** (measured): with a peer
   holding SDA low and no clock on the wire, the START comes back as
-  arbitration lost at once, and the requester gets `i2c_arb_lost`.
+  arbitration lost at once, and the requester gets `i2c_arb_lost`. `start()`
+  sets no such START: it answers the held line `i2c_line_held` (the
+  paragraph before "Documents of record").
 - **A START into a tenure another controller is clocking at 100 kHz is held**
   (measured, raw, this peripheral at 100 kHz too): stored 30 us behind the STOP
   that lets the peer's probe of an address nobody answers go, it raised no ARLO
@@ -759,13 +776,13 @@ of 562 at its shortest.
   us after the post, no timeout spent, and the next request `i2c_ok` in 151 to 154; the
   bound there is the raw one and the kernel's turn twice, the turn read in the same
   round on a request `start()` refuses with nothing on the wire.
-- **A line seen low in the bound: no reset, and the START goes in anyway.** Behind
-  that, "What the silicon does" decides. Under the peer's 24 bytes at 100 and 400 kHz,
-  this board's client half addressed, every request ended on the wire: its probe's
-  `i2c_nack_addr`, 576 of 576 at each. Under the peer's 20 kHz probe, this peripheral a
-  bystander, 569 rounds of 576 had no answer in the 10 ms the letter watches and 7
-  ended `i2c_nack_addr`; the per-bus timeout is the answer. A held SDA is
-  `i2c_arb_lost` at once.
+- **A line seen low in the bound: no reset, and the request answered from the wire.**
+  Behind a peer's tenure of 24 bytes at 100 or 400 kHz, or its 20 kHz probe of
+  nobody, the lines move inside the bound, and `start()` answers `i2c_bus_busy` with
+  nothing on the wire: the letter judges it in every round (its run owed, "Not
+  covered yet"). A START set into those tenures instead - "What the silicon does" -
+  ended on the wire at 100 and 400 kHz and mostly stood past the STOP at 20 kHz,
+  which is why none is set.
 
 **With no per-bus timeout** (`timeout_ticks` 0), staged:
 
@@ -1100,6 +1117,7 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- A wire that is not free answered by `start()`: letter h judges the peer's held SDA answered `i2c_line_held` within 2 ticks through the timed arbiter, letter j's watch every request into a live tenure `i2c_bus_busy` with no reset, and a race round answered `i2c_bus_busy` counted as a miss. Their runs against the desk's partner would establish them (this family's boards are not on the desk).
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
   No letter of this target holds the clock while `unstick()` runs; a partner's

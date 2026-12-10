@@ -1,6 +1,7 @@
 // Host tests for util/inbox.hpp: two kernels on two host cores, the
 // events that cross between them through Inbox/send, the doorbell's
-// bell-first drain, the misposts a wrong-core post earns, and a reply
+// bell-first drain, the misposts a wrong-core post earns, the missends a
+// send from the receiver's own core earns, and a reply
 // that crosses back. Deterministic: the test plays both cores, one at a
 // time, by setting HostPlatform::current_core.
 // Run with: ctest --preset host -R inbox
@@ -170,13 +171,40 @@ TEST_CASE("a post to a queue of the other core is refused and counted") {
     while (Echo::queue.pop()) {}
 }
 
+TEST_CASE("a send from the receiving object's own core is refused and counted") {
+    fresh();
+    brio::HostPlatform::current_core = 1;   // Echo's own core
+    CHECK(!brio::send<Echo>(Ping{1}));
+    CHECK(!brio::Inbox<Echo>::pending());   // nothing of the ring written
+    CHECK(Bell1::rings == 0);               // and no bell rung
+    CHECK(brio::Inbox<Echo>::missends() == 1);
+    CHECK(brio::Inbox<Echo>::overflows() == 0);
+    brio::HostPlatform::current_core = 0;   // from the other core: taken
+    CHECK(brio::send<Echo>(Ping{2}));
+    CHECK(brio::Inbox<Echo>::missends() == 1);
+    run_core1();
+    CHECK(Echo::seen == std::vector<uint8_t>{2});
+    // The count saturates rather than wrapping.
+    brio::HostPlatform::current_core = 1;
+    for (uint32_t i = 0; i < 70000u; ++i) {
+        (void)brio::send<Echo>(Ping{3});
+    }
+    CHECK(brio::Inbox<Echo>::missends() == UINT16_MAX);
+    // clear() is the broom for this count too.
+    brio::Inbox<Echo>::clear();
+    CHECK(brio::Inbox<Echo>::missends() == 0);
+    brio::HostPlatform::current_core = 0;
+}
+
 TEST_CASE("bells first: a send during the drain is not lost") {
     fresh();
     brio::send<Echo>(Ping{1});
     brio::HostPlatform::current_core = 1;
     Bell1::pop_all();                   // the isr's first act
-    // ... a send lands here, between the pop and the drain:
+    // ... a send from core 0 lands here, between the pop and the drain:
+    brio::HostPlatform::current_core = 0;
     brio::send<Echo>(Ping{2});
+    brio::HostPlatform::current_core = 1;
     CHECK(Bell1::pending == 1);         // its bell stands: a second pass will run
     (void)brio::Inbox<Echo>::drain();   // this pass takes both anyway
     while (K1::step()) {}

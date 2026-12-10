@@ -127,7 +127,12 @@ answer bit is 1 and the host's MOSI is low at the select's fall
 (measured); a client that only listens is served in all four. And on
 the CH32V003 a sleeping core stops the DMA controller, so that part's
 `idle()` does not sleep while an engined transaction is in flight
-([dma.md](dma.md)).
+([dma.md](dma.md)). The refusal is in `start()`'s returned value alone
+(util/spi_bus.hpp's `SpiStart`, its `status`): `status()` is the word the
+transfer in flight's interrupt writes, and a refusal stored there could be
+overwritten before the caller read it
+([design/spi-bus.md](../design/spi-bus.md), "One busy check, before anything
+moves").
 
 The page is long because the host's costs are on it. In order: the
 documents of record; what the silicon does; the types and verbs; the
@@ -1188,6 +1193,7 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The busy check's refusal answered in `start()`'s returned value, never in `status()`: letter i judges it over 64 leads on the engines whose end lands beside a refused call; owed, no board of this family on the desk.
 - **`error_isr()` ending a block whose receive channel was starved**: the
   host raises ERRIE with its two requests and ends a block on an overrun
   `spi_dma_fault`, the design measured on the CH32V203C8T6, where with no

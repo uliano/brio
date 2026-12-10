@@ -124,6 +124,30 @@ inline constexpr uint8_t spi_overrun = bus_engine_status + 1u;
 /// (docs/design/spi-bus.md, "What follows each code").
 inline constexpr uint8_t spi_stalled = bus_engine_status + 2u;
 
+/// What start() answers on every family's SpiHost that can hold DMA engines,
+/// and on the host target's simulated SpiHost (the AVR's, which has none and so
+/// nothing in flight to refuse over, keeps the plain bool). It converts to the
+/// bool util/bus_master.hpp's engine contract reads - `ended` true when the
+/// request ended inside the call, false when the engines have it and a
+/// TransferDone follows - and carries, when `ended` is true, that end's
+/// code in `status`. The reason is the one refusal a host answers while a
+/// request of its own is still on the engines: status() is then the word
+/// the running request's interrupt writes, and a refusal written there could
+/// be overwritten by that interrupt between start() and the caller's read
+/// and read as spi_ok. So the refusal lives in this value alone and status()
+/// is left to the running request. Every caller reads the answer from the
+/// value start() returned - util/bus_master.hpp's bus_start() reads it for
+/// either shape of start(), and the arbiter and devices/dcs_link.hpp start
+/// through it. status() after a start() that ended holds that start's code only
+/// when no request of the host's own was in flight at the call; a suite that
+/// drives an idle host by construction may read it so, nothing else. `status`
+/// is not meaningful when `ended` is false.
+struct SpiStart {
+    bool ended;
+    uint8_t status;
+    constexpr operator bool() const { return ended; }
+};
+
 /// The arbiter under SPI's name. `pending_depth` is how many requests
 /// may wait while one is in flight (a further one is answered
 /// spi_rejected at once); `timeout_ticks` is per bus and in kernel

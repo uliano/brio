@@ -1547,7 +1547,7 @@ struct I2c {
     static void clear(uint32_t icr_mask) { regs().ICR = icr_mask; }
     static void clear_all() { regs().ICR = I2cClear::all; }
 
-    static bool busy() { return (regs().ISR & I2C_ISR_BUSY) != 0u; }
+    [[gnu::always_inline]] static bool busy() { return (regs().ISR & I2C_ISR_BUSY) != 0u; }
     /// Valid at an address match: true = the controller is READING, so
     /// this target transmits (32.9.7).
     static bool host_reads() { return (regs().ISR & I2C_ISR_DIR) != 0u; }
@@ -2236,9 +2236,11 @@ public:
     /// failures that move nothing, answered through status(): a speed
     /// this kernel clock cannot produce, an address outside 0x08..0x77
     /// (i2c_address_in_range) or `engine = I2cEngine::dma` on a host with
-    /// no engines bound, all i2c_rejected, and a START still standing
-    /// (i2c_bus_error), which only a program's own use of the resource can
-    /// leave: the arbiter's recover() takes a parked one. That is the I2cHost
+    /// no engines bound, all i2c_rejected; a bus BUSY with another owner's
+    /// tenure (i2c_bus_busy) and a line read low on a bus the block reads
+    /// free (i2c_line_held), both before anything is written; and a START
+    /// still standing (i2c_bus_error), which only a program's own use of the
+    /// resource can leave: the arbiter's recover() takes a parked one. That is the I2cHost
     /// contract (docs/design/i2c-bus.md). The Request's buffers stay the client's
     /// loans until the reply; the engine keeps its own copy of the other
     /// fields, so the Request itself may go once this returns.
@@ -2257,6 +2259,27 @@ public:
             status_ = i2c_rejected;
             phase_ = Phase::idle;
             return true;
+        }
+        // THE WIRE BEFORE THE START (util/i2c_bus.hpp, i2c_bus_busy and
+        // i2c_line_held). BUSY rises on a START on the wire and falls on a
+        // STOP or with PE (32.9.7). Standing here it is judged over a bound
+        // (judge_wire()): this host's own STOP still going out - a tenure a
+        // transfer error ended by a STOP of its own before STOPF - falls in
+        // it; another owner's tenure, behind which a START written would wait
+        // for a free bus with no bound, is answered i2c_bus_busy; a BUSY no
+        // tenure explains is cleared in place. BUSY clear, both pads must read
+        // high (IDR, the pads left in their function): a line low on a bus the
+        // block reads free - a client holding SDA, a clock held across a
+        // recover()'s PE cycle, which clears BUSY - is one no START can move,
+        // and a START into it is a tenure only the arbiter's timeout ends. A
+        // free bus costs two loads, nothing written.
+        if (S::busy() || !lines_high()) [[unlikely]] {
+            const uint8_t wire = judge_wire();
+            if (wire != i2c_ok) {
+                status_ = wire;
+                phase_ = Phase::idle;
+                return true;
+            }
         }
         apply(r.speed);
         status_ = i2c_ok;
@@ -2314,6 +2337,91 @@ public:
     /// The engine's completion status, read by the app glue for the
     /// TransferDone payload.
     static uint8_t status() { return status_; }
+
+    /// Both lines read high at their pads (IDR, whoever drives them): one
+    /// load when the two share a port. start() asks it before a START;
+    /// a program may ask it from any context.
+    static bool lines_high() {
+        if constexpr (pins.scl.port == pins.sda.port) {
+            constexpr uint32_t both = SclPin::mask | SdaPin::mask;
+            return (SclPin::P::in() & both) == both;
+        } else {
+            return SclPin::read() && SdaPin::read();
+        }
+    }
+
+    /// The watch judge_wire() keeps over a standing BUSY: twenty half bits of
+    /// standard mode (docs/design/i2c-bus.md, "A wire that is not free").
+    static constexpr uint32_t watch_us = 100;
+    /// The least a poll of that watch can take, read in the STM32H5's release
+    /// listing: some twenty instructions - the ISR load and its test, two pad
+    /// reads (each a call of Pin::read, the loop being cold), the compare, the
+    /// count and the branch - three of them peripheral loads, so more than
+    /// eight cycles on a core that retires one instruction a cycle at most.
+    static constexpr uint32_t watch_poll_min_cycles = 8;
+    /// The watch as a count of polls at the core rate in force: at least
+    /// watch_us whatever a poll costs above its minimum. 100 x 250 cycles a
+    /// microsecond over 8 is 3125 polls at the STM32H5's 250 MHz; the product
+    /// stays under 32 bits for any rate.
+    static uint32_t watch_polls(DelayRate rate) {
+        // Before init() names a rate the fastest core of the family is assumed:
+        // the watch then lasts longer, never shorter.
+        const uint32_t cpu = rate.cycles_per_us != 0u ? rate.cycles_per_us : 250u;
+        return watch_us * cpu / watch_poll_min_cycles;
+    }
+
+    /**
+     * BUSY standing, or a pad read low, at start(): judged over a bound with
+     * both lines watched (util/i2c_bus.hpp's i2c_bus_busy and i2c_line_held).
+     * With BUSY clear the pads alone answer. With BUSY standing, twenty half
+     * bits of standard mode (100 us, the F1 lineage's bus_free_us) are
+     * watched: BUSY falling in them - this host's own STOP landing after a
+     * tenure a transfer error ended before STOPF, or a foreign tenure's STOP -
+     * lets the START go, the pads read again; the lines moving, or one held
+     * low, answer i2c_bus_busy (another controller's clock, or a held SDA the
+     * block took for a START); the lines standing still and high for all of it
+     * are a BUSY no tenure explains - a glitch read as a START, a line that
+     * went low and back with no STOP - which only PE clears (32.9.7): the PE
+     * cycle is taken here, in place, and the START goes. Left standing, that
+     * BUSY would answer every request i2c_bus_busy, since a synchronous answer
+     * arms no timeout and no recover() would come. A still, high SCL for 100 us
+     * is no tenure's: SMBus calls a bus free after 50 us of it (tHIGH:MAX).
+     * Cold; it writes nothing but that PE cycle.
+     */
+    [[gnu::noinline, gnu::cold]] static uint8_t judge_wire() {
+        const auto bits = [] { return (SclPin::read() ? 1u : 0u) | (SdaPin::read() ? 2u : 0u); };
+        if (!S::busy()) {
+            return lines_high() ? i2c_ok : i2c_line_held;
+        }
+        const uint32_t first = bits();
+        bool moved = false;
+        // THE BOUND IN CORE CYCLES, no timer read (SysTick may be off: the
+        // tickless platform's): a poll takes more than watch_poll_min_cycles, so
+        // watch_polls() polls last at least watch_us; a poll's twenty-odd
+        // instructions with three loads across the bus bridge at up to ten
+        // cycles each stay under 64 cycles, so the watch lasts under eight times
+        // watch_us.
+        for (uint32_t polls = watch_polls(cs_rate_); polls != 0u; --polls) {
+            if (!S::busy()) {
+                return lines_high() ? i2c_ok : i2c_line_held;
+            }
+            if (bits() != first) {
+                moved = true;
+            }
+        }
+        if (moved || first != 3u) {
+            return i2c_bus_busy;
+        }
+        (void)S::cycle();
+        S::clear(I2cClear::all);
+        ++unwedged_;
+        return i2c_ok;
+    }
+
+    /// How many times start() has cleared a BUSY standing over an idle wire
+    /// (judge_wire()): a count, what a suite prints to say whether the case
+    /// was reached.
+    static uint16_t unwedges() { return unwedged_; }
 
     /// The instance's interrupt body - call from its vector.
     /// Returns true when the tenure just completed: the edge on which the
@@ -2863,6 +2971,7 @@ private:
     // before the tenure.
     static inline volatile Phase phase_ = Phase::idle;
     static inline volatile uint8_t status_ = i2c_ok;
+    static inline uint16_t unwedged_ = 0;
     // Bumped by the handler (ES0548 2.10.2), read from thread context by
     // spurious_bus_errors(): a volatile word, so a polling read sees it.
     static inline volatile uint16_t berr_count_ = 0;

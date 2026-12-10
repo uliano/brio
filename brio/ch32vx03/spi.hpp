@@ -109,7 +109,8 @@
  * from an odd address or over engines of uint8_t, a run across 64 KB on the
  * CH32V303's DMA1 (SpiHost below). And a host with engines refuses any
  * request while a block of its own is still on them - the one busy check,
- * made first, the same way whichever engine the request names.
+ * made first, the same way whichever engine the request names, its refusal in
+ * start()'s returned SpiStart alone (util/spi_bus.hpp).
  * One part of a dma request runs in a loop inside start(): a command phase
  * with a data phase behind it. Inside start() the
  * chip-select setup time is a busy wait, and a request that changes the
@@ -1558,7 +1559,30 @@ public:
     /// called directly. The answer is the completion style, never a verdict:
     /// status() carries how the transaction ended. When it answers true after
     /// frames moved, the last SCK edge is behind it.
-    static bool start(const Request& r) {
+    static SpiStart start(const Request& r) {
+        // THE ONE BUSY CHECK (docs/design/spi-bus.md, "One busy check, before
+        // anything moves"): this host's own transfer still on the engines refuses
+        // the request, whichever engine it names, before the block, the select or
+        // the D/C moves - one load and a branch, on a host with engines. The
+        // refusal is the returned value alone: status() is the word the running
+        // transfer's interrupt writes, and a refusal stored there could be
+        // overwritten before the caller read it (util/spi_bus.hpp's SpiStart).
+        if constexpr (has_dma) {
+            if (dma_active_) [[unlikely]] {
+                return SpiStart{true, spi_rejected};
+            }
+        }
+        // An ended request left nothing on the engines, so no interrupt writes
+        // the status word read here; one that went to the engines carries a
+        // status SpiStart says is not meaningful (util/spi_bus.hpp), read
+        // without a branch.
+        const bool ended = start_body(r);
+        return SpiStart{ended, status()};
+    }
+
+    /// start()'s body after the busy check: everything a request that no
+    /// transfer of this host's own is in flight meets. Called by start() alone.
+    [[gnu::always_inline]] static bool start_body(const Request& r) {
         if constexpr (!has_dma) {
             if (r.engine == SpiEngine::dma) {
                 // This host has no engines: refused before the block, the
@@ -1567,18 +1591,7 @@ public:
                 return true;
             }
         } else {
-            // THE ONE BUSY CHECK (docs/design/spi-bus.md, "One busy check,
-            // before anything moves"): this host's own block still on the
-            // engines refuses the request, whichever engine it names, before
-            // the select, the D/C or the block moves. An engineless host has
-            // nothing in flight here: a polled request completes inside
-            // start(). The channels are this host's alone for the whole image
-            // (docs/design/dma.md, "The ownership rule"), so no other owner's
-            // block is a case.
-            if (dma_active_) [[unlikely]] {
-                status_ = spi_rejected;
-                return true;
-            }
+            // The busy check is start()'s, ahead of this body.
             if (reset_owed_) [[unlikely]] {
                 (void)reset_block();
             }

@@ -626,7 +626,7 @@ public:
 
     // ---- the bus state machine (33.6.2.3) -----------------------------------
 
-    static I2cBusState bus_state() {
+    [[gnu::always_inline]] static I2cBusState bus_state() {
         return static_cast<I2cBusState>((regs().SERCOM_STATUS &
                                          SERCOM_I2CM_STATUS_BUSSTATE_Msk) >>
                                         SERCOM_I2CM_STATUS_BUSSTATE_Pos);
@@ -1295,12 +1295,15 @@ public:
     /// move nothing: a request whose speed cannot be programmed, whose
     /// address is outside 0x08..0x77 (i2c_address_in_range), or that names
     /// I2cEngine::dma on a host with no engine, answered i2c_rejected
-    /// through status(), and a SYSOP that never settled (i2c_bus_error,
-    /// below). That is the I2cHost contract (docs/design/i2c-bus.md).
+    /// through status(); a bus BUSY with another owner's tenure
+    /// (i2c_bus_busy) and a line read low on a bus the host reads IDLE or
+    /// UNKNOWN (i2c_line_held), both before anything is written; and a
+    /// SYSOP that never settled (i2c_bus_error, below). That is the I2cHost
+    /// contract (docs/design/i2c-bus.md).
     ///
-    /// A tenure against a BUSY bus is the silicon's to hold: writing ADDR
-    /// while another host owns the wire parks the START until the bus
-    /// goes idle (33.6.2.4.2) - the held-START behaviour.
+    /// A tenure against a BUSY bus is never started: writing ADDR while
+    /// another host owns the wire would park the START until the bus goes
+    /// idle (33.6.2.4.2), a held START only the arbiter's timeout answers.
     static bool start(const Request& r) {
         // What the engine reads, field by field - the reply capsule is
         // the arbiter's, and a copy of the whole Request is a memcpy call
@@ -1324,6 +1327,26 @@ public:
             phase_ = Phase::idle;
             return true;
         }
+        // THE WIRE BEFORE THE START (util/i2c_bus.hpp, i2c_bus_busy and
+        // i2c_line_held). BUSSTATE BUSY is a START another device made and no
+        // STOP since (33.6.2.3); OWNER is this host's own last STOP still
+        // going out, which the ADDR write follows as it always has. IDLE or
+        // UNKNOWN, both pads must read high (PORT IN, the pads left in their
+        // function with INEN set): a line low on a bus the host reads free -
+        // a client holding SDA behind recover()'s forced IDLE - is one no
+        // START can move. Nothing is written either way; a free bus costs
+        // the STATUS load and one PORT load.
+        const I2cBusState bus = S::bus_state();
+        if (bus == I2cBusState::busy) [[unlikely]] {
+            status_ = i2c_bus_busy;
+            phase_ = Phase::idle;
+            return true;
+        }
+        if (bus != I2cBusState::owner && !lines_high()) [[unlikely]] {
+            status_ = i2c_line_held;
+            phase_ = Phase::idle;
+            return true;
+        }
         if constexpr (has_engines) {
             dma_ = r.engine == I2cEngine::dma;
         }
@@ -1341,6 +1364,18 @@ public:
     /// The engine's completion status, read by the app glue for the
     /// TransferDone payload.
     static uint8_t status() { return status_; }
+
+    /// Both lines read high at their pads (PORT IN, whoever drives them):
+    /// one load when the two share a port group. start() asks it before a
+    /// START; a program may ask it from any context.
+    static bool lines_high() {
+        if constexpr (pads.scl_pin.port == pads.sda_pin.port) {
+            constexpr uint32_t both = SclPin::mask | SdaPin::mask;
+            return (Port<pads.scl_pin.port>::in() & both) == both;
+        } else {
+            return SclPin::read() && SdaPin::read();
+        }
+    }
 
     /// SERCOM interrupt body - call from SERCOMn_Handler(). Returns true
     /// when the tenure just completed (Stop sent or bus lost): the edge

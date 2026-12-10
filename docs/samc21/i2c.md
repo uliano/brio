@@ -47,13 +47,13 @@ arbiter over that engine on the platform `P`
 ([platform.md](platform.md)), with four pending requests,
 `BusPassThrough` (no policy of its own between the requests) and a
 per-bus timeout of 20 ms in kernel ticks. **The timeout is not optional
-on this chip**: a tenure started while something that is not a tenure
-holds SDA low parks its START in the hardware, and on this silicon that
-START never fires when the line is released ("A tenure into a busy bus
-parks in hardware", below), so without a timeout - `util/i2c_bus.hpp`'s
-default, 0 - that tenure never ends and the arbiter serves nobody again.
-With one, the arbiter answers the tenure `i2c_timeout` and `recover()`s
-the engine. The timeout counts the kernel's ticks, so the platform's
+on this chip**: a line a client holds in the middle of a tenure stops the
+tenure with no flag this silicon raises outside its SMBus time-outs, so
+without a timeout - `util/i2c_bus.hpp`'s default, 0 - that tenure never
+ends and the arbiter serves nobody again. With one, the arbiter answers the
+tenure `i2c_timeout` and `recover()`s the engine. (A line already held
+when a request starts is `start()`'s to answer, with nothing on the wire:
+the paragraph before "Documents of record".) The timeout counts the kernel's ticks, so the platform's
 ticker must run, and it must sit above the longest tenure a client's
 legal clock stretching makes (a whole tenure, not a byte;
 `util/i2c_bus.hpp`'s comment). `I2cHw::init(clock, measured_rise_ns)`
@@ -119,6 +119,17 @@ errata as code); the types and verbs; how to use; the host's cost,
 measured, and which engine to name by it; the bench findings beyond the
 headline, the write on the transmit engine among them; and what is not
 covered.
+
+**A wire that is not free is answered at once.** `start()` reads
+STATUS.BUSSTATE and both pads (PORT IN, the pads' input buffer on under
+the SERCOM function) before it writes ADDR. BUSY - another host's tenure,
+or a held SDA that fell under a high SCL - is answered `i2c_bus_busy`;
+IDLE or UNKNOWN with a line low - a held line behind `recover()`'s forced
+IDLE - is answered `i2c_line_held`; OWNER is the host's own last STOP
+still going out and is left to the ADDR write. A START is never parked
+behind another tenure, the case "A tenure into a busy bus parks in
+hardware" describes. On `i2c_bus_busy` the request may be posted again; on
+`i2c_line_held` freeing the wire is the program's (`unstick()`) ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free").
 
 ## Documents of record
 
@@ -952,7 +963,10 @@ full), `i2c_timeout` or `i2c_arb_lost`, after the release `i2c_ok`,
 draining window, between a timeout's `recover()` and the marker after
 it, in 20 of the 30 pressed passes. After the release the next tenure
 was `i2c_ok` and the arbiter voted idle with nothing waiting, every
-pass.
+pass. Those are STARTs written into the held wire; `start()` writes none: it
+reads the wire first and answers `i2c_bus_busy` or `i2c_line_held` (the
+orientation's paragraph), which the held-wire letter of the preemptive suite
+accepts beside the three - its run is owed.
 
 **THE FLOOD IS PACED, BECAUSE AT 97 us x 3000 A PROBE A TICK IS MORE THAN
 THIS CORE SERVES.** A flooding probe costs this core some 3500 cycles
@@ -1014,6 +1028,7 @@ Driver gaps (not built), each with its reason:
 
 Implemented but not bench-verified:
 
+- A wire that is not free answered by `start()`: letter g judges a request into the peer's held SDA `i2c_bus_busy` with the bus monitor BUSY throughout and no completion; letter i the same and, after `recover()`, `i2c_line_held`; letter l the wedge through the timed arbiter answered by `start()` within a millisecond; letter o a request into the peer's real tenure `i2c_bus_busy` in under 100 us and the race's late START refused the same way. Their runs on the desk's pair would establish them.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped, no Stop and
   the bus state left as the SERCOM saw it. `test_samc_i2c` letter i asks it

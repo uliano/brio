@@ -152,6 +152,12 @@
 // image of one letter (d, e, g, q and l on the CH32V003) names no second
 // key: its letter runs by name and opens with its own need_peer().
 //
+// THE CENSUS'S 5 % RULE: the CH32V003's image of letter g alone - the DMA
+// engines, two host types and the shared wire watch (ch32v00x/i2c.hpp's
+// I2cWire) - is under it, 1.0 % of its 15 KB left by brio fit. A group of one
+// letter cannot be split again, so the rule is met by size instead: what grows
+// it next is taken from the drivers, as I2cWire's one copy for both hosts was.
+//
 // build: boards = v006k8,v006f8,v003f4
 // build: groups = ai,bcw,d,e,fk,g,q,l
 // build: groups.v006k8 = abcdefgikrwv,hjpq,nlu,ty
@@ -1620,16 +1626,27 @@ void th_kernel() {
     print(serial, "  the wedged tenure answered ", kl::Probe::n, " with status ", kl::Probe::replies[0],
           " after ", took, " ms; SDA still low at the reply: ", still_low ? "yes" : "no", crlf);
     print(serial, "  the answer is ",
-          kl::Probe::replies[0] == i2c_arb_lost
-              ? "i2c_arb_lost - the ENGINE's own wire code"
-              : (kl::Probe::replies[0] == i2c_timeout ? "i2c_timeout - the ARBITER's"
-                                                      : (kl::Probe::replies[0] == i2c_bus_error
-                                                             ? "i2c_bus_error - the engine's"
-                                                             : "another code")),
+          kl::Probe::replies[0] == i2c_line_held
+              ? "i2c_line_held - start()'s, nothing on the wire"
+              : (kl::Probe::replies[0] == i2c_arb_lost
+                     ? "i2c_arb_lost - the ENGINE's own wire code"
+                     : (kl::Probe::replies[0] == i2c_timeout ? "i2c_timeout - the ARBITER's"
+                                                             : (kl::Probe::replies[0] == i2c_bus_error
+                                                                    ? "i2c_bus_error - the engine's"
+                                                                    : "another code"))),
           crlf);
     bench.verdict("a tenure into a wire a FOREIGN CHIP holds down is answered IN ITS PLACE - "
                   "never silence and never i2c_ok",
                   kl::Probe::n == 1u && kl::Probe::replies[0] != i2c_ok);
+    // THE WIRE BEFORE THE START (util/i2c_bus.hpp): BUSY stands under the held
+    // SDA, the lines stand still over bus_free_us with SDA low, and start()
+    // answers i2c_line_held inside the call. THE BOUND: start() spends
+    // bus_free_us (100 us) and its own path, the reply is dispatched in the
+    // pump's same turn, so at most one tick lands between t0 and the reply's
+    // reading, and a second when the pump's first turn waits for one: 2 ticks.
+    bench.verdict("THE HELD SDA IS ANSWERED BY start() ITSELF: i2c_line_held, within 2 ticks of the post, SDA "
+                  "still low at the reply",
+                  kl::Probe::n == 1u && kl::Probe::replies[0] == i2c_line_held && took <= 2u && still_low);
     // THE ARBITER'S LIMIT, in ticks from the post: its one-shot is armed in the
     // request's dispatch, inside the pump's first turn, once start() has returned,
     // with the deadline the tick count then plus bus_timeout_ticks
@@ -2138,12 +2155,17 @@ static_assert(tenure_longest_us(I2cSpeed::standard_100k, 9, 0) < race_behind_us 
 /// board's STOP goes out within tens of microseconds and pulls SCL low
 /// within a bit of that; 200 us covers both and is twice a whole tenure.
 constexpr uint32_t race_tail_us = 200;
-/// THE ATTEMPTS A ROUND MAY TAKE. A miss was observed in 2 of 93 rounds on the
-/// CH32V006 and about 1 of 50 on the CH32X035 (the rate each run prints,
-/// RaceTally). Taken as one in ten, for the odds to hold even if a board has a
-/// worse spell, five misses in a row are 1e-5 a round, so three rounds a run
-/// over forty runs falsely fail with odds of about one in a thousand.
-constexpr uint8_t race_attempts = 5;
+/// THE ATTEMPTS A ROUND MAY TAKE, TO BE MEASURED AGAIN. A miss was observed
+/// in 2 of 93 rounds on the CH32V006 and about 1 of 50 on the CH32X035 with
+/// the peer's START parked in its silicon behind the window; with both starts
+/// now in software after the STOP, each reading the wire first
+/// (util/i2c_bus.hpp), a host whose read comes after the other's START answers
+/// i2c_bus_busy and the round misses - a rate those figures do not cover. Until
+/// it is measured (each run prints it, RaceTally), eight attempts: a miss rate
+/// up to one half fails a round with odds of 1/256, and the figure is to be
+/// re-derived from the measured rate as the old one was (five misses in a row
+/// at one in ten, 1e-5 a round).
+constexpr uint8_t race_attempts = 8;
 
 /// The rounds of this run of the letter and how many of them missed.
 struct RaceTally {
@@ -2154,8 +2176,13 @@ struct RaceTally {
 /// THE ROUND MISSED: both tenures answered with a NACK on their address, no
 /// loss on either side, and the wire shows two tenures. Both NACKs on one
 /// tenure is a real race judged wrong - neither controller reading the bit
-/// it lost - and is not a miss: the verdict below fails on it.
+/// it lost - and is not a miss: the verdict below fails on it. A round this
+/// board's start() answered i2c_bus_busy missed too: the peer's START was on
+/// the wire first, so this host set none (util/i2c_bus.hpp) and nothing raced.
 bool race_missed(const RaceRound& round, bool reported, const twilink::Report& peer) {
+    if (round.status == i2c_bus_busy) {
+        return true;
+    }
     return round.status == i2c_nack_addr && reported && peer.mstatus == i2c_nack_addr &&
            (peer.flags & twilink::report_arblost) == 0u && (round.done_us > race_behind_us || round.tail);
 }
@@ -2287,9 +2314,10 @@ enum class Foreign : uint8_t { bytes_100k = 0, bytes_400k = 1, probe_20k = 2 };
 /// A TENURE LONGER THAN THE BOUND, two ways. AT 100 AND 400 kHz its controller
 /// writes 24 bytes of 0x55, whose acknowledges this board's own client half gives,
 /// the only other chip on the wire: it answers from the event vector (the vector's
-/// glue below), ADDR cleared, each byte taken, the clock free, and start()'s one
-/// store of CTLR1 drops ACK, so the tenure ends on the byte behind the request, a
-/// NACK that is the staging's. AT 20 kHz its probe of nobody, nine clocks of 50 us,
+/// glue below), ADDR cleared, each byte taken, the clock free; start() answers the
+/// request from the wire and writes no CTLR1, so the client goes on acknowledging
+/// and the peer's tenure ends whole (a NACK on a later byte, were a CTLR1 store to
+/// drop ACK, is accepted too). AT 20 kHz its probe of nobody, nine clocks of 50 us,
 /// this block a bystander as beside a third chip. `delay` is the post's moment
 /// behind the peer's START.
 LiveRound live_round(Foreign kind, uint32_t delay) {
@@ -2525,7 +2553,7 @@ void tj_two_hosts() {
         print(serial, "  the ENGINE's start() 30 us into the peer's tenure: returned after ", start_us,
               " us, status ", est, "; the peer's controller: flags=", hex(er.flags), " status=", er.mstatus,
               crlf);
-        bench.verdict("through the engine the same START ends on a wire outcome of its own (never a stall), "
+        bench.verdict("through the engine the same request ends on an answer of its own (never a stall), "
                       "and the peer's tenure ends i2c_nack_addr, undisturbed",
                       est != no_answer && est != i2c_ok && erep && er.mstatus == i2c_nack_addr &&
                           (er.flags & (twilink::report_arblost | twilink::report_buserr)) == 0u);
@@ -2533,7 +2561,8 @@ void tj_two_hosts() {
 
     // ---- 2b. THE WATCH: a request into a tenure longer than the bound ----
     // BUSY up through the whole of bus_free_us and a clock on the wire: SWRST
-    // must not be taken. The post's moment swept by 7 us over 32 rounds, 7 being
+    // must not be taken, and the lines having moved, start() answers the
+    // request i2c_bus_busy with no START set (util/i2c_bus.hpp). The post's moment swept by 7 us over 32 rounds, 7 being
     // prime to the bit at 100 kHz (10 us) and landing on five phases of it at
     // 400 kHz (2.5 us) and prime to the 50 us bit at 20 kHz. The sweep starts behind
     // the peer's START: its start() runs on the STOP, 5 us, and SB and the first
@@ -2557,9 +2586,9 @@ void tj_two_hosts() {
                 const LiveRound w = live_round(kind, (kind == Foreign::probe_20k ? 40u : 18u) + 7u * k);
                 ran_out = static_cast<uint8_t>(ran_out + (w.ran_out ? 1u : 0u));
                 resets = static_cast<uint8_t>(resets + (w.reset ? 1u : 0u));
-                answered = static_cast<uint8_t>(answered + (w.status == i2c_nack_addr ? 1u : 0u));
+                answered = static_cast<uint8_t>(answered + (w.status == i2c_bus_busy ? 1u : 0u));
                 stalled = static_cast<uint8_t>(stalled + (w.status == no_answer ? 1u : 0u));
-                if (w.status != i2c_nack_addr && w.status != no_answer) {
+                if (w.status != i2c_bus_busy && w.status != no_answer) {
                     last_other = w.status;
                 }
                 peer_clean = static_cast<uint8_t>(peer_clean + (w.peer_reported && (kind == Foreign::probe_20k ? w.peer_status == i2c_nack_addr : (w.peer_status == i2c_nack_data || w.peer_status == i2c_ok)) ? 1u : 0u));
@@ -2567,18 +2596,17 @@ void tj_two_hosts() {
                 sum_bad = static_cast<uint16_t>(sum_bad + (w.sum != static_cast<uint16_t>(w.taken * 0x55u) ? 1u : 0u));
             }
             print(serial, "  a request into the peer's ", kind == Foreign::probe_20k ? "probe at 20" : kind == Foreign::bytes_400k ? "24 bytes at 400" : "24 bytes at 100",
-                  " kHz: ", rounds, " posted, the bound ran out in ", ran_out, ", resets taken ", resets, ", its probe of nobody i2c_nack_addr in ",
-                  answered, ", another wire status in ", rounds - answered - stalled, " (the last ", last_other, "), unanswered in 10 ms ", stalled, ", the peer's tenure clean in ", peer_clean, ", bytes taken ", taken, ", sums off ", sum_bad, crlf);
-            // At 100 and 400 kHz this request ends on the wire: a NACK of its probe in all but
-            // a few rounds of the hundreds run, another wire status in those, printed, its START
-            // meeting the end of the peer's tenure, which then may end i2c_bus_error too (1 round
-            // of 576): counted, not judged, there being no reset in it. At 20 kHz this request
-            // stands (the page's finding: a START into a clock slower than 100 kHz), and the
-            // peer's tenure, this block a bystander, is judged whole.
-            bench.verdict("THE WATCH holds: BUSY up through the whole bound with a clock on the wire takes no SWRST, the "
-                          "request ends on the wire at 100 and 400 kHz, a bystander leaves the peer's tenure whole",
-                          resets == 0u && ran_out == rounds && sum_bad == 0u &&
-                              (kind == Foreign::probe_20k ? peer_clean == rounds : stalled == 0u));
+                  " kHz: ", rounds, " posted, the bound ran out in ", ran_out, ", resets taken ", resets, ", answered i2c_bus_busy by start() in ",
+                  answered, ", another status in ", rounds - answered - stalled, " (the last ", last_other, "), unanswered in 10 ms ", stalled, ", the peer's tenure clean in ", peer_clean, ", bytes taken ", taken, ", sums off ", sum_bad, crlf);
+            // At every rate the clock moves inside the bound - a half bit is 1.25 us at
+            // 400 kHz, 5 at 100 and 25 at 20, against 100 us - so the lines move and the
+            // request is answered i2c_bus_busy by start() in every round, nothing of it on
+            // the wire, and the peer's tenure is judged whole.
+            bench.verdict("THE WATCH holds: BUSY up through the whole bound with a clock on the wire takes no SWRST, "
+                          "and start() answers every request i2c_bus_busy with nothing on the wire, the peer's tenure "
+                          "whole",
+                          resets == 0u && ran_out == rounds && sum_bad == 0u && answered == rounds &&
+                              (kind == Foreign::probe_20k ? peer_clean == rounds : true));
         }
         host_ready();
     }

@@ -117,6 +117,7 @@
 #include "stm32h5/ticker.hpp"
 #include "stm32h5/usart.hpp"
 #include "util/print.hpp"
+#include "util/test_spi_refusal.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -268,8 +269,8 @@ bool run_request(const uint8_t* tx, uint8_t* rx, uint16_t n, SpiClock c, SpiMode
     r.engine = e;
     r.cs_setup_us = setup_us;
     host_done = false;
-    if (H::start(r)) {
-        host_status = H::status();
+    if (const BusStart answer = bus_start<H>(r); answer.ended) {
+        host_status = answer.status;
         return true;
     }
     return brio::wait_until<Ruler>([] { return host_done; }, us);
@@ -497,7 +498,9 @@ void tb_refusals() {
     Solo6Dma::Request second = first;
     second.cs = HwNss::ref();
     HwNss::output(true);
-    const bool refused = Solo6Dma::start(second) && Solo6Dma::status() == spi_rejected && HwNss::read();
+    // The refusal is start()'s returned value alone (util/spi_bus.hpp's SpiStart).
+    const SpiStart second_answer = Solo6Dma::start(second);
+    const bool refused = second_answer.ended && second_answer.status == spi_rejected && HwNss::read();
     const bool finished = brio::wait_until<Ruler>([] { return host_done; }, 100'000);
     if (!(async && refused && finished && host_status == spi_ok)) {
         print(serial, "    busy check: async ", async, " refused ", refused, " finished ", finished, " status ",
@@ -506,6 +509,33 @@ void tb_refusals() {
     bench.verdict("a request while one is on the engines is refused before its select moves; the first completes",
                   async && refused && finished && host_status == spi_ok);
     HwNss::release();
+
+    // A REFUSAL IS NEVER READ AS spi_ok (util/test_spi_refusal.hpp): 256 leads
+    // of 8 frames at /64 on the engines (4096 kernel cycles of wire alone, tens
+    // of calls of a few tens of core cycles each at 250 MHz), each overrun by
+    // polled two-frame requests until one starts after its end. The stage - the
+    // lead's end landing inside a refused call or before its answer is read -
+    // is met at least once every 64 rounds: the helper
+    // sweeps the calls' phase (util/test_spi_refusal.hpp).
+    {
+        Solo6Dma::Request lead = first;
+        lead.len = 8;
+        Solo6Dma::Request over = first;
+        static uint8_t over_rx[2];
+        over.rx = lend<Lease::reply>(static_cast<uint8_t*>(over_rx));
+        over.len = 2;
+        over.engine = SpiEngine::polled;
+        const SpiRefusalTally t =
+            spi_refusal_stage<Solo6Dma, Ruler>(lead, over, host_done, over_rx, 2, 256);
+        print(serial, "  256 leads: ", t.refusals, " refused, ", t.ran, " ran after the lead, ", t.lies,
+              " answered spi_ok with nothing received, ", t.wrong, " other faults, leads ended spi_ok ", t.leads_ok, " of ", t.leads_seen, " read",
+              "; the lead's end beside a refused call in ", t.staged, " rounds", crlf);
+        bench.verdict("A REFUSAL IS NEVER READ AS spi_ok: every request over a lead on the engines is answered "
+                      "spi_rejected inside start(), or runs once the lead has ended; every lead whose own status could be read ended spi_ok",
+                      t.lies == 0u && t.wrong == 0u && t.refusals != 0u && t.leads_ok == t.leads_seen);
+        bench.verdict("the stage: the lead's end landed beside a refused call in at least one of 256 rounds",
+                      t.staged != 0u);
+    }
     live = Live::none;
 
     // A polled bound past 32 bits: 65535 frames of 32 bits at /256 with a gap
@@ -621,7 +651,7 @@ void tc_alone() {
         r.len = 16;
         r.clock = SpiClock::div16;
         r.mode = mode_of(m);
-        exact = exact && Solo1::start(r) && Solo1::status() == spi_ok && all_bytes(rx_buf, 16, 0xFFu) &&
+        exact = exact && bus_ended_with<Solo1>(r, spi_ok) && all_bytes(rx_buf, 16, 0xFFu) &&
                 !SoloCs::read() && SoloSck::read() == spi_cpol(mode_of(m));
         SoloCs::set();
     }
@@ -1346,7 +1376,8 @@ void tl_failures() {
         const bool async = !Solo1Dma::start(r);
         brio::spin_us<Ruler>(2000);
         hung = async && !host_done && !SoloCs::read();
-        busy = Solo1Dma::start(r) && Solo1Dma::status() == spi_rejected;
+        const SpiStart again = Solo1Dma::start(r);
+        busy = again.ended && again.status == spi_rejected;
     }
     const bool recovered = Solo1Dma::recover() && SoloCs::read() && !host_done;
     Spi<1>::kernel_clock(4);

@@ -1329,8 +1329,10 @@ void tj_request_end() {
     for (const SpiEngine engine : {SpiEngine::polled, SpiEngine::dma}) {
         const DmaHost::Request over =
             plain_request<DmaHost>(engine, cmd_buf, 1, tx_buf + 128, nullptr, 8, SpiMode::mode0, SpiClocks::div2);
-        const bool inside = DmaHost::start(over);
-        if (inside && DmaHost::status() == spi_rejected && !CsPin::read_out() && DcPin::read_out()) {
+        // The refusal is in start()'s answer alone (pl022/spi.hpp, "THE ONE
+        // BUSY CHECK"): status() belongs to the request on the engines.
+        const SpiStart a = DmaHost::start(over);
+        if (a.ended && a.status == spi_rejected && !CsPin::read_out() && DcPin::read_out()) {
             ++refused;
         }
     }
@@ -1345,6 +1347,105 @@ void tj_request_end() {
                   "start() with the select and the D/C unmoved, and the one in flight ends spi_ok, exact, one interrupt",
                   on_engines && cs_held && still_running && refused == 2u && transfer_done &&
                       transfer_status == spi_ok && dma_isr_entries == 1u && exact);
+
+    // A REFUSAL IS NEVER READ AS spi_ok, staged with the end landing beside it.
+    // 256 rounds, each a first request of 8 frames on the engines (mode 3, /16)
+    // and then requests over it one after another - each a polled write-read of
+    // four frames whose receive bytes are filled with 0xEE first - until one call
+    // has begun after the first's end. Every answer is judged: ended inside
+    // start(); spi_rejected with the four receive bytes untouched, or spi_ok with
+    // the four frames back (a request that ran, the first having ended before its
+    // busy check). A refusal read as spi_ok would be an spi_ok over untouched
+    // bytes: the count of those is the verdict. THE STAGE: a refused call that
+    // began before the first's end and whose answer was read after it - the DMA
+    // line's vector ran inside the call or between the call and the read, where
+    // a refusal stored in the status word would have been overwritten with the
+    // first request's spi_ok. Its count is printed and judged at least one: the
+    // round's first request lasts 8 x 8 x 16 = 1024 clk_peri cycles of wire
+    // alone, the calls between its start and its end follow each other back to
+    // back, and each round begins its calls `round % 64` loop turns later
+    // (util/test_spi_refusal.hpp, the phase sweep), so the lead's end walks the
+    // call loop's turn in steps finer than the window and meets it at least
+    // once in every 64 rounds - four times over in the 256 run.
+    static constexpr uint8_t over_tx[4] = {0x5A, 0xA5, 0x3C, 0xC3};
+    uint16_t staged = 0;
+    uint16_t lies = 0;
+    uint16_t wrong = 0;
+    uint32_t refusals = 0;
+    uint16_t ran = 0;
+    for (uint16_t round = 0; round < 256u; ++round) {
+        next_pattern(8, static_cast<uint8_t>(round));
+        const DmaHost::Request lead =
+            plain_request<DmaHost>(SpiEngine::dma, nullptr, 0, tx_buf, rx_buf, 8, SpiMode::mode3, SpiClocks::div16);
+        const DmaHost::Request over = plain_request<DmaHost>(SpiEngine::polled, nullptr, 0, over_tx, rx_buf + 128, 4,
+                                                             SpiMode::mode3, SpiClocks::div16);
+        transfer_done = false;
+        if (DmaHost::start(lead)) {
+            ++wrong;   // the lead never reached the engines
+            continue;
+        }
+        // THE PHASE, SWEPT (util/test_spi_refusal.hpp's file header): the
+        // round's calls begin `round % 64` loop turns later, so the lead's end
+        // walks the call loop's turn in steps finer than the window.
+        for (volatile uint32_t i = 0; i < round % spi_refusal_phase_turns;) {
+            i = i + 1u;
+        }
+        // At most 4096 calls a round: the lead's end is a few hundred cycles of
+        // DMA latency past its 1024 cycles of wire, and one call is tens of
+        // cycles, so the bound is tens of times what a round takes.
+        bool finished = false;
+        for (uint16_t call = 0; call < 4096u && !finished; ++call) {
+            for (uint8_t i = 0; i < 4u; ++i) {
+                rx_buf[128u + i] = 0xEE;
+            }
+            const bool ended_before = transfer_done;
+            const SpiStart a = DmaHost::start(over);
+            const bool ended_after = transfer_done;
+            bool untouched = true;
+            for (uint8_t i = 0; i < 4u; ++i) {
+                untouched = untouched && rx_buf[128u + i] == 0xEEu;
+            }
+            if (!a.ended) {
+                ++wrong;   // a polled request never goes to the engines
+                (void)brio::wait_until<Ruler>([] { return transfer_done; }, 10'000u);
+                break;
+            }
+            if (a.status == spi_rejected) {
+                ++refusals;
+                if (!untouched) {
+                    ++wrong;
+                }
+                if (!ended_before && ended_after) {
+                    ++staged;
+                }
+                finished = ended_before;
+            } else if (a.status == spi_ok) {
+                if (untouched || !same(over_tx, rx_buf + 128, 4)) {
+                    ++lies;
+                }
+                ++ran;
+                finished = true;
+            } else {
+                ++wrong;
+                finished = true;
+            }
+        }
+        if (!finished || !brio::wait_until<Ruler>([] { return transfer_done; }, 10'000u) ||
+            transfer_status != spi_ok || !same(tx_buf, rx_buf, 8)) {
+            ++wrong;
+        }
+    }
+    print(serial, "  256 rounds of refusals over an 8-frame lead: ", refusals, " refused, ", ran,
+          " ran after the lead's end, ", lies, " answered spi_ok with nothing received, ", wrong,
+          " other faults; the lead's end landed inside a refused call or before its answer was read in ", staged,
+          " rounds", crlf);
+    bench.verdict("A REFUSAL IS NEVER READ AS spi_ok: over 256 leads on the engines every request over one is answered "
+                  "inside start() spi_rejected with nothing received, or runs exact once the lead has ended, and every "
+                  "lead ends spi_ok, exact",
+                  lies == 0u && wrong == 0u && refusals != 0u);
+    bench.verdict("the stage: the lead's end landed between a refused call's busy check and the read of its answer in "
+                  "at least one of the 256 rounds",
+                  staged != 0u);
 
     uint8_t ended = 0;
     ended = static_cast<uint8_t>(ended + (command_stall_ends_high<DmaHost>("a command polled ahead of 16 frames, stalled",

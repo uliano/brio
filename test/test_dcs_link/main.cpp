@@ -720,12 +720,44 @@ TEST_CASE("the link's tenures are polled, so they complete inside start() in def
     CHECK_FALSE(Host::pending());
 }
 
+TEST_CASE("a verb over a host busy with a request of its own is refused, never read as the running one's spi_ok") {
+    // THE ONE BUSY CHECK (docs/design/spi-bus.md): the host refuses a request
+    // while one of its own is held, and says so in start()'s returned value
+    // alone; status() stays the held request's spi_ok. The link reads the
+    // returned value (util/bus_master.hpp's bus_start()), so the verb answers
+    // false with spi_rejected and nothing reaches the panel.
+    fresh();
+    Host::completion(SimSpiCompletion::deferred);
+    Link link{link_config()};
+    wake(link);
+    const uint8_t tile[4] = {1, 2, 3, 4};
+    Host::Request held = request(other_cs, false);   // a tile on the engines, held
+    held.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tile));
+    held.len = 4;
+    REQUIRE_FALSE(Host::start(held));
+    REQUIRE(Host::pending());
+    CHECK(Host::status() == spi_ok);
+    const uint32_t panel_commands = panel().commands_taken();
+    const uint32_t refused = Host::refused_requests();
+    CHECK_FALSE(link.command(Dcs::nop, {}));
+    CHECK(link.status() == spi_rejected);
+    CHECK(Host::status() == spi_ok);   // the word the refusal would have lied through
+    CHECK(Host::refused_requests() == refused + 1u);
+    CHECK(panel().commands_taken() == panel_commands);
+    CHECK(Host::pending());            // the held tile untouched
+    // The tile ends; the same verb then runs.
+    CHECK(Host::finish() == spi_ok);
+    REQUIRE(link.command(Dcs::nop, {}));
+    CHECK(link.status() == spi_ok);
+    CHECK(panel().commands_taken() == panel_commands + 1u);
+}
+
 TEST_CASE("a verb answers with the engine's status, and on a bus made of RAM it cannot fail") {
     fresh();
     Link link{link_config()};
 
     // There is no failure case to stage here, and that is the point: a
-    // verb is `start() && status() == spi_ok`, and this world has no
+    // verb is start()'s answer and its code, and this world has no
     // wire to fail on and no engine to wedge - a refusal is the only
     // false it can produce (the case above). What the pair buys is the
     // engine's own code on the silicon, where a polled request whose

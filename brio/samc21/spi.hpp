@@ -961,8 +961,10 @@ public:
  * start() answers true with spi_rejected before the select, the D/C or the block moves,
  * and the transfer in flight goes on untouched. The arbiter never starts a request over
  * one in flight, so only a program that drives the host directly can meet it, and it
- * reads status() at once: the transfer's own end writes its answer there (spi_ok or
- * spi_dma_fault), so a vector landing between the two reads hands it that answer instead.
+ * reads the refusal from start()'s returned value (util/spi_bus.hpp's SpiStart), never
+ * from status(): the transfer's own end writes its answer there (spi_ok or
+ * spi_dma_fault), and a refusal stored in that word could be overwritten by a vector
+ * landing before the caller read it.
  *
  * THE ENGINE SLOTS: both, the transmit one alone, or neither (the defaults). The
  * engines are samc21/dmac.hpp's, each a channel of the two an image may hold, claimed
@@ -1434,8 +1436,9 @@ public:
 
     /// Run a transaction, or begin it (called by SpiBus from main context). True
     /// when it ended inside the call - a polled request, the empty one, a refused
-    /// one (spi_rejected in status(), the wire untouched, a transfer of this host's
-    /// in flight among the reasons), a command loop that stalled - and false when
+    /// one (spi_rejected, the wire untouched: in status(), but for a transfer of
+    /// this host's in flight, whose refusal is in the returned SpiStart alone), a
+    /// command loop that stalled - and false when
     /// the engines have it and dma_isr() will end it:
     /// util/bus_master.hpp's engine contract. True is "ended", not "succeeded": a
     /// request whose budget ran out returns true with the select released, the
@@ -1445,16 +1448,33 @@ public:
     ///
     /// The request is read through `r` and copied nowhere; on the engines its two
     /// pins are kept.
-    static bool start(const Request& r) {
-        const bool on_engines = r.engine == SpiEngine::dma;
+    static SpiStart start(const Request& r) {
+        // THE ONE BUSY CHECK, first (the class comment): this host's own transfer
+        // still on the engines refuses the request, whichever engine it names,
+        // and nothing moves. The refusal is the returned value alone: status() is
+        // the word the running transfer's interrupt writes, and a refusal stored
+        // there could be overwritten before the caller read it
+        // (util/spi_bus.hpp's SpiStart).
         if constexpr (has_engines) {
             if (dma_active_) [[unlikely]] {
-                // The one busy check, first: this host's own transfer is in
-                // flight, and nothing here moves (the class comment).
-                status_ = spi_rejected;
-                return true;
+                return SpiStart{true, spi_rejected};
             }
-        } else {
+        }
+        // An ended request left nothing on the engines, so no interrupt writes
+        // the status word read here; one that went to the engines carries a
+        // status SpiStart says is not meaningful (util/spi_bus.hpp), read
+        // without a branch.
+        const bool ended = start_body(r);
+        return SpiStart{ended, status()};
+    }
+
+    /// start()'s body after the busy check: everything a request that no
+    /// transfer of this host's own is in flight meets. Called by start() alone.
+    [[gnu::always_inline]] static bool start_body(const Request& r) {
+        const bool on_engines = r.engine == SpiEngine::dma;
+        // The one busy check is start()'s, ahead of this body (it stores
+        // nothing: util/spi_bus.hpp's SpiStart).
+        if constexpr (!has_engines) {
             if (on_engines) {
                 // This host has no engines: refused before the registers, the
                 // select or the D/C are touched.

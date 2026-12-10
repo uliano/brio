@@ -134,8 +134,8 @@ uint8_t run_request(const uint8_t* tx, uint8_t* rx, uint16_t n, SpiClock rate, S
     r.bits = bits;
     r.engine = H::has_dma ? SpiEngine::dma : SpiEngine::polled;
     pair_done = false;
-    if (H::start(r)) {
-        return H::status();
+    if (const BusStart answer = bus_start<H>(r); answer.ended) {
+        return answer.status;
     }
     return brio::wait_until<Ruler>([] { return pair_done; }, 200'000u) ? pair_status : no_answer;
 }

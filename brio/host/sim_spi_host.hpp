@@ -314,10 +314,27 @@ public:
      * `finish()` performs the transfer and hands back the status a
      * `TransferDone` would carry.
      *
-     * The arbiter starts one transaction at a time, so a second held
-     * request is not a case the contract allows; it replaces the first.
+     * THE ONE BUSY CHECK, as every family's host with engines makes it
+     * (docs/design/spi-bus.md, "One busy check, before anything moves"): a
+     * request while one is held is refused, whichever engine it names, the
+     * held one untouched, and counted in refused_requests(). The refusal is
+     * in the returned value alone (util/spi_bus.hpp's SpiStart): status()
+     * stays the held request's, as on the silicon, where the held request's
+     * interrupt writes that word.
      */
-    static bool start(const Request& r) {
+    static SpiStart start(const Request& r) {
+        if constexpr (dma) {
+            if (has_held_) {
+                ++refused_;
+                return SpiStart{true, spi_rejected};
+            }
+        }
+        const bool ended = start_body(r);
+        return SpiStart{ended, status_};
+    }
+
+    /// start()'s body after the busy check.
+    static bool start_body(const Request& r) {
         if (r.engine == SpiEngine::polled) {
             ++polled_;
         } else {

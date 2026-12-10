@@ -1922,19 +1922,28 @@ HeldOutcome held_tenure(Speed speed, bool flood) {
     return o;
 }
 
-/// The held wire's signatures: i2c_timeout (the START parked) and
-/// i2c_arb_lost (the START out into the held line), and i2c_bus_error
-/// where the family's host reports a loss with BUSERR beside it so
-/// (held_bus_error).
+/// The held wire's signatures: i2c_bus_busy and i2c_line_held, start()'s own
+/// answers from the wire (util/i2c_bus.hpp) - every host reads it before its
+/// START - and, for a tenure the wire took between that read and the START,
+/// i2c_timeout (a START parked) and i2c_arb_lost (a START out into the held
+/// line), and i2c_bus_error where the family's host reports a loss with BUSERR
+/// beside it so (held_bus_error).
 constexpr bool held_bus_error = i2c_traits::held_bus_error<I2cTraits>();
 /// The held tenure answered inside its bound (held_answer_ms's arithmetic).
 bool held_in_time(const HeldOutcome& o) {
     return o.from_start <= held_answer_ms * (core_hz / 1000u) + o.turn_gap;
 }
 bool held_signature(uint8_t st) {
-    return st == i2c_timeout || st == i2c_arb_lost || (held_bus_error && st == i2c_bus_error);
+    return st == i2c_bus_busy || st == i2c_line_held || st == i2c_timeout || st == i2c_arb_lost ||
+           (held_bus_error && st == i2c_bus_error);
 }
 const char* status_name(uint8_t st) {
+    if (st == i2c_bus_busy) {
+        return " (i2c_bus_busy)";
+    }
+    if (st == i2c_line_held) {
+        return " (i2c_line_held)";
+    }
     return st == i2c_timeout ? " (i2c_timeout)"
                              : (st == i2c_arb_lost ? " (i2c_arb_lost)" : (st == i2c_bus_error ? " (i2c_bus_error)" : ""));
 }

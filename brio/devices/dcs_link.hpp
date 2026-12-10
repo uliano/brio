@@ -236,7 +236,10 @@ public:
     Mode read_mode() const { return read_.mode; }
 
     /// The engine's own code for the last request it was handed - what a
-    /// caller reads after a `false`. A code other than spi_ok there is a
+    /// caller reads after a `false` - as start() answered it, kept by the
+    /// link (util/bus_master.hpp's bus_start()): the host's status() may hold
+    /// another request's code, since a host refuses a request over one of its
+    /// own in flight in start()'s returned value alone. A code other than spi_ok there is a
     /// failed transfer, or a request the engine refused without moving a
     /// byte: by the engine contract (util/bus_master.hpp) start() returns
     /// true for both and the engine's code says which. Only the link's
@@ -244,7 +247,7 @@ public:
     /// no transaction and leave this code as the previous one left it, so
     /// a caller that must tell the two apart checks valid() and the
     /// length first and reads the code with that in mind.
-    uint8_t status() const { return Host::status(); }
+    uint8_t status() const { return status_; }
 
     /// A command with its parameter bytes (an empty span for none): one
     /// tenure of the write prototype, run to completion before the
@@ -322,12 +325,19 @@ private:
         // status carries the engine's code - and the member it was lent is not read after
         // the return. The false branch of start() is the asynchronous
         // one, and no host in the tree takes it for a polled request.
-        return Host::start(r) && Host::status() == spi_ok;
+        // The answer is read from start()'s own return (bus_start()): over a
+        // request of the host's own still on its engines - the tiled shape's
+        // tile - the refusal is in that return alone, and status() would read
+        // the running request's spi_ok.
+        const BusStart a = bus_start<Host>(r);
+        status_ = a.ended ? a.status : spi_ok;
+        return a.ended && a.status == spi_ok;
     }
 
     Request write_;
     Request read_;
     uint8_t command_ = 0;
+    uint8_t status_ = spi_ok;   // the last verb's answer, as start() returned it
     bool write_valid_ = false;
     bool read_valid_ = false;
     bool valid_ = false;

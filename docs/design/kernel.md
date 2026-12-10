@@ -1827,7 +1827,11 @@ first, so that a send which lands during the drain rings a bell the
 next pass will see; the reverse order loses a wakeup exactly as
 reading data before clearing its flag does. A full inbox drops and
 counts (`overflows()`), like a full queue: nobody waits, so nothing
-deadlocks; what a lost crossing costs is the requester's timeout, as a
+deadlocks. An inbox has one legal sender, the core that is not its
+object's: a `send` from the object's own core would write the head
+under a second core's mask, so `send` asks `on_own_core()` before the
+mask and refuses it - false, nothing written, no bell, counted in
+`missends()` - the mirror of the queue's mispost; what a lost crossing costs is the requester's timeout, as a
 lost reply already does. `publish` stays local (one `send` per remote
 subscriber, written where the publisher knows it crosses), and
 `send_reply_to<Ao, Payload>()` builds the capsule of a request that

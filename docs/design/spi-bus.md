@@ -299,10 +299,18 @@ inside `start()`, and the arbiter replies with whatever the engine's
 
 **One busy check, before anything moves.** A host refuses a request
 while a transfer of its own is still in flight: `start()` returns true
-at once with `spi_rejected` in `status()`, before the select, the D/C or
-the block moves, whichever engine either request names, and every host
-makes the check the same way, first. It is the only busy check there
-is. Under the ownership rule ([dma.md](dma.md), "The ownership rule")
+at once with `spi_rejected`, before the select, the D/C or the block
+moves, whichever engine either request names, and every host makes the
+check the same way, first. It is the only busy check there is. The
+refusal is not read from `status()`: that is the word the transfer in
+flight's interrupt writes at its end, so a refusal stored there can be
+overwritten by that interrupt between `start()` and the caller's read,
+and read as `spi_ok`. So every host that can hold engines answers it in
+`start()`'s returned value alone - util/spi_bus.hpp's `SpiStart`, which
+reads as the arbiter's bool and carries the code in its `status` - and
+leaves `status()` to the transfer in flight. A program that drives a host
+directly reads that `status`; the arbiter, which never meets the refusal,
+reads `status()` as before. Under the ownership rule ([dma.md](dma.md), "The ownership rule")
 the host's channels serve its requests alone, so no host tests for a
 channel held by anyone else. The arbiter never starts a
 request over one in flight, so only a program that drives `SpiHost`

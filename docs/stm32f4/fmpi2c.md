@@ -90,11 +90,12 @@ What decides correctness even there:
   there is.
 - **The timeout.** The timeout given to the arbiter is what ends a tenure a
   wedged device holds, or a read of two or more on a stream other DMA traffic has
-  starved outright ("Bench findings"). With no change of speed since the last tenure, a data
-  line held low parks the START with no error, and nothing in the host answers
-  it. After a change of speed, whose TIMINGR write takes a PE cycle (PE is CR1's
-  enable; below), the same hold is answered `i2c_arb_lost` instead ("Bench
-  findings"). The timeout must sit above the longest legal tenure: 20 ms fits
+  starved outright ("Bench findings"). A data line already held low when a
+  request starts is `start()`'s to answer, with nothing on the wire: BUSY
+  standing (the held SDA read as a START) `i2c_bus_busy`, BUSY clear after a PE
+  cycle - a change of speed's TIMINGR write, or `recover()` - `i2c_line_held`;
+  a START written there would park with no error, or lose its address after
+  the PE cycle ("Bench findings"). The timeout must sit above the longest legal tenure: 20 ms fits
   some 200 bytes at 100 kHz, nine periods a byte, so a 255-byte request (23 ms
   of wire) or a device that stretches wants more.
 - **`init()` after the clock task's.** On the APB or SYSCLK kernel clock,
@@ -150,6 +151,28 @@ What decides correctness even there:
 - **Fast-mode Plus.** A 1 MHz bus wants the 20 mA pad drive turned on by the
   program (`Bus::fast_plus_drive(true)`, a SYSCFG bit `init()` leaves alone; the
   suites call it after `init()`), which nothing turns on by itself.
+
+**A wire that is not free is answered at once.** `start()` reads BUSY and
+both pads (IDR, the pads left in their function) before it writes the
+START. BUSY (23.7.7: it rises on a START and falls on a STOP or with PE)
+standing is watched for at least 100 us, twenty half bits of standard mode -
+a count of polls at the core rate, no timer read, so a tickless program
+watches the same: falling in
+it - this host's own STOP landing after a transfer error ended a tenure
+before STOPF, or another tenure's STOP - lets the START go; the lines moving
+or one held low in it - another controller's tenure, or a held SDA that fell
+under a high SCL, which the block takes for a START - answer `i2c_bus_busy`;
+the lines still and high for all of it - a BUSY no tenure explains, which a
+synchronous answer would otherwise leave for ever - take a PE cycle in place
+(counted in `unwedges()`) and the START goes;
+BUSY clear with a line low - a held line after a PE cycle (`recover()`, or
+the one a change of speed makes before its timing write) - is answered
+`i2c_line_held`. Nothing goes on the wire and nothing needs recovering: on
+`i2c_bus_busy` the request may be posted again, and on `i2c_line_held`
+freeing the wire is the program's (`unstick()`, or the client's power)
+before the next request ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free"). On a free bus the check is one ISR load
+and one IDR load (one register when the pads share a port); `lines_high()`
+offers the pad read to a program.
 
 ## Documents of record
 
@@ -1378,7 +1401,11 @@ suite among the preemptive kernel's.
   request was answered exactly once. While SDA is held they answer `i2c_rejected`; a
   probe that reaches the wire after a `recover()` nearly always answers `i2c_arb_lost`;
   after the release they answer `i2c_ok` or `i2c_nack_addr`, the next tenure is
-  `i2c_ok` and the arbiter votes idle, every pass.
+  `i2c_ok` and the arbiter votes idle, every pass. That is a START written
+  into the held wire; `start()` writes none: it reads the wire first and
+  answers `i2c_bus_busy` or `i2c_line_held` (the paragraph before "Documents
+  of record"), which the held-wire letter of the preemptive suite accepts
+  beside the codes above - its run is owed.
 - **The bus error count** rose by one in each pass of letter `p` and
   nowhere else, seven a run, as on the classic I2C beside it
   ([i2c.md](i2c.md) places it at the write that ends the partner's
@@ -1430,6 +1457,7 @@ Driver gaps, each with its reason:
   cost letter yet. Born with the first measurement of them.
 
 Implemented, not bench-verified (each with what would measure it):
+- A wire that is not free answered by `start()`: letter n judges a request into the partner's held SDA `i2c_bus_busy` (BUSY standing), letter p a request after a PE cycle over a held line `i2c_line_held` with the stream never armed; their run on the Nucleo-F446RE's pair would establish them.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
   No letter of this target holds the clock while `unstick()` runs; a partner's

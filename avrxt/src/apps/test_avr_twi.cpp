@@ -750,22 +750,35 @@ void ta_routes() {
     verdict("dual mode without a client refused",
             !T::init({.dual = true}, SysClock::hz));
 #if defined(TWI1)
-    // TWI1 exists here; its ALT1 route has no dual pair on a 48-pin part
-    // (PB6/PB7 are 64-pin), so a dual client there is refused at run time.
-    verdict("TWI1 ALT1 dual client refused on 48 pins (PB6/PB7 absent)",
-            !T1::init({.route = TwiRoute::alt1, .client = true, .address = 0x20,
-                       .dual = true}, SysClock::hz));
-    verdict("TWI1 ALT2 exists on 48 pins (PB2/PB3)", twi_route_exists(1, TwiRoute::alt2));
+    // What the package bonds, from the DA and DB pinout tables, judged on every
+    // package the suite builds for: PC6/PC7 and PB2/PB3 from 48 pins up,
+    // PB6/PB7 on the 64-pin packages alone. TWI1 ALT1's dual pair is PB6/PB7,
+    // so a dual client there is accepted on 64 pins and refused at run time
+    // below them.
+    constexpr bool pc67 = package_pins >= 48;
+    constexpr bool pb23 = package_pins >= 48 && port_exists('B');
+    constexpr bool pb67 = package_pins >= 64 && port_exists('B');
+    print(serial, "  this package: ", package_pins, " pins; PC6/PC7 ", pc67 ? 1 : 0, ", PB2/PB3 ", pb23 ? 1 : 0,
+          ", PB6/PB7 ", pb67 ? 1 : 0, crlf);
+    const bool alt1_dual = T1::init({.route = TwiRoute::alt1, .client = true, .address = 0x20,
+                                     .dual = true}, SysClock::hz);
+    verdict(pb67 ? "TWI1 ALT1 dual client accepted where PB6/PB7 are bonded (64 pins)"
+                 : "TWI1 ALT1 dual client refused where PB6/PB7 are not bonded (under 64 pins)",
+            alt1_dual == pb67);
     T1::release();
+    verdict("TWI1 ALT2 exists where PB2/PB3 are bonded (48 pins and up)",
+            twi_route_exists(1, TwiRoute::alt2) == pb23);
 
-    // The route table this package really has.
-    verdict("TWI0 DEFAULT has its dual pair (PC2/PC3)", twi_has_dual(0, TwiRoute::def));
-    verdict("TWI0 ALT1's dual pair is PC6/PC7 here",
+    // The route table against the package.
+    verdict("TWI0 DEFAULT has its dual pair (PC2/PC3, every package)", twi_has_dual(0, TwiRoute::def));
+    verdict("TWI0 ALT1's dual pair is PC6/PC7, present where the package bonds them",
             twi_dual_pin(0, TwiRoute::alt1, TwiSignal::sda).port == 'C' &&
             twi_dual_pin(0, TwiRoute::alt1, TwiSignal::sda).pin == 6 &&
-            twi_has_dual(0, TwiRoute::alt1));
-    verdict("TWI1 DEFAULT's dual pair is PB2/PB3 here", twi_has_dual(1, TwiRoute::def));
-    verdict("TWI1 ALT1 has no dual pair here", !twi_has_dual(1, TwiRoute::alt1));
+            twi_has_dual(0, TwiRoute::alt1) == pc67);
+    verdict("TWI1 DEFAULT's dual pair is PB2/PB3, present where the package bonds them",
+            twi_has_dual(1, TwiRoute::def) == pb23);
+    verdict("TWI1 ALT1's dual pair (PB6/PB7) present where the package bonds it",
+            twi_has_dual(1, TwiRoute::alt1) == pb67);
 #else
     ea_route_table();
 #endif
@@ -2511,74 +2524,32 @@ void tm_nacks() {
 }
 
 // ---- n: multi-host arbitration -----------------------------------------------
-
-/// One arbitration round, made DETERMINISTIC by the silicon itself.
-///
-/// A software rendezvous cannot put two STARTs on a bus inside the
-/// hundred nanoseconds a genuine race needs. The hardware can: a host
-/// told to start while the bus is BUSY holds its START and releases it
-/// by itself the moment the bus goes Idle (29.3.2.2.3). So the injector
-/// makes the bus Busy with a foreign START and a whole frame, BOTH
-/// boards arm a START into that, and the injected STOP releases the two
-/// of them on the same edge. Which one wins is then pure wired-AND: the
-/// smaller address byte survives the first differing bit - so aiming the
-/// two hosts at addresses in either order chooses the loser.
-struct ArbRound {
-    uint8_t status = 0xFE;      ///< this board's engine verdict
-    uint8_t mstatus = 0;        ///< MSTATUS on the pass that ended it
-    uint8_t state = 0;          ///< BUSSTATE the instant the round ended
-    uint8_t rx_n = 0;           ///< bytes THIS board's client received
-    uint8_t rx0 = 0;
-    uint16_t hits = 0;
-};
-
-ArbRound arb_round(uint8_t a_target, uint16_t t_us) {
-    ArbRound r{};
-    cl_reset();
-    inject_start_and_byte();               // the bus is Busy for BOTH boards
-    if (T::bus_state() != TwiBusState::busy) {
-        inject_stop();
-        return r;
-    }
-    T::clear_host_flags(TWI_ARBLOST_bm | TWI_BUSERR_bm | TWI_WIF_bm | TWI_RIF_bm);
-    for (uint8_t i = 0; i < 5; ++i) tx_buf[i] = static_cast<uint8_t>(0xD0 + i);
-    (void)Host::start({a_target, lend<Lease::reply>(tx_buf), 5, {}, 0, {}});   // held: the bus is Busy
-    delay_us(clock, t_us);                 // the peer arms into the same Busy bus
-    inject_stop();                         // both held STARTs go out together
-
-    // 100 ms against the winner's tenure of under a millisecond; a round
-    // that never ends is reported 0xFE (neither i2c_ok nor i2c_arb_lost).
-    const bool ended = brio::wait_ticks<P>(
-        [&] {
-            service_client<Client>();
-            const uint8_t s = T::host_status();
-            if ((s & host_flags) == 0u) return false;
-            r.mstatus = s;
-            r.state = static_cast<uint8_t>(s & TWI_BUSSTATE_gm);
-            return Host::isr();
-        },
-        brio::ticks_from_ms<P>(100));
-    r.status = ended ? Host::status() : uint8_t{0xFE};
-    // Whoever won, the loser's client is about to be written to.
-    serve_client_for<Client, 20>();
-    r.rx_n = cl_rx_n;
-    r.rx0 = cl_rx[0];
-    r.hits = cl_addr_hits;
-    return r;
-}
+//
+// A software rendezvous cannot put two STARTs on a bus inside the hundred
+// nanoseconds a genuine race needs. The hardware could: a host told to start
+// while the bus is BUSY holds its START and releases it by itself the moment
+// the bus goes Idle (29.3.2.2.3), and two hosts armed behind one injected
+// Busy would leave on its STOP together. But this host no longer holds a
+// START: start() reads BUSSTATE first and answers a bus Busy with another
+// owner i2c_bus_busy, nothing written (util/i2c_bus.hpp), because a held START
+// is answered by nothing but the bus timeout when the foreign tenure never
+// ends cleanly (letter w). So the race between two of these hosts is not
+// stageable through start(); what this letter judges is that refusal against
+// the injector's foreign tenure, the peer's own START held behind it by its
+// resource (twi_peer's arb), and that the peer's tenure then completes alone.
+// The live race of two hosts behind a real STOP is staged from the SAM C21's
+// side (test_samc_i2c o), where the later START reads the bus Busy.
 
 void tn_arbitration() {
-    print(serial, "n multi-host arbitration: both boards combined, both STARTs released "
-                  "by the same edge", crlf);
+    print(serial, "n multi-host arbitration: a START into a foreign tenure refused, the peer's "
+                  "held START alone on the injected STOP", crlf);
     quiesce();
     verdict("link up", link_up());
     if (const uint8_t kind = peer_kind(); kind != twilink::peer_avrxt) {
-        // The rendezvous is a START HELD by each host behind a bit-banged
-        // Busy and released by the injected STOP. A SAM C21's held START
-        // does not fire when a phantom hold releases (docs/samc21/i2c.md,
-        // its letter g), so against it there is no race to stage here;
-        // the live race between these two chips is staged from the SAM
-        // C21's side, behind a real STOP (test_samc_i2c o).
+        // The peer's half is a START held by its resource behind a bit-banged
+        // Busy and released by the injected STOP. A SAM C21's held START does
+        // not fire when a phantom hold releases (docs/samc21/i2c.md, its
+        // letter g), so against it there is nothing to stage here.
         print(serial, "  the peer is of kind ", kind, crlf);
         bench.skip("the peer does not fire a START held behind a phantom hold - the race "
                    "is test_samc_i2c's letter o there");
@@ -2587,74 +2558,39 @@ void tn_arbitration() {
     }
     verdict("this board's client joins its host (combined)",
             client_polled(twilink::dut_addr));
-
-    const uint16_t offsets[5] = {60, 120, 250, 500, 900};
-    uint8_t a_lost = 0, b_lost = 0, rounds = 0, a_won_clean = 0;
-
-    for (uint8_t dir = 0; dir < 2; ++dir) {
-        // dir 0: this board aims at the HIGHER address and must lose.
-        // dir 1: it aims at the LOWER one and must win.
-        const uint8_t peer_client = dir == 0 ? twilink::command_addr : twilink::low_addr;
-        const uint8_t a_target = peer_client;
-        print(serial, "  round set ", dir == 0 ? "A->0x6B vs B->0x2C (A must lose)"
-                                               : "A->0x11 vs B->0x2C (B must lose)", crlf);
-        for (uint8_t k = 0; k < 5; ++k) {
-            twilink::Params a{};
-            a.ms = 600;
-            a.addr = peer_client;
-            a.target = twilink::dut_addr;
-            a.count = 4;
-            a.seed = 0x40;
-            a.flags = twilink::flag_stop_interrupt;
-            a.aux16 = 0;
-            if (!peer_action(Op::arb, a)) {
-                verdict("the peer accepted the arbitration command", false);
-                continue;
-            }
-            const ArbRound r = arb_round(a_target, offsets[k]);
-            twilink::Report rep{};
-            const bool got = peer_report(rep);
-            ++rounds;
-            const bool a_arb = r.status == i2c_arb_lost;
-            const bool b_arb = got && (rep.flags & twilink::report_arblost) != 0;
-            if (a_arb) ++a_lost;
-            if (b_arb) ++b_lost;
-            if (!a_arb && r.status == i2c_ok) ++a_won_clean;
-            print(serial, "    T=", offsets[k], " us: A status=", r.status,
-                  " MSTATUS=", hex(r.mstatus), " state=", r.state, " A rx=", r.rx_n,
-                  " (", hex(r.rx0), ") | B flags=", hex(rep.flags), " rx=", rep.aux0,
-                  " sent=", rep.aux1, " hits=", rep.addr_hits, crlf);
-
-            if (dir == 0) {
-                verdict("A lost the bus: the engine reports arb_lost", a_arb);
-                verdict("A's MSTATUS carries ARBLOST with WIF",
-                        (r.mstatus & TWI_ARBLOST_bm) && (r.mstatus & TWI_WIF_bm));
-                verdict("A's bus went Busy: it belongs to the winner now",
-                        r.state == TWI_BUSSTATE_BUSY_gc);
-                verdict("A's transaction did NOT land: the peer's client saw nothing",
-                        got && rep.addr_hits == 0);
-                verdict("the winner's four bytes reached A's client intact",
-                        r.rx_n == 4 && r.rx0 == 0x40 && r.hits == 1);
-                verdict("and the peer says its own host completed",
-                        got && (rep.flags & twilink::report_host_ok) != 0);
-            } else {
-                verdict("A won the bus: its write completed", r.status == i2c_ok);
-                verdict("B lost it: the peer reports ARBLOST", b_arb);
-                verdict("nothing of B's write reached A's client", r.rx_n == 0);
-                verdict("A's five bytes reached the peer's client intact",
-                        got && rep.aux0 == 5 && rep.first == 0xD0 && rep.addr_hits == 1);
-            }
-            // The loser's retry on an Idle bus must simply work.
-            wait_ms(5);
-            const uint8_t retry = run_request<Client>({twilink::command_addr, lend<Lease::reply>(tx_buf), 2,
-                                                       {}, 0, {}});
-            verdict("the loser's retry on the idle bus succeeds", retry == i2c_ok);
-            peer_settle();
-        }
-    }
-    print(serial, "  tally over ", rounds, " rounds: A lost ", a_lost, ", B lost ",
-          b_lost, ", A won cleanly ", a_won_clean, crlf);
-    verdict("ARBLOST was positively observed on BOTH boards", a_lost >= 5 && b_lost >= 5);
+    twilink::Params a{};
+    a.ms = 600;
+    a.addr = twilink::low_addr;
+    a.target = twilink::dut_addr;
+    a.count = 4;
+    a.seed = 0x40;
+    a.flags = twilink::flag_stop_interrupt;
+    a.aux16 = 0;
+    verdict("the peer accepted the arbitration command", peer_action(Op::arb, a));
+    cl_reset();
+    inject_start_and_byte();               // the bus is Busy for BOTH boards
+    inj_scl(true);                         // its clock held low: a tenure, not a wedge
+    const bool busy = T::bus_state() == TwiBusState::busy;
+    for (uint8_t i = 0; i < 5; ++i) tx_buf[i] = static_cast<uint8_t>(0xD0 + i);
+    const bool refused = Host::start({twilink::low_addr, lend<Lease::reply>(tx_buf), 5, {}, 0, {}});
+    const uint8_t st = Host::status();
+    delay_us(clock, 250);                  // the peer arms into the same Busy bus
+    inject_stop();                         // its held START goes out alone
+    serve_client_for<Client, 20>();
+    twilink::Report rep{};
+    const bool got = peer_report(rep);
+    print(serial, "  a START into the injected Busy: ", refused ? "answered in start() " : "ON THE WIRE ", st,
+          " (i2c_bus_busy = ", i2c_bus_busy, "); this board's client took ", cl_rx_n, " (", hex(cl_rx[0]),
+          ") | the peer: flags ", hex(rep.flags), " hits ", rep.addr_hits, crlf);
+    verdict("the stage: the injector's START and byte leave the bus Busy", busy);
+    verdict("A START INTO A FOREIGN TENURE IS REFUSED: i2c_bus_busy inside start(), nothing written",
+            refused && st == i2c_bus_busy);
+    verdict("the peer's held START went out alone on the injected STOP: its four bytes reached this "
+            "board's client, its host completed, nothing of this board's write reached the peer",
+            cl_rx_n == 4 && cl_rx[0] == 0x40 && cl_addr_hits == 1 && got &&
+                (rep.flags & twilink::report_host_ok) != 0 && (rep.flags & twilink::report_arblost) == 0 &&
+                rep.addr_hits == 0);
+    peer_settle();
     quiesce();
 }
 
@@ -2791,6 +2727,25 @@ void tp_recovery() {
     print(serial, "  a host told to start on it: MSTATUS=", hex(T::host_status()),
           " after 2 ms, WIF=", went_out ? 1 : 0, crlf);
     verdict("the address never goes out while SDA is held", !went_out);
+
+    // THE TASK ON THE SAME BUS (util/i2c_bus.hpp): start() reads BUSSTATE and
+    // the pads before it writes MADDR. Busy under the hold - and a START of the
+    // resource's own parked in it - the request is answered i2c_bus_busy; after
+    // recover()'s ENABLE cycle and forced Idle over the line still held, the
+    // pads read low and the answer is i2c_line_held. Neither writes MADDR, so
+    // the falls the peer releases on below stay unstick()'s.
+    const bool busy_sync = Host::start({twilink::command_addr, lend<Lease::reply>(tx_buf), 1, {}, 0, {}});
+    const uint8_t busy_st = Host::status();
+    Host::recover();
+    const TwiBusState rec_state = T::bus_state();
+    const bool held_sync = Host::start({twilink::command_addr, lend<Lease::reply>(tx_buf), 1, {}, 0, {}});
+    const uint8_t held_st = Host::status();
+    print(serial, "  the task into it: ", busy_st, " (i2c_bus_busy = ", i2c_bus_busy, "); after recover() (BUSSTATE ",
+          static_cast<uint8_t>(rec_state), "): ", held_st, " (i2c_line_held = ", i2c_line_held, ")", crlf);
+    verdict("a request into the held bus, BUSSTATE Busy, is answered i2c_bus_busy inside start()",
+            busy_sync && busy_st == i2c_bus_busy);
+    verdict("after recover()'s forced Idle over the held SDA, the next is answered i2c_line_held inside start()",
+            rec_state == TwiBusState::idle && held_sync && held_st == i2c_line_held);
 
     const uint8_t pulses = T::unstick();
     const bool freed = Sda::read();
@@ -3067,27 +3022,30 @@ void ts_rebase() {
 
 // ---- t: the timed bus over a wedge -------------------------------------------
 //
-// util/bus_master.hpp's per-bus timeout over THIS engine on a real wedge:
-// the peer holds SDA low from its PORT, a START written into that bus
-// parks in hardware (letter p: the address never goes out) and no
-// interrupt follows, so only the arbiter's own clock can answer. Legs on
-// one timed I2cBus: a client stretching every byte by 1 ms (flow control:
-// completes i2c_ok under the limit); a tenure into the held wire
-// (i2c_timeout ON THE ARBITER'S CLOCK, recover() - the ENABLE cycle and
-// force-idle - run in the same dispatch, SDA still held at the reply); a
-// tenure posted into that still-held SDA behind the forced Idle (the
-// host's ARBLOST, i2c_arb_lost from its own vector); the give-back, the
-// same bus AO carrying the next tenure once the wire is free; and
-// recover() as the bus's Owner mid-byte, the peer stretching 60 ms a byte,
-// the next tenure judged by the peer's report. The kernel's clock is the RTC PIT at 1024 Hz, running since boot
-// (main()); this letter is the one that arms time events on it.
+// util/bus_master.hpp's per-bus timeout over THIS engine, and a real wedge:
+// the peer holds SDA low from its PORT, and a START written into that bus
+// would park in hardware (letter p: the address never goes out) with no
+// interrupt to follow - so start() reads the wire first (util/i2c_bus.hpp)
+// and answers the request itself. Legs on one timed I2cBus: a client
+// stretching every byte by 1 ms (flow control: completes i2c_ok under the
+// limit); a tenure into the held wire (i2c_bus_busy from start(), BUSSTATE
+// Busy under the hold, the arbiter replying in the same dispatch with no
+// timeout armed, SDA still held at the reply); a tenure posted into that
+// still-held SDA behind recover()'s ENABLE cycle and forced Idle (BUSSTATE
+// Idle over the low line: i2c_line_held from start(), no vector's answer);
+// the give-back, the same bus AO carrying the next tenure once the wire is
+// free; and recover() as the bus's Owner mid-byte, the peer stretching 60 ms
+// a byte, answered i2c_timeout on the arbiter's clock, the next tenure judged
+// by the peer's report. The kernel's clock is the RTC PIT at 1024 Hz, running
+// since boot (main()); this letter is the one that arms time events on it.
 //
-// THE BOUND on the reply, derived: the limit is ticks_from_ms(35) = 36
-// ticks of 1024 Hz = 35.16 ms; the time event armed at start() matures on
-// the 36th tick boundary after it, so between 35.16 and 36.13 ms after the
-// post; millis() reads that through its own jitter of up to one tick
-// (0.98 ms) - a reading in [34, 38] ms. The hold ends no earlier than 60
-// ms: the reply lands while SDA is still low, read on the pad.
+// THE BOUND on an answer from start(): the arbiter's dispatch serves the post
+// in the first turn of timed_request()'s loop and the reply is popped in the
+// same turn, so millis() moves at most one tick (0.98 ms) between the post
+// and the reading, plus its own jitter of one: a reading of at most 2 ms,
+// against the arbiter's limit of 36 ticks (35.16 ms) it is told from. The
+// hold ends no earlier than 60 ms: the reply lands while SDA is still low,
+// read on the pad.
 
 struct TimedRun {
     bool replied = false;
@@ -3127,8 +3085,7 @@ TimedRun timed_request(uint8_t len, uint32_t deadline_ms) {
 }
 
 void tt_timed() {
-    print(serial, "t the timed bus: a wedged tenure answered i2c_timeout on the arbiter's clock",
-          crlf);
+    print(serial, "t the timed bus: a wedged tenure answered by start() from the wire", crlf);
     quiesce();
     verdict("link up", link_up());
     TimedBus::init();
@@ -3160,36 +3117,43 @@ void tt_timed() {
     const bool held_before = !Sda::read();
     const TimedRun w = timed_request(2, 200);
     const bool held_after = !Sda::read();
-    print(serial, "  tenure into the held wire: status ", w.status, " (i2c_timeout = ",
-          i2c_timeout, ") at ", w.ms, " ms, SDA low before ", held_before, " and at the reply ",
+    const TwiBusState held_state = T::bus_state();
+    print(serial, "  tenure into the held wire: status ", w.status, " (i2c_bus_busy = ",
+          i2c_bus_busy, ") at ", w.ms, " ms, SDA low before ", held_before, " and at the reply ",
           held_after, ", stale ", TimedBus::stale_events(), ", BUSSTATE after ",
-          static_cast<uint8_t>(T::bus_state()), crlf);
-    verdict("the wedged tenure comes back i2c_timeout ON THE ARBITER'S CLOCK, inside [34, 38] "
-            "ms of the post",
-            held_before && w.replied && w.status == i2c_timeout && w.ms >= 34u && w.ms <= 38u);
-    verdict("and it lands while SDA is STILL HELD: the diagnosis is the timeout's, not the "
+          static_cast<uint8_t>(held_state), crlf);
+    verdict("the wedged tenure is answered BY start() ITSELF: i2c_bus_busy (BUSSTATE Busy under the hold) "
+            "within 2 ms of the post, never the arbiter's timeout",
+            held_before && w.replied && w.status == i2c_bus_busy && w.ms <= 2u &&
+                held_state == TwiBusState::busy);
+    verdict("and it lands while SDA is STILL HELD: the diagnosis is the host's, from the wire, not the "
             "release's",
             held_after);
-
     // Leg 2b: a tenure posted into the still-held SDA behind recover()'s forced
-    // Idle. The bus is declared Idle, so the host's START goes out onto a wire
-    // the peer holds low: its first address bit, a one (command_addr's top bit
-    // after the shift), reads low, and the host's ARBLOST - slow()'s branch -
-    // answers i2c_arb_lost by the host itself, inside a frame, not on the
-    // arbiter's clock. Posted at the reply above, some 24 ms of the 60 ms hold
-    // remain; judged: that answer, once, in under the limit.
+    // Idle - the ENABLE cycle and the forced Idle a timed arbiter runs on a
+    // timeout, run here by hand since leg 2's answer armed none. The bus is
+    // declared Idle over the low line, so start() reads the pads, finds SDA low
+    // and answers i2c_line_held itself, no MADDR written: no ARBLOST, no answer
+    // from the host's vector (a START written there would go out onto the held
+    // wire and lose its first address bit, i2c_arb_lost). Posted some 3 ms into
+    // the 60 ms hold; judged: that answer, within leg 2's 2 ms, and no vector's.
+    Host::recover();
+    const TwiBusState rec_state = T::bus_state();
     cli();
     host_completions = 0;
     sei();
     const TimedRun lost = timed_request(2, 100);
+    const bool held_lost = !Sda::read();
     wait_ms(10);
     const uint8_t lost_answers = host_completions;
-    print(serial, "  a tenure into the held SDA behind the forced Idle: status ", lost.status,
-          " (i2c_arb_lost = ", i2c_arb_lost, ") at ", lost.ms, " ms, host answers ", lost_answers,
-          ", stale ", TimedBus::stale_events(), crlf);
-    verdict("A TENURE INTO A HELD SDA BEHIND THE FORCED IDLE LOSES THE BUS: i2c_arb_lost from the "
-            "host's own vector, once, inside the arbiter's limit",
-            lost.replied && lost.status == i2c_arb_lost && lost.ms < timed_ms && lost_answers == 1u);
+    print(serial, "  a tenure into the held SDA behind the forced Idle (BUSSTATE ", static_cast<uint8_t>(rec_state),
+          "): status ", lost.status, " (i2c_line_held = ", i2c_line_held, ") at ", lost.ms,
+          " ms, SDA low at the reply ", held_lost, ", vector answers ", lost_answers, ", stale ",
+          TimedBus::stale_events(), crlf);
+    verdict("A TENURE INTO A HELD SDA BEHIND THE FORCED IDLE IS ANSWERED BY start(): i2c_line_held within 2 ms, "
+            "SDA still held, no answer from the host's vector",
+            rec_state == TwiBusState::idle && lost.replied && lost.status == i2c_line_held && lost.ms <= 2u &&
+                held_lost && lost_answers == 0u);
 
     // Leg 3: the give-back, through the same arbiter.
     wait_ms(120);     // the hold over, the peer back on its command address
@@ -3203,17 +3167,21 @@ void tt_timed() {
     wait_ms(320);
     print(serial, "  after the release: status ", g.status, " in ", g.ms, " ms, stale ",
           TimedBus::stale_events(), crlf);
-    verdict("the bus SURVIVED its own diagnosis: the recover()ed engine carries the next "
-            "tenure i2c_ok through the same arbiter",
+    verdict("the bus SURVIVED the wedge: the same engine carries the next tenure i2c_ok through the "
+            "same arbiter",
             g.replied && g.status == i2c_ok);
-    verdict("no stale event: the parked tenure never completed, there was no straggler",
+    verdict("no stale event: the refused tenures never went asynchronous, there was no straggler",
             TimedBus::stale_events() == 0u);
 
     // Leg 4: recover() AS OWNER MID-BYTE. The peer serves stretching 60 ms after
     // each data byte, past the 35 ms limit: the host owns the bus, the first
     // data byte gone, SCL held by the peer, when the arbiter's clock answers
     // i2c_timeout and runs recover() - the ENABLE cycle and the forced Idle on a
-    // tenure this host owns. The bound on the reply is leg 2's, [34, 38] ms.
+    // tenure this host owns. THE BOUND on the reply: the limit is
+    // ticks_from_ms(35) = 36 ticks of 1024 Hz = 35.16 ms; the time event armed at
+    // start() matures on the 36th tick boundary after it, between 35.16 and
+    // 36.13 ms after the post, and millis() reads that through its own jitter of
+    // up to one tick (0.98 ms): a reading in [34, 38] ms.
     // Then the peer's own deadline (400 ms) restores it, and the next tenure
     // through the same arbiter is judged by what the peer received: its
     // report's count, sum and first byte, one address match.
@@ -3252,29 +3220,36 @@ void tt_timed() {
     quiesce();
 }
 
-// ---- w: a bus error answered through the vector, and a held clock -------------
+// ---- w: a write into a foreign tenure, and a held clock ------------------------
 //
-// THE BUS ERROR, THROUGH THE TASK: letter h measured on the resource that the
-// DA/DB host raises BUSERR when a STOP lands inside a foreign byte while it
+// THE FOREIGN TENURE, THROUGH THE TASK: letter h measured on the resource that
+// the DA/DB host raises BUSERR when a STOP lands inside a foreign byte while it
 // holds a START, and that clearing BUSERR and declaring the bus Idle then lets
-// the held START go (docs/avrxt/twi.md, "Where the bus is left matters"). The
-// host's interrupt body answers BUSERR in slow() by cycling the host
-// (recover(), which drops what it held) and answers a tenure once. This leg
-// runs the same bus through Host::start() and the vector: the injector's START and one clock leave the bus Busy, a six-byte
-// write is started and held behind it, the injector's STOP lands mid-byte, and
-// the request's answers are counted. Judged on any family: one answer; an
-// answer of i2c_bus_error followed by nothing on the wire (the client's
-// address count still zero 10 ms later); an answer of i2c_ok - the AVR EA,
-// whose host takes that STOP as the foreign tenure's end - carrying the six
-// bytes to the client; then the next six-byte write exact.
+// the held START go (docs/avrxt/twi.md, "Where the bus is left matters"); the
+// AVR EA's host instead takes that STOP as the foreign tenure's end, and a held
+// START a foreign tenure never ends is answered by nothing but the bus timeout.
+// So the host holds no START: start() reads BUSSTATE first and answers a bus
+// Busy with another owner i2c_bus_busy (util/i2c_bus.hpp); the interrupt body's
+// BUSERR branch, which cycles the host (recover(), dropping what it held) and
+// answers a tenure once, stays for a START the wire took between that read and
+// MADDR. This leg runs the same bus through Host::start(): the injector's START
+// and one clock leave the bus Busy, the injector holding the clock low after
+// them (a tenure: a Busy over two still, high lines is one start() forces Idle),
+// a six-byte write is started into it, then the injector's STOP lands mid-byte.
+// Judged on any family: the write answered i2c_bus_busy inside start(), no
+// vector's answer to follow and nothing on the wire (the client's address count
+// still zero 10 ms after the STOP). Then that other Busy - both lines released
+// and still - forced Idle by start(), and a line taken right behind its address
+// write: ARBLOST, i2c_arb_lost from the vector. Then the next six-byte write
+// exact.
 //
 // THE HELD CLOCK: unstick() frees a client holding SDA by clocking SCL, and
 // reads the clock first. Here the injector holds SCL low with SDA free and
 // unstick() must answer unstick_clock_held, driving nothing.
 //
-// THE BOUNDS. A held START does not go out in 2 ms (letter h's own wait); the
-// answer is waited for 30 ms, a six-byte write at 100 kHz being 0.6 ms; the
-// look for a straggler is 10 ms more, sixteen times that write.
+// THE BOUNDS. The look for an answer through the vector is 30 ms, a six-byte
+// write at 100 kHz being 0.6 ms; the look for a straggler is 10 ms more,
+// sixteen times that write.
 void tw_bus_error_and_held_clock() {
     print(serial, "w a bus error answered through the vector; unstick() against a held clock", crlf);
     quiesce();
@@ -3291,31 +3266,58 @@ void tw_bus_error_and_held_clock() {
     sei();
 
     inject_start_and_leave();
+    inj_scl(true);   // the foreign host's clock held low: a tenure, not a wedge
     const bool busy = T::bus_state() == TwiBusState::busy;
     for (uint8_t i = 0; i < 6; ++i) tx_buf[i] = static_cast<uint8_t>(0x61 + i);
-    const bool started = !Host::start({client_addr, lend<Lease::reply>(tx_buf), 6, {}, 0, {}});
+    const bool refused = Host::start({client_addr, lend<Lease::reply>(tx_buf), 6, {}, 0, {}});
+    const uint8_t first = Host::status();
     wait_ms(2);
-    const bool held = host_completions == 0u && cl_addr_hits == 0u;
     inject_stop();
     const uint8_t imm = T::host_status();
     (void)brio::wait_ticks<P>([] { return host_done; }, brio::ticks_from_ms<P>(30));
-    const uint8_t first = Host::status();
-    const uint16_t hits_at_answer = cl_addr_hits;
     wait_ms(10);
     const uint8_t answers = host_completions;
     const uint16_t hits_after = cl_addr_hits;
     const uint8_t rx_n = cl_rx_n;
-    bool six = rx_n == 6;
-    for (uint8_t i = 0; i < 6; ++i) six = six && cl_rx[i] == tx_buf[i];
-    print(serial, "  held behind a foreign START, then its STOP mid-byte: MSTATUS ", hex(imm),
-          "; answers ", answers, ", the first ", first, " (", first == i2c_bus_error ? "bus error" : "",
-          first == i2c_ok ? "ok" : "", "), client addresses at it ", hits_at_answer, " and 10 ms on ",
-          hits_after, ", bytes ", rx_n, crlf);
-    verdict("the stage: the bus Busy, the write started and held 2 ms", busy && started && held);
-    verdict("THE HELD REQUEST IS ANSWERED ONCE, through the vector", answers == 1u);
-    verdict("an i2c_bus_error answer leaves nothing behind: no address reaches the client after it",
-            first != i2c_bus_error || hits_after == 0u);
-    verdict("an i2c_ok answer carried the six bytes to the client", first != i2c_ok || six);
+    print(serial, "  a write into a foreign START, then its STOP mid-byte: ", refused ? "answered in start() " : "ON THE WIRE ",
+          first, " (i2c_bus_busy = ", i2c_bus_busy, "); MSTATUS ", hex(imm), "; answers through the vector ",
+          answers, ", client addresses 10 ms on ", hits_after, ", bytes ", rx_n, crlf);
+    verdict("the stage: the bus Busy with the injector's START", busy);
+    verdict("THE WRITE INTO A FOREIGN TENURE IS REFUSED: i2c_bus_busy inside start(), no answer through the "
+            "vector, nothing reaching the client after the foreign STOP",
+            refused && first == i2c_bus_busy && answers == 0u && hits_after == 0u && rx_n == 0u);
+
+    // A START THE WIRE TAKES AFTER THE READ: the injector's START and one clock
+    // with both lines then released and still leave the bus Busy with no tenure
+    // to explain it; start() watches 100 us, forces the bus Idle (judge_busy())
+    // and writes the address - and the injector takes SDA right behind that
+    // write, a line low the host's read did not see. The host's START is out
+    // (its own SDA fall), so its address's first one bit reads low: ARBLOST,
+    // answered i2c_arb_lost from the vector, slow()'s branch, once. The SDA is
+    // taken within microseconds of start()'s return, inside the START's hold
+    // time (some 4 us at 100 kHz) before the first bit - which is why the stage
+    // is a race this board wins by its own timing, and the print says how.
+    cl_reset();
+    cli();
+    host_done = false;
+    host_completions = 0;
+    sei();
+    inject_start_and_leave();
+    const uint8_t unwedged0 = Host::unwedges();
+    const bool went = !Host::start({client_addr, lend<Lease::reply>(tx_buf), 2, {}, 0, {}});
+    inj_sda(true);   // the line taken right behind the address write
+    (void)brio::wait_ticks<P>([] { return host_done; }, brio::ticks_from_ms<P>(30));
+    const uint8_t lost_status = Host::status();
+    const uint8_t lost_answers = host_completions;
+    const bool forced = Host::unwedges() == static_cast<uint8_t>(unwedged0 + 1u);
+    inj_sda(false);
+    wait_ms(1);
+    print(serial, "  a Busy no tenure explains, forced Idle by start() ", forced ? 1 : 0, ", the address written ",
+          went ? 1 : 0, ", SDA taken behind it: status ", lost_status, " (i2c_arb_lost = ", i2c_arb_lost,
+          "), answers ", lost_answers, crlf);
+    verdict("A BUSY NO TENURE EXPLAINS IS FORCED IDLE BY start(), AND A LINE TAKEN BEHIND THE ADDRESS IS LOST: "
+            "the address written, i2c_arb_lost from the vector, once",
+            forced && went && host_done && lost_status == i2c_arb_lost && lost_answers == 1u);
 
     // The next write, on the bus as the answer left it, after recover().
     Host::recover();
@@ -3371,7 +3373,7 @@ void register_tests() {
     bench.letter('h', "bus state and the injector", th_busstate);
     bench.letter('i', "isr bodies", ti_interrupts);
     bench.letter('j', "rebase and the arbiter", tj_rebase);
-    bench.letter('w', "a bus error through the vector; unstick() against a held clock",
+    bench.letter('w', "a write into a foreign tenure refused; unstick() against a held clock",
                  tw_bus_error_and_held_clock);
 #if defined(TWI_FMEN_bm)
     bench.letter('u', "the AVR EA's SCL duty (FMEN)", tu_scl_duty);
@@ -3380,7 +3382,7 @@ void register_tests() {
     bench.second_letter('k', "bring-up", tk_bringup);
     bench.second_letter('l', "clock stretching", tl_stretch);
     bench.second_letter('m', "NACK injection", tm_nacks);
-    bench.second_letter('n', "multi-host arbitration", tn_arbitration);
+    bench.second_letter('n', "a START into a foreign tenure refused, the peer's alone", tn_arbitration);
     bench.second_letter('o', "collision S4", to_collision);
     bench.second_letter('p', "bus recovery", tp_recovery);
     bench.second_letter('q', "the reserved addresses refused, a quick command", tq_reserved);

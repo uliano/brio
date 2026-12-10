@@ -135,6 +135,10 @@ returns false, and the engines' one interrupt ends the request.
 The one busy check comes first, whichever engine a request names: while a request
 of this host is on the engines, `start()` answers true with `spi_rejected` before
 the block, the select or the D/C is touched, and the request in flight goes on.
+The refusal is in `start()`'s returned value alone (util/spi_bus.hpp's
+`SpiStart`, which reads as the arbiter's bool and carries the code in its
+`status`): `status()` is the word the running request's DMA line writes, and a
+refusal stored there could be overwritten before the caller read it.
 It is the host's own flag, one load and a branch a request on a host with engines;
 the arbiter never starts a request over one in flight, so only a program driving the
 host directly meets it, and under the ownership rule ([design/dma.md](../design/dma.md))

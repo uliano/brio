@@ -1279,7 +1279,7 @@ const uint8_t eng_cmd[3] = {0x11, 0x22, 0x33};
 /// One request through the engine: true when start() completed it
 /// (every request this host takes completes inside the call) with
 /// spi_ok.
-bool run_engine(const Host::Request& r) { return Host::start(r) && Host::status() == spi_ok; }
+bool run_engine(const Host::Request& r) { return bus_ended_with<Host>(r, spi_ok); }
 
 void tj_engine() {
     print(serial, "j the transfer engine: descriptors, the polled requests and the refusal of "

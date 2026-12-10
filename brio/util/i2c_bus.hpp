@@ -10,7 +10,9 @@
  * device would not take it, or had finished early), arbitration lost
  * against another host, and a bus error (any other fault that ends the
  * tenure; which faults do differs by host, docs/design/i2c-bus.md, "What a
- * host does on the wire"). The host (each target's I2cHost) reports them
+ * host does on the wire"); and the two a host answers before any of that,
+ * from start() with nothing on the wire: a line held low, and a bus another
+ * owner holds. The host (each target's I2cHost) reports them
  * through TransferDone{status}; the arbiter forwards them untouched. A program
  * names one arbiter per bus over the family's I2cHost and posts the
  * host's Request to it with a reply channel inside (kernel/post.hpp's
@@ -59,6 +61,38 @@ inline constexpr uint8_t i2c_bus_error = bus_engine_status + 3;  ///< any other 
 /// those staged only the SAM C21's, armed, bound a client's hold of SCL (the
 /// measurements are in docs/design/i2c-bus.md, "The per-bus timeout").
 inline constexpr uint8_t i2c_timeout = bus_timeout;
+
+// bus_engine_status + 4 is `i2c_dma_fault`, defined by every stratum whose
+// host has DMA engine slots and by none that has not.
+
+/// The wire was not free for a START: a line read low on a bus the
+/// peripheral reads free. Every host's start() reads both pads (their input
+/// registers, the pads left in their peripheral function) before it writes
+/// the START, and answers this at once, nothing on the wire and no tenure
+/// begun, where a START written into the held line would begin a tenure
+/// that only the arbiter's timeout could end. A line low is held by
+/// something no START can move: a client holding SDA after a cut tenure, a
+/// clock still held after a recover(), a short. Nothing was recover()ed and
+/// nothing needs to be; freeing the wire is the application's (the host's
+/// unstick(), a power cycle of the client), and the next request after it
+/// starts as any other. One limit: a foreign controller's tenure whose clock
+/// stands still longer than a host's watch (100 us, twenty half bits of
+/// standard mode: a client stretching past it, a controller slower than
+/// 5 kHz) reads as held, so on a bus shared with another controller the
+/// program retries after a while before it spends unstick(), which would
+/// clock into that tenure. A host whose peripheral raises its own busy state on
+/// a low line answers i2c_bus_busy for it instead (docs/design/i2c-bus.md,
+/// "A wire that is not free").
+inline constexpr uint8_t i2c_line_held = bus_engine_status + 5;
+/// The bus is another owner's: the peripheral reads it busy (a START seen
+/// on the wire and no STOP since) between this host's tenures. start()
+/// answers this at once, nothing written, where a START written would wait
+/// in the silicon for a bus that may never go free. Another host's tenure
+/// ends by itself and the request may simply be posted again; a bus busy
+/// for longer than a tenure is a held line the peripheral took for a START,
+/// and the ladder of i2c_line_held applies. Which hosts can tell the two
+/// apart is docs/design/i2c-bus.md's ("A wire that is not free").
+inline constexpr uint8_t i2c_bus_busy = bus_engine_status + 6;
 
 /// What a host's unstick() answers beside the pulse count (0 to 9: the
 /// clocks a client holding SDA took to let it go, 0 for a wire that was

@@ -1441,42 +1441,53 @@ void tc_vocabulary() {
     peer_live = false;
     PeerSdaPin::clear();
     PeerSdaPin::output(false, {.open_drain = true});
+    spin_us<Ruler>(50);
+    const uint32_t held_flags = H::flags();
+    const uint32_t cr2_before = H::regs().CR2;
     st = host_tenure(peer_addr, tx_buf, 4, nullptr, 0, I2cSpeed::fast_400k);
-    const uint32_t held_isr = host_stall_isr;
+    const bool cr2_unmoved = H::regs().CR2 == cr2_before;
+    const uint8_t held_entries = host_isr_entries;
+    // And after the PE cycle a timed arbiter's recover() makes: BUSY down over
+    // the line still held.
+    (void)Host::recover();
+    const bool busy_after_pe = H::busy();
+    const uint8_t st_pe = host_tenure(peer_addr, tx_buf, 4, nullptr, 0, I2cSpeed::fast_400k);
+    const bool cr2_unmoved_pe = !H::starting();
     PeerSdaPin::function(client_pins.sda.function,
                          {.open_drain = true, .speed = PinSpeed::very_high});
     peer_live = true;
-    print(serial, "  SDA held low by the client's pad: status ", st, ", host ISR ",
-          hex(held_isr), crlf);
+    print(serial, "  SDA held low by the client's pad: ISR ", hex(held_flags), "; a tenure into it: status ", st,
+          " (i2c_bus_busy ", i2c_bus_busy, "), host entries ", held_entries, "; after a PE cycle (BUSY ",
+          busy_after_pe ? 1 : 0, ") another: status ", st_pe, " (i2c_line_held ", i2c_line_held, ")", crlf);
     bench.verdict("a tenure into a held SDA never reports i2c_ok", st != i2c_ok);
     // THE FINDING: a controller whose SDA is held low by another device
     // raises NOTHING. 32.4.9 makes the START wait for a free bus ("either
     // immediately if the BUSY flag is low, or tBUF time after the BUSY
     // flag transits from high to low"), and a low SDA under a high SCL is
-    // a START the bus monitor has already seen - so BUSY stands, the
-    // request is PARKED, and there is no ARLO, no BERR and no completion
-    // to report.
-    // WHICH IS WHY THE ARBITER OWNS THE TIMEOUT (util/i2c_bus.hpp, and
-    // letter l measures it): no engine here can notice a wedged wire.
-    bench.verdict("A HELD SDA IS A PARK AND NOT AN ERROR: no ARLO, no BERR - the "
-                  "tenure simply never answers",
-                  st == no_answer && (held_isr & (I2cFlag::arb_lost |
-                                                  I2cFlag::bus_error)) == 0u);
-    bench.verdict("... and BUSY is what stands in its place", (held_isr & I2cFlag::busy) != 0u);
+    // a START the bus monitor has already seen - so BUSY stands, and a
+    // START written would be PARKED with no ARLO, no BERR and no
+    // completion to report. Which is why start() reads the wire first
+    // (util/i2c_bus.hpp): BUSY standing is answered i2c_bus_busy inside the
+    // call, CR2 untouched; and after the PE cycle, BUSY clear over the held
+    // line, the pads read low and the answer is i2c_line_held.
+    bench.verdict("THE HELD SDA READS AS A START: BUSY stands under it, and a tenure into it is answered "
+                  "i2c_bus_busy inside start(), CR2 unmoved, no vector entered",
+                  (held_flags & I2cFlag::busy) != 0u && st == i2c_bus_busy && cr2_unmoved && held_entries == 0u);
+    bench.verdict("... and after a PE cycle, BUSY clear over the line still held, the next is answered "
+                  "i2c_line_held inside start(), no START set",
+                  !busy_after_pe && st_pe == i2c_line_held && cr2_unmoved_pe);
     (void)Host::recover();
 
     // ---- a START still standing ----
     // Parked behind a held SDA by the resource's own verb, it stands for as long
     // as the line is held: 32.9.2 sends it "once the bus is free". 32.9.8 says
-    // writing ADDRCF "also clears the START bit", and start() opens with that
-    // write - yet the bench's STM32G0B1RE leaves a START parked this way
-    // standing, ADDR being clear, where the same sequence on the bench's
-    // STM32F446RE's FMPI2C takes it. Which a die does is printed, not judged
-    // (one die of each, nothing written says which is right); the verdict is
-    // the driver's answer under either: where the write leaves the START, the
-    // CR2 store at start()'s end refuses and the host answers i2c_bus_error
-    // with nothing moved; where it takes it, start() goes ahead with its own
-    // request. The PE cycle takes it either way (32.4.6).
+    // writing ADDRCF "also clears the START bit" - yet the bench's STM32G0B1RE
+    // leaves a START parked this way standing, ADDR being clear, where the same
+    // sequence on the bench's STM32F446RE's FMPI2C takes it. Which a die does is
+    // printed, not judged (one die of each, nothing written says which is
+    // right). start() over it reads BUSY first (util/i2c_bus.hpp) and answers
+    // i2c_bus_busy with nothing written, CR2 still the parked request's, under
+    // either. The PE cycle takes the START either way (32.4.6).
     peer_live = false;
     PeerSdaPin::clear();
     PeerSdaPin::output(false, {.open_drain = true});
@@ -1498,8 +1509,6 @@ void tc_vocabulary() {
     const bool sr_sync = Host::start(sr);
     const uint8_t sr_status = Host::status();
     const uint32_t sr_cr2 = H::regs().CR2;
-    const bool sr_nbytes = ((sr_cr2 & I2C_CR2_NBYTES_Msk) >> I2C_CR2_NBYTES_Pos) ==
-                           (start_left ? 1u : 4u);
     (void)Host::recover();
     const bool start_gone = !H::starting();
     PeerSdaPin::function(client_pins.sda.function,
@@ -1509,11 +1518,10 @@ void tc_vocabulary() {
     print(serial, "  a START parked behind a held SDA: stood ", start_stood, ", left standing by the "
           "ICR write ", start_left, "; start() over one answered ", sr_sync, ", status ", sr_status,
           ", CR2 ", hex(sr_cr2), "; the PE cycle took it ", start_gone, crlf);
-    bench.verdict("A START STILL STANDING: parked behind a held SDA it stood, and start() over one "
-                  "answers i2c_bus_error with CR2 unmoved if the ICR write left it, false with its "
-                  "own request if the write took it (which this die does: the print above)",
-                  start_stood && sr_nbytes &&
-                      (start_left ? sr_sync && sr_status == i2c_bus_error : !sr_sync));
+    bench.verdict("A START STILL STANDING: parked behind a held SDA it stood, and start() over the busy bus "
+                  "answers i2c_bus_busy inside the call with CR2 still the parked request's",
+                  start_stood && sr_sync && sr_status == i2c_bus_busy &&
+                      ((sr_cr2 & I2C_CR2_NBYTES_Msk) >> I2C_CR2_NBYTES_Pos) == 1u);
     bench.verdict("... and the PE cycle takes it", start_gone);
     (void)Host::recover();
 

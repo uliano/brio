@@ -1014,6 +1014,12 @@ void tb_no_answer() {
     bench.verdict("a tenure into a wire a foreign chip holds down is answered IN ITS PLACE - "
                   "never silence and never i2c_ok",
                   wedged != i2c_ok && wedged != no_answer);
+    // THE WIRE BEFORE THE START (util/i2c_bus.hpp): BUSY stands under the held
+    // SDA, the lines stand still over bus_free_us with SDA low, and start()
+    // answers i2c_line_held inside the call - no START, so no SCL fall of the
+    // tenure's for the peer to count (the pulses below are all unstick()'s).
+    bench.verdict("THE HELD SDA IS ANSWERED BY start() ITSELF: i2c_line_held, no START on the wire",
+                  wedged == i2c_line_held);
 
     // The clocks unstick() makes, COUNTED on the pad by TIM4.
     if (!edges_arm()) {
@@ -1029,11 +1035,12 @@ void tb_no_answer() {
     print(serial, "  unstick() reported ", pulses, " pulse(s) and the timer counted ", edges,
           " SCL rising edges on the pad", crlf);
     // THE COUNTS ARE EXACT. The peer lets go after h.aux8 = 4 SCL falling
-    // edges counted from the moment it took SDA, and the tenure into the
-    // wedge made one of them when it was answered i2c_arb_lost: its START
+    // edges counted from the moment it took SDA, and a tenure into the
+    // wedge answered i2c_arb_lost would have made one of them: its START
     // left (SCL's first fall) and lost at the address's first bit, a one
     // (0x6B) the held line reads low, the controller back to target mode
-    // with SCL released. An answer that sent no START made none. The peer
+    // with SCL released. An answer that sent no START - start()'s own
+    // i2c_line_held, the one expected here - made none. The peer
     // polls SCL in a loop far shorter than unstick()'s 5 us half bit, so it
     // lets go in the low half of the pulse that makes its fourth fall and
     // unstick() reads SDA high after that pulse. TIM4 counts SCL's rising
@@ -2167,18 +2174,15 @@ void hold_bus_busy(uint16_t us) {
     inject_stop();
 }
 
-/// ONE TENURE STARTED INTO A BUSY BUS, which is where two controllers'
-/// STARTs can meet: this board makes a START condition by hand, gives the
-/// peer time to see BUSY, sets its own START and then makes the STOP that
-/// frees the bus. A START set on a busy bus waits for that STOP or for its
-/// controller's tick (docs/ch32vx03/i2c.md); ours is set a microsecond
-/// before the STOP, so the STOP is what releases it, and the peer's leaves
-/// on the same STOP - held until it by a controller that holds a START,
-/// set on it by a CH32 peer, which watches the pads because its own tick
-/// would release it inside the window - and both reach the wire within
-/// the 5 us a released START takes, where the wired-AND decides. The
-/// engine's own stuck-BUSY remedy cannot interfere: it is refused while a
-/// line is low, and SDA stands low through this window.
+/// ONE TENURE RACED ON ONE STOP, which is where two controllers' STARTs can
+/// meet: this board makes a START condition by hand, gives the peer time to
+/// see BUSY, makes the STOP that frees the bus and calls start() at once;
+/// the peer, a CH32 that watches the pads, sets its START on the same STOP.
+/// Neither start() is written inside the window: a host reads the wire
+/// first and answers a busy bus or a held line from start()
+/// (util/i2c_bus.hpp), so a START is never parked behind the hand-made one.
+/// Both read the wire free after the STOP, and the wired-AND decides
+/// between the two STARTs that follow.
 template <typename HostT = Host>
 uint8_t arb_tenure(uint8_t addr, const uint8_t* tx, uint8_t len, uint16_t lead_us) {
     typename HostT::Request r{};
@@ -2193,8 +2197,8 @@ uint8_t arb_tenure(uint8_t addr, const uint8_t* tx, uint8_t len, uint16_t lead_u
     host_isr_entries = 0;
     inject_start();
     brio::spin_us<Ruler>(lead_us);
-    const bool sync = HostT::start(r);
     inject_stop();
+    const bool sync = HostT::start(r);
     if (sync) {
         return HostT::status();
     }
@@ -2208,10 +2212,33 @@ uint8_t arb_tenure(uint8_t addr, const uint8_t* tx, uint8_t len, uint16_t lead_u
     return HostT::status();
 }
 
+/// THE ATTEMPTS A RACE MAY TAKE. Both hosts start after the window's one
+/// STOP, each reading the wire first (util/i2c_bus.hpp): when one host's START
+/// lands before the other has read the wire, the other answers i2c_bus_busy or
+/// i2c_line_held and nothing races - a miss, not a fault - and a round where
+/// both tenures ran one after the other with no loss is a miss too. The miss
+/// rate of this staging is not yet measured: the letter prints its rounds and
+/// misses, from which the attempts are to be derived as the CH32V00x suite
+/// derives its five. Until then eight, so a miss rate up to one half fails a
+/// round with odds of 1/256 - the figure the first runs replace.
+constexpr uint8_t arb_attempts = 8;
+
+/// Did a round race? False for a miss (arb_attempts' comment).
+bool arb_missed(uint8_t st, bool rep, const twilink::Report& r) {
+    if (st == i2c_bus_busy || st == i2c_line_held ||
+        (rep && (r.mstatus == i2c_bus_busy || r.mstatus == i2c_line_held))) {
+        return true;
+    }
+    const bool peer_lost = rep && (r.flags & twilink::report_arblost) != 0u;
+    return st != i2c_arb_lost && !peer_lost;
+}
+
 void ti_arbitration() {
     if (!need_peer()) {
         return;
     }
+    uint16_t race_rounds = 0;
+    uint16_t race_misses = 0;
 
     // ---- both hosts racing, in both directions ----
     struct Round {
@@ -2228,25 +2255,36 @@ void ti_arbitration() {
     };
     uint8_t as_expected = 0;
     for (uint8_t i = 0; i < 2u; ++i) {
-        twilink::Params a{};
-        a.ms = 600;
-        a.addr = twilink::dut_addr;
-        a.target = rounds[i].peer_target;
-        a.count = 4;
-        a.seed = 0x40;
-        a.aux16 = 120;   // the lead-in after BUSY, microseconds
-        if (!peer_act(Op::arb, a)) {
-            bench.verdict("the peer accepted the arbitration command", false);
-            return;
-        }
-        host_ready();
-        for (uint8_t k = 0; k < 5; ++k) {
-            tx_buf[k] = static_cast<uint8_t>(0xD0u + k);
-        }
-        const uint8_t st = arb_tenure(rounds[i].dut_target, tx_buf, 5, 350);
-        settle_ms(700);
+        uint8_t st = 0xEE;
         twilink::Report r{};
-        const bool rep = peer_report(r);
+        bool rep = false;
+        for (uint8_t attempt = 0; attempt < arb_attempts; ++attempt) {
+            twilink::Params a{};
+            a.ms = 600;
+            a.addr = twilink::dut_addr;
+            a.target = rounds[i].peer_target;
+            a.count = 4;
+            a.seed = 0x40;
+            a.aux16 = 120;   // the lead-in after BUSY, microseconds
+            if (!peer_act(Op::arb, a)) {
+                bench.verdict("the peer accepted the arbitration command", false);
+                return;
+            }
+            host_ready();
+            for (uint8_t k = 0; k < 5; ++k) {
+                tx_buf[k] = static_cast<uint8_t>(0xD0u + k);
+            }
+            st = arb_tenure(rounds[i].dut_target, tx_buf, 5, 350);
+            settle_ms(700);
+            r = twilink::Report{};
+            rep = peer_report(r);
+            ++race_rounds;
+            if (!arb_missed(st, rep, r)) {
+                break;
+            }
+            ++race_misses;
+            print(serial, "    no race (this board ", st, ", the peer ", r.mstatus, "), again", crlf);
+        }
         const bool dut_lost = st == i2c_arb_lost;
         const bool peer_lost = rep && (r.flags & twilink::report_arblost) != 0u;
         print(serial, "  ", rounds[i].name, crlf, "    this board: status=", st,
@@ -2268,7 +2306,8 @@ void ti_arbitration() {
                           !dut_lost && st == i2c_nack_addr && peer_lost);
         }
     }
-    print(serial, "  ", as_expected, " of 2 rounds went as the wired-AND prescribes", crlf);
+    print(serial, "  ", as_expected, " of 2 rounds went as the wired-AND prescribes; races ", race_rounds,
+          " rounds, ", race_misses, " missed (the rate arb_attempts is to be derived from)", crlf);
     bench.verdict("arbitration was observed in BOTH directions - which board aims at the "
                   "lower address decides the winner, and both ends report it",
                   as_expected == 2u);
@@ -2277,26 +2316,38 @@ void ti_arbitration() {
     // write of five named for the transmit engine, the bus lost in the
     // address byte, before the engine is started ----
     {
-        twilink::Params a{};
-        a.ms = 600;
-        a.addr = twilink::dut_addr;
-        a.target = twilink::dut_addr;
-        a.count = 4;
-        a.seed = 0x40;
-        a.aux16 = 120;
-        if (!peer_act(Op::arb, a)) {
-            bench.verdict("the peer accepted the arbitration command (dma)", false);
-            return;
-        }
-        dma_host_up();
-        for (uint8_t k = 0; k < 5; ++k) {
-            tx_buf[k] = static_cast<uint8_t>(0xD0u + k);
-        }
-        const uint8_t st = arb_tenure<DmaHost>(twilink::command_addr, tx_buf, 5, 350);
-        dma_host_down();
-        settle_ms(700);
+        uint8_t st = 0xEE;
         twilink::Report r{};
-        const bool rep = peer_report(r);
+        bool rep = false;
+        for (uint8_t attempt = 0; attempt < arb_attempts; ++attempt) {
+            twilink::Params a{};
+            a.ms = 600;
+            a.addr = twilink::dut_addr;
+            a.target = twilink::dut_addr;
+            a.count = 4;
+            a.seed = 0x40;
+            a.aux16 = 120;
+            if (!peer_act(Op::arb, a)) {
+                bench.verdict("the peer accepted the arbitration command (dma)", false);
+                return;
+            }
+            dma_host_up();
+            for (uint8_t k = 0; k < 5; ++k) {
+                tx_buf[k] = static_cast<uint8_t>(0xD0u + k);
+            }
+            st = arb_tenure<DmaHost>(twilink::command_addr, tx_buf, 5, 350);
+            dma_host_down();
+            settle_ms(700);
+            r = twilink::Report{};
+            rep = peer_report(r);
+            ++race_rounds;
+            if (!arb_missed(st, rep, r)) {
+                break;
+            }
+            ++race_misses;
+            print(serial, "    no race under dma (this board ", st, ", the peer ", r.mstatus, "), again", crlf);
+        }
+        print(serial, "  races so far: ", race_rounds, " rounds, ", race_misses, " missed", crlf);
         print(serial, "  the DMA host under dma -> 0x6B against the peer -> 0x2C: status=", st,
               "; peer: flags=", hex(r.flags), crlf);
         bench.verdict("under dma the DMA host aiming at the HIGHER address loses the wired-AND "
@@ -4724,6 +4775,7 @@ struct LiveTally {
     uint8_t stall_standing = 0;
     uint16_t taken = 0;
     uint8_t peer_reports = 0;   ///< rounds whose far end answered the report query
+    uint8_t busy = 0;           ///< rounds this request was answered i2c_bus_busy by start()
     uint8_t status[2][6] = {};  ///< this request's, by round without and with a reset
     uint8_t peer[2][6] = {};    ///< the peer's tenure's, the same
 };
@@ -4813,6 +4865,9 @@ void live_round(LiveTally& t, Foreign kind, uint32_t delay) {
     ++t.rounds;
     const uint8_t row = status_row(st);
     t.status[reset][row] = static_cast<uint8_t>(t.status[reset][row] + 1u);
+    if (st == i2c_bus_busy) {
+        t.busy = static_cast<uint8_t>(t.busy + 1u);
+    }
     H::regs().OADDR1 = 0;
     settle_ms(3);
     host_ready();
@@ -4916,6 +4971,7 @@ void tw_live_tenure() {
     bool answered = true;
     bool ran_out = true;
     bool no_reset = true;
+    bool all_busy = true;
     bool bystander_clean = true;
     for (const Foreign kind : {Foreign::bytes_100k, Foreign::bytes_400k, Foreign::probe_20k}) {
         LiveTally t;
@@ -4943,16 +4999,24 @@ void tw_live_tenure() {
         answered = answered && t.rounds == rounds && t.peer_reports == rounds;
         ran_out = ran_out && t.ran_out == t.rounds;
         no_reset = no_reset && t.resets == 0u;
+        all_busy = all_busy && t.busy == t.rounds;
         if (kind == Foreign::probe_20k) {
             bystander_clean = t.peer[0][4] == 0u && t.peer[1][4] == 0u;
         }
     }
     host_ready();
-    bench.verdict("every round accounted for: answered on the wire or unanswered, recover() freeing the block, the peer "
-                  "reporting",
+    bench.verdict("every round accounted for: answered (start()'s i2c_bus_busy among the other codes, nothing on "
+                  "the wire) or unanswered, recover() freeing the block, the peer reporting",
                   answered);
     bench.verdict("the request ran its whole bound into the tenure, in every round of the three kinds", ran_out);
     bench.verdict("INTO A LIVE TENURE NO RESET IS TAKEN: the watch found a line low, in every round of the three kinds", no_reset);
+    // THE ANSWER (util/i2c_bus.hpp): BUSY standing through bus_free_us with the
+    // clock moving - a half bit is 1.25 us at 400 kHz, 5 at 100 and 25 at 20,
+    // against 100 us - is another controller's tenure, answered i2c_bus_busy by
+    // start() with no START set, in every round.
+    bench.verdict("AND start() ANSWERS EVERY REQUEST INTO A LIVE TENURE i2c_bus_busy, no START set, in every round "
+                  "of the three kinds",
+                  all_busy);
     bench.verdict("and at 20 kHz, this block a bystander, the other controller's tenure is not ended in i2c_bus_error",
                   bystander_clean);
     bench.verdict("and the command channel is back", command(Op::ping));

@@ -444,7 +444,12 @@ item a reader would apply without checking the row.
     SpiBus calls on a transaction that never answered
     (util/bus_master.hpp), and a program's when it wants one. With no
     engines the host never arms the SERCOM's interrupt and leaves its NVIC
-    line disabled.
+    line disabled. The refusal is in `start()`'s returned value alone
+  (util/spi_bus.hpp's `SpiStart`, its `status`): `status()` is the word the
+  transfer in flight's interrupt writes, and a refusal stored there could be
+  overwritten before the caller read it
+  ([design/spi-bus.md](../design/spi-bus.md), "One busy check, before
+  anything moves").
 - **`SpiClient<n, pads>`** - the polled surface plus ISR bodies:
   preload, SSDE, address recognition (FORM = 0x2 with AMODE/ADDR),
   `drive_output()` for a dark listener on a shared harness,
@@ -940,6 +945,7 @@ request's shape and the SERCOM's own latencies, stated above.
 
 Implemented but not bench-verified:
 
+- The busy check's refusal answered in `start()`'s returned value, never in `status()`: `test_samc_spi` letter s judges it over 256 leads on the engines whose end lands beside a refused call (no refusal read as `spi_ok`, the stage met at least once), at the desk's next run.
 - The launch's look at the transmit channel (a trigger lost before the
   first beat ends the request inside `start()`): letter u stages it on
   every run and judges the end, the select and D/C, the abandon and the

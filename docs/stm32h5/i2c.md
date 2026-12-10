@@ -65,7 +65,8 @@ describes each. The register index goes out, a repeated START turns the bus
 round and the value comes back in one tenure, two interrupts in all (the
 transfer complete that turns it round, the STOP that ends it); `Device`
 receives an `I2cDone` whose status is `i2c_ok`, `i2c_nack_addr`,
-`i2c_nack_data`, `i2c_arb_lost`, `i2c_rejected` or `i2c_timeout`.
+`i2c_nack_data`, `i2c_arb_lost`, `i2c_rejected`, `i2c_bus_busy`,
+`i2c_line_held` or `i2c_timeout`.
 
 What decides correctness even there:
 
@@ -95,8 +96,25 @@ What decides correctness even there:
   LQFP64 and LQFP100 and by port on other packages. The pads are
   configured open drain with no pull; the pull-ups are the board's.
 - **The buffers are lent** until `I2cDone` arrives, and a bus with no
-  timeout can be stopped for good by a device that holds a line
-  ([design/i2c-bus.md](../design/i2c-bus.md), "The per-bus timeout").
+  timeout can be stopped for good by a device that holds a line during a
+  tenure ([design/i2c-bus.md](../design/i2c-bus.md), "The per-bus timeout").
+- **A wire that is not free is answered at once.** `start()` reads BUSY
+  and both pads before it writes the START. BUSY standing is watched for
+  at least 100 us, twenty half bits of standard mode, as a count of polls at
+  the core rate with no timer read: falling in it - this host's own
+  STOP landing after a transfer error ended a tenure before STOPF, or another
+  tenure's STOP - lets the START go; the lines moving or one held low in it -
+  another controller's tenure, or a held SDA that fell under a high SCL,
+  which the block takes for a START - answer `i2c_bus_busy`; the lines still
+  and high for all of it - a BUSY no tenure explains, which a synchronous
+  answer would otherwise leave for ever - take a PE cycle in place (counted
+  in `unwedges()`) and the START goes; BUSY clear with a
+  line low - a held line after `recover()`'s PE cycle, which clears BUSY -
+  is answered `i2c_line_held`. Nothing goes on the wire and nothing needs
+  recovering: on `i2c_bus_busy` the request may be posted again, and on
+  `i2c_line_held` freeing the wire is the program's (`unstick()`, or the
+  client's power) before the next request
+  ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free").
 
 ## Documents of record
 
@@ -237,9 +255,13 @@ and, on the H562/H563, DS14258's cell for the signal.
 - `start(r)` - the arbiter's call. False when the wire moves (the vectors
   end the tenure). True when the request is already finished and
   `status()` holds the answer: `i2c_rejected` for a speed the kernel cannot
-  make, an address outside 0x08..0x77 or `dma` with no engines, and
-  `i2c_bus_error` for a START left standing by a program's own use of the
-  resource.
+  make, an address outside 0x08..0x77 or `dma` with no engines;
+  `i2c_bus_busy` for BUSY standing past its 100 us watch with a tenure on the
+  wire and `i2c_line_held` for a pad read low with BUSY clear, both before
+  anything is written (two loads: ISR and the
+  pads' IDR, one register when the pads share a port); and `i2c_bus_error`
+  for a START left standing by a program's own use of the resource.
+- `lines_high()` - both pads read high, from any context.
 - `isr()`, `error_isr()`, `dma_isr()` - the bodies of the event line, the
   error line and the channels; each true on the tenure's end, which
   `dma_isr()` never is: a channel's transfer error ends the tenure on the
@@ -576,12 +598,14 @@ boards.
   holding a line from its pad): a write into a target stretching SCL 60 ms
   at the address has no completion within 20 ms (no time-out armed), and
   `recover()` under the held SCL reads PE back clear and leaves the host
-  idle; a START into an SDA the peer holds low parks, BUSY standing, with
-  no answer in 20 ms; after a PE cycle the next goes out and loses its
-  address's first one bit, `i2c_arb_lost`; when the peer lets SDA go (a
-  STOP on the wire) BUSY clears and the next tenure runs exact with no
+  idle; an SDA the peer pulls low under a high SCL leaves BUSY standing, and
+  a PE cycle clears it with the line still held; when the peer lets SDA go
+  (a STOP on the wire) BUSY clears and the next tenure runs exact with no
   `recover()`; `unstick()` frees an SDA held for three SCL falls in three
-  pulses, the peer counting three.
+  pulses, the peer counting three. A START written into that BUSY bus
+  parks with no answer in 20 ms, and one written after the PE cycle loses
+  its address's first one bit, `i2c_arb_lost`: the reason `start()` reads
+  the wire first.
 
 ## Not covered yet
 
@@ -637,8 +661,12 @@ Implemented, not bench-verified:
   `recover()` (util/bus_master.hpp, no `unstick()` between): letter h
   stages a 60 ms stretch, samples both lines under it and after, and
   starts a probe of an address nobody holds at once after the `recover()`,
-  under the hold, judged by its status and the peer's count; its run on
-  the pair would establish them.
+  under the hold, judged `i2c_line_held` inside `start()` in under 20 us
+  with the peer's count unmoved; its run on the pair would establish them.
+- A wire that is not free answered by `start()`: letter h judges a request
+  into the peer's held SDA `i2c_bus_busy` (BUSY standing), the next after a
+  PE cycle `i2c_line_held`, each inside `start()` in under 20 us, and no SCL
+  fall at the peer; its run on the pair would establish them.
 - The client's `isr()` and `error_isr()` bound to its vectors: letter x's
   glue reads the resource itself; a target driven from its vectors would.
 - The wake from Stop on the CSI kernel, with ADDRACLR, or with a Stop

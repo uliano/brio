@@ -90,6 +90,21 @@ causes ("Bench findings", the timed bus).
 
 
 
+**A held line is answered at once.** `start()` reads both pads (SIO's
+GPIO input, the pads left in their I2C function) before its first command,
+the one that puts the START on the wire, and answers a line low
+`i2c_line_held`, nothing on the wire and no source armed. After a tenure
+that ended on its own STOP the pads are read before the disable cycle, as
+close to the STOP as the request comes, so two hosts starting on one STOP
+both read it free and race for the bus; after any other end (an abort, an
+engine's completion, a `recover()`) they are read after the disable, which
+completes once the block has sent that tenure's STOP. The DesignWare block
+keeps no state for another controller's tenure, so it never answers
+`i2c_bus_busy`: a foreign tenure met with a line low is `i2c_line_held`,
+and one met with both high goes out and is arbitration's. On
+`i2c_line_held` freeing the wire is the program's (`unstick()`, or the
+client's power) before the next request ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free"). The check is two pad reads.
+
 ## Documents of record
 
 The RP2040 datasheet (build 3184e62), 4.3 (the
@@ -759,7 +774,11 @@ in 15 of 24 passes under pressure: its one entry was still in the FIFO at the ve
 entry (IC_TXFLR 1, MST_ACTIVITY clear), and the peripheral took it by the time the
 handler read TFE. This host requires the state machine idle too, and the probe ends
 on its own STOP, `i2c_nack_addr`, in 60 passes under pressure of 60 (the test's cost:
-[../dw_apb_i2c/README.md](../dw_apb_i2c/README.md), STOP_DET).
+[../dw_apb_i2c/README.md](../dw_apb_i2c/README.md), STOP_DET). That is a
+START written into the held wire; `start()` writes none: it reads the wire
+first and answers `i2c_bus_busy` or `i2c_line_held` (the paragraph before
+"Documents of record"), which the held-wire letter of the preemptive suite
+accepts beside the codes above - its run is owed.
 
 **Every shape, and three requesters, read under every pressure as in the
 control.** Letter `o` at 400 kHz against one commanded run of bytes from the peer, counted to its end:
@@ -825,6 +844,7 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- A held line answered by `start()`: letter i judges a request into the peer's held SDA answered `i2c_line_held` inside `start()` in under 50 us, the host idle; letter k races the two hosts on one STOP, each `start()` written after the window and never inside it, the peer's too. Their runs on the desk's RP2040 and RP2350A pair would establish them; the arbitration rounds may now miss when one host's START lands before the other reads the wire, a rate the run would state.
 - The client's general call (`ack_general_call`): GEN_CALL stood through
   the address's acknowledge when a host's general call reached this
   peripheral - a read of IC_CLR_GEN_CALL while the bit stood did not clear it, the

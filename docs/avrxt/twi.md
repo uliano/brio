@@ -92,6 +92,23 @@ What decides correctness even there:
   answers `i2c_timeout` and recovers the host ("A wedged tenure" under
   "Bench findings").
 
+**A wire that is not free is answered at once.** `start()` reads BUSSTATE
+and both pads (VPORT IN, the pads left to the TWI) before it writes MADDR.
+BUSSTATE Busy is watched for 100 us, twenty half bits of standard mode:
+going Idle or Owner in it lets the address go; the lines moving or one held
+low in it - another host's tenure, or a held SDA that fell under a high SCL,
+which the bus monitor takes for a START - answer `i2c_bus_busy`; the lines
+still and high for all of it - a Busy no tenure explains, which the TWI's own
+TIMEOUT would turn Idle where a program arms it - is forced Idle and the
+address goes (counted in `unwedges()`); Idle or Unknown with a line low - a held line behind
+`recover()`'s forced Idle - is answered `i2c_line_held`; Owner is the
+host's own last STOP still going out, and the address write follows it as
+before. Nothing reaches the wire and nothing needs recovering: on
+`i2c_bus_busy` the request may be posted again, and on `i2c_line_held`
+freeing the wire is the program's (`unstick()`, or the client's power)
+before the next request ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free"). On a free bus the check is one MSTATUS
+load and one VPORT load.
+
 ## Documents of record
 
 AVR128DB28/32/48/64 data sheet DS40002247B (TWI
@@ -872,7 +889,11 @@ skipped and says so. The live race between the two chips runs in
 `test_samc_i2c` o, both STARTs queued behind one real STOP: this
 chip's host, as the peer there, raises ARBLOST when the address
 decides against it and its tenure completes when the address decides
-for it ([../samc21/i2c.md](../samc21/i2c.md), "TWO LIVE HOSTS").
+for it ([../samc21/i2c.md](../samc21/i2c.md), "TWO LIVE HOSTS"). Letter n
+itself, against an AVR peer, judges that `start()` refuses a START into the
+injected Busy (`i2c_bus_busy`) and that the peer's held START then goes out
+alone; that race between two of these hosts is not stageable through
+`start()`, which never holds a START.
 
 **The collision case S4 is the wired-AND read.** Two clients at one
 address both acknowledge the same read and both put a byte on SDA, so
@@ -946,7 +967,10 @@ same dispatch, and once the line is free the same arbiter carries the
 next tenure `i2c_ok` with no hand on the host and no stale completion
 to drain. A client stretching every byte by 1 ms under the same limit
 completes `i2c_ok` in 9 ms: stretching is flow control, and the limit
-sits above a whole tenure.
+sits above a whole tenure. That is a START written into the held wire;
+`start()` writes none: it reads the wire first and answers the same hold
+`i2c_bus_busy`, and `i2c_line_held` after a `recover()`, which letter t
+judges - its run is owed ("Not covered yet").
 
 **The client's address match wakes this chip from standby and from
 power-down, and the host pays the restart on SCL** (`test_avr_sleep` m,
@@ -1168,6 +1192,7 @@ implement):
 
 **Implemented but not bench-verified**:
 
+- A wire that is not free answered by `start()` (the orientation's paragraph): letter p judges a request into the peer's held SDA `i2c_bus_busy` and, after `recover()`, `i2c_line_held`; letter t the same through a timed arbiter, each within 2 ms of the post; letter w a write into the injector's foreign tenure `i2c_bus_busy` with nothing reaching the client; letter n the refusal against an AVR peer. Their runs on the desk's pair would establish them.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `unstick_clock_held`, the pulses stopped, no STOP and the bus not declared
   Idle. `test_avr_twi` letter w holds SCL with the injector on the AVR128DB48

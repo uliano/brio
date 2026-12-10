@@ -43,7 +43,9 @@
 //      events into core 0's inbox while core 0 pumps Pings for a second
 //      - the counts consistent, no mispost, no overflow on the return
 //   f  the mispost: a post<Echo>() from core 0 - Echo's queue is core
-//      1's - is refused and counted, the queue untouched
+//      1's - is refused and counted, the queue untouched; and its mirror,
+//      a send<Origin>() from core 0 - Origin's own core - refused and
+//      counted in the inbox's missends, the inbox untouched
 //   i  A DMA ENGINE ON LINE 1 SERVED BY CORE 1: the copy engine on channel
 //      6 armed by core 1's Echo (the line enabled in core 1's NVIC), 4 KB
 //      copied, its completion's vector run on core 1 alone, the report
@@ -1017,10 +1019,24 @@ void tf_mispost() {
           crlf);
     bench.verdict("a post to the other core's queue is refused and counted",
                   Echo::queue.misposts() == before + 1u);
+    // The mirror: a send<Origin>() from core 0, Origin's own core, where an
+    // event for Origin is post<Origin>()'s (util/inbox.hpp, "The one sending
+    // core"). Refused before the mask: false, counted, nothing of the inbox
+    // written.
+    const uint16_t ms_before = Inbox<Origin>::missends();
+    const bool pending_before = Inbox<Origin>::pending();
+    const bool taken = send<Origin>(Pong{0xFFFEu});
+    const uint16_t ms_after = Inbox<Origin>::missends();
+    const bool pending_after = Inbox<Origin>::pending();
+    print(serial, "  send<Origin>() from core 0: ", taken ? "TAKEN" : "refused", ", missends ", ms_before, " -> ",
+          ms_after, ", inbox pending ", pending_before ? 1 : 0, " -> ", pending_after ? 1 : 0, crlf);
+    bench.verdict("a send from the receiving object's own core is refused and counted, its inbox untouched",
+                  !taken && ms_after == ms_before + 1u && !pending_before && !pending_after);
     Origin::reset_counts();
     send<Echo>(Ping{1});
-    bench.verdict("and the AO never saw it: the next Ping's Pong is the first",
-                  serve_until(1, 20'000u) && Origin::last_pong == 1u);
+    bench.verdict("and neither AO saw its refused event: the next Ping's Pong is the first, from core 1",
+                  serve_until(1, 20'000u) && Origin::last_pong == 1u && Origin::pongs == 1u &&
+                      Inbox<Origin>::missends() == ms_after);
 }
 
 // -----------------------------------------------------------------------------
@@ -1120,7 +1136,7 @@ int main() {
     bench.letter('c', "the round trip, 64 Pings one at a time", tc_round_trip);
     bench.letter('d', "a burst past the inbox", td_burst);
     bench.letter('e', "both directions at once for a second", te_both_ways);
-    bench.letter('f', "a post to the other core's queue: refused", tf_mispost);
+    bench.letter('f', "a post to the other core's queue, a send to this core's inbox: refused", tf_mispost);
     bench.letter('h', "saturation: the losses counted where they happen", th_saturation);
     bench.letter('i', "a DMA engine on line 1, armed and served by core 1", ti_dma_on_core1);
     bench.letter('j', "a Lease::reply loan across and back; the timer from both cores, paused", tj_loan_and_timer);

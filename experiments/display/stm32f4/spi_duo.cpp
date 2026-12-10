@@ -224,9 +224,11 @@ void command_now(uint8_t cmd, const uint8_t* params, uint16_t n) {
     r.clock = panel_rate;
     r.mode = SpiMode::mode0;
     r.engine = SpiEngine::polled;
-    const bool sync = BootHost::start(r);
+    // The answer read from start()'s own return (util/bus_master.hpp's bus_start()).
+    const BusStart answer = bus_start<BootHost>(r);
     if (bring_up_count < 8u) {
-        bring_up_status[bring_up_count++] = static_cast<uint8_t>((sync ? 0x00u : 0x80u) | BootHost::status());
+        bring_up_status[bring_up_count++] =
+            static_cast<uint8_t>((answer.ended ? 0x00u : 0x80u) | (answer.ended ? answer.status : BootHost::status()));
     }
 }
 

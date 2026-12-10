@@ -67,7 +67,10 @@ and `Echo` on core 1 (its queue is declared over `P1`, and its
 What decides correctness even there. An event for an active object on
 the other core is sent, not posted: `post<Echo>()` from core 0 is
 refused and counted as a mispost, and the active object never sees it
-("Bench findings"). `send()` may be called from an active object's
+("Bench findings"); its mirror, `send<Origin>()` from core 0 - `Origin`'s
+own core - is refused and counted in `Inbox<Origin>::missends()`, the
+inbox untouched (an event for an object of the same core is posted).
+`send()` may be called from an active object's
 handler or from an interrupt handler of the sending core: the sender
 writes the inbox under its own core's critical section, so the loop and
 the handlers of one core take turns (`util/inbox.hpp`). A full inbox
@@ -162,7 +165,7 @@ debugger.
   it, so a program launches before it enables the doorbell, or
   disables it around a relaunch.
 - From `util/inbox.hpp`: `send<Ao>(ev)`, `Inbox<Ao>` (`overflows`,
-  `pending`, `capacity`, `clear`), `Inboxes<Aos...>` (`isr()`,
+  `missends`, `pending`, `capacity`, `clear`), `Inboxes<Aos...>` (`isr()`,
   `enable()`, `idle()`), `send_reply_to<Ao, Payload>()`; from the
   kernel, the queue's `misposts()`.
 
@@ -359,3 +362,10 @@ Driver gaps, each with its reason:
   kernels' consent: a vote through the bridge with the round's
   deadline as the veto): born with the first power-aware two-kernel
   program.
+
+Implemented but not bench-verified, each with what would measure it:
+
+- A `send` from the receiving object's own core, refused and counted
+  in `missends()`: the host test covers the refusal (`test_inbox`);
+  letter f of the multicore suite judges it on the chip, the board's
+  next run.

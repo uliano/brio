@@ -286,6 +286,58 @@ TEST_CASE("a block that will not disable is answered, not waited on for ever") {
     SimDwApbI2c::stuck_enabled = false;
 }
 
+TEST_CASE("a held line is answered i2c_line_held at start(), nothing on the wire, and the next request goes") {
+    // THE WIRE BEFORE THE START (util/i2c_bus.hpp, i2c_line_held): both pads
+    // are read before the first command, which is what would put the START on
+    // the wire; a line low answers the request at once.
+    constexpr Clock clock;
+    const uint8_t out[2] = {0x5A, 0xA5};
+    for (const bool hold_scl : {false, true}) {
+        CAPTURE(hold_scl);
+        fresh();
+        REQUIRE(Host::init(clock));
+        SimDwApbI2cBench::scl_pad = pins.scl;
+        SimDwApbI2cBench::sda_pad = pins.sda;
+        if (hold_scl) {
+            SimDwApbI2cBench::scl_held = true;   // a clock held across a recover()
+        } else {
+            SimDwApbI2cBench::release_after = 1;   // a client holding SDA
+        }
+        const uint32_t entry_before = last_entry();
+        Host::Request r{};
+        r.addr = 0x42;
+        r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(out));
+        r.tx_len = 2;
+        // TRUE is "nothing moved": the arbiter answers with status() alone.
+        CHECK(Host::start(r));
+        CHECK(Host::status() == i2c_line_held);
+        CHECK(Host::idle());
+        // No command reached the FIFO and no source is armed: nothing on the
+        // wire, no vector to follow.
+        CHECK(last_entry() == entry_before);
+        CHECK(regs().IC_INTR_MASK == 0u);
+        CHECK(SimDwApbI2cBench::pulses == 0u);   // and nothing clocked by hand
+
+        // That first answer came after the disable cycle (init() leaves no
+        // tenure ended on its own STOP); the block now holds the target, so
+        // the same request reads the pads BEFORE any disable - none is made.
+        const uint32_t disables = SimDwApbI2cBench::disable_edges;
+        CHECK(Host::start(r));
+        CHECK(Host::status() == i2c_line_held);
+        CHECK(SimDwApbI2cBench::disable_edges == disables);
+        CHECK(last_entry() == entry_before);
+
+        // The line freed (the application's unstick(), or the client letting
+        // go), the same request starts with no recover() between.
+        SimDwApbI2cBench::scl_held = false;
+        SimDwApbI2cBench::release_after = 0;
+        CHECK_FALSE(Host::start(r));
+        CHECK(regs().IC_TAR == 0x42u);
+        CHECK(last_entry() == i2c_write_entry(0xA5, {.stop = true}));
+        CHECK_FALSE(Host::idle());
+    }
+}
+
 TEST_CASE("every tenure's last entry carries STOP, and the address is the target's") {
     fresh();
     constexpr Clock clock;

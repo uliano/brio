@@ -53,9 +53,13 @@
 //      rejection, both votes, and THE TIMED BUS - the peer holding SCL -
 //      answered by the arbiter's per-bus timeout
 //   i  THE STUCK BUS: the peer holding SDA, unstick() counting the clocks
-//      until it lets go, then a line nine clocks cannot free
+//      until it lets go, then a line nine clocks cannot free, a request into
+//      it answered i2c_line_held inside start()
 //   k  ARBITRATION on the wire, both directions, and an engined read
-//      losing it
+//      losing it - the two hosts started after one STOP, never inside the
+//      window, this board's start() swept across the peer's lag in loop turns
+//      (coarse, then fine) so every run meets the race; the crossing, the
+//      collisions and their lags printed
 //   l  THE ROLES INVERT: this board's client written to and read from by
 //      the peer's host, and a general call commanded of that host refused
 //      there, nothing reaching this client
@@ -174,6 +178,15 @@ const uint8_t* late_flash(uint8_t i) {
 }
 
 // THE TWO-BOARD LETTERS, over the names above.
+/// Letter k's collision bands below the crossing, in loop turns, measured on
+/// this board against the RP2350A's twi_peer over seven runs: aiming high
+/// 2828..2832 for a crossing at 2880 (48..52 below), aiming low 2768..2770
+/// (110..112), the engined read 2694..2712 for a crossing at 2752 (40..58,
+/// its centre 49) - rp_i2c_pair.hpp's seek starts there.
+constexpr uint32_t race_band_high = 50;
+constexpr uint32_t race_band_low = 111;
+constexpr uint32_t race_band_dma = 49;
+
 #include "rp_i2c_pair.hpp"
 
 // =============================================================================

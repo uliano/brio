@@ -1580,9 +1580,11 @@ void th_kernel() {
     const bool still_low = !SdaPin::read();
     print(serial, "  the wedged tenure answered ", kl::Probe::n, " with status ", kl::Probe::replies[0],
           " after ", took, " ms; SDA still low at the reply: ", still_low ? "yes" : "no", " -> ",
-          kl::Probe::replies[0] == i2c_arb_lost
-              ? "i2c_arb_lost, the ENGINE's own wire code"
-              : (kl::Probe::replies[0] == i2c_timeout ? "i2c_timeout, the ARBITER's" : "another code"),
+          kl::Probe::replies[0] == i2c_line_held
+              ? "i2c_line_held, start()'s, nothing on the wire"
+              : (kl::Probe::replies[0] == i2c_arb_lost
+                     ? "i2c_arb_lost, the ENGINE's own wire code"
+                     : (kl::Probe::replies[0] == i2c_timeout ? "i2c_timeout, the ARBITER's" : "another code")),
           crlf);
     // THE ARBITER'S LIMIT, in ticks from the post: its one-shot is armed at the
     // request's dispatch, inside the pump's first turn, with the deadline the
@@ -1597,6 +1599,15 @@ void th_kernel() {
     bench.verdict("a tenure into a wire a FOREIGN CHIP holds down is answered IN ITS PLACE - never "
                   "silence and never i2c_ok - at the arbiter's own limit or sooner",
                   kl::Probe::n == 1u && kl::Probe::replies[0] != i2c_ok && took <= answered_by_ticks);
+    // THE WIRE BEFORE THE START (util/i2c_bus.hpp): BUSY stands under the held
+    // SDA, the lines stand still over bus_free_us with SDA low, and start()
+    // answers i2c_line_held inside the call. THE BOUND: start() spends
+    // bus_free_us (100 us) and its own path, the reply is dispatched in the
+    // pump's same turn, so at most one tick lands between t0 and the reply's
+    // reading, and a second when the pump's first turn waits for one: 2 ticks.
+    bench.verdict("THE HELD SDA IS ANSWERED BY start() ITSELF: i2c_line_held, within 2 ticks of the post, SDA "
+                  "still low at the reply",
+                  kl::Probe::n == 1u && kl::Probe::replies[0] == i2c_line_held && took <= 2u && still_low);
 
     owner = Owner::host;
     settle_ms(400);
@@ -1739,12 +1750,17 @@ constexpr uint32_t race_behind_us = 160;
 /// board's STOP goes out within tens of microseconds and pulls SCL low
 /// within a bit of that; 200 us covers both and is twice a whole tenure.
 constexpr uint32_t race_tail_us = 200;
-/// THE ATTEMPTS A ROUND MAY TAKE. A miss was observed in 2 of 93 rounds on the
-/// CH32V006 and about 1 of 50 on the CH32X035 (the rate each run prints,
-/// RaceTally). Taken as one in ten, for the odds to hold even if a board has a
-/// worse spell, five misses in a row are 1e-5 a round, so three rounds a run
-/// over forty runs falsely fail with odds of about one in a thousand.
-constexpr uint8_t race_attempts = 5;
+/// THE ATTEMPTS A ROUND MAY TAKE, TO BE MEASURED AGAIN. A miss was observed
+/// in 2 of 93 rounds on the CH32V006 and about 1 of 50 on the CH32X035 with
+/// the peer's START parked in its silicon behind the window; with both starts
+/// now in software after the STOP, each reading the wire first
+/// (util/i2c_bus.hpp), a host whose read comes after the other's START answers
+/// i2c_bus_busy and the round misses - a rate those figures do not cover. Until
+/// it is measured (each run prints it, RaceTally), eight attempts: a miss rate
+/// up to one half fails a round with odds of 1/256, and the figure is to be
+/// re-derived from the measured rate as the old one was (five misses in a row
+/// at one in ten, 1e-5 a round).
+constexpr uint8_t race_attempts = 8;
 
 /// The rounds of this run of the letter and how many of them missed.
 struct RaceTally {
@@ -1755,8 +1771,13 @@ struct RaceTally {
 /// THE ROUND MISSED: both tenures answered with a NACK on their address, no
 /// loss on either side, and the wire shows two tenures. Both NACKs on one
 /// tenure is a real race judged wrong - neither controller reading the bit
-/// it lost - and is not a miss: the verdict below fails on it.
+/// it lost - and is not a miss: the verdict below fails on it. A round this
+/// board's start() answered i2c_bus_busy missed too: the peer's START was on
+/// the wire first, so this host set none (util/i2c_bus.hpp) and nothing raced.
 bool race_missed(const RaceRound& round, bool reported, const twilink::Report& peer) {
+    if (round.status == i2c_bus_busy) {
+        return true;
+    }
     return round.status == i2c_nack_addr && reported && peer.mstatus == i2c_nack_addr &&
            (peer.flags & twilink::report_arblost) == 0u && (round.done_us > race_behind_us || round.tail);
 }
@@ -1770,9 +1791,11 @@ bool race_tail_seen() {
     return brio::wait_until<Ruler>([] { return !SclPin::read(); }, race_tail_us);
 }
 
-/// ONE TENURE STARTED INTO A BUSY BUS: a START condition by hand, the
-/// peer given time to see BUSY, this host's START set, then the STOP that
-/// frees the bus - both STARTs leave on it and the wired-AND decides.
+/// ONE TENURE RACED ON ONE STOP: a START condition by hand, the peer given
+/// time to see BUSY, the STOP that frees the bus and this host's start() at
+/// once, the peer's on the same STOP - and the wired-AND decides. No
+/// start() is written inside the window: a host reads the wire first and
+/// answers a busy bus or a held line from start() (util/i2c_bus.hpp).
 template <typename Hst = Host>
 RaceRound arb_tenure(uint8_t addr, const uint8_t* tx, uint8_t len, uint32_t lead_us,
                    I2cEngine engine = I2cEngine::interrupt) {
@@ -1788,9 +1811,9 @@ RaceRound arb_tenure(uint8_t addr, const uint8_t* tx, uint8_t len, uint32_t lead
     clear_counts();
     inject_start();
     brio::spin_us<Ruler>(lead_us);
-    const bool sync = Hst::start(r);
     inject_stop();
     const uint32_t c0 = Ticker::cycles();
+    const bool sync = Hst::start(r);
     if (sync) {
         return {Hst::status(), 0u, false};
     }
@@ -2933,6 +2956,7 @@ struct LiveTally {
     uint8_t stalls = 0;
     uint8_t stall_standing = 0;
     uint16_t taken = 0;
+    uint8_t busy = 0;           ///< rounds this request was answered i2c_bus_busy by start()
     uint8_t status[2][6] = {};  ///< this request's, by round without and with a reset
     uint8_t peer[2][6] = {};    ///< the peer's tenure's, the same
 };
@@ -3021,6 +3045,9 @@ void live_round(LiveTally& t, Foreign kind, uint32_t delay) {
     ++t.rounds;
     const uint8_t row = status_row(st);
     t.status[reset][row] = static_cast<uint8_t>(t.status[reset][row] + 1u);
+    if (st == i2c_bus_busy) {
+        t.busy = static_cast<uint8_t>(t.busy + 1u);
+    }
     H::regs().OADDR1 = 0;
     settle_ms(3);
     host_ready();
@@ -3119,6 +3146,7 @@ void tw_live_tenure() {
     bool answered = true;
     bool ran_out = true;
     bool no_reset = true;
+    bool all_busy = true;
     bool bystander_clean = true;
     for (const Foreign kind : {Foreign::bytes_100k, Foreign::bytes_400k, Foreign::probe_20k}) {
         LiveTally t;
@@ -3145,16 +3173,24 @@ void tw_live_tenure() {
         answered = answered && t.rounds == rounds;
         ran_out = ran_out && t.ran_out == t.rounds;
         no_reset = no_reset && t.resets == 0u;
+        all_busy = all_busy && t.busy == t.rounds;
         if (kind == Foreign::probe_20k) {
             bystander_clean = t.peer[0][4] == 0u && t.peer[1][4] == 0u;
         }
     }
     host_ready();
-    bench.verdict("every round accounted for: answered on the wire or unanswered, recover() freeing the block, the peer "
-                  "reporting",
+    bench.verdict("every round accounted for: answered (start()'s i2c_bus_busy among the other codes, nothing on "
+                  "the wire) or unanswered, recover() freeing the block, the peer reporting",
                   answered);
     bench.verdict("the request ran its whole bound into the tenure, in every round of the three kinds", ran_out);
     bench.verdict("INTO A LIVE TENURE NO RESET IS TAKEN: the watch found a line low, in every round of the three kinds", no_reset);
+    // THE ANSWER (util/i2c_bus.hpp): BUSY standing through bus_free_us with the
+    // clock moving - a half bit is 1.25 us at 400 kHz, 5 at 100 and 25 at 20,
+    // against 100 us - is another controller's tenure, answered i2c_bus_busy by
+    // start() with no START set, in every round.
+    bench.verdict("AND start() ANSWERS EVERY REQUEST INTO A LIVE TENURE i2c_bus_busy, no START set, in every round "
+                  "of the three kinds",
+                  all_busy);
     bench.verdict("and at 20 kHz, this block a bystander, the other controller's tenure is not ended in i2c_bus_error",
                   bystander_clean);
     bench.verdict("and the command channel is back", command(Op::ping));

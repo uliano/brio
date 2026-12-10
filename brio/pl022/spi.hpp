@@ -910,9 +910,12 @@ constexpr bool pl022_engine_claimed() {
  * and the request in flight goes on untouched. The arbiter never starts a request
  * over one in flight, so only a program that drives the host directly meets it.
  * The channels are this host's alone (docs/design/dma.md, "The ownership rule"),
- * so no other owner is a case. A refusal answers true at once with spi_rejected in
- * status(), before the block, the select or the D/C is touched, so nothing reaches
- * the wire. Which engine costs the core less at which length is measured and stated in each
+ * so no other owner is a case. A refusal answers at once, before the block, the
+ * select or the D/C is touched, so nothing reaches the wire, and it answers in
+ * start()'s own result alone (util/spi_bus.hpp's SpiStart: ended, spi_rejected):
+ * status() is the word the running request's interrupt writes, and a refusal
+ * stored there could be overwritten by that interrupt before the caller read it
+ * and read as spi_ok. status() is left to the running request. Which engine costs the core less at which length is measured and stated in each
  * family's document; nothing here reads it.
  */
 template <Pl022Chip Chip, uint8_t n, typename Chip::Pins pins, typename TxEngine, typename RxEngine,
@@ -1141,11 +1144,15 @@ public:
 
     // ---- the transfer -------------------------------------------------------
 
-    /// Begin a transaction (SpiBus calls it from main context). True when
-    /// it completed inside the call - a polled request, an empty one and a
-    /// refused one (spi_rejected, the wire untouched: Pl022Host above has the
-    /// rules); false when the engines have it and dma_isr() will end it, a
-    /// TransferDone following - exactly util/bus_master.hpp's engine contract.
+    /// Begin a transaction (SpiBus calls it from main context). The answer
+    /// is a SpiStart (util/spi_bus.hpp), which reads as util/bus_master.hpp's
+    /// bool: true when it completed inside the call - a polled request, an
+    /// empty one and a refused one (spi_rejected, the wire untouched:
+    /// Pl022Host above has the rules) - with that end's code in its `status`;
+    /// false when the engines have it and dma_isr() will end it, a
+    /// TransferDone following. The refusal of a request over one still on the
+    /// engines is in the returned value ALONE: status() then still belongs to
+    /// the running request (the class comment, "THE ONE BUSY CHECK").
     /// The request is LENT for the call: nothing of it is kept but, on the
     /// engines, its two pins (the file header). A polled request, and a
     /// command phase ahead of a data phase on the engines, waits here in the
@@ -1158,8 +1165,21 @@ public:
     /// way the request runs. The reset's one wait is the family's for the
     /// block to come out of it, and it lies in the flash under either
     /// placement.
-    static bool start(const Request& r) {
-        return Hot<Placement>::run([&r] { return start_body(r); });
+    static SpiStart start(const Request& r) {
+        // THE ONE BUSY CHECK (the class comment), before anything moves and
+        // before the placed body: this host's own flag, which the interrupt
+        // that clears it is the only other party to - one load and a branch a
+        // request, on a host with engines. Nothing is stored: the answer is
+        // the returned value.
+        if constexpr (has_dma) {
+            if (dma_active_) [[unlikely]] {
+                return SpiStart{true, spi_rejected};
+            }
+        }
+        const bool ended = Hot<Placement>::run([&r] { return start_body(r); });
+        // status_ is the program's own word here: an ended request left nothing
+        // on the engines, so no interrupt writes it.
+        return ended ? SpiStart{true, status_} : SpiStart{false, spi_ok};
     }
 
     /// The DMA line's interrupt body - call it from the line the engines
@@ -1213,7 +1233,9 @@ public:
 
     /// The engine's completion status, for the TransferDone payload: read
     /// in the vector right after dma_isr() answered true, or after a
-    /// start() that answered true.
+    /// start() that answered true - except a request refused over one still
+    /// on the engines, whose spi_rejected is in start()'s returned value
+    /// alone (the class comment, "THE ONE BUSY CHECK").
     static uint8_t status() { return status_; }
 
     /// Put the engine back where start() is legal: the select and the D/C
@@ -1269,15 +1291,8 @@ private:
     /// phase's, and ONE launch of the engines, so the flattened body carries one
     /// copy of each.
     [[gnu::always_inline]] static bool start_body(const Request& r) {
-        // THE ONE BUSY CHECK (the class comment), before anything moves. It is
-        // this host's own flag and the interrupt that clears it is the only
-        // other party: one load and a branch a request, on a host with engines.
-        if constexpr (has_dma) {
-            if (dma_active_) [[unlikely]] {
-                status_ = spi_rejected;
-                return true;
-            }
-        }
+        // The busy check is start()'s, ahead of this body: nothing of this host
+        // is on the engines here.
         // 32 bits: cmd_len + len reaches 65790, and a 16-bit sum of 65536 would
         // read as an empty request and answer spi_ok with nothing on the wire.
         const uint32_t total = static_cast<uint32_t>(r.cmd_len) + r.len;
@@ -1497,7 +1512,7 @@ private:
     static void finish_dma(uint8_t st) {
         S::dma_requests(false, false);
         S::interrupts(SpiInterrupt::overrun, false);   // one store: the polled write shape overruns by design
-        status_ = st;   // a refusal over this request wrote status_ in the meantime
+        status_ = st;   // the one writer while a block runs: a refusal over it stores nothing
         if (st != spi_ok) {
             (void)TxEngine::abandon();
             RxEngine::stop();

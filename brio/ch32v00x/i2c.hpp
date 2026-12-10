@@ -172,6 +172,11 @@
  * another controller is clocking does not pass; a foreign clock whose high
  * phase is longer than the bound is taken for an idle wire
  * (docs/ch32v00x/i2c.md has the measurement and what the watch can miss).
+ * BUSY standing with the lines moving is another controller's tenure and
+ * answers the request i2c_bus_busy; with them still and a line low, a held
+ * line, i2c_line_held; and with BUSY clear a line read low answers
+ * i2c_line_held too - in no case is a START set into a bus that is not free
+ * (util/i2c_bus.hpp).
  *
  * There is no rise-time register, on either part. 15.3's text names an
  * "R16_I2C1_RTR" the register list (table 15-1) does not carry - the
@@ -545,7 +550,7 @@ struct I2c {
     static uint16_t status1() { return regs().STAR1; }
     static uint16_t status2() { return regs().STAR2; }
     static bool flag(uint16_t mask) { return (regs().STAR1 & mask) != 0u; }
-    static bool busy() { return (regs().STAR2 & i2c_busy) != 0u; }
+    [[gnu::always_inline]] static bool busy() { return (regs().STAR2 & i2c_busy) != 0u; }
     static bool host() { return (regs().STAR2 & i2c_msl) != 0u; }
     /// TRA: this side is transmitting in the tenure under way.
     static bool transmitting() { return (regs().STAR2 & i2c_tra) != 0u; }
@@ -597,6 +602,119 @@ private:
     static void ctlr2(uint16_t bit, bool on) {
         if (on) { regs().CTLR2 = static_cast<uint16_t>(regs().CTLR2 | bit); }
         else { regs().CTLR2 = static_cast<uint16_t>(regs().CTLR2 & ~bit); }
+    }
+};
+
+// =============================================================================
+// The wire's watch
+// =============================================================================
+
+/**
+ * I2cWire<n, pins>
+ *
+ * What start() reads of the wire before a START (util/i2c_bus.hpp,
+ * i2c_bus_busy and i2c_line_held), and the bounded poll its waits run on,
+ * written once for an instance and its pads so that every host type over
+ * them - one with engines and one without, as a program or a suite may hold
+ * both - carries one copy of the cold path: on the CH32V003's 16 KB that
+ * copy is what an image of two such hosts could not afford twice.
+ */
+template <uint8_t n, I2cPins pins>
+struct I2cWire {
+    I2cWire() = delete;
+
+    using S = I2c<n>;
+    using SclPin = Pin<pins.scl.port, pins.scl.pin>;
+    using SdaPin = Pin<pins.sda.port, pins.sda.pin>;
+
+    /// The two lines as bits of one word - the port's input register masked
+    /// to the two pads when they share a port (one load), else SCL in bit 0
+    /// and SDA in bit 1 - and the value of both high.
+    static constexpr bool lines_share_port = pins.scl.port == pins.sda.port;
+    static constexpr uint32_t line_bits_high = lines_share_port ? (SclPin::mask | SdaPin::mask) : 3u;
+    [[gnu::always_inline]] static uint32_t line_bits() {
+        if constexpr (lines_share_port) {
+            return SclPin::P::in() & line_bits_high;
+        } else {
+            return (SclPin::read() ? 1u : 0u) | (SdaPin::read() ? 2u : 0u);
+        }
+    }
+    /// Both lines read high at their pads (INDR, whoever drives them).
+    [[gnu::always_inline]] static bool lines_high() { return line_bits() == line_bits_high; }
+
+    /// The least a poll of poll() can take: its loop is more than eight
+    /// instructions, a peripheral load among them, on a core that retires
+    /// one a cycle at most. The poll budget rests on it.
+    static constexpr uint32_t poll_min_cycles = 8;
+
+    /// Poll `pred` for at least `cycles` HCLK cycles; true as soon as it
+    /// holds, the first look before any counter is read. The time on the
+    /// STK's counter (RM 6.5.4), which runs at HCLK from Ticker::init() on,
+    /// in main and in a handler, masked or not: each poll adds what the
+    /// counter moved since the last, one period folded in where it
+    /// restarted from zero, so the bound may span many ticks. A gap of a
+    /// whole period or more between two polls, a handler that long, is lost
+    /// from the sum and the wait ends later, never earlier. THE BUDGET is
+    /// what ends it where the counter does not move, before Ticker::init():
+    /// it allows the time asked at poll_min_cycles a poll, so it cannot run
+    /// out first while the counter runs, and a program that calls start()
+    /// before the ticker waits longer than asked, by the poll's real length
+    /// over poll_min_cycles (docs/ch32v00x/i2c.md has it measured). Out of
+    /// line and cold, reached only on a bus not free, with every call of its
+    /// poll inlined, since the poll's length is the watch's resolution.
+    template <typename Pred>
+    [[gnu::noinline, gnu::cold, gnu::flatten]] static bool poll(Pred pred, uint32_t cycles) {
+        const uint32_t period = stk()->CMP + 1u;
+        uint32_t polls = cycles / poll_min_cycles;
+        uint32_t last = stk()->CNT;
+        uint32_t elapsed = 0;
+        while (elapsed < cycles && polls != 0u) {
+            if (pred()) {
+                return true;
+            }
+            --polls;
+            const uint32_t now = stk()->CNT;
+            elapsed += now >= last ? now - last : now + period - last;
+            last = now;
+        }
+        return pred();
+    }
+
+    /// judge()'s answer for BUSY standing over an idle wire for the whole
+    /// bound: 15.10.1's case, which the host answers with its reset.
+    static constexpr uint8_t stood_idle = 0xFF;
+
+    /// BUSY standing, or a pad read low, judged over `cycles` with both lines
+    /// watched (the host's wait_bus_free() says what each answer means):
+    /// i2c_ok when BUSY falls with both lines high, i2c_bus_busy when the
+    /// lines moved while it stood, i2c_line_held when they stood still with
+    /// one low or read low with BUSY clear, stood_idle when they stood still
+    /// and high. Entered with BUSY clear, the poll's first look finds it so
+    /// and the pads alone answer. Cold, and it writes nothing.
+    [[gnu::noinline, gnu::cold]] static uint8_t judge(uint32_t cycles) {
+        const uint32_t first = line_bits();
+        bool moved = false;
+        const bool freed = poll(
+            [first, &moved] {
+                if (!S::busy()) {
+                    return true;
+                }
+                if (line_bits() != first) {
+                    moved = true;
+                }
+                return false;
+            },
+            cycles);
+        if (freed) {
+            return lines_high() ? i2c_ok : i2c_line_held;
+        }
+        if (moved) {
+            return i2c_bus_busy;   // the lines moving: another controller's tenure
+        }
+        if (first != line_bits_high) {
+            return i2c_line_held;   // a line low and still for the whole bound
+        }
+        return stood_idle;
     }
 };
 
@@ -689,6 +807,9 @@ class I2cHost {
 
     using SclPin = Pin<pins.scl.port, pins.scl.pin>;
     using SdaPin = Pin<pins.sda.port, pins.sda.pin>;
+    /// The wire's watch, shared by every host type over this instance and
+    /// these pads (I2cWire below the resource).
+    using Wire = I2cWire<n, pins>;
 
 public:
     I2cHost() = delete;
@@ -827,12 +948,13 @@ public:
     /// speed the clock cannot produce, an address outside 0x08..0x77
     /// (i2c_address_in_range), or `I2cEngine::dma` on a host with no engines
     /// bound, i2c_rejected; the last tenure's STOP still standing after
-    /// stop_drain_us, i2c_timeout - the I2cHost contract
-    /// (docs/design/i2c-bus.md). It waits, bounded: up to stop_drain_us for
-    /// that STOP, which stays requested and goes out when the client lets go,
-    /// no recover() under the hold; then up to bus_free_us for BUSY, resetting
-    /// a BUSY that stood over an idle wire for all of it (wait_bus_free()). It
-    /// masks nothing.
+    /// stop_drain_us, i2c_timeout; a bus not free for a START, i2c_bus_busy
+    /// or i2c_line_held (wait_bus_free(), and both pads read high with BUSY
+    /// clear) - the I2cHost contract (docs/design/i2c-bus.md). It waits,
+    /// bounded: up to stop_drain_us for that STOP, which stays requested and
+    /// goes out when the client lets go, no recover() under the hold; then up
+    /// to bus_free_us for BUSY, resetting a BUSY that stood over an idle wire
+    /// for all of it (wait_bus_free()). It masks nothing.
     static bool start(const Request& r) {
         // What the tenure's entries read, and nothing else of the Request:
         // the reply and the speed are the arbiter's and start()'s.
@@ -868,15 +990,25 @@ public:
             phase_ = Phase::idle;
             return true;
         }
-        // BUSY clears a moment after our STOP is seen. On a bus still busy
-        // the wait is out of line, and the START goes in behind it whatever
-        // it found. Measured: into a line a peer holds low it is answered
-        // ARLO, and i2c_arb_lost is the reply, inside any per-bus timeout;
-        // into a tenure another controller is clocking at 100 kHz it is held
-        // until the STOP; at 50 or 20 kHz it mostly stays held past it, for the
-        // per-bus timeout to answer (docs/ch32v00x/i2c.md).
-        if (S::busy()) {
-            wait_bus_free();
+        // BUSY clears a moment after our STOP is seen; on a bus still busy
+        // the wait is out of line. A START set into a bus still busy is not
+        // a bounded thing on this block: into a held line it was answered
+        // ARLO, into a tenure another controller clocks at 50 or 20 kHz it
+        // mostly stayed held past the STOP, for the per-bus timeout to answer
+        // (docs/ch32v00x/i2c.md) - so none is set there.
+        // THE WIRE BEFORE THE START (util/i2c_bus.hpp, i2c_bus_busy and
+        // i2c_line_held): BUSY standing is judged over bus_free_us
+        // (wait_bus_free()), and with BUSY clear both pads must read high (INDR,
+        // the pads left in their function) - a line low in the instant BUSY
+        // has not yet followed. Either answers the request here, nothing
+        // written; a free bus costs the BUSY load and one pad load.
+        if (S::busy() || !lines_high()) [[unlikely]] {
+            const uint8_t wire = wait_bus_free();
+            if (wire != i2c_ok) {
+                status_ = wire;
+                phase_ = Phase::idle;
+                return true;
+            }
         }
         apply(r.speed);
         // One CTLR1 store: START, with POS and ACK down for the address
@@ -893,6 +1025,11 @@ public:
     /// How many times start() has reset a BUSY standing over an idle wire:
     /// a count, what a suite prints to say whether the case was reached.
     static uint16_t unwedges() { return unwedged_; }
+
+    /// Both lines read high at their pads (INDR, whoever drives them): one
+    /// load when the two share a port. start() asks it before a START;
+    /// a program may ask it from any context.
+    static bool lines_high() { return Wire::lines_high(); }
 
     /// The engine's completion status, for the TransferDone payload:
     /// i2c_ok or one of i2c_bus.hpp's codes, or i2c_dma_fault. Read it in
@@ -1632,7 +1769,7 @@ private:
     /// The least a poll of wait_for_us() can take: its loop is more than
     /// eight instructions, a peripheral load among them, on a core that
     /// retires one a cycle at most. The poll budget below rests on it.
-    static constexpr uint32_t poll_min_cycles = 8;
+    static constexpr uint32_t poll_min_cycles = I2cWire<n, pins>::poll_min_cycles;
 
     /// Poll `pred` for at least `us` microseconds; true as soon as it holds.
     /// The first look is here, in line and on no counter: the path that
@@ -1657,22 +1794,8 @@ private:
     /// every call of its poll inlined, since the poll's length is the watch's
     /// resolution (wait_bus_free()).
     template <typename Pred>
-    [[gnu::noinline, gnu::cold, gnu::flatten]] static bool poll_for_us(Pred pred, uint16_t us) {
-        const uint32_t cycles = us * delay_rate_.cycles_per_us;
-        const uint32_t period = stk()->CMP + 1u;
-        uint32_t polls = cycles / poll_min_cycles;
-        uint32_t last = stk()->CNT;
-        uint32_t elapsed = 0;
-        while (elapsed < cycles && polls != 0u) {
-            if (pred()) {
-                return true;
-            }
-            --polls;
-            const uint32_t now = stk()->CNT;
-            elapsed += now >= last ? now - last : now + period - last;
-            last = now;
-        }
-        return pred();
+    [[gnu::always_inline]] static bool poll_for_us(Pred pred, uint16_t us) {
+        return Wire::poll(pred, us * delay_rate_.cycles_per_us);
     }
 
     /**
@@ -1688,24 +1811,30 @@ private:
      * a poll can fall between two reads; the bound spans many polls and a
      * tenure many low phases (docs/ch32v00x/i2c.md derives what that can
      * miss). Cold, and it writes nothing unless it resets.
+     *
+     * WHAT IT ANSWERS (util/i2c_bus.hpp's i2c_bus_busy and i2c_line_held).
+     * This BUSY rises on a line low as well as on a START, so BUSY alone
+     * cannot tell another controller's tenure from a held line: the lines
+     * over the bound can. start() calls it when BUSY stands or a pad reads
+     * low; with BUSY clear the pads alone answer (a line low in the instant
+     * BUSY has not yet followed, i2c_line_held). i2c_ok when BUSY fell with
+     * both lines high, or when it stood over an idle wire and was reset (the
+     * case above) - the START may go;
+     * i2c_bus_busy when the lines moved while BUSY stood - a tenure another
+     * controller clocks, whose SCL moves every half bit, far inside the
+     * bound; i2c_line_held when they stood still with a line low for all of
+     * it - a client holding SDA, or a clock held longer than the bound,
+     * which no START can move. start() answers the request with either, and
+     * a START is never set into a BUSY bus.
      */
-    [[gnu::noinline, gnu::cold]] static void wait_bus_free() {
-        bool line_low = false;
-        const bool freed = poll_for_us(
-            [&line_low] {
-                if (!S::busy()) {
-                    return true;
-                }
-                if (!SclPin::read() || !SdaPin::read()) {
-                    line_low = true;
-                }
-                return false;
-            },
-            bus_free_us);
-        if (!freed && !line_low) {
-            reset_block();
-            ++unwedged_;
+    [[gnu::noinline, gnu::cold]] static uint8_t wait_bus_free() {
+        const uint8_t wire = Wire::judge(uint32_t{bus_free_us} * delay_rate_.cycles_per_us);
+        if (wire != Wire::stood_idle) {
+            return wire;
         }
+        reset_block();
+        ++unwedged_;
+        return i2c_ok;
     }
 
     /// SWRST pulsed and everything it takes put back: it clears CTLR1, the

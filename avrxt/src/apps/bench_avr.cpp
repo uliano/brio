@@ -770,7 +770,7 @@ bool refusal() {
     const uint8_t status = SpiHw::status();
     const uint16_t edges = SckCount::count();
     r.engine = SpiEngine::polled;
-    const bool ran = SpiHw::start(r) && SpiHw::status() == spi_ok;
+    const bool ran = bus_ended_with<SpiHw>(r, spi_ok);
     const uint16_t control = SckCount::count();
     Tcb<0>::disable();
     ChSck::off();

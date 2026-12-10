@@ -203,6 +203,21 @@ guard of a few instructions
 off while they work, and `release()` turns them off for good: the PFIC's
 enable of those two lines, which masks no other interrupt.
 
+**A wire that is not free is answered at once.** `start()` never sets a
+START into a bus that is not free. BUSY is given `bus_free_us` (100 us)
+after the last tenure's STOP; standing past it, it is judged by the lines
+over that bound, since this BUSY rises on a low line as well as on a START:
+the lines moving - another controller's clock - answer the request
+`i2c_bus_busy`, the lines standing still with one low - a client holding
+SDA, a clock held past the bound - `i2c_line_held` (a BUSY standing over two high lines is 19.12.1's own case for SWRST, which `start()` takes before it sets the START). With BUSY clear
+both pads must read high (INDR, the pads left in their function),
+`i2c_line_held` otherwise. Nothing goes on the wire and nothing needs
+recovering: on `i2c_bus_busy` the request may be posted again, and on
+`i2c_line_held` freeing the wire is the program's (`unstick()`, or the
+client's power) before the next request ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free"). On a free bus the check is
+the BUSY load and one pad load; `lines_high()` offers the pad read to a
+program.
+
 ## Documents of record
 
 The CH32F/V20x_V30x_V31x reference manual V2.3 (19.1 for what the peripheral
@@ -433,7 +448,9 @@ chooses for itself. This page calls that moment the controller's tick; it
 has nothing to do with the kernel's tick. Letter `h` of the preemptive
 suite (below) prices it: a START into a line held low is answered
 `i2c_arb_lost` 129 to 196 us from its `start()`, the host's 100 us wait for
-BUSY among them.
+BUSY among them. `start()` sets no such START: the held line stands still
+over `bus_free_us` and is answered `i2c_line_held` (the paragraph before
+"Documents of record").
 
 A START set on a free bus, or pending when a STOP frees a line held with no clock
 on the wire, leaves within microseconds. Two controllers' STARTs therefore meet where
@@ -1457,7 +1474,11 @@ after the release `i2c_ok`. In 9 passes of the
 `recover()` and the `BusFlushed` marker event after it, an interleaving only a
 requester above the arbiter can make. After the release the next tenure was
 `i2c_ok` and the arbiter voted idle with nothing waiting, every pass.
-`unwedges()` stayed at zero in every run.
+`unwedges()` stayed at zero in every run. That is a START written into the
+held wire; `start()` writes none: it reads the wire first and answers
+`i2c_bus_busy` or `i2c_line_held` (the paragraph before "Documents of
+record"), which the held-wire letter of the preemptive suite accepts beside
+the codes above - its run is owed.
 
 **Dark** (letter `i`): every object idle, the arbiter's vote for the
 sleep, no time event armed, TIM2 stopped with every DMA request enable
@@ -1514,6 +1535,7 @@ Driver gaps:
 
 Implemented, not bench-verified (each with what would measure it):
 
+- A wire that is not free answered by `start()`: letter b judges the peer's held SDA answered `i2c_line_held` with no START on the wire (unstick()'s four pulses all its own); letter i races the two hosts on one STOP, this board's `start()` called after the window and never inside it; letter w counts start()'s `i2c_bus_busy` into a live tenure. Their runs on the desk's CH32V203 and CH32V303 would establish them.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
   No letter of this target holds the clock while `unstick()` runs; a partner's

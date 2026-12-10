@@ -466,6 +466,50 @@ TEST_CASE("a request of 65536 frames in all is a request, not an empty one") {
     CHECK(Engined::status() == spi_ok);
 }
 
+TEST_CASE("a request over one on the engines is refused in start()'s answer, and status() is left to the first") {
+    // THE ONE BUSY CHECK (the class comment): the refusal is the returned
+    // SpiStart's alone; status() stays the word the first request's end writes.
+    fresh();
+    constexpr Clock clock;
+    REQUIRE(Engined::init(clock));
+    Engined::Request first{};
+    first.engine = SpiEngine::dma;
+    first.cs = SimPl022PinRef{cs_pin};
+    first.tx = lend<Lease::reply>(static_cast<const uint8_t*>(out_buf));
+    first.rx = lend<Lease::reply>(in_buf);
+    first.len = 24;
+    const SpiStart running = Engined::start(first);
+    CHECK_FALSE(running.ended);
+    CHECK(Engined::status() == spi_ok);
+    const uint32_t blocks = TxEngine::blocks;
+    for (const SpiEngine engine : {SpiEngine::polled, SpiEngine::dma}) {
+        Engined::Request over{};
+        over.engine = engine;
+        over.cs = SimPl022PinRef{cs_pin};
+        over.tx = lend<Lease::reply>(static_cast<const uint8_t*>(out_buf));
+        over.len = 4;
+        const SpiStart refused = Engined::start(over);
+        CHECK(refused.ended);
+        CHECK(refused.status == spi_rejected);
+        CHECK(static_cast<bool>(refused));
+        // Nothing stored: the first request's word is still its own.
+        CHECK(Engined::status() == spi_ok);
+        CHECK(TxEngine::blocks == blocks);
+        CHECK_FALSE(SimPl022Bench::pin_level[cs_pin]);   // the first's select, held
+    }
+    // The first ends as it would have, its status written once by its end.
+    RxEngine::next_flags = RxEngine::flag_complete;
+    CHECK(Engined::dma_isr());
+    CHECK(Engined::status() == spi_ok);
+    // And with nothing on the engines the next request is not refused.
+    Engined::Request after{};
+    after.engine = SpiEngine::polled;
+    after.cs = SimPl022PinRef{cs_pin};
+    const SpiStart empty = Engined::start(after);
+    CHECK(empty.ended);
+    CHECK(empty.status == spi_ok);
+}
+
 TEST_CASE("release puts the pads back and the block into reset") {
     fresh();
     constexpr Clock clock;

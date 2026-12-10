@@ -108,7 +108,7 @@
 //      stage on this block
 //   q  (the Nucleo-F446RE) start()'S TWO BOUNDS against the wall: the STOP's drain and
 //      the wait for BUSY, staged with the far pads, with the ticker, without it and
-//      with the DWT's counter stopped
+//      with the DWT's counter stopped; the held SDA answered i2c_line_held in the call
 //   r  (the Nucleo-F446RE, by name only) A LOAD THAT TAKES ALL OF APB1: nothing answering
 //      ahead of a starved stream, the read and the next one exact when the load comes off;
 //      runs of two and eight starved from the start, from the third byte and across a
@@ -1995,11 +1995,26 @@ void tn_partner() {
         return;
     }
     spin_ms(5);
+    // THE WIRE BEFORE THE START (util/i2c_bus.hpp): a request into the held SDA.
+    // BUSY stands (this block's BUSY rises on a low line), the lines stand still
+    // over bus_free_us with SDA low, and start() answers i2c_line_held inside
+    // the call, no START set, the event vector down.
+    static const uint8_t one[1] = {0x55};
+    Host::Request into{};
+    into.addr = partner_addr;
+    into.tx = lend<Lease::reply>(one);
+    into.tx_len = 1;
+    const bool into_sync = Host::start(into);
+    const uint8_t into_st = Host::status();
+    const bool into_quiet = !S::starting() && (S::regs().CR2 & I2C_CR2_ITEVTEN) == 0u;
     const uint8_t stuck = Host::unstick();
     spin_ms(150);
     const uint8_t after = Host::unstick();
-    print(serial, "  SDA held to the peer's deadline: unstick() ", stuck,
-          "; once the hold is over: ", after, crlf);
+    print(serial, "  SDA held to the peer's deadline: a request into it ", into_sync ? "answered in start() " : "ON THE WIRE ",
+          into_st, " (i2c_line_held ", i2c_line_held, "); unstick() ", stuck, "; once the hold is over: ", after,
+          crlf);
+    bench.verdict("a request into the held SDA is answered i2c_line_held inside start(), no START set",
+                  into_sync && into_st == i2c_line_held && into_quiet);
     bench.verdict("nine pulses and a STOP cannot free a pad nothing releases: 0xFF",
                   stuck == 0xFFu);
     bench.verdict("... and with the wire free again unstick() drives nothing", after == 0u);
@@ -3019,7 +3034,9 @@ void stop_bound(BoundCase c, BoundRow& row) {
 }
 
 /// THE BUS'S: SDA pulled low from the far pad with nothing standing in CR1, BUSY up;
-/// start() waits, then sets START, which waits behind BUSY until the far pad lets go.
+/// start() waits bus_free_us with the lines watched, finds them still with SDA low and
+/// answers i2c_line_held inside the call (util/i2c_bus.hpp), no START set and the event
+/// vector still down.
 void busy_bound(BoundCase c, BoundRow& row) {
     (void)host_ready();
     FarSda::output(false, {.open_drain = true, .speed = PinSpeed::very_high});
@@ -3030,10 +3047,11 @@ void busy_bound(BoundCase c, BoundRow& row) {
     xfer_done = false;
     bool answer = true;
     const uint32_t wall = timed_start(c, r, answer);
-    const bool behind = !answer && S::starting();
+    const bool answered_here = answer && Host::status() == i2c_line_held && !S::starting() &&
+                               (S::regs().CR2 & I2C_CR2_ITEVTEN) == 0u;
     FarSda::release();
     far_pads_back();
-    bound_note(row, wall, busy && behind);
+    bound_note(row, wall, busy && answered_here);
 }
 
 void tq_bounds() {

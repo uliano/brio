@@ -222,6 +222,7 @@
 #include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"
+#include "util/test_spi_refusal.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -562,8 +563,8 @@ uint8_t host_xfer(const uint8_t* cmd, uint8_t cmd_len, const uint8_t* tx, uint8_
     r.engine = polled ? SpiEngine::polled : SpiEngine::dma;
     host_done = false;
     spi1_isr_entries = 0;
-    if (Host1::start(r)) {
-        return Host1::status();
+    if (const BusStart answer = bus_start<Host1>(r); answer.ended) {
+        return answer.status;
     }
     // The longest block the suite hands the engines here, 256 frames at /4,
     // is 57 us; 10 ms holds 256 frames at /256 of PB2 (3.6 ms) too.
@@ -590,8 +591,8 @@ uint8_t dma_xfer(const uint8_t* cmd, uint8_t cmd_len, const uint8_t* tx, uint8_t
     r.bits = bits;
     r.engine = polled ? SpiEngine::polled : SpiEngine::dma;
     host_done = false;
-    if (Dma1::start(r)) {
-        return Dma1::status();
+    if (const BusStart answer = bus_start<Dma1>(r); answer.ended) {
+        return answer.status;
     }
     // As host_xfer() bounds it.
     if (!done_within_ms(10)) {
@@ -2745,8 +2746,8 @@ uint8_t clock_after_failure(const Exchange& e, uint16_t n, uint32_t& cycles) {
     host_done = false;
     const uint32_t t0 = Ruler::now();
     uint8_t st = no_answer;
-    if (PairDma::start(r)) {
-        st = PairDma::status();
+    if (const BusStart answer = bus_start<PairDma>(r); answer.ended) {
+        st = answer.status;
     } else if (done_within_ms(50)) {
         st = PairDma::status();
     }
@@ -5127,11 +5128,14 @@ void tg_two_ways() {
     ThirdPad::clear();
     DcPad::clear();
     const uint16_t running_word = S1::regs().CTLR1;
-    const bool refused_dma = Dma1::start(q);
-    const uint8_t st_refused_dma = Dma1::status();
+    // The refusal is start()'s returned value alone (util/spi_bus.hpp's SpiStart).
+    const SpiStart dma_answer = Dma1::start(q);
+    const bool refused_dma = dma_answer.ended;
+    const uint8_t st_refused_dma = dma_answer.status;
     q.engine = SpiEngine::polled;
-    const bool refused_polled = Dma1::start(q);
-    const uint8_t st_refused_polled = Dma1::status();
+    const SpiStart polled_answer = Dma1::start(q);
+    const bool refused_polled = polled_answer.ended;
+    const uint8_t st_refused_polled = polled_answer.status;
     q.engine = SpiEngine::dma;
     const bool still = Dma1::busy() && !ThirdPad::read_out() && !DcPad::read_out() &&
                        S1::regs().CTLR1 == running_word;
@@ -5144,6 +5148,31 @@ void tg_two_ways() {
           crlf);
     refusals = busy_refused && refusals;
     nexts = next_exact() && nexts;
+    // A REFUSAL IS NEVER READ AS spi_ok (util/test_spi_refusal.hpp): 64 leads of
+    // 8 frames at /16 on the engines (1024 HCLK cycles of wire, tens of calls of
+    // some tens of cycles each), each overrun by polled two-frame requests until
+    // one starts after its end. The stage is met at least once every 64 rounds: the helper
+    // sweeps the calls' phase (util/test_spi_refusal.hpp).
+    {
+        Dma1::Request lead = running;
+        lead.len = 8;
+        lead.clock = SpiClock::div16;
+        Dma1::Request over = running;
+        static uint8_t over_rx[2];
+        over.rx = lend<Lease::reply>(static_cast<uint8_t*>(over_rx));
+        over.len = 2;
+        over.engine = SpiEngine::polled;
+        const SpiRefusalTally t =
+            spi_refusal_stage<Dma1, Ruler>(lead, over, host_done, over_rx, 2, 64);
+        print(serial, "    64 leads: ", t.refusals, " refused, ", t.ran, " ran after the lead, ", t.lies,
+              " answered spi_ok with nothing received, ", t.wrong, " other faults, leads ended spi_ok ", t.leads_ok, " of ", t.leads_seen, " read",
+              "; the lead's end beside a refused call in ", t.staged, " rounds", crlf);
+        bench.verdict("A REFUSAL IS NEVER READ AS spi_ok: every request over a lead on the engines is answered "
+                      "spi_rejected inside start(), or runs once the lead has ended; every lead whose own status could be read ended spi_ok",
+                      t.lies == 0u && t.wrong == 0u && t.refusals != 0u && t.leads_ok == t.leads_seen);
+        bench.verdict("the stage: the lead's end landed beside a refused call in at least one of 64 rounds",
+                      t.staged != 0u);
+    }
     // On the CH32V303's DMA1 a span across 64 KB (11.2.3's note (1)). The real
     // run is in flash across 0x0801 0000, which every CH32V303's window (128 KB
     // at least) carries past the image's own bytes wherever the image ends; the

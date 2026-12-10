@@ -340,7 +340,12 @@ polled request whose bound passes 32 bits (some 45 000 frames of 32 bits
 at /256 with a gap of 15); for the engines, a frame whose access is wider
 than their element, a buffer not aligned to the frame's access width, or
 a block past BNDT's 65535 bytes (32768 frames of 9..16 bits, 16384 of
-17..32). Letter b runs each but the RDY one, which is compiled.
+17..32). Letter b runs each but the RDY one, which is compiled. The refusal
+is in `start()`'s returned value alone (util/spi_bus.hpp's `SpiStart`, its
+`status`): `status()` is the word the transfer in flight's interrupt writes,
+and a refusal stored there could be overwritten before the caller read it
+([design/spi-bus.md](../design/spi-bus.md), "One busy check, before anything
+moves").
 
 `SpiClient<n, pins, kernel = SpiKernel::hsi>`: `Config` (mode, bits, bit
 order, the select's arrangement, its polarity `nss_active_high` and its
@@ -717,6 +722,7 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
+- The busy check's refusal answered in `start()`'s returned value, never in `status()`: `test_stm32h5_spi`'s refusals letter judges it over 256 leads on SPI6's engines whose end lands beside a refused call, at the desk's next run.
 - SPI2, SPI4 and SPI5 (compiled on every header; no pad of theirs is
   wired), and SPI3 beyond letter l's polled 8-bit requests; 24-bit frames
   on the wires; frames of 17..32 bits through the engines.

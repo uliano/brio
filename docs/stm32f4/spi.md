@@ -563,7 +563,12 @@ finds it. In this order:
   "The ownership rule"). Letter `s` starts a block of 64 frames at PCLK1/256
   and, under it, one request naming the streams and one polled: both refused,
   their select never falling, D/C and CR1 untouched, and the block in flight
-  ending as it would have, one completion, `spi_ok`.
+  ending as it would have, one completion, `spi_ok`. The refusal is in
+  `start()`'s returned value alone (util/spi_bus.hpp's `SpiStart`, its
+  `status`): `status()` is the word the transfer in flight's interrupt
+  writes, and a refusal stored there could be overwritten before the caller
+  read it ([design/spi-bus.md](../design/spi-bus.md), "One busy check,
+  before anything moves").
 - A host with no engines REFUSES it: `start()` returns true at once with
   `spi_rejected`, before the block, the select or the D/C is touched
   (measured: the select's pad sees no falling edge, letter `q`), and `has_dma`
@@ -1594,6 +1599,7 @@ Driver gaps:
   chapter's.
 
 Implemented, not bench-verified (each with what would measure it):
+- The busy check's refusal answered in `start()`'s returned value, never in `status()`: `test_stm32f4_spi`'s busy-check letter judges it over 256 leads on the streams whose end lands beside a refused call; its run on the STM32F411CE's board, the one on the desk, would establish it.
 - `error_isr()` ending a block that lost a frame `spi_dma_fault`, the instance's line
   enabled at `init()`: letter `o` on the STM32F411CE judges it (every request that lost
   a frame ended so within its bound, and at /2 at least one did), owed its runs; on

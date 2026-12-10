@@ -1744,7 +1744,8 @@ private:
  *    a stall there ends the request as a polled one's does. A command with
  *    no data phase is the block. ONE BUSY CHECK, first of all: a request
  *    while this host's own block is still on the engines is refused
- *    spi_rejected before the select, the D/C or the block moves, polled or
+ *    spi_rejected (in start()'s returned SpiStart alone, util/spi_bus.hpp)
+ *    before the select, the D/C or the block moves, polled or
  *    not - the only check there is, no other owner holding the channels
  *    (docs/design/dma.md, "The ownership rule"). A block on the engines
  *    arms the instance's error interrupt (ERRIE) for its whole tenure, the
@@ -2303,17 +2304,32 @@ public:
     ///
     /// A request that completes here is READ THROUGH THE REFERENCE; one that
     /// goes to the engines leaves its two pads behind (the class comment).
-    static bool start(const Request& r) {
+    static SpiStart start(const Request& r) {
+        // THE ONE BUSY CHECK (docs/design/spi-bus.md, "One busy check, before
+        // anything moves"): this host's own transfer still on the engines refuses
+        // the request, whichever engine it names, before the block, the select or
+        // the D/C moves - one load and a branch, on a host with engines. The
+        // refusal is the returned value alone: status() is the word the running
+        // transfer's interrupt writes, and a refusal stored there could be
+        // overwritten before the caller read it (util/spi_bus.hpp's SpiStart).
         if constexpr (has_engines) {
-            // THE ONE BUSY CHECK (docs/design/spi-bus.md): this host's own
-            // block still on the engines. Made first, before the select, the
-            // D/C or the block moves - and before an owed reset, which a
-            // block in flight cannot have left.
             if (dma_active_) [[unlikely]] {
-                status_ = spi_rejected;
-                return true;
+                return SpiStart{true, spi_rejected};
             }
         }
+        // An ended request left nothing on the engines, so no interrupt writes
+        // the status word read here; one that went to the engines carries a
+        // status SpiStart says is not meaningful (util/spi_bus.hpp), read
+        // without a branch.
+        const bool ended = start_body(r);
+        return SpiStart{ended, status()};
+    }
+
+    /// start()'s body after the busy check: everything a request that no
+    /// transfer of this host's own is in flight meets. Called by start() alone.
+    [[gnu::always_inline]] static bool start_body(const Request& r) {
+        // THE ONE BUSY CHECK is start()'s, ahead of this body (it stores nothing:
+        // util/spi_bus.hpp's SpiStart).
         pay_owed_reset();
         if constexpr (!has_dma) {
             if (r.engine == SpiEngine::dma) {

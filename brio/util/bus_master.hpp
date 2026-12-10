@@ -79,7 +79,9 @@
  *  - Bus::Request: the transaction descriptor. Must be trivially
  *    copyable and carry a `ReplyTo<BusDone> reply` member. Buffer
  *    ownership travels with it, as above.
- *  - Bus::start(req) -> bool: begin the transfer. The request is lent
+ *  - Bus::start(req) -> bool, or a value that reads as one and carries the
+ *    synchronous answer's code itself (`ended` and `status`, the shape of
+ *    util/spi_bus.hpp's SpiStart): begin the transfer. The request is lent
  *    for the call: it lies in a slot of this object's queue (the event
  *    being dispatched, or a held one) and what the engine still needs
  *    after start() returns, it copies. (The slot of a transfer that
@@ -95,7 +97,11 @@
  *    byte (an SPI host with no DMA engines refuses every asynchronous
  *    one, and any SPI host one its engines cannot carry,
  *    docs/design/spi-bus.md). The reply
- *    is then sent right away with whatever Bus::status() reports (bus_ok
+ *    is then sent right away with the code the answer carries, or, from an
+ *    engine whose start() answers a plain bool, what Bus::status() reports
+ *    (bus_start() below reads either; every caller of a start() reads its
+ *    answer through it, since a code the answer carries is one status()
+ *    cannot be trusted to hold) (bus_ok
  *    as a rule; bus_rejected for a refusal; the engine's own code when
  *    the synchronous path failed: a polled wait that ran out, a bus
  *    speed the clock in force cannot produce) and no
@@ -209,7 +215,7 @@ inline constexpr uint8_t bus_engine_status = 2; ///< first engine-defined code
 /// that never came. An engine may also report it from a synchronous start(),
 /// for a request it never put on the wire; the arbiter then replies and
 /// recovers nothing. Top of the range, deliberately: engine vocabularies
-/// grow up from bus_engine_status (i2c_bus.hpp holds four already) and
+/// grow up from bus_engine_status (i2c_bus.hpp holds seven already) and
 /// must never collide with an arbiter code.
 inline constexpr uint8_t bus_timeout = 255;
 
@@ -324,6 +330,40 @@ constexpr bool bus_policy_may_retry() {
  * starves every other client of that bus, so the limit is a property of
  * the wire, not of a request. 0 means no timeout, and no timeout code.
  */
+/// What an engine's start() answered, read one way whatever its shape: true
+/// in `ended` when the transfer ended inside the call, and then its code in
+/// `status`. An engine whose start() returns a value carrying the code
+/// (`ended` and `status`, util/spi_bus.hpp's SpiStart) hands it over here; one
+/// that returns a plain bool has the code read from its status(), which for
+/// such an engine holds the answer of a start() that ended. `status` is
+/// bus_ok, and not meaningful, when `ended` is false.
+struct BusStart {
+    bool ended;
+    uint8_t status;
+};
+
+/// Start `r` on `Bus` and read the answer (BusStart). The arbiter starts
+/// every request through it, and so should any other caller that reads a
+/// synchronous answer's code: an SPI host's refusal of a request over one of
+/// its own in flight is in the returned value alone.
+template <typename Bus, typename Req>
+BusStart bus_start(const Req& r) {
+    const auto a = Bus::start(r);
+    if constexpr (requires { a.ended; a.status; }) {
+        return BusStart{a.ended, a.status};
+    } else {
+        return a ? BusStart{true, static_cast<uint8_t>(Bus::status())} : BusStart{false, bus_ok};
+    }
+}
+
+/// Start `r` on `Bus` and answer whether it ended inside the call with
+/// `code` (bus_start()'s answer, read once).
+template <typename Bus, typename Req>
+bool bus_ended_with(const Req& r, uint8_t code) {
+    const BusStart a = bus_start<Bus>(r);
+    return a.ended && a.status == code;
+}
+
 template <typename Bus, Platform P, uint8_t pending_depth = 4,
           typename Policy = BusPassThrough, uint32_t timeout_ticks = 0>
 class BusMaster
@@ -486,7 +526,8 @@ private:
                 if constexpr (may_retry) {
                     if (Policy::on_done(d.status, attempt_) == BusAction::retry) {
                         ++attempt_;
-                        if (!Bus::start(request(in_flight_))) {   // the held slot, again
+                        const BusStart a = bus_start<Bus>(request(in_flight_));   // the held slot, again
+                        if (!a.ended) {
                             arm_timeout();              // a new wire transfer
                             return Base::handled();     // the retry is in flight
                         }
@@ -494,7 +535,7 @@ private:
                         // with what the engine reports, unjudged - the
                         // hook sees asynchronous completions only.
                         attempt_ = 0;
-                        finish(Bus::status());
+                        finish(a.status);
                         if (pending_count_ > 0 && begin_waiting()) {
                             return Base::handled();
                         }
@@ -605,12 +646,13 @@ private:
         if constexpr (may_retry) {
             attempt_ = 0;               // attempts are counted per request
         }
-        if (!Bus::start(r)) {
+        const BusStart a = bus_start<Bus>(r);
+        if (!a.ended) {
             in_flight_ = queue.hold();
             arm_timeout();
             return true;
         }
-        r.reply.send(BusDone{Bus::status()});
+        r.reply.send(BusDone{a.status});
         return false;
     }
 
@@ -626,12 +668,13 @@ private:
                 attempt_ = 0;
             }
             const Request& r = request(h);
-            if (!Bus::start(r)) {
+            const BusStart a = bus_start<Bus>(r);
+            if (!a.ended) {
                 in_flight_ = h;
                 arm_timeout();
                 return true;
             }
-            r.reply.send(BusDone{Bus::status()});
+            r.reply.send(BusDone{a.status});
             queue.release(h);
         } while (pending_count_ > 0);
         return false;

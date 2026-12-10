@@ -55,7 +55,9 @@ the bootrom's wait loop and hands it `core1_main` through the bootrom's
 launch protocol, answering false when the protocol does not complete
 within its bounded waits; core 0 enables its own doorbell, unmasks, and
 `send<Echo>` crosses to core 1's `Echo`, where a `post<Echo>` from core 0
-would be refused and counted by `Echo`'s queue.
+would be refused and counted by `Echo`'s queue - and a `send<Origin>` from
+core 0, `Origin`'s own core, refused and counted by `Origin`'s inbox
+(`missends()`).
 
 What decides correctness even there. Each active object lives on one
 core, in that core's kernel - a `Tenuto` here, or a `Rubato` on
@@ -242,7 +244,7 @@ stay safe.
   entry. A program names none of them; a document and a
   debugger do.
 - From `util/inbox.hpp`: `send<Ao>(ev)`, `Inbox<Ao>` (`overflows`,
-  `pending`, `capacity`, `clear`), `Inboxes<Aos...>` (`isr()`,
+  `missends`, `pending`, `capacity`, `clear`), `Inboxes<Aos...>` (`isr()`,
   `enable()`, `idle()`), `send_reply_to<Ao, Payload>()`; from the kernel,
   the queue's `misposts()`.
 
@@ -454,6 +456,10 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **A `send` from the receiving object's own core, refused and counted
+  in `missends()`.** The host test covers the refusal (`test_inbox`);
+  letter f of the multicore suite judges it on the chip, on both halves,
+  at the board's next run.
 - **A `Lease::reply` buffer crossing inside a request and back inside
   the reply.** The fences are the inbox's and the host test covers the
   capsule (`test_inbox`); what is missing is a letter with a

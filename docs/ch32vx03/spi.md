@@ -675,7 +675,12 @@ before the select, the D/C or the block moves. The block in flight goes on
 to its end and its own answer. The arbiter never starts a request over one
 in flight, so only a program that drives the host directly meets it. No
 other owner can hold these channels ([dma.md](dma.md), "One owner a
-channel"), and an engineless host has nothing in flight to ask about.
+channel"), and an engineless host has nothing in flight to ask about. The
+refusal is in `start()`'s returned value alone (util/spi_bus.hpp's
+`SpiStart`, its `status`): `status()` is the word the transfer in flight's
+interrupt writes, and a refusal stored there could be overwritten before the
+caller read it ([design/spi-bus.md](../design/spi-bus.md), "One busy check,
+before anything moves").
 
 **The two engines, and the request names one** ([design/spi-bus.md, "Two
 ways to run a request"](../design/spi-bus.md)). The host chooses nothing
@@ -1696,6 +1701,7 @@ Driver gaps:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- The busy check's refusal answered in `start()`'s returned value, never in `status()`: letter g judges it over 64 leads on the engines whose end lands beside a refused call, at the desk's next run on the CH32V203 and the CH32V303.
 - **`error_isr()` ending a starved block and a demoted one**: letter u's
   verdict that the request ends within the reference's time plus the
   copy's plus the derived slack, and letter n's that the demoted block ends

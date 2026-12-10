@@ -30,6 +30,11 @@
 //                                in the family's interrupt controller
 //   late_flash(i)                16 KB of the flash through the XIP's uncached
 //                                alias, the i-th of four
+//   race_band_high, race_band_low, race_band_dma
+//                                letter k's measured offsets, in loop turns, of
+//                                the collision band below the crossing (aiming
+//                                high, aiming low, the engined read), 0 where
+//                                not yet measured (tk_arbitration())
 //
 // and binds its I2C vector to `pair_i2c_isr()` and isr_dma_0 to
 // `pair_dma_isr()`.
@@ -1417,6 +1422,31 @@ void ti_unstick() {
         return;
     }
     const uint32_t s1 = Ruler::now();
+    // THE WIRE BEFORE THE START (util/i2c_bus.hpp): a request into the held SDA,
+    // the peer taking it 40 us after the command's closing NACK (inside the
+    // wait below). The host reads both pads before its first command and
+    // answers i2c_line_held inside start(), no command in the FIFO, no source
+    // armed. THE BOUND: under 50 us - the host's disable cycle (8 to 12 us at
+    // 100 kHz, the comment in letter k) and its own path, the ruler's 1 us
+    // truncation inside it; the answer it is told from, the tenure's 200 ms,
+    // is four thousand times longer.
+    const bool sda_down = brio::wait_until<Ruler>([] { return !SdaPin::read(); }, 5'000u);
+    static const uint8_t one[1] = {0x55};
+    Host::Request into{};
+    into.addr = twilink::command_addr;
+    into.tx = lend<Lease::reply>(one);
+    into.tx_len = 1;
+    into.speed = link_speed;
+    transfer_done = false;
+    const uint32_t q0 = Ruler::now();
+    const bool into_sync = Host::start(into);
+    const uint32_t into_us = Ruler::now() - q0;
+    const uint8_t into_st = Host::status();
+    const bool into_idle = Host::idle();
+    print(serial, "  a request into the held SDA: ", into_sync ? "answered in start() " : "ON THE WIRE ", into_st,
+          " (i2c_line_held ", i2c_line_held, ") in ", into_us, " us", crlf);
+    bench.verdict("a request into a held SDA is answered i2c_line_held inside start(), under 50 us, the host idle",
+                  sda_down && into_sync && into_st == i2c_line_held && into_us < 50u && into_idle);
     const uint32_t t0 = Ruler::now();
     const uint8_t stuck = Host::unstick();
     const uint32_t pulse_us = Ruler::now() - t0;
@@ -1443,13 +1473,26 @@ void ti_unstick() {
 // k - arbitration on the wire
 // =============================================================================
 
-/// ONE TENURE STARTED INTO A BUSY BUS: a START condition by hand, the
-/// peer's own start() written inside it, this host's start() too - both
-/// held by the busy bus -, then the STOP that frees it: both STARTs leave
-/// on the one edge and the wired-AND decides.
+/// A lag of `turns` turns of a loop whose counter is volatile - a few cycles a
+/// turn, the same every time on one image - between the window's STOP and
+/// this host's start(): the offset the race is swept in (tk_arbitration()),
+/// stated in turns and never read as a time.
+[[gnu::noinline]] void lag_spin(uint32_t turns) {
+    for (volatile uint32_t i = 0; i < turns;) {
+        i = i + 1u;
+    }
+}
+
+/// ONE TENURE RACED ON ONE STOP: a START condition by hand, held long
+/// enough for the peer to see it, then the STOP that frees the bus and this
+/// host's start() at once; the peer's host starts on the same STOP. Neither
+/// start() is written inside the window: a host reads the wire first and
+/// answers a line held low i2c_line_held (util/i2c_bus.hpp), so a START is
+/// never parked behind the hand-made one. Both read the wire free after the
+/// STOP and the wired-AND decides between the two STARTs that follow.
 template <typename H = Host>
 uint8_t arb_tenure(uint8_t addr, const uint8_t* tx, uint8_t len, uint8_t* rx, uint8_t rx_len, uint32_t lead_us,
-                   I2cEngine engine = I2cEngine::interrupt) {
+                   I2cEngine engine = I2cEngine::interrupt, uint32_t lag_turns = 0, uint32_t* took_us = nullptr) {
     typename H::Request r{};
     r.addr = addr;
     r.tx = lend<Lease::reply>(tx);
@@ -1462,114 +1505,329 @@ uint8_t arb_tenure(uint8_t addr, const uint8_t* tx, uint8_t len, uint8_t* rx, ui
     isr_entries = 0;
     inject_start();
     brio::spin_us<Ruler>(lead_us);
-    const bool sync = H::start(r);
-    brio::spin_us<Ruler>(20);
     inject_stop();
+    lag_spin(lag_turns);
+    const uint32_t t0 = Ruler::now();
+    const bool sync = H::start(r);
     if (sync) {
+        if (took_us != nullptr) {
+            *took_us = Ruler::now() - t0;
+        }
         return H::status();
     }
     if (!brio::wait_until<Ruler>([] { return transfer_done; }, 200'000u)) {
         (void)H::recover();
         return no_answer;
     }
+    if (took_us != nullptr) {
+        *took_us = Ruler::now() - t0;
+    }
     return transfer_status;
+}
+
+/// THE RACE, SWEPT. Both hosts start in software after the window's one STOP,
+/// each reading the wire first (util/i2c_bus.hpp), and a DesignWare master
+/// holds its START while it sees the bus busy: two STARTs race only when both
+/// fall inside the moment before either block has seen the other's. That
+/// moment is far shorter than how far apart the two hosts' paths from the STOP
+/// to their START land - a disable cycle of some microseconds on each - which
+/// is why rounds started at once never met (every round of every run missed).
+/// So the peer is told to wait a fixed lag after the STOP (Params::hold_us,
+/// loop turns: peer_lag_turns, some tens of microseconds, later than this
+/// board's path whatever it costs), and this board sweeps its own lag across
+/// it: a COARSE pass in steps of coarse_step turns finds the first lag at
+/// which the peer goes first (cross), and a FINE pass in steps of fine_step
+/// turns covers [cross - fine_below, cross + fine_above] in each direction.
+/// A turn is some six to eight cycles, under 70 ns on either chip; the
+/// collision band is one to three turns wide (measured: 2828..2832 aiming
+/// high, 2768..2770 aiming low, for a crossing at 2880 on the RP2040 against
+/// the RP2350A), so the fine step is one turn; the coarse step, under 0.6 us,
+/// is what fine_below spans twice over. Each round is classified by
+/// what both ends answered (classify()), and the letter prints the crossing,
+/// every class's count and the lags of the collisions.
+constexpr uint16_t peer_lag_turns = 4000;
+constexpr uint32_t coarse_step = 64;
+constexpr uint32_t coarse_last = 12'000;
+constexpr uint32_t fine_step = 1;
+constexpr uint32_t fine_below = 160;
+constexpr uint32_t fine_above = 32;
+/// A tenure of this board alone, START, nine bits and a STOP at 100 kHz behind
+/// its disable cycle, is under 130 us; one held behind the peer's equal tenure
+/// is over 200 us. 160 us is the line between them. It holds for every shape
+/// the sweeps race - letter k's write of five, its engined read of sixteen,
+/// the RP2350's engined write of 255 - because every target they aim at is one
+/// nobody answers: each tenure ends at its address's NACK, nine bits whatever
+/// its length, and the engines' launch inside start() is microseconds.
+constexpr uint32_t alone_us = 160;
+
+enum class Race : uint8_t { here_first, there_first, lost_here, lost_there, broken };
+
+/// One round: the peer commanded to write 4 bytes to 0x2C after its lag, this
+/// board's request started `lag` turns after the window's STOP. `up` hands the
+/// instance to H after the command and `down` gives it back before the report,
+/// the command channel being the plain host's.
+template <typename H, typename Up, typename Down>
+Race race_round(uint8_t dut_target, const uint8_t* tx, uint8_t txn, uint8_t* rx, uint8_t rxn, I2cEngine engine,
+                uint32_t lag, uint8_t& st, uint8_t& peer_st, Up up, Down down) {
+    twilink::Params a{};
+    a.ms = 100;
+    a.addr = twilink::dut_addr;
+    a.target = twilink::dut_addr;
+    a.count = 4;
+    a.seed = 0x40;
+    a.aux16 = 120;
+    a.hold_us = peer_lag_turns;   // the peer's lag after the STOP, in its loop turns
+    if (!peer_act(Op::arb, a)) {
+        st = no_answer;
+        return Race::broken;
+    }
+    const uint32_t s0 = Ruler::now();
+    up();
+    uint32_t took = 0;
+    st = arb_tenure<H>(dut_target, tx, txn, rx, rxn, 350, engine, lag, &took);
+    down();
+    outlast(a, s0);
+    twilink::Report r{};
+    const bool rep = peer_report(r);
+    const bool peer_lost = rep && (r.flags & twilink::report_arblost) != 0u;
+    const bool peer_done = rep && r.mstatus == i2c_nack_addr;
+    // The peer's own start() refused: it read this board's START on its pads
+    // (i2c_line_held) or its bus busy (i2c_bus_busy) - this board went first.
+    const bool peer_refused = rep && (r.mstatus == i2c_line_held || r.mstatus == i2c_bus_busy);
+    peer_st = rep ? r.mstatus : uint8_t{0xEE};
+    if (!rep) {
+        return Race::broken;
+    }
+    if (st == i2c_arb_lost && peer_done && !peer_lost) {
+        return Race::lost_here;
+    }
+    if (st == i2c_line_held && peer_done) {
+        return Race::there_first;   // refused: the peer's START was on the pads
+    }
+    if (st != i2c_nack_addr) {
+        return Race::broken;
+    }
+    if (peer_lost) {
+        return Race::lost_there;
+    }
+    if (peer_refused) {
+        return Race::here_first;   // the mirror of a refusal here: this board's START came first
+    }
+    if (!peer_done) {
+        return Race::broken;
+    }
+    return took < alone_us ? Race::here_first : Race::there_first;
+}
+
+/// The sweep for one request shape (the comment above): the crossing found
+/// coarse, then the fine pass, then a DWELL. The collisions of a fine pass are
+/// few - each lag is visited once and the race lands inside the moment it
+/// needs in a share of the rounds at the right lag (one to two collisions in a
+/// pass of ninety-odd rounds, measured on the RP2040 against the RP2350A) - so
+/// a run could end with none. So a measured band is sought first (the seek,
+/// below), the fine pass is repeated, up to fine_passes times (more where no
+/// band is measured), until it has collided once, and the sweep then dwells on
+/// the lags that collided, two either side, dwell_rounds rounds a lag in all
+/// (DWELL_ARITHMETIC below), and prints the dwell's collision rate.
+///
+/// DWELL_ARITHMETIC: a lag that collided once in a fine pass collides again in
+/// a share p of the rounds spent on it; the bench's passes, one or two
+/// collisions among the five lags nearest the first, put p near 0.2 to 0.4 a
+/// round. At p = 0.1 - a third of the lowest seen - 96 dwell rounds (dwell_rounds)
+/// miss every collision with odds 0.9^96 = 4e-5, so a run that has found the
+/// band once ends with collisions in it all but certainly; the rate each run
+/// prints is the figure the next re-derivation starts from.
+constexpr uint8_t fine_passes = 3;
+/// Where no band is measured yet the fine passes are the only search: at one
+/// turn a step a pass visits a band of two lags once each, missing it with
+/// odds 0.7^2 = 0.49 at p = 0.3 (SEEK_ARITHMETIC below), so six passes miss
+/// with odds 0.49^6 = 1.4e-2 - the reason a measured band is set as soon as a
+/// pair's runs print it.
+constexpr uint8_t fine_passes_unseeded = 6;
+constexpr uint16_t dwell_rounds = 96;
+
+/// THE SEEK, where the band's offset below the crossing has been measured
+/// (race_band_*, the including suite's): before any fine pass the lags from
+/// cross - band - seek_half to cross - band + seek_half, one turn apart, are
+/// walked seek_laps times, until the first collision. SEEK_ARITHMETIC: the
+/// dwell, centred on a band, collides in 29 to 36 of 96 rounds (measured,
+/// RP2040 against RP2350A), so the band's own lags collide with p of 0.3 a
+/// round at least; the window, ten turns either side of the offset, holds the
+/// band against the crossing's wander between runs (the bands of seven runs
+/// fell inside three turns of their offsets), and ten laps visit a band of two
+/// lags twenty times: a seek missing it has odds 0.7^20 = 8e-4, and the full
+/// fine passes after it are the fallback. On the RP2350A against the RP2040
+/// the dwell collides in 17 to 48 of 96 rounds, the same odds or better. A
+/// shape whose band is wider and whose rate is lower takes a window and laps
+/// of its own (the RP2350's letter o, its arithmetic beside its call).
+constexpr uint32_t seek_half = 10;
+constexpr uint8_t seek_laps = 10;
+
+struct Sweep {
+    uint32_t cross = 0;
+    uint16_t count[5] = {};
+    uint32_t first_hit = 0;
+    uint32_t last_hit = 0;
+    uint8_t passes = 0;
+    uint16_t dwell_done = 0;
+    uint16_t dwell_hits = 0;
+    uint16_t coarse_odd = 0;   ///< coarse rounds that went the peer's way before any went this board's
+    uint8_t seek_laps_run = 0; ///< laps of the seek walked before its first collision
+};
+
+template <typename H, typename Up, typename Down>
+Sweep sweep(uint8_t dut_target, const uint8_t* tx, uint8_t txn, uint8_t* rx, uint8_t rxn, I2cEngine engine,
+            Race hit, uint32_t cross_known, Up up, Down down, uint32_t band = 0, uint32_t half = seek_half,
+            uint8_t laps = seek_laps) {
+    Sweep w{};
+    uint8_t st = 0;
+    uint8_t peer_st = 0;
+    w.cross = cross_known;
+    if (w.cross == 0u) {
+        // The crossing is the first lag that goes the peer's way AFTER one has
+        // gone this board's: a round that goes the peer's way before any has
+        // gone this board's - the first after a host is brought up, its pads
+        // just handed over - is printed and counted, not taken for the crossing.
+        bool seen_here = false;
+        for (uint32_t lag = 0; lag <= coarse_last && w.cross == 0u; lag += coarse_step) {
+            const Race k = race_round<H>(dut_target, tx, txn, rx, rxn, engine, lag, st, peer_st, up, down);
+            if (k == Race::here_first) {
+                seen_here = true;
+            } else if (k == Race::there_first || k == Race::lost_here || k == Race::lost_there) {
+                if (seen_here) {
+                    w.cross = lag;
+                } else {
+                    ++w.coarse_odd;
+                    print(serial, "    coarse lag ", lag, " went the peer's way before any went this board's: "
+                          "this board ", st, ", the peer ", peer_st, crlf);
+                }
+            } else {
+                print(serial, "    coarse lag ", lag, " broken: this board ", st, ", the peer ", peer_st, crlf);
+            }
+        }
+    }
+    if (w.cross == 0u) {
+        return w;
+    }
+    if (band != 0u && w.cross > band + half) {
+        const uint32_t lo = w.cross - band - half;
+        const uint32_t hi = w.cross - band + half;
+        for (uint8_t lap = 0; lap < laps && w.first_hit == 0u; ++lap) {
+            ++w.seek_laps_run;
+            for (uint32_t lag = lo; lag <= hi && w.first_hit == 0u; ++lag) {
+                const Race k = race_round<H>(dut_target, tx, txn, rx, rxn, engine, lag, st, peer_st, up, down);
+                if (k == hit) {
+                    w.first_hit = lag;
+                    w.last_hit = lag;
+                    w.count[static_cast<uint8_t>(k)] = static_cast<uint16_t>(w.count[static_cast<uint8_t>(k)] + 1u);
+                } else if (k == Race::lost_here || k == Race::lost_there || k == Race::broken) {
+                    w.count[static_cast<uint8_t>(k)] = static_cast<uint16_t>(w.count[static_cast<uint8_t>(k)] + 1u);
+                }
+            }
+        }
+    }
+    const uint32_t from = w.cross > fine_below ? w.cross - fine_below : 0u;
+    const uint8_t passes_allowed = band != 0u ? fine_passes : fine_passes_unseeded;
+    while (w.passes < passes_allowed && w.first_hit == 0u) {
+        ++w.passes;
+        for (uint32_t lag = from; lag <= w.cross + fine_above; lag += fine_step) {
+            const Race k = race_round<H>(dut_target, tx, txn, rx, rxn, engine, lag, st, peer_st, up, down);
+            w.count[static_cast<uint8_t>(k)] = static_cast<uint16_t>(w.count[static_cast<uint8_t>(k)] + 1u);
+            if (k == hit) {
+                if (w.first_hit == 0u) {
+                    w.first_hit = lag;
+                }
+                w.last_hit = lag;
+            }
+            if (k == Race::broken) {
+                print(serial, "    broken at lag ", lag, ": this board ", st, ", the peer ", peer_st, crlf);
+            }
+        }
+    }
+    if (w.first_hit == 0u) {
+        return w;
+    }
+    // THE DWELL: every lag from first_hit - 2 to last_hit + 2, round after
+    // round, dwell_rounds rounds in all.
+    const uint32_t lo = w.first_hit > 2u ? w.first_hit - 2u : 0u;
+    const uint32_t hi = w.last_hit + 2u;
+    uint32_t lag = lo;
+    for (uint16_t n = 0; n < dwell_rounds; ++n) {
+        const Race k = race_round<H>(dut_target, tx, txn, rx, rxn, engine, lag, st, peer_st, up, down);
+        ++w.dwell_done;
+        if (k == hit) {
+            ++w.dwell_hits;
+        } else if (k == Race::lost_here || k == Race::lost_there) {
+            ++w.count[static_cast<uint8_t>(k)];   // a collision of the other kind: judged below
+        } else if (k == Race::broken) {
+            ++w.count[static_cast<uint8_t>(Race::broken)];
+            print(serial, "    broken in the dwell at lag ", lag, ": this board ", st, ", the peer ", peer_st, crlf);
+        }
+        lag = lag >= hi ? lo : lag + 1u;
+    }
+    return w;
+}
+
+void print_sweep(const char* name, const Sweep& w) {
+    print(serial, "  ", name, ": crossing at lag ", w.cross, " turns (", w.coarse_odd, " odd coarse rounds); seek ",
+          w.seek_laps_run, " lap(s); ", w.passes, " fine pass(es): this board first ", w.count[0], ", the peer first ", w.count[1],
+          ", COLLISIONS lost here ", w.count[2], ", lost there ", w.count[3], " (lags ", w.first_hit, "..",
+          w.last_hit, ", ", w.first_hit != 0u ? w.cross - w.first_hit : 0u, " below the crossing), broken ",
+          w.count[4], "; the dwell: ", w.dwell_hits, " collisions in ", w.dwell_done, " rounds", crlf);
+}
+
+/// Did a sweep meet its race: a collision of the kind it aims at, in its fine
+/// passes or its dwell.
+bool sweep_hit(const Sweep& w, Race hit) {
+    return w.count[static_cast<uint8_t>(hit)] != 0u || w.dwell_hits != 0u;
+}
+
+/// The DMA host takes the instance for the engined sweep, and gives it back.
+void host_release_for_dma() {
+    owner = Owner::none;
+    Host::release();
+    (void)DmaHost::init(clock);
+    owner = Owner::dma_host;
+}
+void host_back_from_dma() {
+    owner = Owner::none;
+    DmaHost::release();
+    host_ready();
 }
 
 void tk_arbitration() {
     if (!need_peer()) {
         return;
     }
-    struct Round {
-        uint8_t dut_target;
-        bool dut_should_lose;
-        const char* name;
-    };
     // 0x6B = 1101011 against 0x2C = 0101100: this board's first address bit
     // is the one; 0x11 = 0010001 against 0x2C: the peer's second bit is.
-    const Round rounds[] = {
-        {twilink::command_addr, true, "this board -> 0x6B against the peer -> 0x2C (this board must lose)"},
-        {twilink::low_addr, false, "this board -> 0x11 against the peer -> 0x2C (the peer must lose)"},
-    };
-    uint8_t as_expected = 0;
-    for (const Round& rd : rounds) {
-        twilink::Params a{};
-        a.ms = 600;
-        a.addr = twilink::dut_addr;
-        a.target = twilink::dut_addr;
-        a.count = 4;
-        a.seed = 0x40;
-        a.aux16 = 120;
-        if (!peer_act(Op::arb, a)) {
-            bench.verdict("the peer accepted the arbitration command", false);
-            return;
-        }
-        const uint32_t s0 = Ruler::now();
-        host_ready();
-        fill_pattern(tx_buf, 5, 0xD0);
-        // The window: 350 us, past the peer's 40 us of quiet and its 120 us
-        // lead, with its start() - a disable, IC_TAR and an enable, 8 to 12 us
-        // at 100 kHz - well inside.
-        const uint8_t st = arb_tenure(rd.dut_target, tx_buf, 5, nullptr, 0, 350);
-        outlast(a, s0);
-        twilink::Report r{};
-        const bool rep = peer_report(r);
-        const bool dut_lost = st == i2c_arb_lost;
-        const bool peer_lost = rep && (r.flags & twilink::report_arblost) != 0u;
-        const bool peer_ran = rep && (r.flags & twilink::report_host_ran) != 0u;
-        print(serial, "  ", rd.name, crlf, "    this board: status ", st, "; the peer: flags ", hex(r.flags),
-              " status ", r.mstatus, crlf);
-        if (rd.dut_should_lose ? (dut_lost && peer_ran && !peer_lost) : (!dut_lost && peer_lost)) {
-            ++as_expected;
-        }
-        if (rd.dut_should_lose) {
-            bench.verdict("aiming at the HIGHER address this host loses the wired-AND and reports i2c_arb_lost; "
-                          "the peer's host keeps the bus (nobody answers 0x2C: its nack_addr)",
-                          dut_lost && peer_ran && !peer_lost && r.mstatus == i2c_nack_addr);
-        } else {
-            bench.verdict("aiming at the LOWER address this host keeps the bus (nobody answers 0x11: i2c_nack_addr) "
-                          "and it is the PEER's host that reports the loss",
-                          st == i2c_nack_addr && peer_lost);
-        }
-    }
-    bench.verdict("arbitration decided in BOTH directions on the wire: two DW_apb_i2c hosts, their STARTs "
-                  "released by one STOP",
-                  as_expected == 2u);
+    host_ready();
+    fill_pattern(tx_buf, 5, 0xD0);
+    const auto none = [] {};
+    const Sweep lose = sweep<Host>(twilink::command_addr, tx_buf, 5, nullptr, 0, I2cEngine::interrupt,
+                                   Race::lost_here, 0, none, none, race_band_high);
+    print_sweep("this board -> 0x6B against the peer -> 0x2C (this board must lose)", lose);
+    const Sweep win = sweep<Host>(twilink::low_addr, tx_buf, 5, nullptr, 0, I2cEngine::interrupt, Race::lost_there,
+                                  lose.cross, none, none, race_band_low);
+    print_sweep("this board -> 0x11 against the peer -> 0x2C (the peer must lose)", win);
+    bench.verdict("the two hosts' paths from the STOP cross inside the coarse pass: below the crossing this board's "
+                  "START goes first, above it the peer's",
+                  lose.cross != 0u);
+    bench.verdict("aiming at the HIGHER address, inside the window this host loses the wired-AND and reports "
+                  "i2c_arb_lost while the peer's tenure completes; no collision the other way, nothing broken",
+                  sweep_hit(lose, Race::lost_here) && lose.count[3] == 0u && lose.count[4] == 0u);
+    bench.verdict("aiming at the LOWER address, inside the window this host keeps the bus (i2c_nack_addr) and it is "
+                  "the PEER's host that reports the loss; no collision the other way, nothing broken",
+                  sweep_hit(win, Race::lost_there) && win.count[2] == 0u && win.count[4] == 0u);
     // AND UNDER dma: the engined host's read of 16 aimed at the higher
-    // address, its read half on the engines from start(), loses at the
-    // first address bit; the abort puts the engines away, and the next
-    // engined read is exact.
-    {
-        twilink::Params a{};
-        a.ms = 600;
-        a.addr = twilink::dut_addr;
-        a.target = twilink::dut_addr;
-        a.count = 4;
-        a.seed = 0x40;
-        a.aux16 = 120;
-        if (!peer_act(Op::arb, a)) {
-            bench.verdict("the peer accepted the arbitration command", false);
-            return;
-        }
-        const uint32_t s0 = Ruler::now();
-        owner = Owner::none;
-        Host::release();
-        (void)DmaHost::init(clock);
-        owner = Owner::dma_host;
-        const uint8_t st = arb_tenure<DmaHost>(twilink::command_addr, nullptr, 0, rx_buf, 16, 350, I2cEngine::dma);
-        owner = Owner::none;
-        DmaHost::release();
-        host_ready();
-        outlast(a, s0);
-        twilink::Report r{};
-        const bool rep = peer_report(r);
-        const bool peer_lost = rep && (r.flags & twilink::report_arblost) != 0u;
-        const bool peer_ran = rep && (r.flags & twilink::report_host_ran) != 0u;
-        print(serial, "  under dma, a read of 16 -> 0x6B against the peer -> 0x2C: this board ", st,
-              "; the peer: flags ", hex(r.flags), " status ", r.mstatus, crlf);
-        bench.verdict("an engined read (dma) aiming at the higher address loses the wired-AND: i2c_arb_lost, the "
-                      "peer's host keeping the bus",
-                      st == i2c_arb_lost && peer_ran && !peer_lost && r.mstatus == i2c_nack_addr);
-    }
+    // address loses at the first address bit; the abort puts the engines away.
+    // Its crossing is its own (the engined start() path is its own).
+    const Sweep dma = sweep<DmaHost>(twilink::command_addr, nullptr, 0, rx_buf, 16, I2cEngine::dma, Race::lost_here, 0,
+                                     host_release_for_dma, host_back_from_dma, race_band_dma);
+    print_sweep("under dma, a read of 16 -> 0x6B against the peer -> 0x2C", dma);
+    bench.verdict("an engined read (dma) aiming at the higher address loses the wired-AND inside the window: "
+                  "i2c_arb_lost, the peer's host keeping the bus; nothing broken",
+                  dma.cross != 0u && sweep_hit(dma, Race::lost_here) && dma.count[3] == 0u && dma.count[4] == 0u);
     bench.verdict("the command channel is back after the races", command(Op::ping));
 }
 
@@ -1578,7 +1836,7 @@ void tk_arbitration() {
 // =============================================================================
 
 /// The window for a peer's host action, this board a client: SDA held by
-/// hand `us` microseconds, the peer's start() written inside, then the STOP.
+/// hand `us` microseconds, then the STOP the peer's start() is written on.
 void client_window(uint32_t us) {
     inject_start();
     brio::spin_us<Ruler>(us);

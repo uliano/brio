@@ -182,6 +182,7 @@
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"
 #include "util/testbench.hpp"
+#include "util/test_spi_refusal.hpp"
 #include "util/test_wait.hpp"
 
 #include "../../../avrxt/src/apps/spi_link.hpp"
@@ -391,8 +392,8 @@ uint8_t host_xfer(PinRef cs, const uint8_t* cmd, uint8_t cmd_len, const uint8_t*
     r.engine = polled ? SpiEngine::polled : SpiEngine::dma;
     host_done = false;
     spi_isr_entries = 0;
-    if (H::start(r)) {
-        return H::status();
+    if (const BusStart answer = bus_start<H>(r); answer.ended) {
+        return answer.status;
     }
     (void)await_done();
     if (!host_done) {
@@ -420,8 +421,8 @@ uint8_t dma_xfer(PinRef cs, const uint8_t* cmd, uint8_t cmd_len, const uint8_t* 
     r.bits = bits;
     r.engine = polled ? SpiEngine::polled : SpiEngine::dma;
     host_done = false;
-    if (H::start(r)) {
-        return H::status();
+    if (const BusStart answer = bus_start<H>(r); answer.ended) {
+        return answer.status;
     }
     (void)await_done();
     if (!host_done) {
@@ -449,8 +450,8 @@ bool went_to_engines(uint16_t n, SpiClock rate, bool read, uint8_t& status) {
     r.engine = SpiEngine::dma;
     host_done = false;
     dma_isr_entries = 0;
-    if (D::start(r)) {
-        status = D::status();
+    if (const BusStart answer = bus_start<D>(r); answer.ended) {
+        status = answer.status;
         return false;
     }
     (void)await_done();
@@ -464,7 +465,7 @@ bool went_to_engines(uint16_t n, SpiClock rate, bool read, uint8_t& status) {
 /// THE ONE BUSY CHECK, asked while a transfer of the host's own is on its
 /// engines: a request naming `polled` or the engines, its select and D/C on a
 /// port of RAM, mode 3 at /2. True when start() answered at once with
-/// spi_rejected, neither pad was touched and the control word stands (the
+/// spi_rejected in its returned value, neither pad was touched and the control word stands (the
 /// transfer in flight keeps its mode and rate). Touches neither host_done nor
 /// the interrupt count, which belong to the transfer in flight.
 template <typename D>
@@ -479,9 +480,10 @@ bool busy_refused(bool polled) {
     r.mode = SpiMode::mode3;
     r.clock = SpiClock::div2;
     r.engine = polled ? SpiEngine::polled : SpiEngine::dma;
-    const bool done = D::start(r);
+    // The refusal is start()'s returned value alone (util/spi_bus.hpp's SpiStart).
+    const SpiStart answer = D::start(r);
     const bool untouched = port.BSHR == 0u && port.BCR == 0u;
-    return done && D::status() == spi_rejected && untouched && S::regs().CTLR1 == word;
+    return answer.ended && answer.status == spi_rejected && untouched && S::regs().CTLR1 == word;
 }
 
 /// A request that must be refused, on a port of RAM: a select and a D/C that
@@ -1331,6 +1333,24 @@ void ti_engine_rules() {
     const uint32_t odd_command_entries = dma_isr_entries;
     const uint8_t next_polled = dma_xfer(LoneCs::ref(), nullptr, 0, tx_buf, rx_buf, 8, SpiClock::div16, wide, true);
     const uint8_t next_engines = dma_xfer(LoneCs::ref(), nullptr, 0, tx_buf, rx_buf, 8, SpiClock::div16, wide, false);
+    // A REFUSAL IS NEVER READ AS spi_ok (util/test_spi_refusal.hpp): 64 leads of
+    // 8 frames at /16 on the engines with the lone select (1024 HCLK cycles of
+    // wire, tens of calls of some tens of cycles each), each overrun by polled
+    // two-frame requests until one starts after its end. The stage is met at least once every 64 rounds: the helper
+    // sweeps the calls' phase (util/test_spi_refusal.hpp).
+    typename DmaHost::Request lead{};
+    lead.cs = LoneCs::ref();
+    lead.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+    lead.len = 8;
+    lead.clock = SpiClock::div16;
+    lead.engine = SpiEngine::dma;
+    typename DmaHost::Request over = lead;
+    static uint8_t over_rx[2];
+    over.rx = lend<Lease::reply>(static_cast<uint8_t*>(over_rx));
+    over.len = 2;
+    over.engine = SpiEngine::polled;
+    const SpiRefusalTally refusal =
+        spi_refusal_stage<DmaHost, Ruler>(lead, over, host_done, over_rx, 2, 64);
     DmaHost::release();
     host_ready();
     print(serial, "  refused: odd out ", odd_out ? "yes" : "NO", ", odd in ", odd_in ? "yes" : "NO", ", odd command alone ",
@@ -1347,6 +1367,15 @@ void ti_engine_rules() {
                   "ends spi_ok with its one interrupt",
                   !flight_inside && busy_polled && busy_dma && flight_done && flight_status == spi_ok &&
                       flight_entries == 1u);
+    print(serial, "  64 leads: ", refusal.refusals, " refused, ", refusal.ran, " ran after the lead, ", refusal.lies,
+          " answered spi_ok with nothing received, ", refusal.wrong, " other faults, leads ended spi_ok ", refusal.leads_ok, " of ", refusal.leads_seen, " read",
+          "; the lead's end beside a refused call in ", refusal.staged, " rounds", crlf);
+    bench.verdict("A REFUSAL IS NEVER READ AS spi_ok: every request over a lead on the engines is answered "
+                  "spi_rejected inside start(), or runs once the lead has ended; every lead whose own status could be read ended spi_ok",
+                  refusal.lies == 0u && refusal.wrong == 0u && refusal.refusals != 0u &&
+                      refusal.leads_ok == refusal.leads_seen);
+    bench.verdict("the stage: the lead's end landed beside a refused call in at least one of 64 rounds",
+                  refusal.staged != 0u);
     bench.verdict("AND THE NEXT REQUESTS RUN: an odd command before aligned data in the loop (one interrupt), then "
                   "polled and on the engines, each spi_ok",
                   odd_command_with_data == spi_ok && odd_command_entries == 1u && next_polled == spi_ok &&
@@ -2448,7 +2477,7 @@ bool refused_after_fault() {
     r.clock = link_clock;
     r.bits = SpiDataSize::bits16;
     r.engine = SpiEngine::dma;
-    return H::start(r) && H::status() == spi_rejected;
+    return bus_ended_with<H>(r, spi_rejected);
 }
 
 template <typename H>

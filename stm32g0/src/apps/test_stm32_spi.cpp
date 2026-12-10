@@ -220,6 +220,7 @@
 #include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"
+#include "util/test_spi_refusal.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -6943,11 +6944,14 @@ void tS_named() {
     late.clock = SpiClock::div8;
     late.mode = SpiMode::mode3;
     late.engine = SpiEngine::dma;
-    const bool late_dma = DmaHost::start(late);
-    const uint8_t late_dma_status = DmaHost::status();
+    // The refusal is start()'s returned value alone (util/spi_bus.hpp's SpiStart).
+    const SpiStart late_dma_answer = DmaHost::start(late);
+    const bool late_dma = late_dma_answer.ended;
+    const uint8_t late_dma_status = late_dma_answer.status;
     late.engine = SpiEngine::polled;
-    const bool late_polled = DmaHost::start(late);
-    const uint8_t late_polled_status = DmaHost::status();
+    const SpiStart late_polled_answer = DmaHost::start(late);
+    const bool late_polled = late_polled_answer.ended;
+    const uint8_t late_polled_status = late_polled_answer.status;
     const bool busy_regs = S1::regs().CR1 == busy_cr1;
     const bool busy_dc_low = !named::DcPad::read_out();
     const uint32_t m0 = Ticker::millis();
@@ -6968,6 +6972,35 @@ void tS_named() {
                   flight_async && late_dma && late_dma_status == spi_rejected && late_polled &&
                       late_polled_status == spi_rejected && busy_falls == 0u && busy_dc_low && busy_regs &&
                       host_done && dma_completions == 1u && DmaHost::status() == spi_ok);
+
+    // A REFUSAL IS NEVER READ AS spi_ok (util/test_spi_refusal.hpp): 256 leads
+    // of 8 frames at PCLK/16 on the engines with no select (1024 PCLK cycles of
+    // wire, tens of calls of a few tens of cycles each), each overrun by polled
+    // two-frame requests with no select either until one starts after its end.
+    // The stage is met at least once every 64 rounds: the helper
+    // sweeps the calls' phase (util/test_spi_refusal.hpp).
+    {
+        DmaHost::Request lead{};
+        lead.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+        lead.len = 8;
+        lead.clock = SpiClock::div16;
+        lead.engine = SpiEngine::dma;
+        DmaHost::Request over = lead;
+        static uint8_t over_rx[2];
+        over.rx = lend<Lease::reply>(static_cast<uint8_t*>(over_rx));
+        over.len = 2;
+        over.engine = SpiEngine::polled;
+        const SpiRefusalTally t =
+            spi_refusal_stage<DmaHost, Ruler>(lead, over, host_done, over_rx, 2, 256);
+        print(serial, "    256 leads: ", t.refusals, " refused, ", t.ran, " ran after the lead, ", t.lies,
+              " answered spi_ok with nothing received, ", t.wrong, " other faults, leads ended spi_ok ", t.leads_ok, " of ", t.leads_seen, " read",
+              "; the lead's end beside a refused call in ", t.staged, " rounds", crlf);
+        bench.verdict("A REFUSAL IS NEVER READ AS spi_ok: every request over a lead on the engines is answered "
+                      "spi_rejected inside start(), or runs once the lead has ended; every lead whose own status could be read ended spi_ok",
+                      t.lies == 0u && t.wrong == 0u && t.refusals != 0u && t.leads_ok == t.leads_seen);
+        bench.verdict("the stage: the lead's end landed beside a refused call in at least one of 256 rounds",
+                      t.staged != 0u);
+    }
     dma_host_live = false;
     DmaHost::release();
     named::DcPad::release();

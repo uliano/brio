@@ -138,6 +138,21 @@ What decides correctness even there:
   an idle wire and never gets a START out ("What the silicon does"); `init()` hands
   the pads over first.
 
+**A wire that is not free is answered at once.** `start()` never sets a
+START into a bus that is not free. BUSY is given `bus_free_us` (100 us)
+after the last tenure's STOP; standing past it, it is judged by the lines
+over that bound, since this BUSY rises on a low line as well as on a START:
+the lines moving - another controller's clock - answer the request
+`i2c_bus_busy`, the lines standing still with one low - a client holding
+SDA, a clock held past the bound - `i2c_line_held` (27.6.7: BUSY falls only on a STOP, so a BUSY standing over two still, high lines - a line that went low and back with no STOP - is reset in place with 27.6.1's SWRST, counted in `unwedges()`, and the START goes). With BUSY clear
+both pads must read high (IDR, the pads left in their function),
+`i2c_line_held` otherwise. Nothing goes on the wire and nothing needs
+recovering: on `i2c_bus_busy` the request may be posted again, and on
+`i2c_line_held` freeing the wire is the program's (`unstick()`, or the
+client's power) before the next request ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free"). On a free bus the check is
+the BUSY load and one pad load; `lines_high()` offers the pad read to a
+program.
+
 ## Documents of record
 
 RM0090 Rev 22 ch. 27 (RM0390 Rev 6 ch. 24 and
@@ -1136,7 +1151,11 @@ among the preemptive kernel's; its twin over the FMPI2C1 is
   `recover()` and the marker after it, which only a requester above the
   arbiter can reach - in 5 of the 18 pressure passes.
   After the release the next tenure was `i2c_ok` and the arbiter voted
-  idle with nothing waiting, every pass.
+  idle with nothing waiting, every pass. That is a START written into the
+  held wire; `start()` writes none: it reads the wire first and answers
+  `i2c_bus_busy` or `i2c_line_held` (the paragraph before "Documents of
+  record"), which the held-wire letter of the preemptive suite accepts
+  beside the codes above - its run is owed.
 - **An address of 0x78 to 0x7B is a 10-bit header here, and the host
   ends it.** Measured on I2C1 with `start()`'s refusal compiled out of a
   scratch image, the STM32G0B1RE's client acknowledging 0x7A, a probe, a
@@ -1254,6 +1273,7 @@ Driver gaps, each with its reason:
   target object.
 
 Implemented, not bench-verified (each with what would measure it):
+- A wire that is not free answered by `start()`: letter q judges the far pad's held SDA answered `i2c_line_held` after `bus_free_us`, no START set; letter n a request into the partner's held SDA the same. Their runs on the Nucleo-F446RE would establish them; the STM32F411CE's board, alone on the desk, builds no I2C suite, and alone it could stage the held line only with a second pad of its own on the bus (letter q's way), not another controller's tenure.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
   No letter of this target holds the clock while `unstick()` runs; a partner's

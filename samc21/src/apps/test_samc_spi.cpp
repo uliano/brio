@@ -161,6 +161,7 @@
 #include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"
+#include "util/test_spi_refusal.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -3576,8 +3577,11 @@ void ts_request_end() {
         const bool engaged = !dm::DLoop::start(first);
         dm::spy_reset();
         const uint32_t ctrla = Raw::ctrla();
-        const bool polled_refused = dm::DLoop::start(second) && dm::DLoop::status() == spi_rejected;
-        const bool dma_refused = dm::DLoop::start(third) && dm::DLoop::status() == spi_rejected;
+        // The refusal is start()'s returned value alone (util/spi_bus.hpp's SpiStart).
+        const SpiStart second_answer = dm::DLoop::start(second);
+        const SpiStart third_answer = dm::DLoop::start(third);
+        const bool polled_refused = second_answer.ended && second_answer.status == spi_rejected;
+        const bool dma_refused = third_answer.ended && third_answer.status == spi_rejected;
         const bool nothing_moved = dm::spy_group.PORT_OUTSET == 0u && dm::spy_group.PORT_OUTCLR == 0u &&
                                    Raw::ctrla() == ctrla;
         // 64 frames at BAUD 255 are 5.5 ms: 100 ms is the budget.
@@ -3595,6 +3599,27 @@ void ts_request_end() {
                       engaged && polled_refused && dma_refused && nothing_moved);
         bench.verdict("and the transfer in flight ends spi_ok, every byte exact, its answer not the refusal's",
                       ended && st == spi_ok && wrong == 0u);
+    }
+    // A REFUSAL IS NEVER READ AS spi_ok (util/test_spi_refusal.hpp): 256 leads of
+    // 8 frames at BAUD 31 on the engines (8 x 8 x 64 = 4096 core cycles of wire at
+    // 48 MHz, tens of calls of some tens of cycles each), each overrun by polled
+    // two-frame requests until one starts after its end. The stage is met at least once every 64 rounds: the helper
+    // sweeps the calls' phase (util/test_spi_refusal.hpp).
+    {
+        const auto lead = dm::request<dm::DLoop>(dm::big_tx, dm::big_rx, 8, 31, SpiMode::mode0, SpiEngine::dma);
+        static uint8_t two[2] = {0x33, 0x44};
+        static uint8_t over_rx[2];
+        const auto over = dm::request<dm::DLoop>(two, over_rx, 2, 7, SpiMode::mode0, SpiEngine::polled);
+        const SpiRefusalTally t =
+            spi_refusal_stage<dm::DLoop, Ruler>(lead, over, dm::dma_done, over_rx, 2, 256);
+        print(serial, "  256 leads: ", t.refusals, " refused, ", t.ran, " ran after the lead, ", t.lies,
+              " answered spi_ok with nothing received, ", t.wrong, " other faults, leads ended spi_ok ", t.leads_ok, " of ", t.leads_seen, " read",
+              "; the lead's end beside a refused call in ", t.staged, " rounds", crlf);
+        bench.verdict("A REFUSAL IS NEVER READ AS spi_ok: every request over a lead on the engines is answered "
+                      "spi_rejected inside start(), or runs once the lead has ended; every lead whose own status could be read ended spi_ok",
+                      t.lies == 0u && t.wrong == 0u && t.refusals != 0u && t.leads_ok == t.leads_seen);
+        bench.verdict("the stage: the lead's end landed beside a refused call in at least one of 256 rounds",
+                      t.staged != 0u);
     }
     dm::disengage();
     dm::DLoop::release();

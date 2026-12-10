@@ -100,8 +100,11 @@
  * When the first runs out start() writes nothing, answers the request
  * i2c_timeout and returns true: no START, no event vector, and the arbiter
  * free for the next request. When the second runs out wait_bus_free()
- * resets a BUSY left standing over an idle wire and the START is set
- * either way. isr(), error_isr() and dma_isr() are the vectors' bodies:
+ * judges the lines over it: a BUSY left standing over an idle wire is
+ * reset and the START set; the lines moving answer the request
+ * i2c_bus_busy and the lines still with one low i2c_line_held, both with
+ * nothing written; and with BUSY clear a line read low answers
+ * i2c_line_held too (util/i2c_bus.hpp). isr(), error_isr() and dma_isr() are the vectors' bodies:
  * the program's handlers call them and nothing else does; each runs to
  * completion. In the entry that clears ADDR, isr() polls TxE in up to
  * two waits of at most txe_polls STAR1 reads each (before the first
@@ -1112,8 +1115,9 @@ public:
     /// the clock cannot produce, an address outside 0x08..0x77
     /// (i2c_address_in_range), or `I2cEngine::dma` on a host with no engines
     /// bound, i2c_rejected; the last tenure's STOP still standing after
-    /// stop_drain_us, i2c_timeout - the I2cHost contract
-    /// (docs/design/i2c-bus.md). The arbiter's verb, from its dispatch in
+    /// stop_drain_us, i2c_timeout; a bus not free for a START, i2c_bus_busy
+    /// or i2c_line_held (wait_bus_free(), and both pads read high with BUSY
+    /// clear) - the I2cHost contract (docs/design/i2c-bus.md). The arbiter's verb, from its dispatch in
     /// main context; it waits there, bounded, for the last STOP to leave
     /// CTLR1 and for BUSY, and the comments below say what each bound
     /// running out does. The Request's buffers are read and written in
@@ -1164,14 +1168,24 @@ public:
         // between tenures is cleared by those accesses - the chapter's own
         // sequences - instead of entering the vector under the START.
         // BUSY clears a moment after our STOP is seen; a bus still busy
-        // after bus_free_us is someone else's. A START into a busy bus
-        // waits for the STOP that frees it or for the controller's tick
-        // (the file header) - where two controllers meet, or where a line
-        // a stuck target holds answers - so the wait is not an error, and
-        // what follows it is.
+        // after bus_free_us is someone else's or a held line's, and a START
+        // set into it would wait for the STOP that frees it or for the
+        // controller's tick (the file header), with no bound of its own - so
+        // none is set there.
         (void)S::status1();
-        if (S::busy()) {
-            wait_bus_free();
+        // THE WIRE BEFORE THE START (util/i2c_bus.hpp, i2c_bus_busy and
+        // i2c_line_held): BUSY standing is judged over bus_free_us
+        // (wait_bus_free()), and with BUSY clear both pads must read high (INDR,
+        // the pads left in their function) - a line low in the instant BUSY
+        // has not yet followed. Either answers the request here, nothing
+        // written; a free bus costs the BUSY load and one pad load.
+        if (S::busy() || !lines_high()) [[unlikely]] {
+            const uint8_t wire = wait_bus_free();
+            if (wire != i2c_ok) {
+                t_.status = wire;
+                t_.phase = Phase::idle;
+                return true;
+            }
         }
         apply(r.speed);
         // The event vector on, the buffer vector and the DMA requests off:
@@ -1187,6 +1201,11 @@ public:
     /// (wait_bus_free()) - a count, not a promise, and what a suite prints to
     /// say the case is real on this silicon.
     static uint16_t unwedges() { return unwedged_; }
+
+    /// Both lines read high at their pads (INDR, whoever drives them): one
+    /// load when the two share a port. start() asks it before a START;
+    /// a program may ask it from any context.
+    static bool lines_high() { return line_bits() == line_bits_high; }
 
     /// The engine's completion status, for the TransferDone payload.
     static uint8_t status() { return t_.status; }
@@ -2019,6 +2038,19 @@ private:
         return pred();
     }
 
+    /// The two lines as bits of one word - the port's input register masked
+    /// to the two pads when they share a port (one load), else SCL in bit 0
+    /// and SDA in bit 1 - and the value of both high.
+    static constexpr bool lines_share_port = pins.scl.port == pins.sda.port;
+    static constexpr uint32_t line_bits_high = lines_share_port ? (SclPin::mask | SdaPin::mask) : 3u;
+    [[gnu::always_inline]] static uint32_t line_bits() {
+        if constexpr (lines_share_port) {
+            return SclPin::P::in() & line_bits_high;
+        } else {
+            return (SclPin::read() ? 1u : 0u) | (SdaPin::read() ? 2u : 0u);
+        }
+    }
+
     /**
      * BUSY found up at start(): the wait for it, with both lines watched
      * through the whole bound, and 19.12.1's own case at its end. SWRST "can
@@ -2036,28 +2068,54 @@ private:
      * what it can miss). SWRST TAKES CTLR2 WITH IT, the two interrupt enables
      * included: the whole configuration is written again (start() raises the
      * event vector after this). Cold, and it writes nothing unless it resets.
+     *
+     * WHAT IT ANSWERS (util/i2c_bus.hpp's i2c_bus_busy and i2c_line_held).
+     * This BUSY rises on a line low as well as on a START, so BUSY alone
+     * cannot tell another controller's tenure from a held line: the lines
+     * over the bound can. start() calls it when BUSY stands or a pad reads
+     * low; with BUSY clear the pads alone answer (a line low in the instant
+     * BUSY has not yet followed, i2c_line_held). i2c_ok when BUSY fell with
+     * both lines high, or when it stood over an idle wire and was reset (the
+     * case above) - the START may go;
+     * i2c_bus_busy when the lines moved while BUSY stood - a tenure another
+     * controller clocks, whose SCL moves every half bit, far inside the
+     * bound; i2c_line_held when they stood still with a line low for all of
+     * it - a client holding SDA, or a clock held longer than the bound,
+     * which no START can move. start() answers the request with either, and
+     * a START is never set into a BUSY bus.
      */
-    [[gnu::noinline, gnu::cold]] static void wait_bus_free() {
-        bool line_low = false;
+    [[gnu::noinline, gnu::cold]] static uint8_t wait_bus_free() {
+        // Entered with BUSY clear (a pad read low), the poll's first look,
+        // in line, finds it so and the pads alone answer below.
+        const uint32_t first = line_bits();
+        bool moved = false;
         const bool freed = poll_for_us(
-            [&line_low] {
+            [first, &moved] {
                 if (!S::busy()) {
                     return true;
                 }
-                if (!SclPin::read() || !SdaPin::read()) {
-                    line_low = true;
+                if (line_bits() != first) {
+                    moved = true;
                 }
                 return false;
             },
             bus_free_us);
-        if (!freed && !line_low) {
+        if (freed) {
+            return lines_high() ? i2c_ok : i2c_line_held;
+        }
+        if (moved) {
+            return i2c_bus_busy;   // the lines moving: another controller's tenure
+        }
+        if (first != line_bits_high) {
+            return i2c_line_held;   // a line low and still for the whole bound
+        }
             S::software_reset();
             S::timing(table_[static_cast<uint8_t>(applied_)]);
             S::enable();
             S::ack(false);
             S::control2(t_.freq, idle_enables);
             ++unwedged_;
-        }
+        return i2c_ok;
     }
 
     /// Poll `pred` at most 100 000 times - a bound in polls, not in time;

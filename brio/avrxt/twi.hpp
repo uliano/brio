@@ -1019,7 +1019,7 @@ public:
     static bool rx_nack() { return (regs().MSTATUS & TWI_RXACK_bm) != 0; }
     static bool arbitration_lost() { return (regs().MSTATUS & TWI_ARBLOST_bm) != 0; }
     static bool bus_error() { return (regs().MSTATUS & TWI_BUSERR_bm) != 0; }
-    static TwiBusState bus_state() {
+    [[gnu::always_inline]] static TwiBusState bus_state() {
         return static_cast<TwiBusState>(regs().MSTATUS & TWI_BUSSTATE_gm);
     }
 
@@ -1638,10 +1638,12 @@ public:
     /// Asynchronous whenever the wire moves: returns false and a
     /// TransferDone{status()} follows from the ISR glue - even the empty
     /// probe ends on the wire (its address phase IS the transaction).
-    /// True only for the one refusal that moves nothing: a speed the
-    /// divider cannot make at the clock in force, or an address outside
-    /// 0x08..0x77 (i2c_address_in_range), answered i2c_rejected through
-    /// status() - the I2cHost contract (docs/design/i2c-bus.md).
+    /// True only for the refusals that move nothing: a speed the divider
+    /// cannot make at the clock in force, or an address outside 0x08..0x77
+    /// (i2c_address_in_range), answered i2c_rejected through status(); a bus
+    /// Busy with another owner's tenure, i2c_bus_busy; and a line read low on
+    /// a bus the host reads Idle or Unknown, i2c_line_held (the wire's check
+    /// below) - the I2cHost contract (docs/design/i2c-bus.md).
     ///
     /// The per-byte state is set up here, once: a cursor into the phase's
     /// buffer and the count of bytes left in it, so the handler's byte is
@@ -1658,6 +1660,32 @@ public:
         rx_len_ = r.rx_len;
         if (!T::speed_ok(r.speed) || !i2c_address_in_range(r.addr)) {
             status_ = i2c_rejected;   // nothing armed: no ISR will follow
+            return true;
+        }
+        // THE WIRE BEFORE THE START (util/i2c_bus.hpp, i2c_bus_busy and
+        // i2c_line_held). BUSSTATE Busy is a START another device made and no
+        // STOP since (29.3.2.2.2, figure 29-4): an address written there
+        // parks in the host until the bus is Idle, and a held START is
+        // answered by nothing but the arbiter's timeout (a BUSERR inside the
+        // foreign tenure raises no WIF, docs/avrxt/twi.md). Busy is judged
+        // over a bound (judge_busy()): a tenure is i2c_bus_busy, a Busy no
+        // tenure explains is forced Idle and the address goes. Owner is this
+        // host's own last STOP still going out, which the address write
+        // follows as it always has. Idle or Unknown, both pads must read high
+        // (VPORT IN, the pads left to the TWI): a line low on a bus the host
+        // reads free - a client holding SDA behind recover()'s forced Idle -
+        // is one no START can move. Nothing is written either way; the check
+        // is one MSTATUS load and one VPORT load on a free bus.
+        const TwiBusState bus = T::bus_state();
+        if (bus == TwiBusState::busy) {
+            const uint8_t wire = judge_busy();
+            if (wire != i2c_ok) {
+                status_ = wire;
+                return true;
+            }
+        }
+        if (bus != TwiBusState::owner && !lines_high()) {
+            status_ = i2c_line_held;
             return true;
         }
         status_ = i2c_ok;
@@ -1773,10 +1801,86 @@ public:
     static uint8_t unstick(uint8_t max_pulses = 9) { return T::unstick(max_pulses); }
     static TwiBusState bus_state() { return T::bus_state(); }
 
+    /**
+     * BUSSTATE Busy at start(), judged over twenty half bits of standard mode
+     * (100 us) with both lines watched: the bus going Idle or Owner in them
+     * lets the address go (the pads read again from Idle); the lines moving,
+     * or one held low, answer i2c_bus_busy - another host's clock, or a held
+     * SDA the bus monitor took for a START; the lines standing still and high
+     * for all of it are a Busy no tenure explains - a START with no STOP
+     * behind it, which the TWI's own TIMEOUT (TwiTimeout, 50 to 200 us of SCL
+     * high) would turn Idle where a program arms it - and the host forces the
+     * bus Idle (29.5.6, the one value BUSSTATE takes a write of) and lets the
+     * address go. Left Busy, every request would be answered i2c_bus_busy,
+     * since a synchronous answer arms no timeout and no recover() would come.
+     * Cold; it writes nothing but that state.
+     */
+    [[gnu::noinline, gnu::cold]] static uint8_t judge_busy() {
+        constexpr TwiPin scl = twi_pin(n, route, TwiSignal::scl);
+        constexpr TwiPin sda = twi_pin(n, route, TwiSignal::sda);
+        const auto bits = [] {
+            uint8_t b = 0;
+            if ((Port<scl.port>::in() & static_cast<uint8_t>(1u << scl.pin)) != 0u) {
+                b = 1;
+            }
+            if ((Port<sda.port>::in() & static_cast<uint8_t>(1u << sda.pin)) != 0u) {
+                b = static_cast<uint8_t>(b | 2u);
+            }
+            return b;
+        };
+        const uint8_t cpu = cycles_per_us(T::clk_per_hz() ? T::clk_per_hz() : 1'000'000u);
+        const uint8_t first = bits();
+        bool moved = false;
+        for (uint8_t k = 0; k < 20u; ++k) {
+            delay_us_runtime(cpu, 5);
+            const TwiBusState now = T::bus_state();
+            if (now != TwiBusState::busy) {
+                if (now == TwiBusState::owner) {
+                    return i2c_ok;
+                }
+                return lines_high() ? i2c_ok : i2c_line_held;
+            }
+            if (bits() != first) {
+                moved = true;
+            }
+        }
+        if (moved || first != 3u) {
+            return i2c_bus_busy;
+        }
+        T::force_idle();
+        ++unwedged_;
+        return i2c_ok;
+    }
+
+    /// How many times start() has forced a Busy standing over an idle wire
+    /// Idle (judge_busy()): a count, what a suite prints.
+    static uint8_t unwedges() { return unwedged_; }
+
+    /// Both lines read high at the route's pads (VPORT IN, whoever drives
+    /// them): one load when the two share a port, as every route of the
+    /// DA, DB and EA does. start() asks it before a START; a program may
+    /// ask it from any context.
+    static bool lines_high() {
+        constexpr TwiPin scl = twi_pin(n, route, TwiSignal::scl);
+        constexpr TwiPin sda = twi_pin(n, route, TwiSignal::sda);
+        constexpr uint8_t scl_bm = static_cast<uint8_t>(1u << scl.pin);
+        constexpr uint8_t sda_bm = static_cast<uint8_t>(1u << sda.pin);
+        if constexpr (scl.port == sda.port) {
+            constexpr uint8_t both = static_cast<uint8_t>(scl_bm | sda_bm);
+            return (Port<scl.port>::in() & both) == both;
+        } else {
+            if ((Port<scl.port>::in() & scl_bm) == 0u) {
+                return false;
+            }
+            return (Port<sda.port>::in() & sda_bm) != 0u;
+        }
+    }
+
     /// Hand the route's pins back (the resource's teardown).
     static void release() { T::release(); }
 
 private:
+    static inline uint8_t unwedged_ = 0;
     enum class Phase : uint8_t { writing, reading, quick, idle };
 
     /// A TENURE ENDS ONCE: the answer written and the phase put to idle, so

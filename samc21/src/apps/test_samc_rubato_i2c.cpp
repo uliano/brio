@@ -42,18 +42,19 @@
 //   inside start() find the bus monitor not yet the owner (STATUS.BUSSTATE,
 //   33.6.2.3), or the owner only in start()'s last instructions after the
 //   ADDR store.
-//   THE HELD WIRE. A START into a line the peer holds low from a pin PARKS
-//   in hardware (33.6.2.4.2) - the bus reads BUSY for the hold's whole
+//   THE HELD WIRE. A START into a line the peer holds low from a pin would
+//   PARK in hardware (33.6.2.4.2) - the bus reads BUSY for the hold's whole
 //   length - and on this silicon the parked START does not fire when the
 //   hold releases (docs/samc21/i2c.md, "A tenure into a busy bus parks in
-//   hardware"), so the arbiter's 20 ms answers it, i2c_timeout, and its
-//   recover() - the init() tail re-run from the cached configuration, the
-//   bus state forced to IDLE - is the way out. A START issued after a
-//   forced IDLE (a recover(), or a speed change, whose enable re-boots the
-//   state machine) goes out into the held line and loses its address:
-//   i2c_arb_lost - and with BUSERR beside the loss the engine answers
-//   i2c_bus_error, "the protocol-violation flavour of the same loss"
-//   (samc21/i2c.hpp's settle()): this family's third signature, measured
+//   hardware"), so start() reads BUSSTATE and the pads first
+//   (util/i2c_bus.hpp): BUSY is answered i2c_bus_busy, and after a forced
+//   IDLE (a recover(), or a speed change, whose enable re-boots the state
+//   machine) the held line is answered i2c_line_held, neither writing ADDR.
+//   A START the wire took between that read and the ADDR store keeps the
+//   older signatures: a park the arbiter's 20 ms answers, i2c_timeout; an
+//   address lost to the held line, i2c_arb_lost - and with BUSERR beside the
+//   loss the engine answers i2c_bus_error, "the protocol-violation flavour of
+//   the same loss" (samc21/i2c.hpp's settle()): this family's third, measured
 //   on a probe whose START met the peer's return to command mode just
 //   after the release. Every one judged by the requirement.
 //   THE PRESSURE. TC4's overflow in MATCH FREQUENCY mode (35.6.2.6.1: CC0 is

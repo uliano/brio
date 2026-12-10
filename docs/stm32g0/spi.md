@@ -878,7 +878,12 @@ calls the body of each task it holds there (the host's `error_isr()`, the client
   "The ownership rule"). Letter `S` starts a block of 64 frames at PCLK/256 and,
   under it, one request naming the engines and one polled: both refused, their
   select never falling, D/C and CR1 untouched, and the block in flight ending as
-  it would have, one completion, `spi_ok`.
+  it would have, one completion, `spi_ok`. The refusal is in `start()`'s
+  returned value alone (util/spi_bus.hpp's `SpiStart`, its `status`):
+  `status()` is the word the transfer in flight's interrupt writes, and a
+  refusal stored there could be overwritten before the caller read it
+  ([design/spi-bus.md](../design/spi-bus.md), "One busy check, before
+  anything moves").
 - A host with no engines REFUSES it: `start()` returns true at once with
   `spi_rejected`, before the block, the select or the D/C is touched (letter `s`:
   the select's own pad sees no falling edge, CR1 keeps its polarity, both FIFOs
@@ -1591,6 +1596,7 @@ must reach the registers itself:
 **Implemented but not bench-verified** - the code is there and compiles
 on every header of the pack, but no silicon has run it:
 
+- The busy check's refusal answered in `start()`'s returned value, never in `status()`: `test_stm32_spi`'s busy-check letter judges it over 256 leads on the engines whose end lands beside a refused call; owed, no board of this family on the desk.
 - **`error_isr()` ending a block that lost a frame `spi_dma_fault`**, the
   instance's line enabled at `init()` and ERRIE raised for each block on the
   engines: compiled on every part and judged by letter `O` of

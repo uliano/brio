@@ -1179,9 +1179,10 @@ public:
     /// move nothing, answered through status(): a speed the clock
     /// cannot produce, an address outside 0x08..0x77
     /// (i2c_address_in_range) or `engine = I2cEngine::dma` on a host
-    /// with no engines bound, all i2c_rejected, and a block that would
-    /// not disable to take the address (i2c_bus_error) - the I2cHost
-    /// contract (docs/design/i2c-bus.md).
+    /// with no engines bound, all i2c_rejected; a block that would
+    /// not disable to take the address (i2c_bus_error); and a line read low
+    /// before the first command (i2c_line_held), nothing on the wire - the
+    /// I2cHost contract (docs/design/i2c-bus.md).
     static bool start(const Request& r) {
         return Hot<Placement>::run([&r] { return start_body(r); });
     }
@@ -1245,6 +1246,33 @@ private:
             phase_ = Phase::idle;
             return true;
         }
+        // THE WIRE BEFORE THE START (util/i2c_bus.hpp, i2c_line_held): both
+        // pads must read high before the first command, which is what puts
+        // the START on the wire - an enabled block with an empty transmit
+        // FIFO drives nothing. A line low is held by something no START can
+        // move (a client holding SDA after a cut tenure, a clock held across a
+        // recover()), and a START into it is a tenure only the arbiter's
+        // timeout ends. WHEN: after a tenure that ended on its own STOP_DET the
+        // wire is already at rest, and the pads are read first, before the
+        // disable cycle below - as close to the STOP as the request comes, so
+        // that two controllers starting on one STOP both read it free and race
+        // for the bus as arbitration decides. After any other end (an abort, an
+        // engine's completion, a recover()) the STOP may still be leaving the
+        // wire, and the pads are read after the disable below, which completes
+        // only once the block has finished it. This block keeps no state for
+        // another controller's tenure (IC_STATUS speaks of its own state
+        // machines), so it never answers i2c_bus_busy: another controller's
+        // tenure is i2c_line_held when the read meets a low line and
+        // arbitration's otherwise. Two pad reads, nothing written.
+        //
+        // A load, not a value kept from the last start(): the handlers write
+        // addressed_ between two tenures.
+        const bool clean_end = *const_cast<const volatile bool*>(&addressed_);
+        if (clean_end && !lines_free()) [[unlikely]] {
+            status_ = i2c_line_held;
+            phase_ = Phase::idle;
+            return true;
+        }
         // The address and the speed take a write only with ENABLE clear
         // (4.3.10.2.1 of the RP2040's chapter, the databook's master
         // initial configuration) and stay in the block across a disable
@@ -1254,10 +1282,7 @@ private:
         // engine's completion, a recover): a block whose last tenure
         // ended on STOP_DET is idle, both FIFOs empty and nothing
         // standing that this tenure would read as its own.
-        // A load, not a value kept from the last start(): the handlers
-        // write addressed_ between two tenures.
-        if (!*const_cast<const volatile bool*>(&addressed_) || r.addr != target_ ||
-            r.speed != applied_) {
+        if (!clean_end || r.addr != target_ || r.speed != applied_) {
             // A finished tenure leaves the block able to disable at once
             // (its last entry carried STOP). The disable flushes both
             // FIFOs and holds them so until the enable.
@@ -1273,6 +1298,11 @@ private:
             addressed_ = true;
             S::clear_all();
             S::enable();
+        }
+        if (!clean_end && !lines_free()) [[unlikely]] {
+            status_ = i2c_line_held;
+            phase_ = Phase::idle;
+            return true;
         }
         status_ = i2c_ok;
         phase_ = r.tx_len != 0u ? Phase::write : Phase::read;
@@ -1716,6 +1746,15 @@ private:
             return false;
         }
         return (S::raw_pending() & I2cInterrupt::tx_abrt) == 0u;
+    }
+
+    /// Both lines read high at their pads (the family's pad verb, one load
+    /// each): the wire start() reads before the first command.
+    [[gnu::always_inline]] static bool lines_free() {
+        if (!SclPad::read()) {
+            return false;
+        }
+        return SdaPad::read();
     }
 
     static bool finish(uint8_t st) {

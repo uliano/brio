@@ -1521,8 +1521,8 @@ bool transfer_isr(uint8_t cmd, const uint8_t* tx, uint8_t* rx, uint16_t len, Spi
     r.mode = SpiMode::mode0;
     r.engine = SpiEngine::dma;
     isr_done = false;
-    if (Host::start(r)) {
-        return Host::status() == spi_ok;   // refused: spi_rejected
+    if (const BusStart answer = bus_start<Host>(r); answer.ended) {
+        return answer.status == spi_ok;   // refused: spi_rejected
     }
     return isr_wait();
 }

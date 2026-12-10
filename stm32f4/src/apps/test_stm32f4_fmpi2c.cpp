@@ -2190,10 +2190,23 @@ void tn_partner() {
         return;
     }
     wait_ms(5);
+    // THE WIRE BEFORE THE START (util/i2c_bus.hpp): a request into the held SDA.
+    // Its fall under a high SCL read as a START, BUSY stands: i2c_bus_busy inside
+    // start(), nothing written.
+    static const uint8_t one[1] = {0x55};
+    Host::Request into{};
+    into.addr = twilink::dut_addr;
+    into.tx = lend<Lease::reply>(one);
+    into.tx_len = 1;
+    const bool into_sync = Host::start(into);
+    const uint8_t into_st = Host::status();
     const uint8_t stuck = Host::unstick();
     wait_ms(150);
     const uint8_t after = Host::unstick();
-    print(serial, "  SDA held to the deadline: unstick() ", stuck, "; afterwards ", after, crlf);
+    print(serial, "  SDA held to the deadline: a request into it ", into_sync ? "answered in start() " : "ON THE WIRE ",
+          into_st, " (i2c_bus_busy ", i2c_bus_busy, "); unstick() ", stuck, "; afterwards ", after, crlf);
+    bench.verdict("a request into the held SDA, BUSY standing, is answered i2c_bus_busy inside start()",
+                  into_sync && into_st == i2c_bus_busy);
     bench.verdict("nine pulses and a STOP cannot free a pad nothing releases (0xFF), and the "
                   "free wire is then left alone (0)",
                   stuck == 0xFFu && after == 0u);
@@ -3036,11 +3049,12 @@ void tp_refusals() {
                       starved.rows == 1u && starved.status_right == 1u && starved.tally_right == 1u &&
                           starved.next_whole == 1u);
     }
-    // A START LOST INTO A HELD LINE, the first byte already in TXDR and the stream
-    // armed. The partner's hold falling under a high SCL reads as a START, so BUSY
-    // would park the tenure behind it: the PE cycle takes BUSY down first, as the
-    // arbiter's recover() does, and the START then loses its address to the low
-    // line. The next request is the report's frame, with no PE cycle in between.
+    // A HELD LINE AFTER A PE CYCLE, under dma. The partner's hold falling under a
+    // high SCL reads as a START, BUSY standing; the PE cycle takes BUSY down, as
+    // the arbiter's recover() does, and the next request finds the bus free to
+    // the block over a low SDA: start() reads the pads and answers i2c_line_held
+    // inside the call (util/i2c_bus.hpp), before TXDR is loaded or the stream
+    // armed. The next request is the report's frame, with no PE cycle in between.
     {
         dma_host_live = true;
         link_speed = FmpI2cSpeed::fast_400k;
@@ -3060,11 +3074,12 @@ void tp_refusals() {
         while (Ticker::ticks() - t0 < h.ms + 5u) {
         }
         const bool next = LinkOnPump::command_once(Op::ping, trial_out, 0);
-        print(serial, "  a START lost into a held line, under dma: status ", st, ", the stream off ",
-              stream_off, "; the next request ", next ? "whole" : "WRONG", crlf);
-        bench.verdict("a START lost under dma: i2c_arb_lost, the stream taken back, the first byte "
-                      "gone with it and the next request whole",
-                      held && st == i2c_arb_lost && stream_off && next);
+        print(serial, "  a request into a held line after a PE cycle, under dma: status ", st,
+              " (i2c_line_held ", i2c_line_held, "), the stream off ", stream_off, "; the next request ",
+              next ? "whole" : "WRONG", crlf);
+        bench.verdict("a request into a held line after a PE cycle, under dma: i2c_line_held inside start(), "
+                      "the stream never armed, and the next request whole",
+                      held && st == i2c_line_held && stream_off && next);
         dma_host_live = false;
     }
     (void)host_ready();

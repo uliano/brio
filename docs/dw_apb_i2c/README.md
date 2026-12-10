@@ -116,7 +116,11 @@ outside 0x08..0x77 that no host may name
 the DMA engines on a host that has none bound; `i2c_bus_error` for a
 peripheral still not disabled after 100 000 reads of `IC_ENABLE_STATUS` when a
 new address needs the disable, which a correct program does not meet (a
-tenure's end leaves nothing that stalls the disable).
+tenure's end leaves nothing that stalls the disable); and `i2c_line_held` for a
+pad read low before the first command - read before the disable cycle after a
+tenure that ended on its own STOP, after it otherwise, the block having then
+sent that STOP - nothing on the wire, the program's to free
+([../design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free").
 
 ## What the stratum is
 

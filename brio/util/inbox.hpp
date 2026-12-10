@@ -42,8 +42,9 @@
  *                         not post
  *
  * Who calls what, and from where:
- *  - send() runs on the sending core, from an interrupt handler or main
- *    context alike. It opens the critical section of the RECEIVING
+ *  - send() runs on the sending core - the one that is not Ao's; a send
+ *    from Ao's own core is refused and counted ("The one sending core",
+ *    below) - from an interrupt handler or main context alike. It opens the critical section of the RECEIVING
  *    object's platform (each core has a platform type of its own, the
  *    type of its active objects' queues), which masks the interrupts of
  *    the sending core all the same: on the RP2040 and the RP2350 both
@@ -79,6 +80,23 @@
  * byte, on every single-core target - the alternative, a spinlock in
  * push, would tax every post on every target for a crossing that is the
  * exception.
+ *
+ * The one sending core. An inbox has exactly one legal sender, the core
+ * that is not Ao's: its slots and its head are written under the
+ * sending core's mask, and a second core writing them under its own
+ * mask would race the first on the head (both read the same index, one
+ * event overwritten, or a wide event written half by each). An event
+ * for Ao from Ao's own core is post<Ao>()'s. So send() asks the
+ * platform which core is running (`on_own_core()`, kernel/platform.hpp,
+ * one register read on the RP2040 and the RP2350, taken before the
+ * mask) and refuses a send from Ao's own core: it returns false, writes
+ * nothing of the ring, rings no bell and counts the refusal in
+ * Inbox<Ao>::missends() - the mirror of the mispost a kernel queue
+ * counts when the other core pushes into it (kernel/event_queue.hpp).
+ * The count is a saturating diagnostic that Ao's core alone writes; an
+ * interrupt handler and the loop of that core refused at the same
+ * instant may lose one count between them. A platform that cannot tell
+ * its cores apart compiles no check.
  *
  * The discipline, one writer per word and a fence pair:
  *  - the slots and the head index are written by the sending core
@@ -151,6 +169,7 @@
 #include <type_traits>
 
 #include "kernel/active_object.hpp"
+#include "kernel/event_queue.hpp"
 #include "kernel/post.hpp"
 
 namespace brio {
@@ -195,10 +214,22 @@ public:
     /// platform's critical section (which masks the calling core, the
     /// header says why) and ring the receiving core's bell. True when the
     /// event is in; false, the event dropped and counted in overflows(),
-    /// when the inbox is full. Never waits.
+    /// when the inbox is full. A send from Ao's own core is refused: false,
+    /// the inbox untouched, counted in missends() (the header, "The one
+    /// sending core"). Never waits.
     template <typename Ev>
         requires std::constructible_from<E, Ev>
     static bool send(const Ev& ev) {
+        if constexpr (CoreAware<P>) {
+            // The core read outside the mask: a refusal takes no critical
+            // section and leaves every word of the ring alone.
+            if (P::on_own_core()) {
+                if (missends_ != UINT16_MAX) {
+                    ++missends_;
+                }
+                return false;
+            }
+        }
         typename P::CriticalSection cs;   // the calling core's mask (the header)
         const uint8_t head = head_;
         const uint8_t next = static_cast<uint8_t>(head + 1u == size ? 0u : head + 1u);
@@ -243,6 +274,11 @@ public:
     /// Events dropped for want of room, saturating; the sender's word.
     static uint16_t overflows() { return read_shared(overflows_); }
 
+    /// Sends refused because they came from Ao's own core, saturating; the
+    /// word that core writes, the only one it writes here. Zero on a
+    /// platform that cannot tell its cores apart, which refuses nothing.
+    static uint16_t missends() { return read_shared(missends_); }
+
     /// The test's and the boot's broom: both indices to zero, the count
     /// too. Legal only with nobody sending and nobody draining; nothing
     /// checks it.
@@ -250,6 +286,7 @@ public:
         head_ = 0;
         tail_ = 0;
         overflows_ = 0;
+        missends_ = 0;
     }
 
 private:
@@ -262,11 +299,13 @@ private:
     static inline uint8_t head_ = 0;         // written by the sending core
     static inline uint8_t tail_ = 0;         // written by the receiving core
     static inline uint16_t overflows_ = 0;   // written by the sending core
+    static inline uint16_t missends_ = 0;    // written by Ao's own core, refused
 };
 
 /// The crossing verb: `ev` to `Ao` on the other core, from any context
 /// of the sending core. Drop + count on a full inbox, like post on a
-/// full queue; never blocks. True when the event was queued.
+/// full queue, and refuse + count a send from Ao's own core (missends());
+/// never blocks. True when the event was queued.
 template <typename Ao, typename Ev>
     requires std::constructible_from<typename Ao::Event, Ev>
 bool send(const Ev& ev) {
