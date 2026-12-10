@@ -108,7 +108,7 @@ namespace {
 
 using namespace brio;
 
-using P = SamPlatform;
+using P = brio::Managed<SamPlatform>;   // managed: a power manager runs here, every vote commits
 
 constexpr UartPads console_pads{
     .tx = SercomPad::pad0,
@@ -222,7 +222,7 @@ using Bus = BusMaster<FakeBus, P>;
 /// wake the RTC posts in letter h.
 struct Blip {};
 
-struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip> {
+struct Probe : Fsm<Probe, SleepVote, PrepareSleep, Resume, Blip> {
     static inline EventQueue<Event, 8, P> queue;
     static inline TimeEvent<P, Probe, Blip> deadline{Blip{}};
 
@@ -253,7 +253,7 @@ struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip> {
                 p.reply.send(SleepVote{accept});
                 return handled();
             },
-            [](WakeReport w) {
+            [](Resume w) {
                 ++wakes;
                 woke_from = w.was;
                 return handled();
@@ -1687,17 +1687,17 @@ void tg_manager() {
         bench.verdict("a deep request is forced down to light",
                       Probe::last_ok && Pm::sleep_mode() == SleepMode::idle2 &&
                           Pm_::armed_depth() == SleepDepth::light);
-        bench.verdict("and the stakeholders vote on the CLAMPED depth",
-                      Probe::asked_depth == SleepDepth::light);
+        bench.verdict("and nobody is asked: the clamped depth is the shallow rung, which takes no vote",
+                      Probe::asked_depth == SleepDepth::none);
     }
     bench.verdict("the lock's scope ended, the ladder is whole again",
                   Pm_::ceiling() == SleepDepth::deep);
 
     const uint8_t wakes_before = Probe::wakes;
     ask(SleepDepth::standby);
-    bench.verdict("the request that arrives armed is first of all a wake",
-                  Probe::wakes == wakes_before + 1u &&
-                      Probe::woke_from == SleepDepth::light);
+    bench.verdict("the request that arrives armed is first of all a wake, with no Resume owed "
+                  "(nobody was asked for the light rung)",
+                  Probe::wakes == wakes_before);
     release_sleep();
 
     PowerLock standby_lock = Pm_::restrict(SleepDepth::standby);
@@ -1766,12 +1766,12 @@ void th_asleep() {
     bench.verdict("the wake ISR's event reached its own AO", Probe::blips >= 1u);
     const uint8_t wakes_before = Probe::wakes;
     release_sleep();
-    print(serial, "  WakeReport: ", Probe::wakes - wakes_before, " received, was=",
+    print(serial, "  Resume: ", Probe::wakes - wakes_before, " received, was=",
           depth_name(Probe::woke_from), crlf);
     bench.verdict("the first event to reach the MANAGER disarms",
                   Pm::sleep_mode() == SleepMode::idle0 &&
                       SamSleepSite::armed() == SleepDepth::none);
-    bench.verdict("and publishes the WakeReport of the depth that was armed",
+    bench.verdict("and releases the voter with the depth that was armed",
                   Probe::wakes == wakes_before + 1u &&
                       Probe::woke_from == SleepDepth::standby);
     bench.verdict("the manager forgot the round",

@@ -218,6 +218,7 @@ struct Cycles {
 // bare resource, because the resource never enables those interrupts).
 using UlTx = Uart<link_n, link_route, 32, 32>;
 using DynClock = DynamicClock<SysClock, Serial, UlTx, Meter>;
+using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
 
 /// z runs the single-board letters, y the two-board ones; v, w and x are
 /// run by name. The table holds every letter of the suite where the
@@ -298,7 +299,7 @@ bool console_drain() {
 /// with a byte in flight answers busy and nothing moves).
 bool switched(uint32_t hz) {
     (void)console_drain();
-    return DynClock::set(hz) == brio::RateChange::done;
+    return DynClockRounds::set(hz) == brio::RateChange::done;
 }
 
 /// The drain a timed window opens with, acted on: a console that did not
@@ -3987,7 +3988,7 @@ void tD_busy_switch() {
     UlTx::release();   // a listed user not running answers ready
     verdict("DynamicClock init (boot = the crystal)", DynClock::init());
     ruler_up();
-    brio::busy_switch_letter<Cycles, DynClock, Serial>(bench, SysClock::hz, SysClock::hz / 2u);
+    brio::busy_switch_letter<Cycles, DynClockRounds, Serial>(bench, 0u, 1u);   // the prescaler at 1, then 2
     quiesce();
 }
 
@@ -4031,6 +4032,10 @@ void tE_forced_commit() {
         (void)console_drain();
         ruler_up();
         ClockFailure::clear();
+        // The state the fall interrupts: `running` once a round has run
+        // (letter D's leaves it so), `boot` otherwise. The forced commit
+        // gives it back.
+        const ClockState before = DynClock::state();
         ClockFailure::interrupt(false);   // the body run from here, polled: no vector bound
         ClockFailure::watch(CfdSource::main);
         ClockFailure::test(true);   // the failure, forced
@@ -4049,7 +4054,7 @@ void tE_forced_commit() {
         const ClockState after = DynClock::state();
         const bool fallen = DynClock::fallen();
         const MainSource fell_to = MainClock::source();
-        const RateChange refused = DynClock::set(SysClock::hz / 2u);   // the crystal's set is not the silicon's
+        const RateChange refused = DynClockRounds::set(SysClock::hz / 2u);   // the crystal's set is not the silicon's
         const uint16_t link_baud = Ul::baud_reg();
         // CLK_PER on the kernel tick: the cascaded ruler counts CLK_PER.
         // wait_ticks(n) ends on the (n + 1)th tick edge after its start, so
@@ -4067,7 +4072,7 @@ void tE_forced_commit() {
         ClockFailure::stop();
         ClockFailure::clear();
         const bool booted = DynClock::init();
-        const RateChange told = DynClock::set(SysClock::hz);
+        const RateChange told = DynClockRounds::set(SysClock::hz);
         print(serial, "  the body ran ", bodies, " times; the clock said ",
               fell ? "failed" : "NOT failed", " at ", hz_failed, " Hz; the link's BAUD ", link_baud,
               " (", usart_baud_reg(fallback_hz, 9600u, 16), " for the fallback); ", cycles,
@@ -4077,9 +4082,9 @@ void tE_forced_commit() {
                 fell && hz_failed == fallback_hz);
         verdict("the forced commit answered done where the console's 460800 baud has a BAUD at the "
                 "fallback, failed where it has none (the DB's 4 MHz: its fail_over() false, the port "
-                "left as it was) - and the state is boot again",
+                "left as it was) - and the state is the one the fall interrupted again",
                 followed == (console_follows ? RateChange::done : RateChange::failed) &&
-                    after == ClockState::boot);
+                    after == before && after != ClockState::failed);
         verdict("the main clock is OSCHF after the fall (CLKSEL read back)", fell_to == MainSource::oschf);
         verdict("fallen until init(): a switch to a rate of the crystal's set is refused",
                 fallen && refused == RateChange::refused);

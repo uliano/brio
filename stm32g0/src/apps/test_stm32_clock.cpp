@@ -110,6 +110,7 @@
 #include "stm32g0/sleep.hpp"
 #include "stm32g0/tim.hpp"
 #include "stm32g0/usart.hpp"
+#include "util/test_rate.hpp"
 #include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
@@ -207,7 +208,8 @@ constexpr uint8_t r_pll16 = 3;
 // DS12992 table 46's ceiling, is for.)
 constexpr LptimTickerConfig tb_cfg{};
 using Tb = LptimTicker<tb_cfg>;
-using P = Stm32g0Platform<Tb>;
+using P = brio::Managed<brio::Stm32g0Platform<Tb>>;   // managed: a power manager runs here, every vote commits
+using SysClockRounds = brio::RateRound<brio::Managed<brio::Stm32g0Platform<Tb>, SysClock>>;   // its one switch: a clock round
 static_assert(Tickless<Tb>);
 
 Serial serial;
@@ -576,7 +578,7 @@ Switch go(uint8_t index) {
     console_drain();
     Switch s{};
     const uint32_t t0 = mono();
-    s.ok = SysClock::set_index(index) == RateChange::done;
+    s.ok = SysClockRounds::set_index(index) == RateChange::done;
     s.us = mono_us(mono_delta(t0, mono()));
     return s;
 }
@@ -733,7 +735,7 @@ struct Walker : Fsm<Walker, Step> {
             [](Exit) { return handled(); },
             [](Step) {
                 const uint8_t next = static_cast<uint8_t>((SysClock::rate_index() + 1u) % SysClock::rate_count);
-                if (SysClock::set_index(next) != RateChange::done) ++failures;
+                if (SysClockRounds::set_index(next) != RateChange::done) ++failures;
                 ++switches;
                 return handled();
             });
@@ -741,7 +743,7 @@ struct Walker : Fsm<Walker, Step> {
 };
 using WalkKernel = Tenuto<P, Metronome, Walker>;
 
-struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip, Woke> {
+struct Probe : Fsm<Probe, SleepVote, PrepareSleep, Resume, Blip, Woke> {
     static inline EventQueue<Event, 8, P> queue;
     static inline TimeEvent<P, Probe, Blip> deadline{Blip{}};
     static inline uint16_t blips = 0;
@@ -768,7 +770,7 @@ Probe::Status Probe::only(const Event& e) {
         [](Exit) { return handled(); },
         [](SleepVote) { ++votes; return handled(); },
         [](const PrepareSleep& p) { p.reply.send(SleepVote{true}); return handled(); },
-        [](WakeReport) { ++wakes; return handled(); },
+        [](Resume) { ++wakes; return handled(); },
         [](Woke) {
             post<Manager>(SleepRequested{SleepDepth::none, reply_to<Probe, SleepVote>()});
             return handled();
@@ -985,7 +987,7 @@ void td_rise_and_ladder() {
         for (uint8_t k = 0; k < 3; ++k) {
             const uint8_t target = order[k];
             const uint32_t t0 = mono();
-            if (SysClock::set_index(target) != RateChange::done) ++failed_switches;
+            if (SysClockRounds::set_index(target) != RateChange::done) ++failed_switches;
             const uint32_t us = mono_us(mono_delta(t0, mono()));
             if (us > worst_us[target]) worst_us[target] = us;
             const ClockState st = state();

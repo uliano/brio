@@ -230,7 +230,7 @@ instrument that says whether the SLEEP state was reached.
   the alarm placed, the kernel's own idle hook takes it a turn a tick
   for the 50 ms a foreign alarm posts a Blip in (50 ticks, 51 turns),
   the site still armed until the first event reaches the manager,
-  which disarms and publishes the WakeReport of standby.
+  which disarms and releases every voter with `Resume{standby}`.
 
 ## Not covered yet
 

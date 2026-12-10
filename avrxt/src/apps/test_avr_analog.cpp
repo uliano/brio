@@ -120,6 +120,7 @@
 #include "avrxt/ticker.hpp"
 #include "avrxt/usart.hpp"
 #include "avrxt/userrow.hpp"
+#include "util/test_rate.hpp"
 #include "util/analog.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
@@ -1374,6 +1375,7 @@ void ts_select_engine() {
 
 // ---- x: extras -------------------------------------------------------------------------
 using DynClock = DynamicClock<SysClock, Serial, A>;
+using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
 
 /// A switch of the dynamic clock from a letter: the console - one of the
 /// clock's users, kept busy by the letter's own prints - drained first,
@@ -1381,7 +1383,7 @@ using DynClock = DynamicClock<SysClock, Serial, A>;
 /// with a byte in flight answers busy and nothing moves).
 bool switched(uint32_t hz) {
     (void)console_drain();
-    return DynClock::set(hz) == brio::RateChange::done;
+    return DynClockRounds::set(hz) == brio::RateChange::done;
 }
 
 void tx_extras() {
@@ -1501,6 +1503,7 @@ int main() {
 #include "avrxt/usart.hpp"
 #include "avrxt/userrow.hpp"
 #include "util/analog.hpp"
+#include "util/test_rate.hpp"
 #include "util/print.hpp"
 #include "util/testbench.hpp"
 
@@ -2283,6 +2286,7 @@ void t14_vrefa() {
 
 // ---- 15: extras (dacref inputs, signed window, DAC readback, live commit) --------
 using DynClock = DynamicClock<SysClock, Serial, A>;
+using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
 
 /// Every queued console byte off the wire, bounded on the delay verb (at
 /// least 10 us a turn, 20000 turns: 200 ms): false on a wedged console.
@@ -2300,7 +2304,7 @@ bool console_drain() {
 /// with a byte in flight answers busy and nothing moves).
 bool switched(uint32_t hz) {
     (void)console_drain();
-    return DynClock::set(hz) == brio::RateChange::done;
+    return DynClockRounds::set(hz) == brio::RateChange::done;
 }
 
 void t15_extras() {

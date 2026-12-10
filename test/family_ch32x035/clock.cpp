@@ -51,8 +51,8 @@ void dynamic_verbs() {
     (void)SysClock::init();
     (void)Serial::init(clock, 115200);
     (void)Ticker::init(clock);
-    SysClock::set<6'000'000>();
-    (void)SysClock::set(24'000'000);
+    (void)SysClock::init<6'000'000>();   // a starting rate; the switch is the manager's round
+    (void)SysClock::init(24'000'000);
     (void)SysClock::hz();
     (void)SysClock::pclk_hz();
     (void)SysClock::rate_index();

@@ -127,7 +127,7 @@
  *    round.
  *    util/power.hpp's model is built on the program resuming - "the
  *    manager's next dispatch, of ANY event, first disarms the site and
- *    publishes a WakeReport" - and Standby's documented exits are a
+ *    releases the voters" - and Standby's documented exits are a
  *    power reset (2.3.4): a site that armed one would leave a manager
  *    waiting for a wake that arrives as a reboot. Standby stays
  *    reachable, as it should be, through `enter_standby()` - a

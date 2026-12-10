@@ -79,7 +79,7 @@ static_assert(!lptim_ticker_config_valid({.source = LptimTickerSource::lsi, .lsi
 static_assert(lptim_ticker_config_valid({.lsi_hz = 40'000}), "lsi_hz is not read on the crystal");
 
 // ---- the platform on it --------------------------------------------------------
-using P = Stm32g0Platform<Tb>;
+using P = Managed<Stm32g0Platform<Tb>>;
 static_assert(Platform<P>);
 static_assert(P::ticks_per_second == 1024u);
 static_assert(std::same_as<P::Timebase, Tb>);
@@ -99,7 +99,7 @@ using Site = Stm32g0SleepSite<SysClock, Tb>;
 static_assert(SleepSite<Site>);
 static_assert(!Site::pauses_tick, "nothing to pause on this timebase");
 
-struct Probe : Fsm<Probe, PrepareSleep, SleepVote, WakeReport> {
+struct Probe : Fsm<Probe, PrepareSleep, SleepVote, Resume> {
     static inline EventQueue<Event, 4, P> queue;
     static inline TimeEvent<P, Probe, SleepVote> alarm{SleepVote{true}};
     static void init() { start(&only); }
@@ -109,7 +109,7 @@ struct Probe : Fsm<Probe, PrepareSleep, SleepVote, WakeReport> {
             [](Exit) { return handled(); },
             [](const PrepareSleep& p) { p.reply.send(SleepVote{true}); return handled(); },
             [](SleepVote) { return handled(); },
-            [](WakeReport) { return handled(); });
+            [](Resume) { return handled(); });
     }
 };
 using Manager = PowerManager<P, Site, PowerConfig{}, Probe>;

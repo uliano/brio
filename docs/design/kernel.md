@@ -1684,6 +1684,21 @@ by `requires` and otherwise compiles `idle()` alone, so the two shapes
 of platform cost each other nothing. The STM32G0 is the one target
 with such a timebase ([the STM32G0 platform page](../stm32g0/platform.md)).
 
+Three more are optional and detected the same way, for a program that
+runs a power manager on a managed platform type
+(`util/power.hpp`'s `Managed`, [power.md](power.md), "The
+commitment"): `run_begins()`, which `init_all()`
+calls first, before the first `init()`, and which puts a declared
+dynamic clock in its `running` state; `kernel_turn()`, which the loop
+calls at every turn after the matured time events, and which rings the
+power manager a crystal's failure was recorded for; and
+`needs_rate_manager`, a
+constant that, true, stops the build of `run()` over a pack in which no
+object says `rate_manager` - the clock's switch during `run()` belongs
+to that one object (a suite that drives a pack of its own by
+`init_all()` and `step()` is not checked). A platform without them compiles exactly what it compiled
+before.
+
 `PanicRecord` is defined in `platform.hpp`, not in `panic.hpp`, on
 purpose: it is the one kernel data type a platform must host, so the
 concept has to name it, and `panic.hpp`, which owns the semantics, sits
@@ -1866,7 +1881,7 @@ balancing. The host proves the protocol deterministically
 | Entity | Header | Role |
 |--------|--------|------|
 | `ActiveObject` (concept), `queue_on<Ao, P>`, `serve_one<Ao>`, `serve_one<Ao, P>(index)`, `dispatching<P>`, `no_dispatch` | `active_object.hpp` | what Tenuto requires of an active object; whether an object's queue is P's (its core); one event served in its slot, released unless held; the kernels' step, which keeps the index of the object being dispatched |
-| `Platform`, `Preemptive` (concepts), `PanicRecord`, `quiet_posts`, `Activation`, `SchedulerPoint` | `platform.hpp` | what the kernel requires of the machine (plus the optional `idle_until`, `in_handler`, `on_own_core`, `Doorbell`, the host's `interleave_point`, `preempt_point` and `scan_point`, and the three members of a preemptive platform: `preemptive`, `ceiling`, `pend_schedule`, with the entry and the exit its scheduler keeps) |
+| `Platform`, `Preemptive` (concepts), `PanicRecord`, `quiet_posts`, `Activation`, `SchedulerPoint` | `platform.hpp` | what the kernel requires of the machine (plus the optional `idle_until`, `run_begins`, `kernel_turn`, `needs_rate_manager`, `in_handler`, `on_own_core`, `Doorbell`, the host's `interleave_point`, `preempt_point` and `scan_point`, and the three members of a preemptive platform: `preemptive`, `ceiling`, `pend_schedule`, with the entry and the exit its scheduler keeps) |
 | `EventQueue<E, depth, P>`, `CoreAware`, `QueuePriority` | `event_queue.hpp` | the per-object queue (many producers, one consumer): the event built in its slot, `take()` handing over the slot's number, `at()` the event, `hold()`/`release()` keeping and returning a slot in any order, `depth` the events waiting or held at once; the overflow counter, the mispost check of a core-aware platform, the owner's list index on a preemptive one |
 | `Overloaded`, `match`, `Entry`, `Exit`, `Fsm<Derived, Alts...>` | `fsm.hpp` | variant dispatch helpers, the state machine base, `Event`, `Status` |
 | `post`, `Subscribers`, `publish`, `ReplyTo` (incl. `through`), `reply_to` | `post.hpp` | delivery primitives (the crossing `send` is `util/inbox.hpp`'s, [two cores](#12-two-cores-two-kernels-and-a-bridge-utilinboxhpp)) |

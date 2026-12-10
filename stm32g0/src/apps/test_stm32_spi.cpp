@@ -217,6 +217,7 @@
 #include "stm32g0/spi.hpp"
 #include "stm32g0/ticker.hpp"
 #include "stm32g0/usart.hpp"
+#include "util/test_rate.hpp"
 #include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"
@@ -325,6 +326,8 @@ static_assert(dma_claim<DmaSlotId<1, 3>, DmaOwner<DmaPeriph::spi, 2, DmaSignal::
 static_assert(dma_claim<DmaSlotId<1, 4>, DmaOwner<DmaPeriph::spi, 2, DmaSignal::rx>>);
 
 using SysClock = DynamicClock<Rates<Fast, Mid, Slow>, Ticker, Serial, Host, DmaHost, ByteDmaHost>;
+
+using SysClockRounds = brio::RateRound<brio::Managed<brio::Stm32g0Platform<>, SysClock>>;   // its one switch: a clock round
 constexpr SysClock clock;
 static_assert(SysClock::rate_count == 3);
 
@@ -3625,7 +3628,7 @@ void tl_dynamic() {
     uint8_t codes_ok = 0;
     for (const auto& r : rungs) {
         console_drain();
-        if (SysClock::set_index(r.index) != RateChange::done) {
+        if (SysClockRounds::set_index(r.index) != RateChange::done) {
             continue;
         }
         const auto code = Host::ceiling_clock();
@@ -3646,7 +3649,7 @@ void tl_dynamic() {
         }
     }
     peer_stop();
-    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(r_fast); });
+    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClockRounds::set_index(r_fast); });
     console_drain();
     bench.verdict("THE BR CODE FOLLOWS THE CLOCK: at 64, 16 and 2 MHz a 1 MHz "
                   "ceiling resolves to PCLK/64, PCLK/16 and PCLK/2 - three "
@@ -4086,7 +4089,7 @@ void ts_shapes() {
     bool rungs_ok = true;
     for (uint8_t k = 0; k < 2u; ++k) {
         console_drain();
-        if (SysClock::set_index(rung_ix[k]) != RateChange::done) {
+        if (SysClockRounds::set_index(rung_ix[k]) != RateChange::done) {
             rungs_ok = false;
             continue;
         }
@@ -4097,7 +4100,7 @@ void ts_shapes() {
         DmaHost::release();
         rungs_ok = rungs_ok && wire_ok(rung_pm[k]);
     }
-    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(r_fast); });
+    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClockRounds::set_index(r_fast); });
     console_drain();
     (void)Host::init(clock);
     print(serial, "  a 1 MHz ceiling on the engines, a PCLK/2 request clamped to it: at "
@@ -7653,7 +7656,7 @@ constexpr Case cases[] = {
 };
 constexpr uint8_t runs = 10;
 
-struct Tally {
+struct CaseTally {
     uint8_t in_bound = 0;
     uint8_t late = 0;
     uint8_t never = 0;
@@ -7689,7 +7692,7 @@ void unload() {
     }
 }
 
-void one(const Case& c, Tally& t) {
+void one(const Case& c, CaseTally& t) {
     for (uint8_t& b : rx) {
         b = 0;
     }
@@ -7773,7 +7776,7 @@ void tO_starved_receive() {
         CopyA::arm(c.level, DmaIrq::error_only);
         CopyB::arm(c.level, DmaIrq::error_only);
         CopyC::arm(c.level, DmaIrq::error_only);
-        Tally t{};
+        CaseTally t{};
         for (uint8_t i = 0; i < runs; ++i) {
             one(c, t);
         }

@@ -3,7 +3,8 @@
 "  -> N pass, M fail", the "ALL: N pass, M fail" summary, with ", L lost" when the
 suite prints through a LineWriter that lost lines and ", K skipped" when
 checks were skipped, the lines a suite marks "#<T ... :T>#" for the judge
-to read whole, the typed verdicts' "<name> = <value> <unit>, bound ...",
+to read whole (tag S a numbered stream line, read by content as well),
+the typed verdicts' "<name> = <value> <unit>, bound ...",
 the "!! HUNG" line a board prints after a letter that never ended and
 the "!! DELIBERATE" line of a letter that ends the boot on purpose;
 the "  FIGURES  " line of a letter that judges nothing and says so;
@@ -254,14 +255,24 @@ def losses(text, marker):
     return lost
 
 
+def stream_pattern(seq):
+    """The 40 letters a stream line "#<S nnn ... :S>#" carries for its
+    number (util/test_round.hpp's stream_line()): 'A' + (seq * 7 + i) % 26."""
+    return "".join(chr(ord("A") + (seq * 7 + i) % 26) for i in range(40))
+
+
 def marked_lines(text):
     """The judge's read of the lines a suite marked "#<T ...:T>#": the
     problems found, each a string - a marked line not whole (its two tags
     unmatched, or another line's text inside it), or a count other than
-    the one "#count N" announced."""
+    the one "#count N" announced. A line of tag S is a stream line, read
+    by content too: its number, three digits, and the pattern that number
+    decides (stream_pattern()), the numbers 0, 1, 2... in order - so a
+    byte garbled, a line lost, repeated or out of order is a problem."""
     problems = []
     whole = 0
     expected = None
+    next_seq = 0
     for line in text.splitlines():
         stripped = line.strip()
         m = MARK_COUNT_RE.fullmatch(stripped)
@@ -272,6 +283,15 @@ def marked_lines(text):
             continue
         if MARKED_RE.fullmatch(stripped) and stripped.count("#<") == 1 and stripped.count(">#") == 1:
             whole += 1
+            if stripped.startswith("#<S "):
+                s = STREAM_RE.fullmatch(stripped)
+                if s is None or s.group(2) != stream_pattern(int(s.group(1))):
+                    problems.append("stream line garbled: %r" % stripped)
+                elif int(s.group(1)) != next_seq:
+                    problems.append("stream line %s where %03d was due" % (s.group(1), next_seq))
+                    next_seq = int(s.group(1)) + 1
+                else:
+                    next_seq += 1
         else:
             problems.append("marked line not whole: %r" % stripped)
     if expected is not None and whole != expected:

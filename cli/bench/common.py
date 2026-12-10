@@ -207,6 +207,9 @@ SKIP_RE = re.compile(r"(\d+)\s+pass,\s*(\d+)\s+fail(?:,\s*\d+\s+lost)?,\s*(\d+)\
 # same tag at both ends; "#count N" says how many the run printed.
 MARKED_RE = re.compile(r"#<(\w+)\b.*:\1>#")
 MARK_COUNT_RE = re.compile(r"#count\s+(\d+)")
+# A stream line (util/test_round.hpp's stream_line()): its number and its
+# pattern, read by cli/bench/console.py's marked_lines().
+STREAM_RE = re.compile(r"#<S (\d{3}) ([A-Z]{40}) :S>#")
 # A typed verdict (TestBench::within, at_least, at_most, equals;
 # util/testbench.hpp, "Typed verdicts"): the name up to its last " = ",
 # the value, the unit (no comma), then the bound - [lo, hi] or one of

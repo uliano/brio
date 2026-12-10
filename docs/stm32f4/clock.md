@@ -242,12 +242,11 @@ park is what a switch costs, and it is measured.
   `rate_count`, `rate_hz(i)`, `rate_index()`, `rate_pclk1_hz(i)`,
   `rate_pclk2_hz(i)`, `rate_source(i)`, `rate_regime(i)`,
   `rate_wait_states(i)`, `regime()`; `index_of(hz)`, `can_run_at(hz)`,
-  `lists<U>`; `init()` (the boot rate, no switch); `prepare(hz)` /
-  `prepare_index(i)` (`ClockReady`), `commit()`, `abandon()`, `set<hz>()`,
-  `set(hz)`, `set_index<i>()`, `set_index(i)` (each a `RateChange`:
-  `done`, `busy` with nothing moved, `refused`, `failed` with the rate it
-  left back); `state()`, `run_begins()` and the keyed
-  `prepare`/`set(RateKey<M>, hz)` (the three situations); `fallback_index()`,
+  `lists<U>`; `init()` (the boot rate, no switch) and `init<hz>()` /
+  `init(hz)` (another rate of the pack to start at); `state()`,
+  `run_begins()` and the keyed `set(RateKey, hz)`, the power manager's
+  clock round and the one switch (a `RateChange`: `done`, `busy` with
+  nothing moved, `refused`, `failed` with the rate it left back); `fallback_index()`,
   `failure_isr()` (the NMI's body: the fall to the HSI recorded, the tick
   reloaded) and `follow_failure()` (the forced commit, main context);
   `restore()` (the CURRENT rate again after a Stop, no switch) and
@@ -308,9 +307,10 @@ using Rest = brio::Clock<brio::ClockSource::hsi,      16'000'000>;
 using SysClock = brio::DynamicClock<brio::Rates<Top, Mid, Rest>, brio::Ticker, Serial>;
 constexpr SysClock clock;
 
-SysClock::init();                 // Top: 180 MHz in over-drive
-(void)SysClock::set<16'000'000>();   // done, or busy with nothing moved: the users asked, the park and the HSI, then told
-(void)SysClock::set_index(0);        // ... and back up
+SysClock::init();                 // Top: 180 MHz in over-drive (or init<16'000'000>(): start at the HSI)
+// during run(), the one switch: the power manager's clock round, the users
+// asked, the park and the HSI, then told (util/power.hpp's RateRequested)
+brio::post<Pm>(brio::RateRequested{SysClock::rate_hz(1), brio::reply_to<Me, brio::RateOutcome>()});
 ```
 
 `restore()` is what a sleep site calls after a Stop

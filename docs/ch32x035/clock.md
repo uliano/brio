@@ -167,14 +167,14 @@ the tree.
 
 `DynamicClock<Boot, Users...>`, the runtime regime - the CH32V00x's
 shape: `Boot` names the root undivided (`Clock<internal, 48'000'000>`,
-enforced), `set<hz>()` and `set(hz)` name the new rate - a rate no
-divider reaches is a compile error or `refused` - ask the `Users` (each
-a `ClockUser`: `serves(hz)`, `prepare(hz)`, `commit(hz)`, checked where
-the list is written) whether they may move, waiting for none, move the
-divider and tell every user in list order, answering a `RateChange`
-(`done`, or `busy` with nothing moved when a user had work in flight);
-`prepare(hz)`, `commit()` and `abandon()` are the three apart, and
-`state()`, `run_begins()` and the keyed `set(RateKey<M>, hz)` tell the
+enforced), `init<hz>()` and `init(hz)` start at another rate - a rate
+no divider reaches is a compile error or false - and the one switch is
+the power manager's clock round, the keyed `set(RateKey, hz)`, which
+asks the `Users` (each a `ClockUser`: `serves(hz)`, `prepare(hz)`,
+`commit(hz)`, checked where the list is written) whether they may move,
+waiting for none, moves the divider and tells every user in list order,
+answering a `RateChange` (`done`, or `busy` with nothing moved when a
+user had work in flight); `state()` and `run_begins()` tell the
 situations apart (`failed` never arises: the series has no crystal
 oscillator); the wait states are raised before a rise and lowered after
 a fall. A driver that derives a rate from the clock and is not in the
@@ -212,7 +212,8 @@ using SysClock = brio::DynamicClock<Boot, brio::Ticker, Serial>;
 constexpr SysClock clock;
 
 SysClock::init();                 // 48 MHz
-(void)SysClock::set<6'000'000>();   // done, or busy with nothing moved: the ticker and the port asked, HPRE /8, both told
+brio::post<Pm>(brio::RateRequested{SysClock::rate_hz(1), brio::reply_to<Me, brio::RateOutcome>()});   // during run(): the one switch, a clock round
+                                  // the round: the ticker and the port asked, HPRE /8, both told
 ```
 
 The clock output, where the package has PB9:

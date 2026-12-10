@@ -121,6 +121,7 @@
 #include "avrxt/ticker.hpp"
 #include "avrxt/usart.hpp"
 #include "avrxt/userrow.hpp"
+#include "util/test_rate.hpp"
 #include "util/print.hpp"
 #include "util/testbench.hpp"
 
@@ -1116,6 +1117,7 @@ void to_meter_variants() {
 // Holds run on the static `clock`, so real time doubles at 12 MHz -
 // harmless here.
 using DynClock = DynamicClock<SysClock, Serial, Beat, FrequencyMeter<T0>>;
+using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
 
 /// A switch of the dynamic clock from a letter: the console - one of the
 /// clock's users, kept busy by the letter's own prints - drained first,
@@ -1123,7 +1125,7 @@ using DynClock = DynamicClock<SysClock, Serial, Beat, FrequencyMeter<T0>>;
 /// with a byte in flight answers busy and nothing moves).
 bool switched(uint32_t hz) {
     (void)console_drain();
-    return DynClock::set(hz) == brio::RateChange::done;
+    return DynClockRounds::set(hz) == brio::RateChange::done;
 }
 
 void tr_rebase_live() {

@@ -55,8 +55,10 @@
 #include "avrxt/platform.hpp"
 #include "avrxt/tcb.hpp"
 #include "avrxt/tcd.hpp"
+#include "avrxt/ticker.hpp"
 #include "avrxt/usart.hpp"
 #include "avrxt/userrow.hpp"
+#include "util/test_rate.hpp"
 #include "util/print.hpp"
 
 #include "board.hpp"
@@ -108,6 +110,8 @@ using Edges = PulseCounter<CountTcb>;
 
 using DynClock = DynamicClock<SysClock, Serial, Cycle, WidthA, WidthB, TcdPwm<TcdRoute::def>>;
 
+using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
+
 /// Every queued console byte off the wire, bounded on the delay verb (at
 /// least 10 us a turn, 20000 turns: 200 ms): false on a wedged console.
 bool console_drain() {
@@ -124,7 +128,7 @@ bool console_drain() {
 /// with a byte in flight answers busy and nothing moves).
 bool switched(uint32_t hz) {
     (void)console_drain();
-    return DynClock::set(hz) == brio::RateChange::done;
+    return DynClockRounds::set(hz) == brio::RateChange::done;
 }
 
 // ---- verdicts ----------------------------------------------------------------
@@ -2082,6 +2086,8 @@ void help() {
 } // namespace
 
 ISR(USART2_RXC_vect) { (void)Serial::rxc(); }
+// The kernel's tick: the bound of a clock round's wait (util/test_rate.hpp's RateRound).
+ISR(RTC_PIT_vect) { brio::Ticker::pit(); }
 ISR(USART2_DRE_vect) { Serial::dre(); }
 
 // The four meter TCBs are POLLED, never serviced by a vector - but
@@ -2108,6 +2114,7 @@ ISR(TCD0_TRIG_vect) {
 int main() {
     const bool xtal = SysClock::init();
     Serial::init(clock, 460800);
+    brio::Ticker::init();   // the kernel tick, a clock round's bound
     // The four DEFAULT-route outputs are read back as pin EVENTS, and a
     // released TCD hands them back to PORT as inputs: a pull-up keeps an
     // undriven probe pin at a steady level instead of letting it toggle

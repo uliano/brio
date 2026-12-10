@@ -1,15 +1,17 @@
 /*
  * test_rate.hpp
  *
- * Three letters every family's suites run the same way, written once: a
- * baud change refused while a run is on its way out and made once the
- * wire is idle - on a port looped onto itself, or on the console with the
- * bench's reader at the far end - (docs/design/serial.md, "A baud change never waits"), and
- * a dynamic clock's switch refused while a listed user has a byte in
- * flight and made once it has not (docs/design/clock.md, "A rate change
- * asks, then tells"). A suite calls one from a letter of its own, naming
- * its ruler, its port or its clock and its bench; the verdicts and their
- * bounds are here, beside the arithmetic they rest on.
+ * Three letters every family's suites run the same way, and the round a
+ * suite switches its dynamic clock through, written once: a baud change
+ * refused while a run is on its way out and made once the wire is idle -
+ * on a port looped onto itself, or on the console with the bench's reader
+ * at the far end - (docs/design/serial.md, "A baud change never waits");
+ * RateRound, a power manager's clock round driven from a letter, the one
+ * switch a dynamic clock offers (docs/design/clock.md, "Three
+ * situations"); and that round asked while a listed user has a byte in
+ * flight, which waits for it. A suite calls one from a letter of its own,
+ * naming its ruler, its port or its clock and its bench; the verdicts and
+ * their bounds are here, beside the arithmetic they rest on.
  *
  * Who calls what: a letter, in main context, with interrupts enabled (the
  * transports' handlers move the bytes); nothing here masks. The waits go
@@ -21,8 +23,14 @@
 #include <stdint.h>
 #include <span>
 
+#include "kernel/active_object.hpp"
+#include "kernel/post.hpp"
+#include "kernel/tenuto.hpp"
+#include "kernel/time.hpp"
+#include "kernel/time_event.hpp"
 #include "util/bench.hpp"
 #include "util/clock.hpp"
+#include "util/power.hpp"
 #include "util/stream.hpp"
 #include "util/test_wait.hpp"
 
@@ -164,36 +172,182 @@ void console_baud_letter(Bench& bench, uint32_t hz, uint32_t baud) {
 }
 
 /**
- * A dynamic clock's switch refused while a listed user has a byte in
- * flight: Console, a port the clock lists, given a line of its own text,
- * Clock::set(to_hz) asked at once - `busy`, the rate unchanged - the
- * console drained (util/test_wait.hpp's console_drain()), the switch asked
- * again - `done`, the rate `to_hz` - then back to `from_hz` the same way.
- * Five verdicts. The line is the console's own text, so it reaches the far
+ * A dynamic clock's switch from a suite's letter, outside any kernel: a
+ * RateRequested to a power manager, which runs its clock round. DP is a
+ * managed platform type naming the clock (util/power.hpp's Managed; its
+ * DeclaredClock is the one switched). RateRound keeps a pack of its own -
+ * a requester and the manager, no voter: the letters drive their drivers
+ * themselves - and drives it inside set() until the round answers. Its
+ * first set() runs the pack's init_all(), which puts the clock in its
+ * `running` situation. It is a bench verb, not a program's: a program
+ * whose kernel runs posts RateRequested to the manager of its own pack,
+ * and set() refuses - `refused`, nothing done - when it is called inside a
+ * dispatch on DP's base platform or on DP, the one place a letter's code
+ * meets a running kernel.
+ *
+ * Its bound is R, a cycle ruler (util/bench.hpp's CycleRuler) the suite
+ * names, or, by default (void), the kernel's tick, which the suite must
+ * then run: at most deadline_ms and two ticks, through util/test_wait.hpp,
+ * a busy user asked again at every turn of the wait. A run-out answers
+ * `busy` and starts the pack again, so the round it left is gone.
+ *
+ * The answer, as a RateChange: `done`; `refused` (not a rate of the set, a
+ * user cannot follow it, or a dispatch in progress); `failed` (the
+ * hardware did not reach the rate); `busy` when the round ended at its
+ * deadline, a user still busy (a console whose line outlasts
+ * deadline_ms), or the bound ran out. A user with a byte in flight no
+ * longer answers busy at once, as a direct switch did: the round waits for
+ * it.
+ *
+ * Main context, outside every dispatch, interrupts enabled; waits, at most
+ * the bound.
+ */
+template <Platform DP, typename R = void, typename Site = NoSleepSite, uint32_t deadline_ms = 250>
+struct RateRound {
+    using Clock = typename DP::DeclaredClock;
+    static constexpr uint32_t deadline_ticks = ticks_from_ms<DP>(deadline_ms);
+
+    struct Asker : Fsm<Asker, RateOutcome> {
+        using Base = Fsm<Asker, RateOutcome>;
+        using Event = typename Base::Event;
+        using Status = typename Base::Status;
+        static inline EventQueue<Event, 2, DP> queue;
+        static inline uint8_t answers = 0;
+        static inline RateResult last = RateResult::busy;
+        static void init() { Base::start(&only); }
+        static void dispatch(const Event& e) { Base::dispatch(e); }
+        static Status only(const Event& e) {
+            return match(e,
+                [](Entry) { return Base::handled(); },
+                [](Exit) { return Base::handled(); },
+                [](RateOutcome o) {
+                    last = o.result;
+                    answers = static_cast<uint8_t>(answers + 1u);
+                    return Base::handled();
+                });
+        }
+    };
+    using Pm = PowerManager<DP, Site, PowerConfig{.rate_deadline_ticks = deadline_ticks}>;
+    using K = Tenuto<DP, Asker, Pm>;
+
+    /// Switch to `hz`, a rate of the clock's set (refused otherwise). A
+    /// clock whose set holds two rates at one figure has no such form:
+    /// set_index() names the rate exactly.
+    static RateChange set(uint32_t hz) {
+        static_assert(detail::rates_unique<Clock>(),
+                      "brio RateRound: two rates of this clock share a hertz figure - name the "
+                      "rate exactly, set_index(Clock::index_of<Rate>())");
+        return round(RateRequested{hz, reply_to<Asker, RateOutcome>()});
+    }
+
+private:
+    template <typename Request>
+    static RateChange round(const Request& request) {
+        if (dispatching<typename DP::BasePlatform> != no_dispatch || dispatching<DP> != no_dispatch) {
+            return RateChange::refused;   // a kernel is dispatching: the program's round is its manager's
+        }
+        if (!started_) {
+            K::init_all();
+            started_ = true;
+        }
+        const uint8_t before = Asker::answers;
+        if (!post<Pm>(request)) {
+            return RateChange::busy;
+        }
+        auto turn = [before] {
+            (void)TimeEvents<DP>::process();
+            while (K::step()) {
+            }
+            if (Asker::answers == before && Pm::queue.empty()) {
+                // A busy user is tried again at every turn of this wait,
+                // not only at the manager's tick.
+                (void)post<Pm>(RoundRetry{});
+            }
+            return Asker::answers != before;
+        };
+        bool answered;
+        if constexpr (std::same_as<R, void>) {
+            answered = wait_ticks<DP>(turn, deadline_ticks + 2u);
+        } else {
+            answered = wait_until<R>(turn, deadline_ms * 1000u + 2000u);
+        }
+        if (!answered) {
+            K::init_all();   // the round it left is gone: the next set() starts clean
+            return RateChange::busy;
+        }
+        switch (Asker::last) {
+        case RateResult::done:
+            return RateChange::done;
+        case RateResult::refused:
+            return RateChange::refused;
+        case RateResult::failed:
+            return RateChange::failed;
+        case RateResult::busy:
+        case RateResult::deadline:
+            break;
+        }
+        return RateChange::busy;
+    }
+public:
+    template <uint32_t hz>
+    static RateChange set() {
+        static_assert(Clock::can_run_at(hz), "brio RateRound: this rate is not in the clock's set");
+        return set(hz);
+    }
+    /// Switch to the rate at index `i` of the clock's set, named exactly.
+    static RateChange set_index(uint8_t i) {
+        if (i >= Clock::rate_count) {
+            return RateChange::refused;
+        }
+        if constexpr (detail::rates_unique<Clock>()) {
+            return round(RateRequested{Clock::rate_hz(i), reply_to<Asker, RateOutcome>()});
+        } else {
+            return round(RateIndexRequested{i, reply_to<Asker, RateOutcome>()});
+        }
+    }
+    template <uint8_t i>
+    static RateChange set_index() {
+        static_assert(i < Clock::rate_count, "brio RateRound: the clock's set has no such index");
+        return set_index(i);
+    }
+
+private:
+    static inline bool started_ = false;
+};
+
+/**
+ * A dynamic clock's switch while a listed user has a byte in flight:
+ * Console, a port the clock lists, given a line of its own text, a clock
+ * round (Round, a RateRound) asked at once - the round waits for the line
+ * and ends `done` at the rate of index `to` - then back to the rate of
+ * index `from` the same way (indices: a pack may hold two rates at one
+ * hertz figure).
+ * Four verdicts. The line is the console's own text, so it reaches the far
  * end at the old rate whatever happens: a switch made under it would
  * garble it, which the far end's reader would show.
  */
-template <CycleRuler R, typename Clock, typename Console, typename Bench>
-void busy_switch_letter(Bench& bench, uint32_t from_hz, uint32_t to_hz) {
+template <CycleRuler R, typename Round, typename Console, typename Bench>
+void busy_switch_letter(Bench& bench, uint8_t from, uint8_t to) {
+    using Clock = typename Round::Clock;
     static constexpr char line[] = "  a line on its way out while the clock is asked to move\r\n";
     (void)console_drain<R, Console>();
     const auto queued = Console::write_bulk(
         std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(line), sizeof line - 1u));
-    const RateChange busy = Clock::set(to_hz);
-    const uint32_t still = Clock::hz();
+    const bool busy = !Console::tx_idle();
     // Every switch is taken before anything prints: a verdict's line puts
-    // bytes back on the console, and a switch asked under them answers busy.
-    const RateChange done = drained_set<R, Console, Clock>(to_hz);
-    const uint32_t now = Clock::hz();
-    bench.verdict("a line queued on the console", static_cast<uint32_t>(queued) == sizeof line - 1u);
-    bench.verdict("set() with the console's line on its way out answers busy, and nothing moves",
-                  busy == RateChange::busy && still == from_hz);
-    bench.verdict("set() once the console is idle answers done, at the rate asked",
-                  done == RateChange::done && now == to_hz);
-    const RateChange back = drained_set<R, Console, Clock>(from_hz);
-    bench.verdict("and back the same way", back == RateChange::done && Clock::hz() == from_hz);
-    bench.verdict("the clock was in boot all along (no kernel said it runs)",
-                  Clock::state() == ClockState::boot);
+    // bytes back on the console, which a round would then wait for.
+    const RateChange done = Round::set_index(to);
+    const uint8_t now = Clock::rate_index();
+    const RateChange back = Round::set_index(from);
+    const uint8_t back_at = Clock::rate_index();
+    const ClockState state = Clock::state();
+    bench.verdict("a line queued on the console, still on its way out when the round was asked",
+                  static_cast<uint32_t>(queued) == sizeof line - 1u && busy);
+    bench.verdict("the round waited for the line and switched: done, at the rate asked",
+                  done == RateChange::done && now == to);
+    bench.verdict("and back the same way", back == RateChange::done && back_at == from);
+    bench.verdict("the clock is running: its switch is the manager's round alone",
+                  state == ClockState::running);
 }
 
 }  // namespace brio

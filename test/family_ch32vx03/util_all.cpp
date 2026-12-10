@@ -83,7 +83,7 @@
 
 using namespace brio;
 
-using P = Ch32vx03Platform<>;
+using P = Managed<Ch32vx03Platform<>>;
 using SysClock = Clock<ClockSource::pll, 48'000'000>;
 /// USART1 where the package bonds its pads, USART2 otherwise: the one
 /// instance every part of this family offers.
@@ -182,7 +182,7 @@ struct FakeSite {
 static_assert(SleepSite<FakeSite>);
 
 // ---- the subscribers ----------------------------------------------------------
-struct Listener : Fsm<Listener, AnalogSample, BlockReady<uint16_t>, PrepareSleep, WakeReport,
+struct Listener : Fsm<Listener, AnalogSample, BlockReady<uint16_t>, PrepareSleep, Resume,
                       SleepVote, LineReceived, NvDone, Turned> {
     static inline EventQueue<Event, 8, P> queue;
     static inline uint32_t seen = 0;
@@ -197,7 +197,7 @@ struct Listener : Fsm<Listener, AnalogSample, BlockReady<uint16_t>, PrepareSleep
             [](AnalogSample s) { seen += s.value; return handled(); },
             [](BlockReady<uint16_t> b) { seen += b.length; return handled(); },
             [](const PrepareSleep& p) { p.reply.send(SleepVote{true}); return handled(); },
-            [](WakeReport) { return handled(); },
+            [](Resume) { return handled(); },
             [](SleepVote) { return handled(); },
             [](LineReceived l) { seen += static_cast<uint32_t>(l.line.get()[0]); return handled(); },
             [](NvDone d) { seen += d.status; return handled(); },

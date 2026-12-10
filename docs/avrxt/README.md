@@ -327,12 +327,15 @@ way). `is_static` is true.
 The runtime regime is `brio::DynamicClock<Boot, Users...>`: `Boot` is a
 static `Clock<...>` naming the source, `Users` types satisfying the
 `ClockUser` concept (static `serves(hz)`, `prepare(hz)` and
-`commit(hz)`, checked where the list is written). `set<hz>()` and
-`set(hz)` name the new rate in Hz (the prescaler that produces it is the
-silicon's detail; an unreachable rate is a compile error or `refused`),
-ask every listed user whether it may move (a `Uart` with a byte on its
-way out answers busy, and the switch then moves nothing), reprogram the
-main prescaler and tell every user; `hz()` is a value, `is_static` false, and `clock_hz(clock)` reads either kind.
+`commit(hz)`, checked where the list is written). `init()` starts at
+`Boot`'s rate and `init<hz>()` / `init(hz)` at another (the prescaler
+that produces it is the silicon's detail; an unreachable rate is a
+compile error or false); it has no public switch, so during `run()` a
+rate changes through the power manager's clock round
+([../design/clock.md](../design/clock.md), "Three situations"), whose
+switch asks every listed user whether it may move (a `Uart` with a byte
+on its way out answers busy, and the round waits), reprograms the main
+prescaler and tells every user; `hz()` is a value, `is_static` false, and `clock_hz(clock)` reads either kind.
 `delay_us` takes the runtime path. The RTC/PIT timebase does not move.
 The subscription is explicit and checked: a clocked driver initialized
 with a DynamicClock that does not list it fails to compile at its

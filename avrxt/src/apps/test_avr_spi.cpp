@@ -122,6 +122,7 @@
 #include "avrxt/usart.hpp"
 #include "avrxt/userrow.hpp"
 #include "kernel/active_object.hpp"
+#include "util/test_rate.hpp"
 #include "util/print.hpp"
 #include "util/testbench.hpp"
 
@@ -187,6 +188,16 @@ static_assert(ActiveObject<Bus>,
               "the SpiBus/BusMaster stratum must still fit over this engine");
 
 using DynClock = DynamicClock<SysClock, Serial, Host, SckMeter>;
+
+/// The bound of a clock round's wait (this suite runs no kernel tick): the
+/// cascade, started at boot and counting CLK_PER, its rate taken as the
+/// boot rate's - after a switch down the bound lasts longer in wall time,
+/// which a time-out may.
+struct RoundRuler {
+    static uint32_t now() { return Ruler::read(); }
+    static constexpr uint32_t hz() { return SysClock::hz; }
+};
+using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>, RoundRuler>;   // its one switch: a clock round
 
 // ---- ISR state ---------------------------------------------------------------
 
@@ -308,7 +319,7 @@ bool console_drain() {
 /// with a byte in flight answers busy and nothing moves).
 bool switched(uint32_t hz) {
     (void)console_drain();
-    return DynClock::set(hz) == brio::RateChange::done;
+    return DynClockRounds::set(hz) == brio::RateChange::done;
 }
 bool near(int32_t a, int32_t b, int32_t tol) {
     const int32_t d = a > b ? a - b : b - a;
@@ -4106,6 +4117,8 @@ ISR(TCB0_INT_vect) {
 int main() {
     const bool xtal = SysClock::init();
     Serial::init(clock, 460800);
+    Ruler::init(TcbClock::div1, ChCarry{}, ChSnap{});   // running from boot: a clock round's bound
+    Ruler::reset();
     sei();
     auto board = board_id();
     if (board.empty()) board = "?";

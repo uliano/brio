@@ -84,6 +84,11 @@
 
 namespace brio {
 
+/// Whether active object Ao says it is the one object that switches its
+/// platform's rate (`rate_manager`, the check rate_manager_present() reads).
+template <typename Ao>
+inline constexpr bool is_rate_manager = requires { requires Ao::rate_manager; };
+
 /// The pack as a type, so ordering questions can be asked of it.
 template <typename... Aos>
 struct Pack {
@@ -95,6 +100,19 @@ struct Pack {
         size_t found = sizeof...(Aos);
         (void)((std::same_as<Ao, Aos> ? (found = i, true) : (++i, false)) || ...);
         return found;
+    }
+
+    /// True unless platform P says its rate switch belongs to one object of
+    /// the pack (`needs_rate_manager`, kernel/platform.hpp's optional
+    /// members) and no object of the pack says it is that one
+    /// (`rate_manager`).
+    template <typename P>
+    static constexpr bool rate_manager_present() {
+        if constexpr (requires { requires P::needs_rate_manager; }) {
+            return (is_rate_manager<Aos> || ...);
+        } else {
+            return true;
+        }
     }
 
     /// True when every listed borrower precedes Lender in the pack: the
@@ -133,9 +151,14 @@ class Tenuto {
 public:
     Tenuto() = delete;
 
-    /// Call every active object's init(), in list order, before the first
-    /// event is served. run() does this; a host test calls it by hand.
+    /// Tell the platform its kernel runs (the optional run_begins(),
+    /// kernel/platform.hpp), then call every active object's init(), in
+    /// list order, before the first event is served. run() does this; a
+    /// host test calls it by hand.
     static void init_all() {
+        if constexpr (requires { P::run_begins(); }) {
+            P::run_begins();
+        }
         (Aos::init(), ...);
     }
 
@@ -181,9 +204,18 @@ public:
     /// one dispatch, sleep when idle. Call once, with interrupts enabled
     /// and the clock and timebase set up.
     [[noreturn]] static void run() {
+        // Checked where the program runs its kernel, not where a suite
+        // drives a pack of its own by init_all() and step().
+        static_assert(Pack<Aos...>::template rate_manager_present<P>(),
+                      "the platform declares a clock switched during run() by its power manager "
+                      "alone, and no object of the pack is that manager: list it (util/power.hpp, "
+                      "Managed)");
         init_all();
         for (;;) {
             const uint32_t seen = TimeEvents<P>::process();
+            if constexpr (requires { P::kernel_turn(); }) {
+                P::kernel_turn();   // the optional turn call (kernel/platform.hpp)
+            }
             if (!step()) {
                 idle_if_empty(seen);
             }

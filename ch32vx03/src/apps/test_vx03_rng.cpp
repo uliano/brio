@@ -72,6 +72,7 @@
 #include "ch32vx03/rng.hpp"
 #include "ch32vx03/ticker.hpp"
 #include "ch32vx03/usart.hpp"
+#include "util/test_rate.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
@@ -95,6 +96,7 @@ using Mid = Clock<ClockSource::pll, 96'000'000>;
 using Low = Clock<ClockSource::pll, 48'000'000>;
 using Bare = Clock<ClockSource::internal, 8'000'000>;
 using SysClock = DynamicClock<Rates<Top, Mid, Low, Bare>, Ticker, Serial>;
+using SysClockRounds = brio::RateRound<brio::Managed<brio::Ch32vx03Platform<>, SysClock>>;   // its one switch: a clock round
 constexpr SysClock clock;
 
 constexpr uint8_t top_rate = 0;
@@ -364,7 +366,7 @@ bool quiet(const Across& a) { return !a.latched && a.resumed; }
 /// once, its answer judged.
 bool switched_to(uint8_t i) {
     (void)wait_ticks<P>([] { return Serial::tx_idle(); }, 200u);
-    return SysClock::set_index(i) == RateChange::done;
+    return SysClockRounds::set_index(i) == RateChange::done;
 }
 
 void tc_clock() {

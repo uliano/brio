@@ -101,7 +101,7 @@ namespace {
 
 using namespace brio;
 
-using P = Stm32g0Platform<>;
+using P = brio::Managed<brio::Stm32g0Platform<>>;   // managed: a power manager runs here, every vote commits
 
 /// The ruler every wait of this suite is timed on (util/test_wait.hpp):
 /// the kernel's SysTick ticker composed across its reload. It needs
@@ -790,7 +790,7 @@ void td_wake_cost() {
 struct Blip {};
 struct Woke {};   ///< posted by the RTC handler on a plain-site wake
 
-struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip, Woke> {
+struct Probe : Fsm<Probe, SleepVote, PrepareSleep, Resume, Blip, Woke> {
     static inline EventQueue<Event, 8, P> queue;
     static inline TimeEvent<P, Probe, Blip> deadline{Blip{}};
 
@@ -832,7 +832,7 @@ Probe::Status Probe::only(const Event& e) {
             p.reply.send(SleepVote{true});
             return handled();
         },
-        [](WakeReport w) {
+        [](Resume w) {
             ++wakes;
             last_report = w.was;
             return handled();
@@ -913,7 +913,7 @@ void te_kernel_stop() {
     const uint32_t to_blip = wall_ms(wall_delta(w0, Probe::blip_wall));
     const uint32_t kernel_ms = Ticker::millis() - k0;
     print(serial, "  the round: ", Probe::votes, " vote(s), ", Probe::wakes,
-          " wake report(s) at depth ",
+          " Resume(s) at depth ",
           static_cast<uint32_t>(Probe::last_report), "; a 500 ms event "
           "matured after ", to_blip, " ms of WALL and ", kernel_ms,
           " ms of kernel tick", crlf);

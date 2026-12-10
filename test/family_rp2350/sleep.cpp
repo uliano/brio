@@ -10,7 +10,7 @@
 using namespace brio;
 
 using SysClock = Clock<ClockSource::pll, 150'000'000>;
-using P = Rp2350Platform<>;
+using P = Managed<Rp2350Platform<>>;
 
 using CrystalSite = Rp2350SleepSite<SysClock, DormantSource::xosc>;
 using RingSite = Rp2350SleepSite<SysClock, DormantSource::rosc>;

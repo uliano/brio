@@ -118,10 +118,8 @@ void ladder_dynamic() {
         static_assert(Ladder::rate_source(1) == SysclkSource::hsi);
         static_assert(Ladder::index_of(16'000'000u) == 1);
         (void)Ladder::init();
-        (void)Ladder::template set<16'000'000u>();
-        (void)Ladder::set(84'000'000u);
-        (void)Ladder::template set_index<0>();
-        (void)Ladder::set_index(1);
+        (void)Ladder::template init<16'000'000u>();   // a starting rate; the switch is the manager's round
+        (void)Ladder::init(84'000'000u);
         (void)Ladder::restore();
         (void)Ladder::switching();
         (void)Ladder::hz();
@@ -286,7 +284,7 @@ void site_verbs() {
     TimedSite::isr();
 
     (void)BootDynamic::init();
-    (void)BootDynamic::set<16'000'000u>();
+    (void)BootDynamic::init<16'000'000u>();
     (void)BootDynamic::restore();
 
     ladder_dynamic();

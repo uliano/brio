@@ -59,22 +59,24 @@
 #include "kernel/tenuto.hpp"
 #include "kernel/time.hpp"
 #include "kernel/time_event.hpp"
+#include "util/power.hpp"
 #include "util/crc.hpp"
 #include "util/line_reader.hpp"
 #include "util/print.hpp"
 #include "util/proto/line_parser.hpp"
 
-using P = brio::AvrPlatform;
 
 // OSCHF only, never the crystal: it must never draw, timing precision
 // is the METER's job, and internal oscillators keep the DUT identical
 // across the 3.0..4.2 V window. DynamicClock because strategy `pace`
-// IS the dynamic clock; the others just never call set().
+// IS the dynamic clock; the others just never switch it.
 using Boot = brio::Clock<brio::ClockSource::internal, 24'000'000>;
 using Serial = brio::Uart<2, brio::Route::alt1>;  // PF4/PF5, the ADuM pair
 using Adc0 = brio::Adc<0>;
 using SysClock = brio::DynamicClock<Boot, Serial, Adc0>;
 constexpr SysClock clock;
+/// The platform names the clock: its one switch is the manager's round.
+using P = brio::Managed<brio::AvrPlatform, SysClock>;
 constexpr Serial serial;
 constexpr uint32_t console_baud = 115200;
 
@@ -166,10 +168,35 @@ uint16_t adc_single() {
 
 // ---- the live phase ---------------------------------------------------------
 
+/// The clock's manager and the one that hears its answers, in the pack
+/// (main() runs the loop, below).
+using Pm = brio::RateManager<P>;
+struct Rate : brio::Fsm<Rate, brio::RateOutcome> {
+    static inline brio::EventQueue<Event, 2, P> queue;
+    static inline uint8_t answers = 0;
+    static inline brio::RateResult last = brio::RateResult::busy;
+    static void init() { start(&only); }
+    static Status only(const Event& e) {
+        return brio::match(e,
+            [](brio::Entry) { return handled(); },
+            [](brio::Exit) { return handled(); },
+            [](brio::RateOutcome o) {
+                last = o.result;
+                answers = static_cast<uint8_t>(answers + 1u);
+                return handled();
+            });
+    }
+};
+void serve_once();   // one turn of the program's loop (main(), below)
+
 /// A rate switch the run counts on: the console's last line let out
 /// first (bounded), a converter's conversion stopped (its prepare()
 /// answers busy while one runs, and the commit restarts a free-running
-/// watch), then set(); a switch still refused is counted and reported.
+/// watch), then a clock round: a RateRequested to the manager, the loop
+/// served until it answers, 500 ms at most on the PIT's millis(). The
+/// run calls it from the loop itself, between dispatches (main(), below),
+/// never from a dispatch; a switch refused or unanswered is counted and
+/// reported.
 uint16_t refused_switches = 0;
 void switch_rate(uint32_t hz) {
     for (uint32_t spins = 0; !Serial::tx_idle() && spins < 2'000'000u; ++spins) {
@@ -177,7 +204,14 @@ void switch_rate(uint32_t hz) {
     Adc0::stop();
     for (uint16_t turn = 0; Adc0::busy() && turn < 256u; ++turn) {
     }
-    if (SysClock::set(hz) != brio::RateChange::done) {
+    const uint8_t before = Rate::answers;
+    bool done = brio::post<Pm>(brio::RateRequested{hz, brio::reply_to<Rate, brio::RateOutcome>()});
+    const uint32_t t0 = brio::Ticker::millis();
+    while (done && Rate::answers == before && brio::Ticker::millis() - t0 < 500u) {
+        serve_once();
+    }
+    done = done && Rate::answers != before && Rate::last == brio::RateResult::done;
+    if (!done) {
         refused_switches = static_cast<uint16_t>(refused_switches + 1u);
     }
 }
@@ -325,7 +359,9 @@ private:
                 brio::print(serial, "unknown command (try HELP)", brio::crlf);
             }
         }
-        brio::print(serial, "> ");
+        if (!pending.armed) {
+            brio::print(serial, "> ");   // a RUN prints its own when it is done
+        }
     }
 
     static uint32_t arg_n(const Cmd& cmd, uint8_t idx, uint32_t fallback) {
@@ -366,23 +402,41 @@ private:
         }
         brio::print(s, "RUN strat=", strat, " live=", live_s, " s iters=",
                     iters, " (silent until done)", brio::crlf);
-        brio::delay_us(clock, 20'000);   // let the TX ring drain
+        // The run itself is the loop's (main(), below): its rate switches
+        // wait for the manager's rounds, which no dispatch may.
+        pending = Pending{true, strat, live_s, iters};
+    }
 
+public:
+    struct Pending {
+        bool armed;
+        uint8_t strat;
+        uint32_t live_s;
+        uint16_t iters;
+    };
+    static inline Pending pending{false, 0, 0, 0};
+
+    /// The run the console took, from the loop: park, live, park, report.
+    static void run_pending() {
+        const Pending r = pending;
+        pending.armed = false;
+        brio::delay_us(clock, 20'000);   // let the TX ring drain
         const uint32_t t0 = brio::Ticker::millis();
         signature(energy::sig_park_enter);
         park_ms(3000);
         signature(energy::sig_park_leave);
-        const LiveResult res = live_strategy(strat, live_s * 1000u, iters);
+        const LiveResult res = live_strategy(r.strat, r.live_s * 1000u, r.iters);
         signature(energy::sig_park_enter);
         park_ms(3000);
         signature(energy::sig_park_leave);
         const uint32_t t_ms = brio::Ticker::millis() - t0;
-
-        brio::print(s, "RUN done: t=", t_ms, " ms, bursts=", res.bursts,
+        brio::print(serial, "RUN done: t=", t_ms, " ms, bursts=", res.bursts,
                     res.detector_ok ? "" : ", DETECTOR REFUSED",
                     refused_switches != 0u ? ", RATE SWITCHES REFUSED" : "",
-                    brio::crlf);
+                    brio::crlf, "> ");
     }
+
+private:
 
     static constexpr Router::Route routes[] = {
         {"HELP", cmd_help},
@@ -393,6 +447,14 @@ private:
 };
 
 using SerialLines = brio::LineReader<Serial, P, Console, 48>;
+using K = brio::Tenuto<P, Console, SerialLines, Rate, Pm>;
+
+void serve_once() {
+    const uint32_t seen = brio::TimeEvents<P>::process();
+    if (!K::step()) {
+        K::idle_if_empty(seen);
+    }
+}
 
 }  // namespace
 
@@ -423,5 +485,16 @@ int main() {
                 "energy_logger (24 MHz OSCHF, strategies), type HELP",
                 brio::crlf, "> ");
 
-    brio::Tenuto<P, Console, SerialLines>::run();
+    // Tenuto::run()'s loop, spelled out with one step more: a RUN the
+    // console took runs here, between dispatches, where its rate switches
+    // can serve the manager's rounds (switch_rate(), above).
+    K::init_all();
+    for (;;) {
+        if (Console::pending.armed) {
+            Console::run_pending();
+            continue;
+        }
+        serve_once();
+    }
 }
+

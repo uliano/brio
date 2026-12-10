@@ -103,12 +103,10 @@ void dynamic_verbs() {
     (void)Dyn::pclk_hz();
     (void)Dyn::rate_index();
     (void)Dyn::power_regime();
-    (void)Dyn::set<2'000'000>();
-    (void)Dyn::set(64'000'000);
-    (void)Dyn::set_index<1>();
-    (void)Dyn::set_index(2);
+    (void)Dyn::init<2'000'000>();   // a starting rate; the switch is the manager's round
+    (void)Dyn::init(64'000'000);
     (void)Dyn::restore();
-    (void)Twins::set_index<1>();
+    (void)Twins::init(Twins::rate_hz(1));
     (void)Lone::init();
 }
 

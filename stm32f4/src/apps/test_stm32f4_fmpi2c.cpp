@@ -124,6 +124,7 @@
 #include "kernel/time.hpp"
 #include "kernel/time_event.hpp"
 #include "util/i2c_bus.hpp"
+#include "util/test_rate.hpp"
 #include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
@@ -2063,6 +2064,7 @@ void tm_self_link() {
 using Core48 = Clock<ClockSource::pll_hse, 48'000'000, 8'000'000, HseMode::bypass>;
 using Core16 = Clock<ClockSource::hsi, 16'000'000>;
 using Cores = DynamicClock<Rates<SysClock, Core48, Core16>, Ticker, Serial, Host>;
+using CoresRounds = brio::RateRound<brio::Managed<brio::Stm32f4Platform<>, Cores>>;   // its one switch: a clock round
 
 /// A fixed span of `ms` on the kernel tick, the shared wait with a condition
 /// that never holds. The tick and not the ruler: the DynamicClock above
@@ -2323,9 +2325,9 @@ void tn_partner() {
                                               Core16::pclk1_hz};
     uint8_t rungs_ok = 0;
     for (uint8_t i = 0; i < 3u; ++i) {
-        const bool up = i == 0u   ? (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<0>(); }) == RateChange::done)
-                        : i == 1u ? (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<1>(); }) == RateChange::done)
-                                  : (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<2>(); }) == RateChange::done);
+        const bool up = i == 0u   ? (brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<0>(); }) == RateChange::done)
+                        : i == 1u ? (brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<1>(); }) == RateChange::done)
+                                  : (brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<2>(); }) == RateChange::done);
         twilink::Params sv{};
         sv.count = 64;
         sv.ms = 250;
@@ -2377,7 +2379,7 @@ void tn_partner() {
             ++rungs_ok;
         }
     }
-    (void)brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<0>(); });
+    (void)brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<0>(); });
     (void)host_ready();
     bench.verdict("at 180, 48 and 16 MHz of core the host's rebase() puts the chooser's TIMINGR "
                   "for the rung's APB1, the write never faster than the ceiling it makes nor a "

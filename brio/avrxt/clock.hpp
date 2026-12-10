@@ -1080,12 +1080,13 @@ private:
  * (never, on this family: the prescaler always takes). Main context
  * only: main(), or an active object's handler.
  *
- * The three situations (util/clock.hpp's ClockState): `boot`, the reset
- * value, where set() is the program's; `running`, from run_begins() on -
- * a call the program makes as its kernel starts - where a direct set()
- * is refused and the keyed set(RateKey<M>, hz) is the one switch, made by
- * the power manager M (the seam a power manager's clock round uses; no
- * manager exists yet); `failed`, after the clock failure detector moved
+ * The three situations (util/clock.hpp's ClockState): `boot`, the reset value, where
+ * the clock starts at init() or init(hz) and no program code switches it
+ * (the unkeyed switch is private: the library's own, refused from
+ * `running` on); `running`, from run_begins() on - the call the kernel
+ * makes as run() begins where the program declares this clock in its
+ * platform type - where the keyed set(RateKey, hz), the power manager's
+ * clock round (util/power.hpp), is the one switch; `failed`, after the clock failure detector moved
  * CLK_MAIN to OSCHF (failure_isr(), below), until follow_failure() has
  * told every user. F_CPU must not be defined for this type: no rate is
  * fixed any more.
@@ -1095,12 +1096,17 @@ private:
  *   constexpr SysClock clock;
  *   ...
  *   SysClock::init();                 // Boot's init: 24 MHz
- *   if (SysClock::set(4'000'000) == brio::RateChange::busy) {
- *       // a byte still on its way out: ask again after its drain
- *   }
+ *   // or SysClock::init<4'000'000>(): start at another rate of the set
+ *   ...
+ *   // during run(), the one switch: a clock round, through the power
+ *   // manager the platform type declares the clock for (util/power.hpp)
+ *   brio::post<Pm>(brio::RateRequested{SysClock::rate_hz(1), brio::reply_to<Me, brio::RateOutcome>()});
  */
 template <typename Boot, ClockUser... Users>
 struct DynamicClock {
+    /// A rate is its hertz figure here: the ladder's rungs that share one
+    /// are one divider (util/power.hpp's RateRequested names the rate).
+    static constexpr bool hz_names_rate = true;
     static constexpr ClockSource source = Boot::source;
     static constexpr uint32_t source_hz = Boot::source_hz;
     static constexpr bool is_static = false;
@@ -1154,6 +1160,35 @@ struct DynamicClock {
         return ok;
     }
 
+    /// Start at `hz`, a rate of the set, instead of the boot rate: the
+    /// boot's own act - starting at a rate is not a change, so nobody is
+    /// asked or told (call it before any user's init(), as init()). False
+    /// when `hz` is not a rate of the set, or as init()'s false, and false
+    /// with nothing done once the kernel runs (the clock's `running`
+    /// state) or after a crystal's failure. The
+    /// template form refuses a rate the set has not got at compile time.
+    /// After this, a rate changes only through the power manager's clock
+    /// round (util/power.hpp's RateRequested): this clock has no other
+    /// public switch.
+    static bool init(uint32_t hz) {
+        if (state() != ClockState::boot) {
+            return false;   // not a boot any more: the rate changes through the manager's round
+        }
+        const DivFor d = div_for(source_hz, hz);
+        if (!d.ok) {
+            return false;
+        }
+        const bool ok = init();
+        apply(clock_div_index(d.div));
+        return ok;
+    }
+    template <uint32_t hz>
+    static bool init() {
+        static_assert(can_run_at(hz),
+                      "DynamicClock: this rate is not source_hz divided by an available main prescaler");
+        return init(hz);
+    }
+
     /// Can this clock run at `hz` (source_hz / an existing prescaler)?
     static constexpr bool can_run_at(uint32_t hz) { return div_for(source_hz, hz).ok; }
 
@@ -1166,8 +1201,8 @@ struct DynamicClock {
         }
         return (state_ & running_bit) != 0u ? ClockState::running : ClockState::boot;
     }
-    /// The program's kernel runs from now on: a direct set() is refused
-    /// from here, and a switch is the keyed one. One store; main context,
+    /// The program's kernel runs from now on: the one switch is the keyed
+    /// one, the power manager's. One store; main context,
     /// called once as run() begins.
     static void run_begins() { state_ = static_cast<uint8_t>(state_ | running_bit); }
     /// After a failure the clock runs on OSCHF over the prescaler, and
@@ -1178,6 +1213,7 @@ struct DynamicClock {
 
     // ---- the switch: ask, then tell -----------------------------------------
 
+private:   // the switch is the power manager's: its key below, nothing else (util/clock.hpp)
     /// Ask every user whether the clock may move to `hz` now, waiting for
     /// nothing: `ready` (the switch is prepared: commit() makes it),
     /// `busy` (a user has work in flight: nothing prepared, ask again),
@@ -1193,8 +1229,7 @@ struct DynamicClock {
     /// The keyed form, the power manager's (util/clock.hpp's RateKey): the
     /// same question in `boot` or `running`; `cannot` only after a failure
     /// that follow_failure() has not followed yet.
-    template <class Manager>
-    static ClockReady prepare(RateKey<Manager>, uint32_t hz) {
+    static ClockReady prepare(RateKey, uint32_t hz) {
         if ((state_ & (failed_bit | fell_bit)) != 0u) {
             return ClockReady::cannot;
         }
@@ -1249,10 +1284,15 @@ struct DynamicClock {
     static RateChange set(uint32_t hz) {
         return finish(prepare(hz));
     }
+public:
     /// The keyed switch, the power manager's (util/clock.hpp's RateKey).
-    template <class Manager>
-    static RateChange set(RateKey<Manager> key, uint32_t hz) {
+    static RateChange set(RateKey key, uint32_t hz) {
         return finish(prepare(key, hz));
+    }
+    /// The keyed switch to the rate at index `i` of the ladder (each rung
+    /// at a hertz figure of its own) - the power manager's.
+    static RateChange set_index(RateKey key, uint8_t i) {
+        return i < rate_count ? set(key, rate_hz(i)) : RateChange::refused;
     }
 
     // ---- the failure of the crystal -----------------------------------------
@@ -1306,7 +1346,8 @@ struct DynamicClock {
     /// cannot (a port whose baud the fallback cannot make, left as it
     /// was); `refused`, nothing done, when there was no failure to follow.
     /// A program calls it from the active object its failure body posted
-    /// to; a power manager will call it from its next dispatch.
+    /// to; a declaring program's power manager calls it from its next
+    /// dispatch (util/power.hpp).
     static RateChange follow_failure() {
         if ((state_ & failed_bit) == 0u) {
             return RateChange::refused;

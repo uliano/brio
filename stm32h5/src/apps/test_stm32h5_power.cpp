@@ -105,7 +105,7 @@
 using SysClock = board::Clock;
 constexpr SysClock clock;
 
-using P = brio::Stm32h5Platform<>;
+using P = brio::Managed<brio::Stm32h5Platform<>>;   // managed: a power manager runs here, every vote commits
 using Site = brio::Stm32h5SleepSite<SysClock>;
 using TimedSite = brio::Stm32h5TimedSleepSite<P, SysClock>;
 
@@ -733,7 +733,7 @@ struct Woke {};
 
 bool timed_round = false;
 
-struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip, Woke> {
+struct Probe : Fsm<Probe, SleepVote, PrepareSleep, Resume, Blip, Woke> {
     static inline EventQueue<Event, 8, P> queue;
     static inline TimeEvent<P, Probe, Blip> deadline{Blip{}};
 
@@ -788,7 +788,7 @@ Probe::Status Probe::only(const Event& e) {
             p.reply.send(SleepVote{!refuse});
             return handled();
         },
-        [](WakeReport w) {
+        [](Resume w) {
             ++wakes;
             last_report = w.was;
             return handled();
@@ -848,8 +848,8 @@ void tk_kernel_plain() {
         post<PlainManager>(SleepRequested{SleepDepth::deep, reply_to<Probe, SleepVote>()});
         for (uint8_t i = 0; i < 8u && PlainKernel::step(); ++i) {
         }
-        bench.verdict("a lock at light clamps a deep request; light is Sleep, armed() reads none",
-                      Probe::last_asked == SleepDepth::light && Site::armed() == SleepDepth::none);
+        bench.verdict("a lock at light clamps a deep request; light is Sleep, armed with no vote, armed() reads none",
+                      Probe::asked == 0u && Probe::last_ok && Site::armed() == SleepDepth::none);
     }
     post<PlainManager>(SleepRequested{SleepDepth::none, reply_to<Probe, SleepVote>()});
     while (PlainKernel::step()) {
@@ -896,10 +896,10 @@ void tk_kernel_plain() {
     Rtc::clear_wakeup();
     const uint32_t to_blip = counts_us(w0 - Probe::blip_wall) / 1000u;
     const uint32_t kernel_ms = Ticker::millis() - k0;
-    print(serial, "  the round: ", Probe::votes, " vote(s), ", Probe::wakes, " wake report(s) at depth ",
+    print(serial, "  the round: ", Probe::votes, " vote(s), ", Probe::wakes, " Resume(s) at depth ",
           static_cast<uint32_t>(Probe::last_report), "; a 500 ms event matured after ", to_blip, " ms of wall and ",
           kernel_ms, " ms of kernel tick", crlf);
-    bench.verdict("the round armed the deep rung and the WakeReport carried it",
+    bench.verdict("the round armed the deep rung and the Resume carried it",
                   Probe::votes >= 1u && Probe::last_ok && Probe::last_report == SleepDepth::deep);
     bench.verdict("the first event after the wake ended the round; the manager disarmed",
                   Probe::woke >= 1u && Probe::wakes >= 1u && Site::armed() == SleepDepth::none);

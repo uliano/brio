@@ -134,7 +134,7 @@
 
 using SysClock = brio::Clock<brio::ClockSource::pll, 150'000'000>;
 constexpr SysClock clock;
-using P = brio::Rp2350Platform<>;
+using P = brio::Managed<brio::Rp2350Platform<>>;   // managed: a power manager runs here, every vote commits
 
 // The token letter q resumes from, in SRAM the crt never touches - one
 // of THREE copies, because which of them crosses a power-down of the

@@ -67,12 +67,12 @@
 #include "util/analog.hpp"
 #include "util/analog_sampler.hpp"
 #include "util/line_reader.hpp"
+#include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/proto/line_parser.hpp"
 
 #include "board.hpp"
 
-using P = brio::AvrPlatform;
 #if defined(ADC_PGAEN_bm)
 using Boot = board::Clock;                          // the board's HF source (board.hpp)
 #else
@@ -88,8 +88,11 @@ constexpr Serial serial;
 using Adc = brio::Adc<0>;
 using Dac = brio::Dac<0>;
 
-using SysClock = brio::DynamicClock<Boot, Serial, Adc>;   // both asked and told on set()
+using SysClock = brio::DynamicClock<Boot, Serial, Adc>;   // both asked and told at each switch
 constexpr SysClock clock;
+/// The platform declares the clock: its one switch is the manager's round.
+using P = brio::Managed<brio::AvrPlatform, SysClock>;
+using Pm = brio::RateManager<P>;
 constexpr uint32_t baud = 115200;
 
 #if defined(ADC_PGAEN_bm)
@@ -223,7 +226,7 @@ struct Alarm : brio::Fsm<Alarm, brio::AnalogSample, SetAlarm> {
 };
 
 // ---- the console ------------------------------------------------------------
-struct Console : brio::Fsm<Console, brio::LineReceived> {
+struct Console : brio::Fsm<Console, brio::LineReceived, brio::RateOutcome> {
     static inline brio::EventQueue<Event, 2, P> queue;
 
     using Parser = brio::ConsoleCommandParser<4>;
@@ -234,6 +237,18 @@ struct Console : brio::Fsm<Console, brio::LineReceived> {
     static Status running(const Event& e) {
         return brio::match(e,
             [](brio::LineReceived l) { handle_line(l.line.get()); return handled(); },
+            [](brio::RateOutcome o) {
+                Pace::resume();
+                if (o.result == brio::RateResult::done) {
+                    brio::print(serial, "now at ", SysClock::hz(), " Hz, CLK_ADC ", Adc::clock_hz_adc(),
+                                " Hz", brio::crlf);
+                } else {
+                    brio::print(serial, "not switched (", static_cast<uint8_t>(o.result),
+                                "): the round did not end done", brio::crlf);
+                }
+                brio::print(serial, "> ");
+                return handled();
+            },
             [](auto) { return unhandled(); });
     }
 
@@ -242,13 +257,17 @@ private:
         // The echo first: the parser cuts the line into its words in place.
         brio::print(serial, line, brio::crlf);
         Cmd cmd;
+        prompt_later_ = false;
         if (Parser::parse(line, cmd)) {
             if (!Router::dispatch(cmd, routes, route_count, serial)) {
                 brio::print(serial, "unknown command (try HELP)", brio::crlf);
             }
         }
-        brio::print(serial, "> ");
+        if (!prompt_later_) {
+            brio::print(serial, "> ");   // a round prints its own, with its outcome
+        }
     }
+    static inline bool prompt_later_ = false;
 
     static bool parse_u32(const char* text, uint32_t& v) {
         if (*text < '0' || *text > '9') return false;
@@ -327,20 +346,15 @@ private:
         }
         brio::print(s, "switching to ", next, " Hz", brio::crlf);
         Pace::suspend();             // the owner's duty: no event-started conversion mid-switch
-        // The reply is a byte in flight and the switch answers busy until
-        // it is off the wire (Serial::prepare()): the console lets it out
-        // first, bounded, then switches once - Serial and Adc asked, the
-        // prescaler, then both told.
-        for (uint32_t spins = 0; !Serial::tx_idle() && spins < 2'000'000u; ++spins) {
-        }
-        const brio::RateChange r = SysClock::set(next);
-        Pace::resume();
-        if (r != brio::RateChange::done) {
-            brio::print(s, "not switched: a user was busy", brio::crlf);
+        // The reply is a byte in flight: the round waits for it to leave
+        // the wire (Serial::prepare()) and for the converter (Adc), then
+        // switches once and tells both; the outcome comes back here.
+        if (!brio::post<Pm>(brio::RateRequested{next, brio::reply_to<Console, brio::RateOutcome>()})) {
+            Pace::resume();
+            brio::print(s, "not switched: the manager's queue is full", brio::crlf);
             return;
         }
-        brio::print(s, "now at ", SysClock::hz(), " Hz, CLK_ADC ", Adc::clock_hz_adc(), " Hz",
-                    brio::crlf);
+        prompt_later_ = true;
     }
 
     static void cmd_stat(const Cmd&, Serial s);
@@ -404,5 +418,5 @@ int main() {
 
     // Consumers before producers: Console before SerialLines (line loans);
     // the sampler publishes by value, its position is free.
-    brio::Tenuto<P, Console, SerialLines, Monitor, Alarm, Sampler>::run();
+    brio::Tenuto<P, Console, SerialLines, Monitor, Alarm, Sampler, Pm>::run();
 }

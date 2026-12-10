@@ -101,7 +101,7 @@ read of its own).
 controller raises by `can_error_state()`, the deepest standing one
 winning; `CanErrorCounters` are the two counters behind it. They are
 here because a bus active object, when it exists, reports the state
-the way `PrepareSleep` and `WakeReport` report (it is not a return
+the way `PrepareSleep` and `Resume` report (it is not a return
 code of any function), and a shared report needs a shared type before
 the active object does.
 

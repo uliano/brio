@@ -374,8 +374,8 @@ the clock can leave it slower, a gap listed under "Not covered yet"):
 it stops, waits for the converter to be idle, rewrites,
 and resumes free-running if it was on. Sample and init delays are in
 CLK_ADC cycles, so they scale with it. What the owner must do: pause
-event-started conversions (`start_on_events(false)`) before
-`SysClock::set()`, because an event may start a conversion at any
+event-started conversions (`start_on_events(false)`) before asking for
+a clock round, because an event may start a conversion at any
 instant - the general rule of [clock.md](../design/clock.md), here with its
 concrete case.
 

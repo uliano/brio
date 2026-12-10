@@ -98,7 +98,7 @@
 // image.
 //
 // build: boards = db48,db64,da48,ea48
-// build: groups = abcdefghijuv,klmnopqrst,w
+// build: groups = abcdefghiuv,klmnopqrst,jw
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -122,6 +122,7 @@
 #include "kernel/event_queue.hpp"
 #include "kernel/time.hpp"
 #include "kernel/time_event.hpp"
+#include "util/test_rate.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
@@ -203,6 +204,8 @@ using TimedBus = I2cBus<Host, P, 3, BusPassThrough, ticks_from_ms<P>(timed_ms)>;
 
 using DynClock = DynamicClock<SysClock, Serial, Host, Client, SclFreq>;
 
+using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
+
 // The addresses this suite uses. 0x42 is the client under test; 0x77 is
 // held by nobody on this bus and is the address every NACK case sends to.
 constexpr uint8_t client_addr = 0x42;
@@ -228,16 +231,15 @@ bool console_drain() {
 /// A switch of the dynamic clock from a letter: the console - one of the
 /// clock's users, kept busy by the letter's own prints - drained first,
 /// then the switch once, its answer judged (docs/design/clock.md: a user
-/// with a byte in flight answers busy and nothing moves) and, when it is
-/// not done, printed - after the switch, so the line cannot be what made
-/// it busy. util/test_wait.hpp's drained_set() would want a cycle ruler of
-/// a constant rate, and this suite's TCBs belong to its letters: the drain
-/// here is on the kernel tick.
+/// with a byte in flight makes the round wait) and, when it is not done,
+/// printed - after the switch, so the line cannot be what made it busy.
+/// The drain and the round's bound are on the kernel tick: this suite's
+/// TCBs belong to its letters.
 bool switched(uint32_t hz) {
     (void)console_drain();
-    const brio::RateChange r = DynClock::set(hz);
+    const brio::RateChange r = DynClockRounds::set(hz);   // the clock's one switch: a round
     if (r != brio::RateChange::done) {
-        print(serial, "  DynamicClock::set(", hz, ") answered ", static_cast<uint8_t>(r),
+        print(serial, "  the clock round to ", hz, " answered ", static_cast<uint8_t>(r),
               " (0 done, 1 busy, 2 refused, 3 failed)", crlf);
     }
     return r == brio::RateChange::done;

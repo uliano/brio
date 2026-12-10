@@ -662,8 +662,8 @@ milliseconds and never early. The first event after the wake ended the round, th
 disarmed on its own, and the clock came back to the program's rate.
 
 **The vote round.** One not-ok ends it with nothing armed; a standing
-lock clamps a deep request to the rung it names and the voter is asked
-for the clamped depth; a deadline nearer than the manager's floor
+lock clamps a deep request to the rung it names, and that rung, the
+shallow one, is armed with no vote; a deadline nearer than the manager's floor
 refuses the round before any voter is asked; with every vote yes the
 site arms, and SLEEPDEEP reads back set with PDDS clear. AND THE
 REFUSAL THAT IS THE SILICON'S: with a DMA channel enabled the site

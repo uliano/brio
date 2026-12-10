@@ -125,7 +125,7 @@ namespace {
 
 using namespace brio;
 
-using P = Stm32g0Platform<>;
+using P = brio::Managed<brio::Stm32g0Platform<>>;   // managed: a power manager runs here, every vote commits
 
 constexpr UartPins console_pins{
     .tx = {'A', 2, PinFunction::af1},
@@ -702,7 +702,7 @@ volatile uint32_t t7_served = 0;
 struct Blip {};
 struct Woke {};
 
-struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip, Woke> {
+struct Probe : Fsm<Probe, SleepVote, PrepareSleep, Resume, Blip, Woke> {
     static inline EventQueue<Event, 8, P> queue;
     static inline TimeEvent<P, Probe, Blip> deadline{Blip{}};
 
@@ -769,7 +769,7 @@ Probe::Status Probe::only(const Event& e) {
             p.reply.send(SleepVote{true});
             return handled();
         },
-        [](WakeReport w) {
+        [](Resume w) {
             ++wakes;
             last_report = w.was;
             return handled();

@@ -150,6 +150,12 @@ struct RubatoHostPlatform : HostPlatform {
     static inline void (*entry_hook)() = nullptr;
     static inline void (*scan_hook)(SchedulerPoint, uint8_t) = nullptr;
     static inline bool in_entry = false;     ///< `entry_hook` running
+    /// The kernel's count of quiet posts the exit compares: this type's,
+    /// or - for a kernel keyed by a type derived from this one
+    /// (util/power.hpp's Managed) - that type's, which its suite
+    /// points here after reset(), as a target's scheduler reads the count
+    /// of the kernel type it serves (kernel/platform.hpp, the exit).
+    static inline uint8_t* quiet = &quiet_posts<RubatoHostPlatform>;
 
     static void pend_schedule() {
         ++requests;
@@ -177,7 +183,7 @@ struct RubatoHostPlatform : HostPlatform {
             }
             const Activation a = scheduler(base);
             ceiling = base;                    // the exit: base back, the count compared
-            if (quiet_posts<RubatoHostPlatform> != a.count) {
+            if (*quiet != a.count) {
                 ++retakes;
                 pending = true;
             }
@@ -217,7 +223,8 @@ struct RubatoHostPlatform : HostPlatform {
         entry_hook = nullptr;
         scan_hook = nullptr;
         in_entry = false;
-        quiet_posts<RubatoHostPlatform> = 0;
+        quiet = &quiet_posts<RubatoHostPlatform>;
+        *quiet = 0;
     }
 };
 

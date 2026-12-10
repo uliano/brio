@@ -73,23 +73,30 @@ enum class RateChange : uint8_t { done, busy, refused, failed };
 
 /// The situation a dynamic clock's switch is in, one byte of the clock's
 /// state (docs/design/clock.md, "Three situations"): `boot`, the reset
-/// value, before the program's kernel runs, where a direct set() is the
-/// only way to switch; `running`, once the program has said its kernel
-/// runs (the clock's run_begins()), where a direct set() is refused and a
-/// switch is a power manager's, through the key below; `failed`, after a
-/// crystal's failure moved the core to the internal oscillator, where the
-/// clock's rate is the fallback's and the users are owed a forced commit.
+/// value, before the program's kernel runs, where the clock starts at
+/// init() or init(hz) and no program code switches it; `running`, once the
+/// kernel has said it runs (the clock's run_begins(), which the kernel
+/// calls as run() begins where the program declares the clock:
+/// util/power.hpp's Managed), where the one switch is a power
+/// manager's, through the key below; `failed`, after a crystal's failure
+/// moved the core to the internal oscillator, where the clock's rate is
+/// the fallback's and the users are owed a forced commit. A dynamic
+/// clock has no public switch: during run() a rate changes through the
+/// manager's clock round alone.
 enum class ClockState : uint8_t { boot, running, failed };
 
-/// The key a dynamic clock's keyed switch takes: only `Manager` can make
-/// one, so a switch while the clock is `running` is that type's to make
-/// and nobody else's. No manager exists yet (docs/design/clock.md, "Three
-/// situations"); the key is the seam the power manager's clock round will
-/// use, and the check that the kernel's pack holds that manager will sit
-/// beside it.
-template <class Manager>
+/// The key a dynamic clock's keyed switch takes: its default constructor
+/// is private, and its one friend, detail::RateKeyIssuer, lets util/power.hpp's
+/// PowerManager alone make one - so a switch while the clock is `running`
+/// is the manager's clock round and nobody else's (docs/design/clock.md,
+/// "Three situations"). Beside it, the kernel's pack is checked to hold
+/// that manager where the platform declares the clock (kernel/tenuto.hpp).
+namespace detail {
+struct RateKeyIssuer;   // util/power.hpp's
+} // namespace detail
+
 class RateKey {
-    friend Manager;
+    friend struct detail::RateKeyIssuer;
     constexpr RateKey() = default;
 };
 
@@ -135,8 +142,10 @@ inline constexpr bool fail_over_user = requires(uint32_t hz) {
 /// object's TransferDone status, util/bus_master.hpp's vocabulary): the
 /// top of the range but one, beside bus_timeout (255), above every
 /// engine's own codes. A host that ended a transfer in fail_over() says
-/// so once through its clock_lost() edge, and the program posts the
-/// completion to the bus object that waits for it.
+/// so once through its clock_lost() edge; a declaring program's power
+/// manager tells its bus objects (util/power.hpp's ClockLost), each of
+/// which reads its engine's edge and answers the requester, and a program
+/// that declares nothing posts the completion itself.
 inline constexpr uint8_t clock_lost_status = 254;
 
 /// A user a crystal's failure must move at once, in the failure's own

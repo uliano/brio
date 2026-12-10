@@ -119,8 +119,8 @@ static_assert(!clock_follows<Dyn, int>());
 
 void dynamic_verbs() {
     (void)Dyn::init();
-    Dyn::set<6'000'000>();
-    (void)Dyn::set(3'000'000);
+    (void)Dyn::init<6'000'000>();   // a starting rate; the switch is the manager's round
+    (void)Dyn::init(3'000'000);
     (void)Dyn::hz();
     (void)Dyn::rate_index();
     (void)clock_hz(Dyn{});

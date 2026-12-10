@@ -103,7 +103,7 @@ namespace {
 
 using namespace brio;
 
-using P = Stm32f4Platform<>;
+using P = brio::Managed<brio::Stm32f4Platform<>>;   // managed: a power manager runs here, every vote commits
 
 #if defined(STM32F429xx)
 constexpr UartPins console_pins{.tx = {'A', 9, PinFunction::af7}, .rx = {'A', 10, PinFunction::af7}};
@@ -160,6 +160,8 @@ using RatePack = Rates<R0, R1, R1a, R2, R2a, R3, R4, R5>;
 #endif
 
 using SysClock = DynamicClock<RatePack, Ticker, Serial>;
+
+using SysClockRounds = brio::RateRound<brio::Managed<brio::Stm32f4Platform<>, SysClock>>;   // its one switch: a clock round
 constexpr SysClock clock;
 
 constexpr uint8_t hsi_rate_index = SysClock::rate_count - 1u;
@@ -629,7 +631,7 @@ void td_variants() {
     // handful of instructions.
     const uint8_t was = SysClock::rate_index();
     console_drain();   // the console is a user: a byte in flight answers busy
-    const bool down = SysClock::set_index(hsi_rate_index) == RateChange::done;
+    const bool down = SysClockRounds::set_index(hsi_rate_index) == RateChange::done;
     console_drain();
 
     const uint32_t fast_hz = rtcclk_hz / 16u;
@@ -672,7 +674,7 @@ void td_variants() {
     }
 
     console_drain();
-    const bool back = SysClock::set_index(was) == RateChange::done;
+    const bool back = SysClockRounds::set_index(was) == RateChange::done;
     Nvic::disable(Rtc::wakeup_irq());
 
     const uint32_t alarm_us = ((reload + 1u) * 1'000'000u) / fast_hz;
@@ -864,7 +866,7 @@ void tf_ladder() {
         feed();
         console_drain();
         const uint32_t s0 = wall();
-        const bool ok = SysClock::set_index(i) == RateChange::done;
+        const bool ok = SysClockRounds::set_index(i) == RateChange::done;
         const uint32_t s1 = wall();
         down_us += wall_us(wall_delta(s0, s1));
         const uint32_t measured = weigh_rate();
@@ -924,14 +926,14 @@ void tf_ladder() {
         feed();
         console_drain();
         const uint32_t s0 = wall();
-        const bool ok = SysClock::set_index(static_cast<uint8_t>(i - 1u)) == RateChange::done;
+        const bool ok = SysClockRounds::set_index(static_cast<uint8_t>(i - 1u)) == RateChange::done;
         const uint32_t s1 = wall();
         up_us += wall_us(wall_delta(s0, s1));
         if (!ok) {
             every_rate_ran = false;
         }
     }
-    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClock::set_index(start); });
+    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClockRounds::set_index(start); });
     console_drain();
 
     print(serial, "  ", static_cast<uint32_t>(SysClock::rate_count),
@@ -973,11 +975,11 @@ void tf_ladder() {
     // The rate a program NAMES rather than indexes.
     console_drain();
     bench.verdict("set(hz) finds a rate by its number",
-                  SysClock::set(SysClock::rate_hz(start)) == RateChange::done &&
+                  SysClockRounds::set(SysClock::rate_hz(start)) == RateChange::done &&
                       SysClock::rate_index() == start);
     bench.verdict("and a rate the pack does not name is refused with nothing "
                   "changed",
-                  SysClock::set(37u) == RateChange::refused && SysClock::rate_index() == start);
+                  SysClockRounds::set(37u) == RateChange::refused && SysClock::rate_index() == start);
 }
 
 // =============================================================================
@@ -988,7 +990,7 @@ struct Woke {};   ///< posted by the RTC handler on a plain-site wake
 
 bool timed_round = false;
 
-struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip, Woke> {
+struct Probe : Fsm<Probe, SleepVote, PrepareSleep, Resume, Blip, Woke> {
     static inline EventQueue<Event, 8, P> queue;
     static inline TimeEvent<P, Probe, Blip> deadline{Blip{}};
 
@@ -1044,7 +1046,7 @@ Probe::Status Probe::only(const Event& e) {
             p.reply.send(SleepVote{!refuse});
             return handled();
         },
-        [](WakeReport w) {
+        [](Resume w) {
             ++wakes;
             last_report = w.was;
             return handled();
@@ -1112,8 +1114,8 @@ void tg_kernel_stop() {
         for (uint8_t i = 0; i < 8u && PlainKernel::step(); ++i) {
         }
         bench.verdict("a standing lock clamps a deep request to the rung it "
-                      "names - the voter is asked for the CLAMPED depth",
-                      Probe::last_asked == SleepDepth::light &&
+                      "names - the shallow rung, armed with no vote",
+                      Probe::asked == 0u && Probe::last_ok &&
                           Site::armed() == SleepDepth::none);
     }
     bench.verdict("and the ceiling is back when the lock dies",
@@ -1156,7 +1158,7 @@ void tg_kernel_stop() {
     const uint32_t to_blip = wall_ms(wall_delta(w0, Probe::blip_wall));
     const uint32_t kernel_ms = Ticker::millis() - k0;
     print(serial, "  the round: ", Probe::votes, " vote(s), ", Probe::wakes,
-          " wake report(s) at depth ", static_cast<uint32_t>(Probe::last_report),
+          " Resume(s) at depth ", static_cast<uint32_t>(Probe::last_report),
           "; a 500 ms event matured after ", to_blip, " ms of WALL and ", kernel_ms,
           " ms of kernel tick", crlf);
 
@@ -1605,8 +1607,8 @@ static void tu_baud_change() {
 /// HSI rate.
 static void tv_busy_switch() {
     print(serial, "v DynamicClock::set() under the console's line, then on an idle console", crlf);
-    brio::busy_switch_letter<Ruler, SysClock, Serial>(bench, SysClock::rate_hz(0),
-                                                      SysClock::rate_hz(hsi_rate_index));
+    brio::busy_switch_letter<Ruler, SysClockRounds, Serial>(bench, 0u,
+                                                      hsi_rate_index);
 }
 
 int main() {

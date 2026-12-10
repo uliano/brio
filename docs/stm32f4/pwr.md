@@ -240,7 +240,7 @@ the site.
 so no rung can reach Standby and a PDDS left standing by anything else
 is taken down at the next round. The model is built on the program
 RESUMING - "the manager's next dispatch, of ANY event, first disarms the
-site and publishes a WakeReport" - and after a Standby there is no next
+site and releases the voters" - and after a Standby there is no next
 dispatch. Standby stays reachable, as it should be, through
 `Pwr::enter(PwrMode::standby)`: a deliberate one-shot whose resumption
 is the application's boot path reading PWR_CSR.SBF and the RTC's backup
@@ -484,7 +484,8 @@ at `deep`, the first event after the wake ends the round and puts the
 clock back, and the event matures after 500 ms of KERNEL TICK and 727 ms
 of wall - the plain site's honest restriction, visible as the 227 ms the
 tick never counted. One not-ok ends a round before anything is armed; a
-standing `PowerLock` at `light` reaches the voter as the CLAMPED depth;
+standing `PowerLock` at `light` clamps a deep request to the shallow
+rung, armed with no vote;
 and a deadline nearer than `min_deep_ticks` refuses a deep round before
 anyone is asked.
 

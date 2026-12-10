@@ -51,9 +51,11 @@
 #include "avrxt/pin.hpp"
 #include "avrxt/platform.hpp"
 #include "avrxt/tcb.hpp"
+#include "avrxt/ticker.hpp"
 #include "avrxt/usart.hpp"
 #include "avrxt/userrow.hpp"
 #include "avrxt/vref.hpp"
+#include "util/test_rate.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
@@ -83,6 +85,7 @@ using ChLevel = EventChannel<3>;    ///< PD0 -> DUMP / DRIVE (level); PORTD pins
 /// The clock the commit leg needs. Everything else runs on the static
 /// one; the users are exactly the drivers whose arithmetic must follow.
 using DynClock = DynamicClock<SysClock, Serial, Meter, OpampSystem>;
+using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
 
 /// Every queued console byte off the wire, bounded on the delay verb (at
 /// least 10 us a turn, 20000 turns: 200 ms): false on a wedged console.
@@ -100,7 +103,7 @@ bool console_drain() {
 /// with a byte in flight answers busy and nothing moves).
 bool switched(uint32_t hz) {
     (void)console_drain();
-    return DynClock::set(hz) == brio::RateChange::done;
+    return DynClockRounds::set(hz) == brio::RateChange::done;
 }
 
 // ---- the pads ------------------------------------------------------------------
@@ -1166,6 +1169,8 @@ void help() {
 }  // namespace
 
 ISR(USART2_RXC_vect) { (void)Serial::rxc(); }
+// The kernel's tick: the bound of a clock round's wait (util/test_rate.hpp's RateRound).
+ISR(RTC_PIT_vect) { brio::Ticker::pit(); }
 ISR(USART2_DRE_vect) { Serial::dre(); }
 // The stopwatch's own vector: an unbound vector on this part is a jump
 // to 0, which is a reset loop and not a crash.
@@ -1181,6 +1186,7 @@ int main() {
 
     const bool xtal = SysClock::init();
     Serial::init(clock, 460800);
+    brio::Ticker::init();   // the kernel tick, a clock round's bound
     sei();
 
     (void)Meter::init(clock, {.reference = Ref::vdd,

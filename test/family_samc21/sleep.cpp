@@ -114,9 +114,10 @@ void systick_guard() {
     (void)guard;
 }
 
-// And the manager itself must instantiate against this site - the whole
-// point of the campaign is that util/power.hpp compiles UNCHANGED here.
-using Pmgr = PowerManager<SamPlatform, SamSleepSite>;
+// And the manager itself must instantiate against this site: util/power.hpp
+// compiles here as it does on every family.
+using DP = Managed<SamPlatform>;   // a manager runs on a declaring platform
+using Pmgr = PowerManager<DP, SamSleepSite>;
 
 void manager_verbs() {
     Pmgr::init();
@@ -133,7 +134,7 @@ void manager_verbs() {
 using TimedSite = SamTimedSleepSite<SamPlatform>;
 static_assert(SleepSite<TimedSite>);
 
-using TimedPmgr = PowerManager<SamPlatform, TimedSite>;
+using TimedPmgr = PowerManager<DP, SamTimedSleepSite<DP>>;
 
 void timed_site_verbs() {
     (void)TimedSite::init();

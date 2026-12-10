@@ -50,13 +50,15 @@ idiom as `print(serial, ...)`.
 - **Static.** `is_static == true`, `hz` a compile-time constant. The
   common case: the tree is configured once and never moves. Divisors
   fold; a wrong assumption is a compile error.
-- **Dynamic.** `is_static == false`, `hz()` a value; `set<hz>()` (the
-  rate known at compile time: an unreachable rate is a compile error)
-  or `set(hz)` (at run time) switch under the running program and
-  answer a `RateChange`: `done`, `busy` (a user had work in flight and
-  nothing moved), `refused` (not a rate of the set, a user cannot
-  follow it, or the switch is not the caller's) or `failed` (the
-  hardware did not reach the rate). The application
+- **Dynamic.** `is_static == false`, `hz()` a value; `init()` starts it
+  at its boot rate and `init<hz>()` or `init(hz)` at another rate of its
+  set (starting at a rate is not a change: nobody is asked or told).
+  It has no public switch: during `run()` a rate changes through the
+  power manager's clock round alone (`RateRequested`,
+  [power.md](power.md#the-clock-round)), whose keyed switch answers a
+  `RateChange`: `done`, `busy` (a user had work in flight and nothing
+  moved), `refused` (not a rate of the set, or a user cannot follow it)
+  or `failed` (the hardware did not reach the rate). The application
   speaks hertz; which prescaler or PLL setting produces them is the
   target's detail, never the caller's. A dynamic clock's rate is
   nevertheless one of a discrete set the type knows in full (the boot
@@ -85,14 +87,14 @@ the two every part has.
 
 | stratum | realization | beyond the contract |
 |---|---|---|
-| avrxt | `Clock<src, hz, div, oschf_hz>` and `DynamicClock<Boot, Users...>` (`avrxt/clock.hpp`) | the dynamic set is the boot rate over the twelve main prescalers; `set<hz>()`/`set(hz)` ask the users, switch, then tell them; the clock failure detector's fall (OSCHF at its reset rate, the prescaler kept) is the `failed` situation on the DB and the EA, the fixed clock's answer a clock fault; `ClockSource` adds `external`, `osc32k`, `xosc32k`; on the AVR EA OSCHF runs at the rate its OSCCFG fuse chose, so that rate is a claim in the type (`oschf_hz`, the fallback's rate under a crystal), checked against the fuse at boot, and the clock owns MCLKTIMEBASE; the EA has no PLL and its dynamic set boots at the source's rate; `delay_us` returns nothing, having no cap |
+| avrxt | `Clock<src, hz, div, oschf_hz>` and `DynamicClock<Boot, Users...>` (`avrxt/clock.hpp`) | the dynamic set is the boot rate over the twelve main prescalers; its one switch, the power manager's clock round, asks the users, switches, then tells them; the clock failure detector's fall (OSCHF at its reset rate, the prescaler kept) is the `failed` situation on the DB and the EA, the fixed clock's answer a clock fault; `ClockSource` adds `external`, `osc32k`, `xosc32k`; on the AVR EA OSCHF runs at the rate its OSCCFG fuse chose, so that rate is a claim in the type (`oschf_hz`, the fallback's rate under a crystal), checked against the fuse at boot, and the clock owns MCLKTIMEBASE; the EA has no PLL and its dynamic set boots at the source's rate; `delay_us` returns nothing, having no cap |
 | samc21 | `Clock<src, hz>` alone (`samc21/clock.hpp`) | no dynamic clock, by position: every peripheral has a generic clock channel of its own, so "one rate for everything" is not this family's shape (below); `Clock` builds `internal` alone today, the crystal and the DPLL being resources the program runs the CPU from by hand; `ClockSource` adds `dpll` |
 | stm32g0 | `Clock<src, hz, regime>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`stm32g0/clock.hpp`) | a rate is a tuple (root, VCORE range, regulator) and the dynamic set an explicit pack of such tuples, R0 the boot rate; `PowerRegime` sequences table 13's latency and the range around a switch; `restore()` after a Stop; `ClockSource` adds `pll`, `lsi`, `lse` (the 32 kHz roots under ST's names) |
 | stm32f4 | `Clock<src, hz, hse_hz, hse_mode>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`stm32f4/clock.hpp`) | the STM32G0's model with the APB prescalers unpinned: `pclk1_hz`/`pclk2_hz` beside `hz` (45 and 90 MHz at 180) and `apb_hz(clock, bus)` for a peripheral's own rate, `clock_hz` still HCLK; the sources spell the root (`hsi`, `hse`, `pll_hsi`, `pll_hse` with the HSE's rate and mode); a rate is a tuple of five (root, regulator scale, over-drive, flash latency, both APB prescalers) and the frequency ladders are keyed on the part class in the device tables, a rate refused where no manual was read; the dynamic switch is not direction-aware because it cannot be: neither the PLL nor the scale nor the over-drive bits may be written while the PLL is SYSCLK, so every switch parks on the HSI and everything after the park is a rise; `restore()` after a Stop re-runs the rate in force telling no user; the HSE's clock security system's fall to the HSI is the `failed` situation, the pack naming the HSI rate |
 | stm32h5 | `Clock<src, hz, hse_hz, hse_mode, plls>` alone (`stm32h5/clock.hpp`) | no dynamic clock yet; a crystal's failure under the armed clock security system answers a clock fault (`failure_isr()`, a panic by default); the STM32F4's spelling of the sources plus the CSI's two (`csi`, `pll_csi`); every bus at HCLK; the kernel clocks of the PLLs' other outputs named in the type too (`plls`), so the one-truth rule covers them; `restore()` after a Stop. Detail: [The STM32H5 realization in detail](#the-stm32h5-realization-in-detail) |
-| ch32v00x | `Clock<src, hz>` and `DynamicClock<Boot, Users...>` (`ch32v00x/clock.hpp`) | the AVR's shape, the simplest of all: one root (the HSI, or `ClockSource::pll`, the PLL being a fixed doubler of it) and one divider, HPRE, so the dynamic set is the boot rate over the divider's ladder; `set<hz>()`/`set(hz)` ask the users, move the divider, then tell them, the flash wait states raised before a rise and lowered after a fall; `restore()` puts the rate back after a Standby, from which the core wakes on the HSI; `crystal` is named and refused until a board carries one; `delay_us` on the STK counter, refused at a tick period or more |
+| ch32v00x | `Clock<src, hz>` and `DynamicClock<Boot, Users...>` (`ch32v00x/clock.hpp`) | the AVR's shape, the simplest of all: one root (the HSI, or `ClockSource::pll`, the PLL being a fixed doubler of it) and one divider, HPRE, so the dynamic set is the boot rate over the divider's ladder; its one switch, the power manager's clock round, asks the users, moves the divider, then tells them, the flash wait states raised before a rise and lowered after a fall; `restore()` puts the rate back after a Standby, from which the core wakes on the HSI; `crystal` is named and refused until a board carries one; `delay_us` on the STK counter, refused at a tick period or more |
 | ch32vx03 | `Clock<src, hz, xtal_hz>` and `DynamicClock<Rates<R0, R1, ...>, Users...>` (`ch32vx03/clock.hpp`) | the STM32F4's model (a rate a tuple, every switch parking on the HSI) for the family's own reason: the PLL's fields take a write only with the PLL off and the PLL will not stop while it is SYSCLK; the peripheral prescalers are pinned by a cap (PB1 halved above 72 MHz), the tuple carries the USB and ADC dividers, `restore()` puts the tree back after a wake, and `delay_us` is refused at a tick period or more. Detail: [The CH32V203 and CH32V303 realization in detail](#the-ch32v203-and-ch32v303-realization-in-detail) |
-| ch32x035 | `Clock<internal, hz>` and `DynamicClock<Boot, Users...>` (`ch32x035/clock.hpp`) | the CH32V00x's shape with less under it: one root, the 48 MHz HSI (no PLL, no crystal oscillator, no clock switch), and one divider, HPRE, sixteen codes from /1 to /256 and /6 out of reset; `set<hz>()`/`set(hz)` ask the users, move the divider, then tell them, the flash wait states raised before a rise and lowered after a fall; no bus prescaler at all, so `pclk_hz` is `hz` for every block; `restore()` for a sleep that stopped the tree; `delay_us` on the STK counter, refused at a tick period or more ([the CH32X035 clock page](../ch32x035/clock.md)) |
+| ch32x035 | `Clock<internal, hz>` and `DynamicClock<Boot, Users...>` (`ch32x035/clock.hpp`) | the CH32V00x's shape with less under it: one root, the 48 MHz HSI (no PLL, no crystal oscillator, no clock switch), and one divider, HPRE, sixteen codes from /1 to /256 and /6 out of reset; its one switch, the power manager's clock round, asks the users, moves the divider, then tells them, the flash wait states raised before a rise and lowered after a fall; no bus prescaler at all, so `pclk_hz` is `hz` for every block; `restore()` for a sleep that stopped the tree; `delay_us` on the STK counter, refused at a tick period or more ([the CH32X035 clock page](../ch32x035/clock.md)) |
 | rp2040 | `Clock<src, hz, crystal_hz, peri>` alone (`rp2040/clock.hpp`) | no dynamic clock yet, and a tree of a shape none of the others has: not one root feeding prescaled buses but a generator per clock domain, each with its own mux and its own fractional divider, so clk_sys, clk_peri, clk_adc, clk_usb and clk_rtc are five independent rates and there is no bus prescaler at all. The task therefore states two numbers, `hz` for clk_sys and `pclk_hz` for clk_peri, and the fourth template parameter picks which of them clk_peri follows: clk_sys undivided by default, or the crystal, under which the serial ports keep their rate through every change of clk_sys, which is the shape a dynamic clock would be built on here; `ClockSource` is `crystal` and `pll` only (the ring oscillator has no exact rate to be a truth, and `internal` is not declared), the PLL ratio searched exactly at compile time from the crystal; `delay_us` is `cortexm/delay.hpp`'s on clk_sys |
 | rp2350 | `Clock<src, hz, crystal_hz, peri>` alone (`rp2350/clock.hpp`) | the RP2040's model with this chip's tree: a generator per domain again, with a fourth root under clk_ref (a low-power oscillator in the always-on domain), one generator more, no clk_rtc at all, and dividers of 16.16 where the RP2040's were 24.8, so the task states three numbers, `hz` for clk_sys, `pclk_hz` for clk_peri and `ref_hz` for clk_ref, that last one being what the tick generators divide; the tick generators are a block of their own here, one per consumer, and what they hand out is the microsecond the timers, the watchdog and the RISC-V platform timer all count, which is why `delay_us` is not `cortexm/delay.hpp`'s on this family but a wait on that counter, one implementation for both instruction sets, immune to a clk_sys switch under it, one microsecond of resolution as the price; two CTRL registers of this tree are passwords, where a masked write is a refused write |
 | host | none | the host tests run on the virtual clock of `HostPlatform`; nothing there has a rate |
@@ -178,18 +180,18 @@ So a switch asks first, waits for nobody, and tells after:
   a wait the silicon forces on the divider's write, such as the
   STM32G0 converter's disable and enable around CKMODE, bounded and a
   few microseconds);
-- `prepare(hz)` on the clock asks every user, all of them (a later
-  `cannot` is never hidden by an earlier `busy`), and prepares the
-  switch only when all are ready; `commit()` runs the hardware's
+- the clock's switch - the keyed `set(RateKey, hz)` the manager makes,
+  over the clock's private prepare, commit and abandon - asks every
+  user, all of them (a later `cannot` is never hidden by an earlier
+  `busy`), switches only when all are ready, runs the hardware's
   sequence and then calls every user's `commit()` in list order, at the
-  rate the silicon reached; `abandon()` drops a prepared switch; `set()`
-  is the three in one call. The fold over the pack unrolls into direct
+  rate the silicon reached. The fold over the pack unrolls into direct
   calls, no table, no RAM beyond the clock's one byte of prepared rate;
 - a clock whose set is an explicit pack (the STM32G0, the STM32F4, the
   CH32V203 and CH32V303) checks every user's `serves()` against every
   rate of the pack at compile time; one whose set is implied by a
   prescaler ladder (the AVR, the CH32V00x, the CH32X035) checks it for
-  the rate a `set<hz>()` names and answers `cannot` at `prepare()` for
+  the rate an `init<hz>()` names and answers `cannot` at its switch for
   the others, so a user that cannot serve the slowest rungs refuses
   those rungs and not the type;
 - a failed switch (an oscillator that did not start, a PLL that did not
@@ -237,14 +239,31 @@ A dynamic clock tells three situations apart with one byte of state
 | situation | how the clock knows | the switch |
 |---|---|---|
 | `boot` | the reset value | the direct `set()` and `prepare()`: no other object exists to ask |
-| `running` | `run_begins()`, which the program calls as its kernel starts | the direct forms answer `refused` and `cannot`; the keyed `set(RateKey<M>, hz)` is the one switch, made by the power manager `M` |
+| `running` | `run_begins()`, which the kernel calls as `run()` begins where the program names the clock in its managed platform type (`Managed`, [power.md](power.md#the-commitment)) | the direct forms answer `refused` and `cannot`; the keyed `set(RateKey, hz)` is the one switch, made by the power manager in its clock round |
 | `failed` | the security system's interrupt body, `failure_isr()` | none until `follow_failure()` has told every user |
 
-`RateKey<M>` can be made only by `M`: it is the seam a power manager's
-clock round will use, the manager that asks the bus objects to finish
-their tenures before it switches. No manager is built yet, no kernel
-calls `run_begins()`, and today's callers of `set()` are setup code and
-console commands with nothing else on the wire.
+**No free switch.** A dynamic clock has no public `set()`: program code
+that calls one - from `main()` or from an active object's dispatch -
+finds a private member and does not compile (a negative fixture per
+family with a dynamic clock, each of the two). The switch it does
+offer takes a `RateKey`, which only the power manager can make, whose
+clock round asks every voter to finish what it has and hold, then
+switches ([power.md](power.md#the-clock-round), "The clock round"): the
+key's default constructor is private and its one friend,
+`RateKeyIssuer` (`util/power.hpp`), makes one for `PowerManager` alone,
+so a key made anywhere else does not compile either. Before the kernel
+runs, the rate is the one `init()` or `init(hz)` started at. The rule
+stops the accidental switch, not the deliberate one: a pointer to the
+private member smuggled out by code written for the purpose is out of
+its scope. Two checks stand behind it. At compile time, a platform that
+declares a dynamic clock says its switch belongs to a manager, and the
+kernel's `run()` over a pack that lacks one does not build
+(`kernel/tenuto.hpp`). At run time, the clock's own unkeyed path
+refuses once the state is `running`, and so does `init(hz)`, the
+starting rate, once the kernel runs or the crystal has failed. A bench
+letter switches the same way, through a round driven outside every
+kernel (`util/test_rate.hpp`'s `RateRound`, which refuses inside a
+dispatch: a program whose kernel runs posts to its own manager).
 
 **A crystal's failure concerns every program, fixed or dynamic.** Where
 the family has a security system (the clock failure detector on the AVR
@@ -273,17 +292,22 @@ host's `fail_over()` claims a transfer it finds under the interrupt mask
 (its state set idle, so a completion racing the claim ends nothing),
 silences it outside the mask (its `recover()`) and owes the requester
 the answer `clock_lost_status`, which it tells once through its
-`clock_lost()` edge for the program to post as the transfer's
-completion; a converter stops its conversion; a UART whose baud the
+`clock_lost()` edge: where the program declares its clock, the power
+manager runs `follow_failure()` in its next dispatch, rung at the
+kernel's next turn once the failure body has counted the failure (the
+body itself posts nothing: [power.md](power.md), "The forced commit"),
+and tells every bus object it votes with, which reads its
+engine's edge and answers the requester; elsewhere the program reads the
+edge and posts the completion; a converter stops its conversion; a UART whose baud the
 fallback cannot make answers false and is left as it was.
 `follow_failure()` answers `done` when every user follows, `failed`
 when one cannot, and `refused` when there was no failure. On a clock
 whose set is a prescaler ladder (the AVR, the CH32V00x) the set is the
 dead root's over the divider, not the silicon's: after the forced
 commit `fallen()` holds and every switch is refused until an `init()`
-whose root truly comes back, after which a `set()` tells the users; an
-`init()` whose root stays dead keeps `fallen()`, and since no `set()`
-can follow, it tells every user the rate the silicon runs after it, by
+whose root truly comes back, after which a round's switch tells the
+users; an `init()` whose root stays dead keeps `fallen()`, and since no
+switch can follow, it tells every user the rate the silicon runs after it, by
 the forced commit's verbs.
 The pack must name the fallback where the clock indexes its rates (the
 HSI's rate on the STM32F4 and the CH32), checked where the body is
@@ -420,7 +444,7 @@ as built ([the STM32G0 clock page](../stm32g0/clock.md)):
   the wake convention, after the active object the deadline was for
   has run, at 16 MHz with the PLL off; a program that wants its rate
   back before any active object runs calls `restore()` from the wake's
-  own interrupt handler (legal there: it does nothing while a `set()`
+  own interrupt handler (legal there: it does nothing while a switch
   is in progress in thread mode). And HSISYS is never left divided
   behind a PLL rate: the divider a program climbed from is written
   back to 0 after every switch onto the PLL, or a Stop would land on
@@ -433,7 +457,7 @@ as built ([the STM32G0 clock page](../stm32g0/clock.md)):
 
 What the build enforces: a driver initialized with a dynamic clock is
 among its users or does not compile (`clock_follows`); a rate outside
-a pack's `set<hz>()` does not compile; a Range 2 rate above 16 MHz and
+a pack's `init<hz>()` does not compile; a Range 2 rate above 16 MHz and
 a low-power-run rate above 2 MHz do not compile; the timers and the
 three USART personalities without a `commit` refuse a dynamic clock
 at their `init`.
@@ -444,7 +468,7 @@ at their `init`.
 |--------|--------|------|
 | `ClockUser` (concept) | `util/clock.hpp` | what a dynamic clock's user must offer (`serves(hz)`, `prepare(hz)`, `commit(hz)`) |
 | `ClockReady`, `RateChange`, `ClockState` | `util/clock.hpp` | a user's answer, a switch's answer, the clock's situation |
-| `RateKey<M>` | `util/clock.hpp` | the key of the switch while the clock is `running` |
+| `RateKey` | `util/clock.hpp` | the key of the switch while the clock is `running` |
 | `CrystalFaultPanic<P>` | `util/clock.hpp` | a fixed clock's default answer to a crystal's failure |
 | `users_serve`, `users_prepare`, `users_commit` | `util/clock.hpp` | the folds every family's clock calls over its users |
 | `clock_hz(clock)` | `util/clock.hpp` | the rate of either kind of clock |

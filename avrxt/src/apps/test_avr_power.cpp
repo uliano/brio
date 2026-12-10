@@ -61,7 +61,7 @@ namespace {
 
 using namespace brio;
 
-using P = AvrPlatform;
+using P = brio::Managed<AvrPlatform>;   // managed: a power manager runs here, every vote commits
 // The board's HF clock: its source and rate are the board file's.
 using SysClock = board::Clock;   // the board's HF source (board.hpp)
 constexpr SysClock clock;
@@ -120,10 +120,10 @@ using Bus = BusMaster<FakeBus, P>;
 struct Blip {};
 
 /// The other stakeholder, and the one that asks: it requests the sleeps,
-/// hears the votes come back, votes itself, listens for the WakeReport
+/// hears the votes come back, votes itself, counts the Resume that ends
 /// and owns the time event test c arms. One AO in both roles is the
 /// normal shape - a stakeholder usually has an opinion AND a schedule.
-struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip> {
+struct Probe : Fsm<Probe, SleepVote, PrepareSleep, Resume, Blip> {
     static inline EventQueue<Event, 8, P> queue;
     static inline TimeEvent<P, Probe, Blip> deadline{Blip{}};
 
@@ -132,7 +132,7 @@ struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip> {
     static inline bool last_ok = false;        ///< the last one's verdict
     static inline uint8_t asked = 0;           ///< PrepareSleeps received
     static inline SleepDepth asked_depth = SleepDepth::none;
-    static inline uint8_t wakes = 0;           ///< WakeReports received
+    static inline uint8_t wakes = 0;           ///< Resumes received
     static inline SleepDepth woke_from = SleepDepth::none;
     static inline uint16_t blips = 0;
 
@@ -153,7 +153,7 @@ struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip> {
                 p.reply.send(SleepVote{accept});
                 return handled();
             },
-            [](WakeReport w) {
+            [](Resume w) {
                 ++wakes;
                 woke_from = w.was;
                 return handled();
@@ -513,12 +513,12 @@ void tb_standby() {
     // The first event after the wake.
     const uint8_t wakes_before = Probe::wakes;
     release_sleep();
-    print(serial, "  WakeReport: ", Probe::wakes - wakes_before, " received, was=",
+    print(serial, "  Resume: ", Probe::wakes - wakes_before, " received, was=",
           depth_name(Probe::woke_from), crlf);
     verdict("the first event after the wake disarms",
             SLPCTRL.CTRLA == 0 && !P::sleep_armed() &&
             AvrSleepSite::armed() == SleepDepth::none);
-    verdict("and publishes the WakeReport of the depth that was armed",
+    verdict("and releases the voter with the depth that was armed",
             Probe::wakes == wakes_before + 1 && Probe::woke_from == SleepDepth::standby);
     verdict("the no-op request behind it still replies ok", Probe::last_ok);
     verdict("the manager forgot the round", Pm::armed_depth() == SleepDepth::none);
@@ -632,18 +632,19 @@ void te_locks() {
                 Probe::last_ok &&
                 SLPCTRL.CTRLA == (SLPCTRL_SMODE_IDLE_gc | SLPCTRL_SEN_bm) &&
                 Pm::armed_depth() == SleepDepth::light);
-        verdict("and the stakeholders vote on the CLAMPED depth",
-                Probe::asked_depth == SleepDepth::light);
+        verdict("and nobody is asked: the clamped depth is the shallow rung, which takes no vote",
+                Probe::asked_depth == SleepDepth::none);
     }
     verdict("the lock's scope ended, the ladder is whole again",
             Pm::ceiling() == SleepDepth::deep);
 
-    // This request is also the wake: it disarms the light round, reports
-    // it, and is then judged against the machine as it is now.
+    // This request is also the wake: it disarms the light rung, releases
+    // nobody (nobody was asked), and is then judged against the machine as
+    // it is now - a round whose voters each get one Resume when it ends.
     const uint8_t wakes_before = Probe::wakes;
     ask(SleepDepth::deep);
-    verdict("the request that arrives armed is first of all a wake",
-            Probe::wakes == wakes_before + 1 && Probe::woke_from == SleepDepth::light);
+    verdict("the request that arrives armed is first of all a wake, with no Resume owed",
+            Probe::wakes == wakes_before);
     verdict("and the fresh round arms the full depth",
             SLPCTRL.CTRLA == (SLPCTRL_SMODE_PDOWN_gc | SLPCTRL_SEN_bm));
     release_sleep();
@@ -656,9 +657,9 @@ void te_locks() {
 
     Probe::asked_depth = SleepDepth::none;
     ask(SleepDepth::deep);
-    verdict("a deep request under both locks arms the shallowest",
+    verdict("a deep request under both locks arms the shallowest, with no vote",
             SLPCTRL.CTRLA == (SLPCTRL_SMODE_IDLE_gc | SLPCTRL_SEN_bm) &&
-            Probe::asked_depth == SleepDepth::light);
+            Probe::asked_depth == SleepDepth::none);
     release_sleep();
 
     light_lock.release();

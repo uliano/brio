@@ -172,7 +172,11 @@ The queue's depth is counted in those slots: `pending_depth` requests
 held waiting, the one held in flight, `pending_depth` more posted
 beyond them and waiting to be answered `spi_rejected`, a completion
 and a sleep vote (three more on a timed bus: a timeout or two and the
-marker). One spare slot holds the event being dispatched, and a request
+marker; one more where the program declares a deep sleep site, the
+`Resume`, and three where it declares a dynamic clock, the `Resume`,
+the clock round's question and the `ClockLost` notice - [power.md](power.md),
+"The commitment", which also says how a bus holds
+its requests during a round). One spare slot holds the event being dispatched, and a request
 the FIFO has no room for is answered from there. The slots
 are not reserved by event type: the second `pending_depth` is what
 keeps a burst of excess requests from crowding out a completion (an

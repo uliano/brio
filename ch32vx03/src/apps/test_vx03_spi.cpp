@@ -219,6 +219,7 @@
 #include "kernel/post.hpp"
 #include "kernel/tenuto.hpp"
 #include "kernel/time.hpp"
+#include "util/test_rate.hpp"
 #include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"
@@ -6085,6 +6086,7 @@ void tr_next_request() {
 using Dyn = DynamicClock<Rates<Clock<ClockSource::pll, 144'000'000>, Clock<ClockSource::pll, 96'000'000>,
                                Clock<ClockSource::pll, 48'000'000>>,
                          Ticker, Serial, PairHost>;
+using DynRounds = brio::RateRound<brio::Managed<brio::Ch32vx03Platform<>, Dyn>>;   // its one switch: a clock round
 
 /// The ceiling this letter declares: 6 MHz, which /8 honours on a 48 MHz
 /// bus and /16 on a 72 MHz one.
@@ -6101,7 +6103,7 @@ void to_rebase() {
         // switch, whose switch is the commit() this letter is about.
         console_drain_ticks();
         (void)PairHost::init(Dyn{}, rebase_ceiling);
-        const bool switched = brio::drained_switch<Ruler, Serial>([&] { return Dyn::set_index(i); }) == RateChange::done;
+        const bool switched = brio::drained_switch<Ruler, Serial>([&] { return DynRounds::set_index(i); }) == RateChange::done;
         const uint32_t hz = Dyn::rate_hz(i);
         const uint32_t bus = Dyn::rate_pclk1_hz(i);
         // What commit() must have computed, from first principles.
@@ -6135,7 +6137,7 @@ void to_rebase() {
               " at least), ", exact(e, o) ? "exact both ways" : "NOT EXACT", crlf);
     }
     console_drain_ticks();
-    (void)brio::drained_switch<Ruler, Serial>([&] { return Dyn::set_index(0); });
+    (void)brio::drained_switch<Ruler, Serial>([&] { return DynRounds::set_index(0); });
     (void)link_command_mode();
     bench.verdict("REBASE() FOLLOWS THE CLOCK: at 144, 96 and 48 MHz the engine's bus rate, the declared ceiling's "
                   "code and the rate /2 really runs at are what the new bus makes them",

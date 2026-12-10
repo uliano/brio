@@ -202,7 +202,7 @@ Tasks - what an application names ([design/clock.md](../design/clock.md)):
 | Task | Verbs |
 |------|-------|
 | `Clock<ClockSource, source_hz, ClockDiv, oschf_hz>` | `init()` -> bool (running from the requested source), `matches_fuse()` (true where FRQSEL sets OSCHF's rate; the EA's one fuse read), `hz`, `is_static = true`; `oschf_hz` the fallback's OSCHF rate, the source's own on the DA/DB and the fuse's claim on the EA (below); sources `internal`, `crystal` (DB, EA), `external` (DB and EA via XOSCHF; DA directly on PA0, asked of TCD0 first because EXTS answers only while the clock is requested, and selected only when it answers), `osc32k`, `xosc32k` (forced on while it is waited for, the force dropped once the main clock requests it; the wait runs on OSC32K, selected first and forced for it, the force given back when the crystal takes over and kept with OSC32K as the fallback) |
-| `DynamicClock<Boot, Users...>` | `init()`, `hz()`, `prepare(hz)` -> `ClockReady`, `commit()` / `set<hz>()` / `set(hz)` -> `RateChange`, `abandon()`, `state()`, `run_begins()`, the keyed `prepare`/`set(RateKey<M>, hz)`, `failure_isr()` and `follow_failure()` (the DB and the EA), `can_run_at(hz)`, `lists<U>`; `is_static = false` |
+| `DynamicClock<Boot, Users...>` | `init()`, `init<hz>()` / `init(hz)` (a starting rate), `hz()`, `state()`, `run_begins()`, the keyed `set(RateKey, hz)` -> `RateChange` (the power manager's clock round, the one switch), `failure_isr()` and `follow_failure()` (the DB and the EA), `can_run_at(hz)`, `lists<U>`; `is_static = false` |
 | vocabulary | `ClockDiv`, `clock_divisor()`, `div_for()`, `oschf_frqsel()` (DA/DB), `clock_timebase_for()`, `MainSource`, `CfdSource`, `PllSource`, `PllMultiplier`, `Xosc32kStartup`, `XoschfStartup` |
 | waits | `delay_us(clock, us)`, `delay_us_runtime(cycles_per_us, us)`, `cycles_per_us(hz)`, `delay_cycles(n)` (raw cycles: for clocks below 1 MHz) (`avrxt/delay.hpp`) |
 
@@ -233,7 +233,9 @@ hardware keeps counting).
 ```cpp
 using Boot = brio::Clock<brio::ClockSource::crystal, 24'000'000>;
 using SysClock = brio::DynamicClock<Boot, Serial, Adc<0>>;   // the users it commits
-(void)SysClock::set<4'000'000>();    // done, or busy with nothing moved: the users asked, the prescaler, then told
+SysClock::init();                    // 24 MHz (or init<4'000'000>(): start at 4)
+brio::post<Pm>(brio::RateRequested{SysClock::rate_hz(1), brio::reply_to<Me, brio::RateOutcome>()});   // during run(): the one switch, a clock round
+                                     // the round: the users asked, the prescaler, then told
 ```
 
 **A 32 kHz crystal** for the RTC and for OSCHF auto-tune, started
@@ -504,9 +506,9 @@ flash on this source (a cost note, not a fault).
 
 **Cost.** `Clock::init()` on the EA: one fuse read, five protected
 writes (RUNSTDBY, prescaler, CLKSEL, XOSCHFCTRLA, CLKSEL), one store of
-TIMEBASE, and the status polls. A `DynamicClock::set<hz>()` adds ONE
-store of a constant (TIMEBASE) to the prescaler's protected write; the
-run-time `set(hz)` adds a lookup of the rate's index and a 32-bit
+TIMEBASE, and the status polls. A `DynamicClock` switch at a rate known
+at compile time adds ONE store of a constant (TIMEBASE) to the
+prescaler's protected write; at a rate chosen at run time it adds a lookup of the rate's index and a 32-bit
 compare with the current rate to place that store - counted in
 `test_avr_clock`'s listing, against the run-time `div_for`'s divisions
 it already pays.

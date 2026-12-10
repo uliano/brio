@@ -73,6 +73,7 @@
 #include "kernel/tenuto.hpp"
 #include "kernel/time.hpp"
 #include "kernel/time_event.hpp"
+#include "util/test_rate.hpp"
 #include "util/print.hpp"
 #include "util/ring.hpp"
 #include "util/test_wait.hpp"
@@ -117,6 +118,7 @@ using P = AvrPlatform;
 using Serial = Uart<2, Route::alt1>;
 constexpr Serial serial;
 using DynClock = DynamicClock<SysClock, Serial>;
+using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
 
 // ---- the instrument ----------------------------------------------------------
 using Alarm = Tcb<0>;                ///< f's wake source, g's producer pace, w's edge
@@ -262,7 +264,7 @@ bool drained_for_window() {
 /// with a byte in flight answers busy and nothing moves).
 bool switched(uint32_t hz) {
     (void)console_drain();
-    return DynClock::set(hz) == brio::RateChange::done;
+    return DynClockRounds::set(hz) == brio::RateChange::done;
 }
 
 /// A spin on a flag an interrupt handler sets, or on the tick count,

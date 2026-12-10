@@ -87,8 +87,8 @@ void clock_fuse() {
     (void)Clock<ClockSource::external, 20'000'000, ClockDiv::div2>::init();
     using Dyn = DynamicClock<Internal20>;
     (void)Dyn::init();
-    Dyn::set<5'000'000>();
-    (void)Dyn::set(10'000'000u);
+    (void)Dyn::init<5'000'000>();   // a starting rate; the switch is the manager's round
+    (void)Dyn::init(10'000'000u);
     ClockTimebase::write(clock_timebase_for(Internal20::hz));
     (void)ClockTimebase::read();
 }

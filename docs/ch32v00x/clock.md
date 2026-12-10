@@ -118,10 +118,12 @@ the HSE's 4..25 MHz, `init()` setting the wait states first, handing
 the crystal pads to the oscillator and returning false for a root that
 never comes ready. `DynamicClock<Boot,
 Users...>` is the runtime regime in the AVR's shape: Boot names the
-root at its undivided rate, `set<hz>()` / `set(hz)` name the new rate,
-ask every user (one with work in flight answers busy and nothing
-moves), move HPRE - wait states raised before a rise and lowered after
-a fall - and tell every user, answering `done`, `busy` or `refused`;
+root at its undivided rate, `init<hz>()` / `init(hz)` start at another
+rate of its set, and the one switch is the power manager's clock round
+(the keyed `set(RateKey, hz)`), which asks every user (one with work in
+flight answers busy and the round waits), moves HPRE - wait states
+raised before a rise and lowered after a fall - and tells every user,
+answering `done`, `busy` or `refused`;
 over an HSE boot, `failure_isr()` (the NMI's body) and
 `follow_failure()` take the security system's fall to the HSI
 ([../design/clock.md](../design/clock.md), "Three situations"); and the
@@ -147,9 +149,9 @@ constexpr SysClock clock;
 SysClock::init();                 // 48 MHz, two wait states
 Serial::init(clock, 115200);      // asserts it is among the users
 brio::Ticker::init(clock);
-if (SysClock::set<6'000'000>() == brio::RateChange::busy) {
-    // the console had a byte on its way out: nothing moved, ask again
-}                                 // done: HPRE /8, 0 waits, the users told
+// during run(), the one switch: the power manager's clock round
+// (HPRE /8, 0 waits, the users told; a byte on its way out is waited for)
+brio::post<Pm>(brio::RateRequested{SysClock::rate_hz(1), brio::reply_to<Me, brio::RateOutcome>()});   // during run(): the one switch, a clock round
 ```
 
 A program with one rate names `Clock<...>` alone and every driver

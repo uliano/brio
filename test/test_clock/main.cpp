@@ -89,11 +89,6 @@ struct Converter {
 
 using Clock = SimDynamicClock<SimRates<48'000'000, 24'000'000, 1'000'000, 8'000'000>, Port, Tick, Converter, Host>;
 
-/// The one type that may make a keyed switch: the power manager's stand-in.
-struct Manager {
-    static RateChange switch_to(uint32_t hz) { return Clock::set(RateKey<Manager>{}, hz); }
-};
-
 void fresh() {
     SimPl011::reset_all();
     HostPlatform::reset();
@@ -122,8 +117,8 @@ TEST_CASE("the concept: the three members, serves() a constant") {
     static_assert(fail_over_user<Port> && fail_over_user<Host> && !fail_over_user<Converter>);
     static_assert(users_serve<Port, Tick, Converter>(8'000'000));
     static_assert(!users_serve<Tick>(999));
-    static_assert(Clock::lists<Port> && Clock::lists<Tick> && !Clock::lists<Manager>);
-    static_assert(clock_follows<Clock, Port>() && !clock_follows<Clock, Manager>());
+    static_assert(Clock::lists<Port> && Clock::lists<Tick> && !Clock::lists<SimClockBench>);
+    static_assert(clock_follows<Clock, Port>() && !clock_follows<Clock, SimClockBench>());
 }
 
 TEST_CASE("a switch asks, then tells: busy moves nothing, ready moves everything") {
@@ -133,18 +128,18 @@ TEST_CASE("a switch asks, then tells: busy moves nothing, ready moves everything
     // A byte in the port's FIFO: the switch is busy, and nothing moved.
     const uint32_t ibrd = SimPl011::regs<0>().UARTIBRD;
     REQUIRE(Port::write_byte(0x55));
-    CHECK(Clock::set(24'000'000) == RateChange::busy);
+    CHECK(SimClockBench::set<Clock>(24'000'000) == RateChange::busy);
     CHECK(Clock::hz() == 48'000'000u);
     CHECK(SimClockBench::hz == 48'000'000u);
     CHECK(SimClockBench::switches == 0u);
     CHECK(SimPl011::regs<0>().UARTIBRD == ibrd);
     CHECK(Tick::commits == 0u);
     CHECK(Converter::commits == 0u);
-    CHECK(Clock::commit() == RateChange::refused);   // nothing was prepared
+    CHECK(SimClockBench::commit<Clock>() == RateChange::refused);   // nothing was prepared
 
     // The wire takes it: done, the tree moved and every user told the rate.
     REQUIRE(SimPl011::shift<0>().has_value());
-    CHECK(Clock::set(24'000'000) == RateChange::done);
+    CHECK(SimClockBench::set<Clock>(24'000'000) == RateChange::done);
     CHECK(Clock::hz() == 24'000'000u);
     CHECK(SimClockBench::hz == 24'000'000u);
     CHECK(Tick::hz == 24'000'000u);
@@ -152,9 +147,9 @@ TEST_CASE("a switch asks, then tells: busy moves nothing, ready moves everything
     CHECK(Port::actual_baud(24'000'000) == 9600u);
 
     // prepare() and commit() apart, and abandon() between them.
-    CHECK(Clock::prepare(8'000'000) == ClockReady::ready);
-    Clock::abandon();
-    CHECK(Clock::commit() == RateChange::refused);
+    CHECK(SimClockBench::prepare<Clock>(8'000'000) == ClockReady::ready);
+    SimClockBench::abandon<Clock>();
+    CHECK(SimClockBench::commit<Clock>() == RateChange::refused);
     CHECK(Clock::hz() == 24'000'000u);
 }
 
@@ -163,18 +158,18 @@ TEST_CASE("cannot is never hidden by busy, and a rate outside the pack is refuse
     Converter::converting = true;
     REQUIRE(Port::write_byte(0xA5));
     // 1 MHz: the port and the converter both say no; cannot wins.
-    CHECK(Clock::prepare(1'000'000) == ClockReady::cannot);
-    CHECK(Clock::set(1'000'000) == RateChange::refused);
+    CHECK(SimClockBench::prepare<Clock>(1'000'000) == ClockReady::cannot);
+    CHECK(SimClockBench::set<Clock>(1'000'000) == RateChange::refused);
     // 8 MHz: both busy.
-    CHECK(Clock::set(8'000'000) == RateChange::busy);
-    CHECK(Clock::set(12'000'000) == RateChange::refused);   // not in the pack
+    CHECK(SimClockBench::set<Clock>(8'000'000) == RateChange::busy);
+    CHECK(SimClockBench::set<Clock>(12'000'000) == RateChange::refused);   // not in the pack
     CHECK(SimClockBench::switches == 0u);
 }
 
 TEST_CASE("a failed switch goes back and tells nobody but the held tick") {
     fresh();
     SimClockBench::fail_next = true;
-    CHECK(Clock::set(24'000'000) == RateChange::failed);
+    CHECK(SimClockBench::set<Clock>(24'000'000) == RateChange::failed);
     CHECK(Clock::hz() == 48'000'000u);
     CHECK(SimClockBench::hz == 48'000'000u);
     CHECK(Tick::commits == 1u);          // restarted at the rate left
@@ -187,7 +182,7 @@ TEST_CASE("a switch whose return fails too lands on the fallback and tells every
     fresh();
     SimClockBench::fail_next = true;
     SimClockBench::fail_return = true;
-    CHECK(Clock::set(24'000'000) == RateChange::failed);
+    CHECK(SimClockBench::set<Clock>(24'000'000) == RateChange::failed);
     CHECK(Clock::hz() == 8'000'000u);
     CHECK(SimClockBench::hz == 8'000'000u);
     CHECK(Converter::hz == 8'000'000u);
@@ -197,8 +192,8 @@ TEST_CASE("a switch whose return fails too lands on the fallback and tells every
 
 TEST_CASE("the tick is held across a switch and restarted at the commit") {
     fresh();
-    CHECK(Clock::prepare(24'000'000) == ClockReady::ready);
-    REQUIRE(Clock::commit() == RateChange::done);
+    CHECK(SimClockBench::prepare<Clock>(24'000'000) == ClockReady::ready);
+    REQUIRE(SimClockBench::commit<Clock>() == RateChange::done);
     CHECK(Tick::counting);
     CHECK(Tick::hz == 24'000'000u);
 }
@@ -206,7 +201,7 @@ TEST_CASE("the tick is held across a switch and restarted at the commit") {
 TEST_CASE("a crystal's failure inside a switch: its record wins") {
     fresh();
     SimClockBench::fall_inside = true;
-    CHECK(Clock::set(24'000'000) == RateChange::failed);
+    CHECK(SimClockBench::set<Clock>(24'000'000) == RateChange::failed);
     CHECK(Clock::state() == ClockState::failed);
     CHECK(Clock::hz() == 8'000'000u);
     CHECK(Tick::hz == 8'000'000u);
@@ -216,16 +211,15 @@ TEST_CASE("a crystal's failure inside a switch: its record wins") {
     CHECK(Converter::hz == 8'000'000u);
 }
 
-TEST_CASE("once the kernel runs a direct switch is refused, and the keyed one is not") {
+// The keyed switch is the power manager's alone (util/clock.hpp's RateKey):
+// test/test_power_round makes it, through the manager's clock round.
+TEST_CASE("once the kernel runs a direct switch is refused") {
     fresh();
     Clock::run_begins();
     CHECK(Clock::state() == ClockState::running);
-    CHECK(Clock::prepare(24'000'000) == ClockReady::cannot);
-    CHECK(Clock::set(24'000'000) == RateChange::refused);
+    CHECK(SimClockBench::prepare<Clock>(24'000'000) == ClockReady::cannot);
+    CHECK(SimClockBench::set<Clock>(24'000'000) == RateChange::refused);
     CHECK(Clock::hz() == 48'000'000u);
-    CHECK(Manager::switch_to(24'000'000) == RateChange::done);
-    CHECK(Clock::hz() == 24'000'000u);
-    CHECK(Converter::hz == 24'000'000u);
 }
 
 TEST_CASE("a crystal's failure: the tick told in the handler, the rest at the forced commit") {
@@ -238,9 +232,8 @@ TEST_CASE("a crystal's failure: the tick told in the handler, the rest at the fo
     CHECK(Tick::hz == 8'000'000u);
     CHECK(Tick::commits == 1u);
     CHECK(Converter::commits == 0u);      // not yet: main context's
-    // Until the forced commit no switch is anyone's, keyed or not.
-    CHECK(Clock::set(48'000'000) == RateChange::refused);
-    CHECK(Manager::switch_to(48'000'000) == RateChange::refused);
+    // Until the forced commit no switch is anyone's.
+    CHECK(SimClockBench::set<Clock>(48'000'000) == RateChange::refused);
 
     // A byte in flight does not hold the forced commit, and a transfer in
     // flight is ended, owed its answer: no prepare().

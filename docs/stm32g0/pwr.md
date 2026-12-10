@@ -178,8 +178,8 @@ the machine will really do.
 **Standby and Shutdown are off the ladder on purpose**, two modes the
 silicon has that are deliberately not rungs.
 The power model is built on the program RESUMING: "the manager's next
-dispatch - of ANY event - first disarms the site and publishes a
-WakeReport". After this family's Standby or Shutdown there is no next
+dispatch - of ANY event - first disarms the site and releases the
+voters". After this family's Standby or Shutdown there is no next
 dispatch (4.3.8: "program execution restarts in the same way as after a
 reset"). A site that armed one would leave a manager waiting for a wake
 that arrives as a reboot. Both remain reachable through

@@ -90,10 +90,8 @@ What decides correctness even there:
   driver that follows the tree and takes a dynamic clock (the serial
   port, the ticker, the SPI and I2C hosts) does not compile unless it is
   listed among the users; the timers, the ADC and the I2S take a static
-  clock only. `set<hz>()`, `set(hz)` and `set_index()` are called from
-  `main()` or an active object's handler, never from an interrupt
-  handler, one caller at a time, and only while nothing that depends on
-  the rate is mid-transfer; `restore()` is the sleep site's
+  clock only. The one switch is the power manager's clock round, which
+  waits until nothing that depends on the rate is mid-transfer; `restore()` is the sleep site's
   ([sleep.md](sleep.md)), called on its wake path, an interrupt body
   among them, and does nothing while a switch is in progress.
 
@@ -252,15 +250,16 @@ the pack answers `rate_count`, `rate_hz(i)`, `rate_index()`,
 `rate_pclk1_hz(i)`, `rate_pclk2_hz(i)`, `rate_usb_hz(i)`,
 `rate_source(i)` - the discrete-rate surface
 [ch32vx03/delay.hpp](../../brio/ch32vx03/delay.hpp) indexes its
-per-rate table by. `set<hz>()` and `set(hz)` take the first rate at
-that rate, `set_index<i>()` and `set_index(i)` name one exactly, each
-answering a `RateChange` (`done`, `busy` with nothing moved, `refused`,
-`failed` with the rate it left back; `prepare`, `commit()` and
-`abandon()` the three apart; `state()`, `run_begins()` and the keyed
-`set(RateKey<M>, hz)` the situations; `fallback_index()`, `failure_isr()`
+per-rate table by. `init<hz>()` and `init(hz)` start at another rate of
+the pack (the first at that hz); `index_of<Rate>()` names a rate's index
+from its type; the one switch is the power manager's clock round, the
+keyed `set(RateKey, hz)` or `set_index(RateKey, i)`, answering a `RateChange`
+(`done`, `busy` with nothing moved, `refused`, `failed` with the rate it
+left back; `state()` and `run_begins()` the situations; `fallback_index()`, `failure_isr()`
 and `follow_failure()` the security system's fall, the section above) (two
 rates may share an hz: 48 MHz from the HSI's PLL and from a crystal's
-are different tuples), `restore()` puts the current rate back with no
+are different tuples, and on such a pack a round is asked by index,
+`RateIndexRequested`, the hertz form not compiling), `restore()` puts the current rate back with no
 switch, `switching()` says a switch is between its first and its last
 store, and `lists<U>` is what a clocked driver asserts about itself.
 **A user is handed HCLK**, never a bus rate: `pclk1_hz_at(hclk)` and
@@ -336,7 +335,8 @@ using SysClock = brio::DynamicClock<brio::Rates<Top, Mid, Boot>,
 constexpr SysClock clock;
 
 SysClock::init();                  // Top, the pack's first
-(void)SysClock::set<48'000'000>();   // done, or busy with nothing moved: the users asked, the switch, then told
+brio::post<Pm>(brio::RateRequested{SysClock::rate_hz(1), brio::reply_to<Me, brio::RateOutcome>()});   // during run(): the one switch, a clock round
+                                    // the round: the users asked, the switch, then told
 SysClock::restore();               // after a wake that dropped the tree
 ```
 

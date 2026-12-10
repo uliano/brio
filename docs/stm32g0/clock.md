@@ -274,18 +274,16 @@ difference. (It is also NOT a way round 2.2.4 - measured, usart.md.)
   `rate_index()` / `rate_regime(i)` / `rate_source(i)` /
   `power_regime()`, `lists<U>`, `index_of(hz)` / `can_run_at(hz)`,
   `init()` (the boot rate, no switch, then the prefetch on as
-  `Clock::init()` sets it), `prepare(hz)` / `prepare_index(i)`
-  (`ClockReady`, the users asked, nothing waited for), `commit()`,
-  `abandon()`, `set<hz>()` (a rate outside the pack does not compile) /
-  `set(hz)` - the FIRST rate at that hz - and `set_index<i>()` /
-  `set_index(i)` to name one exactly, each answering `RateChange`
+  `Clock::init()` sets it) and `init<hz>()` (a rate outside the pack
+  does not compile) / `init(hz)` - the FIRST rate at that hz - to start
+  at another; `state()` and `run_begins()` (the three situations,
+  `failed` never arising here); the keyed `set(RateKey, hz)`, the power
+  manager's clock round and the one switch, answering `RateChange`
   (`done`, `busy` with nothing moved, `refused`, `failed` with the rate
-  it left back); each asks the users, runs the rate's `apply()` inside
+  it left back): it asks the users, runs the rate's `apply()` inside
   the direction-aware ladder, then tells the users in list order;
-  `state()` and `run_begins()` (the three situations, `failed` never
-  arising here), the keyed `prepare`/`set(RateKey<M>, hz)`;
   `restore()` (the current rate after a Stop, no switch; nothing done
-  when SWS already reports its root, or while a `commit()` is in progress
+  when SWS already reports its root, or while a switch is in progress
   - legal from an ISR); `switching()`.
 - `Rcc` - `hsi_enable`/`hsi_ready`/`hsi_wait_ready`, `hsi_div` (code
   0..7 = divide by 2^code), `pll_enable`/`pll_ready`/`pll_wait`,

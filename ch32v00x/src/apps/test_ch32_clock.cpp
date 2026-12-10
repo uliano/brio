@@ -54,6 +54,7 @@
 #include "ch32v00x/platform.hpp"
 #include "ch32v00x/ticker.hpp"
 #include "ch32v00x/usart.hpp"
+#include "util/test_rate.hpp"
 #include "util/print.hpp"
 #include "util/testbench.hpp"
 #include "util/test_wait.hpp"
@@ -88,6 +89,7 @@ using PllBoot = std::conditional_t<board::has_crystal, Clock<ClockSource::pll, 4
 using HseBoot = Clock<ClockSource::crystal, 24'000'000, 24'000'000>;
 using Boot = std::conditional_t<hse_image, HseBoot, PllBoot>;
 using SysClock = DynamicClock<Boot, Ticker, Serial>;
+using SysClockRounds = brio::RateRound<brio::Managed<brio::Ch32v00xPlatform<>, SysClock>>;   // its one switch: a clock round
 constexpr SysClock clock;
 
 TestBench<Serial> bench;
@@ -184,7 +186,7 @@ void tc_trim() {
 // ---------------------------------------------------------------------------
 bool rung(uint32_t hz) {
     console_drain();
-    const bool switched = SysClock::set(hz) == RateChange::done;
+    const bool switched = SysClockRounds::set(hz) == RateChange::done;
     if (!switched) {
         return false;
     }
@@ -213,7 +215,7 @@ void td_ladder() {
     }
     bench.verdict("every rung of the ladder switched, timed and printed clean", ok);
     bench.verdict("a rate no divider reaches is refused, nothing changed",
-                  SysClock::set(10'000'000u) == RateChange::refused && SysClock::hz() == 48'000'000u);
+                  SysClockRounds::set(10'000'000u) == RateChange::refused && SysClock::hz() == 48'000'000u);
     bench.verdict("back at 48 MHz with the part's wait states",
                   Rcc::hpre_code() == 0u && (flash_ctl()->ACTLR & 0x3u) == flash_latency_for(48'000'000));
 }

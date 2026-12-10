@@ -1069,24 +1069,24 @@ dispatch, and only the loop is the suite's.
   still asked first, because the manager waits for unanimity rather than
   stopping at the first no. Posting the engine's completion makes the
   identical request succeed.
-- **Restrictions clamp, and the voters see the clamp.** Under
-  `restrict(light)` a `deep` request arms `SLPCTRL.CTRLA` = 0x01 and the
-  voters are asked at `light`, not at `deep`. Nested locks: the
+- **Restrictions clamp.** Under `restrict(light)` a `deep` request arms
+  `SLPCTRL.CTRLA` = 0x01, and since the clamped depth is the shallow
+  rung, no voter is asked. Nested locks: the
   shallowest live one wins, releasing it falls back to the other,
   releasing twice does not release someone else's, and a moved lock
   keeps the right alive until the mover's scope ends.
-- **The first event after a wake disarms and reports.** `CTRLA` returns
+- **The first event after a wake disarms and releases.** `CTRLA` returns
   to 0x00, `sleep_armed()` reads false, the manager forgets the round
-  and `WakeReport{standby}` reaches the stakeholders that declare it -
-  and the `SleepRequested{none}` that carried the wake still replies ok.
+  and every voter it asked gets `Resume{standby}` - and the
+  `SleepRequested{none}` that carried the wake still replies ok.
 - **A round into POWER-DOWN sleeps for real (letter f).** The same
   two-voter round arms `SMODE` PDOWN, and the kernel's idle hook takes
   it: across a sleep entered right after a tick edge the RUNSTDBY
   stopwatch counts **134 CLK_PER cycles** where the same tick spun
   counts 23024..23041 - power-down stops CLK_PER whatever any RUNSTDBY
   says - and one PIT interrupt ends it. The site stays armed across the
-  wake, and the first event after it disarms and publishes
-  `WakeReport{deep}`.
+  wake, and the first event after it disarms and posts
+  `Resume{deep}`.
 - **A `PowerLock` taken and released in a real ISR leaves the counts
   whole.** TCB0 at 20 kHz takes a standby restriction on one interrupt
   and releases it on the next (3133 turns) while the main context takes

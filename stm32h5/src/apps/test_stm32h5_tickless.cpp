@@ -76,7 +76,7 @@ using SysClock = board::Clock;
 constexpr SysClock clock;
 
 using Tb = brio::LptimTicker<>;
-using P = brio::Stm32h5Platform<Tb>;
+using P = brio::Managed<brio::Stm32h5Platform<Tb>>;   // managed: a power manager runs here, every vote commits
 static_assert(brio::Platform<P>);
 static_assert(brio::Tickless<Tb>);
 using Site = brio::Stm32h5SleepSite<SysClock, Tb>;
@@ -509,7 +509,7 @@ void td_stop_naps() {
 // =============================================================================
 struct Done {};
 
-struct Sleeper : Fsm<Sleeper, SleepVote, PrepareSleep, WakeReport, Done> {
+struct Sleeper : Fsm<Sleeper, SleepVote, PrepareSleep, Resume, Done> {
     static inline EventQueue<Event, 6, P> queue;
     static inline uint16_t votes = 0;
     static inline uint16_t wakes = 0;
@@ -534,7 +534,7 @@ Sleeper::Status Sleeper::only(const Event& e) {
             p.reply.send(SleepVote{true});
             return handled();
         },
-        [](WakeReport w) {
+        [](Resume w) {
             ++wakes;
             last_report = w.was;
             return handled();
@@ -584,7 +584,7 @@ void tf_kernel_stop() {
     print(serial, "  3 s through Stop: ", Probe::fires[0], " / ", Probe::fires[1], " / ", Probe::fires[2],
           " firings, ", Probe::early, " early, the latest ", Probe::late_max, " tick(s) late; ", entries,
           " LPTIM interrupts for ", distinct, " distinct deadlines; the round: ", Sleeper::votes, " reply(ies), ",
-          Sleeper::wakes, " wake report(s) at depth ", static_cast<uint32_t>(Sleeper::last_report), crlf);
+          Sleeper::wakes, " Resume(s) at depth ", static_cast<uint32_t>(Sleeper::last_report), crlf);
     bench.verdict("the manager armed the deep rung", armed && Sleeper::last_ok);
     bench.verdict("the loop's idles were Stops (STOPF) on the wake clock (the HSI until the disarm)",
                   stopf && during == SysclkSource::hsi);
@@ -594,7 +594,7 @@ void tf_kernel_stop() {
     bench.verdict("no firing early, none later than its own tick", Probe::early == 0u && Probe::late_max == 0u);
     bench.verdict("about one LPTIM interrupt per distinct deadline (distinct .. distinct + 8)",
                   entries >= distinct && entries <= distinct + 8u);
-    bench.verdict("SleepRequested{none} closed the round: WakeReport deep, nothing armed, PLL1 back",
+    bench.verdict("SleepRequested{none} closed the round: Resume deep, nothing armed, PLL1 back",
                   Sleeper::wakes == 1u && Sleeper::last_report == SleepDepth::deep &&
                       Site::armed() == SleepDepth::none && Rcc::sysclk_status() == SysclkSource::pll1);
     bench.verdict("the SysTick handler never ran", systick_entries == 0u);

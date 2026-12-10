@@ -201,6 +201,7 @@
 #include "stm32g0/ticker.hpp"
 #include "stm32g0/tim.hpp"
 #include "stm32g0/usart.hpp"
+#include "util/test_rate.hpp"
 #include "util/line_reader.hpp"
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"

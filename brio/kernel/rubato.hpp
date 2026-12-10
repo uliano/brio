@@ -164,6 +164,9 @@ public:
     /// nothing is dispatched before the last init() has run. run() does
     /// this; a host test calls it by hand.
     static void init_all() {
+        if constexpr (requires { P::run_begins(); }) {
+            P::run_begins();   // the optional start call (kernel/platform.hpp)
+        }
         (Aos::queue.set_priority(index_of<Aos>()), ...);
         const uint8_t ceiling = P::ceiling;
         P::ceiling = 0;
@@ -273,11 +276,18 @@ public:
     /// loop again with it still there; one that served nothing ends in
     /// idle_if_empty(), the base's exit.
     [[noreturn]] static void run() {
+        static_assert(Pack<Aos...>::template rate_manager_present<P>(),
+                      "the platform declares a clock switched during run() by its power manager "
+                      "alone, and no object of the pack is that manager: list it (util/power.hpp, "
+                      "Managed)");
         init_all();
         for (;;) {
             P::ceiling = 0;
             std::atomic_signal_fence(std::memory_order_seq_cst);   // the hold before the walk (look() says why)
             const uint32_t seen = TimeEvents<P>::process();
+            if constexpr (requires { P::kernel_turn(); }) {
+                P::kernel_turn();   // the optional turn call (kernel/platform.hpp); a post queues here
+            }
             std::atomic_signal_fence(std::memory_order_seq_cst);
             if (!activate(255).served) {
                 idle_if_empty(seen);

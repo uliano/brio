@@ -367,19 +367,15 @@ template <CycleRuler R, TxIdleSink Console>
  * change() called once and its answer returned as it is: `busy` when the
  * drain ran out of its budget or another user had work in flight, which
  * the letter judges like any other answer. change() is a callable that
- * makes the switch and returns its RateChange - a set(), a set_index(), a
- * keyed set(). Main context; never masks; nothing waits after the drain.
+ * makes the switch and returns its RateChange (util/test_rate.hpp's
+ * RateRound, whose round waits for the console itself: the drain first
+ * keeps the round's wait out of a letter's figures). Main context; never
+ * masks; nothing waits after the drain but what change() waits for.
  */
 template <CycleRuler R, TxIdleSink Console, typename F>
 [[nodiscard]] inline RateChange drained_switch(F&& change, uint32_t budget_us = 200'000u) {
     (void)console_drain<R, Console>(budget_us);
     return change();
-}
-
-/// drained_switch() for the commonest change, DynClock::set(hz).
-template <CycleRuler R, TxIdleSink Console, typename DynClock>
-[[nodiscard]] inline RateChange drained_set(uint32_t hz, uint32_t budget_us = 200'000u) {
-    return drained_switch<R, Console>([hz] { return DynClock::set(hz); }, budget_us);
 }
 
 /**

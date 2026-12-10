@@ -73,7 +73,7 @@ namespace {
 
 using namespace brio;
 
-using P = SamPlatform;
+using P = brio::Managed<SamPlatform>;   // managed: a power manager runs here, every vote commits
 
 constexpr UartPads console_pads{
     .tx = SercomPad::pad0,
@@ -133,7 +133,7 @@ constexpr uint32_t rtc_hz_assumed = TimedSleepConfig{}.rtc_hz;   // 33500
 struct Blip {};      ///< the deadline's payload
 struct Foreign {};   ///< posted by the watchdog early-warning handler
 
-struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip, Foreign> {
+struct Probe : Fsm<Probe, SleepVote, PrepareSleep, Resume, Blip, Foreign> {
     static inline EventQueue<Event, 8, P> queue;
     static inline TimeEvent<P, Probe, Blip> deadline{Blip{}};
 
@@ -176,7 +176,7 @@ Probe::Status Probe::only(const Event& e) {
             p.reply.send(SleepVote{true});
             return handled();
         },
-        [](WakeReport) {
+        [](Resume) {
             ++wakes;
             return handled();
         },
@@ -364,7 +364,7 @@ void tb_round_trip() {
                   "the wall, and behind it only by the stated bias",
                   mill_span <= wall_span + 1u &&
                       mill_span + (wall_span * 88u) / 1000u + 3u >= wall_span);
-    bench.verdict("the round closed by the convention: a wake report, an "
+    bench.verdict("the round closed by the convention: a Resume, an "
                   "ok vote, the alarm down",
                   Probe::wakes >= 1u && Probe::last_ok &&
                       !TimedSite::alarm_armed());
@@ -405,7 +405,7 @@ void tc_foreign() {
     const uint32_t to_blip = wall_ms(Probe::blip_wall - wall0);
     print(serial, "  ", Probe::foreigns, " foreign wake(s); blip after ",
           to_blip, " ms of wall (band 500..", band_hi(500u) + 6u, "); ",
-          Probe::wakes, " wake reports", crlf);
+          Probe::wakes, " Resumes", crlf);
 
     bench.verdict("the intruder woke the machine mid-sleep",
                   Probe::foreigns >= 1u);

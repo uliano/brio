@@ -98,7 +98,7 @@ namespace {
 
 using namespace brio;
 
-using P = Rp2040Platform<>;
+using P = brio::Managed<Rp2040Platform<>>;   // managed: a power manager runs here, every vote commits
 using SysClock = Clock<ClockSource::pll, 125'000'000>;
 constexpr SysClock clock;
 
@@ -563,7 +563,7 @@ void tg_dormant_xosc() {
 // =============================================================================
 struct Blip {};
 
-struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip> {
+struct Probe : Fsm<Probe, SleepVote, PrepareSleep, Resume, Blip> {
     static inline EventQueue<Event, 8, P> queue;
     static inline TimeEvent<P, Probe, Blip> deadline{Blip{}};
 
@@ -592,7 +592,7 @@ struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip> {
                 p.reply.send(SleepVote{accept});
                 return handled();
             },
-            [](WakeReport w) {
+            [](Resume w) {
                 ++wakes;
                 woke_from = w.was;
                 return handled();
@@ -669,7 +669,7 @@ void th_manager() {
                   legs[0].ok && legs[0].manager == SleepDepth::none && legs[1].ok && legs[1].manager == SleepDepth::light && !legs[1].deep &&
                       legs[2].ok && legs[2].manager == SleepDepth::standby && legs[2].deep);
     bench.verdict("deep is refused by the site (no way back configured) and the manager reports the refusal", !legs[3].ok && legs[3].manager == SleepDepth::none);
-    bench.verdict("every round but none's asked the voter once (none is no round)", Probe::asked == 3u);
+    bench.verdict("standby's and deep's rounds asked the voter once each (none is no round, and the light rung takes no vote)", Probe::asked == 2u);
 
     // A voter's veto.
     Probe::accept = false;
@@ -717,10 +717,10 @@ void th_manager() {
     bench.verdict("the wake ISR's event reached its own AO", Probe::blips >= 1u);
     const uint8_t wakes_before = Probe::wakes;
     release_sleep();
-    print(serial, "  WakeReport: ", Probe::wakes - wakes_before, " received, was=", depth_name(Probe::woke_from), crlf);
+    print(serial, "  Resume: ", Probe::wakes - wakes_before, " received, was=", depth_name(Probe::woke_from), crlf);
     bench.verdict("the first event to reach the MANAGER disarms: SLEEPDEEP clear, the site's alarm gone, kernel time honest",
                   !sleepdeep() && Timed::armed() == SleepDepth::none && !Timed::alarm_armed() && Ticker::ticks() - k0 >= 50u);
-    bench.verdict("and publishes the WakeReport of the depth that was armed", Probe::wakes == wakes_before + 1u && Probe::woke_from == SleepDepth::standby);
+    bench.verdict("and releases the voter with the depth that was armed", Probe::wakes == wakes_before + 1u && Probe::woke_from == SleepDepth::standby);
     bench.verdict("the manager forgot the round", Pm_::armed_depth() == SleepDepth::none);
     Probe::deadline.disarm();
     Core1::reset();

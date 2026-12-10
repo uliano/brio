@@ -191,10 +191,8 @@ static_assert(clock_follows<Full, StrangerUser>());   // a static clock follows 
 
 void dynamic_clock_verbs() {
     (void)SysClock::init();
-    (void)SysClock::set<48'000'000UL>();
-    (void)SysClock::set(8'000'000UL);
-    (void)SysClock::set_index<0>();
-    (void)SysClock::set_index(1);
+    (void)SysClock::init<48'000'000UL>();   // a starting rate; the switch is the manager's round
+    (void)SysClock::init(8'000'000UL);
     (void)SysClock::restore();
     (void)SysClock::switching();
     (void)SysClock::hz();

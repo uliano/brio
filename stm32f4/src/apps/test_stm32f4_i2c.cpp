@@ -143,6 +143,7 @@
 #include "kernel/time.hpp"
 #include "kernel/time_event.hpp"
 #include "util/i2c_bus.hpp"
+#include "util/test_rate.hpp"
 #include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
@@ -1598,6 +1599,7 @@ using Core16 = Clock<ClockSource::hsi, 16'000'000>;
 // committed decides what the registers hold - Host, which letter n's commit
 // leg times.
 using Cores = DynamicClock<Rates<SysClock, Core48, Core16>, Ticker, Serial, DmaHost, Host>;
+using CoresRounds = brio::RateRound<brio::Managed<brio::Stm32f4Platform<>, Cores>>;   // its one switch: a clock round
 constexpr Cores cores;
 
 /// What a run of refusals came to, over one core, one host, one speed.
@@ -1707,7 +1709,7 @@ bool refusal_report(const char* core, I2cSpeed speed, bool engines) {
 /// the two hosts; the target is brought up again at the new rate.
 template <uint8_t i>
 bool refusal_core(const char* core) {
-    const bool up = (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<i>(); }) == RateChange::done);
+    const bool up = (brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<i>(); }) == RateChange::done);
     (void)Regs::up(cores);
     print(serial, "  the core at ", core, " (", up ? "up" : "FAILED", "), APB1 ",
           Cores::pclk1_hz() / 1'000'000u, " MHz", crlf);
@@ -1735,7 +1737,7 @@ void tm_refusal() {
     const bool fast = refusal_core<0>("180 MHz");
     const bool mid = refusal_core<1>(" 48 MHz");
     const bool slow = refusal_core<2>(" 16 MHz");
-    (void)brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<0>(); });
+    (void)brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<0>(); });
     (void)Regs::up(clock);
     (void)host_ready();
     bench.verdict("the LAST WRITTEN byte of a write-then-read refused - one to four written, "
@@ -2098,9 +2100,9 @@ void tn_partner() {
                                               Core16::pclk1_hz};
     uint8_t rungs_ok = 0;
     for (uint8_t i = 0; i < 3u; ++i) {
-        const bool up = i == 0u   ? (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<0>(); }) == RateChange::done)
-                        : i == 1u ? (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<1>(); }) == RateChange::done)
-                                  : (brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<2>(); }) == RateChange::done);
+        const bool up = i == 0u   ? (brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<0>(); }) == RateChange::done)
+                        : i == 1u ? (brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<1>(); }) == RateChange::done)
+                                  : (brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<2>(); }) == RateChange::done);
         twilink::Params sv{};
         sv.count = 64;
         sv.ms = 250;
@@ -2146,7 +2148,7 @@ void tn_partner() {
             ++rungs_ok;
         }
     }
-    (void)brio::drained_switch<Ruler, Serial>([] { return Cores::template set_index<0>(); });
+    (void)brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<0>(); });
     (void)Regs::up(clock);
     bench.verdict("at 180, 48 and 16 MHz of core the host's rebase() puts FREQ and CCR for the "
                   "rung's APB1, the write never faster than the rate they make nor a quarter "

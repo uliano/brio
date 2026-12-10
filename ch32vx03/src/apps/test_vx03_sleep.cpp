@@ -100,7 +100,7 @@
 //      next boot say which of the two ended it
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abcdhk,efgwijrx
+// build: groups = abcdh,efgijrx,kw
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -130,12 +130,13 @@
 #include "kernel/tenuto.hpp"
 #include "kernel/time.hpp"
 #include "kernel/time_event.hpp"
+#include "util/test_rate.hpp"
 #include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
-using P = brio::Ch32vx03Platform<>;
+using P = brio::Managed<brio::Ch32vx03Platform<>>;   // managed: a power manager runs here, every vote commits
 
 /// The board's high-speed crystal, and a rate the USB divider takes
 /// whole - the controller is one of the two bus masters this chapter
@@ -973,7 +974,7 @@ struct Blip {};
 
 /// The stakeholder: a voter, a deadline's owner, and the thing whose
 /// first event after a wake ends the round.
-struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip> {
+struct Probe : Fsm<Probe, SleepVote, PrepareSleep, Resume, Blip> {
     static inline EventQueue<Event, 8, P> queue;
     static inline TimeEvent<P, Probe, Blip> deadline{Blip{}};
 
@@ -1020,7 +1021,7 @@ Probe::Status Probe::only(const Event& e) {
             p.reply.send(SleepVote{!refuse});
             return handled();
         },
-        [](WakeReport w) {
+        [](Resume w) {
             ++wakes;
             last_report = w.was;
             return handled();
@@ -1084,7 +1085,7 @@ void te_kernel() {
     const uint32_t advance = Timed::last_advance();
     const uint32_t placed = Timed::last_counts();
     print(serial, "  the round: ", Probe::votes, " vote(s), ", Probe::wakes,
-          " wake report(s) at depth ", static_cast<uint32_t>(Probe::last_report),
+          " Resume(s) at depth ", static_cast<uint32_t>(Probe::last_report),
           "; the alarm was placed ", placed, " counts out and the resync handed the "
           "ticker ", advance, " tick(s)", crlf);
     print(serial, "  a 500 ms event matured after ", wall_ms, " ms of WALL and ",
@@ -1165,10 +1166,10 @@ void tf_votes() {
         post<Manager>(SleepRequested{SleepDepth::deep, reply_to<Probe, SleepVote>()});
         for (uint8_t i = 0; i < 8u && Kernel::step(); ++i) {
         }
-        bench.verdict("a standing lock clamps a deep request to the rung it names, and the "
-                      "voter is asked for the CLAMPED depth - a restriction taken from an "
-                      "interrupt, where a vote could not be",
-                      Probe::last_asked == SleepDepth::light &&
+        bench.verdict("a standing lock clamps a deep request to the rung it names - a "
+                      "restriction taken from an interrupt, where a vote could not be - and "
+                      "that rung, the shallow one, is armed with no vote",
+                      Probe::asked == 0u && Probe::last_ok &&
                           Timed::armed() == SleepDepth::none);
     }
     bench.verdict("and the ceiling is back the moment the lock dies",
@@ -1606,6 +1607,7 @@ using Dyn = DynamicClock<Rates<Clock<ClockSource::pll, 96'000'000, xtal_hz>,
                                Clock<ClockSource::pll, 48'000'000, xtal_hz>,
                                Clock<ClockSource::internal, 8'000'000>>,
                          Ticker, Serial>;
+using DynRounds = brio::RateRound<brio::Managed<brio::Ch32vx03Platform<>, Dyn>>;   // its one switch: a clock round
 using DynSite = Ch32vx03SleepSite<Dyn>;
 
 /// HCLK as the core's own counter sees it against ten counts of the RTC:
@@ -1662,7 +1664,7 @@ void tk_dynamic() {
     bool all_back = true;
     bool all_near = true;
     for (uint8_t i = 0; i < Dyn::rate_count; ++i) {
-        const bool switched = brio::drained_switch<Ruler, Serial>([&] { return Dyn::set_index(i); }) == RateChange::done;
+        const bool switched = brio::drained_switch<Ruler, Serial>([&] { return DynRounds::set_index(i); }) == RateChange::done;
         // The drain on the kernel tick: the ruler's rate is the boot
         // rate's, and this one is the pack's rate i. A wedged console
         // shows as missing lines.
@@ -1708,7 +1710,7 @@ void tk_dynamic() {
               back ? "its root" : "ANOTHER root", ", and the core's counter measures ",
               measured / 1000u, " kHz against the RTC", crlf);
     }
-    (void)brio::drained_switch<Ruler, Serial>([&] { return Dyn::set_index(0); });
+    (void)brio::drained_switch<Ruler, Serial>([&] { return DynRounds::set_index(0); });
     bench.verdict("a Stop at every rate of the DynamicClock comes back on the HSI and the "
                   "site's disarm() - the clock's own restore() - puts back the root of the "
                   "rate IN FORCE and not the boot one",

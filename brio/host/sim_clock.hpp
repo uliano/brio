@@ -6,15 +6,16 @@
  * tells" and "Three situations"), over a tree that is a variable, so the
  * host suites can drive real users - a simulated PL011 or ST USART, a
  * test's own ticker - through a switch, a refused switch, a failed one
- * and a crystal's failure, with no chip anywhere. It is what a power
- * manager's clock round will be proved on before any board.
+ * and a crystal's failure, with no chip anywhere. It is what the power
+ * manager's clock round is proved on before any board (test/test_power_round).
  *
  * The smallest use, as test/test_clock spells it:
  *
  *     using Clock = SimDynamicClock<SimRates<48'000'000, 24'000'000, 8'000'000>, Port, Tick>;
  *     Clock::init();                              // the first rate, telling nobody
- *     if (Clock::set(24'000'000) == RateChange::busy) {
- *         // a user had work in flight: nothing moved
+ *     if (SimClockBench::set<Clock>(24'000'000) == RateChange::busy) {
+ *         // a user had work in flight: nothing moved (the bench's port: a
+ *         // program switches through the power manager's round)
  *     }
  *     SimClockBench::fail_next = true;            // the next switch's root does not start
  *     SimClockBench::crystal_fails();             // the security system's fall to the fallback
@@ -70,6 +71,18 @@ struct SimClockBench {
         hz = fallback_hz;
         css_flag = true;
     }
+
+    /// The bench's own port into a simulated clock's unkeyed switch, which
+    /// a program cannot reach (the switch is the power manager's): what
+    /// test/test_clock drives the users' contract through, one verb each.
+    template <class C>
+    static RateChange set(uint32_t rate) { return C::set(rate); }
+    template <class C>
+    static ClockReady prepare(uint32_t rate) { return C::prepare(rate); }
+    template <class C>
+    static RateChange commit() { return C::commit(); }
+    template <class C>
+    static void abandon() { C::abandon(); }
 };
 
 /// The pack of rates, in hertz, the first the boot rate and the last the
@@ -94,6 +107,8 @@ struct SimDynamicClock<SimRates<Hz...>, Users...> {
     template <typename U>
     static constexpr bool lists = (std::same_as<U, Users> || ...);
 
+    friend struct SimClockBench;
+
     static constexpr uint8_t index_of(uint32_t hz) {
         for (uint8_t i = 0; i < rate_count; ++i) {
             if (rates_[i] == hz) {
@@ -114,6 +129,22 @@ struct SimDynamicClock<SimRates<Hz...>, Users...> {
         idx_ = 0;
         return true;
     }
+    /// Start at `hz`, a rate of the pack, telling nobody (a family's
+    /// init(hz)). False when the pack has no such rate.
+    static bool init(uint32_t hz) {
+        if (state() != ClockState::boot) {
+            return false;   // not a boot any more: the rate changes through the manager's round
+        }
+        const uint8_t i = index_of(hz);
+        if (i >= rate_count) {
+            return false;
+        }
+        (void)init();
+        SimClockBench::hz = rates_[i];
+        hz_ = rates_[i];
+        idx_ = i;
+        return true;
+    }
 
     static ClockState state() {
         if ((state_ & failed_bit) != 0u) {
@@ -123,6 +154,7 @@ struct SimDynamicClock<SimRates<Hz...>, Users...> {
     }
     static void run_begins() { state_ = static_cast<uint8_t>(state_ | running_bit); }
 
+private:   // the switch is the power manager's: its key below, nothing else (util/clock.hpp)
     static ClockReady prepare(uint32_t hz) {
         if (state_ != 0u) {
             pending_ = no_rate;
@@ -130,8 +162,7 @@ struct SimDynamicClock<SimRates<Hz...>, Users...> {
         }
         return prepare_rate(index_of(hz));
     }
-    template <class Manager>
-    static ClockReady prepare(RateKey<Manager>, uint32_t hz) {
+    static ClockReady prepare(RateKey, uint32_t hz) {
         if ((state_ & failed_bit) != 0u) {
             pending_ = no_rate;
             return ClockReady::cannot;
@@ -184,8 +215,17 @@ struct SimDynamicClock<SimRates<Hz...>, Users...> {
     static void abandon() { pending_ = no_rate; }
 
     static RateChange set(uint32_t hz) { return finish(prepare(hz)); }
-    template <class Manager>
-    static RateChange set(RateKey<Manager> key, uint32_t hz) { return finish(prepare(key, hz)); }
+public:
+    static RateChange set(RateKey key, uint32_t hz) { return finish(prepare(key, hz)); }
+    /// The keyed switch to the rate at index `i`, named exactly (the pack
+    /// may hold two rates at one figure, as a family's pack may).
+    static RateChange set_index(RateKey, uint8_t i) {
+        if ((state_ & failed_bit) != 0u) {
+            pending_ = no_rate;
+            return RateChange::refused;
+        }
+        return finish(prepare_rate(i));
+    }
 
     /// The security system's body: the flag read and cleared, the state
     /// `failed`, the rate the fallback's, the tick users told at once.

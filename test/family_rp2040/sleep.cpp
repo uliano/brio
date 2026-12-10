@@ -9,7 +9,7 @@
 
 using namespace brio;
 
-using P = Rp2040Platform<>;
+using P = Managed<Rp2040Platform<>>;
 using SysClock = Clock<ClockSource::pll, 125'000'000>;
 using Plain = Rp2040SleepSite<SysClock>;
 using PlainRosc = Rp2040SleepSite<SysClock, DormantSource::rosc>;
@@ -22,14 +22,14 @@ static_assert((sleep_clocks_all & ~sleep_clocks_pwm).en0 == ~CLOCKS_SLEEP_EN0_CL
 static_assert(sleep_clocks_none.en1 == 0u && sleep_clocks_all.en1 == CLOCKS_SLEEP_EN1_BITS);
 static_assert((DormantWakeEvent::edge_low | DormantWakeEvent::level_high) == 0x06u);
 
-struct Voter : Fsm<Voter, SleepVote, PrepareSleep, WakeReport> {
+struct Voter : Fsm<Voter, SleepVote, PrepareSleep, Resume> {
     static inline EventQueue<Event, 4, P> queue;
     static void init() { start(&only); }
     static Status only(const Event& e) {
         return match(e, [](Entry) { return handled(); }, [](Exit) { return handled(); },
                      [](SleepVote) { return handled(); },
                      [](const PrepareSleep& p) { p.reply.send(SleepVote{true}); return handled(); },
-                     [](WakeReport) { return handled(); });
+                     [](Resume) { return handled(); });
     }
 };
 using Manager = PowerManager<P, Timed, PowerConfig{}, Voter>;

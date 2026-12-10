@@ -31,7 +31,10 @@
  *    reports it is the engine's, `if (Host::isr()) ...` on the families
  *    that return it);
  *  - the power manager (util/power.hpp) posts PrepareSleep and gets a
- *    SleepVote back;
+ *    SleepVote back; the program's platform type is then managed
+ *    (util/power.hpp's Managed), the vote is a commitment (below,
+ *    "Under the commitment"), and the manager also posts Resume, and
+ *    PrepareRate and ClockLost where the platform names a dynamic clock;
  *  - this object's dispatch, in main context, calls Bus::start(), reads
  *    Bus::status(), sends every reply, and on a timed bus, on a transfer
  *    that never answered and on nothing else, calls Bus::recover(): after
@@ -175,6 +178,22 @@
  * request again from the same slot: a retrying policy costs no copy and
  * no storage either.
  *
+ * Under the commitment (docs/design/power.md, "A vote is a commitment"),
+ * compiled only on a managed platform: idle, the bus answers
+ * PrepareSleep or PrepareRate with ok and holds; with a transfer in
+ * flight it refuses a sleep and, asked by a clock round, finishes that
+ * tenure (a retry the policy asks for included; bounded by timeout_ticks
+ * on a timed bus) and answers ok at its end. Holding, every request waits
+ * in the pending FIFO under its overflow rule, and a bus that holds for
+ * a sleep round says once, through the reply it kept from the question,
+ * that new work arrived. Resume ends the hold: the waiting requests start
+ * in arrival order, and a bus still finishing answers the vote it owes
+ * then, so every question is answered once. ClockLost, told after a
+ * crystal's forced commit, makes the bus read its engine's clock_lost()
+ * edge and answer the cut transfer's requester clock_lost_status. The
+ * hold is a state the bus already dispatches: a request that meets no
+ * round costs nothing more.
+ *
  * The contract assumes a transaction that runs on interrupts - a
  * host's own, or its DMA engines' - and completes later with a status
  * only (buffers travel in the request); a peripheral with hardware
@@ -239,14 +258,40 @@ struct BusTimeout {
 struct BusFlushed {};
 
 namespace detail {
+template <typename... Ts>
+struct BusEvents {};
+
+template <typename List, bool add, typename... More>
+struct BusEventsIf {
+    using type = List;
+};
+template <typename... Ts, typename... More>
+struct BusEventsIf<BusEvents<Ts...>, true, More...> {
+    using type = BusEvents<Ts..., More...>;
+};
+
+template <typename Self, typename List>
+struct BusFsmOf;
+template <typename Self, typename... Ts>
+struct BusFsmOf<Self, BusEvents<Ts...>> {
+    using type = Fsm<Self, Ts...>;
+};
+
 /// The arbiter's Fsm base: the two timeout alternatives exist only in a
-/// timed instantiation, so an untimed bus keeps today's exact variant
-/// (and its exact code - the byte-identity discipline).
-template <bool timed, typename Self, typename Request>
-using BusMasterFsm = std::conditional_t<
-    timed,
-    Fsm<Self, Request, TransferDone, PrepareSleep, BusTimeout, BusFlushed>,
-    Fsm<Self, Request, TransferDone, PrepareSleep>>;
+/// timed instantiation, and the commitment's (Resume; PrepareRate and
+/// ClockLost where the clock is dynamic) only on a platform that declares
+/// them, so an untimed bus of a program that declares nothing keeps
+/// today's exact variant (and its exact code - the byte-identity
+/// discipline).
+template <bool timed, bool commits, bool rates, typename Self, typename Request>
+using BusMasterFsm = typename BusFsmOf<
+    Self,
+    typename BusEventsIf<
+        typename BusEventsIf<
+            typename BusEventsIf<BusEvents<Request, TransferDone, PrepareSleep>, timed, BusTimeout,
+                                 BusFlushed>::type,
+            commits, Resume>::type,
+        rates, PrepareRate, ClockLost>::type>::type;
 } // namespace detail
 
 // ---- the completion policy ---------------------------------------------------
@@ -367,13 +412,18 @@ bool bus_ended_with(const Req& r, uint8_t code) {
 template <typename Bus, Platform P, uint8_t pending_depth = 4,
           typename Policy = BusPassThrough, uint32_t timeout_ticks = 0>
 class BusMaster
-    : public detail::BusMasterFsm<timeout_ticks != 0,
+    : public detail::BusMasterFsm<timeout_ticks != 0, votes_commit<P>(), declares_dynamic_clock<P>(),
                                   BusMaster<Bus, P, pending_depth, Policy, timeout_ticks>,
                                   typename Bus::Request> {
     /// Whether the timeout machinery exists at all in this instantiation.
     static constexpr bool timed = timeout_ticks != 0;
+    /// Whether a vote is a commitment (the platform is managed:
+    /// util/power.hpp's votes_commit()), and whether the clock round's
+    /// question exists (the platform names a dynamic clock).
+    static constexpr bool commits = votes_commit<P>();
+    static constexpr bool rates = declares_dynamic_clock<P>();
 
-    using Base = detail::BusMasterFsm<timed, BusMaster, typename Bus::Request>;
+    using Base = detail::BusMasterFsm<timed, commits, rates, BusMaster, typename Bus::Request>;
     using Request = typename Bus::Request;
 
     static_assert(requires { { Bus::status() } -> std::convertible_to<uint8_t>; },
@@ -383,8 +433,9 @@ class BusMaster
                   "a timed BusMaster needs Bus::recover(): the verb that puts a dead "
                   "engine back where start() is legal again. The WIRE is not its job - "
                   "unstick() and the recovery ladder stay the application's");
-    static_assert(2u * pending_depth + (timed ? 6u : 3u) <= 254u,
-                  "the queue's depth, 2 x pending_depth + 3 (+ 3 on a timed bus), "
+    static_assert(2u * pending_depth + (timed ? 6u : 3u) + (commits ? 3u : 0u) <= 254u,
+                  "the queue's depth, 2 x pending_depth + 3 (+ 3 on a timed bus, + 3 under the "
+                  "commitment), "
                   "counts slots numbered in a byte: pending_depth at most 124");
 
     /// Whether the retry machinery exists at all in this instantiation.
@@ -414,6 +465,20 @@ class BusMaster
     struct NoTimedState {};
     using TState = std::conditional_t<timed, TimedState, NoTimedState>;
 
+    /// The commitment's words (docs/design/power.md, "A vote is a
+    /// commitment"), instantiated only where votes commit. Holding is a
+    /// state of its own (held, below), so a request that meets no round
+    /// pays nothing for it; `finishing`, asked by a clock round with a
+    /// transfer in flight - the tenure ends, nothing new starts, and the ok
+    /// goes out at that end - is a flag the end of a transfer reads;
+    /// `kept`, the reply kept from the question: a finishing bus's ok to
+    /// come, or a sleep-holding bus's way of saying new work arrived (sent
+    /// once, then dropped).
+    struct HoldState {
+        static inline bool finishing = false;
+        static inline ReplyTo<SleepVote> kept{};
+    };
+
 public:
     using Event = typename Base::Event;
     using Status = typename Base::Status;
@@ -432,7 +497,11 @@ public:
     // a request the FIFO has no room for is answered from. A timed bus
     // adds headroom for its own events: a BusTimeout or two (a stale one
     // can coexist with the next transfer's) and the BusFlushed marker.
-    static inline EventQueue<Event, 2 * pending_depth + (timed ? 6 : 3), P> queue;
+    // Under the commitment (a declaring program), a slot for the Resume
+    // and, where the clock is dynamic, one each for the PrepareRate and the
+    // ClockLost: one round at a time, so none comes twice.
+    static constexpr uint8_t commit_slots = commits ? (rates ? 3 : 1) : 0;
+    static inline EventQueue<Event, 2 * pending_depth + (timed ? 6 : 3) + commit_slots, P> queue;
 
     /// Called by the kernel before the first event is served. A full
     /// reset, like every other active object's init(): the slots a
@@ -457,6 +526,10 @@ public:
             TimeEvents<P>::disarm(TState::timer);
             TState::seq = 0;
             TState::stale = 0;
+        }
+        if constexpr (commits) {
+            HoldState::finishing = false;
+            HoldState::kept = ReplyTo<SleepVote>{};
         }
         Base::start(&idle);
     }
@@ -496,8 +569,34 @@ private:
                 // empty by construction (this state is only reached once
                 // it has drained). Checked anyway - a vote is a claim
                 // about the machine, not about the state chart.
+                if constexpr (commits) {
+                    // The commitment: ok if quiet now, and then holding,
+                    // the reply kept to say so if new work arrives.
+                    if (pending_count_ == 0) {
+                        HoldState::kept = p.reply;
+                        p.reply.send(SleepVote{true});
+                        return Base::transition(&held);
+                    }
+                }
                 p.reply.send(SleepVote{pending_count_ == 0});
                 return Base::handled();
+            },
+            [](const Resume&) {
+                return Base::handled();   // the end of a round this bus said no to
+            },
+            [](const PrepareRate& p) {
+                if constexpr (rates) {
+                    // Nothing in flight: quiet now, holding until the Resume.
+                    HoldState::kept = ReplyTo<SleepVote>{};
+                    p.reply.send(SleepVote{true});
+                    return Base::transition(&held);
+                } else {
+                    (void)p;
+                    return Base::handled();
+                }
+            },
+            [](ClockLost) {
+                return Base::handled();   // nothing in flight: no transfer was cut
             },
             [](BusTimeout) {
                 // Stale by definition: idle owes nobody a completion (a
@@ -536,6 +635,11 @@ private:
                         // hook sees asynchronous completions only.
                         attempt_ = 0;
                         finish(a.status);
+                        if constexpr (commits) {
+                            if (HoldState::finishing) {
+                                return reach_quiet();
+                            }
+                        }
                         if (pending_count_ > 0 && begin_waiting()) {
                             return Base::handled();
                         }
@@ -544,6 +648,11 @@ private:
                     attempt_ = 0;
                 }
                 finish(d.status);
+                if constexpr (commits) {
+                    if (HoldState::finishing) {
+                        return reach_quiet();   // the tenure ended: ok, and hold
+                    }
+                }
                 if (pending_count_ > 0 && begin_waiting()) {
                     return Base::handled();     // stay busy on the next one
                 }
@@ -553,6 +662,37 @@ private:
                 // A transfer is in flight: its completion interrupt is
                 // exactly what a gated clock domain would swallow.
                 p.reply.send(SleepVote{false});
+                return Base::handled();
+            },
+            [](const PrepareRate& p) {
+                if constexpr (rates) {
+                    // Finish the tenure in flight, start nothing, and say
+                    // ok at its end (bounded by timeout_ticks on a timed
+                    // bus, by the round's deadline otherwise).
+                    HoldState::finishing = true;
+                    HoldState::kept = p.reply;
+                } else {
+                    (void)p;
+                }
+                return Base::handled();
+            },
+            [](const Resume&) {
+                if constexpr (commits) {
+                    release_hold();   // the transfer goes on; the FIFO starts after it
+                }
+                return Base::handled();
+            },
+            [](ClockLost) {
+                if constexpr (rates) {
+                    if constexpr (requires { { Bus::clock_lost() } -> std::convertible_to<bool>; }) {
+                        // The engine's fail_over() cut the transfer in flight:
+                        // it is answered as the completion it will never post.
+                        if (Bus::clock_lost()) {
+                            return busy(Event{std::in_place_type<TransferDone>,
+                                              TransferDone{clock_lost_status}});
+                        }
+                    }
+                }
                 return Base::handled();
             },
             [](BusTimeout t) {
@@ -587,6 +727,45 @@ private:
         }, e);
     }
 
+    /// Holding (declaring programs only): an ok given and no Resume yet.
+    /// Nothing is in flight; every request waits in the FIFO, and the
+    /// Resume starts them in arrival order.
+    static Status held(const Event& e) {
+        if constexpr (commits) {
+            return std::visit(overloaded{
+                [](const Request& r) {
+                    hold_request(r);
+                    return Base::handled();
+                },
+                [](const Resume&) {
+                    release_hold();
+                    if (pending_count_ > 0 && begin_waiting()) {
+                        return Base::transition(&busy);   // held work, in arrival order
+                    }
+                    return Base::transition(&idle);
+                },
+                // One round at a time: neither question reaches a holding
+                // bus, and both are answered as the hold stands if one did.
+                [](const PrepareSleep& p) {
+                    p.reply.send(SleepVote{pending_count_ == 0});
+                    return Base::handled();
+                },
+                [](const PrepareRate& p) {
+                    p.reply.send(SleepVote{true});
+                    return Base::handled();
+                },
+                [](BusTimeout) {
+                    count_stale();
+                    return Base::handled();
+                },
+                [](auto) { return Base::unhandled(); },
+            }, e);
+        } else {
+            (void)e;
+            return Base::unhandled();
+        }
+    }
+
     /// The dispatch after a timeout recovery (timed instantiations
     /// only): between the recovery and its BusFlushed marker, so the one
     /// place a dead transfer's straggler is EXPECTED. Busy in every
@@ -611,6 +790,11 @@ private:
                 return Base::handled();
             },
             [](BusFlushed) {
+                if constexpr (commits) {
+                    if (HoldState::finishing) {
+                        return reach_quiet();
+                    }
+                }
                 if (pending_count_ > 0 && begin_waiting()) {
                     return Base::transition(&busy);
                 }
@@ -621,8 +805,65 @@ private:
                 p.reply.send(SleepVote{false});
                 return Base::handled();
             },
+            [](const PrepareRate& p) {
+                if constexpr (rates) {
+                    HoldState::finishing = true;   // ok at the BusFlushed
+                    HoldState::kept = p.reply;
+                } else {
+                    (void)p;
+                }
+                return Base::handled();
+            },
+            [](const Resume&) {
+                if constexpr (commits) {
+                    release_hold();
+                }
+                return Base::handled();
+            },
+            [](ClockLost) {
+                return Base::handled();   // the engine was recovered already
+            },
             [](auto) { return Base::unhandled(); },
         }, e);
+    }
+
+    /// A request met while holding: it waits in the FIFO under its
+    /// overflow rule, and a sleep-holding bus says once, through the reply
+    /// it kept, that new work arrived (a no while the votes are counted,
+    /// the wake once the site is armed: util/power.hpp's manager).
+    static void hold_request(const Request& r)
+        requires commits
+    {
+        const uint8_t before = pending_count_;
+        wait_or_reject(r);
+        if (pending_count_ != before && HoldState::kept) {
+            HoldState::kept.send(SleepVote{false});
+            HoldState::kept = ReplyTo<SleepVote>{};
+        }
+    }
+
+    /// A Resume: the hold ends. A bus still finishing answers the vote it
+    /// owes now (the round is over; the manager counts the answer only to
+    /// close the round's accounts), so every question is answered once.
+    static void release_hold()
+        requires commits
+    {
+        if (HoldState::finishing) {
+            HoldState::kept.send(SleepVote{false});
+        }
+        HoldState::finishing = false;
+        HoldState::kept = ReplyTo<SleepVote>{};
+    }
+
+    /// A finishing bus's tenure has ended: the ok goes out and the bus
+    /// holds, its FIFO waiting for the Resume.
+    static Status reach_quiet()
+        requires commits
+    {
+        HoldState::finishing = false;
+        HoldState::kept.send(SleepVote{true});
+        HoldState::kept = ReplyTo<SleepVote>{};
+        return Base::transition(&held);
     }
 
     /// The request in a held slot. Every handle this AO keeps is a slot

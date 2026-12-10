@@ -260,9 +260,11 @@ void lptim_site_verbs() {
 
 #endif // LPTIM1_BASE
 
-// A manager over the site, which is what proves the concept fits.
-struct Voter : Fsm<Voter, PrepareSleep, SleepVote, WakeReport> {
-    static inline EventQueue<Event, 4, Stm32g0Platform<>> queue;
+// A manager over the site, which is what proves the concept fits: on a
+// platform type that declares deep sleep, the sites over that same type.
+using DP = Managed<Stm32g0Platform<>>;
+struct Voter : Fsm<Voter, PrepareSleep, SleepVote, Resume> {
+    static inline EventQueue<Event, 4, DP> queue;
     static void init() { start(&only); }
     static Status only(const Event& e) {
         return match(e,
@@ -270,11 +272,11 @@ struct Voter : Fsm<Voter, PrepareSleep, SleepVote, WakeReport> {
             [](Exit) { return handled(); },
             [](const PrepareSleep& p) { p.reply.send(SleepVote{true}); return handled(); },
             [](SleepVote) { return handled(); },
-            [](WakeReport) { return handled(); });
+            [](Resume) { return handled(); });
     }
 };
-using Manager = PowerManager<Stm32g0Platform<>, TimedSite, PowerConfig{}, Voter>;
-using K = Tenuto<Stm32g0Platform<>, Voter, Manager>;
+using Manager = PowerManager<DP, Stm32g0TimedSleepSite<DP, SysClock>, PowerConfig{}, Voter>;
+using K = Tenuto<DP, Voter, Manager>;
 
 void kernel_over_the_site() {
     K::init_all();
@@ -282,8 +284,8 @@ void kernel_over_the_site() {
 }
 
 #if defined(LPTIM1_BASE)
-using LptimManager = PowerManager<Stm32g0Platform<>, LptimSite, PowerConfig{}, Voter>;
-using LptimK = Tenuto<Stm32g0Platform<>, Voter, LptimManager>;
+using LptimManager = PowerManager<DP, Stm32g0LptimTimedSleepSite<DP, SysClock>, PowerConfig{}, Voter>;
+using LptimK = Tenuto<DP, Voter, LptimManager>;
 
 void kernel_over_the_lptim_site() {
     LptimK::init_all();

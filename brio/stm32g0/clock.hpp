@@ -814,9 +814,11 @@ struct Rates {
  *                                       brio::SysTickCounter, Link, brio::Adc>;
  *   constexpr SysClock clock;
  *   SysClock::init();                 // Fast: 64 MHz, Range 1, the prefetch on
- *   if (SysClock::set<2'000'000>() == brio::RateChange::busy) {
- *       // a user had work in flight: nothing moved, ask again later
- *   }
+ *   // or SysClock::init<2'000'000>(): start at another rate of the set
+ *   ...
+ *   // during run(), the one switch: a clock round, through the power
+ *   // manager the platform type declares the clock for (util/power.hpp)
+ *   brio::post<Pm>(brio::RateRequested{SysClock::rate_hz(1), brio::reply_to<Me, brio::RateOutcome>()});
  *
  * The discrete-rate surface (docs/design/clock.md) is the pack's:
  * rate_count, rate_hz(i), rate_index() - what cortexm/delay.hpp
@@ -825,12 +827,13 @@ struct Rates {
  * set<hz>() and set(hz) take the FIRST that matches, set_index<i>() /
  * set_index(i) name one exactly.
  *
- * The three situations (util/clock.hpp's ClockState): `boot`, the reset
- * value, where set() is the program's; `running`, from run_begins() on - a
- * call the program makes as its kernel starts - where a direct set() is
- * refused and the keyed set(RateKey<M>, hz) is the one switch, made by the
- * power manager M (the seam a power manager's clock round uses; no manager
- * exists yet). The third, `failed`, never arises here: every rate of this
+ * The three situations (util/clock.hpp's ClockState): `boot`, the reset value, where
+ * the clock starts at init() or init(hz) and no program code switches it
+ * (the unkeyed switch is private: the library's own, refused from
+ * `running` on); `running`, from run_begins() on - the call the kernel
+ * makes as run() begins where the program declares this clock in its
+ * platform type - where the keyed set(RateKey, hz), the power manager's
+ * clock round (util/power.hpp), is the one switch. The third, `failed`, never arises here: every rate of this
  * stratum runs on HSI16 or the PLL fed by it, so the HSE's clock security
  * system has nothing to watch. Main context only: main(), or an active
  * object's handler.
@@ -906,17 +909,48 @@ struct DynamicClock<Rates<Rs...>, Users...> {
         return ok;
     }
 
+    /// Start at `hz`, a rate of the set, instead of the boot rate: the
+    /// boot's own act - starting at a rate is not a change, so nobody is
+    /// asked or told (call it before any user's init(), as init()). False
+    /// when `hz` is not a rate of the set, or as init()'s false, and false
+    /// with nothing done once the kernel runs (the clock's `running`
+    /// state) or after a crystal's failure. The
+    /// template form refuses a rate the set has not got at compile time.
+    /// After this, a rate changes only through the power manager's clock
+    /// round (util/power.hpp's RateRequested): this clock has no other
+    /// public switch.
+    static bool init(uint32_t hz) {
+        if (state() != ClockState::boot) {
+            return false;   // not a boot any more: the rate changes through the manager's round
+        }
+        const uint8_t i = index_of(hz);
+        if (i >= rate_count) {
+            return false;
+        }
+        const bool ok = enter(i);
+        if (ok) {
+            FlashAccel::prefetch(true);
+        }
+        return ok;
+    }
+    template <uint32_t hz>
+    static bool init() {
+        static_assert(can_run_at(hz), "brio DynamicClock: this rate is not in the Rates pack");
+        return init(hz);
+    }
+
     // ---- the three situations ----------------------------------------------
 
     /// The situation a switch is in (util/clock.hpp's ClockState).
     static ClockState state() { return running_ ? ClockState::running : ClockState::boot; }
-    /// The program's kernel runs from now on: a direct set() is refused
-    /// from here, and a switch is the keyed one. One store; main context,
+    /// The program's kernel runs from now on: the one switch is the keyed
+    /// one, the power manager's. One store; main context,
     /// called once as run() begins.
     static void run_begins() { running_ = true; }
 
     // ---- the switch: ask, then tell -----------------------------------------
 
+private:   // the switch is the power manager's: its key below, nothing else (util/clock.hpp)
     /// Ask every user whether the clock may move to the pack's first rate
     /// at `hz` now, waiting for nothing: `ready` (the switch is prepared:
     /// commit() makes it), `busy` (a user has work in flight: nothing
@@ -934,10 +968,8 @@ struct DynamicClock<Rates<Rs...>, Users...> {
     }
     /// The keyed forms, the power manager's (util/clock.hpp's RateKey):
     /// the same question in `boot` or `running`.
-    template <class Manager>
-    static ClockReady prepare(RateKey<Manager>, uint32_t hz) { return prepare_rate(index_of(hz)); }
-    template <class Manager>
-    static ClockReady prepare_index(RateKey<Manager>, uint8_t i) { return prepare_rate(i); }
+    static ClockReady prepare(RateKey, uint32_t hz) { return prepare_rate(index_of(hz)); }
+    static ClockReady prepare_index(RateKey, uint8_t i) { return prepare_rate(i); }
 
     /// Make the prepared switch: the clock-tick users' count held, the
     /// rate's sequence, then every user told the rate reached, in list
@@ -994,9 +1026,27 @@ struct DynamicClock<Rates<Rs...>, Users...> {
         return finish(prepare_index(i));
     }
     static RateChange set_index(uint8_t i) { return finish(prepare_index(i)); }
+public:
     /// The keyed switch, the power manager's (util/clock.hpp's RateKey).
-    template <class Manager>
-    static RateChange set(RateKey<Manager> key, uint32_t hz) { return finish(prepare(key, hz)); }
+    static RateChange set(RateKey key, uint32_t hz) { return finish(prepare(key, hz)); }
+    /// The keyed switch to the rate at index `i` of the pack, named exactly
+    /// (two rates may share a hertz figure: 48 MHz from the HSI's PLL and
+    /// from a crystal's) - the power manager's (util/power.hpp's
+    /// RateIndexRequested).
+    static RateChange set_index(RateKey key, uint8_t i) { return finish(prepare_index(key, i)); }
+    /// The index of rate R in the pack, from its type; a rate the pack has
+    /// not got does not compile.
+    template <class R>
+    static constexpr uint8_t index_of() {
+        constexpr uint8_t i = [] {
+            uint8_t k = 0;
+            uint8_t found = rate_count;
+            ((found == rate_count && std::same_as<R, Rs> ? void(found = k) : void(), ++k), ...);
+            return found;
+        }();
+        static_assert(i < rate_count, "brio DynamicClock: this rate is not in the Rates pack");
+        return i;
+    }
 
     /// Put the CURRENT rate back after a Stop dropped SYSCLK to HSISYS -
     /// telling nobody (the users hold the divisors for exactly this rate).

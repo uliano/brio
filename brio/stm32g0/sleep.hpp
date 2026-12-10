@@ -80,13 +80,14 @@
  *    So `light` maps to Sleep, and `armed()` - which is a pure read of
  *    the silicon - answers `none` for it,
  *    because that is what the machine will really do. The manager's
- *    WakeReport then carries `none`, which is the truth.
+ *    armed depth (and the Resume that ends the round)
+ *    then reads `none`, which is the truth.
  *
  * 2. Standby and Shutdown are off the ladder on purpose: a mode the
  *    silicon has, deliberately not a rung.
  *    util/power.hpp's model is built on the program resuming:
  *    "the manager's next dispatch - of ANY event - first disarms the
- *    site and publishes a WakeReport". After this family's Standby or
+ *    site and releases the voters". After this family's Standby or
  *    Shutdown there is no next dispatch - 4.3.8: "program execution
  *    restarts in the same way as after a reset (boot pin sampling,
  *    option bytes loading, reset vector is fetched)". A site that armed

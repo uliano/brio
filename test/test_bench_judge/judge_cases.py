@@ -503,6 +503,32 @@ def tiny_elf(symbols):
     return header + data + sec
 
 
+class StreamLines(unittest.TestCase):
+    """A clock letter's numbered stream (util/test_round.hpp), judged by
+    content: whole, in order, every byte the number decides."""
+
+    def lines(self, n):
+        return ["#<S %03d %s :S>#" % (i, console.stream_pattern(i)) for i in range(n)]
+
+    def test_a_whole_stream_in_order_passes(self):
+        problems, whole = console.marked_lines(L.join(["#count 3"] + self.lines(3)))
+        self.assertEqual(problems, [])
+        self.assertEqual(whole, 3)
+
+    def test_a_garbled_byte_fails(self):
+        lines = self.lines(3)
+        lines[1] = lines[1][:12] + ("B" if lines[1][12] != "B" else "C") + lines[1][13:]
+        problems, _ = console.marked_lines(L.join(["#count 3"] + lines))
+        self.assertTrue(any("garbled" in p for p in problems), problems)
+
+    def test_a_lost_line_fails(self):
+        lines = self.lines(3)
+        del lines[1]
+        problems, _ = console.marked_lines(L.join(["#count 3"] + lines))
+        self.assertTrue(any("was due" in p for p in problems), problems)
+        self.assertTrue(any("announced" in p for p in problems), problems)
+
+
 class FlashEndsLegs(unittest.TestCase):
     def test_the_record_is_found_in_the_image(self):
         with tempfile.TemporaryDirectory() as d:

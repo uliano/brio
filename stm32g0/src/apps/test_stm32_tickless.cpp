@@ -105,7 +105,7 @@ using namespace brio;
 // where that LSI arrangement is measured, on a witness of its own.
 constexpr LptimTickerConfig tb_cfg{};
 using Tb = LptimTicker<tb_cfg>;
-using P = Stm32g0Platform<Tb>;
+using P = brio::Managed<brio::Stm32g0Platform<Tb>>;   // managed: a power manager runs here, every vote commits
 static_assert(Tickless<Tb>);
 static_assert(P::ticks_per_second == lptim_ticker_hz(tb_cfg));
 
@@ -457,7 +457,7 @@ struct Metronome : Fsm<Metronome, Fast, Mid, Slow> {
 };
 using MetroKernel = Tenuto<P, Metronome>;
 
-struct Probe : Fsm<Probe, SleepVote, PrepareSleep, WakeReport, Blip, Woke> {
+struct Probe : Fsm<Probe, SleepVote, PrepareSleep, Resume, Blip, Woke> {
     static inline EventQueue<Event, 8, P> queue;
     static inline TimeEvent<P, Probe, Blip> deadline{Blip{}};
 
@@ -490,7 +490,7 @@ Probe::Status Probe::only(const Event& e) {
         [](Exit) { return handled(); },
         [](SleepVote v) { ++votes; last_ok = v.ok; return handled(); },
         [](const PrepareSleep& p) { p.reply.send(SleepVote{true}); return handled(); },
-        [](WakeReport w) { ++wakes; last_report = w.was; return handled(); },
+        [](Resume w) { ++wakes; last_report = w.was; return handled(); },
         [](Woke) {
             // util/power.hpp's convention: a wake path with nothing to
             // say says SleepRequested{none}. Load-bearing here too - it

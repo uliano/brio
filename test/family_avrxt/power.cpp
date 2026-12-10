@@ -18,7 +18,7 @@
 
 using namespace brio;
 
-using P = AvrPlatform;
+using P = Managed<AvrPlatform>;
 
 // The ladder is ordered, and the helpers over it fold.
 static_assert(rung(SleepDepth::none) == 0);
@@ -42,7 +42,7 @@ struct FakeBus {
 using Bus = BusMaster<FakeBus, P>;
 
 /// A stakeholder that both votes and listens.
-struct Watcher : Fsm<Watcher, PrepareSleep, WakeReport> {
+struct Watcher : Fsm<Watcher, PrepareSleep, Resume> {
     static inline EventQueue<Event, 4, P> queue;
     static inline SleepDepth last = SleepDepth::none;
 
@@ -54,7 +54,7 @@ struct Watcher : Fsm<Watcher, PrepareSleep, WakeReport> {
             [](Entry) { return handled(); },
             [](Exit) { return handled(); },
             [](const PrepareSleep& p) { p.reply.send(SleepVote{true}); return handled(); },
-            [](WakeReport w) { last = w.was; return handled(); });
+            [](Resume w) { last = w.was; return handled(); });
     }
 };
 

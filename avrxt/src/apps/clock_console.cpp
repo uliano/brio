@@ -8,9 +8,12 @@
 //
 //   SysClock = DynamicClock<Boot, Serial>: Boot is the static 24 MHz
 //   crystal configuration; Serial is the one clocked user here (a Twi
-//   or Spi engine would be listed too). SysClock::set(hz) asks the
-//   users, reprograms the main prescaler, then tells the users. The
-//   app speaks Hz; which prescaler produces them is the clock's detail.
+//   or Spi engine would be listed too). The platform type declares the
+//   clock (util/power.hpp's Managed), so its one switch is the
+//   power manager's clock round: CLOCK posts a RateRequested, and the
+//   round asks the users, reprograms the main prescaler once the console
+//   is quiet, then tells them. The app speaks Hz; which prescaler
+//   produces them is the clock's detail.
 //
 // build: monitor_speed = 115200
 //
@@ -23,11 +26,11 @@
 // 24000000 switch. Reachable rates are 24 MHz / {1,2,4,6,8,10,12,16,
 // 24,32,48,64}; the console needs >= 2 MHz at 115200 (see below).
 //
-// A rate change happens INSIDE the Console dispatch, main context, in
-// the middle of nothing: the reply is printed first (so it goes out at
-// the old rate), then the console waits for its own reply to leave and
-// set() switches. Bytes received during
-// the switch may be garbled - type after the prompt comes back.
+// A rate change is a clock round, not a call: the reply is printed first
+// (so it goes out at the old rate), the round waits for it to leave the
+// wire and switches, and the console prints the outcome and the prompt
+// when the manager answers. Bytes received during the switch may be
+// garbled - type after the prompt comes back.
 //
 // The answer follows the bench's console protocol (cli/bench/console.py):
 // the line is echoed on a line of its own right after the "> " prompt it
@@ -50,10 +53,9 @@
 #include "kernel/tenuto.hpp"
 #include "kernel/time.hpp"
 #include "util/line_reader.hpp"
+#include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/proto/line_parser.hpp"
-
-using P = brio::AvrPlatform;
 
 // The clock, runtime regime: Boot names the source (24 MHz crystal on
 // PA0/PA1, OSCHF fallback), DynamicClock lists the users to ask and tell on
@@ -65,12 +67,16 @@ namespace {
 using Serial = brio::Uart<2, brio::Route::alt1>;  // rings 64/256 (defaults)
 constexpr Serial serial;                          // tag for print(serial, ...)
 
-using SysClock = brio::DynamicClock<Boot, Serial>;   // Serial asked and told on set()
+using SysClock = brio::DynamicClock<Boot, Serial>;   // Serial asked and told at each switch
 constexpr SysClock clock;
 constexpr uint32_t baud = 115200;
 
+/// The platform declares the clock: its one switch is the manager's round.
+using P = brio::Managed<brio::AvrPlatform, SysClock>;
+using Pm = brio::RateManager<P>;
+
 // ---- the console: parses lines, replies ------------------------------------
-struct Console : brio::Fsm<Console, brio::LineReceived> {
+struct Console : brio::Fsm<Console, brio::LineReceived, brio::RateOutcome> {
     static inline brio::EventQueue<Event, 2, P> queue;
 
     using Parser = brio::ConsoleCommandParser<4>;
@@ -86,6 +92,16 @@ struct Console : brio::Fsm<Console, brio::LineReceived> {
                 handle_line(l.line.get());
                 return handled();
             },
+            [](brio::RateOutcome o) {
+                if (o.result == brio::RateResult::done) {
+                    brio::print(serial, "now at ", SysClock::hz(), " Hz", brio::crlf);
+                } else {
+                    brio::print(serial, "not switched (", static_cast<uint8_t>(o.result),
+                                "): the round did not end done", brio::crlf);
+                }
+                brio::print(serial, "> ");
+                return handled();
+            },
             [](auto) { return unhandled(); }
         );
     }
@@ -95,13 +111,17 @@ private:
         // The echo first: the parser cuts the line into its words in place.
         brio::print(serial, line, brio::crlf);
         Cmd cmd;
+        prompt_later_ = false;
         if (Parser::parse(line, cmd)) {
             if (!Router::dispatch(cmd, routes, route_count, serial)) {
                 brio::print(serial, "unknown command (try HELP)", brio::crlf);
             }
         }
-        brio::print(serial, "> ");
+        if (!prompt_later_) {
+            brio::print(serial, "> ");   // a round prints its own, with its outcome
+        }
     }
+    static inline bool prompt_later_ = false;
 
     static void cmd_help(const Cmd&, Serial s) {
         brio::print(s, "commands: HELP | UPTIME | ERR | "
@@ -134,18 +154,14 @@ private:
             return;
         }
         brio::print(s, "switching to ", next, " Hz", brio::crlf);
-        // The reply is queued at the old rate, and the switch answers busy
-        // while a byte of it is on the wire (Serial::prepare()): this
-        // console, which does nothing else meanwhile, lets its own reply
-        // out first - a few milliseconds at 115200 baud, bounded so a
-        // wedged line cannot hold the dispatch - then switches once.
-        for (uint32_t spins = 0; !Serial::tx_idle() && spins < 2'000'000u; ++spins) {
-        }
-        if (SysClock::set(next) != brio::RateChange::done) {
-            brio::print(s, "not switched: the console was still busy", brio::crlf);
+        // The reply is queued at the old rate; the round waits for it to
+        // leave the wire (Serial::prepare() answers busy until then) and
+        // switches once, and the outcome comes back as a RateOutcome.
+        if (!brio::post<Pm>(brio::RateRequested{next, brio::reply_to<Console, brio::RateOutcome>()})) {
+            brio::print(s, "not switched: the manager's queue is full", brio::crlf);
             return;
         }
-        brio::print(s, "now at ", SysClock::hz(), " Hz", brio::crlf);
+        prompt_later_ = true;
     }
 
     // "24000000", "24M", "500k" -> Hz. False on anything else.
@@ -226,5 +242,5 @@ int main() {
 
     // Pack order = priority AND correctness: the line CONSUMER (Console)
     // must precede the PRODUCER (SerialLines) - scheduling contract.
-    brio::Tenuto<P, Console, SerialLines>::run();
+    brio::Tenuto<P, Console, SerialLines, Pm>::run();
 }

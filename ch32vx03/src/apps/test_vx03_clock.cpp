@@ -91,7 +91,7 @@
 // flash.
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abcdefghik,j
+// build: groups = abdefghi,cjk
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -146,6 +146,8 @@ using XtalBare = Clock<ClockSource::crystal, 8'000'000, xtal_hz>;
 using SysClock = DynamicClock<Rates<PllHsi144, PllHsi96, PllHsi52, PllHsi48, HsiBare,
                                     PllXtal144, PllXtal96, PllXtal72, PllXtal48, XtalBare>,
                               Ticker, Serial>;
+
+using SysClockRounds = brio::RateRound<brio::Managed<brio::Ch32vx03Platform<>, SysClock>>;   // its one switch: a clock round
 constexpr SysClock clock;
 
 /// The pack's own names, in its order: the tuple says the rate and the
@@ -240,7 +242,7 @@ uint32_t wait_us(Fn ready, uint32_t limit_us) {
 /// byte is in the shift register when the divisor changes.
 bool go_to(uint8_t i) {
     console_drain();
-    return SysClock::set_index(i) == RateChange::done;
+    return SysClockRounds::set_index(i) == RateChange::done;
 }
 
 /// The two lines whoever timed them turns into a rate. Between them the
@@ -587,9 +589,8 @@ void tc_dynamic() {
     bench.verdict("and not more than a sixteenth late on a run no tick lengthened",
                   delay_near);
 
-    bench.verdict("set() by rate refuses a rate the pack does not name",
-                  SysClock::set(37'000'000UL) == RateChange::refused &&
-                      SysClock::set_index(99) == RateChange::refused);
+    bench.verdict("a round to an index the pack does not have is refused",
+                  SysClockRounds::set_index(99) == RateChange::refused);
 
     (void)go_to(boot_rate);
     bench.verdict("the boot rate is back", rate_in_force(boot_rate));
@@ -1109,6 +1110,7 @@ using ExtAbsent = Clock<ClockSource::external, 16'000'000, 16'000'000>;
 /// The failure's own pack: the bare HSI to come back to, and the absent
 /// root; the same two users as the suite's pack.
 using FailClock = DynamicClock<Rates<HsiBare, ExtAbsent>, Ticker, Serial>;
+using FailClockRounds = brio::RateRound<brio::Managed<brio::Ch32vx03Platform<>, FailClock>>;   // its one switch: a clock round
 static_assert(FailClock::rate_hz(0) == 8'000'000u && FailClock::rate_hz(1) == 16'000'000u);
 
 void tj_failures() {
@@ -1135,12 +1137,12 @@ void tj_failures() {
     // this pack left (its own first rate, the bare HSI), telling no user,
     // so the console keeps the boot rate's divisor at 8 MHz meanwhile.
     console_drain();
-    const bool ext_ok = FailClock::set(ExtAbsent::hz) == RateChange::done;
+    const bool ext_ok = FailClockRounds::set(ExtAbsent::hz) == RateChange::done;
     const bool ext_failed = !ext_ok && FailClock::rate_index() == 0u;
     const SysclkSource after_src = Rcc::sysclk_status();
     const uint32_t mirror = FailClock::hz();
     const bool hse_up = Rcc::hse_ready();
-    const bool back = FailClock::set(HsiBare::hz) == RateChange::done;
+    const bool back = FailClockRounds::set(HsiBare::hz) == RateChange::done;
     const SysclkSource back_src = Rcc::sysclk_status();
     Rcc::hse_stop();
     print(serial, "  set(16 MHz external) answered ", ext_ok ? "TRUE" : "false", ", SYSCLK then on ",
@@ -1194,8 +1196,8 @@ BRIO_CH32_VECTOR(nmi_handler) {
 static void tk_busy_switch() {
     print(serial, "k DynamicClock::set() under the console's line, then on an idle console", crlf);
     (void)go_to(boot_rate);
-    brio::busy_switch_letter<Ruler, SysClock, Serial>(bench, SysClock::rate_hz(boot_rate),
-                                                      SysClock::rate_hz(SysClock::index_of(8'000'000UL)));
+    brio::busy_switch_letter<Ruler, SysClockRounds, Serial>(bench, boot_rate,
+                                                            SysClock::index_of<HsiBare>());
 }
 
 int main() {

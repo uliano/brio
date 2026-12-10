@@ -19,10 +19,12 @@ whole application, because every deep mode gates clock domains and
 shortens the list of things able to wake the machine. The model here
 makes that decision explicit, negotiated and target-independent.
 
-The smallest use: a `PowerManager` in the list of active objects the
-application gives Tenuto, the kernel ([kernel.md](kernel.md)), with
-the voters named, a target's sleep site, and something that posts
-`SleepRequested{depth, reply}` when the application knows it is idle.
+The smallest use: a managed platform type (`Managed`, "The commitment"
+below), a `PowerManager` in the
+list of active objects the application gives Tenuto, the kernel
+([kernel.md](kernel.md)), with the voters named, a target's sleep site,
+and something that posts `SleepRequested{depth, reply}` when the
+application knows it is idle.
 The prerequisite that decides correctness: **the wake path that
 resumes the program posts `SleepRequested{none}`**, which tells the
 manager the program is awake without asking for a new depth. The rule
@@ -39,7 +41,10 @@ the counter it reads afterwards to resynchronize (advance) the
 kernel's tick count by the span that was slept.
 
 Contracts and services: `util/power.hpp`. The kernel question it
-needs: `TimeEvents<P>::ticks_to_next()` (`kernel/time_event.hpp`).
+needs: `TimeEvents<P>::ticks_to_next()` (`kernel/time_event.hpp`). A
+program that also names its dynamic clock there gains the clock round,
+the one switch of that clock during `run()` ("The clock round",
+below).
 
 ### Realizations
 
@@ -268,10 +273,12 @@ something at stake:
    idle-detecting active object, a console command, a supervisor;
 2. the manager clamps the depth (below), guards it (below), and posts
    `PrepareSleep{depth, reply}` to every **voter** in its list;
-3. each voter answers `SleepVote{ok}`, always, exactly once;
+3. each voter answers `SleepVote{ok}`, always, exactly once, and an ok
+   is a commitment ("The commitment", below);
 4. **one not-ok ends the round.** Unanimity arms the site and the
    requester is told ok; anything else leaves nothing armed and the
-   requester is told not-ok.
+   requester is told not-ok. Every voter asked gets one `Resume` at
+   the round's end, whatever it was.
 
 Why ask at all: a bus engine in the middle of a transfer, a converter
 in the middle of a conversion, a driver whose oscillator is about to
@@ -280,7 +287,7 @@ rather than a majority or a veto by priority: the cost of being wrong
 is asymmetric. A refused sleep wastes power; an accepted one loses
 data.
 
-The manager does not time out. A voter that never replies stalls the
+A sleep round does not time out. A voter that never replies stalls the
 round, and that is a bug to fix, not a condition to recover from. A
 voter that cannot be asked is another matter: a `PrepareSleep` its
 full queue refuses is counted as that voter's not-ok, so the round
@@ -292,9 +299,11 @@ for the question (`BusMaster` sizes one in, deliberately).
 
 The answers cannot be lost the other way either. A vote is not an event
 in the manager's queue, which may be full of waiting requests: the
-reply a `PrepareSleep` carries counts the vote in the manager's own
-words, under the platform's critical section, and posts a doorbell
-unless one is already queued. The manager looks at the votes when the
+reply a `PrepareSleep` carries - one per voter, and of the round's
+parity, so the manager knows who spoke and drops an answer of the
+round before - counts the vote in the manager's own words, under the
+platform's critical section, and posts a doorbell unless one is
+already queued. The manager looks at the votes when the
 doorbell is served, and when it serves a request while no doorbell is
 queued; a doorbell the full queue refused is therefore replaced by the
 dispatches of the events that filled it, and a round always ends once
@@ -313,11 +322,145 @@ answered not-ok when that queue has no room for it.
 The requester learns the outcome through the same `SleepVote` a voter
 sends. One vocabulary, both directions.
 
-`BusMaster` (`util/bus_master.hpp`) is the first voter in the framework
-and the model of the role: it answers ok only when nothing is in
-flight and its pending FIFO is empty, because a transfer outlives the
-dispatch that started it and completes on an interrupt a gated domain
-would swallow.
+## The commitment
+
+A vote taken as a snapshot - ok when idle at the moment asked - lets a
+voter start work a moment later, after the round has armed, and the
+loop then sleeps with a transfer in flight. So a program with a power
+manager runs it on a managed platform type, which names the clock it
+switches, if any:
+
+    // Excerpt. Assumed: Top and Low are two rates of the family's clock,
+    // Serial the console, Bus a bus object and Probe an active object of
+    // the program's, both accepting PrepareSleep, PrepareRate and Resume.
+    using SysClock = brio::DynamicClock<brio::Rates<Top, Low>, brio::Ticker, Serial>;
+    using P = brio::Managed<brio::Stm32f4Platform<>, SysClock>;   // Managed<Base> for sleep alone
+    using Pm = brio::PowerManager<P, brio::Stm32f4SleepSite<SysClock>, brio::PowerConfig{}, Bus, Probe>;
+    brio::Tenuto<P, Probe, Bus, Pm>::run();
+    // a program that switches its clock and sleeps no deeper than the
+    // kernel's idle: using Pm = brio::RateManager<P, Bus, Probe>;
+
+`Managed` (`util/power.hpp`) is the family's platform with the clock
+added (none by default), which every bus object and the manager read
+through the platform type they already take, and two members the kernel
+calls where they exist, detected the way `idle_until()` is: `run_begins()`
+as `run()` begins and `kernel_turn()` at every turn of the loop. Where
+the clock is dynamic, the first puts it in its `running` state, `run()`'s
+pack must hold the manager or the build stops ([clock.md](clock.md),
+"Three situations"), and the second rings the manager after a crystal's
+failure ("The forced commit", below). A power manager runs on a managed
+platform and on no other; whether it runs sleep rounds is its site's
+business (a site with deep rungs, or `NoSleepSite`, the default of
+`RateManager`), and the clock round's deadline defaults to 100 ms. A bus
+object on a platform that is not managed keeps a snapshot answer that no
+manager can ask for.
+
+**A vote is a commitment.** Ok means "I have finished what I had and
+start nothing until you say resume". A participant is running, or
+finishing (asked by a clock round with one operation in flight: it ends
+that operation, starts nothing, and answers ok at its end), or holding
+(it has answered ok). Four rules:
+
+1. Ok commits from the answer to `Resume`; no commits nothing.
+2. Every voter asked gets exactly one `Resume`, whatever the round's
+   end. The manager keeps a mask of the releases it owes, posts again
+   the one a full queue refused (at its next dispatch and at a tick of
+   its own timer), and starts no new round while one is owed or while
+   an answer from the last round is still due, so no answer is ever
+   counted in a round it was not asked in.
+3. Held work waits where the participant already queues, under that
+   queue's overflow rule: a bus object's requests wait in its pending
+   FIFO, and past it they are answered `bus_rejected`. No dispatch waits
+   on a held participant.
+4. What cannot commit says so: a receiver fed from outside the chip
+   cannot be stopped, and work an interrupt handler starts keeps its
+   `PowerLock`.
+
+`BusMaster` (`util/bus_master.hpp`) is the model: idle, it says ok and
+holds; with a transfer in flight it refuses a sleep and, in a clock
+round, finishes that tenure (bounded by its own `timeout_ticks` on a
+timed bus, by the round's deadline otherwise) and says ok at its end;
+holding, every request waits in its FIFO; at `Resume` the waiting
+requests start in arrival order.
+
+### The clock round
+
+`RateRequested{hz, reply}` posted to the manager asks for `hz`, a rate
+of the clock's set (refused when the set has none). Where two rates of
+the set share one hertz figure (a PLL's 48 MHz from an internal
+oscillator and from a crystal), the hertz form does not compile and the
+program names the rate exactly, `RateIndexRequested{SysClock::index_of<Rate>(),
+reply}`; the round itself switches by index either way:
+
+1. `PrepareRate{hz, reply}` to every voter; the deadline, the program's
+   `PowerConfig::rate_deadline_ticks` (100 ms of its ticks when it says
+   nothing), is armed on one timer node.
+2. The votes are counted as sleep votes are: in the manager's words,
+   one doorbell.
+3. A no (or a question a voter's queue refused) or the deadline:
+   `Resume` to all, the requester told `refused` or `deadline`.
+4. All ok: the switch, in the manager's dispatch, with the key only it
+   can make. A driver still busy - a transmitter with bytes in its ring
+   or its shifter, which a clock round does not suspend - leaves every
+   voter holding, and the manager tries again at each tick of its timer
+   and at each `RoundRetry` the program's glue may post at the
+   transmitter's drain edge, until the deadline.
+5. `Resume` to all; the requester gets `RateOutcome{result}`: `done`,
+   `busy` (another round in force or still settling), `refused`,
+   `deadline` or `failed` (the hardware did not reach the rate, or a
+   crystal's failure abandoned the round).
+
+What a round costs a request is its latency: at least the operation in
+flight, at most the deadline; a request that meets no round costs
+nothing, the hold being a state the bus object already dispatches.
+
+### The sleep round
+
+The sleep round is the same commitment answered at once: ok if quiet
+now, and then holding; otherwise no. A holding voter that receives new
+work keeps it and says so once through the reply it kept from the
+question: a no while the votes are counted, which ends the round
+refused; the wake once the site is armed, which disarms it. Either way
+the manager releases everyone before the held work starts, so the loop,
+which idles only on empty queues, never sleeps with a transfer begun
+after the vote. The shallow rung takes no vote: a `light` request arms
+at once, since the core alone stops and every interrupt wakes it.
+
+One manager runs both rounds, one at a time: a request of either kind
+during a round is answered not-ok (`busy` for a clock request), except
+`SleepRequested{none}`, which is always answered ok.
+
+### The forced commit
+
+Where the clock is dynamic, the program's clock-failure handler calls
+the manager's `failure_isr()`: the clock's own body stores the state and
+the rate and reloads the tick where it rides the core clock, and the
+manager counts the failure in one shared word - and that is all, no post
+and no queue touched. On the STM32F4, the CH32V203 and CH32V303 and the
+CH32V00x the failure is the non-maskable interrupt (on the AVR DB and
+EA the program chooses the kind, regular or non-maskable), and a
+non-maskable handler lands inside any masked section, a push to a queue
+included: a post from there could break the queue's words. The handler
+is the program's one line, `extern "C" void NMI_Handler() { (void)
+Pm::failure_isr(); }`, bound as every other vector body is.
+
+The ring goes out from main context, at the kernel's next turn: the
+loop calls the managed platform's `kernel_turn()` after the matured time
+events, which finds the count moved and posts `ClockFailed` to the
+manager that registered itself at its `init()`. The failure wakes a core
+that idles (the interrupt ends its sleep, whatever the timebase, a
+tickless one included), so the ring waits for nothing but the dispatch
+in progress; the program writes nothing in its tick. The cost is one
+load and a branch a turn, on a platform whose clock is dynamic.
+
+The manager's next dispatch - of that event or of any other, since every
+dispatch looks at the clock's state first, which also covers a loop of
+the program's own that does not make the turn call - runs
+`follow_failure()`,
+abandons a clock round in flight (`Resume` to all, the requester told
+`failed`), and tells every voter that accepts it `ClockLost`: a bus
+object then reads its engine's `clock_lost()` edge and answers the cut
+transfer's requester `clock_lost_status`.
 
 ## Standing restrictions: the stakeholders that cannot be asked
 
@@ -377,8 +520,8 @@ cycles to leave and its wake-up list is complete.
 The manager does not sleep, and it does not wake anyone. The machine
 comes back on an interrupt; that interrupt's handler posts what it
 always posts; and the manager's next dispatch, **of any event**, first
-disarms the site and publishes `WakeReport{was}` before doing anything
-else. Nothing polls, and the round ends exactly where the program
+disarms the site and posts `Resume` to every voter it asked before
+doing anything else. Nothing polls, and the round ends exactly where the program
 resumes.
 
 Two consequences worth stating:
@@ -391,12 +534,8 @@ Two consequences worth stating:
   request". `none` is a no-op that still replies ok, so this is one
   posted event and no special case.
 
-`WakeReport` reaches the voters whose event variant declares it. It is
-a notification, not a subscription: a stakeholder is in the list
-because it has a say in the decision, which is not the same as wanting
-the news afterwards, and forcing the alternative into every voter's
-variant would make a bus engine pay queue slots for a fact it has no
-use for.
+Every voter accepts `Resume`: it ends the hold its ok began, so it is
+the voter's own business and not news it may decline.
 
 **A site can lift a target restriction with the model still
 unchanged.** The SAM's restriction, standby only with no armed time

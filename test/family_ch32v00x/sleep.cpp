@@ -12,7 +12,7 @@
 
 using namespace brio;
 
-using P = Ch32v00xPlatform<>;
+using P = Managed<Ch32v00xPlatform<>>;
 using Fast = Clock<ClockSource::pll, 48'000'000>;
 struct Follower {
     static constexpr bool serves(uint32_t) { return true; }

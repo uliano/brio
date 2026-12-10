@@ -79,7 +79,7 @@
 
 using namespace brio;
 
-using P = Ch32x035Platform<>;
+using P = Managed<Ch32x035Platform<>>;
 using SysClock = Clock<ClockSource::internal, 48'000'000>;
 using Serial = Uart<2, P>;
 
@@ -178,7 +178,7 @@ struct FakeSite {
 static_assert(SleepSite<FakeSite>);
 
 // ---- the subscribers ----------------------------------------------------------
-struct Listener : Fsm<Listener, AnalogSample, BlockReady<uint16_t>, PrepareSleep, WakeReport,
+struct Listener : Fsm<Listener, AnalogSample, BlockReady<uint16_t>, PrepareSleep, Resume,
                       SleepVote, LineReceived, NvDone, Turned> {
     static inline EventQueue<Event, 8, P> queue;
     static inline uint32_t seen = 0;
@@ -193,7 +193,7 @@ struct Listener : Fsm<Listener, AnalogSample, BlockReady<uint16_t>, PrepareSleep
             [](AnalogSample s) { seen += s.value; return handled(); },
             [](BlockReady<uint16_t> b) { seen += b.length; return handled(); },
             [](const PrepareSleep& p) { p.reply.send(SleepVote{true}); return handled(); },
-            [](WakeReport) { return handled(); },
+            [](Resume) { return handled(); },
             [](SleepVote) { return handled(); },
             [](LineReceived l) { seen += static_cast<uint32_t>(l.line.get()[0]); return handled(); },
             [](NvDone d) { seen += d.status; return handled(); },

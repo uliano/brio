@@ -77,6 +77,23 @@
  *    (kernel/time.hpp's "at least"). How the wake is placed is the
  *    platform's business; the kernel only relies on the contract.
  *
+ * Optional members of a platform that declares a clock and a sleep site
+ * (util/power.hpp's Managed wraps any platform with them),
+ * detected the same way; a platform without them compiles nothing for
+ * them:
+ *  - run_begins(): called by the kernel's init_all() first, as run()
+ *    begins and before the first init(), in main context; it puts a
+ *    declared dynamic clock in its `running` state;
+ *  - kernel_turn(): called by the kernel's loop at every turn, after the
+ *    matured time events and before the dispatch, in main context; where
+ *    the platform's clock is dynamic it rings the power manager a
+ *    crystal's failure was recorded for;
+ *  - needs_rate_manager: a static constexpr bool; true says the
+ *    platform's clock is switched during run() by one object of the pack
+ *    alone, and the kernel then refuses, at compile time, a run() over a
+ *    pack in which no object says `static constexpr bool rate_manager =
+ *    true` (kernel/tenuto.hpp's Pack::rate_manager_present()).
+ *
  * Optional member a service that may be called from an interrupt handler
  * asks for (the HandlerAware concept below; a platform without it is
  * refused by such a service and by nothing else):

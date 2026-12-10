@@ -70,7 +70,8 @@
  *    three modes and no low-power run. So `light` maps to Sleep, and
  *    `armed()` - which is a pure read of the silicon - answers `none` for
  *    it, because that is what the machine will really do. The manager's
- *    WakeReport then carries `none`, which is the truth.
+ *    armed depth (and the Resume that ends the round)
+ *    then reads `none`, which is the truth.
  *
  * 2. The two deep rungs are one mode with two prices. This family's Stop
  *    is a single mode (SLEEPDEEP with PDDS clear) whose cost is set by
@@ -89,7 +90,7 @@
  *    by anything else is taken down at the next round.
  *    util/power.hpp's model is built on the program resuming: "the
  *    manager's next dispatch - of ANY event - first disarms the site and
- *    publishes a WakeReport". After this family's Standby there is no next
+ *    releases the voters". After this family's Standby there is no next
  *    dispatch - 5.3.6: "SRAM and register contents are lost except for
  *    registers in the backup domain ... and Standby circuitry", and the
  *    wake is a reset. A site that armed one would leave a manager waiting

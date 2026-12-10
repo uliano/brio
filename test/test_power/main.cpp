@@ -29,9 +29,11 @@ using brio::PrepareSleep;
 using brio::SleepDepth;
 using brio::SleepRequested;
 using brio::SleepVote;
-using brio::WakeReport;
-
-using TE = brio::TimeEvents<HostPlatform>;
+using brio::Resume;
+/// The platform every manager here runs on: the host's, managed
+/// (util/power.hpp's Managed), so every vote is a commitment.
+using HP = brio::Managed<HostPlatform>;
+using TE = brio::TimeEvents<HP>;
 
 /**
  * A sleep site that only remembers. `deepest` models a target that does
@@ -79,12 +81,12 @@ using Site = FakeSite<0>;
 
 /// A stakeholder that votes as it is told and remembers being told.
 template <int Tag>
-struct Voter : brio::Fsm<Voter<Tag>, PrepareSleep, WakeReport> {
-    using Base = brio::Fsm<Voter<Tag>, PrepareSleep, WakeReport>;
+struct Voter : brio::Fsm<Voter<Tag>, PrepareSleep, Resume> {
+    using Base = brio::Fsm<Voter<Tag>, PrepareSleep, Resume>;
     using Event = typename Base::Event;
     using Status = typename Base::Status;
 
-    static inline brio::EventQueue<Event, 4, HostPlatform> queue;
+    static inline brio::EventQueue<Event, 4, HP> queue;
 
     static inline bool accept = true;
     static inline uint16_t asked = 0;
@@ -113,7 +115,7 @@ struct Voter : brio::Fsm<Voter<Tag>, PrepareSleep, WakeReport> {
                 p.reply.send(SleepVote{accept});
                 return Base::handled();
             },
-            [](WakeReport w) {
+            [](Resume w) {
                 ++woke;
                 woke_from = w.was;
                 return Base::handled();
@@ -127,9 +129,9 @@ using VoterB = Voter<2>;
 /// The one that asks for a sleep and hears the answer. It also owns the
 /// time event the deadline guard looks at.
 struct Asker : brio::Fsm<Asker, SleepVote> {
-    static inline brio::EventQueue<Event, 4, HostPlatform> queue;
+    static inline brio::EventQueue<Event, 4, HP> queue;
     static inline std::vector<bool> votes;
-    static inline brio::TimeEvent<HostPlatform, Asker, SleepVote> deadline{SleepVote{true}};
+    static inline brio::TimeEvent<HP, Asker, SleepVote> deadline{SleepVote{true}};
 
     static void init() { start(&only); }
     static void dispatch(const Event& e) { Base::dispatch(e); }
@@ -152,13 +154,13 @@ private:
     using Base = brio::Fsm<Asker, SleepVote>;
 };
 
-using Pm = brio::PowerManager<HostPlatform, Site, PowerConfig{}, VoterA, VoterB>;
-using K = brio::Tenuto<HostPlatform, Asker, VoterA, VoterB, Pm>;
+using Pm = brio::PowerManager<HP, Site, PowerConfig{}, VoterA, VoterB>;
+using K = brio::Tenuto<HP, Asker, VoterA, VoterB, Pm>;
 
 /// A manager with no voters at all: the degenerate pack must still work.
 using SoloSite = FakeSite<3>;
-using Solo = brio::PowerManager<HostPlatform, SoloSite>;
-using SoloK = brio::Tenuto<HostPlatform, Solo>;
+using Solo = brio::PowerManager<HP, SoloSite>;
+using SoloK = brio::Tenuto<HP, Solo>;
 
 /// Serve events until every queue is empty (the loop, minus the sleep).
 void pump() {
@@ -255,7 +257,7 @@ TEST_CASE("a lock clamps the depth, releasing it restores the ladder") {
 
         ask(SleepDepth::deep);
         pump();
-        CHECK(VoterA::asked_depth == SleepDepth::light);   // the voters see the clamp
+        CHECK(VoterA::asked == 0);                         // the shallow rung takes no vote
         CHECK(Site::armed() == SleepDepth::light);
         CHECK(Asker::votes == std::vector<bool>{true});
     }
@@ -265,8 +267,8 @@ TEST_CASE("a lock clamps the depth, releasing it restores the ladder") {
     // asks for is judged with the lock gone.
     ask(SleepDepth::deep);
     pump();
-    CHECK(VoterA::woke == 1);
-    CHECK(VoterA::woke_from == SleepDepth::light);
+    CHECK(VoterA::woke == 0);                          // nobody was asked: no Resume owed
+    CHECK(VoterA::asked == 1);
     CHECK(Site::armed() == SleepDepth::deep);
     CHECK(Asker::votes == std::vector<bool>{true, true});
 }
@@ -322,7 +324,7 @@ TEST_CASE("a distant deadline allows the deep request") {
     CHECK(TE::ticks_to_next() == std::optional<uint32_t>{1000});   // untouched
 }
 
-TEST_CASE("the first event after a wake disarms and reports") {
+TEST_CASE("the first event after a wake disarms and releases every voter") {
     setup();
 
     ask(SleepDepth::standby);
@@ -399,8 +401,8 @@ namespace {
 using LowSite = FakeSite<5>;
 using VoterC = Voter<3>;
 using VoterD = Voter<4>;
-using LowPm = brio::PowerManager<HostPlatform, LowSite, PowerConfig{}, VoterC, VoterD>;
-using LowK = brio::Tenuto<HostPlatform, Asker, LowPm, VoterC, VoterD>;
+using LowPm = brio::PowerManager<HP, LowSite, PowerConfig{}, VoterC, VoterD>;
+using LowK = brio::Tenuto<HP, Asker, LowPm, VoterC, VoterD>;
 
 void low_pump() {
     for (int i = 0; i < 100 && LowK::step(); ++i) {
@@ -432,7 +434,7 @@ TEST_CASE("a PrepareSleep a full voter queue refuses ends the round not-ok, and 
     // VoterD's queue full of what it has not served yet: the PrepareSleep
     // the manager posts to it is refused.
     uint16_t filled = 0;
-    while (VoterD::queue.push(WakeReport{SleepDepth::none})) {
+    while (VoterD::queue.push(Resume{SleepDepth::none})) {
         ++filled;
     }
     REQUIRE(filled >= 1u);
@@ -462,10 +464,10 @@ TEST_CASE("every voter's queue full: no voter asked, the round ends not-ok at on
     low_setup();
     uint16_t c = 0;
     uint16_t d = 0;
-    while (VoterC::queue.push(WakeReport{SleepDepth::none})) {
+    while (VoterC::queue.push(Resume{SleepDepth::none})) {
         ++c;
     }
-    while (VoterD::queue.push(WakeReport{SleepDepth::none})) {
+    while (VoterD::queue.push(Resume{SleepDepth::none})) {
         ++d;
     }
     REQUIRE(c >= 1u);
@@ -501,7 +503,9 @@ using Answer = brio::ReplyTo<SleepVote>;
 constexpr Answer requester[] = {
     Answer::through<&answer_to<0>>(), Answer::through<&answer_to<1>>(), Answer::through<&answer_to<2>>(),
     Answer::through<&answer_to<3>>(), Answer::through<&answer_to<4>>(), Answer::through<&answer_to<5>>(),
-    Answer::through<&answer_to<6>>(), Answer::through<&answer_to<7>>(),
+    Answer::through<&answer_to<6>>(), Answer::through<&answer_to<7>>(), Answer::through<&answer_to<8>>(),
+    Answer::through<&answer_to<9>>(), Answer::through<&answer_to<10>>(), Answer::through<&answer_to<11>>(),
+    Answer::through<&answer_to<12>>(), Answer::through<&answer_to<13>>(),
 };
 constexpr int requesters = static_cast<int>(sizeof(requester) / sizeof(requester[0]));
 
@@ -607,7 +611,7 @@ TEST_CASE("every request reaching an armed manager is answered once, though its 
 
 namespace rub {
 
-using RP = brio::RubatoHostPlatform;
+using RP = brio::Managed<brio::RubatoHostPlatform>;
 
 struct Site {
     static inline uint16_t arms = 0;
@@ -622,8 +626,8 @@ struct Site {
 };
 
 template <int Tag>
-struct Voter : brio::Fsm<Voter<Tag>, PrepareSleep, WakeReport> {
-    using Base = brio::Fsm<Voter<Tag>, PrepareSleep, WakeReport>;
+struct Voter : brio::Fsm<Voter<Tag>, PrepareSleep, Resume> {
+    using Base = brio::Fsm<Voter<Tag>, PrepareSleep, Resume>;
     using Event = typename Base::Event;
     using Status = typename Base::Status;
     static inline brio::EventQueue<Event, 4, RP> queue;
@@ -639,7 +643,7 @@ struct Voter : brio::Fsm<Voter<Tag>, PrepareSleep, WakeReport> {
                 p.reply.send(SleepVote{true});
                 return Base::handled();
             },
-            [](WakeReport) { return Base::handled(); });
+            [](Resume) { return Base::handled(); });
     }
 };
 
@@ -653,7 +657,9 @@ bool answer_to(const SleepVote& v) {
 constexpr Answer requester[] = {
     Answer::through<&answer_to<0>>(), Answer::through<&answer_to<1>>(), Answer::through<&answer_to<2>>(),
     Answer::through<&answer_to<3>>(), Answer::through<&answer_to<4>>(), Answer::through<&answer_to<5>>(),
-    Answer::through<&answer_to<6>>(), Answer::through<&answer_to<7>>(),
+    Answer::through<&answer_to<6>>(), Answer::through<&answer_to<7>>(), Answer::through<&answer_to<8>>(),
+    Answer::through<&answer_to<9>>(), Answer::through<&answer_to<10>>(), Answer::through<&answer_to<11>>(),
+    Answer::through<&answer_to<12>>(), Answer::through<&answer_to<13>>(),
 };
 
 /// What an interrupt handler does under Rubato: its posts, then the exit
@@ -683,6 +689,8 @@ void fresh() {
     answered.clear();
     verdicts.clear();
     RP::reset();
+    RP::quiet = &brio::quiet_posts<RP>;   // the kernel's count, keyed by the declaring type
+    brio::quiet_posts<RP> = 0;
     brio::TimeEvents<RP>::clear_all();
     while (Pm::queue.pop().has_value()) {
     }
@@ -715,13 +723,13 @@ TEST_CASE("under Rubato a doorbell the full queue refuses loses no vote") {
     int n = 0;
     uint16_t filled = 0;   // the overflow count once the handler's posts are done
     rub::isr([&n, &filled] {
-        while (n < 8 && brio::post<rub::HighPm>(SleepRequested{SleepDepth::standby, rub::requester[n]})) {
+        while (n < 14 && brio::post<rub::HighPm>(SleepRequested{SleepDepth::standby, rub::requester[n]})) {
             ++n;
         }
         filled = rub::HighPm::queue.overflows();
     });
     REQUIRE(n >= 2);
-    REQUIRE(n < 8);
+    REQUIRE(n < 14);
     // After the handler's exit: the voters, above the manager, voted inside
     // its dispatch of the opener, whose slot is still taken - the doorbell
     // refused at least once.

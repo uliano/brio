@@ -99,6 +99,7 @@
 #include "avrxt/usart.hpp"
 #include "avrxt/userrow.hpp"
 #include "kernel/time.hpp"
+#include "util/test_rate.hpp"
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 
@@ -1121,14 +1122,15 @@ void tr_reset() {
 // Each rate of the ladder is CLK_PER timed against the 32 kHz crystal:
 // 20 MHz over the divider exactly (the six-, twelve-, 24- and 48-fold
 // ones fractional), within the two crystals. The rates a DynamicClock can
-// reach (whole-Hz divisions of 20 MHz) go through Dyn::set(), which must
+// reach (whole-Hz divisions of 20 MHz) go through DynRounds::set(), which must
 // leave TIMEBASE at ceil(rate / 1 MHz) on every switch; the four
-// fractional ones Dyn::set() must refuse, and they are reached with the
+// fractional ones DynRounds::set() must refuse, and they are reached with the
 // prescaler alone.
 // No user listed: the console is retuned by hand (retune()) on every rung,
 // so the ladder walks the rungs it cannot follow too (a listed console
 // would refuse them, its prepare() answering cannot).
 using Dyn = DynamicClock<SysClock>;
+using DynRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, Dyn>>;   // its one switch: a clock round
 
 void t1_ladder() {
     print(serial, "1 the twelve prescalers from the 20 MHz crystal, CLK_PER timed on the 32 kHz crystal", crlf);
@@ -1152,9 +1154,9 @@ void t1_ladder() {
         print(serial, "  /", div, ": ", hz, " Hz", whole ? "" : " (fractional)", crlf);
         retune(hz);
         if (whole) {
-            if (Dyn::set(hz) != RateChange::done) refusals_right = false;
+            if (DynRounds::set(hz) != RateChange::done) refusals_right = false;
         } else {
-            if (Dyn::set(hz) != RateChange::refused) refusals_right = false;   // must refuse, write nothing
+            if (DynRounds::set(hz) != RateChange::refused) refusals_right = false;   // must refuse, write nothing
             MainClock::prescale(d);
             ClockTimebase::write(clock_timebase_for(hz + 1u));  // ceil of the true rate
         }
@@ -1175,12 +1177,12 @@ void t1_ladder() {
         print(serial, " TIMEBASE ", tb, " (want ", tb_want, ")", crlf);
     }
     retune(board_hz);
-    (void)Dyn::set(board_hz);
+    (void)DynRounds::set(board_hz);
     if (ruler) {
         verdict("every rate is 20 MHz over its divider, within 250 ppm of the crystal", all_close);
     }
     verdict("TIMEBASE = ceil(CLK_PER / 1 MHz) after every switch", tb_right);
-    verdict("Dyn::set() reaches the whole-Hz rates and refuses the fractional ones", refusals_right);
+    verdict("DynRounds::set() reaches the whole-Hz rates and refuses the fractional ones", refusals_right);
     verdict("back at 20 MHz, TIMEBASE 20", ClockTimebase::read() == 20 && CLKCTRL.MCLKCTRLB == 0);
 }
 
