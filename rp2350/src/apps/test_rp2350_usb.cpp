@@ -101,7 +101,8 @@
 //      go (util/usb/cdc_port_meter.hpp), three seconds of the device pouring
 //      a counting pattern into the port as fast as the host takes it
 //      (the pattern going on from what each write took, the port's count
-//      held to the writes'), then two seconds of what the host pours in,
+//      held to the writes'), with the bulk IN's NAK latch read around
+//      every entry of the vector (printed, not judged), then two seconds of what the host pours in,
 //      judged byte by byte against the host's counting pattern, the vector's
 //      entries and cycles of each phase beside the rates, the entries of
 //      each phase judged against its packets and the pends the program
@@ -205,6 +206,20 @@ using CdcPlatform = MeteredGuard<P, CycleRulerSys>;
 /// the registers the pass saves and restores, the return) is in every
 /// interval; the core's exception entry and exit are not.
 IsrMeter<CycleRulerSys> usb_meter;
+
+/// Letter v's NAK watch on the bulk IN (Usb::arm_nak_latch()). While
+/// `nak_watch` is set the vector takes the endpoint's latch just before the
+/// meter's first stamp and just after its second, outside the metered
+/// interval, and counts the entries that found it set: `nak_before`, a NAK
+/// answered between the last entry's end and this one's start - with the
+/// port pouring, between the host's acknowledgement of a packet and the
+/// vector's entry -, and `nak_inside`, one answered during the pass,
+/// before it handed the next packet over. The latch holds one bit, so each
+/// count is of entries, never of NAKs.
+constexpr uint8_t bulk_in = usb_ep_in(2);   // Port's bulk IN: endpoint 2 of its template
+SharedOf<P, uint8_t, By::main> nak_watch{0};
+SharedOf<P, uint32_t, By::isr> nak_before{0};
+SharedOf<P, uint32_t, By::isr> nak_inside{0};
 
 using Port = UsbCdcPort<Usb, CdcPlatform, 0, 1, 2, 2048, 512>;
 constexpr Port port;
@@ -1010,6 +1025,21 @@ void tv_throughput() {
     // queued that the window would count) and at the end (everything taken
     // handed to the controller), the two are equal byte for byte.
     const bool idle_before = Port::tx_idle();
+    // THE NAK WATCH (nak_watch above): the latch armed and emptied of what
+    // the idle port's polling left in it, then read around every entry of
+    // the pour. With one IN packet in flight the endpoint answers NAK from
+    // the host's acknowledgement of a packet until the pass hands over the
+    // next, whenever the host asks in that time; the counts say at which
+    // side of the vector's entry it asked, and how often. The edges count
+    // too: the first entry may find what the idle port latched after the
+    // emptying, the last finds the ring empty and the endpoint idle again,
+    // and so does every entry a write's pend raised (`write_pends`, the
+    // ring found empty).
+    const bool latch_armed = Usb::arm_nak_latch(bulk_in, true);
+    (void)Usb::take_nak_latch(bulk_in);
+    nak_before.store(0u);
+    nak_inside.store(0u);
+    nak_watch.store(1u);
     const UsbCdcTallies p0 = Port::tallies();
     const uint32_t in_entries0 = usb_meter.count();
     const uint32_t in_cycles0 = usb_meter.cycles();
@@ -1027,6 +1057,8 @@ void tv_throughput() {
         },
         3'000'000u);
     const bool flushed = pump_until([] { return Port::tx_idle(); }, 1'000'000u).has_value();
+    nak_watch.store(0u);
+    (void)Usb::arm_nak_latch(bulk_in, false);
     const UsbCdcTallies p1 = Port::tallies();
     const uint32_t sent = p1.tx_bytes - p0.tx_bytes;
     const uint32_t in_entries = usb_meter.count() - in_entries0;
@@ -1037,6 +1069,9 @@ void tv_throughput() {
           idle_before ? "" : "; the port was not idle at the start", flushed ? "" : "; the host left the last packet untaken",
           crlf);
     print_vector_cost(console, sent, in_entries, in_cycles);
+    print(console, "  the bulk IN's NAK latch", latch_armed ? "" : " NOT ARMED", ": entries that found it set ",
+          nak_before.load(), " before the pass and ", nak_inside.load(), " after it, of ", in_entries,
+          " entries", crlf);
     bench.verdict("the device pours more than 200 KB/s into the port", sent > 600'000u && flushed);
     bench.verdict("the counting stream is exact on the device's side: the port handed the controller every byte the "
                   "writes took and no other, the pattern going on from what each write took",
@@ -1271,6 +1306,10 @@ void banner() {
 extern "C" void isr_uart0() { (void)Serial::isr(); }
 extern "C" void isr_systick() { brio::Ticker::tick(); }
 extern "C" void isr_usbctrl() {
+    const bool watch = nak_watch.load() != 0u;
+    if (watch && Usb::take_nak_latch(bulk_in)) {
+        nak_before.store(nak_before.load() + 1u);
+    }
     usb_meter.enter();
     if (two_ports.load() != 0u) {
         Device2::isr_without_edges();
@@ -1278,6 +1317,9 @@ extern "C" void isr_usbctrl() {
         Device::isr_without_edges();
     }
     usb_meter.leave();
+    if (watch && Usb::take_nak_latch(bulk_in)) {
+        nak_inside.store(nak_inside.load() + 1u);
+    }
 }
 
 int main() {

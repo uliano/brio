@@ -348,6 +348,13 @@ design: brio has no host side.
   `buffers_used`, `buff_status`, `buff_cpu_should_handle`,
   `interrupt_enable`, `interrupt_raw`, `interrupt_status`,
   `stall_nak_status`, `irq()`.
+- A bench instrument: the NAK latch of a data endpoint,
+  `arm_nak_latch(address, on)` (the endpoint control word's
+  interrupt-on-NAK bit, 12.7.3.7.3, set inside the LineGuard; INTE leaves
+  the latch's interrupt masked) and `take_nak_latch(address)` (whether
+  the host was answered NAK there at least once since the last take, the
+  bit cleared through the CLEAR alias), which letter v reads around the
+  vector.
 - The PHY's isolation and the muxing: `phy_isolated`, `controller_enabled`,
   `phy_as_gpio`, `muxing`, and `phy_isolate(on)`, a bench suite's way to
   leave what a power-down leaves (no vector writes MAIN_CTRL; a program
@@ -470,8 +477,8 @@ not abandon transfers ("Not covered yet").
 
 What the code executes, counted in the release listings of
 `test_rp2350_usb`, the Cortex-M33 first and Hazard3 after it; the cycles
-and the interrupts a packet are letter v's to measure ("Not covered
-yet"). Letter v times the vector between its meter's two stamps - the
+and the interrupts a packet are letter v's, measured ("Bench findings").
+Letter v times the vector between its meter's two stamps - the
 call into the device's pass and the registers the pass saves inside that
 interval, the exception's entry and exit outside it - and a write from
 idle in two figures: the write alone, run with the controller's line
@@ -528,6 +535,33 @@ its pass and that each pass handed the packet over.
   (zero guards over thirty-two writes);
 - a read: one load and a compare while every reception stands armed, and
   one pend per reception it frees.
+
+What the single IN buffer costs the rate is a question of the bus, not of
+the instructions above. With one packet in flight, the endpoint answers
+NAK from the host's acknowledgement of a packet until the vector's pass
+has handed over the next (12.7.3.8.2: an IN token finds AVAILABLE and
+FULL set, or is answered NAK), and the host may ask again within that
+time. No order of the pass removes that window: whatever comes first,
+the copy of the 64 bytes (80 instructions on the Cortex-M33, 96 on
+Hazard3 from a word boundary) and the two-step store lie between the
+completion and the offer, behind the exception's entry. Only a packet
+already in the endpoint's second buffer when the first is acknowledged
+would close it ("Not covered yet"). Letter v reads whether the host asks
+inside the window: around every entry of the vector during its pour,
+outside the meter's interval, the bulk IN's NAK latch is taken twice -
+just before the pass (a NAK between the last pass and this entry: the
+latency) and just after it (a NAK during the pass, before the
+hand-over) - and the entries that found it set are printed beside the
+entries and the pends of the pour. The latch holds one bit, so the counts
+are of entries, never of NAKs; the two takes cost the handler a register
+load each, and a store when the bit stood, outside the metered interval
+but inside the turnaround they observe. Measured on both halves, the
+host does not ask inside it: in ten runs each at most one entry in some
+45 000 found a NAK before the pass and at most two after it, where an
+asking host would set the latch at nearly every entry. The
+device-to-host rate, 960 to 968 KB/s - fifteen packets of 64 bytes a
+millisecond - is the host's pace, the same on both cores, whose
+passes differ, and on the RP2040 and the STM32F411 ("Bench findings"); so the second buffer is not built.
 
 ## How to use it
 
@@ -636,7 +670,27 @@ The device and port of this page have their host suite green
 (`test_usb_device`: both simulated controller shapes, the interleavings
 at the shared words) and the reference suite built for both halves of
 both boards; their measurements on the board are the second list below,
-but for the recoveries the host stages, on the WeAct RP2350A:
+but for the recoveries the host stages and letter v's cost, on the WeAct
+RP2350A:
+
+- **The cost on the wire** (letter v, ten runs on each half, clk_sys at
+  150 MHz, every run green on the device and at the host's end, each
+  stream judged whole by its reader), the Cortex-M33 first and Hazard3
+  after it: device to host 960 to 968 and 960 to 967 KB/s, one entry of
+  the vector a packet (about 45 000 entries for one packet fewer); 701 to
+  772 cycles an entry on the Cortex-M33, and on Hazard3 524 to 737 in
+  two clusters from run to run, 524 to 543 and 733 to 737, which no
+  measurement here separates yet (a pass that runs the port's `serve()`
+  against one that does not, or the XIP cache's state, are the
+  candidates); host to device 958 to 966 and 803 to 966 KB/s, one entry
+  a packet, 782 and 609 cycles an entry in every run. The bulk IN's NAK
+  latch found set by at most 1 entry before the pass and 2 after it on
+  the Cortex-M33, 1 and 1 on Hazard3, in each run ("The cost").
+  Thirty-two writes from idle a run, no guard taken: the write alone 195
+  to 212 and 189 to 290 cycles at its least (491 to 2784 and 921 to 2234
+  at its most), the pass its pend raised 536 to 557 and 444 to 658 at its
+  least (888 to 4453 and 1067 to 4099 at its most), every window holding
+  its pass. The device's worst answer 0 or 1 tick of 1 ms.
 
 - **A request abandoned, answered late** (letter l, three runs on the
   Cortex-M33 half, one on Hazard3): sixteen rounds, each the kernel held
@@ -682,7 +736,10 @@ Driver gaps, each with its reason:
   (`in_slots` one): no class here streams, and the buffer control's
   isochronous offset field (table 1305, bits 28:27) goes with them; a
   second half on the IN is a pure addition (docs/design/usb.md, "Not
-  covered yet"), taken when a program needs the rate.
+  covered yet"). It would close the NAK window of "The cost", which the
+  host was measured not to meet (letter v's NAK latch: at most three
+  entries in some 45 000 a run), so it would not raise the rate the
+  host's pace sets; not built.
 - **VBUS detection and overcurrent from a pad** (12.7.3.10, and 9.4's
   VBUS functions on bank 0): the board wires neither, so detection is
   forced in USB_PWR, `take_events()` never reports the cable's supply
@@ -714,14 +771,6 @@ Implemented but not bench-verified, each with what would measure it:
   (letter d), print returning at
   once onto a closed and an unread port (letter p), the echo, the halts,
   the line coding, the two ports, ten runs each.
-- **The cost on the wire**: interrupts a packet each way against the
-  packets and the pends the program made, the vector's cycles a pass
-  against the counts of "The cost", the write from idle's two figures,
-  the rates against the bus's 1216 KB/s, the device's worst answer
-  against 50 ms - letter v. What sets the device-to-host rate under the bus's
-  figure (the PC's pace and the single-buffered IN's turnaround) would be
-  read through the bulk IN's NAK latch (EP_STATUS_STALL_NAK under
-  IRQ_ON_NAK) in a build of the suite, or a bus analyser.
 - **The first attach after a power cycle at once, and after any other
   reset the minimum after the device's `init()` took the line down**: a
   power cycle of the hub's port, a watchdog reset and a core reset under

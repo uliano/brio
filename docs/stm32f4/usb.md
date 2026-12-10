@@ -55,10 +55,12 @@ What decides correctness even there:
   2.0 gives a device 50 ms for most requests (9.2.6.3, 9.2.6.4). A device
   left out of the kernel's list never enumerates, and nothing checks the
   list ([design/usb.md](../design/usb.md), "The device as an active
-  object"). The attach itself spins 25 ms in the device's dispatch - the
-  wait RM0383 22.16.2 asks after device mode is forced - before the
-  pull-up rises, so no request of the session waits on it, but every
-  other object of the kernel waits with it, at every attach.
+  object"). The attach itself spins at least 25 ms in the device's
+  dispatch - the wait RM0383 22.16.2 asks after device mode is forced;
+  the whole bring-up measured 34.4 ms on the STM32F411CE at 96 MHz ("The
+  cost") - before the pull-up rises, so no request of the session waits
+  on it, but every other object of the kernel waits with it, at every
+  attach.
 - **The clock gives the core exactly 48 MHz.** The core needs 48 MHz on
   its own domain, the main PLL's Q output on this family, and
   `init<P>()` refuses at compile time a clock type that does not give it
@@ -400,8 +402,7 @@ SE0 after which a hub calls a disconnect.
 
 ## The cost
 
-The cost under the active-object device has not been measured ("Not
-covered yet"). What a packet costs, as the code stands: an IN packet is
+What a packet costs, as the code stands: an IN packet is
 copied once, out of the port's ring into the FIFO by `push()`, four
 instructions a 32-bit word (a load, a store, a compare and one taken
 branch), with no guard - the port's program side never masks interrupts
@@ -410,7 +411,38 @@ vector's or made with its line disabled; an OUT packet is copied twice,
 out of the FIFO into the driver's word-aligned buffer by `pop()` and from
 there into the port's ring by `copy_out_data()` (memcpy), and the device
 takes up to eight packets in one entry of the vector while the receive
-FIFO says `more`.
+FIFO says `more`. An attach costs every other active object the core's
+bring-up, run inside the device's dispatch: the 25 ms RM0383 22.16.2
+asks after device mode is forced, spun as `Clock::hz / 40 / 8 + 1` turns
+of eight NOPs (at least `Clock::hz / 40` cycles, a NOP being a cycle on
+the Cortex-M4, and more by the loop's own decrement and branch), then the
+core's flushes and the FIFO map, each wait bounded by `flag_spins` polls.
+
+Measured by letter v on the STM32F411CE at 96 MHz, ten runs, every run
+green on the device and at the host's end, each stream judged whole by
+its reader:
+
+- device to host: 960 KB/s in every run, 699 cycles an entry of the
+  vector and one entry a packet (45 010 entries for 45 008 or 45 009
+  packets), FIFO waits 0, and of some 45 000 IN completions one a run
+  found an IN token met by an empty FIFO (ITTXFE): the host does not ask
+  between a completion and the next packet's push, so the rate - fifteen
+  packets of 64 bytes a millisecond, the same as on the RP pair's
+  controllers - is the host's pace, not this endpoint's one packet in
+  flight;
+- host to device: 958 or 959 KB/s, 786 cycles an entry and 884 a packet
+  (33 702 to 33 735 entries for 29 958 to 29 987 packets: the completion
+  words and XFRCs that land after the pass that took their packets);
+- thirty-two writes from idle a run, no guard taken: the write alone 270
+  cycles (319 at the most of the first run), the pass its pend raised 567
+  to 599, every window holding its pass;
+- the attach's bring-up, the minimum detach over: 34 429 or 34 430 us
+  from the post to the reply, all of it inside the device's dispatch. The
+  spin is 300 001 turns of eleven cycles here (eight NOPs, the decrement
+  and a taken branch of two), 3 300 011 cycles, 34 375 us at 96 MHz: some
+  55 us is the rest of the bring-up. Every other active object waits that
+  long at each attach;
+- the device's worst answer 0 or 1 tick of 1 ms.
 
 ## How to use it
 
@@ -552,7 +584,8 @@ These are the core's findings, made on the STM32F411CE black pill against
 a Linux host (cdc-acm bound to the port, pyserial as the host end); they
 are facts of the silicon, which the driver's code answers. The reference
 suite under the active-object device, `test_stm32f4_usb`, is built for
-both boards and not yet run ("Not covered yet").
+both boards; its letter v ran ten times on the STM32F411CE ("The
+cost"), its other letters not yet ("Not covered yet").
 
 - THE ADDRESS MUST BE IN DCFG BEFORE THE STATUS STAGE. With the address
   written after the status stage of SET_ADDRESS - chapter 9's order - the
@@ -647,14 +680,9 @@ Implemented but not bench-verified, each with what would measure it:
   the state registers, the re-attach judged on the pull-up's bit with the
   release timed under 1 ms, suspend in the attach window, the gating, the
   stall bits, print onto a closed and an unread port, the configuration
-  against its status stage, and the host letters y, j, w, v, x, t, r and
-  k - not yet run on the STM32F411CE or the 32F469IDISCOVERY.
-- The cost under the active-object device: letter v prints the vector's
-  cycles a packet each way, its entries against the packets and the pends,
-  the write's own cost and the rates; its runs would state the cycles of
-  an IN completion that sends the next packet and of an OUT packet, the
-  interrupts a packet each way, the write's guards (none) and the rates out
-  and in, beside the bus's 1216 KB/s.
+  against its status stage, and the host letters y, j, w, x, t, r and k
+  - not yet run on the STM32F411CE or the 32F469IDISCOVERY, and letter v
+  not on the 32F469IDISCOVERY.
 - The hand-over's window on endpoint zero: the STM32H5's letter h is the
   model of a measurement that times such a path against the host's gap.
 - The boot cause's cold reading and the first raise at once after a power

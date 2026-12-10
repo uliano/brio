@@ -642,20 +642,26 @@ a bench program for one driver; a letter is one of its tests, run by that
 key) with the instrument `util/usb/cdc_port_meter.hpp`: the write's own
 cycles, the pass its pend raises timed apart by the vector's meter, the
 guards it took (none), and the vector's entries against the packets and
-the pends. The STM32F4's figures under the active-object device are owed
-([its page](../stm32f4/usb.md)).
+the pends.
 
 The bus's own figure, to hold them against: a full-speed bus carries at
 most 19 bulk packets of 64 bytes a millisecond, 1216 KB/s, one every 52.6
 us, some 45 us of it the packet's data on the wire.
 
-Device to host, the rate letter v measures moves, and not with the
-device's code alone (each controller's page gives its own). The PC's pace
-is part of it: the same image changes rate between sessions. The device's
-turnaround is likely part of it too: every controller here sends from one
-IN packet in flight (the contract's decision), so the endpoint answers NAK
-from a packet's end until the vector has offered the next. Neither share
-is established ("Not covered yet").
+Device to host, the rate letter v measures is set by the PC's pace, not
+by the device's turnaround (each controller's page gives its own
+figures). Every controller here sends from one IN packet in flight (the
+contract's decision), so the endpoint answers NAK from a packet's end
+until the vector has offered the next - if the host asks in that time.
+On the RP2040 and on both cores of the RP2350 letter v reads the bulk IN
+endpoint's NAK latch around every entry of the vector: at most four
+entries in some 45 000 found it set a run, where an asking host would
+set it at nearly every entry; on the STM32F4's core one IN completion in
+some 45 000 a run found an IN token met by an empty FIFO. All three
+cores run at 960 KB/s - fifteen packets of 64 bytes a millisecond - on
+the same host, while the same image changes rate between sessions. So
+the contract keeps its one IN packet in flight: a second would close a
+window this host does not meet.
 
 ## Realizations
 
@@ -859,12 +865,13 @@ Implemented but not bench-verified:
   preset, the controller's contract the one the host tests play, its
   reference suite's letters (the enumeration and the re-attach judged on
   the pull-up's bit, the release under a detach timed, print onto a closed
-  and an unread port, the device's worst answer against 50 ms, the
-  interrupts a packet against the pends, the bus events under an echo and
-  the late control answers) not yet run on the boards.
-- What sets the device-to-host rate between 895 and 1081 KB/s, under
-  the bus's 1216 ("What a packet costs, and how it is known"): the PC's
-  pace and the turnaround of the single packet in flight each likely have
-  a share, and neither is measured. The bulk IN endpoint's NAK latch read
-  through letter v's pour, or a bus analyser's count of the IN tokens and
-  NAKs a frame, would establish them.
+  and an unread port, the bus events under an echo and the late control
+  answers) not yet run on the boards; letter v (the cost, the interrupts
+  a packet against the pends, the device's worst answer) ran ten times
+  on the STM32F411CE.
+- The turnaround's share of the device-to-host rate on the controllers
+  whose NAK is not read (the STM32H5's and the two CH32 blocks; each
+  page gives its rates): on the RP pair and the STM32F4 the host's pace
+  sets the rate ("What a packet costs, and how it is known"); on these a
+  bus analyser's count of the IN tokens and NAKs a frame would tell
+  whether the turnaround has a share.

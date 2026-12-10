@@ -1089,6 +1089,50 @@ struct Usb {
     static uint32_t buff_status() { return regs().BUFF_STATUS; }
     static constexpr IRQn_Type irq() { return irq_line; }
 
+    // ---- the NAK latch, a bench instrument --------------------------------------------
+    /// Arms or disarms the NAK latch of a configured data endpoint: armed,
+    /// the controller sets the endpoint's bit in EP_STATUS_STALL_NAK at
+    /// every NAK it answers there (bit 16 of the endpoint control word,
+    /// 12.7.3.7.3, table 1304). INTE leaves EP_STALL_NAK masked, so the
+    /// bit raises no interrupt: it records only that the host was answered
+    /// NAK at least once since the last take_nak_latch(). Nothing on the
+    /// driver's own path reads it. Endpoints 1 to 15 of a configured
+    /// session; a configuration rewrites the control word and disarms the
+    /// latch. Main context: a read-modify-write of the control word the
+    /// vector writes at a configuration (the RAM takes no atomic alias, the
+    /// file header), made inside the LineGuard, so the vector waits out
+    /// those few instructions. False when the endpoint is not configured.
+    static bool arm_nak_latch(uint8_t address, bool on) {
+        constexpr uint32_t nak_bit = USB_DEVICE_DPRAM_EP1_IN_CONTROL_INTERRUPT_ON_NAK_BITS;
+        const uint8_t n = usb_ep_number(address);
+        const bool in = usb_ep_is_in(address);
+        if (n == 0u || n >= endpoint_count) {
+            return false;
+        }
+        LineGuard line;
+        const uint32_t word = ep_control(n, in);
+        if ((word & USB_DEVICE_DPRAM_EP1_IN_CONTROL_ENABLE_BITS) == 0u) {
+            return false;
+        }
+        ep_control(n, in) = on ? (word | nak_bit) : (word & ~nak_bit);
+        return true;
+    }
+    /// Whether the endpoint's NAK latch was set, cleared when it was: one
+    /// load of EP_STATUS_STALL_NAK and, when the bit stood, one store of
+    /// that bit alone through the CLEAR alias (the file header). Any
+    /// context: the driver never touches the register, so a program may
+    /// take the latch from its own handler around the device's pass. A NAK
+    /// answered between the load and the store finds the bit already set
+    /// and is lost to the count: the latch says "at least one".
+    [[gnu::always_inline]] static bool take_nak_latch(uint8_t address) {
+        const uint32_t bit = endpoint_bit(address);
+        if ((regs().EP_STATUS_STALL_NAK & bit) == 0u) {
+            return false;
+        }
+        hw_clear(regs().EP_STATUS_STALL_NAK, bit);
+        return true;
+    }
+
 private:
     /// The buffer control word's bits the halt works with: one half's are the
     /// low sixteen, the other's the high (12.7.3.7.4); STALL and the buffer

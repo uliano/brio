@@ -109,7 +109,10 @@
 //      go (util/usb/cdc_port_meter.hpp), three seconds of the device
 //      pouring, two of the host pouring, the vector's entries and cycles of
 //      each phase beside the rates and judged against the packets and the
-//      pends (bounds derived beside the verdicts), and the worst answer
+//      pends (bounds derived beside the verdicts), and the worst answer;
+//      then, the host's port closed, the attach's bring-up timed alone - a
+//      detach, the minimum detach run out, an attach - against the 25 ms of
+//      forced device mode the core's bring-up spins
 //   x  (host-assisted) NAK FLOW CONTROL: the device stops reading for
 //      two seconds while the host writes a counting pattern, then drains
 //      it and checks every byte followed the last - what the host saw as
@@ -1439,6 +1442,39 @@ void tv_throughput() {
                   started && out_packets != 0u && 8u * out_entries >= out_packets &&
                       out_entries <= 3u * out_packets + 2u * read_pends + 9u);
     judge_worst_answer();
+
+    // THE ATTACH'S BRING-UP, timed alone: what the device's dispatch spends
+    // bringing the core up, every other active object waiting with it (the
+    // spin is in the dispatch: stm32f4/usb.hpp's init()). The host's out
+    // phase is over first - its port closed, DTR down, waited up to five
+    // seconds: the host writes for 3 s from its first block and this side
+    // counted 2 s of them - so the detach breaks no host write. Then the
+    // device detached, the minimum detach let run out with two ticks to
+    // spare, and only then an attach timed from its post to its reply: the
+    // dispatch brings the core up and raises the pull-up at once, the
+    // minimum being over (util/usb/usb_device.hpp's attach_when_due()), and
+    // replies in the same dispatch. The floor is derived: init() spins
+    // Clock::hz / 40 / 8 + 1 turns of eight NOPs, a cycle each on the
+    // Cortex-M4 (DDI 0439 table 3-1), so over Clock::hz / 40 cycles - more
+    // than 25 000 us, which the conversion's truncation leaves at 25 000 at
+    // the least. The rest of the span (the core's reset and flushes, the
+    // FIFO map, the kernel's turn that carries the reply) is printed, not
+    // judged.
+    const bool closed = pump_until([] { return !CdcPort::line_state().dtr; }, 5'000'000u).has_value();
+    const bool down = detach().has_value();
+    pump_us((Usb::min_detach_ms + 2u) * 1'000u);
+    const uint32_t start = Ruler::now();
+    const bool up = attach();
+    const uint32_t bring_up_us = (Ruler::now() - start) / cycles_per_us;
+    print(console, "  the attach's bring-up, the minimum detach over: ", bring_up_us, " us from the post to the reply ",
+          up ? "attached" : "NOT attached", " (the device's stamps: the raise ", Device::raised_at() - Device::dropped_at(),
+          " ticks after the drop; the host's port ", closed ? "closed" : "still open", ")", crlf);
+    bench.verdict("the attach, the minimum detach over, brought the core up through its 25 ms of forced device mode "
+                  "(25 000 us at the least) and raised the pull-up",
+                  closed && down && up && bring_up_us >= 25'000u);
+    const bool again = pump_until([] { return configured(); }, configure_budget_us).has_value();
+    bench.verdict("the device configured again, as the letter found it", again);
+    (void)quiet_port("after the timed attach");
 }
 
 // =============================================================================
