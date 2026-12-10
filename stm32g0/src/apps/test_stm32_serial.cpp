@@ -2099,6 +2099,7 @@ void te_fifo() {
     // opens with the console quiet, or that verdict skips.
     const bool plain_quiet = brio::console_drain<Ruler, Serial>();
     const uint32_t plain_t0 = Ruler::now();
+    // One call is what is timed: 256 bytes into a 512-byte ring, empty after init().
     (void)LoopUart::write_bulk(block);
     // 256 frames at 115200 are 22 ms; 100 ms is the budget.
     const bool plain_done = wait_until<Ruler>([] { return LoopUart::tx_idle(); }, 100'000);
@@ -2123,6 +2124,7 @@ void te_fifo() {
     TxPin::function(u1_tx.function, {.pull = PinPull::up, .open_drain = true});
     const bool fifo_quiet = brio::console_drain<Ruler, Serial>();
     const uint32_t fifo_t0 = Ruler::now();
+    // One call is what is timed: 256 bytes into a 512-byte ring, empty after init().
     (void)LoopFifoUart::write_bulk(block);
     const bool fifo_done = wait_until<Ruler>([] { return LoopFifoUart::tx_idle(); }, 100'000);
     const uint32_t fifo_took = Ruler::now() - fifo_t0;
@@ -5552,6 +5554,7 @@ void tx_idle_on_pad(const char* name, uint8_t mode, uint32_t& early, uint32_t& l
     // outside the transport stands between an edge and the poll that
     // stamps it: the 1/32-bit margin the letter judges is the poll's.
     Ticker::pause();
+    // Whole: eight bytes into a ring empty after init().
     (void)T::write_bulk({ones, sizeof ones});
     const uint32_t t0 = Ruler::now();
     while (Ruler::now() - t0 < 12u * 10u * bit) {
@@ -8604,6 +8607,7 @@ template <typename Task>
 DeBurst de_burst(const uint8_t* frames, uint8_t n, bool active_low, uint32_t bit_counts) {
     DeBurst b{};
     InterruptGuard guard;
+    // Whole: seven frames into the task's 64-byte ring, empty after init().
     (void)Task::write_bulk(std::span<const uint8_t>(frames + 1, n - 1u));
     volatile uint32_t& a_idr = GPIOA->IDR;
     volatile uint32_t& b_idr = GPIOB->IDR;

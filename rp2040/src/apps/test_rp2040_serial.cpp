@@ -361,6 +361,7 @@ void tb_loopback_formats() {
     bench.verdict("the instrument comes up with the loop-back on", instrument_up(115200));
     bench.verdict("UARTCR.LBE reads set", U1::loopback());
     const uint8_t hello[4] = {'b', 'r', 'i', 'o'};
+    // Whole: four bytes into a 512-byte ring, empty after init().
     (void)Instrument::write_bulk(hello);
     brio::spin_us<Ruler>(2000);
     uint8_t back[8] = {};
@@ -528,6 +529,7 @@ void td_fifos() {
         burst[i] = static_cast<uint8_t>(0x30u + i);
     }
     const uint32_t t1 = Ruler::now();
+    // Whole: 16 bytes into a 512-byte ring, the single frame above out.
     (void)Instrument::write_bulk(burst);
     const bool first_in = brio::wait_until<Ruler>([&b] { return Instrument::read_byte(b); }, 20'000u);
     const uint32_t first = Ruler::now() - t1;
@@ -855,6 +857,7 @@ void tt_tx_idle() {
     uint32_t last_fall = 0;
     uint32_t idle_at = 0;
     bool idle_seen = false;
+    // Whole: eight bytes into a 512-byte ring, empty after init().
     (void)Instrument::write_bulk(ones);
     const uint32_t t0 = Ruler::now();
     while (Ruler::now() - t0 < 12u * 10u * bit_ns / 1000u) {

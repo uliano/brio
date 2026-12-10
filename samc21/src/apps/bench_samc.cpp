@@ -1236,6 +1236,7 @@ void rx_lines() {
             settle(baud);
             const uint8_t* p = bytes_of(n);
             const Mark a = mark();
+            // Whole: 256 bytes at most into a 2048-byte ring, empty after init().
             (void)LoopTxE::write_bulk(std::span<const uint8_t>(p, n));
             // The thread spins until the ring holds the burst: 100 ms,
             // over four times the longest (256 bytes at 115200, 22 ms). A
@@ -1273,6 +1274,7 @@ void edge_once(const char* op, uint32_t baud, uint32_t n, Handed handed) {
     want = n;
     edge_seen = false;
     stamping = true;
+    // Whole: four bytes into a 4096-byte ring, empty after the loop's init().
     (void)U::write_bulk(std::span<const uint8_t>(p, n));
     // The last byte handed over within 10 ms (four frames at 115200 are
     // 347 us); then, masked, TXC within 500 us - the two frames left, 174
@@ -1339,6 +1341,7 @@ void copy_lines() {
                 // The engine's block ends within 20 ms: six times the longest,
                 // 1024 bytes at 3 Mbaud (3.4 ms).
                 if (head != 0u) {
+                    // Whole: three bytes at most into a 2048-byte ring, empty after init().
                     (void)LoopTxE::write_bulk(std::span<const uint8_t>(bytes_of(max_size), head));
                     engine_idle =
                         wait_until<Ruler>([] { return !DmaTxEngine<0>::busy(); }, 20'000) &&
@@ -1347,6 +1350,8 @@ void copy_lines() {
                 const uint8_t* p = bytes_of(max_size) + (which == 0u ? head : 0u);
                 disable_interrupts();
                 const uint32_t t0 = Ruler::now();
+                // One call is what is timed: 1024 bytes at most into a 2048-byte ring, the head's
+                // block out.
                 (void)LoopTxE::write_bulk(std::span<const uint8_t>(p, n));
                 const uint32_t w = Ruler::now() - t0;
                 enable_interrupts();

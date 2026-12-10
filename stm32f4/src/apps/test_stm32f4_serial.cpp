@@ -756,6 +756,7 @@ std::optional<int32_t> idle_after_stop(uint8_t who, uint32_t baud, uint32_t& bit
         Nvic::disable(PadLine::irq());
         return std::nullopt;
     }
+    // Whole: four frames into a ring empty after init().
     (void)Port::write_bulk(std::span<const uint8_t>(frames, sizeof(frames)));
     uint32_t t_idle = 0;
     // The stamp is taken AFTER the true answer: TC stood when SR was read,
@@ -1412,6 +1413,7 @@ void th_room_edge() {
     for (uint32_t k = 0; k < writes; ++k) {
         {
             Stm32f4Platform<>::CriticalSection cs;
+            // Whole: room_run bytes into a 512-byte ring, idle before each write.
             (void)LoopIrq::write_bulk(std::span<const uint8_t>(run, room_run));
         }
         all_idle = brio::wait_until<Ruler>([] { return LoopIrq::tx_idle(); }, 10'000) && all_idle;
@@ -2949,6 +2951,7 @@ void t5_parity_full_duplex() {
         static const uint8_t fill[64] = {};
         const uint32_t t0 = Ticker::millis();
         while (up && Ticker::millis() - t0 < 30u) {
+            // Filler that keeps the wire busy: as much as the ring takes, the rest dropped.
             (void)LinkPar::write_bulk(std::span<const uint8_t>(fill, sizeof fill));
         }
         const uint32_t pending = LinkPar::rx_pending();
@@ -3221,6 +3224,7 @@ PeWindowLeg pe_task_leg(uint16_t count) {
     uint32_t last = t0;
     uint32_t seen = 0;
     while (l.up && Ticker::millis() - t0 < a.ms) {
+        // Filler that keeps the wire busy: as much as the ring takes, the rest dropped.
         (void)LinkPar::write_bulk(std::span<const uint8_t>(fill, sizeof fill));
         const uint32_t now_seen = LinkPar::parity_errors() + LinkPar::rx_pending();
         if (now_seen != seen) {

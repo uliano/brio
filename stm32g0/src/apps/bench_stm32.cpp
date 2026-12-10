@@ -1602,6 +1602,7 @@ void run_uart_edge(const char* op, LoopMode mode, uint32_t baud) {
     bool tc_seen = false;
     uint32_t tc_at = 0;
     Usart<1>::clear_flags(UsartClear::tc);
+    // Whole: 17 bytes into a ring of 64 at least, empty after loop_up().
     (void)T::write_bulk(payload_bytes(0, n));
     const uint32_t t0 = Ruler::now();
     const uint32_t settle = 4u * frame + SysClock::hz / 250u;   // 4 ms past the tail

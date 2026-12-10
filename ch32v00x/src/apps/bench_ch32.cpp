@@ -1444,9 +1444,11 @@ uint32_t restart_wall(uint32_t baud, uint32_t first, uint32_t total) {
     const uint32_t tick = Ticker::ticks();
     while (Ticker::ticks() == tick) {
     }
+    // Whole: 200 bytes at most into a 512-byte ring, empty after init().
     (void)Port::write_bulk(std::span<const uint8_t>(loop_pattern(), first));
     const uint32_t t0 = Ruler::now();
     if (total > first) {
+        // Whole: the rest: the two runs are 200 bytes into the 512-byte ring.
         (void)Port::write_bulk(std::span<const uint8_t>(loop_pattern() + first, total - first));
     }
     if constexpr (sleep) {

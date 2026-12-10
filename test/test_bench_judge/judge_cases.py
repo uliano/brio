@@ -528,6 +528,28 @@ class StreamLines(unittest.TestCase):
         self.assertTrue(any("was due" in p for p in problems), problems)
         self.assertTrue(any("announced" in p for p in problems), problems)
 
+    def test_a_stream_with_no_count_announce_fails(self):
+        # The announce lost whole (a write that dropped what the ring had
+        # no room for): every stream line whole, and still a problem.
+        problems, whole = console.marked_lines(L.join(self.lines(3)))
+        self.assertEqual(whole, 3)
+        self.assertTrue(any("no #count announce" in p for p in problems), problems)
+
+    def test_a_count_announce_with_no_marked_line_fails(self):
+        for n in (0, 3):
+            problems, whole = console.marked_lines(L.join(["#count %d" % n, "  PASS  x"]))
+            self.assertEqual(whole, 0)
+            self.assertTrue(any("no marked line" in p for p in problems), (n, problems))
+
+    def test_an_announce_cut_to_its_first_byte_fails(self):
+        # The CH32V203's 64-byte ring after the letter's header took the
+        # announce's '#' alone: the first stream line arrives doubled.
+        lines = self.lines(3)
+        lines[0] = "#" + lines[0]
+        problems, _ = console.marked_lines(L.join(lines))
+        self.assertTrue(any("not whole" in p for p in problems), problems)
+        self.assertTrue(any("no #count announce" in p for p in problems), problems)
+
 
 class FlashEndsLegs(unittest.TestCase):
     def test_the_record_is_found_in_the_image(self):

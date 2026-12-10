@@ -1689,6 +1689,7 @@ void run_uart_edge(const char* op, LoopMode mode, uint32_t baud) {
     uint32_t wrong = 0;
     bool idle_seen = false;
     uint32_t idle_at = 0;
+    // Whole: 17 bytes into a 256-byte ring at least, empty after loop_up().
     (void)T::write_bulk(payload_bytes(0, n));
     const uint32_t t0 = Ruler::now();
     const uint32_t settle = 8u * frame + SysClock::hz / 250u;   // 4 ms past the tail
@@ -1735,6 +1736,7 @@ void run_uart_edge(const char* op, LoopMode mode, uint32_t baud) {
 void probe_rt_under_engine(uint32_t baud) {
     (void)console_drain();
     (void)loop_up<RxEngined>(LoopMode::rx_engined, baud, true);
+    // Whole: 17 bytes into a 256-byte ring, empty after loop_up().
     (void)RxEngined::write_bulk(payload_bytes(0, 17));
     // The burst's last stop bit, at most 40 frames (the line printed below
     // says what landed either way), then ten frames of silence.

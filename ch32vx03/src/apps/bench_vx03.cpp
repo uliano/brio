@@ -1970,6 +1970,7 @@ BenchSample loop_rx(uint32_t n, uint32_t& got, bool& in_order) {
     const BenchCounters c0 = loop_counters();
     Stopwatch<Ruler> sw;
     sw.start();
+    // Whole: 256 bytes at most into a 512-byte ring; a short take shows as got < n.
     (void)Stim::write_bulk(std::span<const uint8_t>(loop_pattern(), n));
     uint32_t tick = Ticker::ticks();
     const uint32_t t0 = tick;
@@ -2017,6 +2018,7 @@ BenchSample loop_edge_after(uint32_t& late) {
     (void)loop_drain<Port>(0, scrap);
     StimRes::clear_flags(usart_tc);
     loop_edge = false;
+    // Whole: 16 bytes into a 512-byte ring; a short burst shows as the time-out.
     (void)Stim::write_bulk(std::span<const uint8_t>(loop_pattern(), 16));
     uint32_t got = 0;
     // Sixteen frames at the slowest rate, 115200 baud, are 1.4 ms.

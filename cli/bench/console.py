@@ -265,12 +265,16 @@ def marked_lines(text):
     """The judge's read of the lines a suite marked "#<T ...:T>#": the
     problems found, each a string - a marked line not whole (its two tags
     unmatched, or another line's text inside it), or a count other than
-    the one "#count N" announced. A line of tag S is a stream line, read
+    the one "#count N" announced - and the announce is owed both ways:
+    marked lines with no "#count" fail (a count lost with its line would
+    otherwise leave the rest unjudged), and so does a "#count" no marked
+    line follows or precedes. A line of tag S is a stream line, read
     by content too: its number, three digits, and the pattern that number
     decides (stream_pattern()), the numbers 0, 1, 2... in order - so a
     byte garbled, a line lost, repeated or out of order is a problem."""
     problems = []
     whole = 0
+    seen = 0
     expected = None
     next_seq = 0
     for line in text.splitlines():
@@ -281,6 +285,7 @@ def marked_lines(text):
             continue
         if "#<" not in line and ">#" not in line:
             continue
+        seen += 1
         if MARKED_RE.fullmatch(stripped) and stripped.count("#<") == 1 and stripped.count(">#") == 1:
             whole += 1
             if stripped.startswith("#<S "):
@@ -294,7 +299,11 @@ def marked_lines(text):
                     next_seq += 1
         else:
             problems.append("marked line not whole: %r" % stripped)
-    if expected is not None and whole != expected:
+    if expected is None and seen:
+        problems.append("%d marked line(s) and no #count announce" % seen)
+    elif expected is not None and not seen:
+        problems.append("#count %d announced and no marked line" % expected)
+    elif expected is not None and whole != expected:
         problems.append("%d whole marked lines, %d announced" % (whole, expected))
     return problems, whole
 

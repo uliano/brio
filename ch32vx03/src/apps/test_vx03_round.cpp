@@ -34,7 +34,7 @@
 //      (the round refused) and once the site is armed (the wake, the site
 //      disarmed before the transfer starts)
 //
-// build: boards = v203c8,v303vc
+// build: boards = v203c8,v303cb,v303vc
 // build: monitor_speed = 115200
 
 #include <stdint.h>

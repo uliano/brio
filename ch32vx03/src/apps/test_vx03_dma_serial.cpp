@@ -693,6 +693,7 @@ void tg_engines() {
     // with the board bare.
     static const uint8_t message[] = "the channel is the request";
     constexpr uint16_t length = sizeof(message) - 1u;
+    // Whole: 26 bytes into a 128-byte ring, empty after init().
     (void)Loop::write_bulk(std::span<const uint8_t>(message, length));
     Stopwatch<Ruler> w;
     w.start();
@@ -757,6 +758,7 @@ void tg_engines() {
 
     // With the strap, the same run comes back: the bytes land where the
     // consumer reads them, nothing published and nothing polled.
+    // Whole: 26 bytes into a 128-byte ring, the first run out.
     (void)Loop::write_bulk(std::span<const uint8_t>(message, length));
     uint16_t got = 0;
     uint8_t seen[64] = {};
@@ -844,6 +846,7 @@ void tp_dead_ring() {
     ring_stormed = false;
     ring_watch = true;
     if (jumper) {
+        // Whole: four bytes into a 128-byte ring, empty after init().
         (void)Loop::write_bulk(std::span<const uint8_t>(src, 4));
         Stopwatch<Ruler> w;
         w.start();
@@ -886,6 +889,7 @@ void tp_dead_ring() {
                            (ctlr1 & usart_rxneie) == 0u;
     (void)read_all(src, 0, junk_in_order);
     if (jumper) {
+        // Whole: ten bytes into a 128-byte ring, the four above out.
         (void)Loop::write_bulk(std::span<const uint8_t>(src + 8, 10));
         Stopwatch<Ruler> w;
         w.start();
@@ -926,6 +930,7 @@ void tp_dead_ring() {
     ring_stormed = false;
     ring_watch = true;
     if (jumper) {
+        // Whole: four bytes into a 128-byte ring, empty after init().
         (void)Loop::write_bulk(std::span<const uint8_t>(src, 4));
         Stopwatch<Ruler> w;
         w.start();
@@ -949,6 +954,7 @@ void tp_dead_ring() {
     constexpr uint16_t first_burst = 16;
     const uint8_t* burst = src + 40;
     if (jumper) {
+        // Whole: 16 bytes into a 128-byte ring, empty after init().
         (void)Loop::write_bulk(std::span<const uint8_t>(burst, first_burst));
         Stopwatch<Ruler> w;
         w.start();
@@ -2289,6 +2295,7 @@ void tn_far_uart4() {
         uint8_t b = 0;
         while (F::Port::read_byte(b)) {
         }
+        // Whole: 58 bytes into a 64-byte ring, empty after init().
         (void)F::Port::write_bulk(std::span<const uint8_t>(msg, len));
         uint8_t seen[64] = {};
         uint16_t got = 0;

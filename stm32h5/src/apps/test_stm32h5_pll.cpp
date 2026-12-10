@@ -502,6 +502,7 @@ int32_t osc_try(uint8_t mode, uint32_t baud, uint32_t us) {
     int32_t landed = -1;
     if (L::init(clock, baud)) {
         const uint8_t out[8] = {0x55, 1, 2, 3, 0xAA, 5, 6, 7};
+        // Whole: eight bytes into a ring empty after init(); `landed` counts them.
         (void)L::write_bulk(std::span<const uint8_t>(out, sizeof out));
         (void)brio::wait_until<Ruler>([] { return L::rx_pending() >= sizeof out; }, us);
         landed = static_cast<int32_t>(L::rx_pending());

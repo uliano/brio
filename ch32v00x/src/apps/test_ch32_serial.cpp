@@ -1783,6 +1783,7 @@ int32_t idle_after_stop(IsrFn fn, uint32_t baud, bool& quiet) {
     T2::clear_flags(T2::compare_flag(0));
     T2::enable(true);
     const brio::TickWitness<P> witness;
+    // Whole: four frames into a ring empty after transport_on().
     (void)T::write_bulk(std::span<const uint8_t>(frames, sizeof(frames)));
     // Four frames are 347 us at 115200 and 160 us at 250000: 20 ms bounds
     // them many times over.
@@ -1970,6 +1971,7 @@ void tt_rate_verbs() {
     (void)transport_on<PlainUart>(&plain_edge_isr, 115200);
     static const uint8_t ff[1] = {0xFF};
     ruler_arm(true);
+    // Whole: one byte into a 64-byte ring, empty after transport_on().
     (void)PlainUart::write_bulk(std::span<const uint8_t>(ff, 1));
     const auto before = ruler_read(50'000);
     // The one frame out, 87 us at 115200: 5 ms bounds it. A port that
@@ -1980,6 +1982,7 @@ void tt_rate_verbs() {
     const bool moved = PlainUart::set_baud(hz, 9600) == BaudChange::done;
     const bool refused = PlainUart::set_baud(hz, 4'000'000) == BaudChange::unreachable;
     ruler_arm(true);
+    // Whole: one byte into a 64-byte ring, idle after the runs above.
     (void)PlainUart::write_bulk(std::span<const uint8_t>(ff, 1));
     const auto after = ruler_read(50'000);
     // The one frame out, 1.04 ms at 9600: 5 ms bounds it, as above.
@@ -2579,6 +2582,7 @@ void to_flow_port() {
     CtsPad::set();
     settle_ms(1);
     static const uint8_t four[4] = {0x11, 0x22, 0x33, 0x44};
+    // Whole: four bytes into a 64-byte ring, the run above out.
     (void)FlowUart::write_bulk(std::span<const uint8_t>(four, 4));
     settle_ms(2);
     const bool held_back = !FlowUart::tx_idle();

@@ -1050,6 +1050,7 @@ void half_loop(const char* name) {
     uint8_t in[512] = {};
     uint32_t got = 0;
     const uint32_t t0 = Ruler::now();
+    // Whole: 512 bytes into a 1024-byte ring, empty after init().
     (void)T::write_bulk(out);
     while (got < 512u && Ruler::now() - t0 < 100'000u) {
         (void)T::harvest();
@@ -1091,6 +1092,7 @@ void tt_tx_idle() {
     uint32_t last_fall = 0;
     uint32_t idle_at = 0;
     bool idle_seen = false;
+    // Whole: eight bytes into a 1024-byte ring, empty after init().
     (void)TxOnly::write_bulk(ones);
     const uint32_t t0 = Ruler::now();
     while (Ruler::now() - t0 < 12u * 10u * bit_us) {
@@ -1777,6 +1779,7 @@ bool reinit_exact() {
     uart1_isr = &Instrument::isr;
     const bool up = Instrument::init(clock, 1'000'000, {}, UartRx::loopback);
     const uint32_t t0 = Ruler::now();
+    // Whole: 16 bytes into a 1024-byte ring, empty after init().
     (void)Instrument::write_bulk(std::span<const uint8_t>(out, held_block));
     uint32_t got = 0;
     while (got < held_block && Ruler::now() - t0 < 2000u) {

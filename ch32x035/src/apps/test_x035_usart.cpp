@@ -1362,6 +1362,7 @@ void tk_rates() {
             (void)Loop::read_byte(discard);
         }
         Loop::clear_errors();
+        // Whole: eight bytes into a 64-byte ring, empty after init().
         (void)Loop::write_bulk(pattern);
         // Eight frames out and back at 115200 are under 2 ms; 30 ms bounds
         // them, and a short count fails on the bytes judged next.
@@ -1401,7 +1402,10 @@ void tk_rates() {
             run[i] = static_cast<uint8_t>(0x30u + i);
             sum = static_cast<uint16_t>(sum + run[i]);
         }
-        (void)Loop::write_bulk(run);
+        // Whole, waiting for room (util/print.hpp's write_blocking()): the
+        // ring holds 63 of the 64, and one write_bulk() leaves the last to
+        // the vector's pace during the copy.
+        write_blocking(Loop{}, std::span<const uint8_t>(run));
         // 64 frames at 3 Mbaud are 213 us; 30 ms bounds them, and a run that
         // did not leave fails on the far chip's count.
         (void)brio::wait_until<Ruler>([] { return Loop::tx_idle(); }, 30'000);

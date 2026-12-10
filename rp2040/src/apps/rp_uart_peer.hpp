@@ -75,6 +75,7 @@ void send_burst() {
     for (uint8_t& b : out) {
         b = tx.next();
     }
+    // Whole: 64 bytes into a 512-byte ring, one burst a command.
     (void)Link::write_bulk(out);
 }
 
@@ -109,6 +110,7 @@ bool link_up() { return link_pads_free() && Link::init(clock, link_baud); }
             uint8_t buf[64];
             const uint32_t n = Link::read_bulk(buf);
             if (n != 0u) {
+                // Whole: 64 bytes at most a turn into a 512-byte ring, out as fast as in.
                 (void)Link::write_bulk(std::span<const uint8_t>(buf, n));
             }
         }

@@ -1845,6 +1845,7 @@ IdleProbe probe_idle(uint32_t baud, uint32_t n, Handed handed) {
     for (uint32_t i = 0; i < n; ++i) {
         out[i] = lfsr_next(s);
     }
+    // Whole: 64 bytes at most into a 512-byte ring, empty after init().
     (void)U::write_bulk(std::span<const uint8_t>(out, n));
     // The hand-over within the run's wire time: bounded at twice it and a
     // millisecond more, and a probe whose transport never handed its run
@@ -1935,9 +1936,11 @@ TxcProbe txc_under_the_engine() {
     loop_settle(115'200u);
     static const uint8_t one[1] = {0x55};
     static uint8_t block[32];
+    // Whole: one byte into a 512-byte ring, empty after init().
     (void)LTxDma::write_bulk(std::span<const uint8_t>(one, 1));
     // One frame at 115200 is 87 us: TXC bounded at a millisecond.
     p.stood = brio::wait_until<Ruler>([] { return Sc1::txc_flag(); }, 1'000u);
+    // Whole: 32 bytes into the same ring, its one byte out.
     (void)LTxDma::write_bulk(std::span<const uint8_t>(block, sizeof block));
     brio::spin_us<Ruler>(3u * 10u * 1'000'000u / 115'200u + 1u);   // three frames
     p.after = Sc1::txc_flag();
@@ -2327,6 +2330,7 @@ bool stand_trigger(uint32_t baud, uint32_t n) {
     for (uint32_t i = 0; i < len; ++i) {
         out[i] = static_cast<uint8_t>(0x30u + i);
     }
+    // Whole: 64 bytes at most into a 512-byte ring, empty after init().
     (void)LTxDma::write_bulk(std::span<const uint8_t>(out, len));
     // At most 64 frames, 5.6 ms at 115200, bounded at 20 ms; judged below,
     // with DRE, by the return.
@@ -2392,6 +2396,7 @@ Handover next_uart(uint32_t baud) {
     for (uint8_t& b : out) {
         b = lfsr_next(s);
     }
+    // Whole: 256 bytes into a 512-byte ring, empty after init().
     (void)LTxDma::write_bulk(std::span<const uint8_t>(out, sizeof out));
     // 256 frames, 2.6 ms at 1 Mbaud, bounded at 20 ms; judged as h.idle.
     h.idle = brio::wait_until<Ruler>([] { return LTxDma::tx_idle(); }, 20'000u);
@@ -2429,6 +2434,7 @@ void tw_released_requester() {
     Sc1::data(0xC2u);
     const bool dre_low = moved && !Sc1::dre_flag();
     static const uint8_t one[1] = {0xB1u};
+    // Whole: one byte into a 512-byte ring the register writes above left empty.
     (void)LTxDma::write_bulk(std::span<const uint8_t>(one, 1));
     // Three frames, 260 us at 115200, bounded at 20 ms; dropped: the bytes
     // the loop read judge it.

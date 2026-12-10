@@ -1641,6 +1641,7 @@ BenchSample loop_rx(uint32_t n, uint32_t& got, bool& in_order) {
     const BenchCounters c0 = counters();
     Stopwatch<Ruler> sw;
     sw.start();
+    // Whole: 256 bytes at most into a 512-byte ring; a short take shows as got < n.
     (void)Port::write_bulk(std::span<const uint8_t>(src, n));
     uint32_t tick = Ticker::ticks();
     const uint32_t t0 = tick;
@@ -1688,6 +1689,7 @@ BenchSample loop_edge_after(uint32_t& late) {
     LoopRes::clear_flags(UsartFlag::tc);
     loop_edge = false;
     const uint8_t* src = reinterpret_cast<const uint8_t*>(print_pattern.data());
+    // Whole: 16 bytes into a 512-byte ring; a short burst shows as the time-out.
     (void)Port::write_bulk(std::span<const uint8_t>(src, 16));
     uint32_t got = 0;
     // Sixteen frames at 115200 take 1.4 ms; 10 ms is the time-out, and a

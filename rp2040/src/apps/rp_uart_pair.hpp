@@ -269,6 +269,7 @@ uint32_t loopback_pad_falls(uint32_t* looped) {
     static const uint8_t ones[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
     bool level = TxPad::read();
     uint32_t falls = 0;
+    // Whole: eight bytes into a ring empty after init().
     (void)Instrument::write_bulk(ones);
     const uint32_t t0 = Ruler::now();
     while (Ruler::now() - t0 < 12u * 10u * 1'000'000u / baud) {

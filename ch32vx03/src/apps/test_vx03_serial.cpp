@@ -2277,6 +2277,7 @@ void tl_loopback() {
     static const uint8_t message[] = "the channel is the request";
     constexpr uint8_t length = sizeof(message) - 1u;
     Loop::clear_errors();
+    // Whole: 26 bytes into a 256-byte ring, empty after init().
     (void)Loop::write_bulk(std::span<const uint8_t>(message, length));
     Stopwatch<Ruler> w;
     w.start();
@@ -2778,6 +2779,7 @@ IdleReading idle_after_stop(bool plain, uint32_t baud) {
     IdleReading out{};
     if (brio::console_drain<Ruler, Serial>()) {
         uint32_t t_before = T2::count();
+        // Whole: four frames into a ring empty after init().
         (void)T::write_bulk(std::span<const uint8_t>(frames, sizeof(frames)));
         uint32_t t_idle = 0;
         // Four frames at 115200 are 0.35 ms; 20 ms allowed.
@@ -4394,6 +4396,7 @@ void tn_pair_engines() {
             uint8_t seen[len] = {};
             uint16_t got = 0;
             if (up) {
+                // Whole: 50 bytes into a 256-byte ring, empty after init().
                 (void)LinkDma::write_bulk(std::span<const uint8_t>(msg, len));
                 const uint32_t t0 = Ticker::millis();
                 while (got < len && Ticker::millis() - t0 < 50u) {

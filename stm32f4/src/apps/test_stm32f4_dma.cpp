@@ -1210,6 +1210,7 @@ void time_harvest(EngineRun& r) {
         (void)Port::harvest();
         d = Ruler::now() - t0;
         r.harvest_idle = d < r.harvest_idle ? d : r.harvest_idle;
+        // Whole: eight bytes into an idle port's ring (the caller's duty above).
         (void)Port::write_bulk(std::span<const uint8_t>(poke, sizeof(poke)));
         wait_line<Port>(2);
         t0 = Ruler::now();

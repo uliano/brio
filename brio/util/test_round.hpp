@@ -48,6 +48,7 @@
 #include "util/bus_master.hpp"
 #include "util/clock.hpp"
 #include "util/power.hpp"
+#include "util/print.hpp"
 #include "util/test_wait.hpp"
 
 namespace brio {
@@ -319,11 +320,11 @@ struct RoundLetters {
         line[52] = '#';
         line[53] = '\r';
         line[54] = '\n';
-        const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t*>(line), sizeof line);
-        size_t sent = 0;
-        while (sent < bytes.size()) {   // the ring takes what it has room for: the rest waits
-            sent += Console::write_bulk(bytes.subspan(sent));
-        }
+        // Whole, waiting for room (util/print.hpp's write_blocking()): one
+        // write_bulk() takes only what the ring has room for, and after a
+        // banner that left a 64-byte ring full that is a byte or none.
+        write_blocking(Console{},
+                       std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(line), sizeof line));
     }
     static void stream(uint16_t from, uint16_t to) {
         for (uint16_t seq = from; seq < to; ++seq) {
@@ -346,8 +347,8 @@ struct RoundLetters {
         const uint8_t from = Clock::rate_index();
         fresh();
         static constexpr char announce[] = "#count 30\r\n";   // the judge counts the stream whole
-        (void)Console::write_bulk(std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(announce),
-                                                           sizeof announce - 1u));
+        write_blocking(Console{}, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(announce),
+                                                         sizeof announce - 1u));
         stream(0, 10);
         const bool busy = !Console::tx_idle();
         const uint8_t switches = Witness::switches;
