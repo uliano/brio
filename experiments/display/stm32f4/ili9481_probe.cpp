@@ -102,10 +102,12 @@
 #include "stm32f4/spi.hpp"
 #include "stm32f4/ticker.hpp"
 #include "stm32f4/usb.hpp"
+#include "kernel/tenuto.hpp"
+#include "kernel/time.hpp"
 #include "util/print.hpp"
 #include "util/testbench.hpp"
-#include "util/usb/cdc.hpp"
-#include "util/usb/device.hpp"
+#include "util/usb/cdc_port.hpp"
+#include "util/usb/usb_device.hpp"
 
 namespace {
 
@@ -118,15 +120,14 @@ static_assert(SysClock::usb_hz == otg_clock_hz, "this rate must give the control
 
 // ---- the console: the chip's own USB ------------------------------------------
 using Usb = UsbFs;
-using Serial = UsbCdcAcm<Usb, P, 0, 1, 2, 512, 2048>;   // a deep transmit ring: the dumps
-constexpr Serial serial;
+using UsbPort = UsbCdcPort<Usb, P, 0, 1, 2, 512, 2048>;   // a deep transmit ring: the dumps
 
 struct Descriptors {
     static constexpr auto device =
         usb_device_descriptor({.vendor_id = 0x1209, .product_id = 0x0001, .device_class = 2});
     static constexpr auto configuration =
-        usb_concat(usb_configuration_head(9 + Serial::descriptor_bytes, Serial::interface_count),
-                   Serial::descriptors);
+        usb_concat(usb_configuration_head(9 + UsbPort::descriptor_bytes, UsbPort::interface_count),
+                   UsbPort::descriptors);
     static constexpr auto language = usb_language_descriptor();
     static constexpr auto manufacturer = usb_string_descriptor("brio");
     static constexpr auto product = usb_string_descriptor("brio console");
@@ -141,7 +142,53 @@ struct Descriptors {
         }
     }
 };
-using Device = UsbDevice<Usb, Descriptors, Serial>;
+using Device = UsbControlPlane<Usb, P, SysClock, Descriptors, UsbPort>;
+/// The kernel: the device alone, an active object whose dispatch answers
+/// the host's control requests. The loop and every wait here turn it
+/// (pump()); a letter's own SPI work does not, so a control request the
+/// host sends meanwhile waits for the letter's end - the terminal that runs
+/// the letters holds the port open already, and the bulk data the dumps
+/// are made of moves in the vector, unheld.
+using Kernel = Tenuto<P, Device>;
+void pump() {
+    (void)TimeEvents<P>::process();
+    while (Kernel::step()) {
+    }
+}
+
+/// The console the letters print through: the port, the kernel turned
+/// while its transmit ring is full, so a dump longer than the ring arrives
+/// whole; a port the host has closed takes nothing and the rest is dropped.
+struct Serial {
+    static PortState write_byte(uint8_t b) {
+        PortState s = UsbPort::write_byte(b);
+        while (s == PortState::full) {
+            pump();
+            s = UsbPort::write_byte(b);
+        }
+        return s;
+    }
+    static Taken write_bulk(std::span<const uint8_t> run) {
+        uint32_t taken = 0;
+        PortState s = PortState::open;
+        while (taken < run.size()) {
+            const Taken t = UsbPort::write_bulk(run.subspan(taken));
+            taken += t.n;
+            s = t.state;
+            if (s == PortState::closed) {
+                break;
+            }
+            if (taken < run.size()) {
+                pump();
+            }
+        }
+        return Taken{static_cast<uint16_t>(taken), s};
+    }
+    static PortState tx_state() { return UsbPort::tx_state(); }
+    static constexpr std::optional<uint32_t> drain_bound() { return std::nullopt; }
+    static bool tx_idle() { return UsbPort::tx_idle(); }
+};
+constexpr Serial serial;
 
 // ---- the wires ------------------------------------------------------------------
 using Led = Pin<'C', 13>;   // lit when low
@@ -189,6 +236,7 @@ void dump(const uint8_t* p, uint16_t n) {
 void wait_ms(uint32_t ms) {
     const uint32_t t0 = Ticker::millis();
     while (Ticker::millis() - t0 < ms) {
+        pump();
     }
 }
 
@@ -1362,14 +1410,16 @@ void tx_b5_range() {
 
 /// (by name) the USB controller's own counters: what the console rode on.
 void tu_usb() {
-    const UsbLineCoding c = Serial::line_coding();
-    print(serial, "  state=", static_cast<uint8_t>(Device::state()), " address=", Device::address(),
-          " resets=", Device::resets(), " setups=", Device::setups(), " stalls=", Device::stalls(),
-          " suspends=", Device::suspends(), " line=", c.baud, "/", c.data_bits, "/", c.parity, "/", c.stop_bits,
-          " dtr=", Serial::dtr(), " rts=", Serial::rts(), " frame=", Usb::frame(), crlf,
-          "  rx_overruns=", Serial::rx_overruns(), " rx_bytes=", Serial::rx_bytes(), " tx_bytes=", Serial::tx_bytes(),
-          " fifo_waits=", Usb::fifo_waits(), " timeouts=", Usb::timeouts(), " mismatches=", Usb::mode_mismatches(),
-          crlf);
+    const UsbLineCoding c = UsbPort::line_coding();
+    const UsbLineState line = UsbPort::line_state();
+    const UsbDeviceTallies t = Device::tallies();
+    const UsbCdcTallies p = UsbPort::tallies();
+    print(serial, "  state=", static_cast<uint8_t>(Device::state().state), " address=", Device::address(),
+          " resets=", t.resets.n, " setups=", t.setups.n, " stalls=", t.stalls.n, " suspends=", t.suspends.n,
+          " line=", c.baud, "/", c.data_bits, "/", c.parity, "/", c.stop_bits, " dtr=", line.dtr, " rts=", line.rts,
+          " frame=", Usb::frame(), crlf, "  overruns=", p.overruns.n, " rx_bytes=", p.rx_bytes,
+          " tx_bytes=", p.tx_bytes, " fifo_waits=", Usb::fifo_waits(), " timeouts=", Usb::timeouts(),
+          " mismatches=", Usb::mode_mismatches(), crlf);
 }
 
 /// (by name) WHAT THE FRAME HOLDS, untouched: every non-black pixel
@@ -2474,7 +2524,7 @@ extern "C" void SPI1_IRQHandler() {
         isr_done = true;
     }
 }
-extern "C" void OTG_FS_IRQHandler() { Device::isr(); }
+extern "C" void OTG_FS_IRQHandler() { Device::isr_without_edges(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
@@ -2497,10 +2547,8 @@ int main() {
     // on both hosts and SCK keeps the slew the errata ask for.
     Host::mosi_speed(PinSpeed::medium);
     DmaHost::mosi_speed(PinSpeed::medium);
-    const bool usb_ok = Usb::init(clock);
-    if (usb_ok) {
-        Device::start();
-    }
+    Kernel::init_all();
+    (void)post<Device>(UsbAttach{});   // the bus: no reply wanted, the boot line says the state
 
     // The panel comes up before any host is listening: the picture
     // needs no terminal.
@@ -2532,22 +2580,21 @@ int main() {
     bench.letter('l', "the simulator's assumption 3: windows the axes cannot hold, measured", tl_invalid_windows, false);
     bench.letter('s', "the simulator's assumptions 4, 5: MADCTL after the window, a pixel cut across 3Ch, measured", ts_sequence, false);
 
-    while (!Serial::configured() || !Serial::dtr()) {
-        P::CriticalSection cs;
-        P::idle();
+    while (UsbPort::tx_state() == PortState::closed || !UsbPort::line_state().dtr) {
+        pump();
     }
     print(serial, crlf, "boot: clk=", clock_ok ? "PLL96" : "FAILED", " spi=", spi_ok ? "up" : "FAILED",
-          " usb=", usb_ok ? "up" : "FAILED", crlf);
+          " usb=", static_cast<uint8_t>(Device::state().state), crlf);
     banner();
     bench.prompt();
 
     for (;;) {
-        uint8_t c = 0;
-        if (!Serial::read_byte(c)) {
-            P::CriticalSection cs;
-            P::idle();
+        pump();
+        const std::optional<uint8_t> got = UsbPort::read_byte();
+        if (!got) {
             continue;
         }
+        const uint8_t c = *got;
         if (c == '\r' || c == '\n') {
             continue;
         }

@@ -10,8 +10,7 @@
  * with their credits, the halt that holds them, the setup packet, the
  * bus events, the cable's supply, a fault, a packet lost after the host
  * was told it arrived, a report of one completion per endpoint with
- * `more` - and nothing of the wire. util/usb/device.hpp's stack keeps its
- * own scripted controller (host/sim_usb.hpp).
+ * `more` - and nothing of the wire.
  *
  *     using Sim = brio::SimUsbController<P, brio::SimUsbShape{.out_slots = 2}>;
  *     Sim::host_setup(s);        // the setup stage; the line is raised

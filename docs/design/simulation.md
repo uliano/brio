@@ -251,9 +251,9 @@ are code, each born with its first user, the rest waiting for theirs.
   world's side as a region another process writes, named channels and
   fixed slots: the channel table in its first, specialized form.
 - `brio/host/sim_display.hpp`: the one channel that is a picture.
-- `brio/host/sim_flash.hpp`, `brio/host/sim_usb.hpp`: two simulated
-  devices that predate this page and already obey its rule: a seam in
-  process, injectable failures, no invented channel inward.
+- `brio/host/sim_flash.hpp`, `brio/host/sim_usb_controller.hpp`: two
+  simulated devices that obey its rule: a
+  seam in process, injectable failures, no invented channel inward.
 - `brio/host/gfx_reference.hpp`: a judge, which is a different thing
   from a simulation and is kept in a different file for that reason.
 

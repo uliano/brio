@@ -129,11 +129,11 @@ its serial document (the CH32X035's unmeasured, in its gap list); below
 it the byte loop wins, and a console's typical print is below it. The USB
 serial port's class is written once for every family and knows none of
 their figures, so it has one constant, 16 bytes, chosen by counting the
-instructions of its `write_bulk()` both ways on seven targets over every
+instructions of its copy both ways on seven targets over every
 pair of alignments of the two ends: the smallest of 12, 16, 24 and 32 at
 which the mean gains on all of them, the worst pair losing ten
-instructions at most (`copy_crossover` in util/usb/cdc.hpp has the
-table).
+instructions at most (`copy_crossover` in util/usb/cdc_port.hpp has
+the table).
 
 ### The burst edge comes from a vector
 

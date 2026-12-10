@@ -93,8 +93,8 @@
  * and LPUART and the STM32F4's USART (TC), the CH32V00x's, the
  * CH32V203/CH32V303's and the CH32X035's USART (STATR.TC), the PL011 of
  * the RP2040 and the RP2350 (BUSY), each with its transmit engine's busy
- * flag where it has one; and the USB CDC port (util/usb/cdc.hpp), where
- * idle means the host has taken the last packet.
+ * flag where it has one; and the USB CDC port (util/usb/cdc_port.hpp),
+ * where idle means the host has taken the last packet.
  *
  * A console that turns the kernel. A print onto a UART console waits for
  * room in its transmit ring, the wire's own time, and turns nothing: a

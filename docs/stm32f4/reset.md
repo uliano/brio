@@ -228,7 +228,9 @@ one.
   together).
 - `Reset` - `flags()` (non-destructive), `take_flags()` (read then
   RMVF), `clear_flags()`, `pin_only(bits)` (the one reading PINRSTF can
-  be trusted for), `software()` (SYSRESETREQ, `[[noreturn]]`).
+  be trusted for), `software()` (SYSRESETREQ, `[[noreturn]]`), and
+  `boot_cause()`, util/reset_cause.hpp's `BootCause` for this boot, as
+  `read_boot_record()` read it at the image's start (below).
 - `IwdgPrescaler` (`div4`..`div256`; code 7 is a second spelling of /256
   and is never written), `iwdg_divider(p)`,
   `iwdg_nominal_ms(p, reload, lsi_hz = 32000)` - the rate is the
@@ -275,6 +277,32 @@ one.
   It does NOT go through `panic()`: a BKPT taken from inside a fault
   handler is a lockup. It never overwrites a record that already stands,
   which is what makes it compose with `panic()`.
+
+### The boot cause
+
+`Reset::boot_cause()` answers in the vocabulary every family shares
+(`power_on`, `brown_out`, `watchdog`, `software`, `pin`, `other`), and
+`cold()` of it is true only when the record proves that the supply went
+away and that this boot is the one that followed - what the USB device's
+first attach asks ([usb.md](usb.md), "The drop instant and the boot
+cause"). The flags accumulate, so the record is read before any program
+code can clear them: `read_boot_record()` runs from `.preinit_array` in
+every image that includes `stm32f4/reset.hpp`, after `.data` and `.bss`,
+and leaves RCC_CSR as it found it, so `take_flags()` still reads the whole
+history. The map (RM0383 6.1.2, 6.3.18, 5.4.2; the decode is
+`stm32f4/boot_record.hpp`'s `stm32f4_boot_cause()`, which the host test
+`test/test_boot_cause` walks row by row): a watchdog flag, SFTRSTF or
+LPWRRSTF beside the power-on's flags names a reset after the supply event,
+warm; PWR_CSR.SBF names a Standby's exit, which is a power reset and reads
+like a power-on, warm; PORRSTF (or BORRSTF without it) is cold only when a
+two-word mark in `.noinit`, written at every boot, is found lost - with the
+mark whole an image of this stratum has started since the supply event,
+and the boot is a pin reset after it, warm. What still reads cold that was
+not: a pin reset after a power-on with no image that includes this file
+started in between, and a flash by a loader that overwrites `.noinit`
+before the reset that starts the new image; either costs the USB device's
+minimum detach, never a disconnect. The read opens PWR's bus clock for
+SBF and closes it again when it found it closed.
 
 ## How to use it
 
@@ -503,6 +531,9 @@ Implemented, not bench-verified:
   letter takes one: a MemManage needs the MPU (above), and what would
   measure it is a leg that programs one region without access and
   touches it.
+- `boot_cause()` on the bench: host-tested row by row; a power cycle, a
+  pin reset after it, a software reset and a watchdog's, each read back by
+  a letter that prints it, would measure the map on the silicon.
 - LPWRRSTF, never seen set: it needs the `nRST_STOP` / `nRST_STDBY`
   option bytes (above), and with them at their shipped value a Standby
   wake looks like a power-on instead.

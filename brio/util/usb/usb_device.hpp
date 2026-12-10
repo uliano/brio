@@ -9,11 +9,11 @@
  * PLANE - the bus reset's urgent part, every packet copy, the classes'
  * bulk data - in the controller's interrupt handler. The design is
  * docs/design/usb.md; the controllers that realize this header's
- * contract today are the RP2040's, the RP2350's, the STM32H5's and the
- * CH32V203's and CH32V303's two (rp2040/usb.hpp, rp2350/usb.hpp,
- * stm32h5/usb.hpp, ch32vx03/usb.hpp, ch32vx03/usbfs.hpp). The STM32F4
- * still runs the stack of util/usb/device.hpp, whose chapter 9 vocabulary
- * and descriptor builders this header shares.
+ * contract are the RP2040's, the RP2350's, the STM32F4's, the STM32H5's
+ * and the CH32V203's and CH32V303's two (rp2040/usb.hpp, rp2350/usb.hpp,
+ * stm32f4/usb.hpp, stm32h5/usb.hpp, ch32vx03/usb.hpp,
+ * ch32vx03/usbfs.hpp); chapter 9's vocabulary and the descriptor builders
+ * are util/usb/device.hpp's.
  *
  * The smallest use, a serial port on the chip's own connector (the
  * RP2040's names; `Console` is the program's active object that owns
@@ -137,7 +137,10 @@
  * setup packet (the STM32H5's and the CH32V203's USBD), or whose driver
  * withdraws it while the block holds the bus for the setup packet's
  * service (the CH32's USBFS, under its automatic pause), no offer outlives
- * the setup packet and its withdraw verbs do nothing; what remains is its
+ * the setup packet and its withdraw verbs do nothing (the STM32F4's OTG
+ * core NAKs both directions of endpoint zero itself at a setup packet, so
+ * its last look does nothing, and its withdraw empties the transmit FIFO
+ * the NAK leaves full, stm32f4/usb.hpp); what remains is its
  * hand-over's own race - a store computed from a read the setup packet
  * overtook - which its second read closes only while the hand-over runs
  * in less than the host's 2.41 us (usb_host_gap_ns), a figure of the program's clock the
@@ -147,7 +150,10 @@
  * The vector writes the new address when the controller wants it
  * (`address_before_status`) and applies a configuration (the classes'
  * endpoints claimed and armed) before the status stage, so the classes'
- * data words keep one writer.
+ * data words keep one writer. A controller that wants the address before
+ * the status stage has it put back when a setup packet overtakes that
+ * status (the hand-over answers `overtaken`): the newer setup packet came
+ * at the address the host still uses.
  *
  * Cost: the vector's pass is one call (pass(), shared with the panic
  * drain's polled body), its answer one byte; per pass, one load of
@@ -949,6 +955,9 @@ private:
         config_status_owed_ = false;
         ep0_offer_ = false;
         applied_tag_ = ans_tag_.load();   // an answer published and never carried out is not the next session's
+        if constexpr (Controller::address_before_status) {
+            applied_address_ = 0;   // the block back in reset: address zero
+        }
         halted_.store(0u);
         suspended_.store(0u);
         (Classes::reset(), ...);
@@ -1351,6 +1360,9 @@ private:
             // the bus reset ended among them (the classes' reset() puts
             // theirs at rest).
             Controller::set_address(0);
+            if constexpr (Controller::address_before_status) {
+                applied_address_ = 0;
+            }
             Controller::deconfigure_endpoints();
             (Classes::reset(), ...);
             pending_address_ = no_address;
@@ -1551,8 +1563,13 @@ private:
         case Kind::ack:
             switch (action) {
             case Action::address:
-                if (Controller::address_before_status) {
+                if constexpr (Controller::address_before_status) {
+                    // The new address now, before its status stage (the
+                    // controller's moment); the one it replaces kept, for an
+                    // overtaken status below.
+                    restore_address_ = applied_address_;
                     Controller::set_address(value);
+                    applied_address_ = value;
                 } else {
                     pending_address_ = value;
                 }
@@ -1582,7 +1599,24 @@ private:
                 break;
             }
             stage_ = Stage::status_in;
-            ep0_submitted(Controller::submit_in(0, {}));
+            {
+                const UsbSubmit status = Controller::submit_in(0, {});
+                if constexpr (Controller::address_before_status) {
+                    // A setup packet overtook SET_ADDRESS's status: it came
+                    // at the address the host still uses, which the early
+                    // write had just replaced - put back, or the device stays
+                    // deaf to the host until its next bus reset. A setup
+                    // packet sent to the old address after the controller
+                    // took the new one is not the device's at all, and the
+                    // host's next reset is the way back (the controller's
+                    // page counts that window).
+                    if (status == UsbSubmit::overtaken && action == Action::address) {
+                        Controller::set_address(restore_address_);
+                        applied_address_ = restore_address_;
+                    }
+                }
+                ep0_submitted(status);
+            }
             return false;
         case Kind::stall:
         case Kind::none:
@@ -1844,6 +1878,10 @@ private:
     static inline uint8_t rx_got_ = 0;
     static inline uint8_t early_ = no_early;
     static inline uint8_t pending_address_ = no_address;
+    // A controller that takes the address before the status stage: the one
+    // it holds, and the one an overtaken SET_ADDRESS puts back (carry_out())
+    static inline uint8_t applied_address_ = 0;
+    static inline uint8_t restore_address_ = 0;
     static inline bool config_status_owed_ = false;   // a configuration applied, its status stage not yet taken
     static inline bool ep0_offer_ = false;   // an offer stands on endpoint zero, made and not taken or withdrawn
     static inline uint8_t status_[2]{};

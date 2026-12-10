@@ -1,17 +1,16 @@
 /*
  * usb/cdc_port_meter.hpp
  *
- * The instruments the USB bench suites of the active-object device share
- * over the CDC port of util/usb/cdc_port.hpp, the
- * twin of util/usb/cdc_meter.hpp, which measures the class of
- * util/usb/cdc.hpp: what a write to the port costs - its own cycles, the
- * vector's pass its pend raises, apart, and the guards it takes, which
- * are none (the port's program side never masks interrupts) - and the
- * device's half of the halt letter. It is for a test suite, not for a
- * program: the suite types the port on a MeteredGuard
- * (util/usb/cdc_meter.hpp) over its platform, so every guard the port
- * takes is counted, meters the controller's vector with an IsrMeter
- * (util/bench.hpp), and calls these from its letters with a pump - the
+ * The instruments the USB bench suites (the `test_<target>_usb` apps)
+ * share over the CDC port of util/usb/cdc_port.hpp: what a write to the
+ * port costs - its own cycles, the vector's pass its pend raises, apart,
+ * and the guards it takes, which are none (the port's program side never
+ * masks interrupts) -, the vector's cost a packet, and the device's half
+ * of the halt letter. It is for a test suite, not for a program: the
+ * suite types the port on a MeteredGuard (below) over its platform, so
+ * every guard the port takes is counted, meters the controller's vector
+ * with an IsrMeter (util/bench.hpp), and calls these from its letters
+ * with a pump - the
  * function that turns its kernel (the device is an active object, and a
  * letter that waits turns it, or the device answers nothing).
  *
@@ -38,6 +37,54 @@
 #include "util/usb/cdc_port.hpp"
 
 namespace brio {
+
+/// Platform P with its critical section timed on ruler R while `on` is
+/// set: how many guards were taken and the longest, from the ruler read
+/// just after the mask to the one just before its restore, so the figure
+/// leaves out the guard's own few instructions and the load and branch at
+/// each end, and includes one read of the ruler. The counters are written with interrupts masked and read by
+/// main context.
+template <Platform P, CycleRuler R>
+struct MeteredGuard : P {
+    static inline volatile bool on = false;
+    static inline volatile uint32_t entries = 0;
+    static inline volatile uint32_t longest = 0;
+
+    class CriticalSection {
+    public:
+        /// A guard type for kernel/shared.hpp: it masks interrupts for its lifetime.
+        static constexpr bool masks_interrupts = true;
+
+        [[gnu::always_inline]] CriticalSection() : t0_(on ? R::now() : 0u) {}
+        [[gnu::always_inline]] ~CriticalSection() {
+            if (on) {
+                const uint32_t d = R::now() - t0_;
+                entries = entries + 1u;
+                if (d > longest) {
+                    longest = d;
+                }
+            }
+        }
+        CriticalSection(const CriticalSection&) = delete;
+        CriticalSection& operator=(const CriticalSection&) = delete;
+
+    private:
+        typename P::CriticalSection guard_{};   // constructed before t0_ is read, destroyed after the body above
+        uint32_t t0_;
+    };
+};
+
+/// The vector's cost over a phase that moved `bytes`: interrupts a packet
+/// of 64, and the cycles of one interrupt and of one packet, from an
+/// IsrMeter's count and cycles (util/bench.hpp: the core's own entry and
+/// exit are outside them). Main context, after the phase.
+template <ByteSink S>
+void print_vector_cost(S s, uint32_t bytes, uint32_t entries, uint32_t cycles) {
+    const uint32_t packets = (bytes + 63u) / 64u;
+    print(s, "  ", packets, " packets, ", entries, " interrupts, ", entries != 0u ? cycles / entries : 0u,
+          " cycles an interrupt, ", packets != 0u ? cycles / packets : 0u, " a packet", crlf);
+}
+
 
 /// Thirty-two writes of one full packet from idle: the guards they took
 /// (counted by the port's MeteredGuard platform, the pass each pend

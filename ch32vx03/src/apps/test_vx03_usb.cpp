@@ -142,7 +142,6 @@
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
-#include "util/usb/cdc_meter.hpp"
 #include "util/usb/cdc_port.hpp"
 #include "util/usb/cdc_port_meter.hpp"
 #include "util/usb/usb_device.hpp"

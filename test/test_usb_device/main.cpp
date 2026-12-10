@@ -1027,6 +1027,38 @@ TEST_CASE("the deep controller's queued completions are taken in one interrupt, 
     Deep::detach();
 }
 
+TEST_CASE_TEMPLATE("a bulk OUT packet in the report of a bus reset reaches no reader: its endpoint is gone", R, One,
+                   Deep) {
+    R::enumerate();
+    const uint8_t a[64] = {7};
+    REQUIRE(R::Sim::host_out(2, a));
+    R::Sim::host_reset();
+    R::vector();   // one report: the reset and the old endpoint's packet
+    CHECK(R::Port::rx_pending() == 0u);
+    R::settle();   // the dispatch reads the reset
+    CHECK(R::Device::state().state == UsbBusState::defaulted);
+    CHECK(R::Port::rx_pending() == 0u);
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("an IN and an OUT completion in one report are both served before the vector returns", R, One,
+                   Deep) {
+    R::enumerate();
+    const uint8_t text[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+    REQUIRE(R::Port::write_bulk(std::span<const uint8_t>(text, sizeof text)).n == sizeof text);
+    R::settle();   // the write's pend: the packet offered on the bulk IN
+    REQUIRE(R::Sim::host_in(2).has_value());
+    const uint8_t b[64] = {9};
+    REQUIRE(R::Sim::host_out(2, b));
+    const uint32_t runs = R::vector_runs;
+    R::vector();   // one report: the IN taken and the OUT arrived
+    CHECK(R::vector_runs == runs + 1u);
+    CHECK(R::Port::tx_idle());
+    CHECK(R::Port::rx_pending() == 64u);
+    R::settle();
+    R::detach();
+}
+
 // =============================================================================
 // sleep, the panic drain, the fault, the supply
 // =============================================================================
@@ -1870,6 +1902,43 @@ TEST_CASE_TEMPLATE("a setup packet between a hand-over's read and its store leav
     } else {
         CHECK_FALSE(stale);
     }
+    R::detach();
+}
+
+TEST_CASE_TEMPLATE("a setup packet that overtakes SET_ADDRESS's status leaves the device at the address the host uses",
+                   R, One, Deep) {
+    // The deep shape takes the address before the status stage (as the
+    // STM32F4's core does): the early write is put back when a setup packet,
+    // sent at the old address, overtakes the status hand-over.
+    R::fresh();
+    R::attach();
+    R::Sim::host_reset();
+    R::settle();
+    R::Sim::host_setup({0x00, UsbRequest::set_address, 9, 0, 0});
+    R::vector();
+    (void)R::Kernel::step();   // the answer published, the vector pended
+    static bool landed;
+    landed = false;
+    std::vector<uint32_t> every(2000);
+    for (uint32_t i = 0; i < every.size(); ++i) {
+        every[i] = i;
+    }
+    Explorer::reset(every, [] {
+        if (R::Sim::step == R::Sim::SimStep::reading && !landed) {
+            landed = true;
+            R::Sim::host_setup(get_descriptor(UsbDescriptorType::device, 0, 18));
+        }
+    });
+    R::vector();
+    Explorer::reset();
+    REQUIRE(landed);
+    CHECK(R::Sim::address == 0u);
+    R::settle();
+    const auto p = R::Sim::host_in(0);   // the newer request answered, at address zero
+    REQUIRE(p.has_value());
+    CHECK(p->size() == 18u);
+    CHECK(R::Sim::address == 0u);
+    R::settle();
     R::detach();
 }
 

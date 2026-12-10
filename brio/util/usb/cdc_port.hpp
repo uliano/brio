@@ -104,10 +104,26 @@
 #include "kernel/shared.hpp"
 #include "util/ring.hpp"
 #include "util/stream.hpp"
-#include "util/usb/cdc.hpp"
+#include "util/usb/device.hpp"
 #include "util/usb/usb_device.hpp"
 
 namespace brio {
+
+/// What SET_LINE_CODING carries: the host's idea of the serial line.
+struct UsbLineCoding {
+    uint32_t baud = 115200;
+    uint8_t stop_bits = 0;   ///< 0 = 1, 1 = 1.5, 2 = 2
+    uint8_t parity = 0;      ///< 0 none, 1 odd, 2 even, 3 mark, 4 space
+    uint8_t data_bits = 8;
+};
+
+/// The class-specific requests of the ACM subclass.
+struct UsbCdcRequest {
+    static constexpr uint8_t set_line_coding = 0x20;
+    static constexpr uint8_t get_line_coding = 0x21;
+    static constexpr uint8_t set_control_line_state = 0x22;
+    static constexpr uint8_t send_break = 0x23;
+};
 
 /// DTR and RTS as the host last set them, read together.
 struct UsbLineState {
@@ -198,7 +214,7 @@ public:
     }
 
     /// A run: as much as the ring has room for, copied with interrupts
-    /// open (memcpy from 16 bytes up, a byte loop below: util/usb/cdc.hpp's
+    /// open (memcpy from 16 bytes up, a byte loop below:
     /// copy_crossover says how the figure was counted), then one look at
     /// the packet in flight. Main context; never waits; `src` is free when
     /// it returns.
@@ -578,6 +594,22 @@ public:
     }
 
 private:
+    /// The run from which write_bulk() copies with memcpy and not with its
+    /// byte loop: one figure for every family, this class knowing none of
+    /// them. Counted, memcpy's copy against the loop's in instructions,
+    /// over the sixteen pairs of alignments of the two ends (worst pair /
+    /// mean of the sixteen):
+    ///
+    ///      bytes   Cortex-M33   Cortex-M4F   Cortex-M0+   Hazard3     QingKe V4
+    ///         12   -12 / -15    -13 / -16    +17 / +11    +17 / +12   +16 / +11
+    ///         16   -26 / -30    -27 / -31    +10 /  -7     +7 /  -4    +6 /  -5
+    ///         24   -48 / -51    -49 / -51    -24 / -44    -19 / -32   -20 / -33
+    ///         32   -74 / -79    -75 / -80    -58 / -81    -43 / -60   -44 / -61
+    ///
+    /// 16 is the smallest at which the mean gains everywhere and the worst
+    /// pair of alignments loses ten instructions at most; 24 would lose
+    /// nowhere and give up the some 30 to 50 the M4 and the M33 gain from 16
+    /// on. Instructions and not cycles, the copy made with interrupts open.
     static constexpr uint32_t copy_crossover = 16;
     static constexpr uint8_t configured_bit = 0x01;
     static constexpr uint8_t suspended_bit = 0x02;

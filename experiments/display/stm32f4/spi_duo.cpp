@@ -48,6 +48,7 @@
 
 #include <stdint.h>
 
+#include <optional>
 #include <span>
 #include <variant>
 
@@ -68,8 +69,8 @@
 #include "stm32f4/usb.hpp"
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"
-#include "util/usb/cdc.hpp"
-#include "util/usb/device.hpp"
+#include "util/usb/cdc_port.hpp"
+#include "util/usb/usb_device.hpp"
 #include "util/wire.hpp"
 
 namespace {
@@ -83,7 +84,7 @@ static_assert(SysClock::usb_hz == otg_clock_hz, "this rate must give the control
 
 // ---- the console: the chip's own USB, output only ------------------------------
 using Usb = UsbFs;
-using Serial = UsbCdcAcm<Usb, P, 0, 1, 2, 256, 1024>;
+using Serial = UsbCdcPort<Usb, P, 0, 1, 2, 256, 1024>;
 constexpr Serial serial;
 
 struct Descriptors {
@@ -106,15 +107,15 @@ struct Descriptors {
         }
     }
 };
-using Device = UsbDevice<Usb, Descriptors, Serial>;
+using Device = UsbControlPlane<Usb, P, SysClock, Descriptors, Serial>;
 
-/// A line to the console only while a terminal holds DTR: print()
-/// blocks until the transport takes every byte, and a port nobody
-/// reads would stop the kernel.
+/// A line to the console only while a terminal holds DTR: print() over the
+/// port never waits (it drops what the ring cannot take), and a line for
+/// no reader is not worth formatting.
 template <typename... Args>
 void say(const Args&... args) {
-    if (Serial::configured() && Serial::dtr()) {
-        print(serial, args..., crlf);
+    if (Serial::tx_state() != PortState::closed && Serial::line_state().dtr) {
+        (void)print(serial, args..., crlf);
     }
 }
 
@@ -795,6 +796,9 @@ struct Touch : Fsm<Touch, Poll, Report, SpiDone> {
     static Status polling(const Event& e) {
         return match(e,
             [](Entry) {
+                // The console's bus: the device's queue is empty when the
+                // kernel starts, so this post is not refused; no reply wanted.
+                (void)post<Device>(UsbAttach{});
                 cadence.arm_every(ticks_from_ms<P>(poll_ms));
                 reporter.arm_every(ticks_from_ms<P>(2000));
                 return handled();
@@ -806,16 +810,18 @@ struct Touch : Fsm<Touch, Poll, Report, SpiDone> {
                 }
                 // The console's keys, and the results once for a terminal
                 // that arrives after the game.
-                uint8_t key = 0;
-                while (Serial::read_byte(key)) {
+                while (const std::optional<uint8_t> got = Serial::read_byte()) {
+                    const uint8_t key = *got;
                     if (key == 'g' || key == 'G') {
                         post<Painter>(Restart{});
                     } else if (key == 'r' || key == 'R') {
                         post<Painter>(ShowResults{});
                     }
                 }
-                const bool terminal = Serial::configured() && Serial::dtr();
+                const bool terminal = Serial::tx_state() != PortState::closed && Serial::line_state().dtr;
                 if (terminal && !terminal_seen) {
+                    say("spi_duo: ILI9481 + XPT2046 on SPI1 through one SpiBus; rows at 12 MHz, touch at 1.5 MHz; ",
+                        "touch the glass");
                     say("spi_duo: keys g = new game, r = the taps and the fit");
                     if (Painter::n_taps != 0u) {
                         post<Painter>(ShowResults{});
@@ -984,7 +990,7 @@ extern "C" void SPI1_IRQHandler() {
         brio::post<Bus>(brio::TransferDone{Host::status()});
     }
 }
-extern "C" void OTG_FS_IRQHandler() { Device::isr(); }
+extern "C" void OTG_FS_IRQHandler() { Device::isr_without_edges(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
 int main() {
@@ -997,23 +1003,11 @@ int main() {
     Rst::output(true);
     Dc::output(true);
     Tcs::output(true);
-    const bool usb_ok = Usb::init(clock);
-    if (usb_ok) {
-        Device::start();
-    }
     (void)BootHost::init(clock);
     ili::bring_up();
     BootHost::release();
     host_ok = Host::init(clock, {.sck_speed = PinSpeed::medium, .mosi_speed = PinSpeed::medium});
 
-    // The banner waits for a terminal, at most two seconds: the
-    // experiment runs with or without one.
-    const uint32_t t0 = brio::Ticker::millis();
-    while ((!Serial::configured() || !Serial::dtr()) && brio::Ticker::millis() - t0 < 2000u) {
-    }
-    say("spi_duo: ILI9481 + XPT2046 on SPI1 through one SpiBus; rows at 12 MHz, touch at 1.5 MHz; ",
-        "touch the glass");
-
     bus_live = true;
-    brio::Tenuto<P, Painter, Touch, Bus>::run();
+    brio::Tenuto<P, Device, Painter, Touch, Bus>::run();   // the device first
 }

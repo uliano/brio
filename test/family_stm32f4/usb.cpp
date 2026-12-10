@@ -1,5 +1,8 @@
 // USB OTG device-mode family smoke TU (RM0383 ch. 22, RM0390 ch. 31,
-// RM0090 ch. 34 and 35). What varies across the pack is not the
+// RM0090 ch. 34 and 35): the OTG core as the endpoint controller of the
+// active-object device (util/usb/usb_device.hpp) and its CDC port
+// (util/usb/cdc_port.hpp), and the reset cause it reads. What varies
+// across the pack is not the
 // programmer's model - it is one Synopsys core at one or two base
 // addresses - but WHICH CORES a part carries and which of the three
 // GCCFG generations it has, so that is what this TU pins down, twice
@@ -7,10 +10,17 @@
 //
 // A family fixture is the one place that may ask the header a question
 // TWICE, by two independent symbols, and assert the two answers agree.
+#include <span>
+
+#include "kernel/event_queue.hpp"
+#include "kernel/tenuto.hpp"
 #include "stm32f4/device_tables.hpp"
 #include "stm32f4/platform.hpp"
+#include "stm32f4/reset.hpp"
 #include "stm32f4/usb.hpp"
-#include "util/usb/cdc.hpp"
+#include "util/reset_cause.hpp"
+#include "util/usb/cdc_port.hpp"
+#include "util/usb/usb_device.hpp"
 
 using namespace brio;
 
@@ -100,6 +110,8 @@ static_assert(!otg_present(OtgCore::fs) ||
 
 // ---- the driver, where the part has a core -------------------------------------
 
+static_assert(BootCauseSource<Reset>);
+
 #if defined(USB_OTG_FS_PERIPH_BASE) || defined(USB_OTG_HS_PERIPH_BASE)
 
 // THE CLOCK THIS FIXTURE PICKS, and why it is picked from the reserve
@@ -124,38 +136,83 @@ using SysClock = UsbFixtureClock<sysclk_ladder().known>::type;
 static_assert(sysclk_ladder().known == (SysClock::usb_hz == otg_clock_hz),
               "a known ladder is exactly what lets this family reach an exact 48 MHz");
 
+using P = Stm32f4Platform<>;
+
+// The fit verdict on configurations the cores cannot carry, and on one they
+// can: the FS core's three numbers past endpoint zero, one direction once.
+namespace fit_check {
+constexpr auto cdc_like = usb_concat(usb_configuration_head(9 + 3 * 7, 2),
+                                     usb_endpoint_descriptor(usb_ep_in(1), UsbEndpointType::interrupt, 8),
+                                     usb_endpoint_descriptor(usb_ep_out(2), UsbEndpointType::bulk, 64),
+                                     usb_endpoint_descriptor(usb_ep_in(2), UsbEndpointType::bulk, 64));
+constexpr auto number_four = usb_concat(usb_configuration_head(9 + 7, 1),
+                                        usb_endpoint_descriptor(usb_ep_in(4), UsbEndpointType::bulk, 64));
+constexpr auto iso = usb_concat(usb_configuration_head(9 + 7, 1),
+                                usb_endpoint_descriptor(usb_ep_in(1), UsbEndpointType::isochronous, 64));
+constexpr auto twice = usb_concat(usb_configuration_head(9 + 14, 1),
+                                  usb_endpoint_descriptor(usb_ep_out(1), UsbEndpointType::bulk, 64),
+                                  usb_endpoint_descriptor(usb_ep_out(1), UsbEndpointType::bulk, 64));
+constexpr auto wide = usb_concat(usb_configuration_head(9 + 7, 1),
+                                 usb_endpoint_descriptor(usb_ep_out(1), UsbEndpointType::bulk, 65));
+static_assert(otg_fit(cdc_like, 4, 320) == OtgFit::ok);
+static_assert(otg_fit(number_four, 4, 320) == OtgFit::number);
+static_assert(otg_fit(number_four, 6, 1024) == OtgFit::ok, "the HS core has numbers 1..5");
+static_assert(otg_fit(iso, 4, 320) == OtgFit::isochronous);
+static_assert(otg_fit(twice, 4, 320) == OtgFit::twice);
+static_assert(otg_fit(wide, 4, 320) == OtgFit::packet);
+// The FS core's RAM: 151 words of receive FIFO and 16 of endpoint zero's
+// leave 153, nine IN slices of 16; three numbers can claim three.
+static_assert(otg_rx_words(4) == 151u && otg_rx_words(4) + otg_ep0_tx_words + 9u * 16u <= 320u);
+static_assert(otg_fit(cdc_like, 4, 151 + 16 + 16) == OtgFit::fifo, "two IN slices past a RAM that holds one");
+static_assert(otg_fit(cdc_like, 4, 151 + 16 + 2 * 16) == OtgFit::ok, "two IN slices in a RAM that holds two");
+}  // namespace fit_check
+
 template <typename Usb>
 void exercise() {
+    static_assert(UsbEndpointController<Usb>);
     if constexpr (SysClock::usb_hz == otg_clock_hz) {
         constexpr SysClock clock;
-        (void)Usb::init(clock);
-        (void)Usb::init(clock, true);   // the VBUS pad kept and sensed
+        (void)Usb::template init<P>(clock);
     }
-    Usb::release();
+    (void)Usb::template line_down<P>(SysClock{});
+    {
+        typename Usb::LineGuard line;
+        Usb::template connect<P>(true);
+        Usb::template connect<P>(false);
+    }
+    Usb::template release<P>();
+    (void)Usb::dropped_at();
+    (void)Usb::raised_at();
+    (void)Usb::cold_line();
+    (void)Usb::boot_cause();
+    Usb::pend();
 
-    // the UsbController contract, every verb
-    Usb::connect(true);
-    Usb::connect(false);
+    // the vector's verbs, every one
+    Usb::withdraw_control();
+    (void)Usb::withdraw_if_overtaken();
+    (void)Usb::stall_control();
     Usb::set_address(37);
     (void)Usb::configure_endpoint(usb_ep_in(1), UsbEndpointType::interrupt, 8);
     (void)Usb::configure_endpoint(usb_ep_out(2), UsbEndpointType::bulk, 64);
     (void)Usb::configure_endpoint(usb_ep_in(2), UsbEndpointType::bulk, 64);
-    Usb::deconfigure_endpoints();
-    Usb::stall(usb_ep_in(0), true);
-    Usb::stall(usb_ep_out(0), false);
+    Usb::stall(usb_ep_in(2), true);
+    Usb::stall(usb_ep_out(2), false);
     (void)Usb::stalled(usb_ep_in(0));
     const uint8_t bytes[4] = {1, 2, 3, 4};
     (void)Usb::submit_in(0, std::span<const uint8_t>(bytes, 4));
-    (void)Usb::submit_in(0, {});
+    (void)Usb::submit_in(2, {});
     (void)Usb::submit_out(0, 64);
     (void)Usb::submit_out(2, 64);
     (void)Usb::out_data(2);
     (void)Usb::setup();
     (void)Usb::take_events();
+    Usb::deconfigure_endpoints();
+    Usb::quiet();
 
     // the readbacks
     (void)Usb::address();
     (void)Usb::pulled_up();
+    (void)Usb::clocked();
     (void)Usb::suspended();
     (void)Usb::erratic_error();
     (void)Usb::enumerated_speed();
@@ -163,6 +220,7 @@ void exercise() {
     (void)Usb::session_valid();
     (void)Usb::in_device_mode();
     (void)Usb::core_id();
+    (void)Usb::setup_count();
     (void)Usb::fifo_words_used();
     (void)Usb::rx_entries();
     (void)Usb::fifo_waits();
@@ -174,9 +232,14 @@ void exercise() {
     (void)Usb::sessions();
     (void)Usb::otg_events();
     (void)Usb::enumerations();
+    (void)Usb::disable_runouts();
+    (void)Usb::released_packets();
+    (void)Usb::stale_answers();
+    (void)Usb::in_empty_tokens();
     (void)Usb::out_armed(2);
+    (void)Usb::out_credits(2);
 
-    // the low-power verbs of 22.8
+    // the bench verbs of 22.8 and 22.16.4
     Usb::gate_clocks(true);
     (void)Usb::phy_suspended();
     Usb::gate_clocks(false);
@@ -188,7 +251,8 @@ void exercise() {
     static_assert(Usb::tx_words_for(8) == 16, "the register's minimum is 16 words");
     static_assert(Usb::tx_words_for(64) == 16);
     static_assert(Usb::max_packet == usb_full_speed_packet);
-    static_assert(Usb::out_slots >= 1);
+    static_assert(Usb::out_slots == 8u && Usb::out_slots_shared == 8u && Usb::in_slots == 1u);
+    static_assert(Usb::address_before_status, "RM0383 22.17.5: DCFG before the status IN");
 }
 
 void f() {
@@ -204,36 +268,58 @@ void f() {
 #endif
 }
 
-// The CDC ACM class over this controller: the stack's own types
-// instantiated so the family check covers them too, the way the RP2040's
-// fixture does.
+// The device and its CDC port over this controller, instantiated so the
+// family check covers them too, the way the other families' fixtures do;
+// the port with its bulk pair on one number (the default) and on two.
 #if defined(USB_OTG_FS_PERIPH_BASE)
-using CdcPort = UsbCdcAcm<UsbFs, Stm32f4Platform<>, 0, 1, 2>;
+using CdcPort = UsbCdcPort<UsbFs, P, 0, 1, 2>;
 struct Descriptors {
     static constexpr auto device =
         usb_device_descriptor({.vendor_id = 0x1209, .product_id = 0x0001, .device_class = 2});
-    static constexpr auto configuration = usb_concat(
-        usb_configuration_head(9 + CdcPort::descriptor_bytes, CdcPort::interface_count), CdcPort::descriptors);
+    static constexpr auto configuration =
+        usb_concat(usb_configuration_head(9 + CdcPort::descriptor_bytes, CdcPort::interface_count), CdcPort::descriptors);
     static constexpr auto language = usb_language_descriptor();
     static std::span<const uint8_t> string(uint8_t index) {
         return index == 0u ? std::span<const uint8_t>(language) : std::span<const uint8_t>{};
     }
 };
-using Device = UsbDevice<UsbFs, Descriptors, CdcPort>;
+using Split = UsbCdcPort<UsbFs, P, 0, 1, 2, 256, 256, 3>;
+static_assert(CdcPort::credits == 3u, "a 256-byte ring holds three packets' room: three of the eight credits");
+static_assert(Split::credits == 3u);
 
-void g() {
-    Device::start();
-    Device::isr();
-    Device::stop();
-    (void)Device::configured();
-    (void)CdcPort::write_byte('x');
-    uint8_t b = 0;
-    (void)CdcPort::read_byte(b);
-    (void)CdcPort::tx_idle();
-    (void)CdcPort::out_slots();
-    static_assert(CdcPort::out_slots() == UsbFs::out_slots,
-                  "the class arms as many OUT packets as this controller takes at once");
-}
+struct Probe : Fsm<Probe, UsbAttachReply> {
+    static inline EventQueue<Event, 2, P> queue;
+    static void init() { start(&running); }
+    static Status running(const Event& e) {
+        return brio::match(e, [](const UsbAttachReply&) { return handled(); }, [](auto) { return unhandled(); });
+    }
+};
+
+// The device is named over the fixture's clock only where that clock gives
+// the core its 48 MHz (a part with no ladder cannot clock it): a partial
+// specialization, so nothing of the device is instantiated elsewhere.
+template <typename C, bool clocked = C::usb_hz == otg_clock_hz>
+struct DeviceFixture {
+    static void run() {}
+};
+template <typename C>
+struct DeviceFixture<C, true> {
+    using Device = UsbControlPlane<UsbFs, P, C, Descriptors, CdcPort>;
+    static void run() {
+        if (Device::isr().template of<CdcPort>().rx) {
+            Device::isr_without_edges();
+        }
+        (void)Device::state();
+        (void)Device::tallies();
+        (void)Device::sleep_ceiling();
+        (void)CdcPort::write_byte('x');
+        (void)CdcPort::read_byte();
+        (void)CdcPort::tx_idle();
+        (void)post<Device>(UsbAttach{reply_to<Probe, UsbAttachReply>()});
+        Tenuto<P, Device, Probe>::run();
+    }
+};
+void g() { DeviceFixture<SysClock>::run(); }
 #endif
 
 #endif   // the part has an OTG core at all

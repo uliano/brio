@@ -49,7 +49,7 @@
  * are two more, and `hard_fault_reset<P>()` is the body an app binds to
  * a fault vector so a fault leaves a note instead of a spin.
  *
- * Seven facts of this silicon shape everything below.
+ * Eight facts of this silicon shape everything below.
  *
  * 1. The flags accumulate, and there is no "the cause". RCC_CSR's seven
  *    reset flags are set by hardware and every one of them is "cleared
@@ -144,6 +144,26 @@
  *    (its own .noinit), exactly as the kernel's PanicRecord is the
  *    platform's.
  *
+ * 8. THE BOOT CAUSE needs more than the flags (fact 1: they accumulate).
+ *    A power reset - a power-on, a power-down, a brown-out, and the exit
+ *    from Standby (RM0383 6.1.2) - puts RCC_CSR back to its reset value,
+ *    0x0E00 0000 (6.3.18): PORRSTF, PINRSTF and BORRSTF, nothing of before.
+ *    So a warm flag beside them - SFTRSTF, IWDGRSTF, WWDGRSTF, LPWRRSTF -
+ *    names a reset that came AFTER the supply event, and the boot is warm;
+ *    and a Standby's exit, which reads the same as a power-on, leaves
+ *    PWR_CSR.SBF standing, which only a POR/PDR or CSBF clears (5.4.2):
+ *    warm too. A pin reset after a power-on adds only PINRSTF, which already
+ *    stands, so the power-on's flags with nothing beside them are a
+ *    power-on, or a pin reset (a debugger's included) after one that no run
+ *    cleared. A two-word mark in .noinit, written when the record is read
+ *    and checked at the next boot, tells them apart: a system reset keeps
+ *    the SRAM, a power reset's supply loss leaves it random, a Standby
+ *    loses it (SBF answers then). THE RECORD IS READ BEFORE ANY PROGRAM
+ *    CODE: take_flags() clears RCC_CSR at any moment the program calls it,
+ *    so Reset::read_boot_record() runs from `.preinit_array` - after .data
+ *    and .bss, before any constructor and main() - in every image that
+ *    includes this file. boot_cause() below has the whole map.
+ *
  * Errata: the IWDG's update bits are the one item all four sheets carry
  * - ES0206 Rev 24 2.8.1..2.8.4, ES0298 Rev 8 2.9.1..2.9.4, ES0287 Rev 6
  * 2.7.1..2.7.4, ES0321 Rev 14 2.10.1..2.10.4, on every silicon revision
@@ -173,8 +193,11 @@
 
 #include "kernel/panic.hpp"
 #include "kernel/platform.hpp"
+#include "stm32f4/boot_record.hpp"
 #include "stm32f4/clock.hpp"
 #include "stm32f4/device_tables.hpp"
+#include "stm32f4/pwr.hpp"
+#include "util/reset_cause.hpp"
 
 namespace brio {
 
@@ -275,7 +298,111 @@ struct Reset {
         for (;;) {  // NVIC_SystemReset is __NO_RETURN; this satisfies the
         }           // compiler on any CMSIS that forgets to say so.
     }
+
+    /**
+     * Why this boot happened, in util/reset_cause.hpp's vocabulary, as the
+     * image's start read it (read_boot_record(), fact 8) and kept for the
+     * run. Main context; one load after the first call.
+     *
+     * The rule is the vocabulary's: cold (`power_on`, `brown_out`) only
+     * when the record proves that the supply went away AND that this boot
+     * is the one that followed; every other boot is warm, since a warm
+     * reading costs the USB device's first attach no more than a wait and
+     * a cold one wrongly read skips a disconnect. The map (the decode is
+     * stm32f4/boot_record.hpp's stm32f4_boot_cause(), which the host test
+     * walks row by row):
+     *
+     *  - IWDGRSTF or WWDGRSTF: `watchdog`; SFTRSTF: `software` (the core's
+     *    SYSRESETREQ, a debugger's reset through it included); LPWRRSTF:
+     *    `other`. Each warm, whatever else stands (fact 8).
+     *  - PWR_CSR.SBF: a Standby since the last power-on or CSBF, whose exit
+     *    is a power reset that keeps the supply: `other`, warm.
+     *  - PORRSTF with the .noinit mark absent: `power_on`, cold; BORRSTF
+     *    without PORRSTF and the mark absent: `brown_out`, cold. With the
+     *    mark whole either flag is the history of an earlier supply event
+     *    and an image of this stratum has started since it: `pin`, warm.
+     *  - PINRSTF alone: `pin` (the NRST pin, or a debugger driving it).
+     *  - Nothing standing (an earlier run cleared the flags, and this start
+     *    set none: a debugger that loads and starts an image without a
+     *    reset): `other`, warm.
+     *
+     * What still reads cold that was not, each time because the mark was
+     * lost while the supply stayed and the reset added no flag the
+     * power-on had not set: a pin reset after a power-on (or after a
+     * Standby whose SBF a program cleared) with no image that includes
+     * this file started in between; and a flash by a debugger whose loader
+     * runs in SRAM over .noinit and does not put back what it found, before
+     * the pin reset that starts the new image. What either misreading costs
+     * is the USB device's minimum detach, and no disconnect: the reset
+     * resets every peripheral (6.1.2), the OTG core's transceiver with them,
+     * so the pull-up is off the wire through the reset's 20 us pulse at
+     * least and the image's start, far longer than the 2.5 us of SE0 after
+     * which a hub calls the disconnect (USB 2.0 7.1.7.3, TDDIS). A power-on
+     * that leaves the two words holding the mark and its complement by
+     * chance reads warm: at random contents, one boot in 2^64.
+     */
+    static BootCause boot_cause() {
+        read_boot_record();
+        return boot_;
+    }
+
+    /**
+     * The boot's record read once and decoded - RCC_CSR, PWR_CSR.SBF and
+     * the .noinit mark - then the mark written for the next boot. The
+     * image's start calls it (the `.preinit_array` entry below), so it has
+     * run before any program code can clear a flag; a later call returns at
+     * once. PWR sits behind RCC_APB1ENR.PWREN: the gate is opened for the
+     * read and put back as it was found.
+     */
+    static void read_boot_record() {
+        if (boot_read_) {
+            return;
+        }
+        boot_read_ = true;
+        const uint32_t f = flags();
+        const bool pwr_was = Pwr::bus_clock();
+        const bool standby = Pwr::standby_flag();
+        if (!pwr_was) {
+            Pwr::bus_clock(false);
+        }
+        boot_ = stm32f4_boot_cause(Stm32f4BootRecord{
+            .watchdog = (f & ResetFlag::watchdog) != 0u,
+            .software = (f & ResetFlag::software) != 0u,
+            .low_power = (f & ResetFlag::low_power) != 0u,
+            .power_on = (f & ResetFlag::power_on) != 0u,
+            .brown_out = (f & ResetFlag::brown_out) != 0u,
+            .pin = (f & ResetFlag::pin) != 0u,
+            .standby = standby,
+            .marked = warm_mark_[0] == warm_magic && warm_mark_[1] == ~warm_magic,
+        });
+        warm_mark_[0] = warm_magic;
+        warm_mark_[1] = ~warm_magic;
+    }
+
+private:
+    static constexpr uint32_t warm_magic = 0xB007'5EEDu;
+
+    static inline BootCause boot_ = BootCause::other;
+    static inline bool boot_read_ = false;
+    // gcc 16 emits the COMDAT section for an inline variable with a custom
+    // section attribute as `"awG"` without the group name and gas warns;
+    // harmless in an image of one translation unit (kernel/panic.hpp).
+    [[gnu::section(".noinit")]] static inline uint32_t warm_mark_[2];
 };
+
+static_assert(BootCauseSource<Reset>);
+
+namespace detail {
+/// The image's start reads the boot record (Reset::read_boot_record(),
+/// fact 8): a pointer in `.preinit_array`, which the crt of every image of
+/// this project walks after .data and .bss and before the constructors and
+/// main() (stm32f4/src/glue/, the ld scripts' KEEP). Internal linkage, one
+/// entry per translation unit that includes this file; the read is
+/// idempotent, so a second entry returns at once. Not const: the array is
+/// a writable section, and a const pointer would ask the assembler for
+/// another section type.
+[[gnu::used, gnu::section(".preinit_array")]] static void (*stm32f4_boot_record_at_start)() = &Reset::read_boot_record;
+}  // namespace detail
 
 // =============================================================================
 // IWDG (RM0090 ch. 21)
