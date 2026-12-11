@@ -1143,6 +1143,17 @@ other's `spi_peer` - in the one after it.
   | CH32V303VCT6, SPI2, 8-bit, mode 0 | 26 | 20 | 28 | 20 | 28 | 20 | 28 | 20 |
   | CH32V303VCT6, SPI2, 8-bit, mode 1 | 26 | 32 | 28 | 32 | 28 | 32 | 28 | 32 |
   | CH32V303VCT6, SPI2, 16-bit, both modes | 28 | 24 | 28 | 24 | 28 | 24 | 28 | 24 |
+  | CH32V303CBT6, SPI1, 8-bit, mode 0 | 10 | 13 | 16 | 22 | 14 | 18 | 16 | 22 |
+  | CH32V303CBT6, SPI1, 8-bit, mode 1 | 20 | 14 | 16 | 22 | 24 | 18 | 16 | 22 |
+  | CH32V303CBT6, SPI1, 16-bit, mode 0 | 10 | 21 | 18 | 20 | 14 | 22 | 18 | 20 |
+  | CH32V303CBT6, SPI1, 16-bit, mode 1 | 20 | 22 | 18 | 20 | 24 | 22 | 18 | 20 |
+  | CH32V303CBT6, SPI2, 8-bit, mode 0 | 25 | 20 | 28 | 20 | 28 | 20 | 28 | 20 |
+  | CH32V303CBT6, SPI2, 8-bit, mode 1 | 26 | 32 | 28 | 32 | 28 | 32 | 28 | 32 |
+  | CH32V303CBT6, SPI2, 16-bit, both modes | 28 | 24 | 28 | 24 | 28 | 24 | 28 | 24 |
+
+  Modes 2 and 3, the same loops with the clock idle high, read as modes
+  0 and 1 to the cycle at every code, width and instance on the
+  CH32V203C8T6 and the CH32V303CBT6 (three runs of the letter on each).
 
   The wire's frame is the bits x the division x HCLK over the bus: 32
   cycles at /4 on SPI1 in 8-bit frames, four times that on SPI2 in 16-bit
@@ -1410,6 +1421,28 @@ other's `spi_peer` - in the one after it.
   `clear_overrun()` and `flush_rx()` each leave 0x02 from both standing, and so
   does the tail of a polled write of sixteen frames at /8, whose answers overrun
   the buffer from the second frame on.
+- **The high-speed read at 72 MHz of SCK on a strap** (SPI1's /2 over
+  each board's own MOSI-MISO strap, 256 bytes polled, ten runs on each
+  part, printed): on the CH32V203C8T6 255 of 256 wrong without HSRXEN,
+  127 of them one bit late, and none with it - the polled ladder clean
+  to 36 MHz and broken at 72; on the CH32V303CBT6 none wrong without the
+  mode, with HSRXEN and with HSRXEN2 on top, its die keeping HSRXEN2 and
+  its ladder clean to 72 MHz; the CH32V203's class has no HSRXEN2
+  (20.4.10).
+
+- **The busy check's refusal is answered in `start()`'s returned value,
+  never in `status()`** (letter g on the CH32V303CBT6, ten runs): over 64
+  leads on the engines, a request started over a lead is refused or runs
+  once the lead has ended, none answered `spi_ok` with nothing received,
+  the lead's end landing beside a refused call in 21 or 22 of the 64.
+- **A starved receive channel ends its request** (letter u on the
+  CH32V303CBT6, ten runs): 1024 frames at /16 on the engines with an
+  unpaced copy at the same level on a lower channel - the copy runs whole,
+  a frame is lost, and the request ends, status `spi_dma_fault`, 2278 to
+  2298 cycles in against a bound of about 134000 (the reference block's
+  131725 cycles, the copy's 1745 and the derived slack); with nothing called the next 256
+  bytes on the engines run `spi_ok`, read back exact.
+
 ### On the CH32V303VCT6
 
 `test_vx03_spi`'s single-board set and `test_vx03_i2s` (15 verdicts) on
@@ -1434,9 +1467,10 @@ declines by name.
   timer's clock - came to between 233 and 369 of 512 edges in four runs
   on this board, where PB3 carries the jumper to PB13; every slower code
   counted exactly 512.
-  Whether the lost edges are the wire's load or the timer's input at its
-  own ceiling is not separable here (the CH32V203C8T6, with nothing on
-  PB3, counted all 512).
+  The lost edges are this board's: the CH32V203C8T6 and the
+  CH32V303CBT6, with nothing on PB3, counted all 512 at /2 (the
+  CH32V303CBT6 in ten runs of ten), so a CH32V303's timer input takes
+  72 MHz of SCK whole.
 - **Half-words through all four channels** (DMA1's 4 and 5 for SPI2,
   DMA2's 1 and 2 for SPI3, every channel moving 16-bit items into 16-bit
   frames) against the same bytes as 8-bit frames, a 256-byte block each
@@ -1494,9 +1528,9 @@ valid 25 ns after its edge and the host's 5 ns of setup inside the half
 period), the far POLLED run at /16 and slower for 8-bit frames and at /8 and
 slower for 16-bit ones (two of its turns inside a frame). Ten runs of letters d, j, k, l
 and m each way, every verdict green in all twenty; ten runs of n and o
-each way, green; `y` whole at 51 verdicts on the CH32V203C8T6's third
-image against the CH32V303CBT6's spi_peer, green in ten runs (the other
-direction was not run with today's suite).
+each way, green; `y` whole at 52 verdicts on the CH32V203C8T6's third
+image against the CH32V303CBT6's spi_peer, and on the CH32V303CBT6
+against the CH32V203C8T6's, green in ten runs each way.
 
 - **THE ENGINE A REQUEST NAMES, judged by the far client** (letter t, both
   ways, thirteen runs each): one frame named dma at /8, /16 and /32 of PB1,
@@ -1611,22 +1645,21 @@ direction was not run with today's suite).
   SSOE set keeps its NSS pad high under SPE until the first frame is
   written, drives it low from then to the disable, and the far client it
   frames carries sixteen frames exact both ways.
-- **`recover()` AFTER A TRANSACTION A SECOND DEVICE KILLED** (letter n):
-  an engined write of 2000 frames at /256 (57 ms) under a TIMED SpiBus (a
+- **A HOST DEMOTED MID-TRANSACTION BY A SECOND DEVICE** (letter n): an
+  engined write of 2000 frames at /256 (57 ms) under a TIMED SpiBus (a
   per-bus timeout of 120 ms), this host's NSS pad made the multi-host
   input under the engine, and the far chip's ss_pulse taking the select
-  low 30 ms after its ack: MODF 24 to 25 ms into the transaction (the
-  suite's derived window 22 to 27: the far chip's 30 ms less this end's
-  settle of 5 to 6 ms, each stamp a whole millisecond) - SPE
-  and MSTR gone, so no frame came back for the receive channel to count;
-  with no interrupt of the block armed no completion was posted, the
-  arbiter's answer `spi_timeout` came exactly 120 ms (judged 120 to 122:
-  one tick each side of the time event) after the post, and after
-  `recover()` the block was a software-selected host again, enabled, MODF
-  down (the reset pulse is the recovery's), the same arbiter carrying the
-  next transaction `spi_ok` and the command channel answering. Ten runs
-  each way. So `error_isr()` ends such a block on MODF, at once, with
-  `spi_dma_fault` and the reset owed to the next request.
+  low 30 ms after its ack: MODF 24 ms into the transaction (the suite's
+  derived window 22 to 27: the far chip's 30 ms less this end's settle of
+  5 to 6 ms, each stamp a whole millisecond) - SPE and MSTR gone, so no
+  frame comes back for the receive channel to count - and `error_isr()`
+  ends the block there: the arbiter answered `spi_dma_fault` 24 ms after
+  the post, within a millisecond of MODF and long before the bus's
+  timeout, and the next transaction ran `spi_ok` on the same arbiter, its
+  `start()` paying the reset the fault owed, the block a
+  software-selected host again with MODF down, the command channel
+  answering. Ten runs each way between the CH32V203C8T6 and the
+  CH32V303CBT6.
 - **`commit()` UNDER A DYNAMICCLOCK** (letter o): the pair's host a user
   of a DynamicClock of 144, 96 and 48 MHz on the HSI's PLL, a ceiling of
   6 MHz declared at init(), each switch's commit leaving the engine's
@@ -1637,8 +1670,11 @@ direction was not run with today's suite).
   8431, 5009 to 5190 and 2804 to 2894 cycles (the two parts together)
   against floors of 6144, 4096 and 2048 - no bit shorter than HCLK over
   6 MHz. Ten runs each
-  way. The cs_setup timing commit() also recomputes is not observed by
-  the letter.
+  way. Between the CH32V203C8T6 and the CH32V303CBT6 the same, ten runs
+  each way, and the select's setup time commit() recomputes timed right
+  after each switch: a request with `cs_setup_us` of 40 took 5789 to 5798
+  cycles more than without it at 144 MHz, 3860 to 3884 at 96 and 1954 to
+  1972 at 48, against 5760, 3840 and 1920 asked.
 - **The rest, against a foreign client**: a bit-order mismatch an exact two-way reversal; a client that
   never drains keeps ONE frame and raises OVR; the select a real wire; a
   ten-second stress at 4.5 MHz, polled and engined in turn, 23 exchanges
@@ -1701,31 +1737,23 @@ Driver gaps:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- The busy check's refusal answered in `start()`'s returned value, never in `status()`: letter g judges it over 64 leads on the engines whose end lands beside a refused call, at the desk's next run on the CH32V203 and the CH32V303.
-- **`error_isr()` ending a starved block and a demoted one**: letter u's
-  verdict that the request ends within the reference's time plus the
-  copy's plus the derived slack, and letter n's that the demoted block ends
-  `spi_dma_fault` within a millisecond of MODF and the next request runs
-  `spi_ok` on the reset block, each run ten times on each part, would
-  measure them.
+- **Letters g's busy-check refusal and u's starved block on the
+  CH32V203C8T6**: both sit in the suite's second image on that part,
+  which these runs did not take; ten runs of it would measure them there
+  (both are measured on the CH32V303CBT6, Bench findings).
 
-- **The receive loop's frame in modes 2 and 3, and on SPI3**: the letter's
-  table measures modes 0 and 1 on SPI1 and SPI2; modes 2 and 3 as more rows
-  of the same table would measure them. SPI3 sits on PB1 as SPI2 does, and
-  its row wants the evaluation board's jumpers free; the pair's ladder reads
-  86 cycles a frame at /4 on it, in mode 0 and 8-bit frames.
+- **The receive loop's frame on SPI3**: SPI3 sits on PB1 as SPI2 does,
+  and its row of the letter's table wants the evaluation board's jumpers
+  free; the pair's ladder reads 86 cycles a frame at /4 on it, in mode 0
+  and 8-bit frames.
 - **What each engine costs the core on SPI3**: letter g measures SPI1 and
   SPI2, and SPI3 shares SPI2's bus; the same measurement run on SPI3's host
   on the CH32V303, the pair's wires idle, would put its row in the table.
-- **The high-speed read at 72 MHz of SCK**, SPI1's /2 - the rate the
-  mode is for - and **HSRXEN2**: on the CH32V303 board the only far end
-  at that rate is SPI2 as a client on a 72 MHz bus, which does not keep
-  up, and the die kept no HSRXEN2. A strap from SPI1's MOSI to its own
-  MISO, as the CH32V203C8T6's board carries, would measure the first on
-  a CH32V303; a CH32V303 of a lot that has the bit, the second.
-- **SPI1's clock counted at /2 on a CH32V303**: PB3 carries the jumper
-  to PB13 on the evaluation board; the pad free of it would say whether
-  the count at half the timer's clock is the silicon's or the wire's.
+- **What HSRXEN2 buys on the CH32V303CBT6**: its die keeps the bit, and
+  on its SPI1 strap at /2 the read is exact without the high-speed mode,
+  with HSRXEN and with HSRXEN2 on top alike (Bench findings) - the strap
+  is short enough that nothing needs the mode; a longer wire at 72 MHz,
+  late without HSRXEN, is what would show what the second bit adds.
 - **I2S3 on SPI3's second column**: the code is the SPI face's, measured
   as the pair's link; the audio face on it wants a far I2S end, and no
   chip on this desk is one.
@@ -1742,7 +1770,3 @@ Implemented but not bench-verified, each with what would measure it:
   them, every stalled block reading SPE clear, and after a fault they wait out
   at most the frame leaving the block. A stall with SPE reading set would
   measure them, 400 000 polls at the outside.
-- **`commit()`'s cs_setup timing**: the delay rate it recomputes is
-  written and compiled, and letter o's requests carry no setup time; a
-  request with `cs_setup_us` timed from the select's fall to the first
-  edge at two rates would measure it.

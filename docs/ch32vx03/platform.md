@@ -866,7 +866,12 @@ and `o`), run on the CH32V203C8T6 before letter `o` joined the second:
   and two compressed `nop`s, or the `sw` and the four-byte `fence.i`),
   and the `fence.i` does not close it. The note names PFIC_IENRx, the
   register that ENABLES a line; the store that disables one is
-  PFIC_IRER's, and that is the one measured.
+  PFIC_IRER's, and that is the one measured. A load of PFIC_ISR right
+  after that store does not close the shadow either: 750 of 5000 taken
+  inside, mepc 2 to 8 bytes past the store, in ten runs on the
+  CH32V203C8T6 and ten on the CH32V303CBT6, whose `csrrci` rows read 0
+  inside as the CH32V303VCT6's do (its plain store's row once 749 inside
+  and one after the unmask, in one run of ten).
 
 
 **The preemptive kernel** - `test_vx03_rubato`, 40 verdicts in `z` on the
@@ -982,6 +987,29 @@ on the CH32V303VCT6, a road-2 post 381 and 376 to 378; the CH32V303VCT6's
 handler that calls out saves and reloads the twenty f-registers in
 software around its body, and that reload leaves FS Dirty, so there the
 entry saves on both of letter `j`'s paths and the two cost the same.
+
+**`in_handler()` is PFIC_GISR's GACTSTA, and a preempting dispatch
+reads it clear** (`test_vx03_rubato` letter k, ten runs of `z` on the
+CH32V203C8T6 and on the CH32V303CBT6): false in the Console's dispatch
+and under its critical section, true in TIM2's handler, false in a
+dispatch started by a post from another dispatch (road 2) and false in
+High preempting Low at TIM2's exit, where it runs in thread mode after
+the software interrupt's MRET. The serial transport's own letter reads
+it true in the USART's vector and false in the body and under a mask
+([usart.md](usart.md)).
+
+**The scheduler's frame holds every register** (an image of its own,
+`test_vx03_rubato_frame`, letters a and b ten runs each on both parts,
+built with the hardware prologue and without it): a stand-in scheduler
+that writes over each of the sixteen caller-saved registers, sixteen
+patterns set before the request and compared after the return - every
+register back in all 64 trials, the stack pointer as it was and MIE set
+again, the stand-in run exactly once with the ceiling as its base and
+the base put back by the exit; and with a count handed back one off the
+platform's, the exit pends again, the stand-in runs twice per request
+over the interrupted code's first instruction, and the sixteen
+registers, the stack pointer and MIE stay whole across both runs (16
+trials).
 
 **The drivers under the preemptive kernel** - the suite is
 `test_vx03_rubato_link`, one source and two images, each board the
@@ -1191,30 +1219,11 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **`in_handler()` on this silicon**: the read of PFIC_GISR's GACTSTA
-  is the manual's on both series,
-  compiled for all thirteen parts; under Rubato a dispatch started at a
-  handler's exit runs in thread mode after the trap's MRET, where the
-  bit is expected clear, and the same letter in a preempting dispatch
-  would measure that too; a letter that asks it from a
-  vector, from the main loop and under a critical section, as the
-  STM32F4's serial suite does
-  ([../stm32f4/usart.md](../stm32f4/usart.md), letter h), would
-  measure it.
-- **The scheduler's frame, register by register, over these bodies**:
-  the suite's letters run the entry and the exit with every trace, sum
-  and flag exact, which shows no register the dispatches and the
-  interrupted code use lost, not all sixteen the entry stores; an image
-  built for that alone - a stand-in scheduler clobbering every
-  caller-saved register, sixteen patterns set before the request and
-  compared after the return, the stack pointer checked, with and
-  without the hardware prologue - rebuilt over the bodies that carry the
-  ceiling and the count would measure it.
 - **Rubato on the other parts**: the platform, its request and the two
   vector bodies compile for all thirteen, with and without the hardware
   prologue (the family fixture), and the suite is built and run for
-  the CH32V203C8 and the CH32V303VC alone; on the CH32V20x_D8 class
-  (the CH32V203RB) a run is what would measure it.
+  the CH32V203C8, the CH32V303CB and the CH32V303VC alone; on the
+  CH32V20x_D8 class (the CH32V203RB) a run is what would measure it.
 - **PINRSTF as the flag of an event**, rather than as the register's
   documented reset value: the NRST pin pulled low by hand, and a supply
   cycled, with the flags read at the boot that follows. PORRSTF is the
@@ -1238,9 +1247,10 @@ Implemented but not bench-verified, each with what would measure it:
   CH32V203C8T6 would count it.
 - **What closes a line's own disable.** Letter `n` shows that a store
   into PFIC_IRER lets an interrupt already on its way through up to
-  three instructions later and that a `fence.i` does not stop it; a
-  read-back of the register, or of the line's enable status, after the
-  store is the next variant to time.
+  three instructions later and that neither a `fence.i` nor a load of
+  PFIC_ISR after it stops it; no variant that closes it is known - a
+  variant of a different kind (a read of the register itself, or a
+  delay counted in cycles) is what would be timed next.
 - **Letter `g` timed on the CH32V303VCT6.** The suite's host-timed
   bracket through that board's probe carries the probe's block
   forwarding; the rate of that die's HSI is the clock suite's

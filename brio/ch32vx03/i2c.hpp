@@ -2279,6 +2279,10 @@ public:
     template <typename Clock>
     static bool init(Clock clock, const I2cAddressConfig& addr,
                      const I2cClientOptions& opts = {}) {
+        static_assert(clock_follows<Clock, I2cClient>(),
+                      "this I2cClient is initialized with a DynamicClock that does not "
+                      "list it among its Users: FREQ, which times its data setup and hold, "
+                      "would go stale on a clock change");
         Pfic::disable(S::event_irq());
         Pfic::disable(S::error_irq());
         S::bus_clock(true);
@@ -2307,6 +2311,28 @@ public:
             Pfic::enable(S::error_irq());
         }
         return true;
+    }
+
+    /// The bus clock changed (a DynamicClock's commit): FREQ, which the block
+    /// times a target's data setup and hold from (19.12.2), restated for the new
+    /// PB1. The ClockUser trio (util/clock.hpp): serves() is whether the new PB1
+    /// is inside 19.12.2's 4..60 MHz window; prepare() answers busy while BUSY
+    /// stands - a tenure on the wire, which may be this target's - and ready
+    /// otherwise, never waiting; commit() rewrites the timing on an enabled block
+    /// (the PE cycle it takes clears ACK, which is put back: the own address
+    /// answered as init() left it). Main context, the bus idle.
+    static constexpr bool serves(uint32_t hz) {
+        return i2c_timing_for(i2c_bus_hz_at(hz), I2cSpeed::standard_100k).has_value();
+    }
+    static ClockReady prepare(uint32_t) { return S::busy() ? ClockReady::busy : ClockReady::ready; }
+    static void commit(uint32_t hz) {
+        const auto t = i2c_timing_for(i2c_bus_hz_at(hz), I2cSpeed::standard_100k);
+        if (!t || (S::regs().CTLR1 & i2c_pe) == 0u) {
+            return;
+        }
+        S::timing(*t);
+        S::enable();
+        S::ack(true);
     }
 
     // ---- the protocol surface, polled -----------------------------------------

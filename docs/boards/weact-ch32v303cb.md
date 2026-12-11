@@ -11,7 +11,8 @@ a brio program is a 144 MHz RISC-V core with an FPU, two crystals, the
 host/device USB controller on its own connector, a LED, a button, and a
 two-wire debug port whose probe also carries the console. It is the
 CH32V303's bench board and one half of a two-board pair with the WeAct
-CH32V203C8T6 board, and the wires between them are listed here.
+CH32V203C8T6 board, and the wires between them are listed here. Its
+board file is `boards/v303cb/board.hpp`.
 
 The documents of record are the CH32V303/305/307/317 datasheet V3.5 and
 the CH32F/V20x_V30x_V31x reference manual V2.3

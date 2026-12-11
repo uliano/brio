@@ -192,8 +192,13 @@
  *
  * One clock rate, and a floor under the bus. The controller wants 48 MHz
  * and the tree's USBPRE makes it (clock.hpp): refused at compile time under
- * a static Clock that cannot, and answered false by init() under a dynamic
- * one whose rate in force cannot. HCLK carried an enumeration and a whole
+ * a static Clock that cannot. A DynamicClock is refused at compile time
+ * too: init() computes its microsecond waits from the rate it is given
+ * and keeps them, and this driver is no clock user (util/clock.hpp) - a
+ * round under a configured device would leave those waits stale and
+ * would have to stop the bus's 48 MHz and every transfer in flight, a
+ * design of its own (the device controller's driver, usb.hpp, takes a
+ * static clock for the same reason). HCLK carried an enumeration and a whole
  * pour at 12 MHz and lost bytes at 6 (measured on the CH32V303VC):
  * `usbfs_min_hclk_hz` is 12 MHz. Endpoint zero's look adds its own floor,
  * the rate from which its path is inside a setup packet's first byte
@@ -623,9 +628,9 @@ struct Usbfs {
      * ready to answer.
      *
      * The device's dispatch calls it, the line disabled. The clock is
-     * checked where it can be (the file header): at compile time under a
-     * static Clock, at run time - false, nothing touched - under a dynamic
-     * one. Always true under a static Clock.
+     * checked at compile time (the file header): a static Clock that
+     * feeds 48 MHz, at the floor or above; a DynamicClock is refused.
+     * Always true.
      */
     template <Platform P, typename C>
     static bool init(C) {
@@ -633,25 +638,22 @@ struct Usbfs {
         static_assert(!device::has_usbfs || (pad_bonded(Pad{device::usbfs_dm_port, device::usbfs_dm_pin}) &&
                                              pad_bonded(Pad{device::usbfs_dp_port, device::usbfs_dp_pin})),
                       "brio Usbfs: a part with this controller brings out its two pads (parts/<part>.hpp)");
-        uint32_t hz = 0;
-        if constexpr (C::is_static) {
-            static_assert(C::usb_hz == usb_required_hz,
-                          "brio Usbfs: this controller must be fed 48 MHz, and only a PLL rate of 48, 96 or 144 MHz "
-                          "divides to it (clock.hpp's USBPRE)");
-            static_assert(C::hz >= usbfs_min_hclk_hz,
-                          "brio Usbfs: HCLK below the bus floor this block was measured at (usbfs_min_hclk_hz: 12 MHz "
-                          "carried an enumeration and a whole pour, 6 MHz lost bytes of the pour, 1.5 MHz carried "
-                          "neither)");
-            static_assert(C::hz >= usbfs_look_floor_hz(),
-                          "brio Usbfs: at this HCLK endpoint zero's look is slower than a setup packet's first byte "
-                          "(usbfs_look_path, usbfs_first_byte_ns, usbfs_hclk_floor_hz)");
-            hz = C::hz;
-        } else {
-            if (C::usb_hz() != usb_required_hz || C::hz() < usbfs_hclk_floor_hz) {
-                return false;
-            }
-            hz = C::hz();
-        }
+        static_assert(C::is_static,
+                      "brio Usbfs: a DynamicClock cannot feed this driver - init() keeps waits computed for the "
+                      "rate it is given and the driver follows no clock round, and a round under a configured "
+                      "device would stop the bus's 48 MHz under live transfers: a design of its own, so the "
+                      "controller takes a static clock (the file header)");
+        static_assert(C::usb_hz == usb_required_hz,
+                      "brio Usbfs: this controller must be fed 48 MHz, and only a PLL rate of 48, 96 or 144 MHz "
+                      "divides to it (clock.hpp's USBPRE)");
+        static_assert(C::hz >= usbfs_min_hclk_hz,
+                      "brio Usbfs: HCLK below the bus floor this block was measured at (usbfs_min_hclk_hz: 12 MHz "
+                      "carried an enumeration and a whole pour, 6 MHz lost bytes of the pour, 1.5 MHz carried "
+                      "neither)");
+        static_assert(C::hz >= usbfs_look_floor_hz(),
+                      "brio Usbfs: at this HCLK endpoint zero's look is slower than a setup packet's first byte "
+                      "(usbfs_look_path, usbfs_first_byte_ns, usbfs_hclk_floor_hz)");
+        constexpr uint32_t hz = C::hz;
         Pfic::disable(irq_line);
         rate_ = delay_rate(hz);
         uncount();

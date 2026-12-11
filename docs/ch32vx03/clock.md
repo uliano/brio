@@ -379,10 +379,9 @@ brio::Rcc::clock_monitor(true);
 
 ## Bench findings
 
-The reference suite is `test_vx03_clock` (57 pass, 0 fail in `z` on the
+The reference suite is `test_vx03_clock` (66 pass, 0 fail in `z` on the
 CH32V203C8T6 and on the CH32V303CBT6, ten runs alike on each; the
-CH32V303VCT6 was not run with today's suite, and letter `l` has not run
-yet - the boards carry an 8 MHz
+CH32V303VCT6 was not run with today's suite - the boards carry an 8 MHz
 crystal and a 32.768 kHz one; the CH32V203C8T6's board straps PA8 to
 PA6, which counts the clock output, and nothing else is wired). Its rate pack is the ten trees those boards can
 make: the bare HSI, the PLL on the HSI at 48, 52, 96 and 144 MHz, the
@@ -518,6 +517,18 @@ HALVED input, which is what exercises the EXTEN bit.
   and the console speaks again at the divisor computed for it. The PLL
   that never locks and the switch that never takes are not staged: no
   board here makes either.
+- **A round asked by hertz lands on the crystal's twin** (letter `l`,
+  ten runs on each board): `set(144 MHz)` from the HSI's 144 MHz tree
+  ends with SWS the PLL and the PLL's source the HSE, the pack's index
+  the crystal's, and the HSI twin is reached by its index; `set(8 MHz)`,
+  a figure the bare HSI shares with the bare crystal, ends on the HSE,
+  the bare HSI by its index.
+- **Remapping the crystal's pads to port D does not stop it** (letter
+  `m`'s first stage, three runs on each board): with PD0PD1_RM set under
+  a running crystal, both pads floating inputs, HSERDY stayed up and the
+  clock security system stayed silent; with the pads given back the
+  crystal started again. The detector's failure therefore has no stage a
+  program makes ("Not covered yet").
 
 ## Not covered yet
 
@@ -546,13 +557,6 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified:
 
-- **The crystal as the default of a twin pair**: a clock round asked by
-  hertz on a pack that holds a frequency from the HSI and from the
-  crystal lands on the crystal's rate (`index_of(hz)`), proved on the
-  host's simulated clock and compiled for every part; the suite's letter
-  `l` measures it - a round asked for 144 MHz and for 8 MHz from the HSI's
-  trees, SWS and the PLL's source read back from RCC, and each HSI twin
-  reached by its index - and has not run on a board yet.
 - **The HSE in bypass running** (`ClockSource::external`): the board's
   pads carry a crystal, so an external clock into OSC_IN wants a signal
   generator or a second board's clock output on a wire. Its failure is
@@ -560,9 +564,13 @@ Implemented but not bench-verified:
 - **The clock security system's FAILURE, and the forced commit behind
   it** (`DynamicClock::failure_isr()`, `follow_failure()`, a fixed
   clock's `failure_isr<P>()`). Arming it is measured; firing it wants
-  the crystal killed on a running board, which is a wire cut or a
-  shorted pad and not something a suite can stage (a root that never
-  starts, letter j, never arms the system: it arms on HSERDY).
+  the crystal stopped on a running board, and the one stage a program
+  can make does not stop it (Bench findings: the pads remapped to port
+  D under a running crystal). Letter `m` asks for OSC_IN touched to
+  ground with tweezers within 30 s and judges the failure and the forced
+  commit after it; run with that hand at the board, it would measure
+  them (a root that never starts, letter j, never arms the system: it
+  arms on HSERDY).
 - **The clock output's frequency on the CH32V303VCT6's board**, which
   has no strap from PA8 to a timer's pad: the multiplexer is read back
   there and the letter says it does not count. What would measure it is
@@ -570,16 +578,8 @@ Implemented but not bench-verified:
 - **`hse_in_low_power()`**, the CH32V203RB's bit: written and read
   back nowhere but a family compile; what would measure it is that
   part on a board.
-- **`adc_duty_extended()` on the CH32V203.** The converter chapter's
-  suite times a conversion with the bit both ways on the CH32V303VCT6
-  and finds nothing moved ([adc.md](adc.md)); the same timing on a
-  CH32V203 would measure it there - the stream's quiet wait
-  (`Adc::start_stream()`) assumes it moves nothing on that part too.
-- **ADC_DUTY_SEL on a die that has it.** `adc_duty_75()` asks the die,
-  and the CH32V303VCT6 answered no; what would measure the 75 % duty is
-  a CH32V303 of a lot whose penultimate sixth digit is not zero, under
-  the converter suite's letter `o`.
-- **Every part but the CH32V203C8 and the CH32V303VC.** The whole
+- **Every part but the CH32V203C8, the CH32V303CB and the CH32V303VC.**
+  The whole
   chapter compiles for all thirteen both ways the hardware prologue can
   be built (`brio check ch32vx03`), including the CH32V203RB's own PLL
   arithmetic - its 32 MHz oscillator divided by four or eight - and the

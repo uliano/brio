@@ -45,7 +45,15 @@
 // tenths of a per cent fast (the clock chapter), so the tree is the board's
 // 8 MHz crystal through the PLL at x12 and USBPRE halves it whole. The
 // ruler is the ticker's composed cycle count at 96 MHz (the crystal's
-// accuracy); windows of seconds count kernel ticks of 1 ms.
+// accuracy); windows of seconds count kernel ticks of 1 ms. Two wrapper
+// images run the same letters at 48 MHz, the PLL at x6 and USBPRE at one
+// (test_vx03_usb48, test_vx03_usbfs48): the bounds below are in cycles,
+// kernel ticks or figures of the bus, and the two in microseconds (letter
+// o's 200 us) keep a margin of five at half the rate; what a slower core may
+// miss is letter v's throughput floors, a figure of the bus, so a red there
+// at 48 MHz is the rate's finding and not the divider's. And one image runs
+// the host/device controller's port with its bulk IN on the OUT's number,
+// the port's default (test_vx03_usbfs_shared).
 //
 // THE LOOP DOES NOT SLEEP WHILE THE DEVICE IS ATTACHED, and that is a
 // mechanism: in a sleep of any depth on this family no bus master but the
@@ -88,8 +96,10 @@
 //      entries against the packets and the pends (bounds derived beside the
 //      verdicts), and the worst answer again
 //   s  (host: s) THE HOST'S SUSPEND and its resume, the port closed while
-//      suspended; on the host/device controller, which of the two wake-up
-//      lines table 9-3 names for the class - 18 and 20 - the resume raises
+//      suspended; which of the two wake-up lines table 9-3 names - 18 and
+//      20 - the resume raises: on the host/device controller the one its
+//      driver arms against the other, on the device controller both armed
+//      by hand for the letter, line 18 its own
 // The CH32V203's device controller (this file alone):
 //   h  (host: h) THE BULK HALT from the host: SET_FEATURE(ENDPOINT_HALT) on
 //      both bulk directions, CLEAR_FEATURE, the credits after it, one
@@ -111,10 +121,16 @@
 //      taken the chunk before it), the bulk IN's ADDRn_TX (submit_in()'s
 //      check, the line going out right); the marks taken, the echo, the
 //      table put back and judged laid out
+// Both controllers, by name:
+//   r  THE BOOT CAUSE AFTER A WATCHDOG AND AFTER A STANDBY (two resets): the
+//      device off the wire, the independent watchdog's reset, then a Standby
+//      ended by the RTC alarm on the 32 kHz crystal; at each next boot the
+//      cause the device read and its line not cold - the first attach owing
+//      the minimum detach - and the flags taken afterwards
 // The host/device controller's own letters are listed in test_vx03_usbfs.
 //
 // build: boards = v203c6,v203c8
-// build: groups = auocyj,awvs,ahd,ak
+// build: groups = auoc,ayj,awv,as,ahd,ak,r
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -124,10 +140,16 @@
 #include <span>
 
 #include "ch32vx03/clock.hpp"
+#include "ch32vx03/exti.hpp"
 #include "ch32vx03/pfic.hpp"
 #include "ch32vx03/platform.hpp"
+#include "ch32vx03/pwr.hpp"
+#include "ch32vx03/reset.hpp"
+#include "ch32vx03/rtc.hpp"
+#include "ch32vx03/sleep.hpp"
 #include "ch32vx03/ticker.hpp"
 #include "ch32vx03/usart.hpp"
+#include "ch32vx03/watchdog.hpp"
 #if defined(VX03_USB_SUITE_USBFS)
 #include "ch32vx03/usbfs.hpp"
 #else
@@ -152,8 +174,17 @@ using namespace brio;
 
 using P = Ch32vx03Platform<>;
 /// The board's 8 MHz crystal through the PLL: 96 MHz of HCLK, and the USB
-/// divider halving the PLL whole (the file header).
-using SysClock = Clock<ClockSource::pll, 96'000'000, 8'000'000>;
+/// divider halving the PLL whole (the file header). The images that define
+/// VX03_USB_SUITE_48MHZ (test_vx03_usb48, test_vx03_usbfs48) run the PLL at
+/// 48 MHz with the divider at one instead: the same letters over the other
+/// USBPRE code.
+#if defined(VX03_USB_SUITE_48MHZ)
+constexpr uint32_t suite_hz = 48'000'000;
+#else
+constexpr uint32_t suite_hz = 96'000'000;
+#endif
+using SysClock = Clock<ClockSource::pll, suite_hz, 8'000'000>;
+static_assert(SysClock::usb_hz == 48'000'000UL, "full speed wants 48 MHz out of the USB divider");
 constexpr SysClock clock;
 
 using Serial = Uart<1, P, 64, 128>;
@@ -166,16 +197,30 @@ TestBench<Console, 20> bench;
 
 #if defined(VX03_USB_SUITE_USBFS)
 constexpr bool usbfs = true;
+#if defined(VX03_USB_SUITE_SHARED_NUMBER)
+/// Endpoints 1 and 2: the notification, and the bulk pair on ONE number -
+/// the port's default (util/usb/cdc_port.hpp), which leaves the OUT one
+/// reception (the block's out_slots_shared: the buffer register places
+/// the IN too, so it cannot move while an IN may stand offered).
+using UsbBlock = Usbfs<2>;
+#else
 /// Endpoints 1 to 3: the notification, the bulk OUT with its number to
 /// itself (both halves of its slot, so two receptions armed with no copy),
 /// the bulk IN.
 using UsbBlock = Usbfs<3>;
-constexpr const char* suite_name = "test_vx03_usbfs";
+#endif
+constexpr const char* default_suite_name = "test_vx03_usbfs";
 #else
 constexpr bool usbfs = false;
 /// The whole 512 bytes of the packet memory: this program has no CAN.
 using UsbBlock = Usbd<512>;
-constexpr const char* suite_name = "test_vx03_usb";
+constexpr const char* default_suite_name = "test_vx03_usb";
+#endif
+/// The image's own name, which a wrapper file states (VX03_USB_SUITE_NAME).
+#if defined(VX03_USB_SUITE_NAME)
+constexpr const char* suite_name = VX03_USB_SUITE_NAME;
+#else
+constexpr const char* suite_name = default_suite_name;
 #endif
 
 // ---- the rulers -----------------------------------------------------------------
@@ -196,11 +241,23 @@ using CdcPlatform = MeteredGuard<P, Ruler>;
 /// The vector's cost, letter v's: one meter around the device's body.
 IsrMeter<Ruler> usb_meter;
 
+#if defined(VX03_USB_SUITE_SHARED_NUMBER)
+constexpr bool shared_number = true;
+// interface 0, notification IN 1, the bulk pair on 2 (the port's default); rings of 1024 and 512
+using CdcPort = UsbCdcPort<UsbBlock, CdcPlatform, 0, 1, 2, 1024, 512>;
+constexpr uint8_t ep_in = 2;
+#else
+constexpr bool shared_number = false;
 // interface 0, notification IN 1, bulk OUT 2, bulk IN 3; rings of 1024 and 512
 using CdcPort = UsbCdcPort<UsbBlock, CdcPlatform, 0, 1, 2, 1024, 512, 3>;
+constexpr uint8_t ep_in = 3;
+#endif
 constexpr CdcPort port;
 constexpr uint8_t ep_out = 2;
-constexpr uint8_t ep_in = 3;
+/// The receptions the port arms on its bulk OUT: two where the OUT has its
+/// number to itself, the block's one where the IN shares it.
+constexpr uint8_t bulk_credits = shared_number ? UsbBlock::out_slots_shared : 2u;
+static_assert(CdcPort::credits == bulk_credits);
 
 struct Descriptors {
     static constexpr auto device =
@@ -502,9 +559,11 @@ void ta_enumerate() {
     }
     print(console, "  bulk OUT ", ep_out, " credits ", UsbBlock::out_armed(ep_out), ", the port's credits ",
           CdcPort::credits, ", armed ", CdcPort::armed(), crlf);
-    bench.verdict("the port open with its two credits armed on the bulk OUT and nothing in flight",
-                  CdcPort::tx_state() == PortState::open && CdcPort::credits == 2u &&
-                      UsbBlock::out_armed(ep_out) == 2u && CdcPort::armed() == CdcPort::credits &&
+    bench.verdict(shared_number ? "the port open with its one credit armed on the bulk OUT that shares its number "
+                                  "with the IN, and nothing in flight"
+                                : "the port open with its two credits armed on the bulk OUT and nothing in flight",
+                  CdcPort::tx_state() == PortState::open && CdcPort::credits == bulk_credits &&
+                      UsbBlock::out_armed(ep_out) == bulk_credits && CdcPort::armed() == CdcPort::credits &&
                       CdcPort::in_flight() == 0u && CdcPort::tx_idle());
 #if !defined(VX03_USB_SUITE_USBFS)
     print(console, "  packet memory: ", UsbBlock::buffer_used(), " of 512 bytes spent", crlf);
@@ -513,6 +572,10 @@ void ta_enumerate() {
     bench.verdict("the table, endpoint zero's two buffers and the port's three came out of the packet memory as "
                   "fits() counts them: 328 bytes",
                   UsbBlock::buffer_used() == 328u);
+#elif defined(VX03_USB_SUITE_SHARED_NUMBER)
+    bench.verdict("the bulk OUT shares its number with the IN: one half of its slot, the buffer register held "
+                  "for the IN",
+                  !UsbBlock::two_halves(ep_out));
 #else
     bench.verdict("the bulk OUT has its number to itself: both halves of its slot in use",
                   UsbBlock::two_halves(ep_out));
@@ -586,8 +649,8 @@ void tu_reattach() {
     if (!quiet_port("after the re-enumeration")) {
         return;
     }
-    bench.verdict("the port is open again with its bulk OUT's two credits armed",
-                  CdcPort::tx_state() == PortState::open && UsbBlock::out_armed(ep_out) == 2u &&
+    bench.verdict("the port is open again with its bulk OUT's credits armed",
+                  CdcPort::tx_state() == PortState::open && UsbBlock::out_armed(ep_out) == bulk_credits &&
                       CdcPort::armed() == CdcPort::credits);
 }
 
@@ -1012,8 +1075,8 @@ void tv_throughput() {
     // second when the controller answers `more` (a completion the first
     // service's re-arm let in). At most the packets, plus each pend a read
     // made (`read_pends`), plus 9: the entries between the two reads at each
-    // end, two each since two credits stand armed (4), and one unasked
-    // control transfer, five at most. `read_pends` is true under 65536 by the
+    // end, two each since at most two credits stand armed (4), and one
+    // unasked control transfer, five at most. `read_pends` is true under 65536 by the
     // pour's arithmetic: 2001 frames of 19 packets, 38 020 pends.
     const uint32_t out_packets = (got + 63u) / 64u;
     bench.verdict("the vector entered at least once for every two packets drained, and at most once for each "
@@ -1056,15 +1119,48 @@ struct WakeLines {
     uint32_t own() const { return UsbBlock::wakeups() - own0; }
     uint32_t other() const { return other_hits - other0; }
 };
+#else
+/// The device controller's driver arms no wake-up line (it never sleeps:
+/// ch32vx03/usb.hpp's SLEEP), so letter s arms both of table 9-3's lines by
+/// hand for its span and counts each: 18, the one the table names for this
+/// controller, and 20, the host/device controller's, as the contrast.
+volatile uint32_t line18_hits = 0;
+volatile uint32_t line20_hits = 0;
+struct WakeLines {
+    uint32_t own0 = 0;
+    uint32_t other0 = 0;
+    static void arm(uint8_t line, Irq irq, bool on) {
+        if (on) {
+            (void)Exti::clear(line);
+            (void)Exti::sense(line, ExtiSense::rising);
+            (void)Exti::interrupt(line, true);
+            Pfic::clear_pending(irq);
+            Pfic::enable(irq);
+        } else {
+            Pfic::disable(irq);
+            (void)Exti::release(line);
+        }
+    }
+    WakeLines() {
+        arm(Exti::line_usbd_wakeup, Irq::usb_wakeup, true);
+        arm(Exti::line_usbfs_wakeup, Irq::usbfs_wakeup, true);
+        own0 = line18_hits;
+        other0 = line20_hits;
+    }
+    ~WakeLines() {
+        arm(Exti::line_usbd_wakeup, Irq::usb_wakeup, false);
+        arm(Exti::line_usbfs_wakeup, Irq::usbfs_wakeup, false);
+    }
+    uint32_t own() const { return line18_hits - own0; }
+    uint32_t other() const { return line20_hits - other0; }
+};
 #endif
 
 void ts_suspend() {
     if (!require_configured()) {
         return;
     }
-#if defined(VX03_USB_SUITE_USBFS)
     const WakeLines lines;
-#endif
     const UsbDeviceTallies t0 = Device::tallies();
     print(console, "  20 s for the host to let the port suspend (the script's s)", crlf);
     uint32_t suspended_at = 0;
@@ -1091,9 +1187,7 @@ void ts_suspend() {
     if (suspended_at == 0u) {
         return;
     }
-#if defined(VX03_USB_SUITE_USBFS)
     const uint32_t own_at_suspend = lines.own();
-#endif
     print(console, "  then the host's resume (the script opens the port again)", crlf);
     const auto took = pump_until([] { return !Device::state().suspended && configured(); }, 8'000'000u);
     const UsbDeviceTallies t1 = Device::tallies();
@@ -1109,6 +1203,15 @@ void ts_suspend() {
     bench.verdict("the host's resume reached the core through the line the driver arms - once, at the resume and "
                   "not at the suspend - and never through the other line table 9-3 names",
                   own_at_suspend == 0u && lines.own() == 1u && lines.other() == 0u);
+#else
+    pump_us(200'000u);   // a second edge, if the line gave one, lands before the count is read
+    print(console, "  line 18 fired ", own_at_suspend, " times by the suspend and ", lines.own(),
+          " in all; line 20 ", lines.other(), crlf);
+    // At least once and not exactly once: no document says how many edges
+    // the device controller's resume detector gives, the count is printed.
+    bench.verdict("the host's resume reached the core through line 18, the one table 9-3 names for the device "
+                  "controller - at the resume and not at the suspend - and never through line 20",
+                  own_at_suspend == 0u && lines.own() >= 1u && lines.other() == 0u);
 #endif
 }
 
@@ -1564,6 +1667,145 @@ void tk_table_damage() {
 }
 #endif
 
+// =============================================================================
+// r - the boot cause after a watchdog and after a Standby (by name, two resets)
+// =============================================================================
+/// The token the letter's two legs carry across their resets, in .noinit:
+/// an independent watchdog's reset keeps the SRAM, and the Standby keeps it
+/// as far as the retention bits say, both set before it (RM 2.3.4).
+struct BootLegToken {
+    uint32_t magic;
+    uint8_t leg;
+    uint16_t pass;
+    uint16_t fail;
+    uint8_t skipped;
+};
+constexpr uint32_t boot_leg_magic = 0x5B7562u;
+[[gnu::section(".noinit")]] BootLegToken boot_leg;
+
+/// What the device read at this boot, and SBF as main() found it - the
+/// gate of the Standby leg (RM 2.4.2: PWR_CSR is unchanged across a
+/// Standby's exit, SBF cleared only by CSBF).
+bool boot_sbf = false;
+
+/// The Standby's way back: the RTC alarm two seconds out on the board's
+/// 32 kHz crystal at 1024 counts a second, the sleep suite's own setting,
+/// so the domain this letter leaves is the one that suite programs anyway.
+/// Refused - and nothing entered - when the domain is held by another
+/// source (RTCSEL is one-way, ch32vx03/rtc.hpp) or the crystal never
+/// reports ready.
+bool standby_alarm_placed() {
+    Pwr::bus_clock(true);
+    if (!RtcDomain::open(RtcClockSource::lse, false)) {
+        return false;
+    }
+    RtcDomain::lse_enable(true);
+    if (!RtcDomain::lse_wait_ready() || !Rtc::synchronize() ||
+        !Rtc::configure(RtcConfig{.prescaler = 31u})) {
+        return false;
+    }
+    (void)Rtc::interrupts(0);
+    Rtc::clear(rtc_alrf);
+    (void)Exti::clear(Rtc::wake_line);
+    if (!Rtc::arm_wake(true) || !Rtc::arm_wake_event(true) || !Rtc::synchronize()) {
+        return false;
+    }
+    return Rtc::alarm(Rtc::count() + 2u * 1024u);
+}
+
+void bank_boot_leg(uint8_t leg) {
+    boot_leg.magic = boot_leg_magic;
+    boot_leg.leg = leg;
+    boot_leg.pass = bench.passed();
+    boot_leg.fail = bench.failed();
+    boot_leg.skipped = bench.skipped();
+}
+
+void tr_boot_causes() {
+    print(console, "  leg 1: the device off the wire, then the independent watchdog at its shortest setting "
+                   "(17..41 ms on the LSI's 25..60 kHz)", crlf);
+    (void)detach();
+    // RCC_RSTSCKR's flags accumulate until a power reset or RMVF
+    // (ch32vx03/reset.hpp): cleared before each leg, so that the next
+    // boot's decode reads this leg's reset and not an older one's.
+    Reset::clear_flags();
+    bank_boot_leg(1);
+    bench.deliberate_leg("the independent watchdog's reset");
+    (void)brio::console_drain<Ruler, Serial>();
+    // The prescaler /4 and a reload of 255: 256 x 4 / 25 kHz = 41 ms at
+    // the LSI's slowest (device::lsi_min_hz, the CH32V203 datasheet's table
+    // 4-14, 25 to 60 kHz). A
+    // second is twenty-four times that: a chip still here after it was not
+    // reset by its watchdog.
+    (void)Iwdg::arm({.prescaler = IwdgPrescaler::div4, .reload = 255u});
+    (void)wait_ticks<P>([] { return false; }, 1'000u);
+    boot_leg.magic = 0;
+    bench.verdict("the independent watchdog reset the chip within a second", false);
+}
+
+void tr_standby_leg() {
+    print(console, "  leg 2: the device off the wire, the RTC alarm two seconds out, the SRAM kept, Standby", crlf);
+    (void)detach();
+    if (!standby_alarm_placed()) {
+        boot_leg.magic = 0;
+        bench.skip("the RTC on the 32 kHz crystal could not be set up (a domain on another source, or the crystal "
+                   "not ready): no Standby entered");
+        return;
+    }
+    Pwr::retain_ram(true);
+    Pwr::retain_upper_ram(true);
+    Pwr::clear_flags();
+    Reset::clear_flags();   // leg 1's IWDGRSTF would otherwise decode this boot as `watchdog`
+    bank_boot_leg(2);
+    bench.deliberate_leg("a Standby whose wake is a boot");
+    (void)brio::console_drain<Ruler, Serial>();
+    // The tick would end the instruction before it began (a pending line
+    // aborts the entry): paused, as the sleep suite's Standby letters do,
+    // and the instruction taken again until the alarm has fired.
+    Ticker::pause();
+    Pfic::clear_pending(Irq::systick);
+    for (uint8_t turns = 0; !Rtc::alarmed() && turns < 6u; ++turns) {
+        Pwr::enter(PwrMode::standby);
+    }
+    (void)Ch32vx03SleepSite<SysClock>::resume_clock();
+    Ticker::resume();
+    boot_leg.magic = 0;
+    bench.verdict("a Standby ended by the RTC alarm comes back through a reset", false);
+}
+
+/// The resumed halves. The device read its boot cause and its line before
+/// main() reached here (its init()).
+void tr_resume() {
+    const uint8_t leg = boot_leg.leg;
+    bench.resume_letter('r', boot_leg.pass, boot_leg.fail, boot_leg.skipped);
+    print(console, "  back after leg ", leg, ": the device's boot cause ", boot_name(Device::boot_cause()),
+          ", the line cold ", UsbBlock::cold_line(), ", SBF at the boot ", boot_sbf, crlf);
+    if (leg == 1u) {
+        bench.verdict("after the independent watchdog's reset the boot cause is `watchdog` (IWDGRSTF, warm) and the "
+                      "line is not cold: the first attach waits the minimum detach",
+                      Device::boot_cause() == BootCause::watchdog && !UsbBlock::cold_line());
+        tr_standby_leg();
+        bench.end_letter();   // reached only when the Standby leg did not reset (its verdicts say why)
+        return;
+    }
+    // RM 3.2.1: a Standby's exit is a power reset, PORRSTF with PINRSTF as
+    // a power-on leaves them; SBF tells the two apart (ch32vx03/reset.hpp).
+    bench.verdict("after a Standby's exit - a power reset that kept the supply - the boot cause is `other`, warm, "
+                  "and the line is not cold",
+                  Device::boot_cause() == BootCause::other && !UsbBlock::cold_line());
+    bench.verdict("the token in .noinit came through the Standby whole (the retention bits kept the SRAM)",
+                  boot_leg.magic == boot_leg_magic);
+    // Nothing left for the next boot: the flags taken, the retention bits
+    // down, the token spent. The domain keeps its RTC, as the sleep suite
+    // leaves it.
+    Pwr::clear_flags();
+    (void)Reset::take_flags();
+    Pwr::retain_ram(false);
+    Pwr::retain_upper_ram(false);
+    boot_leg.magic = 0;
+    bench.end_letter();
+}
+
 #if defined(VX03_USB_SUITE_USBFS)
 #include "test_vx03_usbfs_letters.inc"
 #endif
@@ -1610,9 +1852,27 @@ BRIO_CH32_VECTOR(usbfs_wakeup_handler) {
         other_hits = other_hits + 1u;
     }
 }
+#else
+/// The two wake-up vectors (letter s), each line counted by hand; empty in
+/// a group image that does not carry letter s, which never enables them.
+BRIO_CH32_VECTOR(usb_wakeup_handler) {
+    if constexpr (brio::test_letter_carried('s')) {
+        if (brio::Exti::isr(brio::Exti::vector_lines(brio::Irq::usb_wakeup)) != 0u) {
+            line18_hits = line18_hits + 1u;
+        }
+    }
+}
+BRIO_CH32_VECTOR(usbfs_wakeup_handler) {
+    if constexpr (brio::test_letter_carried('s')) {
+        if (brio::Exti::isr(brio::Exti::vector_lines(brio::Irq::usbfs_wakeup)) != 0u) {
+            line20_hits = line20_hits + 1u;
+        }
+    }
+}
 #endif
 
 int main() {
+    boot_sbf = brio::Pwr::standby_flag();
     const bool clock_ok = SysClock::init();
     const bool serial_ok = Serial::init(clock, 115200);
     const bool tick_ok = brio::Ticker::init(clock);
@@ -1637,10 +1897,30 @@ int main() {
     bench.letter('k', "the buffer table damaged by hand, one detector at a time (host: k)", tk_table_damage, false);
 #endif
 
+    bench.letter('r', "the boot cause after the independent watchdog and after a Standby (two resets)",
+                 tr_boot_causes, false);
+
     if (serial_ok) {
-        brio::print(console, brio::crlf, "boot: clk=", clock_ok ? "XT96" : "FAILED", " tick=",
+        brio::print(console, brio::crlf, "boot: clk=", clock_ok ? (suite_hz == 96'000'000 ? "XT96" : "XT48") : "FAILED", " tick=",
                     tick_ok ? "STK" : "FAILED", " usb boot cause=", boot_name(Device::boot_cause()), brio::crlf);
-        banner();
+        // Letter r's legs resume on the reset each asked for: the
+        // watchdog's keeps the SRAM, so the letter record says the last
+        // boot ended with r's declaration (TestBench::resumes()); the
+        // Standby's resumes on its token and on SBF. Any other boot drops
+        // the token.
+        bool resumed = false;
+        if (brio::test_letter_carried('r') && boot_leg.magic == boot_leg_magic) {
+            if ((boot_leg.leg == 1u && bench.resumes('r')) || (boot_leg.leg == 2u && boot_sbf)) {
+                tr_resume();
+                resumed = true;
+            } else {
+                print(console, "  letter r's token dropped: this boot is not the reset its leg asked for", crlf);
+                boot_leg.magic = 0;
+            }
+        }
+        if (!resumed) {
+            banner();
+        }
         bench.prompt();
     }
 

@@ -37,7 +37,8 @@
 //      placements and three dual ones written, read back and reaching DOR
 //      with no trigger selected
 //   b  THE PADS, READ BY THE CONVERTER: seven codes on each channel,
-//      buffered and not, against table 4-45's offset, gain and rails
+//      buffered and not, against table 4-45's offset, gain and rails, the
+//      unbuffered pad read as the median of seven with their spread
 //   c  THE TRIGGERS: the software one (each channel's, and both at once
 //      from one store), the TRGO of every timer table 17-1
 //      names that this build drives, and EXTI line 9 through each of its
@@ -58,6 +59,10 @@
 //   h  BOTH CHANNELS AT ONCE: each pad following its own channel's
 //      configuration - RM V2.3's 17.4.1 closed with a note that both would
 //      follow channel 1's, and RM V2.5 deleted it
+//   s  THE SAME OWNER OVER THE REQUEST ITS RELEASE LEFT STANDING
+//      (docs/design/dma.md's release contract): DAC1's triggers' requests
+//      left unanswered with the channel stopped, released, initialized again:
+//      nothing moved before the pace, the stream's two laps exact
 //
 // build: boards = v303cb,v303vc
 // build: monitor_speed = 115200
@@ -157,6 +162,31 @@ uint16_t pad_counts(uint8_t ch) {
     Adc<1>::select_channel(dac_adc_channel(ch));
     (void)Adc<1>::read();
     return Adc<1>::read_settled(4);
+}
+
+/// The MEDIAN of seven conversions of a DAC channel's pad, the first after the
+/// channel switch thrown away, and the spread of the seven (most less least) -
+/// letter b's reading of an UNBUFFERED pad, whose node is the resistor string
+/// itself: an impulse coupled into it moves one conversion, which a mean of four
+/// carries a quarter of and a median drops.
+uint16_t pad_median(uint8_t ch, uint16_t& spread) {
+    Adc<1>::select_channel(dac_adc_channel(ch));
+    (void)Adc<1>::read();
+    uint16_t v[7];
+    for (uint16_t& x : v) {
+        x = Adc<1>::read();
+    }
+    for (uint8_t i = 1; i < 7u; ++i) {   // insertion sort, seven items
+        const uint16_t x = v[i];
+        uint8_t j = i;
+        while (j > 0u && v[j - 1u] > x) {
+            v[j] = v[j - 1u];
+            --j;
+        }
+        v[j] = x;
+    }
+    spread = static_cast<uint16_t>(v[6] - v[0]);
+    return v[3];
 }
 
 /// The quicker read of letters f and g: one conversion, no settling.
@@ -332,11 +362,18 @@ void tb_pads() {
             (void)Dac::write(1, codes[i]);
             (void)Dac::write(2, codes[i]);
             spin_us<Ruler>(50);   // tSETTLING, 4 us at most
-            const uint16_t c1 = pad_counts(1);
-            const uint16_t c2 = pad_counts(2);
+            uint16_t s1 = 0;
+            uint16_t s2 = 0;
+            const uint16_t c1 = buffered ? pad_counts(1) : pad_median(1, s1);
+            const uint16_t c2 = buffered ? pad_counts(2) : pad_median(2, s2);
             print(serial, "    code ", codes[i], ": PA4 ", c1, " counts = ",
                   Adc<1>::millivolts(c1, vdda_mv), " mV, PA5 ", c2, " counts = ",
-                  Adc<1>::millivolts(c2, vdda_mv), " mV", crlf);
+                  Adc<1>::millivolts(c2, vdda_mv), " mV; distance ", distance(c1, codes[i]), " and ",
+                  distance(c2, codes[i]));
+            if (!buffered) {
+                print(serial, ", spread of the seven ", s1, " and ", s2);
+            }
+            print(serial, crlf);
             if (i == 0u) {
                 bottom[b] = c1 > c2 ? c1 : c2;
             } else if (i == count - 1u) {
@@ -359,8 +396,20 @@ void tb_pads() {
     bench.verdict("buffered, code 0 reads within 40 counts of ground and code 4095 within 60 "
                   "of full scale (table 4-45: 0 to 8 mV, and 3.29 V of 3.3)",
                   bottom[0] <= 40u && top[0] >= 4035u);
-    bench.verdict("unbuffered, every mid-scale code reads back within 48 counts of itself - "
-                  "the converter's own sampling is the only load",
+    // THE UNBUFFERED BOUND. The pad is the string's own node, its output
+    // resistance not stated by table 4-45 (a load of 15 kOhm at least), and the
+    // converter's sampling is its only load: C_ADC, 8 pF, charged through that
+    // resistance and R_ADC (1 kOhm at most, table 4-41) for the longest sampling
+    // time, 239.5 cycles of a 12 MHz ADCCLK, 20 us. For any source up to table
+    // 4-41's R_AIN ceiling of 50 kOhm, tau = 51 kOhm x 8 pF = 0.41 us, 49 tau in 20
+    // us, a residue of e^-49 of the step - nothing of a count. So settling adds
+    // nothing countable and the bound is the same DAC and converter errors as the
+    // buffered verdict's, 48 counts. An impulse
+    // coupled into the high-impedance node moves single conversions: the median
+    // of seven is judged and the spread printed beside it.
+    bench.verdict("unbuffered, every mid-scale code's median of seven reads back within 48 counts of itself - "
+                  "the converter's own sampling is the only load, settled to under a count (the arithmetic "
+                  "above the verdict)",
                   worst[1] <= 48u);
     bench.verdict("unbuffered, both rails are reached closer still (table 4-45: 0 to 3 mV, "
                   "and 3.295 V of 3.3)",
@@ -1005,6 +1054,63 @@ BRIO_CH32_LEAF_VECTOR(exti9_5_handler) {
 BRIO_CH32_LEAF_VECTOR(systick_handler) { brio::Ticker::tick(); }
 BRIO_CH32_LEAF_VECTOR(usart1_handler) { (void)Serial::isr(); }
 
+// ===========================================================================
+// s - the same owner over the request its release left standing
+// ===========================================================================
+//
+// docs/design/dma.md's release contract on the DAC: release() clears CTLR and
+// closes the gate with no reset pulse, so a request DAC1 raised that no channel
+// took could stay frozen on DMA2's channel 3 behind the gate; the channel being
+// that request's alone for the whole image, the one that can meet it is DAC1's
+// next stream, and init() pulses the block's reset first. Staged: channel 1 on
+// the pacer's TRGO with DMAEN1, the engine stopped, three triggers at 1 kHz (3.5
+// ms) - each a request nothing answers - then release(). Then the same owner
+// again: init(), the configuration, claim_stream() and the engine started, the
+// pacer still stopped: the channel must move NOTHING in the 200 us before the
+// pace (a held request would pour one entry at the channel's enable), and the
+// stream behind it is letter f's - 20 triggers in 20 ms, two laps exactly (the
+// arithmetic at letter f), no fault.
+void ts_same_owner() {
+    using Ch = DmaChannel<Row1::controller, Row1::channel>;
+    all_off();
+    dac_up();
+    pace_at_1khz();
+    Dac::configure<1, DacChannelConfig{.triggered = true, .trigger = pacer_trigger, .dma = true}>();
+    (void)Dac::dma(1, true);
+    (void)Dac::enable(1, true);
+    Pacer::enable(true);
+    spin_us<Ruler>(3'500);
+    Pacer::enable(false);
+    const bool staged = Dac::dma(1);
+    Dac::release();
+    Pacer::release();
+
+    dac_up();
+    pace_at_1khz();
+    Dac::configure<1, DacChannelConfig{.triggered = true, .trigger = pacer_trigger, .dma = true}>();
+    role = Role::player;
+    Dac::claim_stream<1, Player>();
+    const bool started = Player::start(table, levels);
+    (void)Dac::enable(1, true);
+    spin_us<Ruler>(200);
+    const uint16_t early = static_cast<uint16_t>(levels - Ch::remaining());
+    Pacer::enable(true);
+    spin_us<Ruler>(20'000);
+    Pacer::enable(false);
+    const uint32_t laps = Player::laps();
+    const uint32_t faults = Player::faults();
+    Player::stop();
+    (void)Dac::dma(1, false);
+    print(serial, "  DAC1 released with three triggers' requests unanswered (DMAEN1 ", staged ? "set" : "CLEAR",
+          "), brought up again: ", early, " entry moved before the pace; then ", laps, " laps and ", faults,
+          " faults in 20 ms at 1 kHz", crlf);
+    bench.verdict("THE SAME OWNER OVER ITS OWN HELD REQUEST, DAC1's: released with its triggers' requests "
+                  "unanswered, initialized again - its reset first - its stream moves nothing before the pace "
+                  "and makes the two laps of twenty triggers, no fault",
+                  staged && started && early == 0u && laps == 2u && faults == 0u);
+    all_off();
+}
+
 int main() {
     const bool clock_ok = SysClock::init();
     const bool serial_ok = Serial::init(clock, 115200);
@@ -1020,6 +1126,7 @@ int main() {
     bench.letter('f', "the stream: DMA2's channel 3 playing a table into DAC1", tf_stream);
     bench.letter('g', "the dual stream: one request, both channels", tg_dual);
     bench.letter('h', "both channels at once, each on its own configuration", th_both);
+    bench.letter('s', "the same owner over the request its release left standing", ts_same_owner);
 
     if (serial_ok) {
         print(serial, crlf, "boot: clk=", clock_ok ? "PLL96" : "FAILED",

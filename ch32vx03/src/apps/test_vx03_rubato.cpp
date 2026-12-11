@@ -121,10 +121,14 @@
 //      Console's own, interrupts enabled; and the nesting the platform
 //      set: INESTEN, the software interrupt at its priority, every other
 //      line at 0.
+//   k  in_handler() IN EVERY CONTEXT: false in the Console's dispatch and
+//      under its critical section, true in TIM2's handler, false in High's
+//      dispatch started by a post (road 2) and by TIM2's post over Low's
+//      spin (road 1), the preempting dispatch running in thread mode
 //   h  THE STACK, the last letter: the crt painted the free RAM from the
 //      end of the image's RAM sections to the stack top before the first
 //      call; the high-water mark against the deepest stack pointer the
-//      dispatches and the interrupt sampled in letters a..g plus what lies
+//      dispatches and the interrupt sampled in the letters before it plus what lies
 //      below a sample, the arithmetic beside the verdict.
 //
 // build: boards = v203c8,v303cb,v303vc
@@ -384,6 +388,10 @@ volatile uint8_t rx_ceiling = 0;
 volatile uint8_t edge_to = 1;           ///< 0: post to Top, 1: to High
 volatile uint32_t edge_last = 0;        ///< the ruler at the handler's last statement
 volatile uint32_t edge_hits = 0;
+/// Letter k: what in_handler() answered in TIM2's handler, and in High's
+/// dispatch; 2 until asked.
+volatile uint8_t edge_in_handler = 2;
+volatile uint8_t high_in_handler = 2;
 
 void reset_scenario() {
     trace_clear();
@@ -1645,6 +1653,57 @@ void ti_dark() {
 }
 
 // =============================================================================
+// k - in_handler() in every context a dispatch can run in
+// =============================================================================
+/// P::in_handler() reads PFIC_GISR's GACTSTA (qingke/platform.hpp): set
+/// while a handler is active. Under Rubato a dispatch started at a
+/// handler's exit runs in thread mode, after the software interrupt's
+/// MRET (qingke/schedule.hpp), so it must read false there too, as in the
+/// Console's own dispatch, under its critical section and in a dispatch
+/// started by a post (road 2); TIM2's handler must read true.
+void tk_in_handler() {
+    const bool main_ctx = P::in_handler();
+    bool masked = true;
+    {
+        InterruptGuard g;
+        masked = P::in_handler();
+    }
+    reset_scenario();
+    tracing = false;
+    High::action = [](uint8_t) { high_in_handler = P::in_handler() ? 1u : 0u; };
+    // Road 2: a post from the Console's dispatch.
+    high_in_handler = 2;
+    post<High>(Hit{1});
+    const uint8_t road2 = high_in_handler;
+    // Road 1: TIM2's post over Low's spin, High preempting Low.
+    high_in_handler = 2;
+    edge_in_handler = 2;
+    static volatile uint8_t low_saw = 2;
+    low_saw = 2;
+    Low::action = [](uint8_t) {
+        edge_to = 1;
+        edge_in(2000u);      // 14 us into a 139 us spin: the edge lands inside it (letter a)
+        spin(20000u);
+        low_saw = high_in_handler;
+    };
+    post<Low>(Hit{1});
+    const uint8_t road1 = high_in_handler;
+    const uint8_t in_vector = edge_in_handler;
+    const uint8_t inside_low = low_saw;
+    reset_scenario();
+    print(serial, "  in_handler(): the Console's dispatch ", main_ctx, ", under its mask ", masked,
+          ", TIM2's handler ", in_vector, ", High by a post ", road2, ", High preempting Low ", road1,
+          " (Low saw High's answer before it resumed: ", inside_low == road1 ? "yes" : "no", ")", crlf);
+    bench.verdict("in_handler() is false in the Console's dispatch and under its critical section",
+                  !main_ctx && !masked);
+    bench.verdict("and true in TIM2's handler", in_vector == 1u);
+    bench.verdict("A PREEMPTING DISPATCH READS FALSE: High started at TIM2's exit, inside Low's spin, runs in "
+                  "thread mode after the software interrupt's MRET",
+                  road1 == 0u && inside_low == 0u);
+    bench.verdict("and so does a dispatch started by a post from another dispatch (road 2)", road2 == 0u);
+}
+
+// =============================================================================
 // h - the stack
 // =============================================================================
 void th_stack() {
@@ -1741,6 +1800,7 @@ BRIO_CH32_VECTOR(tim2_handler) {
     Edge::clear_flags(Edge::compare_flag(0));
     sample_sp(sp_low_isr);
     edge_hits = edge_hits + 1u;
+    edge_in_handler = brio::Ch32vx03RubatoPlatform<>::in_handler() ? 1u : 0u;
     if (edge_to == 0u) {
         brio::post<Top>(Hit{1});
     } else {
@@ -1790,6 +1850,7 @@ int main() {
                      tj_fpu<>);
     }
     bench.letter('i', "dark: every object idle, nothing lit, the nesting as set", ti_dark);
+    bench.letter('k', "in_handler() in a vector, a dispatch, a mask and a preempting dispatch", tk_in_handler);
     bench.letter('h', "the stack's high-water mark", th_stack);
 
     (void)serial_ok;

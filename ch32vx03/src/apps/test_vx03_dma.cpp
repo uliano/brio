@@ -45,7 +45,9 @@
 //      (it would keep the core awake), the count read on return - the
 //      number that says whether the bus matrix served the core alone,
 //      which the dies measured answer differently (a FINDING printed,
-//      not judged) - and the same block finished awake and verified; on
+//      not judged), each sleep's span and the items it moved recorded
+//      with the cycles awake between two - and the same block finished
+//      awake and verified; on
 //      the CH32V303 the same again on DMA2's first channel
 //   d  THE TRANSFER ERROR: five addresses no peripheral answers at,
 //      read by a channel with its error interrupt armed, then WRITTEN at
@@ -425,6 +427,58 @@ void ta_memory() {
 }
 
 
+/// Letter c's ten sleeps over channel `Ch`, each RECORDED: for each idle() the
+/// cycles from the masked store before it to its return (the sleep's span, the
+/// tick handler that ends it included) and the items the channel moved across it,
+/// then the cycles awake before the next idle() and the items moved meanwhile.
+/// Two counter reads and two loads of CNTR around each sleep, every one with
+/// interrupts masked but for the sleep itself: what lies between a read and the
+/// wfi is a few instructions, so a span is the sleep's to within some tens of
+/// cycles. A span of the tick's period (HCLK over the tick rate, 144 000 cycles)
+/// is a sleep entered and ended by the next tick; a span far below it is a sleep
+/// not entered, its wfi returning on a latch.
+struct SleepStep {
+    uint32_t span = 0;     ///< cycles across idle()
+    uint16_t asleep = 0;   ///< items moved across it
+    uint32_t awake = 0;    ///< cycles from the last return to this idle()
+    uint16_t woke = 0;     ///< items moved in those cycles
+};
+constexpr uint8_t sleep_steps = 10;
+SleepStep steps[sleep_steps];
+
+/// The ten sleeps; returns the items left after the first and after the last.
+template <typename Ch>
+void record_sleeps(uint16_t& left_one, uint16_t& left_ten) {
+    uint32_t last_t = 0;
+    uint16_t last_left = 0;
+    for (uint8_t i = 0; i < sleep_steps; ++i) {
+        disable_interrupts();
+        const uint32_t t0 = Ruler::now();
+        const uint16_t before = Ch::remaining();
+        P::idle();
+        const uint16_t after = Ch::remaining();
+        const uint32_t t1 = Ruler::now();
+        steps[i].span = t1 - t0;
+        steps[i].asleep = static_cast<uint16_t>(before - after);
+        steps[i].awake = i == 0u ? 0u : t0 - last_t;
+        steps[i].woke = i == 0u ? uint16_t{0} : static_cast<uint16_t>(last_left - before);
+        last_t = t1;
+        last_left = after;
+        if (i == 0u) {
+            left_one = after;
+        }
+    }
+    left_ten = last_left;
+}
+
+/// The record printed, one line a sleep, after the console's own quiet.
+void print_sleeps() {
+    for (uint8_t i = 0; i < sleep_steps; ++i) {
+        print(serial, "    sleep ", i + 1u, ": ", steps[i].span, " cycles, ", steps[i].asleep, " B across it; ",
+              steps[i].awake, " cycles awake before it, ", steps[i].woke, " B in them", crlf);
+    }
+}
+
 /// Letter c's measurement on the second controller, where the part has one:
 /// the same four kilobytes on DMA2's first channel, awake and across one
 /// idle() and ten. A template, so a part with one controller carries none
@@ -447,14 +501,9 @@ void sleep_on_dma2() {
         console_drain();
         (void)Ch::load(copy(source_address(), destination, 4096, DmaWidth::byte));
         BusActivity::left();
-        disable_interrupts();
-        P::idle();
-        const uint16_t left_one = Ch::remaining();
-        for (uint8_t i = 0; i < 9u; ++i) {
-            disable_interrupts();
-            P::idle();
-        }
-        const uint16_t left_ten = Ch::remaining();
+        uint16_t left_one = 0;
+        uint16_t left_ten = 0;
+        record_sleeps<Ch>(left_one, left_ten);
         BusActivity::entered();
         const uint16_t moved_one = static_cast<uint16_t>(4096u - left_one);
         const uint16_t moved_ten = static_cast<uint16_t>(4096u - left_ten);
@@ -465,9 +514,10 @@ void sleep_on_dma2() {
         print(serial, "  DMA2: 4096 B awake: ", awake_us, " us; asleep: ", moved_one,
               " B across one idle(), ", moved_ten, " B across ten (", moved_ten / 10u,
               " B a wake)", crlf);
+        print_sleeps();
         print(serial, "  FINDING: DMA2's channel moved ", moved_one,
-              " B across one sleep and ", moved_ten, " B across ten; each sleep's length and "
-              "the cycles awake between them are not measured", crlf);
+              " B across one sleep and ", moved_ten, " B across ten; each sleep's span and the "
+              "cycles awake between them are the lines above", crlf);
         bench.verdict("the second controller's block completes awake (its time printed, the "
                       "reference for the sleeps), and what it moves across the sleeps is the "
                       "finding above, not a verdict (the comment on letter c)",
@@ -506,14 +556,9 @@ void tc_sleep() {
     // idle() returns at once (ch32vx03/bus_activity.hpp), and this letter
     // is about what the bus does while the core really sleeps.
     BusActivity::left();
-    disable_interrupts();
-    P::idle();
-    const uint16_t left_one = Ch::remaining();
-    for (uint8_t i = 0; i < 9u; ++i) {
-        disable_interrupts();
-        P::idle();
-    }
-    const uint16_t left_ten = Ch::remaining();
+    uint16_t left_one = 0;
+    uint16_t left_ten = 0;
+    record_sleeps<Ch>(left_one, left_ten);
     BusActivity::entered();
     const uint16_t moved_one = static_cast<uint16_t>(4096u - left_one);
     const uint16_t moved_ten = static_cast<uint16_t>(4096u - left_ten);
@@ -530,19 +575,20 @@ void tc_sleep() {
     // judged: RM 2.3.2 says every peripheral runs in Sleep, and across ONE
     // idle() every die measured moves the handful of items in flight and
     // no more. Across ten the CH32V203C8T6 and the CH32V303VCT6 add tens
-    // of bytes a wake and the CH32V303CBT6 the whole block - but neither
-    // each sleep's length nor the cycles the core spends awake between
-    // them (when the channel runs at its awake rate) is measured here, so
-    // the ten-sleep figure does not say whether a channel moves during a
-    // sleep. Either way the idle path refuses a sleep over a working
+    // of bytes a wake and the CH32V303CBT6 the whole block; each sleep's
+    // span and the cycles the core spends awake between them (when the
+    // channel runs at its awake rate) are recorded and printed one line a
+    // sleep, which says whether a channel moves during a sleep or the
+    // later sleeps are not entered. Either way the idle path refuses a sleep over a working
     // channel (ch32vx03/bus_activity.hpp), so nothing in brio depends on
     // the answer. The first idle() returns at once on the latch the last
     // interrupt left (ch32vx03/platform.hpp), on every die. The awake
     // time is the reference printed beside them; no written figure bounds
     // a channel's rate, so it is not judged.
+    print_sleeps();
     print(serial, "  FINDING: the channel moved ", moved_one, " B across one sleep and ",
-          moved_ten, " B across ten, against 4096 awake; each sleep's length and the cycles "
-          "awake between them are not measured", crlf);
+          moved_ten, " B across ten, against 4096 awake; each sleep's span and the cycles "
+          "awake between them are the lines above", crlf);
     bench.verdict("the same four kilobytes complete awake (their time printed, the reference "
                   "for the sleeps); what they do across the sleeps is the finding above, not a "
                   "verdict, and the idle path refuses a sleep over a working channel on every die",

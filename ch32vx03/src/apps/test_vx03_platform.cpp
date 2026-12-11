@@ -89,7 +89,8 @@
 //   n  THE MASK'S SHADOW: a line raised by hand and, a swept number of
 //      instructions later, the global mask (the platform guard's own
 //      csrrci) or the line's own enable (PFIC_IRER) taken away - with and
-//      without a fence.i after it. The handler records mepc, so every
+//      without a fence.i after it, and the store followed by a read-back
+//      of the line's enable status (PFIC_ISR). The handler records mepc, so every
 //      trial says whether the interrupt was taken before the mask, INSIDE
 //      the masked region, or after the unmask; the count inside is what
 //      RM V2.5's note about a fence.i after a mask is asking about. The
@@ -1431,8 +1432,12 @@ struct ShadowMarks {
 
 /// How the program takes the line away: the platform guard's own csrrci
 /// on mstatus.MIE, or a store into the line's PFIC_IRER bit - each alone
-/// and each followed by a fence.i, which is what RM V2.5 asks for.
-enum class MaskWay : uint8_t { csr, csr_fence, irer, irer_fence };
+/// and each followed by a fence.i, which is what RM V2.5 asks for - and
+/// the store followed by a LOAD of the line's word of PFIC_ISR, the enable
+/// status (QingKe V4 manual 3.1): a read on the same bus that the store
+/// must have reached before it returns, the variant that asks whether the
+/// store's own latency is what lets the shadow in.
+enum class MaskWay : uint8_t { csr, csr_fence, irer, irer_fence, irer_read };
 
 /// One trial: the line pended by a store into IPSR, N nops, the mask,
 /// eight nops inside the masked region, the unmask, eight nops more. The
@@ -1479,6 +1484,9 @@ template <unsigned N, MaskWay W>
             ".if %[f]\n"
             "fence.i\n"
             ".endif\n"
+            ".if %[r]\n"
+            "lw %[j], -384(%[irer])\n"   // PFIC_ISR's word: 0x000 against IRER's 0x180
+            ".endif\n"
             ".rept 8\n"
             "nop\n"
             ".endr\n"
@@ -1486,9 +1494,10 @@ template <unsigned N, MaskWay W>
             ".rept 8\n"
             "nop\n"
             ".endr\n"
-            : [a] "=&r"(a), [c] "=&r"(c)
+            : [a] "=&r"(a), [c] "=&r"(c), [j] "=&r"(junk)
             : [bit] "r"(bit), [ipsr] "r"(ipsr), [irer] "r"(irer), [ienr] "r"(ienr),
-              [n] "i"(N), [f] "i"(W == MaskWay::irer_fence ? 1 : 0)
+              [n] "i"(N), [f] "i"(W == MaskWay::irer_fence ? 1 : 0),
+              [r] "i"(W == MaskWay::irer_read ? 1 : 0)
             : "memory");
     }
     (void)junk;
@@ -1615,26 +1624,29 @@ void tn_shadow() {
     const ShadowTally csr_fence = shadow_sweep<MaskWay::csr_fence>(seq);
     const ShadowTally irer = shadow_sweep<MaskWay::irer>(seq);
     const ShadowTally irer_fence = shadow_sweep<MaskWay::irer_fence>(seq);
+    const ShadowTally irer_read = shadow_sweep<MaskWay::irer_read>(seq);
     Pfic::disable(shadow_line);
     Pfic::clear_pending(shadow_line);
     report_shadow("csrrci on mstatus.MIE (the guard's own)", csr);
     report_shadow("csrrci then fence.i", csr_fence);
     report_shadow("a store into PFIC_IRER", irer);
     report_shadow("a store into PFIC_IRER then fence.i", irer_fence);
+    report_shadow("a store into PFIC_IRER then a load of PFIC_ISR", irer_read);
     const uint32_t each = shadow_reps * shadow_nops;
     const auto whole = [each](const ShadowTally& t) {
         return t.before + t.inside + t.after == each && t.lost == 0u;
     };
     bench.verdict("every trial's interrupt was taken once, before the mask, inside it or after "
-                  "the unmask, in all four variants",
-                  whole(csr) && whole(csr_fence) && whole(irer) && whole(irer_fence));
+                  "the unmask, in all five variants",
+                  whole(csr) && whole(csr_fence) && whole(irer) && whole(irer_fence) &&
+                      whole(irer_read));
     const auto straddles = [](const ShadowTally& t) {
         return t.before != 0u && t.inside + t.after != 0u;
     };
     bench.verdict("the sweep straddled the mask: in every variant some trials were taken before "
                   "it and some were not",
                   straddles(csr) && straddles(csr_fence) && straddles(irer) &&
-                      straddles(irer_fence));
+                      straddles(irer_fence) && straddles(irer_read));
     // The count inside is the finding, whichever it is: no threshold is
     // the right one to judge it by, so it is printed above and not judged.
 }

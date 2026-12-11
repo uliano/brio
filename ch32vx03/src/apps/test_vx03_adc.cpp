@@ -1,10 +1,11 @@
 // test_vx03_adc - the reference bench suite for the two analog-to-digital
 // converters of the CH32V203 and the CH32V303: ch32vx03/adc.hpp over RM
 // ch. 12, and the two block engines ch32vx03/dma.hpp grew for the stream
-// this chapter is the first user of. Letters k..o are the CH32V303's: what
+// this chapter is the first user of. Letters k..n are the CH32V303's: what
 // its device class adds to the chapter, and the DAC it has as a source -
 // each registered on its own fact, so the CH32V303CB, which has no TIM8,
-// leaves letter m out.
+// leaves letter m out; letter o is both series', its second bit the
+// CH32V303's.
 //
 // A test_<target>_<subject> suite is a menu of single-letter tests over
 // the console, judged by brio's "ALL: N pass, M fail" grammar
@@ -102,7 +103,9 @@
 //      then a stream started right behind it, rotated, and start_stream()
 //      behind it, in step),
 //      the requests reads leave standing, a sequence still running from a
-//      stream before - each staged and read on the flags or the channel
+//      stream before - each staged and read on the flags or the channel;
+//      and a converter released with its request raised and its data
+//      unread, initialized again, its next stream in step
 // and on the CH32V303 alone (m on the CH32V303RC and VC, which have TIM8):
 //   k  THE SHORT SAMPLING TIMES: ADC_SMP_SEL asked of the die - the
 //      register is some lots' only, and a die without it keeps nothing
@@ -118,12 +121,14 @@
 //   n  ADC2'S OWN REQUEST: asked of the die first - the row table 11-3's
 //      note gives to some lots only - then eight conversions landed by
 //      DMA2's channel 5 where it is there, and none reaching it where not
+// and on both series again:
 //   o  THE ADC CLOCK'S TWO DUTY BITS: ADC_DUTY_SEL (asked of the die, a
-//      lot's too) and ADCDUTY each set in turn, the readings and the
-//      conversion time against the 50 % clock's
+//      lot's too, the CH32V303's alone) and ADCDUTY (both series') each set
+//      in turn, the readings and the conversion time against the 50 %
+//      clock's
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abcefg,dt,hij,pqrs,x
+// build: groups = abcefg,dt,hij,pqrs,ox
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -2276,6 +2281,29 @@ void tx_first_element() {
                   "the stray conversion in front of its first block - the block rotated - and start_stream() "
                   "behind the same store starts in step",
                   behind_raw != 0u && behind_raw != 0xFFu && quiet_started && behind_quiet == 0u);
+
+    // THE SAME OWNER OVER ITS OWN HELD REQUEST (docs/design/dma.md's release
+    // contract): the sequence converted with the DMA bit set and no channel - the
+    // first conversion's request raised and nothing taking it, the data register
+    // unread - then release(), which pulses no reset and closes the gate over the
+    // request; then the converter brought up again, init() pulsing the reset
+    // first, and a stream started: its first block in step. A request that
+    // outlived the release would land the stale item first, the block rotated.
+    fresh_with_refs(adc_sample_shortest, refs);
+    Adc<1>::start();
+    spin_us<Ruler>(sequence_us);
+    const bool held_raised = Adc<1>::flag(AdcFlag::converted) && Adc<1>::dma();
+    Adc<1>::release();
+    fresh_stream_converter(adc_sample_shortest);
+    stream_direct = true;
+    const bool again_started = Adc<1>::start_stream<Source>(blocks) == AdcStreamStart::started;
+    const uint8_t behind_held = first_block_rotation(refs);
+    stream_direct = false;
+    print(serial, "  a conversion left under the DMA bit with no channel (", held_raised ? "raised" : "NOT RAISED",
+          "), released, brought up again and streamed: the first block rotated by ", behind_held, crlf);
+    bench.verdict("THE SAME OWNER OVER ITS OWN HELD REQUEST: a converter released with its request raised and its "
+                  "data unread, initialized again - its reset first - starts its next stream in step",
+                  held_raised && again_started && behind_held == 0u);
     all_off();
 }
 
@@ -3253,9 +3281,13 @@ void tn_adc2_dma() {
 // ===========================================================================
 // o - the ADC clock's two duty bits
 // ===========================================================================
-template <uint8_t n = 1, bool on = device::device_class == DeviceClass::v30x_d8>
+template <uint8_t n = 1>
 void to_duty() {
-    if constexpr (on) {
+    // ADCDUTY is every class's bit (3.4.2); ADC_DUTY_SEL the CH32V30x_D8's, whose
+    // verb writes nothing and answers false on the CH32V203's classes, so there
+    // its row is the 50 % clock again and its lines say so.
+    constexpr bool d8 = device::device_class == DeviceClass::v30x_d8;
+    {
         using A = Adc<n>;
         all_off();
         drive_levels();
@@ -3299,12 +3331,17 @@ void to_duty() {
         }
         (void)Rcc::adc_duty_75(false);
         Rcc::adc_duty_extended(false);
-        print(serial, "  ADC_DUTY_SEL ", sel_read_back ? "read back as set" : "read back CLEAR",
-              " - the bit 3.4.2's note gives to some lots of this class only", crlf);
-        // The verb's answer IS a read-back of the same bit (clock.hpp), so
-        // comparing the two would judge nothing: both printed.
-        print(serial, "  adc_duty_75(true) answered ", sel_answer ? "true" : "false",
-              crlf);
+        if constexpr (d8) {
+            print(serial, "  ADC_DUTY_SEL ", sel_read_back ? "read back as set" : "read back CLEAR",
+                  " - the bit 3.4.2's note gives to some lots of this class only", crlf);
+            // The verb's answer IS a read-back of the same bit (clock.hpp), so
+            // comparing the two would judge nothing: both printed.
+            print(serial, "  adc_duty_75(true) answered ", sel_answer ? "true" : "false",
+                  crlf);
+        } else {
+            print(serial, "  ADC_DUTY_SEL is not this class's (3.4.2): adc_duty_75(true) answered ",
+                  sel_answer ? "true" : "false", " and wrote nothing, its row the 50 % clock again", crlf);
+        }
         // The readings under either duty bit are judged by which of the
         // 50 % clock's three they are nearest (nearest()): the converter's
         // noise between two readings has no figure written here, so how far
@@ -3358,8 +3395,8 @@ void register_two_converter_letters() {
 
 /// The CH32V303's letters, each registered on the fact its body is gated
 /// by: the class's short sampling, the DAC, TIM8's trigger column (the
-/// CH32V303RC's and VC's alone), ADC2's request on DMA2, the class's duty
-/// bits.
+/// CH32V303RC's and VC's alone), ADC2's request on DMA2. Letter o, the duty
+/// bits, is both series' and registered with the common letters.
 template <bool on = device::device_class == DeviceClass::v30x_d8>
 void register_v303_letters() {
     if constexpr (!on) {
@@ -3377,9 +3414,6 @@ void register_v303_letters() {
     }
     if constexpr (dma_request_channel(DmaRequest::adc2).present()) {
         bench.letter('n', "ADC2's own request on DMA2's channel 5", tn_adc2_dma<>);
-    }
-    if constexpr (device::device_class == DeviceClass::v30x_d8) {
-        bench.letter('o', "the ADC clock's two duty bits", to_duty<>);
     }
 }
 
@@ -3507,6 +3541,7 @@ int main() {
     bench.letter('i', "discontinuous mode: a sequence stepped by twos", ti_discontinuous);
     bench.letter('j', "the sampler walking three inputs in a kernel", tj_sampler);
     bench.letter('p', "the conversion's tail at the four long sampling times", tp_tail);
+    bench.letter('o', "the ADC clock's two duty bits", to_duty<>);
     bench.letter('t', "the stream's alignment: every block judged, across stalls and re-arms",
                  tt_alignment);
     bench.letter('x', "what puts a conversion in front of a stream: the candidates staged",

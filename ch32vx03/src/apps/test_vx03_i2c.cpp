@@ -130,6 +130,11 @@
 //      block, each tenure answered by the caller's
 //      bound and recover(); each again with the request let go by the
 //      holder's reset line, whole
+//   p  COMMIT(): the host initialized once at 96 MHz and carried by a
+//      DynamicClock's round to 48, to 8 and back to 96 MHz - at each rate
+//      CKCFGR and FREQ read against the timing solved for the new PB1, and a
+//      write of 16 at 100 and 400 kHz taken whole by the far target, never
+//      above the rate CCR makes
 //   s  THE SAME OWNER OVER THE REQUEST ITS RELEASE LEFT STANDING
 //      (docs/design/dma.md's release contract): I2C1's DMA read abandoned
 //      with RxNE standing under DMAEN and the host released, then the same
@@ -142,8 +147,15 @@
 //      arbiter with a per-bus timeout and with none, the next request on the wire
 //      behind it; and both bounds with the STK stopped, a count of polls
 //   w  A REQUEST INTO A TENURE ANOTHER CONTROLLER IS CLOCKING: the peer's long
-//      write, the post's moment swept, both speeds: no reset taken, and at 20 kHz
-//      the other controller's tenure not ended in i2c_bus_error
+//      write, the post's moment swept, both speeds, this board's block at 100
+//      kHz and again at 400 (its window a completed 400 kHz probe): no reset
+//      taken, and at 20 kHz the other controller's tenure not ended in
+//      i2c_bus_error
+//   v  THE REMEDIES UNDER A HELD CLOCK: letter t's 45 ms hold, and into it
+//      unstick() - i2c_unstick_clock_held in its one half bit, the standing STOP
+//      out at the hold's end - and release() - stop_drain_us and no
+//      longer, the block disabled anyway, no STOP condition on the wire while the
+//      hold ends, the host back after its next init()
 //   r  THE LATE REPEATED START: a write of one to four bytes and a
 //      one-byte read with the repeated START requested AFTER BTF, the
 //      order the engine does not use, driven through the resource by
@@ -155,7 +167,9 @@
 //   y  THE ENGINES' CHANNELS STARVED: a memory-to-memory block at very_high above
 //      them, up before the START, caught at the third byte and on a read's second-
 //      last byte, writes and reads: the status, the far end's count, the next read's
-//      bytes, the event vector's entries
+//      bytes, the event vector's entries; and a write's completion served behind its
+//      last byte with that byte refused ahead of a read, and with the target
+//      stretching it past the STOP poll's bound (i2c_dma_fault)
 // and in this board's set, no peer needed:
 //   u  THE BUS ERROR, staged: a write to an address nobody answers, through the
 //      plain host and the DMA host, and this board's own SDA pad pulled low
@@ -177,7 +191,7 @@
 // arbiter, both roles and the arbitration - is simply bigger than the
 // tier. So the four 32 KB parts build it as one image per GROUP of
 // letters (the groups line below; design/overview.md, "A suite's image
-// fits the family's smallest chip"). The CH32V203C8 builds four images of
+// fits the family's smallest chip"). The CH32V203C8 builds five images of
 // its own (the groups.v203c8 line); the CH32V303 builds one. On the 32 KB
 // parts i and j share an image and k and r another: the second set's run
 // and its proof did not fit beside all four.
@@ -188,13 +202,13 @@
 // `twi_peer`. Each letter of `x` proves its peer first - the pull-ups read
 // high, then a ping twi_peer alone acknowledges with an ack frame
 // (link_peer()) - and fails on "no peer answered" without it. An image of
-// one letter (o and y on the 32 KB parts, y on the CH32V203C8) names no
+// one letter (o, p, t, v, w and y on the 32 KB parts, p and y on the CH32V203C8) names no
 // `x`: its letter runs by name and opens with its own need_peer(), which
 // fails the same way without the peer, and its `z` says it runs nothing.
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = ab,cd,ef,gh,ij,kr,ln,o,qs,tw,y,u
-// build: groups.v203c8 = abcdefgh,ijklnru,oqstw,y
+// build: groups = ab,cd,ef,g,h,ij,kr,ln,o,p,qs,t,w,y,u,v
+// build: groups.v203c8 = abcdefgh,ijklnru,oqstvw,y,p
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -219,6 +233,7 @@
 #include "util/i2c_bus.hpp"
 #include "util/power.hpp"
 #include "util/print.hpp"
+#include "util/test_rate.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -239,7 +254,7 @@ constexpr Serial serial;
 
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
-constexpr char second_key = brio::second_key_for("bcdefghiklnoyqstw", 'x');
+constexpr char second_key = brio::second_key_for("bcdefghiklnopyqstvw", 'x');
 TwoKeyTestBench<Serial, second_key> bench;
 
 /// The ruler of the letters' waits and spans (util/test_wait.hpp): the
@@ -317,6 +332,12 @@ volatile uint16_t storm_s2 = 0;
 
 /// Letter w's client half is up: the event vector serves it, ahead of the host.
 volatile bool live_client = false;
+/// Letter w: whether this host has a request in hand (its window's probe, or the
+/// request posted into the foreign tenure). While it has none, the client half's
+/// entries end in the client's own code: the host's isr() in its idle phase puts the
+/// event and buffer enables down, which would silence the client half after its
+/// first entry and leave its block stretching SCL behind the next byte.
+volatile bool live_host = false;
 volatile uint16_t live_count = 0;
 volatile uint16_t live_sum = 0;
 uint8_t tx_buf[64];
@@ -3659,6 +3680,114 @@ void to_refusal() {
 }
 
 // ===========================================================================
+// p - commit(): the host under a DynamicClock
+// ===========================================================================
+//
+// The host initialized ONCE, at the suite's 96 MHz, then carried by a clock round
+// through 48 MHz, 8 MHz (the HSI alone, PB1 8, CTLR2.FREQ's floor 4) and back to 96 -
+// the same three cores letter o re-makes the host at, here with no init() between, so
+// what moves the bus rate is commit() alone. At each rate, after the switch:
+//  - THE BOOK: the bus rate the host works from is the new PB1, and CKCFGR and
+//    CTLR2.FREQ hold what i2c_timing_for() solves for that PB1 at 100 kHz, the speed
+//    the host applied - read from the registers, so a commit that solved the table
+//    and did not write it is caught;
+//  - THE WIRE: a write of 16 at 100 kHz and one at 400 kHz to the far target, each
+//    taken whole, SCL's mean rate on the core's counter under the ceiling letter o
+//    derives (mean_rate_ceiling_ok(), the slow side printed). The way back up is the
+//    one a stale table shows on: CCR solved for 8 MHz of PB1 run at 48 would clock
+//    100 kHz at 600.
+// The console and the tick are users of the clock, so the letter speaks at every
+// rate; the command channel is the same host, and its tenures run at the rate in
+// force.
+using DynI2c = DynamicClock<Rates<SysClock, Core48, Core8>, Ticker, Serial, Host>;
+using DynI2cRounds = brio::RateRound<brio::Managed<P, DynI2c>>;   // its one switch: a clock round
+
+/// A write of 16 at `speed` through the host as it stands - no init() - timed on the
+/// core's counter at `hz`, the rate in force: its permille of the rate asked, 0 when
+/// the far target did not take it whole.
+uint32_t committed_rate(I2cSpeed speed, uint32_t hz) {
+    for (uint8_t i = 0; i < 16u; ++i) {
+        tx_buf[16u + i] = static_cast<uint8_t>(0x35u + 7u * i);
+    }
+    twilink::Params a{};
+    a.ms = refusal_ms;
+    a.addr = twilink::dut_addr;
+    if (!peer_act(Op::serve, a)) {
+        return 0;
+    }
+    Host::Request r{};
+    r.addr = twilink::dut_addr;
+    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf + 16));
+    r.tx_len = 16;
+    r.rx = lend<Lease::reply>(static_cast<uint8_t*>(nullptr));
+    r.speed = speed;
+    host_done = false;
+    console_drain();
+    const uint32_t c0 = Ticker::cycles();
+    uint8_t st = no_answer;
+    if (Host::start(r)) {
+        st = Host::status();
+    } else {
+        // 153 periods are 1.5 ms at 100 kHz; 20 ms bounds it at any core.
+        while (!host_done && Ticker::cycles() - c0 < hz / 50u) {
+        }
+        st = host_done ? Host::status() : no_answer;
+    }
+    const uint32_t took = Ticker::cycles() - c0;
+    settle_ms(refusal_ms + 5u);
+    twilink::Report pr{};
+    const bool whole = st == i2c_ok && peer_report(pr) && pr.aux0 == 16u;
+    return whole ? scl_permille(took, 9u * 17u, speed, hz) : 0u;
+}
+
+void tp_commit() {
+    if (!need_peer()) {
+        return;
+    }
+    console_drain();
+    (void)Host::init(DynI2c{});
+    bool books = true;
+    bool wires = true;
+    bool switches = true;
+    constexpr uint8_t order[3] = {1, 2, 0};
+    for (const uint8_t i : order) {
+        console_drain();
+        const bool switched =
+            brio::drained_switch<Ruler, Serial>([i] { return DynI2cRounds::set_index(i); }) == RateChange::done;
+        switches = switches && switched;
+        const uint32_t hz = DynI2c::rate_hz(i);
+        const uint32_t bus = DynI2c::rate_pclk1_hz(i);
+        const auto want = i2c_timing_for(bus, I2cSpeed::standard_100k);
+        const uint16_t ccr = H::regs().CKCFGR;
+        const uint16_t freq = static_cast<uint16_t>(H::regs().CTLR2 & i2c_freq_mask);
+        const bool book = switched && want.has_value() && Host::reference_hz() == bus &&
+                          ccr == want->ckcfgr && freq == bus / 1'000'000u;
+        books = books && book;
+        const uint32_t pm100 = committed_rate(I2cSpeed::standard_100k, hz);
+        const uint32_t pm400 = committed_rate(I2cSpeed::fast_400k, hz);
+        const uint32_t made100 = Host::scl_hz(I2cSpeed::standard_100k);
+        const uint32_t made400 = Host::scl_hz(I2cSpeed::fast_400k);
+        const bool wire = mean_rate_ceiling_ok(TimedWrite{pm100, 0}, I2cSpeed::standard_100k, made100) &&
+                          mean_rate_ceiling_ok(TimedWrite{pm400, 0}, I2cSpeed::fast_400k, made400);
+        wires = wires && wire;
+        console_drain();
+        print(serial, "  ", hz / 1'000'000u, " MHz (PB1 ", bus / 1'000'000u, "): ", switched ? "switched" : "NOT SWITCHED",
+              ", the host's bus ", Host::reference_hz() / 1'000'000u, " MHz, CKCFGR ", hex(ccr), " (",
+              hex(want ? want->ckcfgr : uint16_t{0}), " solved), FREQ ", freq, "; a write of 16 at ", pm100,
+              " and ", pm400, " thousandths of 100 and 400 kHz (CCR makes ", made100, " and ", made400, " Hz)", crlf);
+    }
+    host_ready();
+    bench.verdict("every switch of the round done with the host idle (its prepare() ready)", switches);
+    bench.verdict("COMMIT() FOLLOWS THE CLOCK: at 48, 8 and 96 MHz again, the host's bus rate is the new PB1 and "
+                  "CKCFGR and FREQ hold the timing solved for it, with no init() between",
+                  books);
+    bench.verdict("... and on the wire: at each rate a write of 16 at 100 and at 400 kHz taken whole by the far "
+                  "target, never above the rate CCR makes (letter o's ceiling)",
+                  wires);
+    bench.verdict("and the command channel is back at the suite's own rate", command(Op::ping));
+}
+
+// ===========================================================================
 // y - the engines' channels starved
 // ===========================================================================
 //
@@ -3718,6 +3847,7 @@ struct Row {
     uint16_t early = 0;      ///< answered with the load up
     uint16_t more = 0;       ///< the far end gave more than the tenure asked
     uint16_t next_bad = 0;   ///< the read behind it not i2c_ok, or its bytes not consecutive
+    uint8_t next_last = 0;   ///< the read behind it: the last row's status
     uint32_t entries = 0;    ///< the most event entries a tenure took
     uint16_t stormed = 0;
     uint16_t took_min = 0xFFFFu;
@@ -3823,6 +3953,7 @@ void row(uint8_t tx_n, uint8_t rx_n, uint16_t late_us, bool load, Row& out, uint
     out.early = static_cast<uint16_t>(out.early + (early ? 1u : 0u));
     out.more = static_cast<uint16_t>(out.more + (took != 0xFFFFu && took > asked ? 1u : 0u));
     out.next_bad = static_cast<uint16_t>(out.next_bad + (next_good ? 0u : 1u));
+    out.next_last = next_st;
     out.stormed = static_cast<uint16_t>(out.stormed + (stormed ? 1u : 0u));
     out.entries = entries > out.entries ? entries : out.entries;
     out.took_min = took < out.took_min ? took : out.took_min;
@@ -3834,6 +3965,101 @@ void print_row(const char* what, const Row& r) {
           ", i2c_dma_fault ", r.fault, ", i2c_nack_data ", r.nack, ", else ", r.other, "; with the load up ", r.early,
           "; event entries at most ", r.entries, r.stormed != 0u ? ", STORMED" : "", "; the far end counted ", r.took_min, " to ", r.took_max,
           ", more than asked in ", r.more, ", the next read off in ", r.next_bad, crlf);
+}
+
+/// THE STRETCHED END: a write of 3 the peer's target stretches, its completion served
+/// behind its last byte - so end_behind() runs, finds TxE, requests the STOP and polls
+/// for it to leave CTLR1 while the target still holds SCL. twi_peer spends its hold S
+/// at the address match and before it takes each data byte, and its block stretches
+/// SCL behind a byte while its data register is still full. So at 100 kHz, from the
+/// START's request: SCL stands S behind the address; byte 1 ends at about 185 + S us,
+/// byte 2 enters the shifter and the channel's block completes (byte 3 into DATAR);
+/// byte 2 waits behind the target's full register until about 185 + 2S, so byte 3's
+/// acknowledge and BTF come at about 275 + 2S, and SCL stays held until about 185 + 3S.
+/// The interrupts are masked from 180 + S - 3000 us to 360 + 2S + 3000 us. The margin
+/// counts BOTH clocks: the peer's stretch on its crystal, and this board's span on
+/// its HSI (the suite's PLL source), whose data-sheet bound puts up to 1.6 ms on the
+/// 91 ms to the masked span's far end (0.6 ms measured on the bench's board), and the
+/// peer's own loop turns, microseconds; 3 ms on each side covers both events.
+/// So some 41.8 ms of the hold are left when the vector runs, against the poll's
+/// bound: 100 000 turns of end_behind()'s STOP poll, five instructions with one APB
+/// load of CTLR1 in the release listing of both series - under the 28 cycles letter
+/// t measures for its longer STK-timed poll, so the bound runs out within 2.8 M
+/// cycles, 29 ms at 96 MHz, with the clock still held. That poll is spent INSIDE the
+/// channel's vector, the documented cost of a completion found behind a held clock
+/// (i2c.hpp, end_behind()): TIM4, free-running at 1 MHz, times the span from the
+/// unmask to the answer (host_done), printed. The masked span is served
+/// by delay_us() in half-millisecond pieces, each timed on the STK's own counter,
+/// which the mask does not stop; the tick's entries it holds off are lost to the
+/// kernel's count, which no wait of this row reads across the mask.
+constexpr uint16_t stretch_us = 45'000;
+constexpr uint32_t stretched_margin_us = 3'000;
+constexpr uint32_t stretched_mask_from_us = 180u + stretch_us - stretched_margin_us;
+constexpr uint32_t stretched_mask_us = (360u + 2u * stretch_us + stretched_margin_us) - stretched_mask_from_us;
+
+struct Stretched {
+    uint8_t status = 0;
+    uint16_t took = 0;   ///< the far end's count: the three bytes
+    bool freed = false;  ///< STOP out and BUSY down once the hold ended
+    uint16_t vector_us = 0;   ///< the vectors' span from the unmask, on TIM4 at 1 MHz
+};
+
+Stretched stretched_end() {
+    Stretched out{};
+    twilink::Params a{};
+    a.count = 0;
+    a.ms = 400;   // three stretches of 45 ms and the tenure, with room
+    a.addr = twilink::dut_addr;
+    a.hold_us = stretch_us;
+    (void)peer_act(Op::serve, a);
+    dma_host_live = true;
+    (void)DmaHost::init(clock);
+    for (uint8_t i = 0; i < 3u; ++i) {
+        tx_buf[i] = static_cast<uint8_t>(0x30u + i);
+    }
+    DmaHost::Request r{};
+    r.addr = twilink::dut_addr;
+    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+    r.tx_len = 3;
+    r.rx = lend<Lease::reply>(static_cast<uint8_t*>(nullptr));
+    r.speed = link_speed;
+    r.engine = I2cEngine::dma;
+    host_done = false;
+    host_isr_entries = 0;
+    host_stormed = false;
+    console_drain();
+    const bool at_once = DmaHost::start(r);
+    Meter::init();
+    (void)Meter::configure(
+        {.prescaler = static_cast<uint16_t>(SysClock::timclk1_hz / 1'000'000u - 1u), .period = 0xFFFF});
+    Meter::enable(true);
+    brio::spin_us<Ruler>(stretched_mask_from_us);
+    uint16_t unmask_at = 0;
+    {
+        InterruptGuard guard;
+        for (uint32_t t = 0; t < stretched_mask_us; t += 500u) {
+            (void)delay_us(clock, 500);
+        }
+        unmask_at = static_cast<uint16_t>(Meter::count());
+    }
+    // The pending entry is taken a few cycles after the unmask, so one read right
+    // behind it can come first: the span is read when the answer is in (host_done,
+    // the completion's last act), bounded at 60 ms of TIM4's 1 MHz count.
+    uint16_t span = 0;
+    while (!host_done && span < 60'000u) {
+        span = static_cast<uint16_t>(static_cast<uint16_t>(Meter::count()) - unmask_at);
+    }
+    out.vector_us = static_cast<uint16_t>(static_cast<uint16_t>(Meter::count()) - unmask_at);
+    meter_off();
+    (void)brio::wait_until<Ruler>([] { return host_done; }, 30'000u);   // judged through the status
+    out.status = at_once || host_done ? DmaHost::status() : no_answer;
+    settle_ms(stretch_us / 1000u + 2u);   // what is left of the hold
+    out.freed = !H::stopping() && !H::busy();
+    dma_host_down();
+    settle_ms(a.ms + 20u);   // past the serve's deadline: the report is whole
+    twilink::Report rep{};
+    out.took = peer_report(rep) ? rep.count : uint16_t{0xFFFF};
+    return out;
 }
 
 /// Every byte, answered i2c_ok behind the load, nothing more off the far end than asked, the
@@ -3850,7 +4076,7 @@ void ty_starved() {
     }
     using ly::next_n;
     using ly::third_byte_us;
-    ly::Row plain_w{}, plain_r{}, plain_r2{}, wr2{}, wr8{}, late_w{}, late_wn{}, late_wr{}, held_w{}, held_wn{}, rd1{}, rd2{}, rd8{}, late_r{},
+    ly::Row plain_w{}, plain_r{}, plain_r2{}, wr2{}, wr8{}, late_w{}, late_wn{}, late_wr{}, held_w{}, held_wn{}, held_wrn{}, rd1{}, rd2{}, rd8{}, late_r{},
         window{};
     for (uint8_t k = 0; k < 8u; ++k) {
         ly::row(8, 0, 0, false, plain_w);
@@ -3863,6 +4089,7 @@ void ty_starved() {
         ly::row(8, 2, third_byte_us, true, late_wr);
         ly::row(8, 0, 0, false, held_w, 0, true);
         ly::row(8, 0, 0, false, held_wn, 8, true);
+        ly::row(8, 2, 0, false, held_wrn, 8, true);
         ly::row(0, 1, 0, true, rd1);
         ly::row(0, 2, 0, true, rd2);
         ly::row(0, 8, 0, true, rd8);
@@ -3879,6 +4106,7 @@ void ty_starved() {
     ly::print_row("the load from the third byte, a write of 8 then a read of 2", late_wr);
     ly::print_row("no load, the interrupts masked across a write of 8's end", held_w);
     ly::print_row("the same, its last byte refused", held_wn);
+    ly::print_row("the same with a read of 2 behind it, its last written byte refused", held_wrn);
     ly::print_row("the load from the start, a read of 1", rd1);
     ly::print_row("the load from the start, a read of 2", rd2);
     ly::print_row("the load from the start, a read of 8", rd8);
@@ -3899,6 +4127,50 @@ void ty_starved() {
     bench.verdict("A WRITE'S COMPLETION SERVED BEHIND ITS LAST BYTE: every byte, i2c_ok; the last byte refused, "
                   "i2c_nack_data in every row",
                   ly::exact(held_w, 8u + next_n, 3u) && held_wn.rows != 0u && held_wn.nack == held_wn.rows);
+    // The refused byte of a write-then-read served behind its end: end_behind() finds
+    // TxE and requests the repeated START, SB comes, and the refusal the error vector
+    // takes then is the byte's (the pump's `restart` path). JUDGED: the status in
+    // every row, no storm, the event vector within the write-then-read's five entries
+    // and one re-entry (the section's bound), and the far end's count exactly the
+    // eight written - the refused one counted, the read never served. NOT JUDGED: the
+    // read behind it. A target that refused a byte sees no STOP it was addressed in
+    // (19.12.6, letter o's refusal_ms), so the peer's serve waits out its deadline and
+    // does not serve that read - every refused row of this letter shows it, the plain
+    // writes' included - which is the staging's, not the driver's.
+    print(serial, "  the refused write-then-read served behind its end, each term: i2c_nack_data in ", held_wrn.nack,
+          " of ", held_wrn.rows, ", i2c_ok in ", held_wrn.ok + held_wrn.short_ok, ", stormed in ", held_wrn.stormed,
+          ", event entries at most ", held_wrn.entries, " (6 allowed), the far end counted ", held_wrn.took_min, " to ",
+          held_wrn.took_max, " (8: the written bytes); not judged, the read behind it off in ", held_wrn.next_bad,
+          ", the last answered ", held_wrn.next_last, " (the peer's serve after a refusal)", crlf);
+    bench.verdict("A WRITE-THEN-READ'S COMPLETION SERVED BEHIND ITS REFUSED LAST BYTE: i2c_nack_data in every row, "
+                  "never i2c_ok, no storm, the event vector within six entries, the far end holding the eight "
+                  "written bytes",
+                  held_wrn.rows != 0u && held_wrn.nack == held_wrn.rows && held_wrn.ok == 0u &&
+                      held_wrn.short_ok == 0u && held_wrn.stormed == 0u && held_wrn.entries <= 6u &&
+                      held_wrn.took_min == 8u && held_wrn.took_max == 8u);
+    constexpr uint8_t stretched_rows = 3;
+    uint8_t faults = 0;
+    uint8_t freed = 0;
+    uint16_t took_lo = 0xFFFFu;
+    uint16_t took_hi = 0;
+    uint16_t vec_lo = 0xFFFFu;
+    uint16_t vec_hi = 0;
+    for (uint8_t k = 0; k < stretched_rows; ++k) {
+        const ly::Stretched st = ly::stretched_end();
+        vec_lo = st.vector_us < vec_lo ? st.vector_us : vec_lo;
+        vec_hi = st.vector_us > vec_hi ? st.vector_us : vec_hi;
+        faults = static_cast<uint8_t>(faults + (st.status == i2c_dma_fault ? 1u : 0u));
+        freed = static_cast<uint8_t>(freed + (st.freed ? 1u : 0u));
+        took_lo = st.took < took_lo ? st.took : took_lo;
+        took_hi = st.took > took_hi ? st.took : took_hi;
+    }
+    print(serial, "  a write of 3, every byte stretched ", ly::stretch_us / 1000u,
+          " ms, its completion served behind its last byte: i2c_dma_fault in ", faults, " of ", stretched_rows,
+          ", the STOP out after the hold in ", freed, ", the far end counted ", took_lo, " to ", took_hi,
+          "; the vectors held the core ", vec_lo, " to ", vec_hi, " us from the unmask", crlf);
+    bench.verdict("A WRITE'S COMPLETION BEHIND A CLOCK HELD PAST THE POLL'S BOUND answers i2c_dma_fault, the verdict "
+                  "unknown, in every row; its STOP goes out when the hold ends; the far end has the three bytes",
+                  faults == stretched_rows && freed == stretched_rows && took_lo == 3u && took_hi == 3u);
     bench.verdict("A READ OF TWO STARVED FROM ITS START: the reply exact and THE FAR END GIVES TWO, the next read "
                   "taking the next byte",
                   ly::exact(rd2, 2u + next_n, 3u));
@@ -4754,14 +5026,21 @@ void tt_bounds() {
 // START:
 //  - AT 100 AND 400 kHz, 24 BYTES of 0x55. A tenure past nine clocks needs an
 //    acknowledge and no third chip is on the wire, so this board's own client half
-//    gives it from the event vector. start()'s own store of CTLR1 drops ACK, so the
-//    peer's tenure ends on the byte behind the request either way: its NACK is the
-//    staging's. 7 is prime to the 10 us bit and lands on five phases of the 2.5 us
+//    gives it from the event vector and takes every byte (bytes taken, printed),
+//    the host's idle isr() kept off its entries while the host has no request in
+//    hand (live_host) - that isr() puts the enables down, and a client half
+//    silenced after its first entry stretches SCL behind the next byte, a clock
+//    standing still that start() rightly reads as held. 7 is prime to the 10 us bit and lands on five phases of the 2.5 us
 //    one, 18 to 235 us behind, the peer's START being on the wire by the first; the
 //    225 bits are 2250 us and 562 us, so the bound ends inside them.
 //  - AT 20 kHz, ITS PROBE OF NOBODY: nine clocks of 50 us, 450 us, this board not
 //    addressed, its block a bystander as it would be beside a third chip, the moment
 //    40 to 257 us behind. What the peer's tenure ends with is then the reset's doing.
+// Each kind twice: this board's request at 100 kHz in 64 rounds behind the hand-made
+// window, then at 400 kHz in 32 behind a window that is a completed 400 kHz probe,
+// so that the block holds the fast timing when the request is posted - the client
+// half re-armed behind the probe, whose start() dropped its ACK, and the moment
+// counted from the peer's START seen on BUSY.
 // Counted: the resets taken, what the peer's tenure ended with and what this request
 // was answered, the tables apart by whether the round took a reset. Beside it, the
 // fraction of a tenure both lines stand high: the thread reading both lines through
@@ -4776,19 +5055,35 @@ struct LiveTally {
     uint16_t taken = 0;
     uint8_t peer_reports = 0;   ///< rounds whose far end answered the report query
     uint8_t busy = 0;           ///< rounds this request was answered i2c_bus_busy by start()
-    uint8_t status[2][6] = {};  ///< this request's, by round without and with a reset
-    uint8_t peer[2][6] = {};    ///< the peer's tenure's, the same
+    uint8_t fast_held = 0;      ///< fast rounds whose window left the block at 400 kHz (F/S in CKCFGR)
+    uint8_t peer_seen = 0;      ///< fast rounds whose peer START this block's BUSY showed
+    uint16_t lat_min = 0xFFFF;  ///< the peer's START after the window's end, us, least
+    uint16_t lat_max = 0;       ///< and most
+    char where[33] = {};        ///< per fast round: i the request inside the tenure, o not, ? no START seen
+    char answer[33] = {};       ///< per fast round: b i2c_bus_busy, h i2c_line_held, t i2c_timeout, x else
+    char lines[33] = {};        ///< per fast round: s SCL low and both lines as they were across start(), m moved
+    uint8_t held_still = 0;     ///< fast rounds answered i2c_line_held over a clock low and still across start()
+    uint8_t status[2][9] = {};  ///< this request's, by round without and with a reset
+    uint8_t peer[2][9] = {};    ///< the peer's tenure's, the same
 };
 
 /// A status as a row of the tables above: i2c_ok, nack_addr, nack_data, arb_lost,
-/// bus_error, anything else.
+/// bus_error, bus_busy, line_held, timeout, anything else.
 uint8_t status_row(uint8_t st) {
-    return st == i2c_ok ? 0u : st == i2c_nack_addr ? 1u : st == i2c_nack_data ? 2u : st == i2c_arb_lost ? 3u : st == i2c_bus_error ? 4u : 5u;
+    return st == i2c_ok          ? 0u
+           : st == i2c_nack_addr ? 1u
+           : st == i2c_nack_data ? 2u
+           : st == i2c_arb_lost  ? 3u
+           : st == i2c_bus_error ? 4u
+           : st == i2c_bus_busy  ? 5u
+           : st == i2c_line_held ? 6u
+           : st == i2c_timeout   ? 7u
+                                 : 8u;
 }
 
-void print_row(const char* name, const uint8_t (&row)[6]) {
+void print_row(const char* name, const uint8_t (&row)[9]) {
     print(serial, name, ": ok ", row[0], ", nack_addr ", row[1], ", nack_data ", row[2], ", arb_lost ", row[3], ", bus_error ", row[4],
-          ", other ", row[5]);
+          ", bus_busy ", row[5], ", line_held ", row[6], ", timeout ", row[7], ", other ", row[8]);
 }
 
 /// The foreign tenures: `arb`'s aux8 at the peer (its header): 0, 1 and 2 as the
@@ -4831,24 +5126,83 @@ bool live_arm(Foreign kind) {
     return true;
 }
 
-void live_round(LiveTally& t, Foreign kind, uint32_t delay) {
+void live_round(LiveTally& t, Foreign kind, uint32_t delay, I2cSpeed speed = link_speed) {
     if (!live_arm(kind)) {
         return;
     }
     const uint16_t resets0 = Host::unwedges();
-    const Host::Request q = nobody_probe();
-    inject_start();
-    brio::spin_us<Ruler>(350);
-    inject_stop();
+    Host::Request q = nobody_probe();
+    q.speed = speed;
+    bool fast_inside = false;
+    if (speed == I2cSpeed::fast_400k) {
+        // THE WINDOW IS A COMPLETED 400 kHz TENURE of this host - a probe of
+        // nobody, its address NACKed - so the block holds the fast timing when
+        // the request below is posted: start() applies a request's speed only
+        // after its watch of the wire, so a request refused on the wire never
+        // would.
+        host_done = false;
+        live_host = true;
+        const bool w_sync = Host::start(q);
+        const bool w_done =
+            w_sync || brio::wait_until<Ruler>([] { return host_done; }, 2'000u);   // 25 us of wire
+        live_host = false;
+        const bool fast = w_done && Host::status() == i2c_nack_addr && (H::regs().CKCFGR & i2c_fs) != 0u;
+        t.fast_held = static_cast<uint8_t>(t.fast_held + (fast ? 1u : 0u));
+        host_done = false;
+        // THE CLIENT HALF BACK: start()'s store of CTLR1 dropped ACK and the
+        // completion put the event and buffer lines down, so without this the
+        // peer's address is NACKed and its 24 bytes end in some 25 us - long
+        // before the request.
+        if (kind == Foreign::bytes_100k || kind == Foreign::bytes_400k) {
+            H::ack(true);
+            H::event_interrupt(true);
+            H::buffer_interrupt(true);
+        }
+        // THE SWEEP COUNTED FROM THE PEER'S START, seen on this block's BUSY: the
+        // probe's own STOP left first (BUSY down, a 400 kHz STOP within 100 us),
+        // then BUSY up at the peer's START, which opens some 120 us after the
+        // probe's (its aux16 hold, both lines high) - 1 ms bounds it. The delay is
+        // then the same 18 to 235 us behind the foreign START as the hand-made
+        // window's rounds put it, whatever the window's own length and the
+        // peer's turn added.
+        (void)brio::wait_until<Ruler>([] { return !H::busy(); }, 100u);   // the next wait says whether the START came
+        const uint32_t p0 = Ticker::cycles();
+        const bool seen = brio::wait_until<Ruler>([] { return H::busy(); }, 1'000u);
+        const uint16_t lat = static_cast<uint16_t>((Ticker::cycles() - p0) / bound_per_us);
+        if (seen) {
+            t.peer_seen = static_cast<uint8_t>(t.peer_seen + 1u);
+            t.lat_min = lat < t.lat_min ? lat : t.lat_min;
+            t.lat_max = lat > t.lat_max ? lat : t.lat_max;
+        }
+        fast_inside = seen;   // refined at the request below
+    } else {
+        inject_start();
+        brio::spin_us<Ruler>(350);
+        inject_stop();
+    }
     // One wait of the sum, the delay swept: delay_us() to the cycle, not a
     // loop of short waits whose turns would each add their own overhead.
     (void)delay_us(clock, delay);
+    if (speed == I2cSpeed::fast_400k && t.rounds < 32u) {
+        // Where the request fell: the foreign tenure still on the wire (BUSY up)
+        // the instant before start(), or not; '?' when its START was never seen.
+        t.where[t.rounds] = !fast_inside ? '?' : (H::busy() ? 'i' : 'o');
+    }
+    // The two lines in the instants around start(): SCL and SDA as bits, read just
+    // before the call and as it returns - what the watch had in front of it.
+    const uint8_t entry_lines = static_cast<uint8_t>((SclPin::read() ? 2u : 0u) | (SdaPin::read() ? 1u : 0u));
+    live_host = true;
     const uint32_t c0 = Ticker::cycles();
     const bool sync = Host::start(q);
     const uint32_t c1 = Ticker::cycles();
+    const uint8_t exit_lines = static_cast<uint8_t>((SclPin::read() ? 2u : 0u) | (SdaPin::read() ? 1u : 0u));
+    if (sync) {
+        live_host = false;   // answered in start(): the client half's again
+    }
     while (!sync && !host_done && Ticker::cycles() - c1 < 10'000u * bound_per_us) {
     }
     const uint8_t st = sync || host_done ? Host::status() : no_answer;
+    live_host = false;
     live_client = false;
     if (!sync && !host_done) {
         // Unanswered in 10 ms, over 20 tenures of the peer's. What stands then is
@@ -4867,6 +5221,15 @@ void live_round(LiveTally& t, Foreign kind, uint32_t delay) {
     t.status[reset][row] = static_cast<uint8_t>(t.status[reset][row] + 1u);
     if (st == i2c_bus_busy) {
         t.busy = static_cast<uint8_t>(t.busy + 1u);
+    }
+    if (speed == I2cSpeed::fast_400k && t.rounds <= 32u && t.rounds != 0u) {
+        const uint8_t k = static_cast<uint8_t>(t.rounds - 1u);   // ++t.rounds came above
+        const bool still = (entry_lines & 2u) == 0u && entry_lines == exit_lines;
+        t.answer[k] = st == i2c_bus_busy ? 'b' : st == i2c_line_held ? 'h' : st == i2c_timeout ? 't' : 'x';
+        t.lines[k] = still ? 's' : 'm';
+        if (st == i2c_line_held && still && (c1 - c0) >= bus_free_named * bound_per_us) {
+            t.held_still = static_cast<uint8_t>(t.held_still + 1u);
+        }
     }
     H::regs().OADDR1 = 0;
     settle_ms(3);
@@ -4973,6 +5336,8 @@ void tw_live_tenure() {
     bool no_reset = true;
     bool all_busy = true;
     bool bystander_clean = true;
+    bool fast_windows = true;
+    bool fast_refused = true;
     for (const Foreign kind : {Foreign::bytes_100k, Foreign::bytes_400k, Foreign::probe_20k}) {
         LiveTally t;
         constexpr uint8_t rounds = 64;
@@ -5004,22 +5369,204 @@ void tw_live_tenure() {
             bystander_clean = t.peer[0][4] == 0u && t.peer[1][4] == 0u;
         }
     }
+    // THIS PERIPHERAL AT 400 kHz: the round's window a completed 400 kHz probe of
+    // nobody (live_round()), so the block holds CCR 40 with F/S when the same
+    // request, asked at fast mode, is posted into the peer's 24 bytes at both
+    // rates and its probe at 20 kHz, the moment swept once over the same 32
+    // phases, counted from the peer's START as this block's BUSY shows it. The
+    // watch is the same 100 us against a half bit of 1.25, 5 or 25 us, so the same
+    // verdicts hold, counted into the same four flags; every window is judged to
+    // have left the block at fast mode with the peer's START seen behind it, and
+    // where each request fell against the foreign tenure is printed per round.
+    for (const Foreign kind : {Foreign::bytes_400k, Foreign::bytes_100k, Foreign::probe_20k}) {
+        LiveTally t;
+        constexpr uint8_t rounds = 32;
+        for (uint8_t k = 0; k < rounds; ++k) {
+            live_round(t, kind, (kind == Foreign::probe_20k ? 40u : 18u) + 7u * k, I2cSpeed::fast_400k);
+        }
+        print(serial, "  THIS REQUEST AT 400 kHz, the block at 400 kHz from its window, into the peer's ",
+              kind == Foreign::probe_20k ? "probe of nobody at 20" : kind == Foreign::bytes_400k ? "24 bytes at 400" : "24 bytes at 100",
+              " kHz: ", t.rounds, " posted, the bound ran out in ", t.ran_out, ", RESETS TAKEN ", t.resets,
+              ", unanswered in 10 ms ", t.stalls, ", i2c_bus_busy ", t.busy, ", the peer reporting in ", t.peer_reports, crlf);
+        print_row("    the peer's tenure, no reset", t.peer[0]);
+        print(serial, crlf);
+        print(serial, "    the peer's START ", t.lat_min, " to ", t.lat_max, " us after the window, seen in ", t.peer_seen,
+              " of ", t.rounds, "; per round, the request (18 + 7k us behind it, 40 + 7k at 20 kHz) inside the tenure (i) or not (o): ",
+              static_cast<const char*>(t.where), crlf);
+        print_row("    this request", t.status[0]);
+        print(serial, crlf, "    per round, the answer (b bus_busy, h line_held, t timeout, x else): ",
+              static_cast<const char*>(t.answer), crlf, "    and the lines across start() (s SCL low and both as they were, m moved): ",
+              static_cast<const char*>(t.lines), "; line_held over a still low clock in ", t.held_still, crlf);
+        answered = answered && t.rounds == rounds && t.peer_reports == rounds;
+        ran_out = ran_out && t.ran_out == t.rounds;
+        no_reset = no_reset && t.resets == 0u;
+        // THE CONTRACT (docs/design/i2c-bus.md, "A wire that is not free"): a foreign
+        // tenure whose clock moves within the watch is i2c_bus_busy; i2c_line_held is
+        // the answer only for a clock standing still past the watch. The foreign tenure
+        // here is clocked by the peer and acknowledged by this board's client half,
+        // which serves every byte from the event vector (live_host keeps the host's
+        // idle isr() off it), so no clock stands still and every round is busy. A 'h'
+        // over an 's' below would be a stalled tenure - the staging's to explain -
+        // and a 'h' over an 'm' start() reading a moving clock as held.
+        fast_refused = fast_refused && t.busy == t.rounds;
+        fast_windows = fast_windows && t.fast_held == t.rounds && t.peer_seen == t.rounds;
+        if (kind == Foreign::probe_20k) {
+            bystander_clean = bystander_clean && t.peer[0][4] == 0u && t.peer[1][4] == 0u;
+        }
+    }
     host_ready();
+    bench.verdict("the 400 kHz rounds ran at 400 kHz: every window a probe answered i2c_nack_addr that left F/S "
+                  "set in CKCFGR, the block's fast timing in force under the request, and the peer's START seen "
+                  "behind it",
+                  fast_windows);
     bench.verdict("every round accounted for: answered (start()'s i2c_bus_busy among the other codes, nothing on "
                   "the wire) or unanswered, recover() freeing the block, the peer reporting",
                   answered);
-    bench.verdict("the request ran its whole bound into the tenure, in every round of the three kinds", ran_out);
-    bench.verdict("INTO A LIVE TENURE NO RESET IS TAKEN: the watch found a line low, in every round of the three kinds", no_reset);
+    bench.verdict("the request ran its whole bound into the tenure, in every round of the three kinds, asked at 100 "
+                  "and at 400 kHz",
+                  ran_out);
+    bench.verdict("INTO A LIVE TENURE NO RESET IS TAKEN: the watch found a line low, in every round of the three kinds, "
+                  "asked at 100 and at 400 kHz",
+                  no_reset);
     // THE ANSWER (util/i2c_bus.hpp): BUSY standing through bus_free_us with the
     // clock moving - a half bit is 1.25 us at 400 kHz, 5 at 100 and 25 at 20,
     // against 100 us - is another controller's tenure, answered i2c_bus_busy by
     // start() with no START set, in every round.
     bench.verdict("AND start() ANSWERS EVERY REQUEST INTO A LIVE TENURE i2c_bus_busy, no START set, in every round "
-                  "of the three kinds",
+                  "of the three kinds at 100 kHz",
                   all_busy);
+    bench.verdict("... and at 400 kHz, into a tenure whose every byte this board's client half takes, i2c_bus_busy "
+                  "in every round, no START set (the answer and the lines across start() printed per round)",
+                  fast_refused);
     bench.verdict("and at 20 kHz, this block a bystander, the other controller's tenure is not ended in i2c_bus_error",
                   bystander_clean);
     bench.verdict("and the command channel is back", command(Op::ping));
+}
+
+// ===========================================================================
+// v - the remedies under a held clock: unstick() and release()
+// ===========================================================================
+//
+// letter t's staging (stand_stop()): a write of two the peer's target holds,
+// its reply taken, and behind it the target still holding SCL low for 45 ms with
+// this host's STOP standing in CTLR1. Into that hold, two calls whose documented
+// answer to a held clock no other letter stages:
+//  - unstick() (util/i2c_bus.hpp): it reads SCL low after its half bit and answers
+//    i2c_unstick_clock_held, pulsing nothing - judged by the call's time, its one
+//    half bit and no whole one, TIM4's count of SCL edges printed beside it - and
+//    gives the pads back; the hold over, the STOP still standing goes out and the
+//    wire is free.
+//  - release(): it waits stop_drain_us for that STOP, the bound runs out under the
+//    hold, and it disables the block anyway. Judged: the call took the bound, no
+//    less and at most 20 us more - a poll turn of the STK wait (under a
+//    microsecond at 96 MHz), a tick entry landing past the bound (about one), the
+//    rest of release() (two PFIC stores, the disable, the gate, two pad writes:
+//    under a microsecond) and the ruler's two reads, under 10 us in all, doubled;
+//    SCL still low at its return, the hold measured rather than assumed; PE clear
+//    when the gate is opened again to look; and the STOP NEVER GOES OUT - the
+//    thread reads both lines from the return to 1 ms of both high, and counts SDA
+//    rising while SCL stays high, zero, because the pads it gave back let SDA rise
+//    under the held clock. Then the peer's serve runs out its 200 ms deadline, and
+//    the host initialized again reaches the command channel.
+
+/// The lines after a call, read by the thread: the STOP conditions seen (SDA
+/// rising while SCL is high in both reads) and whether both lines stood high
+/// for 1 ms before 60 ms ran out - 45 ms of hold less what the call took.
+struct HeldWatch {
+    uint16_t stops = 0;
+    bool freed = false;
+};
+
+HeldWatch watch_hold_end() {
+    HeldWatch w{};
+    bool scl0 = SclPin::read();
+    bool sda0 = SdaPin::read();
+    const uint32_t c0 = Ticker::cycles();
+    uint32_t c_high = c0;
+    bool high = false;
+    while (Ticker::cycles() - c0 < 60'000u * bound_per_us) {
+        const bool scl = SclPin::read();
+        const bool sda = SdaPin::read();
+        if (scl0 && scl && !sda0 && sda) {
+            ++w.stops;
+        }
+        const uint32_t now = Ticker::cycles();
+        if (scl && sda) {
+            if (!high) {
+                high = true;
+                c_high = now;
+            } else if (now - c_high >= 1'000u * bound_per_us) {
+                w.freed = true;
+                break;
+            }
+        } else {
+            high = false;
+        }
+        scl0 = scl;
+        sda0 = sda;
+    }
+    return w;
+}
+
+void tv_held_remedies() {
+    if (!need_peer()) {
+        return;
+    }
+    // ---- unstick() into the hold ----
+    const bool staged_u = stand_stop(link_speed);
+    const bool armed = edges_arm();
+    Meter::set_count(0);
+    console_drain();
+    const uint32_t cu0 = Ticker::cycles();
+    const uint8_t u = Host::unstick();
+    const uint32_t u_us = (Ticker::cycles() - cu0) / bound_per_us;
+    const uint32_t u_edges = Meter::count();
+    meter_off();
+    const bool u_scl_low = !SclPin::read();
+    settle_ms(47);
+    const bool u_freed = !H::stopping() && !H::busy() && SclPin::read() && SdaPin::read();
+    print(serial, "  unstick() into the 45 ms hold: answered ", u, " (i2c_unstick_clock_held = ", i2c_unstick_clock_held,
+          ") in ", u_us, " us, ", u_edges, " SCL rising edges on the pad, SCL ", u_scl_low ? "still low" : "HIGH",
+          " at its return; the hold over, the standing STOP ", u_freed ? "out and the wire free" : "NOT OUT", crlf);
+    bench.verdict("the staging: the peer's target holds SCL behind a write of two, this host's STOP standing", staged_u);
+    // THE TIME IS THE MEASURE (the edge count cannot move under a held clock): the
+    // call is its one half bit, 5 us by delay_us(), plus its pad and PFIC stores, a
+    // read and the ruler's two reads - under a microsecond at 96 MHz - and at most one
+    // tick entry, about one more: under 8 us. One pulse would add a whole bit, 10 us,
+    // so 12 us tells "read the clock and stopped" from "pulsed".
+    bench.verdict("unstick() under a held clock answers i2c_unstick_clock_held after its one half bit, pulsing "
+                  "nothing: 5 to 12 us in the call (the letter's arithmetic), SCL still held at its return",
+                  armed && u == i2c_unstick_clock_held && u_us >= 5u && u_us <= 12u && u_scl_low);
+    bench.verdict("and with the pads given back the STOP still standing goes out at the hold's end: STOP and BUSY "
+                  "down, both lines high",
+                  u_freed);
+    host_ready();
+    settle_ms(220);   // past the serve's 200 ms deadline: the peer is back
+
+    // ---- release() into the hold ----
+    const bool staged_r = stand_stop(link_speed);
+    console_drain();
+    const uint32_t cr0 = Ticker::cycles();
+    Host::release();
+    const uint32_t r_us = (Ticker::cycles() - cr0) / bound_per_us;
+    const bool r_scl_low = !SclPin::read();
+    const HeldWatch w = watch_hold_end();
+    H::bus_clock(true);
+    const uint16_t c1 = H::regs().CTLR1;
+    H::bus_clock(false);
+    print(serial, "  release() into the hold: returned in ", r_us, " us (stop_drain_us ", stop_drain_named, "), SCL ",
+          r_scl_low ? "still low" : "HIGH", " at its return, CTLR1 ", hex(c1), " after; STOP conditions on the wire ",
+          w.stops, ", both lines high after the hold ", w.freed ? "yes" : "NO", crlf);
+    bench.verdict("the staging again: the target holds SCL with the STOP standing", staged_r);
+    bench.verdict("release() waits stop_drain_us for the STOP and no longer: the bound, at most 20 us more (the "
+                  "letter's arithmetic), SCL still held at its return",
+                  r_us >= stop_drain_named && r_us <= stop_drain_named + 20u && r_scl_low);
+    bench.verdict("THE BLOCK DISABLED ANYWAY, AND THAT STOP NEVER GOES OUT: PE clear, no STOP condition on the wire "
+                  "while the hold ends, both lines high after it",
+                  (c1 & i2c_pe) == 0u && w.stops == 0u && w.freed);
+    settle_ms(220);   // the peer's serve, never STOPped, runs out its deadline
+    host_ready();
+    bench.verdict("and the host initialized again reaches the command channel", command(Op::ping));
 }
 
 }  // namespace
@@ -5050,6 +5597,14 @@ BRIO_CH32_VECTOR(i2c1_ev_handler) {
             const uint8_t v = H::data();
             live_count = live_count + 1u;
             live_sum = live_sum + v;
+        }
+        if (!live_host) {
+            // The foreign tenure's STOP, the client half's flag: its sequence (STAR1
+            // read above, then a CTLR1 write), or the level re-enters for ever.
+            if ((s1 & i2c_stopf) != 0u) {
+                H::clear_stopf();
+            }
+            return;
         }
     }
     host_isr_entries = host_isr_entries + 1u;
@@ -5122,7 +5677,7 @@ int main() {
     const bool tick_ok = brio::Ticker::init(clock);
     brio::enable_interrupts();
 
-    if constexpr (brio::test_letters_carry_any("bcdefghiklnoyqstw")) {
+    if constexpr (brio::test_letters_carry_any("bcdefghiklnopyqstvw")) {
         bench.peer_proof(link_peer, peer_wire);
     }
 
@@ -5161,6 +5716,8 @@ int main() {
                  tn_unstick);
     bench.second_letter('o', "THE REFUSED LAST BYTE from the peer's target, the core at 96, 48 and 8 MHz",
                  to_refusal);
+    bench.second_letter('p', "COMMIT(): the host carried by a clock round, 96 to 48 to 8 MHz and back, no init() "
+                             "between", tp_commit);
     bench.second_letter('y', "THE ENGINES' CHANNELS STARVED: a memory copy above them, the entries counted", ty_starved);
     bench.second_letter('q', "a channel that does not serve: a DMA write unanswered, a "
                       "DMA read with the event vector quiet",
@@ -5171,6 +5728,8 @@ int main() {
     bench.second_letter('t', "THE TWO BOUNDS OF start() against their names, and with the STK stopped", tt_bounds);
     bench.second_letter('w', "A REQUEST INTO A TENURE ANOTHER CONTROLLER IS CLOCKING: the resets taken, what each side saw",
                  tw_live_tenure);
+    bench.second_letter('v', "THE REMEDIES UNDER A HELD CLOCK: unstick() and release() into the target's 45 ms hold",
+                 tv_held_remedies);
     bench.letter('u', "THE BUS ERROR staged on this board's SDA pad: the status, the controller, the next "
                       "tenure, both hosts", tu_bus_error);
     bench.letter('r', "THE LATE REPEATED START against the peer: the START after BTF by hand, "

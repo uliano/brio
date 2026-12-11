@@ -550,20 +550,32 @@ already locked from the first.
   CH32V303VCT6, timed by two raw reads of the core timer.
 - **The KEY's pad** (letter `k`, by name, on the CH32V203C8T6's board):
   a thousand samples at 10 ms with nobody pressing the button read low
-  every time.
+  every time; pressed, the pad under its pull-down read high through
+  every press and low between them, and under its pull-up never moved
+  ([../boards/weact-ch32v203c8.md](../boards/weact-ch32v203c8.md)).
+- **A port's reset pulse undoes a standing lock, whole** (letter e, three
+  runs on each of the CH32V203C8T6 and the CH32V303CBT6, a reset between):
+  PC13's nibble locked, LCKR 0x12000 and a configuration write ignored;
+  port C's reset pulse over the lock left LCKK 0 and LCKR 0, the nibble
+  at its reset value, and the next write took - a write takes exactly
+  when LCKK no longer stands. A lock mask naming a pad the package does
+  not bond is refused.
+- **The device controller's wake-up is line 18** (`test_vx03_usb` letter
+  s on the CH32V203C8T6, in each of its ten turns with the host): with
+  lines 18 and 20 armed under a host's suspend, the host's resume reached
+  the core through line 18 - at the resume, not at the suspend - and
+  never through line 20 ([usb.md](usb.md)).
 
 ## Not covered yet
 
 Driver gaps, each with its reason:
 
-- **What the KEY on PA0 does when pressed**, on either board. The
-  letter exists and wants a finger; with nobody pressing, the WeAct
-  board's pad read low a thousand times in a row, which is consistent
-  with the vendor's "active high, no external resistor" and proves none
-  of it. The evaluation board's KEY, jumpered to the same pad, ties it
-  to ground through 10 kOhm when pressed and leaves it floating
-  otherwise (its schematic), so a program reads it through the pad's
-  own pull-up.
+- **What the KEY on PA0 does when pressed on the CH32V303's evaluation
+  board** (the WeAct CH32V203C8T6 board's is measured, above). The
+  evaluation board's KEY, jumpered to the same pad, ties it to ground
+  through 10 kOhm when pressed and leaves it floating otherwise (its
+  schematic), so a program reads it through the pad's own pull-up; a
+  press during letter `k` would measure it.
 - **PC14/PC15 as GPIO** (10.2.11.1: the LSE's pads are port C's pins
   with LSEON clear): both boards carry a 32 kHz crystal on them and the
   backup domain's own chapter runs on it ([rtc.md](rtc.md)), so
@@ -598,7 +610,8 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The eleven parts other than the CH32V203C8 and the CH32V303VC.**
+- **The ten parts other than the CH32V203C8, the CH32V303CB and the
+  CH32V303VC.**
   The stratum compiles for all thirteen both ways the hardware prologue
   can be built, and the refusals are checked per part by the family
   fixture; what would measure the rest is a board. Two answers are the
@@ -612,16 +625,10 @@ Implemented but not bench-verified, each with what would measure it:
   manual gives the column to some lots alone - its V2.5 revision to
   some lots of the D8 classes alone. A program that gives the debug
   port away, on a die of a known lot, would measure it.
-- **The USB wake-up lines on the CH32V203.** `ExtiLine<n>` reaches each
-  of the four peripheral lines, and three of them are measured by the
-  chapter that owns the source - the PVD's through its software trigger
-  ([sleep.md](sleep.md)), the RTC alarm's as an interrupt, as an event
-  and as a Stop's end ([rtc.md](rtc.md), [sleep.md](sleep.md)), and on
-  the CH32V303VCT6 line 18, which a host's resume raises through the
-  host/device controller while line 20 stays silent
-  ([usbfs.md](usbfs.md)). What would measure the CH32V203's two is its
-  device controller's wake-up armed under a host's suspend (line 18)
-  and a board with a connector on PB6/PB7 (line 20).
-- **The configuration lock on a whole mask**, and what a peripheral
-  reset pulse does to a standing lock: the suite locks one pin of one
-  port, which is all it can afford when the lock stands until a reset.
+- **Line 20 on the CH32V203**, the host/device controller's wake-up on
+  that part: the device controller's resume comes on line 18 (above), and
+  the host/device controller's pads PB6/PB7 carry no connector on the
+  WeAct board; a board with one would measure it.
+- **The configuration lock on a whole mask**: the suite locks one pin of
+  one port, which is all it can afford when the lock stands until a
+  reset or the port's reset pulse.

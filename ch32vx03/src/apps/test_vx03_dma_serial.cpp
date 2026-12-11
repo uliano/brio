@@ -95,7 +95,9 @@
 //      DMA1's channel 3, a lower number than the ring's 6, at the copy
 //      engine's default level: every byte in order, no overrun, no channel
 //      given up; the copy's rate against its rate alone; and the CONTROL,
-//      the same load against a ring told rx_priority = low, which overruns.
+//      the same load against a ring told rx_priority = low, which overruns;
+//      then at 115200 under copies of 4 KB, the ring at very_high whole and
+//      the ring at low losing data
 //      WHERE UART4 IS THE LINK (the second key): the far chip's counting
 //      blast into UART4's ring of 512 on DMA2's channel 3, the copy on
 //      DMA2's channel 1, the far chip stating its rate and UART4's transmit
@@ -1292,7 +1294,21 @@ volatile uint32_t copies_done = 0;
 /// The copy engine's completion is channel 3's vector's while this stands.
 volatile bool copy_mode = false;
 
-void copy_once() { (void)Copier::copy(destination + copy_bytes, destination, copy_bytes); }
+/// Letter q's 115200 rows: each copy FOUR kilobytes, from the image's pattern
+/// in flash into the scratch block - one block of some 176 us at the SRAM
+/// copy's rate (2 KB in about 12700 cycles) before whatever the flash's reads
+/// add, two character times at 115200 (86.8 us each). The letter prints the
+/// copies' count and time, so the block's real length is read beside it.
+constexpr uint16_t big_copy_bytes = 4096;
+volatile bool copy_big = false;
+
+void copy_once() {
+    if (copy_big) {
+        (void)Copier::copy(destination, source_first_bytes(), big_copy_bytes);
+    } else {
+        (void)Copier::copy(destination + copy_bytes, destination, copy_bytes);
+    }
+}
 
 /// THE SENDER: the fourth port's transmitter, fed by a bare transmit
 /// engine on its own slot with the image's pattern and no interrupt -
@@ -1627,6 +1643,26 @@ void tq_priority() {
         bench.verdict("and the load is real: with the ring told rx_priority = low the same copies "
                       "overrun it",
                       l1.level == static_cast<uint8_t>(DmaPriority::low) && l1.hw > 0u);
+
+        // THE RULE'S REACH AT 115200 (docs/design/dma.md): a copy block of 4 KB
+        // outlasts two character times there, so a ring armed at low loses data
+        // as soon as one block runs over it, its vector entered for what it can
+        // still see; the ring at very_high takes every byte. One 4 KB block of
+        // the stream each (355 ms of wire), the copies back to back.
+        copy_big = true;
+        const Cell b1 = stream_cell<Fat, 1, F>(115'200UL, 1, true);
+        const Cell bl = stream_cell<FatLow, 2, F>(115'200UL, 1, true);
+        copy_big = false;
+        print_cell("115200, 4 KB copies back to back", b1);
+        print_cell("115200, 4 KB copies, the ring at low (the control)", bl);
+        bench.verdict("AT 115200 UNDER 4 KB COPIES the ring at very_high takes every byte of 4 KB in order, no "
+                      "overrun, no channel given up",
+                      b1.got == b1.sent && b1.sent == source_bytes && b1.bad == 0u && b1.hw == 0u && b1.ring == 0u &&
+                          b1.faults == 0u && b1.copies > 0u);
+        bench.verdict("... and told rx_priority = low the same ring loses data there: a 4 KB block of a copy on a "
+                      "lower channel outlasts a character time",
+                      bl.level == static_cast<uint8_t>(DmaPriority::low) && bl.copies > 0u &&
+                          (bl.hw > 0u || bl.got < bl.sent));
         all_off2<2>();
         all_off();
     }

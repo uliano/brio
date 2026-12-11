@@ -74,10 +74,12 @@
 //   b  THE HOST WITH ITS MISO HELD BY ITS OWN PORT, no wire: frames of
 //      all ones and all zeros read back, both widths, both bit orders,
 //      the four modes read back out of CTLR1
-//   c  THE LOOPBACK on SPI1 (the CH32V203C8T6's strap): what no peer on
+//   c  THE LOOPBACK on SPI1 (the WeAct boards' strap): what no peer on
 //      this desk can judge - a polled read back, a command phase and a
 //      read with no out buffer, the ladder above the pair's ceiling to the
-//      strap's 36 MHz, 4 KB at the fastest code that passes clean, both
+//      strap's 36 MHz, 4 KB at the fastest code that passes clean, the
+//      high-speed read at /2 - 72 MHz of SCK - without HSRXEN, with it, and
+//      with HSRXEN2 where the die keeps it, the counts printed, both
 //      DMA engines - a command phase in the loop before its data block at
 //      one frame and at 32, 16-bit frames on them as half-words over aligned
 //      buffers and refused one byte off - and
@@ -178,7 +180,8 @@
 //   n  THE DEMOTED HOST: an engined write the far chip's select demotes
 //      mid-way, ended spi_dma_fault at the mode fault by the error
 //      interrupt and the next request spi_ok on the block its start() reset
-//   o  REBASE(): the engine at three rates of a DynamicClock
+//   o  REBASE(): the engine at three rates of a DynamicClock, and a request's
+//      cs_setup_us timed at each against the new HCLK
 //   q  A HANDLER BESIDE THE POLLED LOOP IS A GAP ON THE BUS: a TIM3 handler
 //      holding the core longer than a frame every 5 us, beside the polled
 //      receive loop at /8 of PB1 - every window exact, the time it costs
@@ -1161,6 +1164,71 @@ Dma1::Request request(const uint8_t* tx, uint8_t* rx, bool polled) {
 
 }  // namespace kl
 
+/// THE HIGH-SPEED READ ON THE STRAP: SPI1 at /2 - 72 MHz of SCK, PB2 = HCLK =
+/// 144 MHz, the rate 20.4.10's mode is for - reading its own MOSI back through the
+/// PA7-PA6 strap, 256 frames polled one at a time on the resource, so the gap
+/// between frames is the loop's and the round trip measured is the one inside a
+/// frame. `hs` sets HSRXEN, `hs2` HSRXEN2 on top where the class has it and the die
+/// keeps it (high_speed_read2(): `kept` says which). Counted: frames that never came
+/// (a tick each at most, a frame being 111 ns), frames read wrong, and among them
+/// the ones read ONE BIT LATE - the byte shifted one place toward the least
+/// significant end with the previous byte's last bit on top, a sample taken before
+/// the answer's edge.
+struct StrapTop {
+    bool done = false;
+    bool kept = false;
+    uint16_t wrong = 0;
+    uint16_t late = 0;
+};
+
+template <bool d8 = (device::device_class == DeviceClass::v30x_d8)>
+StrapTop strap_top_run(bool hs, bool hs2) {
+    StrapTop t{};
+    constexpr uint16_t n = 256;
+    S1::bus_clock(true);
+    S1::reset();
+    (void)S1::remap(0);
+    (void)S1::configure({.role = SpiRole::host, .clock = SpiClock::div2, .nss = SpiNss::software});
+    bool up = true;
+    if (hs) {
+        up = S1::high_speed_read(true);
+    }
+    if constexpr (d8) {
+        if (hs2) {
+            t.kept = S1::high_speed_read2(true, SysClock::pclk2_hz);
+        }
+    }
+    S1::enable();
+    S1::flush_rx();
+    uint8_t prev = 0;
+    uint16_t came = 0;
+    for (uint16_t i = 0; up && i < n; ++i) {
+        const uint8_t want = static_cast<uint8_t>(0x5Au + i * 0x0Bu);
+        S1::data8(want);
+        if (!wait_ticks<P>([] { return S1::rxne(); }, 1u)) {
+            break;
+        }
+        const uint8_t got = S1::data8();
+        ++came;
+        if (got != want) {
+            ++t.wrong;
+            if (got == static_cast<uint8_t>((want >> 1) | ((prev & 1u) << 7))) {
+                ++t.late;
+            }
+        }
+        prev = want;
+    }
+    t.done = up && came == n;
+    (void)S1::high_speed_read(false);
+    (void)S1::disable();
+    return t;
+}
+
+void print_strap_top(const char* label, const StrapTop& t) {
+    print(serial, "    ", label, ": ", t.done ? "done" : "STALLED", ", ", t.wrong, " of 256 wrong (", t.late,
+          " one bit late)", crlf);
+}
+
 void tc_loop() {
     if (!need_loop()) {
         return;
@@ -1270,6 +1338,27 @@ void tc_loop() {
     }
     bench.verdict("FOUR KILOBYTES at the fastest code the strap carries, byte-exact",
                   top.has_value() && bad_chunks == 0u);
+
+    // ---- the high-speed read at 72 MHz of SCK, on the strap ----
+    // Counts printed and not judged: what the mode buys on a loop is this die's
+    // answer timing against its own sample, which no written figure states, and a
+    // host's RXNE comes whatever MISO carried, so no verdict here could fail on the
+    // data. The counts are the reading.
+    const StrapTop top_plain = strap_top_run<>(false, false);
+    const StrapTop top_fast = strap_top_run<>(true, false);
+    const StrapTop top_two = strap_top_run<>(true, true);
+    print(serial, "  256 bytes polled on the strap at /2, ", SysClock::pclk2_hz / 2u / 1000u, " kHz of SCK:", crlf);
+    print_strap_top("without HSRXEN", top_plain);
+    print_strap_top("with HSRXEN", top_fast);
+    if (top_two.kept) {
+        print_strap_top("with HSRXEN and HSRXEN2", top_two);
+    } else {
+        print(serial, "    HSRXEN2: ",
+              device::device_class == DeviceClass::v30x_d8 ? "not kept - this die's lot has no HSRXEN2"
+                                                            : "not this class's (20.4.10)",
+              crlf);
+    }
+    host_ready();
 
     // ---- the DMA engines ----
     dma_host_live = true;
@@ -2362,9 +2451,22 @@ void pair_pads_alone() {
     }
 }
 
+/// Letter o's clock round in force: the HCLK a DynamicClock switch left and the
+/// ceiling that letter declares, 0 outside it. The command path initializes the
+/// pair's host with the suite's static Clock type, whose arithmetic is 144 MHz's;
+/// inside the round that would leave the host computing for a rate not in force
+/// (the bus, the ceiling, the select's setup rate), so the path then commits the
+/// rate in force behind the init() - the sequence a DynamicClock's own switch
+/// runs.
+uint32_t pair_rate_hz = 0;
+uint32_t pair_ceiling_hz = 0;
+
 bool link_command_mode() {
     pair_dma_live = false;
-    const bool ok = PairHost::init(clock);
+    const bool ok = PairHost::init(clock, pair_ceiling_hz);
+    if (pair_rate_hz != 0u) {
+        PairHost::commit(pair_rate_hz);
+    }
     PairNss::output(true);
     dec.reset();
     return ok;
@@ -6092,12 +6194,51 @@ using DynRounds = brio::RateRound<brio::Managed<brio::Ch32vx03Platform<>, Dyn>>;
 /// bus and /16 on a 72 MHz one.
 constexpr uint32_t rebase_ceiling = 6'000'000;
 
+/// THE SELECT'S SETUP TIME AT THE RATE IN FORCE: a polled write of one frame on
+/// the pair's host with no select (cs null, the far client's select held high by
+/// the suite, so it hears nothing), its start() timed on Ticker::cycles() - HCLK
+/// cycles at the rate in force, the ticker being one of the clock's users - with
+/// `setup_us` asked; the least of four runs, so that a tick entry (one in a 50 us
+/// window about once in twenty runs) lengthens none of them but by a chance under
+/// one in a hundred thousand. The run without the setup is the same path but for
+/// the delay_us() call, so the difference of the two is the delay as spent.
+uint32_t setup_span(uint8_t setup_us) {
+    static const uint8_t one = 0xA5;
+    PairHost::Request r{};
+    r.cs = {};
+    r.tx = lend<Lease::reply>(&one);
+    r.rx = lend<Lease::reply>(static_cast<uint8_t*>(nullptr));
+    r.len = 1;
+    r.clock = SpiClock::div2;
+    r.mode = SpiMode::mode0;
+    r.bits = SpiDataSize::bits8;
+    r.engine = SpiEngine::polled;
+    r.cs_setup_us = setup_us;
+    uint32_t best = UINT32_MAX;
+    for (uint8_t k = 0; k < 4u; ++k) {
+        const uint32_t t0 = Ticker::cycles();
+        (void)PairHost::start(r);
+        const uint32_t t = Ticker::cycles() - t0;
+        best = t < best ? t : best;
+    }
+    return best;
+}
+
 void to_rebase() {
     if (!need_peer()) {
         return;
     }
     bool books = true;
     bool wires = true;
+    bool setups = true;
+    // cs_setup_us = 40 at each rate: 40 x HCLK in MHz cycles, the delay rate
+    // commit() recomputes. Bound: delay_us() ends at the first poll of the STK's
+    // counter past the cycles asked (a turn of a load, a subtraction and a
+    // compare, under 20 cycles) after its own multiply and gate (under 20 more):
+    // within 40 cycles over; 100 is the bound. A rate left at the one before the
+    // switch would be off by half (144 against 96 MHz) or by a factor of two (96
+    // against 48): thousands of cycles.
+    constexpr uint8_t setup_asked_us = 40;
     for (uint8_t i = 0; i < Dyn::rate_count; ++i) {
         // The ceiling stands from an init() at the rate in force; then the
         // switch, whose switch is the commit() this letter is about.
@@ -6118,6 +6259,18 @@ void to_rebase() {
         books = books && book;
         const uint32_t engine_bus = PairHost::reference_hz();
         const uint32_t div2_hz = PairHost::sck_hz(SpiClock::div2);
+        // THE SELECT'S SETUP, timed on the host the switch committed and nothing
+        // else: before the exchange, whose command path initializes the host again.
+        console_drain_ticks();
+        PairNss::set();   // the far client deselected: the timed frames are nobody's
+        const uint32_t bare = setup_span(0);
+        const uint32_t with = setup_span(setup_asked_us);
+        const uint32_t spent = with - bare;
+        const uint32_t want_setup = static_cast<uint32_t>(setup_asked_us) * (hz / 1'000'000u);
+        const bool setup_ok = with > bare && spent >= want_setup && spent <= want_setup + 100u;
+        setups = setups && setup_ok;
+        pair_rate_hz = hz;
+        pair_ceiling_hz = rebase_ceiling;
         // A request at /2 against the far client: clamped to the ceiling,
         // never faster than it on the core's counter (each of its 256
         // bits at least HCLK / 6 MHz cycles long), every frame exact both
@@ -6129,12 +6282,16 @@ void to_rebase() {
         const uint32_t floor_cycles = static_cast<uint32_t>(256ULL * hz / rebase_ceiling);
         const bool wire = exact(e, o) && o.cycles >= floor_cycles;
         wires = wires && wire;
+        pair_rate_hz = 0;
+        pair_ceiling_hz = 0;
         console_drain_ticks();
         print(serial, "  ", hz / 1'000'000u, " MHz (bus ", bus / 1'000'000u, "): the engine's bus ",
               engine_bus / 1'000'000u, " MHz, the ceiling /", ceiling ? spi_division(*ceiling) : 0u,
               " (code ", want_code, " asked), /2 runs at ", div2_hz / 1000u,
               " kHz; 32 frames at /2: ", o.cycles, " cycles (", floor_cycles,
               " at least), ", exact(e, o) ? "exact both ways" : "NOT EXACT", crlf);
+        print(serial, "    cs_setup_us = ", setup_asked_us, ": the request ", spent, " cycles longer than without ",
+              "(", want_setup, " asked at this rate)", crlf);
     }
     console_drain_ticks();
     (void)brio::drained_switch<Ruler, Serial>([&] { return DynRounds::set_index(0); });
@@ -6145,6 +6302,9 @@ void to_rebase() {
     bench.verdict("... and at each rate a request at /2 runs clamped to the ceiling - never faster than it on the "
                   "core's counter - exact both ways against the far client",
                   wires);
+    bench.verdict("COMMIT() RECOMPUTES THE SELECT'S SETUP TIME: at each rate a request's cs_setup_us of 40 spends "
+                  "40 us of the new HCLK, within 100 cycles over (the letter's arithmetic)",
+                  setups);
     bench.verdict("the suite's own rate is in force again, the command channel answering", command(Op::ping));
     pair_done();
 }

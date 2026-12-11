@@ -418,8 +418,9 @@ parts'.
   each pad. On the CH32V303CBT6, buffered, every mid-scale code read
   within 10 to 13 counts of itself over ten runs (the worst PA4's 3594
   to 3597 for 3584), code 0 read 1 to 3 counts and 4095 read 4092 to
-  4094; unbuffered, within 2 to 4 counts, code 0 at 1 to 4 and 4095 at
-  4092 to 4094. On the CH32V303VCT6, buffered, within 13 counts (the
+  4094; unbuffered, each code read as the median of seven conversions,
+  within 3 counts, code 0 at 2 and 4095 at 4092 or 4093, the seven of a
+  code spreading by up to 17 counts. On the CH32V303VCT6, buffered, within 13 counts (the
   worst PA5's 3597 for 3584), code 0 at 0 and 4095 at 4084 and 4088 -
   some 10 mV under the supply; unbuffered, within 10 counts, code 0 at
   0 and 4095 at 4085 and 4086. Both parts well inside table 4-45's
@@ -485,6 +486,11 @@ parts'.
   against 3072 on the CH32V303CBT6 (1207 and 3067 on the CH32V303VCT6) -
   and each channel alone drove its own pad the same way. V2.3's two-channel
   note does not hold on this silicon.
+- **The same owner over its own held request** (letter s, the
+  CH32V303CBT6, ten runs): DAC1 released with three triggers' requests
+  unanswered and DMAEN1 set, then initialized again - its reset first -
+  moved no entry before the pace and then made its two laps of twenty
+  triggers in 20 ms at 1 kHz, no fault.
 
 ## Not covered yet
 

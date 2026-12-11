@@ -1079,10 +1079,14 @@ struct Usart {
     }
 
     /**
-     * CTLR4's CHECK_SEL: the parity bit held at ONE (mark) or at ZERO
-     * (space) instead of computed, or back to the computed one (off). The
-     * FRAME that carries the bit - M and PCE - is configure()'s: a
-     * parity bit has to be there for its level to be held. False, with
+     * CTLR4's CHECK_SEL: a level, ONE (mark) or ZERO (space), held
+     * instead of the computed parity, or back to the computed one (off).
+     * The FRAME - M and PCE - is configure()'s, and the two directions
+     * differ (docs/ch32vx03/usart.md, "Bench findings"): the receiver
+     * checks the held level against a frame's parity bit (MS_ERR), while
+     * the transmitter computes that bit as without the register and holds
+     * the level only in a nine-bit frame with no parity bit, as its ninth
+     * bit. False, with
      * nothing written, on a die whose CTLR4 is not there (the probe runs
      * on the first call, which wants the port disabled) and for a code the
      * field does not have; true when the field reads back as asked.

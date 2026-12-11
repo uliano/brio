@@ -60,7 +60,7 @@
 //      restarted while the tree runs off the crystal
 //   f  the clock security system armed over a running crystal: CSSON
 //      reads back, the flag stays clear and the non-maskable interrupt
-//      never fires
+//      never fires (its failure is letter m's)
 //   g  the clock output on PA8: every source this class has, set and
 //      read back, and the pad claimed and released; where PA8 is
 //      strapped to PA6 (the CH32V203C8T6's board - probed, not assumed)
@@ -89,18 +89,26 @@
 //   l  the crystal is the default: a round asked by hertz at 144 MHz and
 //      at 8 MHz lands on the crystal's rate of each twin pair, SWS and the
 //      PLL's source read back from RCC, and the HSI's twin by its index
+//   m  (by name, outside z) THE SECURITY SYSTEM'S FAILURE AND THE FORCED
+//      COMMIT: the crystal stopped by handing its pads to port D as
+//      floating inputs (never driven) - first under the HSI's PLL, where a
+//      silent detector cannot hang the core, then under the crystal's PLL
+//      - or by tweezers on OSC_IN where the remap does not stop it (a
+//      bounded wait, said on the console); the failure body's record, then
+//      follow_failure() and the console back at the bare HSI's divisor
 //
-// On the four 32 KB parts letter j is an image of its own (the groups line
+// On the four 32 KB parts letters c and j to m are an image of their own (the groups line
 // below; design/overview.md, "A suite's image fits the family's smallest
 // chip"): beside letters a to i it left the CH32V203C6's image 2 % of its
 // flash.
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abdefghi,cjkl
+// build: groups = abdefghi,cjklm
 // build: monitor_speed = 115200
 
 #include <stdint.h>
 
+#include "ch32vx03/afio.hpp"
 #include "ch32vx03/clock.hpp"
 #include "ch32vx03/delay.hpp"
 #include "ch32vx03/pfic.hpp"
@@ -187,10 +195,17 @@ struct Ruler {
 };
 static_assert(PllXtal144::hz == Ruler::hz());
 
-/// The non-maskable interrupt's tally (letter f): the clock security
-/// system's own count, and anything else that took that vector.
+/// The non-maskable interrupt's tally (letters f and m): the clock
+/// security system's own count, and anything else that took that vector.
+/// css_follow selects the body: the RCC's bare flag clear (letter f and
+/// letter m's first stage, where SYSCLK never ran on the crystal) or the
+/// dynamic clock's failure body (letter m's forced commit). css_at_cycles
+/// is the core's count when the body ran, read only where no commit has
+/// restarted the count in between (letter m's first stage).
 volatile uint32_t css_events = 0;
 volatile uint32_t nmi_others = 0;
+volatile bool css_follow = false;
+volatile uint32_t css_at_cycles = 0;
 
 /// The RCC vector's tally (letter e): how many times a root's ready flag
 /// raised the line, and which flags the body found standing.
@@ -714,10 +729,7 @@ void tf_css() {
     bench.verdict("CSSON clears", !Rcc::clock_monitor());
     Rcc::hse_stop();
 
-    print(serial, "  the failure itself is not staged here: it wants the "
-                  "crystal killed on the board, and what the silicon does with "
-                  "it - SYSCLK back on the HSI, the PLL off, the flag set - is "
-                  "in the driver's header and not measured", crlf);
+    print(serial, "  the failure itself is letter m's, by name: it stops the crystal", crlf);
 }
 
 // ---------------------------------------------------------------------------
@@ -1188,7 +1200,9 @@ BRIO_CH32_VECTOR(rcc_handler) {
 }
 
 BRIO_CH32_VECTOR(nmi_handler) {
-    if (brio::Rcc::css_isr()) {
+    const bool css = css_follow ? SysClock::failure_isr() : brio::Rcc::css_isr();
+    if (css) {
+        css_at_cycles = brio::Ticker::cycles();
         css_events = css_events + 1u;
     } else {
         nmi_others = nmi_others + 1u;
@@ -1253,6 +1267,213 @@ static void tl_crystal_default() {
     bench.verdict("and the boot rate again", go_to(boot_rate) && rate_in_force(boot_rate));
 }
 
+/// m: THE CLOCK SECURITY SYSTEM'S FAILURE, and the forced commit behind it
+/// (DynamicClock::failure_isr() and follow_failure()). By name, outside z:
+/// it stops the board's crystal on purpose.
+///
+/// HOW THE CRYSTAL IS STOPPED, and what is never done. AFIO's PD0PD1_RM
+/// (RM 10.2.11.2, PCFR1 bit 15) hands the oscillator's two pads to port D
+/// - "1: pins are used as GPIO ports" - and the section says nothing of
+/// what the bit does to an oscillator that is running. Neither the manual
+/// nor the datasheet (V2.8: 4.2's injected current, 4.3.5's OSC_IN tables)
+/// says that the pad can be DRIVEN while HSEON stands, so this letter
+/// never drives it: both pads are made floating inputs before the bit is
+/// set, and a floating input drives nothing, whatever the bit does to the
+/// oscillator. Whether that stops the crystal is what the first stage
+/// measures, with SYSCLK on the HSI's PLL, which the security system
+/// leaves running (3.3.6: only an HSE-fed SYSCLK is moved), so nothing
+/// hangs if the crystal stops and the detector stays silent. Only when
+/// that stage saw the crystal stop AND the detector fire does the second
+/// stage repeat it with SYSCLK on the crystal's PLL. Where the bit does
+/// not stop the crystal, or the part has no such bit (the LQFP100, whose
+/// PD0 and PD1 are pins of their own), the stop is by HAND: the letter
+/// asks for OSC_IN to be touched to ground with tweezers - an input pad
+/// pulled to its own ground, within the absolute maximum ratings - and
+/// waits a bounded time for it.
+///
+/// WHAT IS JUDGED in the second stage: the failure body ran (the flag
+/// stood, the state is `failed`), the silicon moved SYSCLK to the HSI
+/// with the prescalers as they were (HCLK 8 MHz, the HPRE of 144 MHz being
+/// 1) and stopped the crystal, the record names that rate and an index
+/// whose rate is at or above it; then follow_failure() answers done with
+/// the pack's bare-HSI rate in force, and the console's own line after it
+/// is the proof the port followed. The crystal is started again and the
+/// boot rate taken back; the letter leaves the pads to the oscillator,
+/// the detector off and the crystal stopped.
+///
+/// THE BOUNDS. The detector's reaction time is in neither document; the
+/// STM32F1's comparable detector trips within a few HSE periods. 100 ms is
+/// a staging budget, not a judged figure: 800 000 periods of the 8 MHz
+/// crystal, so a detector that has not fired in it is not going to, and
+/// the first stage prints the time it took (on the core's count at
+/// 144 MHz, nothing having restarted it). The hand's budget is 30 s, a
+/// person's reach for a pair of tweezers. Both waits are on the kernel
+/// tick, which the failure body reloads for the HSI's rate, so they stay
+/// milliseconds across the fall.
+constexpr uint32_t css_stage_ticks = 100u;     // 800 000 crystal periods (above)
+constexpr uint32_t css_hand_ticks = 30'000u;   // a person's reach (above)
+constexpr uint32_t css_release_ticks = 2'000u; // the tweezers lifted before the crystal is restarted
+
+/// Hand the oscillator's pads to port D (on) or back to the oscillator
+/// (off), both pads floating inputs first so that nothing drives either.
+/// False where this part has no such field: the remap leg is not there.
+/// A template so that the pads it names are instantiated only on a part
+/// that has the field.
+template <bool Has = device::osc_pads_as_pd0_pd1, char L = 'D'>
+bool osc_pads_to_gpio(bool on) {
+    if constexpr (Has) {
+        if (on) {
+            Pin<L, 0>::input();   // floating: drives nothing
+            Pin<L, 1>::input();
+        }
+        return Afio::remap(Remap::pd0_pd1, on ? 1u : 0u);
+    } else {
+        (void)on;
+        return false;
+    }
+}
+
+static void tm_css_failure() {
+    print(serial, "m the clock security system's failure staged, and the forced commit", crlf);
+    // STAGE 1: does handing the pads to port D stop the crystal? SYSCLK on
+    // the HSI's PLL (the boot rate), the detector armed over the crystal.
+    const bool at_boot = go_to(boot_rate) && rate_in_force(boot_rate);
+    const bool started = Rcc::hse_start(false);
+    Rcc::clock_monitor(true);
+    const bool armed = started && Rcc::clock_monitor();
+    bench.verdict("the boot rate, the crystal running and the detector armed over it", at_boot && armed);
+    if (!(at_boot && armed)) {
+        Rcc::clock_monitor(false);
+        Rcc::hse_stop();
+        bench.skip_rest("the detector could not be armed, so no failure can be staged");
+        return;
+    }
+    css_follow = false;
+    uint32_t before = css_events;
+    console_drain();
+    const uint32_t c0 = Ruler::now();
+    const bool remap = osc_pads_to_gpio(true);
+    const bool probe_fired = remap && brio::wait_ticks<P>([&] { return css_events != before; }, css_stage_ticks);
+    const uint32_t probe_us = (css_at_cycles - c0) / (Ruler::hz() / 1'000'000u);
+    const bool probe_hse = Rcc::hse_ready();
+    const bool probe_sws_kept = rate_in_force(boot_rate);
+    // The boot rate put back before anything is printed, should the
+    // silicon have moved it after all (a rate in force costs one read).
+    (void)SysClock::restore();
+    (void)osc_pads_to_gpio(false);
+    Rcc::clock_monitor(false);
+    Rcc::hse_stop();
+    const bool restarts = Rcc::hse_start(false);
+    Rcc::hse_stop();
+    if (!remap) {
+        print(serial, "  this part has no PD0PD1_RM field: the stop is by hand", crlf);
+    } else {
+        print(serial, "  pads to port D under a running crystal: HSERDY ", probe_hse ? "stayed up" : "FELL",
+              ", the detector ", probe_fired ? "fired" : "stayed silent");
+        if (probe_fired) {
+            print(serial, " ", probe_us, " us after the remap");
+        }
+        print(serial, "; with the pads back the crystal starts: ", restarts, crlf);
+        bench.verdict("with the pads back the crystal starts again", restarts);
+    }
+    const bool by_remap = remap && probe_fired;
+    if (remap && !probe_hse && !probe_fired) {
+        // HSERDY falls only with HSEON cleared or by the detector's own
+        // stop (RM 3.3.6), so this branch should not be reached; if the
+        // silicon reaches it, a SYSCLK on that crystal would hang.
+        print(serial, "  HSERDY fell with no failure raised: stage 2 is not staged", crlf);
+        bench.skip_rest("the crystal stopped and the detector stayed silent, so a SYSCLK on it would hang");
+        return;
+    }
+    if (by_remap) {
+        bench.verdict("the failure body left the HSI's PLL running: SYSCLK not fed by the crystal is not moved",
+                      probe_sws_kept);
+    }
+
+    // STAGE 2: the same failure under a SYSCLK on the crystal's PLL. Nine
+    // verdicts when it runs whole; a run that skips them (nobody at the
+    // board, a crystal that cannot be entered) says so in its SKIP line,
+    // and only a run with none skipped closes the question.
+    bench.owes(9);
+    css_follow = true;
+    before = css_events;
+    const bool on_xtal = go_to(xtal_144_rate) && rate_in_force(xtal_144_rate);
+    Rcc::clock_monitor(true);
+    bench.verdict("SYSCLK on the crystal's 144 MHz PLL, the detector armed over it",
+                  on_xtal && Rcc::clock_monitor());
+    if (!(on_xtal && Rcc::clock_monitor())) {
+        Rcc::clock_monitor(false);
+        css_follow = false;
+        (void)go_to(boot_rate);
+        Rcc::hse_stop();
+        bench.skip_rest("the crystal's PLL could not be entered or the detector not armed over it, so no failure "
+                        "is staged under it");
+        return;
+    }
+    if (by_remap) {
+        print(serial, "  SYSCLK on the crystal's PLL, the pads to port D: nothing printed until the forced commit",
+              crlf);
+    } else {
+        print(serial, "  SYSCLK on the crystal's PLL: touch OSC_IN to GND with tweezers within ",
+              css_hand_ticks / 1000u, " s, then lift them", crlf);
+    }
+    console_drain();
+    if (by_remap) {
+        (void)osc_pads_to_gpio(true);
+    }
+    const bool fired = brio::wait_ticks<P>([&] { return css_events != before; },
+                                           by_remap ? css_stage_ticks : css_hand_ticks);
+    const bool was_failed = SysClock::state() == ClockState::failed;
+    const SysclkSource fall_sws = Rcc::sysclk_status();
+    const bool fall_hse = Rcc::hse_ready();
+    const uint32_t fall_hz = SysClock::hz();
+    const uint8_t fall_index = SysClock::rate_index();
+    if (by_remap) {
+        (void)osc_pads_to_gpio(false);
+    }
+    if (!fired) {
+        Rcc::clock_monitor(false);
+        css_follow = false;
+        const bool home = go_to(boot_rate) && rate_in_force(boot_rate);
+        Rcc::hse_stop();
+        print(serial, "  no failure came within ", by_remap ? css_stage_ticks : css_hand_ticks,
+              " ms; back at the boot rate: ", home, crlf);
+        bench.skip_rest(by_remap ? "the second stop raised no failure" : "nobody stopped the crystal in time");
+        return;
+    }
+    const RateChange followed = SysClock::follow_failure();
+    // The console speaks again from here, at the bare HSI's divisor.
+    print(serial, "  the failure: SYSCLK on ", source_name(fall_sws), ", HSERDY ", fall_hse, ", the record ",
+          fall_hz, " Hz at index ", fall_index, "; follow_failure() answered ",
+          followed == RateChange::done ? "done" : "NOT done", crlf);
+    bench.verdict("the failure body ran: the flag stood and the state is failed", was_failed);
+    bench.verdict("the silicon moved SYSCLK to the HSI and stopped the crystal (RM 3.3.6)",
+                  fall_sws == SysclkSource::hsi && !fall_hse);
+    bench.verdict("the record is HCLK as the silicon holds it: the HSI's 8 MHz under the prescalers of 144 MHz",
+                  fall_hz == HsiBare::hz);
+    bench.verdict("and the index held runs at or above it, so delay_us() stays at least as long as asked",
+                  fall_index < SysClock::rate_count && SysClock::rate_hz(fall_index) >= fall_hz);
+    bench.verdict("THE FORCED COMMIT: follow_failure() answers done, the bare HSI in force, the state no longer "
+                  "failed, and this line came through at the divisor it computed",
+                  followed == RateChange::done && rate_in_force(SysClock::index_of<HsiBare>()) &&
+                      SysClock::state() != ClockState::failed);
+    bench.verdict("a second follow_failure() is refused: nothing is left to follow",
+                  SysClock::follow_failure() == RateChange::refused);
+    Rcc::clock_monitor(false);
+    css_follow = false;
+    if (!by_remap) {
+        print(serial, "  lift the tweezers: the crystal is restarted in ", css_release_ticks / 1000u, " s", crlf);
+        console_drain();
+        const uint32_t t0 = Ticker::ticks();
+        while (Ticker::ticks() - t0 < css_release_ticks) {
+        }
+    }
+    bench.verdict("the crystal starts again: a round to its 144 MHz", go_to(xtal_144_rate) &&
+                                                                       rate_in_force(xtal_144_rate));
+    bench.verdict("and the boot rate again", go_to(boot_rate) && rate_in_force(boot_rate));
+    Rcc::hse_stop();
+}
+
 int main() {
     const bool clock_ok = SysClock::init();
     const bool serial_ok = Serial::init(clock, 115200);
@@ -1274,6 +1495,8 @@ int main() {
                  tk_busy_switch);
     bench.letter('l', "the crystal is the default: a round by hertz lands on the crystal's twin",
                  tl_crystal_default);
+    bench.letter('m', "the clock security system's failure staged, and the forced commit (by name; may ask "
+                      "for tweezers)", tm_css_failure, false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=",

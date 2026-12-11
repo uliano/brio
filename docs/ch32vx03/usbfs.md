@@ -334,8 +334,11 @@ the wire.
 
 The controller wants 48 MHz, and the tree's USBPRE divides the PLL by
 1, 2 or 3 to make it (3.4.2): only a PLL at 48, 96 or 144 MHz feeds it,
-and `init()` refuses at compile time a static tree that cannot, and
-answers false under a dynamic clock whose rate in force cannot. The
+and `init()` refuses at compile time a static tree that cannot. It
+refuses a dynamic clock at compile time too: the waits it computes at
+`init()` are for the rate it is given, the driver follows no clock round,
+and a round under a configured device would stop the bus's 48 MHz under
+live transfers - a design of its own. The
 datasheet's note under its clock tree, and the manual's under figure
 3-3, ask the CPU clock to be 48, 96 or 144 MHz whenever USB is used.
 Measured with HCLK divided under a 96 MHz PLL whose 48 MHz USBPRE takes
@@ -355,8 +358,8 @@ of SIE_FREE, 1330 ns ("Endpoint zero's shared buffer"), which the
 release listing's count with its margin (15 instructions, 2 taken
 branches, 1 access on the idle way: 38 cycles) makes 29 MHz
 (`usbfs_look_floor_hz()`); `usbfs_hclk_floor_hz`,
-the higher, is refused below at compile time under a static clock and
-answered false under a dynamic one - above the device controller's 30 on
+the higher, is refused below at compile time - above the device
+controller's 30 on
 the CH32V203. The 48 MHz source select of RCC_CFGR2 - bit 31,
 USBFSSRC in 3.3.5.6's text, USBHSSRC in 3.4.12's table and OTGFSSRC in
 figure 3-2, the clock tree of the CH32V305 and CH32V307, while the
@@ -575,6 +578,22 @@ crystal:
   device descriptor's bytes 8 to 11 after a GET_DESCRIPTOR), never the
   packet's CRC: the block's DMA writes a setup packet's eight bytes alone.
 
+- **The second reception by the buffer register**, on an OUT with its
+  number to itself: letter `v`'s drain and letter `y`'s echo carry it in
+  the suite's turn with the host, ten runs a letter, no step failed.
+- **A number that carries both directions** (`test_vx03_usbfs_shared`:
+  the port's bulk IN on its OUT's number, the port's default): the bulk
+  OUT shares its number with the IN, one half of its slot with the
+  buffer register held for the IN, one credit armed; letter `a` ten runs,
+  and a turn with the host of three runs a letter - `z` 27 verdicts, the
+  echo byte-exact at 426 to 429 KB/s round trip, the counting stream in
+  at 769 to 780 KB/s with no break.
+- **The USB divider at one** (`test_vx03_usbfs48`: the PLL at 48 MHz,
+  USBPRE /1): letter `a` ten runs, the host configuring the device in
+  some 0.6 s, and a turn with the host of three runs a letter - the echo
+  byte-exact at 327 to 330 KB/s round trip, the stream in at 698 to 723
+  KB/s with no break.
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
@@ -597,8 +616,6 @@ Implemented but not bench-verified, each with what would measure it:
   CH32V303 boards alone, and no board of the bench wires a CH32V203's
   PB6/PB7 to a USB connector; such a board, and the suite's `boards` line
   naming it, would judge it.
-- **The second reception by the buffer register** on an OUT with its
-  number to itself: letter `v`'s drain and letter `y`'s echo.
 - **Endpoint zero's hand-over on silicon**, two readings no probe has
   measured: that SIE_FREE reads busy once a data packet's SYNC is taken
   (the floor's reading and the guard of the idle way; a probe's trace of
@@ -612,24 +629,15 @@ Implemented but not bench-verified, each with what would measure it:
   cycles, run tens of microseconds after the setup packet it answers,
   while a Linux host's next setup packet follows a cancelled request by a
   millisecond at least.
-- **A number that carries both directions**: one reception there
-  (`out_slots_shared` 1), fits() refusing a number split across two
-  interfaces and configure_endpoint() an IN over an armed OUT; a host
-  test plays it against a simulated controller that parks a credit as
-  this block would, and configure_endpoint() refuses an OUT claimed over
-  an offered IN too; no image here declares one - a port built with
-  its bulk IN on the OUT's number (the port's default) running letters
-  `y` and `v` would judge it.
 - **The drain of `deconfigure_endpoints()` on SIE_FREE**: no host here
   sends SET_CONFIGURATION with a bulk packet in flight.
 - **The bus's 12 MHz floor** (`usbfs_min_hclk_hz`) and the rungs below it
   were measured with the driver this one replaced; this driver refuses
   anything under the look's 29 MHz, so no image of it can re-measure them
   - they stand as the block's facts, under the floor `init()` holds.
-- **The USB divider at one** (the PLL at 48 MHz, USBPRE /1): the suite
-  runs at 96 MHz, its clock a compile-time type; an image of it at 48 MHz
-  enumerating would judge it, the family fixture compiling that tree.
 - **The automatic pause with this driver's vector**: letter `b` judges the
   block's side (the status byte standing, the stream unbroken over a
   vector held 20 ms); the pass's own handling of the flag it holds is
-  judged only through the letters that carry data.
+  judged only through the letters that carry data, and a letter that
+  holds the pass across a pause while data flows, the bytes and the
+  status judged together, would measure it.

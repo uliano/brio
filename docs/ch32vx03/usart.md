@@ -543,7 +543,9 @@ under odd parity with SPACE - the parity bit computed, as without it -
 and with M_EXT's seven- and five-bit codes stored raw a zero word stayed
 nine bits low, eight data bits and the start. It is the lot the other
 lot-keyed registers of this die already said it is
-([README.md](README.md)).
+([README.md](README.md)). The CH32V303CBT6 of the desk pair has all four,
+and its transmitter holds CHECK_SEL's level only in a frame with no
+parity bit ("Bench findings").
 
 ### The pair: what a second chip measures
 
@@ -932,11 +934,13 @@ U::enable(true);
 
 The reference suite is `test_vx03_serial`, at 144 MHz on each board's
 crystal - PCLK2 144, PCLK1 72 - with USART2 as the instrument on its
-default pads and the console untouched on USART1: 60 pass and 2 skipped
+default pads and the console untouched on USART1: 66 pass and 2 skipped
 in `z` on the CH32V203C8T6's first image with the crossed pair strapped,
 ten runs alike, the far board dark; and the two-board key `y` on its
 second image against the CH32V303CBT6's usart_peer (the pair's section
-above): 73 pass, ten runs alike. The CH32V303VCT6 (44 verdicts
+above): 76 pass, ten runs alike. On the CH32V303CBT6, 40 pass and 3
+skipped in `z` and 85 pass in `y` against the CH32V203C8T6's
+usart_peer, ten runs alike each. The CH32V303VCT6 (44 verdicts
 in `z`, its letter p that series' own, and 85 in `y` with its letters n
 and o) was not run with today's suite. Almost every
 letter needs no wire, and three facts of this silicon are why: the
@@ -1087,7 +1091,9 @@ the desk pair's SPI link, and that part's letters m, q and s with it.
   give-up's mark left standing across `init()`, the consumer's first look
   restarted the ring under the burst - none of the sixteen delivered, one
   skip counted (CH32V203C8T6) - which is why `init()` clears the mark with
-  the rest of the vector's state.
+  the rest of the vector's state: with it cleared the first burst after
+  `init()` arrives whole and in order and no skip is counted, ten runs on
+  each part.
 - **An overrun at a message's tail** (`test_vx03_dma_serial` letter r, both
   parts: on the CH32V203C8T6 USART2's ring fed by the fourth port at 1
   Mbaud, on the CH32V303VCT6 UART4's ring on DMA2 fed by the far chip's
@@ -1124,7 +1130,8 @@ the desk pair's SPI link, and that part's letters m, q and s with it.
   both marks and counts them (`count_marks()`, util/ring.hpp's half-and-full
   rule): both marks at one entry count a lap more than they prove, and the
   view's next look skips - with that count every gap of the held stream
-  was a counted skip, three runs.
+  was a counted skip: one gap of 768 bytes (769 once) and one skip,
+  ten runs of ten.
 - **The ring against a copy** (`test_vx03_dma_serial` letter q, both parts): 16
   KB at 1 Mbaud and 64 KB at 4.5 Mbaud poured into a ring of 512 while a 2
   KB copy ran back to back on a lower channel at the copy engine's default
@@ -1143,6 +1150,35 @@ the desk pair's SPI link, and that part's letters m, q and s with it.
   storage's end delivered whole with nobody reading, a lap the consumer
   missed counted once and skipped, a held run refused at its release
   ([dma.md](dma.md)).
+
+- **The transmit room and edge through the far echo** (letter u of the
+  two-board key, both directions of the pair, ten runs each): 48 bytes
+  written with interrupts masked leave the room at 15 of the ring's 63
+  and the capacity again after the wire; `tx_drained()` reads false
+  before and under the mask, then true once; the 48 come back in order
+  through the far chip's echo - through the interrupt transmitter and
+  through the transmit engine alike. `in_handler()` reads true in USART3's
+  vector, false in the body and under a critical section.
+- **The lot's four features on the CH32V303CBT6** (letter o of its
+  two-board key, ten runs): the CTLR4 probe answers present on USART2 and
+  on USART3 and leaves every other register of each block as it found
+  it; M_EXT keeps a seven-bit word on both; seven- and five-bit words
+  reach the far 8N1 receiver with their top bits the stop's ones (0x55
+  as seven bits summing 852 over four frames, 0x15 as five bits 980);
+  RX_BUSY reads set in some 50800 of 94940 polls while a far frame
+  arrives and clear after it; and the far chip's 8E1 frames into USART3
+  under MARK raise MS_ERR on every zero byte and never on 0x01, under
+  SPACE on every 0x01 and never on a zero byte - the receiver checks the
+  held level (18.10.1). The transmitter does not hold it where the
+  driver's frame has a parity bit: on USART2's own pad a zero word's
+  low run is 10 bits in 8E1 under MARK (CHECK_SEL stored before or after
+  UE alike), 9 in 8O1 under SPACE and 9 in 7E1 under MARK - each the run
+  of the computed bit - and the far even receiver flags no parity error
+  under MARK; it holds the level only on a nine-bit word with no parity
+  (9N1 under MARK: 9 bits low, the ninth bit at one). CTLR4 kept each
+  store it was measured under. So on this die CHECK_SEL is the
+  receiver's check under `configure()`'s parity frames and the
+  transmitter's only in a frame with no parity bit ("Not covered yet").
 
 ## Not covered yet
 
@@ -1169,6 +1205,13 @@ Driver gaps, each with its reason:
 - **The synchronous mode against a peer**: this side is the master and
   its CK pad is counted, so what a slave puts on RX in step with that
   clock is a second board's answer.
+- **MARK and SPACE on the transmit side**: `mark_space()` keeps the frame
+  `configure()` made, and under a frame with a parity bit the
+  CH32V303CBT6 computes the bit and holds CHECK_SEL's level only on its
+  receiver (Bench findings); a frame with no parity bit, where its
+  transmitter does hold it, is not what the verb asks for - a contract
+  that offers the held bit on the wire is a decision to take, and none is
+  built.
 - **The synchronous mode and the smartcard on a CH32V303**: its fourth
   port is a UART4, and of its full USARTs USART1 is the console, USART2's
   CK pad PA4 is no timer's channel-1 input the clock letters count on,
@@ -1177,31 +1220,10 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The held ring's exact count**: letter t's verdict that the held stream
-  shows exactly one gap and one skip, the gap the frames that landed under
-  the mask within its derived edges, run ten times on the CH32V203C8T6,
-  would measure it.
-
-- **`init()` clearing a given-up ring's mark**, on both series:
-  `test_vx03_dma_serial` letter p's last verdict - the first burst after
-  the re-initialization whole, no skip counted - run ten times would
-  measure it.
-- **`tx_room()` and `tx_drained()` on this silicon**, on both series:
-  the same ring and the same dry branch are judged on the host over the
-  simulated PL011 (test/test_pl011) and measured on the STM32F4's
-  silicon ([the STM32F4 USART page](../stm32f4/usart.md), letter h); a
-  letter that writes a run with interrupts masked, reads the room under
-  the mask and the edge after the wire time would measure them here.
 - **Letter l's rate on the wire**: the loopback's 921600 run through the
   transmit engine is timed against the wire like every other loop, and
   neither board carries the PA2-PA3 strap while the crossed pair is
   wired; the strap in place of the pair is what would run it.
-- **The lot's four features on a die that has them**: the MARK parity
-  judged by the far chip's parity check, the short words reaching its
-  8N1 receiver with their top bits the stop's, and RX_BUSY under its
-  frame are letter o's branches for a die that has them, and the
-  CH32V303VCT6 answered no to each; what would measure them is a
-  CH32V303 of a lot whose penultimate sixth digit is not zero.
 - **The debug-port columns once the port is given up**: the refusal is
   measured with the probe attached; a program that gives the port up
   and then brings UART8 up on PA14/PA15 is what would measure the other

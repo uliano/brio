@@ -101,7 +101,14 @@ What decides correctness even there:
   `Flash::isr()` with `BRIO_CH32_VECTOR(name) { body }` or one of its
   two forms ([platform.md](platform.md)); left unbound, the first
   interrupt runs the crt's weak `default_handler`, a spin loop, with no
-  fault and no message. The smallest use arms nothing, and the
+  fault and no message. With the vector armed, `isr()` clears EOP and
+  WRPRTERR the moment an operation ends, before the verb that started it
+  reads the status; so the body counts each WRPRTERR it clears, every
+  write verb takes that count when it clears the flags, and its answer is
+  the status it reads at the end - read first - with an error the body
+  counted meanwhile added: a write into a protected page answers
+  `flash_wrprterr` whether or not the vector ran. `errors()`, a bare read
+  of the status, has no such help. The smallest use arms nothing, and the
   interrupt raised by a real operation is not bench-verified ("Not
   covered yet").
 
@@ -780,6 +787,12 @@ erase each at the end of the tail, and `r` reads what `s` left there at
   what it read before. On the CH32V203C8 the same: no byte of 768
   differing, at 36.05 cycles a word.
 
+- **The flash interrupt at a real operation** (letter w, by name, one
+  run on each of the CH32V203C8T6 and the CH32V303CBT6 - an erase cycle
+  each): the vector armed over a page erase was entered exactly once, at
+  the end of the operation, its body finding EOP (flags 0x20) and no
+  write-protection error.
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
@@ -820,7 +833,8 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The eleven parts other than the CH32V203C8 and the CH32V303VC.** The
+- **The ten parts other than the CH32V203C8, the CH32V303CB and the
+  CH32V303VC.** The
   window's size, and therefore where the medium's zone begins, folds
   through each part's own table, and so do the tail and the split; the
   whole stratum compiles for all thirteen both ways the hardware
@@ -847,8 +861,8 @@ Implemented but not bench-verified, each with what would measure it:
   clear - a power-on-class reset, the one kind that reloads the window -
   the cell still read its second value; an observation with the reset's
   kind unwitnessed, not the measurement.
-- **The flash interrupt raised by a real operation.** EOPIE and ERRIE
-  arm, disarm and stay silent with nothing running, and `isr()` is
-  written; what would measure it is an operation started with the
-  vector enabled, which asks the suite to erase once more than it
-  needs to.
+- **A protected write answered with the vector armed.** The count the
+  body keeps and the verbs compare is compiled for all thirteen parts;
+  what would measure it is a write into a write-protected page with the
+  vector enabled, and no page of either bench board is protected - the
+  protection is the option bytes', which brio reads and never writes.

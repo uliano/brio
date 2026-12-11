@@ -733,8 +733,8 @@ the 32 KB tier it builds as the two group images its header declares,
 
 `test_vx03_sleep` at 96 MHz from the board's crystal, the RTC on the
 board's 32.768 kHz crystal: **56 pass, 0 fail, 3 skipped** in `z`, ten
-runs alike, the skips the CH32V203C8T6's three. The by-name letters were
-not run on this part.
+runs alike, the skips the CH32V203C8T6's three. Of the by-name letters,
+r and l ran on this part (below); the KEY's letter p was not pressed.
 
 **The debug module freezes nothing**: DBGMCU_CR reads 0x0.
 
@@ -777,6 +777,30 @@ bit, mstatus.FS still Dirty.
 **The alarm's own write window: 34 to 60 us** against the same 976 us.
 
 **Size.** 47432 bytes of text.
+
+### Both desk parts: the retention bits across a reset, and the site on the LSI
+
+**Bits 16 to 20 of PWR_CTLR outlive a reset** (letter r, one run on each
+of the CH32V203C8T6 and the CH32V303CBT6): at the boot after a software
+reset, and after a Standby ended by its alarm, the bits read back exactly
+as the leg had set them (0x10000 on the CH32V203C8T6; 0x30000, 0x10000
+and 0x20000 on the CH32V303CBT6), and no bit stood that the leg had not
+set - 2.4.1's closing note ("can only be reset by backup") on these
+dies. The driver does not rely on it: its copy starts at zero and its
+first store writes over them. Each bank came through a Standby whole
+when asked for and lost every painted word when not.
+
+**The timed site on the LSI** (letter l, ten runs on each part): the site
+takes the internal oscillator's rate as the datasheet's upper bound, so
+one deadline lands late on it and never early. Weighed against the
+crystal the LSI ran at about 38800 Hz on the CH32V203C8T6 and 41700 Hz
+on the CH32V303CBT6 (the tick 669 of the stated 1035 in a second on the
+first); the same 500 ms deadline, 512 crystal counts and 513 slept on
+the crystal, became 518 counts on the LSI and a Stop of 774 to 775 ms
+on the first part and 720 to 721 on the second, ended by the LSI's
+alarm and not the rescue - the RTC on the LSI counts through a Stop -
+and inside the derived ceiling over the datasheet's slowest LSI (1207
+ms).
 
 ### On the CH32V303VCT6
 
@@ -891,15 +915,6 @@ Driver gaps, each with its reason:
   what it does to the retention a Stop is chosen for; until a meter and
   a pattern test say otherwise, the configurations this stratum ships
   leave it clear.
-- **The wake-up pad as a STANDBY EXIT.** EWUP claims PA0 and the bit
-  reads back, and edges on that pad were driven from outside the
-  CH32V203C8T6 while its core ran - which is how WUF was found to stay
-  clear there. What is not measured on either part is the documented
-  thing EWUP is for: a rising edge on it ending a Standby. An instrument
-  on the pad with EWUP armed instead of the line would settle it; the
-  CH32V303 board's pad is its key, which nobody presses here, and the
-  CH32V203 board's is shared with USART2's CTS, a wire the serial
-  chapter's flow-control letter wants left alone.
 - **What the VBAT halves of the retention bits are worth.** R2KVBAT
   and R30KVBAT take a write, but neither board has a separate backup
   supply to remove, so nothing here can tell a bank kept on VBAT from
@@ -934,16 +949,13 @@ Implemented but not bench-verified, each with what would measure it:
   CH32V303's, and the kept copy serves whether that die reads the bits
   back or not; what would measure them is the suite's letter r on a
   CH32V203RB.
-- **Whether bits 16 to 20 outlive a reset**, as 2.4.1's closing note
-  says ("can only be reset by backup"): the driver does not rely on it,
-  its copy starting at zero and the first store writing it over them.
-  What would measure it is PWR_CTLR read at the boot after a Standby
-  that set them, on the CH32V203C8T6, whose die reads them back.
-- **The timed site on the LSI.** The arithmetic takes the RTC's rate as
-  a stated upper bound and the internal oscillator's is a wide one
-  (25 to 60 kHz on both parts), so the site works there at the cost of
-  lateness; what would measure it is a letter that arms the same
-  deadline on both sources and prints both spans.
+- **The wake-up pad as a STANDBY EXIT** - a rising edge on PA0 with EWUP
+  armed ending a Standby, the thing EWUP is for. EWUP claims PA0 and the
+  bit reads back (and does not outlive the reset its wake is), and edges
+  on that pad driven from outside the CH32V203C8T6 while its core ran
+  found WUF clear there; letter p enters a Standby and asks for the
+  board's KEY on PA0 within 20 s, the RTC's alarm ending it otherwise,
+  and run with a hand at the board it would measure the exit.
 - **The regulator's two trims as WRITES.** `core_voltage` and
   `low_power_voltage` are read at every boot and never written by the
   suite, because what a lowered core voltage does to the maximum clock

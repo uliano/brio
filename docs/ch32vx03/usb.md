@@ -847,6 +847,23 @@ ten iterations of every letter):
   a whole number of 256-byte periods behind, nor at a loss of a multiple
   of four packets; the numbered pour judges both since.
 
+- **The boot cause after the independent watchdog and after a Standby**
+  (letter r, three runs): with the device off the wire, the watchdog's
+  reset boots with the cause `watchdog` and the line not cold, so the
+  first attach waits only the minimum detach; a Standby's exit, a power
+  reset that kept the supply, boots with the cause `other`, warm, the
+  line not cold, and the retained SRAM's token whole.
+- **The USB divider at one** (`test_vx03_usb48`: the PLL at 48 MHz,
+  USBPRE /1): letter `a` ten runs, the host configuring the device in
+  some 0.6 s, and a turn with the host of three runs a letter, `z` 26
+  verdicts, the echo
+  byte-exact at 293 KB/s round trip and the counting stream in at 651 to
+  661 KB/s with no break.
+- **The device controller's wake-up line** (letter s, ten runs in the
+  suite's turn with the host): lines 18 and 20 armed under the host's suspend, the resume
+  reached the core through line 18, at the resume and not at the
+  suspend, and never through line 20 ([pin.md](pin.md)).
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
@@ -877,22 +894,20 @@ Implemented but not bench-verified, each with what would measure it:
   registers is not covered: they are registers, not packet memory, and
   the damaged dumps differed from the clean ones only in a data toggle,
   which every reception flips.
-- **A SETUP finding endpoint zero's reception at NAK**: taken by 21.2.2
-  (4), refused by 21.3.6's note; letter `a` decides it on every run.
 - **A configuration replaced under traffic** (the drain of
   `deconfigure_endpoints()`): no host here sends SET_CONFIGURATION with a
   bulk packet in flight; a host program that does would measure it.
-- **The boot cause after each reset source**: a power cycle, the pin, a
-  watchdog and a Standby's exit, each read by the suite's boot line.
-- **The USB divider at one** (the PLL at 48 MHz, USBPRE /1): the suite
-  runs at 96 MHz, its clock a compile-time type; an image of it at 48 MHz
-  enumerating would judge it, the family fixture compiling that tree.
+- **The boot cause after a power cycle and after the pin**: the suite's
+  boot line reads it at every boot; a supply cycled and NRST pulled by
+  hand would measure the two (the watchdog's and a Standby's exit are
+  measured, Bench findings).
 - **The packet memory past 384 bytes with two classes**: the suite's one
   port runs on `Usbd<512>` (the memory above 384 in use, the CAN's share
   taken), and two ports in one configuration are a host test's
   (test/test_usb_device), not an image's; an image with two ports would
   judge both on the bench.
 - **The 24 MHz bus floor under this driver**: measured with the driver
-  this one replaced and with the vendor's example; an image of
-  `test_vx03_usb` at 24 MHz running letters `a`, `y` and `v` would
-  re-measure it.
+  this one replaced and with the vendor's example; this driver refuses
+  any HCLK under 30 MHz (`usbd_hclk_floor_hz`), so no image of it can
+  re-measure the floor - it stands as the block's fact, under the floor
+  `init()` holds.

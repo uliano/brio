@@ -72,7 +72,9 @@
 //      the handler in core cycles, beside the same edge a pad raises on
 //      its own line
 //   e  THE CONFIGURATION LOCK on PC13 - LAST in z, because the pad stays
-//      locked until the next reset
+//      locked until the next reset - and port C's own reset pulse over the
+//      standing lock: whether that is a reset the lock yields to, judged
+//      only to leave the key and the writes agreeing
 //   k  THE KEY on PA0, by name: ten seconds of levels at 10 ms while a
 //      person presses the button
 //
@@ -1221,6 +1223,38 @@ void te_lock() {
     bench.verdict("a configuration write after the lock is ignored - the nibble stands (10.2.5: "
                   "only a reset changes it back)",
                   after == before);
+    // WHAT A PERIPHERAL RESET PULSE DOES TO A STANDING LOCK: 10.2.5 says
+    // only a reset undoes it and does not say which. Port C's own pulse
+    // (RCC_APB2PRSTR's IOPCRST, RM 3.4.4) over the lock, then a
+    // configuration write. Three outcomes are coherent - the lock stood
+    // whole (LCKK one, the nibble as locked, the write ignored); the pulse
+    // undid it whole (LCKK zero, the nibble at its reset value, floating
+    // input 0x4, the write taken); or it reset the configuration and kept
+    // the key (LCKK one, the nibble 0x4, the write ignored) - and what they
+    // share is that the key says whether a write takes. Which one is
+    // printed; what is judged is that agreement, never a key gone with the
+    // writes still refused or a key standing over a write that took. PC14
+    // and PC15, the port's other pads, are the 32 kHz crystal's, which the
+    // backup domain owns while LSEON stands whatever the port says.
+    Rcc::reset(Bus::pb2, gpio_clock_for('C'));
+    const bool lckk_pulsed = Port<'C'>::locked();
+    const uint32_t nibble_pulsed = LockPad::nibble();
+    LockPad::input(PinPull::up);
+    const uint32_t nibble_written = LockPad::nibble();
+    const bool write_took = nibble_written != nibble_pulsed;
+    const char* outcome = !write_took && lckk_pulsed && nibble_pulsed == before ? "STOOD whole"
+                          : write_took && !lckk_pulsed && nibble_pulsed == 0x4u ? "was UNDONE whole"
+                          : !write_took && lckk_pulsed && nibble_pulsed == 0x4u ? "kept its key over a RESET configuration"
+                                                                               : "is IN NO COHERENT STATE";
+    print(serial, "  port C's reset pulse over the lock: LCKK ", lckk_pulsed, ", LCKR ",
+          hex(Port<'C'>::regs().LCKR), ", the nibble ", hex(nibble_pulsed), " and after a write ",
+          hex(nibble_written), " - the lock ", outcome, crlf);
+    bench.verdict("after a peripheral reset pulse the key and the writes agree: a write takes exactly when LCKK "
+                  "no longer stands",
+                  lckk_pulsed != write_took);
+    if (write_took) {
+        LockPad::release();
+    }
     // A mask with a pad this package does not bond is refused before
     // anything is written - asked of a port where the package leaves a
     // pin out, if it has one.

@@ -117,9 +117,10 @@ What decides correctness even there:
   nothing checks it.
 - **No sleep while a block is in flight.** In a sleep of any depth on
   the CH32V203C8T6 and the CH32V303VCT6 no bus master but the core gets
-  a cycle ("In Sleep the bus matrix serves the core alone" below; the
-  CH32V303CBT6 gives a reading not yet explained, and a program cannot
-  read which kind of die it runs on), so starting a block takes one
+  a cycle ("In Sleep the bus matrix serves the core alone" below; on
+  the CH32V303CBT6 a channel runs through a sleep at a reduced rate, and
+  a program cannot read which kind of die it runs on), so starting a
+  block takes one
   count of the bus-master count (how many masters other than the core
   are working, `ch32vx03/bus_activity.hpp`, [sleep.md](sleep.md)) and
   `service()` gives it back. While it stands
@@ -490,10 +491,10 @@ bus and the core's own counter count the whole sleep - measured on the
 CH32V203C8T6 and on the CH32V303VCT6, where both controllers starve
 alike. The same starvation is what kills the USB controller's reach
 into its packet memory in Sleep ([README.md](README.md)). The
-CH32V303CBT6 moves about as much across one sleep as the other two dies
-and then far more across ten (the findings below), which is not yet
-explained. A program cannot read which answer its die gives, so the
-mechanism below holds on every die.
+CH32V303CBT6 is another answer: there a channel runs through a sleep at
+some forty per cent of its awake rate (the findings below). A program
+cannot read which answer its die gives, so the mechanism below holds on
+every die.
 
 So on this family a DMA-fed transport does not sleep, and that is a
 mechanism and not a rule the programmer keeps: every verb that sets a
@@ -1090,7 +1091,11 @@ named.
   before the update (1903 trials cut the block, 6289 found it completed):
   the completion vector, entered between the thread's test and its
   clear - four instructions apart in the release listing - had given the
-  same count back first.
+  same count back first. With the two under one mask, as the driver has
+  them, the count was right after every one of the 8192 trials, the
+  sweep crossing the block's end (some 1900 trials cut it, some 6290
+  found it completed), in ten runs on the CH32V203C8T6 and ten on the
+  CH32V303CBT6.
 - **The software priority outranks the channel number, and with the
   priorities equal the lower number takes the bus outright.** Two
   channels of equal work: the one that started SECOND and asked for the
@@ -1100,14 +1105,15 @@ named.
   6161 on the CH32V303CBT6, and at 3054 and 6060 to 6061 on the
   CH32V303VCT6 - channel 1 running at full rate and channel 2 getting
   what was left.
-- **THE SLEEP, MEASURED IN BRIO'S OWN CODE** (letter c). Four kilobytes
-  that take 172 us awake moved 13 bytes across one `idle()` and 131
-  across ten on the CH32V203C8T6, 13 a wake at the 1 kHz tick, ten runs
-  of ten on each of two chips of different lots, the figures the same to
-  the byte (the two boards in
-  [../boards/weact-ch32v203c8.md](../boards/weact-ch32v203c8.md)), and
-  18 and 145 on the CH32V303VCT6's DMA1, 14 a wake, three runs; then each
-  block finished, byte for byte, the moment the core stayed awake.
+- **THE SLEEP, MEASURED IN BRIO'S OWN CODE** (letter c, each sleep's
+  span and the core cycles awake between them recorded). Four kilobytes
+  that take 172 us awake moved 17 bytes across one `idle()` and 284
+  across ten on the CH32V203C8T6, ten runs of ten alike: the first sleep,
+  68 cycles, 5 bytes; every whole sleep after it - 143928 cycles, a tick
+  of the 1 kHz timebase - 11 bytes, and the 72 core cycles awake between
+  two sleeps 19 bytes. On the CH32V303VCT6's DMA1, 18 and 145 across one
+  and ten, 14 a wake, three runs. Each block finished, byte for byte, the
+  moment the core stayed awake.
   The vendor's own library, in a rig no suite here reproduces, moved nine
   to twelve bytes at the entry and eleven a wake on the CH32V203. Both
   say the same: the clocks run and the bus matrix serves the core alone.
@@ -1116,14 +1122,15 @@ named.
   same four kilobytes on DMA2's first channel took 172 us awake and
   moved 20 bytes across one `idle()` and 147 across ten, 14 a wake, then
   finished awake byte for byte.
-- **THE CH32V303CBT6 MOVES THE WHOLE BLOCK ACROSS TEN SLEEPS.** The
-  same four kilobytes, 173 us awake, moved 18 to 19 bytes across one
-  `idle()` - the pipeline's handful, as on the other two dies - and the
-  whole block across ten, on DMA1 and on DMA2's first channel alike,
-  ten runs of ten. Across one sleep that die starves like the others;
-  what moves the rest across the next nine - wakes far longer than the
-  CH32V203C8T6's, or a sleep not entered - is not measured, and the
-  suite's print says so beside the two figures.
+- **THE CH32V303CBT6'S CHANNEL RUNS THROUGH A SLEEP.** The same four
+  kilobytes, 173 us awake, moved 18 or 19 bytes across one `idle()` (21
+  or 22 on DMA2's first channel) - its first sleep 67 cycles long, 6
+  bytes in it, as the other dies' - and the whole block across ten, ten
+  runs of ten: the second sleep lasted 60773 cycles, short of the tick's
+  143928, and moved 4062 bytes, the rest of the block, at some forty per
+  cent of the awake rate; the later sleeps moved nothing, the block
+  done. So on this die the bus matrix does serve a channel in Sleep, more
+  slowly than awake.
 - **All the vectors are the channels' own**: eight on the CH32V203C8T6,
   the eighth on that device class's tail, and on both CH32V303 parts
   DMA1's seven and DMA2's eleven - eighteen blocks, eighteen bodies, each
@@ -1289,7 +1296,11 @@ bound and `recover()`; a read over channel 7 held by
   every tie against 6 - lost about seven bytes in eight to some nine
   hundred overruns at 1 Mbaud. The CFGR read back carries the levels: PL
   3 for the ring, 2 for its transmit channel after its first block, 0
-  for the ring told low.
+  for the ring told low. At 115200 under 4 KB copies back to back (the CH32V203C8T6, ten
+  runs): the ring at very_high took every byte of 4 KB in order, no
+  overrun, no channel given up; told low, it delivered 2049 of 4096 with
+  some 2040 wrong and 2047 overruns at the USART - one block of the copy
+  outlasting a character time.
 - **AN OVERRUN AT A MESSAGE'S TAIL** (letter r, both parts; on the
   CH32V303VCT6 the far chip's messages into UART4's ring on DMA2, the
   staged frame's copy started on its start bit's fall, read off the pad):
@@ -1369,42 +1380,27 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The ledger's single decision on the bench**: the test and the change of
-  a channel's byte under one mask, which the finding above shows is
-  needed; `test_vx03_dma_paced` letter w run ten times on each part, the
-  count exact after every one of its 8192 trials, would measure it.
-- **The priority rule's reach below 1 Mbaud and under paced loads.**
-  Letter q measures the rule at 1 and 4.5 Mbaud against an unpaced copy
-  (the bench finding "The priority rule on the bench"). Two claims behind
-  the rule ([design/dma.md](../design/dma.md)) are not a suite's
-  measurement: that a ring armed at the lowest level loses data from
-  115200 baud up as soon as one block of a copy on a lower channel
-  outlasts a character time, its receive vector taking most of the core
-  while the channel is starved; and that paced loads - an SPI host's two
-  engines at 36 MHz, a timer stream at 1 and 4 MHz - starve no ring at
-  any level. What would measure them is letter q's control run at
-  115200 with a copy block of 4 KB, and letter q with SPI2's two engines
-  and a timer stream in the copy's place, each judged on the ring's bytes
-  and overrun count.
-- **What sets the bytes a sleep moves.** Letter c reads 13 and 14 bytes a
-  wake on the two parts, and a vendor's-library rig read eleven on the
-  CH32V203; the difference is not explained, and nothing here says how much
-  of it is the wake handler's length, the wake latency or the item in
-  flight. What would measure it is letter c with a wake handler of stated
-  lengths, beside the vendor's rig rebuilt on the same die. On the
-  CH32V303CBT6 the whole block moves across ten sleeps after a
-  pipeline's handful across one; letter c with each sleep's length and
-  the core cycles awake between them recorded would say whether those
-  wakes are long or the later sleeps are not entered.
-- **The reset at `init()` on the transports letter s does not stage**:
-  the ADC's and the DAC's streams, and UART4's two requests on DMA2, keep
-  the contract by reading, no run having left a request standing over
-  them. UART4's transmit request is measured held on channel 5; its receive
-  side wants a frame on its pad, both of that port's columns being the desk
-  pair's wires. What would measure them is letter s's stage on each:
-  a converter released with DMA set and a conversion unread, a DAC with its
-  trigger pending, and on UART4 the far chip's frame, each initialized again
-  and its next block read back.
+- **The priority rule under paced loads.** Letter q measures the rule
+  at 115200, 1 and 4.5 Mbaud against an unpaced copy (the bench finding
+  "The priority rule on the bench"). One claim behind the rule
+  ([design/dma.md](../design/dma.md)) is not a suite's measurement: that
+  paced loads - an SPI host's two engines at 36 MHz, a timer stream at 1
+  and 4 MHz - starve no ring at any level. What would measure it is
+  letter q with SPI2's two engines and a timer stream in the copy's
+  place, judged on the ring's bytes and overrun count.
+- **What sets the bytes a sleep moves on the dies that starve.** On the
+  CH32V203C8T6 a whole sleep moves 11 bytes and the 72 cycles awake
+  between two sleeps 19, and a vendor's-library rig read eleven a wake;
+  whether the 11 are the items in flight at the entry or a trickle
+  through the sleep is not separated. Letter c with sleeps of stated
+  lengths, the bytes of each counted, would separate them.
+- **The reset at `init()` on UART4's receive request**, which letter s
+  does not stage: the transmit request is measured held on channel 5, and
+  the receive side wants a frame on its pad, both of that port's columns
+  being the desk pair's wires; the far chip's frame, the port initialized
+  again and its next block read back, would measure it. (The ADC's and
+  the DAC's streams are staged by their own suites:
+  [adc.md](adc.md), [dac.md](dac.md).)
 - **The CH32V203's serial round trip on one pair of pads.** The engines
   themselves carry a wire's data in the two bus chapters - sixteen bytes
   each way through SPI2's pair and a tenure's shapes through I2C1's,
@@ -1413,7 +1409,8 @@ Implemented but not bench-verified, each with what would measure it:
   Mbaud ([usart.md](usart.md)). What has no listener on the CH32V203 is USART2's
   pair to itself: a strap between PA2 and PA3 is what the suite's letter
   g detects and what would close it in one run.
-- **The parts other than the CH32V203C8 and the CH32V303VC.** The request
+- **The parts other than the CH32V203C8, the CH32V303CB and the
+  CH32V303VC.** The request
   table folds through each part's own instances and the whole stratum
   compiles for all thirteen, both ways the hardware prologue can be built
   (`brio check ch32vx03`); the CH32V203RB's TIM5 rows, the smallest

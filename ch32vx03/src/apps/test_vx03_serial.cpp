@@ -141,7 +141,7 @@
 //      with the probe attached, the two columns on the debug port's pads
 //      refused by init()
 //
-// THE TWO-BOARD KEY `y`, letters 1 to 9, outside z: the desk pair's serial
+// THE TWO-BOARD KEY `y`, letters 1 to 9 and u, outside z: the desk pair's serial
 // link - USART3 on PB10/PB11, or UART4 on its second column (PB0/PB1) on
 // the CH32V303RC and VC, vx03_link_dut.hpp - as the DUT, the
 // far chip running usart_peer, driven in band over the link itself
@@ -173,6 +173,11 @@
 //      errored frames the far engine draws (two and twelve bits apart),
 //      and the burst edge from the vector - a burst of one, a burst of
 //      sixteen at 1 Mbaud told within two frames on one interrupt
+//   u  THE TRANSMIT ROOM AND EDGE (util/test_tx_room.hpp): a run written
+//      under the mask through the interrupt transmitter and through the
+//      transmit engine, tx_room() and tx_drained() exact, the run back
+//      whole through the far chip's echo; and the platform's in_handler()
+//      asked in the link's vector, in the body and under a mask
 // and in the same key, where the link's port is UART4, whose engines are
 // DMA2's (the CH32V303RC and VC):
 //   n  UART4'S ENGINES ON DMA2, on its second column: a message round the
@@ -182,10 +187,15 @@
 // registers (ch32vx03/usart.hpp):
 //   o  THE LOT'S REGISTERS: CTLR4 probed on USART2 and the link's port and every
 //      other register compared across the probe; then - where the die has
-//      it - the MARK parity judged by the far receiver; where it has not,
-//      CTLR4 and M_EXT stored RAW and both USART2's own pad and the far
-//      receiver asked whether the register is absent or only write-only;
-//      RX_BUSY polled while the far frame arrives at 1200
+//      it - the MARK parity judged by the far receiver, a zero word's low
+//      run on USART2's pad under every variant of the sequence (CHECK_SEL
+//      stored before and after UE, SPACE, a seven-bit word with parity, a
+//      nine-bit word without) judged against the far receiver's verdict,
+//      and MS_ERR counted on frames the far chip sends with each parity
+//      bit; where it has not, CTLR4 and M_EXT stored RAW and both USART2's
+//      own pad and the far receiver asked whether the register is absent
+//      or only write-only; RX_BUSY polled while the far frame arrives at
+//      1200
 //
 // THE 32 KB TIER does not hold the suite whole (some 29 KB against the
 // CH32V203C6's 28): its four parts build it as two images, letters a
@@ -193,13 +203,14 @@
 // k to s - the flow control, the loops and the pair - in the other (the
 // groups line below; design/overview.md, "A suite's image fits the
 // family's smallest chip"); none of them is an end of the pair, so no
-// digit is in either. The CH32V203C8 builds two images, the single-board
-// letters and the two-board key; the CH32V303CB and VC one each. Letter p
+// key of the two-board set is in either. The CH32V203C8 builds two
+// images, the single-board letters and the two-board key (its digits and
+// u); the CH32V303CB and VC one each. Letter p
 // is the CH32V303RC's and VC's and in no group.
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
 // build: groups = abcdefghij,klmqrst
-// build: groups.v203c8 = abcdefghijklmqrst,123456789
+// build: groups.v203c8 = abcdefghijklmqrst,123456789u
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -218,6 +229,7 @@
 #include "ch32vx03/usart.hpp"
 #include "util/print.hpp"
 #include "util/test_rate.hpp"
+#include "util/test_tx_room.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -246,7 +258,7 @@ constexpr Serial serial;
 
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
-constexpr char second_key = brio::second_key_for("123456789no", 'y');
+constexpr char second_key = brio::second_key_for("123456789nou", 'y');
 TwoKeyTestBench<Serial, second_key, 32> bench;
 /// The wire the peer proof and every letter's own check name.
 constexpr char peer_wire[] = "the pair's serial link (usart_peer's ping)";
@@ -4360,6 +4372,111 @@ uint32_t engine_out(uint32_t rate, uint32_t n) {
 }
 
 // ---------------------------------------------------------------------------
+// u - the transmit room and edge on the link, and in_handler()
+// ---------------------------------------------------------------------------
+//
+// util/test_tx_room.hpp's room leg through the link's Uart, its loop the
+// FAR ECHO: usart_peer echoes each frame it hears, so the run comes back
+// on this end's receiver - neither board carries USART2's PA2-PA3 strap
+// while the pair is wired, and the far chip is the loop both series have.
+// At 115200, 48 frames (under each transport's ring) written with
+// interrupts masked, the room and the edge read under the mask - exact,
+// the transmitter's vector held off and the transmit engine's block
+// releasing its bytes only in its completion handler, held off too - then
+// the wire waited for: 48 frames are 4.2 ms, the echo trails the last by
+// one frame (87 us) and the peer's polled turn, and each wait's bound is
+// 20 ms, four times the run's wire time. Twice: the interrupt transmitter,
+// and the transmit engine on the link's own channel (RM 11.2.3: USART3's
+// on DMA1's channel 2, UART4's on DMA2's channel 5). The far count of the
+// echo is judged beside it, so a run that came back short says which end
+// lost it. Then the platform's in_handler(): asked by the link's vector
+// after the transport's body (armed for this letter alone), in the
+// letter's body, and under a critical section.
+
+/// The link with the transmit engine alone, the receiver interrupt-driven.
+using LinkTxDma = Uart<link_n, P, 256, 64, UartFormat{}, LinkTxEngine, NoDmaEngine, link_column>;
+using HandlerProbe = brio::InHandlerProbe<P>;
+volatile bool probe_armed = false;
+constexpr uint16_t room_run = 48;
+
+/// One room leg over transport `T` at 115200, the far chip echoing: the
+/// leg, and the far report's count through `far_count`.
+template <typename T>
+TxRoomLeg room_leg_on_echo(uint8_t owner, uint16_t& far_count) {
+    static_assert(room_run < T::tx_capacity(), "the run must fit the ring with room to spare");
+    static uint8_t run[room_run];
+    for (uint16_t i = 0; i < room_run; ++i) {
+        run[i] = static_cast<uint8_t>(0x30u + 11u * i);
+    }
+    TxRoomLeg l{};
+    far_count = 0;
+    link::Params a{};
+    a.cfg.rate = 115'200;
+    a.count = room_run;
+    a.ms = D::bound_ms(115'200, 2u * room_run);
+    const bool acted = D::act(link::Op::echo, a);
+    if (acted && link_up<T>(owner, 115'200)) {
+        D::wait_for_window();
+        uint8_t stale = 0;
+        while (T::read_byte(stale)) {
+        }
+        const auto wait = [](auto done) { return wait_until<Ruler>(done, 20'000u); };
+        l = tx_room_leg<T, P::CriticalSection>(std::span<const uint8_t>(run), wait);
+    }
+    T::release();
+    link_owner = 0;   // after the release, as every letter: a late entry still finds its owner
+    link::Report r{};
+    if (D::report(r, 5)) {
+        far_count = r.count;
+    }
+    return l;
+}
+
+void print_room_leg(const char* name, const TxRoomLeg& l, uint16_t far_count) {
+    print(serial, "  ", name, ": room ", l.idle_room, " idle, ", l.held_room, " after ", l.taken,
+          " written masked, ", l.after_room, " after the wire; edge ", l.edge_before ? "true" : "false",
+          " before, ", l.edge_held ? "true" : "false", " masked, ", l.edge_first ? "true" : "false", " then ",
+          l.edge_second ? "true" : "false", "; ", l.back, " of ", room_run, " back",
+          l.in_order ? " in order" : " OUT OF ORDER", ", the far echo counted ", far_count, crlf);
+}
+
+void tu_room_edge() {
+    if (!ready()) {
+        done();
+        return;
+    }
+    Dma<link_tx_slot.controller>::open();
+    HandlerProbe::reset();
+    probe_armed = true;
+    uint16_t far_plain = 0;
+    uint16_t far_engine = 0;
+    const TxRoomLeg plain = room_leg_on_echo<LinkPlain>(3, far_plain);
+    const TxRoomLeg engine = room_leg_on_echo<LinkTxDma>(4, far_engine);
+    probe_armed = false;
+    const uint8_t said = HandlerProbe::said;
+    const bool body_says = P::in_handler();
+    bool masked_says = true;
+    {
+        P::CriticalSection cs;
+        masked_says = P::in_handler();
+    }
+    print_room_leg("interrupt transmitter", plain, far_plain);
+    print_room_leg("transmit engine", engine, far_engine);
+    judge("the interrupt transmitter: tx_room() the capacity idle, less the run masked, the capacity after the "
+          "wire; tx_drained() false, false, then true once; the run back whole through the far echo",
+          tx_room_leg_ok(plain, LinkPlain::tx_capacity(), room_run) && far_plain == room_run);
+    judge("the transmit engine: the block holds its run in the ring until its completion, the completion that "
+          "empties the ring is the edge, told once; the run back whole",
+          tx_room_leg_ok(engine, LinkTxDma::tx_capacity(), room_run) && far_engine == room_run);
+    print(serial, "  in_handler(): ", said == 2u ? "true" : said == 1u ? "false" : "unasked", " in ",
+          vx03link::port_kind, link_n, "'s vector, ", body_says ? "true" : "false", " in the body, ",
+          masked_says ? "true" : "false", " under a critical section", crlf);
+    bench.verdict("in_handler() is PFIC_GISR's GACTSTA: true in a vector, false in the body and under a mask",
+                  said == 2u && !body_says && !masked_says);
+    done();
+}
+
+// ---------------------------------------------------------------------------
 // n - UART4's engines on DMA2, against the far chip
 // ---------------------------------------------------------------------------
 
@@ -4566,15 +4683,30 @@ bool near_configured(const UartFormat& f, uint32_t baud) {
 /// `ctlr4` and `m_ext` stored RAW - past the verbs, which refuse on a die
 /// whose read-back says no - so a register that TAKES a write and reads
 /// back zero is caught by what the wire does. TIM2's ruler on PA2, no
-/// wire; the port disabled for the stores, both put back to zero after.
+/// wire; the port disabled for the stores - or, `late`, CTLR4 stored
+/// after UE, TE and RE are set - both put back to zero after. The run is
+/// rounded to the nearest bit: the ruler's tick is a few cycles against a
+/// bit of 7500 (PCLK1 over 9600), so two codes a whole bit apart never
+/// round to one figure.
 template <bool on>
-uint32_t raw_low_run(const UartFormat& f, uint16_t ctlr4, uint16_t m_ext) {
+uint32_t raw_low_run(const UartFormat& f, uint16_t ctlr4, uint16_t m_ext, bool late = false,
+                     bool* kept = nullptr) {
     constexpr uint32_t baud = 9600;
     U2::enable(false);
     (void)U2::configure(f, usart_divisor(pclk1, baud));
-    U2::regs().CTLR4 = ctlr4;
+    if (!late) {
+        U2::regs().CTLR4 = ctlr4;
+    }
     U2::regs().CTLR1 = static_cast<uint16_t>(U2::regs().CTLR1 | m_ext);
     port_on<U2>();
+    if (late) {
+        U2::regs().CTLR4 = ctlr4;
+    }
+    // Whether the store is still there when the word goes out: an ignored store
+    // must not pass for a transmitter that computes under CHECK_SEL.
+    if (kept != nullptr) {
+        *kept = (U2::regs().CTLR4 & usart_ctlr4_bits) == ctlr4;
+    }
     spin_us<Ruler>(3000);
     const uint32_t bit_cycles = (timclk1 / pclk1) * usart_divisor(pclk1, baud);
     const uint16_t psc = ruler_prescaler_for(bit_cycles * 14u);
@@ -4630,6 +4762,67 @@ link::Report far_judges(const link::Cfg& far, const UartFormat& f, uint16_t word
     W::regs().CTLR1 = static_cast<uint16_t>(W::regs().CTLR1 & ~usart_m_ext_mask);
     (void)D::report(r, 5);
     return r;
+}
+
+/// What this end's link port made of `count` frames of `value` the far
+/// chip SENDS at `far`, received in `f` with CTLR4 stored raw: the frames,
+/// and how many carried MS_ERR, PE, or a data byte other than `value`.
+struct NearHeard {
+    uint16_t frames = 0;
+    uint16_t ms_err = 0;
+    uint16_t pe = 0;
+    uint16_t wrong = 0;
+};
+
+/// The far chip's `send` into this end's receiver, with CTLR4 raw (the
+/// disabled port's store, as far_judges()'s). The peer starts link::
+/// settle_ms + 2 ms after its ack plus the 4 ms lead-in asked here; this
+/// end's reset, configuration and enable take microseconds of that.
+/// Each frame's STATR is read before its DATAR - the sequence that clears
+/// PE and MS_ERR (18.10.1) - so every frame's flags are its own. The wait
+/// is the action's own bound, bound_ms(): at 9600 eight 8E1 frames are
+/// 9.2 ms against 120 ms.
+template <bool on>
+NearHeard near_hears(const link::Cfg& far, const UartFormat& f, uint8_t value, uint16_t count, uint16_t ctlr4) {
+    NearHeard h{};
+    link::Params a{};
+    a.cfg = far;
+    a.count = count;
+    a.value = value;
+    a.pattern = link::pattern_fixed;
+    a.aux16 = 4;
+    a.ms = D::bound_ms(far.rate, count);
+    if (!D::act(link::Op::send, a) || !link_configured(f, far.rate)) {
+        return h;
+    }
+    W::regs().CTLR4 = ctlr4;
+    port_on<W>();
+    D::flush();
+    // Dropped: a frame short is in h.frames, which the letter judges.
+    (void)wait_until<Ruler>(
+        [&h, value, count] {
+            const uint16_t st = W::status();
+            if ((st & usart_rxne) != 0u) {
+                const uint16_t w = W::read_word();
+                ++h.frames;
+                if ((st & usart_ms_err) != 0u) {
+                    ++h.ms_err;
+                }
+                if ((st & usart_pe) != 0u) {
+                    ++h.pe;
+                }
+                if ((w & 0xFFu) != value) {
+                    ++h.wrong;
+                }
+            }
+            return h.frames >= count;
+        },
+        static_cast<uint32_t>(a.ms) * 1000u);
+    W::enable(false);
+    W::regs().CTLR4 = 0;
+    link::Report r{};
+    (void)D::report(r, 5);
+    return h;
 }
 
 template <bool on = (usart_class_has_lot_registers && link_present)>
@@ -4714,6 +4907,78 @@ void to_lot_registers() {
             judge("under MARK every frame reaches the far receiver (what the transmitted parity bit is under it is "
                   "the finding above)",
                   zero.count == 8u && one.count == 8u);
+
+            // THE LEG THAT SETTLES IT: our sequence or the silicon. WCH's
+            // library has no function for CTLR4 at all - its header names
+            // CHECK_SEL bits 3:2 with MARK 0x0008 and SPACE 0x000C, the
+            // values usart_ctlr4_check() stores - so what is left of OUR
+            // sequence is the order and the frame: CHECK_SEL is stored on a
+            // disabled port with PCE set. On USART2's own pad, no wire, a
+            // zero word's low run under every variant that sequence could
+            // have got wrong - stored after UE instead of before, SPACE
+            // under odd parity, a seven-bit word with parity, and a nine-
+            // bit word with NO parity (a held ninth bit) - each against the
+            // run its computed bit gives: 8E1 10 bits computed and 9 held
+            // at one, 8O1 9 and 10 held at zero, 7E1 9 and 8, 9N1 10 and 9.
+            constexpr UartFormat e8{UartBits::eight, UartParity::even};
+            constexpr UartFormat o8{UartBits::eight, UartParity::odd};
+            constexpr UartFormat e7{UartBits::seven, UartParity::even};
+            constexpr UartFormat n9{UartBits::nine, UartParity::none};
+            bool k_mark = false, k_late = false, k_space = false, k_seven = false, k_nine = false;
+            const uint32_t pad_mark = raw_low_run<on>(e8, usart_check_mark, 0, false, &k_mark);
+            const uint32_t pad_late = raw_low_run<on>(e8, usart_check_mark, 0, true, &k_late);
+            const uint32_t pad_space = raw_low_run<on>(o8, usart_check_space, 0, false, &k_space);
+            const uint32_t pad_seven = raw_low_run<on>(e7, usart_check_mark, 0, false, &k_seven);
+            const uint32_t pad_nine = raw_low_run<on>(n9, usart_check_mark, 0, false, &k_nine);
+            const bool kept_all = k_mark && k_late && k_space && k_seven && k_nine;
+            print(serial, "  a zero word's low run on USART2's pad, CHECK_SEL stored raw: 8E1 MARK ", pad_mark,
+                  " (stored after UE ", pad_late, "), 8O1 SPACE ", pad_space, ", 7E1 MARK ", pad_seven,
+                  ", 9N1 MARK ", pad_nine, "; CTLR4 kept the store in ",
+                  static_cast<uint8_t>(k_mark + k_late + k_space + k_seven + k_nine), " of 5", crlf);
+            const bool pad_whole = (pad_mark == 10u || pad_mark == 9u) && (pad_late == 10u || pad_late == 9u) &&
+                                   (pad_space == 9u || pad_space == 10u) && (pad_seven == 9u || pad_seven == 8u) &&
+                                   (pad_nine == 10u || pad_nine == 9u);
+            const bool pad_computed =
+                pad_mark == 10u && pad_late == 10u && pad_space == 9u && pad_seven == 9u && pad_nine == 10u;
+            const bool pad_held_any =
+                pad_mark == 9u || pad_late == 9u || pad_space == 10u || pad_seven == 8u || pad_nine == 9u;
+            bench.verdict("every low run is a whole frame of this format: the computed parity's run or the held "
+                          "level's, one bit apart - and CTLR4 kept each store it was measured under",
+                          pad_whole && kept_all);
+            judge("THE PAD AND THE FAR RECEIVER AGREE on 8E1 under MARK: ten low bits with no far parity error, "
+                  "or nine with one on every zero byte",
+                  (pad_mark == 10u && computed) || (pad_mark == 9u && held));
+            // And the receiver: the far chip SENDS 8E1 with its parity
+            // computed - a zero byte's bit 0, 0x01's bit 1 - into this end
+            // under MARK and under SPACE. 18.10.1: MS_ERR is set in receive
+            // mode on a parity bit that is not the selected level, so under
+            // MARK every zero byte and no 0x01 carries it, under SPACE the
+            // reverse; PE judges the computed bit, which the far end got
+            // right, and is printed.
+            const link::Cfg far_e8{.parity = 1, .rate = baud};
+            const NearHeard m0 = near_hears<on>(far_e8, e8, 0x00, 8, usart_check_mark);
+            const NearHeard m1 = near_hears<on>(far_e8, e8, 0x01, 8, usart_check_mark);
+            const NearHeard s0 = near_hears<on>(far_e8, e8, 0x00, 8, usart_check_space);
+            const NearHeard s1 = near_hears<on>(far_e8, e8, 0x01, 8, usart_check_space);
+            print(serial, "  the far 8E1 into ", vx03link::port_kind, link_n, ", MS_ERR (PE) of frames: MARK 0x00 ",
+                  m0.ms_err, " (", m0.pe, ") of ", m0.frames, ", 0x01 ", m1.ms_err, " (", m1.pe, ") of ", m1.frames,
+                  "; SPACE 0x00 ", s0.ms_err, " (", s0.pe, ") of ", s0.frames, ", 0x01 ", s1.ms_err, " (", s1.pe,
+                  ") of ", s1.frames, crlf);
+            judge("every far frame arrives with its byte under MARK and under SPACE",
+                  m0.frames == 8u && m1.frames == 8u && s0.frames == 8u && s1.frames == 8u && m0.wrong == 0u &&
+                      m1.wrong == 0u && s0.wrong == 0u && s1.wrong == 0u);
+            judge("MS_ERR is the receiver's check of the held level (18.10.1): under MARK on every zero byte and no "
+                  "0x01, under SPACE on every 0x01 and no zero byte",
+                  m0.ms_err == 8u && m1.ms_err == 0u && s0.ms_err == 0u && s1.ms_err == 8u);
+            print(serial, "  SETTLED: the transmitter ",
+                  !kept_all      ? "is NOT settled - CTLR4 lost a store above, so a computed run there says "
+                                   "nothing of the transmitter"
+                  : pad_computed ? "computes its parity bit under CHECK_SEL in every variant of the sequence - "
+                                   "CHECK_SEL is the receiver's check alone on this die"
+                  : pad_held_any ? "HOLDS the parity bit in at least one variant above - that variant is the "
+                                   "sequence the driver owes"
+                                 : "gave a run no variant explains",
+                  crlf);
         } else {
             print(serial, "  this die's lot has no CTLR4 by the probe: the MARK and SPACE parity is asked of the "
                   "WIRE instead", crlf);
@@ -5070,6 +5335,16 @@ bool link_usart_vector() {
         }
         if (two::link_owner == 3u) {
             (void)two::LinkPlain::isr();
+            if (two::probe_armed) {
+                two::HandlerProbe::ask();   // letter u
+            }
+            return true;
+        }
+        if (two::link_owner == 4u) {
+            (void)two::LinkTxDma::isr();
+            if (two::probe_armed) {
+                two::HandlerProbe::ask();   // letter u
+            }
             return true;
         }
         if constexpr (two::link_on_dma2) {
@@ -5090,6 +5365,9 @@ void link_dma_vector() {
             if (two::LinkRing::dma_isr()) {
                 two::link_edges = two::link_edges + 1u;
             }
+        }
+        if (two::link_owner == 4u) {
+            (void)two::LinkTxDma::dma_isr();
         }
         if constexpr (two::link_on_dma2) {
             if (two::link_owner == 2u) {
@@ -5131,7 +5409,7 @@ void register_upper_letters() {
 template <bool on = link_present>
 void register_two_letters() {
     if constexpr (on) {
-        if constexpr (brio::test_letters_carry_any("123456789no")) {
+        if constexpr (brio::test_letters_carry_any("123456789nou")) {
             bench.peer_proof(two::peer_answers, peer_wire);
         }
         bench.second_letter('1', "THE RENDEZVOUS: ident, NAK, desync, refusals, the two crystals both ways",
@@ -5152,6 +5430,8 @@ void register_two_letters() {
             bench.second_letter('n', "UART4'S ENGINES ON DMA2 against the far chip: 4 KB each way",
                                 two::tn_pair_engines<>);
         }
+        bench.second_letter('u', "THE TRANSMIT ROOM AND EDGE through the far echo, and in_handler()",
+                            two::tu_room_edge);
         if constexpr (usart_class_has_lot_registers) {
             bench.second_letter('o', "THE LOT'S REGISTERS: CTLR4, M_EXT, RX_BUSY, the far receiver's verdict",
                                 two::to_lot_registers<>);
@@ -5284,6 +5564,13 @@ BRIO_CH32_LEAF_VECTOR(usart3_handler) {
     }
 }
 BRIO_CH32_VECTOR(dma1_channel3_handler) {
+    if constexpr (!vx03link::on_fourth_port) {
+        link_dma_vector<>();
+    }
+}
+/// USART3's transmit channel, DMA1's second: letter u's transmit engine,
+/// where USART3 is the link.
+BRIO_CH32_VECTOR(dma1_channel2_handler) {
     if constexpr (!vx03link::on_fourth_port) {
         link_dma_vector<>();
     }

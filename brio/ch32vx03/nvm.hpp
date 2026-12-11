@@ -49,7 +49,14 @@
  * its source and `read()` and `read_tail()` write their destination
  * during the call alone; nothing is kept. `isr()` is the body of the
  * flash vector (the crt's `flash_handler`), called from the handler the
- * program binds and from nowhere else. The status and lock readers are
+ * program binds and from nowhere else. With that vector armed and
+ * enabled the body clears EOP and WRPRTERR the moment an operation ends,
+ * before the verb waiting on BSY can read them; so the body counts every
+ * WRPRTERR it clears in a word only it writes (`isr_errors_`), each verb
+ * takes that count beside its clear of the flags, and the verb's answer
+ * is the status it reads at the end OR'd with an error the body counted
+ * meanwhile - the status read first, so an error lands in one of the two
+ * whichever side of the body's entry the read falls. The status and lock readers are
  * single loads of a register, legal from any context.
  *
  * Two programming methods and four erase grains. 32.2.1 offers the
@@ -240,6 +247,7 @@
 
 #include "ch32vx03/clock.hpp"
 #include "ch32vx03/device.hpp"
+#include "kernel/shared.hpp"
 
 namespace brio {
 
@@ -788,10 +796,16 @@ struct Flash {
     static bool error_interrupt() { return (flash_ctl()->CTLR & flash_errie) != 0u; }
 
     /// The flash vector's body: the flags that stood, cleared, handed
-    /// back for the program to read.
+    /// back for the program to read - and a WRPRTERR among them counted
+    /// (`isr_errors_`), so that the verb whose operation raised it still
+    /// answers the error it no longer finds in the status (the file
+    /// header). Interrupt context only.
     [[gnu::always_inline]] static uint32_t isr() {
         const uint32_t flags = flash_ctl()->STATR & flash_statr_w1c;
         flash_ctl()->STATR = flags;
+        if ((flags & flash_errors) != 0u) {
+            isr_errors_.store(static_cast<uint16_t>(isr_errors_.load() + 1u));
+        }
         return flags;
     }
 
@@ -1021,7 +1035,7 @@ struct Flash {
         if (bad != 0u) {
             return bad;
         }
-        clear_flags();
+        begin_operation();
         set_mode(flash_pg);
         *reinterpret_cast<volatile uint16_t*>(alias_of(addr)) = value;
         const uint32_t err = finish();
@@ -1067,7 +1081,7 @@ struct Flash {
         if (bad != 0u) {
             return bad;
         }
-        clear_flags();
+        begin_operation();
         set_mode(flash_ftpg);
         volatile uint32_t* cell = reinterpret_cast<volatile uint32_t*>(alias_of(addr));
         for (uint32_t i = 0; i < page_size / 4u; ++i) {
@@ -1116,6 +1130,21 @@ struct Flash {
     }
 
 private:
+    /// The WRPRTERRs the flash vector's body cleared, written by that body
+    /// alone and read by the verbs: a count that wraps, compared and never
+    /// cleared (the file header).
+    static inline SharedWord<uint16_t, By::isr, 4> isr_errors_{0};
+    /// The count as the running verb found it when it cleared the flags:
+    /// main context's own, one verb at a time (the struct's comment).
+    static inline uint16_t isr_errors_at_start_ = 0;
+
+    /// The flags cleared before an operation, and the body's count taken
+    /// with them.
+    static void begin_operation() {
+        clear_flags();
+        isr_errors_at_start_ = isr_errors_.load();
+    }
+
     /// The compile-time reach (the struct's comment): the window and the
     /// tail above it, for both methods alike.
     template <uint32_t addr, uint32_t bytes>
@@ -1204,7 +1233,7 @@ private:
         if (bad != 0u) {
             return bad;
         }
-        clear_flags();
+        begin_operation();
         set_mode(mode);
         if (has_address) {
             flash_ctl()->ADDR = alias_addr;
@@ -1241,12 +1270,17 @@ private:
     }
 
     /// Wait for the operation, then read what it left: the error bits,
-    /// or zero. EOP is cleared on the way out.
+    /// or zero. The status is read FIRST and the vector's count after it:
+    /// a body that runs before the read has counted the error, one that
+    /// runs after it left the error in the status read. EOP is cleared on
+    /// the way out.
     static uint32_t finish() {
         if (!wait_idle()) {
             return flash_bsy;
         }
-        const uint32_t err = flash_ctl()->STATR & flash_errors;
+        const uint32_t statr = flash_ctl()->STATR;
+        const bool counted = isr_errors_.load() != isr_errors_at_start_;
+        const uint32_t err = (statr & flash_errors) | (counted ? flash_wrprterr : 0u);
         clear_flags();
         return err;
     }

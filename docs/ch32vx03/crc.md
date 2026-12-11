@@ -284,7 +284,8 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The eleven parts other than the CH32V203C8 and the CH32V303VC.** The
+- **The ten parts other than the CH32V203C8, the CH32V303CB and the
+  CH32V303VC.** The
   block is not a per-part fact and this file asks the part table
   nothing, and the whole stratum compiles for all thirteen both ways the
   hardware prologue can be built (`brio check ch32vx03`); what would

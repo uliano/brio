@@ -850,14 +850,28 @@ part is named.
   otherwise idle image. Hence the circular channel and the absorbed
   request above. With them, the CTLR2 rule and the quiet below, letter t's
   holds, its 1024 blocks at the shortest sampling time and its stream
-  after a stream came out in step, three runs.
+  after a stream came out in step - ten runs of ten on the CH32V203C8T6
+  and on the CH32V303CBT6: across the eight holds 160 blocks handed over,
+  14 released torn and no good one rotated; 1024 blocks at the shortest
+  sampling time none torn, none rotated; a block rewritten while its
+  handler was held never released as good in 32 trials; a stream after a
+  stream, and one started while a sequence of sixteen still ran, in step
+  from its first block; a timer-triggered stream started twice, every
+  good block in step; and `start_stream()` refusing an injected group a
+  hardware trigger could fire into the sequence, and discontinuous mode,
+  with nothing started.
 - **A STORE OF CTLR2 THAT CHANGES NOTHING STARTS A CONVERSION** (letter x,
   CH32V203C8T6): CTLR2 written with its own value, ADON set, raised STRT
   and EOC - the regular group started, 12.3.3's ADON note - which is what
   `dma(true)` over the bit `init()` had set did in front of the shortest-
   sampling stream above. Two reads with the request on and no channel left
   one item standing on the channel, and a stream stopped by CONT alone
-  landed one item more of its running sequence.
+  landed one item more of its running sequence. A stream started right
+  behind that store came out rotated by three, and `start_stream()` behind
+  the same store started in step; and a converter released with its
+  request raised and its data unread, initialized again - its reset
+  first - started its next stream in step (ten runs on the CH32V203C8T6
+  and on the CH32V303CBT6).
 - **THE TEAR A CIRCULAR SOURCE CANNOT PREVENT.** A block at the CONTROLLER's
   own speed, stopped by the handler of its own half flag - a handler
   whose whole body is read-CNTR-and-disable - found THREE of the next
@@ -1036,7 +1050,10 @@ part is named.
   ADC_DUTY_SEL read back set and `adc_duty_75(true)` answered true; under
   the three settings the rail, ground and VREFINT read within four
   counts of each other, and a conversion took 41.1 to 41.3 cycles each
-  time.
+  time. On the CH32V203C8T6, whose class has no ADC_DUTY_SEL
+  (`adc_duty_75(true)` answered false and wrote nothing), ADCDUTY moved
+  no reading by more than three counts and a conversion took 41.1 to
+  41.2 cycles under each setting.
 
 ## Not covered yet
 
@@ -1056,21 +1073,6 @@ Driver gaps, each with its reason:
   4-29, and its input buffer and gain.
 
 Implemented but not bench-verified, each with what would measure it:
-
-- **The one way to start a stream, and its refusals**: letter x's stream
-  right behind the raw store (rotated) and `start_stream()` behind it (in
-  step), letter t's stream started while a sequence of sixteen still runs,
-  its timer-triggered stream started twice, and its injected and
-  discontinuous refusals, run on each part, would measure `start_stream()`
-  whole; letter d's block held 400 us in the subscriber, told as
-  `BlockTorn`, the relay's report of a tear.
-- **The circular source and its absorbed request**: letter t's verdicts -
-  every good block in step across eight holds (four of them past two
-  blocks' time, their blocks reported torn) and 1024 blocks at the
-  shortest sampling time - run ten times on each part would measure them;
-  letter d's held pair, released false, with them.
-  ADC2's stream on the CH32V303 (letter n) and the dual modes take the
-  same engine.
 
 - **The four combined dual modes** (regular simultaneous with injected
   simultaneous or with alternate trigger, injected simultaneous with

@@ -217,20 +217,22 @@
 //                       best of 4.
 //        spi.frame      THE RECEIVE LOOP'S FRAME AGAINST THE WIRE, the table
 //                       the driver's document quotes: /2 to /256, 8 and 16
-//                       bits, modes 0 and 1, on SPI1 (PB2 = HCLK) and on SPI2
+//                       bits, all four modes, on SPI1 (PB2 = HCLK) and on SPI2
 //                       (PB1 = HCLK / 2) where the part has it, SCK and MOSI
 //                       at the medium slew class, MISO not judged. The wall
 //                       of 16 and of 256 frames, the frame their difference
-//                       over 240, the least of five runs, the whole table
+//                       over 240, the least of five runs, the table
 //                       MEASURED FIRST WITH INTERRUPTS MASKED AND PRINTED
-//                       AFTER: no handler in the figure, a polled request
+//                       AFTER, in two passes of two modes each (one pass's
+//                       table fits a 10 KB part): no handler in the figure,
+//                       a polled request
 //                       needing no vector. The ruler is the STK's position
 //                       with its restart off for the table, because a wall at
 //                       the slow codes outlasts the tick's period; the tick
 //                       is put back after it.
 //        spi.rxne       WHERE RXNE RISES against the frame's end, on the
 //                       resource in the same masked window: one frame at
-//                       /256 on SPI1, modes 0 and 1, STATR polled from the
+//                       /256 on SPI1, all four modes, STATR polled from the
 //                       write, the distance to RXNE and to BSY falling.
 //        spi.ahead      WHAT THE TRANSMIT BUFFER'S WRITE-AHEAD DOES TO A
 //                       RECEIVE, the silicon on the RESOURCE, no host: the
@@ -1628,8 +1630,14 @@ void spi2_report() {
 // ---- spi.frame: the receive loop's frame against the wire ---------------------------
 
 constexpr uint8_t frame_codes = 8;   ///< /2 .. /256
-/// [instance][width][mode][code][length]: the least wall of 16 and 256 frames.
-uint32_t frame_walls[2][2][2][frame_codes][2];
+constexpr uint8_t frame_modes = 4;   ///< modes 0..3: CPHA's two samplings under each CPOL
+/// The modes one masked pass measures: two, so the table of one pass stays at
+/// 512 bytes, which a 10 KB part holds beside the rest of the image; the table
+/// is measured and printed in two passes.
+constexpr uint8_t pass_modes = 2;
+/// [instance][width][mode of the pass][code][length]: the least wall of 16 and
+/// 256 frames.
+uint32_t frame_walls[2][2][pass_modes][frame_codes][2];
 uint8_t frame_bad[2];
 
 /// The least wall of `frames` read at this code, width and mode, the first
@@ -1661,33 +1669,33 @@ uint32_t frame_best(SpiClock c, SpiDataSize bits, SpiMode m, uint16_t frames, ui
 }
 
 template <typename Host>
-void frame_host(uint8_t inst) {
+void frame_host(uint8_t inst, uint8_t first_mode) {
     const SpiDataSize widths[2] = {SpiDataSize::bits8, SpiDataSize::bits16};
-    const SpiMode modes[2] = {SpiMode::mode0, SpiMode::mode1};
+    const SpiMode modes[frame_modes] = {SpiMode::mode0, SpiMode::mode1, SpiMode::mode2, SpiMode::mode3};
     const uint16_t counts[2] = {16u, 256u};
     for (uint8_t wi = 0; wi < 2u; ++wi) {
-        for (uint8_t mi = 0; mi < 2u; ++mi) {
+        for (uint8_t mi = 0; mi < pass_modes; ++mi) {
             for (uint8_t ci = 0; ci < frame_codes; ++ci) {
                 for (uint8_t li = 0; li < 2u; ++li) {
-                    frame_walls[inst][wi][mi][ci][li] =
-                        frame_best<Host>(static_cast<SpiClock>(ci), widths[wi], modes[mi], counts[li], frame_bad[inst]);
+                    frame_walls[inst][wi][mi][ci][li] = frame_best<Host>(
+                        static_cast<SpiClock>(ci), widths[wi], modes[first_mode + mi], counts[li], frame_bad[inst]);
                 }
             }
         }
     }
 }
 
-/// One instance's rows, HCLK over its bus `ratio`.
-void frame_print(uint8_t inst, uint32_t ratio) {
+/// One instance's rows of a pass, HCLK over its bus `ratio`.
+void frame_print(uint8_t inst, uint32_t ratio, uint8_t first_mode) {
     for (uint8_t wi = 0; wi < 2u; ++wi) {
-        for (uint8_t mi = 0; mi < 2u; ++mi) {
+        for (uint8_t mi = 0; mi < pass_modes; ++mi) {
             for (uint8_t ci = 0; ci < frame_codes; ++ci) {
                 const uint32_t wire = (wi == 0u ? 8u : 16u) * (2u << ci) * ratio;
                 const uint32_t fix = frame_walls[inst][wi][mi][ci][0];
                 const uint32_t per = (frame_walls[inst][wi][mi][ci][1] - fix) * 100u / 240u;
                 const int32_t over = static_cast<int32_t>(per) - static_cast<int32_t>(wire * 100u);
                 const uint32_t abs_over = over < 0 ? static_cast<uint32_t>(-over) : static_cast<uint32_t>(over);
-                print(serial, "  spi.frame spi", inst + 1u, " bits", wi == 0u ? 8u : 16u, " mode", mi, " div",
+                print(serial, "  spi.frame spi", inst + 1u, " bits", wi == 0u ? 8u : 16u, " mode", first_mode + mi, " div",
                       static_cast<uint32_t>(2u << ci), " wire ", wire, " frame ", per / 100u, '.',
                       per % 100u < 10u ? "0" : "", per % 100u, " over ", over < 0 ? "-" : "", abs_over / 100u, '.',
                       abs_over % 100u < 10u ? "0" : "", abs_over % 100u, " wall16 ", fix, crlf);
@@ -1704,7 +1712,7 @@ struct RxneEdge {
     uint32_t rxne = 0;
     uint32_t bsy_down = 0;
 };
-RxneEdge rxne_edge[2];
+RxneEdge rxne_edge[frame_modes];
 
 RxneEdge rxne_probe(SpiMode m) {
     SpiPlain::prime(m, SpiClock::div256);
@@ -1736,7 +1744,7 @@ RxneEdge rxne_probe(SpiMode m) {
 /// but the block's own polls in the wall. The STK runs on past its compare
 /// meanwhile, and the tick's period starts again when the mask lifts.
 template <bool two = (device::spi_count >= 2u)>
-void frame_table() {
+void frame_pass(uint8_t first_mode) {
     frame_bad[0] = 0;
     frame_bad[1] = 0;
     console_drain();
@@ -1745,33 +1753,47 @@ void frame_table() {
         stk()->CTLR = stk()->CTLR & ~stk_stre;
         (void)SpiPlain::init(clock);
         SpiPlain::pad_speed(PinSpeed::medium);
-        frame_host<SpiPlain>(0);
-        rxne_edge[0] = rxne_probe(SpiMode::mode0);
-        rxne_edge[1] = rxne_probe(SpiMode::mode1);
+        frame_host<SpiPlain>(0, first_mode);
+        if (first_mode == 0u) {
+            for (uint8_t mi = 0; mi < frame_modes; ++mi) {
+                rxne_edge[mi] = rxne_probe(static_cast<SpiMode>(mi));
+            }
+        }
         SpiPlain::pad_speed(PinSpeed::fast);
         SpiPlain::release();
         if constexpr (two) {
             (void)Spi2Plain::init(clock);
             Spi2Plain::pad_speed(PinSpeed::medium);
-            frame_host<Spi2Plain>(1);
+            frame_host<Spi2Plain>(1, first_mode);
             Spi2Plain::pad_speed(PinSpeed::fast);
             Spi2Plain::release();
         }
         Ticker::commit(SysClock::hz);
         stk()->CTLR = stk()->CTLR | stk_stre;
     }
-    print(serial, "  spi.frame: HCLK/bus SPI1 ", Ruler::hz() / Spi<1>::bus_hz(clock), " SPI", second_spi, " ",
-          Ruler::hz() / Spi<second_spi>::bus_hz(clock), "; statuses not spi_ok SPI1 ", frame_bad[0], " SPI", second_spi,
-          " ", frame_bad[1], crlf);
+    print(serial, "  spi.frame modes ", first_mode, " and ", first_mode + 1u, ": HCLK/bus SPI1 ",
+          Ruler::hz() / Spi<1>::bus_hz(clock), " SPI", second_spi, " ", Ruler::hz() / Spi<second_spi>::bus_hz(clock),
+          "; statuses not spi_ok SPI1 ", frame_bad[0], " SPI", second_spi, " ", frame_bad[1], crlf);
     console_drain();
-    for (uint8_t mi = 0; mi < 2u; ++mi) {
-        print(serial, "  spi.rxne mode", mi, " /256 8-bit, wire 2048: write to RXNE ", rxne_edge[mi].rxne,
-              ", to BSY down ", rxne_edge[mi].bsy_down, crlf);
+    if (first_mode == 0u) {
+        for (uint8_t mi = 0; mi < frame_modes; ++mi) {
+            print(serial, "  spi.rxne mode", mi, " /256 8-bit, wire 2048: write to RXNE ", rxne_edge[mi].rxne,
+                  ", to BSY down ", rxne_edge[mi].bsy_down, crlf);
+        }
     }
-    frame_print(0, Ruler::hz() / Spi<1>::bus_hz(clock));
+    frame_print(0, Ruler::hz() / Spi<1>::bus_hz(clock), first_mode);
     if constexpr (two) {
-        frame_print(1, Ruler::hz() / Spi<second_spi>::bus_hz(clock));
+        frame_print(1, Ruler::hz() / Spi<second_spi>::bus_hz(clock), first_mode);
     }
+}
+
+/// Measured first, printed after, in two passes of two modes each: no console
+/// line beside a run, nothing but the block's own polls in the wall. The STK
+/// runs on past its compare meanwhile, and the tick's period starts again when
+/// the mask lifts.
+void frame_table() {
+    frame_pass(0);
+    frame_pass(pass_modes);
 }
 
 void te_spi() {

@@ -71,12 +71,7 @@ static_assert(usbfs_mod_slot(3).reg == 1 && usbfs_mod_slot(3).shift == 4);
 static_assert(usbfs_mod_slot(5).reg == 2 && usbfs_mod_slot(6).reg == 2 && usbfs_mod_slot(6).shift == 4);
 static_assert(usbfs_mod_slot(7).reg == 3 && usbfs_mod_slot(0).reg == 0xFF && usbfs_mod_slot(8).reg == 0xFF);
 
-// Under a dynamic clock the same two questions are asked of the rate in
-// force, at run time: a pack that includes a rate with no 48 MHz compiles,
-// and init() answers false there.
-using Low = Clock<ClockSource::internal, 8'000'000>;
-using Paced = DynamicClock<Rates<SysClock, Low>>;
-static_assert(!Paced::is_static && Paced::rate_usb_hz(0) == usb_required_hz && Paced::rate_usb_hz(1) == 0u);
+// A dynamic clock is refused at compile time (neg/usbfs_dynamic_clock.cpp).
 
 // usbfs_fit() over configurations it must take and must refuse.
 using CdcPort = UsbCdcPort<Three, P, 0, 1, 2, 256, 256, 3>;
@@ -106,7 +101,7 @@ struct SharedDescriptors {
     static std::span<const uint8_t> string(uint8_t index) { return Descriptors::string(index); }
 };
 using Device = UsbControlPlane<Three, P, SysClock, Descriptors, CdcPort>;
-using SharedDevice = UsbControlPlane<Usb, P, Paced, SharedDescriptors, SharedPort>;
+using SharedDevice = UsbControlPlane<Usb, P, SysClock, SharedDescriptors, SharedPort>;
 using Kernel = Tenuto<P, Device, SharedDevice>;
 
 void verbs() {
@@ -164,7 +159,7 @@ void verbs() {
         Usb::LineGuard line;
         Usb::template connect<P>(false);
     }
-    (void)Usb::template init<P>(Paced{});
+    (void)Usb::template init<P>(SysClock{});
     (void)Usb::template line_down<P>(SysClock{});
     Usb::template release<P>();
 }

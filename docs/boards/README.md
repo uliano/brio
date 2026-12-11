@@ -183,13 +183,16 @@ board file is the same assembly's facts written for the compiler. It is
 one C++ header, `boards/<type>/board.hpp` at the repository's root
 beside `brio/`, one directory per board type that has a board: today
 the CH32V00x project's `v006k8`, `v006f8` and `v003f4`, the AVR
-project's `db48`, `db64`, `da48` and `ea48`, the STM32H5 project's `h562rg` and
+project's `db48`, `db64`, `da48` and `ea48`, the CH32V203/CH32V303
+project's `v203c8` and `v303cb`, the STM32H5 project's `h562rg` and
 `h562vg`, and the RP2350 project's `weact2350a` and `weact2350b` - one
 directory for each of these last two boards, which its two
 architectures' types share (`weact2350a-rv` reads
 `boards/weact2350a/`), the configure choosing it by the package it
 builds for. The AVR types with no board, `db28` and `db32`, whose
-presets exist to link the family's guard, have no directory.
+presets exist to link the family's guard, have no directory, and neither
+have the CH32V203/CH32V303 project's eleven other types (the
+evaluation board's `v303vc` among them, its facts on its page alone).
 
 **The build chooses the file; the program asks nothing.** A project
 puts `boards/<type>` on the include path of every app it configures for

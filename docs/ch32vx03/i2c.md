@@ -682,7 +682,12 @@ disables the block, gates its clock and releases the pads.
 
 `I2cClient<n, pins>` is the target side: `init()` takes the addresses
 and `I2cClientOptions` (NOSTRETCH, and whether to arm the three
-interrupt enables at all - a polled client wants them down). The polled
+interrupt enables at all - a polled client wants them down). FREQ still
+states the bus clock for a target, which times its data setup and hold
+from it, so under a `DynamicClock` the client is one of its users:
+`commit()` restates FREQ for the new PB1 (and puts back the ACK the PE
+cycle clears), `prepare()` answers busy while BUSY stands, and `serves()`
+refuses a PB1 outside the 4..60 MHz window. The polled
 surface is `addressed()`, `answer_address()` (which also says whether
 the host reads), `data_ready()`/`take()`, `data_wanted()`/`give()`,
 `acknowledge()`, `stop_seen()`/`clear_stop()`, `host_nacked()`, and
@@ -1093,6 +1098,32 @@ they differ. In this section a letter with no suite named is `test_vx03_i2c`'s.
   the CH32V303VCT6), 405 thousand bytes moved, not one failure at either
   end, and every byte read checked against the far end's counting
   sequence with none out of step.
+- **A held SDA answered by `start()`, and `unstick()` freeing it** (letter b on the
+  CH32V303CBT6, ten runs): the far chip holding SDA low, a tenure into it is answered
+  `i2c_line_held` by `start()` itself with no START on the wire, and `unstick()`
+  reported four pulses, four SCL rising edges counted on the pad by a timer.
+- **The remedies under a held clock** (letter v, ten runs on each part): the far target
+  holding SCL 45 ms behind a write of two, this host's STOP standing. `unstick()` answers
+  `i2c_unstick_clock_held` in 9 us, after its one half bit, pulsing nothing and SCL still
+  low at its return; with the pads given back the standing STOP goes out at the hold's
+  end. `release()` waits `stop_drain_us` for that STOP and no longer - 5002 us for a bound
+  of 5000 - SCL still held at its return, and disables the block anyway: PE clear and no
+  STOP on the wire as the hold ends, both lines high after it, the host initialized again
+  reaching the far chip.
+- **A completion behind a held clock and behind a refused last written byte** (letter y,
+  ten runs on each part, eight rows a shape): a write of three whose every byte the far
+  target stretches 45 ms, its completion served behind its last byte, answers
+  `i2c_dma_fault` in every row, its STOP going out when the hold ends and the far end
+  holding the three bytes; a write of eight then a read of two whose last written byte
+  the far target refuses answers `i2c_nack_data` in every row, never `i2c_ok`, with no
+  storm, the event vector within four entries and the far end holding the eight written
+  bytes.
+- **The host carried by a clock round** (letter p, ten runs on each part): initialized
+  once and taken 96 -> 48 -> 8 -> 96 MHz by a `DynamicClock` with no `init()` between, the
+  host's bus at each rate the new PB1 and CKCFGR and FREQ the timing solved for it (0xF0
+  and 48 at 48 MHz of PB1, 0x28 and 8 at 8), and at each rate a write of 16 at 100 and at
+  400 kHz taken whole by the far target, never above the rate CCR makes - 380952 Hz at 8
+  MHz for 400 kHz asked.
 
 ### The two bounds of `start()` against their names (`test_vx03_i2c` letter t)
 
@@ -1178,34 +1209,32 @@ low phase holds a read unless an interrupt lands there; a tick's entry, some 200
 can hide one low phase at 400 kHz of the forty the bound spans. A clock past 400 kHz is
 not staged ("Not covered yet").
 
-Letter w stages it: this board's probe of nobody at 100 kHz posted into a tenure of the
-far board's controller longer than the bound, the moment swept by 7 us, 64 rounds a kind,
-eighteen runs on each part. At 100 and 400 kHz the far board writes 24 bytes of 0x55 that
-this board's own client half acknowledges from the event vector, there being no third
-chip on the wire. Host and client share CTLR1's ACK bit, and `start()`'s store clears it
-for the address phase, so the client half refuses the next byte and that tenure ends on
-the byte behind the request either way. At 20 kHz it probes an address nobody answers,
-nine clocks of 50 us, this peripheral a bystander. The bound ran out in every round, and
-**no reset was taken**.
+Letter w stages it: this board's request posted into a tenure of the far board's
+controller longer than the bound, the moment swept by 7 us behind the far START, 64
+rounds a kind with the request at 100 kHz and 32 more with it at 400 kHz - the block
+holding the fast timing from a completed 400 kHz probe, the far START seen on BUSY
+behind it in every round - ten runs on the CH32V203C8T6 and on the CH32V303CBT6. At
+100 and 400 kHz the far board writes 24 bytes of 0x55 that this board's own client half
+is armed to acknowledge, there being no third chip on the wire; at 20 kHz it probes an
+address nobody answers, nine clocks of 50 us, this peripheral a bystander.
 
-| the far tenure | requests on each part | resets taken | both lines high by arithmetic and read | what the far tenure ended with |
-|---|---|---|---|---|
-| 24 bytes at 100 kHz | 1152 | 0 | half of the bit x 4 of 9 bits, 22 %; the thread's reads 25 to 27 % | `i2c_nack_data` in every round |
-| 24 bytes at 400 kHz | 1152 | 0 | a third of the bit x 4 of 9 bits, 15 %; the thread's reads 9 to 12 % | `i2c_nack_data`, on the CH32V303VCT6 `i2c_bus_error` in 2 |
-| probe at 20 kHz | 1152 | 0 | half of the bit x 4 of 9 bits, 22 %; the thread's reads 26 or 27 % | `i2c_nack_addr` in every round |
+| the far tenure | both lines high by arithmetic | the thread's reads | what the far tenure ended with |
+|---|---|---|---|
+| 24 bytes at 100 kHz | half of the bit x 4 of 9 bits, 22 % | 25 to 26 % | `i2c_nack_data` in every round |
+| 24 bytes at 400 kHz | a third of the bit x 4 of 9 bits, 15 % | 9 to 11 % | `i2c_nack_data` in every round |
+| probe at 20 kHz | half of the bit x 4 of 9 bits, 22 % | 24 % | `i2c_nack_addr` in every round |
 
-At 20 kHz, the only rate where the far tenure can tell, this peripheral a bystander, that
-tenure is not ended in `i2c_bus_error`, which the letter judges. The rows at 100 and 400
-kHz cannot show that: the acknowledge is this peripheral's.
-
-**And the request itself mostly gets no answer.** Unanswered in the 10 ms the letter
-watches, START and BUSY standing over both lines high: at 100 and 400 kHz, this peripheral addressed by the far controller, every round but 3 on the CH32V303VCT6's 400 kHz row, which ended `i2c_bus_error`; at 20 kHz every round on each part. Raw, the vectors dark, the store swept inside the
-far probe with this peripheral a bystander at 100 kHz, 1152 stores at each rate: SB rose
-in none at 100 and 50 kHz on either part, and at 20 kHz in 144 on each. In the others
-BUSY stood over both lines high with no SB at the end of the 3 ms the letter watches,
-the probe, at most 450 us long, over by then. So what answers such a request is the
-per-bus timeout, `recover()` freeing the peripheral, and with no per-bus timeout nothing
-(read from the code). Why that STOP does not take BUSY down is not established.
+**The request is answered `i2c_bus_busy` inside `start()`, at once, with nothing
+stored.** The bound ran out in every round of every kind, at 100 and at 400 kHz: no
+reset was taken, no request went unanswered, no START was set, and the far board
+reported in every round. At 20 kHz, the only rate where the far tenure can tell, that
+tenure is not ended in `i2c_bus_error`, which the letter judges. The client half took
+few of the far bytes - over the 64 rounds of a run, 56 to 58 at 100 kHz and 529 to
+538 at 400 kHz - and the far tenure ended `i2c_nack_data` in every round; the letter
+prints that and does not judge it, and why the client half refuses the rest is not
+established. Raw, the vectors dark, START stored at a swept moment inside the far
+probe at 100, 50 and 20 kHz with this peripheral a bystander: SB rose behind every one
+of the 64 stores a rate, on both parts, BUSY never left standing over both lines high.
 
 ### The host above the wire: `bench_vx03`'s letter `i`
 
@@ -1371,7 +1400,8 @@ object of the pack (the suite's active objects under the kernel) every 97,
 3000, 32 % of the core. Every letter runs once with TIM2 silent (the control)
 and six times under it (the pressure passes); **202 verdicts, green on every run: ten runs
 of `z` on the CH32V203C8T6 against the CH32V303CBT6's twi_peer, every letter (`n`, `o`,
-`p`, `q`, `w`, `h` and `i`) in each** (the other direction not run with today's suite). The pack, the command channel through the arbiter
+`p`, `q`, `w`, `h` and `i`) in each, and ten on the CH32V303CBT6 against the
+CH32V203C8T6's.** The pack, the command channel through the arbiter
 and the letters are the I2C suites' shared body
 (`avrxt/src/apps/rubato_i2c.hpp`, whose header describes them), and
 [platform.md](platform.md) places the suite among the preemptive
@@ -1535,25 +1565,15 @@ Driver gaps:
 
 Implemented, not bench-verified (each with what would measure it):
 
-- A wire that is not free answered by `start()`: letter b judges the peer's held SDA answered `i2c_line_held` with no START on the wire (unstick()'s four pulses all its own); letter i races the two hosts on one STOP, this board's `start()` called after the window and never inside it; letter w counts start()'s `i2c_bus_busy` into a live tenure. Their runs on the desk's CH32V203 and CH32V303 would establish them.
-- `unstick()` reads the clock first and at every release: SCL low answers
-  `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
-  No letter of this target holds the clock while `unstick()` runs; a partner's
-  `twi_peer` stretching a byte (its `hold_us`) during the call would measure it.
-- **`release()` under a target that holds SCL past `stop_drain_us`.** Measured only
-  where the STOP goes out within microseconds; with SCL held past the bound the code
-  disables the block anyway and the STOP never goes out (read from the code). A letter
-  that calls `release()` while the bench peer holds SCL, as letter t's 45 ms hold does,
-  would measure it.
+- Letters b and i on the CH32V203C8T6 - a held SDA answered by `start()`, the two hosts
+  raced on one STOP: they sit in the suite's first images on that part, which these runs
+  did not take; ten runs of them would measure them there (both are measured on the
+  CH32V303CBT6, Bench findings).
 - **`I2cClient` on a bus with another target.** A STOP behind an address nobody
   acknowledged raises no `stop` event here, and a START followed by a STOP with no
   clock between them raises one (the bench findings); whether the STOP of a tenure
   another target acknowledged raises one is not measured, the bench having two chips.
   A third chip on the wire would measure it.
-- A write's completion that finds BTF up with a client holding SCL past the bound of
-  `wait_until()` (`i2c_dma_fault`), and with its write-then-read's last written byte refused (the
-  repeated START's path from SB, as on time): letter y stages neither, a row with the
-  peer stretching or refusing that byte would measure them.
 - **The target's general call** (ENGC, GENCALL): armed and read back,
   never clocked, because every brio host refuses address 0x00, the bench
   peer's included. A controller that sends a general call would measure
@@ -1566,8 +1586,6 @@ Implemented, not bench-verified (each with what would measure it):
   high phase, so no suite makes one; a controller under 5 kHz would measure it. A clock
   past this peripheral's own 400 kHz, whose low phases reads can fall between, is
   unmeasured too.
-- **This peripheral at 400 kHz under a foreign clock.** Letter `w`'s request and its
-  raw row run at 100 kHz; a letter sweeping the rates would measure it.
 - **The period of the controller's tick.** Letter `h` bounds the first
   START's wait (129 to 196 us from its `start()`) and no letter times the
   tick itself. A letter that holds SDA low by its own port and sets START at
@@ -1583,9 +1601,10 @@ Implemented, not bench-verified (each with what would measure it):
 - **NOSTRETCH, and the overrun it admits.** The option is written and
   read back; measuring it wants a controller that will not wait, which
   the peer's host is not.
-- **`commit()` under a `DynamicClock`.** The switch is written and
-  compiled; no suite drives this chapter under a dynamic clock, and one
-  would have to stay inside the 4..60 MHz window at every rate.
+- **The client's `commit()` under a `DynamicClock`.** The switch is
+  written and compiled; no letter carries a client through a clock
+  round, and a target answering the far controller across a round would
+  measure it (the host's is measured, Bench findings).
 - **I2C1's second column, PB8/PB9.** The pads are bonded on both
   boards' parts and the remap is refused where they are not; both
   boards' bus is on PB6/PB7 (and the evaluation board's PB8 carries a

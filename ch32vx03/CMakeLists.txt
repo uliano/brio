@@ -39,6 +39,11 @@ project(brio_ch32vx03 CXX C ASM)
 
 include(cmake/family.cmake)   # the recipe: part, flags, crt, link, ch32vx03_add_app()
 
+# The board file of the board type this configure builds for,
+# ../boards/<type>/board.hpp: the recipe puts the directory on every
+# image's include path when it exists.
+set(BRIO_BOARD_DIR "${BRIO_ROOT}/boards/${CH32VX03_BOARD}")
+
 # --- App discovery: every ch32vx03/src/apps/<app>.cpp - plus every
 #     ../experiments/*/ch32vx03/<app>.cpp - becomes a target, gated by its
 #     own "// build: boards = ..." header comment (default: the board type

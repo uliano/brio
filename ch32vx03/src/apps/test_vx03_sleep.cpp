@@ -86,6 +86,11 @@
 //      low-power flag at the next boot, the SRAM the retention bit
 //      kept; then the same with the line armed as an EVENT, which
 //      table 2-1's note says returns instead
+//   p  (by name, A PRESS BY HAND, ENTERS STANDBY) THE KEY AS THE STANDBY
+//      EXIT: EWUP armed over PA0 - the board's KEY, which ties the pad high
+//      when pressed - the RTC alarm twenty seconds out as the backstop, and
+//      at the next boot the time the wake took, WUF, the retained token and
+//      EWUP given back; a run nobody pressed in is the backstop's, a skip
 //   g  (by name, RESETS THE BOARD) the independent watchdog across a
 //      Stop: armed short, a Stop asked for long, and the RTC - which
 //      counts through both - saying which of the two arrived first
@@ -93,14 +98,26 @@
 //      painted, a control across a software reset, then a Standby for
 //      each combination of the retention bits, the survivors counted bank
 //      by bank at the next boot - the state carried in the backup
-//      registers, since .noinit's survival is the question
+//      registers, since .noinit's survival is the question - and PWR_CTLR's
+//      bits 16 to 20 read at each boot, before any store: whether they
+//      outlived the reset, as 2.4.1's closing note says, on a die that
+//      reads them back
 //   x  (by name, RESETS THE BOARD) THE INDEPENDENT WATCHDOG THROUGH A
 //      STANDBY: the alarm armed first, two seconds out, then the watchdog
 //      at some 200 ms; the reset flags, SBF, WUF and the RTC's count at the
 //      next boot say which of the two ended it
+//   l  (by name, RESETS THE BACKUP DOMAIN TWICE, the last sleep letter)
+//      THE TIMED SITE ON THE LSI: one 500 ms deadline placed by the site's
+//      arithmetic on the crystal and on the LSI - the LSI stated at the
+//      datasheet's upper bound, its true tick measured against the
+//      crystal-timed kernel tick - both spans printed, the LSI's judged
+//      ended by its alarm, never early and no later than the slowest LSI
+//      allows; a key on the console or the KEY ends a Stop the LSI does
+//      not; the domain back on the crystal after, and taken back first by
+//      a boot that found it elsewhere
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abcdh,efgijrx,kw
+// build: groups = abcdh,efgijrx,kwp,l
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -108,6 +125,7 @@
 #include <optional>
 #include <type_traits>
 
+#include "ch32vx03/afio.hpp"
 #include "ch32vx03/clock.hpp"
 #include "ch32vx03/delay.hpp"
 #include "ch32vx03/dma.hpp"
@@ -1503,6 +1521,111 @@ void tw_resume() {
 }
 
 // ===========================================================================
+// p - Standby ended by the board's KEY, by name: a press by hand
+// ===========================================================================
+/// THE BACKSTOP is the RTC alarm twenty seconds out: a person's reach for
+/// the KEY, and a wake that comes without one. A wake seen before the
+/// backstop's EARLIEST is the key's; that earliest is the derivation of
+/// two_s_alarm_earliest_ms with ten times the counts: 20 x 1024 - 1 whole
+/// counts at least, read synchronized, (20479 x 1000) / 1024 = 19999 ms.
+/// A press in the last millisecond of the window cannot be told from the
+/// alarm (both raise WUF, RM 2.4.2): such a run reads as the backstop's,
+/// a skip and never a false pass.
+inline constexpr uint32_t key_backstop_s = 20u;
+inline constexpr uint32_t key_backstop_earliest_ms =
+    ((key_backstop_s * tr_hz - 1u) * 1000u) / tr_hz;
+static_assert(key_backstop_earliest_ms == 19'999u);
+
+void tp_key_standby() {
+    if (!site_ready) {
+        bench.verdict("the timed site's RTC is up (the crystal, a 1024 Hz tick)", false);
+        return;
+    }
+    bench.reset_tally();
+    // The pad must be low before EWUP is set: the wake is its RISING edge
+    // (2.4.2), and a key held now would rise before the Standby began.
+    KeyPad::input(PinPull::down);
+    brio::spin_us<Ruler>(100u);   // the pull settles: tens of kOhm into tens of pF is microseconds
+    if (KeyPad::read()) {
+        bench.verdict("PA0 reads low under its pull-down before the Standby (the KEY is not held)", false);
+        return;
+    }
+    token.magic = token_magic;
+    token.letter = 'p';
+    token.leg = 1;
+    token.returned = 0;
+    token.pattern = standby_pattern;
+    Reset::clear_flags();
+    Pwr::retain_ram(true);
+    const bool ewup = Pwr::wakeup_pin(true);
+    // AFTER EWUP: setting it may itself raise WUF (a pad seen high as it is
+    // claimed), and a flag standing from that would read as the KEY's.
+    Pwr::clear_flags();
+    bench.verdict("EWUP reads back set: PA0 is the wake-up pad, its pull-down the hardware's", ewup);
+    (void)Rtc::arm_wake(true);
+    (void)Rtc::arm_wake_event(true);
+    Pfic::clear_pending(Irq::rtc_alarm);
+    Pfic::disable(Irq::rtc_alarm);
+    const uint32_t at = place_alarm(key_backstop_s * tr_hz);
+    if (!ewup || at == 0u) {
+        (void)Pwr::wakeup_pin(false);
+        token.letter = '\0';
+        bench.verdict("the backstop alarm was placed before the Standby", at != 0u);
+        return;
+    }
+    token.rtc_at_arm = Rtc::count();
+    print(serial, "  entering Standby: PRESS THE BOARD'S KEY (PA0) within ", key_backstop_s,
+          " s; the RTC alarm ends it at ", key_backstop_s, " s otherwise", crlf);
+    bank_tally();
+    bench.deliberate_leg("a Standby ended by the KEY, or by the backstop alarm");
+    console_drain();
+    Ticker::pause();
+    Pfic::clear_pending(Irq::systick);
+    uint8_t turns = 0;
+    while (!Rtc::alarmed() && turns < 6u) {
+        Plain::enter_standby();
+        ++turns;
+    }
+    // Still here: the Standby returned, which no exit of this letter's should do.
+    (void)Plain::resume_clock();
+    Ticker::resume();
+    (void)Pwr::wakeup_pin(false);
+    token.letter = '\0';
+    print(serial, "  the machine RETURNED from Standby instead of resetting", crlf);
+    bench.verdict("a Standby ended by the wake-up pad or the alarm comes back through a reset", false);
+}
+
+void tp_resume() {
+    const uint32_t ms = ((Rtc::count() - token.rtc_at_arm) * 1000u) / tr_hz;
+    const bool ewup_kept = (boot_csr & pwr_ewup) != 0u;
+    print(serial, "  back through a reset ", ms, " ms after the Standby began; PWR_CSR at the boot ",
+          hex(boot_csr), " (SBF=", (boot_csr & pwr_sbf) != 0u ? 1 : 0, " WUF=",
+          (boot_csr & pwr_wuf) != 0u ? 1 : 0, " EWUP=", ewup_kept ? 1 : 0, "), reset flags ",
+          hex(boot_flags), crlf);
+    // SBF is main()'s gate for this half, printed above and no verdict.
+    if (ms < key_backstop_earliest_ms) {
+        bench.verdict("THE KEY ENDED THE STANDBY: the machine came back through a reset before the backstop "
+                      "could, and WUF stands - 2.4.2's flag for a wake on the WKUP pad",
+                      (boot_csr & pwr_wuf) != 0u);
+    } else {
+        bench.skip("no press within the window: the backstop alarm ended the Standby, and the KEY's exit is "
+                   "not measured by this run");
+    }
+    bench.verdict("the SRAM the retention bit covers came through it: the token is the pattern it wrote",
+                  token.pattern == standby_pattern);
+    // 2.4.2: PWR_CSR "remains unchanged after woken up from Standby", so
+    // EWUP is still standing here and the pad is still the hardware's:
+    // given back, so the next letter finds PA0 the port's.
+    const bool released = Pwr::wakeup_pin(false);
+    print(serial, "  EWUP ", ewup_kept ? "outlived" : "did NOT outlive", " the reset (printed, not judged)",
+          crlf);
+    bench.verdict("EWUP cleared: PA0 is the port's pin again", released && !Pwr::wakeup_pin());
+    Pwr::clear_flags();
+    bench.end_letter();
+    token.letter = '\0';
+}
+
+// ===========================================================================
 // g - the independent watchdog across a Stop, by name
 // ===========================================================================
 void tg_iwdg() {
@@ -1593,6 +1716,194 @@ void tg_resume() {
     }
     bench.end_letter();
     token.letter = '\0';
+}
+
+// ===========================================================================
+// l - the timed site on the LSI (by name: it resets the backup domain twice)
+// ===========================================================================
+/// The site's arithmetic over the LSI: the stated rate is the datasheet's
+/// upper bound (device::lsi_max_hz), as the site's rule asks (directional:
+/// never below the true rate), at the default tick. RTCSEL is one-way, so
+/// reaching the LSI from the suite's crystal resets the backup domain, and
+/// the way back does it again (TimedLseBack): both wipe the backup
+/// registers - letters r and x keep their tokens there, so this letter is
+/// never run inside theirs.
+using TimedLsi = Ch32vx03TimedSleepSite<P, SysClock,
+                                        TimedSleepConfig{.rtcclk_hz = device::lsi_max_hz, .tick_hz = 1024,
+                                                         .source = RtcClockSource::lsi, .wipe_domain = true}>;
+using TimedLseBack = Ch32vx03TimedSleepSite<P, SysClock, TimedSleepConfig{.wipe_domain = true}>;
+static_assert(TimedLseBack::tr_hz == Timed::tr_hz && TimedLseBack::prescaler == Timed::prescaler,
+              "the way back programs the domain exactly as the suite's own site did at the boot");
+
+/// The deadline both sources are asked for, in kernel ticks of 1 ms.
+constexpr uint32_t lsi_deadline_ms = 500;
+/// THE LATEST the LSI's Stop may end: the counts the site places for the
+/// deadline at the stated rate (counts_for(): ceil(500 x 1035 / 1000) =
+/// 518, the divider 60000 / 1024 = 58 making 1035 Hz), at the true rate of
+/// the slowest LSI the datasheet allows (25 kHz / 58 = 431 Hz): 518 / 431
+/// s = 1202 ms, plus two counts of that rate for the alarm's landing (on
+/// its count or the next, letter d) and the synchronized read at the wake
+/// (5 ms), so 1207 ms.
+constexpr uint32_t lsi_true_min_tr = device::lsi_min_hz / (TimedLsi::prescaler + 1u);
+constexpr uint32_t lsi_latest_ms =
+    (TimedLsi::counts_for(lsi_deadline_ms) + 2u) * 1000u / lsi_true_min_tr + 1u;
+static_assert(TimedLsi::tr_hz == 1035u && TimedLsi::counts_for(lsi_deadline_ms) == 518u);
+static_assert(lsi_true_min_tr == 431u && lsi_latest_ms == 1207u);
+
+/// THE RESCUE OVER A STOP ON THE LSI. Whether the LSI keeps the RTC
+/// counting through a Stop is part of the question (the independent
+/// watchdog, the LSI's other user, was measured frozen through one:
+/// watchdog.md), and in a Stop whose only running clock is the LSI no
+/// firmware can bound the wait in time. So two wakes that need no clock
+/// are armed beside the alarm: EXTI line 10 on PA10, the console's RX
+/// pad, on the falling edge a start bit makes - any key the host sends
+/// ends the Stop - and EXTI line 0 on the KEY (PA0, rising). The pad of
+/// line 10 is left as the UART configured it: the line reads the pad's
+/// input path whatever its mode (RM 10.2.1's figure), so nothing changes
+/// for the console. The time bound is the host's: the letter says on the
+/// console what to send if nothing follows in a few seconds.
+volatile uint32_t rx_hits = 0;
+
+struct LsiStop {
+    uint32_t counts;   ///< RTC counts between the synchronized reads at the arm and the wake
+    bool alarm;        ///< the alarm ended it
+    bool rescued;      ///< a key on the console or the KEY ended it instead
+};
+
+void rescue_lines(bool on) {
+    if (on) {
+        (void)Afio::exti_source(10, 'A');
+        (void)Exti::clear(10);
+        (void)Exti::sense(10, ExtiSense::falling);
+        (void)Exti::interrupt(10, true);
+        Pfic::clear_pending(Irq::exti15_10);
+        Pfic::enable(Irq::exti15_10);
+        (void)KeyInt::claim(PinPull::down);
+        (void)KeyInt::configure(ExtiSense::rising);
+        (void)KeyInt::clear();
+        (void)KeyInt::arm(true);
+        Pfic::clear_pending(Irq::exti0);
+        Pfic::enable(Irq::exti0);
+    } else {
+        Pfic::disable(Irq::exti15_10);
+        (void)Exti::release(10);
+        Pfic::disable(Irq::exti0);
+        (void)KeyInt::arm(false);
+        KeyInt::release();
+    }
+}
+
+/// One Stop on whatever drives the RTC now, ended by its alarm `counts`
+/// ahead or by the rescue. The clock is put back (the plain site's
+/// disarm()).
+LsiStop lsi_stop(uint32_t counts) {
+    LsiStop r{};
+    const uint32_t at = place_alarm(counts);
+    if (at == 0u) {
+        return r;
+    }
+    const uint32_t c0 = at - counts;
+    alarm_hits = 0;
+    exti0_hits = 0;
+    rx_hits = 0;
+    if (!Plain::arm(SleepDepth::standby)) {
+        return r;
+    }
+    rescue_lines(true);
+    for (uint8_t turns = 0; alarm_hits == 0u && exti0_hits == 0u && rx_hits == 0u && turns < 40u; ++turns) {
+        P::CriticalSection cs;
+        P::idle();   // the Stop; the handler runs as this returns
+    }
+    rescue_lines(false);
+    const bool synced = Rtc::synchronize();
+    const uint32_t c1 = settled_count();
+    Plain::disarm();   // the clock task re-run
+    r.alarm = synced && alarm_hits != 0u;
+    r.rescued = exti0_hits != 0u || rx_hits != 0u;
+    r.counts = synced ? brio::since_clamped(c1, c0) : 0u;
+    return r;
+}
+
+void tl_lsi() {
+    // A run of this letter cut short (a reset, a reflash) leaves RTCSEL on
+    // the LSI, where the suite's own site refuses at every boot: the way
+    // back is taken first when the boot found the site down.
+    if (!site_ready) {
+        site_ready = TimedLseBack::init();
+    }
+    if (!site_ready) {
+        bench.verdict("the timed site's RTC is up (the crystal, a 1024 Hz tick)", false);
+        return;
+    }
+    timed_round = false;
+    (void)Rtc::arm_wake(true);
+    Pfic::enable(Irq::rtc_alarm);
+
+    // THE CRYSTAL FIRST: the same deadline on the suite's own site, whose
+    // stated rate is the true one.
+    console_drain();
+    const LsiStop lse = lsi_stop(Timed::counts_for(lsi_deadline_ms));
+    const uint32_t lse_ms = lse.counts * 1000u / Timed::tr_hz;
+    print(serial, "  on the crystal: ", Timed::counts_for(lsi_deadline_ms), " counts placed for ", lsi_deadline_ms,
+          " ms, the Stop lasted ", lse.counts, " counts = ", lse_ms, " ms", lse.rescued ? " (ENDED BY THE RESCUE)" : "",
+          crlf);
+    bench.verdict("the crystal's Stop ended on its alarm, no sooner than the deadline (one count of the 1024 Hz "
+                  "tick, 976 us, the read's own grain)",
+                  lse.alarm && lse.counts >= Timed::counts_for(lsi_deadline_ms));
+
+    // THE LSI: the domain reset and routed to it, the prescaler for the
+    // stated bound.
+    const bool lsi_up = TimedLsi::init();
+    bench.verdict("the site's init() on the LSI: the domain reset and routed, the LSI running, the prescaler written",
+                  lsi_up);
+    bool back = false;
+    if (lsi_up) {
+        (void)Rtc::arm_wake(true);
+        Pfic::enable(Irq::rtc_alarm);
+        // ITS TRUE RATE, awake: the counts over 1000 kernel ticks, which the
+        // crystal times exactly; the two settled reads make it +-1 count.
+        (void)Rtc::synchronize();
+        const uint32_t w0 = settled_count();
+        const uint32_t t0 = Ticker::ticks();
+        while (Ticker::ticks() - t0 < 1000u) {
+        }
+        const uint32_t tr_true = brio::since_clamped(settled_count(), w0);
+        print(serial, "  on the LSI: the tick counted ", tr_true, " in 1 s against the stated ", TimedLsi::tr_hz,
+              " Hz (the oscillator at about ", tr_true * (TimedLsi::prescaler + 1u), " Hz)", crlf);
+        bench.verdict("the LSI's true tick is at or under the stated rate, the datasheet's upper bound (+1 count, "
+                      "the two reads' grain)",
+                      tr_true != 0u && tr_true <= TimedLsi::tr_hz + 1u);
+
+        print(serial, "  a Stop on the LSI for ", lsi_deadline_ms, " ms: should nothing follow within 3 s, send any "
+                      "key (or press the KEY) - the Stop's only clock is the one being asked about",
+              crlf);
+        console_drain();
+        const LsiStop lsi = lsi_stop(TimedLsi::counts_for(lsi_deadline_ms));
+        const uint32_t lsi_ms = tr_true != 0u ? lsi.counts * 1000u / tr_true : 0u;
+        print(serial, "  the same deadline on the LSI: ", TimedLsi::counts_for(lsi_deadline_ms),
+              " counts placed, the Stop lasted ", lsi.counts, " counts = ", lsi_ms, " ms on the measured rate (the "
+              "crystal's ", lse_ms, " ms)", lsi.alarm ? "" : " - THE ALARM NEVER CAME, the rescue ended it", crlf);
+        bench.verdict("the LSI's alarm ended its Stop, not the rescue: the RTC on the LSI counts through a Stop",
+                      lsi.alarm);
+        // NEVER EARLY: the counts placed are the deadline at the stated
+        // rate, which is not below the true one, so they last at least the
+        // deadline. What the measurement may take off: the rate's +-1 count
+        // over its second (500 ms / 431 counts at the slowest, 1.2 ms) and
+        // a span read one count short (2.3 ms at 431 Hz): 4 ms in all.
+        bench.verdict("NEVER EARLY: the Stop the site's arithmetic placed for 500 ms lasted at least that on the "
+                      "LSI's true rate (less 4 ms, the measurement's grain)",
+                      lsi.alarm && lsi_ms + 4u >= lsi_deadline_ms);
+        bench.verdict("and late by no more than the stated bound over the datasheet's slowest LSI allows (1207 ms, "
+                      "derived beside the constant)",
+                      lsi.alarm && lsi_ms <= lsi_latest_ms);
+    }
+
+    // THE WAY BACK, whatever happened above: the domain reset again, onto
+    // the crystal, the suite's own prescaler; the site is up only if it took.
+    back = TimedLseBack::init();
+    (void)Rtc::arm_wake(true);
+    site_ready = back;
+    bench.verdict("the domain back on the crystal at the suite's 1024 Hz tick", back);
 }
 
 // ===========================================================================
@@ -2155,6 +2466,30 @@ void tr_resume() {
                       "seconds it was placed",
                       ms >= two_s_alarm_earliest_ms);
     }
+    // WHETHER BITS 16 TO 20 OUTLIVE THE RESET, as 2.4.1's closing note says
+    // ("can only be reset by backup"). main() read PWR_CTLR before any
+    // store of this boot; the driver does not rely on the answer (its kept
+    // copy starts at zero at every boot), so the answer is printed, and
+    // what is judged is that no bit appears that the leg did not set. A
+    // zero means something only on a die that reads the bits back, so the
+    // die is asked first: the bits the leg set, written and read again.
+    const uint32_t asked = (l.first ? pwr_r2ksty : 0u) | (l.second ? pwr_r30ksty : 0u);
+    const uint32_t at_boot = boot_ctlr & pwr_ctlr_kept_bits;
+    Pwr::retain_ram(l.first);
+    Pwr::retain_upper_ram(l.second);
+    // The answer comes only from a leg that set a bit, on a die that reads
+    // the bits back: a leg that set none has nothing to outlive.
+    const bool reads_back = asked != 0u && Pwr::retention_readback() == asked;
+    print(serial, "  PWR_CTLR's bits 16..20 at this boot: ", hex(at_boot), ", the leg set ", hex(asked),
+          " before the ", l.control ? "software reset" : "Standby", "; ",
+          asked == 0u ? "no bit set, so no answer from this leg"
+          : reads_back ? (at_boot == asked ? "this die reads them back, and they OUTLIVED the reset"
+                                           : "this die reads them back, and they were CLEARED by the reset")
+                       : "this die does NOT read them back, so the boot's value says nothing",
+          crlf);
+    bench.verdict("no retention bit stands at the boot that the leg did not set (the bits outlive the reset "
+                  "or are cleared, never invented)",
+                  (at_boot & ~asked) == 0u);
     if (!l.control) {
         const bool first_ok = l.first ? t.kept[0] == t.words[0] : t.kept[0] == 0u;
         const bool second_ok = l.second ? t.kept[1] == t.words[1] : t.kept[1] == 0u;
@@ -2281,6 +2616,13 @@ BRIO_CH32_VECTOR(rtc_alarm_handler) {
 }
 
 /// The pad an instrument outside this board drives.
+/// The console's RX pad as letter l's rescue: EXTI line 10.
+BRIO_CH32_VECTOR(exti15_10_handler) {
+    if (brio::Exti::isr(brio::Exti::vector_lines(brio::Irq::exti15_10)) != 0u) {
+        rx_hits = rx_hits + 1u;
+    }
+}
+
 BRIO_CH32_VECTOR(exti0_handler) {
     (void)brio::Exti::clear(0);
     exti0_hits = exti0_hits + 1u;
@@ -2343,6 +2685,9 @@ int main() {
     }
     bench.letter('w', "STANDBY, three times (the board comes back through a reset)", tw_standby,
                  false);
+    bench.letter('p', "STANDBY ENDED BY THE KEY: press it within 20 s (by hand; the board comes back through "
+                      "a reset)",
+                 tp_key_standby, false);
     bench.letter('g', "THE INDEPENDENT WATCHDOG ACROSS A STOP (resets the board)", tg_iwdg,
                  false);
     bench.letter('r', "WHAT A STANDBY KEEPS of the SRAM, bank by bank (resets the board)",
@@ -2350,6 +2695,9 @@ int main() {
     bench.letter('x', "THE INDEPENDENT WATCHDOG THROUGH A STANDBY, the alarm armed first (resets "
                       "the board)",
                  tx_iwdg_standby, false);
+    bench.letter('l', "the timed site on the LSI: one deadline on both sources (resets the backup domain twice; "
+                      "a key ends a Stop the LSI does not)",
+                 tl_lsi, false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL96 on the crystal" : "FAILED",
@@ -2381,7 +2729,8 @@ int main() {
         const bool alarm_exit = sbf && (boot_csr & pwr_wuf) != 0u;
         const bool iwdg = (boot_flags & brio::ResetFlag::independent_watchdog) != 0u;
         if (token.magic == token_magic &&
-            ((token.letter == 'w' && !sbf) || (token.letter == 'g' && !bench.resumes('g')))) {
+            (((token.letter == 'w' || token.letter == 'p') && !sbf) ||
+             (token.letter == 'g' && !bench.resumes('g')))) {
             token.letter = '\0';
         }
         if (brio::test_letter_carried('r') && bkp_magic == r_magic) {
@@ -2399,6 +2748,10 @@ int main() {
         if (brio::test_letter_carried('w') && token.magic == token_magic && token.letter == 'w') {
             bench.resume_letter('w', token.pass, token.fail, token.skipped);
             tw_resume();
+        } else if (brio::test_letter_carried('p') && token.magic == token_magic &&
+                   token.letter == 'p') {
+            bench.resume_letter('p', token.pass, token.fail, token.skipped);
+            tp_resume();
         } else if (brio::test_letter_carried('g') && token.magic == token_magic &&
                    token.letter == 'g') {
             bench.resume_letter('g', token.pass, token.fail, token.skipped);

@@ -64,7 +64,9 @@
 //   g  THE RATE REFUSAL on the silicon: an erase asked for at 144 MHz
 //      comes back `refused_rate` with nothing written, and the same
 //      erase at 96 MHz is taken
-//   w  (by name, one erase cycle) THE PAGE CYCLE: erase, verify the
+//   w  (by name, one erase cycle) THE PAGE CYCLE: erase - with the
+//      flash vector armed over it, its entry and the flags its body found
+//      judged - verify the
 //      ERASED PATTERN, fast-program a page, verify it byte for byte,
 //      both durations against the datasheet's typical - and then a
 //      program into a page that was NOT erased, which is the one
@@ -758,13 +760,25 @@ void tw_page_cycle() {
     // THE ERASE, timed on the ruler - and the kernel's timebase watched
     // across it, because whether the core can run at all while the
     // engine works is a fact a program has to know.
+    // THE FLASH VECTOR AT A REAL OPERATION: EOPIE and ERRIE armed and the
+    // vector enabled over this erase, which the letter makes anyway - no
+    // cycle more of the part (letter d arms it over no operation).
     us_timer_init();
+    Flash::interrupts(true, true);
+    Pfic::clear_pending(Irq::flash);
+    Pfic::enable(Irq::flash);
+    const uint32_t irqs_before = flash_irqs;
+    flash_irq_flags = 0;
     const uint32_t ms_before = Ticker::millis();
     us_timer_mark();
     const uint32_t erase_err = Flash::erase_page(clock, test_page);
     const std::optional<uint32_t> erase_span = us_timer_span();
     const uint32_t erase_us = us_or_wrap(erase_span);
     const uint32_t ms_after = Ticker::millis();
+    const uint32_t erase_irqs = flash_irqs - irqs_before;
+    const uint32_t erase_irq_flags = flash_irq_flags;
+    Pfic::disable(Irq::flash);
+    Flash::interrupts(false, false);
     const bool erased = Flash::erased(test_page, MainFlashPartition::page);
     print(serial, "  erase_page: ", hex(erase_err), " in ", erase_us,
           " us (the datasheet's typical is 16000 for a sector), the kernel's tick "
@@ -774,6 +788,23 @@ void tw_page_cycle() {
                   "0xE339E339 - NOT the all-ones every other flash in this project leaves "
                   "(32.5.4, said four times in the chapter)",
                   erase_err == 0u && erased);
+    print(serial, "  the flash vector, armed over the erase: entered ", erase_irqs,
+          " times, its body's flags ", hex(erase_irq_flags), " (EOP ", hex(flash_eop),
+          ", WRPRTERR ", hex(flash_wrprterr), ")", crlf);
+    // One erase is one operation (FTER, then STRT: 32.5.4), and EOP is
+    // set once at its end; the body clears what it read, so a second
+    // entry would be a second operation or a flag the clear missed.
+    bench.verdict("THE FLASH VECTOR AT A REAL OPERATION: armed over the erase it was entered exactly "
+                  "once, at the end of operation, its body finding EOP and no write-protection error",
+                  erase_irqs == 1u && (erase_irq_flags & flash_eop) != 0u &&
+                      (erase_irq_flags & flash_wrprterr) == 0u);
+    // The other half of the vector's contract - a PROTECTED write answered
+    // with flash_wrprterr although the body cleared the flag first (the
+    // driver's count, ch32vx03/nvm.hpp) - wants a write-protected page,
+    // and protection is the option bytes', which this suite reads and
+    // never writes: not staged here, said.
+    print(serial, "  a protected write with the vector armed is not staged: no page is protected, and the option "
+                  "bytes are read-only to brio", crlf);
 
     // THE FAST PAGE PROGRAM, timed: sixty-four words into the buffer
     // with WRBSY watched between them, then PGSTRT.

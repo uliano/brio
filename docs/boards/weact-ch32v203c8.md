@@ -10,7 +10,7 @@ crystals, a USB device controller on its own connector, a LED, a button,
 and a two-wire debug port whose probe also carries the console. It is
 one half of a two-board pair with either CH32V303 board - WeAct's
 CH32V303CBT6 board or WCH's evaluation board - and the wires to each are
-listed here.
+listed here. Its board file is `boards/v203c8/board.hpp`.
 
 The documents of record are the CH32V203 datasheet V2.8 and the
 CH32F/V20x_V30x_V31x reference manual V2.3
