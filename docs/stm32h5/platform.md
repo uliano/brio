@@ -241,8 +241,8 @@ board, every run green:
   `cpsid`, the `msr`, measured against an empty span); the tick
   handler's body 20; an `idle()` returned at once by a pending line 56,
   the tick's handler included.
-- **The breadcrumb** (letter g) sits at 0x20000000, the bottom of SRAM1,
-  and is taken once. A `panic()` with no debugger attached escalates its
+- **The breadcrumb** (letter g) sits in `.noinit` at the bottom of SRAM1,
+  after the linker script's eight-byte landing, and is taken once. A `panic()` with no debugger attached escalates its
   BKPT to HardFault, and the record crosses the reset the handler makes
   (`test_stm32h5_reset`, [reset.md](reset.md), "The breadcrumb
   crosses").

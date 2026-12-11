@@ -139,8 +139,9 @@ console, `z` runs them all, and the program ends with a line of passes
 and failures that `brio run` reads.
 
 The image uses the three SRAMs (256, 64 and 320 KB, contiguous) as one
-640 KB region, `.noinit` placed first, at the bottom of SRAM1, where no
-tamper event and no backup-domain reset clears it (ES0565 2.2.14 erases
+640 KB region, `.noinit` at the bottom of SRAM1 - after an eight-byte
+landing that holds no object, a precaution the linker script explains -
+where no tamper event and no backup-domain reset clears it (ES0565 2.2.14 erases
 SRAM2 on the latter) and where the bench chips' option bytes keep it
 across a system reset; `stm32h5/ld/stm32h562rg.ld` says why the three
 need not be split.

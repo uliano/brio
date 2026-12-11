@@ -428,7 +428,18 @@ refresh below), every verdict passing.
   second reset, the write's timing) is not established. A loss came back
   in one image of the suite at leg 4's boot (the WWDG's time-out), 4 runs
   of 4 on the STM32H562RGT6, and went away when the image's code moved;
-  its cause is not established either.
+  its cause is not established either. The token's first word, then
+  SRAM1's first word, read 0x00020841 there - 133 185, in microseconds
+  the leg's own elapsed count, about 1 ms before its reset - so the
+  linker script keeps SRAM1's first eight bytes as a landing that holds no
+  object (`stm32h5/ld/stm32h562rg.ld`). Letters `l` and `m` probe what
+  writes there: a loop storing a counted pattern until a WWDG reset, its
+  phase stepped one cycle at a time across the store loop's five cycles,
+  `m` with leg 4's early interrupt and SysTick live. In 32 runs of each
+  letter on each board (all five phases on every one) the landing words
+  were never written and no other word moved: neither a store in flight
+  at the reset nor the early interrupt's path reproduces the loss. The
+  landing stays as a precaution at the cost of eight bytes.
 
 ## Not covered yet
 

@@ -22,9 +22,9 @@
  * region: ECC changes the cost of a byte write and nothing a program sees,
  * and data, bss and the stack are written before they are read. The one
  * thing that must not move is the panic record, which a reset must not
- * erase: .noinit is therefore placed FIRST, at the bottom of SRAM1 - the
- * one SRAM that has no ECC and that no tamper or backup-domain reset
- * clears. Whether a system reset clears SRAM1 is the option bit
+ * erase: .noinit is therefore placed at the bottom of SRAM1 - the one
+ * SRAM that has no ECC and that no tamper or backup-domain reset clears -
+ * right after the eight bytes of .landing (below). Whether a system reset clears SRAM1 is the option bit
  * SRAM1_3_RST; the bench chips read 1 there (not erased: FLASH_OPTSR2_CUR
  * 0xC300017C, with SRAM2_RST 1 and both ECC bits 1, ECC off), and a part
  * provisioned otherwise loses the record across a reset and nothing else.
@@ -70,8 +70,23 @@ SECTIONS
         *(.ARM.exidx* .gnu.linkonce.armexidx.*)
     } > rom
 
+    /* THE LANDING: SRAM1's first eight bytes, reserved and holding no
+       object (test_stm32h5_reset only reads and clears them at boot), so
+       that nothing that must survive a reset sits at SRAM1's base. A
+       PRECAUTION against a write across a watchdog reset that once landed
+       on SRAM1's first word (docs/stm32h5/reset.md, bench findings), its
+       cause not established; test_stm32h5_reset's letters l and m probe
+       it. Eight bytes: the bus matrix moves 32-bit beats (RM0481 2.1), and
+       the core's widest store, STRD, is two of them. */
+    .landing (NOLOAD) :
+    {
+        __brio_landing_start = .;
+        . = . + 8;
+        __brio_landing_end = .;
+    } > ram
+
     /* Survives reset: the crt neither loads nor zeroes it (PanicRecord).
-       First in the region, so at the bottom of SRAM1 (the header above). */
+       At the bottom of SRAM1, after the landing (the header above). */
     .noinit (NOLOAD) :
     {
         . = ALIGN(4);

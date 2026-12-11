@@ -76,7 +76,8 @@ SWD clock.
 
 **What survives a flash.** `target/st/stm32h5x.cfg` runs OpenOCD's loader
 in 32 KB at 0x20000000, where every STM32H5 image keeps its `.noinit`
-(the linker script places it first), with no copy of it; `brio flash`
+(the linker script places it at the bottom of SRAM1, after an eight-byte
+landing), with no copy of it; `brio flash`
 and the `-upload` target turn the work area's backup on, so the RAM is
 as the last boot left it after the flash (configured, not measured:
 [README.md](README.md), "What survives a flash").

@@ -45,7 +45,29 @@
 //      vector (MemManage on a fetch from the peripheral region, BusFault on
 //      a load past the SRAM, UsageFault on a divide by zero under
 //      DIV_0_TRP). Every resumed half judges Reset::boot_cause()'s reading
-//      of the reset its leg asked for.
+//      of the reset its leg asked for, and prints the landing words.
+//
+//   l  (by name only) THE LANDING PROBE, one reset a run: the WWDG armed
+//      at /8 with interrupts masked (its reset a fixed count of the core's
+//      clock after start()), then a phase pad of N turns and a loop storing,
+//      without pause, the tag 0xA5 and a 24-bit store count to a .noinit
+//      word 252 bytes into its array. The pad's and the store loop's
+//      periods are measured on the DWT each run and the pad whose period is
+//      coprime with the store loop's is taken, so N = 0..31 steps the store
+//      loop's phase at the reset through every residue of its period. The
+//      resumed half prints the phase, the landing words (stm32h5/ld's
+//      .landing, SRAM1's first eight bytes, zeroed at every boot), the
+//      store count the reset fell at, the other target words written and
+//      the sweep's phases covered; it judges the stage alone - the WWDG
+//      reset, the token intact, the loop running to the reset - and counts a
+//      landing word written as a finding, never a verdict.
+//   m  (by name only) letter l in leg 4's setting: the WWDG at /128 with its
+//      early interrupt armed and leg 4's handler, interrupts on (SysTick
+//      live); a write that lands only here points at the interrupt path.
+//      The same verdicts and the early interrupt's run.
+//      Each letter runs 32 times on each board for a whole sweep:
+//          brio run <board> l --app test_stm32h5_reset --expect="fail" --timeout 30
+//          brio run <board> m --app test_stm32h5_reset --expect="fail" --timeout 30
 //
 // NOTHING IN z STARTS A WATCHDOG: both are one-way until a reset (RM0481
 // 49.4.3, 50.4.3). Letter i starts both, on legs that are about to be
@@ -86,13 +108,6 @@ inline constexpr uint16_t token_magic = 0x4855;   // "HU"
 inline constexpr uint16_t token_canary = 0xC3A5;
 
 struct Token {
-    /// THE LANDING WORD, a word no leg relies on, first so that it is SRAM1's
-    /// first word: the token is the first object of .noinit, which the
-    /// linker script places at 0x2000_0000. The program writes it 0 at the
-    /// letter's start and after each print; each resumed half and the boot
-    /// line print it, so that a write across a reset the program did not
-    /// make to SRAM1's first word shows here, not in the magic.
-    uint32_t landing;
     uint16_t magic;
     uint16_t canary;
     uint8_t leg;
@@ -117,6 +132,33 @@ struct Token {
 
 [[gnu::section(".noinit")]] inline Token token;
 
+/// Letters l and m's sweeps, kept across their runs, one row each: the
+/// phase step N the next run takes (0..31), the runs resumed, the runs with
+/// any landing word not zero, and a bit per store-loop phase a run has
+/// covered. Its own magic, so that it starts at zero on a board that has
+/// never run the letters and survives letter i's token being cleared.
+inline constexpr uint32_t sweep_magic = 0x4C414E44u;   // "LAND"
+struct SweepRow {
+    uint8_t step;
+    uint16_t runs;
+    uint16_t hits;
+    uint32_t phases;
+};
+struct Sweep {
+    uint32_t magic;
+    SweepRow row[2];
+};
+[[gnu::section(".noinit")]] inline Sweep sweep;
+
+/// The word letters l and m store to: the last of sixty-four in .noinit,
+/// 252 bytes past the array's start - far from SRAM1's base wherever the
+/// compiler places the array among the .noinit objects.
+[[gnu::section(".noinit")]] inline uint32_t landing_target[64];
+
+/// The linker script's landing (stm32h5/ld/stm32h562rg.ld): SRAM1's first
+/// eight bytes, which nothing in the image uses.
+extern "C" uint32_t __brio_landing_start[];
+
 namespace {
 
 using namespace brio;
@@ -139,6 +181,9 @@ constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
 
 uint32_t boot_flags = 0;
 bool boot_iwdg_running = false;
+/// The landing words as this boot found them, read first in main() and then
+/// cleared, so that each reading is the last reset's.
+uint32_t landing_at_boot[2] = {};
 std::optional<PanicRecord> boot_record;
 
 void console_drain() { (void)brio::console_drain<Ruler, Serial>(); }
@@ -602,7 +647,6 @@ volatile int32_t quotient = 0;
 
 void ti_resets() {
     bench.verdict("no panic record is pending on a clean start", !boot_record);
-    token.landing = 0;
     token.elapsed_us = 0;
     leg_software();
 }
@@ -615,10 +659,9 @@ void ti_resume() {
     print(serial, crlf, "i (continued after reset ", leg, " of 13): flags ");
     print_flags(boot_flags);
     print(serial, ", ONF at boot ", boot_iwdg_running, crlf);
-    // The landing word (Token): printed, not judged - anything but 0 is a
-    // write the program did not make.
-    print(serial, "  the landing word: ", hex(token.landing), crlf);
-    token.landing = 0;
+    // The landing words (the linker script's): printed, not judged -
+    // anything but 0 is a write the program did not make.
+    print(serial, "  the landing words: ", hex(landing_at_boot[0]), " ", hex(landing_at_boot[1]), crlf);
     bench.verdict("the token crossed the reset intact", token.canary == token_canary);
     // Reset::boot_cause()'s map (reset.hpp): a watchdog's flag reads
     // `watchdog`, SFTRSTF `software` - the panic's and the faults' resets
@@ -795,6 +838,195 @@ void ti_resume() {
     }
 }
 
+// =============================================================================
+// l, m - the landing probes (by name)
+// =============================================================================
+constexpr uint8_t landing_leg_l = 20;
+constexpr uint8_t landing_leg_m = 21;
+/// The stored word: the tag 0xA5 in the top byte, a 24-bit store count
+/// below it - 16.7 million stores, more than either letter makes before
+/// its reset (m's 134 ms at a few cycles a store is under 9 million).
+constexpr uint32_t landing_tag = 0xA5000000u;
+
+/// The store loop: one store a turn, the count advanced, until it reaches
+/// `end` - a count the probes never reach, and the timing run's limit.
+/// Four instructions (str, adds, cmp, bne); its period is measured, not
+/// assumed (store_period_x100()).
+[[gnu::noinline]] uint32_t store_loop(volatile uint32_t* target, uint32_t first, uint32_t end) {
+    asm volatile(
+        "1:\n\t"
+        "str %0, [%1]\n\t"
+        "adds %0, %0, #1\n\t"
+        "cmp %0, %2\n\t"
+        "bne 1b\n\t"
+        : "+r"(first)
+        : "r"(target), "r"(end)
+        : "cc", "memory");
+    return first;
+}
+
+/// The two phase pads: `turns` turns of a two- or three-instruction loop
+/// (subs, bne; nop, subs, bne). The letter takes the one whose measured
+/// period is coprime with the store loop's, so that N turns step the store
+/// loop's phase against the reset through every residue of its period.
+[[gnu::noinline]] void pad_a(uint32_t turns) {
+    asm volatile(
+        "1:\n\t"
+        "subs %0, %0, #1\n\t"
+        "bne 1b\n\t"
+        : "+r"(turns)
+        :
+        : "cc");
+}
+[[gnu::noinline]] void pad_b(uint32_t turns) {
+    asm volatile(
+        "1:\n\t"
+        "nop\n\t"
+        "subs %0, %0, #1\n\t"
+        "bne 1b\n\t"
+        : "+r"(turns)
+        :
+        : "cc");
+}
+
+/// Periods in hundredths of a cycle, measured on the DWT with interrupts
+/// masked, each loop run once to warm the cache first.
+uint32_t store_period_x100() {
+    volatile uint32_t* const t = &landing_target[62];
+    (void)store_loop(t, 0, 100);
+    const uint32_t c0 = CycleCounter::now();
+    (void)store_loop(t, 0, 10'000);
+    return (CycleCounter::now() - c0) / 100u;
+}
+template <void (*Pad)(uint32_t)>
+uint32_t pad_period_x100() {
+    Pad(100);
+    const uint32_t c0 = CycleCounter::now();
+    Pad(10'000);
+    return (CycleCounter::now() - c0) / 100u;
+}
+
+constexpr uint32_t gcd(uint32_t a, uint32_t b) {
+    while (b != 0u) {
+        const uint32_t r = a % b;
+        a = b;
+        b = r;
+    }
+    return a;
+}
+
+/// One probe run. l: the WWDG at /8, no early interrupt, interrupts
+/// masked - its reset 64 steps of 4096 x 8 PCLK cycles after start()
+/// (50.4.5), 2 097 152 cycles of the core's clock at 250 MHz (PCLK is
+/// HCLK), so the store loop's phase at the reset is fixed for a given N.
+/// m: leg 4's setting - the WWDG at /128 with its early interrupt armed
+/// and leg 4's handler, interrupts on (SysTick live) - so a pattern that
+/// lands only in m points at the interrupt path, not the bus at the reset.
+[[noreturn]] void landing_run(uint8_t variant) {
+    if (sweep.magic != sweep_magic) {
+        sweep = Sweep{};
+        sweep.magic = sweep_magic;
+    }
+    SweepRow& row = sweep.row[variant];
+    bank(variant == 0u ? landing_leg_l : landing_leg_m);
+    token.ewi_fired = 0;
+    token.ewi_us = 0;
+    uint32_t p_store = 0, p_a = 0, p_b = 0;
+    {
+        InterruptGuard g;
+        p_store = store_period_x100();
+        p_a = pad_period_x100<pad_a>();
+        p_b = pad_period_x100<pad_b>();
+    }
+    const uint32_t ps = (p_store + 50u) / 100u;
+    const uint32_t pa = (p_a + 50u) / 100u;
+    const uint32_t pb = (p_b + 50u) / 100u;
+    const bool use_a = ps != 0u && gcd(pa, ps) == 1u;
+    const uint32_t pp = use_a ? pa : pb;
+    const uint32_t n = row.step;
+    // The phase this run sets, a residue of the store loop's period.
+    const uint32_t residue = ps != 0u ? (n * pp) % ps : 0u;
+    token.lsi_hz = residue;   // carried to the resumed half (no LSI in these letters)
+    print(serial, "  the landing probe ", variant == 0u ? 'l' : 'm', ": the store loop ", p_store / 100u, ".",
+          p_store % 100u / 10u, p_store % 10u, " cycles a turn, pad a ", p_a / 100u, ".", p_a % 100u / 10u,
+          p_a % 10u, ", pad b ", p_b / 100u, ".", p_b % 100u / 10u, p_b % 10u, "; pad ", use_a ? 'a' : 'b',
+          " (gcd ", gcd(pp, ps), "), step ", n, ", phase ", residue, " of ", ps, crlf);
+    declare();
+    Reset::clear_flags();
+    for (uint32_t& w : landing_target) {
+        w = 0;
+    }
+    Wwdg::bus_clock(true);
+    volatile uint32_t* const target = &landing_target[63];
+    if (variant == 0u) {
+        InterruptGuard g;
+        (void)Wwdg::configure(WwdgConfig{.prescaler = WwdgPrescaler::div8, .window = 0x7F});
+        Wwdg::clear_flag();
+        Wwdg::start(0x7F);
+        use_a ? pad_a(n + 1u) : pad_b(n + 1u);
+        (void)store_loop(target, landing_tag, landing_tag - 1u);
+    } else {
+        (void)Wwdg::configure(WwdgConfig{.prescaler = WwdgPrescaler::div128, .window = 0x7F, .early_wakeup = true});
+        Wwdg::clear_flag();
+        Nvic::enable(Wwdg::irq());
+        wwdg_t0 = CycleCounter::now();
+        Wwdg::start(0x7F);
+        use_a ? pad_a(n + 1u) : pad_b(n + 1u);
+        (void)store_loop(target, landing_tag, landing_tag - 1u);
+    }
+    for (;;) {
+    }
+}
+
+void tl_landing() { landing_run(0); }
+void tm_landing() { landing_run(1); }
+
+void landing_resume(uint8_t variant) {
+    const char key = variant == 0u ? 'l' : 'm';
+    bench.resume_letter(key, token.pass, token.fail);
+    SweepRow& row = sweep.row[variant];
+    const uint32_t residue = token.lsi_hz;
+    // main() zeroed the landing words at the previous boot: anything there
+    // now was written across this reset.
+    const bool hit = landing_at_boot[0] != 0u || landing_at_boot[1] != 0u;
+    uint32_t strays = 0;
+    for (uint32_t i = 0; i < 63u; ++i) {
+        strays += landing_target[i] != 0u ? 1u : 0u;
+    }
+    row.runs = static_cast<uint16_t>(row.runs + 1u);
+    row.hits = static_cast<uint16_t>(row.hits + (hit ? 1u : 0u));
+    if (residue < 32u) {
+        row.phases |= 1u << residue;
+    }
+    const uint32_t step = row.step;
+    row.step = static_cast<uint8_t>((step + 1u) % 32u);
+    const uint32_t last = landing_target[63];
+    const uint32_t count = last & 0x00FFFFFFu;
+    print(serial, crlf, key, " (continued after the reset): flags ");
+    print_flags(boot_flags);
+    print(serial, crlf, "  step ", step, ", phase ", residue, ": the landing words ", hex(landing_at_boot[0]), " ",
+          hex(landing_at_boot[1]), hit ? " - A WRITE LANDED" : "", "; the target ", hex(last), " (store ", count,
+          " of the loop when the reset fell); other target words written: ", strays, crlf);
+    if (variant == 1u) {
+        print(serial, "  the early interrupt ", token.ewi_fired ? "ran" : "DID NOT RUN", " at T=", hex(token.ewi_counter),
+              ", ", token.ewi_us, " us after start()", crlf);
+    }
+    print(serial, "  the sweep ", key, ": ", row.runs, " runs, ", static_cast<uint32_t>(__builtin_popcount(row.phases)),
+          " distinct phases covered, ", row.hits, " with a landing word written (a finding, not judged)", crlf);
+    bench.verdict("the window watchdog reset the board (WWDGRSTF and PINRSTF)",
+                  only(ResetFlag::window_watchdog | ResetFlag::pin));
+    bench.verdict("the token crossed the reset intact (magic and canary)",
+                  token.magic == token_magic && token.canary == token_canary);
+    bench.verdict("the loop ran until the reset (the target holds the tag)", (last & 0xFF000000u) == landing_tag);
+    if (variant == 1u) {
+        bench.verdict("the early interrupt ran before the reset (leg 4's handler)", token.ewi_fired == 1u);
+    }
+    token.leg = 0;
+    token.magic = 0;
+    bench.end_letter();
+    print(serial, "  (letter ", key, " closed)", crlf);
+}
+
 void banner() {
     print(serial, crlf, "test_stm32h5_reset - the reset flags, the IWDG, the WWDG (st_wwdg), the fault "
           "switches, the breadcrumb across a reset", crlf);
@@ -835,6 +1067,10 @@ extern "C" void UsageFault_Handler() { bank_fault(3); }
 extern "C" void HardFault_Handler() { bank_fault(4); }
 
 int main() {
+    landing_at_boot[0] = __brio_landing_start[0];
+    landing_at_boot[1] = __brio_landing_start[1];
+    __brio_landing_start[0] = 0;
+    __brio_landing_start[1] = 0;
     boot_record = brio::take_panic_record<P>();
     boot_flags = brio::Reset::take_flags();
     boot_iwdg_running = brio::Iwdg::running();
@@ -850,21 +1086,32 @@ int main() {
     bench.letter('c', "the WWDG, never activated", tc_wwdg_idle);
     bench.letter('d', "the fault switches", td_faults);
     bench.letter('i', "THIRTEEN REAL RESETS (by name only)", ti_resets, false);
+    bench.letter('l', "THE LANDING PROBE, one WWDG reset a run, the phase swept (by name only)", tl_landing,
+                 false);
+    bench.letter('m', "THE LANDING PROBE with leg 4's early interrupt and SysTick live (by name only)", tm_landing,
+                 false);
 
     // A leg resumes only after the reset it declared: a token found after
     // a hang and a reflash that kept the RAM is dropped, and the first
     // letter run reports the hang.
-    if (token.magic == token_magic && token.leg != 0 && !bench.resumes('i')) {
+    const char resumed_key = token.leg == landing_leg_l ? 'l' : (token.leg == landing_leg_m ? 'm' : 'i');
+    if (token.magic == token_magic && token.leg != 0 && !bench.resumes(resumed_key)) {
         token.magic = 0;
         token.leg = 0;
     }
     if (serial_ok && token.magic == token_magic && token.leg != 0) {
-        ti_resume();
+        if (token.leg == landing_leg_l) {
+            landing_resume(0);
+        } else if (token.leg == landing_leg_m) {
+            landing_resume(1);
+        } else {
+            ti_resume();
+        }
         bench.prompt();
     } else if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", " flags=", brio::hex(boot_flags),
                     " token magic=", brio::hex(token.magic), " canary=", brio::hex(token.canary), " leg=", token.leg,
-                    " landing=", brio::hex(token.landing),
+                    " landing=", brio::hex(landing_at_boot[0]), " ", brio::hex(landing_at_boot[1]),
                     brio::crlf);
         banner();
         bench.prompt();
