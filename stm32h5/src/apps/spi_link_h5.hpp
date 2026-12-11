@@ -25,7 +25,8 @@
 //    pause ended (TSIZE less CTSIZE less the frames read; no ceiling).
 //
 //  - Op watch (0x15): THE INSTRUMENT. The peer releases its SPI and reads
-//    PA4 (NSS) and PA5 (SCK) as plain inputs with no pull, stamping every
+//    PA4 (NSS) and PA5 (SCK) as plain inputs with no pull (PA4 pulled up
+//    under watch_nss_pull), stamping every
 //    change with its cycle counter, from the select's fall to its rise (or
 //    `ms`, or a full buffer), its interrupts masked meanwhile so a stamp is
 //    late by at most one turn of its loop. Params: aux8 the frame's bits; ms the
@@ -36,8 +37,9 @@
 //    every interval between two edges inside a frame, low and high half
 //    of 32 bits, and aux0 and aux1 how many such intervals, low and high
 //    byte - the mean half period, which a stamp's lateness spoils by one
-//    loop turn a frame rather than one an interval. The Report, field by
-//    field:
+//    loop turn a frame rather than one an interval; flags bit 3
+//    (watch_nss_pull) PA4's input with its pull-up, the peer's end of the
+//    select pulled too. The Report, field by field:
 //      count       the SCK edges seen
 //      sum         cycles from the select's last fall before the first SCK
 //                  edge to that edge (saturated at 0xFFFF)
@@ -88,6 +90,7 @@ inline constexpr spilink::Op watch = static_cast<spilink::Op>(0x15);
 inline constexpr uint8_t watch_count_pulses = 0x01;
 inline constexpr uint8_t watch_shortest = 0x02;
 inline constexpr uint8_t watch_span = 0x04;
+inline constexpr uint8_t watch_nss_pull = 0x08;
 
 inline constexpr spilink::Op framed = static_cast<spilink::Op>(0x16);
 inline constexpr uint8_t framed_tail_ones = 0x01;
@@ -95,7 +98,7 @@ inline constexpr uint8_t framed_tail_ones = 0x01;
 /// The ops this peer knows beyond spi_link's.
 constexpr bool is_command(spilink::Op op) { return op == watch || op == framed; }
 
-/// The peer's firmware: kind 0x0A, revision 3 (watch_span).
-inline constexpr uint16_t firmware_version = static_cast<uint16_t>((spilink::peer_stm32h5 << 8) | 0x03u);
+/// The peer's firmware: kind 0x0A, revision 4 (watch_nss_pull).
+inline constexpr uint16_t firmware_version = static_cast<uint16_t>((spilink::peer_stm32h5 << 8) | 0x04u);
 
 }  // namespace h5link

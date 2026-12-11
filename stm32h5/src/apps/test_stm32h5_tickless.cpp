@@ -20,10 +20,21 @@
 // has touched since its flash (stm32h5/pwr.hpp, fact 8), and the way back
 // from a Stop nothing wakes is `brio flash`.
 //
+// THE SECOND IMAGE, test_stm32h5_tickless_lsi, is this suite built with
+// TICKLESS_SUITE_LSI: LptimTicker on LPTIM2 clocked by the LSI at the
+// stated 33600 Hz (DS14258 table 47's ceiling, the ticker's default), 1050
+// ticks a second. No header knows that clock's true rate, so main()
+// weighs it against HCLK over one second before any letter, and every
+// bound below that converts counts into cycles takes the weighed rate
+// with a wander of 1 % (table 47 gives no short-term figure); letter a
+// judges the weighing itself - the true rate inside table 47's band and
+// not above the stated one, the premise of the ticker's never-early rule.
+// On the LSE every such bound is the crystal's 32768 within 110 ppm.
+//
 //   a  THE TIMEBASE: SysTick counting with its interrupt off (the bound
-//      handler never runs), 1024 ticks a second against HCLK, millis(),
-//      secs() and now() exact to their arithmetic, monotonic under a
-//      hundred thousand reads
+//      handler never runs), a second of ticks (1024 on the LSE) against
+//      HCLK, millis(), secs() and now() exact to their arithmetic,
+//      monotonic under a hundred thousand reads
 //   b  THE LAP CARRY: ticks() monotonic across the 16-bit counter's wrap
 //      in a tight loop, and with PRIMASK held across a wrap - the
 //      pending-ARRM correction
@@ -75,7 +86,13 @@
 using SysClock = board::Clock;
 constexpr SysClock clock;
 
-using Tb = brio::LptimTicker<>;
+#if defined(TICKLESS_SUITE_LSI)
+constexpr brio::LptimTickerConfig tb_cfg{
+    .instance = 2, .shift = 5, .source = brio::LptimTickerSource::lsi, .lsi_hz = 33'600};
+#else
+constexpr brio::LptimTickerConfig tb_cfg{};
+#endif
+using Tb = brio::LptimTicker<tb_cfg>;
 using P = brio::Managed<brio::Stm32h5Platform<Tb>>;   // managed: a power manager runs here, every vote commits
 static_assert(brio::Platform<P>);
 static_assert(brio::Tickless<Tb>);
@@ -100,48 +117,99 @@ static_assert(CycleRuler<Ruler>);
 
 void console_drain() { (void)brio::console_drain<Ruler, Serial>(); }
 
-/// HCLK cycles per LSE count and per tick (32 counts).
-constexpr double cycles_per_count = static_cast<double>(SysClock::hz) / 32768.0;
-constexpr double cycles_per_tick = cycles_per_count * 32.0;
+/// Ticks a second, counts a tick, and the shift between them.
+constexpr uint32_t tps = Tb::ticks_per_second;
+constexpr uint32_t cpt = Tb::counts_per_tick;
+constexpr uint8_t shift = Tb::shift;
+/// What a count is worth: the LSE's 32768 Hz, or the LSI as main() weighed
+/// it against HCLK (the header). The relative error a bound allows for the
+/// counter's clock against HCLK: the two crystals' 110 ppm, or the LSI's
+/// 1 % of wander.
+double count_hz = 32768.0;
+constexpr double clock_error = Tb::on_crystal ? 110e-6 : 0.01;
+double cycles_per_count = static_cast<double>(SysClock::hz) / 32768.0;
+double cycles_per_tick = cycles_per_count * cpt;
+const char* const timebase_name = Tb::on_crystal ? "LPTIM1 on the LSE" : "LPTIM2 on the LSI (stated 33600 Hz)";
+
+/// The counter's rate against HCLK: counts from one count edge to the
+/// first edge a second of cycles later, in Hz; 0 when a count edge did not
+/// come within 1 ms (a count is 34 us at table 47's floor). Main context,
+/// before any letter; one second.
+double weigh_counter() {
+    uint32_t c = Tb::count();
+    if (!wait_until<Ruler>([&c] { return Tb::count() != c; }, 1'000u)) {
+        return 0.0;
+    }
+    const uint32_t k0 = Tb::count();
+    const uint32_t d0 = CycleCounter::now();
+    while (CycleCounter::now() - d0 < SysClock::hz) {
+    }
+    c = Tb::count();
+    if (!wait_until<Ruler>([&c] { return Tb::count() != c; }, 1'000u)) {
+        return 0.0;
+    }
+    const uint32_t k1 = Tb::count();
+    const uint32_t d1 = CycleCounter::now();
+    return static_cast<double>(k1 - k0) * SysClock::hz / static_cast<double>(d1 - d0);
+}
 
 volatile uint32_t systick_entries = 0;
 volatile uint32_t lptim_entries = 0;
 volatile uint32_t lptim_cc1 = 0, lptim_arrm = 0;
 bool timebase_ok = false;
+bool weigh_failed = false;
 
 // =============================================================================
 // a - the timebase
 // =============================================================================
 void ta_timebase() {
-    bench.verdict("the timebase came up (LSE, LPTIM1, SysTick interrupt-less)", timebase_ok);
+    bench.verdict("the timebase came up (its LPTIM and clock, SysTick interrupt-less)", timebase_ok);
     bench.verdict("SysTick counts with TICKINT clear", (SysTick->CTRL & SysTick_CTRL_ENABLE_Msk) != 0u &&
                                                            (SysTick->CTRL & SysTick_CTRL_TICKINT_Msk) == 0u);
     console_drain();
-    // 1024 ticks against HCLK: from a tick's edge to the edge 1024 later.
+    // A second's worth of ticks against HCLK: from a tick's edge to the
+    // edge tps later.
     uint32_t t = Tb::ticks();
     while (Tb::ticks() == t) {
     }
     const uint32_t c0 = CycleCounter::now();
     t = Tb::ticks();
-    while (Tb::ticks() - t < 1024u) {
+    while (Tb::ticks() - t < tps) {
     }
     const uint32_t cycles = CycleCounter::now() - c0;
-    const int32_t ppm = static_cast<int32_t>((cycles - 250e6) * 1e6 / 250e6);
-    print(serial, "  1024 ticks in ", cycles, " cycles (", ppm, " ppm against 250000000)", crlf);
-    // The crystal bound (110 ppm) plus each end's polling loop, a bracketed
-    // read of a few APB3 accesses (well under 1 ppm of a second): 112.
-    bench.verdict("1024 ticks a second against HCLK within 112 ppm", ppm >= -112 && ppm <= 112);
-    // The arithmetic: millis() and now() from one reading's rule.
-    bool arith = true;
-    for (uint32_t k : {0u, 1u, 1023u, 1024u, 12345u, 0x7FFFFFu}) {
-        const uint32_t ms = (k / 1024u) * 1000u + ((k % 1024u) * 1000u) / 1024u;
-        arith = arith && ms == ((k >> 10) * 1000u + (((k & 1023u) * 1000u) >> 10));
+    const int32_t ppm = static_cast<int32_t>((static_cast<double>(cycles) - SysClock::hz) * 1e6 / SysClock::hz);
+    print(serial, "  ", tps, " ticks in ", cycles, " cycles (", ppm, " ppm against ", SysClock::hz,
+          "); the counter weighed at ", static_cast<uint32_t>(count_hz), " Hz", crlf);
+    if constexpr (Tb::on_crystal) {
+        // The crystal bound (110 ppm) plus each end's polling loop, a
+        // bracketed read of a few APB3 accesses (well under 1 ppm of a
+        // second): 112.
+        bench.verdict("1024 ticks a second against HCLK within 112 ppm", ppm >= -112 && ppm <= 112);
+    } else {
+        // The stated rate is table 47's ceiling: the true one is at most
+        // that (a tick never shorter than stated, never early) and at
+        // least the table's floor, 29760 Hz - a second of ticks lasts 1 to
+        // 33600 / 29760 = 1.129 s (129 032 ppm long), and the method's ends
+        // and the crystal 112 ppm either way.
+        bench.within("the LSI weighed inside table 47's band, not above the stated 33600 Hz",
+                     static_cast<uint32_t>(count_hz), 29'760u, 33'600u, "Hz");
+        bench.within("a second's worth of ticks never shorter than a second (ppm against HCLK)", ppm, -112,
+                     129'144, "ppm");
     }
+    // The arithmetic: millis() between the floors of two tick readings
+    // around it, and now() and secs() agreeing.
+    const uint32_t ta = Tb::ticks();
+    const uint32_t ms = Tb::millis();
+    const uint32_t tb = Tb::ticks();
+    const auto floor_ms = [](uint32_t k) {
+        return static_cast<uint32_t>((static_cast<uint64_t>(k) * 1000u) / tps);
+    };
     TimeStamp ts{};
     Tb::now(ts);
     const uint32_t s = Tb::secs();
-    bench.verdict("millis() is floor(ticks x 1000 / 1024); now() and secs() agree",
-                  arith && ts.millis < 1000u && (ts.seconds == s || ts.seconds + 1u == s));
+    bench.verdict("millis() is floor(ticks x 1000 / tps); now() and secs() agree",
+                  ms >= floor_ms(ta) && ms <= floor_ms(tb) && ts.millis < 1000u &&
+                      (ts.seconds == s || ts.seconds + 1u == s));
     uint32_t last = Tb::ticks();
     bool mono = true;
     for (uint32_t i = 0; i < 100'000u; ++i) {
@@ -192,10 +260,13 @@ void tb_laps() {
     const uint32_t elapsed = after - before;
     print(serial, "  masked across the wrap: count ", hex(before), " -> ", hex(after), " (", elapsed,
           " counts in 20 ms); laps_ ", laps_before, " before, ", laps_masked, " inside, ", laps_after, " after", crlf);
-    // 20 ms of 32768 counts a second: 655 counts, give or take the crystal
-    // and the two reads' few counts.
-    bench.verdict("ticks() under PRIMASK saw the wrap through the standing ARRM (+655 counts)",
-                  elapsed >= 650u && elapsed <= 660u && (before >> 16) + 1u == (after >> 16));
+    // 20 ms of counts at the counter's rate (655 on the LSE), within its
+    // error against HCLK, and the two reads' few counts: +-5 more.
+    const double expect20 = count_hz * 0.02;
+    const uint32_t lo20 = static_cast<uint32_t>(expect20 * (1.0 - clock_error)) - 5u;
+    const uint32_t hi20 = static_cast<uint32_t>(expect20 * (1.0 + clock_error)) + 5u;
+    bench.verdict("ticks() under PRIMASK saw the wrap through the standing ARRM (20 ms of counts)",
+                  elapsed >= lo20 && elapsed <= hi20 && (before >> 16) + 1u == (after >> 16));
     bench.verdict("the handler's carry came after the mask, once", laps_masked == laps_before &&
                                                                        laps_after == laps_before + 1u);
 }
@@ -248,7 +319,7 @@ void tc_idle_until() {
     for (int k = 0; k < 4; ++k) {
         const Nap& r = naps[k];
         const uint32_t n = asks[k];
-        const uint32_t woke_tick = r.woke_count >> 5;
+        const uint32_t woke_tick = r.woke_count >> shift;
         const int32_t early = static_cast<int32_t>(woke_tick - r.asked);
         const double want = n * cycles_per_tick;
         const int32_t late_us = static_cast<int32_t>((r.cycles - want) / 250.0);
@@ -262,17 +333,18 @@ void tc_idle_until() {
         // n x 32 counts away; CC1IF rises at that count (48.4.19) and the
         // handler's entry and the bracketed read that ends the loop add a
         // few microseconds; the start, a few cycles after the edge, makes
-        // the nap up to one count shorter. And the counts are the LSE's
-        // while the cycles are HCLK's: the two crystals may differ by 110
-        // ppm (the platform suite's bound), 107 us of a 1000-tick nap. So:
-        // want - 110 ppm - 1 count .. want + 110 ppm + 50 us.
-        const double drift = want * 110e-6;
+        // the nap up to one count shorter. And the counts are the
+        // counter's clock while the cycles are HCLK's: the two crystals may
+        // differ by 110 ppm (the platform suite's bound), 107 us of a
+        // 1000-tick nap; the LSI by its 1 % of wander from the weighing.
+        // So: want - error - 1 count .. want + error + 50 us.
+        const double drift = want * clock_error;
         on_time = on_time && r.cycles >= static_cast<uint32_t>(want - drift - cycles_per_count) &&
                   r.cycles <= static_cast<uint32_t>(want + drift + 50.0 * 250.0);
     }
     bench.verdict("every nap woke in its deadline's tick or after, never before", never_early);
     bench.verdict("each nap's wake was one LPTIM compare interrupt", one_wake);
-    bench.verdict("each nap lasted its ticks, within 110 ppm and 50 us", on_time);
+    bench.verdict("each nap lasted its ticks, within the clock's error and 50 us", on_time);
     // The masked cost the kernel's idle pays before its WFI: a ticks()
     // read (the bracketed read: two flag reads, two CNT reads, two laps
     // reads) and an arm_wake() that stores a new compare.
@@ -307,7 +379,7 @@ void tc_idle_until() {
     const uint32_t declines0 = Tb::floor_declines();
     bool declined = false;
     for (int tries = 0; tries < 200 && !declined; ++tries) {
-        while ((Tb::count() & 31u) != 30u) {
+        while ((Tb::count() & (cpt - 1u)) != cpt - 2u) {
         }
         __disable_irq();
         const uint32_t now = Tb::ticks();
@@ -357,6 +429,40 @@ struct Probe : Fsm<Probe, Fire> {
 
 using K = Tenuto<P, Probe>;
 
+/// The kernel letters' window: three seconds of ticks (3072 on the LSE).
+constexpr uint32_t window_ticks = 3u * tps;
+
+/// The ticks the window serves: begin() arms every event at tick A and the
+/// loop runs while ticks() - t0 < window_ticks, t0 read a few instructions
+/// after A (t0 - A is 0, or 1 when a tick edge falls between the reads),
+/// so it serves the deadlines A + 1 .. t0 + window_ticks - 1, offsets 1 ..
+/// window_ticks - 1 (+1). A deadline at the window's own end is not
+/// served - which counts when the period divides the window: 3150 ticks
+/// (the LSI build's 1050 a second) are 450 periods of 7 and 105 of 30, of
+/// which the last is the end's; 3072 (the LSE's) divides by none.
+constexpr uint32_t served_offsets = window_ticks - 1u;
+
+/// Distinct deadlines in the window: multiples of 7, 30 or 250 among the
+/// offsets served, counted by inclusion-exclusion (one deadline per
+/// distinct tick, however many events share it).
+constexpr uint32_t distinct_deadlines() {
+    auto count = [](uint32_t m) { return served_offsets / m; };
+    return count(7) + count(30) + count(250) - count(210) - count(1750) - count(750) + count(5250);
+}
+
+/// Each event fired (window - 1) / period times, or once more when t0
+/// lagged A by a tick (438 / 102 / 12 on the LSE's 3072 ticks, 449 / 104 /
+/// 12 on the LSI build's 3150).
+bool fires_ok() {
+    constexpr uint32_t periods[3] = {7u, 30u, 250u};
+    bool ok = true;
+    for (int k = 0; k < 3; ++k) {
+        const uint32_t lo = served_offsets / periods[k];
+        ok = ok && Probe::fires[k] >= lo && Probe::fires[k] <= lo + 1u;
+    }
+    return ok;
+}
+
 Probe::Status Probe::only(const Event& e) {
     return match(e,
         [](Entry) { return handled(); },
@@ -381,7 +487,7 @@ void te_kernel() {
     Probe::begin();
     const uint32_t e0 = lptim_entries;
     const uint32_t t0 = Tb::ticks();
-    while (Tb::ticks() - t0 < 3u * 1024u) {
+    while (Tb::ticks() - t0 < window_ticks) {
         TimeEvents<P>::process();
         if (!K::step()) {
             K::idle_if_empty();
@@ -391,17 +497,12 @@ void te_kernel() {
     while (K::step()) {
     }
     const uint32_t entries = lptim_entries - e0;
-    // Distinct deadlines in 3072 ticks: multiples of 7, 30 or 250, counted
-    // by inclusion-exclusion over the window (one deadline per distinct
-    // tick, however many events share it).
-    auto count = [](uint32_t m) { return 3072u / m; };
-    const uint32_t distinct = count(7) + count(30) + count(250) - count(210) - count(1750) - count(750) + count(5250);
+    const uint32_t distinct = distinct_deadlines();
     print(serial, "  3 s: ", Probe::fires[0], " / ", Probe::fires[1], " / ", Probe::fires[2],
           " firings of the 7 / 30 / 250-tick events, ", Probe::early, " early, the latest ", Probe::late_max,
           " tick(s) late; ", entries, " LPTIM interrupts for ", distinct, " distinct deadlines", crlf);
-    bench.verdict("every event fired its count (438 / 102 / 12, one either way at the window's end)",
-                  Probe::fires[0] >= 438u && Probe::fires[0] <= 439u && Probe::fires[1] >= 102u &&
-                      Probe::fires[1] <= 103u && Probe::fires[2] >= 12u && Probe::fires[2] <= 13u);
+    bench.verdict("every event fired its count ((window - 1) / period, one more when the start lagged a tick)",
+                  fires_ok());
     bench.verdict("no firing early", Probe::early == 0u);
     // A firing is served on the turn the wake causes: in its own tick.
     bench.verdict("no firing later than its own tick", Probe::late_max == 0u);
@@ -453,7 +554,7 @@ StopNap stop_nap(SleepDepth depth, uint32_t n_ticks) {
     Pwr::clear_mode_flags();
     const uint32_t e0 = lptim_entries, k0 = lptim_cc1;
     r.start_count = Tb::count();
-    r.asked = (r.start_count >> 5) + n_ticks;
+    r.asked = (r.start_count >> shift) + n_ticks;
     do {
         __disable_irq();
         P::idle_until(r.asked);
@@ -476,12 +577,12 @@ void td_stop_naps() {
         const uint32_t waits0 = Tb::stop_waits();
         for (uint32_t n : asks) {
             const StopNap r = stop_nap(d, n);
-            const int32_t early = static_cast<int32_t>((r.woke_count >> 5) - r.asked);
+            const int32_t early = static_cast<int32_t>((r.woke_count >> shift) - r.asked);
             // The deadline's first count is n x 32 counts after the tick edge
             // the nap starts on; the excess is the wake (a Stop's latency, 4
             // to 9 us at SVOS3 on the HSI, a fraction of a count) and the
             // loop's last turn at 32 MHz: at most one count past it.
-            const uint32_t target = (r.asked << 5);
+            const uint32_t target = (r.asked << shift);
             const uint32_t excess = r.woke_count - target;
             print(serial, "  ", rung, ", ", n, " ticks: woke in tick ", early >= 0 ? "+" : "", early, ", ", excess,
                   " count(s) past the deadline's first; compare ", r.cc1, ", LPTIM entries ", r.entries, "; STOPF ",
@@ -564,7 +665,7 @@ void tf_kernel_stop() {
     Probe::begin();
     const uint32_t e0 = lptim_entries;
     const uint32_t t0 = Tb::ticks();
-    while (Tb::ticks() - t0 < 3u * 1024u) {
+    while (Tb::ticks() - t0 < window_ticks) {
         TimeEvents<P>::process();
         if (!KS::step()) {
             KS::idle_if_empty();
@@ -579,8 +680,7 @@ void tf_kernel_stop() {
     while (KS::step()) {
     }
     const uint32_t entries = lptim_entries - e0;
-    auto count = [](uint32_t m) { return 3072u / m; };
-    const uint32_t distinct = count(7) + count(30) + count(250) - count(210) - count(1750) - count(750) + count(5250);
+    const uint32_t distinct = distinct_deadlines();
     print(serial, "  3 s through Stop: ", Probe::fires[0], " / ", Probe::fires[1], " / ", Probe::fires[2],
           " firings, ", Probe::early, " early, the latest ", Probe::late_max, " tick(s) late; ", entries,
           " LPTIM interrupts for ", distinct, " distinct deadlines; the round: ", Sleeper::votes, " reply(ies), ",
@@ -588,9 +688,8 @@ void tf_kernel_stop() {
     bench.verdict("the manager armed the deep rung", armed && Sleeper::last_ok);
     bench.verdict("the loop's idles were Stops (STOPF) on the wake clock (the HSI until the disarm)",
                   stopf && during == SysclkSource::hsi);
-    bench.verdict("every event fired its count (438 / 102 / 12, one either way at the window's end)",
-                  Probe::fires[0] >= 438u && Probe::fires[0] <= 439u && Probe::fires[1] >= 102u &&
-                      Probe::fires[1] <= 103u && Probe::fires[2] >= 12u && Probe::fires[2] <= 13u);
+    bench.verdict("every event fired its count ((window - 1) / period, one more when the start lagged a tick)",
+                  fires_ok());
     bench.verdict("no firing early, none later than its own tick", Probe::early == 0u && Probe::late_max == 0u);
     bench.verdict("about one LPTIM interrupt per distinct deadline (distinct .. distinct + 8)",
                   entries >= distinct && entries <= distinct + 8u);
@@ -601,7 +700,7 @@ void tf_kernel_stop() {
 }
 
 void banner() {
-    print(serial, crlf, "test_stm32h5_tickless - kernel time on LPTIM1 and the LSE, idle_until(), no periodic "
+    print(serial, crlf, "test_stm32h5_tickless - kernel time on ", timebase_name, ", idle_until(), no periodic "
           "interrupt, in Sleep and through Stop", crlf);
     bench.menu();
 }
@@ -609,7 +708,11 @@ void banner() {
 } // namespace
 
 // ---- target glue ------------------------------------------------------------
+#if defined(TICKLESS_SUITE_LSI)
+extern "C" void LPTIM2_IRQHandler() {
+#else
 extern "C" void LPTIM1_IRQHandler() {
+#endif
     const uint32_t served = Tb::isr();
     lptim_entries = lptim_entries + 1u;
     if ((served & brio::LptimFlag::cc1) != 0u) lptim_cc1 = lptim_cc1 + 1u;
@@ -625,8 +728,21 @@ int main() {
     timebase_ok = Tb::init(clock);
     brio::enable_interrupts();
     K::init_all();
+    if constexpr (!Tb::on_crystal) {
+        if (timebase_ok) {
+            const double w = weigh_counter();
+            if (w > 0.0) {
+                count_hz = w;
+                cycles_per_count = SysClock::hz / count_hz;
+                cycles_per_tick = cycles_per_count * cpt;
+            } else {
+                timebase_ok = false;
+                weigh_failed = true;
+            }
+        }
+    }
 
-    bench.letter('a', "the timebase: SysTick quiet, 1024 Hz, arithmetic, monotonic", ta_timebase);
+    bench.letter('a', "the timebase: SysTick quiet, a second of ticks, arithmetic, monotonic", ta_timebase);
     bench.letter('b', "the lap carry, in a loop and masked", tb_laps);
     bench.letter('c', "idle_until() by hand: N ticks, due, the floor", tc_idle_until);
     bench.letter('e', "a real kernel: three periodic events for three seconds", te_kernel);
@@ -636,7 +752,11 @@ int main() {
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", " timebase=",
-                    timebase_ok ? "LPTIM1 on the LSE" : "FAILED", brio::crlf);
+                    timebase_ok ? timebase_name : "FAILED", brio::crlf);
+        if (weigh_failed) {
+            brio::print(serial, "boot: the LSI counter did not count (no count edge within 1 ms): not weighed, "
+                                "the timebase FAILED (letter a)", brio::crlf);
+        }
         banner();
         bench.prompt();
     }

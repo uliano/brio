@@ -802,9 +802,18 @@ uint16_t poll_settling() {
 uint16_t event_settling() {
     ChDisable::pulse();
     delay_us(clock, 300);
-    Ready::clear_capt();
-    Ready::count(0);
-    ChEnable::pulse();
+    // The reference edge is software's: the counter zeroed, then the
+    // ENABLE strobe. An interrupt between the two (the console printing
+    // the row before, the tick) would start the count early by its whole
+    // length - one such reading came 59 cycles late on the bench - so
+    // the two stores are masked: a fixed few cycles between them, which
+    // the differences below cancel.
+    {
+        P::CriticalSection cs;
+        Ready::clear_capt();
+        Ready::count(0);
+        ChEnable::pulse();
+    }
     // Bounded on the stopwatch, counting from the strobe (settle_budget).
     while (!Ready::capt_flag()) {
         if (Ready::count() >= settle_budget) {
@@ -850,7 +859,12 @@ void tg_timer() {
             ready_always);
 
     // The sharp measurement: the DIFFERENCES are pure SETTLE, so the
-    // warm-up and the strobe's own few cycles cancel.
+    // warm-up and the strobe's own few cycles cancel. The bound: SETTLE
+    // counts TIMEBASE microseconds (cycles_per_us CLK_PER each, 24 at
+    // 24 MHz), and the strobe lands at any phase of that microsecond, so
+    // each reading carries up to one microsecond of phase - a difference
+    // of two, up to 24 cycles either way - plus the ENABLE and READY
+    // events' synchronization, a few CLK_PER at each end: +-40.
     const int32_t d1 = static_cast<int32_t>(ticks[1]) - ticks[0];   // 30 us
     const int32_t d2 = static_cast<int32_t>(ticks[2]) - ticks[1];   // 40 us
     const int32_t d3 = static_cast<int32_t>(ticks[3]) - ticks[2];   // 47 us

@@ -1054,6 +1054,30 @@ bridge between the pads and the PC - as much as of the driver.
   moves of the skip epoch, the consumer's stream found again after each
   (418 positions jumped in all), no silent join, the stream handed out to
   its last byte. The 3 Mbaud loss of the vector in the flash is this path.
+- **A receive engine stalled with a loss behind it starts again from the
+  owner's empty look** (letter v, a byte-a-look consumer of each form):
+  the empty look's re-arm in `read_byte()` and `read_span()`, the stall
+  counted once however often the owner asks while the ring stays full -
+  ten runs or more, all green. Letters u, v and x run over `harvest()`'s
+  narrowed mask (the reading taken unmasked, the block's number compared,
+  STATUS read and the landed beats published under the mask, the count
+  read again there behind an error) and pass with it; the error's window
+  behind the reading is a residue under "Not covered yet".
+- **`tx_room()` and `tx_drained()`, with and without the transmit
+  engine** (letter 5, ten runs of ten, on the loop): the room reads the
+  capacity (511) idle, 463 after 48 bytes written under the mask, the
+  capacity after the wire; the drained edge false before and under the
+  mask, then true once; the 48 bytes back in order - plain, and with the
+  transmit engine, where the block holds its run in the ring until its
+  completion and the completion that empties the ring is the edge.
+- **The three repairs of a transmit block that lost its trigger** (letter
+  o, a leg each, the trigger source cleared by hand): the launch's look
+  ending the first block after `init()` born dead, and, on a block
+  launched past that look with DATA held full by hand, the refused
+  write's predicate under `write_bulk()` and a LineWriter's wait handing
+  the transport an empty run each turn (util/line_writer.hpp; the host
+  case in test/test_line_writer runs it over a scripted transport) - ten
+  runs or more, all green.
 - **The dead-block predicate, asked of the engine alone, fired on live
   blocks.** Tested as the engine's `busy()` and the two flags, unmasked,
   it abandoned blocks in nine runs of twenty of letter h's 2 Mbaud echo,
@@ -1285,6 +1309,18 @@ BREAK-TO-SYNC DELAY AT EVERY HDRDLY, where 31.8.3's table gives the
   kick would narrow that window and not close it - a beat can start
   between the read and the kick - so nothing kicks.
 
+**The transmit engine under the worst public DMA load** (item 7b,
+`test_samc_spi` letter x, ten runs of ten): the loop Uart's transmit
+engine at 250 kbaud on channel 1 beside the SPI write of 65535 frames
+from the flash on channel 0 - the busiest other transmit engine, the
+winner of equal-level ties ([spi.md](spi.md)) -, at BAUD 1 and BAUD 0,
+20 s each: 500096 bytes sent and read back in order on the loop's
+receiver, 2930 DMAC entries (between sent / 256 and sent / 64), no block
+abandoned on either channel, the ring drained. The receiver is the
+instrument and is judged too, overrunning nothing: its margin is two
+frames, 80 us at 250 kbaud against at most some 56 us of handlers ahead
+of its entry; at 1 Mbaud, 20 us, it overran.
+
 ## Not covered yet
 
 Driver gaps (not built):
@@ -1324,31 +1360,6 @@ Implemented but not bench-verified:
   pair's receiver against a sender at 8E1 (the far AVR's `usart_peer`),
   `harvest()` asked in a tight loop, StreamCheck requiring no delivered
   byte with an even number of ones.
-- **A receive engine stalled with a loss behind it** (letter v): the
-  empty look's re-arm in `read_byte()` and `read_span()`, the stall counted
-  once however often the owner asks while the ring stays full, both judged
-  by letter v on every run with a byte-a-look consumer of each form; not
-  run on the board.
-- **`harvest()`'s narrowed mask**: the reading taken unmasked, the block's
-  number compared, STATUS read and the landed beats published under the
-  mask, the count read again there behind an error; judged by letters u,
-  v and x, not run with it; the error's window behind the reading is the
-  residue above.
-- **The three repairs of a transmit block that lost its trigger**, a leg
-  of letter o each, the trigger source cleared by hand: the launch's look
-  (the first block after `init()` born dead), and, on a block launched
-  past that look with DATA held full by hand, the refused write's
-  predicate under `write_bulk()` and a LineWriter's wait handing the
-  transport an empty run each turn (util/line_writer.hpp; the host case
-  in test/test_line_writer runs it over a scripted transport). Not run on
-  the board in this shape.
-- **`tx_room()` and `tx_drained()` on this silicon**, with and without
-  the transmit engine: the same ring and the same dry branch are judged
-  on the host over the simulated PL011 (test/test_pl011) and measured on
-  the STM32F4's silicon ([the STM32F4 USART page](../stm32f4/usart.md),
-  letter h); a letter that writes a run with interrupts masked, reads
-  the room under the mask and the edge after the wire time would
-  measure them here.
 - The console's CPU share at 115200, through the interrupt transport
   and with one engine, and the per-byte plateau through the bridge:
   `serial_speed`'s occupancy and throughput, whose host side - the

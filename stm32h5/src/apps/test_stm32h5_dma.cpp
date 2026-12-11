@@ -72,6 +72,13 @@
 //      copy load's settle, which every suite of this family shares: it must
 //      answer false within the longest a running copy takes, the block
 //      abandoned, and the channel run the next copy exact
+//   q  the transmit engine's stop() swept across its block's end on
+//      USART3's echo at 10 Mbaud: a prefix of the block back at every
+//      moment, nothing kept for the next block, the stop's time, the
+//      channel and the task's loop whole after it
+//   r  every serial instance's transmit request but USART1's and USART3's
+//      (table 142), raised by the instance on TXE alone with no pad and
+//      served by a raw channel, a channel on another request quiet
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -1002,7 +1009,7 @@ void th_errors() {
 // =============================================================================
 // i - a released requester
 // =============================================================================
-uint32_t stray_moved(uint32_t wait_cycles) {
+uint32_t stray_moved(uint32_t wait_cycles, uint8_t request = gpdma_usart_tx_request(3)) {
     using Ch = DmaChannel<1, 0>;
     static volatile uint32_t scratch = 0;
     static const uint8_t cell[4] = {0xA1, 0xB2, 0xC3, 0xD4};
@@ -1014,7 +1021,7 @@ uint32_t stray_moved(uint32_t wait_cycles) {
                             .destination_width = DmaWidth::byte,
                             .destination_increment = false,
                             .software_request = false,
-                            .request = gpdma_usart_tx_request(3),
+                            .request = request,
                             .destination_request = true});
     Ch::enable();
     const uint32_t t0 = Ruler::now();
@@ -1993,6 +2000,256 @@ void tp_never_ends() {
     bench.verdict("after abandon() the next copy on the channel runs exact", next);
 }
 
+// =============================================================================
+// r - every serial instance's transmit request on a raw channel
+// =============================================================================
+void bus_gate(UsartBusClock b, bool on) {
+    switch (b.bus) {
+        case UsartBus::apb1l: Rcc::apb1l_clock(b.mask, on); break;
+        case UsartBus::apb1h: Rcc::apb1h_clock(b.mask, on); break;
+        case UsartBus::apb2: Rcc::apb2_clock(b.mask, on); break;
+        case UsartBus::apb3: Rcc::apb3_clock(b.mask, on); break;
+        default: break;
+    }
+}
+void bus_reset(UsartBusClock b) {
+    switch (b.bus) {
+        case UsartBus::apb1l: Rcc::apb1l_reset(b.mask); break;
+        case UsartBus::apb1h: Rcc::apb1h_reset(b.mask); break;
+        case UsartBus::apb2: Rcc::apb2_reset(b.mask); break;
+        case UsartBus::apb3: Rcc::apb3_reset(b.mask); break;
+        default: break;
+    }
+}
+
+/// The bytes a raw channel on `request` moves while the instance at `base`
+/// (behind gate `b`) stands out of reset with UE, TE and DMAT - its TXE set,
+/// so its transmit request raised, and never lowered, the channel writing a
+/// scratch word and not TDR (stray_moved()) - and, the control, the bytes a
+/// channel on USART3's transmit request moves meanwhile, USART3 reset and
+/// its gate closed. The instance is reset and gated again after.
+uint32_t request_moves(uintptr_t base, UsartBusClock b, uint8_t request, uint32_t brr, uint32_t& control) {
+    // USART3 reset, then gated: a request it left standing behind a closed
+    // gate would move the control's bytes (letter i), and the reset pulse
+    // withdraws one.
+    constexpr UsartBusClock bc3 = usart_bus_clock(3);
+    Rcc::apb1l_clock(bc3.mask, true);
+    Rcc::apb1l_reset(bc3.mask);
+    Rcc::apb1l_clock(bc3.mask, false);
+    bus_gate(b, true);
+    bus_reset(b);
+    USART_TypeDef& u = *reinterpret_cast<USART_TypeDef*>(base);
+    u.BRR = brr;
+    u.CR3 = USART_CR3_DMAT;
+    u.CR1 = USART_CR1_UE | USART_CR1_TE;
+    const uint32_t moved = stray_moved(25'000u, request);
+    control = stray_moved(25'000u, gpdma_usart_tx_request(3));
+    bus_reset(b);
+    bus_gate(b, false);
+    return moved;
+}
+
+/// Each serial instance's transmit request (RM0481 table 142, as
+/// gpdma_usart_tx_request() and gpdma_lpuart_tx_request() transcribe it)
+/// raised by the instance itself and served by a raw channel: the number,
+/// the gate and the reset each engine relies on, instance by instance, with
+/// no pad (a request stands on TXE alone). USART1 is the console here (its
+/// request is letter g's) and USART3 letter f's. THE WAIT, 25 000 cycles: four
+/// single-byte beats of a few bus cycles each once the request is seen,
+/// three orders of magnitude inside it. BRR 25 on a USART, 0x300 on the
+/// LPUART (57.4.8: "it is forbidden to write values lower than 0x300"); the rate is
+/// never on a wire. What the receive request (19 + 2n) does is not staged:
+/// it needs a received byte, and a byte needs a pad.
+void tr_requests() {
+    Dma<1>::init();
+    struct Unit {
+        const char* name;
+        uintptr_t base;
+        UsartBusClock gate;
+        uint8_t request;
+        uint32_t brr;
+    };
+    constexpr Unit units[] = {
+        {"USART2", usart_base(2), usart_bus_clock(2), gpdma_usart_tx_request(2), 25u},
+        {"UART4", usart_base(4), usart_bus_clock(4), gpdma_usart_tx_request(4), 25u},
+        {"UART5", usart_base(5), usart_bus_clock(5), gpdma_usart_tx_request(5), 25u},
+        {"USART6", usart_base(6), usart_bus_clock(6), gpdma_usart_tx_request(6), 25u},
+        {"UART7", usart_base(7), usart_bus_clock(7), gpdma_usart_tx_request(7), 25u},
+        {"UART8", usart_base(8), usart_bus_clock(8), gpdma_usart_tx_request(8), 25u},
+        {"UART9", usart_base(9), usart_bus_clock(9), gpdma_usart_tx_request(9), 25u},
+        {"USART10", usart_base(10), usart_bus_clock(10), gpdma_usart_tx_request(10), 25u},
+        {"USART11", usart_base(11), usart_bus_clock(11), gpdma_usart_tx_request(11), 25u},
+        {"UART12", usart_base(12), usart_bus_clock(12), gpdma_usart_tx_request(12), 25u},
+        {"LPUART1", lpuart_base(1), lpuart_bus_clock(1), gpdma_lpuart_tx_request(1), 0x300u},
+    };
+    uint32_t present = 0;
+    uint32_t right = 0;
+    uint32_t quiet = 0;
+    for (const Unit& u : units) {
+        if (u.base == 0u || u.gate.bus == UsartBus::none || u.request == 0xFFu) {
+            continue;   // not on this part
+        }
+        ++present;
+        uint32_t control = 0;
+        const uint32_t moved = request_moves(u.base, u.gate, u.request, u.brr, control);
+        right += moved == 4u ? 1u : 0u;
+        quiet += control == 0u ? 1u : 0u;
+        print(serial, "  ", u.name, " request ", u.request, ": ", moved, " of 4 moved; the control ", control, crlf);
+    }
+    bench.verdict("every serial instance but the console's and the loop's raises its transmit request on table 142's "
+                  "number: a raw channel on it moves its four bytes (eleven instances on the STM32H562)",
+                  present == 11u && right == present);
+    bench.verdict("the control: a channel on USART3's transmit request, its gate closed, moves nothing meanwhile",
+                  quiet == present);
+    Dma<1>::reset();
+}
+
+// =============================================================================
+// q - the transmit engine's stop() swept across its block's end
+// =============================================================================
+/// The bytes USART3's echo has landed in the loop's receive ring, drained:
+/// how many, and how many of them differ from `want` in order (a count past
+/// `n` is all wrong).
+uint32_t drain_echo(const uint8_t* want, uint32_t n, uint32_t& wrong) {
+    uint32_t got = 0;
+    for (;;) {
+        const auto run = LoopHi::read_span();
+        if (run.empty()) {
+            break;
+        }
+        for (const uint8_t b : run) {
+            if (got >= n || b != want[got]) {
+                wrong = wrong + 1u;
+            }
+            ++got;
+        }
+        (void)LoopHi::consume(static_cast<uint32_t>(run.size()));
+    }
+    return got;
+}
+
+/// The paced channel's stop: USART3's loop at 10 Mbaud (BRR 25 on the
+/// 250 MHz PCLK, a 10-bit frame 250 cycles), its transmit engine driven by
+/// the letter itself - a block of 16 bytes started, stop() called after a
+/// wait swept from 0 to 5500 cycles in steps of 25 and eight one-cycle
+/// phases, what the echo brought back judged. THE CROSSING: the task runs
+/// USART3 with its FIFO on (UartTask::fifo_mode, an instance with a FIFO),
+/// eight deep, so the channel's first nine bytes go at once - one to the
+/// shifter, eight into the FIFO - and byte k after that enters as byte k - 9
+/// leaves the shifter: the sixteenth 7 frames after the start, 1750 cycles,
+/// and the block's EN falls with it. A stop before then leaves the bytes
+/// already in the FIFO and the shifter to the wire and discards what the
+/// channel holds (its FIFO reset, 16.4.4): a strict prefix comes back. A
+/// stop after it finds the channel disabled: all sixteen come back. The
+/// sweep's first steps stop well inside the block (the stop follows the
+/// start by the wait, at most 7 cycles and the call), its last ones 3750
+/// cycles past the crossing, so both outcomes must appear. Every block's
+/// bytes are the next 16 of one xorshift stream, so a byte the stopped
+/// channel kept and let out into the next block would be read as wrong.
+/// THE SETTLE after each stop, 30 us: at most nine bytes left (the FIFO and
+/// the shifter), 9 frames, the line's IDLE one frame later, the harvest's
+/// entry under a microsecond - 11 us, taken nearly three times over. THE
+/// STOP'S BOUND,
+/// 2000 cycles: DmaChannel::reset() waits for the suspension of a channel
+/// that is either waiting for USART3's request or finishing one write of
+/// TDR across the APB bridge, tens of cycles with its own code; the limit of
+/// a wait for a flag that never comes is dma_suspend_spins turns, millions of
+/// cycles. The task's own transmit path stays out of it: the channel's NVIC
+/// line is disabled for the sweep, and the receive channel's for each block
+/// (its vector would service the transmit channel's completion flag, which
+/// the stop clears).
+void tq_tx_stop() {
+    if (!drain_console()) {
+        bench.verdict("the console drained before the sweep", false);
+        return;
+    }
+    const bool up = LoopHi::init(clock, 10'000'000u);
+    loop_mode = 1;
+    Nvic::disable(DmaChannel<1, 0>::irq());
+    constexpr uint32_t len = 16;
+    alignas(4) static uint8_t block[len];
+    uint32_t seed = 0x1357'9BDFu;
+    uint32_t cut = 0;
+    uint32_t whole = 0;
+    uint32_t first_whole = 0;   // the first wait (cycles) a whole block came back at
+    uint32_t refused = 0;
+    uint32_t bad = 0;           // not a prefix, or longer than the block
+    uint32_t slow = 0;
+    uint32_t left_running = 0;
+    Span took{};
+    for (uint32_t wait = 0; wait <= 5500u && up; wait += 25u) {
+        for (uint32_t phase = 0; phase < 8u; ++phase) {
+            for (uint8_t& b : block) {
+                b = static_cast<uint8_t>(xorshift(seed));
+            }
+            Nvic::disable(DmaChannel<1, 1>::irq());
+            if (!LoopTx::start(std::span<const uint8_t>(block, len))) {
+                ++refused;
+                LoopTx::stop();
+                Nvic::enable(DmaChannel<1, 1>::irq());
+                continue;
+            }
+            const uint32_t t0 = Ruler::now();
+            while (Ruler::now() - t0 < wait) {
+            }
+            few_cycles(phase);
+            const uint32_t a0 = Ruler::now();
+            LoopTx::stop();
+            const uint32_t t = Ruler::now() - a0;
+            took.take(t);
+            slow += t > 2000u ? 1u : 0u;
+            left_running += DmaChannel<1, 0>::enabled() || LoopTx::busy() ? 1u : 0u;
+            Nvic::enable(DmaChannel<1, 1>::irq());
+            spin_us<Ruler>(30);
+            uint32_t wrong = 0;
+            const uint32_t got = drain_echo(block, len, wrong);
+            if (wrong != 0u) {
+                ++bad;
+            } else if (got == len) {
+                if (whole == 0u) {
+                    first_whole = wait;
+                }
+                ++whole;
+            } else {
+                ++cut;
+            }
+        }
+    }
+    // The channel as the sweep leaves it: a block not stopped, whole.
+    for (uint8_t& b : block) {
+        b = static_cast<uint8_t>(xorshift(seed));
+    }
+    Nvic::disable(DmaChannel<1, 1>::irq());
+    const bool started = up && LoopTx::start(std::span<const uint8_t>(block, len));
+    const bool ended = started && wait_until<Ruler>([] { return !DmaChannel<1, 0>::enabled(); }, 100u);
+    LoopTx::stop();   // the completion the disabled vector did not see: the engine's state put back
+    Nvic::enable(DmaChannel<1, 1>::irq());
+    spin_us<Ruler>(30);
+    uint32_t wrong_after = 0;
+    const bool after = ended && drain_echo(block, len, wrong_after) == len && wrong_after == 0u;
+    Nvic::clear_pending(DmaChannel<1, 0>::irq());
+    LoopHi::release();
+    loop_mode = 0;
+    // And the task over the same engine, through its own path.
+    const LoopResult r = run_loop<LoopHi>(10'000'000u, 1024u, false);
+    print(serial, "  ", cut + whole + bad, " blocks stopped: ", cut, " cut short (a prefix back), ", whole,
+          " whole (the first at a wait of ", first_whole, " cycles; the crossing is about 1750), ", bad,
+          " not a prefix; refused starts ", refused, "; stop() took");
+    print_span(took);
+    print(serial, " cycles, past 2000: ", slow, "; left running ", left_running, crlf);
+    print(serial, "  the task after it:", crlf);
+    print_loop(r);
+    bench.verdict("the sweep crossed the block's end: stops that cut it short and stops that found it whole",
+                  up && cut != 0u && whole != 0u && refused == 0u);
+    bench.verdict("every stop leaves a prefix of the block on the wire, in order, nothing of it kept for later",
+                  bad == 0u);
+    bench.verdict("stop() answers within 2000 cycles at every moment and leaves the channel disabled, the engine "
+                  "free",
+                  slow == 0u && left_running == 0u);
+    bench.verdict("after the sweep a block runs whole on the same channel, and the task's own loop carries every byte",
+                  after && loop_whole(r, 1024u));
+}
+
 } // namespace
 
 extern "C" void USART1_IRQHandler() {
@@ -2064,6 +2321,8 @@ int main() {
     bench.letter('n', "what busy() stands on: EN, the flags and the last element", tn_ending);
     bench.letter('o', "the receive ring's vector held past a lap", to_held_lap);
     bench.letter('p', "a copy that never ends, under the copy load's settle", tp_never_ends);
+    bench.letter('q', "the transmit engine's stop() swept across its block's end", tq_tx_stop);
+    bench.letter('r', "every serial instance's transmit request on a raw channel", tr_requests);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", brio::crlf);

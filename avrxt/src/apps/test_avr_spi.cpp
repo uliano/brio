@@ -110,6 +110,7 @@
 #include <avr/interrupt.h>
 #include <stdint.h>
 
+#include "avrxt/ccl.hpp"
 #include "avrxt/clock.hpp"
 #include "avrxt/delay.hpp"
 #include "avrxt/evsys.hpp"
@@ -169,6 +170,9 @@ using MosiCount = PulseCounter<T1>;
 // The same TCB counting the SCK event instead: letter j's witness that a
 // refused request clocks nothing.
 using SckCount = PulseCounter<T1>;
+/// Letter x's falling edges: SCK's event inverted by CCL LUT0, onto a
+/// channel of its own.
+using ChFall = EventChannel<5>;
 
 // THE RULER of the wire-time verdicts (docs/design/benchmark.md, the
 // family's row): TCB3 and TCB2 cascaded into one 32-bit count of CLK_PER
@@ -600,6 +604,26 @@ void ea_route_legs() {
 }
 #endif
 
+#if defined(SPI1)
+/// Letter a's byte on an ALT2 route (its comment there).
+struct Alt2Byte { bool up; uint16_t edges; std::optional<uint8_t> back; };
+template <typename S, typename SckPad, typename MisoPad, typename Ch>
+Alt2Byte alt2_byte() {
+    Alt2Byte r{S::init({.route = SpiRoute::alt2, .clock = SpiClock::div128}), 0, {}};
+    MisoPad::configure({.pull = PinPull::up});
+    Ch::source(EvPin<SckPad>{});
+    SckCount::init(Ch{});
+    SckCount::reset();
+    r.back = S::transfer(0xA5);
+    r.edges = SckCount::count();
+    T1::disable();
+    Ch::off();
+    S::release();
+    MisoPad::configure({});
+    return r;
+}
+#endif
+
 void ta_routes() {
     print(serial, "a routes: PORTMUX, pin claim and teardown, the package and errata "
                   "refusals", crlf);
@@ -646,6 +670,22 @@ void ta_routes() {
     if constexpr (alt2) S0::release();
     verdict(alt2 ? "SPI0 ALT2 accepted on a 64-pin part (PG4..PG7)" : "SPI0 ALT2 refused (PORTG is 64-pin)",
             s0_alt2 == alt2);
+    if constexpr (alt2) {
+        // A byte on each ALT2 route, no wire: the host at CLK_PER/128 sends
+        // 0xA5, its SCK pad's own event counts the clock's rising edges on
+        // TCB1 (eight a byte), and the MISO pad, pulled up and driven by
+        // nothing, is what the byte reads back - 0xFF on the route's own
+        // pad. The pull-up is taken back after.
+        const Alt2Byte b1 = alt2_byte<S1, Pin<'B', 6>, Pin<'B', 5>, EventChannel<1>>();
+        const Alt2Byte b0 = alt2_byte<S0, Pin<'G', 6>, Pin<'G', 5>, EventChannel<6>>();
+        print(serial, "  a byte on SPI1 ALT2: ", b1.edges, " SCK edges on PB6, read ",
+              b1.back ? *b1.back : 0u, b1.back ? "" : " (none)", "; on SPI0 ALT2: ", b0.edges,
+              " SCK edges on PG6, read ", b0.back ? *b0.back : 0u, b0.back ? "" : " (none)", crlf);
+        verdict("SPI1 ALT2 clocks a byte on PB6 and samples PB5 (8 edges, 0xFF from the pull-up)",
+                b1.up && b1.edges == 8u && b1.back && *b1.back == 0xFFu);
+        verdict("SPI0 ALT2 clocks a byte on PG6 and samples PG5 (8 edges, 0xFF from the pull-up)",
+                b0.up && b0.edges == 8u && b0.back && *b0.back == 0xFFu);
+    }
 #else
     ea_route_legs();
 
@@ -3912,9 +3952,12 @@ void tw_pin_wake() {
  * would leave the last edge 64 cycles after it at CLK_PER/128. The pad is read
  * after the burst's tail - one to three DATA reads, the select's store, the
  * return - a few tens of cycles, inside those 64; the instrument is marginal
- * there and blind at /16. So in modes 2 and 3, whose last edge rises, the SPI's
- * own SCK event counted on TCB1 is the second witness, with no latency: its
- * count read at the end and again 1 ms later must agree.
+ * there and blind at /16. So the SPI's own SCK event counted on TCB1 is the
+ * second witness, with no latency: its count read at the end and again 1 ms
+ * later must agree - the rising edges in modes 2 and 3, whose last edge rises,
+ * and in modes 0 and 1, whose last edge falls, the falling ones: the event
+ * inverted by a LUT (CCL LUT0, NOT of its event input A, no clock, no pin)
+ * onto channel 5, the counter on that.
  *
  * THE SUM THAT WOULD WRAP: a command of one and 65535 data frames, 65536 in
  * all, polled at CLK_PER/4 - the ruler must count the wire's 65536 x 32 cycles,
@@ -3943,7 +3986,17 @@ void tx_select() {
                         return;
                     }
                     ChSck::source(S0::SckEvent{});
-                    SckCount::init(ChSck{});
+                    if (idle) {
+                        SckCount::init(ChSck{});
+                    } else {
+                        // The falling edges: SCK's event inverted by LUT0.
+                        Ccl::disable();
+                        Lut<0>::init({.in0 = LutInput::event_a, .truth = 0x01});
+                        Lut<0>::event_a_on(ChSck{});
+                        Ccl::enable();
+                        ChFall::source(Lut<0>::OutEvent{});
+                        SckCount::init(ChFall{});
+                    }
                     SckCount::reset();
                     const Host::Request r{cs ? Ss::ref() : PinRef{}, {}, {}, 0, {},
                                           read ? lend<Lease::reply>(eng_rx) : Borrowed<uint8_t, Lease::reply>{},
@@ -3955,24 +4008,28 @@ void tx_select() {
                     const uint16_t later = SckCount::count();
                     T1::disable();
                     ChSck::off();
+                    ChFall::off();
+                    Ccl::disable();
                     ++rows;
                     const bool pad_ok = sck == idle;
-                    const bool edges_ok = !idle || later == at_end;
+                    const bool edges_ok = later == at_end;
                     if (!pad_ok && c == SpiClock::div128) ++early_pad;
                     if (!edges_ok) ++early_edges;
                     if (!pad_ok || !edges_ok) {
                         print(serial, "    mode ", m, c == SpiClock::div128 ? " /128" : " /16",
                               read ? " read " : " write", cs ? " cs  " : " null", ": SCK ",
-                              sck ? "high" : "low", ", SCK edges after the end ", later - at_end, crlf);
+                              sck ? "high" : "low", idle ? ", rising" : ", falling",
+                              " SCK edges after the end ", later - at_end, crlf);
                     }
                 }
             }
         }
     }
     print(serial, "  ", rows, " requests: the pad not idle at the end at /128 ", early_pad,
-          ", an SCK edge after the end (modes 2 and 3) ", early_edges, crlf);
+          ", an SCK edge after the end (rising in modes 2 and 3, falling in 0 and 1) ", early_edges, crlf);
     verdict("THE SELECT'S RULE: every request of the four modes, read and write, with a select and "
-            "without, ends with SCK idle (/128) and no SCK edge after it (modes 2 and 3, both rates)",
+            "without, ends with SCK idle (/128) and no SCK edge after it (the mode's last edge, "
+            "both rates)",
             early_pad == 0u && early_edges == 0u);
 
     if (!quiet()) {

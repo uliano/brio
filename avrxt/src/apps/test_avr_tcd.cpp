@@ -43,7 +43,8 @@
 // Letter a's route table is the package's: ALT1's WOC/WOD (PB6/PB7) and
 // ALT3 (PORTG) exist on the 64-pin parts alone.
 //
-// Commands: ? for the menu, z runs a..l.
+// Commands: ? for the menu, z runs a..m (m: the alternate routes ALT1 and,
+// on 64 pins, ALT3 as waveform sources, each pad read back as its event).
 
 // build: boards = db48,db64,da48
 // build: monitor_speed = 460800
@@ -2050,6 +2051,67 @@ void tl_progev_fifty() {
     quiesce();
 }
 
+// ---- m: the alternate routes as waveform sources ----------------------------------
+//
+// Letter b's one ramp (cycle 1200, WOA high 300, WOB high 499) driven out
+// of ALT1 (PB4..PB7) and, on a 64-pin part, ALT3 (PG4..PG7), each pad read
+// back as its own pin event into the TCB meters - PORTB's on channels 0
+// and 1, PORTG's on 6 and 7. All four outputs enabled (CMPAEN among them:
+// on an alternate route it gates every output, letter a's erratum), WOC
+// carrying A and WOD carrying B as in letter j. The bounds are letter j's:
+// both edges of a pad cross the same synchronizer, a captured width is the
+// true one within the TCB's tick, the rounded mean of eight adds half a
+// tick: +-2; the cycle letter b's +-1. A route whose WOC/WOD the package
+// does not bond (ALT1 under 64 pins) measures WOA/WOB alone, and ALT3
+// under 64 pins is skipped.
+
+/// One route's four outputs: WOA/WOB then WOC/WOD read on their pads.
+template <char port, uint8_t ca, uint8_t cb, bool cd>
+void route_wave(TcdRoute r, const char* name) {
+    TcdConfig c = base_one_ramp(100, 400, 700, 1199);
+    c.route = r;
+    c.enable_woc = cd;
+    c.enable_wod = cd;
+    c.wo_c = TcdWaveformSelect::pwm_a;
+    c.wo_d = TcdWaveformSelect::pwm_b;
+    verdict(name, D::init(c));
+    EventChannel<ca>::source(EvPin<Pin<port, 4>>{});
+    EventChannel<cb>::source(EvPin<Pin<port, 5>>{});
+    arm_meters(EventChannel<ca>{}, EventChannel<cb>{});
+    const Wave w = measure();
+    show_wave(w);
+    verdict("  its cycle = CMPBCLR + 1 (1200 +-1)", near(w.cycle.mean(), 1200, 1));
+    verdict("  WOA on its pad: on-time 300 +-2", near(w.high_a.mean(), 300, 2));
+    verdict("  WOB on its pad: on-time 499 +-2", near(w.high_b.mean(), 499, 2));
+    if constexpr (cd) {
+        EventChannel<ca>::source(EvPin<Pin<port, 6>>{});
+        EventChannel<cb>::source(EvPin<Pin<port, 7>>{});
+        arm_meters(EventChannel<ca>{}, EventChannel<cb>{});
+        const Wave v = measure();
+        show_wave(v);
+        verdict("  WOC on its pad carries WOA's on-time (300 +-2)", near(v.high_a.mean(), 300, 2));
+        verdict("  WOD on its pad carries WOB's on-time (499 +-2)", near(v.high_b.mean(), 499, 2));
+    }
+    EventChannel<ca>::off();
+    EventChannel<cb>::off();
+    quiesce();
+}
+
+void tm_alt_waves() {
+    print(serial, "m the alternate routes as waveform sources: ALT1 (PORTB) and ALT3 (PORTG)", crlf);
+    quiesce();
+    constexpr bool alt1_cd = package_pins >= 64;
+    route_wave<'B', 0, 1, alt1_cd>(TcdRoute::alt1, alt1_cd ? "ALT1 init, all four outputs (PB4..PB7)"
+                                                           : "ALT1 init, WOA/WOB (PB4/PB5)");
+#if defined(PORTG)
+    route_wave<'G', 6, 7, true>(TcdRoute::alt3, "ALT3 init, all four outputs (PG4..PG7)");
+#else
+    print(serial, "  ALT3 (PORTG) is a 64-pin route: not on this package", crlf);
+#endif
+    probe_ab();
+    arm_meters(ChA{}, ChB{});
+}
+
 // ---- the menu ----------------------------------------------------------------
 
 using TestFn = void (*)();
@@ -2058,8 +2120,9 @@ constexpr Test tests[] = {
     {'a', ta_routes}, {'b', tb_one_ramp}, {'c', tc_ramps}, {'d', td_dual_slope},
     {'e', te_clocks}, {'f', tf_pll}, {'g', tg_capture}, {'h', th_input_modes},
     {'i', ti_dither}, {'j', tj_outputs}, {'k', tk_vectors}, {'l', tl_progev_fifty},
+    {'m', tm_alt_waves},
 };
-constexpr char all_tests[] = "abcdefghijkl";
+constexpr char all_tests[] = "abcdefghijklm";
 
 void run(TestFn fn) {
     passed = failed = 0;
@@ -2084,8 +2147,8 @@ void help() {
     print(serial, "test_avr_tcd: a routes and the sync disciplines | b one ramp | "
                   "c two and four ramp | d dual slope | e clocks and prescalers | "
                   "f the PLL | g capture | h input modes | i dithering | "
-                  "j output plumbing | k the two vectors | l PROGEV, FIFTY with AUPDATE"
-                  "    -> z = all of a..l", crlf);
+                  "j output plumbing | k the two vectors | l PROGEV, FIFTY with AUPDATE | "
+                  "m the alternate routes' waveforms    -> z = all of a..m", crlf);
     print(serial, board::pa7_free && board::xosc32k
                       ? "  No wires: WOA..WOD on PA4..PA7 read back as pin events into TCB "
                         "meters, the TCD's own CMPBCLR event as the cycle counter, PD3/PD4 "

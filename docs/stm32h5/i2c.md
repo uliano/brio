@@ -518,8 +518,11 @@ host with the other running `twi_peer`: `z` the letters one board judges
 alone (21 verdicts), `y` the letters that need the peer (35 with letter v),
 ten runs of each set with each board as the host, all green, and with
 letter v and the clock type that runs PLL3's R, `v` and `c` ten times, `z`
-and `y` once more with each board as the host, green. Figures cover both
-boards.
+and `y` once more with each board as the host, green. The suite as it
+stands - `z` 25 verdicts, two of them skipped (I2C3, below), `y` 58 -
+ran ten times more with each board as the host, all green; the figures
+of letter d's I2C2 and of letters h, j, l and w below are those runs'.
+Figures cover both boards.
 
 - **The registers** (a): 53.9's reset values on I2C1..I2C4; the three new
   CR1 bits read back; TIMINGR, DNF and ANFOFF writes under PE ignored
@@ -552,7 +555,11 @@ boards.
   reads 01 and `kernel_hz()` the type's 50 MHz.
 - **The address NACK** (d): every shape on I2C1 and I2C4, interrupt and
   dma, ends `i2c_nack_addr` in one interrupt, TXDR empty and no channel
-  claimed after.
+  claimed after. I2C2 on PB10/PB12, up on the pads' own pull-ups, the
+  same at Sm on the interrupt. I2C3 on PA8/PC9 is skipped on both boards:
+  PA8 is a wire of the pair, and with the far board running `twi_peer`
+  it reads low under the pad's pull-up and its pull-down alike, so the
+  letter finds the pads not both high and runs nothing there.
 - **Integrity** (q): five host configurations (I2C1 and I2C4, each on the
   interrupt and on the engines, and I2C4's engined host on the interrupt)
   against I2C1 and I2C4 clients at Sm, Fm and Fm+ - thirty actions of
@@ -580,7 +587,11 @@ boards.
   ns and to 94 ns into a target on the CSI's 4 MHz (250 ns a period): no
   fault in 64 bytes at either; the controls (the same words into a 32 MHz
   target, the host's own word into the 4 MHz one) exact.
-- **This board's client** (w): written and read by the peer's host, exact.
+- **This board's client** (w): written and read by the peer's host, exact,
+  polled; driven from its two vectors (`isr()` on the event line,
+  `error_isr()` on the error line) the same eight-byte write took 10
+  event entries and the read 12, the error line armed and never
+  entered.
 - **The wake from Stop** (x): this board's client (I2C1 on the HSI) armed
   with `wake_from_stop()`, the device put in Stop at SVOS3 with the tick
   paused. The peer's host waits 20 ms from the rendezvous (an address-only
@@ -594,6 +605,19 @@ boards.
   Fm+ on the engines with twelve copy engines (GPDMA memory-to-memory
   blocks) running back to back on the other channels: every byte at both
   ends, `i2c_ok`, one interrupt a tenure, no receive channel late at STOPF.
+  With the copies at `high`, above the receive channel and started once
+  it has one byte left to read, 48 short reads (32 of one byte, 16 of
+  four) came late at STOPF 48 of 48 in every run, and each ended `i2c_ok`
+  with every byte the peer's, in one interrupt: the bounded wait at STOPF
+  let the last byte land each time, and no read ended `i2c_dma_fault`.
+- **A transfer error on the engines** (l): a write whose channel reads
+  past the SRAMs ends `i2c_dma_fault` in 13868 to 13919 cycles and a read
+  whose channel writes to the core's private bus in 19761 to 19851,
+  against a bound of 52500 (the whole tenure's wire and 1000 cycles); the
+  bus is released within a byte and the STOP (SCL and SDA high, BUSY
+  clear), the peer sees one address match and one STOP in each
+  direction, and the next tenure on the same engines runs exact with no
+  `recover()`.
 - **Held lines** (h, three runs with the STM32H562RGT6 the host, the peer
   holding a line from its pad): a write into a target stretching SCL 60 ms
   at the address has no completion within 20 ms (no time-out armed), and
@@ -605,7 +629,15 @@ boards.
   pulses, the peer counting three. A START written into that BUSY bus
   parks with no answer in 20 ms, and one written after the PE cycle loses
   its address's first one bit, `i2c_arb_lost`: the reason `start()` reads
-  the wire first.
+  the wire first. In the letter as it stands (ten runs with each board as
+  the host): right after that `recover()`, under the hold, a probe of an
+  address nobody holds is answered `i2c_line_held` inside `start()` with
+  the peer taking no byte, and `unstick()` inside the stretch answers
+  `i2c_unstick_clock_held`, SCL still held when it returns and SDA high;
+  a request into the held SDA is answered `i2c_bus_busy` inside `start()`
+  in 425 us every run (its watch of BUSY), the next after the PE cycle
+  `i2c_line_held` at once, the peer counting no SCL fall; the next tenure
+  after each runs exact.
 
 ## Not covered yet
 
@@ -636,11 +668,12 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
-- `unstick()` reads the clock first and at every release: SCL low answers
-  `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
-  No letter of this target holds the clock while `unstick()` runs; a partner's
-  `twi_peer` stretching a byte (its `hold_us`) during the call would measure it.
-- I2C2 and I2C3 (compiled on every header; no pad of theirs is wired).
+- I2C2 as a target, at Fm and Fm+, and on the engines: letter d runs its
+  host at Sm on the interrupt alone, the suite's image holding all sixteen
+  GPDMA channels for other letters; an image of its own would.
+- I2C3 on the wire: letter d's pads, PA8 and PC9, find PA8 held low by the
+  pair's wire (Bench findings), and PC9 runs to the board's microSD
+  socket, which must hold no card; a board with PA8 free would measure it.
 - The SMBus time-outs, the PEC and the alert on the wire, and ES0565
   2.14.3's sequence: an SMBus partner, or a peer arming them, would.
 - The digital filter and the analog filter off on the wire; the general
@@ -648,27 +681,10 @@ Implemented, not bench-verified:
 - RELOAD in controller mode (`reload()` with a controller transfer past 255
   bytes): a letter writing more than 255 bytes on the resource would.
 - A bus error in a tenure: a second controller racing this one would.
-- A receive channel late at STOPF (the bounded wait and its
-  `i2c_dma_fault`): letter j's copies run below the channel; a load above
-  it would.
-- A transfer error's exit (`dma_fault()`, the tenure ended on the wire in
-  both directions, the receive channel's error read at STOPF): letter l
-  stages both directions and judges the bus free within a byte and the
-  STOP, the peer's match and STOP, and the next tenure; its run on the pair
-  would establish them.
-- The wire a target leaves when `recover()` drops a tenure it was
-  stretching, and the request a timed bus starts right after the
-  `recover()` (util/bus_master.hpp, no `unstick()` between): letter h
-  stages a 60 ms stretch, samples both lines under it and after, and
-  starts a probe of an address nobody holds at once after the `recover()`,
-  under the hold, judged `i2c_line_held` inside `start()` in under 20 us
-  with the peer's count unmoved; its run on the pair would establish them.
-- A wire that is not free answered by `start()`: letter h judges a request
-  into the peer's held SDA `i2c_bus_busy` (BUSY standing), the next after a
-  PE cycle `i2c_line_held`, each inside `start()` in under 20 us, and no SCL
-  fall at the peer; its run on the pair would establish them.
-- The client's `isr()` and `error_isr()` bound to its vectors: letter x's
-  glue reads the resource itself; a target driven from its vectors would.
+- The bounded wait's `i2c_dma_fault` at STOPF: with the copies above the
+  receive channel every late read still let its last byte land (Bench
+  findings, letter j); a bus slower to serve the channel than the wait's
+  bound would reach it.
 - The wake from Stop on the CSI kernel, with ADDRACLR, or with a Stop
   entered while a tenure to this target is in flight: letter x wakes on
   the HSI with ADDR standing, from a bus idle at the Stop.

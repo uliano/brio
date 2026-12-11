@@ -97,7 +97,9 @@ using Sc5 = Plain::Resource;
 
 
 /// Which transport currently owns SERCOM5. Only one is ever initialized.
-bool engined = false;
+/// Written by main, read in SERCOM5_Handler: volatile, so the store that
+/// switches it is never moved past the init() that follows it.
+volatile bool engined = false;
 
 /// The rates the menu offers. 3 Mbaud is the baud generator's own
 /// ceiling here (f_ref/16 at 48 MHz).

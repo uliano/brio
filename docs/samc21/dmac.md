@@ -556,6 +556,13 @@ const bool up = Bus::init(clock);   // armed again for the same owner; false: th
   beat's own latency after its trigger, about sixteen cycles
   ([spi.md](spi.md), Bench findings).
 
+**A released requester, on the I2C host** (`test_samc_i2c` letter w,
+ten runs of ten, against the AVR128DB64 board's `twi_peer`): the engined
+host gated with ENABLE still set - and, for the control, released by
+`I2cHost::release()` - then the same host's next `init()`: its first
+engined write of 254 bytes exact at the peer, two SERCOM entries and one
+DMAC entry, the block whole, nothing abandoned.
+
 ## Not covered yet
 
 Driver gaps:
@@ -607,11 +614,11 @@ Driver gaps:
   transport ([platform.md](platform.md)).
 
 Implemented but not bench-verified:
-- The contract's worst case on the SPI host and the I2C host: a SERCOM gated
-  with ENABLE set, then the same transport's `init()` and first block, is
-  measured on the Uart (letter w above) and read in the two hosts' `init()`,
-  which run the same reset in the same place; letter w's staging in
-  `test_samc_spi` and `test_samc_i2c` would measure them.
+- The contract's worst case on the SPI host to ten runs: a SERCOM gated
+  with ENABLE set, then the same host's `init()` and first request on the
+  engines, 256 of 256 exact with no block abandoned, in the one run of
+  `test_samc_spi`'s `z` that carries letter w; on the I2C host the same
+  staging is measured (Bench findings).
 - The rule on the other affected revisions (E and H) and on any die but
   one ATSAMC21J18A at revision F: every bound above is that die's;
   another die of the part, and a part at revision E or H, would measure

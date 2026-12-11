@@ -30,7 +30,8 @@
 // | 9 event counter | c CCL | m comparators | n timeout duration
 // | o meter variants | r live commit | s TCA split escape
 // | d centered PWM | l CCL logic | i CCL inputs | w AC extras
-// | t TCA modes | e EVSYS generators and positions | k CCL extras | a all
+// | t TCA modes | e EVSYS generators and positions | k CCL extras
+// | g the 64-pin pads (64-pin parts only) | a all
 //
 // Tests:
 //   1  FrequencyGenerator (TCA0, PD0) at 500 Hz / 1 kHz / 10 kHz /
@@ -85,6 +86,11 @@
 //      one-byte CCMPH write; the AC code on LUT input 2 (AC1 there); SPI0
 //      on LUT inputs 0/1 (MOSI or MISO); LINK into LUT3; one LUT
 //      reconfigured under a running block; TCA1 into a LUT with no pin.
+//   g  the 64-pin parts' own (PORTG exists): TCA0's and TCA1's PORTG
+//      routes (split mode, six duties) read on PG0..PG5, TCA1's PORTE
+//      route (WO0..2 on PE4..PE6), TCB4's Pwm8 on PG3 and TCB4 counting
+//      TCA0's overflows - every waveform read back through its own pad's
+//      event generator into TCB0, no wire.
 //
 // On the AVR EA board (board type ea48) the letters keep their claims
 // with what that chip and board have: four LUTs (letter c's pins are
@@ -93,7 +99,8 @@
 // every tick count derived from the board's 20 MHz.
 // Not testable here: the TCB0/TCB1 ALT1 pins (they are the console;
 // TCB2's ALT1 = PB4 is tested), RUNSTDBY (no sleep in this suite:
-// test_avr_sleep o), AC response time (the DAC's slew dominates), TCD.
+// test_avr_sleep o), AC response time (the DAC's slew dominates), TCD
+// beyond its outputs as LUT inputs (letter k).
 
 // THE AVR64EA48 builds the suite as two images, held to the ATmega4809's
 // 48 KB (the groups line below; docs/avrxt/README.md, "The group axis"):
@@ -118,11 +125,16 @@
 #include "avrxt/spi.hpp"
 #include "avrxt/tca.hpp"
 #include "avrxt/tcb.hpp"
+#if defined(TCD0)
+#include "avrxt/tcd.hpp"
+#endif
 #include "avrxt/ticker.hpp"
 #include "avrxt/usart.hpp"
 #include "avrxt/userrow.hpp"
 #include "util/test_rate.hpp"
+#include "avrxt/platform.hpp"
 #include "util/print.hpp"
+#include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
 #include "board.hpp"
@@ -182,35 +194,63 @@ using ChSnap = EventChannel<5>;
 using Hook = void (*)();
 volatile Hook tcb0_hook = nullptr;
 volatile Hook tcb1_hook = nullptr;
-volatile uint16_t cap_a = 0, cap_b = 0;      // last capture(s)
-volatile uint16_t captures = 0;              // how many
-volatile uint16_t irq_count = 0;             // periodic interrupts
+// The hooks write the isr_ cells; a letter reads them only through
+// seen(), which copies all three whole into cap_a, cap_b and captures in
+// one masked section (util/test_wait.hpp's whole_of(): two-byte values a
+// capture landing between their loads would tear), and prints and judges
+// those copies. wait_captures() takes the copy when it returns.
+volatile uint16_t isr_cap_a = 0, isr_cap_b = 0;   // last capture(s)
+volatile uint16_t isr_captures = 0;              // how many
+uint16_t cap_a = 0, cap_b = 0, captures = 0;     // the letter's copies (seen())
+volatile uint16_t irq_count = 0;             // periodic interrupts (under 256 a window: one byte moves)
 
-void tcb0_frequency() { cap_a = FrequencyMeter<T0>::period_ticks(); captures = captures + 1; }
+void tcb0_frequency() { isr_cap_a = FrequencyMeter<T0>::period_ticks(); isr_captures = isr_captures + 1; }
 #if defined(__AVR_AVR64EA48__)
 volatile uint32_t mean_sum = 0;              // letter k's mean of consecutive periods
 void tcb0_frequency_mean() {
     const uint16_t t = FrequencyMeter<T0>::period_ticks();
-    cap_a = t;
+    isr_cap_a = t;
     mean_sum = mean_sum + t;
-    captures = captures + 1;
+    isr_captures = isr_captures + 1;
 }
 #endif
-void tcb0_duty() { const auto r = DutyMeter<T0>::reading(); cap_a = r.period_ticks; cap_b = r.width_ticks; captures = captures + 1; }
-void tcb0_width() { cap_a = PulseWidthMeter<T0>::width_ticks(); captures = captures + 1; }
+void tcb0_duty() { const auto r = DutyMeter<T0>::reading(); isr_cap_a = r.period_ticks; isr_cap_b = r.width_ticks; isr_captures = isr_captures + 1; }
+void tcb0_width() { isr_cap_a = PulseWidthMeter<T0>::width_ticks(); isr_captures = isr_captures + 1; }
 void tcb0_tick() { PeriodicTick<T0>::tick(); irq_count = irq_count + 1; }
-void tcb1_width() { cap_a = PulseWidthMeter<T1>::width_ticks(); captures = captures + 1; }
-void tcb1_timeout() { Timeout<T1>::expired(); captures = captures + 1; }
+void tcb1_width() { isr_cap_a = PulseWidthMeter<T1>::width_ticks(); isr_captures = isr_captures + 1; }
+void tcb1_timeout() { Timeout<T1>::expired(); isr_captures = isr_captures + 1; }
 void tcb1_tick() { PeriodicTick<T1>::tick(); }
-void tcb1_frequency() { cap_a = FrequencyMeter<T1>::period_ticks(); captures = captures + 1; }
+void tcb1_frequency() { isr_cap_a = FrequencyMeter<T1>::period_ticks(); isr_captures = isr_captures + 1; }
+
+/// Installs or clears a vector's hook. The pointer is two bytes the
+/// vector loads whole, and this core stores them one at a time: a vector
+/// entered between the two stores would call half of one address and half
+/// of another, so the stores are masked (two sts, four cycles).
+void set_hook(volatile Hook& h, Hook f) {
+    cli();
+    h = f;
+    sei();
+}
 
 void clear_captures() {
     cli();
-    cap_b = 0;
-    cap_a = cap_b;
-    captures = 0;
+    isr_cap_b = 0;
+    isr_cap_a = isr_cap_b;
+    isr_captures = 0;
     irq_count = 0;
     sei();
+    cap_a = 0;
+    cap_b = 0;
+    captures = 0;
+}
+
+struct Seen { uint16_t a, b, n; };
+/// The hooks' three cells copied whole, together (the comment above them).
+void seen() {
+    const Seen c = brio::whole_of<brio::AvrPlatform>([] { return Seen{isr_cap_a, isr_cap_b, isr_captures}; });
+    cap_a = c.a;
+    cap_b = c.b;
+    captures = c.n;
 }
 
 // ---- the bench ---------------------------------------------------------------
@@ -241,9 +281,10 @@ void hold_ms(uint32_t ms) {
 /// time-out (each turn at least 1 ms of crystal time).
 [[nodiscard]] bool wait_captures(uint16_t n, uint32_t ms) {
     while (ms--) {
-        if (captures >= n) return true;
+        if (brio::whole<brio::AvrPlatform>(isr_captures) >= n) break;
         delay_us(clock, 1000);
     }
+    seen();
     return captures >= n;
 }
 /// The same wait where the letter judges the capture itself: a time-out
@@ -303,11 +344,13 @@ bool net_free() {
 }
 
 // Stop everything a previous test may have left running.
+// The timers and their CAPT interrupts go first, the hooks after: no
+// vector can enter once both are off, so the hooks' stores race nothing.
 void quiesce() {
-    tcb0_hook = nullptr;
-    tcb1_hook = nullptr;
     T0::disable(); T1::disable(); T2::disable(); T3::disable();
     T0::enable_capt_interrupt(false); T1::enable_capt_interrupt(false);
+    set_hook(tcb0_hook, nullptr);
+    set_hook(tcb1_hook, nullptr);
     Tca<0>::disable(); Tca<1>::disable();
     ChShot::off(); ChSoft::off(); ChGen::off(); ChC::off(); ChCarry::off(); ChSnap::off();
     NetPads::input();
@@ -321,7 +364,7 @@ void t1_frequency() {
     print(serial, "1 FrequencyGenerator TCA0/PD0 -> FrequencyMeter TCB0 (EvPin PD0 on ch 2)", crlf);
     quiesce();
     ChGen::source(EvPin<GenPin>{});
-    tcb0_hook = tcb0_frequency;
+    set_hook(tcb0_hook, tcb0_frequency);
     FrequencyMeter<T0>::init(clock, ChGen{});
     constexpr uint32_t rates[] = {500, 1000, 10000, 100000};   // 366 Hz is the slowest a 16-bit capture at CLK_PER resolves
     for (uint32_t hz : rates) {
@@ -360,7 +403,7 @@ void t1_frequency() {
     Gen::stop();
     Tca<0>::init({.mode = TcaMode::frequency, .clock = TcaClock::div64, .compare0 = 374,
                   .outputs = 0x01, .route = 'D'});        // 24e6 / (2*64*375) = 500 Hz
-    tcb0_hook = tcb0_frequency;
+    set_hook(tcb0_hook, tcb0_frequency);
     FrequencyMeter<T0>::init(clock, ChGen{}, TcbClock::tca0);
     clear_captures();
     await_captures(3, 100);
@@ -393,7 +436,7 @@ void t2_pwm16() {
     ChGen::source(EvPin<GenPin>{});
     Pwm16::init(TcaClock::div1, 0x01);
     constexpr uint16_t duties[] = {tpms / 4u, tpms / 2u, 3u * tpms / 4u};
-    tcb0_hook = tcb0_duty;
+    set_hook(tcb0_hook, tcb0_duty);
     DutyMeter<T0>::init(clock, ChGen{});
     for (uint16_t d : duties) {
         Pwm16::duty<0>(d);
@@ -410,7 +453,7 @@ void t2_pwm16() {
         verdict(at24 ? "period 24000 +-1" : "period 1 ms of CLK_PER +-1", near(period, tpms, 1));
         verdict("duty within 2 permille", near(pm, d / static_cast<int>(mhz), 2));
     }
-    tcb0_hook = tcb0_width;
+    set_hook(tcb0_hook, tcb0_width);
     PulseWidthMeter<T0>::init(clock, ChGen{});
     for (uint16_t d : duties) {
         Pwm16::duty<0>(d);
@@ -452,7 +495,7 @@ void t3_heartbeat() {
     print(serial, "  beats in 1 s: ", b, crlf);
     verdict("100 +-1 OVF interrupts per second", near(b, 100, 1));
     ChGen::source(EvPin<GenPin>{});
-    tcb0_hook = tcb0_width;
+    set_hook(tcb0_hook, tcb0_width);
     PulseWidthMeter<T0>::init(clock, ChGen{});
     clear_captures();
     await_captures(3, 100);
@@ -468,7 +511,7 @@ void t4_one_shot() {
     print(serial, "4 OneShotPulse TCB3/PB5 fired by software -> PulseWidthMeter TCB1 (EvPin PB5 on ch 0)", crlf);
     quiesce();
     ChShot::source(EvPin<ShotPin>{});
-    tcb1_hook = tcb1_width;
+    set_hook(tcb1_hook, tcb1_width);
     PulseWidthMeter<T1>::init(clock, ChShot{});
     constexpr uint32_t widths[] = {10, 100, 1000};
     for (uint32_t w : widths) {
@@ -490,6 +533,7 @@ void t4_one_shot() {
     delay_us(clock, 200);
     Shot::fire();
     hold_ms(5);
+    seen();
     verdict("second fire() during the pulse ignored (one capture)", captures == 1 && near(cap_a, tpms, 2));
     // async: WO rises on the event itself
     Shot::init(clock, 100, ChSoft{}, {.async = true});
@@ -508,7 +552,7 @@ void t5_pwm8() {
     print(serial, "5 Pwm8 TCB2/PC0 (period 255) -> DutyMeter TCB0 (EvPin PC0 on ch 3)", crlf);
     quiesce();
     ChC::source(EvPin<Pwm8Pin>{});
-    tcb0_hook = tcb0_duty;
+    set_hook(tcb0_hook, tcb0_duty);
     DutyMeter<T0>::init(clock, ChC{});
     Pwm::init();
     constexpr uint16_t duties[] = {64, 128, 192};
@@ -615,10 +659,10 @@ void t7_cascade() {
 void t8_tick_timeout() {
     print(serial, "8 PeriodicTick TCB0 1 kHz; Timeout TCB1 1 ms watching PD0", crlf);
     quiesce();
-    tcb0_hook = tcb0_tick;
+    set_hook(tcb0_hook, tcb0_tick);
     verdict("PeriodicTick init 1000 Hz", PeriodicTick<T0>::init(clock, 1000));
     ChCarry::source(T0::CaptEvent{});                // the tick as an event ...
-    tcb1_hook = tcb1_frequency;
+    set_hook(tcb1_hook, tcb1_frequency);
     FrequencyMeter<T1>::init(clock, ChCarry{});      // ... measured by TCB1 against the same crystal
     clear_captures();
     await_captures(3, 100);
@@ -638,21 +682,23 @@ void t8_tick_timeout() {
     verdict(at24 ? "tick period 24000 +-1" : "tick period 1 ms of CLK_PER +-1", near(period, tpms, 1));
     verdict("interrupts arrive (200 +-3)", near(n, 200, 3));
     PeriodicTick<T0>::stop();
-    T1::disable(); tcb1_hook = nullptr; ChCarry::off();
+    T1::disable(); set_hook(tcb1_hook, nullptr); ChCarry::off();
     // Timeout: start on the rising edge of PD0, CAPT if 1 ms passes before the falling
     ChGen::source(EvPin<GenPin>{});
-    tcb1_hook = tcb1_timeout;
+    set_hook(tcb1_hook, tcb1_timeout);
     verdict("Timeout init 1 ms", Timeout<T1>::init(clock, 1000, ChGen{}));
     Beat::init(clock, 100, 0x01, false);         // 100 Hz, a pulse on PD0 ...
     Beat::pulse_us<0>(2000);                     // ... 2 ms high: longer than the time-out
     hold_ms(15);
     clear_captures();
     hold_ms(105);
+    seen();
     const uint16_t slow = captures;
     Beat::pulse_us<0>(500);                      // 500 us high: never times out
     hold_ms(15);
     clear_captures();
     hold_ms(105);
+    seen();
     const uint16_t fast = captures;
     print(serial, "  timeouts: 2 ms highs -> ", slow, " in 105 ms, 500 us highs -> ", fast, crlf);
     verdict("2 ms highs time out once per period (10 +-1)", near(slow, 10, 1));
@@ -664,7 +710,7 @@ void t8_tick_timeout() {
 void t9_event_counter() {
     print(serial, "9 EventCounter TCA1 counting TCB0 CAPT events (PeriodicTick 1 kHz) on ch 4; direction from PC1 on ch 3", crlf);
     quiesce();
-    tcb0_hook = tcb0_tick;
+    set_hook(tcb0_hook, tcb0_tick);
     PeriodicTick<T0>::init(clock, 1000);
     ChCarry::source(T0::CaptEvent{});
     DirPin::clear();
@@ -774,7 +820,7 @@ void tc_ccl() {
     verdict("OR after reconfiguration", ok);
     // flip-flop toggled by a 1 kHz event: 500 Hz on LUT0's output event
     Ccl::disable();
-    tcb1_hook = tcb1_tick;
+    set_hook(tcb1_hook, tcb1_tick);
     PeriodicTick<T1>::init(clock, 1000);
     ChCarry::source(T1::CaptEvent{});
     ToggleFlipFlop<0>::init(ChCarry{});
@@ -785,7 +831,7 @@ void tc_ccl() {
     LutX::event_a_on(ChCarry{});
     Ccl::enable();
     ChSnap::source(Lut<0>::OutEvent{});
-    tcb0_hook = tcb0_frequency;
+    set_hook(tcb0_hook, tcb0_frequency);
     FrequencyMeter<T0>::init(clock, ChSnap{});
     ChSoft::source(LutX::OutEvent{});
     PulseCounter<T2>::init(ChSoft{});
@@ -922,7 +968,7 @@ uint16_t measure_duration() {                    // 0xFFFF = stamps missed
 void tn_timeout_exact() {
     print(serial, "n Timeout duration: T0 stamps the PD0 edge and the CAPT event; the one-shot calibrates the path", crlf);
     quiesce();
-    tcb0_hook = tcb0_stamp;
+    set_hook(tcb0_hook, tcb0_stamp);
     ChGen::source(EvPin<GenPin>{});
     Beat::init(clock, 100, 0x01, false);         // rising edge on PD0 every 10 ms ...
     Beat::pulse_us<0>(2000);                     // ... high for 2 ms
@@ -972,10 +1018,11 @@ void tn_timeout_exact() {
     // 1 + (9.5 - 1) ms / 65536 ticks: 1 + 3.11 -> 4 at 24 MHz, 1 + 2.59
     // -> 3 at 20 MHz; ten and a half periods in the window, +-3.
     constexpr int32_t wraps = 1 + static_cast<int32_t>((SysClock::hz / 1000u) * 17u / 2u / 65536u);
-    tcb1_hook = tcb1_timeout;
+    set_hook(tcb1_hook, tcb1_timeout);
     Beat::pulse_us<0>(500);
     verdict("Timeout init (edge = true)", Timeout<T1>::init(clock, 1000, ChGen{}, true));
     hold_ms(15); clear_captures(); hold_ms(105);
+    seen();
     if constexpr (at24) {
         print(serial, "  reversed edges: ", captures, " timeouts in 105 ms (4 per period: TOP, then each CNT wrap)", crlf);
     } else {
@@ -996,7 +1043,7 @@ void to_meter_variants() {
     Beat::init(clock, 1000, 0x01, false);        // 1 kHz on PD0 ...
     Beat::pulse_us<0>(300);                      // ... 300 us high, 700 us low
 
-    tcb0_hook = tcb0_width;
+    set_hook(tcb0_hook, tcb0_width);
     PulseWidthMeter<T0>::init(clock, ChGen{}, TcbClock::div1, /*low=*/true);
     clear_captures(); await_captures(3, 20);
     if constexpr (at24) {
@@ -1007,14 +1054,14 @@ void to_meter_variants() {
     verdict(at24 ? "PW low = 700 us (16800 +-2)" : "PW low = 700 us (+-2)", near(cap_a, 700u * mhz, 2));
     T0::disable();
 
-    tcb0_hook = tcb0_frequency;
+    set_hook(tcb0_hook, tcb0_frequency);
     FrequencyMeter<T0>::init(clock, ChGen{}, TcbClock::div1, /*falling=*/true);
     clear_captures(); await_captures(3, 20);
     print(serial, "  period between falling edges: ", cap_a, " ticks", crlf);
     verdict(at24 ? "FRQ falling = 24000 +-1" : "FRQ falling = 1 ms +-1", near(cap_a, tpms, 1));
     T0::disable();
 
-    tcb0_hook = tcb0_duty;
+    set_hook(tcb0_hook, tcb0_duty);
     DutyMeter<T0>::init(clock, ChGen{}, TcbClock::div1, /*inverted=*/true);
     clear_captures(); await_captures(3, 20);
     print(serial, "  inverted: period ", cap_a, ", width (low) ", cap_b, crlf);
@@ -1024,7 +1071,7 @@ void to_meter_variants() {
     T0::disable();
 
     // div2 and CLK_TCA1 as counter clocks, same 1 kHz signal
-    tcb0_hook = tcb0_frequency;
+    set_hook(tcb0_hook, tcb0_frequency);
     FrequencyMeter<T0>::init(clock, ChGen{}, TcbClock::div2);
     clear_captures(); await_captures(3, 20);
     if constexpr (at24) {
@@ -1069,7 +1116,7 @@ void to_meter_variants() {
     clear_captures(); await_captures(3, 20);
     print(serial, "  ALT1 (PB4) period: ", cap_a, " ticks (expect 256)", crlf);
     verdict("ALT1 route outputs (period 256 +-1)", near(cap_a, 256, 1));
-    Pwm8<T2>::duty(0); T2::disable(); T0::disable(); ChShot::off(); tcb0_hook = nullptr;
+    Pwm8<T2>::duty(0); T2::disable(); T0::disable(); ChShot::off(); set_hook(tcb0_hook, nullptr);
 
     // OVF safety net: TOP lowered below a running CNT (polled flags)
     // CNT past 40000 within 5 ms (it gets there in 2 ms at 20 MHz), each
@@ -1092,15 +1139,18 @@ void to_meter_variants() {
     // the CAPT gate: capture_on_events(false) silences a Timeout
     Beat::init(clock, 100, 0x01, false);
     Beat::pulse_us<0>(2000);
-    tcb1_hook = tcb1_timeout;
+    set_hook(tcb1_hook, tcb1_timeout);
     verdict("Timeout init 1 ms", Timeout<T1>::init(clock, 1000, ChGen{}));
     hold_ms(15); clear_captures(); hold_ms(50);
+    seen();
     const uint16_t armed = captures;
     T1::capture_on_events(false);
     clear_captures(); hold_ms(50);
+    seen();
     const uint16_t gated = captures;
     T1::capture_on_events(true);
     clear_captures(); hold_ms(50);
+    seen();
     const uint16_t rearmed = captures;
     print(serial, "  timeouts: armed ", armed, ", gated ", gated, ", re-armed ", rearmed, crlf);
     verdict("armed counts (5 +-1)", near(armed, 5, 1));
@@ -1137,7 +1187,7 @@ void tr_rebase_live() {
     }
     quiesce();
     ChGen::source(EvPin<GenPin>{});
-    tcb0_hook = tcb0_frequency;
+    set_hook(tcb0_hook, tcb0_frequency);
     verdict("DynamicClock init (boot = the crystal)", DynClock::init());
     Beat::init(DynClock{}, 1000, 0x01, false);
     Beat::pulse_us<0>(300);
@@ -1175,7 +1225,7 @@ void ts_tca_split() {
     PwmC::init();                                  // split, div16
     PwmC::duty<0>(128);                            // PC0 at 50 %
     ChC::source(EvPin<Pwm8Pin>{});
-    tcb0_hook = tcb0_frequency;
+    set_hook(tcb0_hook, tcb0_frequency);
     FrequencyMeter<T0>::init(clock, ChC{});
     clear_captures(); await_captures(3, 20);
     print(serial, "  split PWM period: ", cap_a, " ticks (expect 4096)", crlf);
@@ -1213,7 +1263,7 @@ void ts_tca_split() {
     }
     verdict(at24 ? "normal mode works after split (24000 +-1)" : "normal mode works after split (1 ms +-1)",
             near(cap_a, tpms, 1));
-    T0::disable(); tcb0_hook = nullptr;
+    T0::disable(); set_hook(tcb0_hook, nullptr);
 
     // CTRLC: park WO0 while the timer is DISABLED (CMP0EN stays from
     // the generator's init, so the parked value owns the pin)
@@ -1233,7 +1283,7 @@ void td_pwm_centered() {
     quiesce();
     using C = TcaPwmCentered<0, 'D', tpms / 2u>;  // 24 MHz / (2 x 12000) = 1 kHz
     ChGen::source(EvPin<GenPin>{});
-    tcb0_hook = tcb0_duty;
+    set_hook(tcb0_hook, tcb0_duty);
     DutyMeter<T0>::init(clock, ChGen{});
     verdict("init (event at bottom)", C::init(TcaClock::div1, 0x01, C::EventAt::bottom));
     C::duty<0>(3000);
@@ -1253,7 +1303,7 @@ void td_pwm_centered() {
     // the claim that names the task: OVF sits at the pulse CENTRE -
     // stamp rising edge -> OVF event; the distance must be CMP (+ the
     // constant event-path offset), at both duties.
-    tcb0_hook = tcb0_stamp;
+    set_hook(tcb0_hook, tcb0_stamp);
     ChCarry::source(Tca<0>::OvfEvent{});
     C::duty<0>(3000); hold_ms(3);
     const uint16_t e1 = measure_duration();
@@ -1332,7 +1382,7 @@ void tl_ccl_logic() {
     Lut<3>::init({.in0 = LutInput::mask, .truth = 0x01});      // EN = 1
     Ccl::enable();
     ChCarry::source(Lut<2>::OutEvent{});                       // the pair's output
-    tcb0_hook = tcb0_frequency;
+    set_hook(tcb0_hook, tcb0_frequency);
     FrequencyMeter<T0>::init(clock, ChCarry{});
     clear_captures(); await_captures(3, 20);
     if constexpr (at24) {
@@ -1341,7 +1391,7 @@ void tl_ccl_logic() {
         print(serial, "  DFF output period: ", cap_a, " ticks (expect ", tpms, ")", crlf);
     }
     verdict(at24 ? "DFF follows D at 1 kHz (24000 +-2)" : "DFF follows D at 1 kHz (+-2)", near(cap_a, tpms, 2));
-    T0::disable(); tcb0_hook = nullptr; Gen::stop();
+    T0::disable(); set_hook(tcb0_hook, nullptr); Gen::stop();
 
     // RS latch on pair 1: S = LUT2 (software pulses), R = LUT3;
     // the pair's output shown on LUT2's pin (PD3)
@@ -1390,12 +1440,12 @@ void ti_ccl_inputs() {
     Lut<2>::init({.in0 = LutInput::tca0, .truth = 0xAA});
     Ccl::enable();
     ChCarry::source(Lut<2>::OutEvent{});
-    tcb0_hook = tcb0_frequency;
+    set_hook(tcb0_hook, tcb0_frequency);
     FrequencyMeter<T0>::init(clock, ChCarry{});
     clear_captures(); await_captures(3, 20);
     print(serial, "  WO0 through the LUT: ", cap_a, " ticks", crlf);
     verdict(at24 ? "TCA0 WO0 as LUT input (24000 +-1)" : "TCA0 WO0 as LUT input (1 ms +-1)", near(cap_a, tpms, 1));
-    T0::disable(); tcb0_hook = nullptr; Gen::stop();
+    T0::disable(); set_hook(tcb0_hook, nullptr); Gen::stop();
 
     // AC0 as a LUT input: DAC crossings counted through the LUT
     D::init({.reference = Ref::v2048});
@@ -1423,7 +1473,7 @@ void ti_ccl_inputs() {
     Beat::init(clock, 100, 0x01, false);
     Beat::pulse_us<0>(2000);
     ChGen::source(EvPin<GenPin>{});
-    tcb0_hook = tcb0_stamp;
+    set_hook(tcb0_hook, tcb0_stamp);
     uint16_t d[3];
     const LutFilter variants[3] = {LutFilter::none, LutFilter::sync, LutFilter::filter};
     for (uint8_t k = 0; k < 3; ++k) {
@@ -1570,7 +1620,8 @@ void tw_ac_extras() {
 }
 
 // ---- k CCL: the inputs, the latch and the clocks no other letter uses -----------------
-// TCB2's WO, USART1's TXD and SPI0's SCK as LUT inputs, each passed
+// TCB2's WO, USART1's TXD and SPI0's SCK as LUT inputs (and on the
+// AVR DA/DB SPI0's MOSI and TCD0's three outputs), each passed
 // through a LUT whose output event a TCB measures; the D LATCH sequencer
 // (transparent while G is high, holding while it is low) read on EVOUT
 // PD2; FEEDBACK closing a DFF on itself so it divides its clock by two,
@@ -1587,11 +1638,11 @@ void tk_ccl_extras() {
     Lut<2>::init({.in2 = LutInput::tcb, .truth = 0xF0});
     Ccl::enable();
     ChCarry::source(Lut<2>::OutEvent{});
-    tcb0_hook = tcb0_frequency;
+    set_hook(tcb0_hook, tcb0_frequency);
     FrequencyMeter<T0>::init(clock, ChCarry{});
     clear_captures(); await_captures(3, 20);
     const uint16_t tcb_period = cap_a;
-    T0::disable(); tcb0_hook = nullptr; T2::disable();
+    T0::disable(); set_hook(tcb0_hook, nullptr); T2::disable();
     print(serial, "  TCB2 WO through LUT2's input 2: period ", tcb_period, " ticks (expect 256)",
           crlf);
     verdict("TCB2's WO as a LUT input (256 +-1)", near(tcb_period, 256, 1));
@@ -1641,6 +1692,110 @@ void tk_ccl_extras() {
           " rising edges over four bytes (expect 32)", crlf);
     verdict("SPI0's SCK as a LUT input (32)", spi_ok && sck_rises == 32);
     ccl_quiesce();
+
+#if defined(TCD0)
+    // 3b. The AVR DA/DB's own inputs (the EA's MOSI leg is its letter x):
+    //     SPI0 on LUT inputs 0 and 1 is MOSI - a pinless host sends four
+    //     0x55, MOSI rising four times a byte (16) where SCK would rise 32
+    //     times; and TCD0 on inputs 0, 1 and 2 is WOA, WOB and WOC - letter
+    //     b's one ramp of test_avr_tcd (cycle 1200, WOA high 300, WOB 499),
+    //     WOC carrying B, read through the LUT by TCB0's DutyMeter: the
+    //     period within the meter's tick, each width within two (both
+    //     edges cross the same LUT and EVSYS path, the meter's tick and the
+    //     mean's half - test_avr_tcd's letter j bound).
+    uint16_t mosi_rises[2] = {0, 0};
+    for (uint8_t in = 0; in < 2; ++in) {
+        if (in == 0) Lut<2>::init({.in0 = LutInput::spi0, .truth = 0xAA});
+        else Lut<2>::init({.in1 = LutInput::spi0, .truth = 0xCC});
+        Ccl::enable();
+        ChCarry::source(Lut<2>::OutEvent{});
+        PulseCounter<T1>::init(ChCarry{});
+        const bool up = Spi<0>::init({.route = SpiRoute::none});
+        PulseCounter<T1>::reset();
+        bool ok = up;
+        for (uint8_t i = 0; i < 4; ++i) ok = ok && Spi<0>::transfer(0x55).has_value();
+        mosi_rises[in] = ok ? PulseCounter<T1>::count() : 0xFFFF;
+        Spi<0>::release();
+        T1::disable();
+        ccl_quiesce();
+    }
+    print(serial, "  SPI0 on LUT input 0: ", mosi_rises[0], " rises, input 1: ", mosi_rises[1],
+          " over four 0x55 (MOSI 16, SCK 32)", crlf);
+    verdict("SPI0 on LUT inputs 0 and 1 is MOSI (16 rises over four 0x55)",
+            mosi_rises[0] == 16 && mosi_rises[1] == 16);
+
+    TcdConfig tc{};
+    tc.route = TcdRoute::def;
+    tc.clock = TcdClock::clkper;
+    tc.waveform = TcdWaveform::one_ramp;
+    tc.compare_a_set = 100;
+    tc.compare_a_clear = 400;
+    tc.compare_b_set = 700;
+    tc.compare_b_clear = 1199;
+    tc.enable_woa = true;
+    tc.enable_wob = true;
+    tc.enable_woc = true;
+    tc.wo_c = TcdWaveformSelect::pwm_b;
+    // Every input its own state, set up and torn down inside its turn: the
+    // TCD started afresh, the LUT and the CCL from a quiet block, a
+    // millisecond for the LUT's path and the waveform's first cycles, the
+    // meter, then the TCD released and the CCL quieted - nothing one turn
+    // or one run leaves behind is the next one's start. A turn with no
+    // reading measures the same TCD output on its own pad (PA4..PA6 through
+    // their pin events), which says whether the TCD or the LUT's input
+    // was silent.
+    constexpr uint16_t tcd_width[3] = {300, 499, 499};
+    uint16_t tcd_period[3] = {0, 0, 0}, tcd_high[3] = {0, 0, 0}, tcd_caps[3] = {0, 0, 0};
+    uint8_t tcd_silent = 0;
+    bool tcd_up = true;
+    for (uint8_t in = 0; in < 3; ++in) {
+        ccl_quiesce();
+        tcd_up = Tcd<0>::init(tc) && tcd_up;
+        if (in == 0) Lut<2>::init({.in0 = LutInput::tcd0, .truth = 0xAA});
+        else if (in == 1) Lut<2>::init({.in1 = LutInput::tcd0, .truth = 0xCC});
+        else Lut<2>::init({.in2 = LutInput::tcd0, .truth = 0xF0});
+        Ccl::enable();
+        hold_ms(1);
+        ChCarry::source(Lut<2>::OutEvent{});
+        // A reading with no capture at all is taken once more from a fresh
+        // meter and counted (letter g's duty_of(), the same unnamed empty
+        // first reading).
+        for (uint8_t attempt = 0; attempt < 2; ++attempt) {
+            set_hook(tcb0_hook, tcb0_duty);
+            DutyMeter<T0>::init(clock, ChCarry{});
+            clear_captures(); await_captures(3, 20);   // its copy taken (seen())
+            tcd_period[in] = cap_a; tcd_high[in] = cap_b; tcd_caps[in] = captures;
+            T0::disable(); T0::enable_capt_interrupt(false); set_hook(tcb0_hook, nullptr);
+            if (captures != 0u) break;
+            if (attempt == 0) ++tcd_silent;
+        }
+        ChCarry::off();
+        ccl_quiesce();
+        if (captures < 3) {
+            // The same output on its pad, the LUT out of the path.
+            if (in == 0) ChShot::source(EvPin<Pin<'A', 4>>{});
+            else if (in == 1) ChShot::source(EvPin<Pin<'A', 5>>{});
+            else ChShot::source(EvPin<Pin<'A', 6>>{});
+            set_hook(tcb0_hook, tcb0_duty);
+            DutyMeter<T0>::init(clock, ChShot{});
+            clear_captures(); await_captures(3, 20);
+            print(serial, "  finding: input ", in, " silent through the LUT (", tcd_caps[in],
+                  " captures); the same output on its pad PA", 4 + in, ": period ", cap_a, " high ", cap_b,
+                  " (", captures, " captures)", crlf);
+            T0::disable(); set_hook(tcb0_hook, nullptr);
+            ChShot::off();
+        }
+        (void)Tcd<0>::release();
+    }
+    print(serial, "  TCD0 through LUT2: input 0 period ", tcd_period[0], " high ", tcd_high[0], ", input 1 ",
+          tcd_period[1], "/", tcd_high[1], ", input 2 ", tcd_period[2], "/", tcd_high[2],
+          " (exp 1200 and 300, 499, 499); readings taken again after an empty one: ", tcd_silent, crlf);
+    bool tcd_ok = tcd_up;
+    for (uint8_t in = 0; in < 3; ++in) {
+        tcd_ok = tcd_ok && near(tcd_period[in], 1200, 1) && near(tcd_high[in], tcd_width[in], 2);
+    }
+    verdict("TCD0 on LUT inputs 0, 1 and 2 is WOA, WOB and WOC", tcd_ok);
+#endif
 
     // 4. The D latch on pair 0: D = LUT0 (PC1's level), G = LUT1 (PB0's
     //    level), Q on EVOUT PD2.
@@ -1699,7 +1854,7 @@ void tk_ccl_extras() {
         Lut<1>::init({.truth = 0x01});
         Ccl::enable();
         ChCarry::source(Lut<0>::OutEvent{});
-        tcb0_hook = tcb0_frequency;
+        set_hook(tcb0_hook, tcb0_frequency);
         FrequencyMeter<T0>::init(clock, ChCarry{});
 #if defined(__AVR_AVR64EA48__)
         // The AVR64EA48's OSC32K jitters by a few CLK_PER from cycle to
@@ -1713,19 +1868,19 @@ void tk_ccl_extras() {
         // The hook and the tally change together: a capture between the
         // two, through the old hook, counts without adding (measured once:
         // a mean of 32 periods over 33).
-        cli(); tcb0_hook = tcb0_frequency_mean; captures = 0; mean_sum = 0; sei();
+        cli(); tcb0_hook = tcb0_frequency_mean; isr_captures = 0; mean_sum = 0; sei();
         await_captures(32, 200);
-        cli();
-        const uint16_t n = captures;
-        const uint32_t sum = mean_sum;
-        sei();
+        struct Mean { uint16_t n; uint32_t sum; };
+        const Mean m = brio::whole_of<brio::AvrPlatform>([] { return Mean{isr_captures, mean_sum}; });
+        const uint16_t n = m.n;
+        const uint32_t sum = m.sum;
         const uint16_t p = n >= 32 ? static_cast<uint16_t>((sum + n / 2) / n) : 0;
 #else
         clear_captures();
         await_captures(3, 200);
         const uint16_t p = captures >= 3 ? static_cast<uint16_t>(cap_a) : 0;
 #endif
-        T0::disable(); tcb0_hook = nullptr;
+        T0::disable(); set_hook(tcb0_hook, nullptr);
         return p;
     };
     const uint16_t p_in2 = dff_leg(LutClock::input2);
@@ -1792,7 +1947,7 @@ void te_evsys() {
     if (net_free<NetPc46>()) {
         ChCarry::source(EvUsartXck<1>{});
         const bool xck_up = Xh::init(clock, 100'000u);
-        tcb0_hook = tcb0_frequency;
+        set_hook(tcb0_hook, tcb0_frequency);
         FrequencyMeter<T0>::init(clock, ChCarry{});
         clear_captures();
         const bool idle_got = wait_captures(3, 20);
@@ -1803,7 +1958,7 @@ void te_evsys() {
         const bool busy_got = wait_captures(3, 20);
         const uint16_t xck_busy = cap_a;
         T0::disable();
-        tcb0_hook = nullptr;
+        set_hook(tcb0_hook, nullptr);
         Usart<1>::release();
         if constexpr (at24) {
             print(serial, "  USART1 XCK event: period ", xck_idle, " ticks with no frame sent, ",
@@ -1905,7 +2060,7 @@ void tcb0_stamp_wo2() {
 uint16_t measure_wo0_to_wo2() {
     if (!gen_low()) return 0xFFFF;                 // as measure_duration(): arm on a low PD0
     stamp2_phase = 0;
-    tcb0_hook = tcb0_stamp_wo2;
+    set_hook(tcb0_hook, tcb0_stamp_wo2);
     T0::capture_on(ChGen{});                       // as measure_duration(): the user first
     T0::init({.mode = TcbMode::capture, .clock = TcbClock::div1, .compare = 0,
               .event_input = true});
@@ -1913,7 +2068,7 @@ uint16_t measure_wo0_to_wo2() {
     T0::enable_capt_interrupt(true);
     for (uint8_t i = 0; i < 40 && stamp2_phase != 2; ++i) hold_ms(1);
     T0::disable();
-    tcb0_hook = nullptr;
+    set_hook(tcb0_hook, nullptr);
     return stamp2_phase == 2 ? static_cast<uint16_t>(stamp2_end - stamp2_start) : 0xFFFF;
 }
 
@@ -1945,7 +2100,7 @@ void tt_tca_modes() {
     using C = TcaPwmCentered<0, 'D', tpms / 2u>;
     ChGen::source(EvPin<GenPin>{});
     verdict("dual slope, OVF at TOP: init", C::init(TcaClock::div1, 0x01, C::EventAt::top));
-    tcb0_hook = tcb0_stamp;                        // test d's stamps: PD0 rising, then OVF
+    set_hook(tcb0_hook, tcb0_stamp);                        // test d's stamps: PD0 rising, then OVF
     ChCarry::source(Tca<0>::OvfEvent{});
     C::duty<0>(3000); hold_ms(3);
     const uint16_t top1 = measure_duration();
@@ -1958,7 +2113,7 @@ void tt_tca_modes() {
             near(top1, tpms / 2u + 3000u, 5) && static_cast<uint16_t>(top2 - top1) == 3000);
     verdict("one OVF a period (20 +-1 in 20 ms)", near(n_top, 20, 1));
     verdict("dual slope, OVF at BOTH: init", C::init(TcaClock::div1, 0x01, C::EventAt::both));
-    tcb0_hook = tcb0_stamp;
+    set_hook(tcb0_hook, tcb0_stamp);
     ChCarry::source(Tca<0>::OvfEvent{});
     C::duty<0>(3000); hold_ms(3);
     const uint16_t both1 = measure_duration();
@@ -2281,7 +2436,7 @@ void tx_ea() {
     //    CCMPL from TEMP and the period would collapse to one tick, an
     //    8-bit CCMPH write keeps it.
     ChC::source(EvPin<Pwm8Pin>{});
-    tcb0_hook = tcb0_duty;
+    set_hook(tcb0_hook, tcb0_duty);
     DutyMeter<T0>::init(clock, ChC{});
     Pwm::init();
     Pwm::duty(64);
@@ -2292,7 +2447,7 @@ void tx_ea() {
     hold_ms(1);
     clear_captures(); await_captures(3, 20);
     const uint16_t w_byte = cap_b, p_byte = cap_a;
-    T2::disable(); T0::disable(); tcb0_hook = nullptr; ChC::off();
+    T2::disable(); T0::disable(); set_hook(tcb0_hook, nullptr); ChC::off();
     print(serial, "  PWM8: width ", w_word, " after the word write of 64, ", w_byte,
           " (period ", p_byte, ") after CCMPH = 192 alone", crlf);
     verdict("the one-byte CCMPH write moves the duty and keeps CCMPL (no 2.13.1 twin)",
@@ -2429,16 +2584,226 @@ void tx_ea() {
     Lut<2>::init({.in0 = LutInput::tca1, .truth = 0xAA});
     Ccl::enable();
     ChCarry::source(Lut<2>::OutEvent{});
-    tcb0_hook = tcb0_frequency;
+    set_hook(tcb0_hook, tcb0_frequency);
     FrequencyMeter<T0>::init(clock, ChCarry{});
     clear_captures(); await_captures(3, 20);
     const uint16_t tca1_period = cap_a;
-    T0::disable(); tcb0_hook = nullptr;
+    T0::disable(); set_hook(tcb0_hook, nullptr);
     Tca<1>::reset();
     ccl_quiesce();
     print(serial, "  TCA1 WO0 (no pin) through LUT2: period ", tca1_period, " ticks (expect ", tpms,
           ")", crlf);
     verdict("TCA1's WO0 reaches a LUT with no pin route (1 ms +-1)", near(tca1_period, tpms, 1));
+    quiesce();
+}
+#endif
+
+#if defined(PORTG)
+// ---- g the 64-pin pads -----------------------------------------------------------
+// The routes and the instance only a 64-pin package bonds: TCA0 on PORTG
+// (six channels, PG0..PG5), TCA1 on PORTG (six) and on PORTE (three,
+// WO0..2 on PE4..PE6), and TCB4 (its WO on PG3). Each waveform is read
+// back through its own pad's event generator into TCB0's DutyMeter - no
+// wire: the pad's input buffer sees what the route drives on it. PORTG's
+// pins reach event channels 6 and 7, PORTE's 4 and 5 (16.5.2).
+using ChG = EventChannel<6>;
+using PadsG = PinSet<Pin<'G', 0>, Pin<'G', 1>, Pin<'G', 2>, Pin<'G', 3>, Pin<'G', 4>, Pin<'G', 5>>;
+using PadsE = PinSet<Pin<'E', 4>, Pin<'E', 5>, Pin<'E', 6>>;
+
+struct DutyRead { uint16_t period, width; bool got; };
+
+/// One DutyMeter reading of a pad's waveform on channel `Ch`: three
+/// captures waited (at most 50 ms, the slowest waveform here is 1 ms),
+/// the pair copied under the mask (the vector writes both, two bytes
+/// each), the meter stopped. A reading that took no capture at all is
+/// taken once more from a fresh meter and counted in silent_reads: on
+/// the bench a first reading came back empty now and then on pads that
+/// read right the next moment, a mechanism not named yet (the FRQPW
+/// re-arm in Tcb::init, 24.3.3.1.6, is the one the chapter offers); the
+/// letter prints the count and judges the reading it got.
+uint8_t silent_reads = 0;
+template <typename Pad, typename Ch>
+DutyRead duty_of() {
+    DutyRead r{};
+    for (uint8_t attempt = 0; attempt < 2; ++attempt) {
+        Ch::source(EvPin<Pad>{});
+        set_hook(tcb0_hook, tcb0_duty);
+        DutyMeter<T0>::init(clock, Ch{});
+        clear_captures();
+        const bool got = wait_captures(3, 50);   // its copy taken (seen())
+        r = DutyRead{cap_a, cap_b, got};
+        const bool none = captures == 0u;
+        T0::disable(); T0::enable_capt_interrupt(false);
+        set_hook(tcb0_hook, nullptr);
+        Ch::off();
+        if (!none) break;
+        if (attempt == 0) ++silent_reads;
+    }
+    return r;
+}
+
+// A six-channel split-mode route (TcaPwm, CLK_PER / 16, 256 counts: a
+// 4096-tick period), each channel at its own duty, 32 counts apart, so a
+// channel on the wrong pad reads 512 ticks off. The bound: the period
+// within the meter's tick; the width within 16 x v plus one count of the
+// prescaled clock (which count the compare edge falls on, 16 ticks) and
+// the meter's tick.
+/// The pads themselves first: each PORTG pad driven high, then low, from
+/// PORT and read back on its own input, then an input with its pull-up
+/// read after 100 us (tens of kilohms charge a pad's picofarads in
+/// microseconds) - what the pad does with no timer in the path. A pad that
+/// does not follow is the board's (a short to a rail or to a neighbour, a
+/// joint), and its route legs are printed and not judged.
+uint8_t pads_g_ok = 0;
+template <uint8_t pin>
+bool pad_follows() {
+    using Pad = Pin<'G', pin>;
+    Pad::configure({});
+    Pad::set(); Pad::output();
+    delay_us(clock, 2);
+    const bool hi = Pad::read();
+    Pad::clear();
+    delay_us(clock, 2);
+    const bool lo = !Pad::read();
+    Pad::input(PinPull::up);
+    delay_us(clock, 100);
+    const bool up = Pad::read();
+    Pad::input();
+    print(serial, "  PG", pin, " from PORT: driven high reads ", hi ? "high" : "LOW", ", low reads ",
+          lo ? "low" : "HIGH", ", pulled up reads ", up ? "high" : "LOW", crlf);
+    return hi && lo && up;
+}
+void check_pads_g() {
+    pads_g_ok = 0;
+    if (pad_follows<0>()) pads_g_ok |= 0x01;
+    if (pad_follows<1>()) pads_g_ok |= 0x02;
+    if (pad_follows<2>()) pads_g_ok |= 0x04;
+    if (pad_follows<3>()) pads_g_ok |= 0x08;
+    if (pad_follows<4>()) pads_g_ok |= 0x10;
+    if (pad_follows<5>()) pads_g_ok |= 0x20;
+}
+
+template <uint8_t ch, typename Pwm>
+bool split_channel_ok(const char* route) {
+    constexpr uint8_t v = static_cast<uint8_t>(32u * (ch + 1u));
+    const DutyRead r = duty_of<Pin<'G', ch>, ChG>();
+    if ((pads_g_ok & (1u << ch)) == 0u) {
+        print(serial, "  ", route, " WO", ch, " on PG", ch, ": period ", r.period, " width ", r.width,
+              " - not judged: the pad does not follow PORT (the board's, above)", crlf);
+        return true;
+    }
+    print(serial, "  ", route, " WO", ch, " on PG", ch, ": period ", r.period, " width ", r.width,
+          " (exp 4096, ", 16u * v, ")", crlf);
+    return r.got && near(r.period, 4096, 1) && near(r.width, 16 * v, 17);
+}
+template <typename Pwm>
+bool split_route_ok(const char* route) {
+    Pwm::init();
+    Pwm::template duty<0>(32); Pwm::template duty<1>(64); Pwm::template duty<2>(96);
+    Pwm::template duty<3>(128); Pwm::template duty<4>(160); Pwm::template duty<5>(192);
+    hold_ms(1);
+    bool ok = split_channel_ok<0, Pwm>(route);
+    ok = split_channel_ok<1, Pwm>(route) && ok;
+    ok = split_channel_ok<2, Pwm>(route) && ok;
+    ok = split_channel_ok<3, Pwm>(route) && ok;
+    ok = split_channel_ok<4, Pwm>(route) && ok;
+    ok = split_channel_ok<5, Pwm>(route) && ok;
+    return ok;
+}
+
+// TCA1's three-channel PORTE route in single-slope mode at CLK_PER/1, a
+// 1 ms period, WO0..2 at a quarter, a half and three quarters; each
+// width within the meter's tick (letter 2's method and bound).
+template <uint8_t ch>
+bool porte_channel_ok() {
+    const uint16_t d = static_cast<uint16_t>(tpms * (ch + 1u) / 4u);
+    const DutyRead r = duty_of<Pin<'E', 4 + ch>, ChCarry>();
+    print(serial, "  TCA1 -> PORTE WO", ch, " on PE", 4 + ch, ": period ", r.period, " width ", r.width,
+          " (exp ", tpms, ", ", d, ")", crlf);
+    return r.got && near(r.period, tpms, 1) && near(r.width, d, 1);
+}
+template <int>
+bool porte_route_ok() {
+    if (!Tca<1>::init({.mode = TcaMode::single_slope, .clock = TcaClock::div1,
+                       .period = static_cast<uint16_t>(tpms - 1u), .outputs = 0x07, .route = 'E'})) {
+        return false;
+    }
+    Tca<1>::compare<0>(static_cast<uint16_t>(tpms / 4u));
+    Tca<1>::compare<1>(static_cast<uint16_t>(tpms / 2u));
+    Tca<1>::compare<2>(static_cast<uint16_t>(3u * tpms / 4u));
+    hold_ms(3);
+    bool ok = porte_channel_ok<0>();
+    ok = porte_channel_ok<1>() && ok;
+    ok = porte_channel_ok<2>() && ok;
+    return ok;
+}
+
+void tg_pads64() {
+    print(serial, "g the 64-pin pads: TCA0 and TCA1 on PORTG, TCA1 on PORTE, TCB4 on PG3 - read on the "
+                  "pads' own event generators", crlf);
+    quiesce();
+
+    silent_reads = 0;
+    check_pads_g();
+    verdict("every PORTG pad of the routes follows a drive from PORT (high, low, pulled up)",
+            pads_g_ok == 0x3F);
+    verdict("TCA0's PORTG route carries WO0..5 on PG0..PG5", split_route_ok<TcaPwm<0, 'G'>>("TCA0 -> PORTG"));
+    Tca<0>::reset(); Tca<0>::route('A'); PadsG::input();
+
+    // TCA1's PORTG and PORTE routes: the DA's silicon routes neither
+    // (DS80000882C 2.11.1, refused at compile time by tca.hpp).
+    if constexpr (tca_route(1, 'G').code != route_absent) {
+        verdict("TCA1's PORTG route carries WO0..5 on PG0..PG5", split_route_ok<TcaPwm<1, 'G'>>("TCA1 -> PORTG"));
+        Tca<1>::reset(); Tca<1>::route('B'); PadsG::input();
+    } else {
+        bench.skip("TCA1 -> PORTG: not routed on this die (DS80000882C 2.11.1)");
+    }
+    if constexpr (tca_route(1, 'E').code != route_absent && !evsys_pin_unconnected('E', 4)) {
+        verdict("TCA1's PORTE route carries WO0..2 on PE4..PE6", porte_route_ok<0>());
+        Tca<1>::reset(); Tca<1>::route('B'); PadsE::input();
+    } else {
+        bench.skip("TCA1 -> PORTE: not routed, or PE4..PE6 not event generators, on this die");
+    }
+
+    // TCB4: Pwm8 on its default pad PG3 (its ALT1, PC6, is dead on every
+    // revision, tcb.hpp), letter 5's period and duties and bounds.
+    using T4 = Tcb<4>;
+    verdict("TCB4's Pwm8 accepted on PG3", Pwm8<T4>::init());
+    constexpr uint16_t duties[] = {64, 128, 192};
+    bool pwm_ok = true;
+    for (uint16_t d : duties) {
+        Pwm8<T4>::duty(d);
+        hold_ms(1);
+        const DutyRead r = duty_of<Pin<'G', 3>, ChG>();
+        print(serial, "  TCB4 Pwm8 duty ", d, " on PG3: period ", r.period, " width ", r.width, crlf);
+        if (!r.got || r.period != 256 || !near(r.width, d, 1)) pwm_ok = false;
+    }
+    verdict("TCB4's WO on PG3: period 256, width = duty +-1", pwm_ok);
+    Pwm8<T4>::duty(0);
+    T4::disable();
+    Pin<'G', 3>::input();
+
+    // TCB4 as a counter: TCA0's OVF events at 1 kHz for a 200 ms hold.
+    // The hold is at least 200 ms of crystal time (each delay at least the
+    // time it names) and longer only by its loop's overhead, far under 120
+    // cycles a turn, so under 24000 cycles (1 ms) over 200 turns - the
+    // console drained and no vector armed: a window of 200 up to 201 ms
+    // from an arbitrary phase holds 200 or 201 overflows.
+    Beat::init(clock, 1000, 0, false);
+    ChCarry::source(Tca<0>::OvfEvent{});
+    PulseCounter<T4>::init(ChCarry{});
+    if (!drained_for_window()) {
+        T4::disable(); quiesce();
+        return;
+    }
+    PulseCounter<T4>::reset();
+    hold_ms(200);
+    const uint16_t n = PulseCounter<T4>::count();
+    print(serial, "  TCB4 PulseCounter: ", n, " TCA0 overflows in 200 ms (exp 200..201)", crlf);
+    verdict("TCB4 counts events (200..201 in 200 ms)", n >= 200u && n <= 201u);
+    T4::disable();
+    print(serial, "  readings that came back empty and were taken again: ", silent_reads,
+          " (a finding, counted)", crlf);
     quiesce();
 }
 #endif
@@ -2468,6 +2833,9 @@ void register_tests() {
     bench.letter('k', "CCL extras", tk_ccl_extras);
 #if defined(__AVR_AVR64EA48__)
     bench.letter('x', "the AVR EA's own", tx_ea);
+#endif
+#if defined(PORTG)
+    bench.letter('g', "the 64-pin pads", tg_pads64);
 #endif
 }
 

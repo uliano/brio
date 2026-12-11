@@ -114,5 +114,8 @@ inline constexpr brio::UsartRoute console_route = brio::UsartRoute::alt1;
 /// docs/avrxt/userrow.md): provisioning written once over UPDI, which
 /// every suite's banner prints and test_avr_nvm letter a judges.
 inline constexpr bool userrow_label = true;
+/// Its text is each assembly's own (more than one board of this type can
+/// sit on a desk), so the type's file names none: empty.
+inline constexpr char userrow_text[] = "";
 
 }  // namespace board

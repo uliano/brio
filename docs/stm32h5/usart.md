@@ -88,7 +88,9 @@ with the STM32G0's chapters that the factoring rests on is
 `usart_bus_clock`, `usart_clock_select` and their `lpuart_` twins
 (`stm32h5/device_tables.hpp`). The reference suite is
 `test_stm32h5_platform`, whose console is this task and whose letter s
-measures it.
+measures it; `test_stm32h5_serial`, with `usart_peer` on the other board
+of the pair, judges USART2 across the wire (PA2 and PA3 crossed between
+the two boards).
 
 ## What the silicon does
 
@@ -299,22 +301,89 @@ program over the excerpt above, on the STM32H562RGT6:
   itself ([i2c.md](i2c.md)); a USART does not. `init()` reads the
   source's ready flag and answers false (letter k of `test_stm32h5_pll`).
 
+**USART2 across the pair** (`test_stm32h5_serial` against `usart_peer`,
+each board in turn the one judged: `y` ten times in each orientation,
+111 verdicts each run, and `z`, the link's pads and the instance, once
+each, every run green). Each end times the other's frames on its own
+crystal:
+
+- **The two crystals' offset** at 1 Mbaud, three gapless runs of 40000
+  frames: 0 ppm (once 1), each run within 2 ppm.
+- **The rate ladder on the bus clock**, 9600 baud to 10 Mbaud (BRR 26042
+  to 25 at 250 MHz, OVER16): each transmitter's rate on the far ruler is
+  the divisor's - -12 ppm at 9600, +64 at 115200, +986 at 921600, 0 from
+  1 Mbaud up - within each run's derived error, the far blast whole on
+  the polled receiver, and 1024 frames whole through the interrupt
+  receiver and through the receive engine at every rung. 12.5 and 15.625
+  Mbaud are printed, not judged: whole every run.
+- **The kernel clocks timed by the far crystal** (letter k), both ends
+  asked for the rate the divisor actually gives: the HSI +2456 to +2954
+  ppm on the STM32H562RGT6 and +389 to +935 on the STM32H562VGT6, the CSI
+  +1890 to +3040 and +2594 to +3500, all inside DS14258's accuracy; the
+  LSE at 1200 and 600 baud (BRR 27 and 55, the far end's prescaler at /4
+  and /8, table 625's prescaler row) -67 and -57 ppm on both boards, one
+  crystal within the two runs' errors. Asked for the nominal rate, the
+  two LSE legs had read +72 and -56 ppm: the figures fit a span error of
+  m / (frames - 1), m the part between the sender's actual rate and the
+  receiver's set rate, and that residual, now a few hundred ppm with the
+  actual rates asked of both ends, is charged in every kernel leg's
+  bound. Its mechanism inside the receiver is not established.
+- **The frame matrix** (letter f): the twelve formats - 8N1, 8E1, 8O1,
+  7N1, 7E1, 7O1, 6E1, 9N1, 8N2, 8E2, 8N0.5, 8N1.5 - echoed byte-exact at
+  115200 and at 1 Mbaud, and each frame's length on the wire timed by the
+  far receiver against an 8N1 run: 0 ppm within 6.
+- **A foreign sender's errors** (letter e): a foreign parity flagged PE
+  on every frame with the data intact, a stop bit at 0 flagged FE, and
+  the task dropping both, counting them and moving its skip epoch - an
+  epoch never cleared, `init()` included, so the letter judges its move
+  during the leg; ORE with the FIFO on keeping the first eight frames and
+  with it off the first; a masked task counting its overrun; a far break
+  one frame flagged FE with word 0, LIN's 11-bit detection on a 20-bit
+  break and not on 10.25 bits, which the 10-bit detection takes; this
+  end's break request one FE frame at the far receiver.
+- **The idle line and the receiver time-out** (letter i), four far
+  bursts at 115200 and at 1 Mbaud: one IDLE and one RTOF each, IDLE 9.97
+  to 10.03 bit times after the last character, RTO 10 at 9.97 to 10.04
+  and RTO 30 at 29.97 to 30.02.
+- **A numbered stream at 10 Mbaud** (letter s): 65536 frames every one
+  in its place through the interrupt receiver (16384 or 16385 entries of
+  the USART's vector), through the receive engine (128 channel entries,
+  one or two of the USART's), and through the engine again under
+  thirteen GPDMA copies at its level (some 15640 blocks of 2 Kbytes, every
+  word equal), no skip, no overrun.
+- **The receive-integrity contract** (letter g): a consumer that stops
+  eight times and a vector masked 300 us, on both receivers: every byte
+  handed out in its place or after a move of the epoch, none off the
+  stream unflagged, the stream's last byte after the last jump.
+- **A program that arms a vector it does not bind hangs**: the first
+  image of `usart_peer` bound no `USART1_IRQHandler`, and its first
+  console print, which arms the transmit interrupt, entered the crt's
+  default handler and spun there before a byte left the console.
+
 ## Not covered yet
 
 Driver gaps:
 
 - **The wake from Stop**: born with its first user, a program that
   wakes a Stop on a received byte (the Stop is [pwr.md](pwr.md)'s).
+- **The vector the task needs, stated in the image**: the task enables
+  its USART's line itself, so a program that does not bind the vector
+  spins in the crt's default handler at its first transfer (Bench
+  findings, the peer that hung). No driver of this stratum states its
+  lines (`util/vector_need.hpp`) and the family's recipe runs no vector
+  needs guard ([../design/overview.md](../design/overview.md)); with both,
+  such an image would be refused at its link.
 
 Implemented but not bench-verified:
 
-- **Every instance but USART1 and USART3, and every personality but the
-  asynchronous task and the half-duplex wire**: the other ten USART/UART
-  instances and LPUART1; RS-485, the synchronous master, IrDA, auto-baud,
-  smartcard. Compiled in the family fixtures over every H5 header, not
-  run on these boards (USART3's half-duplex wire on PB10 runs in
-  `test_stm32h5_dma` and `test_stm32h5_pll`); a suite with a second board
-  (or a loop between two instances) would measure them, as the STM32G0's
-  serial suite does there.
-- **The HSI, CSI and LSE kernel clocks**: the HSI's divisor under every
-  `hsi` rate is proven in the family fixture, not on a wire; the bytes of a port on each come back on its own pad (USART3, letter k of `test_stm32h5_pll`), and the rate on the wire was not timed; a letter timing the wire would settle it.
+- **Every instance but USART1, USART2 and USART3, and every personality
+  but the asynchronous task and the half-duplex wire**: the other nine
+  USART/UART instances and LPUART1; RS-485, the synchronous master,
+  IrDA, auto-baud, smartcard. Compiled in the family fixtures over every
+  H5 header, not run on these boards (USART3's half-duplex wire on PB10
+  runs in `test_stm32h5_dma` and `test_stm32h5_pll`; every instance but
+  USART1 and USART3 raises its transmit DMA request on table 142's number,
+  `test_stm32h5_dma` letter r, [dma.md](dma.md)); a suite with a second
+  board (or a loop between two instances) would measure them, as the
+  STM32G0's serial suite does there.
+

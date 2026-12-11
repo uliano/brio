@@ -525,7 +525,8 @@ findings").
 Run on both boards (the STM32H562RGT6 and the STM32H562VGT6): the
 letters of `z` but `n` ten times on each (59 verdicts, all passing),
 letter `j` ten more on each (20 runs of the contention letter a board),
-letter `n` three times on the STM32H562RGT6.
+letter `n` three times on the STM32H562RGT6; and `z` as it stands, with
+letters `n` and `o` in it, ten times more on each board, every run green.
 Figures are from these runs; where the two boards differ both are given,
 the RGT6's first. Every bound a verdict uses is derived in the suite,
 beside the verdict.
@@ -628,6 +629,16 @@ beside the verdict.
   ADSTP's flush of them is not stated in the chapter; the measurement is
   the evidence. The 4096 samples from the restart's first were the
   ramp's levels in order, none off a level, no overrun or transfer error.
+  As a program runs it, TIM2 running across the recovery, the same in
+  both cases: OVR clear after `restart_stream()` and the 4096 samples
+  from the restart's first in order - ten runs of `z` on each board, all
+  four cases each run.
+- **A one-shot DMA block** (letter `o`, DMACFG = 0, the receive engine's
+  one-shot shape): 1000 samples filled the block once in 1000 trigger
+  periods, each the ramp's next level, one vector entry, the channel
+  stopped by itself; for 500 triggers after it no request and no overrun
+  (28.4.26), OVR clear and nothing written past the block - ten runs on
+  each board.
 - **The dual regular simultaneous mode** (letter `m`): one start on the
   master converted both, ADC_CDR holding PA4's 1099..1102 low and PA5's
   2897..2899 high for 1100 and 2900; `dual()` refused MDMA with ADC2 at
@@ -667,10 +678,6 @@ Driver gaps, each with its reason:
 
 Implemented, not bench-verified - each with what would measure it:
 
-- **The overrun's recovery with the trigger running**, as a program runs
-  it (the bench findings' runs stopped TIM2 across it, to count what
-  reaches the ring exactly): letter `n`'s two cases with TIM2 running
-  would.
 - **ADC3 (the H543/H553)**: compiled on both headers; a board with one.
 - **Bulb and trigger-controlled sampling, AUTDLY, discontinuous mode,
   JAUTO, triggered and resumed oversampling**: a letter each, a timer
@@ -681,8 +688,6 @@ Implemented, not bench-verified - each with what would measure it:
   a stream of ADC_CDR into a word ring.
 - **Channel 0 and ADC1_OR.OP0**: PA0 is free on both boards; a level on
   it (a wire from a driven pad, or a jumper from PA4).
-- **A one-shot DMA block** (DMACFG = 0) on the receive engine's one-shot
-  shape: a letter with a fixed count.
 - **The sampler over this converter** (util/analog_sampler.hpp, one
   interrupt a result) and `select()`'s stop and restart under a hardware
   pace: the sampler in a kernel, as the AVR's and the G0's suites run it.
@@ -692,6 +697,9 @@ Implemented, not bench-verified - each with what would measure it:
 - **The ring vector's cost under contention moving with the image's
   layout**: 30.8 to 32.3 cycles an interrupt in this image, 30.1 to 31.4
   in one that differed in unrelated code; unexplained, as is the
-  player's larger move ([dac.md](dac.md)) - the instruction cache's miss
-  monitor read across letter `j`'s window, image against image, would
-  test whether the vector's lines are evicted between laps.
+  player's larger move ([dac.md](dac.md)). Letter `j` reads the
+  instruction cache's monitors across its window: in the image these
+  runs used, 227 to 230 misses against some 4.8 million hits on both
+  boards, the ring's vector at 34 to 36 cycles an entry by the suite's
+  tally; the same reading in an image whose figure moves would test
+  whether the vector's lines are evicted between laps.

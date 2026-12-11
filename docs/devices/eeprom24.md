@@ -336,8 +336,8 @@ written one per run cost four wire bytes and a cycle each: 64 of them
 take 0.33 s against one page's 6.5 ms.
 
 **The core**, counted from the release listing of `test_avr_i2c_eeprom`
-on the AVR128DB64 (avr-gcc 16.2, -Os, the AVRxt cycle table) and not yet
-measured, the kernel's posts and the arbiter's dispatch left out: a write
+on the AVR128DB64 (avr-gcc 16.2, -Os, the AVRxt cycle table), the
+kernel's posts and the arbiter's dispatch left out: a write
 piece is about 150 cycles of the object's own (the piece cut, the request
 filled, the post) plus the copy, 7 cycles a byte in the C library's
 memcpy (456 for a page); a poll is about 145 (the poll sent, the bus's
@@ -346,7 +346,8 @@ answer costing two masked sections of a few stores each. At 24 MHz a
 page costs the core about 25 us and six polls about 36 us, against
 11.1 ms of wire and cycle at 100 kHz. A read copies nothing. The
 object's code is about 2 KB an instance on the AVR, each `Eeprom24`
-instantiation its own.
+instantiation its own. Measured (Bench findings), each of the object's
+turns costs several times its count.
 
 ## Bench findings
 
@@ -388,8 +389,14 @@ the part's cycle over after 14 address polls sent back to back at
 page ends, the last byte and past it, the polls of eight cycles against
 the bound the sheet's tWR and the tick's tolerance give, a part busy at
 a run's start staged every run by a raw write and judged waited out
-once, two requesters at 400 kHz and 1 MHz - is written and builds; its
-runs are owed (below).
+once, two requesters at 400 kHz and 1 MHz - passed whole (35 verdicts),
+and each of its letters a to f passed ten runs of ten. Letter g times
+the object's turns on the cycle counter (five runs of five, a page of 64
+bytes at 100 kHz, 24 MHz, the ruler's 66 cycles taken off): the page's
+arrival and its piece 1429 cycles against the count's about 606 (150
+and the copy's 456), the tenure's answer 638, and a poll 1078 to 1109
+cycles a turn against the count's about 145 - three or four polls a
+page, the page read back whole.
 
 ## Not covered yet
 
@@ -419,10 +426,11 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **The whole driver on silicon.** `test_avr_i2c_eeprom`'s letters a to
-  f on the AVR128DB64 board, each ten to twenty runs.
-- **The core's cost.** Counted from the listing above, not measured: a
-  suite letter timing a page and a poll on the cycle counter would.
+- **Where the measured turns' cycles go**: each turn costs several
+  times the object's own count (Bench findings); the count leaves out
+  the kernel's post and the arbiter's dispatch around each turn, and
+  how much of the difference they are is not taken apart - the same
+  turns timed with the object's body alone would.
 - **A power cut inside a write cycle.** Host-modelled; staging it needs
   the part's supply on a pad a GPIO switches, which the board does not
   have (the part shares the microcontroller's supply).

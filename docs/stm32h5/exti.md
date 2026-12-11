@@ -206,7 +206,9 @@ On both boards, release build at 250 MHz from flash with the
 instruction cache on, the suite `test_stm32h5_exti` (a menu of
 single-letter tests over the console) with letters a b c d e f l w:
 14 runs on the STM32H562RGT6 and 3 on the STM32H562VGT6, every run
-`ALL: 32 pass, 0 fail`.
+`ALL: 32 pass, 0 fail`. With letters k and p and letter e's port E leg,
+`z` ran ten times more on each board, every run green (41 verdicts and a
+skip on the LQFP64, which bonds no port E, 42 on the LQFP100).
 
 - Reset values: IMR1 0xFFFE0000 and EMR1 0, as 18.7.27/28 print; IMR2
   read **0x03DBBFFF**, where 18.7.29 prints 0x07DBBFFF for the H56x/H573 -
@@ -221,7 +223,19 @@ single-letter tests over the console) with letters a b c d e f l w:
   software trigger, and unmasking afterwards shows none (18.4.1 and table
   158 confirmed).
 - One line, two ports: line 0 on PA0, then on PB0, each deaf to the other
-  pad; lines 4 and 5 each enter only their own vector.
+  pad; lines 4 and 5 each enter only their own vector. On the LQFP100
+  line 0 moved to port E (EXTICR reads 'E'): PE0 pends it, PA0 and PB0 do
+  not.
+- Every free pad (letter p: every bonded pad with no job on the board and
+  no wire of the pair, 24 on the LQFP64 and 55 on the LQFP100) follows
+  its pull up and down, floats to its pull and sinks low in open drain,
+  reads both driven levels, and pends its EXTI line moved to the pad's
+  port on a driven edge - none missed on either board.
+- In a running kernel (letter k), sixteen edges one at a time were each
+  posted by the handler and dispatched by the loop, the handler's stamp to
+  the dispatch at most 194 to 215 cycles a run, and a burst of six queued
+  while no step ran was dispatched whole, every edge in order, none
+  refused.
 - **The latency, from the cycle before the store that raises PA4 to the
   third instruction of EXTI4's handler (two literal loads precede the
   stamp): 27 cycles, 108 ns, on every one of 20 edges in each of those
@@ -246,18 +260,18 @@ single-letter tests over the console) with letters a b c d e f l w:
 
 Driver gaps:
 
-- The lines above 15 by name - each peripheral driver publishes its own
-  (`Lptim<n>::exti_line` and `I2c<n>::exti_line` today, the I2C's wake
-  measured in [i2c.md](i2c.md), letter x); the RTC, TAMP, PVD and serial
-  wake-ups are born with their drivers.
+- The serial blocks' and SPIs' wake-up lines by name. A line above 15
+  is published by its peripheral's driver - `Lptim<n>::exti_line`,
+  `I2c<n>::exti_line` (the I2C's wake measured in [i2c.md](i2c.md),
+  letter x), the PVD and AVD's line 16 (`monitor_exti_line`,
+  [pwr.md](pwr.md)), the RTC's 17 and TAMP's 19 (`Rtc::exti_line`,
+  `Tamp::exti_line`, [rtc.md](rtc.md)); the USART, LPUART and SPI drivers
+  publish none, a wake from Stop through them being born with its first
+  user.
 - Security and privilege (declined, TrustZone is off).
 
 Implemented, not bench-verified:
 
-- Port E, which only the LQFP100 bonds: the suite on the STM32H562VGT6
-  drives ports A and B; a letter on a port E pad would measure it.
 - The third register group (lines 64..66): exists only on the
   H543/H553/H5Ex/H5Fx, compiled by `brio check stm32h5`, no such chip on
   the desk.
-- `ExtInt` inside a running kernel (an edge posted to an active object):
-  the verbs are the kernel's ordinary handler calls; no letter runs it.

@@ -249,7 +249,7 @@ and `output2()` refuses it where the build's package lacks it.
 | the tamper pins, active tampers, the filter (TAMP_FLTCR, ATCRx, ATOR, ATSEEDR, TAMP_OR) | declined | security, out of this stratum's scope |
 | the secure and privileged protection (RTC_SECCFGR, RTC_PRIVCFGR, TAMP_SECCFGR, TAMP_PRIVCFGR, the backup register zones, the boot hardware key) | declined | TrustZone is off on the bench parts' option bytes and every access is the non-secure privileged core's; a secure image is not this stratum's |
 | the 12-hour format (FMT) | declined | a representation the 24-hour reading converts to; `set_calendar()` pins FMT = 0 |
-| the DMA and timer triggers from the alarms and the wake-up timer | declined | born with the GPDMA chapter and the timers' trigger inputs, other chapters' (ES0565 2.2.2 below) |
+| the DMA and timer triggers from the alarms and the wake-up timer | declined | born with the first transfer paced by a trigger: the GPDMA driver has no trigger input yet ([dma.md](dma.md), ES0565 2.2.2 below) |
 | the wake from Stop and Standby | used | the RTC's side is its interrupt enable and EXTI line 17, unmasked at reset; the wake-up timer and the binary alarm end a Stop at every regulator scale and a Standby, and the binary counter is the timed sleep site's witness ([pwr.md](pwr.md)) |
 
 ES0565, each with what it means here:
@@ -630,6 +630,14 @@ verdict in the suite.
   cycles, SRAMBUSY is clear when it returns and a store made right after
   it is kept. The LSE runs again 125 ms after its restart (a warm
   crystal).
+- **The LSE's clock-security system armed** (letter d, ten runs on each
+  board): `lse_css(true)` over the running crystal reads LSECSSON 1, 200
+  ms armed bring no detection with the LSE ready and the RTC counting,
+  `lse_css(false)` is refused while armed (11.8.45), and the domain
+  reset that ends the letter disarms it (LSECSSON 0).
+- **The LSI as RTCCLK**: the timed site on the LSI takes the domain onto
+  it after a domain reset and runs its wake-up timer there, ten runs on
+  each board ([pwr.md](pwr.md), "The timed site on the LSI").
 - **The backup registers and the backup SRAM survive a software reset**
   (letter v): at the boot after `Reset::software()` DBP is clear, the LSE
   ready with nobody starting it, RTCSEL and RTCEN kept, the calendar
@@ -651,8 +659,8 @@ Driver gaps:
   zones, BHKLOCK): declined - TrustZone is off on the bench parts and
   every access is the non-secure privileged core's.
 - **The DMA and timer triggers** of the alarms and the wake-up timer:
-  born with the GPDMA chapter and the timers' trigger inputs, which carry
-  ES0565 2.2.2.
+  born with the first transfer paced by a trigger - the GPDMA driver
+  ([dma.md](dma.md)) has no trigger input yet, and ES0565 2.2.2 is its.
 - **The 12-hour format**: declined, a representation of the 24-hour
   reading.
 - **ES0565 2.2.14's step 1** (no SRAM erase running when the image
@@ -667,14 +675,11 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
-- **The LSE's digital bypass, the LSI and the HSE as RTCCLK, LSCO**: the
-  boards run a crystal; a board fed a clock on OSC32_IN, and a suite
-  letter selecting the LSI or the HSE after a domain reset, would measure
-  them.
-- **`RtcDomain::lse_css()` armed**: one-way until a failure or a domain
-  reset, and a false detection would take the RTC's clock away for every
-  letter after it; the disarm refusal is measured, the arming is not. A
-  letter that arms it and ends with the domain reset would.
+- **The LSE's digital bypass and the HSE as RTCCLK, LSCO**: the boards
+  run a crystal; a board fed a clock on OSC32_IN, and a suite letter
+  selecting the HSE after a domain reset, would measure them.
+- **A detection by the LSE's clock-security system** (`lse_css_failed`):
+  no software stops the crystal; a crystal taken off its pads would.
 - **REFCKON's effect**: needs a 50 or 60 Hz source on PB15 (a timer's
   output wired there, or the pair's wires).
 - **The timestamp on the RTC_TS pad and on VBAT**: the pad is PC13, the

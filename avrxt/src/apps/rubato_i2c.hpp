@@ -275,10 +275,12 @@
 //   h  the peer holds SDA low for 60 ms; the Client's write into it at
 //      speeds[0], the speed in force, and in a pressure pass Pressure's
 //      flood of probes of the command address until the release: the held
-//      tenure answered in its place by i2c_timeout or i2c_arb_lost (or
-//      i2c_bus_error, held_bus_error) 22 ms after its start() or sooner -
-//      later by the longest interval between two of the Console's turns,
-//      which walk the time events - every probe answered once (i2c_rejected, i2c_timeout or i2c_arb_lost while held;
+//      tenure answered in its place by one of the held wire's signatures
+//      (held_signature(): i2c_bus_busy or i2c_line_held from start(),
+//      i2c_timeout or i2c_arb_lost, i2c_bus_error where held_bus_error) 22 ms
+//      after its start() or sooner - later by the longest interval between
+//      two of the Console's turns, which walk the time events - every probe
+//      answered once (i2c_rejected or a held-wire signature while held;
 //      i2c_ok, or i2c_nack_addr in the moment the peer's client is not yet
 //      back, after the release; i2c_bus_error either side where the family
 //      has it), the next tenure i2c_ok and the arbiter's own vote idle. The
@@ -727,9 +729,15 @@ namespace h {
 /// header's pacing),
 /// and its replies are counted by status, each with the time it came back.
 /// While the peer holds SDA a probe can be answered i2c_rejected (the
-/// pending FIFO full), i2c_timeout (parked past the arbiter's limit) or
+/// pending FIFO full), i2c_bus_busy (start() read the bus monitor BUSY, the
+/// held line seen as a START with no STOP), i2c_line_held (start() after a
+/// forced IDLE - the arbiter's recover() at its limit, or a speed change -
+/// found the line low), i2c_timeout (parked past the arbiter's limit) or
 /// i2c_arb_lost (its START out into the held line, its address's first one
-/// bit read back low); after the release i2c_ok, or i2c_nack_addr in the
+/// bit read back low). The first two are start()'s reads of the wire
+/// (util/i2c_bus.hpp) and are not split at held_until: the hold ends up to
+/// 5 ms after it (the letter's arithmetic), and a start() in those 5 ms
+/// still meets the held wire. After the release i2c_ok, or i2c_nack_addr in the
 /// moment the peer's client is not yet back at the command address; and on
 /// a host with held_bus_error, i2c_bus_error (a loss with BUSERR beside it)
 /// either side, counted by which.
@@ -746,6 +754,8 @@ struct Tally {
     uint16_t ok = 0;
     uint16_t ok_early = 0;   ///< i2c_ok before `held_until` (the wire still held)
     uint16_t rejected = 0;
+    uint16_t bus_busy = 0;   ///< i2c_bus_busy: start() read the bus BUSY
+    uint16_t line_held = 0;  ///< i2c_line_held: start() after a forced IDLE found the line low
     uint16_t timeouts = 0;
     uint16_t arb_lost = 0;
     uint16_t nack_addr = 0;
@@ -767,6 +777,8 @@ void clear() {
     press.ok = 0;
     press.ok_early = 0;
     press.rejected = 0;
+    press.bus_busy = 0;
+    press.line_held = 0;
     press.timeouts = 0;
     press.arb_lost = 0;
     press.nack_addr = 0;
@@ -789,10 +801,24 @@ void note(const I2cDone& d) {
         }
     } else if (d.status == i2c_rejected) {
         press.rejected = static_cast<uint16_t>(press.rejected + 1u);
-    } else if (d.status == i2c_timeout) {
-        press.timeouts = static_cast<uint16_t>(press.timeouts + 1u);
-    } else if (d.status == i2c_arb_lost) {
-        press.arb_lost = static_cast<uint16_t>(press.arb_lost + 1u);
+    } else if (d.status == i2c_bus_busy) {
+        press.bus_busy = static_cast<uint16_t>(press.bus_busy + 1u);
+    } else if (d.status == i2c_line_held) {
+        press.line_held = static_cast<uint16_t>(press.line_held + 1u);
+    } else if (d.status == i2c_timeout || d.status == i2c_arb_lost) {
+        // STILL ACCEPTED, though start()'s read of the wire now answers a
+        // probe into the hold before a START goes out (a SAM C21 census run
+        // counted 581 i2c_bus_busy and neither of these): a START the wire
+        // takes between that read and the address store can still park
+        // (i2c_timeout at the arbiter's limit) or lose its address to the
+        // held line (i2c_arb_lost): the two older signatures
+        // held_signature() keeps beside start()'s answers, for a wire that
+        // went low between start()'s read and the address store.
+        if (d.status == i2c_timeout) {
+            press.timeouts = static_cast<uint16_t>(press.timeouts + 1u);
+        } else {
+            press.arb_lost = static_cast<uint16_t>(press.arb_lost + 1u);
+        }
     } else if (d.status == i2c_nack_addr) {
         // The peer's return to command mode: the line let go, its client
         // not yet back at the command address (a probe in that window
@@ -1968,7 +1994,8 @@ void th_held_wire() {
         print(serial, "    the held tenure: status ", o.status, status_name(o.status), " in ", us_of(o.from_start),
               " us from its start (", us_of(o.cycles), " from its post; the Console's turns ", us_of(o.turn_gap),
               " us apart at most); Pressure posted ", h::press.posted, ", answered ", h::press.replies, " (ok ", h::press.ok,
-              ", of them while held ", h::press.ok_early, "; rejected ", h::press.rejected, ", timeout ",
+              ", of them while held ", h::press.ok_early, "; rejected ", h::press.rejected, ", bus_busy ",
+              h::press.bus_busy, ", line_held ", h::press.line_held, ", timeout ",
               h::press.timeouts, ", arb_lost ", h::press.arb_lost, ", nack_addr ", h::press.nack_addr, " (",
               h::press.nack_early, " while held)");
         if (held_bus_error) {
@@ -1977,15 +2004,16 @@ void th_held_wire() {
         print(serial, ", other ", h::press.other, " last ", h::press.other_status,
               "); Requests in the draining window ", I2cArb::draining_requests, ", stale ", stale, "; next tenure ",
               o.next, ", the vote ", o.idle ? "idle" : "NOT IDLE", crlf);
-        bench.verdict(pass_label(s), "the held tenure answered in its place, never i2c_ok - i2c_timeout or "
-                                     "i2c_arb_lost (or the family's i2c_bus_error), its signatures",
+        bench.verdict(pass_label(s), "the held tenure answered in its place, never i2c_ok - one of the held "
+                                     "wire's signatures (held_signature())",
                       o.acted && held_signature(o.status));
         bench.verdict(pass_label(s), "... at the arbiter's limit or sooner from its start (22 ms and the longest "
                                      "interval between the Console's turns, the letter's arithmetic)",
                       o.acted && held_in_time(o));
-        bench.verdict(pass_label(s), "every request Pressure posted answered exactly once, i2c_rejected, "
-                                     "i2c_timeout, i2c_arb_lost, or after the release i2c_ok or i2c_nack_addr "
-                                     "(the family's i2c_bus_error either side)",
+        bench.verdict(pass_label(s), "every request Pressure posted answered exactly once, i2c_rejected or a "
+                                     "held-wire signature (i2c_bus_busy, i2c_line_held, i2c_timeout, "
+                                     "i2c_arb_lost), or after the release i2c_ok or i2c_nack_addr (the "
+                                     "family's i2c_bus_error either side)",
                       o.drained && h::press.replies == h::press.posted && h::press.other == 0u &&
                           h::press.ok_early == 0u && h::press.nack_early == 0u &&
                           (pressing || h::press.posted == 0u));

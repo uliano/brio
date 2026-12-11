@@ -149,10 +149,9 @@
 // a rate change, prepare(hz), and tells after it, commit(hz)): prepare()
 // answers busy while a conversion runs, and commit() re-picks the
 // prescaler (rewritten, free-running resumed); the owner stops a stream
-// and pauses event-started conversions around the switch. The intent is
-// the CLK_ADC chosen at init; the code aims at the one in effect before
-// the switch (clk_adc_hz_ is rewritten by every commit), so a round trip of the clock can leave it slower -
-// a gap docs/avrxt/adc.md lists.
+// and pauses event-started conversions around the switch. Every commit
+// aims at the CLK_ADC chosen at init, so a round trip of the clock comes
+// back to it whatever the intermediate rate allowed.
 //
 // Bench facts (the AVR DB's silicon A5): the converter needs its warm-up (t_ADC_INIT
 // 6 us typ.) after ENABLE before the first conversion is trustworthy -
@@ -336,7 +335,8 @@ public:
         ref_ = cfg.reference;
         steps_ = cfg.resolution == AdcRes::bits12 ? 4096u : 1024u;
         acc_ = cfg.accumulate;
-        clk_adc_hz_ = adc_clock_hz(clock_hz(clock), cfg.prescaler);   // what commit() preserves
+        clk_adc_hz_ = adc_clock_hz(clock_hz(clock), cfg.prescaler);
+        target_adc_hz_ = clk_adc_hz_;                     // what commit() returns to
         free_running_ = cfg.free_running;
         r.MUXPOS = ADC_MUXPOS_GND_gc;
         r.MUXNEG = ADC_MUXNEG_GND_gc;
@@ -378,15 +378,15 @@ public:
     /// A DynamicClock's user (util/clock.hpp's ClockUser). serves(hz):
     /// some prescaler puts CLK_ADC in 125 kHz .. 2 MHz at `hz` (the
     /// smallest division, /2, is the one that can fall short). prepare(hz)
-    /// answers `cannot` when the prescaler nearest the CLK_ADC in effect
+    /// answers `cannot` when the prescaler nearest init's CLK_ADC
     /// leaves the range, `busy` while a conversion runs (STCONV: PRESC
     /// must not change during one, and a free-running stream is always
     /// converting, so its owner stops it first), else `ready`; it never
-    /// waits. commit(hz) keeps CLK_ADC as close as possible to the one in
-    /// effect before the switch, within range - init's on the first
-    /// commit, the last commit's after it (aiming at init's is the intent,
-    /// a gap docs/avrxt/adc.md lists) - and restarts free-running if the
-    /// configuration asked for it, a new run. The owner must have paused
+    /// waits. commit(hz) keeps CLK_ADC as close as possible to the one
+    /// init chose, within range - never to the last commit's, so a round
+    /// trip through a rate that forced a slower CLK_ADC comes back to
+    /// init's - and restarts free-running if the configuration asked for
+    /// it, a new run. The owner must have paused
     /// event-started conversions (start_on_events(false)) before the
     /// clock switches: a conversion can begin at any time otherwise, and
     /// commit() stops whatever it finds and does not wait for it. Sample
@@ -399,13 +399,13 @@ public:
         return adc_clock_hz(hz, AdcPresc::div2) >= adc_clock_min_hz;
     }
     static ClockReady prepare(uint32_t hz) {
-        if (!adc_clock_in_range(hz, adc_presc_for(hz, clk_adc_hz_))) {
+        if (!adc_clock_in_range(hz, adc_presc_for(hz, target_adc_hz_))) {
             return ClockReady::cannot;
         }
         return busy() ? ClockReady::busy : ClockReady::ready;
     }
     static void commit(uint32_t hz) {
-        const AdcPresc p = adc_presc_for(hz, clk_adc_hz_);
+        const AdcPresc p = adc_presc_for(hz, target_adc_hz_);
         clock_ok_ = adc_clock_in_range(hz, p);
         stop();
         regs().CTRLC = static_cast<uint8_t>(p);
@@ -600,6 +600,8 @@ private:
     /// by window_hit() in the thread: volatile.
     static inline volatile bool last_hit_ = false;
     static inline uint32_t clk_adc_hz_ = 0;
+    /// CLK_ADC as init() chose it: the target of every commit.
+    static inline uint32_t target_adc_hz_ = 0;
     static inline bool free_running_ = false;
     static inline bool clock_ok_ = true;
 };

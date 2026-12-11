@@ -459,8 +459,9 @@ Driver gaps:
 Implemented but not bench-verified:
 - `GclkChannel::lock`, `Osc48m::startup`,
   `Gclk`'s IDC and its output to a GCLK_IO pad.
-- Rates other than 48 MHz for the main clock (the arithmetic is
-  compile-checked; only the undivided rate has run).
+- Rates for the main clock other than 48, 16 and 8 MHz (the arithmetic is
+  compile-checked; `test_samc_rate` runs the two divided ones,
+  [platform.md](platform.md)).
 - The DPLL's `DpllFilter`, `low_power` and `wake_up_fast`, and the
   XOSC32K reference (which waits for the 32 kHz pass of
   [osc32kctrl.md](osc32kctrl.md)). Only the default filter, lock-bypass

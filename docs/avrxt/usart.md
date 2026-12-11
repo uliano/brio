@@ -1032,7 +1032,33 @@ OSCHF with the regulator asleep (313 us) and OSCHF with `PMODE = FULL`
     it, so a frame clocked in by either end's switch of role is not
     counted; whether that was the extra frame's source is not measured
     (a scope on the XCK net would say whether an edge reached the client
-    before the peer's first frame).
+    before the peer's first frame). With those legs, on the AVR128DB64
+    against the SAM C21's `usart_peer`, twenty runs of twenty: the client
+    took exactly the peer's eight frames at 100 kHz and at 1 MHz every
+    run, the host legs exact with XCK as it comes and inverted.
+
+### On the AVR128DB64
+
+Letters R, H and b of `test_avr_serial`, ten runs of ten each on the
+AVR128DB64 board:
+
+- **A clock change after `release()` with bytes queued** (R): 34 bytes
+  queued into a ring of 31, `release()` discards the transmit ring, the
+  switch to 12 MHz waits for nothing the released port held (0 ticks),
+  and the re-init's run comes back whole with nothing from before the
+  release. A polled task released at 9600 forgets its rate (0 after),
+  so its `commit()` writes nothing into the instance: the `Uart` on the
+  same instance keeps 115200 across the switch, 1024 frames in 1001
+  thousandths of their wire time.
+- **`tx_room()` and `tx_drained()`** (H): through the `Uart` task on the
+  loop, the room reads the capacity (31) idle, 7 after 24 bytes written
+  under the mask, the capacity again after the wire; the drained edge
+  false before and under the mask, then true once; the 24 bytes back in
+  order.
+- **USART4's ALT1 and USART5's two routes**, which only the 64-pin
+  package bonds (b): an 8N1 loop-back on each, and USART4 ALT1 and USART5
+  on their own generators at 115200, 1024 frames in 999 thousandths of
+  their wire time.
 
 ### Two facts about the flags that shape half-duplex code
 
@@ -1074,22 +1100,6 @@ Driver gaps (not implemented):
 Implemented and compile-checked for all eight DA/DB packages and the
 three AVR64EA packages, but NOT bench-verified:
 
-- **a clock change after `release()` with bytes still queued**: the
-  switch waits for nothing the released port held and the next `init()`
-  starts with an empty ring - `test_avr_serial` letter R judges both on
-  an AVR128DB64 and has not run on the driver as it stands; a polled
-  task's `release()` forgetting its rate, so a later `commit()` writes
-  nothing into the instance, has no letter, and a `DynamicClock` listing
-  a task and a `Uart` on one instance, the task released first, would
-  measure it;
-
-- **`tx_room()` and `tx_drained()` on this silicon**: the same ring and
-  the same dry branch are judged on the host over the simulated PL011
-  (test/test_pl011) and measured on the STM32F4's silicon ([the STM32F4
-  USART page](../stm32f4/usart.md), letter h); a letter that writes a
-  run with interrupts masked, reads the room under the mask and the edge
-  after the wire time would measure them here;
-
 - **the AVR EA's USART0 ALT2 and USART1 ALT2 with traffic**: read back
   routed, never driven - their pads are this board's I2C bus and analog
   net; USART0 DEFAULT and USART2's routes are not routed at all (the
@@ -1097,10 +1107,9 @@ three AVR64EA packages, but NOT bench-verified:
 - **ODME with TXD left an output, on the AVR EA**: the DB's 2.16.1 has no
   EA twin, the workaround stays (above); an external pull-down or a scope
   on a free TXD pad would say whether the output drives high;
-- **the synchronous client's extra frame** (one run of 31, above): a
-  scope on the XCK net; letter q's client legs armed ahead of the
-  host's extended lead-in and flushed, which ten runs or more on this
-  desk would judge;
+- **the source of the synchronous client's extra frame** (one run of
+  31, above; none in the twenty runs since the lead-in and the flush):
+  a scope on the XCK net;
 
 - **`DBGCTRL.DBGRUN`**;
 - **IRCOM's fixed transmit pulse across the wire** (TXPLCTRL other than
@@ -1110,6 +1119,7 @@ three AVR64EA packages, but NOT bench-verified:
   `avrxt/spi.hpp`'s client, `test_avr_spi` r): this desk's SPI peer is a
   SAM C21, whose SERCOM is not a USART while it is an SPI - an avrxt SPI
   peer would measure it;
-- **routes**: USART0 ALT1, USART1 default, USART3 ALT1 and USART4
-  default were driven, on 48-pin silicon only. USART2 is the bench
-  console and the suites never reconfigure it.
+- **routes**: every route but USART0 ALT1, USART1 default, USART3 ALT1,
+  USART4 default and ALT1 and USART5's two (driven: above, and "On the
+  AVR128DB64") carries no byte on the bench. USART2 is the bench console
+  and the suites never reconfigure it.

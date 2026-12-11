@@ -219,6 +219,11 @@ inside the chip.
   overflow edge** - a count near 374000 against 2^24 - so `refnum_for()`'s
   budget is reachable only on a slower reference, which letter c builds
   (OSCULP32K / 64 on generator 7).
+- **The counter is 24 bits, as `refnum_for()` assumes.** On that slower
+  reference letter c measures the ratio, then brackets 2^24: a REFNUM 1 %
+  under the edge completes with the count the ratio predicts to within
+  1 % (in one run REFNUM 178 counted 16573526 on a ratio of 93090), and
+  one 1 % past it overflows - in each of twenty runs.
 - **An initialization order that looks arbitrary is not.** Resetting the
   block before its GCLK channels are connected leaves SYNCBUSY.SWRST
   standing forever, and every measurement then returns nothing: SWRST is
@@ -233,6 +238,9 @@ inside the chip.
   3878 us window; the sleep lasts 3895 us and the answer (24004949 Hz)
   agrees with the same measurement taken awake (23987157 Hz). Details
   in [platform.md](platform.md), "Sleep, peripheral by peripheral".
+  The handler that wake enters calls the ISR body, `Freqm::isr()`
+  (`test_samc_sleepwalk` letter c, ten runs of ten): it answered DONE
+  over one entry and cleared the flag.
 
 ## Not covered yet
 
@@ -242,15 +250,3 @@ Driver gaps (not built):
   clock needs a clock on a pad - a wire from another board or an
   instrument, which nothing on the bench supplies - and a pin claim this
   header does not make.
-
-Implemented but not bench-verified:
-
-- **The 24-bit overflow edge itself**: letter c measures the ratio on
-  OSCULP32K / 64, then brackets 2^24 at 1 % under (the count must
-  complete, as the ratio predicts) and 1 % past (it must overflow); its
-  runs on the bench measure it.
-- **The ISR body, `Freqm::isr()`.** The DONE interrupt has ended a
-  standby on silicon (above, "A measurement finishes while the CPU
-  sleeps"), but that handler acknowledges through `clear_flags()`
-  directly, so the body's own flags-and-armed masking has not run.
-  Binding the body in that handler would measure it.

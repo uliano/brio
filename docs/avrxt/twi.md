@@ -317,7 +317,8 @@ FMPEN on MBAUD 0 and 1 none. The driver takes it whole:
   exists.
 - 1 MHz needs CLK_PER over 12 MHz (35.15 table 35-21): `twi_baud_for()`
   refuses Fm+ at or below it (`twi_fm_plus_min_clk_hz`). The DA/DB's
-  table names 10 MHz and is not enforced ("Not covered yet").
+  tables give 1 MHz "at 10 MHz" (DB table 39-22, DA table 37-21): Fm+ is
+  refused below 10 MHz there and accepted at it.
 
 The duty has one consequence the 50/50 clock has not: the floor step's
 period at tR = 0 is two CLK_PER under 50/50's, so on a bus whose rise is
@@ -529,7 +530,7 @@ and the bus, each item used or declined:
 | one host interrupt per byte, WIF after a write, RIF after a read, SCL held while the flag stands | 29.3.2.2.4, 29.3.2.2.5, 29.3.4 | The shape: there is no FIFO, no byte counter, no automatic STOP and no DMA request on this TWI, so the byte is software's and the handler's latency to its MDATA access is time the bus waits, every byte. The handler is written for that latency: the two common cases asked first with one masked compare each, a cursor and a count set up once per phase, every verb it touches inline so the vector carries no call |
 | Smart mode, host side (MCTRLA.SMEN) | 29.3.3.3, 29.5.9 | Used, the default: ACKACT = ACK is armed once per reading tenure and every byte but the last is answered by the MDATA read itself; the last sets ACKACT = NACK before the read (with ACK standing the read would acknowledge and clock one more byte in; with NACK it sends nothing) and the STOP command carries it. Nothing on a write: the action is not taken on a data write |
 | MCTRLB with ACKACT and MCMD in one store | 29.5.5, table 29-2 note 1 | Used: every command is one store |
-| the held START on a Busy bus | 29.3.2.2.3 | Used by construction: `start()` writes MADDR and never waits for the bus |
+| the held START on a Busy bus | 29.3.2.2.3 | Declined: `start()` reads the bus first and answers a tenure `i2c_bus_busy` instead of parking a START behind it, because a held START whose BUSERR raises no WIF is answered by nothing but the arbiter's timeout; only a START the wire takes between that read and the address write is still held |
 | Quick Command (QCEN) | 29.3.3.5 | Exposed (`quick_command(true)`), not the probe's shape: the empty probe costs one interrupt either way |
 | FLUSH | 29.5.5, errata 2.15.2 / 2.14.3 | Declined: broken on every DA/DB revision; `recover()` is the errata's ENABLE cycle. The AVR EA has no such item, and 1000 strobes on an idle host never left it stuck (letter v); still unexposed - `recover()` is the verb on every die, and a FLUSH in the middle of a tenure is unmeasured |
 | the client's Smart mode | 29.3.3.3 | the client task's option; the bench's own client runs it |
@@ -829,10 +830,15 @@ cleared and the bus forced Idle would launch the START the host holds, so
 the branch cycles the host (`recover()`: the ENABLE cycle drops it) and
 answers `i2c_bus_error`, and the host answers a tenure once - an entry
 after the answer is refused, with a STOP where the host owns the wire.
-`test_avr_twi` letter w runs that case through the vector, not run on a
-board. A held START whose BUSERR raises no WIF - the naked BUSERR above,
-measured when the inactive-bus time-out matures over a held START, and
-not yet known for the STOP inside a byte - enters no vector: that request
+`start()` writes no START into a bus it reads Busy with a tenure (the
+orientation's paragraph), so the branch is left for a START the wire
+takes between that read and the address write; `test_avr_twi` letter w
+stages that window with a line taken behind the address, which meets
+ARBLOST (`i2c_arb_lost` from the vector, once), and no letter lands a
+STOP inside a byte there ("Not covered yet"). A held START whose BUSERR
+raises no WIF - the naked BUSERR above, measured when the inactive-bus
+time-out matures over a held START, and not yet known for the STOP
+inside a byte - enters no vector: that request
 is never answered by the host, and the timed arbiter's `timeout_ticks` is
 what answers it (`i2c_timeout`, then `recover()`), as for any tenure
 parked on a held wire; with no timeout it is never answered. A program on
@@ -894,7 +900,14 @@ for it ([../samc21/i2c.md](../samc21/i2c.md), "TWO LIVE HOSTS"). Letter n
 itself, against an AVR peer, judges that `start()` refuses a START into the
 injected Busy (`i2c_bus_busy`) and that the peer's held START then goes out
 alone; that race between two of these hosts is not stageable through
-`start()`, which never holds a START.
+`start()`, which never holds a START. Letter x stages it against the SAM
+C21 instead (the AVR128DB64 board, ten runs of ten): this host's request
+and the peer's queued behind one real STOP, the lag swept until the two
+cross; aiming above the peer's address, an attempt inside the window
+answers `i2c_arb_lost` while the peer's write completes, and aiming below
+it the peer reports ARBLOST while this host's tenure completes - one
+collision each way a run among 33 to 99 attempts, the rest one host
+first or the two one after the other, none broken; the bus whole after.
 
 **The collision case S4 is the wired-AND read.** Two clients at one
 address both acknowledge the same read and both put a byte on SDA, so
@@ -924,7 +937,11 @@ that bus the same way. `unstick()` then:
 | a line nothing will release | **`unstick_failed`**, SDA still down - the honest answer |
 
 and it leaves both pins inputs with OUT = 0, which is what errata 2.15.1
-wants of the next owner.
+wants of the next owner. Against a held clock - the injector holding SCL
+low with SDA free (`test_avr_twi` letter w, on the AVR128DB64 board) -
+it reads SCL low and answers `unstick_clock_held`, driving nothing, and
+once the clock is let go `recover()` leaves the bus Idle and a write
+runs: ten runs, all green.
 
 **The reserved addresses stay off a wire two clients listen on.** With
 this chip's client and the peer's both answering the general call (the
@@ -935,6 +952,12 @@ its exact address that followed, its three bytes. And a **Quick Command
 against a real second chip** is the same 10 SCL rising edges as against the
 instance's own client, with `i2c_ok`; to an address nobody holds it is
 `i2c_nack_addr`.
+
+**The client's general call takes a write to 0x00** (letter G on the
+AVR128DB64, ten runs of ten): with SADDR[0] set, the suite's injector
+pins writing to 0x00 have the address and the byte acknowledged, the
+client records one match at address 0x00, the byte whole and the Stop;
+with it clear, 0x00 is not acknowledged and nothing reaches the client.
 
 **The peer costs the bus nothing electrically, and its turnaround in
 latency.** With the peer's client on the same node the minimum SCL
@@ -971,7 +994,21 @@ completes `i2c_ok` in 9 ms: stretching is flow control, and the limit
 sits above a whole tenure. That is a START written into the held wire;
 `start()` writes none: it reads the wire first and answers the same hold
 `i2c_bus_busy`, and `i2c_line_held` after a `recover()`, which letter t
-judges - its run is owed ("Not covered yet").
+judges (below, ten runs of ten).
+
+**A wire that is not free is answered at once, from the wire** (letters
+p, t and w on the AVR128DB64 board against the SAM C21's `twi_peer`, ten
+runs of ten each): a request into the peer's held SDA - BUSSTATE Busy,
+the falling SDA read as a Start - is answered `i2c_bus_busy` inside
+`start()`, and after `recover()`'s forced Idle over the same hold
+`i2c_line_held`; through a 35 ms timed arbiter the same two answers come
+from `start()` within 2 ms of the post, SDA still held, no answer from
+the vector and no stale event, the next tenure `i2c_ok` once the line is
+free. A write into the injector's foreign tenure is answered
+`i2c_bus_busy` inside `start()` with nothing reaching the client after
+the foreign STOP; a Busy no tenure explains is forced Idle by `start()`,
+and a line taken right behind the address write meets ARBLOST,
+`i2c_arb_lost` from the vector once, every run.
 
 **The client's address match wakes this chip from standby and from
 power-down, and the host pays the restart on SCL** (`test_avr_sleep` m,
@@ -1138,18 +1175,15 @@ SDA node follows, instead of assuming either way.
 **Driver gaps** (the chapter's own features this driver does not
 implement):
 
-- **A request whose held START dies in a BUSERR with no WIF is never
-  answered by the host** (above, "the timed arbiter's"): no interrupt
-  source of the host reports it, so its bound is the arbiter's
-  `timeout_ticks`, and an `I2cBus` without one leaves it unanswered.
-  Closing it in the host - `start()` refusing a bus it reads Busy instead
-  of holding a START behind it - changes what every host does with a
-  parked tenure, and is a decision posed, not taken.
-- **The AVR DA/DB's Fm+ clock floor.** DS40002247B's TWI electricals
-  give 1 MHz only over 10 MHz of CLK_PER; `twi_fm_plus_min_clk_hz` is 0
-  there, so the divider alone decides (it reaches 1 MHz's floor from
-  about 9 MHz). Enforcing it moves every DA/DB image that builds the
-  host, owed with a DA/DB board on the bench.
+- **A START the wire takes between `start()`'s read of the bus and its
+  address write, if its BUSERR then raises no WIF, is never answered by
+  the host** (above, "The bus-error branch"): `start()` refuses a bus it
+  reads Busy with a tenure, so no START is held behind a tenure it sees,
+  but in that window of a few instructions the host still holds one, no
+  interrupt source reports its naked BUSERR, and its bound is the
+  arbiter's `timeout_ticks`; an `I2cBus` without one leaves it
+  unanswered. Not closed: it needs a foreign host to start inside those
+  instructions, and a bus shared with another host names a timeout.
 - **The AVR EA's ALT3** (SDA PA0, SCL PA1): in the route table and the
   fixture only - the bench's EA board has its quartz on PA0/PA1, and no
   letter routes there.
@@ -1193,31 +1227,23 @@ implement):
 
 **Implemented but not bench-verified**:
 
-- A wire that is not free answered by `start()` (the orientation's paragraph): letter p judges a request into the peer's held SDA `i2c_bus_busy` and, after `recover()`, `i2c_line_held`; letter t the same through a timed arbiter, each within 2 ms of the post; letter w a write into the injector's foreign tenure `i2c_bus_busy` with nothing reaching the client; letter n the refusal against an AVR peer. Their runs on the desk's pair would establish them.
-- `unstick()` reads the clock first and at every release: SCL low answers
-  `unstick_clock_held`, the pulses stopped, no STOP and the bus not declared
-  Idle. `test_avr_twi` letter w holds SCL with the injector on the AVR128DB48
-  board's bus node and judges the answer, and runs a bus error through
-  `start()` and the vector (a write held behind the injector's START, its
-  STOP mid-byte: one answer, nothing after an `i2c_bus_error`); not run on
-  a board.
-- letters `d` and `q`'s refusal of the reserved addresses on the AVR DA
-  and DB: run on the AVR64EA48 only, no DA or DB board being on the
-  bench; a run of the two letters on each would close it;
+- A START into a foreign tenure refused against a second AVR (letter
+  n): against the SAM C21 peer the letter skips, that peer firing no
+  START held behind a phantom hold; an AVR peer would measure it.
+- the host's bus-error branch through the vector (one answer, nothing
+  after an `i2c_bus_error`): reached by a START the wire takes between
+  `start()`'s read and its address write with a foreign STOP then landing
+  inside a byte; letter w stages that window with a line taken instead
+  (ARBLOST), and a leg landing the injector's STOP inside the first byte
+  there would measure it;
+- letters `d` and `q`'s refusal of the reserved addresses on the AVR DA:
+  run on the AVR64EA48 and on the AVR128DB64, the AVR128DA48 being off
+  the desk;
+- the Fm+ floor at 10 MHz (refused below it, accepted at it) on the AVR
+  DA/DB boards off the desk: compiled and refused by the family fixture
+  and its negative unit; every DA/DB image that builds the host moved
+  with it, and only the AVR128DB64's ran;
 
-- the client's general call (`general_call`, SADDR[0]): written, and
-  taken on the wire no longer - every brio host refuses address 0x00,
-  this chip's own and the bench partner's; a controller that sends a
-  general call (this suite's injector pins, driven by hand, could) would
-  measure it;
-
-- the host's `i2c_arb_lost` on a lost arbitration (MSTATUS with
-  ARBLOST, the transaction not landing) with this chip as the DUT: the
-  ARBLOST itself is measured as the SAM C21's peer, the host's report
-  of it is not - letter n's race needs a peer whose held START fires on
-  an injected STOP, which the SAM C21's does not; a leg of n queuing
-  this host's START and the peer's behind one real STOP, as
-  `test_samc_i2c` o does from that side, would measure it;
 - the host's cost on the AVR128DB48, and the AVR DA/DB's client at
   SDASETUP eight: the AVR128DB48's cost table is an older image's ("The
   host's cost, measured"), and every DA/DB figure and verdict on this page
@@ -1246,7 +1272,10 @@ implement):
   written, but the input transition level itself is not measured;
 - DBGCTRL.DBGRUN;
 - the timings of electricals 39.16 as numbers;
-- TWI1, and every route other than TWI0 DEFAULT/ALT1/ALT2, are compiled
+- traffic on every route but TWI0 DEFAULT and TWI1 DEFAULT: TWI0's ALT1
+  and ALT2 are initialized and read back on the bench, the rest compiled
   for all eight DA/DB packages and the three AVR EA ones and refused
-  where they must be, but only TWI0's DEFAULT pair has carried traffic
-  on the bench.
+  where they must be. TWI0's DEFAULT pair carries the suites' traffic,
+  and TWI1's DEFAULT pair (PF2/PF3) the AVR128DB64 board's
+  EEPROM (`test_avr_i2c_eeprom`, each letter ten runs of ten,
+  [../devices/eeprom24.md](../devices/eeprom24.md)).

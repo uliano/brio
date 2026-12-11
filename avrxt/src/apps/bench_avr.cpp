@@ -139,8 +139,8 @@
 //      (no DMA on these parts): no SPI vector is bound. Every line is
 //      the BEST of 8 by wall. n counts BYTES (the frame is a byte here).
 //        spi.poll    a polled full-duplex data phase (tx and rx both
-//                    set) of 16 and 256 bytes at CLK_PER/4 and /16: no
-//                    command, no select, no D/C;
+//                    set) of 16 and 256 bytes at CLK_PER/2, /4, /16 and
+//                    /32: no command, no select, no D/C;
 //        spi.poll.tx the same, write-only (rx null) - the display's
 //                    shape, the one A1 of the retrospective counted;
 //        spi.req     THE PRICE OF A DCS COMMAND: a polled request with a
@@ -712,9 +712,11 @@ using S0 = SpiHw::Resource;
 using ChSck = EventChannel<0>;
 using SckCount = PulseCounter<Tcb<0>>;
 
-/// The two rates letter e runs at: the family's second fastest and the
-/// one the DCS link reads at.
-constexpr SpiClock rates[] = {SpiClock::div4, SpiClock::div16};
+/// The rates letter e runs at: the family's fastest (CLK_PER/2, where the
+/// polled loop is counted at about 1.3 times the wire full duplex and
+/// within a cycle of it write-only), the second fastest, the one the DCS
+/// link reads at, and CLK_PER/32, where the loop is counted wire-bound.
+constexpr SpiClock rates[] = {SpiClock::div2, SpiClock::div4, SpiClock::div16, SpiClock::div32};
 constexpr uint16_t lengths[] = {16u, 256u};
 
 constexpr uint32_t sck_hz(SpiClock c) { return spi_sck_hz(SysClock::hz, c); }

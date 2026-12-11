@@ -71,7 +71,7 @@
 //   4. the board hands the console back at 115200 8N1 and prints its
 //      verdicts.
 //
-// What is exercised, letter by letter - a..d, g, o, q, r, t..x need
+// What is exercised, letter by letter - a..d, g, o, q, r, t..x and 5 need
 // nothing outside the board and are what z runs (c and d in the second
 // image, the others in the first); e..p and s stream traffic over the
 // console and are driven by brio stress; 2 and 3 run for minutes by their
@@ -104,6 +104,11 @@
 //   q  tx_idle() on the loop: never before the last stop bit, within a bit
 //      after it, for the plain transport and the transmit engine; the
 //      loop's rates timed
+//   5  tx_room() and tx_drained() on the loop, for the plain transport and
+//      the transmit engine: the capacity idle, less a run written masked,
+//      the capacity after the wire, the edge told once; the platform's
+//      in_handler() true in SERCOM1's vector, false in the body and under
+//      a mask (util/test_tx_room.hpp)
 //   r  the interrupt receiver on the loop: one edge from the vector a
 //      burst; a consumer held back past the ring - the loss counted, the
 //      skip epoch moved at the first look after it and nothing the ring
@@ -160,7 +165,7 @@
 //      collide: the abort, and what restarts the transmitter after it
 //
 // build: boards = c21j
-// build: groups = abcgoqrtuvwx2JKLMNOQSCRW4,cdefhijklmnps3
+// build: groups = abcgoqrtuvwx25JKLMNOQSCRW4,cdefhijklmnps3
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -181,6 +186,7 @@
 #include "util/print.hpp"
 #include "util/line_writer.hpp"
 #include "util/test_rate.hpp"
+#include "util/test_tx_room.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -1993,6 +1999,81 @@ void tq_tx_idle() {
     bench.verdict("and the loop runs at the rates asked: 115200, 1 and 3 Mbaud, a run of frames in "
                   "its wire time within +-1 %",
                   wire_rungs({115'200u, 1'000'000u, 3'000'000u}));
+}
+
+// ---- 5 - the transmit room and edge, and in_handler() --------------------------
+//
+// util/test_tx_room.hpp's room leg on the loop at 1 Mbaud, for the plain
+// transport and for the transmit engine: 48 frames (under the 512-slot
+// ring's capacity) written with interrupts masked, the room and the edge
+// read under the mask - exact, the engine's block releasing its bytes
+// only in its completion handler, held off too - then the wire waited
+// for, 48 frames being 480 us and the bound 10 ms, and the run read back
+// on the loop. Then the platform's in_handler(): asked by SERCOM1's vector
+// after the transport's body (armed for this letter alone), in the
+// letter's body, and under a critical section.
+using HandlerProbe = brio::InHandlerProbe<SamPlatform>;
+volatile bool probe_armed = false;
+
+template <typename U>
+brio::TxRoomLeg room_leg_on_loop() {
+    static uint8_t run[48];
+    uint32_t s = lfsr_seed;
+    for (uint8_t& b : run) {
+        b = lfsr_next(s);
+    }
+    (void)U::init(clock, 1'000'000u);
+    loop_settle(1'000'000u);
+    uint8_t stale = 0;
+    while (U::read_byte(stale)) {
+    }
+    const auto wait = [](auto done) { return brio::wait_until<Ruler>(done, 10'000u); };
+    return brio::tx_room_leg<U, SamPlatform::CriticalSection>(std::span<const uint8_t>(run), wait);
+}
+
+void print_room_leg(const char* name, const brio::TxRoomLeg& l) {
+    print(plain, "  ", name, ": room ", l.idle_room, " idle, ", l.held_room, " after ", l.taken,
+          " written masked, ", l.after_room, " after the wire; edge ", l.edge_before ? "true" : "false",
+          " before, ", l.edge_held ? "true" : "false", " masked, ", l.edge_first ? "true" : "false",
+          " then ", l.edge_second ? "true" : "false", "; ", l.back, " of 48 back",
+          l.in_order ? " in order" : " OUT OF ORDER", crlf);
+}
+
+void t5_room_edge() {
+    print(plain, "5 tx_room() and tx_drained() on the loop, plain and engined, and in_handler()", crlf);
+    if (!drained_for_window()) {
+        return;
+    }
+    HandlerProbe::reset();
+    probe_armed = true;
+    loop_live = Loop::plain;
+    const brio::TxRoomLeg irq = room_leg_on_loop<LPlain>();
+    LPlain::release();
+    loop_live = Loop::txdma;
+    const brio::TxRoomLeg dma = room_leg_on_loop<LTxDma>();
+    LTxDma::release();
+    loop_live = Loop::none;
+    probe_armed = false;
+    const uint8_t said = HandlerProbe::said;
+    const bool body_says = SamPlatform::in_handler();
+    bool masked_says = true;
+    {
+        SamPlatform::CriticalSection cs;
+        masked_says = SamPlatform::in_handler();
+    }
+    print_room_leg("plain transport", irq);
+    print_room_leg("transmit engine", dma);
+    bench.verdict("the plain transport: tx_room() the capacity idle, less the run masked, the "
+                  "capacity after the wire; tx_drained() false, false, then true once; the run back",
+                  brio::tx_room_leg_ok(irq, LPlain::tx_capacity(), 48u));
+    bench.verdict("the transmit engine: the block holds its run in the ring until its completion, "
+                  "the completion that empties the ring is the edge, told once; the run back",
+                  brio::tx_room_leg_ok(dma, LTxDma::tx_capacity(), 48u));
+    print(plain, "  in_handler(): ", said == 2u ? "true" : said == 1u ? "false" : "unasked",
+          " in SERCOM1's vector, ", body_says ? "true" : "false", " in the body, ",
+          masked_says ? "true" : "false", " under a critical section", crlf);
+    bench.verdict("in_handler() is IPSR's: true in a vector, false in the body and under a mask",
+                  said == 2u && !body_says && !masked_says);
 }
 
 // ---- r - the interrupt receiver's edge and its skip --------------------------
@@ -6522,6 +6603,7 @@ extern "C" void SERCOM1_Handler() {
         case Loop::pair: (void)LPair::isr(); break;
         default: break;
     }
+    if (probe_armed) HandlerProbe::ask();   // letter 5
 }
 
 extern "C" void SERCOM5_Handler() {
@@ -6599,6 +6681,7 @@ int main() {
                  false);
     bench.letter('p', "bursty traffic with idle gaps (host)", tp_burst, false);
     bench.letter('q', "tx_idle() on the loop: the wire's idle", tq_tx_idle);
+    bench.letter('5', "tx_room(), tx_drained() and in_handler() on the loop", t5_room_edge);
     bench.letter('r', "the interrupt receiver on the loop: its edge and its skip",
                  tr_receiver_edge);
     bench.letter('s', "errors under the interrupt receiver (host)", ts_errors, false);

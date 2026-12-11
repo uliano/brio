@@ -835,8 +835,16 @@ host end), many runs of each letter on each board over several builds,
 and both boards enumerated at once, told apart by their serial strings.
 The suite's opening comment lists every letter; `z`, the all-key, runs
 all the ones that need no host. The active-object device and its port
-over this controller have not run on the boards yet: what the suite's
-letters would establish of them is under "Not covered yet".
+over this controller ran in turns of the whole suite with its host end -
+`z` (55 verdicts) and letters y, w, v, x, t, s, u, o, k, l, j and p,
+three runs of each a turn - on the plain image and on the two images
+whose USB clock is a PLL output (`test_stm32h5_usb_pll1`,
+`test_stm32h5_usb_pll3`, `z` 53 verdicts), three turns a board, no step
+failed in any of their 40: the echo byte-exact at 414 to 419 KB/s round
+trip, the counting stream in at 606 KB/s with no break, the halts byte-
+exact over 273 to 274 rounds, the bulk IN also cleared with no halt
+before it over a queue each round, every halt standing, the zero-length
+packet after 1024 bytes, 9.6 Mbytes written over ten opens of the port.
 
 - THE BRING-UP: `init()` in 11 us with the HSI48 already running (its
   start-up is 2.1 us typical, DS14258 table 44), VDDUSB valid, the CRS
@@ -866,7 +874,8 @@ letters would establish of them is under "Not covered yet".
   eight registers, a further claim is refused. Letter b's judgement of
   the deconfiguration - every status disabled at once, the fields kept
   while the registers drain, the next claim clearing them after the
-  drain - has not run on the boards ("Not covered yet").
+  drain - passed ten runs on each board; the drain's later passes are
+  under "Not covered yet".
 - THE FRAMES: 100 frame numbers in 100 ms, FNR locked.
 - SUSPEND IN THE ATTACH WINDOW: the pull-up up, the host not yet talking
   (its debounce), SUSP comes **3002 to 3008 us** later on both boards - the
@@ -1026,40 +1035,21 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- The active-object device and its port over this controller, built for
-  both presets and host-tested over the STM32H5's simulated shape
-  (`test/test_usb_device`): the enumeration with the device's worst answer
-  against 50 ms and not suspended after it (letter a); the re-attach, the
-  line down more than 99 ms between the detach's reply and the last poll
-  that sees the pull-up's bit clear (letter e); the suspend in the attach
-  window and its end at the host's reset (letter f); print onto a closed
-  and an unread port returning within 200 us (letter n); a write from idle
-  taking no guard, the write's two figures and the vector's cycles a
-  packet against the counts of "The cost", and the vector's entries
-  against the packets and the pends, at least one for every two packets
-  in (the second report of a pass) and one a packet out (letter v); the
-  echo, the halts, the line
-  coding, the NAK flow control, the zero-length packet, the host's suspend
-  and the remote wake-up, the two buffers' worth with the port held 20 us
-  a packet - both now re-granting before the port runs - and the
-  single-buffered OUT's bytes with the port held 100 us a packet, the
-  re-arm meeting a completion standing unserved (letters y, j, w, x, t,
-  s, u, o, k, l). The suite's runs on both boards, ten to twenty of each
-  new or changed letter, would establish them.
 - `Reset::boot_cause()`'s cold reading after a power cycle, and warm after
-  a pin reset, a watchdog and a Standby's exit: letter a prints the cause
-  at each boot; a power cycle of the hub's port, the reset pin and a
-  Standby's wake would establish each reading.
+  a pin reset: letter a prints the cause at each boot; a power cycle of
+  the hub's port and the reset pin would establish each reading (the
+  watchdog's and a Standby's exit are read on the chip,
+  [reset.md](reset.md)).
 - The hand-over's window: computed from the listing's counts and the cost
   model, the model and its contention term judged against the slowest of
   the timed paths, alone and under letter k's sixteen copies, by letter h
-  (not yet run on the boards in this form); the race itself needs a host that abandons a
+  (ten runs on each board, green); the race itself needs a host that abandons a
   control transfer within microseconds, which no bench host does - a
   protocol analyser's generator would.
 - `deconfigure_endpoints()` and the drain ("A transfer in flight"):
   letter b judges every status disabled at once, the fields kept, and the
-  next claim returning no sooner than the drain and clearing the rest; it
-  has not run on the boards in this form. The read-back loop's second and
+  next claim returning no sooner than the drain and clearing the rest
+  (ten runs on each board, green). The read-back loop's second and
   third passes and a late completion dropped by its service need a host
   that sends SET_CONFIGURATION with a packet in flight on a data endpoint
   - a protocol analyser's generator would.
@@ -1067,10 +1057,6 @@ Implemented but not bench-verified, each with what would measure it:
   by that completion's service: needs a SET_FEATURE(ENDPOINT_HALT) landing
   inside a transfer's last packet, which letter j's host sends only by
   chance; a protocol analyser's generator would.
-- The halt's release on a direction not halted, the status untouched:
-  letter j's host clears the bulk IN with no halt before it, over a packet
-  in flight, and judges the bytes; the letter has not run on the boards
-  since the release took this form.
 - A double-buffered OUT's halt released over a completion standing
   unserved, the buffer recorded at the release and the grant made after
   the copy: the device never reaches it - no packet completes on a

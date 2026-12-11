@@ -685,7 +685,13 @@ subtracted and interrupts masked.
   synchronization into its own 1.024 kHz clock. A watchdog that counted
   only while the CPU ran would have needed 64 ms of awake time. Both
   clocks are OSC32K's, so the count does not move with that
-  oscillator's error.
+  oscillator's error. The ten other periods, 8 to 8192 cycles of the
+  1.024 kHz clock, time the same through STANDBY on the AVR128DB64
+  (letter i, ten runs of ten): each reset came N + 2 or N + 3 ticks after
+  the arm (10 ticks at 8 cycles, 8195 at 8192), the bound N + 1 .. N + 4.
+- **`in_handler()` is CPUINT.STATUS's**: true in a vector (the `Uart`'s
+  DRE), false in the body and under a critical section
+  (`test_avr_serial` H on the AVR128DB64, ten runs of ten).
 - **`break_here()` falls through as a plain NOP** with no debugger
   attached - the suite goes on running past it.
 - **A UPDI flash shows as `RSTFR` 0x20**, which is how a fresh boot
@@ -774,7 +780,12 @@ tick being 30.18 us.
     ([opamp.md](opamp.md));
   - TCD0's ramp, overflowing every 43.7 ms, ends an IDLE sleep and
     never a STANDBY or POWER-DOWN one, on CLK_PER and on OSCHF kept
-    running by its own RUNSTDBY alike ([tcd.md](tcd.md)).
+    running by its own RUNSTDBY alike ([tcd.md](tcd.md));
+  - DAC0 at 1.5 V on the AVR128DB64 board's analog net, AC0 at 1.0 V
+    watching it: without the DAC's RUNSTDBY the net falls in standby and
+    the comparator ends the sleep, with it the output holds and the PIT
+    does; and AC0's OUT event runs in standby, a TCB counting the
+    square's 4 rising edges in the 125 ms sleep (ten runs of ten).
 - **A TCB wakes the CPU from standby by itself** when its chain is
   complete: its 2 ms period ends the sleep after 47909 CLK_PER ticks
   (nominal 48000, the missing 91 being the counter's restart). The same
@@ -1145,24 +1156,17 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **`in_handler()` on this silicon**: compiled for every package, the
-  read of CPUINT.STATUS the data sheets' 15.5.2 (14.5.2 on the DA); a
-  letter that asks it from a vector, from the main loop and under a
-  critical section, as the STM32F4's serial suite does
-  ([../stm32f4/usart.md](../stm32f4/usart.md), letter h), would measure
-  it.
 - **The AVR EA's ADC in a real standby**: the EA engine writes its
   `run_standby` field ([adc.md](adc.md)); letter `o` keeps the
   TCA's and the AC's legs on the EA, and an ADC leg there - a conversion
   that ends a Standby by its RESRDY, as the DA/DB's does - would measure
   it.
-- **`test_avr_power` b's wake-cost bound on the AVR DA/DB**: still
-  `slept >= spun`, not derived for the two legs' spread; the EA's
-  derivation applied there moves both images, and is to be run on an
-  AVR128DB48 and an AVR128DA48.
-- **The DAC's `RUNSTDBY` in a real standby**, on every die: the field
-  is written and read back; a converter or a comparator reading its
-  output pin across the sleep would measure it.
+- **`test_avr_power` b's wake cost**: printed, not judged - the two
+  legs differ by the wake's cost and by OSC32K's wander between them,
+  which no data sheet bounds.
+- **The DAC's `RUNSTDBY` in a real standby on the AVR DA and the AVR
+  EA**: measured on the AVR128DB64 alone (above), the other boards being
+  off the desk.
 - **What makes the AVR64EA48 board's first crystal restart of a train
   about 40 us slower than the rest** (0.65..0.67 ms against 0.61..0.62,
   every run): the shot follows the longest run of the oscillator; a
@@ -1188,8 +1192,3 @@ Implemented but not bench-verified:
   microamps: what `PMODE`, `HTLLEN` and a stopped oscillator actually
   save is a bench-supply measurement this desk cannot make. It is the
   one thing the power manager cannot be judged on from inside the chip.
-- **Every WDT period but 8 ms, 64 ms and 8 s**: the encoding is
-  exercised through `arm()`'s readback and `wdt_time_us()`'s
-  arithmetic; the three the reset legs use act on the silicon, and the
-  64 ms time-out alone is timed (66 ticks, above) - the same leg at
-  each period would time the rest.

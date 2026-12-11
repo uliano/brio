@@ -47,7 +47,8 @@
 //      out, WINMON counted
 //   i  the four interrupt sources through the one vector
 //   j  drift under load - printed, and judged only if it clears the noise
-//   k  RESRDY as a wake from STANDBY, RUNSTDBY clear the control
+//   k  RESRDY as a wake from STANDBY, RUNSTDBY clear the control; then
+//      WINMON and OVERRUN, each armed alone, as the wake
 //   p  erratum 1.19.1's PAC write protection (BY NAME ONLY: it may reset
 //      the board, and a reset mid-z would destroy the run)
 //
@@ -2212,8 +2213,64 @@ void tk_wake() {
     bool b_on = false, b_off = false;
     leg(true, w_on, p_on, b_on, i_on);
     leg(false, w_off, p_off, b_off, i_off);
+
+    // WINMON and OVERRUN, each armed alone, RUNSTDBY set, the block free
+    // running (a match raises WINMON "on the next cycle", 43.8.7, so one
+    // measurement may not; and an overrun needs a second result). WINMON:
+    // the window VALUE > WINLT with WINLT at -1000 C, which every reading
+    // passes. OVERRUN: nothing reads VALUE, the second result overruns the
+    // first, about 3.8 ms in. Each wake is told by the mask the handler saw.
+    auto other = [](bool overrun, uint8_t& wakes, uint32_t& pend, bool& backstop, uint8_t& mask) {
+        wakes = 0;
+        pend = 0;
+        backstop = false;
+        mask = 0;
+        TsensConfig c = base_cfg();
+        c.run_standby = true;
+        c.free_running = true;
+        if (!overrun) {
+            c.window = TsensWindow::above;
+            c.window_lower = -100'000;
+        }
+        if (!tsens_up(gen_sys, c) || !benchsleep::backstop_arm(9830)) {
+            return;
+        }
+        const uint8_t flag = overrun ? Tsens::flag_overrun : Tsens::flag_window;
+        Tsens::clear_flags(Tsens::flag_all);
+        const uint32_t i0 = tsens_irqs;
+        tsens_last_mask = 0;
+        Tsens::arm(flag);
+        Nvic::enable(Tsens::irq());
+        if (!console_drain()) {
+            Tsens::disarm(Tsens::flag_all);
+            Nvic::disable(Tsens::irq());
+            return;
+        }
+        Tsens::start();
+        wakes = benchsleep::sleep_until<Serial>(SleepMode::standby,
+                                                [i0] { return tsens_irqs != i0; });
+        pend = benchsleep::first_pending;
+        backstop = benchsleep::rtc_fired;
+        Tsens::disarm(Tsens::flag_all);
+        Nvic::disable(Tsens::irq());
+        mask = tsens_last_mask;
+        Tsens::release();
+    };
+    uint8_t w_win = 0, w_ovr = 0, m_win = 0, m_ovr = 0;
+    uint32_t p_win = 0, p_ovr = 0;
+    bool b_win = false, b_ovr = false;
+    other(false, w_win, p_win, b_win, m_win);
+    other(true, w_ovr, p_ovr, b_ovr, m_ovr);
     benchsleep::backstop_down();
     constexpr uint32_t line = 1u << static_cast<uint32_t>(TSENS_IRQn);
+    print(serial, "  STANDBY, WINMON armed alone: ", w_win, " WFI, pending ", hex(p_win), ", backstop ",
+          b_win ? "FIRED" : "silent", ", the handler's mask ", hex(m_win), "; OVERRUN armed alone: ", w_ovr,
+          " WFI, pending ", hex(p_ovr), ", backstop ", b_ovr ? "FIRED" : "silent", ", mask ", hex(m_ovr),
+          crlf);
+    bench.verdict("WINMON WAKES THE CORE FROM STANDBY: one WFI, TSENS's line, the backstop silent",
+                  w_win == 1u && (p_win & line) != 0u && !b_win && (m_win & Tsens::flag_window) != 0u);
+    bench.verdict("OVERRUN WAKES IT TOO: one WFI, TSENS's line, the backstop silent",
+                  w_ovr == 1u && (p_ovr & line) != 0u && !b_ovr && (m_ovr & Tsens::flag_overrun) != 0u);
     print(serial, "  STANDBY, RUNSTDBY set: ", w_on, " WFI, pending ", hex(p_on), ", backstop ",
           b_on ? "FIRED" : "silent", "; RUNSTDBY clear: ", w_off, " WFI, pending ",
           hex(p_off), ", backstop ", b_off ? "fired" : "SILENT", crlf);
@@ -2256,9 +2313,10 @@ extern "C" void TSENS_Handler() {
         return;
     }
     tsens_last_mask = mask;
-    if ((mask & brio::Tsens::flag_result_ready) != 0u) {
-        // Reading VALUE is what clears RESRDY (43.8.7), so the handler
-        // that wants the number is also the handler that acknowledges.
+    if ((mask & (brio::Tsens::flag_result_ready | brio::Tsens::flag_window)) != 0u) {
+        // Reading VALUE is what clears RESRDY and WINMON (43.8.7), so the
+        // handler that wants the number is also the handler that
+        // acknowledges.
         tsens_last_value = brio::Tsens::value();
     }
     tsens_irqs = tsens_irqs + 1u;
@@ -2290,7 +2348,7 @@ int main() {
                  ti_interrupts);
     bench.letter('j', "drift under load, printed and judged honestly",
                  tj_drift);
-    bench.letter('k', "RESRDY as a wake from STANDBY", tk_wake);
+    bench.letter('k', "RESRDY, WINMON and OVERRUN as wakes from STANDBY", tk_wake);
     bench.letter('p', "erratum 1.19.1's PAC write protection (may reset)",
                  tp_pac_protection, false);
 

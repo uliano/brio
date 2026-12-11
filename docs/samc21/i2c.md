@@ -383,10 +383,12 @@ that reconfigures the resource behind a running engine must start from
 `I2cHost::configuration()` - which keeps smart mode, the INACTOUT escape
 and the rest of what the engine relies on - and the engine arms ERROR
 again with every phase. What the time-outs cannot see is a wire wedged
-by SDA: the START parks with no clock moving (letter g), and only the
-arbiter's per-bus `timeout_ticks` (util/bus_master.hpp, letter l)
-answers that with `i2c_timeout` on the kernel's clock and `recover()`s
-the engine; the wire - unstick(), re-probing the clients - stays the
+by SDA: a START written there parks with no clock moving. `start()`
+therefore reads the bus first and answers such a wire `i2c_bus_busy`
+inside the call (letters g and l), and a tenure that parks anyway is
+answered by the arbiter's per-bus `timeout_ticks` (util/bus_master.hpp)
+with `i2c_timeout` on the kernel's clock and a `recover()` of the
+engine; the wire - unstick(), re-probing the clients - stays the
 application's recovery ladder (docs/design/i2c-bus.md).
 
 **Erratum 1.17.16 not reproduced in I2C mode either**: SWRST from the
@@ -747,7 +749,10 @@ None of this is read by the code: the program names its engine.
 - unstick(): 0 pulses on a healthy wire, and none SPENT - the verb
   reads SDA before driving anything - against exactly 4 with the peer
   releasing on the 4th falling edge, the same number the AVR's verb
-  reports.
+  reports. Asked inside the peer's 40 ms stretch (letter i), it reads
+  SCL low and answers `i2c_unstick_clock_held` with the pulses stopped,
+  no Stop and the bus state left as the SERCOM saw it: ten runs, all
+  green.
 - THE KERNEL LETTER: four tenures queued in one dispatch came back
   through their own ReplyTo in order over the real wire, the one aimed
   at an empty address answered i2c_nack_addr IN ITS PLACE; an
@@ -755,15 +760,19 @@ None of this is read by the code: the program names its engine.
   PrepareSleep and a busy one refused. `util/i2c_bus.hpp` and
   `util/bus_master.hpp` arbitrate this engine as written: the same
   vocabulary both buses speak on every target.
-- THE TIMED BUS (letter l): a tenure into the peer's SDA hold (its
-  400 ms deadline) - a START parked with no clock moving, which no
-  time-out of this silicon sees - came
-  back `i2c_timeout` on the arbiter's 35 ms clock WITH THE WIRE STILL
-  HELD, the engine recover()ed inside the same dispatch, and the same
-  bus AO carried the next tenure i2c_ok after the release; a client
-  stretching every byte 1 ms completed i2c_ok under the same limit
-  (stretching is flow control - the limit sits above the tenure). The
-  race legs (a stale timeout, a straggler completion) are the host
+- THE HELD WIRE REFUSED (letter g, ten runs of ten): a tenure into the
+  peer's SDA hold of 100 ms is answered `i2c_bus_busy` inside `start()`
+  at once, the bus reading BUSY and nothing completing while the hold
+  stands (BUSSTATE Busy from the start, Idle at 92 ms in one run), and
+  the next command round trip is clean.
+- THE TIMED BUS (letter l, ten runs of ten): a tenure into the peer's
+  SDA hold (its 400 ms deadline) under a 35 ms arbiter is answered by
+  `start()` itself, `i2c_bus_busy`, within a millisecond, WITH THE WIRE
+  STILL HELD - never the arbiter's timeout -, no stale event follows,
+  and the same bus AO carries the next tenure i2c_ok after the release;
+  a client stretching every byte 1 ms completes i2c_ok under the same
+  limit (stretching is flow control - the limit sits above the tenure).
+  The race legs (a stale timeout, a straggler completion) are the host
   suite's, deterministic on the virtual clock.
 
 - THE CLIENT ROLE (letter h): the peer's host writes ten bytes to this
@@ -791,17 +800,20 @@ None of this is read by the code: the program names its engine.
 - TWO LIVE HOSTS (letter o): this board's tenure T1 to the peer's
   client, the peer's START armed behind it, and T2 - its Request built
   before T1 starts - started a LAG after T1 completes: both STARTs
-  queued behind T1's one STOP. A coarse pass, every 32 cycles, finds the
-  first lag at which the peer goes first and T2 waits behind its tenure:
-  192 core cycles, in each of three runs. Swept every two cycles from
-  128 below that lag to 32 above it, 81 attempts each way, the two
-  STARTs land inside each other's detection at lags 64 to 182 and the
-  wired AND arbitrates on the address: aiming twi_link's `deaf_addr`
-  (0x5D) above the peer's 0x11, T2 comes back `i2c_arb_lost` and the
-  peer's tenure completes (56 or 57 of the 81); aiming 0x08 below it,
-  the peer reports ARBLOST and T2 completes (55 or 56); the rest of the
-  attempts, the peer first. None wedged, and no attempt had T2 go first
-  alone: that lies below the lags the sweep reaches, if anywhere.
+  queued behind T1's one STOP. Against the AVR128DB64 board's
+  `twi_peer`, twenty runs: each direction runs its own coarse pass,
+  every 32 cycles, to the lag from which T2 no longer goes first alone
+  (544 to 768 core cycles by run and direction), and its own fine sweep
+  every two cycles from 192 below that edge to 32 above the crossing.
+  The two STARTs land inside each other's detection at lags 506 to 688
+  and the wired AND arbitrates on the address: aiming twi_link's
+  `deaf_addr` (0x5D) above the peer's 0x11, T2 comes back `i2c_arb_lost`
+  and the peer's tenure completes (12 to 30 attempts a run); aiming 0x08
+  below it, the peer reports ARBLOST and T2 completes (10 to 24); the
+  rest of the attempts, one host first. None broken, and the bus whole
+  after. A request started into the peer's real tenure is answered
+  `i2c_bus_busy` inside `start()` in 15 us, and that tenure completes
+  whole.
 
 ### The write on the transmit engine (letters p, q and s)
 
@@ -1014,8 +1026,8 @@ Driver gaps (not built), each with its reason:
   vector posting "the host reads" and leaving SCL held, a dispatch giving
   the byte) is the one place a held-off reader would stretch the clock;
   no util service serves a target that way (`I2cClient` is served from
-  its vector), and the desk peer, the AVR64EA48's `twi_peer`, has no
-  `host_read` to read from this board's target. Born with the first util
+  its vector), and the desk peer, avrxt's `twi_peer` on the AVR128DB64
+  board, has no `host_read` to read from this board's target. Born with the first util
   target object.
 - **High-speed mode**: REFUSED, because errata 1.17.7 and 1.17.9 break
   its repeated starts with no workaround.
@@ -1028,12 +1040,9 @@ Driver gaps (not built), each with its reason:
 
 Implemented but not bench-verified:
 
-- A wire that is not free answered by `start()`: letter g judges a request into the peer's held SDA `i2c_bus_busy` with the bus monitor BUSY throughout and no completion; letter i the same and, after `recover()`, `i2c_line_held`; letter l the wedge through the timed arbiter answered by `start()` within a millisecond; letter o a request into the peer's real tenure `i2c_bus_busy` in under 100 us and the race's late START refused the same way. Their runs on the desk's pair would establish them.
-- `unstick()` reads the clock first and at every release: SCL low answers
-  `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped, no Stop and
-  the bus state left as the SERCOM saw it. `test_samc_i2c` letter i asks it
-  inside the partner `twi_peer`'s 40 ms stretch; it wants the I2C wire to that
-  board, and is not run.
+- `i2c_line_held` from `start()` after `recover()` over the peer's held
+  SDA (letter i): green in the few whole runs of the suite's `y` on the
+  desk's pair, short of the ten that would establish it.
 - **The engined write's cost with its whole path in SRAM**: the bench's
   SRAM image places the vectors but calls the engined host's SERCOM body
   out of line from the flash (its figure above is that hybrid's); a
@@ -1049,7 +1058,7 @@ Implemented but not bench-verified:
 
 - **The engine against the naive shape and the data sheet's own polled
   loop** (33.6.2.4, smart mode off) on this desk: both are scratch
-  programs beside `bench_samc`, and the AVR64EA48 peer paces every
+  programs beside `bench_samc`, and the AVR peer paces every
   tenure with its own turnaround, so their columns are owed against it
   before the comparison is stated again.
 - **XOSC32K as the time-outs' 32 kHz source**: the letter runs on a

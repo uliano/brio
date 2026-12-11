@@ -318,6 +318,15 @@ endurance.
   default handler is a spin - and the crt's `HardFault_Handler` carries
   the `weak` attribute, without which an app that binds the vector fails
   to link.
+- **The RTC survives a user reset, and `Reset::warm()` says it was one**
+  (`test_samc_rtc` letter r, ten runs of ten): the RTC in mode 0 on
+  OSCULP32K, COUNT moved to 2^30 and banked once the synchronized read
+  shows the moved value - a read right after a COUNT write still shows
+  the old one for about 190 us ([rtc.md](rtc.md)), and an early bank read
+  that stale value -, then a system reset request: at the next boot
+  the cause a system reset, `warm()` true, the RTC still enabled in mode 0 and
+  COUNT run on from the banked value, past it by under ten seconds (872
+  counts in one run) - table 18-1's claim, observed.
 
 ## Not covered yet
 
@@ -343,5 +352,3 @@ Implemented but not bench-verified:
   `disable()`'s refusal-while-always-on path unexercised.
 - `bus_clock()`, which only matters once something turns the APB clock
   off.
-- `Reset::warm()` as a decision: the RTC surviving a user reset is
-  table 18-1's claim, and nothing here observes it.

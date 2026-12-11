@@ -67,6 +67,10 @@
 //  14  VREFA = the DAC itself: with the ADC referenced to VREFA and
 //      reading DAC0 internally, the result is full scale for any DAC
 //      code >= 1.024 V.
+//   x  extras: the three DACREFs as inputs, the signed window, the DAC
+//      readback, a live 24 -> 12 -> 24 MHz commit (the reading kept), and
+//      a round trip from init at /12 that must come back to init's 2 MHz
+//      CLK_ADC, not to the 1.5 MHz the 12 MHz leg forced.
 // Not tested here (no instruments): absolute accuracy of the internal
 // references (needs a trusted meter), the DAC's drive current (taken
 // from the datasheet), RUNSTDBY/ALWAYSON (sleep timing), DACREF0-2
@@ -2316,12 +2320,26 @@ void t15_extras() {
 
     // the three AC DACREFs as ADC inputs: tADC_DACREF = 30 us wants a
     // long sample (64 CLK_ADC at 1.5 MHz = 43 us)
-    (void)Ac<0>::init({.positive = AcPos::ainp3, .negative = AcNeg::dacref,
-                       .reference = Ref::v2048, .dacref = ac_dacref_code(500, 2048)});
-    (void)Ac<1>::init({.positive = AcPos::ainp3, .negative = AcNeg::dacref,
-                       .reference = Ref::v2048, .dacref = ac_dacref_code(1000, 2048)});
-    (void)Ac<2>::init({.positive = AcPos::ainp3, .negative = AcNeg::dacref,
-                       .reference = Ref::v2048, .dacref = ac_dacref_code(1500, 2048)});
+    // Each init's answer judged and each code read back from its
+    // register: a reading at the reset code's level (0xFF, 4073 counts)
+    // then says whether the init refused, the write did not take, or the
+    // code was there and the ADC read something else.
+    const uint8_t code[3] = {ac_dacref_code(500, 2048), ac_dacref_code(1000, 2048),
+                             ac_dacref_code(1500, 2048)};
+    verdict("AC0 init (AINP3 against DACREF) accepted",
+            Ac<0>::init({.positive = AcPos::ainp3, .negative = AcNeg::dacref,
+                         .reference = Ref::v2048, .dacref = code[0]}));
+    verdict("AC1 init (AINP3 against DACREF) accepted",
+            Ac<1>::init({.positive = AcPos::ainp3, .negative = AcNeg::dacref,
+                         .reference = Ref::v2048, .dacref = code[1]}));
+    verdict("AC2 init (AINP3 against DACREF) accepted",
+            Ac<2>::init({.positive = AcPos::ainp3, .negative = AcNeg::dacref,
+                         .reference = Ref::v2048, .dacref = code[2]}));
+    const uint8_t back[3] = {Ac<0>::dacref(), Ac<1>::dacref(), Ac<2>::dacref()};
+    print(serial, "  DACREF codes read back: ", back[0], " ", back[1], " ", back[2], " (written ", code[0],
+          " ", code[1], " ", code[2], ")", crlf);
+    verdict("every DACREF code reads back as written",
+            back[0] == code[0] && back[1] == code[1] && back[2] == code[2]);
     A::init(clock, AdcConfig{.reference = Ref::v2048, .prescaler = AdcPresc::div16,
                              .sample_length = 64});
     const uint16_t exp[3] = {1000, 2000, 3000};    // counts at 2.048 V
@@ -2333,7 +2351,16 @@ void t15_extras() {
         print(serial, "  dacref", k, " reads ", v, " counts (expect ", exp[k], ")", crlf);
         // A plausibility check, not a derived bound: the data sheet gives
         // DACREF no accuracy figure (its characteristics show curves only).
-        verdict("dacref within 40 counts (~20 mV)", near(v, exp[k], 40));
+        const bool ok = near(v, exp[k], 40);
+        verdict("dacref within 40 counts (~20 mV)", ok);
+        if (!ok) {
+            // The evidence for a red: the code now, then the same input
+            // read again after tDACREF's 30 us and a flush, unchanged.
+            const uint8_t now = k == 0 ? Ac<0>::dacref() : k == 1 ? Ac<1>::dacref() : Ac<2>::dacref();
+            delay_us(clock, 30);
+            A::flush();
+            print(serial, "  finding: DACREF", k, " code now ", now, ", read again ", read_avg(8), " counts", crlf);
+        }
     }
     Ac<0>::disable(); Ac<1>::disable(); Ac<2>::disable();
 
@@ -2359,8 +2386,9 @@ void t15_extras() {
     verdict("DynamicClock init", DynClock::init());
     (void)A::init(DynClock{}, AdcConfig{.reference = Ref::v2048, .prescaler = AdcPresc::div16,
                                         .sample_length = 64});
-    (void)Ac<1>::init({.positive = AcPos::ainp3, .negative = AcNeg::dacref,
-                       .reference = Ref::v2048, .dacref = ac_dacref_code(1000, 2048)});
+    verdict("AC1 init again accepted",
+            Ac<1>::init({.positive = AcPos::ainp3, .negative = AcNeg::dacref,
+                         .reference = Ref::v2048, .dacref = code[1]}));
     A::select(AdcInput::dacref1);
     A::flush();
     const uint16_t at24 = read_avg(8);
@@ -2374,6 +2402,23 @@ void t15_extras() {
     verdict("the reading does not move across the switch (+-9)", near(at12, at24, 9));
     verdict("CLK_ADC stayed in range (clock_ok)", A::clock_ok());
     Ac<1>::disable(); D::set(0);
+
+    // A round trip that forces a slower CLK_ADC: init at /12 is 2 MHz at
+    // 24 MHz; at 12 MHz no prescaler gives 2 MHz (/4 is 3 MHz, above the
+    // range; /8 is 1.5 MHz, the nearest in range); back at 24 MHz init's
+    // 2 MHz is /12 exactly, while aiming at the last commit's 1.5 MHz
+    // would pick /16. Every figure is an integer division of CLK_PER: the
+    // verdicts are exact.
+    verdict("init at /12 (2 MHz at 24 MHz) accepted",
+            A::init(DynClock{}, AdcConfig{.reference = Ref::v2048, .prescaler = AdcPresc::div12}));
+    print(serial, "  init at /12: CLK_ADC ", A::clock_hz_adc(), " Hz", crlf);
+    verdict("switch to 12 MHz again", switched(12'000'000u));
+    print(serial, "  at 12 MHz: CLK_ADC ", A::clock_hz_adc(), " Hz (exp 1500000)", crlf);
+    verdict("CLK_ADC at 12 MHz is 1.5 MHz, the nearest in range", A::clock_hz_adc() == 1'500'000u);
+    verdict("back to 24 MHz again", switched(24'000'000u));
+    print(serial, "  back at 24 MHz: CLK_ADC ", A::clock_hz_adc(), " Hz (exp 2000000)", crlf);
+    verdict("CLK_ADC back to init's 2 MHz (commit aims at init's, not the last)",
+            A::clock_hz_adc() == 2'000'000u);
 }
 
 void register_tests() {

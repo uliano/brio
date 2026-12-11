@@ -503,6 +503,11 @@ under the name the device header declares (`AC_Handler`); eight
 crossings of the bandgap threshold produce eight vector entries and the
 read-and-clear body returns the comparator's own bit.
 
+**AIN6 and AIN7 carry a comparison** (letter g, ten runs of ten): COMP2
+against its scaler at 31 (about VDD/2), on PIN2 and on PIN3 - PB05 and
+PB06, which the J package alone bonds -, its state following each pad's
+pull, up and down.
+
 ## Not covered yet
 
 Driver gaps (not built):
@@ -511,7 +516,3 @@ Driver gaps (not built):
   halted core is out of a console suite's reach, and no user has asked.
 
 Implemented but not bench-verified:
-- **AIN6 and AIN7** (PB05 and PB06), the two J-only inputs of the
-  COMP2/3 pair: their per-package legality is compile-asserted per
-  variant and neither pad has ever carried a comparison - the pair's
-  measured facts all come through AIN4, which is the DAC's own pad.

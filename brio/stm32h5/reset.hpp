@@ -87,7 +87,11 @@
  *    periods after the store (table 546), a register read while its bit
  *    stands returns the old value (49.7.2/3/5/6), and a second write to
  *    the same register must wait for the bit (49.7.4's note). Writing
- *    WINR or EWCR also reloads the counter (49.4.4, 49.6). The update
+ *    EWCR with the key also refreshes the counter (49.6), and a CHANGE of
+ *    WINR reloads it with RL (49.4.4) - with the RL that has crossed, so
+ *    configure() writes WINR only after PR, RLR and EWCR have crossed and
+ *    EWCR's own refresh has completed (a refresh sent while another is
+ *    crossing is ignored, 49.4.4's note to figure 680). The update
  *    path is clocked by the LSI the start key turns on, and with the
  *    watchdog stopped PR and RLR cross while WINR and EWCR do not
  *    (measured, docs/stm32h5/reset.md; on the STM32G0 nothing crosses):
@@ -438,12 +442,19 @@ constexpr bool iwdg_config_valid(const IwdgConfig& c) {
  * The independent watchdog: one 12-bit down-counter on the LSI, a
  * window, an early interrupt, and no way back once it is started.
  *
- * Order, and why it is the chapter's. 49.4.4 gives two sequences - start,
- * unlock, PR, RLR, EWCR, then either WINR (window: its write reloads the
- * counter) or a wait and a refresh (no window) - and arm() is exactly
- * that. configure() is the same body WITHOUT the start, which is how a
- * program re-times a watchdog it inherited running (ONF tells it so,
- * fact 2).
+ * Order, and why. 49.4.4 gives two sequences - start, unlock, PR, RLR,
+ * EWCR, then either WINR (window: a change of it reloads the counter with
+ * RL) or a wait and a refresh (no window). Its window sequence writes WINR
+ * at once, and on the bench the counter was then not at RL: a refresh
+ * 0x600 periods after an arm at RL 0x7FF and WIN 0x400 - legal had the
+ * counter started at RL - reset the board every run (docs/stm32h5/
+ * reset.md). So configure()
+ * waits for PR, RLR and EWCR to cross and for EWCR's own refresh (2 Tk +
+ * Tp, table 546) before it writes WINR, whose reload then takes the RL in
+ * force. arm() is start() and configure(), and the no-window sequence's
+ * closing refresh. configure() alone is how a program re-times a watchdog
+ * it inherited running (ONF tells it so, fact 2); a window it writes
+ * unchanged reloads nothing.
  */
 struct Iwdg {
     Iwdg() = delete;
@@ -551,12 +562,15 @@ struct Iwdg {
      * sequence with bounded waits (sync_spin_limit), interrupts enabled.
      *
      * False - and possibly a half-written configuration - when the
-     * setting is impossible or an update never crossed. The order is
-     * 49.4.4's: wait for any update in flight (a second write to a
-     * register must wait for its bit), unlock, PR, RLR, EWCR (with EWIC,
-     * so a stale early flag does not survive the new timing), WINR - whose
-     * write reloads the counter against the new values - then wait for
-     * all four to cross and lock.
+     * setting is impossible or an update never crossed. The order (the
+     * struct's comment says why): wait for any update in flight (a second
+     * write to a register must wait for its bit), unlock, PR, RLR, EWCR
+     * (with EWIC, so a stale early flag does not survive the new timing);
+     * wait for those three to cross and then for EWCR's own refresh (2 Tk
+     * + Tp, settle_refresh()); WINR - a change of it reloads the counter
+     * with the RL now in force - then wait for it to cross and lock. Waits
+     * up to three crossings of 6 LSI periods and the 2 Tk + Tp spin (about
+     * 0.8 ms at /4 at the LSI's floor, 35 ms at /1024).
      */
     static bool configure(const IwdgConfig& cfg) {
         if (!iwdg_config_valid(cfg)) {
@@ -570,6 +584,11 @@ struct Iwdg {
         IWDG->RLR = cfg.reload;
         IWDG->EWCR = IWDG_EWCR_EWIC |
                      (cfg.early_wakeup != 0u ? (IWDG_EWCR_EWIE | cfg.early_wakeup) : 0u);
+        if (!sync(IWDG_SR_PVU_Msk | IWDG_SR_RVU_Msk | IWDG_SR_EWU_Msk)) {
+            lock();
+            return false;
+        }
+        settle_refresh(cfg.prescaler);
         IWDG->WINR = cfg.window;
         const bool ok = sync();
         lock();
@@ -593,9 +612,10 @@ struct Iwdg {
      * sequence, start first (49.4.4). One way until the next reset.
      *
      * The closing refresh is issued ONLY when the window is disabled:
-     * the WINR write has just reloaded the counter to RL, so with a live
-     * window (window < reload) an immediate refresh would be made with
-     * the counter ABOVE the window - a reset.
+     * with a live window (window < reload) the WINR write, a change from
+     * the reset value 0xFFF, has just reloaded the counter to RL, and an
+     * immediate refresh would be made with the counter ABOVE the window -
+     * a reset.
      */
     static bool arm(const IwdgConfig& cfg) {
         if (!iwdg_config_valid(cfg)) {

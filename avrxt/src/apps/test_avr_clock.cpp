@@ -61,7 +61,9 @@
 //      main clock, forced by the test bit: the main clock falls back to
 //      OSCHF 4 MHz, CLKOUT is disabled by hardware (scope flat), the CFD
 //      flag and the regular interrupt fire; then recovery: flag cleared,
-//      clock re-initialised, CLKOUT back;
+//      clock re-initialised, CLKOUT back; on a board whose 32 kHz crystal
+//      runs, the detector watching XOSC32K, forced: flag and interrupt,
+//      the main clock untouched, quiet once the test bit is cleared;
 //   7  PLL x2 from OSCHF: PLLS stays 0 without a requester (the TCD) -
 //      informative; all MCLKSTATUS bits (OSCHFS reads 0 while OSCHF is
 //      idle even with RUNSTDBY: the status follows the request) and the
@@ -415,7 +417,7 @@ void t6_cfd() {
     step_mode = saved_step;
     const MainSource after = MainClock::source();
     const bool flagged = ClockFailure::failed();
-    const uint16_t hits = cfd_hits;
+    const uint16_t hits = brio::whole<P>(cfd_hits);   // two bytes the re-triggering vector writes
     const uint8_t a = CLKCTRL.MCLKCTRLA;
     const uint8_t oschf_after = CLKCTRL.OSCHFCTRLA;    // FRQSEL bits 5:2: 0x3 = 4 MHz, 0x9 = 24 MHz
     // recovery
@@ -437,6 +439,72 @@ void t6_cfd() {
     verdict("recovered: crystal re-selected, CLKOUT on", MainClock::source() == MainSource::extclk &&
             (CLKCTRL.MCLKCTRLA & CLKCTRL_CLKOUT_bm));
     print(serial, "  (interrupts re-trigger every 10 OSC32K cycles while the condition holds: hits >> 1 is normal)", crlf);
+
+    // The detector watching XOSC32K, printed and not judged (the finding
+    // below), on a board whose 32 kHz crystal runs:
+    // the crystal started, the failure forced as 12.3.7.3.1's run-time test
+    // prescribes (the test bit written with the enable, one store) - the
+    // flag polled, the main clock (the HF crystal) left where it is, the
+    // detector watching another source; then its interrupt, which
+    // re-triggers every 10 OSC32K cycles (0.3 ms) while the condition
+    // holds, so at least one entry in 20 ms; then the test bit cleared with
+    // the crystal running: no entry in the next 20 ms. Last, the crystal itself stopped under
+    // the watch - whether that raises the flag is printed, a finding (the
+    // chapter gives the detection no time for this source).
+    if constexpr (board::xosc32k && board::xosc32k_runs) {
+        const bool saved_step6 = step_mode;   // the holds below are timed, never a key
+        step_mode = false;
+        Xosc32k::start_crystal(Xosc32kStartup::cycles1k, false, true);
+        const bool xup = wait_ticks<P>([] { return Xosc32k::stable(); }, ticks_from_ms<P>(1500));
+        // 12.3.7.3.1's run-time test, its steps as the section numbers them:
+        // the detector off, the source chosen, the flag cleared (1, 2),
+        // CFDTST and CFDEN in one store (3), the flag awaited (4) - polled,
+        // the interrupt off, so the flag is judged apart from its vector.
+        ClockFailure::interrupt(false);
+        ClockFailure::stop();
+        ClockFailure::clear();
+        ClockFailure::watch(CfdSource::xosc32k, /*forced=*/true);
+        hold_ms(20);
+        const bool flagged = ClockFailure::failed();
+        const MainSource during = MainClock::source();
+        // The condition holds while CFDTST does: with the interrupt on, it
+        // re-triggers every ten OSC32K cycles (12.3.7.2), some sixty
+        // entries in 20 ms - at least one.
+        cli(); cfd_hits = 0; sei();
+        ClockFailure::clear();
+        ClockFailure::interrupt(true, /*nmi=*/false);
+        hold_ms(20);
+        const uint16_t forced_hits = brio::whole<P>(cfd_hits);
+        // Steps 5 and 6 for this source: the detector off, the test bit
+        // cleared, the detector on again watching the running crystal.
+        ClockFailure::stop();
+        ClockFailure::clear();
+        ClockFailure::watch(CfdSource::xosc32k);
+        hold_ms(2);                          // an entry already raised taken
+        const uint16_t settled = brio::whole<P>(cfd_hits);
+        hold_ms(20);
+        const uint16_t quiet_hits = static_cast<uint16_t>(brio::whole<P>(cfd_hits) - settled);
+        Xosc32k::stop();
+        hold_ms(20);
+        const uint16_t stop_hits = static_cast<uint16_t>(brio::whole<P>(cfd_hits) - settled - quiet_hits);
+        ClockFailure::interrupt(false);
+        ClockFailure::stop();
+        ClockFailure::clear();
+        step_mode = saved_step6;
+        // A FINDING, not a verdict: on the AVR128DB64 (rev A5) the flag
+        // never rose on this source in either order (docs/avrxt/clkctrl.md),
+        // while the main-clock legs above pass; what settles it is
+        // Microchip's answer or another die's run.
+        print(serial, "  finding - the detector on XOSC32K (CFDSRC 0x2, the crystal stable ",
+              xup ? "yes" : "NO", "), 12.3.7.3.1's order (CFDEN off, flag cleared, CFDTST with CFDEN in "
+              "one store), the flag polled after 20 ms: ", flagged ? "set" : "CLEAR", ", main source ",
+              hex(static_cast<uint8_t>(during)), "; the interrupt then on: ", forced_hits,
+              " entries in 20 ms forced, ", quiet_hits, " unforced on the running crystal; the crystal "
+              "stopped: ", stop_hits, " entries in 20 ms", crlf);
+        skip("the detector on XOSC32K: a finding on this die (printed above), not judged");
+    } else {
+        skip("the detector on XOSC32K: no running 32 kHz crystal on this board");
+    }
 }
 #else
 void t6_cfd() {
@@ -1427,17 +1495,20 @@ void t6_cfd() {
         ClockFailure::interrupt(true, /*nmi=*/false);
         ClockFailure::watch(CfdSource::xosc32k);
         delay_us(clock, 20'000);
-        control_hits = cfd_hits;
+        control_hits = brio::whole<P>(cfd_hits);
         ClockFailure::stop();
         delay_us(clock, 2'000);
     }
+    // 12.3.5.3.1's run-time test of a source other than the main clock, in
+    // its order: the detector off, the flag cleared, then CFDTST written
+    // with CFDEN in one store (watch(src, true)).
     cfd_hits = 0;
+    ClockFailure::stop();
     ClockFailure::clear();
     ClockFailure::interrupt(true, /*nmi=*/false);
-    ClockFailure::watch(CfdSource::xosc32k);
-    ClockFailure::test(true);
+    ClockFailure::watch(CfdSource::xosc32k, /*forced=*/true);
     delay_us(clock, 20'000);
-    const uint16_t a_hits = cfd_hits;
+    const uint16_t a_hits = brio::whole<P>(cfd_hits);
     const MainSource a_src = MainClock::source();
     ClockFailure::test(false);
     ClockFailure::stop();
@@ -1479,7 +1550,7 @@ void t6_cfd() {
     ClockFailure::interrupt(false);
     ClockFailure::stop();
     ClockFailure::clear();
-    const uint16_t b_hits = cfd_hits;
+    const uint16_t b_hits = brio::whole<P>(cfd_hits);
     (void)SysClock::init();
     if constexpr (board::clkout) MainClock::clkout(true);
     retune(board_hz);

@@ -264,16 +264,36 @@ struct Streams {
 /// pin the other board drives and this one never does (SCK is an input
 /// on a client, and this app's rule against touching PE0/PE2 is about
 /// driving them), and it is the only way to write to DATA on a
-/// chosen side of the inter-byte boundary rather than a random one. At
-/// CLK_PER/32 a byte lasts about 10.7 us - 256 CLK_PER at 24 MHz - and
-/// the wait samples the pin once a turn, a pin read and one read of the
-/// tick count, about thirty cycles in the release listing: a write that
-/// follows a `true` lands early inside the transfer with room to spare.
-/// False when the host never clocked within 5 ms (the host's inter-byte
-/// gap is 20 us).
+/// chosen side of the inter-byte boundary rather than a random one.
+///
+/// THE SAMPLING HAS TO BEAT SCK'S HALF PERIOD. At the suites' command
+/// pace, 750 kHz, SCK's period is 32 CLK_PER at 24 MHz and its high phase
+/// 16; one pin read per look at the tick count samples every 31 cycles,
+/// which slips 1.2 cycles a period against SCK and lands every sample of a
+/// whole character in its low phases about once in five starts - the write
+/// that should collide then lands in the next gap. So each look at the
+/// tick count is preceded by a BURST of pin_burst reads. In the release
+/// listing (avr128db64) a sample inside the burst is eight cycles - eor,
+/// sbic, inc, cpse over the exit, subi, a taken brne - half the high
+/// phase, so no high phase passes between two samples; the burst is
+/// 16 x 8 = 128 cycles, four SCK periods; and the tick look between two
+/// bursts (a masked four-byte load, the subtraction, the compare) leaves
+/// some 34 cycles from a burst's last sample to the next one's first,
+/// which can step over one high phase but not the next, inside the burst.
+/// So a toggling clock is seen within its first two periods, eight being a
+/// character, and a write that follows a `true` lands early inside the
+/// transfer of 256 CLK_PER. False when the host never clocked within 5 ms
+/// (the host's inter-byte gap is 20 us).
+constexpr uint8_t pin_burst = 16;
 bool wait_transfer_start(bool idle_level) {
-    return brio::wait_ticks<P>([idle_level] { return SckPin::read() != idle_level; },
-                               brio::ticks_from_ms<P>(5));
+    return brio::wait_ticks<P>(
+        [idle_level] {
+            for (uint8_t k = 0; k < pin_burst; ++k) {
+                if (SckPin::read() != idle_level) return true;
+            }
+            return false;
+        },
+        brio::ticks_from_ms<P>(5));
 }
 
 // ---- the actions ------------------------------------------------------------------

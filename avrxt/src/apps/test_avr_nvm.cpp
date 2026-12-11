@@ -20,9 +20,11 @@
 //
 // THIS SUITE CHANGES THE CHIP. It erases and rewrites Flash pages, it
 // erases and rewrites EEPROM bytes, and one letter erases the User Row.
-// Everything it touches is either scratch (the Flash hole between the
-// image and its read-only data, which the driver's own region provider
-// computes) or is put back before the test ends. The wear each run
+// Everything it touches is either scratch (the first 32 pages of the
+// Flash hole between the image and its read-only data, which the
+// driver's own region provider computes - the rest of the hole is
+// test_avr_nvheap's, nv_regions.hpp) or is put back before the test
+// ends. The wear each run
 // costs is stated in nvm.md; the short version is two or three erase
 // cycles on a handful of Flash pages and a few dozen EEPROM writes.
 //
@@ -87,6 +89,7 @@
 #include "util/test_wait.hpp"
 
 #include "board.hpp"
+#include "nv_regions.hpp"
 
 #if defined(NVMCTRL_FLBUSY_bm)
 #include "avrxt/sleep.hpp"
@@ -203,10 +206,17 @@ constexpr uint32_t cycles_per_us = crystal_hz / 1'000'000u;
 /// tick itself, while the cascade runs through every letter (quiesce()
 /// restarts it) and keeps counting through a Flash operation's halt. Its
 /// read latches the pair through a software event: the alarm's handler
-/// reads it too, and where that handler keeps a gap of its own (letter
-/// e's alarm_mode 2) the main context leaves the cascade alone.
+/// reads it too, so the program's read is masked (a read the handler
+/// entered in the middle of would hand back the halves of two captures;
+/// the window is the read itself, some fifty cycles), and while letter e
+/// times the alarm's latency the program reads no cascade at all - its
+/// waits there are bounded on the delay verb (alarm_ran_within()), so no
+/// mask of the program's lies inside the latency measured.
 struct Ruler {
-    static uint32_t now() { return Watch::read(); }
+    static uint32_t now() {
+        P::CriticalSection cs;
+        return Watch::read();
+    }
     static constexpr uint32_t hz() { return SysClock::hz; }
 };
 
@@ -242,6 +252,27 @@ volatile uint8_t alarm_runs = 0;        ///< alarm_mode 2: runs so far
 volatile uint8_t ready_target = 0;      ///< whose NvReady: 0 Writer, 1 ByteWriter
 #endif
 volatile uint16_t nvm_interrupts = 0;
+
+#if !defined(NVMCTRL_FLBUSY_bm)   // the AVR DA/DB's letter e
+/// Wait for the alarm's handler to have run, at most `budget_us`, bounded
+/// on the delay verb (each turn at least 10 us): the program reads no
+/// cascade while letter e times the alarm (Ruler's comment). False on the
+/// time-out.
+[[nodiscard]] bool alarm_ran_within(uint32_t budget_us) {
+    for (uint32_t turn = 0; turn < budget_us / 10u; ++turn) {
+        if (alarm_ran) return true;
+        delay_us(clock, 10);
+    }
+    return alarm_ran;
+}
+#endif
+
+/// alarm_stamp is four bytes the periodic alarm rewrites every
+/// millisecond: copied under the mask.
+uint32_t alarm_stamp_now() {
+    P::CriticalSection cs;
+    return alarm_stamp;
+}
 
 // ---- the writer AO ------------------------------------------------------------
 using Writer = NvWriter<Store, P, 2>;
@@ -389,7 +420,12 @@ const char* section_name(FlashSection s) {
 /// The scratch pages this suite uses, as offsets in pages from the
 /// region's start. Fixed on purpose: the wear budget in nvm.md counts
 /// erase cycles per page, and that only means something if the same
-/// pages are used every run.
+/// pages are used every run. All of them lie in the region's first
+/// nvm_scratch_pages (nv_regions.hpp): the pages above are
+/// test_avr_nvheap's, whose blocks must find at their next mount what
+/// that suite left. The 32-page leg's block is those pages whole, so
+/// the other legs share it: each page takes its own leg's erases and
+/// the 32-page leg's one.
 constexpr uint16_t page_words = flash_page_size / 2;
 constexpr uint16_t scratch_page_single = 0;   ///< d: the single-page leg
 constexpr uint16_t scratch_page_time = 1;     ///< e: the stall measurement
@@ -397,9 +433,12 @@ constexpr uint16_t scratch_page_mp2 = 2;      ///< d: the five multi-page legs
 constexpr uint16_t scratch_page_mp4 = 4;
 constexpr uint16_t scratch_page_mp8 = 8;
 constexpr uint16_t scratch_page_mp16 = 16;
-constexpr uint16_t scratch_page_mp32 = 32;
-constexpr uint16_t scratch_page_latency = 40;  ///< e: four pages, one erase each
-constexpr uint16_t scratch_page_window = 44;   ///< m: the data-space window (DA only)
+constexpr uint16_t scratch_page_mp32 = 0;
+constexpr uint16_t scratch_page_latency = 24;  ///< e: four pages, one erase each
+constexpr uint16_t scratch_page_window = 28;   ///< m: the data-space window (DA only)
+static_assert(scratch_page_window < nvm_scratch_pages && scratch_page_latency + 4u <= nvm_scratch_pages &&
+                  scratch_page_mp16 + 16u <= nvm_scratch_pages && scratch_page_mp32 + 32u <= nvm_scratch_pages,
+              "test_avr_nvm writes only its own pages (nv_regions.hpp)");
 
 /// The DA family's errata carry the data-space window's protection bug
 /// (DS80000882C 2.7.1); the DB's (DS80000915F) have no such item. The
@@ -413,7 +452,7 @@ uint32_t scratch_page(uint16_t index) {
 
 bool scratch_usable() {
     const FlashRange r = Nvm::scratch_region();
-    return !r.empty() && r.size() >= 64u * flash_page_size;
+    return !r.empty() && r.size() >= static_cast<uint32_t>(nvm_scratch_pages) * flash_page_size;
 }
 
 // ---- a identity and geometry ---------------------------------------------------
@@ -555,6 +594,12 @@ void ta_identity() {
     verdict(board::userrow_label ? "the board carries a printable identity label"
                                  : "the board carries no label, as its board file says",
             board.empty() != board::userrow_label);
+    // Where the board file names the label (board::userrow_text not
+    // empty: one assembly of its type), the row must hold exactly it.
+    if constexpr (sizeof board::userrow_text > 1u) {
+        verdict("the label is the one the board file names (board::userrow_text)",
+                board == std::string_view(board::userrow_text));
+    }
     quiesce();
 }
 
@@ -910,6 +955,12 @@ void ta_identity() {
     verdict(board::userrow_label ? "the board carries a printable identity label"
                                  : "the board carries no label, as its board file says",
             board.empty() != board::userrow_label);
+    // Where the board file names the label (board::userrow_text not
+    // empty: one assembly of its type), the row must hold exactly it.
+    if constexpr (sizeof board::userrow_text > 1u) {
+        verdict("the label is the one the board file names (board::userrow_text)",
+                board == std::string_view(board::userrow_text));
+    }
     uint8_t row[4];
     Nvm::userrow_read(0, row, sizeof row);
     verdict("the driver reads the row the label is read from",
@@ -1594,8 +1645,8 @@ void td_flash() {
     verdict("and none of those raised a hardware error",
             Nvm::error() == NvmError::none);
 
-    // The five multi-page spans, each on its own aligned block so the
-    // wear is spread over the region instead of piling on page 0.
+    // The five multi-page spans, each on an aligned block of the suite's
+    // own pages (the 32-page one is all of them: scratch_page_mp32).
     struct Span { FlashErase span; uint16_t first_page; };
     const Span spans[5] = {
         {FlashErase::pages2, scratch_page_mp2},
@@ -1752,9 +1803,8 @@ void te_stall() {
         Alarm::clear_capt();
         uint32_t due = Ruler::now() + one_ms;
         sei();
-        alarms_ran = brio::wait_until<Ruler>([] { return alarm_ran; }, alarm_budget_us) &&
-                     alarms_ran;
-        uint32_t late = alarm_stamp - due;
+        alarms_ran = alarm_ran_within(alarm_budget_us) && alarms_ran;
+        uint32_t late = alarm_stamp_now() - due;
         if (late > quiet_worst) quiet_worst = late;
 
         cli();
@@ -1766,9 +1816,8 @@ void te_stall() {
         // A different page each time: the wear budget in nvm.md counts
         // erase cycles per page, and four on one page would dominate it.
         (void)Nvm::erase(scratch_page(scratch_page_latency + i));
-        alarms_ran = brio::wait_until<Ruler>([] { return alarm_ran; }, alarm_budget_us) &&
-                     alarms_ran;
-        late = alarm_stamp - due;
+        alarms_ran = alarm_ran_within(alarm_budget_us) && alarms_ran;
+        late = alarm_stamp_now() - due;
         if (late > during_worst) during_worst = late;
     }
     alarm_mode = 0;
@@ -1918,18 +1967,29 @@ void te_stall() {
                     (void)Nvm::eeprom_read(static_cast<uint16_t>(page_e + 1));
                 }
             }
-            last = Ruler::now();
-            alarms_ran = brio::wait_until<Ruler>([&] {
-                if (alarm_ran) return true;
-                const uint32_t t = Ruler::now();
+            // The waiting loop stamps the cascade unmasked (a mask here
+            // would lie inside the latency measured), which is safe until
+            // the alarm's handler first runs - nothing else reads the
+            // cascade meanwhile (the tick paused, the console drained) -
+            // so a turn whose read the handler may have entered (alarm_ran
+            // found set after it) is dropped, not counted. Bounded by
+            // turns: each is at least 10 CLK_PER (the snapshot's store,
+            // two flag loads and four capture loads, the compare and the
+            // branch), so budget x cycles_per_us / 10 turns outlast the
+            // budget.
+            last = Watch::read();
+            const uint32_t turns = alarm_budget_us * cycles_per_us / 10u;
+            for (uint32_t turn = 0; turn < turns && !alarm_ran; ++turn) {
+                const uint32_t t = Watch::read();
+                if (alarm_ran) break;
                 if (t - last > gap) gap = t - last;
                 last = t;
                 ++spins;
-                return false;
-            }, alarm_budget_us) && alarms_ran;
+            }
+            alarms_ran = alarm_ran && alarms_ran;
             // Taken now: the alarm is periodic and stamps again every
             // millisecond while the operation below is waited out.
-            const uint32_t late = alarm_stamp - due;
+            const uint32_t late = alarm_stamp_now() - due;
             (void)Nvm::wait_eeprom();
             probes[i][leg] = Probe{late, spins, gap, alarm_saw_busy};
             uint32_t& worst = leg == 0 ? quiet_worst : (leg == 1 ? polling_worst : reading_worst);

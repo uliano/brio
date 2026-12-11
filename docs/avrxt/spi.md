@@ -306,7 +306,13 @@ table in `spi_link.hpp`), `m` judges the rates up to CLK_PER/8
 arrived - and `r` is SKIPPED (Host SPI frames no select; only the avrxt
 peer's client selects itself). Those AVR-client facts are judged by
 `test_samc_spi` letter h, where the AVR is the peer and the SAM the
-host, and the client's runs back to back by its letter i. Letter `u` takes the client's answers BACK TO BACK - each exchange
+host, and the client's runs back to back by its letter i. For its
+write-collision leg the peer writes inside a transfer, which it finds by
+waiting for the transfer's first SCK edge: read in bursts of 16 pin
+samples (8 cycles each, a burst four SCK periods at 750 kHz on 24 MHz)
+it sees that edge within the first two periods; read once between the
+wait's tick checks, on the AVR128DB64, it missed characters at 750 kHz
+([../samc21/spi.md](../samc21/spi.md), letter h). Letter `u` takes the client's answers BACK TO BACK - each exchange
 one polled request of this engine, beside a gapped control - from 1.5
 to 12 MHz, the rungs between the crystal's divisions run with this
 board on its internal oscillator at 16 and 20 MHz; it judges a SAM C21
@@ -320,7 +326,9 @@ external 24 MHz clock, 5 V): `z` green with that peer attached (letters
 and buffer combination of that peer and none of its buffer+BUFWR, `m`
 exact through CLK_PER/4 and its answers broken at CLK_PER/2, `u` exact
 back to back to 10 MHz and broken at 12 gapped and back to back alike ([../samc21/spi.md](../samc21/spi.md)
-holds that client's facts). An AVR host that watches its SS (SSD = 0) pulls
+holds that client's facts). On the AVR128DB64 board (its 24 MHz
+crystal), `z` 194 of 194 and, against the same peer, `y` 114 of 114,
+one run each. An AVR host that watches its SS (SSD = 0) pulls
 the line up itself, which is what holds it against that peer: its SS
 pad can carry no pull-up.
 
@@ -335,7 +343,16 @@ a bit is 64 cycles and the pad is read some tens of cycles after TXCIF
 (the tail's reads, the select's store, the return), so in modes 0 and 1
 the pad's witness is marginal and the edge count, with no latency, is
 the one that rules out an early end in the modes whose count it can
-make. So the AVR's end is not early, and nothing waits for it.
+make. So the AVR's end is not early, and nothing waits for it. On the
+AVR128DB64 (24 MHz, ten runs of ten) the letter counts the falling edges
+too: no SCK edge after the end - rising in modes 2 and 3, falling in 0
+and 1 - in any of 32 requests a run, at either rate.
+
+**Both ALT2 routes clock a byte on a 64-pin part** (letter a on the
+AVR128DB64, ten runs of ten): SPI1 ALT2 (PB4..PB7) and SPI0 ALT2
+(PG4..PG7) accepted, and on each a byte clocked - 8 SCK edges on PB6 and
+on PG6, MISO (PB5, PG5) read as 0xFF from its pull-up -, the pads
+claimed and handed back.
 
 **A request of 65536 frames is one** (letter x): a command of one and
 65535 data frames at CLK_PER/4 runs 2,228,674 cycles against the wire's
@@ -665,6 +682,14 @@ block's two cycles a byte. Measured on the AVR64EA48, the same core
 running the same instructions (below): 212, 161 for the command byte
 alone (n = 1) and 245 with fifteen bytes of data (n = 16).
 
+**At CLK_PER/2 and CLK_PER/32** (letter `e` on the AVR128DB64 at 24 MHz,
+one run): a byte beyond the sixteenth costs 19.0 cycles write-only and
+23.0 full duplex at CLK_PER/2 (256 bytes in 5104 and 6138 cycles against
+544 and 618 for sixteen) - the loops' counted 19 and 23 against the
+wire's 16 and the block's 2, so write-only runs within a cycle of the
+wire and full duplex at 1.28 times it - and 258.0 at CLK_PER/32 both
+ways, the wire's 256 and the block's 2.
+
 **The refusal** (`SpiEngine::dma`) is the first thing `start()` does: the
 field's LDD and a CPSE against zero, `SpiEngine::dma`'s value, then on
 the refused path - the CPSE skipping the jump - the `spi_rejected`
@@ -992,16 +1017,11 @@ client selects itself with INVEN on its own pulled-up SS pin.
 
 **Implemented but not bench-verified:**
 
-- `test_avr_spi` letters `j` (the refusal, the request's end) and `t` (the held-core sweep
-  on the polled loop alone), and `bench_avr` letter `e`'s verdict (the
-  refusal), on the AVR128DB48 and the AVR128DA48: measured on the
-  AVR64EA48 alone - the same core, chapter and instructions -, and a run
-  of each on those boards would measure them, and so would letter `x`;
-- the select's rule in modes 0 and 1 beyond the pad's witness (letter
-  `x`): their last edge falls, which the SCK event's rising-edge count
-  cannot see, and the pad read is marginal against half a bit at /128; a
-  count of the falling edges (the event inverted onto a second channel)
-  would rule an early end out there as it does in modes 2 and 3;
+- `test_avr_spi` letters `j` (the refusal, the request's end), `t` (the
+  held-core sweep on the polled loop alone) and `x` on the AVR128DA48,
+  and `bench_avr` letter `e`'s verdict (the refusal) there: measured on
+  the AVR64EA48 and the AVR128DB64 - the same core, chapter and
+  instructions -, the AVR128DA48 being off the desk;
 
 - the AVR EA's DEFAULT route (PA4..PA7) and ALT4/ALT5 as a HOST: the
   board's PD6 and PC2 forbid the latter two (above), and DEFAULT carries
@@ -1013,13 +1033,6 @@ client selects itself with INVEN on its own pulled-up SS pin.
   there would give the avrxt peer's back-to-back boundary from an AVR
   host, beside the one a SAM C21 host measures
   ([../samc21/spi.md](../samc21/spi.md));
-- the engine's bytes against a real client: `test_avr_spi`'s letters
-  `l` and `m` and a panel's memory read back would judge them, both on
-  the wire to a second device (a peer board);
-- the rates letter `e` does not run: the polled loops at CLK_PER/2
-  (write-only within a cycle of the wire, full duplex about 1.3 times
-  it) and wire-bound from CLK_PER/32 are counted, and a line at each
-  would measure them;
 - the refusal through the arbiter on this silicon: `start()`'s refusal
   is measured (test `j`) and the arbiter's answer to a synchronous
   `spi_rejected` is host-tested (`test_sim_spi_host`); a kernel letter
@@ -1029,13 +1042,11 @@ client selects itself with INVEN on its own pulled-up SS pin.
   measured on the wire (above), but two hosts actually contending for
   one bus - and the driver's part in resolving it - is not written and
   not tested;
-- SPI1 electrically: it is exercised on route NONE only - the
-  register work, not a wire;
-- SPI0 DEFAULT and ALT2 electrically: the suite runs on ALT1 and leaves
-  DEFAULT (PA4-PA7) unwired; on a 64-pin part letter `a` judges both
-  instances' ALT2 accepted (SPI0 on PG4-PG7, SPI1 on PB4-PB7), its pads
-  claimed and handed back, with no byte on them - not yet run on the
-  AVR128DB64;
+- SPI1 electrically beyond letter a's one byte on ALT2: its other routes
+  are exercised on route NONE only - the register work, not a wire;
+- SPI0 DEFAULT electrically: the suite runs on ALT1 and leaves DEFAULT
+  (PA4-PA7) unwired; both instances' ALT2 carry a byte on a 64-pin part
+  (Bench findings);
 - the errata refusals are proven by what the driver REFUSES, not by what
   the silicon does: nobody has watched SPI1 ALT2 fail on a 48-pin part,
   or a pinless DA host lose Host mode with SSD = 0;

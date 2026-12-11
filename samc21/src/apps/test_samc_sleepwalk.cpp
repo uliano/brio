@@ -67,10 +67,15 @@
 //   g  the DAC's output buffer through a standby, and erratum 1.9.2
 //   h  the AC's two sequences of 40.6.14: continuous in sleep, and the
 //      single-shot SleepWalking chain
-//   i  CCL 37.6.4 judged: which LUTs keep decoding in standby
+//   i  CCL 37.6.4 judged: which LUTs keep decoding in standby - the
+//      combinational one, the synchronizer, the filter, the edge detector
+//      and a D flip-flop pair
 //   j  the leftovers: TCC, EVSYS channels, the BODVDD
 //   k  the AC's WINDOW across a standby: both comparators with RUNSTDBY,
 //      neither, and only one - 40.6.14's shared-RUNSTDBY rule broken
+//   l  a TCC fault arriving asleep: recoverable fault A on the pad walker's
+//      LUT output, FAULTA as the wake, with the TCC's RUNSTDBY set and (the
+//      control, printed) clear
 //   p  (outside z) PM.bus_clock, whose "off" 19.5.2 calls one-way
 //
 // NOTE for anyone adding a letter: a printed line must NEVER contain
@@ -192,11 +197,14 @@ volatile bool rtc_fired = false;
 volatile uint32_t rtc_irqs = 0;
 volatile uint32_t eic_irqs = 0;
 volatile uint32_t freqm_irqs = 0;
+/// Every answer of Freqm::isr() in FREQM_Handler since the letter zeroed it.
+volatile uint8_t freqm_isr_flags = 0;
 volatile uint32_t adc_irqs = 0;
 volatile uint32_t sdadc_irqs = 0;
 volatile uint32_t tsens_irqs = 0;
 volatile uint32_t ac_irqs = 0;
 volatile uint32_t supc_irqs = 0;
+volatile uint32_t tcc_irqs = 0;
 
 bool near(uint32_t a, uint32_t b, uint32_t tol) {
     return (a > b ? a - b : b - a) <= tol;
@@ -694,6 +702,7 @@ void quiesce() {
     tsens_irqs = 0;
     ac_irqs = 0;
     supc_irqs = 0;
+    tcc_irqs = 0;
     __enable_irq();
     disarm_standby();
     watchdog_backstop(false);
@@ -1216,10 +1225,14 @@ void tc_freqm() {
     Freqm::arm(FreqmFlag::done);
     Nvic::enable(Freqm::irq());
     freqm_irqs = 0;
+    freqm_isr_flags = 0;
     wake_flag = false;
     Freqm::start();
     const uint32_t slept = standby_until_wake(4000);
     Nvic::disable(Freqm::irq());
+    // What the body left: DONE cleared by its own write (read before the
+    // disarm, which does not touch INTFLAG).
+    const bool done_left = Freqm::done_flag();
     Freqm::disarm(FreqmFlag::done);
     watchdog_backstop(false);
 
@@ -1229,9 +1242,17 @@ void tc_freqm() {
 
     print(serial, "  awake ", awake_hz, " Hz; asleep ", asleep_hz, " Hz after ",
           slept_us, " us of STANDBY (", freqm_irqs, " DONE interrupts)", crlf);
+    print(serial, "  Freqm::isr() answered ", hex(freqm_isr_flags), " over ", freqm_irqs,
+          " entries; DONE ", done_left ? "STILL UP" : "cleared", " after it", crlf);
     bench.verdict("a FREQM measurement RUNS THROUGH a standby and its DONE "
                   "interrupt is the wake",
                   slept != 0u && freqm_irqs != 0u);
+    // The body masks the flags with the armed ones and clears what it
+    // answers: DONE armed and up is its whole answer, and one entry takes it
+    // (a second would find nothing armed and up and answer 0, which the OR
+    // keeps unchanged; the entries are printed).
+    bench.verdict("THE BODY, Freqm::isr(), bound in the handler: it answered DONE and cleared it",
+                  freqm_isr_flags == FreqmFlag::done && !done_left);
     // Both measurements are the crystal on the RC's scale, and the RC is
     // what moves between them - by how much over a few milliseconds no
     // document says (the logs show up to 0.25 %, printed above). The band
@@ -2163,6 +2184,43 @@ uint16_t lut_edges(LutFilter filter, bool ccl_run_standby, bool asleep,
     return ok ? advance(before) : 0xFFFFu;
 }
 
+/// The same window over the two sub-modules 37.6.4 names beside the
+/// synchronizer and the filter: `edge` - the stimulus LUT synchronized with
+/// its EDGE DETECTOR on, a one-GCLK pulse each rising edge, so one output
+/// event a wave period; or the SEQUENTIAL pair - LUT2 the D of pair 1's D
+/// flip-flop (37.6.2.7: D the even LUT, G the odd, clocked by GCLK_CCL),
+/// LUT3 a constant one as G, the flip-flop's output taking the place of
+/// LUT2's and of its event, so one rising edge a wave period again.
+uint16_t sub_edges(bool edge, bool ccl_run_standby, bool asleep, uint32_t ticks) {
+    Ccl::enable(false);
+    if (!Ccl::run_standby(ccl_run_standby)) {
+        return 0xFFFEu;
+    }
+    const LutConfig d = edge ? LutConfig{.in0 = LutInput::tc,
+                                         .truth = lut_truth_pass(0),
+                                         .filter = LutFilter::sync,
+                                         .edge_detect = true,
+                                         .event_out = true}
+                             : LutConfig{.in0 = LutInput::tc,
+                                         .truth = lut_truth_pass(0),
+                                         .event_out = true};
+    // The even LUT disabled while the selector is written (Ccl::sequencer()'s
+    // two refusals), then enabled with the selector standing.
+    bool ok = Stim::configure(d, false) &&
+              Ccl::sequencer(1, edge ? LutSequencer::none : LutSequencer::d_flip_flop);
+    if (!edge) {
+        ok = ok && Lut<3>::configure(LutConfig{.truth = 0xFFu}, true);
+    }
+    ok = ok && Stim::configure(d, true);
+    if (!ok) {
+        return 0xFFFEu;
+    }
+    Ccl::enable(true);
+    const uint16_t before = counted();
+    const bool slept = asleep ? standby_for(ticks) : poll_for(ticks);
+    return slept ? advance(before) : 0xFFFFu;
+}
+
 void ti_ccl() {
     quiesce();
 
@@ -2193,6 +2251,16 @@ void ti_ccl() {
     const uint16_t sync_std = lut_edges(LutFilter::sync, true, true, window);
     const uint16_t filt_asleep = lut_edges(LutFilter::filter, false, true, window);
     const uint16_t filt_std = lut_edges(LutFilter::filter, true, true, window);
+    const uint16_t edge_awake = sub_edges(true, false, false, window);
+    const uint16_t edge_asleep = sub_edges(true, false, true, window);
+    const uint16_t edge_std = sub_edges(true, true, true, window);
+    const uint16_t seq_awake = sub_edges(false, false, false, window);
+    const uint16_t seq_asleep = sub_edges(false, false, true, window);
+    const uint16_t seq_std = sub_edges(false, true, true, window);
+    Ccl::enable(false);
+    (void)Stim::configure(LutConfig{}, false);
+    (void)Ccl::sequencer(1, LutSequencer::none);
+    (void)Lut<3>::configure(LutConfig{}, false);
     watchdog_backstop(false);
 
     print(serial, "  LUT output events in one ", rtc_ms(window), " ms window, ",
@@ -2203,6 +2271,10 @@ void ti_ccl() {
           sync_asleep, "  asleep with CTRL.RUNSTDBY ", sync_std, crlf);
     print(serial, "    FILTSEL=FILTER                          asleep ",
           filt_asleep, "  asleep with CTRL.RUNSTDBY ", filt_std, crlf);
+    print(serial, "    SYNCH + EDGE DETECTOR  awake ", edge_awake, "  asleep ", edge_asleep,
+          "  asleep with CTRL.RUNSTDBY ", edge_std, crlf);
+    print(serial, "    D FLIP-FLOP (pair 1)   awake ", seq_awake, "  asleep ", seq_asleep,
+          "  asleep with CTRL.RUNSTDBY ", seq_std, crlf);
 
     bench.verdict("37.6.4 first half: a COMBINATIONAL LUT keeps decoding "
                   "through a standby with no clock at all",
@@ -2218,6 +2290,13 @@ void ti_ccl() {
                   near(sync_std, expect, 3));
     bench.verdict("the FILTERED LUT behaves exactly as the synchronized one",
                   filt_asleep <= 3u && near(filt_std, expect, 3));
+    // The same handful at the seam, for the same reason.
+    bench.verdict("37.6.4 for the EDGE DETECTOR: a pulse a rising edge awake, forced to zero in "
+                  "standby without CTRL.RUNSTDBY, back with it",
+                  near(edge_awake, expect, 3) && edge_asleep <= 3u && near(edge_std, expect, 3));
+    bench.verdict("and for the SEQUENTIAL sub-module: the D flip-flop follows the wave awake, is "
+                  "forced to zero in standby without CTRL.RUNSTDBY, and runs with it",
+                  near(seq_awake, expect, 3) && seq_asleep <= 3u && near(seq_std, expect, 3));
 
     Ccl::enable(false);
     (void)Ccl::run_standby(false);
@@ -2422,6 +2501,148 @@ void tj_leftovers() {
 } // namespace
 
 // ===========================================================================
+// l: a TCC fault arriving while the CPU sleeps
+// ===========================================================================
+
+namespace {
+
+/// TCC0 on OSCULP32K, recoverable fault A taking the pad walker's LUT
+/// output (fact 5 of samc21/tcc.hpp: the fault input is MCE0's event input,
+/// carried here on an asynchronous channel with RUNSTDBY), FAULTA armed as
+/// the interrupt. `run_standby` is the TCC's own CTRLA.RUNSTDBY.
+bool fault_tcc_up(bool run_standby) {
+    using Control = Tcc<0>;
+    (void)Control::enable(false);
+    Control::release();
+    const TccConfig cfg{.prescaler = TccPrescaler::div1, .run_standby = run_standby};
+    bool ok = Control::init(gen_ulp) && Control::configure(cfg) &&
+              Control::fault(TccFault::a, TccFaultConfig{.source = TccFaultSource::event}) &&
+              Control::event_config(cfg, TccEventConfig{.match_in = tcc_fault_input_bit(TccFault::a)}) &&
+              Control::set_period(63);
+    ok = ok && Evsys::connect(Control::fault_user(TccFault::a), ev_count,
+                              EventChannelConfig{.generator = Stim::event_generator,
+                                                 .path = EventPath::asynchronous,
+                                                 .run_standby = true});
+    ok = ok && Control::enable(true);
+    Control::clear_flags(0xFFFFFFFFul);
+    Control::arm(Control::fault_a_flag);
+    Nvic::enable(Control::irq());
+    return ok;
+}
+
+/// One standby for letter l, the fault's wake judged the way ADC letter j
+/// judges its own: the RTC backstop `backstop` ticks ahead, then UNDER THE
+/// MASK FAULTA cleared, TCC0's pending line cleared and wake_flag
+/// cleared - the wave raises a fault every 0.98 ms, so a fault taken
+/// between the backstop's arming (its compare synchronizes) and the sleep
+/// would otherwise end the leg with no sleep at all - and the WFI. The
+/// WFIs counted (each wake that leaves wake_flag and the backstop down
+/// sleeps again, 8 at most), NVIC's pending word at the first wake kept.
+struct FaultSleep {
+    uint8_t wfis = 0;
+    uint32_t pending = 0;
+    bool backstop = false;
+    uint32_t slept = 0;   ///< crystal ticks from the masked clear to the last wake
+    uint32_t irqs = 0;
+};
+FaultSleep fault_sleep(uint32_t backstop) {
+    using Control = Tcc<0>;
+    FaultSleep f{};
+    if (!arm_wake(backstop) || !arm_standby()) {
+        return f;
+    }
+    const uint32_t line = 1u << static_cast<uint32_t>(Control::irq());
+    __disable_irq();
+    Control::clear_flags(Control::fault_a_flag);
+    NVIC->ICPR[0] = line;
+    wake_flag = false;
+    tcc_irqs = 0;
+    const uint32_t t0 = watch_now();
+    while (!wake_flag && !rtc_fired && f.wfis < 8u) {
+        Pm::sleep();
+        if (f.wfis == 0u) {
+            f.pending = NVIC->ISPR[0];
+        }
+        ++f.wfis;
+        __enable_irq();   // the handlers run here
+        __disable_irq();
+    }
+    f.slept = watch_now() - t0;
+    __enable_irq();
+    disarm_standby();
+    f.backstop = rtc_fired;
+    f.irqs = tcc_irqs;
+    return f;
+}
+
+void fault_tcc_down() {
+    using Control = Tcc<0>;
+    Nvic::disable(Control::irq());
+    Control::disarm(0xFFFFFFFFul);
+    (void)Control::enable(false);
+    Evsys::disconnect(Control::fault_user(TccFault::a));
+    Evsys::release_channel(ev_count);
+    Control::release();
+}
+
+/**
+ * THE FAULT INPUTS IN A STANDBY (docs/samc21/tcc.md's gap). The stimulus is
+ * the pad walker's square wave, TC2 on OSCULP32K through LUT2, WAVE ticks a
+ * period: a new fault - the input rising after it fell - at least once a
+ * period, 32 ticks of OSCULP32K, 1.04 ms at the slow end of its 25 C range
+ * (30.801 kHz, table 45-56). Three legs: awake (the premise: FAULTA raised
+ * and its interrupt taken), asleep with the TCC's RUNSTDBY set - the
+ * verdict, fault_sleep()'s shape: one WFI, TCC0's line the pending one at
+ * the wake, the RTC backstop (some 30 ms) silent, within two periods
+ * (2.1 ms; one for the next fault, one for the wake) -
+ * and asleep with RUNSTDBY clear, printed: what a TCC that 36.6.6 stops in
+ * standby does with a fault input on a channel that still runs.
+ */
+void tl_tcc_fault() {
+    quiesce();
+    constexpr uint8_t wave = 32;
+    constexpr uint32_t window = 1000;   // the backstop, ~30 ms
+    constexpr uint32_t bound_us = 2100;
+    bool ok = toggler_up(wave) && Ccl::init(gen_ulp) && stim_lut_up();
+    ok = ok && fault_tcc_up(true);
+    uint32_t awake_irqs = 0;
+    FaultSleep on{};
+    FaultSleep off{};
+    if (ok) {
+        (void)drained_for_window();
+        watchdog_backstop(true);
+        tcc_irqs = 0;
+        brio::spin_us<Ruler>(rtc_us(window));
+        awake_irqs = tcc_irqs;
+        on = fault_sleep(window);
+        if (fault_tcc_up(false)) {
+            off = fault_sleep(window);
+        }
+        watchdog_backstop(false);
+    }
+    const uint32_t line = 1u << static_cast<uint32_t>(Tcc<0>::irq());
+    fault_tcc_down();
+    Ccl::enable(false);
+    Ccl::release();
+    toggler_down();
+    print(serial, "  fault A from the walker's wave (", wave, " ticks of OSCULP32K): awake ", awake_irqs,
+          " FAULTA interrupts in ", rtc_ms(window), " ms; asleep with RUNSTDBY set: ", on.wfis,
+          " WFI, pending ", hex(on.pending), ", woken after ", watch_us(on.slept), " us, backstop ",
+          on.backstop ? "FIRED" : "silent", " (", on.irqs, " interrupts); with RUNSTDBY clear: ", off.wfis,
+          " WFI, pending ", hex(off.pending), ", ", watch_us(off.slept), " us, backstop ",
+          off.backstop ? "fired" : "silent", " (", off.irqs, " interrupts)", crlf);
+    bench.verdict("the chain comes up: the wave, the LUT, TCC0 with fault A on the LUT's event", ok);
+    bench.verdict("awake, the fault input raises FAULTA and its interrupt is taken", ok && awake_irqs > 0u);
+    bench.verdict("A FAULT ARRIVING ASLEEP WAKES THE CPU: with RUNSTDBY set, one WFI, TCC0's line the "
+                  "pending one, the backstop silent, within two of the wave's periods",
+                  ok && on.wfis == 1u && (on.pending & line) != 0u && !on.backstop && on.irqs > 0u &&
+                      watch_us(on.slept) <= bound_us);
+    quiesce();
+}
+
+} // namespace
+
+// ===========================================================================
 // p: PM.bus_clock, whose "off" 19.5.2 calls one-way (OUTSIDE z)
 // ===========================================================================
 
@@ -2497,6 +2718,7 @@ void register_tests() {
     bench.letter('j', "the leftovers: the TCC, an EVSYS channel, the BODVDD",
                  tj_leftovers);
     bench.letter('k', "the AC's WINDOW across a standby", tk_ac_window);
+    bench.letter('l', "a TCC fault arriving while the CPU sleeps", tl_tcc_fault);
     bench.letter('p', "PM.bus_clock, whose off 19.5.2 calls one-way",
                  tp_bus_clock, false);
 }
@@ -2539,8 +2761,10 @@ extern "C" void EIC_Handler() {
     wake_flag = true;
 }
 
+/// Letter c's wake: the driver's own body, whose answer - the flags it
+/// found armed and up, and cleared - is kept for the letter to judge.
 extern "C" void FREQM_Handler() {
-    brio::Freqm::clear_flags();
+    freqm_isr_flags = static_cast<uint8_t>(freqm_isr_flags | brio::Freqm::isr());
     freqm_irqs = freqm_irqs + 1u;
     wake_flag = true;
 }
@@ -2548,6 +2772,13 @@ extern "C" void FREQM_Handler() {
 extern "C" void AC_Handler() {
     brio::Ac::clear_flags(brio::Ac::flags());
     ac_irqs = ac_irqs + 1u;
+    wake_flag = true;
+}
+
+extern "C" void TCC0_Handler() {
+    const uint32_t f = brio::Tcc<0>::flags() & brio::Tcc<0>::armed();
+    brio::Tcc<0>::clear_flags(f);
+    tcc_irqs = tcc_irqs + 1u;
     wake_flag = true;
 }
 

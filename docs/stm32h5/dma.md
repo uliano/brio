@@ -332,7 +332,8 @@ bytes a lap ahead as the stream - 512 bytes gone, no skip, at 1 and
 10 Mbaud, six passes of six, with a transport that counted the full mark
 alone. With both marks counted the same letter found 3 laps for 3 wraps,
 one gap of 828 to 830 bytes in every pass and the skip epoch moved once
-for it, no stray byte, no overrun at the USART. The engine's `count_marks(f)`, which the transport calls, counts
+for it, no stray byte, no overrun at the USART - six passes in each of
+ten runs of the suite on each board. The engine's `count_marks(f)`, which the transport calls, counts
 the marks of one entry with `util/ring.hpp`'s `ring_laps_of_marks()`:
 both at once count
 two laps, one more than they prove, the one way `laps()` leads the
@@ -819,7 +820,10 @@ figures are those runs', the same on both boards unless a range is given.
   released before the first counted loss, the ring starved from the first
   bytes, so the order verdict judged nothing. The letter therefore starts
   the copies only once 1024 bytes have come back, and requires those
-  bytes and every one after them up to the first counted loss in order.
+  bytes and every one after them up to the first counted loss in order:
+  in that form, ten runs on each board, the overrun counted and the skip
+  epoch moved in every run, those bytes in order, and the 4096 after it
+  whole.
 - **The arbiter's weights** (`k`): two copies of 4096 bytes on channels
   4 and 5, both reading SRAM1 over port 0 and writing it over port 1,
   their bytes read (BNDT) 600 cycles after both enables. In bursts of four
@@ -827,6 +831,37 @@ figures are those runs', the same on both boards unless a range is given.
   levels). In single beats: equal levels 612 and 624; level 0 against
   level 1, 308 and 928 (3.01); against level 2, 208 and 1032 (4.96);
   against level 3, 8 and 1232.
+- **A transmit engine's `stop()` across its block's end** (`q`, the FIFO
+  on, eight deep): 1768 stops swept across a block's last beats, the
+  crossing about 1750 cycles after the start (seven frames), 552 cut the
+  block short and 1216 found it whole, the first at a wait of 1725
+  cycles; every stop left a prefix of the block on the wire, in order,
+  nothing of it kept for later; `stop()` took 64 to 197 cycles and left
+  the channel disabled and the engine free; no start was refused, and
+  after the sweep a block ran whole on the same channel - the same on
+  every run.
+- **Every serial instance's transmit request** (`r`): a raw channel on
+  table 142's request number moved its four bytes, with a control that
+  moved none, for each of the eleven instances of the STM32H562 that are
+  neither the console's nor the loop's (USART2, UART4, UART5, USART6,
+  UART7, UART8, UART9, USART10, USART11, UART12, LPUART1); no pad is
+  driven.
+- **The receive ring under a peer's stream** (`test_stm32h5_serial`
+  letters s and g, USART2 against the other board of the pair, ten runs
+  in each orientation): 65536 numbered frames at 10 Mbaud, every one in
+  its place, 128 channel entries, alone and under thirteen copies at the
+  ring's level; with a consumer that stops and with the USART's vector
+  masked 300 us, every byte handed out in its place or after a move of
+  the skip epoch ([usart.md](usart.md)).
+- **The receive engine's `take()` and `source_left()`**: the I2C host
+  calls both for a receive channel still running at the STOP, which its
+  letter j reaches in every one of 48 short reads under copies above the
+  channel ([i2c.md](i2c.md)). The one-shot `start(run)`,
+  `start_discard()` and the transmit engine's `start_fixed()` are run by
+  the SPI host's requests, the last two by a request with no receive or
+  no transmit buffer ([spi.md](spi.md), letter v); the transmit engine's
+  `source_left()` by the I2C host's address NACK under `dma`
+  ([i2c.md](i2c.md), letter d).
 
 ## Not covered yet
 
@@ -866,25 +901,23 @@ Driver gaps:
 - **The debug freeze of a channel** (DBGMCU_AHB1FZR): a halted core
   leaves every channel running, the register at its reset value; born
   with a debugging session that wants a channel stopped with the core.
+- **The transmit engine's `bind()` discards `DmaChannel::reset()`'s
+  false**: a channel whose suspension never comes is left running, and
+  `bind()`'s CxCR store resumes it while the engine reads free; a
+  `start()` then answers true over a block it did not write. Reachable
+  only under a stalled bus, a suspension that never completes; the fix,
+  not built, keeps the engine busy and counts a fault there.
 
 Implemented but not bench-verified:
 
-- **The engines on every serial instance but USART1 (its transmit engine)
-  and USART3 (both)**: the family fixture compiles both engines on USART6
-  and the basic UART4, a transmit engine on USART2 and both on LPUART1; a
-  serial suite on a pair would run them.
-- **The receive engine's `take()` and its `source_left()`**: the I2C
-  host calls both only for a receive channel still running at the STOP,
-  which no letter reaches ([i2c.md](i2c.md)). The one-shot `start(run)`,
-  `start_discard()` and the transmit engine's `start_fixed()` are run by
-  the SPI host's requests, the last two by a request with no receive or no
-  transmit buffer ([spi.md](spi.md), letter v); the transmit engine's
-  `source_left()` by the I2C host's address NACK under `dma` ([i2c.md](i2c.md),
-  letter d).
-- **A transport's channel stopped at the end of its block**: the suites
-  stop transports with a block running and with none, and letter `m` sweeps
-  a copy's end alone; a sweep of a transmit engine's `stop()` across its
-  last beat would measure the paced channel.
+- **The engines on every serial instance but USART1 (its transmit
+  engine), USART2 (its receive engine, `test_stm32h5_serial` letters r,
+  s and g, [usart.md](usart.md)) and USART3 (both)**: each instance's
+  transmit request is measured on a raw channel (letter `r`), and the
+  family fixture compiles both engines on USART6 and the basic UART4, a
+  transmit engine on USART2 and both on LPUART1; the engines themselves
+  need channels the suite's image has all given to other letters (sixteen
+  of sixteen claimed), so an image of their own would run them.
 - **The copy's port choice on a part with other SRAM sizes**: it reads
   the SRAM boundaries off the device header; measured on the STM32H562
   alone.
@@ -892,14 +925,3 @@ Implemented but not bench-verified:
   lost across a gate as letter `i` shows; the receive one needs a
   received character to raise it, which the loop could stage with HDSEL
   and a transmitter, and was not.
-- **The receive ring starved into overrun without the kick**: letter `j`
-  with its clean head of 1024 bytes has not run, and the ten to twenty
-  runs a changed verdict is owed are not yet run. A starvation of another
-  shape (a longer hold-off, the FIFO full for longer) is not measured.
-- **The two-mark count under a held vector**: letter `o` ran once with
-  the count (above), six passes green; the ten to twenty runs a new letter
-  is owed are not yet run, and a hold of five marks or more is staged on
-  the host alone (`test_ring`).
-- **The ring under a peer's stream**: the loop is one USART hearing
-  itself; the host's stream into the console's ring (`brio stress`) or
-  the pair's wires would judge it against an independent sender.

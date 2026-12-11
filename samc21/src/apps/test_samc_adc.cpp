@@ -39,8 +39,9 @@
 //   i  util/analog_sampler.hpp INSIDE A REAL KERNEL, walking a list of
 //      inputs on this converter
 //   j  LEFTADJ and GAINCORR measured, the WINMON and OVERRUN interrupts
-//      each armed alone, and RESRDY as a wake from STANDBY (RUNSTDBY set,
-//      and clear as the control) against bench_sleep.hpp's backstop
+//      each armed alone, and three wakes from STANDBY against
+//      bench_sleep.hpp's backstop: RESRDY (RUNSTDBY set, and clear as the
+//      control), then WINMON and OVERRUN each armed alone
 //   k  FLUSH timed on a slow result: from software into a conversion in
 //      flight and onto an idle converter, and from an event both ways
 //
@@ -1798,9 +1799,76 @@ void tj_more() {
     const bool rtc = benchsleep::backstop_up();
     wake_leg(true, w_on, p_on, b_on, r_on);
     wake_leg(false, w_off, p_off, b_off, r_off);
+
+    // ---- WINMON and OVERRUN as wakes from STANDBY ---------------------------
+    //
+    // The same slow result with RUNSTDBY set and one other interrupt armed
+    // alone: WINMON, the window open above half the awake reading, so the
+    // one result lands inside it; OVERRUN, the converter free-running with
+    // nothing read, so the second result (some 13 ms in) overwrites the
+    // first. Either one ending the sleep is one WFI, ADC0's line pending, the
+    // 300 ms backstop silent, and the counter of that interrupt moved.
+    auto wake_by = [right](bool overrun, uint8_t& wakes, uint32_t& pend, bool& backstop,
+                           uint16_t& seen) {
+        AdcConfig c{.prescaler = AdcPresc::div256, .resolution = AdcRes::bits16,
+                    .average = AdcAverage::samples16,
+                    .adjust = adc_adjres_for_average(AdcAverage::samples16),
+                    .sample_length = 63, .run_standby = true};
+        wakes = 0;
+        pend = 0;
+        backstop = false;
+        seen = 0;
+        if (!adc_up<Adc0>(c)) {
+            return;
+        }
+        Adc0::select(AdcInput::scaled_supply);
+        Adc0::discard(2);
+        const uint8_t flag = overrun ? Adc0::flag_overrun : Adc0::flag_winmon;
+        if (!overrun &&
+            !Adc0::window(AdcWindow::above_lower, static_cast<uint16_t>(right / 2u), 0)) {
+            return;
+        }
+        Adc0::clear_flags(Adc0::flag_resrdy | Adc0::flag_winmon | Adc0::flag_overrun);
+        if (!benchsleep::backstop_arm(9830)) {    // 300 ms of 32768 Hz
+            return;
+        }
+        Nvic::enable(Adc0::irq());
+        Adc0::arm(flag);
+        if (!console_drain()) {
+            Adc0::disarm(flag);
+            Nvic::disable(Adc0::irq());
+            return;
+        }
+        const uint16_t c0 = overrun ? j_overrun : j_winmon;
+        if (overrun) {
+            (void)Adc0::free_running(true);
+        }
+        Adc0::start();
+        wakes = benchsleep::sleep_until<Serial>(
+            SleepMode::standby,
+            [overrun, c0] { return (overrun ? j_overrun : j_winmon) != c0; });
+        pend = benchsleep::first_pending;
+        backstop = benchsleep::rtc_fired;
+        if (overrun) {
+            (void)Adc0::free_running(false);
+        }
+        Adc0::disarm(flag);
+        Nvic::disable(Adc0::irq());
+        (void)Adc0::window_off();
+        seen = static_cast<uint16_t>((overrun ? j_overrun : j_winmon) - c0);
+    };
+    uint8_t w_win = 0, w_ovr = 0;
+    uint32_t p_win = 0, p_ovr = 0;
+    bool b_win = false, b_ovr = false;
+    uint16_t s_win = 0, s_ovr = 0;
+    wake_by(false, w_win, p_win, b_win, s_win);
+    wake_by(true, w_ovr, p_ovr, b_ovr, s_ovr);
     benchsleep::backstop_down();
     j_mode = false;
     constexpr uint32_t adc_bit = 1u << static_cast<uint32_t>(ADC0_IRQn);
+    print(serial, "  STANDBY, WINMON armed alone: ", w_win, " WFI, pending ", hex(p_win), ", backstop ",
+          b_win ? "FIRED" : "silent", ", ", s_win, " WINMON; OVERRUN armed alone: ", w_ovr, " WFI, pending ",
+          hex(p_ovr), ", backstop ", b_ovr ? "FIRED" : "silent", ", ", s_ovr, " OVERRUN", crlf);
     print(serial, "  STANDBY, RUNSTDBY set: ", w_on, " WFI, pending ", hex(p_on),
           ", backstop ", b_on ? "FIRED" : "silent", "; RUNSTDBY clear: ", w_off,
           " WFI, pending ", hex(p_off), ", backstop ", b_off ? "fired" : "SILENT", crlf);
@@ -1811,6 +1879,10 @@ void tj_more() {
     bench.verdict("without RUNSTDBY the converter stops with the core: the backstop ends "
                   "the sleep",
                   b_off && (p_off & adc_bit) == 0u);
+    bench.verdict("WINMON WAKES THE CORE FROM STANDBY: one WFI, ADC0's line, the backstop silent",
+                  w_win == 1u && (p_win & adc_bit) != 0u && !b_win && s_win >= 1u);
+    bench.verdict("OVERRUN WAKES IT TOO: one WFI, ADC0's line, the backstop silent",
+                  w_ovr == 1u && (p_ovr & adc_bit) != 0u && !b_ovr && s_ovr >= 1u);
     Adc0::release();
 }
 

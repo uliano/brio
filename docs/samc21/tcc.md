@@ -465,7 +465,9 @@ running at 3 MHz, is the stopwatch; a third counts events.
     it delivers - a TC counting events on the same channel must count the
     pad's two edges - and then prints what the TCC does with it: the
     erratum's claim, printed rather than judged, as an erratum's presence
-    on one die is not a contract.
+    on one die is not a contract. In thirty runs the TC counted both
+    edges and the TCC ignored them - FAULTA 0, the duty untouched at 503
+    to 505 per mille - as 1.21.9 says.
 16. **The restart action is a retrigger**: INTFLAG.TRG rises on a fault
     exactly when FCTRLA.RESTART is set, and not otherwise.
 17. **The hardware halt freezes the counter while the fault is present
@@ -687,6 +689,13 @@ and `tc.md` carries the capture side's own findings.
   retrigger's own doing and not the erratum's. Recorded as unreproduced,
   not disproved.
 
+**A fault arriving while the core sleeps wakes it** (`test_samc_sleepwalk`
+letter l, ten runs of ten): fault A from the pad walker's wave (32 ticks
+of OSCULP32K) through a LUT onto TCC0's event input raises FAULTA awake
+(31 interrupts in 30 ms); with RUNSTDBY set one WFI ends on TCC0's line,
+woken some 165 us after the sleep began, the RTC backstop silent; with
+it clear the backstop ends the sleep.
+
 ## Not covered yet
 
 Driver gaps (deliberate):
@@ -717,13 +726,6 @@ Not judged, and deliberately so:
 
 Implemented but not bench-verified:
 
-- **The TCC on a clocked synchronous channel** (erratum 1.21.9): letter
-  h prints FAULTA and the duty with the channel's delivery proven by a
-  TC on the same channel; its runs on the bench are what measure it.
-- **The fault inputs in a standby.** The TCC as a wake source is
-  measured (its overflow, letter m); a fault arriving while the core
-  sleeps is untouched - a fault event from a pad the sleepwalking pad
-  walker drives would measure it.
 - **CAPTMARK** (the capture with the ramp index as its MSB): the other
   five advanced actions are bench-verified (finding 33); this one wants
   a RAMP2 waveform with a fault in each of its two cycles.

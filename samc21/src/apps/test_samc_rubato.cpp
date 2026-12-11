@@ -159,10 +159,14 @@
 //      edge so that the tick, the only other wake source armed, is a whole
 //      millisecond away. Mid's first statement before that tick says the
 //      WFI ended on the request; its cycles from the stamp before idle()
-//      are printed and judged in IDLE0. The PM is handed back at IDLE0.
-//      Not walked: STANDBY, where the tick's interrupt is held off across
-//      the WFI (erratum 1.8.13's guard) and a WFI the request did not end
-//      would have no wake at all.
+//      are printed and judged in IDLE0. Then in STANDBY, where idle()
+//      holds the tick's interrupt off across the WFI (erratum 1.8.13's
+//      guard) and a WFI the request did not end would have no wake at all:
+//      the RTC's compare on OSCULP32K armed 50 ms ahead of each run as the
+//      RESCUE (bench_sleep.hpp's backstop), so Mid served with the rescue
+//      unfired says the request ended the sleep, and a run the rescue
+//      ended is counted as a WFI the request did not end. The PM is
+//      handed back at IDLE0.
 //   i  DARK: every object but the Console idle, no time event armed,
 //      TC4's line quiet, the LED's pad not an output, the ceiling the
 //      Console's own, interrupts enabled.
@@ -203,6 +207,8 @@
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
+
+#include "bench_sleep.hpp"
 
 using SysClock = brio::Clock<brio::ClockSource::internal, 48'000'000>;
 constexpr SysClock clock;
@@ -1264,6 +1270,49 @@ uint8_t wfi_leg(SleepMode mode, bool& pending_all, uint32_t& least, uint32_t& mo
 /// a fifth (letter d's comment says how the bounds are drawn).
 constexpr uint32_t wfi_bound = 361u;
 
+/// The rescue of the STANDBY leg: 50 ms of the RTC's 32768 Hz, against a
+/// WFI the request ends some 300 cycles (6 us) after the stamp.
+constexpr uint32_t rescue_ticks = 1638u;
+
+/// The STANDBY leg of letter w: wfi_leg()'s ten runs with the rescue
+/// armed ahead of each. Returns how many ran Mid with the rescue unfired;
+/// `rescued` counts the runs the rescue ended. In STANDBY the tick is held
+/// off across the WFI, so no tick can end the sleep and the run needs no
+/// tick check; its span is printed, not judged (a tick that wrapped inside
+/// it runs at the unmask ahead of PendSV and lengthens it).
+uint8_t wfi_standby_leg(bool& pending_all, uint8_t& rescued, uint32_t& least, uint32_t& most) {
+    least = 0xFFFF'FFFFu;
+    most = 0;
+    uint8_t woke = 0;
+    if (!Pm::set_sleep_mode(SleepMode::standby)) {
+        return 0;
+    }
+    for (int run = 0; run < 10; ++run) {
+        const uint32_t before = Ticker::ticks();
+        if (!brio::wait_until<Ruler>([before] { return Ticker::ticks() != before; }, 2'000)) {
+            break;
+        }
+        if (!benchsleep::backstop_arm(rescue_ticks)) {
+            break;                         // no rescue in the future: the run is not risked
+        }
+        const uint32_t r = Mid::runs;
+        disable_interrupts();
+        post<Mid>(Hit{0});
+        pending_all = pending_all && pendsv_pending();
+        const uint32_t t0 = Ruler::now();
+        P::idle();                         // the STANDBY branch: the tick held off, DSB, WFI, cpsie
+        if (benchsleep::rtc_fired) {
+            ++rescued;
+        } else if (Mid::runs != r) {
+            ++woke;
+            const uint32_t d = net(Mid::entered - t0, ruler);
+            least = d < least ? d : least;
+            most = d > most ? d : most;
+        }
+    }
+    return woke;
+}
+
 void tw_wfi() {
     reset_scenario();
     tracing = false;
@@ -1279,13 +1328,22 @@ void tw_wfi() {
     uint32_t most2 = 0;
     const uint8_t woke0 = wfi_leg(SleepMode::idle0, pending0, least0, most0);
     const uint8_t woke2 = wfi_leg(SleepMode::idle2, pending2, least2, most2);
+    const bool rescue_up = benchsleep::backstop_up();
+    bool pending_s = true;
+    uint8_t rescued = 0;
+    uint32_t least_s = 0;
+    uint32_t most_s = 0;
+    const uint8_t woke_s = rescue_up ? wfi_standby_leg(pending_s, rescued, least_s, most_s) : 0;
+    benchsleep::backstop_down();
     const bool handed_back = Pm::set_sleep_mode(SleepMode::idle0);
     reset_scenario();
     print(serial, "  IDLE0: ", woke0, " of 10 runs served Mid before the next tick, ", least0,
           "..", most0, " cycles from the stamp before idle() to Mid's first statement", crlf);
     print(serial, "  IDLE2: ", woke2, " of 10 runs served Mid before the next tick, ", least2,
           "..", most2, " cycles", crlf);
-    bench.verdict("PendSV stood pending at every WFI", pending0 && pending2);
+    print(serial, "  STANDBY: ", woke_s, " of 10 runs served Mid with the rescue unfired, ", least_s, "..",
+          most_s, " cycles; ", rescued, " ended by the 50 ms rescue", crlf);
+    bench.verdict("PendSV stood pending at every WFI", pending0 && pending2 && pending_s);
     bench.verdict("a pending PendSV ends the WFI in IDLE0: Mid served at the unmask, before "
                   "the next tick (10 runs)",
                   woke0 == 10u);
@@ -1293,6 +1351,9 @@ void tw_wfi() {
                   woke0 == 10u && most0 <= wfi_bound);
     bench.verdict("a pending PendSV ends the WFI in IDLE2 too, before the next tick (10 runs)",
                   woke2 == 10u);
+    bench.verdict("the rescue for STANDBY came up: the RTC on OSCULP32K, its compare armed", rescue_up);
+    bench.verdict("A PENDING PendSV ENDS THE WFI IN STANDBY: Mid served, the 50 ms rescue never fired (10 runs)",
+                  woke_s == 10u && rescued == 0u);
     bench.verdict("the PM handed back at IDLE0", handed_back && Pm::sleep_mode() == SleepMode::idle0);
 }
 
@@ -1425,6 +1486,9 @@ extern "C" void SERCOM5_Handler() {
 
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
+/// Letter w's rescue in STANDBY: a wake-up the request should make unneeded, counted.
+extern "C" void RTC_Handler() { benchsleep::backstop_isr(); }
+
 extern "C" [[gnu::naked]] void PendSV_Handler() { brio::scheduler_exception<K>(); }
 extern "C" [[gnu::naked]] void SVCall_Handler() { brio::scheduler_return(); }
 
@@ -1483,7 +1547,7 @@ int main() {
     bench.letter('e', "depth 2: an interrupt over a preempting dispatch", te_depth2);
     bench.letter('f', "time events: the base turn's order, arm and disarm preempted", tf_timers);
     bench.letter('g', "the request under PRIMASK: served when the section ends", tg_primask);
-    bench.letter('w', "the request pending at the idle's WFI, in IDLE0 and IDLE2", tw_wfi);
+    bench.letter('w', "the request pending at the idle's WFI, in IDLE0, IDLE2 and STANDBY", tw_wfi);
     bench.letter('i', "dark: every object idle, nothing lit", ti_dark);
     bench.letter('h', "the stack's high-water mark", th_stack);
 

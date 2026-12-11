@@ -148,7 +148,7 @@ one configuration.
 | Word, half-word and byte accesses | yes | the byte stream fed as words, its tail as bytes |
 | The input buffer | yes, structurally | the word loop stores back to back, four to a turn |
 | CRC_IDR | yes | `scratch()` |
-| A DMA channel feeding CRC_DR | no | born with the GPDMA chapter, which this stratum has not got |
+| A DMA channel feeding CRC_DR | no | born with its first user: the GPDMA's copy engine ([dma.md](dma.md)) writes memory, not a register |
 
 ## What it costs
 
@@ -167,8 +167,12 @@ the first run's software loop, 20 cycles slower):
 | `util/crc.hpp`'s bitwise CRC-32 | 430086..430106 | 105 |
 
 The floor is the store rate: a word store every 5.13 cycles, against
-the 4 HCLK of 19.4.3's computation - a 28 % gap whose cause is not
-separated ("Not covered yet"). The two word loops are four stores a turn
+the 4 HCLK of 19.4.3's computation, a 28 % gap, and the split points at
+the unit, not the path: the same 1024 stores to another AHB peripheral's register (GPDMA2 channel
+7's CSAR) take 1799 cycles, 1.75 a store, so the path to the bus takes a
+store far faster than the CRC takes one, and with the instruction cache off
+the stores to the CRC take 5906 cycles, 5.76 a store - every one of
+twenty runs on the two boards. The two word loops are four stores a turn
 (the release disassembly: four aligned loads, four REVs for the byte
 stream, four stores, an add, a compare and a branch), within 13 % and
 18 % of that floor: four words share one turn's branch. A byte stream
@@ -221,19 +225,13 @@ every run `ALL: 22 pass, 0 fail`.
 Driver gaps, each with its reason:
 
 - **The DMA feed** (a memory-to-memory GPDMA channel into
-  `data_address()`): born with the GPDMA chapter, which this stratum has
-  not got.
+  `data_address()`): born with its first user; the GPDMA driver
+  ([dma.md](dma.md)) has the channels, and its copy engine writes
+  memory, not a fixed register.
 - **A util-level hook** (util's CRC served by this unit): a design
   question about util/, not this stratum's.
 
 Implemented, not bench-verified, each with what would measure it:
-
-- **The store rate's 28 %**: back-to-back word stores land one every
-  5.13 cycles against the 4 HCLK of 19.4.3's computation; whether the
-  AHB path to the unit or the unit itself sets the 5.13 is not
-  separated. Stores to another AHB peripheral's register at the same
-  rate, or the same loop with the instruction cache off, would tell the
-  two apart.
 
 - **The RTYPE swaps**: compiled on the H543/H553 and the H5Ex/H5Fx
   headers; a part of those classes on the bench.

@@ -30,7 +30,9 @@
 //      word path, big-endian assembly; from a word and from offset 1),
 //      feed(span of words), the half-word and the byte path, and
 //      util/crc.hpp's bitwise loop, at 250 MHz beside the unit's store
-//      rate and RM0481's figure of one byte per HCLK cycle
+//      rate and RM0481's figure of one byte per HCLK cycle; the same store
+//      loop aimed at another AHB1 register and run with the instruction
+//      cache off (printed: whose the store rate's cycles are)
 //   e  the rules no register enforces: an even polynomial and one wider
 //      than its size refused and nothing written; a swap refused on a part
 //      without RTYPE (19.3)
@@ -45,7 +47,9 @@
 #include "board.hpp"
 #include "stm32h5/clock.hpp"
 #include "stm32h5/crc.hpp"
+#include "stm32h5/dma.hpp"
 #include "stm32h5/dwt.hpp"
+#include "stm32h5/icache.hpp"
 #include "stm32h5/nvic.hpp"
 #include "stm32h5/platform.hpp"
 #include "stm32h5/reset.hpp"
@@ -442,6 +446,38 @@ void td_cost() {
         (void)s;
         cyc_soft = CycleCounter::now() - t0;
     }
+    // Whose are the store rate's cycles, the unit's or the path's? The same
+    // 1024 stores, unrolled alike, (1) to another AHB1 peripheral's
+    // register - GPDMA2 channel 7's CSAR, a plain register of a channel
+    // that is off (16.8.14), behind the same bus as the CRC (RM0481 2.3.2,
+    // table 3) - and (2) to the CRC with the instruction cache off, the
+    // loop then fetched from the flash.
+    Dma<2>::init();
+    volatile uint32_t& other = DmaChannel<2, 7>::regs().CSAR;
+    const uint32_t other_before = other;
+    uint32_t cyc_other = 0;
+    uint32_t cyc_uncached = 0;
+    {
+        InterruptGuard g;
+        t0 = CycleCounter::now();
+        for (uint32_t i = 0; i < 128u; ++i) {
+            other = i; other = i; other = i; other = i;
+            other = i; other = i; other = i; other = i;
+        }
+        __DSB();
+        cyc_other = CycleCounter::now() - t0;
+        other = other_before;
+        (void)Icache::disable();
+        (void)Crc::configure(crc32_mpeg2_config);
+        t0 = CycleCounter::now();
+        for (uint32_t i = 0; i < 128u; ++i) {
+            Crc::feed(i); Crc::feed(i); Crc::feed(i); Crc::feed(i);
+            Crc::feed(i); Crc::feed(i); Crc::feed(i); Crc::feed(i);
+        }
+        (void)Crc::value();
+        cyc_uncached = CycleCounter::now() - t0;
+        (void)Icache::enable();
+    }
     // Hundredths of a cycle per byte.
     const auto per100 = [](uint32_t cycles) { return (cycles * 100u) / n; };
     print(serial, "  per 4096 bytes at 250 MHz: bytes via words ", cyc_bytes_word, " (", per100(cyc_bytes_word),
@@ -449,7 +485,12 @@ void td_cost() {
           per100(cyc_half), "), bytes ", cyc_byte, " (", per100(cyc_byte), "), software ", cyc_soft, " (",
           per100(cyc_soft), ")", crlf, "  1024 back-to-back word stores: ", cyc_store, " cycles (",
           (cyc_store * 100u) / 1024u, "/100 a store); 4092 bytes from offset 1: ", cyc_bytes_offset, " cycles",
+          crlf, "  the same 1024 stores to GPDMA2 channel 7's CSAR: ", cyc_other, " cycles (",
+          (cyc_other * 100u) / 1024u, "/100 a store); to the CRC with the instruction cache off: ", cyc_uncached,
+          " cycles (", (cyc_uncached * 100u) / 1024u, "/100 a store) - printed, to tell the path's share of the "
+          "store rate from the unit's",
           crlf);
+    bench.verdict("the instruction cache back on after the uncached run", Icache::enabled());
     // The unit's ceiling: 4 HCLK per word with the input buffer (19.4.3),
     // one cycle a byte - 4096 cycles. The loop cannot beat it; a CPU feed
     // within 2x of it (8192) is the store rate the bus allows a word loop.

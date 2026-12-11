@@ -69,6 +69,10 @@ static_assert(!twi_baud_for(64'000'000u, I2cSpeed::standard_100k).has_value());
 // so the speed is refused there, not approximated; 12 MHz reaches it.
 static_assert(!twi_baud_for(8'000'000u, I2cSpeed::fast_plus_1m).has_value());
 static_assert(twi_baud_for(12'000'000u, I2cSpeed::fast_plus_1m).has_value());
+// The tables give 1 MHz at 10 MHz of CLK_PER (DB table 39-22, DA table
+// 37-21): accepted exactly there, refused just below.
+static_assert(twi_baud_for(10'000'000u, I2cSpeed::fast_plus_1m).has_value());
+static_assert(!twi_baud_for(9'999'999u, I2cSpeed::fast_plus_1m).has_value());
 #else
 // THE AVR EA (DS40002443A 27.3.2.2.1, its duty measured: twi_low_ticks).
 // At 20 MHz with the specification's edges charged every speed is decided

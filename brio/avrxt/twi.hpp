@@ -72,10 +72,12 @@
  * the clock task - MBAUD is computed from the rate the clock type
  * claims, never read from the hardware - and before sei(); none of them
  * waits. I2cHost::start() is the arbiter's, called from its handler in
- * the main context, and never waits: a START told to go out on a Busy
- * bus is held by the silicon and leaves by itself when the bus goes
- * Idle, and a request whose speed is not the one in force pays an
- * ENABLE cycle there, between tenures. I2cHost::isr() is the body of the
+ * the main context. It reads the bus before it writes a START: a bus
+ * reading Busy is watched for at most 100 us (judge_busy()) and answered
+ * i2c_bus_busy when a tenure explains it, a line held low on a bus read
+ * free is answered i2c_line_held, and nothing is written either way; a
+ * free bus costs two loads. A request whose speed is not the one in
+ * force pays an ENABLE cycle there, between tenures. I2cHost::isr() is the body of the
  * host vector (TWIn_TWIM_vect) and I2cClient::isr() of the client vector
  * (TWIn_TWIS_vect): the program's ISR calls it and nothing else does,
  * and like every handler in brio it runs to completion, no other
@@ -502,15 +504,13 @@ constexpr uint8_t twi_baud_min(I2cSpeed s) {
  * (the divider cannot go that fast at this clock - even BAUD = 0 gives
  * a slower SCL than asked, and a speed is never approximated in
  * silence) or above 255 (nor that slow). Empty too at a clock of 0,
- * and for Fm+ at a CLK_PER at or below twi_fm_plus_min_clk_hz where
- * that floor is not 0 (the AVR EA's 12 MHz).
+ * and for Fm+ at a CLK_PER below twi_fm_plus_min_clk_hz (the AVR DA/DB's
+ * tables: 1 MHz at 10 MHz; the AVR EA's: over 12 MHz).
  */
 constexpr std::optional<uint8_t> twi_baud_for(uint32_t clk_hz, I2cSpeed s,
                                               uint32_t rise_ns = 0, uint32_t fall_ns = 0) {
     if (clk_hz == 0) return {};
-    if constexpr (twi_fm_plus_min_clk_hz != 0) {
-        if (s == I2cSpeed::fast_plus_1m && clk_hz <= twi_fm_plus_min_clk_hz) return {};
-    }
+    if (s == I2cSpeed::fast_plus_1m && clk_hz < twi_fm_plus_min_clk_hz) return {};
     if (rise_ns == 0) rise_ns = twi_rise_budget_ns(s);
     if (fall_ns == 0) fall_ns = twi_fall_budget_ns(s);
     const uint32_t f_scl = twi_scl_hz(s);

@@ -211,7 +211,7 @@ The verbs, by purpose:
 | window comparator | `window(Window::below/above/inside/outside, low, high)` (single-ended format), `window_signed(mode, low, high)` (the differential two's-complement format, 33.5.16), `window_off()`, `window_hit()` (about the last result read), `window_flag()` / `clear_window_flag()` (the live flag) |
 | interrupts | `enable_resrdy_interrupt(bool)`, `enable_wcmp_interrupt(bool)`; ISR bodies `resrdy()`, `wcmp()` (return the result; the app binds the vectors and posts); `selected()` (the MUXPOS code in effect, to label a result in the glue), `input_code(input)` constexpr |
 | events | `start_on(EventChannel<n>{})` (a conversion per rising edge of the channel), `start_on_events(bool)`; generator `EvAdc0Ready`, user `EvAdc0Start` (evsys.hpp) |
-| clock | `commit(hz)` - the `ClockUser` hook a `DynamicClock` calls: re-picks the prescaler for the CLK_ADC in effect before the switch (init's on the first commit, the last commit's after: a gap in "Not covered yet"), within range; `clock_ok()` says whether the last commit FOUND an in-range prescaler (commit itself stays void and best-effort by the ClockUser contract) |
+| clock | `commit(hz)` - the `ClockUser` hook a `DynamicClock` calls: re-picks the prescaler for the CLK_ADC chosen at init, within range (a round trip of the clock comes back to it); `clock_ok()` says whether the last commit FOUND an in-range prescaler (commit itself stays void and best-effort by the ClockUser contract) |
 
 Arithmetic: `ref_mv(Ref, known_mv)` (`avrxt/vref.hpp`), `adc_mv(counts,
 steps, ref_mv)`, `adc_mv_signed(...)` (`util/analog.hpp`, pure),
@@ -367,11 +367,10 @@ CLK_PER, and a prescaler valid at one rate can be out of range at
 another. `Adc<0>` is a `ClockUser`: listed among the clock's users
 (`DynamicClock<Boot, Serial, Adc<0>>` - a dynamic clock that does not
 list it fails the `init` of the ADC), its `commit(hz)` re-picks the
-prescaler to keep the CLK_ADC in effect before the switch as close as
-possible and within range (the one chosen at init on the first
-commit; each commit then aims at the last one's, so a round trip of
-the clock can leave it slower, a gap listed under "Not covered yet"):
-it stops, waits for the converter to be idle, rewrites,
+prescaler to keep the CLK_ADC chosen at init as close as possible and
+within range - every commit aims at init's, never at the last one's,
+so a round trip through a rate that forced a slower CLK_ADC comes back
+to init's: it stops, waits for the converter to be idle, rewrites,
 and resumes free-running if it was on. Sample and init delays are in
 CLK_ADC cycles, so they scale with it. What the owner must do: pause
 event-started conversions (`start_on_events(false)`) before asking for
@@ -427,6 +426,13 @@ at 2000 mV from the 2.048 V reference against VDD as the reference:
   window hits below -1000 on a -1400 differential result and not
   below -2000; a live 24 -> 12 MHz commit moves a dacref reading by
   3 counts and `clock_ok()` stays true.
+- A round trip of the clock comes back to init's CLK_ADC (letter x on
+  the AVR128DB64): `init()` at /12, CLK_ADC 2 MHz at 24 MHz; at 12 MHz
+  the commit picks 1.5 MHz, the nearest in range; back at 24 MHz it
+  aims at init's 2 MHz again and reaches it - twenty runs of twenty.
+  With commit aiming at the last CLK_ADC instead (each commit rewriting
+  the one target), the same letter came back at 1.5 MHz: the run that
+  proves the letter can fail.
 - `run_standby`, in a real STANDBY (`test_avr_sleep` o, 5 V): a
   conversion started by a PIT divider through the event system runs
   with the CPU asleep and its RESRDY interrupt ends the sleep, reading
@@ -800,11 +806,6 @@ Driver gaps:
 - On the EA, the per-sample stream (SAMPRDY into a ring): declined at
   the rates where it matters (64 CPU cycles a sample at 312 ksps); a
   block engine is born with its first user.
-- The DA/DB's `commit()` aims at the LAST CLK_ADC, not init's as its
-  comment says (`clk_adc_hz_` rewritten by each commit): a round trip
-  of the clock can leave it slower. The EA's keeps init's target apart;
-  the same fix moves every DA/DB image that commits - owed with a DA/DB
-  on the desk to run them.
 - The 8-bit single conversion's free-running rate on the EA: 0.4 .. 10 %
   under table 31-7/31-8, up to 6 % under `adc_period_cycles()`, its
   period growing 0.993 CLK_ADC per SAMPDUR count against the 12-bit's 1
@@ -813,6 +814,9 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- the commit's fix on the AVR128DB48 and the AVR128DA48 (every DA/DB
+  image that commits moved with it): measured on the AVR128DB64 alone,
+  the other boards being off the desk; letter x on each would;
 - the 200 us reference start-up case on the DA/DB (32.768 kHz main
   clock: a serial console cannot follow it, so it needs a sleepy
   application); `debug_run` (needs a debugger session); on the EA

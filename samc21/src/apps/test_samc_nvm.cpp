@@ -33,11 +33,14 @@
 //      and STATUS.PROGE raised by a deliberately invalid command
 //   g  the cache measured as time: a flash-resident loop with CACHEDIS
 //      clear, set, and after INVALL
+//   h  the ISR body, Nvm::isr(), bound in NVMCTRL_Handler: ERROR from a
+//      reserved command and READY at an RWWEE erase's end, each armed alone
 //
 //   m  (by name only) THE MAIN ARRAY, which costs one row of code-flash
 //      endurance per run: the same erase/program round trip on the last
-//      row of the part, and the AHB stall measured - the counter-proof
-//      to letter d. Ask for it when you want the number; z does not.
+//      row of the part, a rewrite read back through the cache, and the AHB
+//      stall measured - the counter-proof to letter d. Ask for it when you
+//      want the number; z does not.
 //
 // build: boards = c21j
 // build: monitor_speed = 115200
@@ -81,6 +84,8 @@ using brio::print;
 using brio::Nvm;
 using brio::NvmArray;
 using brio::NvmError;
+using brio::NvmFlag;
+using brio::Nvic;
 
 // ---------------------------------------------------------------------------
 // Where this suite is allowed to write
@@ -746,6 +751,78 @@ void tf_protection() {
 }
 
 // =============================================================================
+// h - the ISR body, Nvm::isr(), bound in a real handler
+// =============================================================================
+//
+// Every other letter awaits its commands by polling READY. Here the vector
+// is bound (NVMCTRL_Handler below) and each flag armed alone. ERROR: the
+// reserved command code of letter f, which raises STATUS.PROGE and with it
+// INTFLAG.ERROR - the body must answer ERROR and leave it cleared, STATUS
+// standing for the caller. READY: an RWWEE row erase issued by hand (no
+// polling of READY, which a command() would do) and READY armed once it is
+// low, the handler waited for on the ruler within the erase budget. READY is
+// what 27.8.6 calls the controller's readiness; whether the body's
+// write-one-to-clear takes it down is printed, and the handler disarms READY
+// after its first entry, so a flag that is a level cannot hold the line.
+volatile uint8_t nvm_isr_mask = 0;
+volatile uint32_t nvm_isr_entries = 0;
+
+void th_isr() {
+    Nvm::disarm(NvmFlag::ready | NvmFlag::error);
+    Nvic::enable(NVMCTRL_IRQn);
+
+    // ERROR, armed alone.
+    Nvm::clear_status();
+    Nvm::clear_flags(NvmFlag::error);
+    nvm_isr_mask = 0;
+    nvm_isr_entries = 0;
+    Nvm::arm(NvmFlag::error);
+    const NvmError bad = Nvm::command(0x07u);
+    // The handler runs as soon as ERROR rises, inside command()'s poll or at
+    // its return; 1 ms covers it either way.
+    (void)brio::wait_until<Ruler>([] { return nvm_isr_entries != 0u; }, 1'000u);
+    Nvm::disarm(NvmFlag::error);
+    const uint8_t err_mask = nvm_isr_mask;
+    const uint32_t err_entries = nvm_isr_entries;
+    const bool err_left = (Nvm::flags() & NvmFlag::error) != 0u;
+    const bool proge_standing = Nvm::status().program_error;
+    Nvm::clear_status();
+
+    // READY, armed once the erase has taken it down.
+    (void)brio::wait_until<Ruler>([] { return Nvm::ready(); }, erase_budget_us);
+    nvm_isr_mask = 0;
+    nvm_isr_entries = 0;
+    Nvm::address(NvmArray::rwwee, scratch_row);
+    NVMCTRL_REGS->NVMCTRL_CTRLA = static_cast<uint16_t>(
+        NVMCTRL_CTRLA_CMD(NVMCTRL_CTRLA_CMD_RWWEEER_Val) |
+        NVMCTRL_CTRLA_CMDEX(NVMCTRL_CTRLA_CMDEX_KEY_Val));
+    const bool went_low = !Nvm::ready();
+    Nvm::arm(NvmFlag::ready);
+    const bool handled = brio::wait_until<Ruler>([] { return nvm_isr_entries != 0u; }, erase_budget_us);
+    const uint8_t rdy_mask = nvm_isr_mask;
+    const bool ready_after = Nvm::ready();
+    const NvmError erased = Nvm::outcome();
+    Nvm::disarm(NvmFlag::ready | NvmFlag::error);
+    Nvic::disable(NVMCTRL_IRQn);
+    const bool row_erased = all_erased(scratch_row, Nvm::row_size);
+
+    print(serial, "  ERROR armed alone: the body answered ", brio::hex(err_mask), " over ", err_entries,
+          " entries, INTFLAG.ERROR after it ", err_left ? "STILL UP" : "clear", ", STATUS.PROGE ",
+          proge_standing ? "standing" : "GONE", crlf);
+    print(serial, "  READY armed after an RWWEE erase took it down (", went_low ? "low" : "NOT LOW",
+          "): the body answered ", brio::hex(rdy_mask), ", READY reads ", ready_after ? "1" : "0",
+          " after the body's write-one-to-clear", crlf);
+    bench.verdict("the reserved command still answers program_error with the vector bound",
+                  bad == NvmError::program_error);
+    bench.verdict("THE BODY ON ERROR: answered ERROR, cleared it, and left STATUS.PROGE for the caller",
+                  (err_mask & NvmFlag::error) != 0u && !err_left && proge_standing);
+    bench.verdict("THE BODY ON READY: the erase's end taken in the handler, the answer READY",
+                  went_low && handled && (rdy_mask & NvmFlag::ready) != 0u);
+    bench.verdict("and the erase itself whole: no error, the row reads 0xFF",
+                  erased == NvmError::none && row_erased);
+}
+
+// =============================================================================
 // m - the main array, and the stall (outside z: costs one row of wear)
 // =============================================================================
 void tm_main_array() {
@@ -781,6 +858,24 @@ void tm_main_array() {
     Nvm::read(main_scratch_row, in_span());
     bench.verdict("a main-array page programs", wr == NvmError::none);
     bench.verdict("and reads back byte-exact", pattern_matches());
+
+    // THE CACHE ACROSS A ROW REWRITE. The main array is cached (letter g),
+    // and the page was just read through it; the row is erased and the page
+    // programmed with another pattern, no INVALL, and read again. What the
+    // cache still holds between the two reads depends on the code the
+    // rewrite fetches (eight lines of eight bytes, direct-mapped, 27.6.7):
+    // the verdict is the program's - a read, a rewrite, a read returns the
+    // new bytes - and does not prove that a line of the old page survived
+    // to be invalidated.
+    const bool cache_on = Nvm::cache_enabled();
+    const NvmError re_erased = Nvm::erase_row(NvmArray::main, main_scratch_row);
+    fill_pattern(0x3Au);
+    const NvmError re_written = Nvm::program_page(NvmArray::main, main_scratch_row, out_span());
+    Nvm::read(main_scratch_row, in_span());
+    bench.verdict("THE CACHE AFTER A ROW REWRITE: the cache on, the page read just before reads the new "
+                  "pattern right after the erase and the program, with no INVALL",
+                  cache_on && re_erased == NvmError::none && re_written == NvmError::none &&
+                      pattern_matches());
 
     // The counter-proof to letter d. Here the CPU CANNOT run: an
     // instruction fetch is a main-array read, and 27.6.4.1 says such a
@@ -959,11 +1054,21 @@ void banner() {
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 extern "C" void SERCOM5_Handler() { (void)Serial::isr(); }
 
-// NVMCTRL's own line is deliberately NOT bound: every command in this
-// suite is awaited by polling INTFLAG.READY, which is what the driver
-// does. The ISR body exists (Nvm::isr()) and letter a exercises it as a
-// function - binding the vector would need an armed interrupt and a
-// handler with something to do, which is the sleep pass's business.
+/// Letter h's handler: the driver's body, its answer kept, and READY
+/// disarmed after its first entry (the letter's comment says why).
+extern "C" void NVMCTRL_Handler() {
+    const uint8_t p = brio::Nvm::isr();
+    nvm_isr_mask = static_cast<uint8_t>(nvm_isr_mask | p);
+    nvm_isr_entries = nvm_isr_entries + 1u;
+    if ((p & brio::NvmFlag::ready) != 0u) {
+        brio::Nvm::disarm(brio::NvmFlag::ready);
+    }
+}
+
+// NVMCTRL's line is bound above for letter h alone, which arms its flags
+// and enables the line for its own two legs; every other command in this
+// suite is awaited by polling INTFLAG.READY, as the driver's verbs do,
+// with the line disabled.
 
 int main() {
     const bool clock_ok = SysClock::init();
@@ -979,6 +1084,7 @@ int main() {
     bench.letter('e', "util/nv_heap.hpp on the RWWEE array", te_heap);
     bench.letter('f', "region locks and error reporting", tf_protection);
     bench.letter('g', "the NVM cache, measured as time", tg_cache);
+    bench.letter('h', "the ISR body, Nvm::isr(), bound: ERROR and READY each armed alone", th_isr);
     bench.letter('m', "the MAIN array and its stall (one row of wear)",
                  tm_main_array, false);
 

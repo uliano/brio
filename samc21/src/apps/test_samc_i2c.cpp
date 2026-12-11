@@ -36,7 +36,7 @@
 // a clock that runs fast. Every other letter runs at the standard rate f
 // times.
 //
-// THE ENGINED HOST (letters p, q, r and s): the same SERCOM with a
+// THE ENGINED HOST (letters p, q, r, s and w): the same SERCOM with a
 // DmaTxEngine on channel 1, the two host types taking SERCOM3 in turn
 // (switch_to(), the vectors following `mode`). p proves the engine named
 // by the Request - a write from one byte on the engine, what it cannot
@@ -47,7 +47,10 @@
 // abandoning the block once, the next engined write exact at the peer; s,
 // not in `z`, writes for ten minutes beside the
 // console moved onto its own transmit engine (channel 0), every console
-// line numbered and carrying its CRC for the host to judge.
+// line numbered and carrying its CRC for the host to judge; w stages the
+// release contract's worst case - the engined host gated with ENABLE set
+// after a write, beside I2cHost::release() - and judges the same host's
+// next init() and first engined write at the peer.
 //
 // Letters that need the peer say so and FAIL LOUDLY rather than
 // hanging. Nothing here wears flash.
@@ -185,9 +188,13 @@ constexpr uint32_t bus_rise_ns = 166;
 volatile bool xfer_done = false;
 volatile uint8_t xfer_status = i2c_ok;
 volatile uint32_t isr_completions = 0;
-bool bus_ao_live = false;
-bool timed_ao_live = false;   ///< letter l's TIMED arbiter takes the completions
-bool timed_dma_live = false;  ///< letter r's TIMED arbiter over the engined host takes them
+// The three consumer switches below are written by main around the work
+// and read in SERCOM3_Handler and DMAC_Handler: volatile, so the compiler
+// cannot fold the `= true ... = false` pair across the work between them
+// and send a completion to the wrong consumer.
+volatile bool bus_ao_live = false;
+volatile bool timed_ao_live = false;   ///< letter l's TIMED arbiter takes the completions
+volatile bool timed_dma_live = false;  ///< letter r's TIMED arbiter over the engined host takes them
 
 /// Which host owns SERCOM3: the pump-only I2cHw, or I2cDma - every helper
 /// below (tenure(), engine_up(), host_start()) and the two vectors follow
@@ -2583,10 +2590,11 @@ void tn_wake() {
 // peer's SDA fall before the bus monitor has registered it; AT it the two STARTs fall inside each
 // other's detection and the wired AND arbitrates: the host whose address
 // has the first 1 where the other has a 0 loses. That lag is the two
-// chips' latencies and nothing the letter assumes: a coarse pass (every
-// 32 core cycles from 0 to 2048) finds the first lag at which the peer
-// goes first, and a fine pass sweeps the 128 cycles below
-// it to 32 above in steps of 2, TWICE: this board aiming deaf_addr
+// chips' latencies and nothing the letter assumes: TWICE, a coarse pass
+// (every 32 core cycles from 0 to 2048) finds the first lag at which T2 no
+// longer goes first alone and the first at which the peer goes first, and a
+// fine pass sweeps from 192 cycles below the one to 32 above the other in
+// steps of 2 (to_two_hosts() has the arithmetic): this board aiming deaf_addr
 // (above the peer's 0x11: a collision is this board's i2c_arb_lost, the
 // peer's tenure complete) and aiming 0x08 (below it: the peer's
 // report_arblost, this board's T2 complete - an address NACK, nobody
@@ -2763,23 +2771,47 @@ void to_two_hosts() {
                       parked == i2c_bus_busy && parked_us < 100u && prep &&
                       (pr.flags & twilink::report_host_ok) != 0u && pr.count == 16u);
 
-    // SECOND: the race. The coarse pass: the first lag at which the peer
-    // goes first.
-    uint32_t cross = 0;
-    uint8_t coarse_broken = 0;
-    for (uint32_t lag = 0; lag <= 2048u && cross == 0u; lag += 32u) {
-        const Race k = classify(race_once(twilink::deaf_addr, lag));
-        if (k == Race::broken) ++coarse_broken;
-        if (k == Race::there_first) cross = lag;
-    }
-    print(serial, "  the coarse pass: the peer first from a lag of ", cross, " cycles (",
-          coarse_broken, " broken)", crlf);
+    // SECOND: the race, once aiming each address. Each pass measures its own
+    // crossing first, coarse: `edge`, the first lag at which T2 no longer
+    // goes first alone (a collision or the peer first), and `cross`, the
+    // first at which the peer goes first. A collision needs the two STARTs
+    // inside each other's detection, so a coarse step of 32 cycles mostly
+    // steps over it, and the band where collisions land is measured wider
+    // than that step and below the crossing: 576..684 under a crossing at
+    // 704 (128 below it), and the crossing itself wandered by 64 between two
+    // passes of one y run (704, 768). So the fine sweep runs from 192 cycles
+    // below `edge` (the band's 128 and that wander's 64, two coarse steps) to
+    // one coarse step above `cross` (a crossing seen a step early): every 2
+    // cycles, about 112 attempts of some 70 ms, measured again in each pass
+    // and never carried over from the other's.
     uint8_t count[2][5] = {};
     uint32_t first_hit[2] = {0, 0}, last_hit[2] = {0, 0};
-    if (cross != 0u) {
-        const uint32_t from = cross > 128u ? cross - 128u : 0u;
-        for (uint8_t dir = 0; dir < 2; ++dir) {
-            const uint8_t t2_addr = dir == 0 ? twilink::deaf_addr : 0x08u;
+    uint32_t cross_of[2] = {0, 0}, edge_of[2] = {0, 0};
+    uint8_t coarse_broken = 0;
+    for (uint8_t dir = 0; dir < 2; ++dir) {
+        const uint8_t t2_addr = dir == 0 ? twilink::deaf_addr : 0x08u;
+        uint32_t cross = 0;
+        uint32_t edge = 0;
+        bool edge_seen = false;
+        for (uint32_t lag = 0; lag <= 2048u && cross == 0u; lag += 32u) {
+            const Race k = classify(race_once(t2_addr, lag));
+            if (k == Race::broken) {
+                ++coarse_broken;
+                continue;
+            }
+            if (k != Race::here_first && !edge_seen) {
+                edge = lag;
+                edge_seen = true;
+            }
+            if (k == Race::there_first) cross = lag;
+        }
+        cross_of[dir] = cross;
+        edge_of[dir] = edge;
+        print(serial, "  aiming ", hex(t2_addr), ", the coarse pass: T2 no longer first alone from a lag of ",
+              edge, " cycles, the peer first from ", cross, crlf);
+        if (cross == 0u) continue;
+        const uint32_t from = edge > 192u ? edge - 192u : 0u;
+        {
             for (uint32_t lag = from; lag <= cross + 32u; lag += 2u) {
                 const RaceRun x = race_once(t2_addr, lag);
                 const Race k = classify(x);
@@ -2798,14 +2830,15 @@ void to_two_hosts() {
         }
     }
     for (uint8_t dir = 0; dir < 2; ++dir) {
-        print(serial, "  aiming ", hex(dir == 0 ? twilink::deaf_addr : uint8_t{0x08}), ": this board first ",
+        print(serial, "  aiming ", hex(dir == 0 ? twilink::deaf_addr : uint8_t{0x08}), ", lags ",
+              edge_of[dir] > 192u ? edge_of[dir] - 192u : 0u, "..", cross_of[dir] + 32u, ": this board first ",
               count[dir][0], ", the peer first ", count[dir][1], ", COLLISIONS lost here ",
               count[dir][2], ", lost there ", count[dir][3], " (lags ", first_hit[dir], "..",
               last_hit[dir], "), broken ", count[dir][4], crlf);
     }
-    bench.verdict("the two hosts' latencies cross: below some lag this board's T2 goes first, "
-                  "above it the peer's START, and T2 is refused i2c_bus_busy by start()",
-                  cross != 0u && coarse_broken == 0u);
+    bench.verdict("the two hosts' latencies cross in both passes: below some lag this board's T2 goes "
+                  "first, above it the peer's START, and T2 is refused by start()",
+                  cross_of[0] != 0u && cross_of[1] != 0u && coarse_broken == 0u);
     bench.verdict("A LIVE COLLISION, LOST HERE: aiming above the peer's address, attempts "
                   "inside the window come back i2c_arb_lost while the peer's tenure completes",
                   count[0][2] != 0u && count[0][3] == 0u && count[0][4] == 0u);
@@ -2921,6 +2954,84 @@ bool engined(const EngineRun& x, uint16_t n, const uint8_t* src) {
 bool pumped(const EngineRun& x, uint32_t e) {
     return x.st == i2c_ok && x.sercom == e && x.dmac == 0u && x.btcnt == slot_mark &&
            x.faults == 0u;
+}
+
+// ---- w - a released requester: what reaches the same host's next init() --------
+
+/**
+ * THE RELEASE CONTRACT'S WORST CASE ON THE ENGINED HOST (docs/samc21/dmac.md;
+ * test_samc_uart's letter w measures it on the Uart). Each round: an engined
+ * write of 32 to the peer, exact, the channel's block over; then a release -
+ * I2cHost::release(), and one that skips the disable, channel 1 put away and
+ * both clocks gated with ENABLE still set, the pins handed back - what the
+ * gated instance holds read through its bus clock (printed: the I2C host's
+ * transmit request is not DRE, and which flag stands behind the gate is the
+ * finding); then the same host's init() and a first engined write of 254,
+ * judged at the peer and by the entries and the slot (letter p's shape: two
+ * SERCOM entries, one DMAC entry, the block's count and source end).
+ */
+void tw_released() {
+    if (!switch_to(Mode::engined)) {
+        bench.verdict("the engined host comes up (channel 1 armed)", false);
+        (void)switch_to(Mode::pump);
+        return;
+    }
+    link_engine = I2cEngine::interrupt;   // the command channel on the pump
+    if (!need_peer()) {
+        (void)switch_to(Mode::pump);
+        return;
+    }
+    static const char* const names[] = {"I2cHost::release()", "gated with ENABLE set"};
+    bool staged[2] = {};
+    uint8_t held_flags[2] = {};
+    bool held_enabled[2] = {};
+    bool next_ok[2] = {};
+    for (uint8_t k = 0; k < 2u; ++k) {
+        (void)engine_up();
+        fill(bigbuf, 32, static_cast<uint8_t>(0x21u + k));
+        if (serve_count(32)) {
+            link_engine = I2cEngine::dma;
+            const EngineRun x = engine_run(wreq(twilink::dut_addr, bigbuf, 32));
+            link_engine = I2cEngine::interrupt;
+            staged[k] = peer_took(bigbuf, 32) && engined(x, 32, bigbuf);
+        }
+        if (k == 0u) {
+            I2cDma::release();
+        } else {
+            DmaTxEngine<1>::release();
+            Nvic::disable(Raw::irq());
+            Raw::regs().SERCOM_INTENCLR = I2cmFlag::all;
+            GclkChannel::disconnect(Raw::gclk_core_id());
+            Raw::bus_clock(false);
+            Pin<'A', 22>::release();
+            Pin<'A', 23>::release();
+        }
+        Raw::bus_clock(true);
+        held_flags[k] = static_cast<uint8_t>(Raw::regs().SERCOM_INTFLAG);
+        held_enabled[k] = Raw::enabled();
+        Raw::bus_clock(false);
+        const bool up = engine_up();
+        fill(bigbuf, 254, static_cast<uint8_t>(0x61u + k));
+        if (up && serve_count(254)) {
+            link_engine = I2cEngine::dma;
+            const EngineRun x = engine_run(wreq(twilink::dut_addr, bigbuf, 254));
+            link_engine = I2cEngine::interrupt;
+            const bool took = peer_took(bigbuf, 254);
+            print_run("the next init()'s first engined write of 254", x);
+            next_ok[k] = engined(x, 254, bigbuf) && took;
+        }
+        print(serial, "  released by ", names[k], ": the gated SERCOM3 reads INTFLAG ", hex(held_flags[k]),
+              ", ENABLE ", held_enabled[k] ? 1u : 0u, "; the next write ", next_ok[k] ? "whole" : "NOT WHOLE",
+              crlf);
+    }
+    (void)switch_to(Mode::pump);
+    bench.verdict("the stage: an engined write of 32 exact at the peer before each release",
+                  staged[0] && staged[1]);
+    bench.verdict("I2cHost::release() disables: the gated instance reads ENABLE clear", !held_enabled[0]);
+    bench.verdict("the worst case staged: gated with ENABLE still set", held_enabled[1]);
+    bench.verdict("THE SAME HOST'S NEXT init() after either: its first engined write of 254 exact at the "
+                  "peer, two SERCOM entries, one DMAC entry, the block whole, nothing abandoned",
+                  next_ok[0] && next_ok[1]);
 }
 
 void tp_engine() {
@@ -3691,6 +3802,9 @@ int main() {
                         tr_timed_engine);
     bench.letter('s', "THE SOAK: engined writes beside the console's engine, ten minutes (peer)",
                  ts_soak, false);
+    bench.second_letter('w', "A RELEASED REQUESTER: the engined host gated with ENABLE set, its next "
+                             "init() and first write (peer)",
+                        tw_released);
 
     bench.menu();
     bench.prompt();

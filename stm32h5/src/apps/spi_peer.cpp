@@ -510,15 +510,16 @@ constexpr uint16_t watch_cap = 1200;
 uint32_t watch_t[watch_cap];
 uint8_t watch_v[watch_cap];
 
-/// THE INSTRUMENT (spi_link_h5.hpp): PA4 and PA5 as inputs with no pull, every
-/// change stamped by the cycle counter. The poll loop's period is measured
+/// THE INSTRUMENT (spi_link_h5.hpp): PA4 and PA5 as inputs with no pull (PA4
+/// with its pull-up under watch_nss_pull), every change stamped by the cycle
+/// counter. The poll loop's period is measured
 /// first and reported: it is the resolution of every figure.
 spilink::Report run_watch(const spilink::Params& a) {
     spilink::Report r{};
     C1::release();
     C6::release();
     RdyPin::release();
-    NssPin::input(PinPull::none);
+    NssPin::input((a.flags & h5link::watch_nss_pull) != 0u ? PinPull::up : PinPull::none);
     SckPin::input(PinPull::none);
     constexpr uint32_t nss_bit = 1u << 4;
     constexpr uint32_t sck_bit = 1u << 5;

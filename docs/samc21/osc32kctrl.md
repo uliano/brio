@@ -246,7 +246,9 @@ Implemented but not bench-verified:
 - **XOSC32K beyond its start and its frequency**: the startup codes
   other than 0 (the crystal is only ever started with no masking), the
   external-clock mode (XTALEN clear - it needs a clock source on
-  XIN32, and the board has a crystal there), the failure detector and
+  XIN32, which no board here drives: the bench board fits no 32 kHz
+  crystal and forbids enabling XOSC32K, the board that measured one has
+  its crystal there), the failure detector and
   `switch_back()` (a crystal failure has to be induced: clearing XTALEN
   under a running detector, the way [clock.md](clock.md) induces one
   on the 24 MHz block, is the candidate, not tried here), `enable_1k`,

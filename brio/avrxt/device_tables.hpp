@@ -671,13 +671,14 @@ inline constexpr bool erratum_da_twi_sdahold_swap = avr_die == AvrDie::avr128da;
 /// clock at MBAUD 0..3 with FMPEN off nor at 0..1 with it on.
 inline constexpr bool twi_ea_scl = avr_die == AvrDie::avr64ea;
 
-/// The CLK_PER below which the TWI's 1 MHz is not specified: "max.
-/// frequency requires system clock over 12 MHz" on the AVR EA
-/// (DS40002443A 35.15 table 35-21). 0 where brio does not enforce one -
-/// the AVR DA/DB's table names 10 MHz (docs/avrxt/twi.md, "Not covered
-/// yet").
+/// The lowest CLK_PER at which the TWI's 1 MHz is specified: the maximum
+/// SCL "requires system clock at 10 MHz" on the AVR DA/DB (the TWI's
+/// electrical characteristics, DS40002247B table 39-22 on the DB,
+/// DS40002183A table 37-21 on the DA), so 10 MHz itself is accepted; and
+/// "over 12 MHz" on the AVR EA (DS40002443A 35.15 table 35-21), so the
+/// least whole frequency it accepts is 12 MHz and one hertz.
 inline constexpr uint32_t twi_fm_plus_min_clk_hz =
-    avr_die == AvrDie::avr64ea ? 12'000'000u : 0u;
+    avr_die == AvrDie::avr64ea ? 12'000'001u : 10'000'000u;
 
 /// DS80000882C 2.7.1 (every AVR DA revision): the flash's data-space
 /// window ignores the section protections.

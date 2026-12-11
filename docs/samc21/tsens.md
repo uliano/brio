@@ -575,6 +575,11 @@ empty trigger. `Tsens::event_config()` and `start_on()` both refuse
 while the block is enabled, 43.6.2.1's enable protection as a refusal
 rather than a dropped store.
 
+**WINMON and OVERRUN are wake sources too** (letter k, ten runs of ten):
+each armed alone, one WFI in STANDBY ends on TSENS's line with the
+backstop silent, the handler's mask the flag that was armed; RESRDY the
+same with RUNSTDBY, and without it the backstop ends the sleep.
+
 ## Not covered yet
 
 Driver gaps (not built):
@@ -591,8 +596,9 @@ Driver gaps (not built):
 
 Implemented but not bench-verified:
 
-- **WINMON, OVERRUN and OVF as WAKE sources** (RESRDY's is measured):
-  the same letter with one of them armed instead would measure each.
+- **OVF as a WAKE source** (RESRDY's, WINMON's and OVERRUN's are
+  measured): it needs letter f's calibration rewritten to reach the
+  overflow, and is not staged.
 - **Absolute accuracy, in any form.** There is no thermometer on this
   bench. Everything above is a ratio, a difference, a repeatability figure
   or a plausibility band, and table 45-37's -11.3 .. +6.2 C is untested

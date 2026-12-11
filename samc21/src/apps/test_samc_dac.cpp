@@ -45,7 +45,8 @@
 //      own EMPTY interrupt feeds DATABUF from a table
 //   k  erratum 1.9.2: the EMPTY flag across a standby
 //   l  EMPTY as a wake from STANDBY, a timer's event starting the
-//      conversion; RUNSTDBY clear the control
+//      conversion; RUNSTDBY clear the control; then UNDERRUN as the wake,
+//      armed alone with DATABUF left unwritten
 //
 // build: boards = c21j
 // build: monitor_speed = 115200
@@ -204,6 +205,7 @@ volatile uint16_t wave[wave_len];
 volatile uint16_t feed_next = 0;     ///< the index the next EMPTY writes
 volatile uint16_t feed_left = 0;     ///< values still to write
 volatile uint32_t feed_empties = 0;  ///< EMPTY interrupts taken
+volatile uint32_t feed_underruns = 0;  ///< UNDERRUN interrupts taken (letter l)
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1850,12 +1852,18 @@ void tk_standby_erratum() {
 // DAC: one wake, DAC's line pending, the backstop silent. RUNSTDBY clear:
 // the converter is off in standby, nothing empties, the backstop ends the
 // sleep (erratum 1.9.2 may then raise EMPTY after the wake - letter k's
-// subject - so the control is judged on WHAT ENDED the sleep).
+// subject - so the control is judged on WHAT ENDED the sleep). Last, the
+// same leg with UNDERRUN armed alone and nothing written to DATABUF: the
+// pacer's start finds it empty, which 41.6.4 calls an underrun.
 void tl_wake() {
     Evsys::bus_clock(true);
     Evsys::reset();
     bench.verdict("the RTC is up as the backstop", rtc_up());
-    auto leg = [](bool run_standby, uint32_t& pend, bool& backstop, uint32_t& empties) {
+    // `underrun`: UNDERRUN armed alone and DATABUF left unwritten, so the
+    // pacer's first start finds it empty (41.6.4) - the counter the leg
+    // reports is then the handler's UNDERRUN count.
+    auto leg = [](bool run_standby, bool underrun, uint32_t& pend, bool& backstop,
+                  uint32_t& empties) {
         pend = 0;
         backstop = false;
         empties = 0;
@@ -1876,12 +1884,15 @@ void tl_wake() {
             !Pacer::event_config(pace, TcEventConfig{.overflow_out = true})) {
             return;
         }
-        Dac::buffer(700);
+        if (!underrun) {
+            Dac::buffer(700);
+        }
         settle_long();
         Dac::clear_flags(Dac::flag_empty | Dac::flag_underrun);
         feed_left = 0;                    // the handler counts, then disarms
-        const uint32_t e0 = feed_empties;
-        Dac::arm(Dac::flag_empty);
+        const uint8_t armed = underrun ? Dac::flag_underrun : Dac::flag_empty;
+        const uint32_t e0 = underrun ? feed_underruns : feed_empties;
+        Dac::arm(armed);
         Nvic::enable(Dac::irq());
         const uint32_t now = Rtc::count32();
         rtc_fired = false;
@@ -1897,7 +1908,7 @@ void tl_wake() {
         (void)Pacer::set_count8(0);
         (void)Pacer::enable(true);
         __disable_irq();
-        if (feed_empties == e0 && !rtc_fired) {
+        if ((underrun ? feed_underruns : feed_empties) == e0 && !rtc_fired) {
             Pm::sleep();
             pend = NVIC->ISPR[0];
         }
@@ -1905,14 +1916,15 @@ void tl_wake() {
         (void)Pm::set_sleep_mode(SleepMode::idle0);
         backstop = rtc_fired;
         (void)Pacer::enable(false);
-        Dac::disarm(Dac::flag_empty);
+        Dac::disarm(armed);
         Nvic::disable(Dac::irq());
-        empties = feed_empties - e0;
+        empties = (underrun ? feed_underruns : feed_empties) - e0;
     };
-    uint32_t p_on = 0, p_off = 0, e_on = 0, e_off = 0;
-    bool b_on = false, b_off = false;
-    leg(true, p_on, b_on, e_on);
-    leg(false, p_off, b_off, e_off);
+    uint32_t p_on = 0, p_off = 0, e_on = 0, e_off = 0, p_un = 0, u_un = 0;
+    bool b_on = false, b_off = false, b_un = false;
+    leg(true, false, p_on, b_on, e_on);
+    leg(false, false, p_off, b_off, e_off);
+    leg(true, true, p_un, b_un, u_un);
     const uint32_t line = 1u << static_cast<uint32_t>(Dac::irq());
     print(serial, "  STANDBY, RUNSTDBY set: pending ", Hex{p_on}, ", EMPTY interrupts ",
           e_on, ", backstop ", b_on ? "FIRED" : "silent", "; RUNSTDBY clear: pending ",
@@ -1927,6 +1939,11 @@ void tl_wake() {
     const uint32_t rtc_line = 1u << static_cast<uint32_t>(Rtc::irq());
     bench.verdict("without RUNSTDBY the backstop is what ends the sleep",
                   b_off && (p_off & rtc_line) != 0u);
+    print(serial, "  STANDBY, RUNSTDBY set, UNDERRUN armed alone and DATABUF unwritten: pending ",
+          Hex{p_un}, ", UNDERRUN interrupts ", u_un, ", backstop ", b_un ? "FIRED" : "silent", crlf);
+    bench.verdict("UNDERRUN WAKES THE CORE FROM STANDBY: the pacer's start on an empty DATABUF, DAC's "
+                  "line, the backstop silent",
+                  (p_un & line) != 0u && u_un >= 1u && !b_un);
     Dac::release();
     Pacer::release();
     Evsys::disconnect(Dac::start_event_user);
@@ -1959,6 +1976,9 @@ extern "C" void RTC_Handler() {
 /// clear it.
 extern "C" void DAC_Handler() {
     const uint8_t pending = brio::Dac::isr();
+    if ((pending & brio::Dac::flag_underrun) != 0u) {
+        feed_underruns = feed_underruns + 1u;   // isr() cleared it
+    }
     if ((pending & brio::Dac::flag_empty) != 0u) {
         feed_empties = feed_empties + 1u;
         const uint16_t left = feed_left;
@@ -1998,7 +2018,7 @@ int main() {
                  tj_event_feed);
     bench.letter('k', "erratum 1.9.2: the EMPTY flag across a standby",
                  tk_standby_erratum);
-    bench.letter('l', "EMPTY as a wake from STANDBY", tl_wake);
+    bench.letter('l', "EMPTY and UNDERRUN as wakes from STANDBY", tl_wake);
 
     if (serial_ok) {
         print(serial, crlf, "boot: clk=", clock_ok ? "OSC48M" : "FAILED",

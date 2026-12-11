@@ -1,7 +1,7 @@
 // test_avr_serial - the USART test SUITE for the AVR DA/DB/EA target, in
 // two halves.
 //
-// SINGLE BOARD (a..i, I, T, R, C, D, E, `z`): instance and route handling (including
+// SINGLE BOARD (a..i, I, T, R, H, C, D, E, `z`): instance and route handling (including
 // the pinless NONE route and the teardown), the whole frame-format matrix
 // through the internal loop-back, the receive FIFO's overflow, the
 // multiprocessor filter, the TXC/DRE semantics, an ELECTRICAL check of
@@ -16,8 +16,9 @@
 // (C), and a dynamic clock's switch answered busy under the console's own
 // line and made once the console is idle (D), both util/test_rate.hpp's
 // letters; and the forced commit after a clock failure the detector's
-// test bit stages (E, on the DB and the EA). Every lower-case letter was
-// taken, hence the capitals.
+// test bit stages (E, on the DB and the EA); and the transmit ring's room
+// and edge with the platform's in_handler() (H, util/test_tx_room.hpp).
+// Every lower-case letter was taken, hence the capitals.
 //
 // THE RATE ON THE WIRE, which a loop alone cannot tell (both ends share
 // one BAUD register): every single-board letter that moves frames also
@@ -26,7 +27,8 @@
 // length at the rate ASKED, and judges the reading in thousandths, +-1 %
 // (the generator's rounding and the run's fixed cost) - b every one of the 36 formats at 115200 (the frame's length:
 // parity and stop bits really sent) and USART0, USART1 and USART3 each on
-// its own generator; c 8N1 and d nine data bits at 115200; e 8N1 at 9600;
+// its own generator (on a 64-pin part USART4's ALT1 and USART5's two
+// routes too); c 8N1 and d nine data bits at 115200; e 8N1 at 9600;
 // f every rung from the register's floor (1465 baud) through every rate
 // the two-board matrix k sets to both ceilings (1.5 Mbaud, and 3 Mbaud at
 // CLK2X); g through the task at 24, 12 and 24 MHz again; h at the BAUD
@@ -94,7 +96,7 @@
 // and DB build one image.
 //
 // build: boards = db48,db64,da48,ea48
-// build: groups = abcdefghiITRF,jklmnopq,rstuvwxBCDE
+// build: groups = abcdefghiITRHF,jklmnopq,rstuvwxBCDE
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -112,6 +114,7 @@
 #include "kernel/time.hpp"
 #include "util/print.hpp"
 #include "util/test_rate.hpp"
+#include "util/test_tx_room.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
@@ -139,6 +142,9 @@ using U0 = Usart<0>;
 using U1 = Usart<1>;
 #if defined(USART3)
 using U3 = Usart<3>;
+#endif
+#if defined(USART5)   // the 64-pin packages
+using U5 = Usart<5>;
 #endif
 
 /// THE LINK: the USART whose pads are the board-to-board wires PE0..PE3.
@@ -177,8 +183,21 @@ using ChTx = EventChannel<4>;              // PORTE/PORTF pin events: channels 4
 // The start-bit meter: a TCB measuring the LOW pulse on the TX line.
 using T0 = Tcb<0>;
 using Meter = PulseWidthMeter<T0>;
-volatile uint16_t last_width = 0;
-volatile uint16_t captures = 0;
+// TCB0's vector writes the isr_ cells; a letter reads them only through
+// copy_meter(), which copies both whole in one masked section (util/
+// test_wait.hpp's whole_of(): two-byte values a capture landing between
+// their loads would tear) into last_width and captures, the copies it
+// prints and judges. wait_captures() takes the copy when it returns.
+volatile uint16_t isr_last_width = 0;
+volatile uint16_t isr_captures = 0;
+uint16_t last_width = 0;
+uint16_t captures = 0;
+struct Seen { uint16_t w, n; };
+void copy_meter() {
+    const Seen c = brio::whole_of<AvrPlatform>([] { return Seen{isr_last_width, isr_captures}; });
+    last_width = c.w;
+    captures = c.n;
+}
 
 // THE RULER of the wire-time verdicts (docs/design/benchmark.md, the
 // family's row): TCB1 and TCB2 cascaded into one 32-bit count of CLK_PER
@@ -217,7 +236,10 @@ struct Cycles {
 // unconditionally; they are harmless while USART4 is configured as a
 // bare resource, because the resource never enables those interrupts).
 using UlTx = Uart<link_n, link_route, 32, 32>;
-using DynClock = DynamicClock<SysClock, Serial, UlTx, Meter>;
+/// A polled task on the same instance, letter R's last leg: listed after
+/// the Uart, so a commit it should not make would land last.
+using UlPolled = OneWire<link_n, link_route>;
+using DynClock = DynamicClock<SysClock, Serial, UlTx, Meter, UlPolled>;
 using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
 
 /// z runs the single-board letters, y the two-board ones; v, w and x are
@@ -228,7 +250,7 @@ using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock
 /// conditions: the whole suite's table is sized from it, and every
 /// registration names its key through key<>(), which fails the build for
 /// a key missing here - so the table cannot be too small for the suite.
-constexpr char suite_keys[] = "abcdefghiITR"
+constexpr char suite_keys[] = "abcdefghiITRH"
 #if !defined(USART4)
                               "F"
 #endif
@@ -329,6 +351,8 @@ void quiesce() {
     ChTx::off();
     EventChannel<5>::off();
     ruler_down();
+    isr_captures = 0;      // the vector is off: T0 disabled, its interrupt down
+    isr_last_width = 0;
     captures = 0;
     last_width = 0;
 }
@@ -780,6 +804,18 @@ void tb_frames() {
     verdict("USART3 ALT1 8N1 loop-back", smoke<U3>(UsartRoute::alt1));
     wire_verdict("USART3", 115'200u, 1024u, instance_permille<U3>(UsartRoute::alt1));
 #endif
+#if defined(USART5)
+    // The 64-pin packages' own: USART4's ALT1 (PE4..PE7, which 48 pins do
+    // not bond) and USART5 on both its routes (PG0..PG3, PG4..PG7) - each
+    // a real TXD pad, each instance its own generator.
+    quiesce();
+    verdict("USART4 ALT1 8N1 loop-back (PE4)", smoke<Ul>(UsartRoute::alt1));
+    wire_verdict("USART4 ALT1", 115'200u, 1024u, instance_permille<Ul>(UsartRoute::alt1));
+    verdict("USART5 default 8N1 loop-back (PG0)", smoke<U5>(UsartRoute::def));
+    verdict("USART5 ALT1 8N1 loop-back (PG4)", smoke<U5>(UsartRoute::alt1));
+    wire_verdict("USART5", 115'200u, 1024u, instance_permille<U5>(UsartRoute::def));
+    U5::release();
+#endif
     quiesce();
 }
 
@@ -944,16 +980,21 @@ void te_txc_dre() {
 
 void clear_captures() {
     cli();
+    isr_captures = 0;
+    isr_last_width = 0;
+    sei();
     captures = 0;
     last_width = 0;
-    sei();
 }
 
 /// Wait for `n` captures of the meter, for at most `ms` milliseconds on
 /// the kernel tick (a constant, so the conversion folds).
 template <uint16_t ms>
 bool wait_captures(uint16_t n) {
-    return brio::wait_ticks<P>([n] { return captures >= n; }, brio::ticks_from_ms<P>(ms));
+    const bool met = brio::wait_ticks<P>([n] { return brio::whole<P>(isr_captures) >= n; },
+                                         brio::ticks_from_ms<P>(ms));
+    copy_meter();
+    return met;
 }
 
 void measure_baud(uint32_t baud, bool clk2x) {
@@ -968,7 +1009,7 @@ void measure_baud(uint32_t baud, bool clk2x) {
     if (!ok) { verdict("init", false); return; }
     Meter::init(clock, ChTx{}, TcbClock::div1, /*low=*/true);
     clear_captures();
-    for (uint16_t i = 0; i < 200 && captures < 8; ++i) {
+    for (uint16_t i = 0; i < 200 && brio::whole<P>(isr_captures) < 8; ++i) {
         (void)Ul::send(0xFF);
     }
     (void)wait_captures<200>(8);   // judged below: the verdict asks for 8 captures
@@ -1114,6 +1155,57 @@ void tg_rebase() {
     quiesce();
 }
 
+// ---- H: the transmit room and edge, and in_handler() ------------------------------
+// util/test_tx_room.hpp's room leg through the Uart task on the link in
+// loop-back at 115200: 24 frames (under the 32-slot ring's capacity)
+// written with interrupts masked, the room and the edge read under the
+// mask, then the wire waited for on the tick - 24 frames are 2.1 ms, the
+// bound 20 ms - and the run read back on the loop. Every figure is exact
+// (the header's reasons). Then the platform's in_handler(): asked by the
+// link's DRE vector after dre() (armed for this letter alone), in the
+// letter's body, and under a critical section.
+using HandlerProbe = InHandlerProbe<P>;
+volatile bool probe_armed = false;
+
+void tH_room_edge() {
+    print(serial, "H tx_room() and tx_drained() through the Uart task on the loop, and in_handler()", crlf);
+    quiesce();
+    constexpr uint32_t run_len = 24;
+    static_assert(run_len < UlTx::tx_capacity(), "the run must fit the ring with room to spare");
+    uint8_t run[run_len];
+    for (uint32_t i = 0; i < run_len; ++i) {
+        run[i] = static_cast<uint8_t>(0x40u + 7u * i);
+    }
+    UlTx::init(clock, 115'200u);
+    Ul::loop_back(true);
+    HandlerProbe::reset();
+    probe_armed = true;
+    const auto wait = [](auto done) { return brio::wait_ticks<P>(done, brio::ticks_from_ms<P>(20)); };
+    const TxRoomLeg l = tx_room_leg<UlTx, P::CriticalSection>(std::span<const uint8_t>(run, run_len), wait);
+    probe_armed = false;
+    const uint8_t said = HandlerProbe::said;
+    const bool body_says = P::in_handler();
+    bool masked_says = true;
+    {
+        P::CriticalSection cs;
+        masked_says = P::in_handler();
+    }
+    print(serial, "  room ", l.idle_room, " idle, ", l.held_room, " after ", l.taken, " written masked, ",
+          l.after_room, " after the wire; edge ", l.edge_before ? "true" : "false", " before, ",
+          l.edge_held ? "true" : "false", " masked, ", l.edge_first ? "true" : "false", " then ",
+          l.edge_second ? "true" : "false", "; ", l.back, " of ", run_len, " back",
+          l.in_order ? " in order" : " OUT OF ORDER", crlf);
+    verdict("tx_room() the capacity idle, less the run masked, the capacity after the wire; "
+            "tx_drained() false, false, then true once; the run back whole",
+            tx_room_leg_ok(l, UlTx::tx_capacity(), run_len));
+    print(serial, "  in_handler(): ", said == 2u ? "true" : said == 1u ? "false" : "unasked",
+          " in the DRE vector, ", body_says ? "true" : "false", " in the body, ",
+          masked_says ? "true" : "false", " under a critical section", crlf);
+    verdict("in_handler() is CPUINT.STATUS's: true in a vector, false in the body and under a mask",
+            said == 2u && !body_says && !masked_says);
+    quiesce();
+}
+
 // ---- R: a clock change after a release with bytes still queued -------------------
 // release() hands the instance back and discards what the transmit ring
 // still held, so the port's commit() - it stays one of the DynamicClock's
@@ -1145,7 +1237,11 @@ void tg_rebase() {
 //    ever never prints the verdict, and the run reports the letter hung.
 // Then the next init(), at the new clock in loop-back, starts clean: every
 // byte that comes back is the new run's (0x5A), none of the 0xA5 queued
-// before the release.
+// before the release. Last, a polled task (the one-wire task, a user of the
+// same dynamic clock) started on the instance and released, then the Uart
+// on it and the clock halved: the released task's commit writes nothing,
+// so the Uart's run comes back whole at the new clock, at the rate asked
+// (timed on the wire).
 
 void tR_release_rebase() {
     print(serial, at24 ? "R a clock change after release() with bytes queued, 24 -> 12 -> 24 MHz"
@@ -1195,6 +1291,57 @@ void tR_release_rebase() {
     print(serial, "  after the re-init: ", echoed, " echoed, ", stale, " stale, ", other, " other", crlf);
     verdict("the re-init's run comes back whole, nothing queued before the release",
             echoed == 8u && stale == 0u && other == 0u);
+    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
+    UlTx::release();
+
+    // A POLLED task's release() forgets its rate. The one-wire task is
+    // started on the instance at 9600 and released, the Uart started on
+    // it at 115200, and the clock halved: every user commits, the
+    // released task listed last - had it kept its 9600, its BAUD would
+    // overwrite the Uart's. Judged by content: eight frames round the
+    // loop-back at 115200 after the switch, every one back.
+    verdict("the polled task starts on the instance", UlPolled::init(DynClock{}, 9'600u));
+    const uint32_t polled_rate = UlPolled::requested_baud();
+    UlPolled::release();
+    const uint32_t polled_after = UlPolled::requested_baud();
+    UlTx::init(DynClock{}, 115'200u);
+    Ul::loop_back(true);
+    verdict(at24 ? "switch to 12 MHz with the polled task released" : "switch to 10 MHz with the polled task released",
+            switched(SysClock::hz / 2u));
+    uint8_t back = 0;
+    uint8_t wrong = 0;
+    for (uint8_t i = 0; i < 8; ++i) {
+        (void)UlTx::write_byte(0xC3);
+    }
+    // Eight frames at 115200 are 0.7 ms: 20 ms on the tick, and
+    // everything that arrived within it counted.
+    (void)brio::wait_ticks<P>([&] {
+        uint8_t b;
+        while (UlTx::read_byte(b)) {
+            if (b == 0xC3) ++back;
+            else ++wrong;
+        }
+        return false;
+    }, brio::ticks_from_ms<P>(20));
+    // The bytes alone cannot tell: a 9600 BAUD written over the Uart's
+    // still carries both ends of the loop at the same wrong rate. So the
+    // rate is timed - 1024 frames through the task against their wire
+    // time at 115200 on the halved clock (the ruler counts that clock's
+    // cycles), letter g's reading and its +-1 %: a stale 9600 reads twelve
+    // times the wire.
+    const uint32_t pm_half = task_wire_permille<UlTx>(115'200u, 1024u, 0xC3, SysClock::hz / 2u);
+    delay_us(clock, 200);
+    {
+        uint8_t b;
+        while (UlTx::read_byte(b)) {
+        }
+    }
+    print(serial, "  the polled task's rate ", polled_rate, " before its release, ", polled_after,
+          " after; at the halved clock the Uart's run: ", back, " back, ", wrong, " wrong; 1024 frames in ",
+          pm_half, " thousandths of their wire time at 115200", crlf);
+    verdict("release() makes the polled task forget its rate, and its commit writes nothing: the "
+            "Uart's 115200 holds across the switch, timed on the wire (+-1 %)",
+            polled_rate == 9'600u && polled_after == 0u && back == 8u && wrong == 0u && wire_ok(pm_half));
     verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
 
     Ul::enable_rxc_interrupt(false);
@@ -2229,6 +2376,7 @@ void tx_clocks() {
     // says whether the window ended on sixteen or on the bound.
     (void)brio::wait_ticks<P>(
         [&] {
+            copy_meter();
             const uint16_t n = captures;
             if (n == last_n) return false;
             last_n = n;
@@ -3385,6 +3533,7 @@ void tr_rs485() {
             (void)Bus::wait_line_idle(400'000u);
             delay_us(clock, 400);
         }
+        copy_meter();
         const uint16_t w = last_width;
         const uint16_t caught = captures;
         T0::enable_capt_interrupt(false);
@@ -4301,6 +4450,7 @@ void register_tests() {
     bench.letter(key<'I'>(), "injected errors", prelude<tI_injected>);
     bench.letter(key<'T'>(), "tx_idle on the pad", prelude<tT_tx_idle>);
     bench.letter(key<'R'>(), "a clock change after release() with bytes queued", prelude<tR_release_rebase>);
+    bench.letter(key<'H'>(), "tx_room, tx_drained and in_handler", prelude<tH_room_edge>);
 #if !defined(USART4)
     bench.letter(key<'F'>(), "SFDEN in Active mode (the AVR EA)", prelude<tF_sfden_active>);
 #endif
@@ -4333,14 +4483,20 @@ ISR(USART2_RXC_vect) { (void)Serial::rxc(); }
 ISR(USART2_DRE_vect) { Serial::dre(); }
 #if defined(USART4)
 ISR(USART4_RXC_vect) { (void)UlTx::rxc(); }
-ISR(USART4_DRE_vect) { UlTx::dre(); }
+ISR(USART4_DRE_vect) {
+    UlTx::dre();
+    if (probe_armed) HandlerProbe::ask();   // letter H
+}
 #else
 ISR(USART1_RXC_vect) { (void)UlTx::rxc(); }
-ISR(USART1_DRE_vect) { UlTx::dre(); }
+ISR(USART1_DRE_vect) {
+    UlTx::dre();
+    if (probe_armed) HandlerProbe::ask();   // letter H
+}
 #endif
 ISR(TCB0_INT_vect) {
-    last_width = Meter::width_ticks();
-    captures = captures + 1;
+    isr_last_width = Meter::width_ticks();
+    isr_captures = isr_captures + 1;
 }
 ISR(RTC_PIT_vect) { Ticker::pit(); }
 

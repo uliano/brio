@@ -333,7 +333,10 @@ twilink::Report run_serve(const twilink::Params& a, bool fixed_byte) {
 /// ADDR write lands while the bus is still BUSY and PARKS IN HARDWARE
 /// - the held START, which is what arms an arbitration race (measured
 /// on this silicon: a tenure into a busy bus parks, and ARBLOST is a
-/// status the engine reports).
+/// status the engine reports). With flag_after_stop the rendezvous runs
+/// on to the far end's Stop and the lead counts from there: this host's
+/// start() refuses a Busy bus (samc21/i2c.hpp), so a race against the
+/// far end's next START is staged after its tenure, not inside it.
 twilink::Report run_arb(const twilink::Params& a) {
     twilink::Report r{};
     Client::release();
@@ -352,6 +355,17 @@ twilink::Report run_arb(const twilink::Params& a) {
         if (I2cm<3>::bus_state() == I2cBusState::busy) {
             armed = true;
             break;
+        }
+    }
+    if (armed && (a.flags & twilink::flag_after_stop) != 0u) {
+        // The DUT's tenure ends: its Stop takes the bus Idle, and the
+        // lead-in below counts from there (twi_link.hpp, flag_after_stop).
+        armed = false;
+        while (Ticker::millis() - t0 < a.ms) {
+            if (I2cm<3>::bus_state() == I2cBusState::idle) {
+                armed = true;
+                break;
+            }
         }
     }
     if (!armed) {

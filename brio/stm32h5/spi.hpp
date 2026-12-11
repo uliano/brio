@@ -1736,8 +1736,9 @@ private:
         }
     }
 
-    /// A launch a channel refused after engines_carry() said yes: a channel
-    /// left enabled by a fault this host did not see. Both channels put
+    /// A launch the receive channel refused after engines_carry() said yes:
+    /// the receive channel left enabled by a fault this host did not see (the
+    /// transmit engine tests its own busy flag, not EN). Both channels put
     /// away; spi_rejected when nothing has moved yet, spi_dma_fault (the
     /// select and the D/C raised) after a command phase. SPE is clear.
     [[gnu::noinline, gnu::cold]] static bool engines_refused(const Request& r, bool first) {
@@ -1761,8 +1762,8 @@ private:
 
     /// A block onto the two channels at the frame's access width; a null tx
     /// pours all-ones from a held cell, a null rx drains into one. False
-    /// when either channel refuses its block (the receive channel's first:
-    /// a refused one leaves the transmit channel unstarted).
+    /// when the receive channel refuses its block, which it asks first: a
+    /// refused one leaves the transmit channel unstarted.
     static bool launch_dma(const uint8_t* tx, uint8_t* rx, uint16_t count, uint8_t w) {
         if constexpr (has_engines) {
             dma_active_ = true;

@@ -1,6 +1,6 @@
 // test_avr_twi - the TWI (I2C) test SUITE for the AVR DA/DB/EA target.
 //
-// SINGLE BOARD (a..j, `z`): the route table and its refusals, the three
+// SINGLE BOARD (a..j, w, G, `z`): the route table and its refusals, the three
 // bus speeds MEASURED on SCL against the chapter's own baud equations,
 // the COMBINED loop (a host and a client on one instance and one pin
 // pair, the host addressing its own client) and the DUAL loop (the
@@ -17,7 +17,9 @@
 // none on the AVR DA and DB, where the leg is skipped). Letter w runs a bus error through
 // Host::start() and the vector - a write held behind the injector's START,
 // its STOP landing mid-byte - and asks unstick() about a clock the injector
-// holds low.
+// holds low. Letter G bit-bangs a general call from the injector, the one
+// controller here that may send one, to the client with SADDR[0] set and
+// clear.
 //
 // THE RATE ON THE WIRE: every letter that sets an SCL rate judges the
 // mean SCL period inside the bytes of its run (TCB0's period meter on
@@ -69,9 +71,12 @@
 // the collision case S4 with two clients on one address, a
 // really stuck SDA against `Twi<0>::unstick()`, the general call and
 // a 10-bit prefix refused inside start() with two clients listening
-// for the first, the three bus speeds, a clock commit, and a
+// for the first, the three bus speeds, a clock commit, a
 // tenure parked behind the peer's held SDA answered by the timed I2cBus
-// (letter t, the one letter that runs the kernel's clock under an arbiter).
+// (letter t, the one letter that runs the kernel's clock under an arbiter),
+// and against a SAM C21 peer the race of two hosts behind one STOP that
+// this host loses and wins by the address (letter x, this host's
+// i2c_arb_lost).
 // The peer's command-mode client answers ONE address exactly, with no
 // General Call, no mask, no PMEN and no PIEN, so the single-board half
 // above cannot see it at all - which is why `z` runs unchanged with the
@@ -93,12 +98,12 @@
 // Its groups (the line below; docs/avrxt/README.md, "The group axis")
 // are the images a board type of the split tier builds it as, held to
 // the ATmega4809's 48 KB: the single-board set in one, the two-board set
-// in the second, and letter w, single-board too, in a third (the first
-// left under 5 % of the tier with it). The 128 KB DA and DB build one
-// image.
+// in the second, and letters w and G, single-board too, in a third with
+// the two-board x (the first left under 5 % of the tier with w, the
+// second with x). The 128 KB DA and DB build one image.
 //
 // build: boards = db48,db64,da48,ea48
-// build: groups = abcdefghiuv,klmnopqrst,jw
+// build: groups = abcdefghiuv,klmnopqrst,jwGx
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -216,7 +221,7 @@ constexpr uint8_t absent_addr = 0x77;
 /// z runs the single-board letters, y the two-board ones.
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
-constexpr char second_key = brio::second_key_for("klmnopqrst", 'y');
+constexpr char second_key = brio::second_key_for("klmnopqrstx", 'y');
 TwoKeyTestBench<Serial, second_key> bench;
 
 void verdict(const char* name, bool ok) { bench.verdict(name, ok); }
@@ -3405,10 +3410,320 @@ void tw_bus_error_and_held_clock() {
     quiesce();
 }
 
+// ---- G: the client's general call, from the injector ------------------------------
+//
+// Every brio host refuses address 0x00 (the reserved addresses,
+// docs/design/i2c-bus.md), this chip's and the peer's, so the general call
+// reaches the client from the injector alone: PC2/PC3 bit-bang a write to
+// 0x00 with one data byte, each clock released and waited high (the
+// client stretches SCL while its vector answers), the ninth clock's SDA
+// read back as the ACK. The client runs on its vector (letter i's) with
+// SADDR[0] set, then clear: with it, the address is acknowledged, the
+// byte received and the address recorded as 0x00; without it, the address
+// is not acknowledged and nothing reaches the client.
+
+/// SCL released by the injector and waited high - a client may stretch
+/// it - bounded at 1000 turns of at least 1 us: false when it stays low.
+bool inj_scl_rise() {
+    inj_scl(false);
+    for (uint16_t turn = 0; turn < 1000u; ++turn) {
+        if (InjScl::read()) return true;
+        delay_us(clock, 1);
+    }
+    return InjScl::read();
+}
+
+/// One byte by hand, MSB first, SCL low on entry and on return; the ninth
+/// clock's SDA read as the ACK. False when a clock stayed stretched.
+bool inj_write_byte(uint8_t b, bool& ack) {
+    bool clocks = true;
+    for (uint8_t i = 0; i < 8; ++i) {
+        inj_sda((b & 0x80u) == 0u);
+        b = static_cast<uint8_t>(b << 1);
+        delay_us(clock, inj_us);
+        clocks = inj_scl_rise() && clocks;
+        delay_us(clock, inj_us);
+        inj_scl(true);
+    }
+    inj_sda(false);
+    delay_us(clock, inj_us);
+    clocks = inj_scl_rise() && clocks;
+    ack = !InjSda::read();
+    delay_us(clock, inj_us);
+    inj_scl(true);
+    return clocks;
+}
+
+struct GcallRun {
+    bool clocks = false;
+    bool addr_ack = false;
+    bool data_ack = false;
+};
+
+/// START, 0x00 + W, one data byte (only when the address was ACKed),
+/// STOP - each clock released to the stretching client.
+GcallRun inject_general_call(uint8_t data) {
+    GcallRun g{};
+    inj_sda(true);                 // START: SDA falls under a high SCL
+    delay_us(clock, inj_us);
+    inj_scl(true);
+    delay_us(clock, inj_us);
+    g.clocks = inj_write_byte(0x00, g.addr_ack);
+    if (g.addr_ack) g.clocks = inj_write_byte(data, g.data_ack) && g.clocks;
+    inj_sda(true);                 // STOP: SDA low, SCL up, SDA up
+    delay_us(clock, inj_us);
+    g.clocks = inj_scl_rise() && g.clocks;
+    delay_us(clock, inj_us);
+    inj_sda(false);
+    delay_us(clock, inj_us);
+    return g;
+}
+
+void tG_general_call() {
+    print(serial, "G the client's general call (SADDR[0]): a write to 0x00 from the injector", crlf);
+    GcallRun on{}, off{};
+    uint8_t on_rx_n = 0, on_rx0 = 0, on_addr = 0xFF, off_rx_n = 0;
+    uint16_t on_hits = 0, on_stops = 0, off_hits = 0;
+    for (uint8_t leg = 0; leg < 2; ++leg) {
+        quiesce();
+        const bool gc = leg == 0;
+        verdict(gc ? "client init, general call on" : "client init, general call off",
+                Client::init(clock, {.address = client_addr,
+                                     .general_call = gc,
+                                     .stop_interrupt = true,
+                                     .data_interrupt = true,
+                                     .address_interrupt = true}));
+        cl_reset();
+        cl_read_address = true;
+        const GcallRun g = inject_general_call(0x5A);
+        delay_us(clock, 200);      // the STOP's vector entry, some microseconds
+        if (gc) {
+            on = g; on_rx_n = cl_rx_n; on_rx0 = cl_rx[0]; on_addr = cl_last_addr;
+            on_hits = cl_addr_hits; on_stops = cl_stops;
+        } else {
+            off = g; off_rx_n = cl_rx_n; off_hits = cl_addr_hits;
+        }
+    }
+    quiesce();
+    print(serial, "  general call on: address ", on.addr_ack ? "ACK" : "NACK", ", data ",
+          on.data_ack ? "ACK" : "NACK", "; the client: ", on_hits, " match(es), address ", hex(on_addr),
+          ", ", on_rx_n, " byte(s) (", hex(on_rx0), "), ", on_stops, " stop(s)", crlf);
+    print(serial, "  general call off: address ", off.addr_ack ? "ACK" : "NACK", "; the client: ", off_hits,
+          " match(es), ", off_rx_n, " byte(s)", crlf);
+    verdict("the injector's clocks were never held past 1 ms", on.clocks && off.clocks);
+    verdict("WITH SADDR[0]: 0x00 acknowledged, the byte received whole, the address recorded 0x00, "
+            "the Stop seen",
+            on.addr_ack && on.data_ack && on_hits == 1u && on_addr == 0x00u && on_rx_n == 1u &&
+                on_rx0 == 0x5Au && on_stops == 1u);
+    verdict("WITHOUT IT: 0x00 not acknowledged, nothing reaches the client",
+            !off.addr_ack && off_hits == 0u && off_rx_n == 0u);
+}
+
+// ---- x: the race behind one STOP, against a SAM C21 peer -----------------------
+//
+// The host's i2c_arb_lost on a lost arbitration, this chip the DUT. Two
+// STARTs inside each other's detection need two hosts leaving on ONE
+// event; this host's start() and the SAM C21's both refuse a Busy bus, so
+// neither parks a START behind a tenure, and the event both leave on is
+// the end of one: this board's tenure T1 (a byte to deaf_addr: START,
+// nine bits, an address NACK, STOP), which the peer's `arb` with
+// flag_after_stop (twi_link.hpp) watches go Busy and then Idle, starting
+// its own write 40 us after that Stop; this board starts T2 a LAG after
+// the same Stop, its own bus monitor's Idle. Below some lag T2 goes first and the peer, finding
+// the bus Busy, is refused by its start(); above it the peer goes first
+// and T2 is refused (i2c_bus_busy, or i2c_line_held where its read meets
+// the peer's SDA fall before the bus monitor registers it) - or waits the
+// peer's tenure out and runs after it, both completing one after the
+// other (a class of its own, printed, never a fault); AT it the two
+// STARTs fall inside each other's detection and the wired AND arbitrates:
+// the host whose address has the first 1 where the other has a 0 loses.
+// The lag is the two chips' latencies and nothing assumed: a coarse pass
+// (every 32 CLK_PER from 0 to 4096, 171 us at 24 MHz, over the peer's
+// 40 us lead and both latencies) finds the first lag at which this board
+// no longer goes first, and a fine pass sweeps 96 cycles below it to 32 above in
+// steps of 4, each way until that way has seen its collision (at most 14
+// passes, sized from the measured rate where the passes are counted): this board aiming deaf_addr (above the
+// peer's low_addr: a collision is this board's i2c_arb_lost, the peer's
+// write completing to its address NACK - nobody holds low_addr while the
+// peer's client is off and this board's is not started) and aiming 0x08
+// (below it: the peer's ARBLOST, this board's T2 completing to its
+// address NACK). A collision is a window of a few cycles in a sweep of
+// 32 lags: its count is printed with the attempts it came from, the
+// rate; the verdict asks for one at least, each way, and no attempt the
+// classification cannot name.
+
+/// Spin 4 x n CLK_PER cycles (an SBIW and a taken BRNE a turn), n >= 1.
+[[gnu::always_inline]] inline void spin4(uint16_t n) {
+    __asm__ __volatile__("1: sbiw %0, 1\n\tbrne 1b" : "+w"(n));
+}
+
+struct RaceRun {
+    uint8_t t1 = 0xEE;
+    uint8_t t2 = 0xEE;
+    bool rep = false;
+    twilink::Report r{};
+};
+
+/// The peer's `arb` deadline: its Host::init, the rendezvous (T1 follows
+/// 2 ms after the ack), the 40 us lead, its write's 0.1 ms - 20 ms is an
+/// order of magnitude over it; this board waits it out and 10 ms more
+/// before asking for the report.
+constexpr uint16_t race_peer_ms = 20;
+
+RaceRun race_once(uint8_t t2_addr, uint16_t lag_cycles) {
+    RaceRun x{};
+    isr_mode = false;
+    if (!host_polled()) return x;
+    twilink::Params a{};
+    a.count = 1;
+    a.ms = race_peer_ms;
+    a.addr = twilink::low_addr;
+    a.target = twilink::low_addr;   // nobody answers it: the peer's client is off for the action
+    a.seed = 0x40;
+    a.pattern = twilink::pattern_counting;
+    a.aux16 = 40;                   // its START 40 us after T1's Stop
+    a.flags = twilink::flag_host | twilink::flag_after_stop;
+    if (!peer_action(Op::arb, a)) return x;
+    wait_ms(2);                     // the peer's host up and watching
+    tx_buf[0] = 0xA1;
+    tx_buf[1] = 0xA2;
+    cli();
+    host_done = false;
+    isr_mode = true;
+    T::enable_read_interrupt(true);
+    T::enable_write_interrupt(true);
+    sei();
+    if (Host::start({twilink::deaf_addr, lend<Lease::reply>(tx_buf), 1, {}, 0, {}})) {
+        x.t1 = Host::status();
+    } else if (brio::wait_ticks<P>([] { return host_done; }, brio::ticks_from_ms<P>(10))) {
+        x.t1 = Host::status();
+        // The lag counts from T1's Stop on the wire, the event the peer
+        // watches too: the completion is told when the Stop is commanded,
+        // so the bus is polled bare to Idle first - bounded at 2000 turns,
+        // each at least three cycles (the status load, the compare, the
+        // branch), so over 250 us, twenty times a Stop's 10 us at 100 kHz.
+        for (uint16_t turn = 0; turn < 2000u && T::bus_state() != TwiBusState::idle; ++turn) {
+        }
+        if (lag_cycles >= 4u) spin4(static_cast<uint16_t>(lag_cycles / 4u));
+        cli();
+        host_done = false;
+        sei();
+        if (Host::start({t2_addr, lend<Lease::reply>(tx_buf + 1), 1, {}, 0, {}})) {
+            x.t2 = Host::status();
+        } else if (brio::wait_ticks<P>([] { return host_done; }, brio::ticks_from_ms<P>(10))) {
+            x.t2 = Host::status();
+        }
+    }
+    isr_mode = false;
+    T::enable_read_interrupt(false);
+    T::enable_write_interrupt(false);
+    wait_ms(race_peer_ms + 10u);
+    if (x.t2 == 0xEE) T::recover();   // a tenure left unanswered: the engine back to Idle
+    x.rep = peer_report(x.r);
+    return x;
+}
+
+enum class Race : uint8_t { here_first, there_first, lost_here, lost_there, sequential, broken };
+
+Race classify(const RaceRun& x) {
+    if (x.t1 != i2c_nack_addr || !x.rep || (x.r.flags & twilink::report_host_ran) == 0u) return Race::broken;
+    const uint8_t peer = x.r.mstatus;
+    const bool peer_lost = (x.r.flags & twilink::report_arblost) != 0u;
+    const bool peer_refused = peer == i2c_bus_busy || peer == i2c_line_held;
+    const bool here_refused = x.t2 == i2c_bus_busy || x.t2 == i2c_line_held;
+    if (x.t2 == i2c_arb_lost && peer == i2c_nack_addr && !peer_lost) return Race::lost_here;
+    if (here_refused && peer == i2c_nack_addr && !peer_lost) return Race::there_first;
+    if (x.t2 == i2c_nack_addr && peer_lost) return Race::lost_there;
+    if (x.t2 == i2c_nack_addr && peer_refused) return Race::here_first;
+    // Both tenures complete, one after the other, nobody losing: a START
+    // that met the other's tenure waited it out (this host's start() on a
+    // Busy bus watches the lines before it answers, judge_busy(); and
+    // either START parks when the other lands between its bus check and its
+    // address write). Not a collision, not a fault: counted apart.
+    if (x.t2 == i2c_nack_addr && peer == i2c_nack_addr && !peer_lost) return Race::sequential;
+    return Race::broken;
+}
+
+void tx_race() {
+    print(serial, "x the race behind one STOP against a SAM C21 peer: the host's i2c_arb_lost", crlf);
+    quiesce();
+    verdict("link up", link_up());
+    if (const uint8_t kind = peer_kind(); kind != twilink::peer_samc21) {
+        print(serial, "  the peer is of kind ", kind, crlf);
+        bench.skip("the race is staged against a SAM C21 peer (an AVR peer: letter n)");
+        quiesce();
+        return;
+    }
+    uint16_t cross = 0;
+    uint8_t coarse_broken = 0;
+    const Race at0 = classify(race_once(twilink::deaf_addr, 0));
+    for (uint16_t lag = 32; lag <= 4096u && cross == 0u; lag = static_cast<uint16_t>(lag + 32u)) {
+        const Race k = classify(race_once(twilink::deaf_addr, lag));
+        if (k == Race::broken) ++coarse_broken;
+        if (k != Race::here_first && k != Race::broken) cross = lag;   // the crossing: no longer this board's first
+    }
+    print(serial, "  the coarse pass: this board first at lag 0 ", at0 == Race::here_first ? "yes" : "NO",
+          ", no longer first from a lag of ", cross, " cycles (", coarse_broken, " broken)", crlf);
+    uint16_t count[2][6] = {};
+    uint16_t attempts[2] = {0, 0};
+    // THE PASSES' COUNT, from the rate measured on the AVR128DB64 against a
+    // SAM C21 (ten runs of four passes, 132 attempts a direction each):
+    // lost here 24 of 1320, lost there 21 of 1320 - the lower, p = 0.0159,
+    // sizes both. A direction stops at the end of the pass that saw its
+    // collision, and gives up after 14 passes of 33 lags, 462 attempts:
+    // (1 - p)^462 = e^(462 x ln 0.9841) = e^-7.4 = 6e-4, under 1e-3 for a
+    // direction that never sees one. At some 70 ms an attempt, two passes
+    // a direction are the typical letter (5 s), the cap's worst 65 s: by
+    // name with brio run's --timeout 120.
+    constexpr uint8_t max_passes = 14;
+    const uint32_t t_fine = P::now();
+    if (cross != 0u) {
+        const uint16_t from = cross > 96u ? static_cast<uint16_t>(cross - 96u) : 0u;
+        for (uint8_t dir = 0; dir < 2; ++dir) {
+            const uint8_t t2_addr = dir == 0 ? twilink::deaf_addr : uint8_t{0x08};
+            const uint8_t hit = dir == 0 ? static_cast<uint8_t>(Race::lost_here)
+                                         : static_cast<uint8_t>(Race::lost_there);
+            for (uint8_t pass = 0; pass < max_passes && count[dir][hit] == 0u; ++pass) {
+                for (uint16_t lag = from; lag <= cross + 32u; lag = static_cast<uint16_t>(lag + 4u)) {
+                    const RaceRun x = race_once(t2_addr, lag);
+                    const Race k = classify(x);
+                    ++count[dir][static_cast<uint8_t>(k)];
+                    ++attempts[dir];
+                    if (k == Race::broken) {
+                        print(serial, "    broken at lag ", lag, ": T1 ", hex(x.t1), " T2 ", hex(x.t2),
+                              ", the peer's status ", hex(x.r.mstatus), " flags ", hex(x.r.flags), crlf);
+                    }
+                }
+            }
+        }
+    }
+    const uint32_t fine_ms = (P::now() - t_fine) * 1000u / P::ticks_per_second;
+    print(serial, "  the fine passes took ", fine_ms, " ms", crlf);
+    for (uint8_t dir = 0; dir < 2; ++dir) {
+        print(serial, "  aiming ", hex(dir == 0 ? twilink::deaf_addr : uint8_t{0x08}), ", ", attempts[dir],
+              " attempts: this board first ", count[dir][0], ", the peer first ", count[dir][1],
+              ", COLLISIONS lost here ", count[dir][2], ", lost there ", count[dir][3],
+              ", one after the other ", count[dir][4], ", broken ", count[dir][5], crlf);
+    }
+    verdict("the two hosts' latencies cross: at lag 0 this board's T2 goes first, from some lag "
+            "it does not (the peer first, or the two one after the other)",
+            at0 == Race::here_first && cross != 0u && coarse_broken == 0u);
+    verdict("A LIVE COLLISION, LOST HERE: aiming above the peer's address, an attempt inside the "
+            "window answered i2c_arb_lost while the peer's write completes",
+            count[0][2] != 0u && count[0][3] == 0u && count[0][5] == 0u);
+    verdict("A LIVE COLLISION, LOST THERE: aiming below it, the peer reports ARBLOST while this "
+            "board's tenure completes - the wired AND decides by the address",
+            count[1][3] != 0u && count[1][2] == 0u && count[1][5] == 0u);
+    isr_mode = false;
+    verdict("and the bus is whole after the races: a command round trip is clean", link_up());
+    peer_settle();
+    quiesce();
+}
+
 // ---- the menu ----------------------------------------------------------------
 
 void register_tests() {
-    if constexpr (brio::test_letters_carry_any("klmnopqrst")) {
+    if constexpr (brio::test_letters_carry_any("klmnopqrstx")) {
         bench.peer_proof(link_up, "the TWI link (twi_peer's ping)");
     }
     bench.letter('a', "routes", ta_routes);
@@ -3423,6 +3738,7 @@ void register_tests() {
     bench.letter('j', "rebase and the arbiter", tj_rebase);
     bench.letter('w', "a write into a foreign tenure refused; unstick() against a held clock",
                  tw_bus_error_and_held_clock);
+    bench.letter('G', "the client's general call from the injector", tG_general_call);
 #if defined(TWI_FMEN_bm)
     bench.letter('u', "the AVR EA's SCL duty (FMEN)", tu_scl_duty);
     bench.letter('v', "the AVR EA's time base, SDA hold, OUT, FLUSH", tv_ea_facts);
@@ -3437,6 +3753,7 @@ void register_tests() {
     bench.second_letter('r', "the three speeds", tr_speeds);
     bench.second_letter('s', "rebase", ts_rebase);
     bench.second_letter('t', "the timed bus", tt_timed);
+    bench.second_letter('x', "the race behind one STOP: the host's i2c_arb_lost (a SAM C21 peer)", tx_race);
 }
 
 void help() {

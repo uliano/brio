@@ -119,6 +119,7 @@
 #endif
 #include "avrxt/ccl.hpp"
 #include "avrxt/clock.hpp"
+#include "avrxt/dac.hpp"
 #include "avrxt/delay.hpp"
 #include "avrxt/evsys.hpp"
 #if !defined(__AVR_AVR64EA48__)
@@ -138,6 +139,7 @@
 #include "avrxt/usart.hpp"
 #include "avrxt/userrow.hpp"
 #include "util/print.hpp"
+#include "util/test_wait.hpp"
 #include "util/testbench.hpp"
 
 #include "sleep_link.hpp"
@@ -389,9 +391,11 @@ constexpr uint32_t pit_wait_us = 1'500'000;
 /// spans a whole period, with no boundary to race. False when none came
 /// within pit_wait_us (the PIT's interrupt off, or the PIT stopped).
 [[nodiscard]] bool pit_sync() {
-    const uint16_t p0 = pit_irqs;
     sei();
-    return wait_for([&] { return pit_irqs != p0; }, pit_wait_us);
+    // The counters are two bytes a vector writes: read whole (util/
+    // test_wait.hpp's whole()), or a carry between the loads reads as a move.
+    const uint16_t p0 = brio::whole<P>(pit_irqs);
+    return wait_for([&] { return brio::whole<P>(pit_irqs) != p0; }, pit_wait_us);
 }
 
 /// Sleep once in `m` and report what moved. `sync` waits for a PIT edge
@@ -416,8 +420,10 @@ SleepRun sleep_once(SleepMode m, bool sync = true, bool spin = false) {
     if (spin) {
         // Dropped on purpose: the counts below say which source ended the
         // spin, and a time-out leaves all three unmoved.
-        (void)wait_for([&] { return pit_irqs != p0 || pad_irqs != d0 || waker_irqs != w0; },
-                       pit_wait_us);
+        (void)wait_for([&] {
+            return brio::whole<P>(pit_irqs) != p0 || brio::whole<P>(pad_irqs) != d0 ||
+                   brio::whole<P>(waker_irqs) != w0;
+        }, pit_wait_us);
     } else {
         Sleep::enter(m);
     }
@@ -760,7 +766,7 @@ void tb_idle() {
     const bool spanned = wait_for(
         [&] {
             work = work + 1;
-            return static_cast<uint16_t>(waker_irqs - w0) >= n;
+            return static_cast<uint16_t>(brio::whole<P>(waker_irqs) - w0) >= n;
         },
         100'000u);
     const uint32_t awake_turns = work;
@@ -974,7 +980,7 @@ void te_pin_wake() {
 
     console_drain();
     delay_us(clock, 40'000u);                 // an edge has certainly passed
-    const uint16_t d0 = pad_irqs;
+    const uint16_t d0 = brio::whole<P>(pad_irqs);
     verdict("the pad really toggles: its interrupt fires with the CPU awake", d0 > 0);
 
     escape_arm(13);                           // the pad the one waker left: no backstop
@@ -2867,6 +2873,10 @@ void tn_ccl_wake() {
 //    24 MHz / 256): its OVF interrupt ends an IDLE sleep; 25.3.6 says
 //    the TCD stops in standby (and power-down), whatever its clock
 //    source does.
+//  On the AVR DA/DB two more: DAC0 holding the analog net at 1.5 V with
+//  and without its RUNSTDBY, AC0 (RUNSTDBY) watching the net at 1.0 V -
+//  the comparator's interrupt ends the sleep when the DAC stops; and AC0's
+//  OUT event counted through the sleep by TCB3 with its RUNSTDBY.
 using TcaU = Tca<0>;
 using AcU = Ac<0>;
 #if !defined(__AVR_AVR64EA48__)
@@ -2916,6 +2926,79 @@ SleepRun ac_leg(bool run_standby) {
 }
 
 #if !defined(__AVR_AVR64EA48__)
+using DacU = Dac<0>;
+/// The channel letter o's OUT-event count rides (any generator, any channel).
+using ChOut = EventChannel<7>;
+
+/// One standby with the DAC holding the analog net (PD6, board.hpp) at
+/// 1.5 V, with or without its RUNSTDBY, and AC0 - RUNSTDBY on - watching
+/// PD6 (AINP3) against a DACREF of 1.0 V, its CMP interrupt armed. A DAC
+/// that stops leaves the net to its 10 kOhm: from 1.5 V it passes 1.0 V
+/// after R C x ln(1.5), 0.4 ms of the nominal 1 ms (0.51 ms at the parts'
+/// tolerances) - far inside the 125 ms PIT window.
+bool dac_ac_up = false;   ///< both dac_leg()s' AC0 init answered true
+SleepRun dac_leg(bool dac_standby) {
+    DacU::init({.reference = Ref::v2048, .run_standby = dac_standby});
+    DacU::set_mv(1500, 2048);
+    // The net's settling: ten of its R C at the parts' tolerances is
+    // 12.5 ms (board.hpp); 50 ms leaves the DAC's buffer its slew too.
+    delay_us(clock, 50'000u);
+    dac_ac_up = AcU::init({.positive = AcPos::ainp3, .negative = AcNeg::dacref, .reference = Ref::v2048,
+                           .dacref = ac_dacref_code(1000, 2048), .run_standby = true,
+                           .sense = AcSense::both}) && dac_ac_up;
+    console_drain();
+    delay_us(clock, 1'000u);                   // tDACREF (25 us) and the AC's start, many times
+    AcU::clear_flag();
+    AcU::enable_interrupt(true);
+    const SleepRun r = sleep_once(SleepMode::standby);
+    AcU::enable_interrupt(false);
+    AcU::disable();
+    DacU::set(0);
+    DacU::disable();
+    return r;
+}
+
+/// One standby with AC0 (RUNSTDBY) on PD2's 32 Hz square and its
+/// interrupt OFF, the OUT event counted by TCB3 with its RUNSTDBY: the
+/// count is what the event did while the CPU slept, the PIT ending the
+/// sleep.
+struct OutLeg {
+    SleepRun run;
+    uint16_t rises;
+};
+OutLeg ac_out_leg() {
+    (void)AcU::init({.positive = AcPos::ainp0, .negative = AcNeg::dacref,
+                     .reference = Ref::v1024, .dacref = 128, .run_standby = true,
+                     .sense = AcSense::both});
+    ChPad::source(EvPitDiv<1024>{});
+    EvOut<PadPin>::listen(ChPad{});
+    ChOut::source(AcU::OutEvent{});
+    (void)Tcb<3>::init({.mode = TcbMode::capture, .clock = TcbClock::event, .compare = 0,
+                        .run_standby = true});
+    Tcb<3>::count_on(ChOut{});
+    console_drain();
+    delay_us(clock, 40'000u);                  // the comparator settled on a toggling pad
+    AcU::clear_flag();
+    OutLeg l{};
+    // The count covers the sleep alone: synced to a PIT tick here, the
+    // counter zeroed, the sleep entered with no second sync, the count
+    // read the moment it returns.
+    drained_for_window();
+    if (!pit_sync()) {
+        verdict("the PIT ticked before the sleep (its waker)", false);
+    }
+    Tcb<3>::count(0);
+    l.run = sleep_once(SleepMode::standby, false);
+    l.rises = Tcb<3>::count();
+    Tcb<3>::disable();
+    ChOut::off();
+    AcU::disable();
+    EvOut<PadPin>::unlisten();
+    ChPad::off();
+    PadPin::configure({});
+    return l;
+}
+
 struct AdcLeg {
     uint16_t awake;      ///< a software-started conversion before the sleep
     SleepRun run;
@@ -2959,7 +3042,7 @@ AdcLeg adc_leg(bool adc_standby, bool op_standby) {
     ChPad::source(EvPitDiv<1024>{});
     AdcU::start_on(ChPad{});
     l.run = sleep_once(SleepMode::standby);
-    l.slept = adc_last;
+    l.slept = brio::whole<P>(adc_last);   // the event-started conversions still run
     AdcU::start_on_events(false);
     AdcU::enable_resrdy_interrupt(false);
     ChPad::off();
@@ -3077,6 +3160,64 @@ void to_runstdby() {
             "(32.3.5 holds, not 32.5.1's 'not updated')", ac_on.units >= 1 && ac_on.pits == 0);
     verdict("without it the comparator sleeps and the PIT ends the sleep",
             ac_off.units == 0 && ac_off.pits == 1);
+
+    // The DAC's RUNSTDBY, judged by AC0 (its own RUNSTDBY on) on the DAC's
+    // net: kept, the net holds 1.5 V across the sleep and the PIT ends it;
+    // without, the data sheet's DAC stops in standby (its RUNSTDBY's
+    // description), the net decays through its 10 kOhm and the comparator's
+    // interrupt ends the sleep within a millisecond. A DAC that does NOT
+    // stop is printed as a finding, not failed.
+    dac_ac_up = true;
+    const SleepRun dac_on = dac_leg(true);
+    const SleepRun dac_off = dac_leg(false);
+    print(serial, "  DAC0 at 1.5 V on the net, AC0 at 1.0 V watching it: with the DAC's RUNSTDBY ",
+          dac_on.units, " CMP / ", dac_on.pits, " PIT; without ", dac_off.units, " / ", dac_off.pits, crlf);
+    verdict("AC0 on the DAC's net (AINP3 against DACREF) accepted, both legs", dac_ac_up);
+    // A quiet comparator proves the DAC held only if the same comparator
+    // was seen to fire when the DAC let go: the with-leg is judged after
+    // the without-leg fired, and both are skipped, in words, when it did
+    // not.
+    if (dac_off.units >= 1 && dac_off.pits == 0) {
+        verdict("the DAC without RUNSTDBY stops in STANDBY: the net falls, the comparator ends the sleep",
+                true);
+        verdict("the DAC with RUNSTDBY holds its output through STANDBY: the same comparator stays "
+                "quiet, the PIT ends the sleep", dac_on.units == 0 && dac_on.pits == 1);
+    } else {
+        print(serial, "  finding: the DAC without RUNSTDBY did not drop its output in this standby - or "
+                      "the comparator did not see the net", crlf);
+        bench.skip("the DAC without RUNSTDBY: the comparator never fired (the finding above)");
+        bench.skip("the DAC with RUNSTDBY: a quiet comparator proves nothing when it never fired");
+    }
+
+    // AC0's OUT event under a real standby: the 32 Hz square (an edge
+    // every 15.6 ms) counted by TCB3 with RUNSTDBY while the CPU sleeps,
+    // the AC's interrupt off, the PIT's 125 ms the sleep. The square and
+    // the PIT window are both OSC32K's (the RTC prescaler's taps): four
+    // whole periods, four rising edges, one more or one fewer where an
+    // edge falls on the window's ends - 3..5; the PIT alone woke the CPU.
+    // TCB3's COUNT is a synchronous event user (16.3.3, table 16-4): with
+    // CLK_PER stopped by the standby it counts nothing, whatever the AC
+    // does. So a count out of range is repeated with the stopwatch's TCB1
+    // running on CLK_PER with its RUNSTDBY (watch_init(true)), which keeps
+    // the clock alive asleep, before the AC is blamed.
+    const auto out_ok = [](const OutLeg& l) {
+        return l.rises >= 3u && l.rises <= 5u && l.run.units == 0 && l.run.pits == 1;
+    };
+    const OutLeg out = ac_out_leg();
+    print(serial, "  AC0's OUT event counted asleep by TCB3: ", out.rises, " rising edges in the 125 ms "
+          "standby (exp 3..5), ", out.run.units, " CMP / ", out.run.pits, " PIT", crlf);
+    if (out_ok(out)) {
+        verdict("AC0's OUT event runs in STANDBY: TCB3 counted the square's rising edges asleep", true);
+    } else {
+        watch_init(true);
+        const OutLeg kept = ac_out_leg();
+        watch_init(false);
+        print(serial, "  again with CLK_PER kept alive asleep (the stopwatch's RUNSTDBY): ", kept.rises,
+              " rising edges, ", kept.run.units, " CMP / ", kept.run.pits, " PIT - ",
+              out_ok(kept) ? "TCB3's count needs CLK_PER (finding)" : "the AC's event did not run", crlf);
+        verdict("AC0's OUT event runs in STANDBY: counted asleep, CLK_PER kept alive for TCB3's "
+                "synchronous count", out_ok(kept));
+    }
 
     // ADC0 + OP0. The awake conversion of the follower reads VDD/2 against
     // VDD: 2048 of 4096. An event-started conversion in standby must read

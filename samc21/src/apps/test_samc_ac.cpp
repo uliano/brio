@@ -39,6 +39,8 @@
 //   f  the AC as an EVSYS USER: an EIC pin edge starting a single-shot
 //      comparison through SOC0 - a user table 29-3 marks ASYNCHRONOUS
 //      PATH ONLY
+//   g  AIN6 and AIN7 (PB05, PB06), the J-only inputs of the COMP2/3 pair,
+//      each moved by its pad's pull against COMP2's scaler
 //
 // build: boards = c21j
 // build: monitor_speed = 115200
@@ -813,6 +815,61 @@ void tf_user() {
     Ac::release();
 }
 
+// =============================================================================
+// g - AIN6 and AIN7, the J-only inputs of the COMP2/3 pair
+// =============================================================================
+//
+// PB05 = AIN6 and PB06 = AIN7 (the device header's PIN_PB05B_AC_AIN6 and
+// PIN_PB06B_AC_AIN7, the J package alone) are COMP2's PIN2 and PIN3 - the
+// pair, not the comparator, owns AIN[4..7]. Both pads are free on the bench
+// board. Each is moved by its own PULL, the driver off (the stimulus that
+// needs no wire and puts no driver on an analog input), and COMP2 compares
+// it against its own scaler at about VDD/2: the state follows the pull both
+// ways, on each pad. The pull's 40 kOhm-class resistance into the pad's few
+// picofarads settles in well under the 4 ms allowed.
+using Ain6 = Pin<'B', 5>;
+using Ain7 = Pin<'B', 6>;
+using Comp2 = AcComparator<2>;
+
+template <class Pad>
+bool follows_pull_on(AcPositive input, bool& high, bool& low) {
+    high = false;
+    low = false;
+    Comp2::scaler(31);
+    if (!Comp2::enable(false) ||
+        !Comp2::configure(AcConfig{.positive = input, .negative = AcNegative::vscale}) ||
+        !Comp2::enable(true) ||
+        !brio::wait_until<Ruler>([] { return Comp2::ready(); }, 1'000)) {
+        return false;
+    }
+    Pad::input(PinPull::up);
+    settle();
+    high = Comp2::state();
+    Pad::input(PinPull::down);
+    settle();
+    low = Comp2::state();
+    Pad::configure({});
+    (void)Comp2::enable(false);
+    return true;
+}
+
+void tg_ain67() {
+    bench.verdict("PB05 and PB06 follow their pulls under PORT",
+                  pad_follows_pull<Ain6>() && pad_follows_pull<Ain7>());
+    bench.verdict("the block comes up", Ac::init(ac_gen));
+    bool h6 = false, l6 = false, h7 = false, l7 = false;
+    const bool up6 = follows_pull_on<Ain6>(AcPositive::pin2, h6, l6);
+    const bool up7 = follows_pull_on<Ain7>(AcPositive::pin3, h7, l7);
+    print(serial, "  COMP2 against its scaler at 31 (~VDD/2): AIN6 pulled up STATE=", h6 ? "1" : "0",
+          ", down STATE=", l6 ? "1" : "0", "; AIN7 pulled up STATE=", h7 ? "1" : "0", ", down STATE=",
+          l7 ? "1" : "0", crlf);
+    bench.verdict("COMP2 configures and readies on PIN2 and on PIN3 (the J package bonds both)",
+                  up6 && up7);
+    bench.verdict("AIN6 CARRIES A COMPARISON: the state follows PB05's pull, both ways", h6 && !l6);
+    bench.verdict("AIN7 CARRIES ONE TOO: the state follows PB06's pull, both ways", h7 && !l7);
+    Ac::release();
+}
+
 void banner() {
     print(serial, crlf,
           "test_samc_ac - SAMC21J18A AC (ch. 40): comparators, windows and "
@@ -840,6 +897,7 @@ int main() {
     bench.letter('e', "the AC as an EVSYS generator", te_generator);
     bench.letter('f', "the AC as an EVSYS user: a pin edge starts a comparison",
                  tf_user);
+    bench.letter('g', "AIN6 and AIN7, COMP2/3's J-only inputs, through the pads' pulls", tg_ain67);
 
     if (serial_ok) {
         print(serial, crlf, "boot: clk=", clock_ok ? "OSC48M" : "FAILED",

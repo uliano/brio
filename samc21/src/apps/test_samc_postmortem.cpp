@@ -339,6 +339,11 @@ void ta_record() {
     }
     (void)Trace::arm();
     chain();
+    // The reporter driven as kernel/panic.hpp's panic() drives it, less the
+    // breadcrumb and the breakpoint: its persisting half - where the capture
+    // is, before the breakpoint - then report(), which only hands over to
+    // the next reporter.
+    panic_persist<QuietTrace>(PanicCode::assert_failed, 0x33);
     QuietTrace::report(PanicCode::assert_failed, 0x33);
     bench.verdict("a panic Reporter that CAPTURES and chains to another "
                   "reporter leaves a record",

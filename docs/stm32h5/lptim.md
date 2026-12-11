@@ -325,7 +325,18 @@ at least ten runs of each letter on each board. The tickless timebase is
   deadlines (the laps' ARRM and parked compare the rest); the SysTick
   handler never ran, and `delay_us` on the interrupt-less SysTick was
   never early.
-
+- **The tickless timebase on the LSI** (LPTIM2, 1050 ticks a second),
+  `test_stm32h5_tickless_lsi`, the same letters: ten runs on each board,
+  every run `ALL: 41 pass, 0 fail`. The rate is stated against table
+  47's highest LSI, 33.6 kHz, so a second's worth of ticks is never short:
+  with the LSI weighed at 32374 Hz on the STM32H562RGT6 and 31957 Hz on
+  the STM32H562VGT6 it lasts 3.8 to 5.2 % long. Every nap woke in its
+  deadline's tick on one compare interrupt, in Sleep and through Stop at
+  both deep rungs; the masked `ticks()` costs 101 cycles and an
+  `arm_wake()` 193; the 7, 30 and 250-tick events fired 449, 104 and 12
+  times in three seconds, none early, none late, awake and through Stop.
+- **LPTIM3 to LPTIM6** (letter c): each counted 4096 LSE periods against
+  HCLK at +63 to +66 ppm over ten runs on each board, as LPTIM1 does.
 ## Not covered yet
 
 Driver gaps:
@@ -342,9 +353,7 @@ Implemented, not bench-verified:
   on every header, no letter.
 - per_ck as a kernel clock, and the encoder's x2 sub-modes (sub-mode 3,
   x4, is the one run): no letter.
-- `LptimTicker` on the LSI or on an instance other than LPTIM1: the
-  tickless suite rebuilt with `source = lsi` (or `instance = 2`) would
-  measure it.
-- LPTIM3..LPTIM6 on the silicon (LPTIM4's reduced set included): no
-  letter drives them.
+- LPTIM3..LPTIM6 beyond letter c's count of the LSE (LPTIM4's reduced
+  set included): their other modes are the same code over another base
+  address.
 - LPTIM2's CSI/128 and HSI/8 capture sources: only the HSI/1024 was run.

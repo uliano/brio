@@ -51,6 +51,8 @@
 //   i  the OVERFLOW event counted through EVSYS, the alarm's mask ladder
 //      rung by rung (each matching exactly the fields it names), the
 //      12-hour clock across midnight and noon, and release()
+//   r  (by name only: it reboots the board) the COUNT across a system
+//      reset, Reset::warm() asked at the next boot
 //
 // NOTE for anyone adding a letter: a printed line must NEVER contain the
 // two characters "->", because bin/brio looks for that arrow to
@@ -68,6 +70,7 @@
 #include "samc21/osc32kctrl.hpp"
 #include "samc21/pin.hpp"
 #include "samc21/platform.hpp"
+#include "samc21/reset.hpp"
 #include "samc21/rtc.hpp"
 #include "samc21/sercom.hpp"
 #include "samc21/tc.hpp"
@@ -79,6 +82,18 @@
 
 using SysClock = brio::Clock<brio::ClockSource::internal, 48'000'000>;
 constexpr SysClock clock;
+
+/// Letter r's leg across the reset (the letter says what it holds). Inline
+/// and in .noinit: the section survives the crt, and gcc gives an inline
+/// variable with a section attribute the COMDAT group the platform's own
+/// .noinit record has (test_samc_platform's token says more).
+struct RtcTokenStore {
+    uint32_t magic;
+    uint32_t count;
+    uint16_t pass;
+    uint16_t fail;
+};
+[[gnu::section(".noinit")]] inline RtcTokenStore rtc_token_store;
 
 namespace {
 
@@ -1626,6 +1641,84 @@ void ti_more() {
     (void)select_rtc_clock(RtcClock::ulp_32k);
 }
 
+// =============================================================================
+// r - the count across a user reset: Reset::warm() as a decision
+//     (outside z: it reboots the board)
+// =============================================================================
+//
+// Table 18-1: a user reset - external, watchdog, system - leaves the RTC
+// and OSC32KCTRL alone, and samc21/reset.hpp's Reset::warm() is the
+// question a program asks before trusting a running RTC. The leg: the RTC
+// in mode 0 on OSCULP32K's 32 kHz select, COUNT moved up to 2^30 so that a
+// counter the reset cleared would read far below it, the count banked in
+// .noinit once the synchronized read has caught up with the write, a
+// system reset through SYSRESETREQ. The resumed half: the cause a
+// system request, warm() true and power_supply_reset() false, the RTC still
+// enabled in mode 0, and COUNT past the banked value by less than ten
+// seconds of 32768 Hz - the reset, the boot and one console line take tens
+// of milliseconds, and OSCULP32K stays within its 25 C range (table 45-56),
+// so the bound refuses only a counter that stopped, restarted or ran
+// elsewhere.
+//
+// Run it with `brio run <board> r --expect="->"`.
+
+/// The banked leg; its magic is checked before any field is trusted.
+RtcTokenStore& rtc_token() { return rtc_token_store; }
+inline constexpr uint32_t rtc_token_magic = 0x52544321u;   // "RTC!"
+constexpr uint32_t rtc_moved_to = 1u << 30;
+constexpr uint32_t rtc_ten_seconds = 10u * 32768u;
+
+void tr_warm() {
+    const bool up = rtc_up(RtcClock::ulp_32k,
+                           RtcConfig{.mode = RtcMode::count32, .prescaler = RtcPrescaler::div1}) &&
+                    Rtc::set_count32(rtc_moved_to);
+    // THE READ AFTER A WRITE SHOWS THE PAST: the synchronized COUNT keeps the
+    // old value for about six source periods, some 190 us, after a write
+    // (docs/samc21/rtc.md, mode 0's findings) - a read taken at once banked
+    // the count from before the move. So the bank waits for the read to
+    // reach the moved value: 10 ms, fifty times the lag measured.
+    const bool caught_up =
+        up && brio::wait_until<Ruler>([] { return Rtc::count32() - rtc_moved_to < 0x8000'0000u; }, 10'000u);
+    bench.verdict("the RTC runs in mode 0 on OSCULP32K, COUNT moved to 2^30 and read back past it",
+                  up && caught_up);
+    if (!up || !caught_up) {
+        return;
+    }
+    rtc_token().count = Rtc::count32();
+    rtc_token().pass = bench.passed();
+    rtc_token().fail = bench.failed();
+    rtc_token().magic = rtc_token_magic;
+    print(serial, "  COUNT ", rtc_token().count, " banked; a system reset ...", crlf);
+    bench.deliberate_leg("a system reset, the RTC left running");
+    (void)brio::console_drain<Ruler, Serial>();   // a wedged console loses the line; the leg runs regardless
+    Reset::software();
+}
+
+void tr_resume() {
+    bench.resume_letter('r', rtc_token().pass, rtc_token().fail);
+    print(serial, crlf, "r (continued after the system reset)", crlf);
+    const uint32_t banked = rtc_token().count;
+    rtc_token().magic = 0;
+    // The bus clock only (MCLK is reset by a user reset, 18-1): no init(),
+    // whose software reset would end what is being looked at.
+    Rtc::bus_clock(true);
+    const bool enabled = Rtc::enabled();
+    const bool mode0 = Rtc::mode() == RtcMode::count32;
+    const uint32_t now = Rtc::count32();
+    print(serial, "  cause ", static_cast<uint32_t>(Reset::cause()), ", warm() ", Reset::warm() ? 1u : 0u,
+          ", the RTC ", enabled ? "enabled" : "DISABLED", mode0 ? " in mode 0" : " NOT IN MODE 0", ", COUNT ",
+          now, ", ", now - banked, " past the banked ", banked, crlf);
+    bench.verdict("the board came back from a system reset request",
+                  Reset::cause() == ResetCause::system_request);
+    bench.verdict("Reset::warm() says so: a user reset, not a power-supply one",
+                  Reset::warm() && !Reset::power_supply_reset());
+    bench.verdict("THE RTC SURVIVED IT (table 18-1): still enabled, still in mode 0", enabled && mode0);
+    bench.verdict("and its COUNT ran on from the banked value: past it, by less than ten seconds",
+                  enabled && now > banked && now - banked < rtc_ten_seconds);
+    Rtc::release();
+    bench.end_letter();
+}
+
 void banner() {
     print(serial, crlf, "test_samc_rtc - SAMC21J18A RTC (ch. 24), stopwatch "
           "TC0+TC1 at ", stopwatch_hz, " Hz off ",
@@ -1669,14 +1762,27 @@ int main() {
                  th_calendar);
     bench.letter('i', "the overflow event, the alarm's mask ladder, the 12-hour "
                  "rollover, release()", ti_more);
+    bench.letter('r', "THE COUNT ACROSS A USER RESET: Reset::warm() (reboots the board)", tr_warm,
+                 false);
 
-    if (serial_ok) {
+    // A banked leg of letter r resumes only after the reset it declared; a
+    // token found otherwise (a hang, a reflash that kept the RAM) is dropped.
+    const bool resume_r = rtc_token_store.magic == rtc_token_magic && bench.resumes('r');
+    if (!resume_r) {
+        rtc_token_store.magic = 0;
+    }
+    if (serial_ok && resume_r) {
+        tr_resume();
+        bench.prompt();
+    }
+
+    if (serial_ok && !resume_r) {
         print(serial, crlf, "boot: clk=", clock_ok ? "OSC48M" : "FAILED",
               " tick=", tick_ok ? "SysTick" : "FAILED",
               " stopwatch=", watch_ok ? "up" : "FAILED", crlf);
         banner();
+        bench.prompt();
     }
-    bench.prompt();
 
     for (;;) {
         uint8_t c = 0;

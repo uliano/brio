@@ -458,6 +458,13 @@ it depends on are in [platform.md](platform.md), "Sleep, peripheral by
 peripheral"; this LUT is also the source of the standby pad stimulus
 every other sleep measurement in that section uses.
 
+**The edge detector and the sequential sub-module follow 37.6.4 too**
+(`test_samc_sleepwalk` letter i, ten runs of ten): a synchronized LUT
+with the edge detector gives a pulse a rising edge awake (100 of 100),
+none in standby without CTRL.RUNSTDBY and 100 with it; a D flip-flop
+pair follows the wave awake, is forced to zero in standby without
+CTRL.RUNSTDBY and runs with it (100 of 100).
+
 ## Not covered yet
 
 Driver gaps (not built):
@@ -473,11 +480,6 @@ Driver gaps (not built):
   ASYNCEVENT's five-step procedure in 37.6.2.4 is unwritten.
 
 Implemented but not bench-verified:
-- **The EDGE DETECTOR and the SEQUENTIAL sub-modules across a
-  standby.** 37.6.4 names three things it forces to zero and two of
-  them are measured (the synchronizer and the filter - see "Bench
-  findings"); an edged LUT and a flip-flop pair in a standby are the
-  same sentence and are not separately witnessed.
 - **LUT3 with no pins of its own** (the E and G packages), which has
   never been *run* - reachable only through events, a link or a
   sequencer there; the pad map is asserted per variant out of the device

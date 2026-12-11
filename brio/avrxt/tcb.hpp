@@ -312,6 +312,15 @@ public:
             (cfg.sync_update ? TCB_SYNCUPD_bm : 0) |
             (cfg.run_standby ? TCB_RUNSTDBY_bm : 0) |
             TCB_ENABLE_bm);
+        // FRQPW (DS40002247B 24.3.3.1.6): once a sequence ends, the event
+        // input is ignored until the CPU reads CCMP's low byte. A sequence
+        // a previous owner left unread - its flag cleared by a write, or
+        // the TCB disabled before its vector ran - survives the writes
+        // above and would block every capture of this one: the read re-arms
+        // it (the interrupt is still off, INTCTRL = 0 above).
+        if (cfg.mode == TcbMode::frequency_pulse_width) {
+            (void)t.CCMP;
+        }
         return true;
     }
 

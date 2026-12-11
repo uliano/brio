@@ -105,6 +105,8 @@ void clock_xoschf() {
     ClockFailure::watch(CfdSource::xosc32k);
     ClockFailure::test(true);
     ClockFailure::stop();
+    ClockFailure::watch(CfdSource::xosc32k, true);   // the run-time test's one store
+    ClockFailure::stop();
 }
 #endif
 

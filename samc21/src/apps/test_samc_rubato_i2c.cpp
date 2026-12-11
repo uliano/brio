@@ -569,7 +569,8 @@ void tu_unpaced() {
           " bytes (the bound ", unpaced_stack_bound, "), the deepest stack pointer a tick found ", sp_depth,
           " bytes below the top", crlf);
     print(serial, "    the Console's turns ", us_of(o.turn_gap), " us apart at most; Pressure posted ", h::press.posted,
-          ", answered ", h::press.replies, " (ok ", h::press.ok, ", rejected ", h::press.rejected, ", timeout ",
+          ", answered ", h::press.replies, " (ok ", h::press.ok, ", rejected ", h::press.rejected, ", bus_busy ",
+          h::press.bus_busy, ", line_held ", h::press.line_held, ", timeout ",
           h::press.timeouts, ", arb_lost ", h::press.arb_lost, ", nack_addr ", h::press.nack_addr, ", bus_error ",
           h::press.bus_errors, ", other ", h::press.other, "), the arbiter's queue full for ", dropped,
           " posts; the Client's tenure into the hold: status ", o.status, status_name(o.status), ", ",

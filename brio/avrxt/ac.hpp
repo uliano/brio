@@ -293,8 +293,10 @@ public:
     /// negative; with it: the opposite).
     static bool state() { return (regs().STATUS & AC_CMPSTATE_bm) != 0; }
 
-    /// DACREF as a code, or as millivolts of the reference named at init.
+    /// DACREF as a code, or as millivolts of the reference named at init;
+    /// dacref() reads the code back (one load, any context).
     static void dacref(uint8_t code) { regs().DACREF = code; }
+    static uint8_t dacref() { return regs().DACREF; }
     static void threshold_mv(uint16_t mv, uint16_t ref_mv) { regs().DACREF = ac_dacref_code(mv, ref_mv); }
 
     // ---- interrupt ----------------------------------------------------------

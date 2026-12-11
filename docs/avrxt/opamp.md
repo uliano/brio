@@ -349,6 +349,20 @@ buffered output, which sources a milliampere but sinks about a
 microamp ([dac.md](dac.md)), and only with the output below VDD/2 does
 the ~75 uA of ladder current flow out of the DAC rather than into it.
 
+**On a board with an analog net** (the AVR128DB64 board: PD1, PD6 and
+PD7 joined, 10 kOhm and 100 nF on them) the DAC the letters source
+from drives that load, OP1INN carries its level and is never selected,
+and every wait after a DAC step is ten of the net's R C at its parts'
+tolerances, 12.6 ms. There the inverting sweep on the DAC's internal
+tap read -3097, -7492 and -17267 permille at -3, -7 and -15 - R2/(R1 -
+0.13 R) at all three, the DAC-to-MUXBOT path under the ladder's
+current, which the net cannot produce - so letter `d` judges the sweep
+with MUXBOT on OP0INP (PD1), which the net joins to the DAC's pad, and
+prints the internal tap's beside it. On that board the whole suite
+passed (95 verdicts), and letters `d` (the judged sweep), `h` (the
+half-step bound) and `i` (the driven open loop) ten runs each, all
+green.
+
 **Both links carry what they say.** LINKOUT: OP1 following OP0's
 output reproduces it to 1 mV (two offsets in series). LINKWIP: OP0
 with its ladder from OP0OUT to ground at WIP3, OP2 following that
@@ -486,17 +500,6 @@ Implemented but not bench-verified:
   rail) is rev. A4 only and is a current figure: it cannot be observed
   on the A5 boards of this bench, and there is no work-around to
   encode.
-- **`test_avr_opamp` on a board with the analog net** (the AVR128DB64
-  board: PD1, PD6 and PD7 joined, 10 kOhm and 100 nF on them): the DAC
-  the letters source from drives that load, OP1INN carries its level
-  and is never selected, and every wait after a DAC step is ten of the
-  net's R C at its parts' tolerances, 12.6 ms. There the inverting
-  sweep on the DAC's internal tap read -3097, -7492 and -17267 permille
-  at -3, -7 and -15 (R2/(R1 - 0.13 R) at all three: the DAC-to-MUXBOT
-  path under the ladder's current), so letter `d` judges the sweep with
-  MUXBOT on OP0INP (PD1), which the net joins to the DAC's pad, and
-  prints the internal tap's beside it; that judged sweep, the driven
-  open loop and letter `h`'s half-step bound are not yet run there.
 - **DA silicon**: there is none - the family has no OPAMP - so the
   gating is verified by compilation on all four DA packages and by
   nothing else.

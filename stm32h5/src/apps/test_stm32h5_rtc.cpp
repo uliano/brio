@@ -62,7 +62,9 @@
 //   g  the backup storage without a reset: the 32 registers, the 4 Kbytes
 //      of backup SRAM, its retention regulator, the monotonic counter,
 //      BKBLOCK with and without RPCFG0
-//   d  the domain reset: RtcDomain::reset() wipes the domain and, DBP set
+//   d  the domain reset, the LSE's clock-security system armed before it
+//      (no detection over the healthy crystal, no disarm without one, the
+//      reset its way out); RtcDomain::reset() wipes the domain and, DBP set
 //      for the pulse, SRAM2 with it (ES0565 2.2.14), returning once the
 //      erase is over (the erratum's step 3: SRAMBUSY clear, the verb's
 //      length the erase's, a store after it kept); reset_raw(), 2.2.20's
@@ -1195,6 +1197,22 @@ void td_domain() {
     for (uint32_t i = 0; i < 8u; ++i) {
         sram2_probe[i] = pattern(i);
     }
+    // The LSE's clock-security system ARMED (11.4.10): one-way until a
+    // failure or a domain reset, so it is armed here, right before the
+    // reset that is its way out. 200 ms armed over the healthy crystal: no
+    // detection (LSECSSD clear), the RTC still counting on the LSE.
+    const bool css_armed = RtcDomain::lse_css(true) && RtcDomain::lse_css();
+    const uint32_t ss0 = Rtc::subsecond();
+    brio::spin_us<Ruler>(200'000);
+    const bool css_quiet = !RtcDomain::lse_css_failed() && Rcc::lse_ready() && Rtc::subsecond() != ss0;
+    const bool css_kept = RtcDomain::lse_css();
+    const bool css_refused_off = !RtcDomain::lse_css(false);
+    print(serial, "  the LSE's CSS armed ", css_armed ? 1 : 0, "; 200 ms later LSECSSD ", RtcDomain::lse_css_failed(),
+          ", LSECSSON ", css_kept ? 1 : 0, crlf);
+    bench.verdict("lse_css(true) arms the clock-security system over the running LSE (LSECSSON reads 1)", css_armed);
+    bench.verdict("200 ms armed over the healthy crystal: no detection, the LSE ready, the RTC counting", css_quiet);
+    bench.verdict("armed, it cannot be disarmed without a detection (11.8.45): lse_css(false) refused, still on",
+                  css_kept && css_refused_off && RtcDomain::lse_css());
     (void)Tamp::backup(9, 0x99999999u);
     (void)BackupSram::word(9, 0x9A9A9A9Au);
     const bool dbp_before = RtcDomain::unlocked();
@@ -1217,6 +1235,7 @@ void td_domain() {
           reset_cycles, " cycles", crlf);
     bench.verdict("reset(): RTCSEL none, RTCEN off, the LSE off", RtcDomain::selected() == RtcClockSource::none &&
                                                                       !RtcDomain::enabled() && !Rcc::lse_enabled());
+    bench.verdict("reset(): the LSE's clock-security system disarmed (LSECSSON 0)", !RtcDomain::lse_css());
     bench.verdict("reset(): the backup register wiped", Tamp::backup(9) == 0u);
     bench.verdict("reset(): the backup SRAM wiped (6.3.1 table 43)", sram_gone);
     bench.verdict("reset() ERASES SRAM2 - DBP is set for the pulse (ES0565 2.2.14)", !sram2_kept);

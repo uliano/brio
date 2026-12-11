@@ -50,7 +50,8 @@
 //      MOE
 //   o  one pulse: TIM2's delay and width timed on PA0
 //   p  a periodic interrupt: TIM6 at 10 kHz, the count over 100 ms and the
-//      cost of its handler
+//      cost of its handler; then the same on TIM4, TIM7, TIM8, TIM12,
+//      TIM13, TIM14 and TIM17, the timers no other letter drives
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -277,18 +278,26 @@ void tb_lse() {
     Meter<T15>::restart();
     uint64_t c16 = 0, c15 = 0;
     uint32_t n16 = 0, n15 = 0;
+    // Each witness's shortest and longest interval of eight periods: their
+    // spread is the run's own measure of the edges' jitter and the
+    // captures' quantization together (the agreement bound below).
+    uint32_t lo16 = ~0u, hi16 = 0, lo15 = ~0u, hi15 = 0;
     const uint32_t t0 = CycleCounter::now();
     while ((n16 < 64u || n15 < 64u) && CycleCounter::now() - t0 < 250'000'000u) {
         if (n16 < 64u && T16::flag(Meter<T16>::capture_flag)) {
             if (const auto d = Meter<T16>::interval()) {
                 c16 += *d;
                 ++n16;
+                lo16 = *d < lo16 ? *d : lo16;
+                hi16 = *d > hi16 ? *d : hi16;
             }
         }
         if (n15 < 64u && T15::flag(Meter<T15>::capture_flag)) {
             if (const auto d = Meter<T15>::interval()) {
                 c15 += *d;
                 ++n15;
+                lo15 = *d < lo15 ? *d : lo15;
+                hi15 = *d > hi15 ? *d : hi15;
             }
         }
     }
@@ -307,12 +316,29 @@ void tb_lse() {
     // two counts of 3.9 million (0.5 ppm); 110 ppm.
     bench.verdict("HCLK against the LSE through TIM16 within 110 ppm", p16 >= -110 && p16 <= 110);
     bench.verdict("HCLK against the LSE through TIM15 within 110 ppm", p15 >= -110 && p15 <= 110);
-    // The two witnesses watch the same edges at the same time: each sum is
-    // quantized to two counts, and their windows may start up to seven LSE
-    // periods apart (each prescaler counts from its own enable) - 7 x 7629
-    // counts at each end, over which the crystal's period moves by far less
-    // than a count; 5 counts.
-    bench.verdict("the two witnesses agree within 5 counts", dc >= -5 && dc <= 5);
+    // THE AGREEMENT BOUND, from the run itself. Each sum telescopes to its
+    // last capture less its first, so dc = (end16 - end15) - (start16 -
+    // start15): two terms, each the distance between the edges the two
+    // witnesses ended (or began) on. Their windows can lie up to seven LSE
+    // periods apart (each prescaler counts from its own enable; 512 is a
+    // multiple of 8, so the offset is the same k <= 7 at both ends), and each
+    // term is then k periods measured between two captured edges - the same
+    // kind of quantity as one of the run's intervals of eight periods, with
+    // fewer periods for the crystal's phase to wander over. So each term
+    // departs from its expected k periods by no more than an interval
+    // departs from the mean, at most the larger witness's spread S (longest
+    // less shortest interval), which holds both captures' quantization and
+    // both edges' jitter; the two expected values cancel. |dc| <= 2 S, plus
+    // one count for the crystal's period drifting over the 15.6 ms (a
+    // tenth of a ppm would be 0.4 counts). The edge-to-edge jitter of a
+    // 32 kHz oscillator is several ns, one count is 4 ns: it is measured,
+    // not assumed.
+    const uint32_t spread = (hi16 - lo16) > (hi15 - lo15) ? (hi16 - lo16) : (hi15 - lo15);
+    const int32_t agree = static_cast<int32_t>(2u * spread + 1u);
+    print(serial, "  the intervals' spread: TIM16 ", hi16 - lo16, ", TIM15 ", hi15 - lo15, " counts; the agreement bound ",
+          agree, " counts", crlf);
+    bench.verdict("the two witnesses agree within twice the run's spread of an interval and a count",
+                  n16 == 64u && n15 == 64u && dc >= -agree && dc <= agree);
 
     // The LSI through TIM16's TI1 code 1: four periods per capture (eight
     // would overflow 16 bits below 30.5 kHz), 64 intervals.
@@ -746,31 +772,50 @@ void to_one_pulse() {
 // =============================================================================
 // p - a periodic interrupt and its cost
 // =============================================================================
-void tp_periodic() {
+/// Letter p on timer T: 10 kHz for 100 ms, the entries and the cycles of the
+/// handler's body. `name` suffixes the verdicts (empty for TIM6).
+template <class T>
+void periodic_on(const char* label, const char* name) {
     console_drain();
-    T6::init();
+    T::init();
     t6_entries = 0;
     t6_cycles = 0;
-    Nvic::clear_pending(T6::irq());
-    Nvic::enable(T6::irq());
+    Nvic::clear_pending(T::irq());
+    Nvic::enable(T::irq());
     // 250 MHz / 250 = 1 MHz, 100 counts: 10 kHz.
-    const bool ok = TimPeriodicTick<T6>::setup(249, 99);
+    const bool ok = TimPeriodicTick<T>::setup(249, 99);
     const uint32_t t0 = CycleCounter::now();
     while (CycleCounter::now() - t0 < 25'000'000u) {
     }
-    TimPeriodicTick<T6>::stop();
-    Nvic::disable(T6::irq());
+    TimPeriodicTick<T>::stop();
+    Nvic::disable(T::irq());
     const uint32_t n = t6_entries;
     const uint32_t per = n == 0u ? 0u : t6_cycles / n;
-    T6::release();
-    print(serial, "  TIM6 at 10 kHz: ", n, " interrupts in 100 ms, ", per, " cycles in the handler's body each", crlf);
-    bench.verdict("TIM6 set up", ok);
+    T::release();
+    print(serial, "  ", label, " at 10 kHz: ", n, " interrupts in 100 ms, ", per, " cycles in the handler's body each",
+          crlf);
+    bench.verdict("the timer set up", name, ok);
     // A 100 ms window at any phase of a 100 us period: 1000 +-1.
-    bench.verdict("1000 interrupts in 100 ms (+-1)", n >= 999u && n <= 1001u);
+    bench.verdict("1000 interrupts in 100 ms (+-1)", name, n >= 999u && n <= 1001u);
     // isr(): DIER and SR loaded, SR stored - three peripheral accesses on
-    // APB1 and a few instructions; the timing stamps add their own two DWT
-    // reads. Under 40 cycles.
-    bench.verdict("the handler's body is a few accesses (< 40 cycles)", per != 0u && per < 40u);
+    // the timer's APB (APB1 or APB2, both at the core's clock) and a few
+    // instructions; the timing stamps add their own two DWT reads. Under 40
+    // cycles.
+    bench.verdict("the handler's body is a few accesses (< 40 cycles)", name, per != 0u && per < 40u);
+}
+
+void tp_periodic() {
+    periodic_on<T6>("TIM6", "");
+    // The timers no other letter drives, the same tick each: their gates,
+    // resets, base addresses and interrupt lines (TIM8's update line) on the
+    // silicon. Every one counts HCLK (fact 5), so the arithmetic is TIM6's.
+    periodic_on<Tim<4>>("TIM4", " (TIM4)");
+    periodic_on<Tim<7>>("TIM7", " (TIM7)");
+    periodic_on<Tim<8>>("TIM8", " (TIM8)");
+    periodic_on<Tim<12>>("TIM12", " (TIM12)");
+    periodic_on<Tim<13>>("TIM13", " (TIM13)");
+    periodic_on<Tim<14>>("TIM14", " (TIM14)");
+    periodic_on<Tim<17>>("TIM17", " (TIM17)");
 }
 
 void banner() {
@@ -794,12 +839,22 @@ extern "C" void EXTI8_IRQHandler() {
     const uint32_t t = brio::CycleCounter::now();
     log_edges(t, 8, brio::Exti::isr(Line8::mask));
 }
-extern "C" void TIM6_IRQHandler() {
+/// Letter p's vector body on timer T: the timer's isr() timed and counted.
+template <class T>
+[[gnu::always_inline]] inline void periodic_glue() {
     const uint32_t t0 = brio::CycleCounter::now();
-    (void)T6::isr();
+    (void)T::isr();
     t6_cycles = t6_cycles + (brio::CycleCounter::now() - t0);
     t6_entries = t6_entries + 1u;
 }
+extern "C" void TIM6_IRQHandler() { periodic_glue<T6>(); }
+extern "C" void TIM4_IRQHandler() { periodic_glue<brio::Tim<4>>(); }
+extern "C" void TIM7_IRQHandler() { periodic_glue<brio::Tim<7>>(); }
+extern "C" void TIM8_UP_IRQHandler() { periodic_glue<brio::Tim<8>>(); }
+extern "C" void TIM12_IRQHandler() { periodic_glue<brio::Tim<12>>(); }
+extern "C" void TIM13_IRQHandler() { periodic_glue<brio::Tim<13>>(); }
+extern "C" void TIM14_IRQHandler() { periodic_glue<brio::Tim<14>>(); }
+extern "C" void TIM17_IRQHandler() { periodic_glue<brio::Tim<17>>(); }
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 

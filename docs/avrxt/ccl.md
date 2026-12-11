@@ -283,7 +283,11 @@ EA's own (letter x):
   header's "MISO" comments do not: a pinless host sending four 0x55
   gives 16 rising edges through each (MOSI rises four times a byte;
   SCK would give 32, an undriven MISO none); on input 2 it is SCK (32,
-  letter k).
+  letter k). On the AVR128DB64 the same (`test_avr_timer` k, ten runs):
+  16 rises through each of inputs 0 and 1.
+- **TCD0's inputs are WOA, WOB and WOC** on inputs 0, 1 and 2 (letter k
+  on the AVR128DB64, ten runs): periods of 1200 TCD clocks, high for 300,
+  499 and 499, each input its own TCD and LUT set up and torn down.
 - **LINK reaches LUT3**: LUT3 passes LUT0's constant both ways (the DA/
   DB's 28/32-pin erratum has no EA twin).
 - **One LUT reconfigures under a running block**: LUT2 re-initialised
@@ -340,10 +344,8 @@ Implemented but not bench-verified:
 
 - The D-latch/DFF distinction under a slow LUT clock (the latch and
   the DFF are each measured, never side by side on one slow clock).
-- The ZCD and TCD0 inputs, and SPI0's MOSI on inputs 0/1 on the AVR
-  DA/DB (SCK is measured above, MOSI on the EA): typed, no letter drives
-  them on those dies - the same pass-through on a TCD waveform, a ZCD
-  crossing or the EA's MOSI leg run on a DB would measure them.
+- The ZCD inputs: typed, no letter drives them - a ZCD crossing on the
+  pass-through would measure them.
 - The 28/32-pin AVR EA (compile-verified, no such part on the bench):
   its four LUTs as the 48-pin part's, TCA1's input on parts whose TCA1
   has only PORTA/PORTD routes. `LutClock::oschf`, likewise: the FEEDBACK divider above on it

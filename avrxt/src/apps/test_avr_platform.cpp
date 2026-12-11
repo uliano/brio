@@ -20,9 +20,11 @@
 // USART2 ALT1 (PF4/PF5) at 460800. No pin is driven, nothing to wire.
 // Event channels 4 (the cascade's carry) and 5 (its snapshot).
 //
-// Test i RESETS THE BOARD four times on purpose and carries its own
-// verdicts across the resets in a .noinit token, so `z` still ends with
-// one ALL: line. It is always run last.
+// Test i RESETS THE BOARD sixteen times on purpose - the last ten the
+// watchdog's other periods, 8 ms to 8 s, each timed through a STANDBY
+// sleep (some sixteen seconds in all) - and carries its own verdicts
+// across the resets in a .noinit token, so `z` still ends with one ALL:
+// line. It is always run last.
 //
 // Commands: ? | a folded delay | b runtime delay | c delay across a
 // commit | d delay_cycles | e critical section | f idle | g ring and
@@ -84,7 +86,7 @@
 using SysClock = board::Clock;   // the board's HF source (board.hpp)
 constexpr SysClock clock;
 
-/// The suite's own reset-surviving breadcrumb: test i spans six resets
+/// The suite's own reset-surviving breadcrumb: test i spans sixteen resets
 /// and its verdicts, its tallies and the record it expects to find have
 /// to cross them, so `z` can still close with one ALL: line.
 ///
@@ -107,6 +109,7 @@ struct Token {
     uint16_t i_fail;
     uint16_t wakes;       ///< phases 5/6: the sleeps woken before the watchdog reset
     uint16_t all_skip;    ///< the skips banked with all_pass / all_fail
+    uint8_t sweep;        ///< phase 7: the index of the period whose reset is pending
 };
 [[gnu::section(".noinit")]] inline Token token;
 
@@ -1362,7 +1365,7 @@ void tk_turns() {
 }
 
 // ---- i the breadcrumb across real resets ----------------------------------------------
-// This test spans six resets. Its state lives in `token`, a .noinit
+// This test spans sixteen resets. Its state lives in `token`, a .noinit
 // object of this app, and every leg is entered from main() at boot.
 
 void bank(uint8_t phase) {
@@ -1412,14 +1415,15 @@ void report_boot() {
 /// and +-1 tick for the phase between the two dividers: 65..68 ticks.
 /// 200 ticks without a reset end the leg in software, and the next boot
 /// says so.
-[[noreturn]] void wdt_through_sleep(uint8_t phase, SleepMode m) {
+[[noreturn]] void wdt_through_sleep(uint8_t phase, SleepMode m, WdtTime period = WdtTime::ms64,
+                                    uint16_t bound = 200u) {
     bank(phase);
     token.note = 0;
     token.wakes = 0;
     (void)console_drain();          // a line cut by the reset costs only its text
-    (void)Watchdog::arm(WdtTime::ms64);
+    (void)Watchdog::arm(period);
     uint16_t wakes = 0;
-    while (wakes < 200u) {
+    while (wakes < bound) {
         cli();
         Sleep::arm(m);
         sei();
@@ -1442,6 +1446,37 @@ void wdt_sleep_verdicts(const char* mode) {
             token.note == 0 && boot_reset.watchdog && !boot_reset.software);
     verdict("after its period counted THROUGH the sleeps: 65..68 ticks",
             token.wakes >= 65u && token.wakes <= 68u);
+}
+
+/// Phase 7: EVERY OTHER PERIOD, timed the same way in STANDBY - one reset
+/// each, the token carrying the index across. A period is 8 x 2^(code-1)
+/// cycles of the WDT's 1.024 kHz (22.5.1's PERIOD field, 8 ms to 8 s),
+/// which the 1024 Hz tick counts one for one; the bound is phases 5/6's:
+/// the period, + 2..3 for the enable's synchronization, +-1 of phase -
+/// N + 1 .. N + 4 ticks; the software end N + 200.
+constexpr WdtTime sweep_periods[] = {WdtTime::ms8,  WdtTime::ms16, WdtTime::ms32, WdtTime::ms125,
+                                     WdtTime::ms250, WdtTime::ms500, WdtTime::s1, WdtTime::s2,
+                                     WdtTime::s4,   WdtTime::s8};
+constexpr uint8_t sweep_count = static_cast<uint8_t>(sizeof sweep_periods / sizeof sweep_periods[0]);
+constexpr uint16_t wdt_cycles(WdtTime t) {
+    return static_cast<uint16_t>(8u << (static_cast<uint8_t>(t) - 1u));
+}
+static_assert(wdt_cycles(WdtTime::ms64) == 64u && wdt_cycles(WdtTime::s8) == 8192u,
+              "the PERIOD field doubles from 8 cycles");
+
+[[noreturn]] void wdt_period_leg(uint8_t k) {
+    token.sweep = k;
+    const WdtTime t = sweep_periods[k];
+    print(serial, "  arming WDT at ", wdt_cycles(t), " cycles and sleeping in STANDBY on the tick ...", crlf);
+    wdt_through_sleep(7, SleepMode::standby, t, static_cast<uint16_t>(wdt_cycles(t) + 200u));
+}
+
+void wdt_period_verdict(uint8_t k) {
+    const uint16_t n = wdt_cycles(sweep_periods[k]);
+    print(serial, "  the watchdog at ", n, " cycles: ", token.wakes, " ticks to the reset (exp ", n + 1u,
+          "..", n + 4u, ")", token.note ? "; NO RESET came" : "", crlf);
+    verdict("the watchdog's period counted through STANDBY: N + 1 .. N + 4 ticks, a reset",
+            token.note == 0 && boot_reset.watchdog && token.wakes >= n + 1u && token.wakes <= n + 4u);
 }
 
 void ti_reset() {
@@ -1474,7 +1509,12 @@ void ti_resume() {
     failed = token.i_fail;
     in_all_run = token.in_all != 0;
     const uint8_t phase = token.phase;
-    print(serial, crlf, "i (continued after reset ", phase, " of 6)", crlf);
+    if (phase == 7) {
+        print(serial, crlf, "i (continued after reset 7 of 7: the watchdog's period ", token.sweep + 1u,
+              " of ", sweep_count, ")", crlf);
+    } else {
+        print(serial, crlf, "i (continued after reset ", phase, " of 7)", crlf);
+    }
     report_boot();
 
     if (phase == 1) {
@@ -1564,9 +1604,19 @@ void ti_resume() {
         wdt_through_sleep(6, SleepMode::power_down);
     }
 
-    // phase 6: the last boot.
-    wdt_sleep_verdicts("POWER-DOWN");
-    verdict("the .noinit token crossed all six resets intact",
+    if (phase == 6) {
+        wdt_sleep_verdicts("POWER-DOWN");
+        wdt_period_leg(0);
+    }
+
+    // phase 7: one boot per period of the sweep, then the last boot.
+    if (token.sweep < sweep_count) {
+        wdt_period_verdict(token.sweep);
+    }
+    if (token.sweep + 1u < sweep_count) {
+        wdt_period_leg(static_cast<uint8_t>(token.sweep + 1u));
+    }
+    verdict("the .noinit token crossed every reset intact",
             token.canary == token_canary);
     token.magic = 0;
     token.phase = 0;
@@ -1624,7 +1674,7 @@ void help() {
                   "c delay across a rebase | d delay_cycles | e critical section | "
                   "f idle | g ring and queue | h timebase | k the kernel's turns | "
                   "w the idle path against a placed edge | i panic breadcrumb "
-                  "across four REAL resets    -> z = all (i last)", crlf);
+                  "across sixteen REAL resets (the watchdog's periods among them)    -> z = all (i last)", crlf);
 }
 
 } // namespace

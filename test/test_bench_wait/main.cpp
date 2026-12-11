@@ -552,3 +552,38 @@ TEST_CASE("skip: through a writer that lost lines, the skips follow the lost cou
     REQUIRE(std::regex_search(LossySink::text, m, skip_re));
     CHECK(m[3] == "1");
 }
+
+namespace {
+/// A platform one byte wide whose guard counts how often it is taken.
+struct ByteWidePlatform {
+    static inline uint32_t masks = 0;
+    struct CriticalSection {
+        CriticalSection() { ++masks; }
+    };
+    static void idle() {}
+    static void break_here() {}
+    static uint32_t now() { return 0; }
+    static brio::PanicRecord& panic_record() {
+        static brio::PanicRecord record{};
+        return record;
+    }
+    static constexpr uint32_t ticks_per_second = 1000;
+    static constexpr unsigned atomic_width = 1;
+};
+static_assert(brio::Platform<ByteWidePlatform>);
+}  // namespace
+
+TEST_CASE("whole: a word within the atomic width is one load, a wider one is masked") {
+    volatile uint8_t narrow = 0x5A;
+    volatile uint16_t wide = 0x1234;
+    ByteWidePlatform::masks = 0;
+    CHECK(brio::whole<ByteWidePlatform>(narrow) == 0x5A);
+    CHECK(ByteWidePlatform::masks == 0u);
+    CHECK(brio::whole<ByteWidePlatform>(wide) == 0x1234);
+    CHECK(ByteWidePlatform::masks == 1u);
+    struct Pair { uint16_t a; uint16_t b; };
+    const Pair p = brio::whole_of<ByteWidePlatform>([&] { return Pair{wide, static_cast<uint16_t>(narrow)}; });
+    CHECK(p.a == 0x1234);
+    CHECK(p.b == 0x5A);
+    CHECK(ByteWidePlatform::masks == 2u);
+}

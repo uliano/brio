@@ -18,14 +18,21 @@
 // (analog). Letter w drives a pad from a timer's output instead, the one
 // way to make an edge while the core sleeps.
 //
-// THE PADS, free on both WeAct boards and on a header pin each:
+// THE PADS, free on both WeAct boards - no net of the board and no wire of
+// the pair (docs/stm32h5/README.md: PA2..PA8, PB6, PB7) - each on a header
+// pin, on both packages:
 //   PA0, PB0   line 0 through two ports (the multiplexer; PA0 is also
-//              TIM2_CH1, AF1, letter w's timer output)
-//   PA4        line 4
+//              TIM2_CH1, AF1, letter w's timer output); PE0 the third port
+//              on the LQFP100
+//   PC4        line 4
 //   PB5        line 5
-// Avoided: PA9/PA10 (the console), PA13/PA14 (SWD), PB2 (the LED), PC13
-// (the key: its toggling disturbs the LSE, ES0565 2.2.1), PC14/PC15 and
-// PH0/PH1 (the crystals), PC8..PC12 and PD2 (the microSD socket).
+// Avoided: PA2..PA8, PB6 and PB7 (the pair's wires: the far board's pads
+// sit on them), PA9/PA10 (the console), PA13/PA14 (SWD), PB2 (the LED),
+// PC13 (the key: its toggling disturbs the LSE, ES0565 2.2.1), PC14/PC15
+// and PH0/PH1 (the crystals), PC8..PC12 and PD2 (the microSD socket). No
+// letter drives a pad the far board reaches, so the far board may run any
+// image. Letter p releases the dead-battery pull-down on PB13/PB14 first
+// (stm32h5/pin.hpp, ucpd_dead_battery_release()).
 //
 // What is exercised, letter by letter:
 //   a  the block: the header's geometry, the reset masks this boot found,
@@ -37,7 +44,8 @@
 //      registers proven to be two
 //   d  the software trigger through the real vector, and the pending bit
 //      that only an unmasked interrupt leaves (18.4.1)
-//   e  the multiplexer: one line, two ports, the pad that goes quiet
+//   e  the multiplexer: one line, two ports (three on the LQFP100, port E
+//      with them), the pad that goes quiet
 //   f  one vector per line: lines 4 and 5 each served by their own
 //   l  THE LATENCY: from the cycle before the store that raises a pad to
 //      the handler's stamp, its third instruction (two literal loads
@@ -45,6 +53,14 @@
 //      exception entry
 //   w  a CPU EVENT: EMR set and IMR clear, a timer's one pulse on PA0
 //      ends a WFE with no interrupt and no pending bit
+//   p  EVERY FREE PAD (the list above tp_pads(): every bonded pad with no
+//      job on the board and no wire of the pair - 24 on the LQFP64, 55 on
+//      the LQFP100): its pull up and down read back, open drain floating to
+//      its pull and sinking low, both driven levels read back, and its EXTI
+//      line moved to its port seeing both edges
+//   k  AN EDGE POSTED INTO A RUNNING KERNEL: EXTI5's handler posts each of
+//      PB5's driven edges to an active object, one at a time and in a burst
+//      of six that waits in its queue, every one dispatched in order
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -52,12 +68,17 @@
 #include <stdint.h>
 
 #include "board.hpp"
+#include "kernel/event_queue.hpp"
+#include "kernel/fsm.hpp"
+#include "kernel/post.hpp"
+#include "kernel/tenuto.hpp"
 #include "stm32h5/clock.hpp"
 #include "stm32h5/delay.hpp"
 #include "stm32h5/dwt.hpp"
 #include "stm32h5/exti.hpp"
 #include "stm32h5/nvic.hpp"
 #include "stm32h5/pin.hpp"
+#include "stm32h5/platform.hpp"
 #include "stm32h5/ticker.hpp"
 #include "stm32h5/tim.hpp"
 #include "stm32h5/usart.hpp"
@@ -86,11 +107,11 @@ static_assert(CycleRuler<Ruler>);
 
 using PadA0 = Pin<'A', 0>;
 using PadB0 = Pin<'B', 0>;
-using PadA4 = Pin<'A', 4>;
+using PadC4 = Pin<'C', 4>;
 using PadB5 = Pin<'B', 5>;
 using LineA0 = ExtInt<PadA0>;
 using LineB0 = ExtInt<PadB0>;
-using Line4 = ExtInt<PadA4>;
+using Line4 = ExtInt<PadC4>;
 using Line5 = ExtInt<PadB5>;
 static_assert(exti_lines_distinct<LineA0, Line4, Line5>());
 
@@ -151,32 +172,32 @@ void ta_block() {
 // b - the stimulus
 // =============================================================================
 void tb_stimulus() {
-    PadA4::input(PinPull::up);
+    PadC4::input(PinPull::up);
     settle();
-    const bool up = PadA4::read();
-    PadA4::input(PinPull::down);
+    const bool up = PadC4::read();
+    PadC4::input(PinPull::down);
     settle();
-    const bool down = !PadA4::read();
-    bench.verdict("PA4 follows its own pull up and down (the pad is free)", up && down);
+    const bool down = !PadC4::read();
+    bench.verdict("PC4 follows its own pull up and down (the pad is free)", up && down);
 
     reset_counts();
-    PadA4::output(false);
+    PadC4::output(false);
     (void)Line4::select();
     (void)Line4::configure(ExtiSense::both);
     (void)Line4::clear();
     (void)Line4::arm(true);
     Nvic::enable(Line4::irq());
     for (int i = 0; i < 4; ++i) {
-        PadA4::set();
+        PadC4::set();
         settle();
-        PadA4::clear();
+        PadC4::clear();
         settle();
     }
     const uint32_t r = rise4, f = fall4;
-    print(serial, "  PA4 driven as an output: ", r, " rising and ", f, " falling edges seen", crlf);
+    print(serial, "  PC4 driven as an output: ", r, " rising and ", f, " falling edges seen", crlf);
     bench.verdict("the line sees a pad its owner drives (4 up, 4 down)", r == 4u && f == 4u);
 
-    PadA4::analog();
+    PadC4::analog();
     reset_counts();
     // In analog mode the input buffer is off: the line holds its last
     // level and no edge reaches it whatever the pad does (nothing drives
@@ -193,7 +214,7 @@ void tb_stimulus() {
 // c - the senses and the two pending registers
 // =============================================================================
 void tc_senses() {
-    PadA4::output(false);
+    PadC4::output(false);
     (void)Line4::select();
     Nvic::disable(Line4::irq());   // polled: the pending bits themselves are read
     (void)Line4::arm(true);        // 18.4.1: no pending bit without an unmasked interrupt
@@ -212,11 +233,11 @@ void tc_senses() {
     for (const Case& k : cases) {
         (void)Line4::configure(k.s);
         (void)Line4::clear();
-        PadA4::set();
+        PadC4::set();
         settle();
         const bool r = Line4::rising_pending();
         const bool f_after_rise = Line4::falling_pending();
-        PadA4::clear();
+        PadC4::clear();
         settle();
         const bool f = Line4::falling_pending();
         bench.verdict(k.name, r == k.rise && !f_after_rise && f == k.fall);
@@ -263,6 +284,37 @@ void td_software() {
 // =============================================================================
 // e - the multiplexer
 // =============================================================================
+/// Line 0 moved to pad 0 of port L - port E, which only the LQFP100 bonds -
+/// with PA0 and PB0 driven high beside it (a template, so that a package
+/// without the pad compiles the leg out).
+template <char L>
+void mux_leg_on() {
+    if constexpr ((package_port_pads(L) & 1u) != 0u) {
+        using PadE0 = Pin<L, 0>;
+        using LineE0 = ExtInt<PadE0>;
+        PadE0::output(false);
+        (void)LineA0::clear();
+        (void)LineE0::select();
+        const bool sel_e = Exti::selected(0) == L;
+        PadA0::set();
+        PadB0::set();
+        settle();
+        const bool ab_seen_while_e = LineE0::pending();
+        PadE0::set();
+        settle();
+        const bool e_seen = LineE0::pending();
+        bench.verdict("line 0 moved to port E (EXTICR reads 'E'): PE0 pends it, PA0 and PB0 do not",
+                      sel_e && e_seen && !ab_seen_while_e);
+        PadE0::clear();
+        PadA0::clear();
+        PadB0::clear();
+        (void)LineE0::clear();
+        PadE0::release();
+    } else {
+        bench.skip("line 0 on port E: this package bonds no port E (the LQFP100 does)");
+    }
+}
+
 void te_mux() {
     PadA0::output(false);
     PadB0::output(false);
@@ -294,6 +346,8 @@ void te_mux() {
                   sel_b && b_seen && !a_seen_while_b);
     PadA0::clear();
     PadB0::clear();
+    settle();
+    mux_leg_on<'E'>();
     (void)LineA0::select();
     LineA0::release();
     PadB0::release();
@@ -303,7 +357,7 @@ void te_mux() {
 // f - one vector per line
 // =============================================================================
 void tf_vectors() {
-    PadA4::output(false);
+    PadC4::output(false);
     PadB5::output(false);
     (void)Line4::select();
     (void)Line5::select();
@@ -316,7 +370,7 @@ void tf_vectors() {
     (void)Line5::arm(true);
     Nvic::enable(Line4::irq());
     Nvic::enable(Line5::irq());
-    PadA4::set();
+    PadC4::set();
     settle();
     const uint32_t r4a = rise4, r5a = rise5;
     PadB5::set();
@@ -326,7 +380,7 @@ void tf_vectors() {
     PadB5::set();
     settle();
     const uint32_t r4b = rise4, r5b = rise5;
-    bench.verdict("PA4's edge enters EXTI4's handler only", r4a == 1u && r5a == 0u);
+    bench.verdict("PC4's edge enters EXTI4's handler only", r4a == 1u && r5a == 0u);
     bench.verdict("PB5's two edges enter EXTI5's handler only", r4b == 1u && r5b == 2u);
     Nvic::disable(Line4::irq());
     Nvic::disable(Line5::irq());
@@ -339,7 +393,7 @@ void tf_vectors() {
 // =============================================================================
 void tl_latency() {
     console_drain();
-    PadA4::output(false, {.speed = PinSpeed::very_high});
+    PadC4::output(false, {.speed = PinSpeed::very_high});
     (void)Line4::select();
     (void)Line4::configure(ExtiSense::rising);
     (void)Line4::clear();
@@ -353,7 +407,7 @@ void tl_latency() {
     for (int i = 0; i < 20; ++i) {
         const uint32_t before = rise4;
         const uint32_t t0 = brio::CycleCounter::now();
-        PadA4::set();
+        PadC4::set();
         // A run of single-cycle instructions for the edge to land in, so
         // the instruction the exception interrupts is always a NOP from
         // the warm cache and the figure is the entry's alone.
@@ -366,7 +420,7 @@ void tl_latency() {
             lo = d < lo ? d : lo;
             hi = d > hi ? d : hi;
         }
-        PadA4::clear();
+        PadC4::clear();
         settle();
     }
     Nvic::disable(Line4::irq());
@@ -436,6 +490,246 @@ void tw_event() {
     bench.verdict("an event leaves no pending bit (table 158: EMR alone latches nothing)", !pending);
 }
 
+// =============================================================================
+// p - every free pad: its pulls, open drain, both driven levels, its line
+// =============================================================================
+// THE FREE PADS: every pad the build's package bonds but those with a job on
+// the board or a wire of the pair - PA2..PA8, PB6 and PB7 (the pair's
+// wires, docs/stm32h5/README.md: a pad of the other board, or a 1.5 kOhm
+// pull-up, sits on each), PA9/PA10 (the console), PA13/PA14 (SWD), PB2 (the
+// LED, 5.1 kOhm and 10 kOhm to ground), PC8..PC12 and PD2 (the microSD
+// socket), PC13 (the key; ES0565 2.2.1), PC14/PC15 and PH0/PH1 (the
+// crystals). PA11/PA12 (the USB-C connector) are driven but their pulls
+// not judged: a host on the cable pulls them. The LQFP64 leaves 24 pads,
+// the LQFP100 55 (ports D and E on it too).
+constexpr uint16_t bit16(uint8_t n) { return static_cast<uint16_t>(1u << n); }
+constexpr uint16_t drive_a = bit16(0) | bit16(1) | bit16(11) | bit16(12) | bit16(15);
+constexpr uint16_t pull_a = bit16(0) | bit16(1) | bit16(15);
+constexpr uint16_t free_b = static_cast<uint16_t>(0xFFFFu & ~(bit16(2) | bit16(6) | bit16(7)));
+constexpr uint16_t free_c = 0x00FFu;
+constexpr uint16_t free_d = static_cast<uint16_t>(0xFFFFu & ~bit16(2));
+constexpr uint16_t free_e = 0xFFFFu;
+
+struct PadTally {
+    uint16_t pads = 0;
+    uint16_t pull_pads = 0;
+    uint16_t pull_bad = 0;
+    uint16_t od_bad = 0;
+    uint16_t level_bad = 0;
+    uint16_t line_bad = 0;
+};
+
+/// One port's free pads, one at a time: the pull up and down read back,
+/// open drain (the level a floating pad's pull gives it, and the low it
+/// sinks), push-pull both levels read back, and the pad's EXTI line moved
+/// to this port seeing both driven edges (its NVIC line closed: the pending
+/// bits are read, 18.4.1 - IMR set). Each pad given back to analog, the
+/// line to port A. Prints the pads that failed.
+template <char L>
+void sweep_port(uint16_t drive, uint16_t pull, PadTally& t) {
+    using Pt = Port<L>;
+    const uint16_t pads = static_cast<uint16_t>(drive & Pt::bonded);
+    for (uint8_t n = 0; n < 16u; ++n) {
+        const uint32_t m = 1u << n;
+        if ((pads & m) == 0u) {
+            continue;
+        }
+        ++t.pads;
+        bool pull_ok = true, od_ok = true;
+        if ((pull & m) != 0u) {
+            ++t.pull_pads;
+            Pt::configure_mask(m, PinMode::input, {.pull = PinPull::up});
+            settle();
+            const bool up = (Pt::in() & m) != 0u;
+            Pt::configure_mask(m, PinMode::input, {.pull = PinPull::down});
+            settle();
+            const bool down = (Pt::in() & m) == 0u;
+            pull_ok = up && down;
+            Pt::out_set(m);
+            Pt::configure_mask(m, PinMode::output, {.pull = PinPull::down, .open_drain = true});
+            settle();
+            const bool float_low = (Pt::in() & m) == 0u;
+            Pt::configure_mask(m, PinMode::output, {.pull = PinPull::up, .open_drain = true});
+            settle();
+            const bool float_high = (Pt::in() & m) != 0u;
+            Pt::out_clear(m);
+            settle();
+            const bool sinks = (Pt::in() & m) == 0u;
+            od_ok = float_low && float_high && sinks;
+        }
+        Pt::out_clear(m);
+        Pt::configure_mask(m, PinMode::output, {});
+        Nvic::disable(Exti::irq(n));
+        (void)Exti::select(n, L);
+        (void)Exti::sense(n, ExtiSense::both);
+        (void)Exti::interrupt(n, true);
+        settle();
+        (void)Exti::clear(n);
+        Pt::out_set(m);
+        settle();
+        const bool high = (Pt::in() & m) != 0u;
+        const bool rose = Exti::rising_pending(n) && !Exti::falling_pending(n);
+        (void)Exti::clear(n);
+        Pt::out_clear(m);
+        settle();
+        const bool low = (Pt::in() & m) == 0u;
+        const bool fell = Exti::falling_pending(n) && !Exti::rising_pending(n);
+        (void)Exti::release(n);
+        // The line pended with IMR set and its NVIC line closed: release()
+        // clears the EXTI's bits, the NVIC keeps the vector pending - a
+        // handler entry with no edge for the next letter that opens it.
+        Nvic::clear_pending(Exti::irq(n));
+        (void)Exti::select(n, 'A');
+        Pt::configure_mask(m, PinMode::analog, {});
+        const bool level_ok = high && low;
+        const bool line_ok = rose && fell;
+        t.pull_bad += pull_ok ? 0u : 1u;
+        t.od_bad += od_ok ? 0u : 1u;
+        t.level_bad += level_ok ? 0u : 1u;
+        t.line_bad += line_ok ? 0u : 1u;
+        if (!(pull_ok && od_ok && level_ok && line_ok)) {
+            print(serial, "  P", L, n, ": pulls ", pull_ok ? "ok" : "BAD", ", open drain ", od_ok ? "ok" : "BAD",
+                  ", levels ", level_ok ? "ok" : "BAD", ", line ", line_ok ? "ok" : "BAD", crlf);
+        }
+    }
+}
+
+void tp_pads() {
+    // PB13 and PB14 come out of reset with the Type-C dead-battery
+    // pull-down (RM0481 10.11.10; the bench chips' USBPD_DIS leaves it on
+    // PB14), stronger than the pad's own pulls: released first, and where
+    // the release is refused their pulls and open drain are not judged.
+    const bool released = ucpd_dead_battery_release();
+    bench.verdict("the dead-battery pull-downs released (PWR_UCPDR.UCPD_DBDIS reads 1)", released);
+    const uint16_t pull_b = released ? free_b : static_cast<uint16_t>(free_b & ~(bit16(13) | bit16(14)));
+    PadTally t;
+    sweep_port<'A'>(drive_a, pull_a, t);
+    sweep_port<'B'>(free_b, pull_b, t);
+    sweep_port<'C'>(free_c, free_c, t);
+    if constexpr (port_exists('D')) {
+        sweep_port<'D'>(free_d, free_d, t);
+    }
+    if constexpr (port_exists('E')) {
+        sweep_port<'E'>(free_e, free_e, t);
+    }
+    // The count is the package's: 24 free pads on the LQFP64, 55 on the
+    // LQFP100 (the list above against DS14258 figures 5 and 8).
+    constexpr uint16_t expected = package == Package::lqfp100 ? 55u : 24u;
+    print(serial, "  ", t.pads, " free pads (", t.pull_pads, " with their pulls judged)", crlf);
+    bench.equals("free pads swept (the package's count)", t.pads, expected);
+    bench.equals("pads that did not follow their own pull up and down", t.pull_bad, 0u);
+    bench.equals("pads whose open drain did not float to the pull and sink low", t.od_bad, 0u);
+    bench.equals("pads whose input did not read both driven levels", t.level_bad, 0u);
+    bench.equals("pads whose EXTI line, moved to the pad's port, missed a driven edge", t.line_bad, 0u);
+}
+
+// =============================================================================
+// k - an edge posted into a running kernel
+// =============================================================================
+using P = Stm32h5Platform<>;
+
+struct Edge {
+    uint8_t rising;
+    uint32_t stamp;   ///< the handler's cycle count
+};
+
+/// The active object the edges are posted to: it counts them, checks that
+/// they alternate, and stamps each dispatch.
+struct Catcher : Fsm<Catcher, Edge> {
+    static inline EventQueue<Event, 8, P> queue;
+    static inline uint32_t seen = 0;
+    static inline uint32_t out_of_order = 0;
+    static inline uint8_t expect_rising = 1;
+    static inline uint32_t worst_cycles = 0;
+    static void clear() {
+        seen = 0;
+        out_of_order = 0;
+        expect_rising = 1;
+        worst_cycles = 0;
+    }
+    static void init() { start(&only); }
+    static Status only(const Event& e);
+};
+
+using K = Tenuto<P, Catcher>;
+volatile bool kernel_on = false;
+volatile uint32_t posted = 0, refused = 0;
+
+Catcher::Status Catcher::only(const Event& e) {
+    return match(e,
+        [](Entry) { return handled(); },
+        [](Edge g) {
+            const uint32_t d = brio::CycleCounter::now() - g.stamp;
+            worst_cycles = d > worst_cycles ? d : worst_cycles;
+            out_of_order += g.rising == expect_rising ? 0u : 1u;
+            expect_rising = g.rising != 0u ? 0u : 1u;
+            ++seen;
+            return handled();
+        },
+        [](auto) { return unhandled(); });
+}
+
+/// Run the kernel's steps until `n` edges have been dispatched, at most
+/// 10 ms.
+bool pump_until(uint32_t n) {
+    const bool ok = wait_until<Ruler>(
+        [n] {
+            (void)K::step();
+            return Catcher::seen >= n;
+        },
+        10'000u);
+    while (K::step()) {
+    }
+    return ok;
+}
+
+void tk_kernel() {
+    console_drain();
+    K::init_all();
+    Catcher::clear();
+    posted = 0;
+    refused = 0;
+    PadB5::output(false);
+    (void)Line5::select();
+    (void)Line5::configure(ExtiSense::both);
+    (void)Line5::clear();
+    (void)Line5::arm(true);
+    kernel_on = true;
+    Nvic::clear_pending(Line5::irq());   // whatever an earlier letter left pending on the vector
+    Nvic::enable(Line5::irq());
+    // One edge at a time: each posted by EXTI5's handler, dispatched by
+    // the next steps of the loop.
+    bool each = true;
+    for (uint32_t i = 0; i < 8u; ++i) {
+        PadB5::set();
+        each = each && pump_until(2u * i + 1u);
+        PadB5::clear();
+        each = each && pump_until(2u * i + 2u);
+    }
+    const uint32_t one_worst = Catcher::worst_cycles;
+    // A burst: six edges before the loop runs a step - six events waiting
+    // in the queue (eight deep), dispatched in order after it.
+    const uint32_t before = Catcher::seen;
+    for (int i = 0; i < 3; ++i) {
+        PadB5::set();
+        settle();
+        PadB5::clear();
+        settle();
+    }
+    const bool queued = Catcher::seen == before;
+    const bool burst = pump_until(before + 6u);
+    kernel_on = false;
+    Nvic::disable(Line5::irq());
+    Line5::release();
+    print(serial, "  ", Catcher::seen, " edges dispatched (", posted, " posted, ", refused, " refused), ",
+          Catcher::out_of_order, " out of order; one at a time the handler's stamp to the dispatch took at most ",
+          one_worst, " cycles", crlf);
+    bench.verdict("sixteen edges one at a time: each posted by the handler and dispatched by the loop", each);
+    bench.verdict("a burst of six: queued while no step ran, then dispatched whole", queued && burst);
+    bench.verdict("every edge in order (rising and falling alternating), none refused by the queue",
+                  Catcher::out_of_order == 0u && refused == 0u && posted == Catcher::seen && Catcher::seen == 22u);
+}
+
 void banner() {
     print(serial, crlf, "test_stm32h5_exti - the STM32H5's EXTI: senses, pending registers, the multiplexer, "
           "sixteen vectors, the latency, the CPU event", crlf);
@@ -457,9 +751,18 @@ extern "C" void EXTI4_IRQHandler() {
     fall4 = fall4 + (p.falling != 0u ? 1u : 0u);
 }
 extern "C" void EXTI5_IRQHandler() {
+    const uint32_t stamp = brio::CycleCounter::now();
     const brio::ExtiPending p = brio::Exti::isr(Line5::mask);
     rise5 = rise5 + (p.rising != 0u ? 1u : 0u);
     fall5 = fall5 + (p.falling != 0u ? 1u : 0u);
+    if (kernel_on && (p.rising != 0u || p.falling != 0u)) {
+        const uint8_t rising = p.rising != 0u ? 1u : 0u;
+        if (brio::post<Catcher>(Edge{rising, stamp})) {
+            posted = posted + 1u;
+        } else {
+            refused = refused + 1u;
+        }
+    }
 }
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
@@ -482,6 +785,8 @@ int main() {
     bench.letter('f', "one vector per line", tf_vectors);
     bench.letter('l', "the latency from a pad's edge to the handler", tl_latency);
     bench.letter('w', "a CPU event ends a WFE", tw_event);
+    bench.letter('p', "every free pad: pulls, open drain, both levels, its line through the multiplexer", tp_pads);
+    bench.letter('k', "an edge posted into a running kernel", tk_kernel);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", " tick=",

@@ -480,6 +480,12 @@ the sleep, clocked from CLK_PER and from OSCHF kept running by the
 oscillator's own RUNSTDBY alike, and in POWER-DOWN the same. The TCD
 has no RUNSTDBY of its own, and an oscillator's does not lend it one.
 
+**The ALT1 and ALT3 routes carry the waveform** (letter `m` on the
+AVR128DB64 board, ten runs of ten): ALT1 on PB4..PB7 and ALT3 on
+PG4..PG7, each pad's waveform measured on the pad itself - the
+cycle CMPBCLR + 1 (1200), WOA's on-time 300 and WOB's 499 to the tick,
+WOC carrying WOA's and WOD WOB's.
+
 **On the AVR128DA48** (REVID 0x17, rev A7, the 24 MHz external clock as
 CLK_PER, 5 V; `z` 256 verdicts, letters `f` and `j` twelve runs each):
 
@@ -529,19 +535,17 @@ Implemented but not bench-verified:
   so a DB board's crystal clocks the TCD there (measured on the DA's
   external clock, above). `test_avr_clock` letters 8 and 9 run a TCD on
   it on the AVR128DB64 board, the DB board with the 32.768 kHz crystal
-  those letters need; not yet run there.
-- **The ALT1 and ALT3 routes as waveform sources.** ALT1's pin claim and
-  release are verified but no waveform is measured on PB4/PB5; ALT3 is
-  PORTG, which only the AVR128DB64 board bonds, and no letter drives it.
-  (ALT2 carries the alternate-route erratum's measurement on the DB, on
-  PF0/PF1.)
+  those letters need; green there in the few whole runs of that suite's
+  key `a` so far, short of the ten that would establish it.
 - **The alternate-route erratum on ALT1.** On a board whose PF0/PF1
   carry a 32.768 kHz crystal (`board::xosc32k`: the AVR128DB64 and
   AVR128DA48 boards) letter `a` takes the erratum's two verdicts on
-  ALT1 instead, WOB on PB5; not yet run there.
+  ALT1 instead, WOB on PB5; green on the AVR128DB64 in the few whole
+  runs of `z` so far, short of the ten that would establish it.
 - **Letter `a`'s 64-pin route table.** ALT1's WOC/WOD on PB6/PB7 and
   ALT3 judged present, and a WOC on ALT1 accepted, from `package_pins`;
-  not yet run on the AVR128DB64.
+  green on the AVR128DB64 in the few whole runs of `z` so far, short of
+  the ten that would establish it.
 - **WOC and WOD on the ALT2 route, PF2/PF3.** No letter drives them:
   PF2/PF3 are the boards' standard I2C bus, and on the AVR128DB64 board
   they carry an EEPROM. What would measure them: letter j's WOC/WOD

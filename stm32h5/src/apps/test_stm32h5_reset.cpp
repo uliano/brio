@@ -27,8 +27,8 @@
 //   d  the fault switches WITHOUT FAULTING: the three enables, the two
 //      traps, a clean status
 //
-//   i  (by name only) EIGHT REAL RESETS. It reboots the board once per leg
-//      and resumes from a .noinit token, so it is NOT in z. Run it with
+//   i  (by name only) THIRTEEN REAL RESETS. It reboots the board once per
+//      leg and resumes from a .noinit token, so it is NOT in z. Run it with
 //          brio run h562v i --app test_stm32h5_reset --expect="fail" --timeout 120
 //      Legs: a software reset; an IWDG time-out with the early interrupt
 //      timed, its keyless acknowledgement measured (whether it lowers the
@@ -37,7 +37,15 @@
 //      with the early interrupt; a panic given ResetReporter (reset, with
 //      no debugger, by the HardFault body its BKPT escalates into); a
 //      HardFault through hard_fault_reset(); Iwdg::force_reset() and
-//      Wwdg::force_reset(), each timed from the call.
+//      Wwdg::force_reset(), each timed from the call; the IWDG armed WITH A
+//      WINDOW - a refresh inside it taken, the one after it, above the
+//      window, a reset; the IWDG armed and the board reset by
+//      Reset::software() - whether that reset stops the watchdog; and the
+//      three configurable faults, each enabled, each taken at its own
+//      vector (MemManage on a fetch from the peripheral region, BusFault on
+//      a load past the SRAM, UsageFault on a divide by zero under
+//      DIV_0_TRP). Every resumed half judges Reset::boot_cause()'s reading
+//      of the reset its leg asked for.
 //
 // NOTHING IN z STARTS A WATCHDOG: both are one-way until a reset (RM0481
 // 49.4.3, 50.4.3). Letter i starts both, on legs that are about to be
@@ -78,6 +86,13 @@ inline constexpr uint16_t token_magic = 0x4855;   // "HU"
 inline constexpr uint16_t token_canary = 0xC3A5;
 
 struct Token {
+    /// THE LANDING WORD, a word no leg relies on, first so that it is SRAM1's
+    /// first word: the token is the first object of .noinit, which the
+    /// linker script places at 0x2000_0000. The program writes it 0 at the
+    /// letter's start and after each print; each resumed half and the boot
+    /// line print it, so that a write across a reset the program did not
+    /// make to SRAM1's first word shows here, not in the magic.
+    uint32_t landing;
     uint16_t magic;
     uint16_t canary;
     uint8_t leg;
@@ -95,6 +110,9 @@ struct Token {
     uint32_t ewi_us;          ///< WWDG: start() to the handler
     uint32_t cfsr;            ///< the fault leg's banked status
     uint32_t hfsr;
+    uint32_t fault_address;   ///< MMFAR or BFAR, whichever CFSR says is valid
+    uint8_t vector;           ///< the fault legs: 1 MemManage, 2 BusFault, 3 UsageFault, 4 HardFault
+    uint8_t stage;            ///< leg 9: 1 the in-window refresh made, 2 the early one
 };
 
 [[gnu::section(".noinit")]] inline Token token;
@@ -476,8 +494,115 @@ volatile uint32_t wwdg_t0 = 0;
     count_until_reset(t0);
 }
 
+/// Leg 9's timing: /4 and RL 0x7FF as leg 2, the window at 0x400 - a
+/// refresh is legal only while the counter, counting DOWN, is at most WIN
+/// and above 1 (49.4.4), so from 0x3FF periods after a reload to RL until
+/// its 0x7FF-th. arm() with a window issues no closing refresh: the
+/// counter's start is the reload the WINR write's change gives it, and the
+/// leg judges that it is RL - from start()'s 0xFFF the refresh at 0x600
+/// periods would find the counter at 0x9FF, above the window, a reset.
+constexpr IwdgConfig leg_window{.prescaler = IwdgPrescaler::div4, .reload = 0x7FF, .window = 0x400};
+
+[[noreturn]] void leg_iwdg_window() {
+    bank(9);
+    // The stages through a volatile pointer: two stores to one field with
+    // no read between them are one store to the compiler.
+    volatile uint8_t* const stage = &token.stage;
+    *stage = 0;
+    Rcc::lsi_enable(true);
+    (void)wait_until<Ruler>([] { return Rcc::lsi_ready(); }, 2000);
+    const uint32_t c = LseRuler::cycles_over(2048, SysTickClock::lsi);
+    token.lsi_hz = c != 0u ? static_cast<uint32_t>((2048ULL * SysClock::hz) / c) : 0u;
+    // 0x600 periods of LSI / 4 at the rate just weighed: from RL the
+    // counter then stands at 0x1FF, inside the window with 0x200 periods
+    // (63 ms at 32 kHz) of margin to its opening (0x3FF periods) and to
+    // the time-out (0x800), against a weighing good to a period.
+    const uint32_t lsi = token.lsi_hz != 0u ? token.lsi_hz : 32'000u;
+    const uint32_t in_window_cycles = static_cast<uint32_t>((0x600ULL * 4u * SysClock::hz) / lsi);
+    print(serial, "  leg 9: LSI ", token.lsi_hz, " Hz; the IWDG at /4, RL 0x7FF, WIN 0x400: a refresh at 0x600 "
+          "periods, then one above the window ...", crlf);
+    declare();
+    InterruptGuard g;
+    Reset::clear_flags();
+    (void)Iwdg::arm(leg_window);   // no closing refresh with a window (reset.hpp)
+    const uint32_t t_armed = CycleCounter::now();
+    while (CycleCounter::now() - t_armed < in_window_cycles) {
+    }
+    Iwdg::refresh();   // inside the window: taken, the counter back at RL
+    token.ewif_us_1 = (CycleCounter::now() - t_armed) / cycles_per_us;
+    *stage = 1;
+    // The reload lands within TDRefresh, 2 Tk + Tp = 6 LSI periods at /4
+    // (table 546), 204 us at the 29.4 kHz floor; 500 us later the counter
+    // is a few periods under RL = 0x7FF, far above WIN.
+    spin_us<Ruler>(500);
+    *stage = 2;
+    const uint32_t t_early = CycleCounter::now();
+    Iwdg::refresh();   // above the window: a reset
+    count_until_reset(t_early);
+}
+
+/// Leg 10's IWDG: the same /4 and RL 0x7FF, no window - 2048 periods,
+/// 279 ms at the 29.4 kHz floor.
+[[noreturn]] void leg_iwdg_software() {
+    bank(10);
+    print(serial, "  leg 10: the IWDG armed (2048 periods of LSI / 4), then Reset::software() ...", crlf);
+    declare();
+    Reset::clear_flags();
+    token.running_at_arm = Iwdg::arm(leg_iwdg) && Iwdg::running() ? 1u : 0u;
+    Reset::software();
+}
+
+/// The first address past the SRAM: SRAM3 ends at 0x2009_FFFF on the
+/// H562/H563 and 0x200A_0000 .. 0x2FFF_FFFF is a gap in RM0481's memory
+/// map (2.3.2, figure 2), which the bus matrix answers with an error.
+constexpr uintptr_t past_sram = 0x200A'0000u;
+/// An address in the peripheral region, 0x4000_0000 .. 0x5FFF_FFFF, which
+/// the default memory map marks execute-never (ARMv8-M, PM0264 2.2's
+/// table of the memory regions): a branch there faults on the fetch.
+constexpr uintptr_t xn_code = 0x4000'0000u;
+volatile int32_t zero_divisor = 0;
+volatile int32_t quotient = 0;
+
+/// The three fault legs: the fault enabled alone, taken at its vector,
+/// whose body banks the status and resets through hard_fault_reset().
+[[noreturn]] void leg_fault_at_vector(uint8_t leg) {
+    bank(leg);
+    token.cfsr = 0;
+    token.hfsr = 0;
+    token.fault_address = 0;
+    token.vector = 0;
+    print(serial, "  leg ", leg, leg == 11 ? ": MemManage enabled, a branch into the peripheral region ..."
+                              : leg == 12 ? ": BusFault enabled, a load past the SRAM ..."
+                                          : ": UsageFault enabled, a divide by zero under DIV_0_TRP ...", crlf);
+    declare();
+    Reset::clear_flags();
+    (void)take_panic_record<P>();
+    (void)Faults::take();
+    if (leg == 11) {
+        Faults::enable(true, false, false);
+        __DSB();
+        __ISB();
+        reinterpret_cast<void (*)()>(xn_code | 1u)();   // the Thumb bit set: a fetch, not a state change
+    } else if (leg == 12) {
+        Faults::enable(false, true, false);
+        __DSB();
+        __ISB();
+        quotient = static_cast<int32_t>(*reinterpret_cast<volatile uint32_t*>(past_sram));
+    } else {
+        Faults::enable(false, false, true);
+        Faults::divide_by_zero_trap(true);
+        __DSB();
+        __ISB();
+        quotient = 100 / zero_divisor;
+    }
+    // No fault came: the next boot finds no software reset and no record.
+    token.vector = 0xFF;
+    Reset::software();
+}
+
 void ti_resets() {
     bench.verdict("no panic record is pending on a clean start", !boot_record);
+    token.landing = 0;
     token.elapsed_us = 0;
     leg_software();
 }
@@ -487,10 +612,21 @@ bool only(uint32_t want) { return (boot_flags & ResetFlag::all) == want; }
 void ti_resume() {
     bench.resume_letter('i', token.pass, token.fail);
     const uint8_t leg = token.leg;
-    print(serial, crlf, "i (continued after reset ", leg, " of 8): flags ");
+    print(serial, crlf, "i (continued after reset ", leg, " of 13): flags ");
     print_flags(boot_flags);
     print(serial, ", ONF at boot ", boot_iwdg_running, crlf);
+    // The landing word (Token): printed, not judged - anything but 0 is a
+    // write the program did not make.
+    print(serial, "  the landing word: ", hex(token.landing), crlf);
+    token.landing = 0;
     bench.verdict("the token crossed the reset intact", token.canary == token_canary);
+    // Reset::boot_cause()'s map (reset.hpp): a watchdog's flag reads
+    // `watchdog`, SFTRSTF `software` - the panic's and the faults' resets
+    // are hard_fault_reset()'s software ones - each warm.
+    const bool by_watchdog = leg == 2 || leg == 3 || leg == 4 || leg == 7 || leg == 8 || leg == 9;
+    const BootCause cause = Reset::boot_cause();
+    bench.verdict(by_watchdog ? "boot_cause() reads watchdog, warm" : "boot_cause() reads software, warm",
+                  cause == (by_watchdog ? BootCause::watchdog : BootCause::software) && !cold(cause));
 
     if (leg == 1) {
         bench.verdict("a software reset raises SFTRSTF and PINRSTF and nothing else (table 118 row 4)",
@@ -587,6 +723,69 @@ void ti_resume() {
         print(serial, "  the CPU ran ", token.elapsed_us, " us after force_reset()", crlf);
         bench.verdict("Wwdg::force_reset() raises WWDGRSTF", only(ResetFlag::window_watchdog | ResetFlag::pin));
         bench.verdict("at once: under 10 us", token.elapsed_us < 10u);
+        leg_iwdg_window();
+    }
+    if (leg == 9) {
+        // The early refresh's reset: the refresh crosses in at most 2 Tk +
+        // Tp (table 546; 6 LSI periods at /4), the reset follows one Tp
+        // after the counter is compared (figure 679; 4 periods), and the
+        // prescaler's phase adds up to one Tp more: 14 LSI periods, 476 us
+        // at the 29.4 kHz floor (leg 7 measures this path behind WVU's
+        // crossing at 514 us in all). An in-window refresh that had been
+        // ignored would leave the counter inside the window, the second
+        // refresh legal, and the reset 2048 periods later; a counter that
+        // started from 0xFFF instead of RL would have reset the board at
+        // the first refresh (stage 0).
+        print(serial, "  the in-window refresh at ", token.ewif_us_1, " us after arm() (stage ", token.stage,
+              "); the CPU ran ", token.elapsed_us, " us after the refresh above the window", crlf);
+        bench.verdict("the IWDG reset the board (IWDGRSTF and PINRSTF)",
+                      only(ResetFlag::independent_watchdog | ResetFlag::pin));
+        bench.verdict("arm() with a window left the counter at RL: the refresh 0x600 periods later was inside "
+                      "the window and taken (no reset at it: stage 2 reached)",
+                      token.stage == 2u);
+        bench.at_most("the refresh above the window reset within 14 LSI periods (476 us at 29.4 kHz)",
+                      token.elapsed_us, 476u, "us");
+        leg_iwdg_software();
+    }
+    if (leg == 10) {
+        // RM0481 11.3.2: a system reset - a software reset is one - sets
+        // every register to its reset value but RCC_RSR's flags and the
+        // backup domain's, so the IWDG comes out of it stopped (ONF 0). A
+        // watchdog the reset left running would end this boot within its
+        // 279 ms; the letter waits 400 ms and reads ONF again.
+        const bool onf_at_boot = boot_iwdg_running;
+        spin_us<Ruler>(400'000);
+        print(serial, "  ONF at arm ", token.running_at_arm, ", at this boot ", onf_at_boot, ", 400 ms later ",
+              Iwdg::running(), crlf);
+        bench.verdict("a software reset raises SFTRSTF and PINRSTF alone", only(ResetFlag::software | ResetFlag::pin));
+        bench.verdict("the software reset stopped the running IWDG (ONF 1 at arm, 0 at this boot and 400 ms later, "
+                      "RM0481 11.3.2)",
+                      token.running_at_arm == 1u && !onf_at_boot && !Iwdg::running());
+        leg_fault_at_vector(11);
+    }
+    if (leg >= 11 && leg <= 13) {
+        const uint8_t want = static_cast<uint8_t>(leg - 10u);   // 1 MemManage, 2 BusFault, 3 UsageFault
+        const uint32_t bit = leg == 11 ? SCB_CFSR_IACCVIOL_Msk
+                             : leg == 12 ? (SCB_CFSR_PRECISERR_Msk | SCB_CFSR_BFARVALID_Msk)
+                                         : SCB_CFSR_DIVBYZERO_Msk;
+        print(serial, "  vector ", token.vector, " (", want, " expected), banked CFSR ", hex(token.cfsr), " HFSR ",
+              hex(token.hfsr), " address ", hex(token.fault_address), crlf);
+        bench.verdict(leg == 11 ? "MemManage taken at its own vector: IACCVIOL, not escalated"
+                      : leg == 12 ? "BusFault taken at its own vector: PRECISERR, BFAR the address, not escalated"
+                                  : "UsageFault taken at its own vector: DIVBYZERO, not escalated",
+                      token.vector == want && (token.cfsr & bit) == bit && (token.hfsr & SCB_HFSR_FORCED_Msk) == 0u &&
+                          (leg != 12 || token.fault_address == past_sram));
+        bench.verdict("hard_fault_reset() at that vector left kernel_fault and reset by software",
+                      boot_record && boot_record->code == static_cast<uint8_t>(PanicCode::kernel_fault) &&
+                          only(ResetFlag::software | ResetFlag::pin));
+        if (leg < 13) {
+            leg_fault_at_vector(static_cast<uint8_t>(leg + 1u));
+        }
+        // The letter takes its own records: the one this boot found (leg
+        // 13's, judged above) is consumed, and nothing is left behind for
+        // the next run's clean-start verdict.
+        boot_record.reset();
+        bench.verdict("the letter leaves no panic record behind", !take_panic_record<P>().has_value());
         token.leg = 0;
         token.magic = 0;
         bench.end_letter();
@@ -619,13 +818,21 @@ extern "C" void WWDG_IRQHandler() {
     }
 }
 
-/// Leg 6's handler: bank the core's status, then the breadcrumb and the reset.
-extern "C" void HardFault_Handler() {
+/// The fault legs' bodies: bank the core's status and the vector taken,
+/// then the breadcrumb and the reset.
+[[gnu::always_inline]] inline void bank_fault(uint8_t vector) {
     const brio::FaultRecord r = brio::Faults::read();
     token.cfsr = r.cfsr;
     token.hfsr = r.hfsr;
+    token.fault_address = r.address;
+    token.vector = vector;
     brio::hard_fault_reset<P>();
 }
+extern "C" void MemManage_Handler() { bank_fault(1); }
+extern "C" void BusFault_Handler() { bank_fault(2); }
+extern "C" void UsageFault_Handler() { bank_fault(3); }
+/// Leg 6's handler (and any fault that escalates).
+extern "C" void HardFault_Handler() { bank_fault(4); }
 
 int main() {
     boot_record = brio::take_panic_record<P>();
@@ -642,7 +849,7 @@ int main() {
     bench.letter('b', "the IWDG, never started", tb_iwdg_stopped);
     bench.letter('c', "the WWDG, never activated", tc_wwdg_idle);
     bench.letter('d', "the fault switches", td_faults);
-    bench.letter('i', "EIGHT REAL RESETS (by name only)", ti_resets, false);
+    bench.letter('i', "THIRTEEN REAL RESETS (by name only)", ti_resets, false);
 
     // A leg resumes only after the reset it declared: a token found after
     // a hang and a reflash that kept the RAM is dropped, and the first
@@ -657,6 +864,7 @@ int main() {
     } else if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", " flags=", brio::hex(boot_flags),
                     " token magic=", brio::hex(token.magic), " canary=", brio::hex(token.canary), " leg=", token.leg,
+                    " landing=", brio::hex(token.landing),
                     brio::crlf);
         banner();
         bench.prompt();

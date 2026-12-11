@@ -418,8 +418,9 @@ board's 24 MHz crystal.
 - **ERRATUM 1.4.10 (the ADC's) REPRODUCES, and it is worse than its own
   sentence** - a finding that belongs to [adc.md](adc.md) and is
   recorded here because this suite provokes it. Once ADC1 has been
-  enabled in a power cycle, `ADC0.SYNCBUSY.ENABLE` is stuck at one and
-  stays stuck; ADC0 then **does not enable at all** - a plain
+  used in a power cycle as letter f uses it, `ADC0.SYNCBUSY.ENABLE` is
+  stuck at one and stays stuck (ADC1 merely enabled does not do it,
+  [adc.md](adc.md)); ADC0 then **does not enable at all** - a plain
   `Adc<0>::init()` returns false and the converter reads zero - and a
   software reset does not clear it (SWRST's own bit joins the stuck
   one). The errata's order is the way out: bring ADC1 up FIRST and ADC0
@@ -511,6 +512,12 @@ RUNSTDBY clear the backstop ends it, and the DAC's line is pending beside
 the RTC's at that wake: EMPTY raised on the exit from sleep with DATABUF
 still written - erratum 1.9.2 again (letter k).
 
+**UNDERRUN wakes the core from STANDBY** (letter l, ten runs of ten):
+armed alone with DATABUF left unwritten, the pacer's start on the empty
+buffer raises it, one interrupt on the DAC's line, the backstop silent;
+EMPTY the same with RUNSTDBY, and without it the backstop ends the
+sleep.
+
 ## Not covered yet
 
 Driver gaps:
@@ -530,8 +537,6 @@ Implemented but not bench-verified, each with what it waits for:
   can be observed here. 41.6.8.3's "GCLK_DAC at least four times the
   sampling rate" is stated and unenforceable - the header knows neither
   rate.
-- **UNDERRUN as a WAKE source** (EMPTY's is measured): the same letter
-  with UNDERRUN armed and DATABUF left unwritten would measure it.
 - **The SDADC's use of `CTRLB.IOEN` as a REFERENCE** (41.6.8.1's third
   consumer) is built and measured on the other side -
   [sdadc.md](sdadc.md) - including erratum 1.8.10. What is not measured

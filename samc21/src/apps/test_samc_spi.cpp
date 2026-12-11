@@ -1,5 +1,5 @@
 // build: boards = c21j
-// build: groups = abcdefghijklmnprsu,ao,aqt
+// build: groups = abcdefghijklmnprsuw,ao,aqtv,ax
 // build: monitor_speed = 115200
 //
 // test_samc_spi - the SERCOM in SPI mode (DS60001479M ch. 32) and, over
@@ -116,24 +116,44 @@
 //      transfer error and recover() over a request in flight; the one busy
 //      check, before anything moves; D/C rising after the command's last
 //      edge, sampled against the SCK pad in the four modes
+//   w  A RELEASED REQUESTER, no wire and no peer: the pair's transmit
+//      trigger left standing, then SpiHost::release() and a release that
+//      gates both clocks with ENABLE set (the release contract's worst
+//      case), what the gated instance holds, and the same host's next
+//      init() and first request on the engines, every byte
+//   v  THE SPI WRITE UNDER THE WORST PUBLIC DMA LOAD (needs the peer): the
+//      write-only host on channel 1 beside SERCOM2's transmit engine at
+//      3 Mbaud on channel 0, fed from the flash in blocks of 65535 re-launched
+//      from their completion; windows to the peer and loop-back writes, each
+//      request's answer, its SERCOM entries against a derived bound, and the
+//      load's duty against its derived floor (the derivation of "worst" above
+//      the letter's code)
+//   x  THE UART'S TRANSMIT ENGINE UNDER THE WORST PUBLIC DMA LOAD, no wire and
+//      no peer: the loop Uart on channel 1 at 250 kbaud beside the SPI write of
+//      65535 frames from the flash on channel 0, at 12 MHz and at 24 MHz (BAUD
+//      0, the victim losing every tie), every byte read back through PA12, the
+//      DMAC's entries and the load's duty against derived bounds, each write's
+//      turnaround printed, the blocks and the rings
 //
 // Letters that need the peer say so and FAIL LOUDLY rather than hanging
 // when it is absent. Nothing here wears flash.
 //
-// THREE IMAGES, one per arrangement of the DMA channels, each channel with
+// FOUR IMAGES, one per arrangement of the DMA channels, each channel with
 // one owner for the whole image (util/dma_owner.hpp; the groups line above):
 // test_samc_spi-1 gives both to SERCOM1, the host's transmit engine on
-// channel 0 and its receive engine on channel 1, for every letter but o, q
-// and t; test_samc_spi-2 gives channel 0 to the console's transmit engine and
-// channel 1 to the write-only host, letter o's display shape;
+// channel 0 and its receive engine on channel 1, for every letter but o, q,
+// t, v and x (w among them); test_samc_spi-2 gives channel 0 to the console's transmit
+// engine and channel 1 to the write-only host, letter o's display shape;
 // test_samc_spi-3 gives channel 0 to SERCOM2's loop Uart and channel 1 to the
-// write-only host, letter q's and letter t's, whose load takes channel 0 by
-// hand while the loop Uart is down. Letter a, wireless, rides in all three.
+// write-only host, letters q's, t's and v's - t's load takes channel 0 by
+// hand while the loop Uart is down; test_samc_spi-4 gives channel 0 to the
+// write-only host and channel 1 to SERCOM2's loop Uart, letter x's. Letter a,
+// wireless, rides in all four.
 //
 // THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
-// of this board alone (a, f, g, l, n, s, t, u), whatever image the far board
-// runs; `y` runs the two-board letters b, c, d, e, h, i, j, k and m with
-// that board on `spi_peer`. Each letter of `y` proves its peer first - a
+// of this board alone (a, f, g, l, n, s, t, u, w, x), whatever image the far
+// board runs; `y` runs the two-board letters b, c, d, e, h, i, j, k, m and v
+// with that board on `spi_peer`. Each letter of `y` proves its peer first - a
 // ping spi_peer alone acknowledges with an ack frame (ensure_link()) - and
 // fails on "no peer answered" without it.
 
@@ -193,7 +213,7 @@ using Serial = Uart<5, console_pads>;
 constexpr Serial serial;
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
-constexpr char second_key = brio::second_key_for("bcdehijkm", 'y');
+constexpr char second_key = brio::second_key_for("bcdehijkmv", 'y');
 TwoKeyTestBench<Serial, second_key> bench;
 
 /// The SysTick ticker read as CPU cycles: the ruler of this suite's
@@ -2814,17 +2834,20 @@ namespace dm {
 // SPI_SELECT_CONTROL builds letter l's polled half alone, over the headers of
 // the code before the engines - the control its verdict is shown failing on.
 #ifndef SPI_SELECT_CONTROL
-/// The three images (the file header): letter o's, letter q's, and the
-/// first's, which a build with no groups compiles as. An engine slot of
-/// another image's transports is no engine here.
+/// The four images (the file header): letter o's, letter q's, letter x's,
+/// and the first's, which a build with no groups compiles as. An engine
+/// slot of another image's transports is no engine here.
 constexpr bool display_image = test_letter_carried('o') && !test_letter_carried('m');
 constexpr bool rule_two_image = test_letter_carried('q') && !test_letter_carried('m');
-constexpr bool pair_image = !display_image && !rule_two_image;
+constexpr bool uart_load_image = test_letter_carried('x') && !test_letter_carried('m');
+constexpr bool pair_image = !display_image && !rule_two_image && !uart_load_image;
 template <bool on, typename Engine>
 using EngineIf = std::conditional_t<on, Engine, NoDmaEngine>;
 /// The write-only hosts' transmit engine: the pair's channel in the first
-/// image, channel 1 beside another owner's channel 0 in the other two.
-using WEngine = DmaTxEngine<pair_image ? 0 : 1>;
+/// image, channel 1 beside another owner's channel 0 in the second and
+/// third, and channel 0 again in the fourth, where it is the load beside the
+/// loop Uart's channel 1 (letter x).
+using WEngine = DmaTxEngine<(pair_image || uart_load_image) ? 0 : 1>;
 
 using DBus = SpiHost<link_sercom, host_pads, 0, EngineIf<pair_image, DmaTxEngine<0>>,
                      EngineIf<pair_image, DmaRxEngine<1>>>;
@@ -2860,8 +2883,11 @@ volatile uint8_t dma_status = 0;
 volatile bool sck_at_end = false;
 volatile uint32_t dma_end_at = 0;
 volatile bool console_engined = false;
-/// The SERCOM vector's entries, counted in letter t's image.
+/// The SERCOM vector's entries, counted in letter t's and letter v's image
+/// and in letter x's.
 volatile uint32_t sercom_entries = 0;
+/// The DMAC vector's entries, counted in letter x's image.
+volatile uint32_t dmac_entries = 0;
 
 template <typename H>
 void engage() {
@@ -4345,6 +4371,738 @@ void tt_starved() {
 #endif
 }
 
+// ---- v, x - under the worst public DMA load --------------------------------------
+
+/**
+ * THE WORST PUBLIC DMA LOAD ON THIS CHIP, derived. The budget is two channels
+ * (docs/samc21/dmac.md, erratum 1.10.4), so beside an engine of a transport at
+ * most ONE other channel runs, and the page offers it only to another transport's
+ * engine: it declines the memory-to-memory copy, the event-triggered channel and
+ * the converter and timer streams, so no channel a program may hold beside the
+ * victim is busier than a transport's transmit engine at its top rate.
+ *
+ * - A RECEIVE ENGINE never stands beside another transport's channel: it comes
+ *   only with its own transmit engine and the pair is the whole budget, so the SPI
+ *   pair's worst load is the pair itself (letter p) and so is the Uart pair's.
+ * - BESIDE THE SPI HOST'S WRITE ENGINE the heaviest offered neighbour is a Uart's
+ *   transmit engine at 3 Mbaud, the generator's ceiling at 48 MHz (sercom.md): a
+ *   beat a frame, 160 core cycles. An I2C host's write engine is lighter (a beat a
+ *   byte, nine bit times, 432 core cycles at 1 MHz). Two SPI hosts' write engines
+ *   on two SERCOMs compile too - the ownership check counts owners, not shapes -
+ *   but that shape is not among the ones dmac.md measured and offers, and staging
+ *   it would measure the rule, not this driver under it: not built here.
+ * - BESIDE THE UART'S WRITE ENGINE the heaviest neighbour is the SPI host's write
+ *   engine, run at two rungs: 12 MHz, a beat each 32 core cycles, the fastest at
+ *   which the channel keeps the wire's pace (letter r, 32.20 cycles a frame); and
+ *   BAUD 0, 24 MHz, where the channel's own turn, some sixteen cycles after DRE,
+ *   leaves DATA empty every frame (19.1 cycles against the wire's 16), so its
+ *   request stands from one beat to the next and the victim loses every tie -
+ *   the worst of the two, and the case beyond the wire-time bound release()
+ *   spins on.
+ *
+ * Both transmit engines arm at level 2 (design/dma.md's rule), where the lower
+ * channel number wins every tie (25.6.2.4), so the victim takes channel 1 and the
+ * load channel 0: letter v in this image (the SPI write the victim, the loop
+ * Uart at 3 Mbaud the load), letter x in the fourth (the loop Uart at 250 kbaud the
+ * victim, the SPI write at 12 MHz and at 24 MHz the load). Each judges its victim's bytes, its
+ * interrupts and its answers, and the premise that the load ran through it.
+ */
+namespace wl {
+#ifndef SPI_SELECT_CONTROL
+/// Letter v's load: SERCOM2's transmit request on channel 0 (the same owner as
+/// letter q's Loop2, one request). The transport brings the SERCOM up at
+/// 3 Mbaud and arms its transmit engine; the letter then turns its receiver
+/// off and drives the ENGINE ITSELF from the flash (load_start(), below) -
+/// the transport's ring is never used, so its rings are the smallest.
+using Load = Uart<2, rq::loop2_pads, 16, 16, dm::EngineIf<dm::rule_two_image, DmaTxEngine<0>>>;
+/// Letter x's victim: SERCOM2's transmit request on channel 1, its receiver on
+/// the same pad judging every byte.
+using Victim = Uart<2, rq::loop2_pads, 1024, 512, dm::EngineIf<dm::uart_load_image, DmaTxEngine<1>>>;
+volatile bool load_live = false;
+volatile bool victim_live = false;
+
+/// A frame of the load at 3 Mbaud in ticks of wall() (the 24 MHz crystal): ten
+/// bits of sixteen cycles of the SERCOM's OSC48M, 160 cycles, 80 ticks at
+/// nominal; OSC48M runs within half a per cent of nominal (docs/boards/samc21j.md;
+/// spi.md reads it six thousandths fast), so a frame lasts at least 79.5 ticks.
+constexpr uint32_t load_frame_ticks = 79;
+
+/**
+ * LETTER V'S LOAD, A CHANNEL KEPT BUSY WITH NO PRODUCER. A ring fed by the
+ * core cannot keep a 3 Mbaud engine busy while the same core runs the
+ * letter's requests and its protocol (a census run: 40 kB/s of the 300).
+ * So the load is the engine of SERCOM2's transmit request fed straight from
+ * the flash - the bare engine is public (docs/samc21/dmac.md, "One owner a
+ * channel": a program that reaches past a transport keeps the rule itself,
+ * and this image's channel 0 is SERCOM2's transmit request and nobody
+ * else's) - a block of 65535 bytes, the longest BTCNT counts, from 0x100,
+ * re-launched from its own completion in DMAC_Handler (load_vector()). The
+ * transport's receiver is off (no RX interrupts take the core), its ring
+ * idle.
+ *
+ * THE DUTY, derived: a block lasts 65535 frames of 160 cycles, 10485600
+ * cycles (218 ms). Between two blocks stand the completion's vector entry
+ * and its own work - the flags taken, two synchronized reads of the crystal
+ * counter at some 300 cycles each (tc.md), the three slot stores and the
+ * enable: under 800 cycles - behind at most one other handler running when
+ * the block ends: the SPI host's end in SERCOM1's vector, inside its 1013
+ * cycles of fixed cost (bench_samc letter e), or a tick or a console
+ * character, less. So the gap is under 1813 cycles and the channel is busy
+ * at least 10485600 / (10485600 + 1813) = 999 per mille of the time from its
+ * first block's start to its last block's end.
+ */
+constexpr uint16_t load_block = 65535u;
+constexpr uint32_t load_block_cycles = 65535u * 160u;
+constexpr uint32_t load_gap_cycles = 1813u;
+constexpr uint32_t load_duty_floor =
+    static_cast<uint32_t>(static_cast<uint64_t>(load_block_cycles) * 1000u / (load_block_cycles + load_gap_cycles));
+static_assert(load_duty_floor == 999u, "the arithmetic beside it");
+/// The load's record, written in its vector: blocks completed, their busy
+/// time and the last end in ticks of wall() (the 24 MHz crystal), the start
+/// of the block in flight, transfer errors.
+volatile uint32_t load_blocks = 0;
+volatile uint32_t load_busy = 0;
+volatile uint32_t load_first = 0;
+volatile uint32_t load_started = 0;
+volatile uint32_t load_last_end = 0;
+volatile uint32_t load_errors = 0;
+/// Cleared to stop the load: the block in flight ends and is taken, and no
+/// other follows (the vector still clears its flag, which would otherwise
+/// keep the DMAC's line up).
+volatile bool load_requeue = false;
+const uint8_t* const load_src = reinterpret_cast<const uint8_t*>(uintptr_t{0x100});
+
+void load_start() {
+    load_blocks = 0;
+    load_busy = 0;
+    load_errors = 0;
+    load_first = wall();
+    load_started = load_first;
+    load_last_end = load_first;
+    load_requeue = true;
+    DmaTxEngine<0>::start_run(load_src, load_block);
+}
+
+/// The load's completion in DMAC_Handler: the block's end recorded and the
+/// next block launched at once.
+[[gnu::always_inline]] inline void load_vector() {
+    using E = DmaTxEngine<0>;
+    const uint8_t f = E::take_interrupt();
+    if ((f & E::flag_error) != 0u) {
+        load_errors = load_errors + 1u;
+        return;
+    }
+    if ((f & E::flag_complete) == 0u) {
+        return;
+    }
+    const uint32_t end = wall();
+    (void)E::complete();
+    load_busy = load_busy + (end - load_started);
+    load_last_end = end;
+    load_blocks = load_blocks + 1u;
+    if (load_requeue) {
+        load_started = wall();
+        E::start_run(load_src, load_block);
+    }
+}
+
+/// The stream both loops carry: the count modulo 251 (letter q's).
+uint8_t next_out = 0;
+uint8_t expect = 0;
+uint32_t sent = 0, got = 0, back_jumps = 0, fwd_jumps = 0, lost = 0;
+
+void stream_reset() {
+    next_out = 0;
+    expect = 0;
+    sent = got = back_jumps = fwd_jumps = lost = 0;
+}
+
+/// The count's next value, modulo 251 by a compare: this core has no divide
+/// instruction, and a `%` here is a call into libgcc's division, some
+/// hundred cycles a byte - which, on every byte fed and every byte judged
+/// at 100 kB/s, took the whole core and left the load's restarts waiting
+/// milliseconds (a census run: 176 per mille of duty against 808 owed).
+[[gnu::always_inline]] inline uint8_t next_of(uint8_t v) {
+    return v == 250u ? uint8_t{0} : static_cast<uint8_t>(v + 1u);
+}
+
+template <typename U>
+void feed_run() {
+    uint8_t chunk[128];
+    uint8_t v = next_out;
+    for (auto& c : chunk) {
+        c = v;
+        v = next_of(v);
+    }
+    const uint32_t put = U::write_bulk(std::span<const uint8_t>(chunk, sizeof chunk));
+    // A run is taken whole or not at all here (every caller asks with the
+    // room for it): v is the value after the run.
+    if (put == sizeof chunk) {
+        next_out = v;
+    }
+    sent += put;
+}
+
+/// The receiver drained into the stream's judge; `judge` false only counts.
+/// BOUNDED at 32 reads of 64, more than either ring here holds (1024 and
+/// 256): a receiver filling as fast as this drains it ends the call with its
+/// bytes left for the next one, never holds it.
+template <typename U>
+void receive(bool judge) {
+    uint8_t buf[64];
+    for (uint8_t reads = 0; reads < 32u; ++reads) {
+        const uint32_t n = U::read_bulk(buf);
+        if (n == 0u) return;
+        got += n;
+        if (!judge) continue;
+        for (uint32_t i = 0; i < n; ++i) {
+            const uint8_t v = buf[i];
+            if (v != expect) [[unlikely]] {
+                const uint32_t ahead = (v + 251u - expect) % 251u;   // only on a jump
+                if (ahead < 125u) {
+                    ++fwd_jumps;
+                    lost += ahead;
+                } else {
+                    ++back_jumps;
+                }
+            }
+            expect = next_of(v);
+        }
+    }
+}
+
+/// Letter v's rows, the windows to the peer and the loop-back writes apart.
+struct VRow {
+    uint32_t rows = 0;
+    uint32_t bad = 0;          ///< not on the engines, or not spi_ok
+    uint32_t over_bound = 0;   ///< more SERCOM entries than the row's bound
+    uint32_t dry = 0;          ///< rows with more than the one entry of the end
+    uint32_t entries_max = 0;
+    uint32_t entries_sum = 0;
+};
+
+/**
+ * One request of letter v, timed and counted. THE ENTRIES' BOUND, per row: the
+ * SERCOM vector enters on TXC, armed from the launch to the end, and TXC rises
+ * only at a frame's end with DATA empty (32.8.6). With the transmit channel a
+ * frame ahead DATA is never empty before the last frame, so the end's entry is
+ * the one; a beat the arbiter gave the load first can leave DATA empty for a
+ * frame, the dry buffer of letter t, worth that frame's entry and at most one
+ * more with nothing up, and the end's likewise (letter t: four for one dry
+ * buffer). The load asks one beat a frame, so in a request lasting `span` ticks
+ * it wins at most span / 79 + 1 ties: 2 + 2 x (span / 79 + 1). A vector that
+ * re-entered on a standing flag (597 a row over 4 ms on an old engine, letter t)
+ * exceeds it on the loop-back rows, 256 frames at 12 MHz in some 4100 ticks
+ * against a bound of 108; at the windows' 2 MHz a frame is 192 cycles and the
+ * bound, 628 for 256 frames, no longer separates the two: those rows are judged
+ * on their answers and the peer's bytes, their entries printed.
+ */
+template <typename H>
+void v_request(const typename H::Request& r, VRow& row) {
+    dm::sercom_entries = 0;
+    bool on = false;
+    const uint32_t t0 = wall();
+    const uint8_t st = dm::run<H>(r, on);
+    const uint32_t end = dm::dma_end_at;
+    const uint32_t e = dm::sercom_entries;
+    ++row.rows;
+    if (!on || st != spi_ok) {
+        ++row.bad;
+        return;
+    }
+    const uint32_t span = end - t0;
+    if (e > 2u + 2u * (span / load_frame_ticks + 1u)) ++row.over_bound;
+    if (e > 1u) ++row.dry;
+    row.entries_sum += e;
+    if (e > row.entries_max) row.entries_max = e;
+}
+
+void print_vrow(const char* what, const VRow& r) {
+    print(serial, "  ", what, ": ", r.rows, " requests, not spi_ok on the engines ", r.bad,
+          ", SERCOM entries a request ",
+          r.entries_sum / (r.rows != 0u ? r.rows : 1u), " (at most ", r.entries_max, "; ", r.dry,
+          " requests with more than one, ", r.over_bound, " over the bound)", crlf);
+}
+#endif
+}  // namespace wl
+
+// ---- w - a released requester: what reaches the same host's next init() --------
+
+/**
+ * THE RELEASE CONTRACT'S WORST CASE ON THE HOST (docs/samc21/dmac.md, the
+ * Uart's letter w the model). A transmit channel's trigger is the SERCOM's
+ * DRE, a level that stands whenever DATA is empty (32.8.6), so a released
+ * host leaves its request up unless the disable withdraws it - and a gated
+ * clock holds a request left standing (measured on the Uart). The stage: the
+ * pair on the loop-back, a request of 64 frames on the engines over, DRE up
+ * behind it; then two releases - SpiHost::release(), and one that skips the
+ * disable, the engines put away and both clocks gated with ENABLE still set;
+ * what the gated instance holds read through its bus clock; then the same
+ * host's init() and a first request on the engines, 256 frames at 12 MHz read
+ * back through the pad: every byte, spi_ok, no block abandoned. No wire, no
+ * peer.
+ */
+namespace rw {
+#ifndef SPI_SELECT_CONTROL
+struct Held {
+    uint8_t flags = 0;
+    bool enabled = false;
+};
+struct Next {
+    uint8_t status = 0xEEu;
+    bool on = false;
+    uint16_t wrong = 0xFFFFu;
+    uint32_t faults = 0;
+};
+
+/// The pair up on the loop-back and one request of 64 frames over: the
+/// transmit channel's trigger standing.
+bool stand_trigger() {
+    if (!dm::DLoop::init(clock)) return false;
+    dm::engage<dm::DLoop>();
+    dm::fill_stream(dm::big_tx, 64, 0x2B);
+    bool on = false;
+    const uint8_t st = dm::run<dm::DLoop>(
+        dm::request<dm::DLoop>(dm::big_tx, dm::big_rx, 64, 23, SpiMode::mode0, SpiEngine::dma), on, 100);
+    dm::disengage();
+    return on && st == spi_ok && Raw::dre_flag();
+}
+
+/// A release that skips the disable: the engines and the line put away, the
+/// interrupts off, both clocks gated with ENABLE still set, the pins handed
+/// back - SpiHost::release()'s order without its resource's disable.
+void release_enabled() {
+    DmaTxEngine<0>::release();
+    DmaRxEngine<1>::release();
+    Nvic::disable(Raw::irq());
+    Raw::enable_interrupt(SpiFlag::all, false);
+    GclkChannel::disconnect(Raw::gclk_core_id());
+    Raw::bus_clock(false);
+    Pin<'A', 16>::release();
+    Pin<'A', 19>::release();
+}
+
+Held read_released() {
+    Raw::bus_clock(true);
+    const Held h{Raw::flags(), Raw::enabled()};
+    Raw::bus_clock(false);
+    return h;
+}
+
+Next next_host() {
+    Next n{};
+    DmaTxEngine<0>::clear_faults();
+    DmaRxEngine<1>::clear_faults();
+    if (!dm::DLoop::init(clock)) return n;
+    dm::engage<dm::DLoop>();
+    dm::fill_stream(dm::big_tx, 256, 0x4D);
+    for (uint16_t i = 0; i < 256u; ++i) dm::big_rx[i] = 0;
+    n.status = dm::run<dm::DLoop>(
+        dm::request<dm::DLoop>(dm::big_tx, dm::big_rx, 256, 1, SpiMode::mode0, SpiEngine::dma), n.on, 100);
+    dm::disengage();
+    n.wrong = 0;
+    for (uint16_t i = 0; i < 256u; ++i) {
+        if (dm::big_rx[i] != dm::big_tx[i]) ++n.wrong;
+    }
+    n.faults = DmaTxEngine<0>::faults() + DmaRxEngine<1>::faults();
+    dm::DLoop::release();
+    return n;
+}
+#endif
+}  // namespace rw
+
+void tw_released() {
+#ifndef SPI_SELECT_CONTROL
+    if constexpr (!dm::pair_image) {
+        bench.verdict("letter w runs in test_samc_spi-1, where the pair holds both channels", false);
+        return;
+    }
+    static const char* const names[] = {"SpiHost::release()", "gated with ENABLE set"};
+    bool stood[2] = {};
+    rw::Held held[2]{};
+    rw::Next next[2]{};
+    for (uint8_t k = 0; k < 2u; ++k) {
+        stood[k] = rw::stand_trigger();
+        if (k == 0u) {
+            dm::DLoop::release();
+        } else {
+            rw::release_enabled();
+        }
+        held[k] = rw::read_released();
+        next[k] = rw::next_host();
+    }
+    (void)link_command_mode();
+    bool whole = true;
+    for (uint8_t k = 0; k < 2u; ++k) {
+        print(serial, "  released by ", names[k], ": the gated SERCOM1 reads INTFLAG ", hex(held[k].flags),
+              ", ENABLE ", held[k].enabled ? 1u : 0u, "; the same host's next init() and first request: status ",
+              next[k].status, next[k].on ? "" : " (NOT on the engines)", ", ", next[k].wrong,
+              " of 256 wrong, blocks abandoned ", next[k].faults, crlf);
+        whole = whole && next[k].on && next[k].status == spi_ok && next[k].wrong == 0u && next[k].faults == 0u;
+    }
+    bench.verdict("the stage: a request on the engines over, DRE up behind it, before each release",
+                  stood[0] && stood[1]);
+    bench.verdict("SpiHost::release() withdraws the request: the gated instance reads DRE clear, ENABLE clear",
+                  (held[0].flags & SpiFlag::dre) == 0u && !held[0].enabled);
+    bench.verdict("the worst case staged: gated with ENABLE set, the instance holds DRE up behind the gate",
+                  (held[1].flags & SpiFlag::dre) != 0u && held[1].enabled);
+    bench.verdict("THE SAME HOST'S NEXT init() after either: its first request on the engines 256 of 256 "
+                  "exact, spi_ok, no block abandoned",
+                  whole);
+#endif
+}
+
+uint32_t v_seconds = 20;
+
+void tv_spi_under_load() {
+#ifndef SPI_SELECT_CONTROL
+    if constexpr (!dm::rule_two_image) {
+        bench.verdict("letter v runs in test_samc_spi-3, where channel 0 is the loop Uart's", false);
+        return;
+    }
+    if (!need_peer()) return;
+    const uint8_t peer_baud = *Bus::baud_for(2'000'000UL);
+    if (!wl::Load::init(clock, 3'000'000u) || !wl::Load::Resource::enable_rx(false)) {
+        bench.verdict("the load's Uart comes up on SERCOM2, PA12, at 3 Mbaud, its receiver off", false);
+        return;
+    }
+    wl::load_live = true;
+    wl::load_start();
+    dm::WEngine::clear_faults();
+    dm::fill_stream(dm::big_tx, 256, 0x13);
+    wl::VRow windows{}, loops{};
+    uint32_t bad_peer = 0, no_report = 0;
+    const uint32_t t0 = Ticker::millis();
+    while (Ticker::millis() - t0 < v_seconds * 1000u) {
+        if (dm::arm_peer(256, spilink::spare_receive_only)) {
+            (void)dm::WBus::init(clock);
+            dm::engage<dm::WBus>();
+            dm::WBus::prime(SpiMode::mode0, peer_baud);
+            Cs::clear();
+            link_hold();
+            wl::v_request<dm::WBus>(
+                dm::request<dm::WBus>(dm::big_tx, nullptr, 256, peer_baud, SpiMode::mode0, SpiEngine::dma),
+                windows);
+            link_hold();
+            Cs::set();
+            dm::disengage();
+            (void)link_command_mode();
+            spilink::Report rp{};
+            if (!peer_report(rp)) {
+                ++no_report;
+            } else if (rp.count != 256u || rp.mism != 0u) {
+                ++bad_peer;
+            }
+        } else {
+            ++no_report;
+        }
+        (void)dm::WLoop::init(clock);
+        dm::engage<dm::WLoop>();
+        for (uint8_t k = 0; k < 4u; ++k) {
+            wl::v_request<dm::WLoop>(
+                dm::request<dm::WLoop>(dm::big_tx, nullptr, 256, 1, SpiMode::mode0, SpiEngine::dma), loops);
+        }
+        dm::disengage();
+        (void)link_command_mode();
+    }
+    const uint32_t spi_faults = dm::WEngine::faults();
+    // The load stopped: no re-launch from here on, and its block in flight let
+    // run out - 218 ms at most, 400 allowed - so no channel is disabled under
+    // a running one; the duty read over the blocks completed.
+    wl::load_requeue = false;
+    const bool load_idle = brio::wait_until<Ruler>(
+        [] { return !DmaTxEngine<0>::running() && !DmaTxEngine<0>::busy(); }, 400'000u);
+    wl::load_live = false;
+    const uint32_t blocks = wl::load_blocks;
+    const uint32_t span = wl::load_last_end - wl::load_first;
+    const uint32_t load_duty =
+        span != 0u ? static_cast<uint32_t>(static_cast<uint64_t>(wl::load_busy) * 1000u / span) : 0u;
+    const uint32_t load_faults = wl::load_errors;
+    wl::Load::release();
+    dm::WBus::release();
+    (void)link_command_mode();
+    print(serial, "  ", v_seconds, " s beside SERCOM2's transmit engine at 3 Mbaud on channel 0, fed from the "
+          "flash: ", blocks, " blocks of ", wl::load_block, ", busy ", load_duty, " per mille from the first "
+          "start to the last end", crlf);
+    wl::print_vrow("windows of 256 to the peer at 2 MHz", windows);
+    wl::print_vrow("loop-back writes of 256 at 12 MHz", loops);
+    print(serial, "  peer counts or mismatches ", bad_peer, ", reports missed ", no_report,
+          "; SPI channel blocks abandoned ", spi_faults, ", the load's transfer errors ", load_faults,
+          ", the load's last block run out ", load_idle, crlf);
+    bench.verdict("the load ran through every request: its channel busy at least 999 per mille of the window "
+                  "(the arithmetic beside the load)",
+                  windows.rows > 0u && loops.rows > 0u && blocks >= 2u && load_duty >= wl::load_duty_floor);
+    bench.verdict("THE SPI WRITE UNDER THE WORST PUBLIC LOAD: every request ended spi_ok on the engines",
+                  windows.bad == 0u && loops.bad == 0u);
+    // THE LETTER'S LIMITS. Its bytes are judged at the peer and so at 2 MHz
+    // only (the peer's client ceiling); the 12 MHz writes go to the
+    // loop-back, where a write-only host has no reader, and are judged by
+    // their answers and their entries. The entries' bound separates a vector
+    // that re-entered from a buffer the arbiter left dry only at 12 MHz: at
+    // 2 MHz it is above the frame count (v_request()'s comment), so the
+    // windows' entries are printed above and not judged.
+    bench.verdict("its bytes, at 2 MHz: every window exact at the peer, every report read",
+                  bad_peer == 0u && no_report == 0u);
+    bench.verdict("its interrupts, at 12 MHz: the SERCOM's entries within each loop-back row's bound",
+                  loops.over_bound == 0u);
+    bench.verdict("no block abandoned on the SPI's channel, no transfer error on the load's, its last block "
+                  "run out",
+                  spi_faults == 0u && load_faults == 0u && load_idle);
+#endif
+}
+
+uint32_t x_seconds = 20;
+
+/**
+ * One leg of letter x, the load's write at `baud`. THE LOAD IS AS CONTINUOUS
+ * AS THE PUBLIC SURFACE MAKES IT: a Request carries up to 65535 frames (its
+ * length is sixteen bits, as the channel's BTCNT is), so each write is the
+ * longest one, read from 64 KB of the flash - a display streaming a
+ * flash-resident image, the source a write-only host never needs to read
+ * back - and the channel idles only between two writes.
+ *
+ * THE DUTY'S BOUND. Between two writes stand the request's fixed cost - 1013
+ * core cycles of start(), the end's vector and the loop it waits in (spi.md,
+ * bench_samc letter e) - and at most one turn of the loop: up to three runs
+ * of 128 built (some seven cycles a byte, a compare for the wrap) and copied
+ * into the victim's ring at 9.5 cycles a byte (sercom.md, uart.copy), 6300
+ * cycles, and the bytes the receiver took in that turn judged and read,
+ * under 500. The victim's receiver takes an entry of some 190 cycles a
+ * character, one every 480 cycles at 1 Mbaud, so the loop runs at no less
+ * than 60 % of the core: the gap is at most (1013 + 6300 + 500) / 0.6,
+ * 12900 cycles - drawn at 1 Mbaud and kept at the slower victim below. A
+ * write of 65535 frames lasts 65535 x 32.2 = 2110227 cycles at BAUD 1 and
+ * 65535 x 19.7 = 1291039 at BAUD 0 (letter r, the source in the flash,
+ * spinning: 19.59 to 19.72), so the channel is busy at least
+ * 2110227 / (2110227 + 12900) = 993 per mille of the window at BAUD 1 and
+ * 1291039 / (1291039 + 12900) = 990 at BAUD 0. Each write's turnaround - its
+ * end in the vector to the next start() - is measured and printed beside it.
+ * The bound holds the turnaround's AVERAGE, which the duty rests on: at
+ * 1 Mbaud the turnarounds measured 11876 and 12616 cycles on average (5938
+ * and 6308 ticks of 24 MHz), under it, and at the rate below the receiver
+ * takes a quarter of that share of the core.
+ *
+ * THE VICTIM'S RATE IS THE INSTRUMENT'S, derived. Its bytes are judged by
+ * its own receiver on the same pad, interrupt-driven, whose two-level buffer
+ * and shifter hold two frames before a third overruns (the two-level
+ * receive buffer of 31.6.2.6, BUFOVF its loss): the margin is two frames. What can stand
+ * between a character and its entry: the load's end in SERCOM1's vector (the
+ * lower line number, taken first when both are pending) and the victim's
+ * block end in DMAC_Handler, each at most the request's 1013 cycles of
+ * fixed cost (bench_samc letter e, its vector inside it), and a tick, some
+ * 100: 2126 cycles; with the load taking a beat - a read and a write, some
+ * four bus cycles - every 19 cycles at BAUD 0, the core's own accesses wait
+ * up to a fifth more, 2700 cycles, 56 us. Two frames at 1 Mbaud are 20 us -
+ * and the receiver did overrun there under this load (4 and 5 in 2 MB) - at
+ * 250 kbaud 80 us, above the 56. So the victim runs at 250 kbaud, and the
+ * verdict that the instrument held (no overrun in the receiver or its ring)
+ * stands apart from the bytes, which are judged only when it held.
+ */
+#ifndef SPI_SELECT_CONTROL
+/// The victim's rate (above).
+constexpr uint32_t x_victim_baud = 250'000u;
+struct XLeg {
+    uint32_t frame_tenths;   ///< a frame of the load, tenths of a core cycle (letter r)
+    uint8_t baud;
+};
+constexpr uint16_t x_frames = 65535u;
+constexpr uint32_t x_gap_cycles = 12900u;
+constexpr uint32_t x_write_cycles(const XLeg& l) { return x_frames * l.frame_tenths / 10u; }
+constexpr uint32_t x_duty_floor(const XLeg& l) {
+    return static_cast<uint32_t>(static_cast<uint64_t>(x_write_cycles(l)) * 1000u /
+                                 (x_write_cycles(l) + x_gap_cycles));
+}
+static_assert(x_duty_floor(XLeg{322, 1}) == 993u && x_duty_floor(XLeg{197, 0}) == 990u,
+              "the arithmetic beside it");
+
+void tx_leg(const XLeg& leg) {
+    wl::stream_reset();
+    if (!wl::Victim::init(clock, x_victim_baud)) {
+        bench.verdict("the victim's Uart comes up on SERCOM2, PA12, at 250 kbaud", false);
+        return;
+    }
+    wl::victim_live = true;
+    // Whatever the pad's hand-over put in the receiver, before the stream:
+    // read out after 1 ms (25 frames at 250 kbaud) and printed.
+    brio::spin_us<Ruler>(1000u);
+    wl::receive<wl::Victim>(false);
+    const uint32_t before_stream = wl::got;
+    wl::got = 0;
+    const bool host_up = dm::WLoop::init(clock);
+    dm::engage<dm::WLoop>();
+    dm::WEngine::clear_faults();
+    // 64 KB of the flash as the source, from 0x100 (a null source is the
+    // host's "no transmit data"): the image and the erased flash above it,
+    // read-only, all of it inside the part's 256 KB.
+    const uint8_t* const flash_run = reinterpret_cast<const uint8_t*>(uintptr_t{0x100});
+    const auto load_req =
+        dm::request<dm::WLoop>(flash_run, nullptr, x_frames, leg.baud, SpiMode::mode0, SpiEngine::dma);
+    // A write lasts 44 ms at BAUD 1 (2110227 cycles) and 27 ms at BAUD 0; one
+    // that has not answered in 200 ms never will.
+    constexpr uint32_t load_budget_ticks = 4'800'000u;
+    uint32_t turn_max = 0;
+    uint64_t turn_sum = 0;
+    uint32_t loads = 0, load_bad = 0, load_ticks = 0;
+    dm::dmac_entries = 0;
+    dm::sercom_entries = 0;
+    dm::dma_done = false;
+    uint32_t load_t0 = wall();
+    const uint32_t first_t0 = load_t0;
+    uint32_t last_end = load_t0;
+    if (dm::WLoop::start(load_req)) ++load_bad;   // true: answered at once, not on the engines
+    const uint32_t t0 = Ticker::millis();
+    while (Ticker::millis() - t0 < x_seconds * 1000u) {
+        if (dm::dma_done) {
+            ++loads;
+            const uint32_t end = dm::dma_end_at;
+            load_ticks += end - load_t0;
+            last_end = end;
+            if (dm::dma_status != spi_ok) ++load_bad;
+            dm::dma_done = false;
+            load_t0 = wall();
+            const uint32_t turn = load_t0 - end;
+            turn_sum += turn;
+            if (turn > turn_max) turn_max = turn;
+            if (dm::WLoop::start(load_req)) ++load_bad;
+        } else if (wall() - load_t0 > load_budget_ticks) {
+            ++load_bad;
+            (void)dm::WLoop::recover();
+            dm::dma_done = false;
+            load_t0 = wall();
+            if (dm::WLoop::start(load_req)) ++load_bad;
+        }
+        // At most the ring's four runs a turn (512 slots): the loop is the
+        // load's restart point, and a turn must come back to it.
+        for (uint8_t runs = 0; runs < 4u && wl::Victim::tx_room() >= 128u; ++runs) {
+            const uint32_t before = wl::sent;
+            wl::feed_run<wl::Victim>();
+            if (wl::sent == before) break;
+        }
+        wl::receive<wl::Victim>(true);
+    }
+    // THE DUTY over the writes completed in the window: from the first start
+    // to the last completion, so the write still in flight at the window's end
+    // (up to 44 ms) is neither counted busy nor idle.
+    const uint32_t loads_in_window = loads;
+    const uint32_t duty = last_end != first_t0
+                              ? static_cast<uint32_t>(static_cast<uint64_t>(load_ticks) * 1000u /
+                                                      (last_end - first_t0))
+                              : 0u;
+    // The victim's ring off the wire (511 bytes at 250 kbaud, 20.4 ms; 100 ms
+    // allowed) with the load still running, then the load's last request.
+    const uint32_t d0 = Ticker::millis();
+    bool victim_idle = false;
+    while (Ticker::millis() - d0 < 100u) {
+        wl::receive<wl::Victim>(true);
+        if (dm::dma_done) {
+            ++loads;
+            load_ticks += dm::dma_end_at - load_t0;
+            if (dm::dma_status != spi_ok) ++load_bad;
+            dm::dma_done = false;
+            load_t0 = wall();
+            if (dm::WLoop::start(load_req)) ++load_bad;
+        }
+        if (wl::Victim::tx_idle()) {
+            victim_idle = true;
+            break;
+        }
+    }
+    if (!brio::wait_until<Ruler>([] { return dm::dma_done; }, 200'000u)) {   // a write is 44 ms at most
+        ++load_bad;
+        (void)dm::WLoop::recover();
+    } else {
+        ++loads;
+        if (dm::dma_status != spi_ok) ++load_bad;
+    }
+    // The last frames in: the receiver holds at most its two-level buffer and a
+    // frame on the shifter, 120 us at 250 kbaud; drained for 2 ms.
+    const uint32_t r0 = Ticker::millis();
+    while (Ticker::millis() - r0 < 2u) {
+        wl::receive<wl::Victim>(true);
+    }
+    const uint32_t entries = dm::dmac_entries;
+    const uint32_t load_entries = dm::sercom_entries;
+    const uint8_t victim_faults = wl::Victim::dma_faults();
+    const uint8_t hw_over = wl::Victim::hw_overruns();
+    const uint8_t sw_over = wl::Victim::rx_overruns();
+    const uint32_t spi_faults = dm::WEngine::faults();
+    wl::victim_live = false;
+    wl::Victim::release();
+    dm::disengage();
+    dm::WLoop::release();
+    (void)link_command_mode();
+    print(serial, "  ", x_seconds, " s, the loop Uart's transmit engine at 250 kbaud on channel 1 beside the SPI "
+          "write of ", x_frames, " from the flash at BAUD ", leg.baud, " on channel 0: ", loads, " writes, not spi_ok ",
+          load_bad, ", the load's channel busy ", duty, " per mille from its first start to its last end; a write's "
+          "turnaround ", loads_in_window != 0u ? static_cast<uint32_t>(turn_sum / loads_in_window) : 0u,
+          " ticks of 24 MHz on average, ", turn_max, " at most; SERCOM entries ", load_entries, " (",
+          loads != 0u ? load_entries / loads : 0u, " a write)", crlf);
+    print(serial, "  the victim sent ", wl::sent, " bytes, its receiver read ", wl::got, ": ", wl::fwd_jumps,
+          " jumps forward (", wl::lost, " lost), ", wl::back_jumps, " back; overruns in the receiver ",
+          hw_over, ", in its ring ", sw_over, "; DMAC entries ", entries, " (bound ", wl::sent / 256u, " to ",
+          wl::sent / 64u, "); blocks abandoned: the victim's ", victim_faults, ", the load's ", spi_faults,
+          "; the victim's ring drained ", victim_idle, "; before the stream the receiver held ", before_stream,
+          crlf);
+    bench.verdict(leg.baud == 0u ? "BAUD 0: the load ran, every write spi_ok, its channel busy at least 990 per mille"
+                                 : "BAUD 1: the load ran, every write spi_ok, its channel busy at least 993 per mille",
+                  host_up && loads > 0u && load_bad == 0u && duty >= x_duty_floor(leg));
+    const bool held = hw_over == 0u && sw_over == 0u;
+    bench.verdict("the instrument held: the victim's receiver and its ring overran nothing (the margin "
+                  "derived above the leg)",
+                  held);
+    if (held) {
+        bench.verdict("THE UART'S TRANSMIT ENGINE UNDER THE WORST PUBLIC LOAD, its bytes: every byte sent "
+                      "read back in order",
+                      wl::sent > 0u && wl::got == wl::sent && wl::fwd_jumps == 0u && wl::back_jumps == 0u);
+    } else {
+        bench.skip("the victim's bytes: the receiver overran, so a byte missing says nothing of the engine");
+    }
+    // THE DMAC'S ENTRIES, derived: every run fed is 128 bytes and the engine's
+    // block is the contiguous queued run up to half the ring (256), so in a ring of
+    // 512 slots every block is 128 or 256 bytes and completes with one entry, at
+    // most followed by one more with nothing up (the flag's clear still on its
+    // way through the bridge, letter t's reading); the load's channel enters only
+    // for a transfer error, which its spi_ok answers exclude. So sent / 256 entries
+    // at least and 2 x sent / 128 at most; one entry a byte would be 128 times over.
+    bench.verdict("its interrupts: the DMAC's entries between sent / 256 and sent / 64",
+                  entries >= wl::sent / 256u && entries <= wl::sent / 64u);
+    bench.verdict("its answers: no block abandoned on either channel, the victim's ring drained",
+                  victim_faults == 0u && spi_faults == 0u && victim_idle);
+}
+#endif
+
+/**
+ * Letter x runs the leg twice: the load's write at BAUD 1 (12 MHz), the
+ * fastest rung at which its channel keeps the wire's pace, and at BAUD 0
+ * (24 MHz), where the channel's own turn leaves DATA empty every frame, so
+ * channel 0's request stands from one beat to the next and channel 1, the
+ * victim, loses every tie it meets (letter r: 19.1 cycles a frame against
+ * the wire's 16) - the case beyond the wire-time bound release() spins on.
+ *
+ * THE SPI HOST'S ENTRIES AT BAUD 0, printed: there DATA and the shifter are
+ * both empty for the few cycles between a frame's end and the next beat,
+ * so TXC rises every frame and the beat's write to DATA clears it again
+ * (32.8.6); the vector is entered only for the rises that stand when the
+ * line is taken, and transmit_complete() returns at once while the channel
+ * runs (its first test) - a census run counted 6.5 a write of 1024 frames,
+ * the end's own entry among them, against the one a write at BAUD 1 takes,
+ * and under the continuous load 2179 a write of 65535 frames, one every 30
+ * frames (some 570 core cycles): a cost of the host at BAUD 0, printed.
+ * How many of a frame's rises are taken is not derived here: the count is
+ * printed per write, and a vector re-entering on a standing flag (letter t's
+ * old engine) would show it as one entry a frame.
+ */
+void tx_uart_under_load() {
+#ifndef SPI_SELECT_CONTROL
+    if constexpr (!dm::uart_load_image) {
+        bench.verdict("letter x runs in test_samc_spi-4, where channel 1 is the loop Uart's", false);
+        return;
+    }
+    tx_leg(XLeg{322, 1});
+    tx_leg(XLeg{197, 0});
+#endif
+}
+
 }   // namespace
 
 // ---------------------------------------------------------------------------
@@ -4357,7 +5115,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 /// the hosts run every request polled and arm no interrupt.
 extern "C" void SERCOM1_Handler() {
 #ifndef SPI_SELECT_CONTROL
-    if constexpr (dm::rule_two_image) {
+    if constexpr (dm::rule_two_image || dm::uart_load_image) {
         dm::sercom_entries = dm::sercom_entries + 1u;
     }
 #endif
@@ -4383,8 +5141,12 @@ extern "C" void SERCOM5_Handler() {
 }
 
 /// The engined letters' second vector: an engined SPI host's transfer errors,
-/// the console's transmit engine (letter o) and the loop Uart's (letter q).
+/// the console's transmit engine (letter o) and the loop Uart's (letters q, v
+/// and x, each its own type of the one transport).
 extern "C" void DMAC_Handler() {
+    if constexpr (dm::uart_load_image) {
+        dm::dmac_entries = dm::dmac_entries + 1u;
+    }
     dm::dma_vector();
     if (dm::console_engined) {
         (void)dm::UDma::dma_isr();
@@ -4392,11 +5154,31 @@ extern "C" void DMAC_Handler() {
     if (rq::live) {
         (void)rq::Loop2::dma_isr();
     }
+    if constexpr (dm::rule_two_image) {
+        if (wl::load_live) {
+            wl::load_vector();
+        }
+    }
+    if constexpr (dm::uart_load_image) {
+        if (wl::victim_live) {
+            (void)wl::Victim::dma_isr();
+        }
+    }
 }
 
 extern "C" void SERCOM2_Handler() {
     if (rq::live) {
         (void)rq::Loop2::isr();
+    }
+    if constexpr (dm::rule_two_image) {
+        if (wl::load_live) {
+            (void)wl::Load::isr();
+        }
+    }
+    if constexpr (dm::uart_load_image) {
+        if (wl::victim_live) {
+            (void)wl::Victim::isr();
+        }
     }
 }
 #endif
@@ -4441,7 +5223,7 @@ int main() {
           " us around each window - see link_hold()'s comment "
           "for the finding that made that necessary", crlf);
 
-    if constexpr (brio::test_letters_carry_any("bcdehijkm")) {
+    if constexpr (brio::test_letters_carry_any("bcdehijkmv")) {
         bench.peer_proof(ensure_link, peer_wire);
     }
 
@@ -4483,6 +5265,14 @@ int main() {
                  tt_starved);
     bench.letter('u', "THE TRANSMIT CHANNEL'S TRIGGER LOST before its first beat: the request's end",
                  tu_lost_trigger);
+    bench.letter('w', "a released requester: what reaches the same host's next init(), the worst case",
+                 tw_released);
+    bench.second_letter('v', "THE SPI WRITE UNDER THE WORST PUBLIC DMA LOAD: the loop Uart at 3 Mbaud on "
+                             "channel 0 (needs the peer)",
+                        tv_spi_under_load);
+    bench.letter('x', "THE UART'S TRANSMIT ENGINE UNDER THE WORST PUBLIC DMA LOAD: the SPI write at 12 MHz "
+                      "on channel 0",
+                 tx_uart_under_load);
 #endif
 
     bench.menu();

@@ -586,7 +586,16 @@ fifteen times on each board, every run green:
   | the HSI, 64 MHz | VOS3, 3 | +2353..+2745 | +301..+744 | 16000 |
   | the HSI, 32 MHz (the reset rate) | VOS3, 1 | +2409..+2775 | +134..+756 | 16000 |
   | the HSI, 8 MHz | VOS3, 0 | +2409..+2904 | +170..+687 | 16000 |
+  | the HSI, 16 MHz | VOS3 | +3008..+3419 | +422..+719 | 16000 |
   | the CSI, 4 MHz | VOS3, 0 | +1453..+2036 | +2157..+3620 | 56000 |
+  | PLL1 from the crystal on the medium VCO, 30.1 MHz (M 8, N 301, P 10) | VOS3 | +65..+66 | +63..+65 | 110 |
+  | PLL1 from the crystal on the medium VCO, 209.6 MHz (M 5, N 262, P 2) | VOS0 | +65 | +63 | 110 |
+
+  The two medium-VCO rows are rates with no wide-range ratio, so the
+  search chose the medium VCO for them (the suite's `static_assert`s pin
+  the dividers), PLL1VCOSEL reading it while each ran; the HSI at 16 MHz
+  and the two medium rows come from the suite as it stands, ten runs on
+  each board.
 
   The bounds are derived in the suite: the crystal roots by two
   commodity crystals' 50 ppm each plus the count's two polled ends, the
@@ -625,7 +634,11 @@ fifteen times on each board, every run green:
   prefetch then irrelevant. Over a cached run of 1004 passes the
   monitors count 67271 hits and 21 misses: the loop's lines missed once,
   then stayed. At this rate the cache makes a loop 1.6 times faster than
-  the prefetched flash and 2.25 times faster than the bare flash.
+  the prefetched flash and 2.25 times faster than the bare flash. The
+  direct-mapped mode (WAYSEL cleared with the cache off; the write is
+  refused with it on) ran the same loop at 68 cycles a pass with 67272
+  hits and 21 misses, the same as the two-way cache for a loop this
+  small, and two-way was set again after it - ten runs on each board.
 - **The read-only area with the cache on**: a CPU load of the unique ID
   (0x08FFF800) faulted (a precise bus fault, CFSR 0x8200, escalated to a
   HardFault) before the MPU region existed, and reads the ID, the flash
@@ -777,11 +790,6 @@ Implemented but not bench-verified:
   rate counted by letter f, would measure them.
 - **An HSE at another rate than 8 MHz**: the window and the ratio search
   are compiled for 4..50 MHz, run at 8 alone.
-- **The medium VCO chosen by the search**: no rate either suite sets
-  selects it (the wide range answers first for every one); the medium
-  range's lock time is measured by `test_stm32h5_pll` letter h on a
-  configuration written by hand, and a rate with no wide-range ratio, set
-  and counted by letter f, would run the search's choice.
 - **PLL1's R output's rate**: no driver of this stratum selects it (the
   table above), so no letter counts it; letter a reads its divider and
   its enable bit. Neither MCO can output it (11.8.5's MCO1SEL and
@@ -805,12 +813,6 @@ Implemented but not bench-verified:
   tenure on the wire when the clocks stop) and the ADC on PLL2's R across
   one: letter g's users are idle at the Stop; a letter with the peer board
   would measure the first, letter e across a Stop the second.
-- **The `hsi` root at 16 MHz**: letter f runs 64, 32 and 8 MHz; a fourth
-  row would measure it.
-- **The direct-mapped cache** (`Icache::two_way(false)`): letter i
-  switches the two-way cache off and on (`Icache::disable()`,
-  `enable()`) and never clears WAYSEL; a row with it clear would measure
-  the mode's hit rate.
 - **The LSE drives `medium_low` and `high`**: the ruler starts the LSE at
   `medium_high` alone; a letter starting it at each drive would measure
   them.

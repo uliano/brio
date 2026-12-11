@@ -744,9 +744,16 @@ enum class CfdSource : uint8_t {
 struct ClockFailure {
     ClockFailure() = delete;
 
-    static void watch(CfdSource src) {
+    /// Enable the detector on `src`. `forced` writes the test bit with the
+    /// enable, in the one store 12.3.7.3.1 prescribes for a run-time test
+    /// of a source other than the main clock (CFDEN cleared first, the
+    /// source chosen, the flag cleared, then CFDTST and CFDEN together):
+    /// the flag rises, the main clock stays. The caller has stopped the
+    /// detector and cleared the flag before.
+    static void watch(CfdSource src, bool forced = false) {
         _PROTECTED_WRITE(CLKCTRL.MCLKCTRLC,
-                         static_cast<uint8_t>(static_cast<uint8_t>(src) | CLKCTRL_CFDEN_bm));
+                         static_cast<uint8_t>(static_cast<uint8_t>(src) | CLKCTRL_CFDEN_bm |
+                                              (forced ? CLKCTRL_CFDTST_bm : 0)));
     }
     static void stop() { _PROTECTED_WRITE(CLKCTRL.MCLKCTRLC, 0); }
     /// Interrupt on failure: regular (CLKCTRL_CFD_vect) or non-maskable

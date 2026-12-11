@@ -431,13 +431,18 @@ leg whose bandgap level the supply does not hold (the 4.096 V level on a
   it.
 - **ERRATUM 1.4.10 REPRODUCES, AND IT IS WORSE THAN ITS OWN SENTENCE.**
   Running the two converters in earnest is what shows it
-  ([dac.md](dac.md)). Once ADC1 has been enabled in a
-  power cycle, ADC0.SYNCBUSY.ENABLE is stuck at one and STAYS stuck,
-  ADC0 will not enable at all - `Adc<0>::init()` returns false and the
+  ([dac.md](dac.md)). Once ADC1 has been used in a power cycle as
+  `test_samc_dac` f uses it, ADC0.SYNCBUSY.ENABLE is stuck at one and
+  STAYS stuck, ADC0 will not enable at all - `Adc<0>::init()` returns false and the
   converter reads zero - and a software reset does not clear it, SWRST's
   own busy bit joining the stuck one. The errata's order is the way out:
   bring ADC1 up FIRST and ADC0 second, after which ADC0 converts and
-  keeps converting even when ADC1 is released again.
+  keeps converting even when ADC1 is released again. ADC1 merely
+  enabled does not enter the state: `test_samc_adc` letter d brings
+  ADC1 up with ADC0 down and reads ADC0.SYNCBUSY with ADC0's bus clock
+  on (a register behind a stopped bus clock reads zero, whatever the
+  state) - 0x0, the ENABLE bit clear, in each of 34 runs - and a direct
+  `Adc<0>::init()` then answers true.
 - **The INTREF sampling rule is real but small here.** At 1.5 MHz,
   INTREF read with SAMPLEN 14 (10.0 us, the table's minimum) gives 795
   counts and with SAMPLEN 0 (0.67 us) gives 791..792 - four or five per
@@ -603,13 +608,14 @@ further, changing the input stage and not the timing.
 characteristics out of specification - is marked **revisions B..E** on
 the E/G/J row and is not this silicon.
 
+**WINMON and OVERRUN are wake sources too** (letter j, ten runs of ten):
+each armed alone, one WFI in STANDBY ends on ADC0's line with the
+backstop silent and the flag that was armed raised; RESRDY the same with
+RUNSTDBY, and without it the backstop ends the sleep.
+
 ## Not covered yet
 
 Driver gaps:
-- **No temperature reading.** On this family the sensor is the separate
-  TSENS peripheral (ch. 43), not an ADC channel; its driver is
-  `samc21/tsens.hpp` ([tsens.md](tsens.md)), fed the calibration
-  `samc21/nvm.hpp` reads.
 - **No commit / ClockUser**, deliberately: the converter has its own
   generic clock channel and a main-clock change does not move CLK_ADC.
 - **The DMA request** (RESRDY, 38.6.4): declined - this stratum drives
@@ -617,17 +623,10 @@ Driver gaps:
   two channels ([dmac.md](dmac.md), "The rule").
 
 Implemented but not bench-verified:
-- **What enters erratum 1.4.10's state.** `test_samc_dac` f leaves the
-  bit standing, while `test_samc_adc` brings ADC1 up alone in letter d
-  and its later letters bring ADC0 up after it. Letter d prints
-  ADC0.SYNCBUSY with ADC0's bus clock on (a register behind a stopped
-  bus clock reads zero, whatever the state) and what a direct
-  `Adc<0>::init()` answers then; the suite's later letters bring ADC0
-  up through the errata's order when the bit stands, and say so. A run
-  of letter d settles whether ADC1 enabled alone enters the state.
-- **WINMON and OVERRUN as WAKE sources** (RESRDY's is measured, and
-  both interrupts are measured awake): the same slow-result leg with
-  either armed instead would measure them.
+- **Which use of ADC1 enters erratum 1.4.10's state.** ADC1 enabled
+  alone does not ("Bench findings"); `test_samc_dac` f's use of it does.
+  A letter taking that use apart step by step would name the one that
+  enters it.
 - **VREFA** (`Ref::vrefa`) is encodable and unreachable: the pin is PA03
   and nothing on this board drives it inside table 45-30's range. Needs
   a wire.

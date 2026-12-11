@@ -56,7 +56,8 @@
 //   j  the event chain: event in, the converter's interrupt out, a TC
 //      counting
 //   k  the automatic sequence over the three pairs
-//   l  RESRDY as a wake from STANDBY, RUNSTDBY clear the control
+//   l  RESRDY as a wake from STANDBY, RUNSTDBY clear the control; then
+//      WINMON and OVERRUN, each armed alone, as the wake
 //
 // build: boards = c21j
 // build: monitor_speed = 115200
@@ -198,6 +199,8 @@ constexpr uint16_t chain_results = 16;
 volatile uint32_t results[chain_results];
 volatile uint16_t chain_taken = 0;   ///< results stored
 volatile uint16_t chain_seen = 0;    ///< RESRDY interrupts taken
+volatile uint16_t l_winmons = 0;     ///< WINMON interrupts taken (letter l)
+volatile uint16_t l_overruns = 0;    ///< OVERRUN interrupts taken (letter l)
 
 // ---------------------------------------------------------------------------
 // The PWM source (letter d): TCC1's two channels ARE this pair's two pads.
@@ -2253,8 +2256,60 @@ void tl_wake() {
     uint16_t s_on = 0, s_off = 0;
     leg(true, w_on, p_on, b_on, s_on);
     leg(false, w_off, p_off, b_off, s_off);
+
+    // WINMON and OVERRUN, each armed alone with RUNSTDBY set. WINMON: the
+    // window RESULT < WINUT with WINUT at the code's top, 32767, so every
+    // result but a positive full scale lands in it - one conversion. OVERRUN:
+    // free running with nothing read, the second result (some 0.7 ms after
+    // the first) overwriting the first.
+    auto other = [](bool overrun, uint8_t& wakes, uint32_t& pend, bool& backstop, uint16_t& seen) {
+        wakes = 0;
+        pend = 0;
+        backstop = false;
+        seen = 0;
+        SdadcConfig c = base_cfg(SdadcOsr::osr1024, overrun);
+        c.run_standby = true;
+        if (!overrun) {
+            c.window = SdadcWindow::below_upper;
+            c.window_high = 32767;
+        }
+        if (!sdadc_up(c) || !benchsleep::backstop_arm(9830)) {
+            return;
+        }
+        const uint8_t flag = overrun ? Sdadc::flag_overrun : Sdadc::flag_winmon;
+        Sdadc::clear_flags(Sdadc::flag_resrdy | Sdadc::flag_overrun | Sdadc::flag_winmon);
+        const uint16_t c0 = overrun ? l_overruns : l_winmons;
+        Sdadc::arm(flag);
+        Nvic::enable(Sdadc::irq());
+        if (!console_drain()) {
+            Sdadc::disarm(flag);
+            Nvic::disable(Sdadc::irq());
+            return;
+        }
+        (void)Sdadc::start();
+        wakes = benchsleep::sleep_until<Serial>(
+            SleepMode::standby, [overrun, c0] { return (overrun ? l_overruns : l_winmons) != c0; });
+        pend = benchsleep::first_pending;
+        backstop = benchsleep::rtc_fired;
+        Sdadc::disarm(flag);
+        Nvic::disable(Sdadc::irq());
+        seen = static_cast<uint16_t>((overrun ? l_overruns : l_winmons) - c0);
+    };
+    uint8_t w_win = 0, w_ovr = 0;
+    uint32_t p_win = 0, p_ovr = 0;
+    bool b_win = false, b_ovr = false;
+    uint16_t s_win = 0, s_ovr = 0;
+    other(false, w_win, p_win, b_win, s_win);
+    other(true, w_ovr, p_ovr, b_ovr, s_ovr);
     benchsleep::backstop_down();
     constexpr uint32_t line = 1u << static_cast<uint32_t>(SDADC_IRQn);
+    print(serial, "  STANDBY, WINMON armed alone: ", w_win, " WFI, pending ", hex(p_win), ", backstop ",
+          b_win ? "FIRED" : "silent", ", ", s_win, " WINMON; OVERRUN armed alone: ", w_ovr, " WFI, pending ",
+          hex(p_ovr), ", backstop ", b_ovr ? "FIRED" : "silent", ", ", s_ovr, " OVERRUN", crlf);
+    bench.verdict("WINMON WAKES THE CORE FROM STANDBY: one WFI, SDADC's line, the backstop silent",
+                  w_win == 1u && (p_win & line) != 0u && !b_win && s_win >= 1u);
+    bench.verdict("OVERRUN WAKES IT TOO: one WFI, SDADC's line, the backstop silent",
+                  w_ovr == 1u && (p_ovr & line) != 0u && !b_ovr && s_ovr >= 1u);
     print(serial, "  STANDBY, RUNSTDBY set: ", w_on, " WFI, pending ", hex(p_on), ", backstop ",
           b_on ? "FIRED" : "silent", "; RUNSTDBY clear: ", w_off, " WFI, pending ",
           hex(p_off), ", backstop ", b_off ? "fired" : "SILENT", crlf);
@@ -2286,6 +2341,15 @@ extern "C" void RTC_Handler() { benchsleep::backstop_isr(); }
 /// the buffer are read and counted, never stored.
 extern "C" void SDADC_Handler() {
     const uint8_t pending = brio::Sdadc::isr();
+    if ((pending & brio::Sdadc::flag_overrun) != 0u) {
+        l_overruns = static_cast<uint16_t>(l_overruns + 1u);   // isr() cleared it
+    }
+    if ((pending & brio::Sdadc::flag_winmon) != 0u) {
+        l_winmons = static_cast<uint16_t>(l_winmons + 1u);
+        if ((pending & brio::Sdadc::flag_resrdy) == 0u) {
+            (void)brio::Sdadc::result_raw();   // the read that clears WINMON (and RESRDY)
+        }
+    }
     if ((pending & brio::Sdadc::flag_resrdy) == 0u) {
         return;
     }
@@ -2322,7 +2386,7 @@ int main() {
     bench.letter('i', "the window monitor on a signed result", ti_window);
     bench.letter('j', "the event chain: event in, interrupt out", tj_event_chain);
     bench.letter('k', "the automatic sequence over the three pairs", tk_sequence);
-    bench.letter('l', "RESRDY as a wake from STANDBY", tl_wake);
+    bench.letter('l', "RESRDY, WINMON and OVERRUN as wakes from STANDBY", tl_wake);
 
     if (serial_ok) {
         print(serial, crlf, "boot: clk=", clock_ok ? "OSC48M" : "FAILED",

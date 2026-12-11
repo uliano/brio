@@ -195,7 +195,7 @@ register directly):
 | `Xoschf` (DB, EA) | `start_crystal(hz, XoschfStartup, run_standby)`, `start_external(hz, run_standby)` (both stop first: SELHF/FRQRANGE/CSUTHF are latched while enabled), `stop()`, `enabled()`, `stable()`, `wait_stable(spins)`, `range_for(hz)` |
 | `Pll` (DA, DB) | `start(PllSource::oschf/xoschf, PllMultiplier::x2/x3, run_standby)` -> bool (false, writing nothing, when the source cannot drive the PLL on this silicon: errata 2.5.4), `source_ok(PllSource)`, `stop()`, `locked()`, `multiplier()`, `source()`; the arithmetic `pll_output_hz(in_hz, mul)` (0 outside the specified 16-24 MHz in / 32-48 MHz out) |
 | `MainClock` | `select(MainSource::oschf/osc32k/xosc32k/extclk)` -> bool (switch completed), `source()`, `switching()`, `prescale(ClockDiv)`, `clkout(bool)` (PA7) |
-| `ClockFailure` (DB, EA) | `watch(CfdSource::main/xoschf/xosc32k)`, `stop()`, `interrupt(on, nmi)`, `test(force)`, `failed()`, `clear()`, ISR body `cfd()` -> the main source now in effect |
+| `ClockFailure` (DB, EA) | `watch(CfdSource::main/xoschf/xosc32k, forced)` (`forced`: the test bit in the same store, 12.3.7.3.1's run-time test of a non-main source), `stop()`, `interrupt(on, nmi)`, `test(force)`, `failed()`, `clear()`, ISR body `cfd()` -> the main source now in effect |
 
 Tasks - what an application names ([design/clock.md](../design/clock.md)):
 
@@ -329,6 +329,17 @@ TcdPwm<TcdRoute::def>::init(clock, {.clock = TcdClock::pll, .source_hz = 48'000'
   interrupt fires every 305 us (= 10 OSC32K cycles: 1638 hits in 500
   ms) while the condition holds; clearing the test bit, the flag, and
   re-initialising the clock recovers fully.
+- **The detector watching XOSC32K raised nothing** on the AVR128DB64
+  board (REVID 0x15, rev A5; `test_avr_clock` letter 6, its crystal
+  running and reported stable): CFDSRC 0x2 (XOSC32K), the test bit set in
+  12.3.7.3.1's own order - CFDEN cleared, the flag cleared, CFDTST written
+  with CFDEN in one store (`watch(CfdSource::xosc32k, true)`) - and the
+  flag polled after 20 ms read clear, the main clock untouched; with the
+  interrupt then enabled, no entry in 20 ms; the test bit written after
+  the enable instead (12.3.7.3.2's order, the main clock's) gave the same
+  nothing, and so did the crystal stopped under the watch. The main-clock
+  legs of the same letter pass. The letter prints this as a finding and
+  judges nothing on this source.
 - MCLKSTATUS: OSCHFS reads 0 while OSCHF is not the main clock and
   nobody requests it, RUNSTDBY notwithstanding - the status follows the
   REQUEST, as the register note says of the signal; it reads 1 whenever
@@ -622,5 +633,13 @@ Implemented but not bench-verified:
   one); `run_standby` on the PLL beyond the 2.5.3 / 2.4.1 observation;
   A4 silicon (the DB board is A5); the auto-tune's accuracy under a
   temperature change (one bench temperature); the clock failure detector
-  watching XOSC32K (the crystal now runs, on the DA board, which has no
-  detector - the DB board, which has one, fits no crystal).
+  watching XOSC32K: on the AVR128DB64 its flag never rose, forced in
+  either order or with the crystal stopped (the finding above) - what
+  would settle it is Microchip's answer, or a run on another DB die (an
+  AVR128DB48 board with a 32 kHz crystal).
+- The detector's run-time test written in one store with the enable
+  (`ClockFailure::watch(src, true)`, 12.3.7.3.1) on the boards off the
+  desk: the AVR64EA48's letter 6 A takes that order and is compiled only
+  (its finding above was taken in the two-write order), and every
+  AVR128DB48, AVR128DA48 and AVR64EA48 image that builds the clock moved
+  with the change; only the AVR128DB64's ran.

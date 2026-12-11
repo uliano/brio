@@ -620,8 +620,25 @@ lengthened:
   ends the WFI, in IDLE0 and in IDLE2**: Mid served at the unmask,
   before the next tick, in 10 of 10 runs in each mode, 283 to 284 cycles
   from the stamp before `idle()` to Mid's first statement; the letter
-  hands PM.SLEEPCFG back at IDLE0. STANDBY is not walked (the end of
-  "Not covered yet").
+  hands PM.SLEEPCFG back at IDLE0. **And in STANDBY**, the RTC's compare
+  on OSCULP32K armed 50 ms out as the rescue the held-off tick cannot
+  be: Mid served with the rescue never fired, 10 of 10 runs, 299 to 300
+  cycles. Ten runs of the letter, every one so (288 to 289 cycles in
+  IDLE0 and IDLE2 there).
+- **`in_handler()` is IPSR's** (`test_samc_uart` letter 5, ten runs of
+  ten): true in SERCOM1's vector, false in the body and under a critical
+  section.
+- **The main clock at 8 and 16 MHz and back** (`test_samc_rate` a and b,
+  ten runs of ten each): OSC48M divided by 6 and by 3 with no flash wait
+  state, SysTick's reload the rate over 1000 less one; the CPU's rate
+  against the crystal the 48 MHz count over the divider within 4000 ppm
+  (7058 and 7129 ppm from nominal, OSC48M's own error), the 1000 Hz
+  ticker a tick each owed period, SysTick and a TC within 40 cycles over
+  a second; `delay_us(500)` served in at least its cycles and a whole
+  period refused; the 125 Hz `BasicTicker` at each rate - its reload the
+  rate over 125 less one, 124 ticks in a second of the crystal, `millis()`
+  moving 8 a tick, a 1000 us wait served under it; back at 48 MHz, two
+  wait states, the control the same.
 - **Dark** (letter i): every object idle, no time event armed, TC4's
   line quiet, PB23 (the LED's pad) not an output, the ceiling the
   Console's, interrupts enabled.
@@ -1188,19 +1205,12 @@ Driver gaps (not built):
   with an engined transport.
 
 Implemented but not bench-verified:
-- **`in_handler()` on this core**: IPSR is the architecture's (ARMv6-M
-  ARM B1.4.2) and the same read is measured on the STM32F4's Cortex-M4
-  ([../stm32f4/usart.md](../stm32f4/usart.md), letter h); a letter that
-  asks it from a vector, from the main loop and under a critical section
-  would measure it here.
 - **Erratum 1.8.13's hazard itself.** Letter w walks a TC line across
   `idle()`'s STANDBY branch with the tick held off, and never the
   tick's own edge across a standby entry - the coincidence the guard
   exists to prevent. Measured by a variant without the guard walking
   the SysTick edge across a STANDBY entry with BBIASHS set, the hard
   faults counted through the panic record each one leaves.
-- A `BasicTicker` rate other than 1000 (the 125 Hz instantiation is
-  compile-checked by the family TU only).
 - **Sleep CURRENT**, the biggest gap of the two sleep sections:
   everything above is time, and every "keeps running" is a COUNT and
   never a microamp, because this bench has no supply meter on the
@@ -1224,9 +1234,3 @@ Implemented but not bench-verified:
 - **Sleeping under a debugger.** 19.5.6 says the power domains are not
   turned off then; everything here was measured with C_DEBUGEN
   cleared, and the debug-attached behaviour is trusted to the chapter.
-- **A PendSV pending at a STANDBY WFI.** Letter w walks IDLE0 and
-  IDLE2 only: in STANDBY the tick's interrupt is held off across the WFI
-  by erratum 1.8.13's guard, so a WFI the request did not end would have
-  no wake at all. Measured by the same leg in STANDBY with the RTC's
-  compare armed as a rescue, the receiver served before the rescue
-  saying the request ended the sleep.

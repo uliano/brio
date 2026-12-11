@@ -373,7 +373,8 @@ PITEVGENCTRLA, is `Pit::event_divider<slot>`'s and the event routes'
 Implemented but not bench-verified:
 
 - XOSC32K as CLK_RTC on the AVR128DB64 board (letter 9, which its board
-  file's running crystal builds): not yet run there.
+  file's running crystal builds): green there in the few whole runs of
+  the suite's key `a` so far, short of the ten that would establish it.
 - XOSC32K as CLK_RTC on the AVR EA (letter 9): the bench board's 32.768
   kHz crystal does not oscillate (its page), its board file says so
   (`board::xosc32k_runs` false) and the letter declines there with that

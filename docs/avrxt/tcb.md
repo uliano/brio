@@ -163,7 +163,11 @@ Facts that matter to code:
 - **Reading a capture clears `CAPT`** (on the low byte of CCMP):
   read CCMP in the ISR and the flag is gone; in FRQPW read CNT
   (period) before CCMP (width), since reading CCMP re-arms the
-  sequence. The 16-bit registers go through `TEMP` (low byte first,
+  sequence - and until it is read the event input is ignored
+  (24.3.3.1.6): a sequence left unread (its flag cleared by a write, or
+  the TCB disabled before its vector ran) blocks every later capture,
+  through a re-init too, so `init()` in FRQPW reads CCMP once after
+  enabling. The 16-bit registers go through `TEMP` (low byte first,
   on read and on write - 8.10.3) - the compiler's 16-bit access does
   this, but an ISR that reads CNT and CCMP shares the one TEMP with
   the main context: those reads belong in a critical section or in
@@ -378,6 +382,15 @@ AVR128DA48 (rev A7, its 24 MHz external clock, 5 V; 197 verdicts):
   Heartbeat + FrequencyMeter, console committed too): the ticks track
   CLK_PER (24000 -> 12000 -> 24000), the microseconds stand still
   (1000 at every step) - the whole switch works under fire.
+- **TCB4 on the AVR128DB64** (`test_avr_timer` g, ten runs of ten):
+  `Pwm8` on PG3, period 256 and the width the duty within one, read on
+  the pad's event generator; `PulseCounter` counting 200 TCA0 overflows
+  in 200 ms. Over the ten runs one of about 180 pulse-width readings came
+  back empty (no capture in 50 ms) and read right from a fresh meter; the
+  letter takes such a reading once more, counts it and prints the count.
+  The CCMP read `init()` now makes in FRQPW (24.3.3.1.6, above) does not
+  account for an isolated empty reading, and none showed in the CCL
+  letter's TCD0 readings (`test_avr_timer` k, ten runs).
 
 ## Not covered yet
 
@@ -392,8 +405,11 @@ or implements wrongly):
 
 Implemented but not bench-verified:
 
-- DBGRUN under a halt; TCB4 and the 28/32-pin builds
-  (compile-verified for every package, no such part on the bench).
+- DBGRUN under a halt; the 28/32-pin builds (compile-verified for
+  every package, no such part on the bench).
+- The CCMP read in FRQPW's `init()` on the AVR128DB48, AVR128DA48 and
+  AVR64EA48 (every image with a `DutyMeter` moved): measured on the
+  AVR128DB64 alone, the other boards being off the desk.
 - The ALT1 positions of TCB0/TCB1 (PF4/PF5 are the console; the ALT1
   mechanism itself is verified on TCB2 - moving the console to free
   them is a wiring job).

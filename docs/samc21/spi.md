@@ -624,7 +624,13 @@ the two spans:
   keeps undrained (normal the last of eight, buffer the first two and
   the last, BUFOVF only with its transmitter fed), the write-collision
   boundary and the missed load, and its self-selected client in the
-  four modes and LSb first.
+  four modes and LSb first. Against the AVR128DB64 board's `spi_peer`
+  (24 MHz), the write-collision leg - the peer writing inside the
+  transfer that follows a byte - first missed at 750 kHz: the peer's wait
+  for that transfer's first SCK edge read the pin once between its tick
+  checks and came late. Read in bursts of 16 samples (8 cycles each, four
+  SCK periods a burst), the edge is seen within its first two periods,
+  and the letter passed twenty runs of twenty.
 - Letter i, the AVR client's RUNS back to back: 256 characters as one
   polled request of this engine at 500 kHz, 1, 2, 3 and 4 MHz - six
   exchange windows a rung, an answer-only and a receive-only one. Exact
@@ -718,6 +724,15 @@ the two spans:
   loop ahead of the engines, whose way back to the D/C's store outlasts half a
   bit under it, so that row is printed and not judged, and that path runs the
   one `command_phase()` the polled rows judge. Ten runs of s, every one so.
+  The busy check's refusal is answered in `start()`'s returned value,
+  never in `status()`: over 256 leads on the engines whose end lands
+  beside a refused call, no refusal read as `spi_ok` and the stage met at
+  least once, in each of ten runs.
+- A TRIGGER LOST BEFORE THE FIRST BEAT (letter u, the trigger source
+  cleared by hand between two requests, staged every run). The launch's
+  look at the transmit channel ends the request inside `start()`, true,
+  `spi_dma_fault`, with the select and the D/C released, the block
+  abandoned and the next request whole: ten runs or more, all green.
 - THIS SILICON AS THE CLIENT, measured against an AVR64EA48 host
   (`test_avr_spi` y with the samc21 `spi_peer`, one character at a time
   with 20 us between them, the select held for the window):
@@ -926,6 +941,36 @@ the two spans:
   SERCOM's own start and finish latencies at the boundaries. Three runs
   of each image, the best of 8 in each.
 
+
+**Under the worst public DMA load** (item 7b of the definition of done).
+Under the two-channel cap a receive engine always comes with its own
+transmit engine, so the worst neighbour of a single transmit engine is
+the busiest other transmit engine, on channel 0, which wins the ties of
+equal level ([dmac.md](dmac.md), "The rule"):
+
+- THE SPI WRITE BESIDE A UART LOAD (`test_samc_spi` letter v, the SPI on
+  channel 1, fifteen runs): SERCOM2's transmit engine at 3 Mbaud on
+  channel 0, fed blocks of 65535 bytes straight from the flash and
+  re-launched from its own completion - the channel busy 999 per mille of
+  the 20 s window, no producer in the loop -, and beside it every SPI
+  request on the engines ends `spi_ok`: 46 windows of 256 to the peer at
+  2 MHz exact at the peer, 184 loop-back writes of 256 at 12 MHz with one
+  SERCOM entry each, no block abandoned and no transfer error on the
+  load's channel.
+- A LOAD THAT IS THIS HOST'S OWN WRITE (`test_samc_spi` letter x, ten
+  runs): the SPI write of 65535 frames from the flash on channel 0, at
+  BAUD 1 and BAUD 0, every write `spi_ok`, the channel busy 999 per mille
+  from its first start to its last end, a write's turnaround 527 to 557
+  ticks of 24 MHz on average. At BAUD 1 the host takes one SERCOM entry
+  a write; at BAUD 0, the request standing from beat to beat, 697 a
+  write - about one every 94 frames: TXC rises in a frame's dry cycles
+  and the next beat clears it, and only the rises the NVIC catches enter
+  the vector, so the count is printed, not derived. The neighbour it
+  carries is [sercom.md](sercom.md)'s. The letter's first form fed and
+  judged its load with a division per byte, a library call on this core,
+  which held the CPU at 100 kB/s and left the load restarting late; its
+  wrap is a compare.
+
 ## Not covered yet
 
 Driver gaps (not built): **a DMA data phase on the client** - the
@@ -945,13 +990,10 @@ request's shape and the SERCOM's own latencies, stated above.
 
 Implemented but not bench-verified:
 
-- The busy check's refusal answered in `start()`'s returned value, never in `status()`: `test_samc_spi` letter s judges it over 256 leads on the engines whose end lands beside a refused call (no refusal read as `spi_ok`, the stage met at least once), at the desk's next run.
-- The launch's look at the transmit channel (a trigger lost before the
-  first beat ends the request inside `start()`): letter u stages it on
-  every run and judges the end, the select and D/C, the abandon and the
-  next request; not run on the board, and its cost on
-  every request on the engines (one masked select-and-read pair and one
-  load) is read from the code, not timed.
+- The cost of the launch's look at the transmit channel on every
+  request on the engines (one masked select-and-read pair and one load):
+  read from the code, not timed; a suite letter timing a request with
+  and without it on the cycle counter would measure it.
 - The D/C's rise after a command in the loop ahead of the engines: it runs
   the same `command_phase()` as the polled rows of letter s, whose sampler
   reacts too late there to fail without the wait; a logic analyzer on the
@@ -959,8 +1001,8 @@ Implemented but not bench-verified:
 - The SAM-SAM pairing on the harness's rows (0x3 host, 0x1 client), and
   the samc21 `spi_peer`'s window end and unpulled select against a host
   that clocks the whole answer budget (`test_samc_spi` itself): needs a
-  second SAM C21 at 5 V; the AVR64EA48 pairing on these rows is
-  measured, both ways.
+  second SAM C21 at 5 V; the pairing with an avrxt peer on these rows
+  is measured, both ways, against an AVR64EA48.
 
 - The split of the 24 MHz write's three extra cycles a frame between the
   trigger's way into the controller, the arbitration and the beat (Bench
@@ -970,8 +1012,8 @@ Implemented but not bench-verified:
   it, and the desk has none on this board.
 - On silicon: 9-bit characters through a real two-board transfer
   (loop-back only), and every client run on them - the peer that clocks
-  this board is an AVR64EA48, eight bits only, so a second SAM C21 would
-  measure them; IBON = 0's travelling overflow flavour.
+  this board is the AVR128DB64 board, eight bits only, so a second SAM
+  C21 would measure them; IBON = 0's travelling overflow flavour.
 - A client run's rarest end: the select raised in the instructions
   between the poll's read and the store it decides, which the store's own
   clear of TXC turns into `stalled` (the method's statement; staging it

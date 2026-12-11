@@ -401,6 +401,11 @@ PORTB and its PORTC route. And the EA's own (letter x):
   TCA0 at CLK_PER/64 counts 39581..39604 across a 125 ms standby against
   39581..39609 awake over the same PIT period, and only the 633 of the
   code around the sleep without the flag.
+- **The 64-pin routes** (`test_avr_timer` g on the AVR128DB64, ten runs
+  of ten): TCA0's and TCA1's PORTG routes carry WO0..5 on PG0..PG5
+  (period 4096, widths 512 to 3072, each exact), and TCA1's PORTE route
+  WO0..2 on PE4..PE6 (period 24000, widths 6000 to 18000), each read on
+  the pad's own event generator, every PORTG pad first checked from PORT.
 
 ## Not covered yet
 
@@ -420,9 +425,9 @@ Implemented but not bench-verified:
 - DBGRUN under a halt (needs a debugger session).
 - The FRQ phase on CMP1 (WO1 = PD1, the pad the analog suite's DAC wire
   may share; CMP2's is measured above by the same method).
-- The PORTG and TCA1 PORTE routes (compile-verified on the 64-pin
-  headers, no such part on the bench), and on a DA64 the refusal of
-  TCA1's two by DS80000882C 2.11.1 (compile-enforced, unmeasured).
+- On a DA64, the refusal of TCA1's PORTG and PORTE routes by
+  DS80000882C 2.11.1 (compile-enforced, unmeasured: no DA64 on the
+  bench).
 - The 28/32-pin AVR EA (compile-verified on both headers, no such part
   on the bench): TCA1 with only its PORTA and PORTD routes, and its
   reset route "not connected".

@@ -63,7 +63,8 @@ pull, the crystals and the console's pads come from it.
 
 The two boards are a pair for the suites that need a peer: PA4..PA8
 straight between them (the SPI letters), PB6/PB7 with 1.5 kOhm pull-ups
-(the I2C letters), PA2/PA3 crossed and the grounds joined. The DAC and
+(the I2C letters), PA2/PA3 crossed (the serial letters) and the grounds
+joined. The DAC and
 ADC letters that read PA4 and PA5 ([dac.md](dac.md), [adc.md](adc.md))
 derive their bounds for those pads free; with the pair's wires in place
 the far board's pads sit on them, a load those bounds were not measured

@@ -129,8 +129,9 @@ The inventory, each feature used or declined:
   CCUS, COMG): used - `input_xor()`, `preload_control()`,
   `commutation_event()`.
 - **DMA burst** (DCR with DBSS, DMAR): the timer's half is written -
-  `dma_burst()`; the channel that serves it is the GPDMA's, a chapter
-  this stratum has not got ("Not covered yet").
+  `dma_burst()`; the channel that serves it is the GPDMA's
+  ([dma.md](dma.md)), which offers no engine paced by a timer yet ("Not
+  covered yet").
 - **OCREF clear from ETR** (SMCR.OCCS): used. AF2.OCRSEL's other
   sources are comparators, present on the H543/H553 alone (table 461),
   and no verb selects them ("Not covered yet").
@@ -220,8 +221,10 @@ const bool ok = brio::Tim<2>::master(brio::TimMasterMode::oc1ref) &&
 On the STM32H562RGT6 at 250 MHz, release build, the suite
 `test_stm32h5_tim` (a menu of single-letter tests over the console, `z`
 running every letter) with letters a b c d e f g h o p: 17 runs, every
-run `ALL: 43 pass, 0 fail`; on the STM32H562VGT6 3 runs, the same. The
-figures below are the STM32H562RGT6's.
+run `ALL: 43 pass, 0 fail`; on the STM32H562VGT6 3 runs, the same. With
+letter p on the seven other timers too (below), `z` holds 64 verdicts
+and ran ten times on each board, every run green. The figures below are
+the STM32H562RGT6's.
 
 - **Widths**: TIM2's counter holds 32 bits, TIM3's 16; TIM3's ARR holds 20
   bits (the dithering format, 44.5.15) whatever DITHEN says.
@@ -230,7 +233,11 @@ figures below are the STM32H562RGT6's.
   15 runs, the two witnesses within 0..3 counts of 3.9 million of each
   other - a second witness for [clock.md](clock.md)'s rates (+60..+66 ppm
   for the crystal roots against the same LSE). The LSI read 32328..32336
-  Hz.
+  Hz. The witnesses' agreement is judged against twice the run's own
+  spread of an eight-period interval plus a count: a fixed 5 counts failed
+  once in ten runs, the witnesses 9 counts apart; in twenty runs on the
+  two boards the spread was 21 to 38 counts (the bound 43 to 77) and the
+  witnesses 0 or 1 count apart, 10 in one run.
 - **A PWM read back through another timer's view of its pad** (TIM2 on
   PA0, TIM15's TI1 = TIM2_CH1): period 998 and width 248 counts for 1000
   and 250 - both short by the two timer clocks the slave controller's
@@ -274,17 +281,17 @@ figures below are the STM32H562RGT6's.
   entered up to 8 cycles late on the first edge.
 - **TIM6 at 10 kHz**: 1001 interrupts in 100 ms; the handler's body
   (`isr()` with its two timestamps) 22 cycles - DIER and SR loaded, SR
-  stored.
+  stored. TIM4, TIM7, TIM8, TIM12, TIM13, TIM14 and TIM17 the same - 1001
+  interrupts, 22 cycles - on both boards.
 
 ## Not covered yet
 
 Driver gaps:
 
-- The DMA requests and the burst engine's channel: born with the GPDMA
-  chapter, which this stratum has not got.
+- The DMA requests and the burst engine's channel: the GPDMA driver
+  ([dma.md](dma.md)) has no timer engine and no trigger input yet; both
+  are born with the first transfer paced by a timer.
 - TIM17_OR1 (the HSE/1 MHz input's gate): born with its first user.
-- The ADC triggers (TRGO2 and the compare channels as ADC triggers): born
-  with the ADC driver.
 - AF2.OCRSEL's comparator sources for OCREF clear (the H543/H553, table
   461): no verb, no such part on the bench.
 
@@ -298,11 +305,12 @@ Implemented, not bench-verified:
   pad, so a measurement needs a pad and a second board.
 - Centre-aligned counting, retriggerable one-pulse, combined and
   asymmetric PWM, pulse on compare, direction output, the Hall XOR,
-  six-step commutation, the SMS preload, TRGO2: compiled on every header,
-  no letter.
-- TIM4, TIM7, TIM8, TIM12, TIM13, TIM14 and TIM17 on the silicon: their
-  verbs are the same code over another base address, the reserve's rows
-  read off the chapters; no letter drives them.
+  six-step commutation, the SMS preload, TRGO2 (`master2()`, an ADC
+  trigger on TIM1 and TIM8; the ADC is measured on TIM2's compare instead,
+  [adc.md](adc.md)): compiled on every header, no letter.
+- TIM4, TIM7, TIM8, TIM12, TIM13, TIM14 and TIM17 beyond the periodic
+  interrupt letter p runs on each: their other verbs are the same code
+  over another base address, the reserve's rows read off the chapters.
 - Capture of TIM12's and TIM15's internal clocks (HSI/1024, CSI/128):
   TIMICSEL is verified through LPTIM2 ([lptim.md](lptim.md)), not through
   the TIMs.

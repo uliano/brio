@@ -196,6 +196,13 @@ On the two boards (the STM32H562RGT6 and the STM32H562VGT6), PLL1 at
   STM32H562VGT6, the codes of the LQFP64 and the LQFP100 (RM0481 67.3),
   each equal to the package the build names (the platform suite's
   letter a).
+- **Every free pad** (`test_stm32h5_exti` letter p, ten runs on each
+  board): every bonded pad with no job on the board and no wire of the
+  pair - 24 on the LQFP64, 55 on the LQFP100 - follows its pull up and
+  down, floats to its pull and sinks low in open drain and reads both
+  driven levels, after `ucpd_dead_battery_release()` (UCPD_DBDIS reads
+  back 1) so that PB13 and PB14 follow their pulls too; PA11 and PA12, on
+  the USB-C connector, are driven but their pulls not judged.
 
 ## Not covered yet
 
@@ -212,7 +219,10 @@ Implemented but not bench-verified:
 
 - **The key's input with its pull-down**: the bench has no hand to press
   it; a suite with a wire from another pad to PC13 would measure it.
-- **The pulls, open drain, the four speeds, `ucpd_dead_battery_release`
-  and every pad but PB2, PA9 and PA10**: compiled over every header,
-  not driven on these boards; the drive-one-end, read-the-other check
-  of a pin suite with a jumper between two pads would measure them.
+- **The four speeds, and the pads with a job on the board or a wire of
+  the pair** (PA2..PA8, PB6 and PB7, PA13/PA14, PC8..PC12 and PD2, PC13,
+  PC14/PC15 and PH0/PH1; PB2, PA9 and PA10 are measured above), and
+  PA11's and PA12's pulls, which a host on the USB-C cable pulls: a speed
+  needs an edge timed on the pad, and those pads cannot be driven while
+  their job stands; the drive-one-end, read-the-other check of a pin
+  suite with a jumper between two pads would measure them.

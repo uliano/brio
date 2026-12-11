@@ -476,6 +476,14 @@ IORETEN read 1 after the wake with no pull of its own, and 0 with its
 pull-down once IORETEN was cleared. The boot after a Standby reads SBF 1,
 STOPF 0 and RCC_RSR 0 - a Standby leaves no reset flag.
 
+**A wake-up pin's edge ends a Standby** (letter w, by name, the pair: the
+far board's `twi_peer` holds SDA low on its PB7, wired to this board's
+PB7, WKUP5, armed for a rising edge, and lets it go 300 ms after its
+acknowledgement): WUF5 set and not alarm B's, `boot_cause()` a Standby's
+exit, `main()` 299.8 to 300.8 ms after the hold's acknowledgement - the
+release's edge, tWUSTBY and the crt -, the peer seeing no SCL edge under
+its hold; ten runs with each board as the one in Standby.
+
 **The IWDG and Stop** (letter s, leg 5; the bench option bytes read
 IWDG_STOP 1, the counter running in Stop): the early flag came 148.7 ms
 (RG) and 150.5 ms (VG) after the arm, awake; the early interrupt did not
@@ -498,6 +506,17 @@ ticks; ten rounds of 150 ms matured in 152.16 to 152.65 ms of wall, none
 early, and over the ten rounds kernel time trailed the wall by 2 ms. The
 lateness is the wake-up timer's first-flag excess, the clock's restore
 and the tick the resync rounds away.
+
+**The timed site on the LSI** (`test_stm32h5_sleep_lsi`, ten runs on
+each board, judged on a wall that LPTIM1 counts on the LSE): the site
+states the LSI at table 47's ceiling, 33.6 kHz, and the LSI weighed 32361
+to 32370 Hz on the STM32H562RGT6 and 31960 to 31967 Hz on the
+STM32H562VGT6, so every deadline lands late by the stated-to-true ratio
+and never early - the same 500 ms event matured after 520.8 to 521.3 ms
+of wall on the first and 527.4 to 528.0 ms on the second, inside the
+bound that ratio gives, the resync handing back 501 ticks; ten rounds of
+150 ms matured inside the band, none early, kernel time behind the wall
+over them; the LSI's rate at the end within 1 % below the start's.
 
 **The tickless timebase through Stop** (test_stm32h5_tickless d, f):
 naps of 3, 10, 100 and 1000 ticks at both of the tickless site's prices,
@@ -532,9 +551,6 @@ current figure is owed: there is no meter on the desk.
 
 Driver gaps:
 
-- A wake BY a wake-up pin's edge, in Standby: no peripheral can drive a
-  wake-up pin (table 558), so it needs the pair's wires (a pad of the
-  peer, or of this board, wired to one of WKUP1, 2, 5, 6, 7).
 - The consumption of every mode and price, the SRAM shut-offs', the
   monitors' and ck_apre's at the timed site's undivided rate: a meter.
 - A USART or LPUART waking a Stop on a kernel clock request (the SVOS3
@@ -549,8 +565,6 @@ Implemented, not bench-verified:
 - JTAGIORETEN, VBAT charging (no battery on the desk), the PVD on PVD_IN
   and the monitors' EXTI line 16: a letter needs a battery, a supply that
   moves or a wire.
-- The timed site on the LSI (the stated rate and its directional rule):
-  every run used the LSE.
 - What a USART, an SPI or an I2C transfer in flight at a Stop becomes, and
   a Stop with the ADC, the DAC or a timer running: every user of
   `test_stm32h5_pll` letter g is idle at the Stop.

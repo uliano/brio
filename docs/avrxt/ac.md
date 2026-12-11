@@ -145,7 +145,7 @@ The errata document has no AC silicon erratum (its clarification
 | Entity | Verbs |
 |--------|-------|
 | `AcConfig` | `positive` (`AcPos`: ainp0..3), `negative` (`AcNeg`: ainn0..2, dacref), `reference` (`Ref`, VREF.ACREF) + `reference_always_on`, `dacref` (code), `hysteresis` (`AcHysteresis`: none, small, medium, large), `power` (`AcPower`: fast, medium, low), `invert`, `init_high`, `output_pin`, `alt_pin` (PC6 instead of PA7), `run_standby`, `sense` (`AcSense`: both, falling, rising) |
-| `Ac<n>` | `init<cfg>()` / `init(cfg)` (disable, reference, the pins to analog, mux/DACREF/sense/route, enable; the compile-time form static_asserts `ac_config_valid`, the run-time form returns false, touching nothing, for an input pin this package does not bond), `enable`/`disable`, `state`, `dacref(code)`, `threshold_mv(mv, ref_mv)`, `sense`, `enable_interrupt`, `flag`/`clear_flag`, `cmp` (ISR body: the state, flag cleared), `window<partner>(AcWindowSense: above, inside, below, outside)`, `window_off`, `window_state` (`AcWindowState`: above, inside, below); `OutDefault`/`OutAlt` pin types, `OutEvent` generator |
+| `Ac<n>` | `init<cfg>()` / `init(cfg)` (disable, reference, the pins to analog, mux/DACREF/sense/route, enable; the compile-time form static_asserts `ac_config_valid`, the run-time form returns false, touching nothing, for an input pin this package does not bond), `enable`/`disable`, `state`, `dacref(code)` and `dacref()` (the code read back), `threshold_mv(mv, ref_mv)`, `sense`, `enable_interrupt`, `flag`/`clear_flag`, `cmp` (ISR body: the state, flag cleared), `window<partner>(AcWindowSense: above, inside, below, outside)`, `window_off`, `window_state` (`AcWindowState`: above, inside, below); `OutDefault`/`OutAlt` pin types, `OutEvent` generator |
 | `Threshold<Ac>` | `init(pin, mv, ref, ref_known_mv, hysteresis, sense, interrupt)`, `set_mv`, `mv`, `above`, `crossed` (ISR body) |
 | `Window<Lower, Upper>` | `init(pin, low_mv, high_mv, when, ref, ref_known_mv, hysteresis, interrupt)`, `state`, `changed` (ISR body, Lower's vector) |
 | helpers | `ac_dacref_code(mv, ref_mv)`, `ac_dacref_mv(code, ref_mv)` (thin names over util/analog.hpp's `dac_code`/`dac_mv`, steps = 256), `ac_pos_pin(n, pos)`, `ac_neg_pin(n, neg)` (the family pin table), `ac_config_valid(n, cfg)` |
@@ -216,6 +216,13 @@ EA's chapter in favour of 30.3.5 and table 13-3 (the AC runs in standby
 with its RUNSTDBY, its interrupt a wake source) against table 13-1,
 which leaves the AC off its standby list.
 
+**The OUT event runs in standby** (`test_avr_sleep` o on the AVR128DB64,
+ten runs of ten): AC0 on PD2's 32 Hz square, its OUT event on a channel
+a TCB counts in standby - 4 rising edges in the 125 ms sleep (3 to 5
+expected), with no CMP interrupt and the PIT ending the sleep. On the
+same board AC0 watching the DAC's output on the analog net tells the
+DAC's RUNSTDBY apart ([platform.md](platform.md)).
+
 On the **AVR64EA48** (rev B1, 5 V, `test_avr_timer`'s second image, the
 board's 96 nF net on PD6): the crossings sit at **999 mV up and 968 mV
 down** (1003 / 970 in one run of twelve), hysteresis 31..33 mV for the
@@ -245,6 +252,5 @@ Implemented but not bench-verified:
   a DAC step is swamped by the DAC's own slew - a faster edge is
   needed); the three power profiles; the small/large hysteresis
   widths; tDACREF; `INITVAL` (its window is the start-up itself).
-- The OUT event and pin under a real standby (the interrupt is measured
-  above): a counter that runs in standby on the event, or a peer reading
-  the pin, would measure them.
+- The OUT pin under a real standby (the interrupt and the OUT event are
+  measured above): a peer reading the pin would measure it.

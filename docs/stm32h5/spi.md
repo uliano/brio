@@ -564,7 +564,12 @@ alone, `y` the letters that need the peer; `z` ten times and `y` ten times
 on each board as host, every run green, and with letter w and its clock
 type (two PLL outputs beside the board's 250 MHz) `w` twenty times, `z` and
 `y` once more on each board as host, green. Figures are the STM32H562RGT6
-host's unless both are named.
+host's unless both are named. The suite as it stands - `z` 80 verdicts on
+the STM32H562RGT6 and 82 on the STM32H562VGT6 (SPI4, which only the
+LQFP100 bonds), `y` 35 - ran ten times more on each board as host, all
+green; the figures of letter b's leads, of c's SPI2 and SPI4, of l's
+channel left enabled, of o and of t's early fall below are those runs',
+on both boards.
 
 - **The two classes** (a): all six instances read 58.11's reset values; SPI1
   keeps every bit written to CFG1's sizes, CRCPOLY and UDRDR, SPI6 drops
@@ -573,7 +578,11 @@ host's unless both are named.
 - **The refusals** (b): every refusal of "Types and verbs" but RDY's
   returns `spi_rejected` with the select high; after the refused block of
   65536 bytes the next request on the engines runs; the polled bound past
-  32 bits is refused in 597 cycles.
+  32 bits is refused in 597 cycles. A request started over a lead on
+  SPI6's engines is answered `spi_rejected` inside `start()` or runs once
+  the lead has ended - never `spi_ok` with nothing received - over 256
+  leads a run, the lead's end landing beside a refused call in 52 to 75
+  of them, and every lead whose status could be read ended `spi_ok`.
 - **The FIFO's depth** (d): TXP stays set for 16 one-byte frames on SPI1,
   8 on SPI6; with a packet of four, three fewer. A run of 3 with 6 frames
   written receives 3; the re-enable clears EOT, TXC and the FIFO, TXTF
@@ -583,7 +592,11 @@ host's unless both are named.
   the bypass, every frame reading MISO's pull, the SCK pad idle when
   `start()` returns; `prime()` puts SCK at the idle level of each mode
   before the caller's select falls, and a request with a null `cs` runs
-  exact.
+  exact. The same 200 runs on SPI2 (PB13 to PB15, SCK clamped to 2 MHz
+  by DS14258 table 115's 3 MHz on PB13), after UCPD1's dead-battery
+  pull-downs on PB13 and PB14 are released, and 160 on SPI4 (port E, the
+  STM32H562VGT6 alone), every frame MISO's pull. SPI5 has no SCK pad
+  (PF7, PH6) bonded on either package.
 - **MASRX** (e): suspended with the FIFO full and no OVR; without it, OVR.
 - **A starved receive channel on the engines** (o): 1024 bytes at the
   bypass rate, the receive channel suspended for 100 us right behind
@@ -598,7 +611,11 @@ host's unless both are named.
   resumed when the channel read the FIFO again: every case did not end
   in 10 ms, and the request after it, behind `recover()`, ran exact. So
   the host leaves MASRX clear and reads OVR at the completion,
-  answering `spi_overrun`; that form of the letter has not run.
+  answering `spi_overrun`: every starved request - SPI1 at 4 bits at /2
+  and at 8, 16 and 32 bits, SPI6 at 4 bits at /2 and at 8 and 16 - ends
+  `spi_overrun` in 66 294 to 71 854 cycles for a bound of some 91 000,
+  OVR set, no request ends `spi_ok` over a byte that is not MISO's pull,
+  and the request after it runs exact.
 - **The CRC** (f): TXCRC and RXCRC equal to the software computation at 8,
   16 and 32 bits on SPI1 (the 32 with CRC33_17) and at 8 and 16 on SPI6
   (the 16 with CRC33_17); TSIZE 0xFFFF refused with the CRC on.
@@ -616,10 +633,15 @@ host's unless both are named.
   cycles a period, its poll 19 cycles); MIDI 3 and 7 add 738 to 756 and
   1728 to 1764 cycles to the gap between frames (750 and 1750 nominal).
   With the STM32H562RGT6 hosting, the watcher on the STM32H562VGT6 also saw
-  the select fall once more some 50 us before the run's fall; with the roles
-  swapped it saw none, and the core's own reads of PA15 at the configuration
-  see none either. Where that fall comes from (the line is held only by the
-  host's pull-up until SSOE drives it) is not established.
+  the select fall once more before the run's fall; with the roles swapped
+  it saw none in sixty runs, and the core's own reads of PA15 at the
+  configuration see none either. With the request's steps spread apart
+  (the pads handed to the block, 12 us, the configuration, 24 us, the
+  enable, 12 us, then CSTART), that fall came 61 us before the run's fall
+  in all sixty runs, with the peer's end of the line floating or pulled
+  up alike: earlier than the window the pads' hand-over gives it (48 to
+  58 us), the first of the three steps, so no step the letter spreads
+  apart places it. Where it comes from is not established.
 - **The cost** (k): the polled loop keeps the clock running at every code
   from /256 to the bypass, reading or writing: per extra frame 62.68 to
   62.93 cycles at the bypass, 125.00 to 125.43 at /2, 249.56 to 250.43 at
@@ -643,7 +665,12 @@ host's unless both are named.
   /16), so 17.1 cycles a poll; the next request after the clock's return
   is exact. A request on the engines that never ends holds the host busy (the
   next `start()` refused, the select low) until `recover()`, after which
-  the next request on the same host runs exact with no `init()`. A RDY
+  the next request on the same host runs exact with no `init()`. A receive
+  channel left enabled behind the host makes the next request end
+  `spi_rejected` inside `start()`, the select never lowered and no vector
+  entered, or `spi_dma_fault` inside `start()` after a command phase, the
+  select raised; both channels are put away and the request after each
+  runs exact on the engines. A RDY
   host on SPI3 whose pad sits at its pull ends `spi_stalled` after
   4 562 744 to 4 563 000 cycles for a bound of 268 000 polls (17.0 cycles a
   poll), at either ready level; pulled to the ready level, the next request
@@ -722,10 +749,11 @@ Driver gaps:
 
 Implemented, not bench-verified:
 
-- The busy check's refusal answered in `start()`'s returned value, never in `status()`: `test_stm32h5_spi`'s refusals letter judges it over 256 leads on SPI6's engines whose end lands beside a refused call, at the desk's next run.
-- SPI2, SPI4 and SPI5 (compiled on every header; no pad of theirs is
-  wired), and SPI3 beyond letter l's polled 8-bit requests; 24-bit frames
-  on the wires; frames of 17..32 bits through the engines.
+- SPI2 and SPI4 beyond letter c's polled runs on the host's own pads (no
+  pad of theirs is wired to the peer), SPI5 (compiled on every header, no
+  SCK bonded on the two bench packages), and SPI3 beyond letter l's polled
+  8-bit requests; 24-bit frames on the wires; frames of 17..32 bits
+  through the engines.
 - TI mode, IOLOCK, IOSWP, a client's run under the software select; DRDS on
   the H543/H553 (no such board); what a client's RDY does with frames of 16
   bits or more.
@@ -735,15 +763,3 @@ Implemented, not bench-verified:
   requests): a meter. Its first request after the wake is measured on
   PLL3's P with no new `init()` (`test_stm32h5_pll` letter g).
 - `commit()` under a dynamic clock (this stratum has no DynamicClock).
-- `spi_overrun`: letter o requires every starved request to end
-  `spi_overrun` within its bound, at 8, 16 and 32 bits at the bypass and
-  at 4 bits at /2, and the request after it exact; it has not run with the
-  OVR read.
-- A launch a GPDMA channel refuses after the host's own checks passed
-  (`spi_rejected`, or `spi_dma_fault` after a command phase): reachable
-  only through a channel left enabled by a fault the host did not see; a
-  letter that leaves a channel enabled behind the host's back would run it.
-- The select's extra fall seen with the STM32H562RGT6 hosting (letter t):
-  the watcher's stamps of the configuration, the enable and CSTART, taken
-  with a stronger pull on PA4 or with the peer's input pulled, would place
-  it.

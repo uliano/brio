@@ -15,7 +15,9 @@
 // trace output would collide with these letters; the bench's does not).
 // The receive side reads MISO's own pull: all ones under the pull-up, all
 // zeros under the pull-down. They never touch the link's pads (the pair's
-// rule for single-board letters).
+// rule for single-board letters). Letter c also runs SPI2 on PB13..PB15
+// (AF5) and, on the LQFP100, SPI4 on PE12..PE14 (AF5), pads no wire reaches
+// either; SPI5 has no SCK pad on either package.
 //
 // THE PEER LETTERS run on the pair's straight wires PA4 (the select, a
 // GPIO here), PA5 (SCK), PA6 (MISO), PA7 (MOSI) and PA8 (SPI1's RDY, or a
@@ -41,8 +43,9 @@
 //      buffer, a block past 65535 bytes, a polled bound past 32 bits, a
 //      request while one is on the engines)
 //   c  the host alone: every frame of a polled run reads MISO's pull, four
-//      modes, 4/8/12/16/32 bits on SPI1 and 4/8/12/16 on SPI6, five rates;
-//      the SCK pad idle when start() returns; CTSIZE run out
+//      modes, 4/8/12/16/32 bits on SPI1 and SPI2 and 4/8/12/16 on SPI6 and
+//      (on the LQFP100) SPI4, five rates; the SCK pad idle when start()
+//      returns; CTSIZE run out
 //   d  TSIZE, TXTF and the packets: the FIFO's depth counted by TXP, a write
 //      past the run discarded, RXP at a four-frame packet, RXPLVL/RXWNE
 //   e  MASRX: a receive-only master suspends on a full FIFO, no overrun;
@@ -59,8 +62,10 @@
 //   k  the cost: polled cycles a frame against the wire's, both shapes; on
 //      the engines one interrupt a request, the fixed parts E and F, the
 //      exception's entry and exit timed on a spare line
-//   l  a transfer error on the engines (spi_dma_fault) and a stall (the
-//      kernel clock disabled, spi_stalled) each followed by a clean request
+//   l  a transfer error on the engines (spi_dma_fault), a receive channel
+//      left enabled behind the host (spi_rejected, and spi_dma_fault after a
+//      command phase) and a stall (the kernel clock disabled, spi_stalled),
+//      each followed by a clean request
 //   m  the client's select: init()'s pull toward the inactive level, both
 //      polarities read by selected() and written by select(); arm()
 //      refusing 0xFFFF frames with the CRC on; host and client refusing a
@@ -82,7 +87,9 @@
 //      without RDY overruns the client
 //   u  the client's underrun: UDRDR's pattern after the dummy figure 827
 //      shows, and UDRCFG's repeat
-//   t  MSSI, MIDI and SSOM measured by the peer's pad watcher
+//   t  MSSI, MIDI and SSOM measured by the peer's pad watcher; where an
+//      early fall of the select comes from, the steps spread apart, the
+//      peer's end of PA4 floating and pulled (printed)
 //   x  ES0565 2.18.2 seen from the far side: the last SCK pulse after a
 //      disable right behind EOT, and after the host's own end; every SCK
 //      pulse of a command-and-data request whole in the four modes, polled
@@ -182,6 +189,14 @@ using SoloRdy = Pin<'A', 0>;
 constexpr SpiPins client_solo{.sck = {'B', 3, PinFunction::af5}, .mosi = {'B', 5, PinFunction::af5},
                               .nss = {'A', 15, PinFunction::af5}};
 
+// SPI2 on PB13 (SCK), PB14 (MISO), PB15 (MOSI), all AF5 and bonded on both
+// packages, which no wire reaches: letter c's matrix, MISO's own pull read.
+// SPI4's pads, port E, are letter c's (solo4_pads()).
+constexpr SpiPins solo2{.sck = {'B', 13, PinFunction::af5}, .miso = {'B', 14, PinFunction::af5},
+                        .mosi = {'B', 15, PinFunction::af5}};
+using Solo2Sck = Pin<'B', 13>;
+using Solo2Miso = Pin<'B', 14>;
+
 constexpr SpiPins link1{.sck = {'A', 5, PinFunction::af5}, .miso = {'A', 6, PinFunction::af5},
                         .mosi = {'A', 7, PinFunction::af5}};
 constexpr SpiPins link1r{.sck = {'A', 5, PinFunction::af5}, .miso = {'A', 6, PinFunction::af5},
@@ -217,6 +232,7 @@ using Link1PllDma = SpiHost<1, link1, Tx1, Rx1, SpiKernel::pll2_p>;
 using Link6Pll = SpiHost<6, link6, NoDmaEngine, NoDmaEngine, SpiKernel::pll3_q>;
 using Link6PllDma = SpiHost<6, link6, Tx6, Rx6, SpiKernel::pll3_q>;
 using Solo3R = SpiHost<3, solo3r>;
+using Solo2 = SpiHost<2, solo2>;
 using SoloClient = SpiClient<1, client_solo>;
 
 /// Which host the four channel vectors serve.
@@ -237,6 +253,7 @@ void release_all() {
     Link6::release();
     Link1R::release();
     Solo3R::release();
+    Solo2::release();
 }
 
 // =============================================================================
@@ -557,9 +574,9 @@ void tb_refusals() {
 // c - the host alone, polled
 // =============================================================================
 
-template <typename H>
+template <typename H, typename Sck = SoloSck, typename Miso = SoloMiso>
 bool solo_pass(SpiMode m, SpiDataSize bits, SpiClock c, PinPull pull, uint16_t n, bool& idle_ok) {
-    SoloMiso::pull(pull);
+    Miso::pull(pull);
     const uint8_t w = spi_access_bytes(spi_data_bits(bits));
     const uint32_t bytes = static_cast<uint32_t>(n) * w;
     for (uint32_t i = 0; i < bytes; ++i) {
@@ -567,7 +584,7 @@ bool solo_pass(SpiMode m, SpiDataSize bits, SpiClock c, PinPull pull, uint16_t n
         tx_buf[i] = static_cast<uint8_t>(i * 7u);
     }
     const bool done = run_request<H, SoloCs>(tx_buf, rx_buf, n, c, m, bits, SpiEngine::polled);
-    const bool idle = SoloSck::read() == spi_cpol(m);
+    const bool idle = Sck::read() == spi_cpol(m);
     idle_ok = idle_ok && idle;
     // The pull's level in every received bit: all ones, or all zeros, the
     // unused bits of a frame narrower than its access zero (58.4.9).
@@ -585,7 +602,7 @@ bool solo_pass(SpiMode m, SpiDataSize bits, SpiClock c, PinPull pull, uint16_t n
     return ok;
 }
 
-template <typename H, uint8_t max_bits>
+template <typename H, uint8_t max_bits, typename Sck = SoloSck, typename Miso = SoloMiso>
 void solo_matrix(const char* name) {
     release_all();
     SoloCs::output(true);
@@ -604,7 +621,7 @@ void solo_matrix(const char* name) {
             for (SpiClock c : rates) {
                 for (PinPull p : {PinPull::up, PinPull::down}) {
                     ++runs;
-                    if (solo_pass<H>(mode_of(m), d, c, p, 40, idle_ok)) {
+                    if (solo_pass<H, Sck, Miso>(mode_of(m), d, c, p, 40, idle_ok)) {
                         ++good;
                     } else if (runs - good <= 3u) {
                         print(serial, "    ", name, " mode ", m, " bits ", spi_data_bits(d), " ", clock_name(c),
@@ -615,20 +632,60 @@ void solo_matrix(const char* name) {
             }
         }
     }
-    SoloMiso::pull(PinPull::none);
+    Miso::pull(PinPull::none);
     print(serial, "  ", name, ": ", good, " of ", runs, " runs exact", crlf);
     bench.verdict("every frame of every polled run reads MISO's pull (four modes, five rates, the widths of the "
                   "class)",
                   name, init && good == runs);
     bench.verdict("the SCK pad reads the mode's idle level when start() returns (the wire has ended)", name,
                   idle_ok);
+    H::release();   // SPI4 is in no release_all(): its pads handed back here
     release_all();
     SoloCs::release();
+}
+
+/// SPI4's pads, port E, bonded on the LQFP100 alone: a value that depends on
+/// the package, so that the host type naming them is formed only where the
+/// port exists.
+template <Package P>
+constexpr SpiPins solo4_pads() {
+    return {.sck = {'E', 12, PinFunction::af5}, .miso = {'E', 13, PinFunction::af5},
+            .mosi = {'E', 14, PinFunction::af5}};
+}
+
+template <Package P = package>
+void solo4_matrix() {
+    if constexpr (P == Package::lqfp100) {
+        constexpr SpiPins pads = solo4_pads<P>();
+        solo_matrix<SpiHost<4, pads>, 16, Pin<pads.sck.port, pads.sck.pin>, Pin<pads.miso.port, pads.miso.pin>>(
+            " (SPI4)");
+    } else {
+        print(serial, "  SPI4: its pads are all on port E, which this package does not bond", crlf);
+    }
 }
 
 void tc_alone() {
     solo_matrix<Solo1, 32>(" (SPI1)");
     solo_matrix<Solo6, 16>(" (SPI6)");
+    // SPI2 and SPI4 on pads of their own, the same matrix (the pads section);
+    // SPI2's SCK on PB13, whose 3 MHz ceiling (DS14258 table 115) the host
+    // clamps every faster rate to (/16 of the HSI, 2 MHz:
+    // spi_sck_pad_ceiling_hz()).
+    // SPI5 has no SCK on either package (PF7 and PH6 are not bonded).
+    // PB13 and PB14 are UCPD1's CC1 and CC2, which can leave the reset with
+    // the Type-C dead-battery pull-down on them, stronger than the pad's own
+    // pull (docs/stm32h5/port.md; on the bench chips the option bit clears
+    // it from CC1 alone, so PB14, SPI2's MISO, still carries it): released
+    // first, and the matrix runs only once the release reads back - with the
+    // pull-down standing every pull-up run would read zeros over a sound host.
+    const bool released = ucpd_dead_battery_release();
+    bench.verdict("UCPD1's dead-battery pull-downs on PB13 and PB14 released (PWR_UCPDR.UCPD_DBDIS reads back)",
+                  released);
+    if (released) {
+        solo_matrix<Solo2, 32, Solo2Sck, Solo2Miso>(" (SPI2)");
+    }
+    solo4_matrix();
+    print(serial, "  SPI5: its SCK pads (PF7, PH6) are bonded on neither package", crlf);
 
     // prime() for a caller that frames the select itself: the mode's idle
     // level on SCK before the select falls, then a request with a null cs.
@@ -1276,7 +1333,8 @@ void tk_cost() {
     }
     // The exception's entry and exit, which the vector's figure leaves out
     // (its first stamp follows the prologue): an empty handler on a spare
-    // line (SPI2's, unused by this suite), pended from main with a DSB and an
+    // line (SPI2's, whose interrupt nothing here enables: letter c's SPI2 host
+    // is polled), pended from main with a DSB and an
     // ISB behind the store; the least of eight, so a SysTick landing in one
     // is dropped.
     {
@@ -1327,6 +1385,75 @@ void tl_failures() {
                       host_status == spi_ok && all_bytes(rx_buf, 64, 0xFFu);
     bench.verdict("a source no GPDMA master reaches: the request ends spi_dma_fault, the select released", fault);
     bench.verdict("the next request runs on a clean block, every frame right (the owed reset paid)", next);
+
+    // A CHANNEL LEFT ENABLED BEHIND THE HOST'S BACK: the state a fault the
+    // host never saw would leave. The receive engine started by hand on a
+    // block of its own while the host is idle - the last request ended with
+    // its receive FIFO emptied, so the block raises no receive request
+    // (RXDMAEN stands from init(), the driver's header) and the channel stays
+    // enabled, waiting. A request then passes every check the host makes before
+    // anything moves (engines_carry()), and the receive channel refuses its
+    // block (an enabled channel takes none, its engine's start() reads EN):
+    // with nothing moved yet the request ends spi_rejected, the select never
+    // lowered, no vector entered, both channels put away; with a command
+    // phase run first (polled, two frames) the select had fallen, and the
+    // request ends spi_dma_fault with the select raised. Each followed by a
+    // request on the engines, exact.
+    alignas(4) static uint8_t stray[16];
+    const auto leave_channel = [] {
+        return Rx1::start(std::span<uint8_t>(stray, sizeof stray)) && DmaChannel<1, 1>::enabled();
+    };
+    const auto entries = [] { return isr_entries[0] + isr_entries[1]; };
+    const bool left1 = leave_channel();
+    const uint32_t e1 = entries();
+    const bool ended1 = run_request<Solo1Dma, SoloCs>(tx_buf, rx_buf, 64, SpiClock::div16, SpiMode::mode0,
+                                                      SpiDataSize::bits8, SpiEngine::dma, 0, 10'000);
+    const uint8_t st_rej = host_status;
+    const bool rejected = ended1 && st_rej == spi_rejected && SoloCs::read() && entries() == e1 &&
+                          !DmaChannel<1, 1>::enabled() && !DmaChannel<1, 0>::enabled();
+    for (uint32_t i = 0; i < 64u; ++i) {
+        rx_buf[i] = 0;
+    }
+    const bool after_rej = run_request<Solo1Dma, SoloCs>(tx_buf, rx_buf, 64, SpiClock::div16, SpiMode::mode0,
+                                                         SpiDataSize::bits8, SpiEngine::dma, 0, 10'000) &&
+                           host_status == spi_ok && all_bytes(rx_buf, 64, 0xFFu);
+    const bool left2 = leave_channel();
+    const uint32_t e2 = entries();
+    bool ended2 = false;
+    uint8_t st_cmd = 0;
+    {
+        static const uint8_t cmd2[2] = {0x2A, 0x2B};
+        Solo1Dma::Request r{};
+        r.cs = SoloCs::ref();
+        r.cmd = lend<Lease::reply>(cmd2);
+        r.cmd_len = 2;
+        r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+        r.rx = lend<Lease::reply>(rx_buf);
+        r.len = 64;
+        r.clock = SpiClock::div16;
+        r.engine = SpiEngine::dma;
+        host_done = false;
+        const SpiStart answer = Solo1Dma::start(r);
+        ended2 = answer.ended;
+        st_cmd = answer.status;
+    }
+    const bool faulted = ended2 && st_cmd == spi_dma_fault && SoloCs::read() && entries() == e2 &&
+                         !DmaChannel<1, 1>::enabled() && !DmaChannel<1, 0>::enabled();
+    for (uint32_t i = 0; i < 64u; ++i) {
+        rx_buf[i] = 0;
+    }
+    const bool after_cmd = run_request<Solo1Dma, SoloCs>(tx_buf, rx_buf, 64, SpiClock::div16, SpiMode::mode0,
+                                                         SpiDataSize::bits8, SpiEngine::dma, 0, 10'000) &&
+                           host_status == spi_ok && all_bytes(rx_buf, 64, 0xFFu);
+    print(serial, "  a receive channel left enabled: start() answered ", st_rej, " (spi_rejected ", spi_rejected,
+          "); with a command phase ", st_cmd, " (spi_dma_fault ", spi_dma_fault, ")", crlf);
+    bench.verdict("a receive channel left enabled behind the host: the request ends spi_rejected inside start(), "
+                  "the select never lowered, no vector, both channels put away",
+                  left1 && rejected);
+    bench.verdict("... and after a command phase spi_dma_fault inside start(), the select raised, no vector, both "
+                  "channels put away",
+                  left2 && faulted);
+    bench.verdict("the request after each runs exact on the engines", after_rej && after_cmd);
     live = Live::none;
     release_all();
 
@@ -2192,14 +2319,27 @@ struct Watch {
     uint32_t early;   ///< the select's first fall to its last fall before the clock
 };
 
+/// The spacing of a watched run's three steps, in microseconds: the pads
+/// handed to the block (`af_us` before the configuration), the
+/// configuration (`cfg_us` before the enable), the enable (`en_us` before
+/// the frames and CSTART); and whether the peer's end of the select is
+/// pulled up too (watch_nss_pull).
+struct Steps {
+    uint16_t af_us = 0;
+    uint16_t cfg_us = 20;
+    uint16_t en_us = 20;
+    bool peer_pull = false;
+};
+
 /// One watched run: the peer watching, this board a raw SPI1 master on the
 /// link's pads with SSOE on PA4 (AF5).
-Watch watched(uint8_t mssi, uint8_t midi, bool pulse, uint16_t frames, bool count_pulses) {
+Watch watched(uint8_t mssi, uint8_t midi, bool pulse, uint16_t frames, bool count_pulses, Steps st = {}) {
     Watch w{};
     spilink::Params a{};
     a.aux8 = 8;
     a.ms = 60;
-    a.flags = count_pulses ? 0x01u : 0u;
+    a.flags = static_cast<uint8_t>((count_pulses ? h5link::watch_count_pulses : 0u) |
+                                   (st.peer_pull ? h5link::watch_nss_pull : 0u));
     if (!peer_act(h5link::watch, a)) {
         return w;
     }
@@ -2211,17 +2351,20 @@ Watch watched(uint8_t mssi, uint8_t midi, bool pulse, uint16_t frames, bool coun
     LinkCs::function(PinFunction::af5, {.pull = PinPull::up, .speed = PinSpeed::medium});
     LinkSck::function(PinFunction::af5, {.speed = PinSpeed::medium});
     LinkMosi::function(PinFunction::af5, {.speed = PinSpeed::medium});
+    if (st.af_us != 0u) {
+        brio::spin_us<Ruler>(st.af_us);
+    }
     const bool cfg = S::configure(SpiConfig{.clock = SpiClock::div32,
                                             .nss = pulse ? SpiNss::hardware_pulse : SpiNss::hardware_output,
                                             .keep_outputs = true,
                                             .frame_gap = midi,
                                             .select_lead = mssi});
-    // 20 us between the configuration, the enable and the start: the peer's
-    // stamps then say which of the three an early fall of the select follows.
-    brio::spin_us<Ruler>(20);
+    // The spacing between the configuration, the enable and the start: the
+    // peer's stamps then say which an early fall of the select follows.
+    brio::spin_us<Ruler>(st.cfg_us);
     (void)S::size(frames);
     (void)S::enable();
-    brio::spin_us<Ruler>(20);
+    brio::spin_us<Ruler>(st.en_us);
     // The frames first, then CSTART: the select falls on CSTART's crossing
     // (letter i: some five SCK periods after it) and the clock follows from
     // the hardware alone, so the lead the peer times is the block's.
@@ -2292,6 +2435,54 @@ void tt_timing() {
     print(serial, "  SSOM, MIDI 4: the select rose ", s.pulses, " times between the first and the last edge", crlf);
     bench.verdict("SSOM pulses the select between frames: three rises among four frames, seen across the wire",
                   s.ok && s.pulses == 3u);
+
+    // WHERE AN EARLY FALL OF THE SELECT COMES FROM. The three steps spread
+    // apart - the pads handed to the block, 12 us, the configuration, 24 us,
+    // the enable, 12 us, the frames and CSTART - so the peer's stamp of an
+    // early fall, read as its distance to the select's last fall before the
+    // clock (the report's exp, 64-cycle units, 0.256 us, saturating at 65 us),
+    // falls in one step's window: a step T before CSTART puts it at T plus
+    // CSTART's own lag to the fall (letter i: some five SCK periods, 5 us at
+    // /32, taken as 0 to 10 us): the pads [48, 58] us, the configuration
+    // [36, 46], the enable [12, 22]; anything else is printed as elsewhere.
+    // Three runs with the peer's end of PA4 floating (this board's pull-up
+    // alone, 40 kOhm, until SSOE drives it) and three with the peer's
+    // pull-up too (two in parallel, 15 to 25 kOhm). Printed, not judged: the
+    // stage is (the peer's revision 4 serves watch_nss_pull; every run timed
+    // four frames). The rate seen is the finding.
+    spilink::Frame idf;
+    const bool idgot = query(Op::ident, idf) && idf.op == Op::ident_data && idf.len == spilink::ident_size;
+    const uint16_t peer_ver = idgot ? spilink::get_ident(idf.data).version : uint16_t{0};
+    const bool pull_served = (peer_ver & 0xFFu) >= 4u && spilink::peer_kind(peer_ver) == spilink::peer_stm32h5;
+    bool stage = pull_served;
+    for (bool pulled : {false, true}) {
+        uint8_t early[4] = {};   // the pads, the configuration, the enable, elsewhere
+        uint8_t clean = 0;
+        for (uint8_t k = 0; k < 3u; ++k) {
+            const Watch e = watched(0, 0, false, 4, false, Steps{.af_us = 12, .cfg_us = 24, .en_us = 12,
+                                                                 .peer_pull = pulled});
+            stage = stage && e.ok && e.edges == 64u;
+            if (!e.glitch) {
+                ++clean;
+                continue;
+            }
+            const uint32_t us = e.early / (SysClock::hz / 1'000'000u);
+            const uint8_t at = (us >= 48u && us <= 58u)   ? 0u
+                               : (us >= 36u && us <= 46u) ? 1u
+                               : (us >= 12u && us <= 22u) ? 2u
+                                                          : 3u;
+            ++early[at];
+            print(serial, "    ", pulled ? "pulled" : "floating", " run ", k, ": an early fall ", us,
+                  " us before the last", crlf);
+        }
+        print(serial, "  the select with the peer's end ", pulled ? "pulled up" : "floating", ": ", clean,
+              " of 3 runs fell once; early falls after the pads ", early[0], ", the configuration ", early[1],
+              ", the enable ", early[2], ", elsewhere ", early[3], crlf);
+    }
+    print(serial, "  the peer's version ", hex(peer_ver), crlf);
+    bench.verdict("the early-fall stage: the peer serves watch_nss_pull (revision 4) and timed four frames in each of "
+                  "six runs, three with its end of PA4 floating and three pulled up",
+                  stage);
 }
 
 // =============================================================================

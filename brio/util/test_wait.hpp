@@ -4,8 +4,9 @@
  * The waits a bench test suite needs, written once: wait for a condition
  * with a time-out, measure how long a condition took to come true, spin
  * for a fixed time, wait on the kernel tick, let the console's last byte
- * leave the wire, and tell whether a measured span was the measured code
- * alone. A suite (a `test_<target>_<subject>` app, util/testbench.hpp)
+ * leave the wire, tell whether a measured span was the measured code
+ * alone, and copy whole a measurement a handler writes (whole(),
+ * whole_of()). A suite (a `test_<target>_<subject>` app, util/testbench.hpp)
  * includes this header and names three things it already has: a ruler,
  * the free-running cycle counter util/bench.hpp calls a CycleRuler; its
  * kernel platform; and its console transport. Nothing here knows a
@@ -549,5 +550,31 @@ struct WindowTally {
         return s == WindowState::quiet;
     }
 };
+
+/// A measurement a handler writes, copied whole by the letter. A word no
+/// wider than the platform's atomic width (kernel/platform.hpp) is one
+/// load; a wider one - two bytes on the AVR - is loaded a byte at a time,
+/// and a handler entered between the loads would hand back the halves of
+/// two values, so it is copied under the platform's CriticalSection (the
+/// mask covers the loads alone). The letter reads each measurement once
+/// through it, then prints and judges the copy. Main context.
+template <Platform P, typename T>
+[[nodiscard]] T whole(const volatile T& v) {
+    if constexpr (sizeof(T) <= P::atomic_width) {
+        return v;
+    } else {
+        typename P::CriticalSection cs;
+        return v;
+    }
+}
+
+/// Several measurements a handler writes, copied together in one masked
+/// section so they belong to one entry of it: `read` returns them (a
+/// small struct of plain copies). Main context; masks for `read` alone.
+template <Platform P, typename F>
+[[nodiscard]] auto whole_of(F&& read) {
+    typename P::CriticalSection cs;
+    return read();
+}
 
 } // namespace brio

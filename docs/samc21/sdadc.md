@@ -760,6 +760,10 @@ only on the bits `isr()` returns, as the letter's does: one that read
 that empty entry as an overrun and disarmed OVERRUN would miss the real
 overrun (measured: once in twenty-two runs of the letter).
 
+**WINMON and OVERRUN are wake sources too** (letter l, ten runs of ten):
+each armed alone, one WFI in STANDBY ends on the SDADC's line with the
+backstop silent and the armed flag raised; RESRDY the same with RUNSTDBY.
+
 ## Not covered yet
 
 Driver gaps:
@@ -780,8 +784,6 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **WINMON and OVERRUN as WAKE sources** (RESRDY's is measured): the
-  same letter with one of them armed instead would measure each.
   `CTRLA.ONDEMAND` is written and read back and nothing distinguishes it
   here.
 - **`DBGCTRL.DBGRUN`** is written and its survival across a software

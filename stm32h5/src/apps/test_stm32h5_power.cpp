@@ -9,12 +9,15 @@
 // meant to keep passing through every later restructuring of the code
 // under it.
 //
-// NOTHING TO WIRE. The wake sources are the RTC (wake-up timer, binary
-// alarm), LPTIM1 (its compare, and its PWM on PB4 read back by EXTI line 4
-// through the pad's own input path) and the wake-up pin WKUP1 (PA0), whose
-// edge its own pull makes - no peripheral can drive a wake-up pin (RM0481
-// table 558), so a wake BY a pin's edge in Standby is owed with the pair's
-// wires. No flash is written and no option byte touched.
+// NOTHING TO WIRE for every letter but w. The wake sources are the RTC
+// (wake-up timer, binary alarm), LPTIM1 (its compare, and its PWM on PB4
+// read back by EXTI line 4 through the pad's own input path) and the
+// wake-up pin WKUP1 (PA0), whose edge its own pull makes - no peripheral
+// can drive a wake-up pin (RM0481 table 558). A wake BY a pin's edge in
+// Standby takes the pair's wires: letter w, by name, with the other board
+// on `twi_peer` across PB6/PB7 and their 1.5 kOhm pull-ups (the pair of
+// docs/stm32h5/README.md), PB7 being WKUP5. No flash is written and no
+// option byte touched.
 //
 // THE WALL CLOCK IS THE RTC'S BINARY COUNTER, and it has to be: SysTick
 // and the DWT cycle counter stop with the core's clock in Stop, the RTC
@@ -67,6 +70,13 @@
 //      interrupt in a Stop, ES0565 2.12.1, then its reset ending a Stop).
 //      It starts the IWDG, which only a reset stops. Run it with
 //          brio run <board> s --app test_stm32h5_power --expect="fail" --timeout 90
+//   w  (by name only, the pair) STANDBY ENDED BY A WAKE-UP PIN'S EDGE: the
+//      far board's twi_peer holds SDA (PB7, WKUP5) low and lets it go
+//      300 ms after the command; WKUP5 armed for the rising edge, alarm B
+//      at 1 s behind; resumed from the backup registers like s: the wake
+//      WUF5's, main() at the release plus tWUSTBY, the peer's report. Run
+//      it with the other board on twi_peer:
+//          brio run <board> w --app test_stm32h5_power --expect="fail" --timeout 30
 //   x  (by name only) A STOP WITH NO WAKE SOURCE: the board stays stopped
 //      until `brio flash` reprograms it - the recovery path proven.
 //
@@ -87,6 +97,7 @@
 #include "stm32h5/clock.hpp"
 #include "stm32h5/dwt.hpp"
 #include "stm32h5/exti.hpp"
+#include "stm32h5/i2c.hpp"
 #include "stm32h5/lptim.hpp"
 #include "stm32h5/nvic.hpp"
 #include "stm32h5/pin.hpp"
@@ -101,6 +112,8 @@
 #include "util/print.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
+
+#include "twi_link_h5.hpp"
 
 using SysClock = board::Clock;
 constexpr SysClock clock;
@@ -1288,6 +1301,226 @@ void ts_resume() {
 }
 
 // =============================================================================
+// w - Standby ended by WKUP5's edge, given by the peer (by name, the pair)
+// =============================================================================
+// The pair's I2C wires: PB6 (SCL) and PB7 (SDA), each to the other board's
+// same pad with 1.5 kOhm pull-ups (docs/stm32h5/README.md). PB7 is WKUP5 on
+// both packages (DS14258's pinout: LQFP64 pin 59, LQFP100 pin 93), so the
+// far board's `twi_peer` holding SDA low and letting it go at a deadline is
+// an edge on a wake-up pin this board does not drive. The peer is driven in
+// band (twi_link.hpp): its command frames written to the command address
+// on I2C1, the answers read back - the exchange test_stm32h5_i2c uses, kept
+// to what this letter needs.
+constexpr I2cPins twi_pins{.scl = {'B', 6, PinFunction::af4}, .sda = {'B', 7, PinFunction::af4}};
+using Twi = I2cHost<1, twi_pins>;
+using SdaPad = Pin<'B', 7>;
+
+volatile bool twi_done = false;
+volatile uint8_t twi_status = 0;
+constexpr uint8_t twi_timed_out = 0xEE;
+bool twi_live = false;
+
+/// The peer's hold, from the action's start to the release, in ms.
+constexpr uint16_t hold_ms = 300;
+
+/// One tenure on I2C1 at 400 kHz to the peer's command address, waited
+/// for (200 ms at most; recover() and twi_timed_out past it).
+uint8_t twi_tenure(const uint8_t* tx, uint8_t txn, uint8_t* rx, uint8_t rxn) {
+    if (!twi_live) {
+        twi_live = Twi::init(clock, I2cClock::hsi);
+        if (!twi_live) {
+            return twi_timed_out;
+        }
+    }
+    Twi::Request r{};
+    r.addr = twilink::command_addr;
+    r.tx = lend<Lease::reply>(tx);
+    r.tx_len = txn;
+    r.rx = lend<Lease::reply>(rx);
+    r.rx_len = rxn;
+    r.speed = I2cSpeed::fast_400k;
+    twi_done = false;
+    if (Twi::start(r)) {
+        return Twi::status();
+    }
+    if (!wait_until<Ruler>([] { return twi_done; }, 200'000u)) {
+        (void)Twi::recover();
+        return twi_timed_out;
+    }
+    return twi_status;
+}
+
+void twi_off() {
+    Twi::release();
+    twi_live = false;
+}
+
+/// A response frame read back and decoded; false when none came whole.
+bool twi_read_frame(twilink::Frame& out) {
+    uint8_t resp[twilink::response_bytes] = {};
+    if (twi_tenure(nullptr, 0, resp, twilink::response_bytes) != i2c_ok) {
+        return false;
+    }
+    twilink::Decoder dec;
+    for (uint8_t b : resp) {
+        if (dec.feed(b) == twilink::Decoder::Result::frame) {
+            out = dec.frame();
+            return true;
+        }
+    }
+    return false;
+}
+
+/// One command: the frame written, 1 ms for the peer to decode it, its ack
+/// read back. True when the ack names the op; the peer enters an action
+/// the moment that read completes (twi_link.hpp's arm_ms).
+bool twi_command_once(twilink::Op op, const uint8_t* p, uint8_t len) {
+    uint8_t frame[40];
+    uint8_t n = 0;
+    twilink::write_frame(
+        [&](uint8_t b) {
+            if (n < sizeof frame) {
+                frame[n++] = b;
+            }
+        },
+        op, p, len);
+    if (twi_tenure(frame, n, nullptr, 0) != i2c_ok) {
+        return false;
+    }
+    spin_us<Ruler>(1'000);
+    twilink::Frame f;
+    return twi_read_frame(f) && f.op == twilink::Op::ack && f.len == 2 && f.data[0] == twilink::byte_of(op);
+}
+
+/// The peer's report of its last action: the report command, the peer's
+/// arm_ms and 1 ms more (test_stm32h5_i2c's spacing), its data frame read
+/// back. Three tries, 50 ms apart.
+bool twi_report(twilink::Report& out) {
+    for (uint8_t k = 0; k < 3; ++k) {
+        if (twi_command_once(twilink::Op::report, nullptr, 0)) {
+            spin_us<Ruler>((twilink::arm_ms + 1u) * 1000u);
+            twilink::Frame f;
+            if (twi_read_frame(f) && f.op == twilink::Op::report_data && f.len == twilink::report_size) {
+                out = twilink::get_report(f.data);
+                return true;
+            }
+        }
+        spin_us<Ruler>(50'000);
+    }
+    return false;
+}
+
+/// The peer proof (util/testbench.hpp, "The peer proved first"): a ping on
+/// the command address, which twi_peer alone answers with an ack frame -
+/// what no pulled-up bus and no dark board produces. Three tries.
+bool twi_peer_answers() {
+    for (uint8_t k = 0; k < 3; ++k) {
+        if (twi_command_once(twilink::Op::ping, nullptr, 0)) {
+            spin_us<Ruler>(twilink::arm_ms * 1000u);
+            return true;
+        }
+        spin_us<Ruler>(300'000);
+    }
+    return false;
+}
+constexpr char twi_wire[] = "the I2C link on PB6/PB7 (twi_peer's ping on the command address)";
+
+void tw_wakeup_pin_peer() {
+    if (!bench.peer(twi_peer_answers, twi_wire)) {
+        twi_off();
+        return;
+    }
+    bench.verdict("the wall clock is up", wall_ok);
+    Pwr::clear_mode_flags();
+    (void)Pwr::wakeup_pin<5>(false);
+    Pwr::clear_wakeup_flags();
+    // The peer holds SDA from 40 us of quiet after the ack's read until
+    // hold_ms after the action began (aux8 0: no SCL edge lets it go).
+    twilink::Params h{};
+    h.ms = hold_ms;
+    h.aux8 = 0;
+    uint8_t p[twilink::params_size];
+    twilink::put_params(p, h);
+    const bool armed = twi_command_once(twilink::Op::hold_sda, p, twilink::params_size);
+    const uint32_t ack_at = wall();
+    twi_off();
+    SdaPad::input(PinPull::none);
+    // 20 ms for the fall, which comes 40 us of quiet after the ack.
+    const bool low = armed && wait_until<Ruler>([] { return !SdaPad::read(); }, 20'000u);
+    // Armed for the RISING edge with SDA low (10.11.17's note: a pin armed
+    // at its idle level), no pull of its own - the pair's pull-ups take
+    // the line back at the release. Alarm B 1 s out is the way back if no
+    // edge wakes the chip.
+    const bool pin_ok = low && Pwr::wakeup_pin<5>(true, false, WakeupPull::none);
+    Pwr::clear_wakeup_flags();
+    const bool no_flag = (Pwr::wakeup_flags() & (1u << 4)) == 0u;
+    print(serial, "  the peer's hold: ack ", armed ? 1 : 0, ", SDA low on PB7 ", low ? 1 : 0, ", WKUP5 armed ",
+          pin_ok ? 1 : 0, crlf);
+    const bool staged = armed && low && pin_ok && no_flag;
+    bench.verdict("the stage: the peer holds SDA low, WKUP5 (PB7) armed for a rising edge, no flag standing", staged);
+    if (!staged) {
+        (void)Pwr::wakeup_pin<5>(false);
+        return;
+    }
+    RtcAlarm b{};
+    b.subsecond_mask = 32u;
+    b.subsecond = wall() - 32768u;   // 1 s
+    (void)Rtc::set_alarm(RtcAlarmId::b, b, true);
+    save(token::pass, bench.passed());
+    save(token::fail, bench.failed());
+    save(token::leg, 6);
+    save(token::magic, token::magic_word);
+    save(token::armed_at, ack_at);
+    print(serial, "  -> Standby (letter w)", crlf);
+    bench.deliberate_leg("a Standby whose wake is a boot");
+    console_drain();
+    Ticker::pause();
+    SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+    __disable_irq();
+    Pwr::enter(PwrMode::standby);
+    for (;;) {
+    }
+}
+
+/// Letter w's half after the wake.
+void tw_resume() {
+    bench.resume_letter('w', static_cast<uint16_t>(load(token::pass)), static_cast<uint16_t>(load(token::fail)));
+    save(token::magic, 0u);
+    const uint32_t since_ack_us = counts_us(load(token::armed_at) - boot_ssr);
+    Rtc::clear_alarm(RtcAlarmId::b);
+    (void)Pwr::wakeup_pin<5>(false);
+    Pwr::clear_wakeup_flags();
+    Pwr::clear_mode_flags();
+    twilink::Report rep{};
+    const bool got = twi_report(rep);
+    twi_off();
+    print(serial, crlf, "w (continued after the wake): WUSR ", hex(boot_wusr), ", RCC_RSR ", hex(boot_flags),
+          "; main() ", since_ack_us, " us after the hold's ack; the peer: report ", got ? 1 : 0, ", flags ",
+          hex(rep.flags), ", SCL falls ", rep.aux0, ", SDA after the release ", rep.aux1, crlf);
+    bench.verdict("the wake was WKUP5's (WUF5 set), not alarm B's", (boot_wusr & (1u << 4)) != 0u);
+    // Reset::boot_cause()'s map (stm32h5/reset.hpp): a Standby's exit
+    // (SBF, no reset flag of its own) is `other`, warm.
+    bench.verdict("boot_cause() reads a Standby's exit: other, warm", Reset::boot_cause() == BootCause::other);
+    // The edge's time: the peer releases SDA when its millis() count, read
+    // at the action's start (the ack read's STOP, which `ack_at` follows
+    // by this board's vector latency), has moved hold_ms - between
+    // hold_ms - 1 and hold_ms ms of real time, the count's phase unknown -
+    // plus its loop's turn and the action's 40 us of quiet (well under
+    // 0.5 ms). Then tWUSTBY (DS14258 table 39, 653.6 us max), the crt
+    // (under 300 us at 32 MHz, leg 1's figure) and a wall count (30.5 us)
+    // each way; the two crystals' 100 ppm are 30 us of 300 ms. So
+    // hold_ms - 1.1 ms .. hold_ms + 0.5 + 0.66 + 0.3 + 0.06 ms, the top
+    // rounded up: 298 900 .. 302 000 us.
+    bench.verdict("main() came the release's edge plus tWUSTBY and the crt after the hold began "
+                  "(298 900 .. 302 000 us)",
+                  within(since_ack_us, hold_ms * 1000u - 1'100u, hold_ms * 1000u + 2'000u));
+    bench.verdict("the peer's hold ended at its deadline, no SCL edge under it, SDA high after the release",
+                  got && (rep.flags & twilink::report_timed_out) != 0u && rep.aux0 == 0u && rep.aux1 == 1u);
+    bench.end_letter();
+    print(serial, "  (letter w closed)", crlf);
+}
+
+// =============================================================================
 // x - a Stop nothing wakes
 // =============================================================================
 void tx_forever() {
@@ -1390,6 +1623,18 @@ extern "C" void IWDG_IRQHandler() {
         first_source = 4;
     }
 }
+extern "C" void I2C1_EV_IRQHandler() {
+    if (Twi::isr()) {
+        twi_status = Twi::status();
+        twi_done = true;
+    }
+}
+extern "C" void I2C1_ER_IRQHandler() {
+    if (Twi::error_isr()) {
+        twi_status = Twi::status();
+        twi_done = true;
+    }
+}
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
 extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 
@@ -1416,6 +1661,8 @@ int main() {
     bench.letter('k', "a Stop through a real kernel, the plain site", tk_kernel_plain);
     bench.letter('t', "the timed site: deadlines through a Stop on the wall", tt_timed_site);
     bench.letter('s', "STANDBY, five legs, each a reset (by name only)", ts_standby, false);
+    bench.letter('w', "STANDBY ended by WKUP5 (PB7), the peer's edge (by name only, the pair)", tw_wakeup_pin_peer,
+                 false);
     bench.letter('x', "a Stop with no wake source: recover with brio flash (by name only)", tx_forever, false);
 
     // Letter s resumes only after the reset its leg asked for
@@ -1431,7 +1678,11 @@ int main() {
         }
     }
     if (serial_ok && wall_ok && brio::Tamp::backup(token::magic) == token::magic_word) {
-        ts_resume();
+        if (brio::Tamp::backup(token::leg) == 6u) {
+            tw_resume();
+        } else {
+            ts_resume();
+        }
         bench.prompt();
     } else if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL1" : "FAILED", " wall=", wall_ok ? "RTC binary on the LSE" : "FAILED",

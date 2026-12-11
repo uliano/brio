@@ -37,7 +37,9 @@
 //   f  THE RATE OF EVERY ROOT against the LSE: the suite's 250 MHz (PLL1
 //      from the 8 MHz crystal), PLL1 from the crystal at 100 MHz (VOS3),
 //      the crystal undivided, PLL1 from the HSI at 200 MHz and from the CSI
-//      at 100 MHz, the HSI at 64, 32 and 8 MHz, the CSI at 4 MHz - each
+//      at 100 MHz, the HSI at 64, 32, 16 and 8 MHz, the CSI at 4 MHz,
+//      PLL1 from the crystal on the MEDIUM VCO at 30.1 and 209.6 MHz
+//      (rates the wide VCO cannot make, so the ratio search takes it) - each
 //      set by Clock::init() from the suite's own rate (so from a PLL at
 //      VOS0), counted over 8192 LSE periods and judged within the derived
 //      bound of its root; the suite's clock is set again after each
@@ -45,7 +47,8 @@
 //      instructions (256 bytes) from flash at 250 MHz, with the cache off
 //      and on and the prefetch off and on, in cycles per pass beside what
 //      table 48's six-cycle flash read predicts, and the hit and miss
-//      monitors over the cached runs
+//      monitors over the cached runs; then the same with the cache
+//      direct-mapped (WAYSEL clear) and two-way again
 //   s  THE CONSOLE TRANSPORT'S COST: 256 bytes written through the task,
 //      the interrupt body's entries and cycles counted in the vector - the
 //      cycles per byte in the interrupt, the interrupts per byte, the wire
@@ -347,10 +350,14 @@ constexpr uint32_t lse_periods = 8192u;
 /// clock set again (the console and the tick are its), the kernel's lost
 /// time put back. Returns the measured HCLK in Hz, 0 when the root did not
 /// come up or the LSE did not tick.
+/// RCC_PLL1CFGR as the last measured rate left it, read while it ran.
+uint32_t last_pll1cfgr = 0;
+
 template <typename Rate>
 uint32_t measure_rate(bool& init_ok) {
     console_drain();
     init_ok = Rate::init();
+    last_pll1cfgr = RCC->PLL1CFGR;
     uint32_t cycles = 0;
     if (init_ok) {
         cycles = LseRuler::cycles_over(lse_periods);
@@ -415,7 +422,21 @@ void tf_rates() {
     using Hsi64 = Clock<ClockSource::hsi, 64'000'000>;
     using Hsi32 = Clock<ClockSource::hsi, 32'000'000>;
     using Hsi8 = Clock<ClockSource::hsi, 8'000'000>;
+    using Hsi16 = Clock<ClockSource::hsi, 16'000'000>;
     using Csi = Clock<ClockSource::csi, 4'000'000>;
+    // Two rates the wide VCO cannot make from the 8 MHz crystal (its
+    // references, 8, 4 and 2 MHz, give VCOs on a 2 MHz grid, and no even
+    // multiple of either rate inside 128..560 MHz falls on it), so the
+    // search takes the medium VCO (clock.hpp, pll_config_for()): 30.1 MHz
+    // from a 1 MHz reference (M 8, N 301, P 10, a 301 MHz VCO, VOS3) and
+    // 209.6 MHz from 1.6 MHz (M 5, N 262, P 2, 419.2 MHz, VOS0) - table
+    // 49's output ceilings, 88 and 210 MHz, the two scales'.
+    using PllMedium30 = Clock<ClockSource::pll_hse, 30'100'000, board::hse_hz>;
+    using PllMedium209 = Clock<ClockSource::pll_hse, 209'600'000, board::hse_hz>;
+    static_assert(PllMedium30::pll.medium && PllMedium30::pll.m == 8u && PllMedium30::pll.n == 301u &&
+                  PllMedium30::pll.p == 10u);
+    static_assert(PllMedium209::pll.medium && PllMedium209::pll.m == 5u && PllMedium209::pll.n == 262u &&
+                  PllMedium209::pll.p == 2u);
     rate_line<Pll250>("PLL1 from the crystal, 250 MHz (VOS0, 5 WS), the suite's own", crystal_ppm);
     rate_line<Pll100>("PLL1 from the crystal, 100 MHz (VOS3, 4 WS)", crystal_ppm);
     rate_line<Hse>("the 8 MHz crystal undivided (VOS3, 0 WS)", crystal_ppm);
@@ -424,7 +445,16 @@ void tf_rates() {
     rate_line<Hsi64>("the HSI undivided, 64 MHz (VOS3, 3 WS)", hsi_ppm);
     rate_line<Hsi32>("the HSI at 32 MHz, the reset rate (VOS3, 1 WS)", hsi_ppm);
     rate_line<Hsi8>("the HSI at 8 MHz (VOS3, 0 WS)", hsi_ppm);
+    rate_line<Hsi16>("the HSI at 16 MHz (VOS3)", hsi_ppm);
     rate_line<Csi>("the CSI, 4 MHz (VOS3, 0 WS)", csi_ppm);
+    rate_line<PllMedium30>("PLL1 from the crystal on the MEDIUM VCO, 30.1 MHz (M 8, N 301, P 10; VOS3)", crystal_ppm);
+    const bool medium30 = (last_pll1cfgr & RCC_PLL1CFGR_PLL1VCOSEL) != 0u;
+    rate_line<PllMedium209>("PLL1 from the crystal on the MEDIUM VCO, 209.6 MHz (M 5, N 262, P 2; VOS0)",
+                            crystal_ppm);
+    const bool medium209 = (last_pll1cfgr & RCC_PLL1CFGR_PLL1VCOSEL) != 0u;
+    bench.verdict("PLL1VCOSEL read the medium VCO while each of the two ran, and the wide one with the suite's "
+                  "clock back",
+                  medium30 && medium209 && (RCC->PLL1CFGR & RCC_PLL1CFGR_PLL1VCOSEL) == 0u);
     bench.verdict("and the suite's clock is back: SYSCLK PLL1, the tree as letter e reads it",
                   Rcc::sysclk_status() == SysclkSource::pll1 && Pwr::active_scale() == VoltageScale::vos0 &&
                       FlashLatency::wait_states() == SysClock::regime.wait_states && Icache::enabled());
@@ -504,6 +534,29 @@ void ti_icache() {
     // up above ran with the cache off), the rest hit: a handful of misses.
     bench.verdict("the monitors: the loop's lines missed once, then hit (misses <= 32)",
                   misses <= 32u && hits > 1000u);
+    // The DIRECT-MAPPED cache (WAYSEL clear, written only with the cache
+    // off, 8.7.1): the loop's sixteen lines are contiguous, so no two map
+    // to one line of the 8 Kbytes and the same bounds hold - a pass at
+    // most 68 cycles, a handful of misses.
+    console_drain();
+    const bool dm_off = Icache::disable();
+    const bool dm_set = Icache::two_way(false);
+    const bool dm_on = Icache::enable();
+    const bool dm_read = !Icache::two_way();
+    Icache::monitors_start();
+    const uint32_t dm_pass = cycles_per_pass();
+    Icache::monitors_stop();
+    const uint32_t dm_hits = Icache::hits();
+    const uint16_t dm_misses = Icache::misses();
+    const bool refused_on = !Icache::two_way(true);   // the cache is on: WAYSEL refused
+    (void)Icache::disable();
+    const bool back = Icache::two_way(true) && Icache::enable() && Icache::two_way();
+    print(serial, "  direct-mapped: ", dm_pass, " cycles per pass, ", dm_hits, " hits, ", dm_misses,
+          " misses; two-way again ", back ? 1 : 0, crlf);
+    bench.verdict("WAYSEL cleared with the cache off, refused with it on, set again after",
+                  dm_off && dm_set && dm_on && dm_read && refused_on && back);
+    bench.verdict("direct-mapped: a pass at most 68 cycles, the lines missed once then hit (misses <= 32)",
+                  dm_pass <= 68u && dm_misses <= 32u && dm_hits > 1000u);
 }
 
 /// Letter s's second figure: the run length from which the runtime's

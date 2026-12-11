@@ -91,7 +91,15 @@ volatile bool pit_ran = false;
 volatile uint32_t pit_stamp = 0;
 volatile uint16_t pit_irqs = 0;
 
-uint32_t cycles_now() { return Watch::read(); }
+/// The cascade read from the program: masked, because the PIT's vector
+/// reads it too and a read it entered in the middle of would hand back
+/// the halves of two captures (tcb.hpp, the cascade's read; the window is
+/// the read itself, some fifty cycles). Nested in a caller's own mask it
+/// restores that mask.
+uint32_t cycles_now() {
+    brio::AvrPlatform::CriticalSection cs;
+    return Watch::read();
+}
 
 // ---- the system under test --------------------------------------------------------
 

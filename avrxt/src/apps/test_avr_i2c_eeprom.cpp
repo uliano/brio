@@ -27,6 +27,11 @@
 //   f  two requesters posting at once - a write, then a read of the same
 //      page - answered in that order, the read seeing the new bytes; at
 //      400 kHz judged, at 1 MHz printed.
+//   g  the core's cycles: one page written with every turn of the kernel
+//      that dispatches the object alone timed on TCB2 + TCB3 cascaded at
+//      CLK_PER - the piece, the tenure's answer, two turns a poll - printed
+//      beside the release listing's count; the page answered and read back
+//      judged.
 //
 // THE POLL BOUND OF d. The part's sheet bounds its write cycle, tWR <= 5 ms
 // (CAT24C256/D Rev. 16, Table 6). The driver's poll period is one tick here
@@ -58,6 +63,8 @@
 #include <stdint.h>
 
 #include "avrxt/clock.hpp"
+#include "avrxt/evsys.hpp"
+#include "avrxt/tcb.hpp"
 #include "avrxt/platform.hpp"
 #include "avrxt/ticker.hpp"
 #include "avrxt/twi.hpp"
@@ -489,6 +496,87 @@ void tf_two() {
     two_requesters<Ee1m>(1'000'000u, false);
 }
 
+// ---- g: the core's cost of a page and of a poll, on the cycle counter ----------
+//
+// The release listing counts the object's own work (docs/devices/
+// eeprom24.md, "The core"): a write piece about 150 cycles plus the copy's
+// 7 a byte (456 for a page), a poll about 145. Here one page is written at
+// 100 kHz with the kernel pumped by hand, every turn of the loop that
+// dispatches the object alone - its queue the only one not empty, so the
+// turn's dispatch is its own - timed on TCB2 and TCB3 cascaded at CLK_PER
+// (the ruler's own two reads, measured first, taken off). The turns are
+// printed in order: the first is the run's arrival and its piece cut and
+// posted, the second the tenure's answer arming the polls, then two a
+// poll (the period's firing sending it, its answer taken back). What a
+// turn holds beyond the object's own - the kernel's dispatch and the
+// event's match - is in the figure, which the listing leaves out: the
+// figures are printed beside the listing's, and the verdicts judge the
+// run (answered ok, its bytes read back).
+using GWatch = CascadedCounter<Tcb<2>, Tcb<3>>;
+using GCarry = EventChannel<2>;
+using GSnap = EventChannel<3>;
+uint32_t g_now() {
+    P::CriticalSection cs;   // nothing else reads the cascade; a habit that costs its few loads
+    return GWatch::read();
+}
+constexpr uint32_t at_g = 0x4C00;
+
+bool only_ee_ready() {
+    return !Ee::queue.empty() && R0::queue.empty() && R1::queue.empty() && RawWriter::queue.empty() &&
+           Ee400::queue.empty() && Ee1m::queue.empty() && Bus::queue.empty();
+}
+
+void tg_cost() {
+    print(serial, "g the core's cycles for a page and for a poll (the listing's count beside them)", crlf);
+    quiesce();
+    bench.owes(3);
+    GWatch::init(TcbClock::div1, GCarry{}, GSnap{});
+    GWatch::reset();
+    uint32_t ruler = 0xFFFFFFFFu;
+    for (uint8_t i = 0; i < 8; ++i) {
+        const uint32_t a = g_now();
+        const uint32_t b = g_now();
+        if (b - a < ruler) ruler = b - a;
+    }
+    const uint8_t salt = next_salt(at_g);
+    fill_out(at_g, 64, salt);
+    constexpr uint8_t most = 24;
+    uint32_t turns[most] = {};
+    uint8_t n_turns = 0;
+    const uint8_t n = static_cast<uint8_t>(R0::count + 1u);
+    (void)post<Ee>(EepromWrite{.at = at_g, .from = lend<Lease::reply>(static_cast<const uint8_t*>(out)),
+                               .len = 64, .reply = reply_to<R0, EepromDone>()});
+    const bool answered = wait_ticks<P>([&] {
+        TimeEvents<P>::process();
+        if (only_ee_ready()) {
+            const uint32_t t0 = g_now();
+            (void)K::step();
+            const uint32_t t1 = g_now();
+            if (n_turns < most) turns[n_turns++] = t1 - t0 - ruler;
+        } else {
+            (void)K::step();
+        }
+        return R0::count >= n;
+    }, write_budget(1, 100'000u));
+    Tcb<2>::disable(); Tcb<3>::disable(); GCarry::off(); GSnap::off();
+    const uint8_t polls = Ee::last_polls();
+    print(serial, "  the object's turns, in CLK_PER cycles (the ruler's ", ruler, " taken off):");
+    for (uint8_t i = 0; i < n_turns; ++i) print(serial, " ", turns[i]);
+    print(serial, crlf);
+    uint32_t poll_sum = 0;
+    for (uint8_t i = 2; i < n_turns; ++i) poll_sum += turns[i];
+    const uint32_t polls_seen = n_turns > 2 ? (n_turns - 2u) / 2u : 0u;
+    print(serial, "  the page: its arrival and piece ", n_turns > 0 ? turns[0] : 0u,
+          " (listing: about 150 + 456 for the copy), the tenure's answer ", n_turns > 1 ? turns[1] : 0u,
+          "; ", polls, " poll(s), ", polls_seen, " seen in pairs: ",
+          polls_seen ? poll_sum / polls_seen : 0u, " cycles a poll (listing: about 145)", crlf);
+    bench.verdict("the timed page write answered ok, 64 bytes",
+                  answered && R0::last.status == EepromStatus::ok && R0::last.moved == 64);
+    bench.verdict("every turn of the object was timed (at most 24)", n_turns >= 2u && n_turns < most);
+    const bool got = read_run<Ee, R0>(at_g, 64, 100'000u) && R0::last.status == EepromStatus::ok;
+    bench.verdict("and the page reads back whole", got && wrong(64) == 0u);
+}
+
 void register_tests() {
     bench.letter('a', "a probe and a run inside one page", ta_page);
     bench.letter('b', "a run across three page ends", tb_three_ends);
@@ -496,6 +584,7 @@ void register_tests() {
     bench.letter('d', "the write cycle's polls", td_polls);
     bench.letter('e', "a part busy at a run's start", te_busy);
     bench.letter('f', "two requesters, 400 kHz and 1 MHz", tf_two);
+    bench.letter('g', "the core's cycles for a page and a poll", tg_cost);
 }
 
 void help() {

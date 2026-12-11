@@ -102,10 +102,12 @@ driver follows the header. With DMAENx set, each hardware trigger moves
 DHR to DOR and then requests the next sample - so "the very first data
 has to be written to the DAC_DHRx before the first trigger". The request
 is not queued: a trigger before the DMA has answered the last one sets
-DMAUDRx, and the channel keeps converting old data until both the DMA
-channel and the converter are set up again (the underrun). In the
-double-data mode (DMADOUBLEx) one 32-bit write carries two samples, DHR
-and DHRB, and a request is raised every second trigger.
+DMAUDRx, and the chapter has the channel keep converting old data until
+both the DMA channel and the converter are set up again (the underrun);
+on this silicon a request left standing is answered once the channel
+serves it again, and the walk goes on ("Bench findings", letter `u`). In
+the double-data mode (DMADOUBLEx) one 32-bit write carries two samples,
+DHR and DHRB, and a request is raised every second trigger.
 
 **The waves (30.4.10, 30.4.11).** A triangle counter or a 12-bit LFSR
 (preloaded 0xAAA) is added to DHR at each trigger; both need TENx and
@@ -285,7 +287,23 @@ each; where the boards differ both are given, the RGT6's first.
 - **The waves and the format** (letter `k`): the triangle stepped 0..31
   over DHR by single steps, both ways; the noise read 0xAAA then 0xD55
   after DHR = 0 (figure 319's values); the signed format turned 0x7FF
-  into 0xFFF and 0x800 into 0x000 (table 307).
+  into 0xFFF and 0x800 into 0x000 (table 307). The other data formats,
+  read back on DOR: DHR12L takes bits 15:4 and ignores the low four
+  (0xABC0 to 0xABC), DHR8 the byte as DOR's top eight bits on both
+  channels (0xA5 to 0xA50), and one DHR12RD store sets both channels
+  (0x321 and 0xCDE), a code past 4095 refused - ten runs on each board.
+- **The underrun interrupt** (letter `u`, ten runs of it and ten of `z`
+  on each board): the player's channel held 100 us, DMAUDRIE1 set. The
+  DAC's request is not queued (30.4.9): every trigger across the hold but
+  the first, which issues the unanswered request, sets DMAUDR1, and the
+  vector was entered 49 times across it (the bound 47 to 50 from the 50
+  triggers), none before; `isr()` handed back DMAUDR1 and cleared it; DOR
+  held the level the channel loaded last and then old data, at most two
+  levels. After the hold the standing request is answered and the walk
+  goes on, 26 levels in 1 ms with no underrun; with the vector closed
+  DMAUDR1 stands at the hold's end. The program's recovery - `release()`,
+  `claim_stream()`, `enable()`, the engine's `start()` - then walks the
+  ramp with no underrun.
 - **The user trimming** (letter `k`): it kept code 14 against the
   factory's 14 on the RGT6, and 10 or 11 against 10 on the VGT6.
 - **Sample and hold** (letter `k`, printed): buffered on the LSE, sample
@@ -304,20 +322,16 @@ Driver gaps, each with its reason:
 
 - **The H503 and the H5Ex/H5Fx**: their manuals were not read; `Dac` is
   refused there by name (`neg/dac_manual_unread.cpp`).
-- **The underrun's automatic recovery**: an underrun stops the stream
-  until both the channel and the converter are set up again (30.4.9), and
-  the driver leaves that to the program (`release()`, `claim_stream()`,
-  `enable()`, the engine's `start()`), as letter `j` does after its
-  starved run.
+- **The underrun's automatic recovery**: 30.4.9 asks for the channel and
+  the converter to be set up again after an underrun, and the driver
+  leaves that to the program (`release()`, `claim_stream()`,
+  `enable()`, the engine's `start()`), as letter `u` does after its
+  staged underrun.
 - **The vendor's DAC library as an oracle**: not on the desk; the
   sequences were written from the chapter alone.
 
 Implemented, not bench-verified - each with what would measure it:
 
-- **The dual write (DHR12RD), the 12-bit left and the 8-bit writes**: a
-  letter reading DOR after each.
-- **The underrun interrupt**: the starved run of letter `j` with
-  DMAUDRIE set and the vector counted.
 - **Sample and hold holding a level**: a capacitor of 0.1 uF or more on
   PA4 (a wire on the bench), then the level read across Stop.
 - **The update-rate limit of HFSEL** (7 AHB cycles at 250 MHz): a

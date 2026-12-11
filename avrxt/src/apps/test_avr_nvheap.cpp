@@ -9,9 +9,11 @@
 // MEANS TO: the blocks it writes are supposed to still be there at the
 // next power-on and after the next reflash. That is the whole point of
 // the thing under test. What it touches is the free flash outside the
-// image - the hole between the code and the read-only data, and the tail
-// above the read-only data - plus the two map pages under FLASHEND. One
-// run of z costs about a dozen page erases out of a 1000-cycle budget.
+// image - the upper part of the hole between the code and the read-only
+// data, above the pages test_avr_nvm writes (nv_regions.hpp: no other
+// suite writes these, so a mount judges what this suite left) - plus the
+// two map pages under FLASHEND. One run of z costs about a dozen page
+// erases out of a 1000-cycle budget.
 //
 // IT NEEDS ITS FUSES. Under the shipping default (BOOTSIZE = 0) the
 // whole flash is one BOOT section, no software can write any of it, and
@@ -61,6 +63,7 @@
 #include "util/print.hpp"
 
 #include "board.hpp"
+#include "nv_regions.hpp"
 
 using SysClock = board::Clock;   // the board's HF source (board.hpp)
 constexpr SysClock clock;
@@ -100,7 +103,27 @@ constexpr Serial serial;
 /// against the silicon.
 using Layout = FlashLayout<128, 0>;
 
-using Heap = NvHeap<NvmFlash, 8, 2>;
+/// The flash this suite's heap uses: NvmFlash with the middle zone's
+/// floor raised past test_avr_nvm's pages (the hole's first
+/// nvm_scratch_pages, nv_regions.hpp) and no tail zone (another image's
+/// longer .rodata is flashed over the tail's bottom). What the heap
+/// finds at its next mount is then what this suite left there - or
+/// nothing, after a chip erase - and the mount's losses are this suite's
+/// to judge. Letter a judges NvmFlash's own zones; the heap runs on
+/// these.
+struct SuiteFlash : NvmFlash {
+    static std::array<FlashZone, zone_count> zones() {
+        std::array<FlashZone, zone_count> z = NvmFlash::zones();
+        const uint32_t nvm_top = Nvm::boot_end() + static_cast<uint32_t>(nvm_scratch_pages) * erase_size;
+        const uint32_t floor = z[0].floor > nvm_top ? z[0].floor : nvm_top;
+        z[0].floor = floor < z[0].ceiling ? floor : z[0].ceiling;
+        z[1].ceiling = z[1].floor;
+        return z;
+    }
+};
+static_assert(FlashMedia<SuiteFlash>);
+
+using Heap = NvHeap<SuiteFlash, 8, 2>;
 Heap heap;
 
 // The blocks this suite owns, and how long each one is when the suite is
@@ -195,7 +218,7 @@ bool write_block(uint16_t id, uint32_t len, bool in_place = false) {
 /// Read a block back and compare it, byte for byte, with the pattern it
 /// should hold.
 bool block_holds(uint16_t id, uint32_t len) {
-    const std::optional<NvBlock<NvmFlash>> b = heap.find(id);
+    const std::optional<NvBlock<SuiteFlash>> b = heap.find(id);
     if (!b || b->length != len) {
         return false;
     }
@@ -281,7 +304,7 @@ void ta_round_trip() {
             write_block(id_wide, 601));
     verdict("and it reads back exactly", block_holds(id_wide, 601));
 
-    const std::optional<NvBlock<NvmFlash>> b = heap.find(id_wide);
+    const std::optional<NvBlock<SuiteFlash>> b = heap.find(id_wide);
     if (b) {
         uint8_t tail[4];
         print(serial, "  the wide block sits at ", hex(b->address), ", ",
@@ -321,7 +344,7 @@ void tb_supersede() {
     verdict("the first version of the block is written",
             write_block(id_super, 80));
     verdict("and it reads back exactly", block_holds(id_super, 80));
-    const std::optional<NvBlock<NvmFlash>> first = heap.find(id_super);
+    const std::optional<NvBlock<SuiteFlash>> first = heap.find(id_super);
     const uint32_t first_addr = first ? first->address : 0;
     const uint32_t seq_before = heap.sequence();
     const uint8_t page_before = heap.map_page();
@@ -401,7 +424,7 @@ void tc_rewrite() {
     }
 
     verdict("a block is written to be rewritten", write_block(id_rewrite, 300));
-    const std::optional<NvBlock<NvmFlash>> before = heap.find(id_rewrite);
+    const std::optional<NvBlock<SuiteFlash>> before = heap.find(id_rewrite);
     verdict("and it is there", before.has_value());
     if (!before) {
         return;
@@ -409,7 +432,7 @@ void tc_rewrite() {
     const uint32_t addr = before->address;
 
     verdict("the rewrite is accepted", write_block(id_rewrite, 150, true));
-    const std::optional<NvBlock<NvmFlash>> after = heap.find(id_rewrite);
+    const std::optional<NvBlock<SuiteFlash>> after = heap.find(id_rewrite);
     verdict("the block is still there", after.has_value());
     if (!after) {
         return;
@@ -447,7 +470,7 @@ void td_reset() {
 
     verdict("the block is written and sealed", write_block(id_reset, 64));
     verdict("and it reads back before the reset", block_holds(id_reset, 64));
-    const std::optional<NvBlock<NvmFlash>> b = heap.find(id_reset);
+    const std::optional<NvBlock<SuiteFlash>> b = heap.find(id_reset);
     if (!b) {
         return;
     }
@@ -525,7 +548,7 @@ void tv_verify() {
 
     uint8_t present = 0, absent = 0, wrong = 0;
     for (const Known& k : known) {
-        const std::optional<NvBlock<NvmFlash>> b = heap.find(k.id);
+        const std::optional<NvBlock<SuiteFlash>> b = heap.find(k.id);
         if (!b) {
             ++absent;
             print(serial, "  id ", hex(k.id), " ", k.what, ": ABSENT", crlf);

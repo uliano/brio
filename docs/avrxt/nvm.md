@@ -644,24 +644,40 @@ exactly as they were, as 11.3.3 and 11.3.1.4 promise.
 - `test_avr_nvheap` `z` runs green on the DA too (51 verdicts, one run:
   the mount, the round trip, the map rotation, the rewrite in place and
   the persistence across a real reset, at its dozen page erases).
+- Where the bench heap runs: `test_avr_nvheap`'s heap is not on
+  `NvmFlash`'s two zones whole but on a media of the suite's own that
+  narrows them - the middle zone from the BOOT boundary plus 32 pages
+  (the first 32 are `test_avr_nvm`'s scratch, written by its letters d,
+  e and m) to the read-only data, and no tail zone (another image's
+  longer read-only data is flashed over its bottom) - so what the heap
+  finds at a mount is what that suite left there; its letter `a` still
+  judges `NvmFlash`'s own zones. The split follows a red on the
+  AVR128DB64: the heap found its blocks lost after `test_avr_nvm`, whose
+  letter d's 32-page erase covered the heap's pages; with the two
+  regions apart, `test_avr_nvm` z then `test_avr_nvheap` z three times,
+  every run green.
 
 ### The declared wear budget
 
 `test_avr_nvm z` uses a fixed set of pages so the arithmetic means
-something. Per run of `z`, counted in erase cycles:
+something: the first 32 pages of the scratch region, the block of its
+32-page erase, which every other leg shares; the 32 above are
+`test_avr_nvheap`'s, whose heap must find at its next mount what it
+left there, so no two suites write one page. Per run of `z`, counted in
+erase cycles:
 
 | Storage | Erase cycles per run | Endurance | Runs before the spec |
 |---------|----------------------|-----------|----------------------|
-| scratch page 0 (65536) | 2 | 1000 | ~500 |
-| scratch page 1 (66048) | 3 | 1000 | ~330 |
-| scratch pages 40..43 | 2 each | 1000 | ~500 |
-| the other scratch pages 2..63 | 1 each | 1000 | ~1000 |
+| scratch page 0 (65536) | 3 | 1000 | ~330 |
+| scratch page 1 (66048) | 4 | 1000 | ~250 |
+| scratch pages 24..27 | 3 each | 1000 | ~330 |
+| the other scratch pages 2..31 | 2 each | 1000 | ~500 |
 | EEPROM bytes 0..7, 16..23, 32..63, 96..103 | at most 10 | 100k | ~10000 |
 | User Row | 0 | Flash class | - |
 
 Letter `u` costs the User Row **one erase cycle per run** and is
-therefore not part of `z`; letter `m` (a DA only) costs scratch page 44
-(88064) two erase cycles per run - the marker's erase and the cleanup
+therefore not part of `z`; letter `m` (a DA only) costs scratch page 28
+(79872) two erase cycles per run - the marker's erase and the cleanup
 erase - and is outside `z` too. Letter `g` needs a fuse change and works on
 two pages of its own, high in the Flash and outside the scratch region
 (113664 and 114176 under the geometry it asks for), at about four erase
@@ -1037,6 +1053,9 @@ Implemented but not bench verified:
 - **The DA's lower PFM endurance** (DS80000882C 2.17.1, 1k instead of
   10k): the wear budget above already assumes it; measuring it means
   wearing a page out, a thousand erase cycles of the part on the desk.
+- **Letter `m` on its page 28 (79872) on the AVR DA**: the finding above
+  has the marker on page 44 (88064); the letter's page is 28, on which no
+  DA has run it, the AVR128DA48 being off the desk.
 - **2.7.1's positive control**: a window write outside BOOT, accepted -
   the scratch region is BOOT-mirrored under the bench geometry, and
   BOOTSIZE below 64 would be needed (a fuse change).

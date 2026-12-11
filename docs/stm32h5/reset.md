@@ -198,9 +198,11 @@ the reset.
 - `Iwdg` - `refresh()` (one store, any context), `unlock()`, `lock()`,
   `start()`, `running()` (ONF), `force_reset()`, `status()`, `busy()`,
   `sync()` (bounded: `sync_spin_limit` turns), the readbacks,
-  `configure(cfg)` and `configure<cfg>()` (no start, and on a watchdog
-  never started they answer false: the window and early-interrupt
-  values do not cross until it runs), `arm(cfg)` (start, configure, and
+  `configure(cfg)` and `configure<cfg>()` (no start; WINR written last,
+  after PR, RLR and EWCR have crossed and EWCR's own refresh has
+  completed, so that a change of the window reloads the counter with the
+  new RL; on a watchdog never started they answer false: the window and
+  early-interrupt values do not cross until it runs), `arm(cfg)` (start, configure, and
   - only when the window is off - the closing refresh, after waiting out
   the refreshes the configuration's own writes started),
   `flag()`, `acknowledge()`, `isr()`, `debug_freeze()`.
@@ -279,9 +281,11 @@ the BKPT returns - with a debugger that resumes past it.
 `Iwdg::refresh()` and `Wwdg::refresh()` are one store each.
 `Iwdg::acknowledge()` is a load and a store; `isr()` adds a load and a
 test. `Iwdg::configure()` is six stores (the key, PR, RLR, EWCR, WINR
-and the closing lock) and two bounded waits for the crossing, which
+and the closing lock), three bounded waits for a crossing, which
 takes up to 6 LSI periods (204 us at table 47's 29.4 kHz floor, the
-floor for a junction up to 130 C);
+floor for a junction up to 130 C), and between the second and the WINR
+store a spin of 2 Tk + Tp at that floor for EWCR's own refresh (202 us at
+/4);
 `sync_spin_limit` (200000 turns, at least 1.6 ms at 250 MHz) is the
 safety net, and on a stopped watchdog it is reached (below). `arm()`
 adds the start and, with the window off, a spin of 2 Tk + Tp at that
@@ -334,6 +338,17 @@ refresh below), every verdict passing.
   IWDG_EWCR register also triggers a refresh" did not happen for that
   store. `acknowledge()` is the keyless store, so a handler that logs
   leaves the time-out intact.
+- **A window written right after EWCR does not leave the counter at
+  RL.** With WINR stored at once after PR, RLR and EWCR (49.4.4's window
+  sequence as printed), an `arm()` at /4, RL 0x7FF and WIN 0x400 followed
+  by a refresh 0x600 periods later - the counter at 0x1FF, inside the
+  window, had the window's reload taken RL - reset the board, 10 runs of
+  10 on the STM32H562RGT6. So `configure()` writes WINR only after the
+  other three have crossed and EWCR's own refresh has had its 2 Tk + Tp.
+  Under that sequence the same refresh is inside the window and taken,
+  and one sent above the window then resets the board 143 to 175 us
+  later (the bound 14 LSI periods, 476 us at the floor) - letter i's leg
+  9, ten runs of ten on each board.
 - **A refresh sent too soon after the configuration is lost.** With the
   prescaler changed to /8 and an early interrupt asked for (RL 1200, EWIT
   600), a closing refresh sent at once after `configure()` came back left
@@ -389,13 +404,31 @@ refresh below), every verdict passing.
   `hard_fault_reset()` keeps a valid one. An undefined instruction with
   the UsageFault disabled reached `hard_fault_reset()` with CFSR 0x10000
   (UNDEFINSTR) and HFSR 0x40000000 (FORCED) and left `kernel_fault`.
+- **Each enabled fault is taken at its own vector** (`Faults::enable()`,
+  letter i, legs 11 to 13, ten runs on each board): a branch into the
+  peripheral region at MemManage (IACCVIOL), a load past the SRAM at
+  BusFault (PRECISERR, BFAR the address), a divide by zero under
+  DIV_0_TRP at UsageFault (DIVBYZERO), none escalated, and
+  `hard_fault_reset()` at each vector left `kernel_fault` and reset by
+  software.
+- **A software reset stops a running IWDG** (leg 10): armed for 2048
+  periods of LSI / 4, then `Reset::software()` - SFTRSTF and PINRSTF
+  alone, and ONF 0 at the next boot and 400 ms later, as RM0481 11.3.2
+  has it, not only 49.4.3's IWDG reset input.
+- **`boot_cause()` on the silicon**: at every leg's boot it read
+  software or watchdog, warm, matching the flags; a Standby's exit reads
+  other, warm ([pwr.md](pwr.md), "A wake-up pin's edge ends a
+  Standby").
 - **One token lost in 28 runs, not explained.** In the first run after
   a flash, the boot after `Iwdg::force_reset()` found the suite's
   `.noinit` token invalid and printed the menu instead of resuming. The
   boot line prints the token's words, and in the other 27 runs and the
   six on both boards the token held. A boot that loses `.noinit` would
   lose the panic record the same way; the cause (an SRAM erase, a
-  second reset, the write's timing) is not established.
+  second reset, the write's timing) is not established. A loss came back
+  in one image of the suite at leg 4's boot (the WWDG's time-out), 4 runs
+  of 4 on the STM32H562RGT6, and went away when the image's code moved;
+  its cause is not established either.
 
 ## Not covered yet
 
@@ -411,26 +444,18 @@ Driver gaps, each with its reason:
 
 Implemented, not bench-verified, each with what would measure it:
 
-- **The IWDG window's refusal of an early refresh**: `force_reset()`
-  exercises a closed window; a refresh inside a real window at the
-  wrong time needs a leg of its own.
 - **49.6's refresh on a keyed EWCR write**: `configure()` writes EWCR
   keyed and then WINR, whose own reload makes the question moot there;
   a leg acknowledging after the unlock key would measure it.
-- **`arm()` with a window** (WIN below RL): no closing refresh, the WINR
-  write's own reload; the suite's legs run with the window off.
-- **Whether a reset the IWDG did not cause stops it** (a software reset,
-  a panic's, the NRST pin): RM0481 49.4.3 names only the IWDG's reset
-  input; a leg of letter `i` that arms the IWDG with a long time-out and
-  resets through `Reset::software()` would read `Iwdg::running()` at the
-  next boot.
-- **`Faults::enable()` taking a fault at its own vector** (MemManage,
-  BusFault, UsageFault): a leg that faults with each enabled.
-- **`boot_cause()`'s map on the silicon**: the decode is walked by the
-  host test over every record; a cold power cycle and a pin reset after
-  it, read at the next boot by letter `a` of `test_stm32h5_usb` (which
-  prints the cause), would establish the two readings on the chip, and a
-  Standby's exit the third.
+- **Whether the NRST pin stops a running IWDG**: a software reset does
+  (Bench findings, leg 10); a pin reset needs a hand on the board's
+  button, read at the next boot by `Iwdg::running()`.
+- **`boot_cause()`'s cold reading and its pin reading**: the decode is
+  walked by the host test over every record, and the software, watchdog
+  and Standby readings are read on the chip (Bench findings); a cold
+  power cycle and a pin reset after it, read at the next boot by letter
+  `a` of `test_stm32h5_usb` (which prints the cause), would establish
+  the other two.
 - **The other classes' parts** (H503, H523/533, H543/553, H5Ex/H5Fx):
   compiled from their headers by `brio check stm32h5`, with RM0481's
   rules; the H503's and the H5Ex/H5Fx's manuals were not read.

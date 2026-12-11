@@ -27,8 +27,8 @@
 //   b  THE HANDSHAKES on the LSE: ARROK, CMP1OK, REPOK and DIEROK in
 //      cycles and counter clocks, the start's latency, and ES0565 2.11.3
 //      (a DIER write clears the flag it touches) reproduced
-//   c  THE RATE: LPTIM1 counting the LSE for 4096 counts against HCLK;
-//      LPTIM2 on the LSI
+//   c  THE RATE: LPTIM1, then LPTIM3 to LPTIM6, counting the LSE for 4096
+//      counts against HCLK; LPTIM2 on the LSI
 //   d  THE CAPTURE with no pad: the LSE and the LSI on LPTIM1's channel 2
 //      with the kernel on PCLK3 /16, the HSI/1024 on LPTIM2's
 //   e  A PWM on PB4: LPTIM1 channel 2 on the LSE, high time and period on
@@ -217,36 +217,50 @@ void tb_handshakes() {
 // =============================================================================
 // c - the rate
 // =============================================================================
+/// Instance L counting the LSE for 4096 counts against HCLK: its set-up and
+/// the ppm. `name` suffixes the verdicts (empty for LPTIM1).
+template <class L>
+void lse_rate(const char* label, const char* name) {
+    console_drain();
+    L::init();
+    L::kernel_clock(LptimClock::lse);
+    const bool ok = lptim_bring_up<L>({}, 0u, 0xFFFFu) && L::start_continuous();
+    // From one count's edge to the edge 4096 counts later (125 ms), each end
+    // found by a polling loop on two agreeing reads.
+    // A count that never moves ends the first wait at 10 ms (some 330 counts), a
+    // count that stops short the second at 250 ms.
+    uint16_t c0 = L::count_raw();
+    (void)wait_until<Ruler>([&c0] { return L::count_raw() != c0; }, 10'000u);
+    const uint32_t t0 = CycleCounter::now();
+    c0 = L::count_raw();
+    (void)wait_until<Ruler>([&c0] { return static_cast<uint16_t>(L::count_raw() - c0) >= 4096u; }, 250'000u);
+    const uint32_t cycles = CycleCounter::now() - t0;
+    L::release();
+    const double want = 4096.0 * cycles_per_lse;   // 31250000
+    const int32_t ppm = static_cast<int32_t>((static_cast<double>(cycles) - want) * 1e6 / want);
+    print(serial, "  ", label, ": 4096 LSE counts in ", cycles, " cycles (", ppm, " ppm against 31250000)", crlf);
+    bench.verdict("the instance on the LSE set up", name, ok);
+    // The crystal bound of the platform suite (two crystals of 50 ppm each,
+    // 110) plus the two ends, each one turn of a loop reading CNT over APB3
+    // (wait_until()'s turn, a few tens of cycles, under 1 ppm of 31.25
+    // million): 112 ppm. A count that stopped short ends the wait at 250 ms,
+    // twice the 125 ms expected, far outside the bound.
+    bench.verdict("the LSE counted against HCLK within 112 ppm", name, ppm >= -112 && ppm <= 112);
+}
+
 void tc_rate() {
     if (!lse_ok()) {
         bench.verdict("the LSE runs", false);
         return;
     }
-    console_drain();
-    L1::init();
-    L1::kernel_clock(LptimClock::lse);
-    const bool ok = lptim_bring_up<L1>({}, 0u, 0xFFFFu) && L1::start_continuous();
-    // From one count's edge to the edge 4096 counts later (125 ms), each end
-    // found by a polling loop on two agreeing reads.
-    uint16_t c0 = L1::count_raw();
-    while (L1::count_raw() == c0) {
-    }
-    const uint32_t t0 = CycleCounter::now();
-    c0 = L1::count_raw();
-    uint16_t c = c0;
-    while (static_cast<uint16_t>(c - c0) < 4096u) {
-        c = L1::count_raw();
-    }
-    const uint32_t cycles = CycleCounter::now() - t0;
-    L1::release();
-    const double want = 4096.0 * cycles_per_lse;   // 31250000
-    const int32_t ppm = static_cast<int32_t>((static_cast<double>(cycles) - want) * 1e6 / want);
-    print(serial, "  4096 LSE counts in ", cycles, " cycles (", ppm, " ppm against 31250000)", crlf);
-    bench.verdict("LPTIM1 on the LSE set up", ok);
-    // The crystal bound of the platform suite (two crystals of 50 ppm each,
-    // 110) plus the two ends, each one turn of a loop reading CNT over APB3
-    // (a few tens of cycles, under 1 ppm of 31.25 million): 112 ppm.
-    bench.verdict("the LSE counted against HCLK within 112 ppm", ppm >= -112 && ppm <= 112);
+    lse_rate<L1>("LPTIM1", "");
+    // LPTIM3 to LPTIM6, which no other letter drives (LPTIM4 the reduced
+    // set), the same count: their gates, resets, base addresses and
+    // CCIPR2's kernel fields on the silicon.
+    lse_rate<Lptim<3>>("LPTIM3", " (LPTIM3)");
+    lse_rate<Lptim<4>>("LPTIM4", " (LPTIM4)");
+    lse_rate<Lptim<5>>("LPTIM5", " (LPTIM5)");
+    lse_rate<Lptim<6>>("LPTIM6", " (LPTIM6)");
 
     // LPTIM2 on the LSI, against the same ruler.
     Rcc::lsi_enable(true);

@@ -81,6 +81,7 @@
 #include "avrxt/clock.hpp"
 #include "avrxt/delay.hpp"
 #include "avrxt/evsys.hpp"
+#include "avrxt/platform.hpp"
 #include "avrxt/rtc.hpp"
 #include "avrxt/tcb.hpp"
 #include "avrxt/ticker.hpp"
@@ -137,6 +138,10 @@ volatile uint16_t rtc_cmp_irqs = 0;
 volatile uint16_t captures = 0;
 volatile uint16_t cap_a = 0;
 volatile bool meter_on = false;
+// cap_a and captures are two-byte words TCB0's vector writes: a letter
+// copies them whole (util/test_wait.hpp's whole(): this core loads them a
+// byte at a time, and a capture landing between the loads would hand back
+// the halves of two periods).
 #if defined(RTC_EVGEN0SEL_gm)
 // Letter p's averaging: the sum, the shortest and the longest of the
 // periods captured since the last clear.
@@ -724,12 +729,12 @@ void t7_together() {
     ChPit::source(EvPitDiv<64>{});
     meter_on = true;
     FrequencyMeter<T0>::init(clock, ChPit{});
-    captures = 0;
+    cli(); captures = 0; sei();
     hold_ms(50);
-    const uint16_t div1_ticks = cap_a;
+    const uint16_t div1_ticks = brio::whole<brio::AvrPlatform>(cap_a);
     Rtc::prescaler(RtcPrescaler::div32);
     hold_ms(50);
-    const uint16_t div32_ticks = cap_a;
+    const uint16_t div32_ticks = brio::whole<brio::AvrPlatform>(cap_a);
     Rtc::prescaler(RtcPrescaler::div1);
     print(serial, "  PIT_DIV64 period: ", div1_ticks, " ticks with PRESCALER=DIV1, ",
           div32_ticks, " with DIV32 (nominal ", 64u * (ticks_per_rtc_x100 / 100), ")", crlf);
@@ -983,8 +988,8 @@ void tp_pit_slots() {
     cli(); captures = 0; sei();
     uint32_t a = 0, b = 0;
     const bool st = stamp(a, 1500) && stamp(b, 1500);
-    const uint16_t m64 = cap_a;
-    const uint16_t n_caps = captures;
+    const uint16_t m64 = brio::whole<brio::AvrPlatform>(cap_a);
+    const uint16_t n_caps = brio::whole<brio::AvrPlatform>(captures);
     print(serial, "  together: slot 0 DIV64 ", m64, " ticks (", n_caps, " captures meanwhile), "
           "slot 1 DIV4096 ", b - a, " ticks", crlf);
     verdict("selecting slot 1 leaves slot 0's divider", kept0 == PitEventDiv::div64);

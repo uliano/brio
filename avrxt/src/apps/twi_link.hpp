@@ -279,10 +279,16 @@ constexpr uint16_t get16(const uint8_t* p) {
 /// is off: see the header comment on deafness).
 /// `flag_host` brings the host half up as well - COMBINED mode, the
 /// configuration the arbitration case needs on both boards at once.
+/// `flag_after_stop` (arb only): the host's START waits for the DUT's
+/// tenure to END - the rendezvous's Busy, then Idle - and `aux16`
+/// microseconds more, counted from that Stop; the way a peer whose host
+/// refuses a Busy bus (the SAM C21's) races the DUT's next START. The
+/// AVR peer ignores it.
 inline constexpr uint8_t flag_general_call = 0x01;
 inline constexpr uint8_t flag_deaf = 0x02;
 inline constexpr uint8_t flag_stop_interrupt = 0x04;
 inline constexpr uint8_t flag_host = 0x08;
+inline constexpr uint8_t flag_after_stop = 0x10;
 
 /// `Params::pattern` for the bytes the client serves to a reading host.
 inline constexpr uint8_t pattern_counting = 0;   ///< seed, seed+1, seed+2, ...

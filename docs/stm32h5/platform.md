@@ -242,7 +242,10 @@ board, every run green:
   handler's body 20; an `idle()` returned at once by a pending line 56,
   the tick's handler included.
 - **The breadcrumb** (letter g) sits at 0x20000000, the bottom of SRAM1,
-  and is taken once.
+  and is taken once. A `panic()` with no debugger attached escalates its
+  BKPT to HardFault, and the record crosses the reset the handler makes
+  (`test_stm32h5_reset`, [reset.md](reset.md), "The breadcrumb
+  crosses").
 - **The runtime's six testable functions** (letter t) - `memcpy`,
   `memmove`, `memset`, `memcmp`, `strlen` and `memchr`, `abort` being
   the seventh - pass rt/selftest.hpp's cases against the symbols the
@@ -274,7 +277,3 @@ Implemented but not bench-verified:
   but no `.fast_text` path is placed or timed; letter s's transmit
   interrupt timed under `InRam` would measure what the uncached system
   bus costs against the cached flash.
-- **A `panic()` with no debugger attached**: its BKPT is to end in the
-  crt's HardFault spin once the upload has cleared DHCSR, and no letter
-  provokes a panic to watch it; a letter that panics on request, read
-  over the debug port after, would measure it.

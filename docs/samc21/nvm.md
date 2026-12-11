@@ -364,6 +364,12 @@ by name. Nothing to wire: everything under test is inside the chip.
   confined to one reading. Eight erases measure 7252..7822 us against the
   7912 us the same eight cost on RWWEE, which is the same operation timed
   where the CPU survives it.
+- **Through an RWWEE operation the tick count keeps step**, which a
+  main-array operation makes impossible: `test_samc_journal` letter `d`
+  holds it over three consecutive collections against TC0+TC1 counting
+  OSC48M - a counter no handler drives - within two ticks either way;
+  both read 17 ms in each of twenty runs, the cycle stopwatch 17260 to
+  17306 us.
 - **Every malformed request is refused, not half-performed**: an
   unaligned page address, a partial page, an address past the array, a
   row erase at a page boundary, and a main-array address handed to the
@@ -434,6 +440,17 @@ by name. Nothing to wire: everything under test is inside the chip.
   states - and 13114 again after INVALL, the invalidated cache refilling
   on the first turn.
 
+**`Nvm::isr()` bound in the handler** (letter h, ten runs of ten): with
+ERROR armed alone the body answered ERROR over one entry, cleared it, and
+left STATUS.PROGE for the caller; with READY armed after an RWWEE erase
+took it down, the erase's end was taken in the handler, the body
+answering READY, the row erased whole.
+
+**A read through the cache after a row rewrite** (letter m, one run - a
+row of wear each): with the cache on, the page read just before the
+erase and the program reads the new pattern right after them, with no
+INVALL.
+
 ## Not covered yet
 
 Driver gaps (not built):
@@ -465,19 +482,14 @@ Driver gaps (not built):
 
 Implemented but not bench-verified:
 
-- `read_mode` (no letter sets anything but the default), and the cache's
-  COHERENCE across a flash write (its performance is measured above): a
-  read of a cached flash word around a row rewrite would measure it.
+- `read_mode` (no letter sets anything but the default).
+- The cache's coherence across a row rewrite beyond what a program sees:
+  letter m reads the new pattern through the cache (Bench findings), one
+  run, each a row of wear; whether a stale line survived and was
+  replaced is not observable from the core.
 - Power reduction (`enter_power_reduction`, `exit_power_reduction`,
   `sleep_power`): the block reports PRM, but nothing here exercises it in
   the sleep modes that give it meaning.
-- `Nvm::isr()` from a real handler - every command in the suite is
-  awaited by polling READY, and the vector is deliberately unbound.
-- The tick count keeping step through an RWWEE operation, which a
-  main-array operation makes impossible: `test_samc_journal` letter `d`
-  holds it, over three consecutive collections, against TC0+TC1 counting
-  OSC48M - a counter no handler drives - within two ticks either way; a
-  `z` run on the board measures it.
 - The 15/16/17 flash sizes: compile-checked only. The geometry comes
   from the device header, so a smaller part is expected to work, and
   `geometry_matches()` is the runtime check that would catch it not

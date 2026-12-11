@@ -728,14 +728,16 @@ implemented):
 Implemented, not bench-verified:
 
 - **Every verb on the STM32H5's silicon but the asynchronous transport of
-  USART1 and USART3**: the factoring was judged by the STM32G0's images and
-  the host suite, and the STM32H5 has run USART1's task, USART3's on its
-  half-duplex wire (on the bus clock with the GPDMA, and at 1 Mbaud on
-  PLL2's and PLL3's Q outputs) and nothing else; the rows of table 625 on
-  the other instances (the prescaler's above all, which the table does not
-  state), the HSI's, the CSI's and the LSE's kernel clocks and the
-  personalities would be measured by a serial suite on a pair of instances,
-  as the STM32G0's does there.
+  USART1, USART2 and USART3**: the factoring was judged by the STM32G0's
+  images and the host suite, and the STM32H5 has run USART1's task,
+  USART3's on its half-duplex wire (on the bus clock with the GPDMA, and
+  at 1 Mbaud on PLL2's and PLL3's Q outputs), and USART2's task and
+  receive engine across the pair of boards, on the bus clock from 9600
+  baud to 10 Mbaud and on the HSI, CSI and LSE kernel clocks, the
+  prescaler at /4 and /8 ([the STM32H5 USART
+  page](../stm32h5/usart.md)), and nothing else; the rows of table 625
+  on the other instances and the personalities would be measured by a
+  serial suite on a pair of instances, as the STM32G0's does there.
 - **A kernel clock that follows the core through a divisor other than
   1** (`core_divisor`): taken by the host suite alone; no family has one
   yet.

@@ -15,7 +15,8 @@
 // wires, addressed to nobody (twi_link's deaf_addr, 0x5D), with the other
 // board on its console or on `twi_peer` in command mode, whose client
 // answers 0x6B alone; no letter drives B6/B7 push-pull or walks their
-// pulls (the external pull-ups sit there). A loop of two instances of
+// pulls (the external pull-ups sit there); letter d's I2C2 and I2C3 run on
+// pads of their own (the pads section). A loop of two instances of
 // one board is not possible on this wiring: a pad takes one alternate
 // function at a time (RM0481 13.3.2's AFR), and no wire joins a second
 // pair of pads to PB6/PB7.
@@ -48,8 +49,11 @@
 //      rules, the wake's conditions
 //   c  the timing on the wire: SCL's period measured on the pad against
 //      the arithmetic's floor and its derived ceiling, four kernels
-//   d  the address NACK: every shape, both instances, both mechanisms,
-//      one interrupt a tenure, the bus and TXDR clean after
+//   d  the address NACK: every shape, I2C1 and I2C4, both mechanisms,
+//      one interrupt a tenure, the bus and TXDR clean after; I2C2 and I2C3
+//      on pads of their own under the pads' own pull-ups, at Sm on the
+//      interrupt, each pad's level printed first and an instance whose pad
+//      reads low under its pull-up skipped
 //   f  recover(), unstick() on a healthy wire, the idle sweep
 // The peer letters (`y`):
 //   p  the peer: a ping, its ident
@@ -74,11 +78,15 @@
 //   v  the hosts on PLL3's R (50 MHz, the suite's clock type asks for it):
 //      I2C1 and I2C4, interrupt and dma, against I2C1 and I2C4 clients at
 //      Sm and Fm, every byte; Fm+ printed; the kernel field and rate
-//   w  this board's client written and read by the peer's host
+//   w  this board's client written and read by the peer's host, polled
+//      and then driven from its two vectors (isr(), error_isr())
 //   x  the wake from Stop: this board's client woken by the peer's host
 //      addressing it, the write whole once the clock is back
 //   j  the contention test: the engines under twelve copy engines (GPDMA
-//      memory-to-memory blocks), every byte, every interrupt, every answer
+//      memory-to-memory blocks), every byte, every interrupt, every answer;
+//      then the copies above the receive channel, started for each short
+//      read's last byte, which comes late at STOPF: i2c_ok exact or
+//      i2c_dma_fault, never a wrong byte under i2c_ok, the late rate printed
 //   l  a transfer error on the engines: a write whose channel reads past the
 //      SRAMs, a read whose channel writes to the core's private bus; the
 //      status, the bus released within a byte and the STOP, the peer's
@@ -87,11 +95,13 @@
 //      completion within 20 ms, recover() under the hold, both lines sampled
 //      under it and after, and the arbiter's next request started at once
 //      under the hold - a probe of nobody, no unstick() - judged by its
-//      status, i2c_line_held inside start(), and the peer's count); the peer
-//      holds SDA (a tenure into it answered i2c_bus_busy inside start(), then
-//      after a PE cycle i2c_line_held inside start(), no SCL fall at the peer,
-//      the bus free at the peer's STOP); SDA held until three SCL falls
-//      (unstick()); a tenure exact after each
+//      status, i2c_line_held inside start(), and the peer's count; then
+//      unstick() inside the stretch, answering i2c_unstick_clock_held with
+//      nothing driven); the peer holds SDA (a tenure into it answered
+//      i2c_bus_busy inside start(), then after a PE cycle i2c_line_held
+//      inside start(), no SCL fall at the peer, the bus free at the peer's
+//      STOP); SDA held until three SCL falls (unstick()); a tenure exact
+//      after each
 //
 // build: boards = h562rg,h562vg
 // build: monitor_speed = 115200
@@ -160,6 +170,20 @@ using Raw4 = I2c<4>;
 using SclPin = Pin<'B', 6>;
 using SdaPin = Pin<'B', 7>;
 
+// I2C2 and I2C3 for letter d, each on its own pads, pulled up by the pads'
+// own pull-ups (no resistor on any of them): I2C2 on PB10 (SCL) and PB12
+// (SDA), I2C3 on PA8 (SCL) and PC9 (SDA), all at AF4 (DS14258 table 15).
+// PB11, I2C2's other SDA, is not bonded on either package; PA8 is I2C3's
+// one SCL bonded on both. PB10 and PB12 reach no wire; PC9 also runs to the
+// board's microSD socket (SDMMC1_D1), which must hold no card (its trace is
+// counted in letter d's 20 pF); PA8 is the pair's fifth SPI wire, so the far
+// board must leave its PA8 undriven (twi_peer and console do: a pad out of
+// reset is analog).
+constexpr I2cPins pins2{.scl = {'B', 10, PinFunction::af4}, .sda = {'B', 12, PinFunction::af4}};
+constexpr I2cPins pins3{.scl = {'A', 8, PinFunction::af4}, .sda = {'C', 9, PinFunction::af4}};
+using Host2 = I2cHost<2, pins2>;
+using Host3 = I2cHost<3, pins3>;
+
 /// The address nobody on this bus holds (twi_link.hpp's deaf_addr).
 constexpr uint8_t nobody = twilink::deaf_addr;
 /// The address the peer's client takes in the serve actions.
@@ -167,7 +191,7 @@ constexpr uint8_t peer_addr = 0x42;
 /// The fault code tenure() answers when its own bound ran out.
 constexpr uint8_t tenure_timed_out = 0xEE;
 
-enum class Live : uint8_t { none, h1, h1d, h4, h4d, client };
+enum class Live : uint8_t { none, h1, h1d, h4, h4d, h2, h3, client, client_irq };
 volatile uint32_t wake_entries = 0;
 volatile Live live = Live::none;
 volatile bool host_done = false;
@@ -195,6 +219,10 @@ constexpr Live live_of() {
         return Live::h1d;
     } else if constexpr (std::is_same_v<H, Host4>) {
         return Live::h4;
+    } else if constexpr (std::is_same_v<H, Host2>) {
+        return Live::h2;
+    } else if constexpr (std::is_same_v<H, Host3>) {
+        return Live::h3;
     } else {
         return Live::h4d;
     }
@@ -206,6 +234,8 @@ void release_all() {
     Host1D::release();
     Host4::release();
     Host4D::release();
+    Host2::release();
+    Host3::release();
     Client1::release();
 }
 
@@ -257,6 +287,26 @@ uint8_t tenure(uint8_t addr, const uint8_t* tx, uint8_t txn, uint8_t* rx, uint8_
         return tenure_timed_out;
     }
     return host_status;
+}
+
+/// Host H on its own pads `p` with the pads' own pull-ups (letter d's I2C2
+/// and I2C3): init() on the HSI, the pulls raised once init() has handed the pads to
+/// the block (its pad configuration has none), 100 us for the lines to rise
+/// (the arithmetic in letter d), then a PE cycle that clears whatever the
+/// block latched while they floated. True when init() and the PE cycle
+/// succeeded and both lines read high.
+template <typename H, I2cPins p>
+bool bring_pulled() {
+    release_all();
+    const bool ok = H::init(clock);
+    live = ok ? live_of<H>() : Live::none;
+    using Scl = Pin<p.scl.port, p.scl.pin>;
+    using Sda = Pin<p.sda.port, p.sda.pin>;
+    Scl::pull(PinPull::up);
+    Sda::pull(PinPull::up);
+    spin_us<Ruler>(100);
+    const bool rec = H::recover();
+    return ok && rec && Scl::read() && Sda::read();
 }
 
 // =============================================================================
@@ -715,7 +765,8 @@ void tc_rates() {
 // =============================================================================
 
 template <typename H>
-uint16_t nack_shapes(I2cEngine e, uint16_t& bad_entries) {
+uint16_t nack_shapes(I2cEngine e, uint16_t& bad_entries, I2cSpeed speed = I2cSpeed::fast_400k,
+                     uint32_t settle_us = 30, const char* who = "") {
     static uint8_t out[4] = {1, 2, 3, 4};
     static uint8_t in[4];
     struct Shape {
@@ -726,19 +777,63 @@ uint16_t nack_shapes(I2cEngine e, uint16_t& bad_entries) {
     uint16_t wrong = 0;
     for (const Shape& sh : shapes) {
         tally.clear();
-        const uint8_t st = tenure<H>(nobody, sh.txn ? out : nullptr, sh.txn, sh.rxn ? in : nullptr, sh.rxn,
-                                     I2cSpeed::fast_400k, e);
-        spin_us<Ruler>(30);
-        const bool clean = !Raw1::busy() && !Raw4::busy() && (H::Resource::flags() & I2cFlag::txe) != 0u;
+        const uint8_t st = tenure<H>(nobody, sh.txn ? out : nullptr, sh.txn, sh.rxn ? in : nullptr, sh.rxn, speed, e);
+        spin_us<Ruler>(settle_us);
+        const bool clean = !Raw1::busy() && !Raw4::busy() && !H::Resource::busy() &&
+                           (H::Resource::flags() & I2cFlag::txe) != 0u;
         if (st != i2c_nack_addr || !clean) {
             ++wrong;
-            print(serial, "    tx ", sh.txn, " rx ", sh.rxn, ": status ", st, " ISR ", hex(H::Resource::flags()), crlf);
+            print(serial, "   ", who, " tx ", sh.txn, " rx ", sh.rxn, ": status ", st, " ISR ", hex(H::Resource::flags()),
+                  crlf);
         }
         if (tally.ev != 1u || tally.er != 0u || tally.dma != 0u) {
             ++bad_entries;
         }
     }
     return wrong;
+}
+
+/// Pad P's level under its own pull-up and under its own pull-down, the pad
+/// an input, then released to analog. THE SETTLE, 100 us a pull: 50 kOhm
+/// (RPU's and RPD's ceiling, DS14258 table 58) into at most 100 pF (PA8's
+/// wire, the most loaded of the four) is 5 us, twenty time constants.
+template <typename P>
+void pad_levels(bool& up, bool& down) {
+    P::input(PinPull::up);
+    spin_us<Ruler>(100);
+    up = P::read();
+    P::input(PinPull::down);
+    spin_us<Ruler>(100);
+    down = P::read();
+    P::release();
+}
+
+/// Letter d's leg on host H at its own pads `p`: both pads' levels under
+/// each pull printed; with both high under the pull-up, the host brought up
+/// on them (bring_pulled()) and every shape run to nobody at Sm on the
+/// interrupt, judged; otherwise the leg's two verdicts skipped with `why`.
+template <typename H, I2cPins p>
+void own_pads_leg(const char* name, const char* why) {
+    release_all();
+    using Scl = Pin<p.scl.port, p.scl.pin>;
+    using Sda = Pin<p.sda.port, p.sda.pin>;
+    bool scl_up = false, scl_down = true, sda_up = false, sda_down = true;
+    pad_levels<Scl>(scl_up, scl_down);
+    pad_levels<Sda>(sda_up, sda_down);
+    print(serial, " ", name, " released, under the pull-up then the pull-down: SCL ", scl_up ? 1 : 0,
+          scl_down ? 1 : 0, ", SDA ", sda_up ? 1 : 0, sda_down ? 1 : 0, " (10 is a free pad)", crlf);
+    if (!scl_up || !sda_up) {
+        bench.skip(why, name);
+        bench.skip(why, name);
+        return;
+    }
+    const bool high = bring_pulled<H, p>();
+    uint16_t bad = 0;
+    const uint16_t wrong = nack_shapes<H>(I2cEngine::interrupt, bad, I2cSpeed::standard_100k, 100, name);
+    bench.verdict("up on the pads' own pull-ups: both lines read high before the first tenure", name, high);
+    bench.verdict("an address nobody holds, every shape at Sm on the interrupt: i2c_nack_addr, the bus free and "
+                  "TXDR empty after, each in one interrupt (the STOPF entry)",
+                  name, wrong == 0u && bad == 0u);
 }
 
 void td_nack_address() {
@@ -760,6 +855,37 @@ void td_nack_address() {
                   wrong == 0u);
     bench.verdict("... each in one interrupt, the STOPF entry (no NACK, error or channel entry)", bad_entries == 0u);
     bench.verdict("... and no transmit channel is left claimed", tx_free);
+
+    // I2C2 and I2C3 on their own pads under the pads' own pull-ups (the pads
+    // section). The interrupt mechanism alone: every channel of both
+    // controllers is claimed in this image (I2C1's and I2C4's engines, letter
+    // j's twelve copies), and a channel has one owner (util/dma_owner.hpp).
+    // THE PULL-UPS' ARITHMETIC, at Sm only: RPU at most 50 kOhm (DS14258
+    // table 58), the unwired pads PB10, PB12 and PC9 at most 20 pF (CIO 5 pF
+    // and the board's trace to its header or, for PC9, to the empty microSD
+    // socket), PA8 at most 100 pF (the pair's
+    // wire, the bus estimate above). A rise from 0 V to VIH = 0.7 VDD takes
+    // 1.2 x R x C: 1.2 us on an unwired pad, 6 us on PA8. SCL's rise only
+    // lengthens the period (the controller counts SCLH from the level it
+    // reads, 53.4.5's synchronization); an SDA bit has the whole SCL low
+    // time, 4.7 us at Sm, less SDADEL, to rise, and the driver's Sm row
+    // already takes Sm's tr(max), 1000 ns (i2c_bus_timing()). Fm's 1.3 us
+    // low time does not leave the 1.2 us, so Fm and Fm+ are not asked. The
+    // settle after each tenure, 100 us, is twenty of PA8's time constants
+    // (R x C = 5 us).
+    // EACH PAD'S PREMISE FIRST: an instance runs only where both its pads,
+    // released inputs, read high under their own pull-up (pad_levels()). A
+    // pad that reads low there is held by something on its board or its
+    // wire harder than 40 kOhm - the far board's end of PA8, a resistor on
+    // the near board - a fact of the desk and not of the driver, which no
+    // tenure could pass: that instance is skipped, its pads' levels printed
+    // so the desk can name the net.
+    own_pads_leg<Host2, pins2>(" (I2C2: PB10, PB12)",
+                               "the instance's pads are not both high under their own pull-ups (above)");
+    own_pads_leg<Host3, pins3>(" (I2C3: PA8, PC9)",
+                               "the instance's pads are not both high under their own pull-ups (above)");
+    release_all();
+    (void)bring<Host1>();
 }
 
 // =============================================================================
@@ -1708,6 +1834,50 @@ uint16_t client_window(bool give, uint8_t seed, uint16_t& sum, uint32_t ms) {
     return moved;
 }
 
+/// The client of the vector-driven window: what the event line's glue moved
+/// (client_ev() below the namespace), the entries of each line, and the
+/// error flags the error line saw.
+struct ClientIrq {
+    volatile uint16_t moved;
+    volatile uint16_t sum;
+    volatile uint8_t seed;
+    volatile bool stop;
+    volatile uint32_t ev;
+    volatile uint32_t er;
+    volatile uint32_t er_flags;
+};
+ClientIrq cirq{};
+
+/// The window of client_window() with the protocol run by the vectors:
+/// I2C1_EV_IRQHandler runs it on Client1::isr()'s flags, I2C1_ER_IRQHandler
+/// clears Client1::error_isr()'s, and the main context only waits for the
+/// STOP (at most `ms`). Returns the bytes moved.
+uint16_t client_window_irq(uint8_t seed, uint16_t& sum, uint32_t ms) {
+    (void)bring<Host1>();
+    (void)tenure<Host1>(nobody, nullptr, 0, nullptr, 0, I2cSpeed::standard_100k);   // the rendezvous
+    release_all();
+    if (!Client1::init(clock, {.own = twilink::dut_addr}, I2cSpeed::fast_400k)) {
+        return 0;
+    }
+    cirq.moved = 0;
+    cirq.sum = 0;
+    cirq.seed = seed;
+    cirq.stop = false;
+    cirq.ev = 0;
+    cirq.er = 0;
+    cirq.er_flags = 0;
+    live = Live::client_irq;
+    Client1::interrupt(I2cInterrupt::addr | I2cInterrupt::rx | I2cInterrupt::tx | I2cInterrupt::nack |
+                           I2cInterrupt::stop | I2cInterrupt::error,
+                       true);
+    (void)wait_until<Ruler>([] { return cirq.stop; }, ms * 1000u);
+    Client1::interrupt(I2cInterrupt::all, false);
+    live = Live::none;
+    Client1::release();
+    sum = cirq.sum;
+    return cirq.moved;
+}
+
 void tw_client() {
     if (!need_peer()) {
         return;
@@ -1742,6 +1912,44 @@ void tw_client() {
     print(serial, "  the peer's host read: client gave ", gave, ", peer read ", r2.count, " sum ", hex(r2.sum), crlf);
     bench.verdict("... and serves the peer host's eight-byte read exact, the tally giving back the byte left in TXDR",
                   rd && gave == 8u);
+
+    // THE SAME CLIENT ON ITS VECTORS: isr() and error_isr() bound to I2C1's
+    // two lines, the protocol run by the event line's glue, the main context
+    // only waiting. THE ENTRIES' BOUND: each entry serves every flag standing
+    // when it reads them, so a tenure takes at most one entry per event it
+    // raises - the write ten (ADDR, eight RXNE, STOPF), the read twelve (ADDR,
+    // nine TXIS - the eight bytes and the one loaded for the ninth the host
+    // refuses - NACKF, STOPF) - and at least two (the match and the end are
+    // a byte apart, 22.5 us at the peer host's 400 kHz, against an entry of
+    // well under a microsecond). The error line armed, entered never.
+    twilink::Params c = a;
+    c.seed = 0x58;
+    bool wv = peer_act(Op::arb, c);
+    const uint16_t got_v = wv ? client_window_irq(0, sum, 100) : 0u;
+    const uint32_t ev_w = cirq.ev;
+    const uint32_t er_w = cirq.er;
+    twilink::Report r3{};
+    wv = wv && peer_report(r3) && got_v == 8u && sum == static_cast<uint16_t>(8u * 0x58u + 28u) &&
+         (r3.flags & twilink::report_host_ok) != 0u;
+    twilink::Params d = b;
+    bool rv = peer_act(Op::host_read, d);
+    const uint16_t gave_v = rv ? client_window_irq(0xB0, sum, 100) : 0u;
+    const uint32_t ev_r = cirq.ev;
+    const uint32_t er_r = cirq.er;
+    const uint32_t er_flags = cirq.er_flags;
+    twilink::Report r4{};
+    rv = rv && peer_report(r4) && r4.count == 8u && r4.first == 0xB0u &&
+         r4.sum == static_cast<uint16_t>(8u * 0xB0u + 28u) && (r4.flags & twilink::report_host_ok) != 0u;
+    print(serial, "  on the vectors: the write took ", got_v, " bytes in ", ev_w, " event entries; the read gave ",
+          gave_v, " (the peer read ", r4.count, ") in ", ev_r, " event entries; error entries ", er_w + er_r,
+          " flags ", hex(er_flags), crlf);
+    bench.verdict("this board's client driven from its vectors (isr() on the event line) takes the peer host's "
+                  "eight-byte write exact, in 2 to 10 entries",
+                  wv && ev_w >= 2u && ev_w <= 10u);
+    bench.verdict("... and serves the peer host's eight-byte read exact, in 2 to 12 entries", rv && gave_v == 8u &&
+                                                                                                  ev_r >= 2u &&
+                                                                                                  ev_r <= 12u);
+    bench.verdict("... the error line (error_isr()) armed and never entered", er_w + er_r == 0u);
 }
 
 // =============================================================================
@@ -1881,6 +2089,43 @@ uint8_t loaded_tenure(const uint8_t* tx, uint8_t txn, uint8_t* rx, uint8_t rxn) 
 
 alignas(4) uint8_t big_in[255];
 
+/// One read of `n` bytes on Host1D's engines at Fm+ with the copies pumped
+/// only for its last byte: from the moment the receive channel has one byte
+/// left to read (BNDT 1), and for a one-byte read, whose BNDT is 1 from the
+/// start, from 9 us after start() (START and the address at 1 MHz). THE
+/// BOUNDS: the wait for BNDT 1 is the wire's time to there, three bytes and
+/// the address at Fm+, 37 us, given 1 ms; the read itself is under 50 us of
+/// wire (address, four bytes, the STOP) and nothing stretches it but its
+/// last beat, which SCL does not wait for, so the 20 ms bound is four
+/// hundred times the read; a read past it is recovered and answered
+/// tenure_timed_out.
+uint8_t late_read(uint8_t* rx, uint8_t n) {
+    Host1D::Request r{};
+    r.addr = peer_addr;
+    r.rx = lend<Lease::reply>(rx);
+    r.rx_len = n;
+    r.speed = I2cSpeed::fast_plus_1m;
+    r.engine = I2cEngine::dma;
+    host_done = false;
+    if (Host1D::start(r)) {
+        return Host1D::status();
+    }
+    if (n == 1u) {
+        spin_us<Ruler>(9);
+    } else {
+        (void)wait_until<Ruler>([] { return DmaChannel<1, 1>::remaining_bytes() <= 1u || host_done; }, 1'000u);
+    }
+    const uint32_t t0 = CycleCounter::now();
+    while (!host_done && CycleCounter::now() - t0 < Ruler::hz() / 50u) {
+        Copies::pump();
+    }
+    if (!host_done) {
+        (void)Host1D::recover();
+        return tenure_timed_out;
+    }
+    return host_status;
+}
+
 void tj_contention() {
     if (!need_peer()) {
         return;
@@ -1939,6 +2184,100 @@ void tj_contention() {
     bench.verdict("one interrupt a tenure under the load (STOPF), none from a channel", extra_irq == 0u);
     bench.verdict("the copies ran throughout (more than 1000 blocks) and every last block is exact",
                   copies_ok && Copies::blocks() > 1000u);
+
+    // ---- THE COPIES ABOVE THE RECEIVE CHANNEL: a read late at STOPF -------
+    // The same twelve copies armed at `high`, the GPDMA's fixed-priority
+    // class (16.4.11, figure 93), above the receive channel's
+    // low_weight_high: the four on GPDMA1 (channels 4 to 7) take every grant
+    // of its ports while they request, the eight on GPDMA2 meet it at the
+    // bus matrix. A read's last byte has no next byte to stretch SCL for, so
+    // when its beat is held the STOPF entry finds the channel still running
+    // and settles it (settle_late_read(): the byte read by hand from RXDR, or
+    // the bytes the channel read let land, each wait bounded by
+    // late_beat_turns, else i2c_dma_fault). ONLY THE LAST BYTE MEETS THE
+    // COPIES (late_read()): they are started once the receive channel has
+    // one byte left to read (BNDT 1), so every earlier beat is served on a
+    // quiet controller and stretches nothing - the read takes the wire's
+    // time, and its bound is the wire's, not a starvation measured
+    // elsewhere. Reads of one byte (BNDT is 1 from the start, so the copies
+    // start 9 us later, as the address ends) and of four, at Fm+, 96 bytes
+    // in all, every status judged: i2c_ok with every byte the peer's, or
+    // i2c_dma_fault - never i2c_ok over a wrong byte; one interrupt each; the
+    // peer's counts whole. THE RATE: the copies start one byte, 9 us at Fm+,
+    // before the last byte's beat is requested, and the STOPF entry follows
+    // it by the NACK, the STOP and the entry, about 2 us; GPDMA1's four
+    // first blocks of 2 Kbytes are 16 Kbytes of traffic on two 32-bit ports,
+    // at least 2048 cycles (8.2 us) even at a word a cycle on each, and the
+    // channels' measured rates (docs/stm32h5/dma.md) make it several times
+    // that, so the copies should still hold the ports at most STOPF
+    // entries. Not forced: the late count is printed, and at least one is
+    // required, or the letter has not reached the path.
+    Copies::arm(DmaPriority::high);
+    Copies::prime();
+    constexpr uint8_t reads1 = 32;
+    constexpr uint8_t reads4 = 16;
+    constexpr uint8_t reads = reads1 + reads4;
+    constexpr uint16_t read_bytes = reads1 + 4u * reads4;
+    twilink::Params ra = serve_params(read_bytes, 0, 1500);
+    ra.seed = 0x61;
+    const bool ra_armed = peer_act(h5twi::serve_h5, ra);
+    (void)bring<Host1D>();
+    const uint16_t late0 = Host1D::late_reads();
+    uint8_t ok_reads = 0;
+    uint8_t fault_reads = 0;
+    uint8_t bad_reads = 0;
+    uint8_t bad_entries = 0;
+    uint16_t at = 0;   // the peer's pattern index of the next byte
+    for (uint8_t k = 0; k < reads && ra_armed; ++k) {
+        const uint8_t len = k < reads1 ? 1u : 4u;
+        static uint8_t in4[4];
+        for (uint8_t& b : in4) {
+            b = 0xEE;
+        }
+        tally.clear();
+        const uint8_t st = late_read(in4, len);
+        if (tally.ev + tally.er + tally.dma != 1u) {
+            ++bad_entries;
+        }
+        if (st == i2c_ok) {
+            bool exact = true;
+            for (uint8_t i = 0; i < len; ++i) {
+                exact = exact && in4[i] == static_cast<uint8_t>(ra.seed + at + i);
+            }
+            if (exact) {
+                ++ok_reads;
+            } else {
+                ++bad_reads;
+                print(serial, "    read ", k, " of ", len, ": i2c_ok over ", hex(in4[0]), " ", hex(in4[1]), " ",
+                      hex(in4[2]), " ", hex(in4[3]), crlf);
+            }
+        } else if (st == i2c_dma_fault) {
+            ++fault_reads;
+        } else {
+            ++bad_reads;
+            print(serial, "    read ", k, " of ", len, ": status ", st, crlf);
+            if (st == tenure_timed_out) {
+                break;   // the bus was recovered mid-tenure: the pattern's index is lost
+            }
+        }
+        at = static_cast<uint16_t>(at + len);
+    }
+    const uint16_t late_hi = static_cast<uint16_t>(Host1D::late_reads() - late0);
+    const bool copies_hi = Copies::settle_and_check();
+    twilink::Report rr{};
+    const bool rgot = peer_report(rr);
+    print(serial, "  the copies at high: ", reads, " reads (", reads1, " of one byte, ", reads4, " of four): ", ok_reads,
+          " i2c_ok exact, ", fault_reads, " i2c_dma_fault, ", bad_reads, " otherwise; late at STOPF ", late_hi, " of ",
+          reads, "; the peer sent ", rr.aux1, " in ", rr.addr_hits, " matches and ", rr.stops, " STOPs; ",
+          Copies::blocks(), " copy blocks", crlf);
+    bench.verdict("the stage: with the copies above the receive channel at least one read came late at STOPF",
+                  ra_armed && late_hi >= 1u);
+    bench.verdict("every read ends i2c_ok with every byte the peer's, or i2c_dma_fault; none ends i2c_ok over a wrong "
+                  "byte",
+                  ra_armed && bad_reads == 0u && ok_reads + fault_reads == reads);
+    bench.verdict("... each in one interrupt (STOPF), and the peer sent every byte over one match and one STOP a read",
+                  bad_entries == 0u && rgot && rr.aux1 == read_bytes && rr.addr_hits == reads && rr.stops == reads);
+    bench.verdict("the copies above it ran and every last block is exact", copies_hi && Copies::blocks() > 0u);
 }
 
 // =============================================================================
@@ -2124,9 +2463,20 @@ void th_held() {
     // And both lines after it.
     const bool scl_after = SclPin::read();
     const bool sda_after = SdaPin::read();
-    // The wire put back for what follows, as a program would after a fault
-    // (not judged: the probe above is the verdict).
+    // UNSTICK() UNDER THE STRETCH: the call a program makes next after a
+    // fault, still inside the peer's hold. The hold began at the address,
+    // some 25 us after start(); this call comes after the 20 ms wait, the
+    // recover(), the probe (under 20 us) and 100 us more, so between 20.1
+    // and about 21 ms in, and the hold lasts 60 ms: 39 ms of margin on both
+    // the call and the read of SCL right after it. unstick() releases both
+    // pads, waits half a bit and reads SCL first (util/i2c_bus.hpp): low, it
+    // answers i2c_unstick_clock_held having pulsed nothing. Judged: that
+    // answer, SCL still held when it returns (the answer was read under the
+    // hold, not at its end), SDA high (nothing driven it low), and the
+    // peer's count of bytes received still zero.
     const uint8_t pulses = Host1::unstick();
+    const bool scl_held_after_unstick = !SclPin::read();
+    const bool sda_high_after_unstick = SdaPin::read();
     // The serve's 300 ms deadline from its start, then its report.
     (void)wait_until<Ruler>([t_act] { return CycleCounter::now() - t_act > 320u * (SysClock::hz / 1000u); },
                             400'000u);
@@ -2138,7 +2488,9 @@ void th_held() {
           scl_under ? "high" : "LOW", " SDA ", sda_under ? "high" : "LOW", " BUSY ", busy_under ? 1 : 0,
           "; the next request at once (a probe of nobody): ", probe, " (i2c_line_held ", i2c_line_held, ") in ",
           probe_us, " us, then SCL ", scl_after ? "high" : "LOW", " SDA ", sda_after ? "high" : "LOW",
-          "; unstick() after it ", pulses, "; the peer: matches ", rep.addr_hits, ", received ", rep.aux0,
+          "; unstick() under the hold ", pulses, " (i2c_unstick_clock_held ", i2c_unstick_clock_held, "), SCL then ",
+          scl_held_after_unstick ? "LOW" : "high", " SDA ", sda_high_after_unstick ? "high" : "LOW",
+          "; the peer: matches ", rep.addr_hits, ", received ", rep.aux0,
           ", STOPs ", rep.stops, ", flags ", hex(rep.flags), crlf);
     bench.verdict("the stage: a write into a 60 ms stretch has no completion within the 20 ms limit, SCL held low "
                   "by the peer",
@@ -2148,6 +2500,10 @@ void th_held() {
                   "a probe of an address nobody holds: i2c_line_held inside start(), under 20 us, and the peer took no "
                   "byte of it (one match, nothing received)",
                   probe == i2c_line_held && probe_us < 20u && got && rep.addr_hits == 1u && rep.aux0 == 0u);
+    bench.verdict("unstick() inside the peer's stretch answers i2c_unstick_clock_held with nothing driven: SCL "
+                  "still held when it returns, SDA high, the peer having received no byte",
+                  pulses == i2c_unstick_clock_held && scl_held_after_unstick && sda_high_after_unstick && got &&
+                      rep.aux0 == 0u);
     bench.verdict("the next tenure on the same host, with no init(), runs exact at both ends", next);
 
     // ---- SDA held by the peer, taken on a quiet wire ----------------------
@@ -2278,7 +2634,50 @@ template <typename H>
     }
 }
 
+/// Letter w's client on its vectors: every flag isr() reports served in one
+/// entry, the match first (a read's TXDR flushed before it is answered),
+/// the refused byte given back to the tally, the STOP last.
+[[gnu::always_inline]] inline void client_ev() {
+    cirq.ev = cirq.ev + 1u;
+    const uint32_t p = Client1::isr();
+    if ((p & brio::I2cFlag::addr) != 0u) {
+        if (Client1::host_reads()) {
+            Client1::flush();
+        }
+        Client1::answer_address();
+    }
+    if ((p & brio::I2cFlag::rxne) != 0u) {
+        cirq.sum = static_cast<uint16_t>(cirq.sum + Client1::take());
+        cirq.moved = static_cast<uint16_t>(cirq.moved + 1u);
+    }
+    if ((p & brio::I2cFlag::txis) != 0u) {
+        Client1::give(static_cast<uint8_t>(cirq.seed + cirq.moved));
+        cirq.moved = static_cast<uint16_t>(cirq.moved + 1u);
+    }
+    if ((p & brio::I2cFlag::nack) != 0u) {
+        Client1::clear_nack();
+        Client1::flush();
+        if (cirq.moved != 0u) {
+            cirq.moved = static_cast<uint16_t>(cirq.moved - 1u);   // the byte standing in TXDR never left
+        }
+    }
+    if ((p & brio::I2cFlag::stop) != 0u) {
+        Client1::clear_stop();
+        cirq.stop = true;
+    }
+}
+[[gnu::always_inline]] inline void client_er() {
+    cirq.er = cirq.er + 1u;
+    const uint32_t e = Client1::error_isr();
+    cirq.er_flags = cirq.er_flags | e;
+    Client1::clear(e);   // the error flags' ICR bits sit at their flags' positions (I2cClear)
+}
+
 extern "C" void I2C1_EV_IRQHandler() {
+    if (live == Live::client_irq) {
+        client_ev();
+        return;
+    }
     if (live == Live::client) {
         // The wake's match: ADDRIE down so the standing ADDR (SCL held until
         // it is answered) does not storm; the letter's loop answers it.
@@ -2293,6 +2692,10 @@ extern "C" void I2C1_EV_IRQHandler() {
     }
 }
 extern "C" void I2C1_ER_IRQHandler() {
+    if (live == Live::client_irq) {
+        client_er();
+        return;
+    }
     if (live == Live::h1d) {
         er_glue<Host1D>();
     } else {
@@ -2313,6 +2716,10 @@ extern "C" void I2C4_ER_IRQHandler() {
         er_glue<Host4>();
     }
 }
+extern "C" void I2C2_EV_IRQHandler() { ev_glue<Host2>(); }
+extern "C" void I2C2_ER_IRQHandler() { er_glue<Host2>(); }
+extern "C" void I2C3_EV_IRQHandler() { ev_glue<Host3>(); }
+extern "C" void I2C3_ER_IRQHandler() { er_glue<Host3>(); }
 extern "C" void GPDMA1_Channel0_IRQHandler() { dma_glue<Host1D>(); }
 extern "C" void GPDMA1_Channel1_IRQHandler() { dma_glue<Host1D>(); }
 extern "C" void GPDMA1_Channel2_IRQHandler() { dma_glue<Host4D>(); }

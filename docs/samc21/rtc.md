@@ -374,8 +374,9 @@ flags together. 24.6.2.3's note is exact.
   `test_samc_rtc` g times the period edge to edge: 32 overflow periods
   on the crystal ruler, in source ticks through the source rate
   measured on the same ruler, judged to within half a tick of PER + 1
-  (PER and PER + 2 are each a whole tick away). The counter's raw read
-  has not been seen above 998 for PER = 999.
+  (PER and PER + 2 are each a whole tick away): PER + 1 in each of
+  thirty runs (999.861 source ticks a period in one, against 1000). The
+  counter's raw read has not been seen above 998 for PER = 999.
 - **A MODE CHANGE DOES NOT CLEAR COUNT**, and a 16-bit counter that
   starts ABOVE PER never meets it: it runs to 0xFFFF instead, carrying
   whatever value the previous mode left behind. Nothing in the chapter
@@ -495,9 +496,6 @@ Driver gaps:
   implements it.
 
 Implemented but not bench-verified:
-- **Mode 1's period, PER + 1 rather than PER**: what measures it is
-  letter g's edge-timed period, judged to half a tick, run on the
-  bench.
 - **The XOSC1K / XOSC32K clock selects**, which wait for the 32 kHz
   pass of [osc32kctrl.md](osc32kctrl.md).
 - **`debug_run(true)` under an actual halted debugger.** The bit is set
