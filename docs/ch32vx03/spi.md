@@ -854,6 +854,30 @@ pulse, as every transport of this family does ([dma.md](dma.md), "A
 released requester"; this block's own requests do not outlive SPE, so no
 stray waits for the next `init()` here).
 
+ACROSS A CLOCK ROUND the host is a user of a `DynamicClock`
+(`util/clock.hpp`'s `ClockUser`; [the clock model](../design/clock.md),
+"A rate the driver cannot make is refused before the switch"). A
+Request's `clock` is a division of the bus and scales by itself; what
+follows the rate is the instance's bus rate, the ceiling's division, the
+select's setup timing and the polled budget, each re-derived by
+`commit()` from the arithmetic `init()` uses. `serves()` is true for
+every rate: the ceiling is a figure `init()` is given, so whether a rate
+makes it is `prepare()`'s question. `prepare()` answers `cannot` where
+no division of the new bus honours the ceiling (the bus over 256 still
+above it: SPI1 at 144 MHz has nothing under 562.5 kHz), `busy` while a
+block is on the engines, `ready` otherwise. A host that is not running -
+its bus gate closed, which `init()` opens and `release()` closes, or the
+block not a host (CTLR1.MSTR clear) and not a host with engines that a
+mode fault demoted, whose next request resets the block - answers `ready`
+and commits nothing.
+A `commit()` reached at a rate `prepare()`
+would refuse - the forced commit of a crystal's failure, the landing on
+the HSI after a failed switch, a program's own call - clamps every
+request to the SLOWEST division, /256: never to none, and never to the
+division of the rate left, which runs too fast once the bus has risen;
+`fail_over()` answers false there over the same clamp, so the clock's
+`follow_failure()` answers `failed`.
+
 ### What each engine costs the core
 
 The host decides nothing by cost; a program that names the engine may
@@ -1706,6 +1730,18 @@ ceiling behind the polled host is /4 on both parts (the ladder).
 
 Driver gaps:
 
+- **Two host types on one instance under one dynamic clock.** Whether a
+  host is running is read from the instance (its bus gate and MSTR),
+  because a flag kept by the driver would have to be cleared in
+  `release()`, which takes no clock type, and would move every image that
+  releases a host. So a released host type whose instance another host
+  type keeps open answers a round from the figures it last kept - a
+  ceiling among them, which can refuse the round. A host demoted by a
+  mode fault (MSTR cleared, only under a hardware select input) still
+  follows a round where it has engines, its owed reset telling it apart;
+  an engineless host resets the block at once after a fault, so it has
+  no such window. A program lists one host type per instance in a
+  clock.
 - **The hardware NSS arrangements as the ENGINE's select** (SSOE's
   output and the multi-host input): declined. The bus AO's select is a
   GPIO the Request carries; SSOE's pad falls only with the first frame
@@ -1737,6 +1773,12 @@ Driver gaps:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **The ceiling across a clock round** (letter p, single-board): a round
+  to a rate where no division honours the host's ceiling refused before
+  the switch, a `commit()` at such a rate with no `prepare()` clamping to
+  /256, `fail_over()` answering false, and a released host not vetoing,
+  SCK counted on PB3 - written and built, not yet run; ten runs on the
+  CH32V203C8T6 and ten on the CH32V303CBT6 would measure it.
 - **Letters g's busy-check refusal and u's starved block on the
   CH32V203C8T6**: both sit in the suite's second image on that part,
   which these runs did not take; ten runs of it would measure them there

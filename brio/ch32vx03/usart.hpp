@@ -1187,6 +1187,7 @@ private:
 /// The peripheral clock an instance counts its divisor in: USART1 is the
 /// PB2 one and every other port is PB1's, and the two buses do NOT run
 /// at the same rate above the cap ch32vx03/clock.hpp states.
+// clock-lint: a rate helper - it returns the rate in force and keeps nothing; its callers are judged
 template <uint8_t instance, typename C>
 constexpr uint32_t usart_bus_hz(C clock) {
     if constexpr (C::is_static) {

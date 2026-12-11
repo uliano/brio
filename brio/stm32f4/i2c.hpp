@@ -2230,9 +2230,14 @@ public:
     /// Bring the instance up as a bus target. FREQ must still state the
     /// APB1 clock (the peripheral's own timings need it even as a target),
     /// so the same 2 MHz floor applies. `no_stretch` gives up the clock
-    /// stretch, and with it the guarantee against an overrun.
+    /// stretch, and with it the guarantee against an overrun. Under a
+    /// DynamicClock the client must be one of its users (the verbs below).
     template <typename Clock>
     static bool init(Clock clock, const I2cAddressConfig& addr, bool no_stretch = false) {
+        static_assert(clock_follows<Clock, I2cClient>(),
+                      "this I2cClient is initialized with a DynamicClock that does not list it "
+                      "among its Users: FREQ, the data setup and hold times it gives the bus, "
+                      "would go stale on a clock change");
         Nvic::disable(S::event_irq);
         Nvic::disable(S::error_irq);
         S::bus_clock(true);
@@ -2256,6 +2261,57 @@ public:
         Nvic::enable(S::event_irq);
         Nvic::enable(S::error_irq);
         return true;
+    }
+
+    // ---- the clock round -------------------------------------------------------------
+
+    /// The ClockUser verbs (util/clock.hpp), for a client a DynamicClock
+    /// lists. What the rate decides for a target is FREQ alone: it states
+    /// the APB1 clock, and the block derives the data setup and hold times
+    /// it gives the bus from it (RM0090 27.6.2). CCR and TRISE are the
+    /// controller's (27.6.8: "Controls the SCL clock in master mode";
+    /// 27.6.9: "in master mode") and a target never uses them, so a round
+    /// leaves them as init() wrote them. FREQ is solved for the one row
+    /// init() uses, standard_100k, at the APB1 rate derived from SYSCLK
+    /// `hz` (`apb_hz_at`, never read back from the RCC).
+    ///
+    /// serves(hz): whether that row exists at `hz` - FREQ's 2 to 50 MHz
+    /// window (27.6.2), the rate alone deciding, so a DynamicClock checks
+    /// it for every rate of its pack (the fallback's included) at compile
+    /// time, and no rate a round or a forced commit reaches has no FREQ.
+    static constexpr bool serves(uint32_t hz) {
+        return i2c_timing_for(apb_hz_at(hz, S::on_apb2), I2cSpeed::standard_100k).has_value();
+    }
+    /// Always `ready`, reading nothing: commit() writes one field with the
+    /// peripheral up and clears no flag, so nothing the program has not
+    /// read yet, and no tenure under way, stands in a round's way - and no
+    /// register is read here at all (reading SR2 after SR1 clears ADDR,
+    /// 27.6.7). Never `cannot`: serves() answered the rate. Main context.
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    /// The clock has reached `hz`: CR2's FREQ written for it, in one
+    /// read-modify-write of CR2 with PE left up - 27.6.2 puts no condition
+    /// on PE on FREQ, as 27.6.8 and 27.6.9 do on CCR and TRISE - and
+    /// nothing else touched: ACK, POS, ALERT, the addresses and every flag
+    /// stay as the program left them, and a tenure under way keeps running
+    /// (its bytes after the write at the new setup and hold times). That
+    /// FREQ takes a write with PE set is read from the register
+    /// description, not measured (docs/stm32f4/i2c.md, "Not covered yet").
+    /// A client not running is left as it is. Never waits; masks interrupts
+    /// for that one read-modify-write; main context.
+    static void commit(uint32_t hz) {
+        if (!running()) {
+            return;
+        }
+        const auto t = i2c_timing_for(apb_hz_at(hz, S::on_apb2), I2cSpeed::standard_100k);
+        if (!t) {
+            return;   // outside FREQ's window: serves() keeps every listed rate out of here
+        }
+        I2C_TypeDef& r = S::regs();
+        // A target's event vector moves ITBUFEN in this register (TxE stands
+        // outside a read, docs/stm32f4/i2c.md), so the read-modify-write is
+        // the masked part: a load, a field insert, a store.
+        InterruptGuard guard;
+        r.CR2 = (r.CR2 & ~I2C_CR2_FREQ_Msk) | (static_cast<uint32_t>(t->freq_mhz) & I2C_CR2_FREQ_Msk);
     }
 
     // ---- the protocol surface, polled --------------------------------------------
@@ -2338,6 +2394,25 @@ public:
     }
 
 private:
+    /// The block is this client's: its bus clock open and any address the
+    /// target can answer enabled - OAR1 non-zero (init() writes bit 14 and
+    /// the own address, 27.6.3), OAR2's ENDUAL (the second address, 27.6.4)
+    /// or CR1's ENGC (the general call, 27.6.1) - all three written by
+    /// init()'s addresses() and none by a controller: each resets to zero
+    /// and I2cHost::init() starts from the RCC's reset line and never writes
+    /// them. So a target answering the general call alone, or its second
+    /// address alone, is followed too, and a host of the same instance is
+    /// not read as this client; release() closes the clock. PE is not
+    /// asked: the FREQ write needs none, and a target the program takes off
+    /// the bus by PE across a round has the right FREQ when PE comes back.
+    static bool running() {
+        if (!S::bus_clock()) {
+            return false;
+        }
+        const I2C_TypeDef& r = S::regs();
+        return r.OAR1 != 0u || (r.OAR2 & I2C_OAR2_ENDUAL) != 0u || (r.CR1 & I2C_CR1_ENGC) != 0u;
+    }
+
     static inline bool host_reads_ = false;
 };
 

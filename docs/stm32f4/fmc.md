@@ -156,8 +156,9 @@ while 2.3.15 has three.
 HCLK by two or three for both banks, so a program that changes HCLK
 changes the memory clock and every one of the seven SDTR delays under
 it. The driver is deliberately not a `ClockUser`: committing those delays
-means re-running the initialization sequence, which is a program-wide
-decision and not a switch.
+means re-running the initialization sequence (37.7.5, SDCLK: "In this case
+the SDRAM must be re-initialized"), which is a program-wide decision and not
+a switch - so `initialize()` refuses a `DynamicClock` at compile time.
 
 **Fields that are not per bank, though the register pair suggests they
 are.** SDCLK, RBURST and RPIPE live in SDCR1 for both banks (SDCR2's

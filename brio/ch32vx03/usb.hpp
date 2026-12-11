@@ -621,7 +621,8 @@ struct Usbd {
      * never enabled; disabled again here first). Checked at compile time:
      * the part has the block (the part table's has_usbd: the CH32V203F8's
      * package bonds neither pad, and the CH32V303 has none), the clock
-     * type feeds it 48 MHz (clock.hpp's USBPRE), and HCLK is at the
+     * type is a static one (a DynamicClock is refused) and feeds it 48 MHz
+     * (clock.hpp's USBPRE), and HCLK is at the
      * block's floor or above (usbd_hclk_floor_hz: the bus's measured floor
      * and the rate that closes endpoint zero's hand-over window, the file
      * header). Waits for nothing: the
@@ -630,6 +631,11 @@ struct Usbd {
     template <Platform P, typename C>
     static bool init(C) {
         static_assert(device::has_usbd, "brio Usbd: this part has no USB device controller (parts/<part>.hpp)");
+        static_assert(C::is_static,
+                      "brio Usbd: a DynamicClock cannot feed this driver - init() keeps a delay rate computed for "
+                      "the rate it is given and the driver follows no clock round, and a round under a configured "
+                      "device would stop the 48 MHz it runs on under live transfers: the controller takes a "
+                      "static clock");
         static_assert(C::usb_hz == usb_required_hz,
                       "brio Usbd: this controller must be fed 48 MHz, and only a PLL rate of 48, 96 or 144 MHz "
                       "divides to it (clock.hpp's USBPRE)");

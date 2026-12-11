@@ -248,7 +248,53 @@ B. Two interrupt vectors: TCD0_OVF (once per TCD cycle) and TCD0_TRIG
 | events | `input_a_on(channel)` / `input_b_on(channel)` / `input_a_off()` / `input_b_off()`; the types `CmpBClrEvent`, `CmpASetEvent`, `CmpBSetEvent`, `ProgEvent`, `InputA`, `InputB` |
 | readback | `route()`, `claimed_outputs()`, `input_blanking_enabled()`, `output_event_enabled()`, `delay_cycles()`, `fault_control()` |
 | helpers | `tcd_route_exists`, `tcd_pin(route, output)`, `package_pins` (the device tables'), `tcd_sync_divisor`/`tcd_count_divisor`/`tcd_delay_divisor`, `tcd_sync_hz`/`tcd_counter_hz`, `tcd_cycle_ticks`, `tcd_input_mode_valid`, `tcd_dither_cycle_cost`, `tcd_config_valid`, `tcd_compare_max` |
-| `TcdPwm<route>` | `init(clock, TcdPwmConfig)` -> bool, `commit(hz)` (a ClockUser), `duty(ticks)` -> bool / `duty()`, `max()`, `period_ticks()`, `dead_ticks()`, `counter_hz()`, `cycle_hz()`, `sync()`, `sync_at_end()`, `start()`, `stop()`, `stop_at_end()`, `release()` |
+| `TcdPwm<route>` | `init(clock, TcdPwmConfig)` -> bool, `serves`/`prepare`/`commit`/`fail_over` (a ClockUser, below), `duty(ticks)` -> bool / `duty()`, `max()`, `period_ticks()`, `dead_ticks()`, `counter_hz()`, `cycle_hz()`, `sync()`, `sync_at_end()`, `start()`, `stop()`, `stop_at_end()`, `release()` |
+
+**`TcdPwm` under a dynamic clock.** Only a running task on a TCD
+clocked from CLK_PER has anything to follow. One on OSCHF, the PLL or
+EXTCLK does not move with the main prescaler, and one released (or
+never started) owns no timer: those answer `ready` and their `commit()`
+writes nothing - the bare resource may be driving the same TCD by then.
+For the rest, `serves(hz)` is true for every rate (the configuration is
+given at run time) and:
+
+- with a rate in hertz, `prepare(hz)` answers `cannot` where `init()`
+  would refuse the same configuration at `hz` - a period outside 4 to
+  4096 counter ticks, or one too short for the two dead times
+  (`tcd_pwm_period`, checked at compile time against a transcription of
+  `init()`'s arithmetic) - so the round is refused before anything moves, and
+  `ready` otherwise (the counter runs free, nothing is in flight);
+  `commit(hz)` re-derives the whole geometry and runs `Tcd<0>::init()`
+  again (the outputs reprogrammed, the duty back to the configured one),
+  leaving the TCD as it found it once a disable in flight has landed
+  (it waits for ENRDY first: after `stop_at_end()` ENRDY stays low until
+  the TCD is down, 25.5.5): one the program stopped stays off, and the
+  interrupt enables are put back. Where `Tcd<0>::init()` refuses (an
+  ENRDY window that never opened), every figure stays as it was and
+  `fail_over()` answers false;
+- with a period in ticks, no register depends on the rate and the round
+  is never refused;
+- at a rate `prepare()` would refuse - a commit with no `prepare()`
+  before it - `commit()` writes no register, and `fail_over(hz)`, the
+  forced commit after a crystal's failure, answers false, so the
+  clock's `follow_failure()` says `failed` rather than leave a stale
+  period unsaid.
+
+In every case `counter_hz()` and `cycle_hz()` tell the counter's rate
+at the rate in force with the registers in force: a commit moves the
+counter's rate even where it writes no register. `prepare()` never
+waits; `commit()` and `fail_over()` with a rate in hertz wait as
+`Tcd<0>::init()` does, in bounded polls of ENRDY (`tcd_sync_spins`
+reads each), the first out to the end of a cycle `stop_at_end()` left
+in flight.
+
+An `init()` refused under a dynamic clock leaves the task as it was.
+Refused for its rate, it writes nothing. Refused by the resource after
+the figures were computed (`Tcd<0>::init()`: an output the route does
+not bond, an ENRDY window that never opened), the figures kept before
+it are put back where the TCD still runs; where the TCD was left off,
+the task is not running any more, and a round neither asks it nor
+writes it.
 
 `tcd_config_valid()` is the one place the legality lives: the route
 must exist on this package, every ENABLED output must have a bonded
@@ -530,6 +576,23 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- **`TcdPwm` across a clock round.** `test_avr_tcd` n on the AVR128DB64
+  would measure it: a rate in hertz the halved clock cannot make (20 kHz
+  with 300 ticks of dead time) refusing the round, the cycle read
+  unchanged at 1200 ticks; a period in ticks across 24 -> 12 -> 24 MHz,
+  `counter_hz()` and `cycle_hz()` following while the cycle stays 1200
+  ticks; a stopped task left off by a round, after `stop()` and after
+  `stop_at_end()` with the round asked inside that cycle; a released
+  task neither
+  vetoing the round nor writing the bare resource's 1000-tick cycle; the
+  main prescaler read back after every round.
+- **`fail_over()`'s false, `commit()` writing nothing at a rate it cannot
+  make, and an `init()` refused by the resource:** compile-verified only
+  (`test/family_avrxt/clock_users.cpp`). The clock failure detector's
+  test bit, as `test_avr_serial` E uses it, under a configuration the
+  fallback rate cannot make, would measure the first two; an output the
+  route does not bond (`.woc` on a 48-pin ALT1) over a running task, the
+  third.
 - **`TcdClock::extclk` on the DB.** On the DB the field's EXTCLK is
   "External Clock or external crystal oscillator" (DS40002247 25.5.1),
   so a DB board's crystal clocks the TCD there (measured on the DA's

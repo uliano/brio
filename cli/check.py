@@ -80,6 +80,13 @@ word in a function no vector body reaches. A REPORT: its lines and
 counts fail nothing. `brio check all` ends with the same report over
 kernel/, util/ and devices/.
 
+AND THE CLOCK LINT beside it, over the same strata (cli/clock_lint.py,
+whose help states its heuristics and its waivers): every function
+template that takes a clock, reads its rate and neither asserts
+clock_follows nor refuses a dynamic clock, and every waiver it honoured
+with its reason (docs/design/clock.md, "The clock lint"). A REPORT too,
+fatal nowhere; `brio check all` ends with it over util/ and devices/.
+
 AND THE BANNER GUARD, once per run whatever the filter: the bench's
 judge (cli/bench/console.py) opens a letter on TestBench's banner alone,
 "-- [<key>] <title>", and excuses a letter's empty tally on TestBench's
@@ -463,16 +470,20 @@ def run_script(name, rest):
 def check_stratum(n, filt, lint_strata):
     """One stratum's check: its family script, then (unfiltered) the link
     guard, the vector guard where it applies, the vector needs guard, the
-    shared-word lint over `lint_strata` and the external guard; (status,
-    fixture lines)."""
+    shared-word lint and the clock lint over `lint_strata` and the
+    external guard; (status, fixture lines)."""
     status, fixtures = run_script(n, filt)
     if not filt:
-        from cli import fit, shared_lint
+        from cli import clock_lint, fit, shared_lint
         status |= fit.run([n], quiet=True)
         if n in GUARDED:
             status |= vector_guard(n)
         status |= vector_needs_guard(n)
         shared_lint.lint(lint_strata)   # a report: its counts fail nothing
+        try:
+            clock_lint.lint(lint_strata)    # a report too: even its own error fails nothing
+        except Exception as e:  # noqa: BLE001 - a report never fails the check
+            print("brio check: clock lint could not run (%s: %s) - nothing judged" % (type(e).__name__, e))
         status |= external_guard(n)
     sys.stdout.flush()
     return status, fixtures
@@ -591,8 +602,12 @@ def main(argv):
             code, fixtures = check_stratum(names[0], filt, shared_lint.strata_of(names[0]))
     status |= code
     if which == "all" and not filt:
-        from cli import shared_lint
+        from cli import clock_lint, shared_lint
         shared_lint.lint(["kernel", "util", "devices"])
+        try:
+            clock_lint.lint(["util", "devices"])
+        except Exception as e:  # noqa: BLE001 - a report never fails the check
+            print("brio check: clock lint could not run (%s: %s) - nothing judged" % (type(e).__name__, e))
     if filt and fixtures == 0:
         print("brio check: the filter %r matched no fixture of %s - nothing was checked"
               % (" ".join(filt), ", ".join(names)))

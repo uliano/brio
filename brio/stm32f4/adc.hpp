@@ -975,9 +975,11 @@ public:
      */
     template <typename Clock>
     static bool init(Clock clock, const AdcConfig& c, uint32_t ceiling = adc_max_hz) {
-        static_assert(clock_follows<Clock, Adc>(),
-                      "brio Adc: initialized with a DynamicClock that does not list it among "
-                      "its Users - the ADC prescaler would not follow the new bus rate");
+        static_assert(Clock::is_static,
+                      "brio Adc: a DynamicClock is refused - the common prescaler is chosen once "
+                      "here for this PCLK2, and this driver has no clock-user verbs (serves, "
+                      "prepare, commit) to choose it again after a clock round, so no "
+                      "DynamicClock can list it; run the converters under a static Clock");
         if (!adc_config_valid(c)) {
             return false;
         }

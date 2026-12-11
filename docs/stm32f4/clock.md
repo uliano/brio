@@ -60,7 +60,12 @@ never masks interrupts. A USB program needs a rate whose PLL gives
 48 MHz on its Q output (`usb_hz`), which 180 MHz does not. On a dynamic
 clock the prerequisite is the list of users: a driver on a moving clock
 that is not listed does not compile, and a timer refuses a dynamic
-clock altogether ([tim.md](tim.md)).
+clock altogether ([tim.md](tim.md)), as the ADC, the random number
+generator, the USB device and the SDRAM do ([adc.md](adc.md),
+[rng.md](rng.md), [usb.md](usb.md), [fmc.md](fmc.md)). A user that
+cannot follow a rate answers the round `cannot` before the switch, so
+the round is refused and nothing moves (an SPI host's ceiling,
+[spi.md](spi.md); an I2C target's row, [fmpi2c.md](fmpi2c.md)).
 
 The rest of this page, in order: the documents of record; what the
 silicon does (the clock model with its bus ceilings, the way up, the

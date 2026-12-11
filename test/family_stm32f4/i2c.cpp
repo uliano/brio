@@ -328,6 +328,39 @@ void client_smoke() {
     Peer::release();
 }
 
+// ---- the client as a clock user ------------------------------------------------------
+//
+// Only the STM32F446RE's FMPI2C suite lists an I2cClient in a DynamicClock,
+// so this is what instantiates its verbs on every header: the client in a
+// pack, init() given the pack's tag, serves(), prepare() and commit()
+// called. A one-rate pack (the HSI, which every header runs) everywhere, and
+// a two-rate pack where the part's frequency ladder is known (behind a
+// template parameter, because a discarded branch of a non-template is still
+// checked).
+
+// The row is standard_100k: FREQ's window is 2 to 50 MHz of APB1 (RM0090
+// 27.6.2), and serves() answers it from the rate alone.
+static_assert(I2cClient<1, i2c1_pins>::serves(16'000'000u));
+static_assert(!I2cClient<1, i2c1_pins>::serves(1'000'000u));
+
+template <bool known = sysclk_ladder().known>
+void client_round_smoke() {
+    using Peer = I2cClient<1, i2c1_pins>;
+    using Boot = Clock<ClockSource::hsi, 16'000'000>;
+    using One = DynamicClock<Rates<Boot>, Peer>;
+    static_assert(One::lists<Peer> && clock_follows<One, Peer>());
+    (void)Peer::init(One{}, I2cAddressConfig{.own = 0x2A});
+    (void)Peer::prepare(16'000'000u);
+    Peer::commit(16'000'000u);
+    if constexpr (known) {
+        using Fast = Clock<ClockSource::pll_hsi, known ? 84'000'000 : 16'000'000>;
+        using Two = DynamicClock<Rates<Fast, Boot>, Peer>;
+        static_assert(Peer::serves(Two::rate_hz(0)) && Peer::serves(Two::rate_hz(1)));
+        (void)Peer::init(Two{}, I2cAddressConfig{.own = 0x2A});
+        (void)Two::init();
+    }
+}
+
 int main() {
     resource_smoke<1>();
     resource_smoke<2>();
@@ -337,5 +370,6 @@ int main() {
     host_smoke();
     engined_smoke();
     client_smoke();
+    client_round_smoke();
     return 0;
 }

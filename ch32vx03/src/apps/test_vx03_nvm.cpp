@@ -61,9 +61,10 @@
 //      constants read out of it - with the access clock at half the
 //      system clock and at the whole of it, at a rate where the whole
 //      of it is legal; and the refusal above 60 MHz
-//   g  THE RATE REFUSAL on the silicon: an erase asked for at 144 MHz
-//      comes back `refused_rate` with nothing written, and the same
-//      erase at 96 MHz is taken
+//   g  THE RATE REFUSAL on the silicon: an erase and a program asked for
+//      at 144 MHz come back `refused_rate` with nothing written; and at 96
+//      MHz with the access clock made whole at 48 before the round, the
+//      same two refused - the verbs read SCKMOD at the call
 //   w  (by name, one erase cycle) THE PAGE CYCLE: erase - with the
 //      flash vector armed over it, its entry and the flags its body found
 //      judged - verify the
@@ -745,6 +746,30 @@ void tg_rate() {
                   "with SCKMOD at its reset value, which is why 96 MHz needs nothing of "
                   "the tree",
                   Flash::access_hz(clock) <= flash_access_max_hz);
+
+    // AN ACCESS CLOCK MADE WHOLE AT 48 MHz, THEN A ROUND TO 96: the access
+    // clock is then 96 MHz, over the 60 the chapter allows, though HCLK is
+    // under 120 - so the verbs read SCKMOD at the call and refuse. The
+    // refusal comes before any register of an operation is written (the
+    // rate is before_write()'s first question), so nothing is erased here.
+    const bool slow = brio::drained_switch<Ruler, Serial>([&] { return SysClockRounds::set_index(slow_rate); }) == RateChange::done;
+    (void)Flash::unlock();
+    const bool made_whole = Flash::access_clock_whole(clock, true);
+    const bool risen = brio::drained_switch<Ruler, Serial>([&] { return SysClockRounds::set_index(work_rate); }) == RateChange::done;
+    const uint32_t access_risen = Flash::access_hz(clock);
+    const uint32_t whole_erase = Flash::erase_page(clock, test_page);
+    const uint32_t whole_program = Flash::program_half_word(clock, test_page, 0x1234u);
+    const bool half_again = Flash::access_clock_whole(clock, false);
+    Flash::lock();
+    print(serial, "  SCKMOD made whole at 48 MHz, then a round to ", SysClock::hz() / 1'000'000u,
+          " MHz: the array read at ", access_risen / 1'000'000u, " MHz; erase_page ", hex(whole_erase),
+          ", program_half_word ", hex(whole_program), crlf);
+    bench.verdict("AN ACCESS CLOCK MADE WHOLE AT 48 MHz AND A ROUND TO 96: an erase and a program come back "
+                  "refused_rate with nothing written - the access clock would be 96 MHz, over the chapter's 60, "
+                  "and the verbs read SCKMOD at the call; the access clock back at half afterwards",
+                  slow && made_whole && risen && access_risen == 96'000'000u &&
+                      whole_erase == Flash::refused_rate && whole_program == Flash::refused_rate && half_again &&
+                      !Flash::access_clock_whole());
 }
 
 // ===========================================================================

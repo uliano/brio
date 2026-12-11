@@ -522,7 +522,9 @@ no_stretch)`, then the polled surface `addressed`, `answer_address`
 `acknowledge`, `stop_seen` / `clear_stop`, `host_nacked` /
 `clear_nack`, `overrun` / `clear_overrun`, `flags`, `host_reads`; and
 the two ISR bodies `service` and `error_service`, each answering one
-`I2cClientEvent`.
+`I2cClientEvent`. `serves`, `prepare` and `commit` are the clock-user
+verbs a `DynamicClock` calls (How to use it, "The clock round, for a
+target").
 
 ## How to use it
 
@@ -621,6 +623,45 @@ Bus::recover();      // the PERIPHERAL: SWRST, the timing again, PE back
 Bus::unstick();      // the WIRE: nine clocks and a STOP by hand;
                      // 0 = it was free, 0xFF = SDA is still low
 ```
+
+**The clock round, for a target.** Under a `DynamicClock` an `I2cClient` must be one
+of the clock's users - `init()` does not compile otherwise - and it then follows
+every clock round by itself ([clock.md](clock.md)): its own `commit()` keeps it
+running, with no `init()` after a switch (a host of the same instance listed in the
+same clock still cycles PE over it, "Not covered yet"). What the rate decides for a target is FREQ alone: it states the APB1 clock,
+and the block derives the data setup and hold times it gives the bus from it (RM0090
+27.6.2). CCR and TRISE are the controller's (27.6.8, 27.6.9: master mode) and a round
+leaves them as `init()` wrote them. FREQ is solved for the one row `init()` uses,
+standard_100k, at the APB1 rate derived from the new core rate - never read back
+from the RCC.
+
+- `serves()` answers from the rate alone: FREQ's window, 2 to 50 MHz of APB1. A
+  `DynamicClock` checks it for every rate of its pack, the fallback's included, at
+  compile time, so no round and no forced commit reaches a rate with no FREQ, and the
+  client needs no `fail_over()`.
+- `prepare()` answers `ready`, always, and reads no register: the commit clears no
+  flag and stops no tenure, so nothing the program has not read and nothing on the
+  wire stands in a round's way.
+- `commit()` writes CR2's FREQ for the new rate with PE left up and touches nothing
+  else: ACK, POS, ALERT, the addresses and every flag stay as the program left them
+  as far as this commit goes, and a target told not to acknowledge stays silent after
+  a round. The read-modify-write of CR2 is masked - three instructions - because a
+  target's event vector moves ITBUFEN in the same register (TxE stands outside a
+  read, Bench findings). 27.6.2 puts no condition on PE on FREQ, as 27.6.8 and 27.6.9
+  do on CCR and TRISE; that the field takes the write with PE set is read from the
+  register description and not yet measured (Not covered yet). A client that is not
+  this instance's target - never brought up, released, or the instance a
+  controller's - is left alone: the test is the bus clock and any address the target
+  can answer enabled - OAR1 non-zero, OAR2's ENDUAL or CR1's ENGC - which `init()`
+  writes and no host does (each resets to zero, and `I2cHost::init()` starts from the
+  RCC's reset line). A target answering the general call alone, or its second
+  address alone, is followed too. PE is not part of the test: a target the program
+  takes off the bus across a round comes back with the right FREQ.
+
+The window, and what it costs: between the switch and `commit()` FREQ still states
+the old rate, so a byte the target moves in that time (the switch parks on the HSI,
+[clock.md](clock.md)) has setup and hold times derived from the wrong figure - longer
+than the bus needs after a fall, shorter after a rise. The controller is not held.
 
 ## Bench findings
 
@@ -1235,6 +1276,14 @@ under `z`, wants a finger.
 ## Not covered yet
 
 Driver gaps, each with its reason:
+- A host of the same instance listed in the same `DynamicClock` while the instance
+  is a target: `I2cHost::commit()` tests PE alone, so a listed host that is not up
+  re-applies its row over the live target at every round - `S::timing()` clears PE,
+  and with it ACK, and loads the host's CCR and TRISE - and the target goes deaf at
+  the first round. A program that uses one instance in both roles keeps the host type
+  out of the clock's list while the instance is a target. The cure, the host's
+  `commit()` passing over a block that carries a target's own address, is the
+  host's own change and not made here.
 - The byte a read of three or more clocks when its stream is late across its last two ("A
   load past what the bus takes"). 27.3.3's procedure from byte N-2, a stream of N-3 and two BTF
   entries behind it, would close it at two more entries on every such read; the page's opening
@@ -1273,6 +1322,21 @@ Driver gaps, each with its reason:
   target object.
 
 Implemented, not bench-verified (each with what would measure it):
+- The target across a clock round: letter w of `test_stm32f4_fmpi2c` on the
+  Nucleo-F446RE, the chip's FMPI2C1 the far side over the self-link - the target
+  brought up once under the `DynamicClock` and never again, told not to
+  acknowledge and still silent after a round to 48 MHz, FREQ read back the rung's,
+  CCR and TRISE `init()`'s and the eight shapes exact at 48 and 16 MHz, a round
+  done with the controller's closing NACK unread and the NACK still standing after
+  it - is written and has not run.
+- FREQ written with PE set: implemented from the register description (27.6.2 puts
+  no PE condition on it), not measured. Letter w of `test_stm32f4_fmpi2c` on the
+  Nucleo-F446RE reads FREQ back at each rate and judges the far side's transfers;
+  the setup and hold times FREQ gives a target after a live write want a capture of
+  SDA against SCL.
+- A byte moved in the switch's window, with FREQ stating the old rate: not staged. A
+  controller whose tenure is timed across the round, with SDA captured against SCL,
+  would measure it.
 - A wire that is not free answered by `start()`: letter q judges the far pad's held SDA answered `i2c_line_held` after `bus_free_us`, no START set; letter n a request into the partner's held SDA the same. Their runs on the Nucleo-F446RE would establish them; the STM32F411CE's board, alone on the desk, builds no I2C suite, and alone it could stage the held line only with a second pad of its own on the bus (letter q's way), not another controller's tenure.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.

@@ -135,6 +135,12 @@
 //      CKCFGR and FREQ read against the timing solved for the new PB1, and a
 //      write of 16 at 100 and 400 kHz taken whole by the far target, never
 //      above the rate CCR makes
+//   m  THIS BOARD'S TARGET ACROSS A CLOCK ROUND, listed in a DynamicClock of
+//      96 and 8 MHz (PB1 48 and 8) and never armed again: told
+//      acknowledge(false), carried to 8 MHz and back, and the peer's
+//      controller still refused, as with no round; with ACK on, FREQ read back
+//      at each rate and the peer's write taken whole at 8 MHz and after the
+//      round back; and a STOPF left unread across both rounds, still standing
 //   s  THE SAME OWNER OVER THE REQUEST ITS RELEASE LEFT STANDING
 //      (docs/design/dma.md's release contract): I2C1's DMA read abandoned
 //      with RxNE standing under DMAEN and the host released, then the same
@@ -191,7 +197,7 @@
 // arbiter, both roles and the arbitration - is simply bigger than the
 // tier. So the four 32 KB parts build it as one image per GROUP of
 // letters (the groups line below; design/overview.md, "A suite's image
-// fits the family's smallest chip"). The CH32V203C8 builds five images of
+// fits the family's smallest chip"). The CH32V203C8 builds six images of
 // its own (the groups.v203c8 line); the CH32V303 builds one. On the 32 KB
 // parts i and j share an image and k and r another: the second set's run
 // and its proof did not fit beside all four.
@@ -202,13 +208,13 @@
 // `twi_peer`. Each letter of `x` proves its peer first - the pull-ups read
 // high, then a ping twi_peer alone acknowledges with an ack frame
 // (link_peer()) - and fails on "no peer answered" without it. An image of
-// one letter (o, p, t, v, w and y on the 32 KB parts, p and y on the CH32V203C8) names no
+// one letter (m, o, p, t, v, w and y on the 32 KB parts, m, p and y on the CH32V203C8) names no
 // `x`: its letter runs by name and opens with its own need_peer(), which
 // fails the same way without the peer, and its `z` says it runs nothing.
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = ab,cd,ef,g,h,ij,kr,ln,o,p,qs,t,w,y,u,v
-// build: groups.v203c8 = abcdefgh,ijklnru,oqstvw,y,p
+// build: groups = ab,cd,ef,g,h,ij,kr,ln,o,p,qs,t,w,y,u,v,m
+// build: groups.v203c8 = abcdefgh,ijklnru,oqstvw,y,p,m
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -254,7 +260,7 @@ constexpr Serial serial;
 
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
-constexpr char second_key = brio::second_key_for("bcdefghiklnopyqstvw", 'x');
+constexpr char second_key = brio::second_key_for("bcdefghiklmnopyqstvw", 'x');
 TwoKeyTestBench<Serial, second_key> bench;
 
 /// The ruler of the letters' waits and spans (util/test_wait.hpp): the
@@ -3050,8 +3056,9 @@ struct TargetLog {
 /// write tenures have closed or the bound runs out. A read tenure gives
 /// `seed`, `seed + 1`, ... from its first byte, the pattern the peer
 /// checks.
+TargetLog serve_live(uint8_t tenures, uint8_t seed, uint32_t bound_ms);
+
 TargetLog serve_peer_host(bool dual, uint8_t tenures, uint8_t seed, uint32_t bound_ms) {
-    TargetLog log{};
     Host::release();
     client_live = true;
     (void)Client::init(clock,
@@ -3060,6 +3067,17 @@ TargetLog serve_peer_host(bool dual, uint8_t tenures, uint8_t seed, uint32_t bou
                                                .general_call = true}
                             : I2cAddressConfig{.own = twilink::dut_addr},
                        {.no_stretch = false, .interrupts = false});
+    const TargetLog log = serve_live(tenures, seed, bound_ms);
+    Client::release();
+    client_live = false;
+    return log;
+}
+
+/// The rendezvous and the polled serve of serve_peer_host(), over a target
+/// the caller has already brought up and leaves up: letter m's, whose
+/// target is carried across a clock round with no init() between.
+TargetLog serve_live(uint8_t tenures, uint8_t seed, uint32_t bound_ms) {
+    TargetLog log{};
     hold_bus_busy(400);
     uint8_t pos = 0;
     uint8_t closed = 0;
@@ -3126,8 +3144,6 @@ TargetLog serve_peer_host(bool dual, uint8_t tenures, uint8_t seed, uint32_t bou
             H::clear_errors(errs);
         }
     }
-    Client::release();
-    client_live = false;
     return log;
 }
 
@@ -3785,6 +3801,234 @@ void tp_commit() {
                   "target, never above the rate CCR makes (letter o's ceiling)",
                   wires);
     bench.verdict("and the command channel is back at the suite's own rate", command(Op::ping));
+}
+
+// ===========================================================================
+// m - this board's target carried across a clock round, no init() between
+// ===========================================================================
+//
+// THIS BOARD'S TARGET listed in a DynamicClock of the suite's 96 MHz (PB1 48) and
+// the HSI's bare 8 MHz (PB1 8) - the client is a clock user whose commit() writes
+// FREQ alone for the new PB1, PE up (ch32vx03/i2c.hpp) - brought up through it
+// once per run and never armed again across the rounds:
+//  - THE CONTROL, no round: told acknowledge(false), and a write of two bytes
+//    from the peer's controller to its address - what the far side sees of a
+//    target told not to answer: the peer's host status in its report;
+//  - ACK AS THE PROGRAM SET IT: the same, carried to 8 MHz and back to 96 by
+//    two rounds between acknowledge(false) and the write - the far side sees
+//    what the control saw;
+//  - A TARGET RE-TIMED: ACK on, a round to 8 MHz, CTLR2's FREQ read back (8),
+//    and the peer's write served AT 8 MHz - taken whole and byte-exact, the
+//    peer's host i2c_ok -, then the round back and FREQ read again (48); and
+//    once more with the write served after the round back;
+//  - AN UNREAD EVENT STAYS: a START and a STOP made by hand on the pads, no
+//    clock between, raise STOPF on this target (letter i counts exactly one);
+//    a round to 8 MHz and back with it unread is done both ways, and STOPF is
+//    still standing after each - the commit touches no flag.
+// A return round that does not come back to 96 MHz is asked again, twice; if
+// the suite's rate is still not in force, the suite's static clock task puts it
+// back (the console drained first, its divisor and the tick restarted) and the
+// letter fails there and stops, so no later letter runs at a rate its static
+// clock type does not name.
+// No verdict here is a bound: each is an equality - a status, a count of bytes,
+// a register field, an answer.
+using DynTarget = DynamicClock<Rates<SysClock, Core8>, Ticker, Serial, Client>;
+using DynTargetRounds = brio::RateRound<brio::Managed<P, DynTarget>>;   // its one switch: a clock round
+constexpr uint8_t target_top = 0;   // 96 MHz, the suite's rate, PB1 48
+constexpr uint8_t target_low = 1;   // the HSI's 8 MHz, PB1 8
+constexpr uint8_t target_seed = 0x51;
+
+/// CTLR2's FREQ as it stands.
+uint16_t freq_now() { return static_cast<uint16_t>(H::regs().CTLR2 & i2c_freq_mask); }
+
+/// After a return round that did not come back: the suite's own rate put
+/// back by its static clock task - the console drained first, on the tick -
+/// and the console's divisor and the tick restarted at it, so the letters
+/// after this one in the same image run at the rate their static type names.
+/// Defined after main(), so that main() stays the first user of the clock
+/// task and the images of the groups without this letter keep their layout.
+void restore_suite_rate();
+
+/// Back to the suite's rate: the round asked up to three times. False when
+/// the rate in force is still not the suite's.
+bool target_back() {
+    for (uint8_t k = 0; k < 3u; ++k) {
+        if (DynTargetRounds::set_index(target_top) == RateChange::done) {
+            return true;
+        }
+        settle_ms(10);
+    }
+    return DynTarget::hz() == SysClock::hz;
+}
+
+/// Where the peer's write is served relative to the two rounds.
+enum class ServeAt : uint8_t { no_round, after_back, at_low };
+
+/// One run of the peer's controller writing two bytes at this board's target,
+/// the target brought up through DynTarget and told `ack`, then carried as
+/// `at` says.
+struct TargetRun {
+    uint8_t peer_status;    ///< the peer's host status, no_answer without a report
+    TargetLog log;
+    bool rounds_done;
+    bool back;              ///< the suite's rate in force at the end
+    uint16_t freq_low;      ///< CTLR2.FREQ at 8 MHz
+    uint16_t freq_back;     ///< and at 96 again
+};
+
+TargetRun target_across(bool ack, ServeAt at) {
+    TargetRun out{no_answer, {}, at == ServeAt::no_round, true, 0, 0};
+    link_ready();
+    twilink::Params a{};
+    a.ms = 800;
+    a.addr = twilink::dut_addr;
+    a.target = twilink::dut_addr;
+    a.count = 2;
+    a.seed = target_seed;
+    a.aux16 = 400;   // the peer's START waits for the hand-made busy, then this long
+    if (!peer_act(Op::arb, a)) {
+        return out;
+    }
+    Host::release();
+    client_live = true;
+    (void)Client::init(DynTarget{}, {.own = twilink::dut_addr}, {.no_stretch = false, .interrupts = false});
+    Client::acknowledge(ack);
+    // A refused address opens nothing, so the serve runs to its bound: 300 ms
+    // on the tick (right at every rate), past the peer's two bytes at 100 kHz
+    // (some 0.3 ms) a thousandfold and inside the peer's 800 ms action.
+    if (at == ServeAt::no_round) {
+        out.log = serve_live(1, 0, 300);
+    } else {
+        const bool low = DynTargetRounds::set_index(target_low) == RateChange::done;
+        out.freq_low = freq_now();
+        if (at == ServeAt::at_low) {
+            out.log = serve_live(1, 0, 300);
+        }
+        out.back = target_back();
+        out.freq_back = freq_now();
+        if (at == ServeAt::after_back) {
+            out.log = serve_live(1, 0, 300);
+        }
+        out.rounds_done = low && out.back;
+    }
+    Client::release();
+    client_live = false;
+    if (!out.back) {
+        return out;
+    }
+    settle_ms(200);
+    host_ready();
+    twilink::Report r{};
+    if (peer_report(r)) {
+        out.peer_status = r.mstatus;
+    }
+    return out;
+}
+
+bool is_nack(uint8_t st) { return st == i2c_nack_addr || st == i2c_nack_data; }
+
+bool took_two(const TargetLog& log) {
+    return log.in_n == 2u && log.in[0] == target_seed && log.in[1] == static_cast<uint8_t>(target_seed + 1u);
+}
+
+void print_run(const char* what, const TargetRun& r) {
+    print(serial, "  ", what, ": rounds ", r.rounds_done ? "done" : "NOT DONE", ", FREQ ", r.freq_low, " at 8 MHz and ",
+          r.freq_back, " back at 96; the peer's host status ", r.peer_status, ", this target took ", r.log.in_n,
+          " byte(s)", crlf);
+}
+
+void tm_target_round() {
+    if (!need_peer()) {
+        return;
+    }
+    const uint16_t want_low = static_cast<uint16_t>(DynTarget::rate_pclk1_hz(target_low) / 1'000'000u);
+    const uint16_t want_top = static_cast<uint16_t>(DynTarget::rate_pclk1_hz(target_top) / 1'000'000u);
+    console_drain();
+    struct Leg {
+        bool ack;
+        ServeAt at;
+    };
+    constexpr Leg legs[4] = {{false, ServeAt::no_round}, {false, ServeAt::after_back}, {true, ServeAt::at_low},
+                             {true, ServeAt::after_back}};
+    TargetRun runs[4]{};
+    for (uint8_t k = 0; k < 4u; ++k) {
+        runs[k] = target_across(legs[k].ack, legs[k].at);
+        if (!runs[k].back) {
+            restore_suite_rate();
+            host_ready();
+            bench.verdict("the suite's 96 MHz in force again after each return round - the letter stops here, "
+                          "the suite's rate put back by its own clock task",
+                          false);
+            return;
+        }
+    }
+    const TargetRun& control = runs[0];
+    const TargetRun& silent = runs[1];
+    const TargetRun& at_low = runs[2];
+    const TargetRun& after = runs[3];
+
+    // The unread event: STOPF from a hand-made START and STOP, nobody addressed.
+    console_drain();
+    Host::release();
+    client_live = true;
+    const bool up = Client::init(DynTarget{}, {.own = twilink::dut_addr}, {.no_stretch = false, .interrupts = false});
+    hold_bus_busy(50);
+    // STOPF rises once SDA, handed back open-drain, has climbed through the
+    // pull-up and the block has seen the STOP - not at the instant
+    // inject_stop() returns, so it is waited for, a millisecond at most
+    // (a hundred bit periods at 100 kHz).
+    const bool stood = brio::wait_until<Ruler>([] { return Client::stop_seen(); }, 1000u);
+    const RateChange down = DynTargetRounds::set_index(target_low);
+    const uint16_t freq_event = freq_now();
+    const bool kept_low = Client::stop_seen();
+    const bool event_back = target_back();
+    const bool kept_back = Client::stop_seen();
+    Client::clear_stop();
+    Client::release();
+    client_live = false;
+    if (!event_back) {
+        restore_suite_rate();
+        host_ready();
+        bench.verdict("the suite's 96 MHz in force again after the return round - the letter stops here, the "
+                      "suite's rate put back by its own clock task",
+                      false);
+        return;
+    }
+    host_ready();
+
+    print(serial, "  FREQ wanted ", want_low, " at 8 MHz and ", want_top, " at 96", crlf);
+    print_run("acknowledge(false), no round", control);
+    print_run("acknowledge(false), to 8 MHz and back, then the write", silent);
+    print_run("ACK on, the write served at 8 MHz", at_low);
+    print_run("ACK on, to 8 MHz and back, then the write", after);
+    print(serial, "  STOPF unread: the target ", up ? "up" : "NOT UP", ", STOPF ", stood ? "standing" : "NOT SEEN",
+          " before the rounds; the round down answered ", static_cast<uint8_t>(down), " (done is ",
+          static_cast<uint8_t>(RateChange::done), "), FREQ ", freq_event, ", STOPF ", kept_low ? "standing" : "GONE",
+          " at 8 MHz and ", kept_back ? "standing" : "GONE", " back at 96", crlf);
+
+    bench.verdict("THE CONTROL: a target told acknowledge(false) is refused by the far controller - a NACK, on "
+                  "the address or a byte (the peer's host status)",
+                  is_nack(control.peer_status));
+    bench.verdict("ACK AS THE PROGRAM SET IT: the same target, told acknowledge(false) and carried to 8 MHz and back "
+                  "by two rounds with no init() between, still refuses - the far side sees what the control saw",
+                  silent.rounds_done && is_nack(control.peer_status) && silent.peer_status == control.peer_status);
+    // THE 8 MHz LEG'S MARGIN. The hand-made STOP raises STOPF, and serve_live()
+    // must read it before the peer's address match stands, or that STOPF closes
+    // the tenure with no byte: the match stands no sooner than nine SCL periods
+    // after the peer's START, 9 x 10 us = 90 us at 100 kHz; the loop's first pass
+    // down to clear_stop() is some 45 instructions in the release listing, about
+    // 45 / 8 MHz = 6 us at one instruction a cycle and 10 us with the taken
+    // branches and loads, 30 us with a tick entry inside it - a margin of three.
+    bench.verdict("A TARGET RE-TIMED BY A ROUND: FREQ read back as the new PB1 at 8 MHz and at 96, and the far "
+                  "controller's write served at 8 MHz taken whole and byte-exact, the peer's host i2c_ok",
+                  at_low.rounds_done && at_low.freq_low == want_low && at_low.freq_back == want_top &&
+                      at_low.peer_status == i2c_ok && took_two(at_low.log));
+    bench.verdict("... and after the round back, FREQ the same two figures and the write taken whole again",
+                  after.rounds_done && after.freq_low == want_low && after.freq_back == want_top &&
+                      after.peer_status == i2c_ok && took_two(after.log));
+    bench.verdict("AN UNREAD EVENT STAYS: STOPF from a hand-made START and STOP, a round to 8 MHz and one back both "
+                  "done with it unread, FREQ the new PB1, and STOPF still standing after each",
+                  up && stood && down == RateChange::done && freq_event == want_low && kept_low && kept_back);
 }
 
 // ===========================================================================
@@ -5718,6 +5962,9 @@ int main() {
                  to_refusal);
     bench.second_letter('p', "COMMIT(): the host carried by a clock round, 96 to 48 to 8 MHz and back, no init() "
                              "between", tp_commit);
+    bench.second_letter('m', "THIS BOARD'S TARGET ACROSS A CLOCK ROUND: re-timed at 8 MHz, ACK as the program set "
+                             "it, an unread event left standing, the far side's judgement",
+                        tm_target_round);
     bench.second_letter('y', "THE ENGINES' CHANNELS STARVED: a memory copy above them, the entries counted", ty_starved);
     bench.second_letter('q', "a channel that does not serve: a DMA write unanswered, a "
                       "DMA read with the event vector quiet",
@@ -5761,3 +6008,12 @@ int main() {
         bench.prompt();
     }
 }
+
+namespace {
+void restore_suite_rate() {
+    (void)brio::wait_ticks<P>([] { return Serial::tx_idle(); }, 200u);   // a stuck console shows as lost lines
+    (void)SysClock::init();
+    Serial::commit(SysClock::hz);
+    brio::Ticker::commit(SysClock::hz);
+}
+}  // namespace

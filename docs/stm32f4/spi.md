@@ -362,8 +362,9 @@ completion moves those pads.
 
 The verbs: `init(clock, max_sck_hz)` (the shared surface) and `init(clock,
 Config)` - `Config` being `max_sck_hz`, `sck_speed` and `mosi_speed`, the
-classes of the two pads a host drives ("The pads") - `commit(sysclk)`,
-`clock_for`, `sck_hz`, `max_sck_hz`, `ceiling_clock`, `reference_hz`
+classes of the two pads a host drives ("The pads") - the clock-user verbs
+`serves`, `prepare`, `commit` and `fail_over` (How to use it, "The clock
+round"), `clock_for`, `sck_hz`, `max_sck_hz`, `ceiling_clock`, `reference_hz`
 (the instance's APB clock), `prime`, `bit_order`, `lsb_first`, `start`,
 `dma_isr` (the streams' interrupt body), `error_isr` (the instance's own
 vector's body, on which a block that lost a frame ends), `status`, `recover`, `release`,
@@ -875,6 +876,37 @@ using Peer = brio::SpiClient<5, spi5>;
 const bool up = Peer::init(clock, {.mode = brio::SpiMode::mode0,
                                    .miso_speed = brio::PinSpeed::low});
 ```
+
+**The clock round.** Under a `DynamicClock` the host must be one of the clock's
+users - `init()` does not compile otherwise - and it then follows every clock round
+([clock.md](clock.md)). A request's `clock` is a division of the instance's APB
+clock and scales by itself; what follows the rate is the ceiling's division, the
+select's setup time and the ratio the wait for the wire's end counts in, all from
+the APB rate derived from the new core rate (`apb_hz_at`), never read back from the
+RCC.
+
+- `serves()` is true at every rate: the ceiling is `init()`'s run-time figure.
+- `prepare()` answers `busy` while a request of this host is on the engines - its own
+  flag, whatever the block reads - which lasts as long as the request: one that never
+  ends makes the round fail at its deadline. Otherwise a host that does not hold the
+  block answers `ready`, and one that does answers `cannot` where a ceiling was named
+  and not even the slowest division, APB / 256, stays under it at the new rate -
+  `spi_rate_for()`, the solver `init()` refuses on - so the round is refused and
+  nothing moves, and `ready` else. Holding it is read from the block: the bus clock open, CR1
+  the word this host last applied with SPE set, and on a host with engines its error
+  line enabled at the NVIC - so a released host, or one whose instance a sibling host
+  type has since taken, does not veto (the one case it cannot tell is in "Not covered
+  yet").
+- `commit()` derives the four figures for the new rate - statics, no register, so a
+  host brought up once keeps them true even released. Two callers reach it with no
+  `prepare()` - the forced commit after a crystal's failure, through `fail_over()`,
+  and the landing on the HSI after a switch that failed - so it can meet a rate at
+  which no division honours the ceiling: it then clamps every request to APB / 256,
+  the slowest division, which is the nearest this rate has to the ceiling - never the
+  old division, too fast once the clock has risen, and never no ceiling at all.
+- `fail_over()` ends a request on the engines (owed `clock_lost_status`), commits,
+  and answers false where the ceiling was not honoured - the clamp then holds and the
+  clock's `follow_failure()` answers failed.
 
 The same bus with its two DMA engines - the cells are the request
 mapping's and the reserve checks them at compile time; an element of
@@ -1597,6 +1629,12 @@ Driver gaps:
   reads cannot answer, and what a display wants above the transaction
   descriptor is the first portable example's business and not this
   chapter's.
+- Two `SpiHost` types on one instance (another set of statics over the same block:
+  an engined and an engineless host, say) whose last applied CR1 words agree: a
+  released one, or one without engines, then reads the other's block as its own, and a ceiling it stored can refuse a round the holder could follow. Nothing
+  refuses such a pair; a program that lists both keeps their configurations apart or
+  names no ceiling on the one it does not run. A mark only one engine writes would
+  close it; none exists on this block.
 
 Implemented, not bench-verified (each with what would measure it):
 - The busy check's refusal answered in `start()`'s returned value, never in `status()`: `test_stm32f4_spi`'s busy-check letter judges it over 256 leads on the streams whose end lands beside a refused call; its run on the STM32F411CE's board, the one on the desk, would establish it.
@@ -1616,12 +1654,19 @@ Implemented, not bench-verified (each with what would measure it):
 - The DCS link's commands and pixel rows over the transmit-only shape
   against a panel: the STM32F411CE's display (the breadboard finding)
   wants a run of its probe over this host.
-- `commit()` and the SCK ceiling across a clock change: the family's
-  `DynamicClock` ([clock.md](clock.md)) exists, and no program here makes
-  an `SpiHost` one of its users. `commit()` derives the APB rate from
-  the new SYSCLK (`apb_hz_at`) - reading the divider back, the I2C hosts
-  measured, reads the rate being left. What would measure it is a
-  transfer timed against the partner at every rate of a pack.
+- The ceiling across a clock round: letter r of `test_stm32f4_spi` on the
+  STM32F411CE - a round refused where no division honours a 300 kHz ceiling, a
+  commit the host cannot refuse at that rate clamping every request to /256, a
+  released host vetoing nothing, each division timed on the core's own counter - is
+  written and has not run. Its commit is STAGED: a second clock type with no users
+  moves the core up to the PLL's 100 MHz and the letter calls the host's
+  `fail_over()` itself. The clock's own forced path - the clock security system's
+  fall, `follow_failure()` over the pack, its `failed` answer - is read, not run,
+  and it lands on the HSI's 16 MHz, where the clamp is reached only by a host brought
+  up at a rate whose APB is below 16 MHz; an HSE that can be stopped under a running
+  pack would measure it. A transfer timed against the partner at every rate of a pack
+  would measure the rest of `commit()` (the select's setup time and the wire's-end
+  ratio at each rate).
 - The frame error (FRE): it is a TI slave's and an I2S slave's, and
   neither role has a peer here.
 - The wait for the wire's end in modes 2 and 3 is measured (letter `E`); its cost

@@ -2,7 +2,7 @@
 // CH32V203 and the CH32V303: ch32vx03/spi.hpp over RM ch. 20, every
 // instance, both roles, the DMA engines, the hardware CRC and util/
 // spi_bus.hpp's arbiter with not one line changed. Letters a, b, c, e, f,
-// g, s, u and v are both series' single-board letters; h and i are the CH32V303's third
+// g, p, s, u and v are both series' single-board letters; h and i are the CH32V303's third
 // instance against its second, registered on the part that has SPI3 and
 // compiled out of every other image; d, j, k, l, m, n, o, q, r and t are THE PAIR's,
 // against the desk partner. The I2S face is test_vx03_i2s's.
@@ -15,7 +15,7 @@
 //
 // THE SUITE HAS TWO SETS (util/testbench.hpp's second set):
 //
-//  - `z`, THE SINGLE-BOARD LETTERS (a, b, c, e, f, g, s, u, v, and h, i on the CH32V303),
+//  - `z`, THE SINGLE-BOARD LETTERS (a, b, c, e, f, g, p, s, u, v, and h, i on the CH32V303),
 //    runnable with the far board dark - on its console, or on its
 //    spi_peer, whose dark listener drives nothing and is selected by
 //    nothing: the pair's select is never driven low by them.
@@ -130,6 +130,12 @@
 //   v  OVR AND ITS CLEAR on the resource, against 20.2.7: what raises it,
 //      which reads put it down, a zero written to it, the two verbs, and
 //      what the polled write's tail leaves
+//   p  THE CEILING ACROSS A CLOCK ROUND, no wire: SPI1's second column in
+//      letter o's DynamicClock, at 48 MHz with a 400 kHz ceiling, SCK counted on
+//      PB3 as letter a counts it - the clamp at 48 MHz, the round to 144 MHz
+//      refused before the switch (no division honours the ceiling there),
+//      a commit at 144 MHz with no prepare() keeping the slowest division,
+//      fail_over() answering false, and a released host not vetoing
 // and on the CH32V303RC and VC alone, over four wires between SPI2's
 // column and SPI3's default one - PB12-PA15, PB13-PB3, PB14-PB4,
 // PB15-PB5, each looked for before it is used:
@@ -201,8 +207,17 @@
 //      and with the far client listening only - no verdict
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abe,cvu,fs,g
-// build: groups.v203c8 = abcefv,gsu,djklmnoqrtx
+// THE IMAGES: the 32 KB parts build one per group of the groups line, the
+// CH32V203C8 three (its line) and the CH32V303CB two (its line): the whole
+// suite in one image comes within 5 % of the CH32V303CB's flash, so letter
+// p goes alone and the rest stays one image - in a smaller image letter g's
+// engine costs read differently on that part (its arithmetic verdict then
+// fails one run in three), which is not explained yet. The CH32V303VC
+// builds one.
+//
+// build: groups = abe,cvu,fs,g,p
+// build: groups.v203c8 = abcefv,gpsu,djklmnoqrtx
+// build: groups.v303cb = abcdefgjklmnoqrstuvx,p
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -6184,10 +6199,13 @@ void tr_next_request() {
 /// The suite's own rate first - so the pack starts where main() left the
 /// machine - then two lower PLL rates on the same HSI. The console and the
 /// tick are users so the letter speaks at every rate, and the pair's host
-/// is the one this letter commits.
+/// is the one this letter commits; SPI1's second column is letter p's,
+/// listed here so that the two letters share one clock and one round's
+/// code (letter p leaves it with no ceiling, so it never refuses this one's
+/// rates).
 using Dyn = DynamicClock<Rates<Clock<ClockSource::pll, 144'000'000>, Clock<ClockSource::pll, 96'000'000>,
                                Clock<ClockSource::pll, 48'000'000>>,
-                         Ticker, Serial, PairHost>;
+                         Ticker, Serial, PairHost, Moved>;
 using DynRounds = brio::RateRound<brio::Managed<brio::Ch32vx03Platform<>, Dyn>>;   // its one switch: a clock round
 
 /// The ceiling this letter declares: 6 MHz, which /8 honours on a 48 MHz
@@ -6307,6 +6325,188 @@ void to_rebase() {
                   setups);
     bench.verdict("the suite's own rate is in force again, the command channel answering", command(Op::ping));
     pair_done();
+}
+
+// ===========================================================================
+// p - the ceiling across a clock round, SCK counted on its own pad (z, no wire)
+// ===========================================================================
+//
+// SPI1's second column - the host letter a counts on PB3 with TIM2 - listed in
+// letter o's DynamicClock (144, 96 and 48 MHz; this letter uses 144 and 48),
+// brought up at 48 MHz with a 400 kHz ceiling. The ceiling's arithmetic, PCLK2 being HCLK (clock.hpp's
+// pclk2_hz_at): at 48 MHz /128 gives 375 kHz and /64 750, so the clamp is /128;
+// at 144 MHz /256 gives 562.5 kHz, so no division honours 400 kHz there.
+//  - THE CLAMP: a request at /2 runs at /128 - BR read back out of CTLR1 after it,
+//    eight rising edges a frame on the pad, the burst no shorter than its wire;
+//  - THE ROUND TO 144 MHz IS REFUSED before the switch (the host's prepare()
+//    answers cannot): the rate still 48 MHz, the clamp still /128, the next
+//    request as before;
+//  - THE COMMIT THE HOST COULD NOT REFUSE: commit(144 MHz) called with no
+//    prepare(), as the forced commit of a user without fail_over() and the
+//    landing after a failed switch call it - the clock left at 48 MHz, so the
+//    division is measured on the bus really in force: the clamp the SLOWEST
+//    division, /256, and the burst no shorter than 256 periods a bit of 48 MHz;
+//    fail_over(144 MHz) answering false with the same clamp; commit(48 MHz)
+//    putting /128 back;
+//  - A RELEASED HOST DOES NOT VETO: released with its ceiling standing, the round
+//    to 144 MHz done (asked again, twice, if it does not come back: then the
+//    suite's own clock task puts 144 MHz back and the letter fails and stops,
+//    so no later letter runs at 48 MHz); then brought up
+//    once more with no ceiling and released, so that letter o's rounds, which
+//    list it too, meet no ceiling of this letter's.
+// THE BOUND on a burst, derived: the span opens before start() and closes after
+// it returns, and every SCK period of the burst lies inside it (start() completes
+// a polled request inside itself); SCK is HCLK over the division and the ruler
+// counts HCLK at the rate in force (the ticker is the clock's user), one source,
+// so a burst of 16 frames takes at least 16 x 8 x division cycles, exactly, with
+// nothing to add for a clock error; a tick or a console entry inside it only
+// lengthens it. Bit /128 against /256 at 48 MHz: 16384 against 32768 cycles, the
+// clamp's register read beside it. The edge count is exact: TIM2 counts SCK's
+// rising edges, eight a frame (letter a's instrument, every code judged there).
+using CeilClock = Dyn;
+using CeilRounds = DynRounds;
+constexpr uint32_t ceiling_400k = 400'000;
+constexpr uint8_t ceil_top = 0;   // 144 MHz, the suite's rate
+constexpr uint8_t ceil_low = 2;   // 48 MHz
+constexpr uint16_t ceiling_frames = 16;
+
+/// After a return round that did not come back: the suite's own rate put
+/// back by its static clock task - the console drained first, on the tick -
+/// and the console's divisor and the tick restarted at it, so the letters
+/// after this one run at 144 MHz. Defined after main(), so that main() stays
+/// the first user of the clock task and the images without letter p keep
+/// their layout.
+void restore_suite_rate();
+
+/// A clamped burst: the request asks /2; what the pad, the register and the
+/// core's counter say it ran at.
+struct ClampedBurst {
+    uint32_t cycles;
+    uint32_t edges;
+    SpiClock applied;
+};
+
+ClampedBurst clamped_burst() {
+    fill_pattern(tx_buf, ceiling_frames, 0x3C);
+    SckCounter::set_count(0);
+    console_drain_ticks();
+    Moved::Request r{};
+    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+    r.len = ceiling_frames;
+    r.clock = SpiClock::div2;
+    r.engine = SpiEngine::polled;
+    const uint32_t t0 = Ruler::now();
+    (void)Moved::start(r);
+    const uint32_t cycles = Ruler::now() - t0;
+    return {cycles, SckCounter::count(), S1::clock()};
+}
+
+/// The burst's wire at `division`, in cycles of the HCLK in force (PCLK2 = HCLK).
+constexpr uint32_t ceil_wire(uint32_t division) { return 8UL * ceiling_frames * division; }
+
+bool burst_at(const ClampedBurst& b, SpiClock want) {
+    return b.applied == want && b.edges == 8UL * ceiling_frames && b.cycles >= ceil_wire(spi_division(want));
+}
+
+void print_burst(const char* what, const ClampedBurst& b) {
+    print(serial, "  ", what, ": BR /", spi_division(b.applied), ", ", b.edges, " rising edges on PB3 (want ",
+          8UL * ceiling_frames, "), ", b.cycles, " cycles (the wire at /128 ", ceil_wire(128), ", at /256 ",
+          ceil_wire(256), ")", crlf);
+}
+
+void tp_ceiling() {
+    if (!sck_counter_arm()) {
+        bench.verdict("TIM2's channel 2 takes the partial remap onto PB3", false);
+        return;
+    }
+    console_drain_ticks();
+    const bool low = CeilRounds::set_index(ceil_low) == RateChange::done;
+    const bool up = Moved::init(CeilClock{}, ceiling_400k);
+    const auto at_low = Moved::ceiling_clock();
+    const ClampedBurst first = clamped_burst();
+
+    // The round the ceiling cannot follow.
+    console_drain_ticks();
+    const RateChange refused = CeilRounds::set_index(ceil_top);
+    const uint32_t hz_after = CeilClock::hz();
+    const auto after_refusal = Moved::ceiling_clock();
+    const ClampedBurst second = clamped_burst();
+
+    // The commit with no prepare(), the rate left where it is.
+    Moved::commit(CeilClock::rate_hz(ceil_top));
+    const auto forced = Moved::ceiling_clock();
+    const ClampedBurst slowest = clamped_burst();
+    Moved::commit(CeilClock::rate_hz(ceil_low));
+    const auto restored = Moved::ceiling_clock();
+    const bool failed_over = Moved::fail_over(CeilClock::rate_hz(ceil_top));
+    const auto over = Moved::ceiling_clock();
+    Moved::commit(CeilClock::rate_hz(ceil_low));
+    const ClampedBurst back = clamped_burst();
+
+    // Released with its ceiling standing: no veto.
+    Moved::release();
+    SckCounter::enable(false);
+    SckCounter::release();
+    (void)Afio::remap(Remap::spi1, 0);
+    console_drain_ticks();
+    RateChange released_round = CeilRounds::set_index(ceil_top);
+    // A return that did not come back is asked twice more: no later letter
+    // may run at a rate the suite's static clock type does not name.
+    for (uint8_t k = 0; k < 2u && released_round != RateChange::done; ++k) {
+        settle_ms(10);
+        released_round = CeilRounds::set_index(ceil_top);
+    }
+    const uint32_t hz_end = CeilClock::hz();
+    if (hz_end != SysClock::hz) {
+        restore_suite_rate();
+        bench.verdict("the suite's 144 MHz in force again after the return round - the letter stops here, the "
+                      "suite's rate put back by its own clock task",
+                      false);
+        return;
+    }
+    // No ceiling left behind for letter o's rounds (the gate SPI1's other
+    // hosts open would make this one answer from its figures again).
+    (void)Moved::init(clock);
+    Moved::release();
+    (void)Afio::remap(Remap::spi1, 0);
+
+    console_drain();
+    print(serial, "  at 48 MHz with a 400 kHz ceiling: init ", up ? "true" : "FALSE", ", the clamp /",
+          at_low ? spi_division(*at_low) : 0u, crlf);
+    print_burst("a request at /2", first);
+    print(serial, "  the round to 144 MHz answered ", static_cast<uint8_t>(refused), " (refused is ",
+          static_cast<uint8_t>(RateChange::refused), "), the rate ", hz_after / 1'000'000u, " MHz, the clamp /",
+          after_refusal ? spi_division(*after_refusal) : 0u, crlf);
+    print_burst("the next request at /2", second);
+    print(serial, "  commit(144 MHz) with no prepare(): the clamp /", forced ? spi_division(*forced) : 0u, crlf);
+    print_burst("a request at /2 on the 48 MHz in force", slowest);
+    print(serial, "  commit(48 MHz): the clamp /", restored ? spi_division(*restored) : 0u,
+          "; fail_over(144 MHz) answered ", failed_over ? "TRUE" : "false", ", the clamp /",
+          over ? spi_division(*over) : 0u, crlf);
+    print_burst("after commit(48 MHz) again", back);
+    print(serial, "  released, the round to 144 MHz answered ", static_cast<uint8_t>(released_round), ", the rate ",
+          hz_end / 1'000'000u, " MHz", crlf);
+
+    bench.verdict("at 48 MHz the host comes up through the dynamic clock with a 400 kHz ceiling, the clamp /128 "
+                  "(375 kHz; /64 makes 750), and a request at /2 runs at it - BR /128, eight edges a frame on the "
+                  "pad, the burst no shorter than its wire (the letter's arithmetic)",
+                  low && up && at_low == SpiClock::div128 && burst_at(first, SpiClock::div128));
+    bench.verdict("A ROUND TO A RATE THE CEILING CANNOT FOLLOW IS REFUSED BEFORE THE SWITCH: at 144 MHz no division "
+                  "honours 400 kHz (/256 makes 562.5), the round answers refused, the rate stays 48 MHz and the clamp "
+                  "/128, the next request as before",
+                  refused == RateChange::refused && hz_after == CeilClock::rate_hz(ceil_low) &&
+                      after_refusal == SpiClock::div128 && burst_at(second, SpiClock::div128));
+    bench.verdict("A COMMIT THE HOST COULD NOT REFUSE KEEPS THE SLOWEST DIVISION: commit(144 MHz) with no prepare() "
+                  "leaves the clamp /256 - never none, never the /128 of the rate left - and the next request at /2 "
+                  "runs at /256 of the bus in force, eight edges a frame, no shorter than its wire",
+                  forced == SpiClock::div256 && burst_at(slowest, SpiClock::div256));
+    bench.verdict("fail_over(144 MHz) answers false with the same clamp, and commit(48 MHz) puts /128 back, the "
+                  "request after it at /128",
+                  restored == SpiClock::div128 && !failed_over && over == SpiClock::div256 &&
+                      burst_at(back, SpiClock::div128));
+    bench.verdict("A RELEASED HOST DOES NOT VETO: released with its 400 kHz ceiling standing, the round to 144 MHz "
+                  "done, the suite's rate in force again",
+                  released_round == RateChange::done && hz_end == SysClock::hz);
 }
 
 // ===========================================================================
@@ -6755,6 +6955,8 @@ int main() {
     bench.letter('s', "WHEN A REQUEST ENDS THE WIRE HAS ENDED: SCK read at the end, every mode, both engines", ts_select_rule);
     bench.letter('v', "OVR AND ITS CLEAR on the resource: what raises it, which reads clear it, the verbs", tv_overrun);
     bench.letter('u', "A STARVED RECEIVE CHANNEL: an engined block under a copy that outranks it ends", tu_starved);
+    bench.letter('p', "THE CEILING ACROSS A CLOCK ROUND: the refusal, the slowest division, SCK counted on its pad",
+                 tp_ceiling);
     register_spi3_letters();
     register_pair_letters();
 
@@ -6783,3 +6985,12 @@ int main() {
         bench.prompt();
     }
 }
+
+namespace {
+void restore_suite_rate() {
+    console_drain_ticks();
+    (void)SysClock::init();
+    Serial::commit(SysClock::hz);
+    brio::Ticker::commit(SysClock::hz);
+}
+}  // namespace

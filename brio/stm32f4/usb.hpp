@@ -499,6 +499,11 @@ struct UsbOtg {
      */
     template <Platform P, typename Clock>
     static bool init(Clock) {
+        static_assert(Clock::is_static,
+                      "brio UsbOtg: a DynamicClock is refused - the controller's 48 MHz is the main "
+                      "PLL's Q output, which every clock round stops (the switch parks SYSCLK on the "
+                      "HSI with the PLL off), and GUSBCFG.TRDT is chosen for one AHB rate (RM0383 "
+                      "table 132); run the device under a static Clock");
         static_assert(facts.present,
                       "brio UsbOtg: this part has no such OTG core (the device header declares "
                       "no base address for it)");

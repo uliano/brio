@@ -67,9 +67,12 @@ What decides correctness even there:
   (`Clock::usb_hz`: from a 25 MHz root 96 MHz does and 100 gives 40; from
   an 8 MHz root 96 and 168 do and 180 gives 45,
   `neg/usb_clock_with_no_48_mhz_domain.cpp`), an AHB under 14.2 MHz
-  (RM0383 22.3.3's caution), and a core the part has not got
+  (RM0383 22.3.3's caution), a core the part has not got
   (`neg/usb_high_speed_core_absent.cpp`,
-  `neg/usb_no_controller_on_this_part.cpp`).
+  `neg/usb_no_controller_on_this_part.cpp`), and a `DynamicClock`: every
+  clock round stops the main PLL (the switch parks the core on the HSI,
+  [clock.md](clock.md)), and the turnaround time is chosen for one AHB
+  rate (`neg/usb_on_a_dynamic_clock.cpp`).
 - **The configuration is checked at compile time.** The controller's
   `fits()` - which the device asserts where it is named - refuses a
   configuration naming an endpoint number past the core's (endpoints 1 to

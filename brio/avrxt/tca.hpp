@@ -853,7 +853,8 @@ public:
 /// (pin 0 of the route), FRQ mode: f = CLK_PER / (2 N (CMP0 + 1)) - the
 /// prescaler is the smallest that fits, the frequency is rounded to the
 /// nearest achievable (actual_hz() tells). A ClockUser: commit() keeps
-/// the frequency on a clock change. set_hz() under a running output is
+/// the frequency on a clock change, and prepare() refuses a clock at
+/// which no prescaler makes it. set_hz() under a running output is
 /// buffered (lands at the next toggle).
 template <uint8_t n, char PortLetter>
 class FrequencyGenerator {
@@ -889,11 +890,32 @@ public:
         R::template compare_buffered<0>(static_cast<uint16_t>(w.ticks - 1));
         return true;
     }
+    /// ClockUser (util/clock.hpp). serves() is true for every rate (the
+    /// frequency is a run-time figure). prepare() answers `cannot` when
+    /// no prescaler and compare make the frequency at `clk_per_hz` -
+    /// above CLK_PER, the half period rounds to no tick (init()'s
+    /// refusal) - and `ready` otherwise, nothing being in flight in a
+    /// free-running wave, and for a generator never started. commit()
+    /// keeps the frequency on the new CLK_PER (the prescaler and the
+    /// buffered compare: a stopped generator stays stopped); at a rate
+    /// prepare() would refuse it writes no register, and the rate kept for
+    /// actual_hz() is the new CLK_PER's all the same, so actual_hz() tells
+    /// what the kept registers now make; fail_over() answers false there.
+    /// Main context; none waits.
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static ClockReady prepare(uint32_t clk_per_hz) {
+        if (hz_ == 0) return ClockReady::ready;
+        return timing(clk_per_hz, hz_).ticks != 0 ? ClockReady::ready : ClockReady::cannot;
+    }
     static void commit(uint32_t clk_per_hz) {
-        clk_per_ = clk_per_hz;
-        set_hz(hz_);
+        clk_per_ = clk_per_hz;               // what the wave is counted from, whatever follows
+        if (hz_ == 0 || timing(clk_per_hz, hz_).ticks == 0) return;
+        (void)set_hz(hz_);
+    }
+    static bool fail_over(uint32_t clk_per_hz) {
+        const bool follows = prepare(clk_per_hz) != ClockReady::cannot;
+        commit(clk_per_hz);
+        return follows;
     }
     /// The frequency really produced (prescaler and rounding applied) -
     /// from the values set, not read back: in FRQ mode CMP0 keeps
@@ -923,7 +945,8 @@ private:
 /// inside the period - the shape of a synchronized sequence (fire a one-shot
 /// here, sample there, the OVF event clocks the rest). A ClockUser:
 /// commit() keeps the rate; the pulses are re-derived from their
-/// microseconds. ISR body: beat() clears OVF.
+/// microseconds; prepare() refuses a clock at which no prescaler makes
+/// the period. ISR body: beat() clears OVF.
 template <uint8_t n, char PortLetter>
 class Heartbeat {
     using R = Tca<n>;
@@ -939,6 +962,24 @@ public:
     static bool init(Clock clock, uint32_t hz, uint8_t outputs = 0, bool interrupt = true) {
         static_assert(clock_follows<Clock, Heartbeat>(),
                       "Heartbeat on a DynamicClock that does not list it: the rate would drift");
+        if constexpr (!Clock::is_static) {
+            // A refused rate leaves the task following what still runs
+            // (or nothing): the figures are put back as they were.
+            const uint32_t was_clk = clk_per_;
+            const uint32_t was_hz = hz_;
+            const uint8_t was_outputs = outputs_;
+            clk_per_ = clock_hz(clock);
+            hz_ = hz;
+            outputs_ = outputs & 0x07;
+            if (!set()) {
+                clk_per_ = was_clk;
+                hz_ = was_hz;
+                outputs_ = was_outputs;
+                return false;
+            }
+            R::enable_ovf_interrupt(interrupt);
+            return true;
+        }
         clk_per_ = clock_hz(clock);
         hz_ = hz;
         outputs_ = outputs & 0x07;
@@ -953,18 +994,72 @@ public:
         pulse_us_[ch] = us;
         R::template compare_buffered<ch>(ticks_for(us, R::period()));
     }
+    /// ClockUser (util/clock.hpp). serves() is true for every rate (the
+    /// rate is a run-time figure). prepare() answers `cannot` when no
+    /// prescaler makes the period at `clk_per_hz` (init()'s refusal),
+    /// `ready` otherwise and for a task never started. commit() re-derives
+    /// the period and the pulses and leaves the timer as it found it:
+    /// running, through Tca::init() with the interrupt enables put back;
+    /// disabled, reloaded in place - CLKSEL, PER and CMP0..2 with their
+    /// buffers, CNT at 0 - and never enabled, CTRLC (the parked WO levels,
+    /// 23.5.3), INTCTRL and the flags untouched. At a rate prepare() would
+    /// refuse it writes no register, and the rate kept for tick_hz() and
+    /// pulse_us() is the new CLK_PER's all the same, so both tell what the
+    /// kept registers now make; fail_over() answers false there. Main
+    /// context; none waits.
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static ClockReady prepare(uint32_t clk_per_hz) {
+        if (hz_ == 0) return ClockReady::ready;
+        return fits(clk_per_hz) ? ClockReady::ready : ClockReady::cannot;
+    }
     static void commit(uint32_t clk_per_hz) {
-        clk_per_ = clk_per_hz;
-        const bool irq = (R::single().INTCTRL & TCA_SINGLE_OVF_bm) != 0;
+        clk_per_ = clk_per_hz;               // what the period is counted from, whatever follows
+        if (hz_ == 0 || !fits(clk_per_hz)) return;
+        if ((R::single().CTRLA & TCA_SINGLE_ENABLE_bm) == 0) {
+            reload_stopped();
+            return;
+        }
+        const uint8_t ints = R::single().INTCTRL;
         set();
-        R::enable_ovf_interrupt(irq);
+        R::single().INTCTRL = ints;
+    }
+    static bool fail_over(uint32_t clk_per_hz) {
+        const bool follows = prepare(clk_per_hz) != ClockReady::cannot;
+        commit(clk_per_hz);
+        return follows;
     }
     [[gnu::always_inline]] static void beat() { R::clear_ovf(); }
     static uint32_t tick_hz() { return clk_per_ / tca_divisor(div_); }
 
 private:
+    /// set()'s test alone (tca_timing, init()'s solver) at `clk_per_hz`:
+    /// does the period fit a prescaler there?
+    static bool fits(uint32_t clk_per_hz) {
+        return tca_timing(tca_period_ticks(clk_per_hz, hz_)).ticks != 0;
+    }
+    /// commit()'s path for a stopped timer: set()'s values written in
+    /// place with no RESET and no ENABLE - CLKSEL (CTRLA, ENABLE kept at
+    /// 0), PER and CMP0..2 and their buffers (so an update still pending
+    /// loads the same values), CNT at 0 as init() leaves it. None of these
+    /// is locked while the TCA is disabled (23.5.1, 23.5.14 to 23.5.18).
+    static void reload_stopped() {
+        const TcaTiming w = tca_timing(tca_period_ticks(clk_per_, hz_));
+        div_ = w.clock;
+        const uint16_t top = static_cast<uint16_t>(w.ticks - 1);
+        const uint16_t c0 = ticks_for(pulse_us_[0], top);
+        const uint16_t c1 = ticks_for(pulse_us_[1], top);
+        const uint16_t c2 = ticks_for(pulse_us_[2], top);
+        R::clock(w.clock);
+        R::period(top);
+        R::period_buffered(top);
+        R::template compare<0>(c0);
+        R::template compare_buffered<0>(c0);
+        R::template compare<1>(c1);
+        R::template compare_buffered<1>(c1);
+        R::template compare<2>(c2);
+        R::template compare_buffered<2>(c2);
+        R::count(0);
+    }
     static bool set() {
         const TcaTiming w = tca_timing(tca_period_ticks(clk_per_, hz_));
         if (w.ticks == 0) return false;

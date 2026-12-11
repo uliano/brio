@@ -126,7 +126,9 @@
  * polled verbs are the loop's; its service() and error_service() are
  * the vectors' bodies for a client whose interrupts are armed, and a
  * polled client calls service() from its loop (docs/ch32vx03/i2c.md's
- * polled target). Without engines nothing here masks interrupts. With
+ * polled target). Without engines nothing here masks interrupts but the
+ * host's fail_over(), around a decision of a few instructions, and the
+ * client's commit(), around one load and one store (their comments). With
  * them, init(), recover() and release() stop the channels, and wherever
  * a DMA block starts or ends - those three verbs, and the vectors as a
  * block starts or completes - a channel taken into or given back from
@@ -576,6 +578,7 @@ constexpr uint32_t i2c_scl_hz(uint32_t pclk, I2cTiming t) {
 
 /// The rate of the bus the instances hang on, out of a static or a
 /// dynamic clock - the one number FREQ states and CCR divides.
+// clock-lint: a rate helper - it returns the rate in force and keeps nothing; its callers are judged
 template <typename C>
 constexpr uint32_t i2c_bus_hz(C clock) {
     if constexpr (C::is_static) {
@@ -645,6 +648,17 @@ constexpr bool i2c_address_config_valid(const I2cAddressConfig& a) {
     return a.own <= 0x7Fu && (!a.second || *a.second <= 0x7Fu);
 }
 
+namespace detail {
+/// Whether instance `n` holds a configured TARGET: an own address in
+/// OADDR1, a second one (OADDR2.ENDUAL) or the general call (CTLR1.ENGC).
+/// I2c<n>::addresses() alone writes the three; a host's init() writes none
+/// and the block's reset clears them (19.12.1, 19.12.3, 19.12.4: reset value
+/// 0). A closed gate reads all three as zero. What the two clock users of
+/// one instance tell each other apart by (I2cHost and I2cClient below).
+template <uint8_t n>
+bool i2c_holds_target();
+}  // namespace detail
+
 // =============================================================================
 // The resource
 // =============================================================================
@@ -695,6 +709,7 @@ struct I2c {
     static void reset() { Rcc::reset(bus, i2c_gate_for(n)); }
 
     /// The instance's own bus rate out of the application's clock tag.
+    // clock-lint: a rate helper - it returns the rate in force and keeps nothing; its callers are judged
     template <typename C>
     static constexpr uint32_t bus_hz(C clock) {
         return i2c_bus_hz<C>(clock);
@@ -1038,7 +1053,7 @@ public:
         if (!S::remap(pins.remap)) {
             return false;
         }
-        commit(clock_hz(clock));
+        retime(clock_hz(clock));
         if (!valid_[0]) {
             return false;
         }
@@ -1083,14 +1098,20 @@ public:
     /// The HCLK changed (a DynamicClock's commit): the bus rate is derived
     /// from it, both rows solved again and the applied one rewritten.
     /// THE BUS MUST BE IDLE.
-    /// The ClockUser trio (util/clock.hpp): serves() is true for every
-    /// rate (a speed the new rate cannot make is refused per request
-    /// afterwards); prepare() answers busy while a transfer is in flight
-    /// on an engine and ready otherwise, never waiting, so a commit() that
-    /// follows a ready prepare() finds the bus idle; commit() is the body
-    /// below, after the switch, and fail_over() the forced commit after a
-    /// crystal's failure, which ends a transfer it finds.
-    static constexpr bool serves(uint32_t) { return true; }
+    /// The ClockUser trio (util/clock.hpp): serves() is the rate alone -
+    /// PB1 inside 19.12.2's 4..60 MHz window, outside which FREQ has no
+    /// legal value and no row can be made, checked at compile time for
+    /// every rate of the pack; inside it a SPEED the new rate cannot make
+    /// is refused per request afterwards (speed_ok()); prepare() answers
+    /// busy while a transfer is in flight on an engine and ready otherwise,
+    /// never waiting, so a commit() that follows a ready prepare() finds
+    /// the bus idle; commit() is the body below, after the switch, and
+    /// fail_over() the forced commit after a crystal's failure, which ends
+    /// a transfer it finds.
+    static constexpr bool serves(uint32_t hz) {
+        const uint32_t pb1 = i2c_bus_hz_at(hz);
+        return pb1 >= i2c_min_hz && pb1 <= i2c_max_hz;
+    }
     static ClockReady prepare(uint32_t) { return busy() ? ClockReady::busy : ClockReady::ready; }
     /// The forced commit after a crystal's failure (util/clock.hpp's
     /// fail_over): a transfer in flight is claimed under the mask (its
@@ -1132,7 +1153,13 @@ public:
         return lost;
     }
     static inline bool clock_lost_ = false;
-    static void commit(uint32_t hz) {
+
+private:
+    /// Every figure the bus rate decides, for HCLK `hz` - the bus rate,
+    /// both rows and whether each is legal, FREQ, the delay rate - and the
+    /// applied row rewritten on an enabled block where it is legal. init()
+    /// and commit() reach it.
+    static void retime(uint32_t hz) {
         pclk_hz_ = i2c_bus_hz_at(hz);
         for (uint8_t i = 0; i < i2c_speed_count; ++i) {
             const auto t =
@@ -1146,6 +1173,22 @@ public:
             S::timing(table_[static_cast<uint8_t>(applied_)]);
             S::enable();
         }
+    }
+
+public:
+    /// The rate reached: every figure re-derived and the applied row
+    /// rewritten (retime()) - unless the instance holds a configured TARGET
+    /// (detail::i2c_holds_target(): an own address, ENDUAL or ENGC), which
+    /// is the client's block and not this host's: then nothing, so a clock
+    /// that lists both roles of one instance re-times only the one running.
+    /// A host a program made addressable by hand through the resource
+    /// (I2c<n>::addresses() on a host's block) is taken for a target and
+    /// not re-timed: such a program re-runs init() after a round.
+    static void commit(uint32_t hz) {
+        if (detail::i2c_holds_target<n>()) {
+            return;
+        }
+        retime(hz);
     }
 
     static bool speed_ok(I2cSpeed s) { return valid_[static_cast<uint8_t>(s)]; }
@@ -2215,6 +2258,13 @@ private:
     static inline DelayRate delay_rate_{};
 };
 
+template <uint8_t n>
+bool detail::i2c_holds_target() {
+    using S = I2c<n>;
+    return S::regs().OADDR1 != 0u || (S::regs().OADDR2 & i2c_endual) != 0u ||
+           (S::regs().CTLR1 & i2c_engc) != 0u;
+}
+
 // =============================================================================
 // The client task
 // =============================================================================
@@ -2313,26 +2363,58 @@ public:
         return true;
     }
 
-    /// The bus clock changed (a DynamicClock's commit): FREQ, which the block
-    /// times a target's data setup and hold from (19.12.2), restated for the new
-    /// PB1. The ClockUser trio (util/clock.hpp): serves() is whether the new PB1
-    /// is inside 19.12.2's 4..60 MHz window; prepare() answers busy while BUSY
-    /// stands - a tenure on the wire, which may be this target's - and ready
-    /// otherwise, never waiting; commit() rewrites the timing on an enabled block
-    /// (the PE cycle it takes clears ACK, which is put back: the own address
-    /// answered as init() left it). Main context, the bus idle.
+    /**
+     * THE CLOCK USER (util/clock.hpp's ClockUser; docs/design/clock.md, "The
+     * I2C target"). Of what init() writes, FREQ alone matters to a target:
+     * the block times its data setup and hold from it (19.12.2), while
+     * CKCFGR's CCR and RTR's TRISE time SCL, which only a controller drives
+     * (19.12.8, 19.12.9). FREQ follows PB1, and 19.12.2 puts no condition on
+     * its write but its range, 4..60 MHz - none on PE, where RTR's
+     * (19.12.9) asks PE low. So the round touches nothing else:
+     *  - serves(hz) is that range, from the solver init() uses
+     *    (i2c_timing_for()'s standard row, which exists exactly there): the
+     *    rate alone decides, at compile time for every rate of the pack, and
+     *    the client never answers `cannot` (no fail_over() needed);
+     *  - prepare() answers ready and reads nothing: the far host's traffic is
+     *    not this client's to hold, and FREQ's write disturbs no tenure, no
+     *    flag and no control bit;
+     *  - commit(hz) writes FREQ for the new PB1, PE up, one load and one
+     *    store of CTLR2 under the interrupt mask, its interrupt and DMA
+     *    enables kept, when THIS client is running; ACK, POS, PEC, ALERT,
+     *    the flags and an unread event are
+     *    left as they stand. A rate serves() refuses leaves the register as
+     *    it was. CKCFGR and RTR keep init()'s words, which no target reads.
+     * FREQ takes a write with PE set and reads it back (measured,
+     * docs/ch32vx03/i2c.md); what the block does with the new value inside
+     * a tenure in flight across the switch is not measured.
+     *
+     * THIS CLIENT IS RUNNING when its bus gate is open, PE is set and the
+     * block is a configured target - an own address in OADDR1, a second
+     * one (ENDUAL) or the general call (ENGC): addresses() alone writes
+     * them, a host's init() writes none and the block's reset clears them
+     * (19.12.1, 19.12.3, 19.12.4), so a host on the same instance is not
+     * taken for a running client; and the host's commit() stands down on
+     * the same test, so a clock listing both roles of one instance re-times
+     * the one running. A client whose only address is a 7-bit 0x00 - the
+     * general call's, which no brio host addresses - reads as not running
+     * and is not followed (docs/ch32vx03/i2c.md's driver gaps). Main
+     * context; the commit masks interrupts across its two accesses.
+     */
     static constexpr bool serves(uint32_t hz) {
         return i2c_timing_for(i2c_bus_hz_at(hz), I2cSpeed::standard_100k).has_value();
     }
-    static ClockReady prepare(uint32_t) { return S::busy() ? ClockReady::busy : ClockReady::ready; }
+    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
     static void commit(uint32_t hz) {
         const auto t = i2c_timing_for(i2c_bus_hz_at(hz), I2cSpeed::standard_100k);
-        if (!t || (S::regs().CTLR1 & i2c_pe) == 0u) {
-            return;
+        if (!t || !running()) {
+            return;   // a rate serves() refuses, or not this client's block
         }
-        S::timing(*t);
-        S::enable();
-        S::ack(true);
+        // The read and the store under the mask, the two accesses alone: a
+        // vector of the program's that moves CTLR2's enables between them
+        // would otherwise have its store undone.
+        InterruptGuard guard;
+        S::regs().CTLR2 = static_cast<uint16_t>((S::regs().CTLR2 & ~i2c_freq_mask) |
+                                                (t->freq_mhz & i2c_freq_mask));
     }
 
     // ---- the protocol surface, polled -----------------------------------------
@@ -2444,6 +2526,14 @@ public:
     }
 
 private:
+    /// The client is running: its bus gate open, PE set, and the block a
+    /// configured target - an own address, a second one or the general
+    /// call (detail::i2c_holds_target(), the clock-user comment above). The
+    /// gate is read first: a closed one reads every register as zero.
+    static bool running() {
+        return Rcc::enabled(S::bus, i2c_gate_for(n)) && S::enabled() && detail::i2c_holds_target<n>();
+    }
+
     static inline volatile bool host_reads_ = false;   ///< written by the event vector
 };
 

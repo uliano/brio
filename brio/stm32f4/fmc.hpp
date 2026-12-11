@@ -1010,9 +1010,22 @@ public:
     /// before SysTick and before the kernel. A setup verb, main context;
     /// it masks nothing, and each command's wait is wait_ready()'s
     /// bounded spin. The pads must already be the block's (AF12).
+    ///
+    /// A DynamicClock is refused at compile time: the timing words and the
+    /// refresh count are counts of the memory clock, a fixed fraction of
+    /// HCLK (37.7.5: FMC_SDTR's fields, FMC_SDRTR's COUNT), so a change of
+    /// HCLK changes every one of them in time, and SDCLK "allow[s]
+    /// disabling the clock before changing the frequency. In this case the
+    /// SDRAM must be re-initialized" (FMC_SDCR's SDCLK).
     template <typename Clock>
     static bool initialize(Clock clock, const SdramConfig& c, const SdramTiming& t,
                            const SdramInit& init) {
+        static_assert(Clock::is_static,
+                      "brio Sdram: a DynamicClock is refused - the SDRAM timing words and the "
+                      "refresh count are counts of the memory clock, a fraction of HCLK, so a "
+                      "clock round would change every one in time, and RM0090 37.7.5 asks for "
+                      "the memory re-initialized after a change of its clock; run the SDRAM "
+                      "under a static Clock");
         if (!sdram_config_valid(c) || !sdram_timing_valid(t) || !sdram_init_valid(init, t)) {
             return false;
         }

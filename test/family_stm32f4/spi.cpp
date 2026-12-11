@@ -524,6 +524,33 @@ void client_smoke() {
     Peer::release();
 }
 
+// ---- the host as a clock user ---------------------------------------------------------
+//
+// Only the STM32F411CE's half of the SPI suite lists an SpiHost in a
+// DynamicClock, so this is what instantiates its verbs on every header: the
+// host in a pack, init() given the pack's tag with a ceiling, serves(),
+// prepare(), commit() and fail_over() called. A one-rate pack (the HSI)
+// everywhere, a two-rate pack where the part's frequency ladder is known
+// (behind a template parameter, because a discarded branch of a
+// non-template is still checked).
+template <bool known = sysclk_ladder().known>
+void host_round_smoke() {
+    using Boot = Clock<ClockSource::hsi, 16'000'000>;
+    using One = DynamicClock<Rates<Boot>, Bus>;
+    static_assert(One::lists<Bus> && clock_follows<One, Bus>());
+    static_assert(Bus::serves(16'000'000u));
+    (void)Bus::init(One{}, 300'000u);
+    (void)Bus::prepare(16'000'000u);
+    Bus::commit(16'000'000u);
+    (void)Bus::fail_over(16'000'000u);
+    if constexpr (known) {
+        using Fast = Clock<ClockSource::pll_hsi, known ? 84'000'000 : 16'000'000>;
+        using Two = DynamicClock<Rates<Fast, Boot>, Bus>;
+        (void)Bus::init(Two{}, Bus::Config{.max_sck_hz = 300'000u});
+        (void)Two::init();
+    }
+}
+
 int main() {
     resource_smoke<1>();
 #if defined(SPI2_BASE)
@@ -546,5 +573,6 @@ int main() {
     host_smoke();
     engined_smoke();
     client_smoke();
+    host_round_smoke();
     return 0;
 }

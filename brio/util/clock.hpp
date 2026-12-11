@@ -335,6 +335,7 @@ constexpr bool rate_figures_name_rates(const uint32_t (&rates)[n], const bool (&
 /// the current value for a dynamic one. Drivers write the same
 /// `clock_hz(clock)` either way, and for a static clock the divisors
 /// computed from it fold at compile time.
+// clock-lint: the rate reader itself - it returns the rate in force and keeps nothing; its callers are judged
 template <typename C>
 constexpr uint32_t clock_hz(C) {
     if constexpr (C::is_static) {

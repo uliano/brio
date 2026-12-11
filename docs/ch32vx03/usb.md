@@ -216,7 +216,10 @@ The controller wants 48 MHz exactly, and RCC's USBPRE divides the PLL
 by 1, 2 or 3 to make it - so only a PLL at 48, 96 or 144 MHz can feed
 it, the divider is programmed before the USB gate is ever opened
 (3.4.2's order), and `init()` refuses at compile time a tree that
-cannot ([clock.md](clock.md)). Full speed wants that 48 MHz within 2500
+cannot ([clock.md](clock.md)). It refuses a dynamic clock at compile
+time too: the delay rate it computes at `init()` is for the rate it is
+given, the driver follows no clock round, and a round under a configured
+device would stop the 48 MHz it runs on under live transfers. Full speed wants that 48 MHz within 2500
 ppm, and every HSI-rooted tree measured on the CH32V203C8T6 runs four
 tenths of a per cent fast (the clock chapter) - nearly twice the allowance - so a
 program with a USB takes its PLL from a crystal.

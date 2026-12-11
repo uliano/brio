@@ -221,8 +221,8 @@ it; split mode is reached by the `TcaPwm` task through the resource's
 | `TcaPwm<n, port>` | split mode, six 8-bit channels WO0..5 on pins 0..5: `init(TcaClock)`, `clock(c)`, `duty<ch>(uint8_t)` (0/255 from PORT), `Channel<ch>` (PwmChannel, max 255); `channels = 6` |
 | `TcaPwm16<n, port, steps>` | single-slope, three 16-bit channels of one period: `init(TcaClock, outputs)`, `clock(c)`, `duty<ch>(v)` (buffered; 0 = low, steps = high), `Channel<ch>` (PwmChannel, max = steps). The clean endpoints use CMP > TOP, so PER = MAX (65536 steps) is deliberately not expressible: the last step buys glitch-free rails |
 | `TcaPwmCentered<n, port, steps>` | dual-slope (center-aligned): three 16-bit PwmChannels of one period, pulse symmetric around BOTTOM, f = CLK_PER / N / (2 steps); `init(TcaClock, outputs, EventAt::top/both/bottom)` places the OVF event at the electrically quiet instants (pulse centre / low centre) - the ADC-pacing knob (EvTcaOvf -> EvAdc0Start); `duty<ch>(v)` buffered, endpoints from PORT; ratiometric, not a ClockUser; works on the three-channel TCA1 routes |
-| `FrequencyGenerator<n, port>` | FRQ on WO0: `init(clock, hz)`, `set_hz(hz)` (buffered), `actual_hz`, `commit` (ClockUser), `start`/`stop` |
-| `Heartbeat<n, port>` | a period at a rate with pulses: `init(clock, hz, outputs, interrupt)`, `pulse_us<ch>(us)` (from the start of each period, buffered), `beat` (ISR body), `commit` (ClockUser), `tick_hz` |
+| `FrequencyGenerator<n, port>` | FRQ on WO0: `init(clock, hz)`, `set_hz(hz)` (buffered), `actual_hz`, `serves`/`prepare`/`commit`/`fail_over` (ClockUser), `start`/`stop` |
+| `Heartbeat<n, port>` | a period at a rate with pulses: `init(clock, hz, outputs, interrupt)`, `pulse_us<ch>(us)` (from the start of each period, buffered), `beat` (ISR body), `serves`/`prepare`/`commit`/`fail_over` (ClockUser), `tick_hz` |
 | `EventCounter<n>` | `init(source_channel, action)`, `direction_on(channel)` (input B level: down while high), `count`, `reset`, `overflowed`, `ovf` (ISR body) |
 | helpers | `tca_divisor(c)`, `tca_route_code(n, p)`, `tca_wo_pin(n, p, wo)`, `tca_pin_mask`, `tca_timing(ticks_at_div1)` (the smallest prescaler that fits), `tca_period_ticks(clk_per, hz)` |
 
@@ -310,9 +310,35 @@ ISR(TCA0_CMP0_vect) { T::cmp<0>(); ... }
 ```
 
 Clock change: `FrequencyGenerator` and `Heartbeat` are ClockUsers
-(list them in the DynamicClock); the PWM tasks are not - their
-frequency follows CLK_PER and a LED does not care; an app that does
-calls `clock(c)` itself.
+(list them in the DynamicClock; `init()` refuses an unlisted one at
+compile time); the PWM tasks are not - their frequency follows CLK_PER
+and a LED does not care; an app that does calls `clock(c)` itself. The
+two users' figure is a run-time rate, so `serves()` is true for every
+rate and `prepare(hz)` answers `cannot` where `init()` would refuse the
+rate at `hz` - no prescaler and 16-bit count makes the period
+(`tca_timing`, the solver `init()` uses): a `FrequencyGenerator` asked
+for more than the new CLK_PER, a `Heartbeat` faster than it - so the
+round is refused before anything moves; nothing runs in flight in a
+free-running wave, so they never answer `busy`, and a task never
+started answers `ready`. `commit(hz)` re-derives the prescaler, the
+compare and (for `Heartbeat`) the pulses from their hertz and
+microseconds, and leaves the timer as it found it. `FrequencyGenerator`
+writes only the prescaler and a buffered compare, so a stopped one
+stays stopped - and, restarted after a round, runs its first half
+period at the old count, the buffered compare landing at its first
+toggle. A running `Heartbeat` goes through `Tca::init()`, the interrupt
+enables put back; a stopped one is reloaded in place and never
+enabled - CLKSEL, PER and CMP0..2 with their buffers, CNT at 0, none of
+them locked while the TCA is disabled (23.5.1, 23.5.14 to 23.5.18) -
+with CTRLC, the levels a program parks its WO pins at (23.5.3),
+INTCTRL and the flags untouched. At a rate `prepare()` would refuse - a commit with no
+`prepare()` before it - `commit()` writes no register, and
+`fail_over(hz)`, the forced commit after a crystal's failure, answers
+false. Either way the rate the two keep for their getters is the new
+CLK_PER's, so `actual_hz()`, `tick_hz()` and `pulse_us()` tell what the
+registers in force make at the rate in force. An `init()` refused for
+its rate under a dynamic clock writes nothing and leaves the task
+following what it ran before, or nothing.
 
 ## Bench findings
 
@@ -422,6 +448,19 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- The two clock users' refusal of a rate (`prepare()`'s `cannot`,
+  `commit()` writing nothing and `fail_over()`'s false), and a stopped
+  `Heartbeat` left stopped by a round: compile-verified on every package
+  (`test/family_avrxt/clock_users.cpp`). The bench boards' ladders hold
+  no rung where a TCA figure a program would use is refused and the
+  460800-baud console still runs (it needs 7.4 MHz; a 16-bit count with
+  the /1024 prescaler reaches below 1 Hz at that rate, and a
+  `FrequencyGenerator` refuses only above CLK_PER). A letter that moves
+  the console to a slower baud, or keeps the board silent across the
+  round, and asks a `FrequencyGenerator` for more than the lowest rung
+  would measure the refusal. A stopped `Heartbeat` kept stopped, its
+  parked WO0 kept high, is measured by `test_avr_timer` p on the
+  AVR128DB64.
 - DBGRUN under a halt (needs a debugger session).
 - The FRQ phase on CMP1 (WO1 = PD1, the pad the analog suite's DAC wire
   may share; CMP2's is measured above by the same method).

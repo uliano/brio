@@ -1710,27 +1710,45 @@ struct UsartTaskBase {
 
     /// ClockUser (util/clock.hpp): keep the rate the task was asked for.
     /// serves() is true for every rate (the rate is a run-time value);
-    /// prepare() answers `busy` while a frame sent through send() has not
+    /// prepare() answers `cannot` when BAUD cannot express the rate at
+    /// `hz` (init()'s refusal, usart_baud_reg() at the instance's samples
+    /// per bit), `busy` while a frame sent through send() has not
     /// left - TXDATA full (DREIF clear), or the shift register still going
     /// (TXCIF, which every send() clears behind its frame, still clear) -
     /// because writing BAUD corrupts what is in flight (27.5.10), and
-    /// `ready` for a task not running or one that has sent nothing since
-    /// wait_line_idle() saw the line go idle. commit()
-    /// loads the register for the rate reached. Neither waits; main
-    /// context.
+    /// `ready` for a task not running (released, or never started: no rate
+    /// kept) or one that has sent nothing since wait_line_idle() saw the
+    /// line go idle. commit() loads the register for the rate reached and
+    /// writes nothing at a rate prepare() would refuse; fail_over(), the
+    /// forced commit, then answers false. None waits; main context.
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) {
-        if (baud_ == 0 || !tx_open_) return ClockReady::ready;
+    static ClockReady prepare(uint32_t hz) {
+        if (baud_ == 0) return ClockReady::ready;
+        if (usart_baud_reg(hz, baud_, Resource::samples()) == 0) return ClockReady::cannot;
+        if (!tx_open_) return ClockReady::ready;
         return Resource::dre_flag() && Resource::txc_flag() ? ClockReady::ready : ClockReady::busy;
     }
     static void commit(uint32_t hz) {
         if (baud_ == 0) return;
         (void)Resource::set_baud(hz, baud_);
     }
+    static bool fail_over(uint32_t hz) {
+        if (baud_ != 0 && usart_baud_reg(hz, baud_, Resource::samples()) == 0) return false;
+        commit(hz);
+        return true;
+    }
     static uint32_t requested_baud() { return baud_; }
     static uint32_t actual_baud(uint32_t hz) { return Resource::actual_baud(hz); }
 
 protected:
+    /// The synchronous host tasks' solver (SyncHost, MspiHost): the BAUD
+    /// that makes `xck_hz` at `clk_per_hz`, 0 above the host's XCK
+    /// ceiling of CLK_PER/2 (S = 2, 27.3.3.1) or outside BAUD[15:6]'s
+    /// range - the two refusals of their init().
+    static constexpr uint16_t host_xck_reg(uint32_t clk_per_hz, uint32_t xck_hz) {
+        return xck_hz > Resource::max_host_xck_hz(clk_per_hz) ? 0 : usart_baud_reg(clk_per_hz, xck_hz, 2);
+    }
+
     static inline uint32_t baud_ = 0;
     static inline bool tx_open_ = false;   // send() took a frame wait_line_idle() has not seen leave
 };
@@ -1878,10 +1896,25 @@ struct SyncHost : UsartTaskBase<n, route, UsartMode::sync> {
                                    .two_stop = fmt.two_stop, .baud = r});
         }
     }
+    /// ClockUser (util/clock.hpp), the base's answers with this task's
+    /// refusal: prepare() answers `cannot` when XCK is above CLK_PER/2 at
+    /// `hz` or BAUD[15:6] cannot express it there (init()'s two refusals),
+    /// else the base's `busy` or `ready`; commit() loads BAUD for the rate
+    /// reached and writes nothing at a rate prepare() would refuse, where
+    /// fail_over() answers false. None waits; main context.
+    static ClockReady prepare(uint32_t hz) {
+        if (Base::baud_ != 0 && Base::host_xck_reg(hz, Base::baud_) == 0) return ClockReady::cannot;
+        return Base::prepare(hz);
+    }
     static void commit(uint32_t hz) {
         if (Base::baud_ == 0) return;
-        const uint16_t r = usart_baud_reg(hz, Base::baud_, 2);
+        const uint16_t r = Base::host_xck_reg(hz, Base::baud_);
         if (r != 0) Resource::baud_reg(r);
+    }
+    static bool fail_over(uint32_t hz) {
+        if (Base::baud_ != 0 && Base::host_xck_reg(hz, Base::baud_) == 0) return false;
+        commit(hz);
+        return true;
     }
 
     static constexpr UsartPin clock_pin() { return usart_pin(n, route, UsartSignal::xck); }
@@ -1971,10 +2004,24 @@ struct MspiHost : UsartTaskBase<n, route, UsartMode::mspi> {
             return true;
         }
     }
+    /// ClockUser (util/clock.hpp), as SyncHost's: prepare() answers
+    /// `cannot` when SCK is above CLK_PER/2 at `hz` or BAUD[15:6] cannot
+    /// express it there (init()'s two refusals), else the base's `busy`
+    /// or `ready`; commit() writes nothing at such a rate, and fail_over()
+    /// answers false there. None waits; main context.
+    static ClockReady prepare(uint32_t hz) {
+        if (Base::baud_ != 0 && Base::host_xck_reg(hz, Base::baud_) == 0) return ClockReady::cannot;
+        return Base::prepare(hz);
+    }
     static void commit(uint32_t hz) {
         if (Base::baud_ == 0) return;
-        const uint16_t r = usart_baud_reg(hz, Base::baud_, 2);
+        const uint16_t r = Base::host_xck_reg(hz, Base::baud_);
         if (r != 0) Resource::baud_reg(r);
+    }
+    static bool fail_over(uint32_t hz) {
+        if (Base::baud_ != 0 && Base::host_xck_reg(hz, Base::baud_) == 0) return false;
+        commit(hz);
+        return true;
     }
 
     /// One byte out, one byte in - the SPI exchange.

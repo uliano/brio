@@ -143,8 +143,10 @@ registering its own letters and carrying only their verdict prose,
 while every other part builds the same source as one image with every
 letter, unless the suite names a part's own groups (`// build:
 groups.v203c8 = abcdefgh,ijklnopqr`) because its whole image comes
-within a few per cent of that part's memory: the I2C suite and the
-benchmark skeleton are two images on the CH32V203C8
+within a few per cent of that part's memory: on the CH32V203C8 the I2C
+suite is six images, the SPI suite three, and the serial suite and the
+benchmark skeleton two each, and on the CH32V303CB the SPI suite is two,
+one of them holding a single letter
 ([../design/overview.md](../design/overview.md), "A suite's image fits
 the family's smallest chip").
 

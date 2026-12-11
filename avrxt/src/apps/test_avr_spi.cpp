@@ -1,6 +1,6 @@
 // test_avr_spi - the SPI test SUITE for the AVR DA/DB/EA target.
 //
-// SINGLE BOARD (a..j and t, `z`): route handling and teardown (including
+// SINGLE BOARD (a..j, t and C, `z`): route handling and teardown (including
 // the pinless NONE route and the two refusals the package and the errata
 // impose), an ELECTRICAL measurement of all seven bit rates (the SPI's
 // own SCK event through a TCB frequency meter), the data path with the
@@ -14,7 +14,10 @@
 // does not take - its own sweep and the sweep of the repair read a cure
 // by RXCIF would make, then the engine through it under a handler that
 // holds the core at every phase (TCB2), and the engine's init() and
-// recover() emptying the FIFO it leaves.
+// recover() emptying the FIFO it leaves; and (C) an SCK ceiling the board
+// rate cannot honour - a clock round it refuses, a released engine vetoing
+// nothing while the bare resource is the host, then the clamp at the
+// slowest division after a commit no prepare() preceded, SCK measured.
 //
 // THE RATE ON THE WIRE, which a board answering itself cannot tell by
 // its data: a frame inside a polled block of the engine timed on the
@@ -104,7 +107,7 @@
 // image.
 //
 // build: boards = db48,db64,da48,ea48
-// build: groups = abcdefghij,tklmnopx,qrsuvw
+// build: groups = abcdefghijC,tklmnopx,qrsuvw
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -221,7 +224,28 @@ volatile uint8_t isr_idx = 0;
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
 constexpr char second_key = brio::second_key_for("klmnopqrsuvw", 'y');
-TwoKeyTestBench<Serial, second_key> bench;
+/// Every key register_tests() registers: the table is sized from it where
+/// the image carries the whole suite (a group's own count where it carries
+/// one group), and every registration names its key through key<>(), which
+/// fails the build for a key missing here - so the table cannot be too
+/// small for the suite.
+constexpr char suite_keys[] = "abcdefghijCtx" "klmnopqrsuvw";
+constexpr bool suite_lists(char k) {
+    for (const char c : suite_keys) {
+        if (c == k) {
+            return true;
+        }
+    }
+    return false;
+}
+template <char K>
+constexpr char key() {
+    static_assert(suite_lists(K), "test_avr_spi: a registered key missing from suite_keys");
+    return K;
+}
+constexpr uint8_t letters_max = brio::test_letters == nullptr ? static_cast<uint8_t>(sizeof suite_keys - 1u)
+                                                              : brio::test_letters_default_max();
+TwoKeyTestBench<Serial, second_key, letters_max> bench;
 /// The wire the peer proof and every letter's own check name.
 constexpr char peer_wire[] = "the SPI link (spi_peer's ping)";
 
@@ -1339,6 +1363,146 @@ void ti_rebase() {
     frame_verdict(at24 ? "CLK_PER/2 asked under the ceiling, back at 24 MHz"
                        : "CLK_PER/2 asked under the ceiling, back at 20 MHz", 16,
                   frame_mc(SpiClock::div2));
+    T0::enable_capt_interrupt(false);
+    quiesce();
+}
+
+// ---- C: the ceiling a faster clock cannot honour -----------------------------
+// A 100 kHz ceiling is CLK_PER/128 at half the board rate (93.75 kHz at 12
+// MHz, 78.1 at 10) and no division at the board rate (/128 is 187.5 or
+// 156.3 kHz). The SCK is read on the SPI's own SCK event by TCB0's period
+// meter at CLK_PER (letter i's instrument: the period is a whole number of
+// the CLK_PER cycles the meter counts, the meter's restart cycle added back,
+// one crystal under both - the minimum over 32 bytes is the division
+// itself, exactly). A count of CLK_PER reads the same at either rate, so the
+// rate itself is judged on the silicon after every round, the main
+// prescaler read back (on_rate()), the letter ending there, the board back
+// at its rate, when a round left it elsewhere.
+//  1. Refused before the switch: the engine started at half the rate with
+//     the ceiling, a request for CLK_PER/2 primed (clamped to /128); the
+//     engine answers cannot for the board rate and the round is refused.
+//  2. A released engine vetoes nothing, even with the instance a host
+//     again: the bare resource takes SPI0 as a host (another CTRLB: no
+//     BUFEN), the engine's 100 kHz ceiling still kept, and the round to the
+//     board rate is done.
+//  3. The commit the engine could not refuse (the forced commit's case, or
+//     any commit with no prepare() before it): CLK_PER moved under it - the
+//     main prescaler written to /4 through the resource, the engine started
+//     there with the ceiling (CLK_PER/64, 93.75 or 78.1 kHz), the prescaler
+//     back to /1, no prepare() asked - and its commit() told the board rate:
+//     the clamp is the slowest division, not the /64 of the old rate (twice
+//     too fast now) nor none at all; a request for CLK_PER/2 runs at
+//     CLK_PER/128, measured, and fail_over() at the same rate answers false
+//     and leaves the clamp there. Nothing is printed while CLK_PER is a
+//     quarter of the console's rate.
+
+/// The rate in force judged on the silicon: the main prescaler read back
+/// (MCLKCTRLB) is the one `hz` needs - /1 for the board rate, /2 for half
+/// of it - and the clock's record agrees. False, the console drained, the
+/// board put back at its rate (DynClock::init(), the console's BAUD written
+/// for it by hand) and the letter's to end: a red leaves no later letter
+/// at another rate.
+bool on_rate(uint32_t hz) {
+    const ClockDiv want = hz == SysClock::hz ? ClockDiv::div1 : ClockDiv::div2;
+    const bool ok = MainClock::prescaler() == want && DynClock::hz() == hz;
+    verdict(hz == SysClock::hz ? "the main prescaler reads back /1 (the board rate), the clock's record too"
+                               : "the main prescaler reads back /2 (half the rate), the clock's record too",
+            ok);
+    if (!ok) {
+        (void)console_drain();   // the failed verdict off the wire before the clock and BAUD move
+        (void)DynClock::init();
+        Serial::commit(SysClock::hz);
+        print(serial, "  the board put back at its rate; the letter ends here", crlf);
+    }
+    return ok;
+}
+
+void tC_ceiling() {
+    constexpr uint32_t ceiling = 100'000u;
+    constexpr uint32_t half = SysClock::hz / 2u;
+    using Quarter = Clock<SysClock::source, SysClock::source_hz, ClockDiv::div4>;   // a tag: never init()'d
+    static_assert(spi_clock_for(half, ceiling) == SpiClock::div128 &&
+                      spi_clock_for(Quarter::hz, ceiling) == SpiClock::div64 &&
+                      !spi_clock_for(SysClock::hz, ceiling),
+                  "letter C needs a ceiling /128 honours at half the rate, /64 at a quarter, none at the full rate");
+    constexpr uint16_t slowest = 128u;   // CLK_PER cycles a period at CLK_PER/128, at either rate
+    print(serial, "C a 100 kHz SCK ceiling the board rate cannot honour: a round refused, a released "
+                  "engine vetoing nothing, then the clamp at CLK_PER/128 after a commit with no "
+                  "prepare()", crlf);
+    quiesce();
+    // An early exit hands back what the letter started: the engine and the
+    // meter's interrupt.
+    auto bail = [] {
+        Host::release();
+        T0::enable_capt_interrupt(false);
+        quiesce();
+    };
+    verdict("DynamicClock init (boot = the crystal)", DynClock::init());
+    verdict("the round to half the rate is done (the engine released)", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+
+    // 1. Refused before the switch.
+    verdict("engine init at half the rate with the 100 kHz ceiling: 12 MHz / 128 = 93.75 kHz "
+            "(78.1 at 10 MHz), CLK_PER/128",
+            Host::init(DynClock{}, ceiling) && Host::ceiling_clock() == SpiClock::div128);
+    ChSck::source(S0::SckEvent{});
+    SckMeter::init(DynClock{}, ChSck{}, TcbClock::div1);
+    miso_level(true);
+    Host::prime(SpiMode::mode0, SpiClock::div2);   // the request's /2, clamped
+    const uint16_t t_half = measure_now();
+    const ClockReady asked = Host::prepare(SysClock::hz);
+    (void)console_drain();
+    const brio::RateChange r = DynClockRounds::set(SysClock::hz);
+    Host::prime(SpiMode::mode0, SpiClock::div2);
+    const uint16_t t_after = measure_now();
+    print(serial, "  at half the rate: SCK ", t_half, " CLK_PER before the round, ", t_after,
+          " after; the round answered ", static_cast<uint8_t>(r), " (2 = refused)", crlf);
+    verdict("SCK is CLK_PER/128 under the ceiling: 128 CLK_PER a period, exactly", t_half == slowest);
+    verdict("the engine answers cannot for the board rate (24 MHz / 128 = 187.5 kHz, 156.3 at 20: "
+            "over 100 kHz)", asked == ClockReady::cannot);
+    verdict("the round to the board rate is refused", r == brio::RateChange::refused);
+    if (!on_rate(half)) { bail(); return; }
+    verdict("SCK still 128 CLK_PER a period, the ceiling's division unchanged",
+            t_after == slowest && Host::ceiling_clock() == SpiClock::div128);
+
+    // 2. Released, the instance taken by the bare resource as a host.
+    Host::release();
+    verdict("the bare resource takes SPI0 as a host (no buffer mode)", host(SpiClock::div16));
+    verdict("the released engine, its ceiling kept, answers ready for the board rate",
+            Host::max_sck_hz() == ceiling && Host::prepare(SysClock::hz) == ClockReady::ready);
+    verdict("the round to the board rate is done: the released engine does not veto",
+            switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    S0::release();
+
+    // 3. The clamp after a commit no prepare() preceded.
+    (void)console_drain();
+    MainClock::prescale(ClockDiv::div4);           // CLK_PER a quarter, no user asked
+    const bool at_quarter = Host::init(Quarter{}, ceiling);
+    const auto old_clamp = Host::ceiling_clock();
+    MainClock::prescale(ClockDiv::div1);           // and back, no user asked
+    Host::commit(SysClock::hz);
+    const auto clamp = Host::ceiling_clock();
+    miso_level(true);
+    Host::prime(SpiMode::mode0, SpiClock::div2);
+    const uint16_t t_full = measure_now();
+    const bool follows = Host::fail_over(SysClock::hz);
+    Host::prime(SpiMode::mode0, SpiClock::div2);
+    const uint16_t t_forced = measure_now();
+    print(serial, "  the engine started at a quarter of the rate: clamp /",
+          old_clamp ? spi_division(*old_clamp) : 0u, "; committed at the board rate: clamp /",
+          clamp ? spi_division(*clamp) : 0u, ", SCK ", t_full, " CLK_PER; after fail_over() ", t_forced,
+          " CLK_PER", crlf);
+    verdict("at a quarter of the rate the ceiling is CLK_PER/64: 6 MHz / 64 = 93.75 kHz (78.1 at 5)",
+            at_quarter && old_clamp == SpiClock::div64);
+    verdict("committed at the board rate, the clamp is the slowest division, CLK_PER/128",
+            clamp == SpiClock::div128);
+    verdict("a request for CLK_PER/2 runs at CLK_PER/128: 128 CLK_PER a period, exactly", t_full == slowest);
+    verdict("sck_hz() reports the board rate / 128 = 187.5 kHz (156.3 at 20 MHz), above the ceiling",
+            Host::sck_hz(SpiClock::div2) == SysClock::hz / 128u);
+    verdict("fail_over() at the board rate answers false, the clamp still CLK_PER/128 (128 CLK_PER)",
+            !follows && Host::ceiling_clock() == SpiClock::div128 && t_forced == slowest);
+    (void)on_rate(SysClock::hz);
     T0::enable_capt_interrupt(false);
     quiesce();
 }
@@ -4064,30 +4228,31 @@ void register_tests() {
     if constexpr (brio::test_letters_carry_any("klmnopqrsuvw")) {
         bench.peer_proof(ensure_link, peer_wire);
     }
-    bench.letter('a', "routes", ta_routes);
-    bench.letter('b', "bit rates", tb_rates);
-    bench.letter('c', "data path", tc_data);
-    bench.letter('d', "modes", td_modes);
-    bench.letter('e', "write collision", te_wrcol);
-    bench.letter('f', "buffer mode", tf_buffer);
-    bench.letter('g', "host demotion", tg_demotion);
-    bench.letter('h', "isr bodies", th_interrupts);
-    bench.letter('i', "rebase", ti_rebase);
-    bench.letter('j', "engine", tj_engine);
-    bench.letter('t', "the untaken read", tt_untaken);
-    bench.letter('x', "the select's rule, and a request of 65536 frames", tx_select);
-    bench.second_letter('k', "bring-up", tk_bringup);
-    bench.second_letter('l', "client matrix", tl_matrix);
-    bench.second_letter('m', "rates and the client ceiling", tm_rates);
-    bench.second_letter('n', "mismatches", tn_mismatch);
-    bench.second_letter('o', "SS mid-byte", to_ss_midbyte);
-    bench.second_letter('p', "undrained client", tp_loss);
-    bench.second_letter('q', "real demotion", tq_demotion);
-    bench.second_letter('r', "Host SPI", tr_mspi);
-    bench.second_letter('s', "rebase", ts_rebase);
-    bench.second_letter('u', "back to back", tu_back_to_back);
-    bench.second_letter('v', "this board as the client", tv_client);
-    bench.second_letter('w', "a pin edge out of STANDBY", tw_pin_wake);
+    bench.letter(key<'a'>(), "routes", ta_routes);
+    bench.letter(key<'b'>(), "bit rates", tb_rates);
+    bench.letter(key<'c'>(), "data path", tc_data);
+    bench.letter(key<'d'>(), "modes", td_modes);
+    bench.letter(key<'e'>(), "write collision", te_wrcol);
+    bench.letter(key<'f'>(), "buffer mode", tf_buffer);
+    bench.letter(key<'g'>(), "host demotion", tg_demotion);
+    bench.letter(key<'h'>(), "isr bodies", th_interrupts);
+    bench.letter(key<'i'>(), "rebase", ti_rebase);
+    bench.letter(key<'j'>(), "engine", tj_engine);
+    bench.letter(key<'C'>(), "a ceiling the faster clock cannot honour", tC_ceiling);
+    bench.letter(key<'t'>(), "the untaken read", tt_untaken);
+    bench.letter(key<'x'>(), "the select's rule, and a request of 65536 frames", tx_select);
+    bench.second_letter(key<'k'>(), "bring-up", tk_bringup);
+    bench.second_letter(key<'l'>(), "client matrix", tl_matrix);
+    bench.second_letter(key<'m'>(), "rates and the client ceiling", tm_rates);
+    bench.second_letter(key<'n'>(), "mismatches", tn_mismatch);
+    bench.second_letter(key<'o'>(), "SS mid-byte", to_ss_midbyte);
+    bench.second_letter(key<'p'>(), "undrained client", tp_loss);
+    bench.second_letter(key<'q'>(), "real demotion", tq_demotion);
+    bench.second_letter(key<'r'>(), "Host SPI", tr_mspi);
+    bench.second_letter(key<'s'>(), "rebase", ts_rebase);
+    bench.second_letter(key<'u'>(), "back to back", tu_back_to_back);
+    bench.second_letter(key<'v'>(), "this board as the client", tv_client);
+    bench.second_letter(key<'w'>(), "a pin edge out of STANDBY", tw_pin_wake);
 }
 
 void help() {

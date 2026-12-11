@@ -305,6 +305,7 @@ public:
 
     /// Compile-time form: the whole configuration as a constant, checked
     /// - including the CLK_ADC range for a static clock.
+    // clock-lint: forwards to init(clock, cfg), which asserts clock_follows; Clock::hz is read only under is_static, for the compile-time range check
     template <AdcConfig cfg, typename Clock>
     static bool init(Clock clock) {
         static_assert(adc_config_valid(cfg),
@@ -1050,6 +1051,7 @@ public:
     /// Compile-time form: the whole configuration as a constant, checked
     /// rule by rule - including the CLK_ADC range and SAMPDUR's floor for
     /// a static clock.
+    // clock-lint: forwards to init(clock, cfg), which asserts clock_follows; Clock::hz is read only under is_static, for the compile-time checks
     template <AdcConfig cfg, typename Clock>
     static bool init(Clock clock) {
         static_assert(adc_accumulate_ok(cfg), "AdcConfig: accumulate is 1, 2, 4 .. 1024");

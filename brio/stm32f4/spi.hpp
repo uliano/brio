@@ -1577,29 +1577,47 @@ public:
         return init(clock, Config{.max_sck_hz = max_sck_hz});
     }
 
-    /// The core clock changed (a DynamicClock's commit). A Request's `clock`
-    /// is a DIVISION of the instance's APB clock and scales by itself;
-    /// what is recomputed is the ceiling, the cs_setup timing and the ratio the
-    /// vector's wait for the wire's end counts in. `hz` is SYSCLK,
-    /// as every other task's commit takes it, and the APB rate is DERIVED
-    /// from it (`apb_hz_at`), never read back from the RCC (the I2C hosts
-    /// measured what reading it back costs). THE BUS MUST BE IDLE.
-    /// The ClockUser trio (util/clock.hpp): serves() is true for every
-    /// rate (a speed the new rate cannot make is refused per request
-    /// afterwards); prepare() answers busy while a transfer is in flight
-    /// on an engine and ready otherwise, never waiting, so a commit() that
-    /// follows a ready prepare() finds the bus idle; commit() is the body
-    /// below, after the switch, and fail_over() the forced commit after a
-    /// crystal's failure, which ends a transfer it finds.
+    /// The ClockUser verbs (util/clock.hpp), for a host a DynamicClock
+    /// lists. A Request's `clock` is a DIVISION of the instance's APB clock
+    /// and scales by itself; what follows the rate is the ceiling's
+    /// division, the cs_setup timing and the ratio the vector's wait for the
+    /// wire's end counts in. `hz` is SYSCLK, as every user's verbs take it,
+    /// and the APB rate is DERIVED from it (`apb_hz_at`), never read back
+    /// from the RCC (the I2C hosts measured what reading it back costs).
+    ///
+    /// serves() is true for every rate: the ceiling is a run-time figure of
+    /// init(), so whether a rate can honour it is prepare()'s question.
+    /// prepare(hz) answers, in this order: `busy` while a transfer of this
+    /// host is in flight on its engines (its own flag, whatever the block
+    /// reads); `ready` for a host that does not hold the block
+    /// (holds_block(): never initialized, released, or the instance's
+    /// configuration not this host's); `cannot` when `max_sck_hz` was
+    /// given and not even the slowest division (APB / 256) stays under it
+    /// at `hz` - the one solver init() refuses on, spi_rate_for(); `ready`
+    /// otherwise. A `busy` lasts while a request is on the engines: one
+    /// that never ends makes the round fail at its deadline. It never waits
+    /// and writes nothing, so a commit() that follows a ready prepare()
+    /// finds the bus idle. Main context.
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) { return st_.dma_active ? ClockReady::busy : ClockReady::ready; }
+    static ClockReady prepare(uint32_t hz) {
+        if (st_.dma_active) {
+            return ClockReady::busy;   // this host's own transfer, whatever the block reads
+        }
+        if (!holds_block()) {
+            return ClockReady::ready;
+        }
+        return ceiling_made_at(hz) ? ClockReady::ready : ClockReady::cannot;
+    }
     /// The forced commit after a crystal's failure (util/clock.hpp's
     /// fail_over): a transfer in flight is claimed under the mask (its
     /// state set idle, so a completion racing the claim ends nothing),
     /// then silenced by recover() outside it and owed
     /// its requester the answer clock_lost_status, told once by
-    /// clock_lost(); then commit(), which now finds the bus idle. Main
-    /// context; recover()'s own bounded waits.
+    /// clock_lost(); then commit(), which now finds the bus idle. False
+    /// when the ceiling cannot be honoured at `hz` (prepare()'s `cannot`):
+    /// commit() has then clamped every request to the slowest division,
+    /// and the clock's follow_failure() answers failed. Main context;
+    /// recover()'s own bounded waits.
     static bool fail_over(uint32_t hz) {
         bool cut = false;
         {
@@ -1617,8 +1635,9 @@ public:
             (void)recover();
             clock_lost_ = true;
         }
+        const bool made = !holds_block() || ceiling_made_at(hz);
         commit(hz);
-        return true;
+        return made;
     }
     /// True once after fail_over() ended a transfer: the program then posts
     /// TransferDone{clock_lost_status} to the bus object that waits for it.
@@ -1628,9 +1647,30 @@ public:
         return lost;
     }
     static inline bool clock_lost_ = false;
+    /// The clock has reached `hz`: the APB rate, the ceiling's division,
+    /// the cs_setup timing and the wire's-end ratio re-derived for it - four
+    /// figures and no register, so a host that was brought up once has them
+    /// told the truth whether it holds the block or not (a host never
+    /// brought up has none). THE BUS MUST BE IDLE (prepare()'s ready).
+    /// Never waits, masks nothing. Two callers reach it with no
+    /// prepare() before - the forced commit through fail_over(), and the
+    /// landing on the internal oscillator after a switch that failed
+    /// (stm32f4/clock.hpp) - so a rate at which no division honours the
+    /// ceiling can arrive here: the clamp then holds the SLOWEST division,
+    /// APB / 256, the closest to the ceiling this rate has. Never the old
+    /// division, which is too fast once the clock has risen, and never no
+    /// ceiling at all. Main context.
     static void commit(uint32_t hz) {
+        if (st_.pclk_hz == 0u) {
+            return;
+        }
         const uint32_t pclk = apb_hz_at(hz, S::on_apb2);
         solve_pclk(pclk, hz);
+        State& s = st_;
+        if (s.ceiling_hz != 0u && !s.ceiling) {
+            s.ceiling = SpiClock::div256;
+            s.ceiling_code = static_cast<uint8_t>(SpiClock::div256);
+        }
     }
 
     /// The BR code that produces at most `hz` of SCK at the APB clock last
@@ -2080,6 +2120,33 @@ private:
         if constexpr (has_engines) {
             RxEngine::arm(S::data_address(), DmaPriority::very_high);
         }
+    }
+
+    /// The block holds THIS host's configuration, up: a rate solved by
+    /// init(), the instance's bus clock open (release() closes it), CR1 the
+    /// word this host last applied with SPE set (every path of this host
+    /// that stores CR1 notes the word in `cr1`) and, on a host with
+    /// engines, its error line enabled at the NVIC (init() enables it,
+    /// release() disables it, a host without engines never touches it). A
+    /// sibling host type on the same instance - another set of statics -
+    /// is told apart by that word unless both last applied the same one
+    /// (docs/stm32f4/spi.md, "Not covered yet").
+    static bool holds_block() {
+        if (st_.pclk_hz == 0u || !S::bus_clock() || S::regs().CR1 != (st_.cr1 | SPI_CR1_SPE)) {
+            return false;
+        }
+        if constexpr (has_engines) {
+            return Nvic::enabled(S::irq);
+        } else {
+            return true;
+        }
+    }
+
+    /// Whether some division honours the ceiling at SYSCLK `hz` (always,
+    /// with no ceiling): spi_rate_for(), the solver init() refuses on.
+    static bool ceiling_made_at(uint32_t hz) {
+        const uint32_t ceiling = st_.ceiling_hz;
+        return ceiling == 0u || spi_rate_for(apb_hz_at(hz, S::on_apb2), ceiling).has_value();
     }
 
     static void solve_pclk(uint32_t pclk, uint32_t sysclk) {

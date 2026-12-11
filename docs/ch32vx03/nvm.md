@@ -61,9 +61,13 @@ What decides correctness even there:
   static type above 120 MHz the call does not compile
   (`Clock::flash_needs_halving`), so a program whose clock task is a
   static 144 MHz type cannot hand that type to an erase or a
-  program; under a `DynamicClock` at such a rate the verb answers
-  `refused_rate` with nothing written, and the program steps the rate
-  down first. A `Clk`
+  program; under a `DynamicClock` the verb answers `refused_rate` with
+  nothing written where the access clock is over 60 MHz at the rate it
+  holds - above 120 MHz with SCKMOD at its reset half, above 60 MHz with
+  the access clock made whole (`access_clock_whole()`), which the verb
+  reads at the call because a clock round can raise the rate under it -
+  and the program steps the rate down, or the access clock back to half,
+  first. A `Clk`
   that is not the clock the program runs - a 96 MHz type handed to an
   erase while the tree runs at 144 MHz - passes the check, and the
   erase then runs with the access clock at 72 MHz, over the 60 MHz the
@@ -832,6 +836,12 @@ Driver gaps, each with its reason:
   first program that needs the room.
 
 Implemented but not bench-verified, each with what would measure it:
+
+- **The refusal after a round that raised the rate under a whole access
+  clock** (letter g's second half): SCKMOD made whole at 48 MHz, a round
+  to 96 MHz, and an erase and a program answering `refused_rate` with
+  nothing written - written and built, not yet run; ten runs on the
+  CH32V203C8T6 and ten on the CH32V303CBT6 would measure it.
 
 - **The ten parts other than the CH32V203C8, the CH32V303CB and the
   CH32V303VC.** The

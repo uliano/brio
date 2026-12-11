@@ -86,6 +86,12 @@
 //      the stream late by itself; a first byte refused under the heaviest of them
 //   v  (by name only) A LOAD THAT TAKES ALL OF APB1: the stream starved outright, the
 //      host's own read of RXDR, the next read judged
+//   w  THE TARGET FOLLOWS A CLOCK ROUND on the self-link: I2C1's target one of the
+//      DynamicClock's users, brought up once and never again - told not to acknowledge,
+//      still silent after a round to 48 MHz, then at 48 and 16 MHz FREQ read back the
+//      rung's, CCR and TRISE init()'s, and letter m's eight shapes exact at 100 and
+//      400 kHz; a round done with the host's closing NACK unread at the target, the
+//      NACK still standing after it
 //
 // and against the desk partner's `twi_peer` (the second set, `t`):
 //   n  Fast-mode Plus acknowledged, a held SDA and a held clock, the commit
@@ -2059,12 +2065,15 @@ void tm_self_link() {
 
 /// THE CORES the commit leg walks: the boot rate, the PLL at 48 MHz and the
 /// HSI alone at 16 MHz - a DynamicClock over the three, the console, the
-/// tick and this host its users (the DMA host left out: two sets of statics
-/// over one instance would each re-apply their own cached speed).
+/// tick, this host and I2C1's target its users (the DMA host left out: two
+/// sets of statics over one instance would each re-apply their own cached
+/// speed). The target follows only while it is up (letter w): released, it
+/// answers every round ready and commits nothing.
 using Core48 = Clock<ClockSource::pll_hse, 48'000'000, 8'000'000, HseMode::bypass>;
 using Core16 = Clock<ClockSource::hsi, 16'000'000>;
-using Cores = DynamicClock<Rates<SysClock, Core48, Core16>, Ticker, Serial, Host>;
+using Cores = DynamicClock<Rates<SysClock, Core48, Core16>, Ticker, Serial, ClassicTarget, Host>;
 using CoresRounds = brio::RateRound<brio::Managed<brio::Stm32f4Platform<>, Cores>>;   // its one switch: a clock round
+constexpr Cores cores;   // letter w's tag: both ends brought up under the DynamicClock
 
 /// A fixed span of `ms` on the kernel tick, the shared wait with a condition
 /// that never holds. The tick and not the ruler: the DynamicClock above
@@ -2386,6 +2395,140 @@ void tn_partner() {
                   "quarter below the rate asked, and byte-exact against the partner",
                   rungs_ok == 3u);
     bench.verdict("... and the channel is back at the boot rate", need_twi_peer());
+}
+
+// =============================================================================
+// w - the target follows a clock round, never brought up again (the self-link)
+// =============================================================================
+//
+// I2C1's target is one of the DynamicClock's users above, so a round writes
+// its FREQ for the new APB1 - and nothing else: FREQ alone with PE up (RM0090
+// 27.6.2 puts no condition on PE on it; CCR and TRISE are the controller's),
+// no flag cleared, ACK as the program left it, with no init() after the
+// switch. The letter judges FREQ read back at each rate, CCR and TRISE as
+// init() wrote them, and the far end: this suite's FMPI2C1 host, itself a
+// user. Every verdict is an equality - a status, letter m's count of exact
+// shapes, a register against the rung's APB1 in megahertz, a round's answer
+// - so no bound is chosen here.
+
+template <uint8_t i>
+RateChange far_round() {
+    return brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<i>(); });
+}
+
+/// One rung reached with the target as it stands: the round's answer, FREQ
+/// read back the rung's APB1 in megahertz, CCR and TRISE as `init_timing`
+/// (init()'s), letter m's eight shapes exact at both speeds.
+template <uint8_t i>
+bool far_rung(uint32_t apb1, const I2cTiming& init_timing) {
+    const bool done = far_round<i>() == RateChange::done;
+    const I2cTiming now = Classic::timing();
+    const uint8_t std_exact = self_shapes<Host>(FmpI2cSpeed::standard_100k);
+    const uint8_t fast_exact = self_shapes<Host>(FmpI2cSpeed::fast_400k);
+    print(serial, "  the core at ", Cores::hz() / 1'000'000u, " MHz (round ",
+          done ? "done" : "NOT done", "): the target's FREQ ", now.freq_mhz, " against APB1's ",
+          apb1 / 1'000'000u, " MHz, CCR ", now.ccr, " TRISE ", now.trise, " (init()'s ",
+          init_timing.ccr, ", ", init_timing.trise, "); shapes exact ", std_exact,
+          "/8 at 100 kHz, ", fast_exact, "/8 at 400 kHz", crlf);
+    return done && now.freq_mhz == apb1 / 1'000'000u && now.ccr == init_timing.ccr &&
+           now.trise == init_timing.trise && std_exact == 8u && fast_exact == 8u;
+}
+
+void tw_target_round() {
+    // The boot rate, then both ends brought up under the DynamicClock, once.
+    const bool home = far_round<0>() == RateChange::done;
+    Far::live = true;
+    Far::refuse_at = 0;
+    Far::deaf_at = 0;
+    const bool far_up = ClassicTarget::init(cores, I2cAddressConfig{.own = self_addr});
+    bus_ao_live = false;
+    dma_host_live = false;
+    peer_live = false;
+    const bool host_up = Host::init(cores, base_config);
+    const uint8_t found = probe(self_addr);
+    const I2cTiming init_timing = Classic::timing();
+    // The mark the round recognizes the target by: OAR1 as init() left it,
+    // bit 14 (27.6.3, "should always be kept at 1") and the address 0x3A << 1.
+    print(serial, "  the target up: OAR1 reads ", hex(static_cast<uint32_t>(Classic::regs().OAR1)), " (written ",
+          hex(static_cast<uint32_t>((1u << 14) | (self_addr << 1))), "), FREQ ",
+          init_timing.freq_mhz, ", CCR ", init_timing.ccr, ", TRISE ", init_timing.trise, crlf);
+    if (!home || !far_up || !host_up || found != i2c_ok) {
+        print(serial, "  nothing answers ", hex(self_addr), " (status ", found, ")", crlf);
+        bench.verdict("I2C1 answers at 0x3A over the self-link's two wires (PB8/PB9 to PC6/PC7), "
+                      "both ends up under the DynamicClock at the boot rate",
+                      false);
+        ClassicTarget::release();
+        Far::live = false;
+        // The boot rate and the static host back; what each answers is not
+        // this letter's verdict.
+        (void)far_round<0>();
+        (void)host_ready();
+        return;
+    }
+
+    // ACK as the program left it: told not to acknowledge, the target NACKs
+    // its own address (27.6.1: ACK answers a matched address too), before and
+    // after a round, and FREQ read back is the new rate's.
+    ClassicTarget::acknowledge(false);
+    const uint8_t deaf_before = probe(self_addr);
+    const bool to_mid = far_round<1>() == RateChange::done;
+    const uint8_t deaf_after = probe(self_addr);
+    const uint8_t freq_deaf = Classic::timing().freq_mhz;
+    ClassicTarget::acknowledge(true);
+    const uint8_t heard = probe(self_addr);
+    print(serial, "  acknowledge off: the probe ", deaf_before, " before the round, ", deaf_after,
+          " after it (i2c_nack_addr is ", i2c_nack_addr, "), FREQ ", freq_deaf,
+          "; acknowledge on: ", heard, crlf);
+    bench.verdict("a target told not to acknowledge is still silent after a round to 48 MHz "
+                  "(i2c_nack_addr before and after) with FREQ the rung's, and answers again once "
+                  "told to",
+                  deaf_before == i2c_nack_addr && to_mid && deaf_after == i2c_nack_addr &&
+                      freq_deaf == Core48::pclk1_hz / 1'000'000u && heard == i2c_ok);
+
+    const bool mid = far_rung<1>(Core48::pclk1_hz, init_timing);
+    const bool slow = far_rung<2>(Core16::pclk1_hz, init_timing);
+    bench.verdict("at 48 MHz, the target not brought up again: FREQ the rung's APB1, CCR and "
+                  "TRISE as init() wrote them, and the eight shapes exact at 100 and 400 kHz",
+                  mid);
+    bench.verdict("... and a round to 16 MHz the same", slow);
+
+    // An event the program has not read survives a round: the target's error
+    // interrupt taken off, a read of two bytes, which ends on the host's NACK -
+    // AF, the error vector's - left standing; the target's prepare() is ready
+    // all the same, the round is done, and AF still stands after it.
+    Classic::error_interrupt(false);
+    uint8_t in[2] = {0, 0};
+    const bool read = tenure<Host>(self_addr, nullptr, 0, in, 2) == i2c_ok &&
+                      in[0] == Far::value(0) && in[1] == Far::value(1);
+    const bool standing = ClassicTarget::host_nacked();
+    const bool target_ready = ClassicTarget::prepare(SysClock::hz) == ClockReady::ready;
+    const RateChange round = far_round<0>();
+    const bool still = ClassicTarget::host_nacked();
+    const uint8_t freq_home = Classic::timing().freq_mhz;
+    // Read as the error vector reads it: the NACK cleared, the PE cycle that
+    // drops the byte asked for one ahead, ACK back up.
+    Far::error();
+    Classic::error_interrupt(true);
+    const uint8_t exact_home = self_shapes<Host>(FmpI2cSpeed::standard_100k);
+    print(serial, "  AF unread: ", standing ? "standing" : "NOT standing", " before the round and ",
+          still ? "standing" : "NOT standing", " after it, the target's prepare() ",
+          target_ready ? "ready" : "NOT ready", ", the round ", static_cast<uint32_t>(round),
+          ", FREQ ", freq_home, ", shapes exact ", exact_home, "/8", crlf);
+    bench.verdict("with the host's closing NACK unread at the target, the target's prepare() is "
+                  "ready, a round to the boot rate is done, and the NACK still stands after it "
+                  "(nothing cleared): FREQ the boot rate's APB1 and the eight shapes exact once "
+                  "it is read",
+                  read && standing && target_ready && round == RateChange::done && still &&
+                      freq_home == SysClock::pclk1_hz / 1'000'000u && exact_home == 8u);
+
+    // Home, whatever the stages answered: the boot rate, the target down, the
+    // host on the static clock.
+    const RateChange home_end = far_round<0>();
+    ClassicTarget::release();
+    Far::live = false;
+    const bool host_back = host_ready();
+    bench.verdict("the core back at the boot rate and the host up again on the static clock",
+                  home_end == RateChange::done && host_back);
 }
 
 // =============================================================================
@@ -4672,6 +4815,7 @@ int main() {
     bench.letter('r', "THE RECEIVE STREAM AT THE STOPF ENTRY", tr_stream_proof);
     bench.letter('u', "THE RECEIVE STREAM UNDER A REAL LOAD", tu_load);
     bench.letter('v', "A LOAD THAT TAKES ALL OF APB1, by name only", tv_all_of_apb1, false);
+    bench.letter('w', "THE TARGET FOLLOWS A CLOCK ROUND, never brought up again", tw_target_round);
     bench.second_letter('n', "THE DESK PARTNER: Fm+ acknowledged, a held SDA, a held clock",
                         tn_partner);
     bench.second_letter('o', "ES0298 2.12.8: writes in and out of the clock-ratio band",

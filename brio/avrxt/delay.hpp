@@ -247,6 +247,7 @@ template <typename Clock, uint8_t I = 0>
 /// without the discrete surface falls back to the stored-byte path.
 /// `clock` is the program's empty tag object; any context (the opening
 /// comment), the wait lengthened by every interrupt taken during it.
+// clock-lint: reads the rate at every call and keeps nothing - a dynamic clock's current rate index
 template <typename Clock>
 [[gnu::always_inline]] inline void delay_us(Clock clock, uint32_t us) {
     if constexpr (Clock::is_static) {

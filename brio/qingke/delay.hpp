@@ -173,6 +173,7 @@ inline constexpr auto delay_rates = [] {
 /// The form a program calls, with the clock task's tag: a static clock's
 /// factor folded at compile time, a dynamic one's read from the table
 /// above at its current rate index. The answer is the one above.
+// clock-lint: the wait reads the rate in force at each call (a dynamic clock's rate index) and keeps nothing
 template <typename Clock>
 [[nodiscard]] bool delay_us(Clock clock, uint32_t us) {
     if constexpr (Clock::is_static) {

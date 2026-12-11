@@ -88,10 +88,13 @@ What decides correctness even there:
 - **A dynamic clock's users.** `DynamicClock::init()` enters the pack's
   first rate with no switch and runs first in `main()` the same way. A
   driver that follows the tree and takes a dynamic clock (the serial
-  port, the ticker, the SPI and I2C hosts) does not compile unless it is
-  listed among the users; the timers, the ADC and the I2S take a static
-  clock only. The one switch is the power manager's clock round, which
-  waits until nothing that depends on the rate is mid-transfer; `restore()` is the sleep site's
+  port, the ticker, the SPI and I2C hosts, the I2C target) does not
+  compile unless it is listed among the users; the timers, the ADC, the
+  I2S and both USB controllers take a static clock only. The one switch
+  is the power manager's clock round, which waits until nothing that
+  depends on the rate is mid-transfer and is refused where a user cannot
+  follow the rate asked (an SPI host's ceiling, a port's baud);
+  `restore()` is the sleep site's
   ([sleep.md](sleep.md)), called on its wake path, an interrupt body
   among them, and does nothing while a switch is in progress.
 

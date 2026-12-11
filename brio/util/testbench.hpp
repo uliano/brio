@@ -1183,6 +1183,7 @@ private:
     }
 
     /// One typed verdict's line (the file header's grammar), counted.
+    // clock-lint: C is the type of a verdict's second bound, not a clock
     template <typename W, typename B, typename C>
     void bound_line(const char* name, bool ok, W value, const char* unit, detail::BoundShape shape,
                     B first, C second) {
@@ -1194,6 +1195,7 @@ private:
 
     /// " = <value> <unit>, bound <bound>": the tail every typed line ends
     /// with, the owed-verdicts line's too.
+    // clock-lint: C is the type of a verdict's second bound, not a clock
     template <typename W, typename B, typename C>
     static void value_and_bound(W value, const char* unit, detail::BoundShape shape, B first,
                                 C second) {

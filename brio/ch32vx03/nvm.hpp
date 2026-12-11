@@ -128,8 +128,11 @@
  * argument and refuses the rate instead - at compile time under a
  * static Clock (`Clock::flash_needs_halving`), and at run time with a
  * code (`refused_rate`) under a DynamicClock, whose rate is a fact of
- * the moment. A program that wants to write at 144 MHz steps down
- * through its DynamicClock first and steps back afterwards.
+ * the moment - and so is SCKMOD, read at every call there: a round
+ * that raises HCLK under an access clock made whole at a lower rate
+ * makes the next verb refuse above 60 MHz, not above 120. A program that
+ * wants to write at 144 MHz steps down through its DynamicClock first
+ * and steps back afterwards.
  *
  * The address the engine takes is the array's own, 0x0800 0000 above
  * the offset the image is linked at, which is what the chapter's own
@@ -688,9 +691,11 @@ struct Flash {
     /// (before_write() below). A bit no STATR flag uses.
     static constexpr uint32_t refused = 1UL << 31;
     /// The RATE is too high for an erase, a program or a read of the
-    /// tail (32.1): HCLK above `flash_safe_sysclk_hz` with a clock chosen
-    /// at run time. Under a static Clock the same condition is a compile
-    /// error instead.
+    /// tail (32.1): with a clock chosen at run time, the access clock
+    /// over `flash_access_max_hz` - HCLK above `flash_safe_sysclk_hz`
+    /// with SCKMOD at half, above `flash_access_max_hz` with it whole.
+    /// Under a static Clock the same condition is a compile error
+    /// instead.
     static constexpr uint32_t refused_rate = 1UL << 30;
 
     /// The engine's registers, for a program that has to stage a
@@ -809,6 +814,11 @@ struct Flash {
         return flags;
     }
 
+    // clock-lint-begin: the flash verbs read HCLK, and SCKMOD as it stands, at each call - a
+    // refusal where the access clock would pass 60 MHz (a compile error under a static clock,
+    // refused_rate under a dynamic one) or the access clock it reads at - and keep nothing between
+    // calls (access_clock_whole(), which keeps SCKMOD, carries its own waiver)
+
     // ---- the access clock (32.1, 32.4.4's SCKMOD) --------------------------
     /// What the array is read at with SCKMOD as it stands: HCLK, or half
     /// of it.
@@ -828,6 +838,9 @@ struct Flash {
      * REFUSAL and not a plain setter. False, with nothing written, when
      * either condition fails.
      */
+    // clock-lint: it KEEPS SCKMOD, decided from the rate at the call; that is safe because every verb
+    // that reaches the array reads SCKMOD and the rate at its own call and refuses an access clock over
+    // 60 MHz (rate_refusal(), tail_rate_refusal()), so a round that raises HCLK under it is caught there
     template <typename Clock>
     static bool access_clock_whole(Clock clock, bool whole) {
         if (whole && hclk_of(clock) > flash_access_max_hz) {
@@ -903,10 +916,12 @@ struct Flash {
     /**
      * A run of the TAIL, through the array's own address. `refused` for
      * a run that is not wholly in the tail (and on a part that has
-     * none), `refused_rate` above `flash_safe_sysclk_hz` under a clock
-     * chosen at run time - a compile error under a static one - because
-     * the tail is read out of the array at the access clock (the file
-     * header). Zero, and the bytes copied, otherwise.
+     * none), `refused_rate` where the access clock is over
+     * `flash_access_max_hz` under a clock chosen at run time (above
+     * `flash_safe_sysclk_hz` with SCKMOD at half) - a compile error under
+     * a static one - because the tail is read out of the array at the
+     * access clock (the file header). Zero, and the bytes copied,
+     * otherwise.
      */
     template <typename Clock>
     static uint32_t read_tail(Clock clock, uint32_t addr, std::span<uint8_t> dst) {
@@ -1160,7 +1175,11 @@ private:
 
     /// The rate half of the contract (the file header): a compile error
     /// under a static Clock that needs HCLK halved, a code under a
-    /// dynamic one whose rate happens to be there now.
+    /// dynamic one whose access clock - its rate now, through SCKMOD as it
+    /// stands now - is over flash_access_max_hz. SCKMOD is read at the
+    /// call because a round can raise HCLK under a SCKMOD that
+    /// access_clock_whole() set at a lower rate; under a static Clock it
+    /// was set at this rate and the assertion covers it.
     template <typename Clock>
     static uint32_t rate_refusal(Clock clock) {
         if constexpr (Clock::is_static) {
@@ -1174,7 +1193,7 @@ private:
             (void)clock;
             return 0u;
         } else {
-            return hclk_of(clock) > flash_safe_sysclk_hz ? refused_rate : 0u;
+            return access_hz(clock) > flash_access_max_hz ? refused_rate : 0u;
         }
     }
 
@@ -1193,7 +1212,7 @@ private:
             (void)clock;
             return 0u;
         } else {
-            return hclk_of(clock) > flash_safe_sysclk_hz ? refused_rate : 0u;
+            return access_hz(clock) > flash_access_max_hz ? refused_rate : 0u;
         }
     }
 
@@ -1243,6 +1262,7 @@ private:
         clear_mode(mode);
         return err;
     }
+    // clock-lint-end
 
     static void set_mode(uint32_t bit) {
         flash_ctl()->CTLR = (flash_ctl()->CTLR & ~flash_ctlr_write_once) | bit;

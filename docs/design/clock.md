@@ -254,7 +254,11 @@ So a switch asks first, waits for nobody, and tells after:
 - the reverse check: a driver initialized with a dynamic clock asserts
   `clock_follows<Clock, Driver>()` in its `init(clock)`. It must be
   among that clock's users, or the build stops with a message naming
-  it. A forgotten user cannot silently keep the old rate.
+  it. A forgotten user cannot silently keep the old rate. A driver that
+  cannot follow a round refuses a dynamic clock instead, with a
+  `static_assert(Clock::is_static, ...)` whose message says why; the
+  clock lint prints the drivers that do neither ("The clock lint",
+  below).
 
 The kernel tick where it rides the core clock is held across the switch:
 the clock calls its `hold()` before the hardware moves and its
@@ -268,7 +272,11 @@ follow a rate no divisor makes its baud at (its `serves()` stays true:
 the baud is a run-time value, so the check is `prepare()`'s and, after a
 failure, `fail_over()`'s); a bus host (SPI, I2C) is
 busy while a transfer is in flight on its engine, a polled host being
-always ready between two of its own calls; a converter is busy while a
+always ready between two of its own calls, and an SPI host cannot follow
+a rate at which no division of its bus honours the ceiling it was given;
+an I2C target is ready whenever its timing takes a write with the block
+enabled, and busy while its bus is or an event it raised is unread where
+the write needs the block disabled ("The I2C target", below); a converter is busy while a
 conversion runs, and a stream is its owner's to stop first; the kernel
 tick where it rides the core clock is always ready and restarts its
 period at the commit, losing the phase of the tick in progress, late and
@@ -281,6 +289,145 @@ out first - the console's transmit edge, then its tail
 ([serial.md](serial.md), "A baud change never waits") - and asks
 again. Bench code does it through `util/test_wait.hpp`'s
 `drained_switch()`.
+
+### One solver, three callers
+
+Every value a user derives from the rate - a divisor, a timing
+register, the division an SPI host clamps its requests to, a cycle
+count a wait keeps, a rate a getter answers - comes from ONE pure
+function of the rate and of the figures `init()` was given: `constexpr`,
+touching no register and no static, answering a value or "none at this
+rate" (`i2c_timing_for()`, `spi_rate_for()`, a UART's divisor
+arithmetic and the like, each family's own). It has three callers and
+no fourth route: `init()` calls it with `clock_hz(clock)` and refuses
+on none; `prepare(hz)` calls it with the rate asked and answers
+`cannot` on none; `commit(hz)` calls it with the rate reached and
+writes what it answers. A value two of the three derived by two routes
+would disagree the day one route changes - which is how a commit that
+restates a divisor and leaves the cached rate beside it stale comes to
+be written. What `commit()` must remember that no register holds and
+`init()` does not keep (a row asked for, a bus chosen) is stored by
+`init()` under `if constexpr (!Clock::is_static)`, so a fixed image
+stores nothing more.
+
+The rule costs a fixed program nothing, and is kept that way on
+purpose. Under a static clock nobody calls `serves()`, `prepare()`,
+`commit()` or `fail_over()` (unless `init()` does), so they are not
+compiled into its image. `init()` is not routed through `commit()` to
+share code: through `init()` the rate is a constant and the solver
+folds; through `commit()` the run-time figures `init()` stored come back
+as loads, and the division with them (measured on the AVR's UART: 80
+bytes more and a 32-bit division). Where `init()` already reaches the
+body `commit()` runs, that body stays `init()`'s, and what `commit()`
+adds is a test in front of it.
+
+### A rate the driver cannot make is refused before the switch
+
+A user that says yes to a rate and then keeps its old figure in silence
+is the defect this section rules out. Only the refusals the RATE decides
+are meant - not a pad in use, a multiplexer the instance lacks, a
+register that reads back wrong:
+
+- where the rate alone decides (a fixed timing row, a converter's
+  window, a field's legal range), `serves(hz)` answers it - at compile
+  time for every rate of the pack where the clock's set is an explicit
+  pack, and at the switch, as `cannot`, for a rung a user does not serve
+  where the set is a prescaler ladder;
+- where a figure given at run time decides (a baud, a period, a pulse
+  width, an SPI host's ceiling, an I2C row and its filters, the kernel
+  clock a program selected), `serves()` is true and `prepare(hz)`
+  answers `cannot` from the solver;
+- `busy` is for the moment and only for it: the power manager asks a
+  busy user again and ends the round on a `cannot`
+  ([power.md](power.md#the-clock-round));
+- a user that is not running - never initialized, or released - answers
+  `ready` and commits nothing, and its driver says which fact tells and
+  what else can share that fact: a register of the instance more often
+  than not (a UART's enable bit; an SPI host's bus gate and its host role;
+  an I2C target's own addresses), which another driver of the same
+  instance can hold too - so a clock lists one driver per instance, or
+  each says how it tells the other apart;
+- every user that can answer `cannot` has `fail_over(hz)`: false at
+  such a rate and no register written, so `follow_failure()` answers
+  `failed` rather than leave a stale figure unsaid. A user without it
+  is told by `commit()` and follows by definition;
+- `commit()` keeps a failure path, because three callers reach it with
+  no `prepare()` before: an `init()` that calls it, the forced commit of
+  a user without `fail_over()`, and the landing on the internal
+  oscillator after a failed switch. At a rate it cannot make - there and
+  in a `fail_over()` that answers false - its registers stay as they
+  were, and every figure it caches that describes the hardware is
+  recomputed so that it tells the truth at the new rate with the kept
+  register (a bus rate, a wait's cycle count). ONE exception: the SPI
+  host's ceiling. There the old division runs too fast once the bus has
+  risen and "no ceiling" faster still, so the clamp becomes the SLOWEST
+  division the bus has, and the host's `fail_over()` answers false over
+  it: the clamp is never dropped.
+
+### The I2C target
+
+An I2C target is a user an outside party drives: its timing (the data
+setup and hold a STM32 or CH32 target times from its kernel or bus
+clock) follows the rate, but its traffic is the far host's and no vote
+can stop it. What its round does depends on the register that holds the
+rate-dependent field:
+
+- WHERE THE FIELD TAKES A WRITE WITH THE BLOCK ENABLED (FREQ on the
+  older generation, whose write the chapter conditions on its range
+  alone), `prepare()` answers `ready` and reads nothing, and `commit()`
+  writes that field alone and touches nothing else - control bits and
+  flags stand as they were, and the commit cuts no tenure. The rest of the
+  timing (CCR and TRISE there) is the controller's and a target does not
+  read it;
+- WHERE THE FIELD NEEDS THE BLOCK DISABLED (TIMINGR on the newer
+  generation), the disable is the block's reset: it releases the lines,
+  resets the state machine and clears the flags. So `prepare()` answers
+  `busy` while the bus is busy or while any event the program has not
+  read stands - an address match, a byte received, a STOP, the host's
+  NACK, an error - since a commit over it would lose it; and `commit()`
+  writes in the chapter's order - disable, read back, write, enable -
+  putting back as found the standing control bits the disable clears
+  and the program may have changed since `init()` (the one that refuses
+  bytes, NACK on that generation, above all): a target told not to
+  answer stays silent after a round. THE WINDOW: the
+  outside party is not held between `prepare()` and `commit()`, and a
+  START can land in the switch's own time, which on a family whose
+  switch restarts a PLL includes that restart. `commit()` re-derives
+  anyway and the disable cuts what is on the wire. What the far host
+  sees of a cut tenure is not measured on any family; by the chapters, a
+  target that stretches holds SCL from its address match until the
+  cycle releases the lines, and one that does not stretch (NOSTRETCH)
+  can acknowledge whole tenures inside the window and lose them at the
+  cycle. Nothing counts either case, and quieting the far end around a
+  round is the protocol's business; each driver's page states its
+  window.
+
+### The clock lint
+
+`brio check` prints the clock lint (`cli/clock_lint.py`, whose help
+states its heuristics) after its fixtures, over the stratum and the core
+and IP strata it includes: every function template that takes a clock,
+reads its rate and neither asserts `clock_follows` nor refuses a
+dynamic clock. A REPORT, fatal nowhere: a function that reads the rate
+at each call and keeps nothing (a bus-rate helper, a wait on the rate
+index, a flash verb's refusal) is waived in its header by a comment the
+lint reads - `// clock-lint: <reason>` above the template, or a
+`// clock-lint-begin: <reason>` ... `// clock-lint-end` group - and the
+lint prints every waiver with its reason, for a reader to check. The
+proofs are the fixtures: a user's `<driver>_not_listed_by_the_dynamic_clock`
+negative TU, a positive TU that lists it in a `DynamicClock` and
+compiles its four verbs on every part, and a refusing driver's negative
+TU passing it a dynamic clock.
+
+The lint sees one shape, a rate read with neither guard; it does not see
+a user that asserts `clock_follows` and then keeps a stale figure, or
+says yes to a rate it cannot make. The rules of this section were read
+user by user against the clock users of the AVR DA, DB and EA, the
+STM32F4, and the CH32V203 and CH32V303; the other families with a
+dynamic clock - the STM32G0, the CH32V00x and the CH32X035 - have not
+been, and their I2C targets are among what the lint prints there. A
+family with no dynamic clock type gets the lint's lines under a heading
+that says so: none of them can meet a round yet.
 
 ### Three situations
 

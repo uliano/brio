@@ -21,8 +21,9 @@ ends. What takes a byte, one per job:
     older ninja is given -j1 instead, and the command says so).
 
 What takes none: the Python processes and the shells that wait on the
-jobs, the banner guard, the shared-word lint, the vector guard and the
-vector needs guard over the built images, and `ninja -t targets`.
+jobs, the banner guard, the shared-word lint, the clock lint, the vector
+guard and the vector needs guard over the built images, and `ninja -t
+targets`.
 
 The process that makes the pool (the outermost `brio check` or `brio fit`)
 names it to everything it starts in BRIO_JOBSERVER (read by a nested

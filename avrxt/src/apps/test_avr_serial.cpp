@@ -1,7 +1,7 @@
 // test_avr_serial - the USART test SUITE for the AVR DA/DB/EA target, in
 // two halves.
 //
-// SINGLE BOARD (a..i, I, T, R, H, C, D, E, `z`): instance and route handling (including
+// SINGLE BOARD (a..i, I, T, R, H, N, C, D, E, `z`): instance and route handling (including
 // the pinless NONE route and the teardown), the whole frame-format matrix
 // through the internal loop-back, the receive FIFO's overflow, the
 // multiprocessor filter, the TXC/DRE semantics, an ELECTRICAL check of
@@ -17,7 +17,9 @@
 // line and made once the console is idle (D), both util/test_rate.hpp's
 // letters; and the forced commit after a clock failure the detector's
 // test bit stages (E, on the DB and the EA); and the transmit ring's room
-// and edge with the platform's in_handler() (H, util/test_tx_room.hpp).
+// and edge with the platform's in_handler() (H, util/test_tx_room.hpp);
+// and a clock round a polled task's baud refuses, the task's generator
+// timed unchanged after it (N).
 // Every lower-case letter was taken, hence the capitals.
 //
 // THE RATE ON THE WIRE, which a loop alone cannot tell (both ends share
@@ -96,7 +98,7 @@
 // and DB build one image.
 //
 // build: boards = db48,db64,da48,ea48
-// build: groups = abcdefghiITRHF,jklmnopq,rstuvwxBCDE
+// build: groups = abcdefghiITRHFN,jklmnopq,rstuvwxBCDE
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -250,7 +252,7 @@ using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock
 /// conditions: the whole suite's table is sized from it, and every
 /// registration names its key through key<>(), which fails the build for
 /// a key missing here - so the table cannot be too small for the suite.
-constexpr char suite_keys[] = "abcdefghiITRH"
+constexpr char suite_keys[] = "abcdefghiITRHN"
 #if !defined(USART4)
                               "F"
 #endif
@@ -322,6 +324,27 @@ bool console_drain() {
 bool switched(uint32_t hz) {
     (void)console_drain();
     return DynClockRounds::set(hz) == brio::RateChange::done;
+}
+
+/// The rate in force judged on the silicon: the main prescaler read back
+/// (MCLKCTRLB) is the one `hz` needs - /1 for the board rate, /2 for half
+/// of it - and the clock's record agrees. False, the console drained, the
+/// board put back at its rate (DynClock::init(), the console's BAUD written
+/// for it by hand) and the letter's to end: a red leaves no later letter
+/// at another rate.
+bool on_rate(uint32_t hz) {
+    const ClockDiv want = hz == SysClock::hz ? ClockDiv::div1 : ClockDiv::div2;
+    const bool ok = MainClock::prescaler() == want && DynClock::hz() == hz;
+    verdict(hz == SysClock::hz ? "the main prescaler reads back /1 (the board rate), the clock's record too"
+                               : "the main prescaler reads back /2 (half the rate), the clock's record too",
+            ok);
+    if (!ok) {
+        (void)console_drain();   // the failed verdict off the wire before the clock and BAUD move
+        (void)DynClock::init();
+        Serial::commit(SysClock::hz);
+        print(serial, "  the board put back at its rate; the letter ends here", crlf);
+    }
+    return ok;
 }
 
 /// The drain a timed window opens with, acted on: a console that did not
@@ -4267,6 +4290,64 @@ void tE_forced_commit() {
 }
 #endif
 
+/// N: a round a USART task's baud refuses. The one-wire task - a user of
+/// the dynamic clock, listed - on the link at 1 Mbaud: BAUD = 4 x CLK_PER /
+/// 1 Mbaud is 96 at 24 MHz (80 at 20) and 48 (40) at half the rate, under
+/// the register's floor of 64, so the task answers cannot for half the
+/// rate and the round is refused. Judged on the generator, not the pad (the
+/// task's transmitter is open-drain, its high edges the pull-up's): a run
+/// through the resource timed on the cascaded ruler against its wire time
+/// at 1 Mbaud at the board rate, letter f's reading and its +-1 % - before
+/// the round and after it - and BAUD read back unchanged; and the rate
+/// itself on the silicon, the main prescaler read back (on_rate()), since
+/// a run counted in CLK_PER cycles reads the same at either rate. Then the
+/// task released: it answers ready for the rate it could not make, and the
+/// round is done, and back - each landing read back too, the letter ending
+/// with the board back at its rate when one is not where it should be.
+void tN_refused_baud() {
+    constexpr uint32_t baud = 1'000'000u;
+    constexpr uint32_t half = SysClock::hz / 2u;
+    constexpr uint16_t reg_full = usart_baud_reg(SysClock::hz, baud);   // 4 x 24e6 / 1e6 = 96 (80 at 20 MHz)
+    static_assert(reg_full != 0 && usart_baud_reg(half, baud) == 0,
+                  "letter N needs a baud only the board rate makes");
+    print(serial, "N a round the one-wire task's 1 Mbaud refuses (" LINK_USART ", the board rate to half)",
+          crlf);
+    quiesce();
+    UlTx::release();   // a listed user not running answers ready
+    // An early exit hands back what the letter started: the task released,
+    // so no later round of this boot is refused by its 1 Mbaud.
+    auto bail = [] {
+        UlPolled::release();
+        quiesce();
+    };
+    verdict("DynamicClock init (boot = the crystal)", DynClock::init());
+    verdict("the one-wire task at 1 Mbaud", UlPolled::init(DynClock{}, baud));
+    const uint16_t reg = Ul::baud_reg();
+    const uint16_t frames = run_frames(baud);
+    const uint32_t pm_before = wire_permille<Ul>(baud, 10u, frames);
+    const ClockReady asked = UlPolled::prepare(half);
+    (void)console_drain();
+    const brio::RateChange r = DynClockRounds::set(half);
+    const uint32_t pm_after = wire_permille<Ul>(baud, 10u, frames);
+    print(serial, "  BAUD ", reg, " before the round, ", Ul::baud_reg(), " after; the round answered ",
+          static_cast<uint8_t>(r), " (2 = refused)", crlf);
+    verdict("the task answers cannot for half the rate (BAUD 4 x CLK_PER / 1 Mbaud would be 48, "
+            "40 at 20 MHz: under 64)", asked == ClockReady::cannot);
+    wire_verdict("before the round", baud, frames, pm_before);
+    verdict("the round to half the rate is refused", r == brio::RateChange::refused);
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    verdict("BAUD reads back 4 x CLK_PER / 1 Mbaud = 96 (80 at 20 MHz), and the task keeps its 1 Mbaud",
+            reg == reg_full && Ul::baud_reg() == reg && UlPolled::requested_baud() == baud);
+    wire_verdict("after the refused round", baud, frames, pm_after);
+    UlPolled::release();
+    verdict("released, the task answers ready for half the rate", UlPolled::prepare(half) == ClockReady::ready);
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    verdict("and back to the board rate", switched(SysClock::hz));
+    (void)on_rate(SysClock::hz);
+    quiesce();
+}
+
 void tB_blast() {
     print(serial, "B the peer's repeated blast through the Uart task: a second of it per "
                   "rate, then one stalled consumer", crlf);
@@ -4451,6 +4532,7 @@ void register_tests() {
     bench.letter(key<'T'>(), "tx_idle on the pad", prelude<tT_tx_idle>);
     bench.letter(key<'R'>(), "a clock change after release() with bytes queued", prelude<tR_release_rebase>);
     bench.letter(key<'H'>(), "tx_room, tx_drained and in_handler", prelude<tH_room_edge>);
+    bench.letter(key<'N'>(), "a round a task's baud refuses", prelude<tN_refused_baud>);
 #if !defined(USART4)
     bench.letter(key<'F'>(), "SFDEN in Active mode (the AVR EA)", prelude<tF_sfden_active>);
 #endif

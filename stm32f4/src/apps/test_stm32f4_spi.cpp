@@ -147,10 +147,14 @@
 //
 // ON THE STM32F411CE BLACK PILL THE INSTRUMENT IS NOTHING ON THE PADS:
 // SPI1 on PB3, PB4 and PB5 with the MISO pad's pull-up, and DMA2's copy
-// engines beside the host's streams. Its one letter:
+// engines beside the host's streams. Its two letters:
 //   o  THE STARVED RECEIVE STREAM: requests on the engines beside copies on
 //      DMA2, each judged by the frames it stored and whether it ended
-// and `z` runs it.
+//   r  THE CEILING ACROSS A CLOCK ROUND: the host a DynamicClock's user with
+//      a ceiling no division honours at the other rate - the round refused,
+//      the forced commit clamped to the slowest division, each division
+//      timed on the core's own counter
+// and `z` runs both.
 //
 // THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
 // of this board alone (a, b, c, e and j on the STM32F446RE; every letter on
@@ -183,6 +187,7 @@
 #include "util/power.hpp"
 #include "util/print.hpp"
 #include "util/spi_bus.hpp"
+#include "util/test_rate.hpp"
 #include "util/test_spi_refusal.hpp"
 #include "util/test_wait.hpp"
 #include "util/testbench.hpp"
@@ -5331,6 +5336,274 @@ void to_starved_receive() {
                   staged_losses != 0u);
 }
 
+// =============================================================================
+// r - THE CEILING ACROSS A CLOCK ROUND
+// =============================================================================
+//
+// SPI1's host is one of the DynamicClock's users below, brought up with a
+// ceiling of 300 kHz - the one figure that decides whether it can follow a
+// rate. SPI1 is on APB2, which runs at the core's rate at both rates of the
+// pack (PCLK2 = HCLK: 100 MHz under the F411's ceiling of 100, 16 MHz on the
+// HSI), so a division of /2^(k+1) is a bit of 2^(k+1) core cycles. At 16 MHz
+// the coarsest division under 300 kHz is /64 (250 kHz; /32 is 500 kHz); at
+// 100 MHz not even /256 is (390.625 kHz), so no division honours the
+// ceiling there.
+//   1. at 16 MHz, reached by a round, the host brought up with the ceiling:
+//      /64, a request asking /2 timed at /64 - the control of the instrument;
+//   2. a round to 100 MHz: refused, the host's prepare() answering cannot;
+//      the core still at 16 MHz and the request still timed at /64;
+//   3. a commit the host cannot refuse, staged: the core moved to 100 MHz by
+//      a clock type that lists no user - its init() answering true and SWS
+//      reading the PLL, else the staged steps end there (the core put back at
+//      the pack's 16 MHz, step 5 still run, steps 3 and 4 failed) - then the
+//      tick and the
+//      console told the rate and the host's fail_over() called BY THE LETTER:
+//      it answers false and clamps every request to /256, the slowest
+//      division - timed at 390.625 kHz, neither the old /64 (1.5625 MHz) nor
+//      no ceiling (the /2 asked, 50 MHz). What this is not: the clock's own
+//      forced path, follow_failure() over the pack after the clock security
+//      system's fall, which lands on the HSI's 16 MHz; this stage rises to
+//      the PLL instead, the one way this pack can put a rate under the host
+//      that no division of the ceiling fits. The verb is proved; the path is
+//      read, not run (docs/stm32f4/spi.md, "Not covered yet");
+//   4. back to 16 MHz the same way (SWS the HSI): fail_over() true, the
+//      ceiling /64 again;
+//   5. the host released: it vetoes nothing, a round to 100 MHz is done; then
+//      brought up again as the boot left it, with no ceiling.
+// Nothing prints before step 5 has the core back at 100 MHz: this board's HSI
+// runs several percent slow (docs/stm32f4/clock.md), so a console line sent
+// at 16 MHz may reach the reader garbled. Every figure is taken on the way
+// and every verdict printed once, at the board's own rate.
+//
+// THE INSTRUMENT, DERIVED. A polled request of n frames is timed on the
+// core's cycle counter with interrupts masked (no handler in the window; the
+// console drained first), and the frame is the difference of a run of ten
+// and a run of two over eight: the lead before the first edge and the tail
+// after the last are the same path in both runs and cancel. The loop keeps
+// one frame in flight, so a frame takes eight bits when the loop's turn from
+// RXNE to the next write hides in the half bit RXNE leaves (26.3.9: it rises
+// on the last sampling edge), and seven and a half bits plus the turn
+// otherwise. The turn, counted in this image's release listing (the receive
+// loop of SpiHost::start(): an SR poll of nine or ten cycles, six more to the
+// DR load and the next frame's store, about twenty with the block's restart),
+// is under the half bit at both divisions judged (32 and 128 cycles), so a
+// frame is eight bits: eight frames 64 bits, 4096 cycles at /64 and 16384 at
+// /256. The window is 64 bits less one and 68 bits plus one - 4032 to 4416
+// cycles at /64, 16128 to 17664 at /256: one bit below for the two runs'
+// synchronization to the APB (one cycle each at a ratio of one), and above
+// it a turn of up to 72 cycles at /64 before a verdict falls. The
+// neighbours sit outside it: the division twice as fast makes eight frames
+// of at most 34 bits of this one, the division twice as slow 128. The
+// windows masked: ten frames are 80 bits, 5120 cycles at /64 (320 us at
+// 16 MHz) and 20480 at /256 (205 us at 100 MHz) - each under the tick's
+// millisecond, so the tick held pending is late and none is lost.
+
+using Core16 = Clock<ClockSource::hsi, 16'000'000>;
+using P = Stm32f4Platform<>;
+using Cores = DynamicClock<Rates<SysClock, Core16>, Ticker, Serial, Host1>;
+using CoresRounds = RateRound<Managed<P, Cores>>;   // its one switch: a clock round
+constexpr Cores cores;
+/// The same two rates under a clock type that lists nobody: what moves the
+/// core in step 3 with no prepare() asked of anyone, as a crystal's failure
+/// moves it.
+using Unlisted = DynamicClock<Rates<SysClock, Core16>>;
+
+constexpr uint32_t ceiling_hz = 300'000;
+uint8_t timed_tx[10];
+uint8_t timed_rx[10];
+
+/// A polled request of `frames` frames asking `c`, timed with interrupts
+/// masked: core cycles from the call to its return.
+uint32_t timed_request(uint16_t frames, SpiClock c) {
+    Host1::Request r{};
+    r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(timed_tx));
+    r.rx = lend<Lease::reply>(timed_rx);
+    r.len = frames;
+    r.engine = SpiEngine::polled;
+    r.clock = c;
+    r.mode = SpiMode::mode0;
+    InterruptGuard guard;
+    const uint32_t t0 = Ruler::now();
+    // A polled request is done on return; a stall (spi_stalled, which no
+    // wire here can cause) would only shorten the run and fail the window.
+    (void)Host1::start(r);
+    return Ruler::now() - t0;
+}
+
+/// Eight frames of a request asking /2, by difference, in core cycles - and
+/// whether they fit the window the division `expected` makes (the
+/// instrument's derivation above).
+bool frames_at(SpiClock expected, uint32_t& eight) {
+    // A console still draining only lengthens nothing here: the window is
+    // masked, its interrupt waits; the drain keeps the window's end prompt.
+    (void)brio::console_drain<Ruler, Serial>();
+    (void)timed_request(2, SpiClock::div2);   // the warm-up: nothing read from it
+    const uint32_t two = timed_request(2, SpiClock::div2);
+    const uint32_t ten = timed_request(10, SpiClock::div2);
+    eight = ten > two ? ten - two : 0u;
+    const uint32_t bit = 2u << static_cast<uint8_t>(expected);
+    return eight + bit >= 64u * bit && eight <= 68u * bit + bit;
+}
+
+template <uint8_t i>
+RateChange ceiling_round() {
+    return brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<i>(); });
+}
+
+/// What a staged forced commit came to.
+struct Forced {
+    bool moved;     ///< Unlisted::init() answered true and SWS reads the rate's source
+    bool follows;   ///< the host's fail_over() answer
+};
+
+/// The core moved by the clock that lists nobody, then the users told as the
+/// forced commit tells them, in the pack's order: the tick and the console,
+/// then the host, whose fail_over() answer is returned. Nothing prints in
+/// between: the console runs at the old divisor until it is told. A move that
+/// did not happen tells nobody.
+template <typename R>
+Forced forced_commit() {
+    // The drain keeps the console's last line out of the old divisor's end;
+    // one cut short garbles a line, which the reader sees, and judges nothing.
+    (void)brio::console_drain<Ruler, Serial>();
+    const bool moved = Unlisted::init(R::hz) && Rcc::sysclk_status() == R::sysclk_source;
+    if (!moved) {
+        return Forced{false, false};
+    }
+    // The tick and the console follow every rate of this pack (their own
+    // letters measure it); the host's answer is the one judged.
+    (void)users_fail_over<false, Ticker, Serial>(R::hz);
+    return Forced{true, Host1::fail_over(R::hz)};
+}
+
+/// One stage's figures, taken while the core may run on the HSI and printed
+/// only once it is back at the board's own rate: the board's HSI runs
+/// several percent slow (docs/stm32f4/clock.md), so a console line sent at
+/// 16 MHz may reach the reader garbled.
+struct Stage {
+    bool reached = false;
+    uint32_t eight = 0;        ///< eight frames, core cycles
+    uint32_t core_mhz = 0;     ///< the core's rate the frames ran at
+    uint32_t division = 0;     ///< the ceiling's division, 0 with none
+    uint32_t sck = 0;          ///< sck_hz() of a request asking /2
+    uint32_t reference = 0;    ///< the host's APB rate
+};
+
+Stage take_stage(bool timed_ok, bool& timed, uint32_t eight, uint32_t core_mhz) {
+    timed = timed_ok;
+    const auto c = Host1::ceiling_clock();
+    return Stage{true, eight, core_mhz,
+                 c ? static_cast<uint32_t>(2u << static_cast<uint8_t>(*c)) : 0u,
+                 Host1::sck_hz(SpiClock::div2), Host1::reference_hz()};
+}
+
+void print_stage(const char* what, const Stage& st) {
+    if (!st.reached) {
+        print(serial, "  ", what, ": not reached", crlf);
+        return;
+    }
+    print(serial, "  ", what, ": eight frames in ", st.eight, " core cycles at ", st.core_mhz,
+          " MHz, the ceiling's division /", st.division, ", SCK ", st.sck, " Hz, APB ",
+          st.reference / 1000u, " kHz", crlf);
+}
+
+void tr_ceiling_round() {
+    // A clean block whatever letter o left; init() below starts from the
+    // reset line anyway, so the answer decides nothing.
+    (void)Host1::recover();
+    // NOTHING PRINTS until step 5 has the core back at 100 MHz: every figure
+    // is taken into a Stage and every verdict decided into a bool on the way.
+    Stage s1, s2, s3, s4;
+    bool timed = false;
+    uint32_t eight = 0;
+
+    // 1. 16 MHz by a round (the host, no ceiling yet, follows it), then the
+    // ceiling.
+    const bool down = ceiling_round<1>() == RateChange::done;
+    const bool up = Host1::init(cores, Host1::Config{.max_sck_hz = ceiling_hz});
+    const bool t1 = frames_at(SpiClock::div64, eight);
+    s1 = take_stage(t1, timed, eight, Cores::hz() / 1'000'000u);
+    const bool v1 = down && up && Host1::ceiling_clock() == SpiClock::div64 &&
+                    Host1::sck_hz(SpiClock::div2) == 250'000u && timed;
+
+    // 2. The round no division can follow.
+    const bool cannot = Host1::prepare(SysClock::hz) == ClockReady::cannot;
+    const RateChange refused = ceiling_round<0>();
+    const bool t2 = frames_at(SpiClock::div64, eight);
+    s2 = take_stage(t2, timed, eight, Cores::hz() / 1'000'000u);
+    const bool v2 = cannot && refused == RateChange::refused && Cores::hz() == Core16::hz &&
+                    Host1::reference_hz() == Core16::hz &&
+                    Host1::ceiling_clock() == SpiClock::div64 && timed;
+
+    // 3. The commit the host cannot refuse, staged at 100 MHz. A move that
+    // fails ends the staged steps: the core is put back where the pack's
+    // mirror says it is, and step 5 still runs.
+    bool v3 = false;
+    bool v4 = false;
+    bool moved_up = false;
+    bool moved_down = false;
+    const Forced up100 = forced_commit<SysClock>();
+    moved_up = up100.moved;
+    if (moved_up) {
+        const bool t3 = frames_at(SpiClock::div256, eight);
+        s3 = take_stage(t3, timed, eight, SysClock::hz / 1'000'000u);
+        v3 = !up100.follows && Host1::reference_hz() == SysClock::pclk2_hz &&
+             Host1::ceiling_clock() == SpiClock::div256 &&
+             Host1::sck_hz(SpiClock::div2) == 390'625u && timed;
+    }
+
+    // 4. Back to 16 MHz the same way (also after a failed step 3: the mirror's
+    // rate).
+    const Forced down16 = forced_commit<Core16>();
+    moved_down = down16.moved;
+    if (moved_up && moved_down) {
+        const bool t4 = frames_at(SpiClock::div64, eight);
+        s4 = take_stage(t4, timed, eight, Core16::hz / 1'000'000u);
+        v4 = down16.follows && Host1::ceiling_clock() == SpiClock::div64 && timed;
+    }
+
+    // 5. Released, the host vetoes nothing; the round brings the core back to
+    // the board's rate, where the console speaks again.
+    Host1::release();
+    const bool not_running = Host1::prepare(SysClock::hz) == ClockReady::ready;
+    const RateChange home = ceiling_round<0>();
+    const bool again = Host1::init(clock);
+    const bool v5 = not_running && home == RateChange::done && Cores::hz() == SysClock::hz &&
+                    Rcc::sysclk_status() == SysClock::sysclk_source && again &&
+                    !Host1::ceiling_clock();
+
+    // At 100 MHz: the figures, then the verdicts.
+    print_stage("at 16 MHz", s1);
+    print_stage("after the refused round", s2);
+    print_stage("after the staged commit at 100 MHz", s3);
+    print_stage("after the staged commit back at 16 MHz", s4);
+    print(serial, "  the staged moves: up ", moved_up ? "moved" : "NOT moved (SWS or init())",
+          ", down ", moved_down ? "moved" : "NOT moved", "; the round home ",
+          static_cast<uint32_t>(home), " (done is ", static_cast<uint32_t>(RateChange::done), ")",
+          crlf);
+    if (!v5) {
+        print(serial, "  the core is not back at 100 MHz with the host up: a later letter of this "
+                      "session is void until a reset", crlf);
+    }
+    bench.verdict("at 16 MHz the host brought up with a 300 kHz ceiling clamps a request asking "
+                  "/2 to /64 (250 kHz), timed so",
+                  v1);
+    bench.verdict("a round to 100 MHz, where no division is under 300 kHz, is refused - the "
+                  "host's prepare() answers cannot - and moves nothing: the core at 16 MHz, the "
+                  "ceiling /64, the request still timed at /64",
+                  v2);
+    bench.verdict("the staged commit at 100 MHz (Unlisted::init() true, SWS the PLL): "
+                  "fail_over() answers false and every request is clamped to /256, the slowest "
+                  "division (390.625 kHz) - not the old /64, not no ceiling - timed so",
+                  moved_up && v3);
+    bench.verdict("... and back at 16 MHz the same way (SWS the HSI) fail_over() answers true and "
+                  "the ceiling is /64 again, timed so",
+                  moved_up && moved_down && v4);
+    bench.verdict("released, the host vetoes no round: its prepare() ready and a round to 100 MHz "
+                  "done (SWS the PLL); brought up again as the boot left it, with no ceiling",
+                  v5);
+}
+
 void banner() {
     print(serial, crlf, "test_stm32f4_spi - the STM32F411CE: SPI1 on its DMA engines beside copies, no wire",
           crlf);
@@ -5369,6 +5642,7 @@ int main() {
     const bool host_ok = Host1::init(clock);
 
     bench.letter('o', "THE STARVED RECEIVE STREAM: requests on the engines beside copies on DMA2", to_starved_receive);
+    bench.letter('r', "THE CEILING ACROSS A CLOCK ROUND: refused, then clamped to the slowest division", tr_ceiling_round);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL 100 MHz" : "FAILED", " tick=",

@@ -43,8 +43,12 @@
 // Letter a's route table is the package's: ALT1's WOC/WOD (PB6/PB7) and
 // ALT3 (PORTG) exist on the 64-pin parts alone.
 //
-// Commands: ? for the menu, z runs a..m (m: the alternate routes ALT1 and,
-// on 64 pins, ALT3 as waveform sources, each pad read back as its event).
+// Commands: ? for the menu, z runs a..n (m: the alternate routes ALT1 and,
+// on 64 pins, ALT3 as waveform sources, each pad read back as its event; n:
+// TcdPwm as a user of the dynamic clock - a round its rate refuses, a period
+// in ticks whose counter rate alone follows, a stopped task a round leaves
+// stopped, a released task that neither vetoes a round nor writes the
+// timer; the rate read back from the main prescaler after every round).
 
 // build: boards = db48,db64,da48
 // build: monitor_speed = 460800
@@ -2112,6 +2116,184 @@ void tm_alt_waves() {
     arm_meters(ChA{}, ChB{});
 }
 
+// ---- n: TcdPwm across a clock round --------------------------------------------
+// TcdPwm as a user of the dynamic clock, on CLK_PER with both prescalers at
+// DIV1, its cycle read on WOA's pad by the period meter, which counts CLK_PER
+// at whatever rate is in force - so a TCD that keeps its registers keeps its
+// reading at either rate, and the rate itself is judged on the silicon: the
+// main prescaler read back after every round (on_rate()), the letter ending
+// there, the board put back at its rate, when a round left it elsewhere.
+// The bound of every cycle reading is one tick: the TCD's period is a whole
+// number of the CLK_PER cycles the meter counts (one crystal: no rate error,
+// no wander), the meter adds back its restart cycle, and the event system's
+// synchronizer puts each edge on a CLK_PER edge - one tick of phase.
+//  1. A rate in hertz the halved clock cannot make: the task answers cannot,
+//     the round is refused, the prescaler stays /1 and the cycle stays.
+//  2. A period in ticks: no register depends on the rate - the round is
+//     done, the cycle keeps its ticks - and the counter's rate is the one
+//     figure that follows (counter_hz(), cycle_hz()), and back.
+//  3. A stopped task (stop(), the period in hertz): the round is done and
+//     the TCD is still off after it - the re-derivation does not restart it;
+//     the same after stop_at_end() with the round asked inside the cycle the
+//     disable waits for.
+//  4. A released task, then the bare resource on the same TCD: the round is
+//     done (no veto) and the bare cycle keeps its ticks (no write) - from a
+//     configuration 12 MHz cannot make, and from one it can.
+
+using Pwm = TcdPwm<TcdRoute::def>;
+
+/// A round to `hz` with the console drained first, its answer as it came.
+brio::RateChange round_to(uint32_t hz) {
+    (void)console_drain();
+    return DynClockRounds::set(hz);
+}
+
+/// The rate in force judged on the silicon: the main prescaler read back
+/// (MCLKCTRLB) is the one `hz` needs - /1 for 24 MHz, /2 for 12 - and the
+/// clock's record agrees. False, the console drained, the board put back
+/// at 24 MHz (DynClock::init(), the console's BAUD written for it by hand)
+/// and the letter's to end: a red leaves no later letter at another rate.
+bool on_rate(uint32_t hz) {
+    const ClockDiv want = hz == SysClock::hz ? ClockDiv::div1 : ClockDiv::div2;
+    const bool ok = MainClock::prescaler() == want && DynClock::hz() == hz;
+    verdict(hz == SysClock::hz ? "the main prescaler reads back /1 (24 MHz), the clock's record too"
+                               : "the main prescaler reads back /2 (12 MHz), the clock's record too",
+            ok);
+    if (!ok) {
+        (void)console_drain();   // the failed verdict off the wire before the clock and BAUD move
+        (void)DynClock::init();
+        Serial::commit(SysClock::hz);
+        print(serial, "    the board put back at 24 MHz; the letter ends here", crlf);
+    }
+    return ok;
+}
+
+/// The TCD's cycle on WOA, in CLK_PER ticks: the mean of six periods.
+uint16_t cycle_ticks() { return gather<CycleTcb>([] { return Cycle::period_ticks(); }, 6).mean(); }
+
+void tn_rounds() {
+    static_assert(SysClock::hz == 24'000'000u, "the figures below are the 24 MHz boards'");
+    print(serial, "n TcdPwm across a clock round: a rate the halved clock cannot make refused, "
+                  "a period in ticks followed by its counter rate alone, a stopped task left "
+                  "stopped, a released task neither vetoing nor touching the timer", crlf);
+    quiesce();
+    // An early exit hands back what the letter started: the task released,
+    // so no later round of this boot asks it or writes its timer.
+    auto bail = [] {
+        (void)Pwm::release();
+        quiesce();
+    };
+    verdict("DynamicClock init (boot = the crystal)", DynClock::init());
+    probe_ab();
+    Cycle::init(DynClock{}, ChA{});
+    quiet_meters();
+
+    // 1. Refused before the switch. 20 kHz at 24 MHz: (24e6 + 1e4) / 2e4 =
+    // 1200 ticks; at 12 MHz 600, under the 2 x 300 + 2 = 602 two dead times
+    // of 300 need.
+    constexpr uint16_t hz_period = 24'000'000u / 20'000u;   // 1200 ticks
+    verdict("init on CLK_PER: 20 kHz, 300 ticks of dead time",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u, .dead_time_ticks = 300}));
+    const uint16_t before = cycle_ticks();
+    verdict("the task answers cannot for 12 MHz (600 ticks, the dead times need 602)",
+            Pwm::prepare(12'000'000u) == ClockReady::cannot);
+    const brio::RateChange refused = round_to(12'000'000u);
+    const uint16_t after = cycle_ticks();
+    print(serial, "    cycle ", before, " ticks before the round, ", after, " after; the round answered ",
+          static_cast<uint8_t>(refused), " (2 = refused)", crlf);
+    verdict("the cycle is 24 MHz / 20 kHz = 1200 ticks (+-1, the synchronizer)", near(before, hz_period, 1));
+    verdict("the round to 12 MHz is refused", refused == brio::RateChange::refused);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    verdict("the TCD's count unchanged, 1200 CLK_PER ticks (+-1), and the task's figures with it",
+            near(after, hz_period, 1) && Pwm::period_ticks() == hz_period && Pwm::counter_hz() == 24'000'000u);
+
+    // 2. A period in ticks: the counter's rate alone follows. 1200 ticks are
+    // 24 MHz / 1200 = 20 kHz, and at 12 MHz 10 kHz, the cycle 1200 ticks of
+    // 1/12 us = 100 us (one tick either way moves it 0.08 us, under the
+    // microsecond us() rounds to).
+    verdict("init on CLK_PER: 1200 ticks, 60 ticks of dead time",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .period_ticks = 1200, .dead_time_ticks = 60}));
+    verdict("counter_hz() 24 MHz, cycle_hz() 24 MHz / 1200 = 20 kHz",
+            Pwm::counter_hz() == 24'000'000u && Pwm::cycle_hz() == 20'000u);
+    verdict("the round to 12 MHz is done", round_to(12'000'000u) == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    const uint16_t at12 = cycle_ticks();
+    const uint32_t us12 = Cycle::us(at12);
+    print(serial, "    at 12 MHz: counter ", Pwm::counter_hz(), " Hz, cycle ", Pwm::cycle_hz(),
+          " Hz; on the wire ", at12, " ticks = ", us12, " us", crlf);
+    verdict("counter_hz() 12 MHz, cycle_hz() 12 MHz / 1200 = 10 kHz",
+            Pwm::counter_hz() == 12'000'000u && Pwm::cycle_hz() == 10'000u);
+    verdict("the count unchanged, 1200 CLK_PER ticks (+-1): no register moved", near(at12, 1200, 1));
+    verdict("and it lasts 1200 / 12 MHz = 100 us (+-1, us()'s rounding)", near(static_cast<int32_t>(us12), 100, 1));
+    verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    verdict("counter_hz() 24 MHz, cycle_hz() 20 kHz again",
+            Pwm::counter_hz() == 24'000'000u && Pwm::cycle_hz() == 20'000u);
+
+    // 3. Stopped: the round re-derives 20 kHz at 12 MHz (600 ticks, 60 of
+    // dead time fit) and leaves the TCD off.
+    verdict("init on CLK_PER: 20 kHz, 60 ticks of dead time",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u, .dead_time_ticks = 60}));
+    verdict("stop()", Pwm::stop());
+    verdict("the round to 12 MHz is done", round_to(12'000'000u) == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    print(serial, "    after the round: the TCD ", D::enabled() ? "ENABLED" : "off", ", period ",
+          Pwm::period_ticks(), " ticks", crlf);
+    verdict("the stopped TCD is still off, its period re-derived: 12 MHz / 20 kHz = 600 ticks",
+            !D::enabled() && Pwm::period_ticks() == 600u);
+    verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    verdict("still off at 24 MHz", !D::enabled());
+    // The same with stop_at_end(): the round asked at once, inside the cycle
+    // the disable waits for (50 us at 20 kHz), nothing printed between.
+    verdict("init again: 20 kHz, 60 ticks of dead time",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u, .dead_time_ticks = 60}));
+    (void)console_drain();
+    const bool strobed = Pwm::stop_at_end();
+    const brio::RateChange at_end = DynClockRounds::set(12'000'000u);
+    const bool off_at_end = !D::enabled();
+    verdict("stop_at_end(), then the round to 12 MHz at once: done", strobed && at_end == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    verdict("the TCD stopped at the end of its cycle stays off after the round", off_at_end && !D::enabled());
+    verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    verdict("still off at 24 MHz", !D::enabled());
+    verdict("release()", Pwm::release());
+
+    // 4. Released: no veto, no write. The bare one ramp's cycle is CMPBCLR +
+    // 1 = 1000 ticks; a TcdPwm commit at 12 MHz would have written its own
+    // 12 MHz / 20 kHz = 600.
+    constexpr uint16_t bare_period = 999u + 1u;
+    struct Released { uint16_t dead; const char* name; };
+    constexpr Released legs[] = {
+        {300, "released from 20 kHz with 300 dead (12 MHz cannot make it)"},
+        {60, "released from 20 kHz with 60 dead (12 MHz makes it: 600 ticks)"},
+    };
+    for (const Released& leg : legs) {
+        print(serial, "    ", leg.name, crlf);
+        verdict("init", Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u,
+                                               .dead_time_ticks = leg.dead}));
+        verdict("release()", Pwm::release());
+        verdict("the released task answers ready for 12 MHz", Pwm::prepare(12'000'000u) == ClockReady::ready);
+        verdict("the bare resource on CLK_PER, a 1000-tick cycle", D::init(base_one_ramp(50, 150, 200, 999)));
+        const uint16_t bare24 = cycle_ticks();
+        const brio::RateChange down = round_to(12'000'000u);
+        const uint16_t bare12 = cycle_ticks();
+        print(serial, "    the bare cycle ", bare24, " ticks at 24 MHz, ", bare12, " at 12", crlf);
+        verdict("the bare cycle is CMPBCLR + 1 = 1000 ticks (+-1)", near(bare24, bare_period, 1));
+        verdict("the round to 12 MHz is done: the released task does not veto",
+                down == brio::RateChange::done);
+        if (!on_rate(12'000'000u)) { bail(); return; }
+        verdict("the bare cycle keeps its 1000 ticks (+-1): the released task wrote nothing",
+                near(bare12, bare_period, 1));
+        verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+        if (!on_rate(24'000'000u)) { bail(); return; }
+        quiesce();
+    }
+    Cycle::init(clock, ChA{});
+    quiet_meters();
+}
+
 // ---- the menu ----------------------------------------------------------------
 
 using TestFn = void (*)();
@@ -2120,9 +2302,9 @@ constexpr Test tests[] = {
     {'a', ta_routes}, {'b', tb_one_ramp}, {'c', tc_ramps}, {'d', td_dual_slope},
     {'e', te_clocks}, {'f', tf_pll}, {'g', tg_capture}, {'h', th_input_modes},
     {'i', ti_dither}, {'j', tj_outputs}, {'k', tk_vectors}, {'l', tl_progev_fifty},
-    {'m', tm_alt_waves},
+    {'m', tm_alt_waves}, {'n', tn_rounds},
 };
-constexpr char all_tests[] = "abcdefghijklm";
+constexpr char all_tests[] = "abcdefghijklmn";
 
 void run(TestFn fn) {
     passed = failed = 0;
@@ -2148,7 +2330,8 @@ void help() {
                   "c two and four ramp | d dual slope | e clocks and prescalers | "
                   "f the PLL | g capture | h input modes | i dithering | "
                   "j output plumbing | k the two vectors | l PROGEV, FIFTY with AUPDATE | "
-                  "m the alternate routes' waveforms    -> z = all of a..m", crlf);
+                  "m the alternate routes' waveforms | n TcdPwm across a clock round    "
+                  "-> z = all of a..n", crlf);
     print(serial, board::pa7_free && board::xosc32k
                       ? "  No wires: WOA..WOD on PA4..PA7 read back as pin events into TCB "
                         "meters, the TCD's own CMPBCLR event as the cycle counter, PD3/PD4 "

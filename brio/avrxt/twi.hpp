@@ -2256,12 +2256,18 @@ public:
     /// ClockUser: a client derives no rate from CLK_PER - the host does
     /// the clocking - but the bus error detector and the Stop interrupt
     /// need CLK_PER >= 4 x f_SCL (29.5.12, 29.5.10), so the peripheral
-    /// clock is kept for that readback. Always ready (the far end drives
-    /// the bus, and quieting it is the protocol's); nothing is
-    /// reprogrammed.
+    /// clock is kept for that readback, and the instance's own record of
+    /// it (Twi<n>::clk_per_hz(), which unstick() times its pulses from) is
+    /// moved too: on an instance with no host that record is nobody
+    /// else's to follow, and with a host its commit writes the same rate.
+    /// Always ready (the far end drives the bus, and quieting it is the
+    /// protocol's); nothing is reprogrammed.
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t) { return ClockReady::ready; }
-    static void commit(uint32_t hz) { clk_per_hz_ = hz; }
+    static void commit(uint32_t hz) {
+        clk_per_hz_ = hz;
+        T::note_clock(hz);
+    }
     static uint32_t max_scl_hz() { return clk_per_hz_ / 4u; }
     /// Can this client see bus errors and STOPs at this SCL?
     static bool can_follow(uint32_t scl_hz) {

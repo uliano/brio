@@ -316,20 +316,28 @@ struct Rng {
 
     /**
      * The gate, the enable and the FIPS discard, with the clock the
-     * program runs checked against 24.4.2's ratio at compile time for a
-     * static clock (a DynamicClock is not checked here). Waits for the
-     * first word, discard_first()'s bounded wait. False when the first
-     * word never arrived - which on this block means the clock domain is
-     * not running at all - or when an error status (SECS or CECS) stood
-     * while waiting for it. Call it after the clock task's init().
+     * program runs checked against 24.4.2's ratio at compile time. Waits
+     * for the first word, discard_first()'s bounded wait. False when the
+     * first word never arrived - which on this block means the clock
+     * domain is not running at all - or when an error status (SECS or
+     * CECS) stood while waiting for it. Call it after the clock task's
+     * init().
      *
      * `Clock::usb_hz` is the PLL's Q output, which is this generator's
      * clock as well as the USB's; a rate with no PLL has none and is
-     * refused here rather than left to CECS.
+     * refused here rather than left to CECS. A DynamicClock is refused
+     * too: a clock round stops the main PLL at every switch (the park on
+     * the HSI, stm32f4/clock.hpp) and may land on a rate with no PLL at
+     * all, taking the generator's clock away under it.
      */
     template <typename Clock>
     static bool init(Clock) {
-        if constexpr (Clock::is_static) {
+        static_assert(Clock::is_static,
+                      "brio Rng: a DynamicClock is refused - the generator runs on the main PLL's "
+                      "Q output, which every clock round stops (the switch parks SYSCLK on the HSI "
+                      "with the PLL off) and a rate without the PLL does not restart; run the "
+                      "generator under a static Clock");
+        if constexpr (Clock::is_static) {   // one message for a dynamic clock, the one above
             static_assert(Clock::usb_hz != 0u,
                           "brio Rng: this rate gives the 48 MHz domain no clock at all (there is "
                           "no PLL in it), and the generator has nothing to run on");

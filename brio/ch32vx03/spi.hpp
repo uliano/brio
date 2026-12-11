@@ -636,6 +636,7 @@ constexpr uint16_t spi_ctlr2_of(const SpiConfig& c) {
 
 /// The rate of the bus an INSTANCE hangs on, out of a static or a
 /// dynamic clock - the one number its BR field divides.
+// clock-lint: a rate helper - it returns the rate in force and keeps nothing; its callers are judged
 template <uint8_t instance, typename C>
 constexpr uint32_t spi_bus_hz(C clock) {
     if constexpr (C::is_static) {
@@ -711,6 +712,7 @@ struct Spi {
     static void reset() { Rcc::reset(bus, spi_gate_for(n)); }
 
     /// The instance's own bus rate out of the application's clock tag.
+    // clock-lint: a rate helper - it returns the rate in force and keeps nothing; its callers are judged
     template <typename C>
     static constexpr uint32_t bus_hz(C clock) {
         return spi_bus_hz<n, C>(clock);
@@ -1408,7 +1410,7 @@ public:
                       "would go stale on a clock change");
         Pfic::disable(S::irq);
         ceiling_hz_ = max_sck_hz;
-        commit(clock_hz(clock));
+        derive(clock_hz(clock));
         if (max_sck_hz != 0u && !ceiling_) {
             return false;   // not even the bus over 256 honours it
         }
@@ -1456,25 +1458,55 @@ public:
         return true;
     }
 
-    /// The bus clock changed (a DynamicClock's commit). A Request's `clock`
-    /// is a DIVISION of it and scales by itself; what is recomputed is
-    /// the ceiling and the cs_setup timing. THE BUS MUST BE IDLE.
-    /// The ClockUser trio (util/clock.hpp): serves() is true for every
-    /// rate (a speed the new rate cannot make is refused per request
-    /// afterwards); prepare() answers busy while a transfer is in flight
-    /// on an engine and ready otherwise, never waiting, so a commit() that
-    /// follows a ready prepare() finds the bus idle; commit() is the body
-    /// below, after the switch, and fail_over() the forced commit after a
-    /// crystal's failure, which ends a transfer it finds.
+    /**
+     * THE CLOCK USER (util/clock.hpp's ClockUser; docs/design/clock.md, "A
+     * rate the driver cannot make is refused before the switch"). A
+     * Request's `clock` is a DIVISION of the bus and scales by itself; what
+     * follows the rate is the ceiling's division, the bus rate, the select's
+     * setup timing and the polled budget, all from one solver (derive(),
+     * spi_rate_for() for the ceiling). A host that is not running - never
+     * initialized, or released: its bus gate closed, which init() opens and
+     * release() closes, or the block not a host and not a host a mode fault
+     * demoted (running()) - answers ready and commits nothing. Two host
+     * types on one instance share these facts, so a released one answers
+     * from its last figures while the other runs (docs/ch32vx03/spi.md's
+     * driver gaps).
+     *
+     * serves() is true for every rate: the ceiling is a run-time figure
+     * (init()'s `max_sck_hz`), so whether a rate makes it is prepare()'s
+     * question. prepare(hz) answers `cannot` when no division of the new
+     * bus rate honours the ceiling (the bus over 256 above it), `busy` while
+     * a transfer is in flight on an engine, `ready` otherwise; it never
+     * waits and writes nothing, so a commit() that follows a ready
+     * prepare() finds the bus idle. commit(hz) re-derives every figure for
+     * `hz`; reached at a rate prepare() would have refused - the forced
+     * commit, the landing after a failed switch, a program's own call -
+     * it keeps the SLOWEST division as the clamp, never no ceiling and
+     * never the division of the rate left, which runs too fast once the
+     * bus has risen. fail_over() is the forced commit after a crystal's
+     * failure: it ends a transfer it finds, commits, and answers false at a
+     * rate the ceiling cannot be made at (the clamp then the slowest
+     * division). Main context, all four.
+     */
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) { return busy() ? ClockReady::busy : ClockReady::ready; }
+    static ClockReady prepare(uint32_t hz) {
+        if (!running()) {
+            return ClockReady::ready;
+        }
+        if (!ceiling_made_at(hz)) {
+            return ClockReady::cannot;
+        }
+        return busy() ? ClockReady::busy : ClockReady::ready;
+    }
     /// The forced commit after a crystal's failure (util/clock.hpp's
     /// fail_over): a transfer in flight is claimed under the mask (its
     /// state set idle, so a completion racing the claim ends nothing),
     /// then silenced by recover() outside it and owed
     /// its requester the answer clock_lost_status, told once by
-    /// clock_lost(); then commit(), which now finds the bus idle. Main
-    /// context; recover()'s own bounded waits.
+    /// clock_lost(); then commit(), which now finds the bus idle. False when
+    /// no division honours the ceiling at `hz` (prepare()'s `cannot`): the
+    /// clock's follow_failure() then answers failed, and the clamp stands at
+    /// the slowest division. Main context; recover()'s own bounded waits.
     static bool fail_over(uint32_t hz) {
         bool cut = false;
         {
@@ -1492,8 +1524,9 @@ public:
             (void)recover();
             clock_lost_ = true;
         }
+        const bool follows = !running() || ceiling_made_at(hz);
         commit(hz);
-        return true;
+        return follows;
     }
     /// True once after fail_over() ended a transfer: the program then posts
     /// TransferDone{clock_lost_status} to the bus object that waits for it.
@@ -1504,16 +1537,15 @@ public:
     }
     static inline bool clock_lost_ = false;
     static void commit(uint32_t hz) {
-        hclk_hz_ = hz;
-        pclk_hz_ = spi_bus_hz_at<n>(hz);
-        ceiling_ = ceiling_hz_ != 0u ? spi_rate_for(pclk_hz_, ceiling_hz_)
-                                     : std::optional<SpiClock>{};
-        floor_code_ = ceiling_ ? static_cast<uint8_t>(*ceiling_) : uint8_t{0};
-        cs_rate_ = delay_rate(hz);
-        // HCLK over this instance's bus, a power of two (RCC's PPRE): the
-        // shift the polled budget turns bus cycles into core cycles with.
-        pclk_shift_ = static_cast<uint8_t>(std::countr_zero(hz / pclk_hz_));
-        take_budget();
+        if (!running()) {
+            return;
+        }
+        derive(hz);
+        if (ceiling_hz_ != 0u && !ceiling_) {
+            // No division honours the ceiling: the slowest is the clamp.
+            ceiling_ = SpiClock::div256;
+            floor_code_ = static_cast<uint8_t>(SpiClock::div256);
+        }
     }
 
     /// The BR code that produces at most `hz` of SCK on this instance's
@@ -2087,6 +2119,50 @@ private:
         return ok && cfg;
     }
 
+    /// Every figure the bus rate decides, for HCLK `hz`: the bus rate and
+    /// its shift, the ceiling's division (none when the bus over 256 is
+    /// still above it), the select's setup timing and the polled budget.
+    /// init() and commit() reach it; it writes no register.
+    static void derive(uint32_t hz) {
+        hclk_hz_ = hz;
+        pclk_hz_ = spi_bus_hz_at<n>(hz);
+        ceiling_ = ceiling_hz_ != 0u ? spi_rate_for(pclk_hz_, ceiling_hz_)
+                                     : std::optional<SpiClock>{};
+        floor_code_ = ceiling_ ? static_cast<uint8_t>(*ceiling_) : uint8_t{0};
+        cs_rate_ = delay_rate(hz);
+        // HCLK over this instance's bus, a power of two (RCC's PPRE): the
+        // shift the polled budget turns bus cycles into core cycles with.
+        pclk_shift_ = static_cast<uint8_t>(std::countr_zero(hz / pclk_hz_));
+        take_budget();
+    }
+
+    /// Whether some division of the bus rate HCLK `hz` gives honours the
+    /// ceiling (always, with none declared): prepare()'s `cannot` and
+    /// fail_over()'s false, from derive()'s own solver.
+    static bool ceiling_made_at(uint32_t hz) {
+        return ceiling_hz_ == 0u || spi_rate_for(spi_bus_hz_at<n>(hz), ceiling_hz_).has_value();
+    }
+
+    /// The host is running: its bus gate is open (init() opens it,
+    /// release() closes it) and the block is a host (CTLR1.MSTR, 20.4.1),
+    /// so a client on the same instance is not taken for one - or, on a
+    /// host with engines, a mode fault has demoted it (MSTR cleared, 20.2.7)
+    /// and its next start() owes the block its reset (reset_owed_): that
+    /// host is still this one and runs again from its next request, so it
+    /// follows the round. The gate is read first: a closed one reads CTLR1
+    /// as zero.
+    static bool running() {
+        if (!Rcc::enabled(S::bus, spi_gate_for(n))) {
+            return false;
+        }
+        if constexpr (has_engines) {
+            if (reset_owed_) {
+                return true;
+            }
+        }
+        return S::role() == SpiRole::host;
+    }
+
     /// A slower rate is a LARGER code, so the ceiling is a floor on it.
     static uint8_t clamp_code(SpiClock c) {
         const uint8_t code = static_cast<uint8_t>(c);
@@ -2153,7 +2229,7 @@ private:
     /// THE POLLED BUDGET, derived from the clocks whenever a rate is applied
     /// and kept as a shift, so a request pays one shift of its frames: a frame
     /// is 8 or 16 bits (DFF) of 2^(BR + 1) bus cycles each, and a bus cycle
-    /// 2^pclk_shift_ core cycles (commit()); the budget is twice the request's
+    /// 2^pclk_shift_ core cycles (derive()); the budget is twice the request's
     /// frames in core cycles, plus 256, counted in polls of STATR, each at
     /// least one core cycle. So it never runs out before the wire has had
     /// twice its own time, a handler that lands in the loop costing time and
@@ -2301,7 +2377,7 @@ private:
     static inline uint32_t ceiling_hz_ = 0;
     static inline std::optional<SpiClock> ceiling_{};
     static inline DelayRate cs_rate_{};
-    static inline uint8_t pclk_shift_ = 0;   ///< log2(HCLK / this bus), commit()
+    static inline uint8_t pclk_shift_ = 0;   ///< log2(HCLK / this bus), derive()
     static inline uint8_t budget_shift_ = 0; ///< take_budget(): the polled budget's shift
     static inline PinSpeed pad_speed_ = PinSpeed::fast;
 };

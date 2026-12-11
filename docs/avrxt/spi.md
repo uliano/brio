@@ -226,14 +226,51 @@ RUNSTDBY control of its own.
 | `spi_max_host_sck_hz`, `spi_max_client_sck_hz` | the two ceilings of the timing tables |
 | `SpiConfig`, `spi_config_valid<n>` | the whole configuration, and what this package and the errata allow |
 | `Spi<n>` | the RESOURCE: `init<cfg>()`/`init(cfg)`/`release()`, enable, role and demotion, rate, mode, SSD, buffer mode, DATA, both flag sets with their clear verbs, `flush_receive()` (the receive FIFO emptied whatever RXCIF says), the interrupt enables, `take_normal()`/`take_buffer()` ISR bodies, `routed()` |
-| `SpiHost<n, route>` | the transfer ENGINE, the instance in BUFFER MODE: `Request` descriptors (21 bytes, no padding: two `PinRef`s, three pointers, the lengths, the reply, four settings - the field names every stratum shares), `has_dma` (false: no DMA on these parts), `start()` (a request completes inside it, reading the lent request and copying nothing; one naming `SpiEngine::dma` is refused before the registers or the select are touched), `status()` (`spi_rejected` after a refusal, `spi_ok` otherwise - a polled transfer has no fault of its own to report here), an optional SCK ceiling with `clock_for(max_sck_hz)` as the chooser at the engine's own clock, `prime(mode, clock)` for a caller framing the select by hand (a CPOL change moves the SCK pad to its new idle level, one edge a selected client counts), `commit()`, and `recover()` - the verb a timed `SpiBus` calls on a transaction that never answered (util/bus_master.hpp), which no transaction of this host can be: a demoted host re-armed and the FIFO read out whatever RXCIF says, nothing waited for |
+| `SpiHost<n, route>` | the transfer ENGINE, the instance in BUFFER MODE: `Request` descriptors (21 bytes, no padding: two `PinRef`s, three pointers, the lengths, the reply, four settings - the field names every stratum shares), `has_dma` (false: no DMA on these parts), `start()` (a request completes inside it, reading the lent request and copying nothing; one naming `SpiEngine::dma` is refused before the registers or the select are touched), `status()` (`spi_rejected` after a refusal, `spi_ok` otherwise - a polled transfer has no fault of its own to report here), an optional SCK ceiling with `clock_for(max_sck_hz)` as the chooser at the engine's own clock, `prime(mode, clock)` for a caller framing the select by hand (a CPOL change moves the SCK pad to its new idle level, one edge a selected client counts), `serves()`/`prepare()`/`commit()`/`fail_over()` (below), and `recover()` - the verb a timed `SpiBus` calls on a transaction that never answered (util/bus_master.hpp), which no transaction of this host can be: a demoted host re-armed and the FIFO read out whatever RXCIF says, nothing waited for |
 | `SpiClient<n, route>` | the client side: `init()` (in buffer mode the receive FIFO emptied, the resource's `flush_receive()`), `selected()`, THE RUNS `answer()`, `exchange()` and `receive()` - a transaction's bytes in one polled call, eight-bit characters (a run of `uint16_t` does not compile, nor one on a client the package cannot bond), in buffer mode READ BY COUNT and the read before the write (The client's runs, below), each returning `Run{count, end}` with `RunEnd` `complete`, `closed`, `stalled` and this family's fourth, `late` (a turn that missed its transfer: TXCIF or BUFOVF in buffer mode, WRCOL in normal mode, whose run leaves that turn's byte out of the count) -, the per-byte verbs `preload()`, `poll()`, `wait()` and `exchange(byte)` (paced by RXCIF: one byte at a time for a host that leaves a gap), the buffer-mode readbacks and `flags()`, the ISR bodies, `max_sck_hz()`, and `frames_ahead` (ONE: how many answers a pump must keep queued ahead of the host's clock - the one integer that differs between this family's client pump and the other strata's) |
 
-Both tasks are `ClockUser`s. The engine's `commit` recomputes the
-`cs_setup_us` timing base and re-picks the division that honours its
-ceiling; the client's only records the peripheral clock, because the
-fastest SCK it can follow is CLK_PER/6. Neither may be committed with a
-transfer in flight.
+Both tasks are `ClockUser`s (a type a `DynamicClock` asks before a
+rate change and tells after it). The engine's divisions travel per
+request and scale with CLK_PER by themselves; what follows the clock is
+the `cs_setup_us` timing base and, when a ceiling was asked for, the
+fastest division that honours it:
+
+- `serves(hz)` is true for every rate: the ceiling is a run-time figure.
+- `prepare(hz)` answers `cannot` where `init()` would refuse the
+  ceiling at `hz` - even CLK_PER/128 faster than it - so the round is
+  refused before anything moves; `ready` otherwise (every request
+  completes inside `start()`, so nothing is in flight between two), and
+  for an engine not running: the instance's CTRLA and CTRLB not the pair
+  this engine last wrote - never started, released, or taken since by
+  the bare resource in its default configuration (no buffer mode: its
+  CTRLB differs) - so a released engine's ceiling vetoes nothing whoever
+  runs the instance next. Two owners write the same pair and cannot be
+  told from it: a second engine type on the same instance whose last
+  pair is this one's, and the bare resource put in buffer mode with SSD
+  at the engine's last division and mode.
+- `commit(hz)` recomputes the timing base and re-picks the ceiling's
+  division. Reached with no `prepare()` before it at a rate where no
+  division honours the ceiling, it holds the clamp at the slowest
+  division, CLK_PER/128 - the closest the engine comes to the ceiling,
+  never the division the old rate resolved to (too fast once the clock
+  has risen) and never no clamp at all; `sck_hz()` then reports the SCK
+  above the ceiling.
+- `fail_over(hz)`, the forced commit after a crystal's failure, does
+  `commit()`'s work and answers false where `prepare()` answers
+  `cannot`, so the clock's `follow_failure()` says `failed`.
+- A commit writes no register (the division travels per request), and
+  the figures that describe the hardware - the peripheral clock behind
+  `sck_hz()` and the `cs_setup_us` base - always take the new rate,
+  also where the ceiling cannot be honoured.
+- An `init()` refused for its rate (even CLK_PER/128 too fast) under a
+  dynamic clock keeps the ceiling it had: a running engine keeps its
+  clamp.
+
+The client records the peripheral clock alone, because the fastest SCK
+it can follow is CLK_PER/6: `max_sck_hz()` and `can_follow()` read it.
+Its `init()` takes no clock tag, so only a dynamic clock's commit writes
+it (see "Not covered yet"). The client never refuses a round. Neither
+task may be committed with a transfer in flight.
 
 ## How to use it
 
@@ -1003,6 +1040,10 @@ client selects itself with INVEN on its own pulled-up SS pin.
   the resource's ISR bodies, and the AO that would sit on it (the mirror
   of `BusMaster` for a client) is not written - it will be born with its
   first user;
+- the client's `max_sck_hz()` and `can_follow()` read a peripheral clock
+  that only a dynamic clock's commit writes: under a static clock they
+  answer 0 and false. The cure changes the public surface - a clock tag
+  for `init()`, or the two readbacks taking one and keeping nothing;
 - the engine's SCK ceiling clamps a request DOWN silently; it does not
   report that it did - a stated caveat, since a slower transfer is
   still a correct one;
@@ -1016,6 +1057,19 @@ client selects itself with INVEN on its own pulled-up SS pin.
   request polled;
 
 **Implemented but not bench-verified:**
+
+- the ceiling across a clock round: `test_avr_spi` C on the AVR128DB64
+  would measure it - a 100 kHz ceiling refusing the round from half the
+  board rate to the board rate, SCK measured at CLK_PER/128 before and
+  after; a released engine, its ceiling kept, not vetoing a round while
+  the bare resource is the host; then, with CLK_PER moved under the
+  engine and no `prepare()`, `commit()` and `fail_over()` at the board
+  rate holding the clamp at CLK_PER/128, SCK measured there; the main
+  prescaler read back after every round;
+- an `init()` refused for its rate over a running engine keeping its
+  clamp: compile-verified only; a leg of letter C asking the running
+  engine for a 50 kHz ceiling at 12 MHz and measuring SCK after would
+  measure it;
 
 - `test_avr_spi` letters `j` (the refusal, the request's end), `t` (the
   held-core sweep on the polled loop alone) and `x` on the AVR128DA48,

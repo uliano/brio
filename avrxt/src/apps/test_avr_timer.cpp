@@ -28,7 +28,7 @@
 // Commands: ? | 1 frequency | 2 PWM16 duty | 3 heartbeat | 4 one-shot
 // | 5 Pwm8 | 6 pulse counter | 7 32-bit cascade | 8 tick + timeout
 // | 9 event counter | c CCL | m comparators | n timeout duration
-// | o meter variants | r live commit | s TCA split escape
+// | o meter variants | p a refused round | r live commit | s TCA split escape
 // | d centered PWM | l CCL logic | i CCL inputs | w AC extras
 // | t TCA modes | e EVSYS generators and positions | k CCL extras
 // | g the 64-pin pads (64-pin parts only) | a all
@@ -74,6 +74,15 @@
 //      findings); interrupts per crossing; Window<Ac<0>, AcUp> 500..
 //      1500 mV: below / inside / above; AC0's event on a channel -> EVOUT
 //      is not checked (no analyzer in the loop).
+//   p  a clock round a timer's figure refuses: OneShotPulse (TCB2, PC0)
+//      of 8 ms started at half the board rate, read by TCB1's
+//      PulseWidthMeter at CLK_PER/2 (EvPin PC0 on ch 3) - the task answers
+//      cannot for the full rate, the round is refused, the clock and the
+//      pulse stay (+-2 ticks); then 2 ms, the round done, the pulse still
+//      2 ms at the full rate; then the one-shot stopped with its CAPT
+//      interrupt on, two rounds leaving both so and its vector never
+//      entered; then a stopped Heartbeat with WO0 parked high, two rounds
+//      leaving PD0 high; the main prescaler read back after every round;
 //   t  TCA's other modes: dual slope with OVF at TOP (PER + CMP after
 //      the rising edge) and at BOTH (two a period); the split mode's
 //      LUNF/HUNF/LCMP0 vectors on TCA1 against the LUNF event counted
@@ -108,7 +117,7 @@
 // with the EA's own x in the other; the 128 KB DA and DB build one.
 //
 // build: boards = db48,db64,da48,ea48
-// build: groups = 123456789norsdt,cmliwekx
+// build: groups = 123456789noprsdt,cmliwekx
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -203,6 +212,7 @@ volatile uint16_t isr_cap_a = 0, isr_cap_b = 0;   // last capture(s)
 volatile uint16_t isr_captures = 0;              // how many
 uint16_t cap_a = 0, cap_b = 0, captures = 0;     // the letter's copies (seen())
 volatile uint16_t irq_count = 0;             // periodic interrupts (under 256 a window: one byte moves)
+volatile uint8_t t2_irqs = 0;                // letter p's TCB2 vector entries
 
 void tcb0_frequency() { isr_cap_a = FrequencyMeter<T0>::period_ticks(); isr_captures = isr_captures + 1; }
 #if defined(__AVR_AVR64EA48__)
@@ -1166,7 +1176,11 @@ void to_meter_variants() {
 // ticks must track CLK_PER while the microseconds stand still.
 // Holds run on the static `clock`, so real time doubles at 12 MHz -
 // harmless here.
-using DynClock = DynamicClock<SysClock, Serial, Beat, FrequencyMeter<T0>>;
+/// Letter p's one-shot: TCB2's WO on PC0 (Pwm8's pad), a user of the clock
+/// in its microsecond form only inside that letter, which ends it in the
+/// tick form - so no other letter's round asks it anything or moves it.
+using Pulse = OneShotPulse<T2>;
+using DynClock = DynamicClock<SysClock, Serial, Beat, FrequencyMeter<T0>, Pulse>;
 using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
 
 /// A switch of the dynamic clock from a letter: the console - one of the
@@ -1211,6 +1225,158 @@ void tr_rebase_live() {
     verdict(at24 ? "back to 24 MHz" : "back to the board rate", switched(SysClock::hz));
     clear_captures(); await_captures(3, 20);
     verdict(at24 ? "restored (24000 +-1)" : "restored (1 ms +-1)", near(cap_a, tpms, 1));
+    quiesce();
+}
+
+// ---- p a round a timer's figure refuses ---------------------------------------
+// A one-shot's width is a figure the faster clock cannot make: 8 ms is
+// 40000..48000 ticks of CLK_PER/2 at half the board rate, and more than a
+// 16-bit count of CLK_PER/2 at the full rate (64000 ticks at 16 MHz is the
+// last that fits; 20 and 24 MHz give 80000 and 96000). Started at half the
+// rate, the task answers cannot for the full rate and the round is refused.
+// Then a width both rates make (2 ms), followed across the round; then the
+// timer stopped by the program (Tcb<2>::disable()) with pulse_done()'s CAPT
+// interrupt enabled, and two rounds that must leave both as they were and
+// never enter its vector; then a stopped Heartbeat with WO0 parked high
+// through CTRLC, two rounds that must leave the pad high. The
+// width is read on PC0 by TCB1's PulseWidthMeter at CLK_PER/2, fired by a
+// software event; the meter is not a user of this clock (its raw count alone
+// is judged, the expected count derived from the rate in force). The rate
+// is judged on the silicon after every round (on_rate()), the letter ending
+// there, the board back at its rate, when a round left it elsewhere.
+// The width's bound, +-2 ticks: one crystal clocks the pulse and the meter
+// (no rate error); each edge reaches the meter through the event system's
+// synchronizer, one CLK_PER of phase at either edge, and a tick at
+// CLK_PER/2 drops the half cycle of the restart either way (the meters'
+// note).
+
+/// The rate in force judged on the silicon: the main prescaler read back
+/// (MCLKCTRLB) is the one `hz` needs - /1 for the board rate, /2 for half
+/// of it - and the clock's record agrees. False, the console drained, the
+/// board put back at its rate (DynClock::init(), the console's BAUD written
+/// for it by hand) and the letter's to end: a red leaves no later letter
+/// at another rate.
+bool on_rate(uint32_t hz) {
+    const ClockDiv want = hz == SysClock::hz ? ClockDiv::div1 : ClockDiv::div2;
+    const bool ok = MainClock::prescaler() == want && DynClock::hz() == hz;
+    verdict(hz == SysClock::hz ? "the main prescaler reads back /1 (the board rate), the clock's record too"
+                               : "the main prescaler reads back /2 (half the rate), the clock's record too",
+            ok);
+    if (!ok) {
+        (void)console_drain();   // the failed verdict off the wire before the clock and BAUD move
+        (void)DynClock::init();
+        Serial::commit(SysClock::hz);
+        print(serial, "  the board put back at its rate; the letter ends here", crlf);
+    }
+    return ok;
+}
+
+void tp_refused_width() {
+    constexpr uint32_t half = SysClock::hz / 2u;
+    constexpr uint32_t long_us = 8'000;
+    constexpr uint32_t short_us = 2'000;
+    static_assert(tcb_timing_for_us(half, long_us).ticks != 0 &&
+                      tcb_timing_for_us(SysClock::hz, long_us).ticks == 0,
+                  "letter p needs a width only the half rate makes");
+    // The meter's ticks, CLK_PER/2 of the rate in force, for each width.
+    constexpr uint32_t long_half = long_us * (half / 2u / 1000u) / 1000u;           // 8 ms x 6 MHz = 48000 (40000 at 20 MHz)
+    constexpr uint32_t short_full = short_us * (SysClock::hz / 2u / 1000u) / 1000u; // 2 ms x 12 MHz = 24000 (20000)
+    print(serial, "p a round a one-shot's width refuses: ", long_us, " us at ", half / 1000u,
+          " kHz, then a round to ", SysClock::hz / 1000u, " kHz", crlf);
+    quiesce();
+    // An early exit hands back what the letter started: the one-shot in the
+    // tick form (no later round asks it or writes it), its interrupt off,
+    // the Heartbeat's parked level let go.
+    auto bail = [] {
+        T2::enable_capt_interrupt(false);
+        (void)Pulse::init_ticks(TcbClock::div1, 100, ChSoft{});
+        quiesce();                                 // TCA0 disabled: CTRLC writable (23.5.3)
+        Tca<0>::output_value<0>(false);
+    };
+    verdict("DynamicClock init (boot = the crystal)", DynClock::init());
+    Beat::init(DynClock{}, 1000, 0x01, false);    // a user with a figure every rung makes, no interrupt
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    ChC::source(EvPin<Pwm8Pin>{});
+    set_hook(tcb1_hook, tcb1_width);
+    PulseWidthMeter<T1>::init(clock, ChC{}, TcbClock::div2);
+    // The pulse, fired and read: 0 when no capture came within four times
+    // its length (each wait turn at least 1 ms of the board rate's crystal
+    // time, two at the half rate - a floor, never short).
+    auto fire = [](uint32_t us) -> uint16_t {
+        clear_captures();
+        Pulse::fire();
+        return wait_captures(1, 4u * us / 1000u + 2u) ? cap_a : 0u;
+    };
+
+    // 1. Refused before the switch.
+    verdict("init: a pulse of 8 ms at the half rate", Pulse::init(DynClock{}, long_us, ChSoft{}));
+    const uint16_t before = fire(long_us);
+    verdict("the task answers cannot for the full rate (8 ms is over 65535 ticks of CLK_PER/2 there)",
+            Pulse::prepare(SysClock::hz) == ClockReady::cannot);
+    (void)console_drain();
+    const brio::RateChange r = DynClockRounds::set(SysClock::hz);
+    const uint16_t after = fire(long_us);
+    print(serial, "  8 ms: ", before, " ticks before the round, ", after, " after (expect ", long_half,
+          "); the round answered ", static_cast<uint8_t>(r), " (2 = refused)", crlf);
+    verdict("the pulse is 8 ms x CLK_PER/2 = 48000 ticks (40000 at 20 MHz; +-2, the synchronizer and "
+            "the half tick)", near(before, static_cast<int32_t>(long_half), 2));
+    verdict("the round to the full rate is refused", r == brio::RateChange::refused);
+    if (!on_rate(half)) { bail(); return; }
+    verdict("the pulse's count unchanged, 48000 ticks of CLK_PER/2 (40000; +-2)",
+            near(after, static_cast<int32_t>(long_half), 2));
+
+    // 2. A width both rates make, followed.
+    verdict("init: a pulse of 2 ms at the half rate", Pulse::init(DynClock{}, short_us, ChSoft{}));
+    verdict("the round to the full rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    const uint16_t full = fire(short_us);
+    print(serial, "  2 ms at the full rate: ", full, " ticks (expect ", short_full, ")", crlf);
+    verdict("the pulse keeps its 2 ms: 2 ms x CLK_PER/2 = 24000 ticks (20000 at 20 MHz; +-2)",
+            near(full, static_cast<int32_t>(short_full), 2));
+
+    // 3. Stopped by the program, pulse_done()'s interrupt on: both kept by
+    // the rounds, which reload a stopped one-shot in place and never enable
+    // it - so the vector, counting its entries, stays at zero (a commit that
+    // ran the timer, or raised CAPT, would enter it).
+    T2::disable();
+    T2::clear_capt();                              // what the 2 ms pulse left standing
+    t2_irqs = 0;
+    T2::enable_capt_interrupt(true);
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    const bool kept_half = !T2::enabled() && (T2::regs().INTCTRL & TCB_CAPT_bm) != 0;
+    verdict("the round back to the full rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    const bool kept_full = !T2::enabled() && (T2::regs().INTCTRL & TCB_CAPT_bm) != 0;
+    T2::enable_capt_interrupt(false);
+    print(serial, "  the stopped one-shot's vector entered ", t2_irqs, " times across the two rounds", crlf);
+    verdict("the stopped one-shot is still off and its CAPT interrupt still on, after each round",
+            kept_half && kept_full);
+    verdict("its vector never entered: no count ran, no CAPT raised", t2_irqs == 0);
+
+    // 4. A stopped Heartbeat, WO0 (PD0) parked high through CTRLC, a pulse of
+    // 300 us configured: two rounds reload it in place, so the pad - read
+    // through PORT, no wire - and CTRLC stay as parked.
+    Beat::init(DynClock{}, 1000, 0x01, false);
+    Beat::pulse_us<0>(300);
+    Tca<0>::disable();
+    Tca<0>::output_value<0>(true);
+    delay_us(clock, 2);
+    const bool parked = GenPin::read();
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    const bool high_half = GenPin::read() && Tca<0>::output_value<0>();
+    verdict("the round back to the full rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    const bool high_full = GenPin::read() && Tca<0>::output_value<0>();
+    print(serial, "  PD0 parked ", parked ? "high" : "LOW", ", after the rounds ",
+          high_half ? "high" : "LOW", " and ", high_full ? "high" : "LOW", crlf);
+    verdict("the stopped Heartbeat's parked WO0 stays high on the pad and in CTRLC across both rounds",
+            parked && high_half && high_full);
+    Tca<0>::output_value<0>(false);
+    // The tick form: the task follows nothing from here on.
+    (void)Pulse::init_ticks(TcbClock::div1, 100, ChSoft{});
     quiesce();
 }
 
@@ -2823,6 +2989,7 @@ void register_tests() {
     bench.letter('m', "comparators", tm_comparators);
     bench.letter('n', "timeout duration", tn_timeout_exact);
     bench.letter('o', "meter variants", to_meter_variants);
+    bench.letter('p', "a round a timer's figure refuses", tp_refused_width);
     bench.letter('r', "live rebase", tr_rebase_live);
     bench.letter('s', "TCA split escape", ts_tca_split);
     bench.letter('d', "centered PWM", td_pwm_centered);
@@ -2852,6 +3019,13 @@ ISR(USART2_DRE_vect) { Serial::dre(); }
 ISR(RTC_PIT_vect)    { Ticker::pit(); }
 ISR(TCB0_INT_vect) { if (tcb0_hook) tcb0_hook(); else (void)T0::take_flags(); }
 ISR(TCB1_INT_vect) { if (tcb1_hook) tcb1_hook(); else (void)T1::take_flags(); }
+// Letter p's one-shot with pulse_done()'s interrupt on: acknowledged and
+// counted (its pulses are read by TCB1's meter; the count says whether a
+// round ran the stopped timer).
+ISR(TCB2_INT_vect) {
+    (void)T2::take_flags();
+    t2_irqs = static_cast<uint8_t>(t2_irqs + 1u);
+}
 ISR(TCA0_OVF_vect) { Beat::beat(); beats = beats + 1; }
 ISR(AC0_AC_vect) { (void)Ac<0>::cmp(); ac_irqs = ac_irqs + 1; }
 // Test t's split-mode vectors on TCA1 (LUNF shares TCA1_OVF's slot).

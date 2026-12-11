@@ -646,11 +646,12 @@ Driver gaps:
   them was proved to be what loads ADC_CDR at all; none has moved a byte
   through a stream, because their point is a PAIR per request and that is
   the same circular arrangement the item above waits for.
-- **A `commit()` for a dynamic clock.** The ADC prescaler divides PCLK2,
-  so a clock that changes rate must recompute it - and this family has no
-  `DynamicClock` yet (it is the power chapter's). `init()`
-  static_asserts `clock_follows<>`, so the day one arrives the compiler
-  will ask for this verb rather than let the division go stale.
+- **The converters under a `DynamicClock`.** The ADC prescaler divides
+  PCLK2, so a clock that changes rate must choose it again, and the
+  driver has no clock-user verbs (`serves()`, `prepare()`, `commit()`) to
+  do it with: `init()` refuses a `DynamicClock` at compile time (a static
+  `Clock` only) rather than let the division go stale. Born with the
+  first program that runs a converter across a clock round.
 - **Interleaved and alternate-trigger multi-ADC modes.** Selectable and
   refused where the part has too few converters; their POINT is a DMA
   stream taking a pair per request, so they are born with the DMA

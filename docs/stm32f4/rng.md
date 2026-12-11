@@ -40,10 +40,12 @@ What decides correctness even there. The part must have the block: the
 F401, the F411 and the F446 have none, and on them `Rng` is not
 declared, so a program naming it does not compile. The generator runs
 on the main PLL's Q output, the 48 MHz domain: the clock task must have
-run before `init()`, and for a static clock type `init()` refuses at
-compile time a rate with no PLL or a Q output under f(HCLK)/16, the
-chapter's one rule ("What the silicon does" below); a `DynamicClock`'s
-rate is not checked there. A program that calls `init()` before the
+run before `init()`, which refuses at compile time a rate with no PLL
+or a Q output under f(HCLK)/16, the chapter's one rule ("What the
+silicon does" below), and a `DynamicClock` whatever its rates: every
+clock round stops the main PLL (the switch parks the core on the HSI,
+[clock.md](clock.md)), and a rate without it does not start it again,
+so the generator would lose its clock under it. A program that calls `init()` before the
 clock task finds the generator with no clock, and `init()` answers false
 (derived from its wait: it gives up on an error status or on a word that
 never comes). And a word handed out is never the first after an enable
@@ -254,5 +256,6 @@ Implemented, not bench-verified:
   exercised only in its harmless form (clear, disable, enable, discard).
 - The clock error: reachable only by running the generator with the PLL
   Q output stopped or below f(HCLK)/16, which on this family means
-  taking the 48 MHz domain down under a running RNG - a `DynamicClock`
-  rate away, and worth one letter on a board that has the block.
+  taking the 48 MHz domain down under a running RNG - which `init()`
+  refuses to start under a `DynamicClock`, so a letter would stop the PLL
+  by hand; worth one letter on a board that has the block.

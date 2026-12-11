@@ -434,7 +434,13 @@ plus `last_address` for a match that was not exact, a bounded polled
 surface (`wait_address`, `wait_data`) and the ISR body. `on_dual_pins`
 is refused at compile time where the route's dual pair is not bonded.
 As a `ClockUser` it keeps CLK_PER for the `max_scl_hz` / `can_follow`
-readback of the four-times condition; nothing is reprogrammed.
+readback of the four-times condition, and its `commit()` moves the
+instance's own record of the rate too (`Twi<n>::clk_per_hz()`, which
+`unstick()` times its half periods from): on an instance with no host
+nobody else would, and with a host the host's commit writes the same
+rate. It never refuses a round and nothing is reprogrammed - the far
+end drives the bus, and quieting it across the switch is the
+protocol's.
 
 Both tasks may own the same instance. Whichever initializes second
 writes only its own half and the shared CTRLA knobs, so the order does
@@ -1227,6 +1233,12 @@ implement):
 
 **Implemented but not bench-verified**:
 
+- `unstick()` on a client-only instance after a clock round (its half
+  periods timed from the rate the client's commit wrote): no letter
+  combines a round with the client alone on an instance; one that
+  halves the clock with only the client up and times `unstick()`'s
+  pulses on SCL with TCB0's period meter (letter b's instrument) would
+  measure it;
 - A START into a foreign tenure refused against a second AVR (letter
   n): against the SAM C21 peer the letter skips, that peer firing no
   START held behind a phantom hold; an AVR peer would measure it.

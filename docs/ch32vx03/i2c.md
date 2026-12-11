@@ -660,7 +660,10 @@ and the three interrupt enables. It decides nothing.
 `I2cBus` (= `BusMaster`) drives. Its `Request` is one tenure: a write, a read, a write-then-read with a
 repeated START, or the empty probe. `init()` solves both speeds for the
 bus clock and claims the pads open-drain; `commit()` re-solves them
-after a clock change; `speed_ok()`, `timing_of()` and `scl_hz()` report
+after a clock change, and under a `DynamicClock` the host's `serves()`
+refuses a rate whose PB1 is outside 19.12.2's 4..60 MHz window - FREQ has
+no legal value there - at compile time, while a speed a served rate cannot
+make is refused per request; `speed_ok()`, `timing_of()` and `scl_hz()` report
 what a speed resolved to. The Request's `engine` field names the
 mechanism of its data halves (`I2cEngine::interrupt` by default,
 `I2cEngine::dma`), and `has_dma` says whether the host was given its two
@@ -684,10 +687,29 @@ disables the block, gates its clock and releases the pads.
 and `I2cClientOptions` (NOSTRETCH, and whether to arm the three
 interrupt enables at all - a polled client wants them down). FREQ still
 states the bus clock for a target, which times its data setup and hold
-from it, so under a `DynamicClock` the client is one of its users:
-`commit()` restates FREQ for the new PB1 (and puts back the ACK the PE
-cycle clears), `prepare()` answers busy while BUSY stands, and `serves()`
-refuses a PB1 outside the 4..60 MHz window. The polled
+from it, so under a `DynamicClock` the client is one of its users
+([the clock model](../design/clock.md), "The I2C target"). FREQ is the
+one field of a target's that follows the rate: CKCFGR's CCR and RTR's
+TRISE time SCL, which only a controller drives (19.12.8, 19.12.9), and
+19.12.2 puts no condition on FREQ's write but its 4..60 MHz range - none
+on PE. So the row being standard mode's and fixed, the rate alone
+decides: `serves()` refuses a PB1 outside the window, for every rate of
+the pack at compile time, and the client never answers `cannot`;
+`prepare()` answers ready and reads nothing; `commit()` writes FREQ for
+the new PB1 with PE up - one load and one store of CTLR2 under the
+interrupt mask, its enables kept - and touches nothing else: ACK, POS,
+PEC and ALERT stay as the program set them, an unread event stays
+standing, and the commit cuts no tenure. FREQ takes a write with PE set
+and reads it back (the bench findings, "The enable protection is not
+there"); letter m of `test_vx03_i2c` judges a target re-timed by rounds
+on the wire between tenures, and what the block does with the new value
+inside a tenure in flight across the switch is not measured (the list at
+the end). The client follows the round only while it is running: its bus
+gate open, PE set and the block a configured target - an own address in
+OADDR1, a second one (ENDUAL) or the general call (ENGC), which
+`addresses()` alone writes, a host's `init()` never and the block's reset
+clears - so a host on the same instance is not taken for a client, and
+the host's `commit()` stands down on the same test (the driver gaps). The polled
 surface is `addressed()`, `answer_address()` (which also says whether
 the host reads), `data_ready()`/`take()`, `data_wanted()`/`give()`,
 `acknowledge()`, `stop_seen()`/`clear_stop()`, `host_nacked()`, and
@@ -1533,6 +1555,20 @@ runs of three.
 
 Driver gaps:
 
+- **Both roles of one instance under one dynamic clock.** Which role is
+  running is read from the block - the client follows a round while the
+  block is enabled and a configured target (an own address, ENDUAL or
+  ENGC), and the host's `commit()` stands down while it is one - because a
+  flag kept by the driver would have to be cleared in `release()`, which
+  takes no clock type, and would move every image that releases one. So a
+  clock that lists both `I2cHost<n>` and `I2cClient<n>` re-times the role
+  running and leaves the other's figures as they were, re-derived at its
+  next `init()`. Two cases read wrong: a target whose only address is a
+  7-bit 0x00 - the general call's, which no brio host addresses - reads
+  as no target, so the client is not followed and the host's commit runs
+  over it (its PE cycle cutting the client's tenure and taking its flags);
+  and a host a program made addressable by hand through the resource
+  reads as a target, so its timing is not re-derived by a round.
 - The byte more a read of three bytes or more can take under `dma` (the top of this page): POS has no
   equal past two bytes, and holding a read's tail to the event vector, the chapter's BTF
   procedure, costs every such read two event entries; not chosen.
@@ -1601,10 +1637,16 @@ Implemented, not bench-verified (each with what would measure it):
 - **NOSTRETCH, and the overrun it admits.** The option is written and
   read back; measuring it wants a controller that will not wait, which
   the peer's host is not.
-- **The client's `commit()` under a `DynamicClock`.** The switch is
-  written and compiled; no letter carries a client through a clock
-  round, and a target answering the far controller across a round would
-  measure it (the host's is measured, Bench findings).
+- **The client across a `DynamicClock`'s round** (letter m): told
+  `acknowledge(false)` and carried to 8 MHz (PB1 8) and back with no
+  `init()` between, the far controller still refused as with no round;
+  with ACK on, FREQ read back at each rate and a write taken whole at 8
+  MHz and again at 96; a STOPF left unread across a round, still standing
+  after it - written and built, not yet run; ten runs on each board of the
+  pair, the other on `twi_peer`, would measure it (the host's commit is
+  measured, Bench findings). A tenure in flight across the switch is not
+  staged by any letter; a far host told to write at the moment of the
+  switch would measure what it sees.
 - **I2C1's second column, PB8/PB9.** The pads are bonded on both
   boards' parts and the remap is refused where they are not; both
   boards' bus is on PB6/PB7 (and the evaluation board's PB8 carries a

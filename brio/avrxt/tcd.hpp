@@ -1116,6 +1116,22 @@ struct TcdPwmConfig {
     bool auto_update = false;
 };
 
+/// The cycle a TcdPwmConfig asks for, in counter ticks at `cnt_hz`: the
+/// rate in hertz rounded to the nearest period, or `period_ticks` when
+/// the rate is 0; 0 when the period is outside 4..4096 ticks (12 bits),
+/// leaves no room for the two dead times, or a rate in hertz meets a
+/// stopped counter. The test TcdPwm's init() makes, for its clock verbs.
+constexpr uint32_t tcd_pwm_period(uint32_t cnt_hz, uint32_t hz, uint16_t period_ticks, uint16_t dead) {
+    uint32_t period = period_ticks;
+    if (hz != 0) {
+        if (cnt_hz == 0) return 0;
+        period = (cnt_hz + hz / 2u) / hz;
+    }
+    if (period < 4 || period > static_cast<uint32_t>(tcd_compare_max) + 1u) return 0;
+    if (static_cast<uint32_t>(dead) * 2u + 2u > period) return 0;
+    return period;
+}
+
 /**
  * TcdPwm<route>: the complementary pair with dead time - what this
  * timer is for. One ramp mode, the TCD cycle laid out as
@@ -1135,9 +1151,13 @@ struct TcdPwmConfig {
  * driver is not a dimmable LED.
  *
  * A ClockUser: commit() re-derives the period from the new CLK_PER when
- * the TCD is clocked from CLK_PER and the caller asked for a frequency;
- * a TCD on OSCHF, the PLL or EXTCLK does not move with the main clock at
- * all, and commit() then leaves it alone.
+ * the TCD is clocked from CLK_PER and the caller asked for a frequency,
+ * and prepare() refuses a clock at which that period does not fit; with
+ * a period in ticks only the counter's rate moves (counter_hz(),
+ * cycle_hz()), and commit() refreshes that figure alone, the outputs
+ * untouched; a TCD on OSCHF, the PLL or EXTCLK does not move with the
+ * main clock at all, and a released task owns no timer: commit() then
+ * leaves it alone.
  *
  *   using Pwm = brio::TcdPwm<brio::TcdRoute::def>;
  *   Pwm::init(clock, {.clock = brio::TcdClock::pll, .source_hz = 48'000'000,
@@ -1164,18 +1184,63 @@ struct TcdPwm {
         static_assert(clock_follows<Clock, TcdPwm>(),
                       "TcdPwm on a DynamicClock that does not list it: a TCD clocked "
                       "from CLK_PER would silently change frequency");
+        if constexpr (!Clock::is_static) {
+            const uint32_t src_hz = source_rate(clock_hz(clock_obj), cfg);
+            // Refused for its rate: nothing written, every kept figure as
+            // it was (apply() would refuse here before writing anything).
+            if (tcd_pwm_period(tcd_counter_hz(src_hz, cfg.sync_prescaler, cfg.count_prescaler),
+                               cfg.hz, cfg.period_ticks, cfg.dead_time_ticks) == 0) {
+                return false;
+            }
+            const Kept was = kept();
+            cfg_ = cfg;
+            if (apply(src_hz)) return true;
+            // Refused by the resource, after apply() wrote the figures: the
+            // timer still running runs what was kept, and a timer left off
+            // (the final ENRDY window, or one stopped before) runs nothing
+            // the task follows.
+            restore(was);
+            if (!T::enabled()) {
+                period_ = 0;
+                max_ = 0;
+            }
+            return false;
+        }
         cfg_ = cfg;
         return apply(source_rate(clock_hz(clock_obj), cfg));
     }
 
-    /// ClockUser: only a TCD clocked from CLK_PER and asked for a rate
-    /// in hertz has anything to follow.
+    /// ClockUser (util/clock.hpp): only a running task on a TCD clocked
+    /// from CLK_PER has anything to follow - one released, or never
+    /// started, owns no timer, and one on OSCHF, the PLL or EXTCLK does
+    /// not move; those answer ready and commit nothing. serves() is true
+    /// for every rate (the configuration is a run-time figure). prepare()
+    /// answers `cannot` when a rate asked in hertz gives, at `clk_per_hz`,
+    /// a period outside 4..4096 ticks or one too short for the two dead
+    /// times (init()'s refusals), `ready` otherwise: the counter runs
+    /// free, nothing is in flight. commit() re-derives the whole geometry
+    /// for a rate in hertz - Tcd<0>::init() again, the outputs
+    /// reprogrammed, the duty back to the configured one - leaving the
+    /// TCD as it found it once a disable in flight has landed: one the
+    /// program stopped (stop(), or stop_at_end() whose cycle has not
+    /// ended yet) is configured with no enable, and the interrupt enables
+    /// are put back. For a period in ticks no register depends on the
+    /// rate. Either way counter_hz() and cycle_hz() then tell the
+    /// counter's rate at `clk_per_hz` - also at a rate prepare() would
+    /// refuse, where commit() writes no register and fail_over() answers
+    /// false. Where Tcd<0>::init() refuses (an ENRDY window that never
+    /// opened), every figure stays as it was and fail_over() answers
+    /// false. prepare() never waits; commit() and fail_over() with a rate
+    /// in hertz wait as Tcd<0>::init() does - bounded polls of ENRDY, each
+    /// at most tcd_sync_spins reads, the first of them out to the end of
+    /// the cycle a stop_at_end() left in flight. Main context.
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
-    static void commit(uint32_t clk_per_hz) {
-        if (cfg_.clock != TcdClock::clkper || cfg_.hz == 0) return;
-        (void)apply(clk_per_hz);
+    static ClockReady prepare(uint32_t clk_per_hz) {
+        if (!on_clk_per() || cfg_.hz == 0) return ClockReady::ready;
+        return period_at(clk_per_hz) != 0 ? ClockReady::ready : ClockReady::cannot;
     }
+    static void commit(uint32_t clk_per_hz) { (void)follow(clk_per_hz); }
+    static bool fail_over(uint32_t clk_per_hz) { return follow(clk_per_hz); }
 
     /// The largest on-time WOA can be asked for: the cycle minus the two
     /// dead times. 0 before a successful init().
@@ -1223,6 +1288,110 @@ struct TcdPwm {
     static bool release() { period_ = 0; max_ = 0; return T::release(); }
 
 private:
+    /// Running (period_ is 0 before init() and after release()) and
+    /// counting CLK_PER.
+    static bool on_clk_per() { return period_ != 0 && cfg_.clock == TcdClock::clkper; }
+
+    /// apply()'s geometry test at `clk_per_hz`, through tcd_pwm_period():
+    /// the period in counter ticks, 0 when it does not fit 12 bits or
+    /// leaves no room for the two dead times.
+    static uint32_t period_at(uint32_t clk_per_hz) {
+        return tcd_pwm_period(tcd_counter_hz(clk_per_hz, cfg_.sync_prescaler, cfg_.count_prescaler),
+                              cfg_.hz, cfg_.period_ticks, cfg_.dead_time_ticks);
+    }
+
+    /// commit()'s work, and whether the task follows `clk_per_hz`: true
+    /// with nothing to follow (not running, not on CLK_PER) or a period in
+    /// ticks; false, no register written and the counter's rate moved
+    /// alone, at a rate the configuration cannot make; reapply()'s answer
+    /// otherwise.
+    static bool follow(uint32_t clk_per_hz) {
+        if (!on_clk_per()) return true;
+        if (cfg_.hz == 0 || period_at(clk_per_hz) == 0) {
+            // No register written: the counter's rate alone follows.
+            counter_hz_ = tcd_counter_hz(clk_per_hz, cfg_.sync_prescaler, cfg_.count_prescaler);
+            return cfg_.hz == 0;
+        }
+        return reapply(clk_per_hz);
+    }
+
+    /// Every figure the task keeps, for a refusal to put back.
+    struct Kept {
+        TcdPwmConfig cfg;
+        uint32_t counter_hz;
+        uint16_t period, dead, a_set, max, duty;
+    };
+    static Kept kept() { return {cfg_, counter_hz_, period_, dead_, a_set_, max_, duty_}; }
+    static void restore(const Kept& k) {
+        cfg_ = k.cfg;
+        counter_hz_ = k.counter_hz;
+        period_ = k.period;
+        dead_ = k.dead;
+        a_set_ = k.a_set;
+        max_ = k.max;
+        duty_ = k.duty;
+    }
+
+    /// commit()'s apply() for a rate in hertz at `clk_per_hz`: the same
+    /// geometry and the same Tcd<0>::init(), with the instance left as
+    /// found - enabled only when it was, read once ENRDY says a disable in
+    /// flight has landed (25.5.5: after a DISEOC strobe ENRDY stays low
+    /// until the TCD is down), the interrupt enables put back (init()
+    /// writes INTCTRL 0). False as apply() is, and then every figure as it
+    /// was before the call.
+    static bool reapply(uint32_t clk_per_hz) {
+        const uint32_t cnt_hz = tcd_counter_hz(clk_per_hz, cfg_.sync_prescaler, cfg_.count_prescaler);
+        const uint32_t period = tcd_pwm_period(cnt_hz, cfg_.hz, cfg_.period_ticks, cfg_.dead_time_ticks);
+        if (period == 0) return false;
+        (void)T::wait_enable_ready();        // a stop_at_end() in flight has landed: ENABLE now tells
+        const bool on = T::enabled();
+        const uint8_t ints = T::regs().INTCTRL;
+        const Kept was = kept();
+        const uint16_t dead = cfg_.dead_time_ticks;
+        counter_hz_ = cnt_hz;
+        period_ = static_cast<uint16_t>(period);
+        dead_ = dead;
+        a_set_ = dead == 0 ? 0u : static_cast<uint16_t>(dead - 1u);
+        max_ = static_cast<uint16_t>(period_ - 1u - a_set_ - dead_);
+        uint16_t duty = cfg_.duty_ticks;
+        if (duty == 0 || duty > max_) duty = static_cast<uint16_t>(max_ / 2u);
+        duty_ = duty;
+        TcdConfig c = config();
+        c.enable = on;
+        const bool ok = T::init(c);
+        T::regs().INTCTRL = ints;
+        if (!ok) restore(was);
+        return ok;
+    }
+    /// The resource configuration of the geometry kept (apply()'s, field
+    /// for field).
+    static TcdConfig config() {
+        const uint16_t a_clr = static_cast<uint16_t>(a_set_ + duty_);
+        const uint16_t b_set = static_cast<uint16_t>(a_clr + dead_);
+        TcdConfig c{};
+        c.route = route;
+        c.clock = cfg_.clock;
+        c.sync_prescaler = cfg_.sync_prescaler;
+        c.count_prescaler = cfg_.count_prescaler;
+        c.waveform = TcdWaveform::one_ramp;
+        c.compare_a_set = a_set_;
+        c.compare_a_clear = a_clr;
+        c.compare_b_set = b_set;
+        c.compare_b_clear = static_cast<uint16_t>(period_ - 1u);
+        c.auto_update = cfg_.auto_update;
+        c.wo_c = cfg_.wo_c;
+        c.wo_d = cfg_.wo_d;
+        c.enable_woa = true;
+        c.enable_wob = true;
+        c.enable_woc = cfg_.woc;
+        c.enable_wod = cfg_.wod;
+        c.fault_woa = cfg_.fault_high_a;
+        c.fault_wob = cfg_.fault_high_b;
+        c.fault_woc = cfg_.wo_c == TcdWaveformSelect::pwm_a ? cfg_.fault_high_a : cfg_.fault_high_b;
+        c.fault_wod = cfg_.wo_d == TcdWaveformSelect::pwm_a ? cfg_.fault_high_a : cfg_.fault_high_b;
+        return c;
+    }
+
     static uint32_t source_rate(uint32_t clk_per_hz, const TcdPwmConfig& cfg) {
         return cfg.clock == TcdClock::clkper ? clk_per_hz : cfg.source_hz;
     }

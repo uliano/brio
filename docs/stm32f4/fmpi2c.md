@@ -509,7 +509,9 @@ vectors' bodies and return what happened. `init`, `release`, `kernel_hz`,
 writes is `data_ready` and `take`, and `answer_byte` refuses a chosen one under byte
 control; a byte the host reads is `data_wanted`, `give` and `flush`. The rest is
 status: `stop_seen`, `clear_stop`, `host_nacked`, `clear_nack`, `host_reads_last`,
-`overrun`, `clear_overrun`, `flags`, `clear`, `interrupt`.
+`overrun`, `clear_overrun`, `flags`, `clear`, `interrupt`. `serves`, `prepare`,
+`commit` and `fail_over` are the clock-user verbs a `DynamicClock` calls (How to use
+it, "The clock round, for a target").
 
 The arithmetic, all constexpr. The standard's limits: `fmpi2c_speed_hz`,
 `fmpi2c_bus_timing`, `fmpi2c_low_min_ns`, `fmpi2c_high_min_ns`,
@@ -648,6 +650,70 @@ if (!Peer::init(clock, FmpI2cAddressConfig{.own = 0x2A}, FmpI2cSpeed::fast_400k)
     // the timing or the address was refused: there is no target
 }
 ```
+
+**The clock round, for a target.** Under a `DynamicClock` the target must be one of
+the clock's users - `init()` does not compile otherwise - and it then follows every
+clock round by itself ([clock.md](clock.md)): its own `commit()` keeps it running,
+with no `init()` after a switch (a host of the same instance listed in the same clock
+still cycles PE over it, "Not covered yet"). What the rate decides is TIMINGR's two delays, SDADEL and SCLDEL, solved
+again by `fmpi2c_timing_for()` - `init()`'s own solver - for the row and the bus
+timing `init()` was given (kept for the purpose), the filters the block holds and the
+kernel's rate at the new core rate: APB1 or SYSCLK by arithmetic, never read back
+from the RCC. A target on the HSI has nothing to follow: every round finds it ready
+and leaves it alone. On PCLK or SYSCLK:
+
+- `serves()` is true at every rate: the row, the bus and the kernel are `init()`'s
+  run-time choices.
+- `prepare()` answers `cannot` where the row has no TIMINGR value at the new kernel
+  rate (the round is refused and nothing moves); `busy` while the bus is busy, while
+  an event the program has not read stands - the address match, a received byte, a
+  transmit request, a STOP, the controller's NACK, a byte-control reload, an error -
+  or, with NOSTRETCH set, while a byte waits in TXDR for the next read (TXE clear),
+  because the PE cycle clears every one of them (23.4.6, TXE with them); `ready`
+  otherwise. A target that is not this instance's - never brought up under a
+  `DynamicClock`, released, or the instance a controller's - is always `ready`: the
+  test is the bus clock, PE and any address the target can answer enabled (OA1EN,
+  OA2EN or CR1's GCEN), which the client sets and no host does (each resets to zero,
+  and `FmpI2cHost::init()` starts from the RCC's reset line). A target answering the
+  general call alone is followed too.
+- `busy` is for the moment only while the program reads its events and the wire is
+  alive. An event the program never takes, or a bus held - a START never followed by
+  its STOP - keeps the answer `busy` until the round's deadline, and the round fails
+  ([clock.md](clock.md)): the cure is the program's, reading what its target reported
+  before it asks for a rate. A NOSTRETCH target holds the third cause by duty, not by
+  oversight: 23.4.8 has it keep its first byte in TXDR before every read, so on PCLK
+  or SYSCLK it answers `busy` to every round until the controller reads that byte.
+  The cure is `flush()`, the round, then `give()` again - and its cost: from the
+  flush to the new `give()` a read finds no byte (0xFF goes out, with OVR or, per
+  ES0298 2.12.7, without), the same exposure the PE cycle would have made.
+- `commit()` makes 23.4.6's cycle around the write 23.7.5 allows only with PE clear
+  (PE written 0 and read back 0, TIMINGR, PE written 1) and puts CR2's NACK, which PE=0
+  clears, back as it found it - as far as this commit goes. The rest of the
+  configuration survives the cycle; a byte waiting in TXDR does not. At a rate the row has no value for (reached with no
+  `prepare()`: the forced commit, the landing after a failed switch) it keeps TIMINGR
+  as it was. `kernel_hz()` tells the kernel's rate at the new core rate in every case,
+  the kept TIMINGR's too.
+- `fail_over()`, the forced commit after a crystal's failure, is `commit()` with no
+  `prepare()`, an event that stood lost to the cycle; false, TIMINGR kept, at a rate
+  the row has no value for.
+
+The window, and what it costs: the controller on the other side is not held between
+`prepare()` and `commit()`, and the switch between them parks on the HSI
+([clock.md](clock.md)). A START that lands in it meets a target that does not answer
+its address while PE is down, and a tenure under way is cut by the cycle - the
+controller's to retry; an event that rose in the window is cleared by the cycle and
+never reaches the program.
+
+ES0298 2.12.8 across a round, on the HSI. The erratum stalls a transmitter whose
+first byte is not already in TXDR while the APB-to-kernel ratio sits between 1.5 and
+3 (`fmpi2c_transmit_stall_risk()`), and it names target mode. With the kernel on the
+HSI's 16 MHz the ratio follows APB1 alone, so a round moves it: at a 180 MHz core
+(APB1 45 MHz) it is 2.8 and at 48 MHz (24 MHz) 1.5, both in the band; at 16 MHz it
+is 1, out of it. A target that transmits on the HSI kernel therefore either loads
+its first byte before the controller reads it (NOSTRETCH, 23.4.8 - the erratum's own
+workaround) or the program keeps the core at rates whose ratio is outside the band,
+checking each rate of its pack with `fmpi2c_transmit_stall_risk()`. On PCLK the ratio
+is one at every rate.
 
 ## Bench findings
 
@@ -1419,6 +1485,14 @@ suite among the preemptive kernel's.
 ## Not covered yet
 
 Driver gaps, each with its reason:
+- A host of the same instance listed in the same `DynamicClock` while the instance
+  is a target: `FmpI2cHost::commit()` tests PE alone, so a listed host that is not up
+  re-applies its row over the live target at every round - a PE cycle, the unread
+  events and the waiting byte gone, TIMINGR loaded whole with the host's SCLL and SCLH
+  as well as its delays. A program that uses the instance in both roles keeps the
+  host type out of the clock's list while it is a target. The cure, the host's
+  `commit()` passing over a block with an own address enabled, is the host's own
+  change and not made here.
 - The PEC unit and the SMBus protocol above the time-outs (the alert
   pin, the address resolution protocol, the host and device default
   addresses): the register bits are all reachable through `configure()`
@@ -1457,6 +1531,20 @@ Driver gaps, each with its reason:
   cost letter yet. Born with the first measurement of them.
 
 Implemented, not bench-verified (each with what would measure it):
+- The target across a clock round: letter u of `test_stm32f4_i2c` on the
+  Nucleo-F446RE, the chip's I2C1 the far side over the self-link - the target
+  brought up once under the `DynamicClock` and never again across rounds to 48
+  and 16 MHz (TIMINGR and the kernel rate the rung's, the identity and the
+  scratch register exact at 100 and 400 kHz), CR2's NACK put back as found, a
+  round answered busy while the target's STOP stands unread and done once it is
+  read, a target solved for Fast-mode Plus answering `cannot` for 16 MHz and the
+  round refused, a target on the HSI ready with its STOP unread and the round
+  cycling nothing - is written and has not run.
+- The clock round with the kernel on SYSCLK, `fail_over()`, and a byte waiting in
+  TXDR under NOSTRETCH answered busy: no letter stages them. Letter u's stages over
+  a target brought up on SYSCLK, a staged forced commit (a second clock type moving
+  the core, the target's `fail_over()` called by the letter) and a NOSTRETCH target
+  with its first byte loaded would measure them.
 - A wire that is not free answered by `start()`: letter n judges a request into the partner's held SDA `i2c_bus_busy` (BUSY standing), letter p a request after a PE cycle over a held line `i2c_line_held` with the stream never armed; their run on the Nucleo-F446RE's pair would establish them.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.

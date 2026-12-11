@@ -1200,8 +1200,21 @@ public:
             (void)max_sck_hz;
             return false;
         } else {
+            if constexpr (!Clock::is_static) {
+                // Refused for its rate: the ceiling kept as it was, so a
+                // running engine keeps its clamp (never none) and a later
+                // commit does not adopt a ceiling init() refused.
+                const uint32_t was = ceiling_hz_;
+                ceiling_hz_ = max_sck_hz;
+                follow(clock_hz(clock));
+                if (max_sck_hz != 0 && !ceiling_) {
+                    ceiling_hz_ = was;
+                    commit(clock_hz(clock));
+                    return false;
+                }
+            }
             ceiling_hz_ = max_sck_hz;
-            commit(clock_hz(clock));
+            follow(clock_hz(clock));
             if (max_sck_hz != 0 && !ceiling_) return false;   // even /128 is too fast
             if (!S::init({.route = route, .role = SpiRole::host, .mode = SpiMode::mode0,
                           .clock = ceiling_ ? *ceiling_ : SpiClock::div16,
@@ -1223,18 +1236,43 @@ public:
         }
     }
 
-    /// The peripheral clock changed (a DynamicClock's commit): the SCK
-    /// divisions travel per request and scale with CLK_PER by
-    /// themselves, so what is recomputed here is the cs_setup_us timing
-    /// base and - when a ceiling was asked for - the slowest division
-    /// that still honours it. The bus must be idle: a transfer in
-    /// flight keeps the old division for its remaining bytes.
+    /// ClockUser (util/clock.hpp). The SCK divisions travel per request
+    /// and scale with CLK_PER by themselves, so what follows the clock is
+    /// the cs_setup_us timing base and - when a ceiling was asked for -
+    /// the fastest division that still honours it. serves() is true for
+    /// every rate (the ceiling is a run-time figure). prepare() answers
+    /// `cannot` when even CLK_PER/128 at `hz` is faster than the ceiling
+    /// (init()'s refusal), and `ready` otherwise - every request completes
+    /// inside start(), so nothing is ever in flight between two - and for
+    /// an engine that is not running: the instance's CTRLA and CTRLB not
+    /// the pair this engine last wrote (never started, released, or the
+    /// instance taken by the bare resource or another engine since). Main
+    /// context; none waits.
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) { return ClockReady::ready; }
+    static ClockReady prepare(uint32_t hz) {
+        if (ceiling_hz_ == 0 || !hosting()) return ClockReady::ready;
+        return spi_clock_for(hz, ceiling_hz_) ? ClockReady::ready : ClockReady::cannot;
+    }
+    /// The clock has reached `hz`: the timing base and the ceiling's
+    /// division recomputed. At a rate where no division honours the
+    /// ceiling - reached with no prepare() before: the forced commit,
+    /// fail_over() below - the clamp holds at the slowest division,
+    /// CLK_PER/128: the closest the host comes to the ceiling, never the
+    /// division of the old rate (too fast once the clock has risen) and
+    /// never no clamp at all. The bus must be idle: a transfer in flight
+    /// keeps the old division for its remaining bytes.
     static void commit(uint32_t hz) {
-        clk_per_hz_ = hz;
-        cycles_per_us_ = cycles_per_us(hz);
-        ceiling_ = ceiling_hz_ ? spi_clock_for(hz, ceiling_hz_) : std::optional<SpiClock>{};
+        follow(hz);
+        if (ceiling_hz_ != 0 && !ceiling_) ceiling_ = SpiClock::div128;   // the clamp is never dropped
+    }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): commit()'s work at `hz`, and false when no division
+    /// honours the ceiling there - the clamp then at CLK_PER/128, above
+    /// the ceiling, said rather than left unsaid. Main context.
+    static bool fail_over(uint32_t hz) {
+        const bool follows = prepare(hz) != ClockReady::cannot;
+        commit(hz);
+        return follows;
     }
 
     /// The SCK ceiling in force (0 = none) and the division it resolves
@@ -1354,6 +1392,28 @@ public:
     static void release() { S::release(); }
 
 private:
+    /// The rate-derived figures at `hz`: the timing base, and the ceiling's
+    /// division (none when even CLK_PER/128 is too fast) - init()'s
+    /// derivation, and commit()'s before its clamp.
+    static void follow(uint32_t hz) {
+        clk_per_hz_ = hz;
+        cycles_per_us_ = cycles_per_us(hz);
+        ceiling_ = ceiling_hz_ ? spi_clock_for(hz, ceiling_hz_) : std::optional<SpiClock>{};
+    }
+    /// This engine runs the instance: CTRLA and CTRLB hold the pair it
+    /// last wrote (init() reads it back, apply() keeps it; CTRLA carries
+    /// MASTER and ENABLE once init() succeeded). A release writes CTRLA 0,
+    /// and the bare resource on the instance writes another pair (this
+    /// engine's CTRLB carries BUFEN, the resource's default does not) -
+    /// the one state in which a ceiling has anything to veto. Two owners
+    /// write the same pair and cannot be told from it: a second engine
+    /// type on the same instance whose last pair is this one's, and the
+    /// bare resource put in buffer mode with SSD at this engine's last
+    /// division and mode.
+    static bool hosting() {
+        return ctrla_ != 0 && S::regs().CTRLA == ctrla_ && S::regs().CTRLB == ctrlb_;
+    }
+
     /// The ceiling is a slowest division: the enum is ordered by
     /// division, so a request faster than it is a smaller member.
     [[gnu::always_inline]] static SpiClock clamp(SpiClock c) {

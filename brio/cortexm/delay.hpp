@@ -162,6 +162,7 @@ inline constexpr auto delay_rates = [] {
     return table;
 }();
 
+// clock-lint: reads the rate at the wait (a dynamic clock's rate index) and keeps nothing
 template <typename Clock>
 [[nodiscard]] bool delay_us(Clock clock, uint32_t us) {
     if constexpr (Clock::is_static) {

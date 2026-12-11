@@ -3074,6 +3074,18 @@ public:
     static bool init(Clock clock, const FmpI2cAddressConfig& addr,
                      FmpI2cSpeed speed = FmpI2cSpeed::standard_100k,
                      const FmpI2cHostConfig& cfg = {}, bool no_stretch = false) {
+        static_assert(clock_follows<Clock, FmpI2cClient>(),
+                      "this FmpI2cClient is initialized with a DynamicClock that does not list it "
+                      "among its Users: the data hold and setup delays its TIMINGR gives the bus "
+                      "would go stale on a clock change");
+        if constexpr (!Clock::is_static) {
+            // What the clock round re-derives from and no register holds:
+            // the row and the bus (the filters and the kernel clock are
+            // read back from the block).
+            row_ = speed;
+            bus_ = cfg.bus;
+            armed_ = true;
+        }
         Nvic::disable(S::event_irq);
         Nvic::disable(S::error_irq);
         S::bus_clock(true);
@@ -3107,8 +3119,103 @@ public:
         return true;
     }
 
-    /// The kernel rate the delays were solved against.
+    /// The kernel's rate: the one init() solved TIMINGR against, and after a
+    /// clock round the one the kernel runs at now (the round re-solves
+    /// TIMINGR for it, or, at a rate the row cannot make, keeps TIMINGR and
+    /// says the rate truly).
     static uint32_t kernel_hz() { return ker_hz_; }
+
+    // ---- the clock round -------------------------------------------------------------
+
+    /// The ClockUser verbs (util/clock.hpp), for a client a DynamicClock
+    /// lists. What the rate decides is TIMINGR's SDADEL and SCLDEL, solved
+    /// by fmpi2c_timing_for() - init()'s one solver - against the KERNEL
+    /// clock, for the row and the bus init() was given and the filters the
+    /// block holds. The kernel's rate at SYSCLK `hz` is derived, never read
+    /// back from the RCC: APB1 by `apb_hz_at`, SYSCLK itself, or the HSI's
+    /// fixed 16 MHz, as the multiplexer selects. A client on the HSI has
+    /// nothing to follow: prepare() is ready and commit() cycles nothing -
+    /// though a round still moves the APB1-to-kernel ratio that ES0298
+    /// 2.12.8 bands (fmpi2c_transmit_stall_risk(), docs/stm32f4/fmpi2c.md).
+    ///
+    /// serves() is true for every rate: the row, the bus and the kernel
+    /// are run-time choices of init(), so whether a rate can make them is
+    /// prepare()'s question.
+    static constexpr bool serves(uint32_t) { return true; }
+    /// Whether the clock may move to `hz` now: `cannot` when the row has
+    /// no TIMINGR value at the kernel rate `hz` gives (23.4.3's and
+    /// 23.4.5's conditions, ES0298 2.12.2's floors); `busy` while the bus
+    /// is busy (BUSY), while an event the program has not taken stands -
+    /// the address match, a received byte, a transmit request, a STOP, the
+    /// controller's NACK, a byte-control reload or an error - or, with
+    /// NOSTRETCH set, while a byte waits in TXDR (TXE clear: the byte
+    /// 23.4.8 has a target load before its tenure), because commit()'s PE
+    /// cycle clears every one of them (23.4.6's list, TXE with it); `ready`
+    /// otherwise, and always for a client not running or on the HSI. A
+    /// `busy` lasts while the program leaves an event unread or the bus
+    /// held: a round then fails at its deadline. One ISR read; never waits,
+    /// writes nothing; main context.
+    static ClockReady prepare(uint32_t hz) {
+        if (!running() || S::kernel_clock() == FmpI2cClock::hsi) {
+            return ClockReady::ready;
+        }
+        if (!timing_at(hz)) {
+            return ClockReady::cannot;
+        }
+        const uint32_t f = S::flags();
+        const bool byte_waiting = S::no_stretch() && (f & FmpI2cFlag::txe) == 0u;
+        return (f & unread_events) == 0u && !byte_waiting ? ClockReady::ready : ClockReady::busy;
+    }
+    /// The clock has reached `hz`: TIMINGR solved for it, then 23.4.6's
+    /// sequence around the write 23.7.5 allows only with PE clear - PE
+    /// written 0 and read back 0, TIMINGR, PE written 1 - and CR2's NACK,
+    /// which PE=0 clears, put back as found before the cycle: a client the
+    /// program told to refuse the next byte still refuses it. The rest of
+    /// CR1 (filters, NOSTRETCH, SBC, the interrupt enables, GCEN), the own
+    /// addresses and TIMEOUTR survive the cycle; a byte waiting in TXDR
+    /// does not (TXE comes back set). kernel_hz() is the kernel's rate at
+    /// `hz` afterwards in every case. A client not running, or on the HSI,
+    /// is left as it is; at a rate whose row has no value (a forced commit
+    /// or a landing no prepare() asked about) TIMINGR is kept, and
+    /// kernel_hz() still says the rate the kernel now runs at. While PE is
+    /// down the client does not answer its address, and the unread events
+    /// above are gone: a START that lands between prepare() and commit() -
+    /// the outside party is not held across the switch - is cut, the
+    /// controller's to retry (docs/stm32f4/fmpi2c.md, "The clock round,
+    /// for a target"). Never waits beyond disable()'s bounded read-back;
+    /// masks nothing; main context.
+    static void commit(uint32_t hz) {
+        if (!running() || S::kernel_clock() == FmpI2cClock::hsi) {
+            return;
+        }
+        ker_hz_ = kernel_hz_at(hz);
+        const auto t = timing_at(hz);
+        if (!t) {
+            return;
+        }
+        const bool refusing = (S::cr2() & FMPI2C_CR2_NACK) != 0u;
+        if (S::disable()) {
+            // PE reads clear, so timing() refuses only a value outside the
+            // fields, which the solver never returns.
+            (void)S::timing(*t);
+        }
+        S::enable();
+        if (refusing) {
+            S::nack_next(true);
+        }
+    }
+    /// The forced commit after a crystal's failure (util/clock.hpp's
+    /// fail_over): commit() with no prepare() - an event the program had
+    /// not read is lost to the PE cycle - and true when the client follows
+    /// `hz`; false, TIMINGR kept and kernel_hz() the kernel's rate at `hz`,
+    /// when the row has no value at the kernel rate `hz` gives (prepare()'s
+    /// `cannot`). Main context.
+    static bool fail_over(uint32_t hz) {
+        const bool follows =
+            !running() || S::kernel_clock() == FmpI2cClock::hsi || timing_at(hz).has_value();
+        commit(hz);
+        return follows;
+    }
 
     /// The general call, after init() - GCEN is not PE-gated.
     static void general_call(bool on) { S::general_call(on); }
@@ -3230,8 +3337,51 @@ public:
     }
 
 private:
+    /// The block is this client's and up: brought up under a DynamicClock
+    /// (armed_: the row and the bus stored), its bus clock open, PE set and
+    /// any address the target can answer enabled - OA1EN, OA2EN (23.7.3,
+    /// 23.7.4) or CR1's GCEN (the general call, 23.7.1) - which the client
+    /// sets (addresses(), general_call()) and nothing of a controller does:
+    /// each resets to zero and FmpI2cHost::init() starts from the RCC's
+    /// reset line and never writes them. So a target answering the general
+    /// call alone is followed too, and a host of the same instance is not
+    /// read as this client; release() closes the clock.
+    static bool running() {
+        return armed_ && S::bus_clock() && S::enabled() &&
+               ((S::oar1() & FMPI2C_OAR1_OA1EN) != 0u || (S::oar2() & FMPI2C_OAR2_OA2EN) != 0u ||
+                (S::regs().CR1 & FMPI2C_CR1_GCEN) != 0u);
+    }
+
+    /// The kernel's rate at SYSCLK `hz`, by the multiplexer the block
+    /// holds, APB1 derived (`apb_hz_at`).
+    static uint32_t kernel_hz_at(uint32_t hz) { return S::kernel_hz(apb_hz_at(hz, false), hz); }
+
+    /// init()'s solver at `hz`: the row and the bus init() stored, the
+    /// filters the block holds.
+    static std::optional<FmpI2cTiming> timing_at(uint32_t hz) {
+        const uint32_t ker = kernel_hz_at(hz);
+        const FmpI2cFilters f = S::filters();
+        return bus_ ? fmpi2c_timing_for(ker, row_, f, *bus_) : fmpi2c_timing_for(ker, row_, f);
+    }
+
+    /// The ISR bits a PE cycle clears (23.4.6) that are a target's events,
+    /// and BUSY. TXE is not among them: it STANDS out of reset and after
+    /// every PE clear, so a set TXE is no event; its clear state - a byte
+    /// waiting - is prepare()'s own test.
+    static constexpr uint32_t unread_events =
+        FmpI2cFlag::events | FmpI2cFlag::errors | FmpI2cFlag::busy;
+
     static inline bool host_reads_ = false;
     static inline uint32_t ker_hz_ = 0;
+    // Stored by init() under a DynamicClock alone (a static clock's image
+    // never names them): what the clock round re-derives from. armed_ says
+    // the two are valid, not that the client is up, and nothing clears it -
+    // clearing it in release() would cost every image that calls release():
+    // a client brought up under a DynamicClock and later under a static tag
+    // keeps the dynamic init()'s row for the rounds after it.
+    static inline FmpI2cSpeed row_ = FmpI2cSpeed::standard_100k;
+    static inline std::optional<FmpI2cBusTiming> bus_{};
+    static inline bool armed_ = false;
 };
 
 #endif // FMPI2C1_BASE

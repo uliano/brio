@@ -116,6 +116,13 @@
 //   s  (the Nucleo-F446RE) A CLIENT HOLDS THE CLOCK PAST THE DRAIN: a request right behind a
 //      stretched acknowledge, through an arbiter with a per-bus timeout and one with none: the
 //      answer, its time, what it moved, and the next requests with no init() and no recover()
+//   u  (the Nucleo-F446RE) THE TARGET FOLLOWS A CLOCK ROUND: the FMPI2C1 target one of letter
+//      m's DynamicClock's users, brought up once and never again - at 48 and 16 MHz its
+//      TIMINGR and kernel rate the rung's, the identity and the scratch register exact at
+//      100 and 400 kHz through the host; CR2.NACK put back as found; a round answered busy
+//      while the target's STOP stands unread, and done once it is read; a target solved for
+//      Fast-mode Plus answering cannot for 16 MHz, the round refused; a target on the HSI
+//      ready with its STOP unread, a round cycling nothing
 //
 // build: boards = f429zi,f469ni,f446re
 // build: monitor_speed = 115200
@@ -476,12 +483,14 @@ struct Regs {
         file[peer.scratch_reg] = 0x00;
     }
 
-    /// Up at `clock`, the five events and the errors interrupting.
+    /// Up at `clock`, the five events and the errors interrupting: by
+    /// default solved for fast_400k on PCLK (letter u names another row or
+    /// kernel).
     template <typename C>
-    static bool up(C clk) {
+    static bool up(C clk, FmpI2cSpeed speed = FmpI2cSpeed::fast_400k,
+                   const FmpI2cHostConfig& cfg = {}) {
         reset();
-        const bool ok = Target::init(clk, FmpI2cAddressConfig{.own = peer.addr},
-                                     FmpI2cSpeed::fast_400k);
+        const bool ok = Target::init(clk, FmpI2cAddressConfig{.own = peer.addr}, speed, cfg);
         Target::interrupt(FmpI2cInterrupt::addr | FmpI2cInterrupt::rx | FmpI2cInterrupt::tx |
                               FmpI2cInterrupt::nack | FmpI2cInterrupt::stop |
                               FmpI2cInterrupt::error,
@@ -1597,8 +1606,9 @@ using Core16 = Clock<ClockSource::hsi, 16'000'000>;
 // THE LIVE ENGINE LAST IN THE FAN-OUT: both hosts re-apply their own
 // cached speed to the one CCR and TRISE they share, so the last one
 // committed decides what the registers hold - Host, which letter n's commit
-// leg times.
-using Cores = DynamicClock<Rates<SysClock, Core48, Core16>, Ticker, Serial, DmaHost, Host>;
+// leg times. The target, FMPI2C1, is a block of its own and follows the
+// rate too (letter u): no letter has to bring it up again after a switch.
+using Cores = DynamicClock<Rates<SysClock, Core48, Core16>, Ticker, Serial, Target, DmaHost, Host>;
 using CoresRounds = brio::RateRound<brio::Managed<brio::Stm32f4Platform<>, Cores>>;   // its one switch: a clock round
 constexpr Cores cores;
 
@@ -1748,6 +1758,203 @@ void tm_refusal() {
     bench.verdict("... and at 16 MHz, the HSI alone", slow);
     bench.verdict("the target is back at the boot rate and answers its identity",
                   read_reg(reg_chip_id) == peer.id_bytes[0]);
+}
+
+// =============================================================================
+// u - the target follows a clock round, never brought up again (the self-link)
+// =============================================================================
+//
+// The target is one of the DynamicClock's users above, so a round re-solves
+// its TIMINGR for the kernel rate the new core gives it (APB1 here) and
+// nothing has to call init() again - which letter m still does after every
+// switch, and this letter never does. The far end judges: this suite's I2C1
+// host, itself a user, reads the identity and writes and reads back the
+// scratch register. Every verdict is an equality - a status, a byte, a
+// register against the chooser's value for the rung's APB1, a round's
+// answer - so no bound is chosen here. The busy round waits for the round's
+// deadline, RateRound's 250 ms, and answers busy at it.
+
+/// The identity, two bytes from register 0x00, through the host at `speed`.
+bool target_identity(I2cSpeed speed) {
+    const uint8_t idx[1] = {peer.id_reg};
+    uint8_t id[2] = {0, 0};
+    return run_ms<Host>(idx, 1, id, 2, speed) == i2c_ok && same(id, peer.id_bytes, 2);
+}
+
+/// The scratch register written with `v` and read back through the host at
+/// `speed`.
+bool target_scratch(uint8_t v, I2cSpeed speed) {
+    const uint8_t w[2] = {peer.scratch_reg, v};
+    const uint8_t idx[1] = {peer.scratch_reg};
+    uint8_t r = static_cast<uint8_t>(~v);
+    return run_ms<Host>(w, 2, nullptr, 0, speed) == i2c_ok &&
+           run_ms<Host>(idx, 1, &r, 1, speed) == i2c_ok && r == v;
+}
+
+/// The target's TIMINGR and cached kernel rate are what init() solves at
+/// this APB1 for Regs::up()'s arming: the row named (fast_400k by
+/// default), the kernel on PCLK, the default filters, no bus timing.
+bool target_solved_for(uint32_t apb1, FmpI2cSpeed speed = FmpI2cSpeed::fast_400k) {
+    const auto t = fmpi2c_timing_for(apb1, speed, FmpI2cFilters{});
+    return t && Target::kernel_hz() == apb1 &&
+           Target::Resource::timing_reg() == fmpi2c_timingr(*t);
+}
+
+template <uint8_t i>
+RateChange target_round() {
+    return brio::drained_switch<Ruler, Serial>([] { return CoresRounds::template set_index<i>(); });
+}
+
+/// One rung, reached by a round with the target as it stands: the round's
+/// answer, the target solved for the rung's APB1, and the far end exact at
+/// both speeds.
+template <uint8_t i>
+bool target_rung(uint32_t apb1, uint8_t seed) {
+    const bool done = target_round<i>() == RateChange::done;
+    const bool solved = target_solved_for(apb1);
+    const bool std_ok = target_identity(I2cSpeed::standard_100k) &&
+                        target_scratch(seed, I2cSpeed::standard_100k);
+    const bool fast_ok = target_identity(I2cSpeed::fast_400k) &&
+                         target_scratch(static_cast<uint8_t>(~seed), I2cSpeed::fast_400k);
+    print(serial, "  the core at ", Cores::hz() / 1'000'000u, " MHz (round ",
+          done ? "done" : "NOT done", "): the target's kernel ", Target::kernel_hz() / 1000u,
+          " kHz, TIMINGR ", hex(Target::Resource::timing_reg()),
+          solved ? " (the rung's)" : " (NOT the rung's)", "; identity and scratch at 100 kHz ",
+          std_ok ? "exact" : "WRONG", ", at 400 kHz ", fast_ok ? "exact" : "WRONG", crlf);
+    return done && solved && std_ok && fast_ok;
+}
+
+void tu_target_round() {
+    if (peer_addr == 0u) {
+        bench.verdict("the target answered at boot", false);
+        return;
+    }
+    // The boot rate, then both ends brought up under the DynamicClock, once.
+    const bool home = target_round<0>() == RateChange::done;
+    const bool armed = Regs::up(cores);
+    bus_ao_live = false;
+    dma_host_live = false;
+    const bool host_up = Host::init(cores);
+    const bool control = home && armed && host_up && target_solved_for(SysClock::pclk1_hz) &&
+                         target_identity(I2cSpeed::standard_100k) &&
+                         target_scratch(0x3C, I2cSpeed::fast_400k);
+    bench.verdict("THE CONTROL: at the boot rate the target, brought up under the DynamicClock, "
+                  "answers its identity and keeps the scratch register",
+                  control);
+
+    const bool mid = target_rung<1>(Core48::pclk1_hz, 0x48);
+    const bool slow = target_rung<2>(Core16::pclk1_hz, 0x16);
+    bench.verdict("a round to 48 MHz, the target not brought up again: the round done, its "
+                  "TIMINGR and kernel rate the rung's, the identity and the scratch register "
+                  "exact at 100 and 400 kHz",
+                  mid);
+    bench.verdict("... and the same at 16 MHz", slow);
+
+    // CR2.NACK, which the PE cycle clears, put back as found: set by hand on
+    // the idle target (the next address match would clear it, 23.7.2), read
+    // after a round, then cleared.
+    Target::Resource::nack_next(true);
+    const bool back = target_round<0>() == RateChange::done;
+    const bool kept = (Target::Resource::cr2() & FMPI2C_CR2_NACK) != 0u;
+    Target::Resource::nack_next(false);
+    const bool solved_home = target_solved_for(SysClock::pclk1_hz);
+    bench.verdict("a round back to the boot rate with CR2.NACK set leaves it set (the PE cycle "
+                  "puts it back as found), and the target solved for the boot rate's APB1",
+                  back && kept && solved_home);
+
+    // An event the program has not read: the STOP's interrupt taken off, a
+    // write of the scratch register, STOPF left standing.
+    Target::interrupt(FmpI2cInterrupt::stop, false);
+    const uint8_t w[2] = {peer.scratch_reg, 0x5Au};
+    const bool wrote = run_ms<Host>(w, 2, nullptr, 0, I2cSpeed::standard_100k) == i2c_ok;
+    const bool standing = Target::stop_seen();
+    const bool target_busy = Target::prepare(Core48::hz) == ClockReady::busy;   // the one user that says so
+    const RateChange refused = target_round<1>();
+    const bool stayed = Cores::hz() == SysClock::hz;
+    Target::clear_stop();
+    Target::interrupt(FmpI2cInterrupt::stop, true);
+    const RateChange then = target_round<1>();
+    const bool solved_mid = target_solved_for(Core48::pclk1_hz);
+    uint8_t r = 0;
+    const uint8_t idx[1] = {peer.scratch_reg};
+    const bool read = run_ms<Host>(idx, 1, &r, 1, I2cSpeed::standard_100k) == i2c_ok && r == 0x5Au;
+    print(serial, "  STOPF unread: ", standing ? "standing" : "NOT standing", ", the round ",
+          static_cast<uint32_t>(refused), " (busy is ", static_cast<uint32_t>(RateChange::busy),
+          "), the core still at ", Cores::hz() / 1'000'000u, " MHz; read, the round ",
+          static_cast<uint32_t>(then), crlf);
+    bench.verdict("with the target's STOP unread, the target's prepare() answers busy, and a "
+                  "round answers busy and moves nothing",
+                  wrote && standing && target_busy && refused == RateChange::busy && stayed);
+    bench.verdict("... and once it is read the round is done, the target solved for 48 MHz's "
+                  "APB1 and the scratch register reads back what was written",
+                  then == RateChange::done && solved_mid && read);
+
+    // A row the rate cannot make: the target brought up for Fast-mode Plus at
+    // the boot rate (APB1 45 MHz has the row), then a round to 16 MHz, where
+    // no TIMINGR makes it (fmpi2c.hpp's static_asserts): the target's
+    // prepare() answers cannot, the round is refused and nothing moves.
+    const bool home_fp = target_round<0>() == RateChange::done;
+    const bool up_fp = Regs::up(cores, FmpI2cSpeed::fast_plus_1m);
+    const uint32_t timingr_fp = Target::Resource::timing_reg();
+    const bool target_cannot = Target::prepare(Core16::hz) == ClockReady::cannot;
+    const RateChange refused_fp = target_round<2>();
+    const bool kept_fp = Cores::hz() == SysClock::hz &&
+                         Target::Resource::timing_reg() == timingr_fp &&
+                         target_solved_for(SysClock::pclk1_hz, FmpI2cSpeed::fast_plus_1m);
+    const bool heard_fp = target_identity(I2cSpeed::standard_100k);
+    print(serial, "  the target on Fast-mode Plus: its prepare() for 16 MHz ",
+          target_cannot ? "cannot" : "NOT cannot", ", the round ",
+          static_cast<uint32_t>(refused_fp), " (refused is ",
+          static_cast<uint32_t>(RateChange::refused), "), TIMINGR ",
+          hex(Target::Resource::timing_reg()), crlf);
+    bench.verdict("a target solved for Fast-mode Plus: its prepare() answers cannot for 16 MHz, "
+                  "the round is refused, the core, TIMINGR and the kernel rate stay the boot "
+                  "rate's, and the identity still reads",
+                  home_fp && up_fp && target_cannot && refused_fp == RateChange::refused &&
+                      kept_fp && heard_fp);
+
+    // A target on the HSI: nothing to follow. STOPF left standing over a round
+    // that still finds it ready, and standing after it - proof that no PE
+    // cycle ran - TIMINGR the same and the kernel's 16 MHz. Writes alone at
+    // the boot rate: with APB1 at 45 MHz over a 16 MHz kernel the ratio is in
+    // ES0298 2.12.8's band (fmpi2c_transmit_stall_risk()), where a target's
+    // first transmitted byte is at risk; the reads wait for 16 MHz, out of it.
+    const bool up_hsi = Regs::up(cores, FmpI2cSpeed::fast_400k,
+                                 FmpI2cHostConfig{.kernel = FmpI2cClock::hsi});
+    Target::interrupt(FmpI2cInterrupt::stop, false);
+    const uint8_t w_hsi[2] = {peer.scratch_reg, 0xA6u};
+    const bool wrote_hsi = run_ms<Host>(w_hsi, 2, nullptr, 0, I2cSpeed::standard_100k) == i2c_ok;
+    const uint32_t timingr_hsi = Target::Resource::timing_reg();
+    const bool standing_before = Target::stop_seen();
+    const bool target_ready = Target::prepare(Core16::hz) == ClockReady::ready;
+    const RateChange round_hsi = target_round<2>();
+    const bool standing_after = Target::stop_seen();
+    const bool untouched = Target::Resource::timing_reg() == timingr_hsi &&
+                           Target::kernel_hz() == hsi_hz;
+    Target::clear_stop();
+    Target::interrupt(FmpI2cInterrupt::stop, true);
+    uint8_t r_hsi = 0;
+    const bool read_hsi = run_ms<Host>(idx, 1, &r_hsi, 1, I2cSpeed::standard_100k) == i2c_ok &&
+                          r_hsi == 0xA6u && target_identity(I2cSpeed::fast_400k);
+    print(serial, "  the target on the HSI: STOPF ", standing_before ? "standing" : "NOT standing",
+          " before the round and ", standing_after ? "standing" : "NOT standing",
+          " after it, the round ", static_cast<uint32_t>(round_hsi), ", TIMINGR ",
+          hex(Target::Resource::timing_reg()), ", kernel ", Target::kernel_hz() / 1000u, " kHz",
+          crlf);
+    bench.verdict("a target on the HSI is ready with its STOP unread, a round to 16 MHz is done "
+                  "and cycles nothing (STOPF still standing, TIMINGR and the kernel's 16 MHz "
+                  "unchanged), and at 16 MHz the far end reads back what it wrote",
+                  up_hsi && wrote_hsi && standing_before && target_ready &&
+                      round_hsi == RateChange::done && standing_after && untouched && read_hsi);
+
+    // Home, whatever the stages answered: the boot rate, the target as the
+    // boot left it, the host on the static clock.
+    const RateChange home_end = target_round<0>();
+    const bool target_back = Regs::up(clock);
+    const bool host_back = host_ready();
+    bench.verdict("the target is back at the boot rate and answers its identity",
+                  home_end == RateChange::done && target_back && host_back &&
+                      target_identity(I2cSpeed::standard_100k));
 }
 #endif
 
@@ -3614,6 +3821,7 @@ int main() {
     bench.letter('q', "start()'s TWO BOUNDS, in microseconds", tq_bounds);
     bench.letter('r', "A LOAD THAT TAKES ALL OF APB1, by name only", tr_all_of_apb1, false);
     bench.letter('s', "A CLIENT HOLDS THE CLOCK PAST THE DRAIN, a request behind it, both arbiters", ts_drain);
+    bench.letter('u', "THE TARGET FOLLOWS A CLOCK ROUND, never brought up again", tu_target_round);
     bench.peer_proof(twi_peer_answers, peer_wire);
     bench.second_letter('n', "THE DESK PARTNER: stretching, a held SDA, the per-bus timeout",
                         tn_partner);

@@ -284,6 +284,30 @@ before a rate change, `prepare(hz)`, and tells after it, `commit(hz)`,
 | `IrdaLink<n, route>` | `init(clock, baud, tx_pulse, rx_pulse, fmt)`, `receive_on(channel)`, `max_baud` |
 | `AutoBaud<n, route>` | `init(clock, fallback, Kind, window, fmt)`, `arm_break()`, `break_detected`/`clear_break`, `sync_error()`, `recover()`, `measured_baud_reg`/`measured_baud(hz)`, `poll()` |
 
+**The tasks under a dynamic clock.** `Uart` and the polled tasks
+(`OneWire`, `Rs485`, `SyncHost`, `MspiHost`, `IrdaLink`, `AutoBaud`)
+derive BAUD from CLK_PER, so a `DynamicClock` must list each one a
+program initializes with it (`init()` refuses an unlisted one at
+compile time). The baud is a run-time figure: `serves(hz)` is true for
+every rate, and `prepare(hz)` asks the same arithmetic `init()` asks -
+`usart_baud_reg()` at the instance's samples per bit, and for the two
+synchronous hosts also the XCK ceiling of CLK_PER/2 - answering
+`cannot` where `init()` would refuse the rate at `hz`, so the round is
+refused before anything moves; `busy` while a frame is in flight (a
+BAUD written under it corrupts it, 27.5.10: `Uart`'s ring or
+transmitter, a polled task's frame sent through `send()` that has not
+left); `ready` otherwise, and for a port or task not running (released,
+or never started: no rate kept). `commit(hz)` writes BAUD for the rate
+reached and nothing at a rate `prepare()` would refuse (a commit with
+no `prepare()` before it); `fail_over(hz)`, the forced commit after a
+crystal's failure, answers false there, and the clock's
+`follow_failure()` then says `failed` rather than leave a stale divisor
+unsaid. An `AutoBaud`'s commit restores the fallback rate: a rate
+measured from the wire is not the driver's to recompute. A commit writes
+BAUD alone, so it never restarts what the program stopped, and no task
+keeps a figure that describes the hardware's rate (`actual_baud(hz)`
+reads BAUD at the rate it is given).
+
 What the driver refuses, at compile time through `init<cfg>()` and at
 run time through `init(cfg)`: an instance or a route this package does
 not have; a synchronous or Host SPI mode without an XCK pin; RS-485
@@ -1111,6 +1135,23 @@ three AVR64EA packages, but NOT bench-verified:
   31, above; none in the twenty runs since the lead-in and the flush):
   a scope on the XCK net;
 
+- **a clock round a polled task's baud refuses** (`test_avr_serial` N on
+  the AVR128DB64 would measure it): the one-wire task at 1 Mbaud, a
+  round to half the rate refused (BAUD would be 48, under the floor of
+  64), the generator timed unchanged on the ruler after it and the main
+  prescaler read back, then the task released and the round done. The
+  two synchronous hosts' XCK ceiling as `prepare()`'s `cannot`
+  (`SyncHost`, `MspiHost`) is compile-verified only
+  (`test/family_avrxt/clock_users.cpp`, which also checks their solver
+  against a transcription of their `init()`'s arithmetic): a letter that lists
+  `MspiHost` on the link, starts it at 8 MHz at the board rate, asks a
+  round to half the rate (6 MHz at most there) and releases it after
+  would measure it;
+- **`fail_over()`'s false and `commit()` writing nothing at a rate the
+  task cannot make**: no letter reaches a commit without a `prepare()`
+  on a polled task; letter E's clock failure, with the one-wire task at
+  a baud the fallback rate cannot make (above 250 kbaud at the DB's
+  4 MHz), would;
 - **`DBGCTRL.DBGRUN`**;
 - **IRCOM's fixed transmit pulse across the wire** (TXPLCTRL other than
   0): this desk's peer transmits 3/16 pulses only, and `s` skips the leg

@@ -13,9 +13,10 @@
 #  needed).
 #
 #  One executable + one ctest entry per test/test_*/main.cpp,
-#  auto-discovered the same way the AVR side discovers apps; and two
-#  entries for Python host cases: test_bench_judge, the bench judge's, and
-#  test_vector_needs, the vector needs guard's matching.
+#  auto-discovered the same way the AVR side discovers apps; and three
+#  entries for Python host cases: test_bench_judge, the bench judge's,
+#  test_vector_needs, the vector needs guard's matching, and
+#  test_clock_lint, the clock lint's.
 #  Flags match the removed [env:native] exactly: the UBSan list is an
 #  EXPLICIT check set rather than -fsanitize=undefined, because the
 #  umbrella's null/nonnull checks make gcc refuse to fold
@@ -83,6 +84,10 @@ if(BRIO_PYTHON3)
     # compile units (cli/vector_needs.py): its host cases.
     add_test(NAME test_vector_needs
         COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_vector_needs/needs_cases.py)
+    # The clock lint's reading of a header (cli/clock_lint.py): its host
+    # cases - the shapes it must print, the guards, the waiver forms.
+    add_test(NAME test_clock_lint
+        COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_clock_lint/lint_cases.py)
 endif()
 
 # A suite's refusals: every test_*/neg/*.cpp is a TU that must FAIL to

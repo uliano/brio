@@ -1148,6 +1148,7 @@ struct Clock {
 
 /// The rate a peripheral on an APB really runs at: pclk2 for the APB2
 /// instances, pclk1 for the rest. Folds for a static clock.
+// clock-lint: a rate helper - it answers the clock's APB rate at the call and keeps nothing
 template <typename C>
 constexpr uint32_t apb_hz(C, bool on_apb2) {
     if constexpr (C::is_static) {
