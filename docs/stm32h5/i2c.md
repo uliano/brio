@@ -558,11 +558,12 @@ Figures cover both boards.
   claimed after. I2C2 on PB10/PB12, up on the pads' own pull-ups, the
   same at Sm on the interrupt. I2C3 on PA8/PC9 is skipped on both boards:
   PA8 reads low under the pad's pull-up and its pull-down alike, with the
-  far board on `twi_peer` and on `console`, so the letter finds the pads
-  not both high and runs nothing there. With both chips held in reset the
-  pair's PA8 wire and both pulls behave (the pair's wire check without
-  firmware), so one of the two running images holds the pad; which one is
-  not established.
+  far board running or held in reset, so the letter finds the pads not
+  both high and runs nothing there. On both WeAct boards PA8 goes through
+  10 kOhm to the microSD socket's card-detect contacts, which here hold it
+  to ground - stronger than the pad's 30..50 kOhm pull-up (DS14258 table
+  58); a pushed-pulled PA8, as the SPI letters' ready line, is not
+  affected. These packages bond no other I2C3 SCL.
 - **Integrity** (q): five host configurations (I2C1 and I2C4, each on the
   interrupt and on the engines, and I2C4's engined host on the interrupt)
   against I2C1 and I2C4 clients at Sm, Fm and Fm+ - thirty actions of
@@ -674,10 +675,11 @@ Implemented, not bench-verified:
 - I2C2 as a target, at Fm and Fm+, and on the engines: letter d runs its
   host at Sm on the interrupt alone, the suite's image holding all sixteen
   GPDMA channels for other letters; an image of its own would.
-- I2C3 on the wire: letter d's pads, PA8 and PC9, find PA8 held low while
-  both boards run an image (Bench findings; the holder not established),
-  and PC9 runs to the board's microSD socket, which must hold no card; the
-  holder found, or a board with PA8 free, would measure it.
+- I2C3 on the wire: its only SCL on these packages, PA8, is held low by
+  the boards' 10 kOhm to the microSD card-detect contacts (Bench findings),
+  and PC9 runs to the same socket; a pull-up of about 2.2 kOhm on PA8 (the
+  line then idles near 2.7 V, above the input's high threshold), or a board
+  with PA8 free, would measure it.
 - The SMBus time-outs, the PEC and the alert on the wire, and ES0565
   2.14.3's sequence: an SMBus partner, or a peer arming them, would.
 - The digital filter and the analog filter off on the wire; the general

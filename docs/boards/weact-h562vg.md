@@ -70,5 +70,9 @@ checked over the debug port before it is trusted to be the same (an
   package the LSE crystal may be disturbed while PC13 toggles (ES0565
   2.2.1): a measurement against the LSE is taken with the key untouched.
 - **microSD**: a socket on SDMMC1, with no driver in the stratum yet.
+  PA8 goes through 10 kOhm to the socket's card-detect contacts; on the
+  bench boards they hold it to ground, stronger than the pad's own
+  pull-up, so PA8 serves as a pushed-pulled output or an input driven
+  hard (the pair's SPI ready line) and not as I2C3's SCL.
 - **USB**: a USB-C connector on PA11/PA12 (the chip's full-speed USB),
   with no driver in the stratum yet.
