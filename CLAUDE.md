@@ -113,7 +113,7 @@ its headers' business (their comments) and its documents' (the map in
 | `rt/` | the runtime every 32-bit image compiles - memcpy, memmove, memset, memcmp, strlen, memchr, abort - in the framework's one source file; libgcc and no C library (design/runtime.md) |
 | `util/` | services over the kernel: streams and print, the benchmark instrument, rings, the bus arbiter with the SPI, I2C and CAN vocabularies, the line reader, the NV heap and journal, power, meters, block streams, the two-core inbox, the USB device stack, the test-bench grammar |
 | `gfx/` | drawing, pure and kernel-free: surfaces, primitives, fonts, text, the counting surface (design/gfx.md) |
-| `devices/` | what sits OFF the chip over a link the chip provides: the DCS vocabulary, a traits type per display controller, the serial DCS link over any family's SpiHost, the panel driver; includes kernel/, util/ and gfx/, never a family |
+| `devices/` | what sits OFF the chip over a link the chip provides: the DCS vocabulary, a traits type per display controller, the serial DCS link over any family's SpiHost, the panel driver; the 24Cxx I2C EEPROM over any family's I2C bus, a traits type per part; includes kernel/, util/ and gfx/, never a family |
 | `cortexm/` | the CORE stratum every Cortex-M family includes after its device header: NVIC + PRIMASK guard, the SysTick ticker, delay_us, the DWT cycle counter |
 | `qingke/` | the CORE stratum every QingKe family (ch32v00x, ch32vx03, ch32x035) includes after its device header and its facts: the PFIC, the mstatus.MIE guard and the vector bindings, the STK ticker and delay_us, the platform over the family's chip traits, the V4's scheduling request |
 | `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/` | the IP STRATA: ARM's PrimeCell UART and SSP, Synopsys's DesignWare I2C, ST's USART and LPUART and ST's window watchdog (the STM32G0's and the STM32H5's) - a peripheral DESIGN written once over a traits type the family supplies (register block, reset, interrupt line, guard, pads, clock, DMA requests), the family keeping the public names; born at the SECOND family whose register description is IDENTICAL |
@@ -127,7 +127,7 @@ its headers' business (their comments) and its documents' (the map in
 | `ch32x035/` | the CH32X035 and the CH32X033, QingKe V4C: one die in seven packages, a peripheral generation of WCH's own |
 | `rp2040/` | the RP2040, dual Cortex-M0+, a kernel per core; the pico-sdk's device description vendored, never its runtime |
 | `rp2350/` | the RP2350: a Cortex-M33 pair OR a Hazard3 pair over one set of peripherals, chosen by the image the bootrom finds, so the ARCHITECTURE is an axis of the build and every suite is written once and run twice; `core.hpp` the one file that asks `__riscv` |
-| `host/` | the native target: the host platform, the chips made of RAM (a PL011, a PL022, a DW_apb_i2c, an ST USART, an ST WWDG, a flash, a USB controller, a SPI host at the request level, a DCS panel), the shared-memory display and panel, the gfx reference renderer |
+| `host/` | the native target: the host platform, the chips made of RAM (a PL011, a PL022, a DW_apb_i2c, an ST USART, an ST WWDG, a flash, a USB controller, a SPI host and an I2C host at the request level, a DCS panel, a 24Cxx EEPROM), the shared-memory display and panel, the gfx reference renderer |
 
 Names are claims: a stratum is named for exactly the family it has
 been proven on and widens only when a real chip proves it shares the

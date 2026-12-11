@@ -38,6 +38,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <type_traits>
 
 #include "kernel/platform.hpp"
 #include "util/bus_master.hpp"
@@ -128,6 +129,37 @@ inline constexpr uint8_t i2c_address_last = 0x77;
 constexpr bool i2c_address_in_range(uint8_t addr) {
     return static_cast<uint8_t>(addr - i2c_address_first) <=
            static_cast<uint8_t>(i2c_address_last - i2c_address_first);
+}
+
+/// The SCL rate, in hertz, that a host's speed enumerator names - read by
+/// its spelling, since every host spells its own enum: `standard_100k` is
+/// 100 kHz, `fast_400k` 400 kHz and `fast_plus_1m` 1 MHz, whatever enum
+/// type carries them (a family's I2cSpeed, the STM32F4's FmpI2cSpeed, the
+/// host simulator's). A value of an enum that spells none of the three
+/// answers 0, which a caller comparing against a part's ceiling reads as
+/// unknown. Most families' headers keep an i2c_speed_hz() of their own enum,
+/// and the AVR's and the FMPI2C's do not: this one is for code that names no
+/// family, a device driver judging its speed at compile time
+/// (devices/eeprom24.hpp).
+template <typename Speed>
+    requires std::is_enum_v<Speed>
+constexpr uint32_t i2c_spelled_hz(Speed s) {
+    if constexpr (requires { Speed::standard_100k; }) {
+        if (s == Speed::standard_100k) {
+            return 100'000u;
+        }
+    }
+    if constexpr (requires { Speed::fast_400k; }) {
+        if (s == Speed::fast_400k) {
+            return 400'000u;
+        }
+    }
+    if constexpr (requires { Speed::fast_plus_1m; }) {
+        if (s == Speed::fast_plus_1m) {
+            return 1'000'000u;
+        }
+    }
+    return 0u;
 }
 
 /// Which mechanism moves a request's data bytes, named by the program in

@@ -75,10 +75,11 @@ using T = Host::Resource;
 using Sda = Pin<'F', 2>;
 using Scl = Pin<'F', 3>;
 
-constexpr uint8_t eeprom = board::i2c_eeprom_address;
-constexpr uint16_t page = static_cast<uint16_t>(board::i2c_eeprom_bytes - board::i2c_eeprom_page_bytes);
-constexpr uint8_t page_bytes = board::i2c_eeprom_page_bytes;
-static_assert(board::i2c_eeprom_bytes <= 0x10000u && page_bytes <= 64u,
+constexpr uint8_t eeprom = board::I2cEeprom::address;
+using Part = board::I2cEeprom::Part;   // its traits (devices/eeprom24_parts.hpp)
+constexpr uint16_t page = static_cast<uint16_t>(Part::bytes - Part::page);
+constexpr uint8_t page_bytes = static_cast<uint8_t>(Part::page);
+static_assert(Part::address_bytes == 2 && Part::bytes <= 0x10000u && page_bytes <= 64u,
               "two address bytes, and a page this suite's buffers hold");
 
 // ---- the vector's record -------------------------------------------------------

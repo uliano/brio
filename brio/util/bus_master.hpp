@@ -424,7 +424,6 @@ class BusMaster
     static constexpr bool rates = declares_dynamic_clock<P>();
 
     using Base = detail::BusMasterFsm<timed, commits, rates, BusMaster, typename Bus::Request>;
-    using Request = typename Bus::Request;
 
     static_assert(requires { { Bus::status() } -> std::convertible_to<uint8_t>; },
                   "a Bus reports its last completion in status(): the reply of a synchronous "
@@ -482,6 +481,19 @@ class BusMaster
 public:
     using Event = typename Base::Event;
     using Status = typename Base::Status;
+
+    /// The engine's transaction descriptor, the one event a client posts
+    /// here: published so that a driver built over the arbiter (a device
+    /// on the bus, devices/eeprom24.hpp) fills a request of this bus
+    /// without naming the engine.
+    using Request = typename Bus::Request;
+    /// The per-bus timeout this arbiter was given, in kernel ticks (0: no
+    /// timeout): published so that a driver over the arbiter can size its
+    /// tenures to fit inside it at compile time.
+    static constexpr uint32_t timeout = timeout_ticks;
+    /// The platform this arbiter runs on, published so that a driver over
+    /// it runs on the same one without the program naming it twice.
+    using Platform = P;
 
     // The depth, counted in slots: pending_depth requests held waiting +
     // the one held in flight + pending_depth MORE requests, posted beyond

@@ -17,6 +17,7 @@
 #include "avrxt/device_tables.hpp"
 #include "avrxt/twi.hpp"
 #include "avrxt/usart.hpp"
+#include "devices/eeprom24_parts.hpp"
 
 #include <string_view>
 
@@ -70,15 +71,19 @@ inline constexpr bool i2c_bus = true;
 inline constexpr uint8_t i2c_twi = 1;
 inline constexpr brio::TwiRoute i2c_route = brio::TwiRoute::def;
 
-/// THE I2C EEPROM on the standard bus: a CAT24C256 (U8; 32 KB, 64-byte
-/// pages, two address bytes), its address links unfitted, so it answers
-/// at 0x50 (a scan finds it there, alone on the bus), and its write
-/// protect pin open, so writes are enabled; the organization and the
-/// address are onsemi's CAT24C256/D, Rev. 16 (docs/boards/avr128db64.md).
+/// THE I2C EEPROM on the standard bus: a CAT24C256 (U8), its address
+/// links unfitted, so it answers at 0x50 (a scan finds it there, alone on
+/// the bus), and its write protect pin open, so writes are enabled; the
+/// address is onsemi's CAT24C256/D, Rev. 16 (docs/boards/avr128db64.md).
+/// `I2cEeprom` states the device as the driver of devices/eeprom24.hpp
+/// takes it, one name: the part as its traits type, whose constants are its
+/// size, page, address bytes, write cycle and clock ceiling
+/// (devices/eeprom24_parts.hpp), and the address.
 inline constexpr bool i2c_eeprom = true;
-inline constexpr uint8_t i2c_eeprom_address = 0x50;
-inline constexpr uint32_t i2c_eeprom_bytes = 32'768;
-inline constexpr uint8_t i2c_eeprom_page_bytes = 64;
+struct I2cEeprom {
+    using Part = brio::Cat24c256;
+    static constexpr uint8_t address = 0x50;
+};
 
 /// No PC-PE jumpers: PC4..PC7 and PE0..PE3 are separate pads.
 inline constexpr bool pc_pe_jumpers = false;

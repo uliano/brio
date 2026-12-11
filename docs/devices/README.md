@@ -2,9 +2,10 @@
 
 This page is for a programmer who wants to use a part that sits off the
 microcontroller - today a display controller with its own frame memory,
-the ILI9481 - from any family brio supports, and for whoever adds the
-next such part. It says what the stratum holds, how its four layers fit
-together, which document covers each, and how a driver here is tested.
+the ILI9481, and a 24Cxx serial EEPROM - from any family brio supports,
+and for whoever adds the next such part. It says what the stratum holds,
+how the display's four layers fit together, which document covers each
+part, and how a driver here is tested.
 A stratum is a directory of `brio/` that is one architectural layer,
 with rules about what it may include.
 
@@ -17,7 +18,11 @@ program is the first block of "How to use it" in
 [dcs_panel.md](dcs_panel.md). What decides correctness from the first
 call - a link in an SPI mode the controller takes, the panel woken
 before drawing, every verb waiting for its transfer on the wire - is in
-the opening of that page.
+the opening of that page. A program that keeps data in the EEPROM writes
+one alias over its I2C bus arbiter, the part and its address taken from
+the board file, puts the object in the kernel's list and posts reads and
+writes to it ([eeprom24.md](eeprom24.md), whose opening says what decides
+correctness: a buffer lent until the answer).
 
 A directory under `brio/` named for neither a silicon nor a peripheral
 design but for a position: what sits off the chip and is reached over a
@@ -31,8 +36,9 @@ no business knowing what is at the other end.
 It sits above `util/` and beside the target strata, and it may include
 `util/` and `gfx/` but never a family: a driver here names a link by its
 concept (a compile-time list of requirements on a type, here the three
-functions a link must have), and the program's own board-specific code
-is where a family's SPI host meets it.
+functions a link must have) or a bus by its arbiter type, and the
+program's own board-specific code is where a family's SPI or I2C host
+meets it.
 
 ## What the first inhabitants are
 
@@ -57,6 +63,7 @@ names - all four, a family owing the tier nothing but the bus its own
 | [ili9481.md](ili9481.md) | The ILI9481: its frame memory and the walk its address mode selects, the three read framings of its four-wire serial interface, its clock limits against the bench's own numbers, the wake sequence, and the module facts that are a board's and not the controller's |
 | [dcs_link.md](dcs_link.md) | The link: the `DcsLink` concept a panel driver is written over - three synchronous verbs, a read that comes back raw - and `DcsSerialLink<Host>`, the four-wire serial realization whose configuration is two prototype requests of the application's own bus, so that one file serves every stratum's `SpiHost` verbatim |
 | [dcs_panel.md](dcs_panel.md) | The driver: the logical surface over the glass - the rotation map (a window plus the walk bits that make a logical row one contiguous walk of the address counter), the module's mirror and colour order answered where each belongs, the two Surface verbs as synchronous link transactions, and the memory read back in logical coordinates as the oracle every orientation is judged by |
+| [eeprom24.md](eeprom24.md) | The 24Cxx serial EEPROM: `Eeprom24`, an active object over the program's I2C bus arbiter that reads and writes runs of bytes for every requester - a write cut at page ends and each write cycle waited by polling to a bound derived from the part's tWR, a read straight into the requester's buffer - and the traits of the CAT24C256 and the 24AA256, 24LC256 and 24FC256, one of which the board file names |
 
 ## How a driver here is tested
 
@@ -84,6 +91,16 @@ compiles for every part of every one (a part whose package forms no
 host on the fixture's column, as the CH32X033F8 does on SPI1's default
 column, compiles the fixture with the link and the panel left unformed,
 which the fixture itself says).
+
+The EEPROM is tested the same way one bus over: `brio/host/sim_i2c_host.hpp`
+is an I2C host made of RAM whose seam is the Request, and
+`brio/host/sim_eeprom24.hpp` a part made of RAM, its page wrap, its busy
+write cycle, both write-protect behaviours and a power cut modelled from
+the data sheets; `test/test_eeprom24` drives the object over them through
+the real arbiter. Every family fixture directory of a family with an
+`I2cHost` carries a `devices_eeprom.cpp`, so `brio check` compiles the
+object over each family's host for every part that bonds the host's
+pads.
 
 **The bench** answers "is what we believe true". A driver and a
 simulator written from one reading of a command table agree on the same

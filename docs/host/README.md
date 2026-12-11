@@ -153,6 +153,45 @@ wants those wants silicon. `test/test_dcs_link` is its suite, and the
 one that drives the DCS link
 ([../devices/dcs_link.md](../devices/dcs_link.md)) over it.
 
+### An I2C host and an EEPROM made of RAM
+
+`sim_i2c_host.hpp` is the same kind of object for I2C: a host whose seam
+is the request, with the static surface a family's `I2cHost<n>` offers
+its arbiter and the Request declared field for field as every family
+declares it, so a device driver written over one compiles over this one.
+It runs the tenure shapes of the I2C Request (a write, a read, a write
+then a read behind a repeated START, the empty request that probes an
+address) against device models attached by address, a mask letting one
+model answer several addresses as a part with its upper memory address
+in the device address does. It answers what every host answers from
+`start()` with nothing on the wire - an address outside 0x08..0x77,
+`dma` on a host with no engines, a line held low - and a test can cut a
+coming tenure after any number of written bytes with any code, the
+device seeing no STOP, or stall one so that only the timed arbiter's
+recovery ends it. The `immediate` and `deferred` completion styles are
+the SPI host's; under `deferred` a tenure becomes ready only once its
+wire time - nine bit times a byte at the request's speed, a START and a
+STOP - has passed on the platform's clock, so a tenure longer than a
+timed arbiter's timeout is recovered as on a wire. The Request's length
+type is a template argument (a byte by default, as on every family), so
+a driver's arithmetic for wider lengths is instantiated too. No
+stretching, no bit, no rise time.
+
+`sim_eeprom24.hpp` is the device model a 24Cxx EEPROM driver is judged
+against, `SimEeprom24<Part>`, its sizes, write-protect behaviour and
+write-cycle time read from a struct of the traits' constants - a traits
+type of `devices/eeprom24_parts.hpp`, or, as `test/test_eeprom24` does so
+that the driver and its model do not share one reading, a struct written
+from the data sheet in the suite: the address counter, the page buffer
+wrapping inside its page and stored only at the STOP, the write cycle
+during which the part acknowledges no address (its length a test may
+change, its time the platform's clock), write protect both ways the
+traits name, the cycles counted per page, and a power cut - inside a
+cycle it leaves the whole page neither old nor new, before the STOP it
+leaves it old, which is the driver design's reading of what neither data
+sheet states. `test/test_eeprom24` is the suite of both and of the driver
+([../devices/eeprom24.md](../devices/eeprom24.md)) over them.
+
 ## The simulator
 
 A host program can put its pixels on a screen and take its input from a

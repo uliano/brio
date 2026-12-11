@@ -151,7 +151,7 @@ and no target include leaves the target strata.
 | `rt/` | the runtime every 32-bit image compiles: seven functions, one source file ([runtime.md](docs/design/runtime.md)) | nothing of brio |
 | `util/` | services over the kernel: the line reader and `print`, the bus arbiter with its SPI, I2C and CAN vocabularies, rings, power, storage in flash, meters, the USB device stack, the two-core bridge | `kernel/` |
 | `gfx/` | drawing: surfaces, primitives, fonts, text ([gfx.md](docs/design/gfx.md)) | nothing of brio |
-| `devices/` | what sits off the chip over a link the chip provides: display controllers and their panel driver | `kernel/`, `util/`, `gfx/` |
+| `devices/` | what sits off the chip over a link the chip provides: display controllers and their panel driver, the 24Cxx EEPROM | `kernel/`, `util/`, `gfx/` |
 | `cortexm/` | what every Cortex-M shares: the interrupt controller and its guard, the SysTick timebase, the microsecond delay | `util/` and the family's device header |
 | `qingke/` | what every WCH QingKe core shares: the interrupt controller and its guard, the vector bindings, the STK timebase, the microsecond delay, the platform, the preemptive kernel's request | `kernel/`, `util/` and the family's device header |
 | `pl011/`, `pl022/`, `dw_apb_i2c/`, `st_usart/`, `st_wwdg/` | peripheral blocks carried by more than one family (ARM's UART and SSP and Synopsys's I2C, licensed to several vendors; ST's USART and window watchdog, the same blocks on two ST families), written once over a traits type each family supplies | `kernel/`, `util/` |
