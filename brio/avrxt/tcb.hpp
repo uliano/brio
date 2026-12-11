@@ -71,7 +71,7 @@
  * holds a caller's buffer; one verb waits, below.
  *  - The configuring verbs - init(), init<cfg>(), the tasks' init(),
  *    init_us() and init_ticks(), snapshot_on(), capture_on(),
- *    capture_on_events(), count_on(), the interrupt enables,
+ *    capture_on_events(), count_on(), rearm(), the interrupt enables,
  *    enable()/disable(), PeriodicTick::start()/stop(),
  *    CascadedCounter::reset() - are setup verbs: main(), after the clock
  *    task and before sei(), or an active object's handler. Several are
@@ -337,6 +337,18 @@ public:
     static void compare(uint16_t v) { regs().CCMP = v; }
     /// CCMP as a capture: the read clears CAPT (24.5.5).
     [[gnu::always_inline]] static uint16_t capture() { return regs().CCMP; }
+    /// Re-arm the capture: CCMP read and dropped, CAPT cleared. In FRQPW
+    /// a sequence that ended is followed by an event input ignored until
+    /// CCMP's low byte is read (24.3.3.1.6), so a measurement completed by
+    /// an edge before the caller's window - the event routed to its source
+    /// after init(), or the switch from another source - would block every
+    /// capture after it; this read lets the next sequence start. A 16-bit
+    /// read through TEMP: setup context, this TCB's interrupt off (the
+    /// meters call it from their init(), after the event is routed).
+    static void rearm() {
+        (void)regs().CCMP;
+        regs().INTFLAGS = TCB_CAPT_bm;
+    }
     /// STATUS.RUN: counting (single-shot: the pulse is in progress).
     static bool running() { return (regs().STATUS & TCB_RUN_bm) != 0; }
 
@@ -743,6 +755,11 @@ protected:
         T::init({.mode = mode, .clock = tclk, .compare = 0,
                  .event_input = true, .edge = edge, .filter = filter});
         T::capture_on(c);
+        // The event now reaches the counter: a sequence the routing let
+        // complete before this line is dropped, and the first one to start
+        // after it is the handler's (rearm(), 24.3.3.1.6), the interrupt
+        // still off.
+        T::rearm();
         T::enable_capt_interrupt(true);
     }
     static inline uint32_t tick_hz_ = 0;

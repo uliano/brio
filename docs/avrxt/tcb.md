@@ -167,7 +167,9 @@ Facts that matter to code:
   (24.3.3.1.6): a sequence left unread (its flag cleared by a write, or
   the TCB disabled before its vector ran) blocks every later capture,
   through a re-init too, so `init()` in FRQPW reads CCMP once after
-  enabling. The 16-bit registers go through `TEMP` (low byte first,
+  enabling, and the capture meters call `rearm()` again once their event
+  is routed (a sequence the routing completed is dropped before the
+  interrupt opens their window). The 16-bit registers go through `TEMP` (low byte first,
   on read and on write - 8.10.3) - the compiler's 16-bit access does
   this, but an ISR that reads CNT and CCMP shares the one TEMP with
   the main context: those reads belong in a critical section or in
@@ -242,7 +244,7 @@ All static (monostate); a task owns its instance.
 | Entity | Verbs |
 |--------|-------|
 | `TcbConfig` | `mode` (`TcbMode`: periodic, timeout, capture, frequency, pulse_width, frequency_pulse_width, single_shot, pwm8), `clock` (`TcbClock`: div1, div2, tca0, tca1, event), `compare` (CCMP: TOP / pulse width / PWM word), `event_input` (CAPTEI), `edge` (EDGE, meaning per mode), `filter`, `async`, `cascade`, `sync_update`, `output` (CCMPEN, the pin driven as output), `output_init_high`, `alt_pin` (PORTMUX), `run_standby`, `debug_run` |
-| `Tcb<n>` | `init<cfg>()` / `init(cfg)` (disable, route, configure, park CNT, clear flags, enable); `enable`/`disable`/`enabled`; `count`/`count(v)`, `compare`/`compare(v)`, `capture` (CCMP read: clears CAPT), `running` (STATUS.RUN); `capt_flag`/`ovf_flag`/`clear_capt`/`clear_ovf`; `enable_capt_interrupt`/`enable_ovf_interrupt`; `take_flags` (the ISR body of the one vector: both flags, cleared); `capture_on(channel)` (CAPT user + CAPTEI), `capture_on_events(on)`, `count_on(channel)` (COUNT user); `OutDefault`/`OutAlt` pin types; `CaptEvent`/`OvfEvent` generators, `CaptIn`/`CountIn` users |
+| `Tcb<n>` | `init<cfg>()` / `init(cfg)` (disable, route, configure, park CNT, clear flags, enable); `enable`/`disable`/`enabled`; `count`/`count(v)`, `compare`/`compare(v)`, `capture` (CCMP read: clears CAPT), `rearm` (CCMP read and dropped, CAPT cleared: lets the next FRQPW sequence start, 24.3.3.1.6), `running` (STATUS.RUN); `capt_flag`/`ovf_flag`/`clear_capt`/`clear_ovf`; `enable_capt_interrupt`/`enable_ovf_interrupt`; `take_flags` (the ISR body of the one vector: both flags, cleared); `capture_on(channel)` (CAPT user + CAPTEI), `capture_on_events(on)`, `count_on(channel)` (COUNT user); `OutDefault`/`OutAlt` pin types; `CaptEvent`/`OvfEvent` generators, `CaptIn`/`CountIn` users |
 | `PeriodicTick<Tcb>` | `init(clock, hz)`, `init_us(clock, us)` (div1 or div2 picked to fit, false if neither), `commit` (ClockUser), `tick` (ISR body), `start`/`stop` |
 | `Timeout<Tcb>` | `init(clock, us, channel, edge, filter)` (start on one edge, stop on the next, CAPT if us elapse first - TOP = ticks, never early), `commit` (ClockUser), `expired` (ISR body), `pending` |
 | `OneShotPulse<Tcb>` | `init(clock, width_us, trigger_channel, {any_edge, async, alt_pin, filter})` (this form is a ClockUser: `commit` keeps the width), `init_ticks(clock, ticks, ...)` (tick domain, commit leaves it alone), `width_ticks(t)`, `fire` (a software event on the trigger channel), `busy`, `pulse_done` (ISR body) |
@@ -385,12 +387,13 @@ AVR128DA48 (rev A7, its 24 MHz external clock, 5 V; 197 verdicts):
 - **TCB4 on the AVR128DB64** (`test_avr_timer` g, ten runs of ten):
   `Pwm8` on PG3, period 256 and the width the duty within one, read on
   the pad's event generator; `PulseCounter` counting 200 TCA0 overflows
-  in 200 ms. Over the ten runs one of about 180 pulse-width readings came
-  back empty (no capture in 50 ms) and read right from a fresh meter; the
-  letter takes such a reading once more, counts it and prints the count.
-  The CCMP read `init()` now makes in FRQPW (24.3.3.1.6, above) does not
-  account for an isolated empty reading, and none showed in the CCL
-  letter's TCD0 readings (`test_avr_timer` k, ten runs).
+  in 200 ms. A pulse-width reading used to come back empty now and then
+  (no capture in 50 ms, right from a fresh meter): a sequence the event
+  routing let complete after `init()`'s CCMP read blocked the capture
+  (24.3.3.1.6). With the meters calling `rearm()` once their event is
+  routed, 50 runs of g (about 900 readings) and 20 runs of the CCL
+  letter k found none; the letters still take an empty reading once more
+  and print the count.
 
 ## Not covered yet
 

@@ -2618,9 +2618,10 @@ struct DutyRead { uint16_t period, width; bool got; };
 /// each), the meter stopped. A reading that took no capture at all is
 /// taken once more from a fresh meter and counted in silent_reads: on
 /// the bench a first reading came back empty now and then on pads that
-/// read right the next moment, a mechanism not named yet (the FRQPW
-/// re-arm in Tcb::init, 24.3.3.1.6, is the one the chapter offers); the
-/// letter prints the count and judges the reading it got.
+/// read right the next moment. The mechanism under test is FRQPW's
+/// ignored input (24.3.3.1.6): the meter's init() re-arms the capture
+/// after the event is routed (Tcb::rearm()), and the count printed says
+/// whether empties remain; the letter judges the reading it got.
 uint8_t silent_reads = 0;
 template <typename Pad, typename Ch>
 DutyRead duty_of() {
