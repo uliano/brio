@@ -557,9 +557,12 @@ Figures cover both boards.
   dma, ends `i2c_nack_addr` in one interrupt, TXDR empty and no channel
   claimed after. I2C2 on PB10/PB12, up on the pads' own pull-ups, the
   same at Sm on the interrupt. I2C3 on PA8/PC9 is skipped on both boards:
-  PA8 is a wire of the pair, and with the far board running `twi_peer`
-  it reads low under the pad's pull-up and its pull-down alike, so the
-  letter finds the pads not both high and runs nothing there.
+  PA8 reads low under the pad's pull-up and its pull-down alike, with the
+  far board on `twi_peer` and on `console`, so the letter finds the pads
+  not both high and runs nothing there. With both chips held in reset the
+  pair's PA8 wire and both pulls behave (the pair's wire check without
+  firmware), so one of the two running images holds the pad; which one is
+  not established.
 - **Integrity** (q): five host configurations (I2C1 and I2C4, each on the
   interrupt and on the engines, and I2C4's engined host on the interrupt)
   against I2C1 and I2C4 clients at Sm, Fm and Fm+ - thirty actions of
@@ -671,9 +674,10 @@ Implemented, not bench-verified:
 - I2C2 as a target, at Fm and Fm+, and on the engines: letter d runs its
   host at Sm on the interrupt alone, the suite's image holding all sixteen
   GPDMA channels for other letters; an image of its own would.
-- I2C3 on the wire: letter d's pads, PA8 and PC9, find PA8 held low by the
-  pair's wire (Bench findings), and PC9 runs to the board's microSD
-  socket, which must hold no card; a board with PA8 free would measure it.
+- I2C3 on the wire: letter d's pads, PA8 and PC9, find PA8 held low while
+  both boards run an image (Bench findings; the holder not established),
+  and PC9 runs to the board's microSD socket, which must hold no card; the
+  holder found, or a board with PA8 free, would measure it.
 - The SMBus time-outs, the PEC and the alert on the wire, and ES0565
   2.14.3's sequence: an SMBus partner, or a peer arming them, would.
 - The digital filter and the analog filter off on the wire; the general
