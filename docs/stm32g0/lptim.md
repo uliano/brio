@@ -228,8 +228,10 @@ using Lamp = brio::LptimPwm<brio::Lptim<1>, 999>;
 brio::Lptim<1>::init();
 brio::Lptim<1>::kernel_clock(brio::LptimClock::pclk);
 brio::LptimPad<out>::claim();
-Lamp::setup(brio::LptimPrescaler::div128);
-Lamp::duty(250);            // a quarter, landing at the next period end
+if (!Lamp::setup(brio::LptimPrescaler::div128) ||
+    !Lamp::duty(250)) {     // a quarter, landing at the next period end
+    // the timer did not come up, or the write never landed: no lamp
+}
 ```
 
 A pulse counter with every oscillator off - the input IS the clock:

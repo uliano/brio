@@ -164,8 +164,9 @@
 //      shares the IN's register single-buffered, the host's writes counted
 //      for two seconds, two more with the vector held 20 us before the
 //      device runs, two more with the port held 20 us at each packet; then
-//      the first device back, double-buffered, counted again unheld (the
-//      letter's own reference) and with the two holds
+//      the first device back, double-buffered, counted again unheld and
+//      with the two holds; the rates printed, the re-grant judged at the
+//      port's entry on every held packet
 //   o  (host-assisted) THE SINGLE-BUFFERED OUT'S BYTES: the second device,
 //      a counting pattern from the host compared byte by byte for ten
 //      seconds with the port held 100 us at each packet, so the next packet
@@ -256,6 +257,12 @@ TestBench<Console, 23> bench;
 
 // ---- the rulers -----------------------------------------------------------------
 constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
+/// The least time a 64-byte bulk data packet occupies a full-speed bus: 68
+/// bytes (SYNC, PID, the 64, CRC16) of 8 bits at 12 Mbit/s, 45.3 us.
+constexpr uint32_t packet_wire_us = 45;
+/// The bus's bulk ceiling at full speed: 19 packets of 64 bytes a 1 ms
+/// frame, in KB/s (bytes a millisecond).
+constexpr uint32_t bus_bulk_kbs = 19u * 64u;
 
 /// The DWT's cycle counter. Spans are differences of two readings
 /// converted after the subtraction, exact up to the counter's wrap, 2^32
@@ -326,7 +333,26 @@ struct Delayed : K {
     static inline volatile uint32_t in_completions = 0;
     static inline volatile uint32_t held = 0;    // packets held (spin non-zero)
     static inline volatile uint32_t stood = 0;   // of them, a completion standing at the re-arm
+    // Letter u: while `watch` is set, each packet the port takes reads its
+    // OUT register at the port's entry, before the hold - `granted` counts
+    // the packets whose next reception the controller had already given
+    // the host (a single buffer's STATRX at VALID, a double buffer's SW_BUF
+    // apart from DTOGRX), or whose next packet had already landed (VTRX),
+    // which only a grant lets in.
+    static inline volatile bool watch = false;
+    static inline volatile uint32_t watched = 0;
+    static inline volatile uint32_t granted = 0;
     static void out_done(uint8_t number, std::span<const uint8_t> data) {
+        if (watch) {
+            const uint8_t ep = usb_ep_out(number);
+            const uint32_t c = UsbBlock::chep(UsbBlock::register_of(ep));
+            const bool next_in = (c & usb_chep_vtrx) != 0u;
+            const bool open = UsbBlock::double_buffered(ep)
+                                  ? ((c & usb_chep_dtogrx) != 0u) != ((c & usb_chep_dtogtx) != 0u)
+                                  : (c & usb_chep_statrx) == (usb_stat_valid << 12);
+            watched = watched + 1u;
+            granted = granted + ((open || next_in) ? 1u : 0u);
+        }
         const uint32_t t0 = CycleCounter::now();
         while (CycleCounter::now() - t0 < spin) {
         }
@@ -1643,6 +1669,7 @@ void throughput(bool load) {
     // controller), the two are equal byte for byte.
     const bool idle_before = CdcPort::tx_idle();
     const UsbCdcTallies p0 = CdcPort::tallies();
+    const UsbBlockTallies e0 = UsbBlock::tallies();
     const uint32_t in_entries0 = usb_meter.count();
     const uint32_t in_cycles0 = usb_meter.cycles();
     uint32_t poured = 0;
@@ -1662,24 +1689,31 @@ void throughput(bool load) {
         3'000'000u);
     const bool flushed = pump_until([] { return CdcPort::tx_idle(); }, 1'000'000u).has_value();
     const UsbCdcTallies p1 = CdcPort::tallies();
+    const UsbBlockTallies e1 = UsbBlock::tallies();
     const uint32_t sent = p1.tx_bytes - p0.tx_bytes;
     const uint32_t in_entries = usb_meter.count() - in_entries0;
+    const uint32_t in_errors = since(e1.errors, e0.errors);
     const uint32_t in_cycles = usb_meter.cycles() - in_cycles0;
     const uint32_t write_pends = since(p1.write_pends, p0.write_pends);
     print(console, "  sent ", sent, " bytes in 3 s: ", sent / 3000u, " KB/s, the writes pended the vector ",
-          write_pends, " times", flushed ? "" : "; the host left the last packet untaken", crlf);
+          write_pends, " times, bus errors ", in_errors, flushed ? "" : "; the host left the last packet untaken",
+          crlf);
     print_vector_cost(console, sent, in_entries, in_cycles);
-    // The floor, from the figures docs/stm32h5/usb.md states for this
-    // phase: 832 to 1024 KB/s over twelve runs on the two boards (letter v
-    // and letter l alike). The rate is the host's schedule - the device's
-    // vector, some 600 cycles a packet, could carry twenty times the bus -
-    // so the floor is the least run less the spread the runs showed, a run
-    // as far under the least as the most is over it: 832 x 832 / 1024 = 676
-    // KB/s, 2 028 000 bytes in the 3 s. A device that lost a third of the
-    // rate falls under it; the bus's own 1216 KB/s (19 packets of 64 bytes
-    // a frame) is the ceiling.
-    bench.verdict("the device pours more than the stated figures' floor (676 KB/s) into the port",
-                  sent > 2'028'000u && flushed);
+    // THE RATE IS THE HOST'S, so it is printed and not judged: USB 2.0
+    // guarantees a bulk endpoint no bandwidth (5.8.4), and the PC's
+    // schedule - what else its controller serves - moved this figure from
+    // some 960 KB/s to 644 between two runs of one image. What the device
+    // decides is whether it keeps up: the vector's cycles a packet, judged
+    // against the packet's own time on the wire. A 64-byte data packet is at
+    // least 68 bytes on the bus (SYNC, PID, the data, CRC16), 544 bits, 45 us
+    // at 12 Mbit/s (packet_wire_us) - the least a packet occupies, token and
+    // handshake aside - so a vector under it per packet never paces the bus.
+    print(console, "  the rate, the host's: ", sent / 3000u, " KB/s, ", (sent / 3000u) * 100u / bus_bulk_kbs,
+          " per cent of the bus's ", bus_bulk_kbs, " KB/s", crlf);
+    const uint32_t in_packets_poured = (sent + 63u) / 64u;
+    bench.verdict("the host took the pour and its last packet, and the vector's cycles a packet stay under one "
+                  "packet's time on the wire (45 us): the device never paced the bus",
+                  sent != 0u && flushed && in_cycles / in_packets_poured < packet_wire_us * cycles_per_us);
     print(console, "  the writes took ", poured, " bytes", idle_before ? "" : "; the port was not idle at the start",
           crlf);
     bench.verdict("the counting stream is exact on the device's side: the port handed the controller every byte the "
@@ -1705,7 +1739,12 @@ void throughput(bool load) {
     // with a data stage enters for the setup packet, the pend that arms the
     // data stage, the data
     // packet, the pend that offers the status stage and the status stage's
-    // completion).
+    // completion). And one entry for each bus error the block flagged in the
+    // window at most (`in_errors`: ISTR.ERR, which CNTR.ERRM unmasks - a
+    // packet the host saw with a bad CRC, a bit-stuffing or framing error or
+    // no answer, and retried; UsbBlock's error tally counts each time the
+    // vector finds the flag, so it is at least the entries the flag caused -
+    // 16 bits wide like the pends' and read the same way).
     //
     // `write_pends` is the difference of two readings of a 16-bit tally
     // (kernel/shared.hpp's since(), modulo 65536), true while fewer than
@@ -1718,9 +1757,9 @@ void throughput(bool load) {
     // under 65 536.
     const uint32_t in_packets = (sent + 63u) / 64u;
     bench.verdict("the vector entered once for each packet poured at least, and at most once more for each pend "
-                  "and 8 more",
+                  "and each bus error and 8 more",
                   flushed && in_packets != 0u && in_entries >= in_packets &&
-                      in_entries <= in_packets + write_pends + 8u);
+                      in_entries <= in_packets + write_pends + in_errors + 8u);
 
     print(console, "  host -> device: write the port now, the two seconds count from the first byte", crlf);
     const bool started = pump_until(
@@ -1761,12 +1800,16 @@ void throughput(bool load) {
           since(q1.overruns, q0.overruns), ", packet-memory overruns ", since(b1.overruns, b0.overruns),
           ", the reads pended the vector ", read_pends, " times", started ? "" : "; no first byte within 5 s", crlf);
     print_vector_cost(console, got, out_entries, out_cycles);
-    // The floor, as the pour's: docs/stm32h5/usb.md states 898 to 968 KB/s
-    // for this phase over the same twelve runs; 898 x 898 / 968 = 833 KB/s,
-    // 1 666 000 bytes in the 2 s.
-    bench.verdict("the device takes more than the stated figures' floor (833 KB/s) with no overrun",
-                  started && got > 1'666'000u && since(q1.overruns, q0.overruns) == 0u &&
-                      since(b1.overruns, b0.overruns) == 0u);
+    // The rate is the host's here too, printed; the device decides that no
+    // byte is lost and that its vector keeps up, judged as the pour's.
+    print(console, "  the rate, the host's: ", got / 2000u, " KB/s, ", (got / 2000u) * 100u / bus_bulk_kbs,
+          " per cent of the bus's ", bus_bulk_kbs, " KB/s", crlf);
+    const uint32_t out_packets_taken = (got + 63u) / 64u;
+    bench.verdict("the device took the host's bytes with no overrun, ring or packet memory, and the vector's "
+                  "cycles a packet stay under one packet's time on the wire (45 us)",
+                  started && got != 0u && since(q1.overruns, q0.overruns) == 0u &&
+                      since(b1.overruns, b0.overruns) == 0u &&
+                      out_cycles / out_packets_taken < packet_wire_us * cycles_per_us);
     // THE VECTOR'S COUNT OVER THE DRAIN, against `out_packets`, (got + 63) /
     // 64, the fewest packets that carry `got`.
     //
@@ -1780,7 +1823,8 @@ void throughput(bool load) {
     // packet's room behind a credit standing unarmed (`read_pends`), plus 9:
     // the entries in the gap between the two reads at each end, two at each
     // since two credits stand armed (4), and one control transfer a host may
-    // send unasked, five at most (counted above). The host writes whole
+    // send unasked, five at most (counted above); and one for each bus error
+    // in the window, as above (`out_errors`). The host writes whole
     // packets (4096-byte blocks); a host that sent short packets would raise
     // the count above it.
     //
@@ -1791,10 +1835,12 @@ void throughput(bool load) {
     // frames of at most 19 packets: 38 019 packets, 38 020 pends, under
     // 65 536.
     const uint32_t out_packets = (got + 63u) / 64u;
+    const uint32_t out_errors = since(b1.errors, b0.errors);
+    print(console, "  bus errors over the drain ", out_errors, crlf);
     bench.verdict("the vector entered at least once for every two packets drained, and at most once for each "
-                  "packet, once more for each pend and 9 more",
+                  "packet, once more for each pend and each bus error and 9 more",
                   started && out_packets != 0u && 2u * out_entries >= out_packets &&
-                      out_entries <= out_packets + read_pends + 9u);
+                      out_entries <= out_packets + read_pends + out_errors + 9u);
     if (load) {
         print(console, "  copies: ", blocks, " blocks of 2 Kbytes during the two phases", crlf);
         bench.verdict("the copies ran throughout (more than 5000 blocks) and every last block is exact",
@@ -1923,6 +1969,9 @@ template <typename Q>
 uint32_t count_writes(uint32_t vector_us, uint32_t port_us) {
     vector_spin = vector_us * cycles_per_us;
     Delayed<Q>::spin = port_us * cycles_per_us;
+    Delayed<Q>::watched = 0;
+    Delayed<Q>::granted = 0;
+    Delayed<Q>::watch = port_us != 0u;
     // Eight seconds for the host's first byte; a host that never writes
     // leaves the count at zero, which the verdicts judge.
     (void)pump_until([] { return Q::read_byte().has_value(); }, 8'000'000u);
@@ -1933,6 +1982,7 @@ uint32_t count_writes(uint32_t vector_us, uint32_t port_us) {
     });
     vector_spin = 0;
     Delayed<Q>::spin = 0;
+    Delayed<Q>::watch = false;
     return Q::tallies().rx_bytes - rx0;
 }
 
@@ -1964,6 +2014,8 @@ void tu_shared() {
     const uint32_t single = count_writes<SharedPort>(0, 0);
     const uint32_t single_vector = count_writes<SharedPort>(20, 0);
     const uint32_t single_port = count_writes<SharedPort>(0, 20);
+    const uint32_t single_watched = Delayed<SharedPort>::watched;
+    const uint32_t single_granted = Delayed<SharedPort>::granted;
     const bool shared_clean = since(SharedPort::tallies().overruns, s0.overruns) == 0u;
     const bool back = back_on_the_bus();
     if (back) {
@@ -1972,6 +2024,8 @@ void tu_shared() {
     const uint32_t dbl = count_writes<CdcPort>(0, 0);
     const uint32_t dbl_vector = count_writes<CdcPort>(20, 0);
     const uint32_t dbl_port = count_writes<CdcPort>(0, 20);
+    const uint32_t dbl_watched = Delayed<CdcPort>::watched;
+    const uint32_t dbl_granted = Delayed<CdcPort>::granted;
     const UsbBlockTallies b1 = UsbBlock::tallies();
     print(console, "  host -> device, KB/s over 2 s each: single-buffered ", single / 2000u, ", the vector held 20 us ",
           single_vector / 2000u, ", the port held 20 us ", single_port / 2000u, "; double-buffered ", dbl / 2000u,
@@ -1983,20 +2037,24 @@ void tu_shared() {
     bench.verdict("the double-buffered port is configured again and carries bytes, unheld and with the vector "
                   "held 20 us",
                   back && dbl > 0u && dbl_vector > 0u && since(CdcPort::tallies().overruns, c0.overruns) == 0u);
-    // The mechanism, judged: both re-grant inside the vector's service,
-    // before the port runs - the double buffer at the service's first store,
-    // the single buffer once its packet is in the driver's copy (the second
-    // credit recorded, stm32h5/usb.hpp's file header) - so a port held 20 us
-    // at each packet adds nothing to the NAK window of either. A packet is
-    // some 45 us on the wire and the host offers one every 67 us here
-    // (954 KB/s), so a hold added to the window would cost each at least a
-    // tenth (20 / 67 of the gap would be NAKed): nine tenths of each one's
-    // own unheld rate is the verdict. The references are this letter's own
-    // unheld counts, never zero once the host writes: a host that wrote
-    // nothing fails the verdicts above.
-    bench.verdict("held 20 us in the port, the double and the single buffer each keep nine tenths of their own "
-                  "unheld rate: both re-grant before the port runs",
-                  dbl > 0u && single > 0u && dbl_port * 10u >= dbl * 9u && single_port * 10u >= single * 9u);
+    // The mechanism, judged where the device decides it: both re-grant
+    // inside the vector's service, before the port runs - the double buffer
+    // at the service's first store, the single buffer once its packet is in
+    // the driver's copy (the second credit recorded, stm32h5/usb.hpp's file
+    // header) - so a port held 20 us at each packet adds nothing to the NAK
+    // window of either. Read at the port's entry, before its hold, on every
+    // packet of the held runs (Delayed's `granted`): the next reception
+    // already given to the host, or the next packet already in, which only
+    // a grant lets in. The rates the holds leave are the host's schedule as
+    // much as the device's, so they are printed as ratios and not judged.
+    print(console, "  held in the port, the rate kept: single ", single == 0u ? 0u : single_port * 100u / single,
+          " per cent, double ", dbl == 0u ? 0u : dbl_port * 100u / dbl, " per cent (the host's schedule, printed); "
+          "the next reception granted at the port's entry: single ", single_granted, " of ", single_watched,
+          ", double ", dbl_granted, " of ", dbl_watched, crlf);
+    bench.verdict("held 20 us in the port, every packet the port took found its next reception already granted, "
+                  "single and double buffer: both re-grant before the port runs",
+                  single_watched != 0u && dbl_watched != 0u && single_granted == single_watched &&
+                      dbl_granted == dbl_watched);
 }
 
 // =============================================================================
@@ -2064,11 +2122,12 @@ void to_single_bytes() {
           "re-arm in ", stood, "; overruns ring ", ring_overruns, " packet memory ",
           since(b1.overruns, b0.overruns), "; the one-port device back=", back, crlf);
     bench.verdict("the port's default numbers give a single-buffered OUT sharing the IN's register", single);
-    // A liveness floor: the hold caps the rate near one packet each 100 us
-    // and some, 600 KB/s; a quarter of the bus's bulk figure (304 KB/s) over
-    // the ten seconds is 3.04 MB.
-    bench.verdict("every byte of more than 3 MB followed the last: no break, no gap, no overrun",
-                  got > 3'040'000u && breaks == 0u && gaps == 0u && clean);
+    // No floor on the bytes, which are the host's schedule: the verdict
+    // below asks that at least one held packet met the next standing (the
+    // case the letter is for), and this one that every byte compared,
+    // however many the host sent, followed the last.
+    bench.verdict("every byte compared followed the last: no break, no gap, no overrun",
+                  got != 0u && breaks == 0u && gaps == 0u && clean);
     bench.verdict("a completion stood unserved at the port's re-arm (the hold did its work) and the bytes say the "
                   "re-arm was never granted over it",
                   stood > 0u && breaks == 0u);

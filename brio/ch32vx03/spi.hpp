@@ -799,16 +799,22 @@ struct Spi {
      * frame's first, and the last frame is then read out. The sequence
      * is the F1 lineage's and this chapter does not spell it, so the
      * bench's own finding is what docs/ch32vx03/spi.md reports; the verb
-     * returns the last frame when one was there.
+     * returns the last frame when one was there, and whether BSY fell
+     * within its bounded wait - `stopped` false is a block still clocking
+     * when the verb returned.
      */
-    static std::optional<uint16_t> stop_receive_only(SpiDataSize bits) {
+    struct ReceiveOnlyStop {
+        std::optional<uint16_t> last;   ///< the last frame, read out when one came
+        bool stopped;                   ///< BSY down within the bound: the clock has stopped
+    };
+    static ReceiveOnlyStop stop_receive_only(SpiDataSize bits) {
         regs().CTLR1 = static_cast<uint16_t>(regs().CTLR1 & ~spi_spe);
         std::optional<uint16_t> last{};
         if (wait_until([] { return rxne(); })) {
             last = data(bits);
         }
-        (void)wait_until([] { return !busy(); });
-        return last;
+        const bool stopped = wait_until([] { return !busy(); });
+        return {last, stopped};
     }
 
     // ---- data ---------------------------------------------------------------
@@ -2605,6 +2611,7 @@ public:
     template <typename T>
     [[gnu::always_inline]] static Run answer(std::span<const T> out, uint32_t spins) {
         static_assert(run_frame<T>, "a frame of this block is eight bits or sixteen (DFF): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         SpiRegs& regs = S::regs();
         const T* const first = out.data();
         const T* const end = first + out.size();
@@ -2654,6 +2661,7 @@ public:
     template <typename T>
     [[gnu::always_inline]] static Run exchange(std::span<const T> out, std::span<T> in, uint32_t spins) {
         static_assert(run_frame<T>, "a frame of this block is eight bits or sixteen (DFF): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint32_t len = out.size() < in.size() ? out.size() : in.size();
         if (len == 0u) {
             return {0, RunEnd::complete};
@@ -2696,6 +2704,7 @@ public:
     template <typename T>
     [[gnu::always_inline]] static Run receive(std::span<T> in, uint32_t spins) {
         static_assert(run_frame<T>, "a frame of this block is eight bits or sixteen (DFF): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         SpiRegs& regs = S::regs();
         T* const first = in.data();
         T* const q_end = first + in.size();

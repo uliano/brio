@@ -335,10 +335,20 @@ struct RtcDomain {
     /// bad one, or one that needs more time than the bound - a crystal's
     /// start-up is about 2 s, so a caller waiting for one from cold loops
     /// on Rcc::lse_ready() under its own time-out.
+    /// A running watchdog is served at every turn of the LSE's wait where
+    /// a kick is always safe, and the wait cut or refused where it is not
+    /// (stm32h5/watchdog_wait.hpp).
     static bool lse_wait_ready(uint32_t spins = ready_spins) {
+        if (Rcc::lse_ready()) {
+            return true;
+        }
+        WatchdogDuringWait w;
         for (uint32_t i = 0; i < spins; ++i) {
             if (Rcc::lse_ready()) {
                 return true;
+            }
+            if (!w.serve()) {
+                return false;
             }
         }
         return false;

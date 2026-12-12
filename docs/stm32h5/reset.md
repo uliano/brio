@@ -260,6 +260,29 @@ escalates into it with no debugger attached, and it keeps the record
 `panic()` wrote. `ResetReporter`, given to `panic()`, resets only where
 the BKPT returns - with a debugger that resumes past it.
 
+### A clock source's wait under a running watchdog
+
+The HSE's wait in `Clock::init()` (`Rcc::hse_wait_ready()`) and the LSE's
+(`RtcDomain::lse_wait_ready()`) serve a watchdog that runs meanwhile, so a
+crystal that never starts ends in the caller's fallback and not in a reset
+(`stm32h5/watchdog_wait.hpp`). An IWDG without a window - the one the
+IWDG_SW option byte starts at every boot with its reset values, or one a
+program armed without a window - is refreshed at every poll: a refresh is
+never early there (RM0481 49.4.4), and the key leaves a stopped IWDG
+alone. An IWDG with a window (WIN below RL) has no readable counter, so no
+refresh can be placed safely: the wait asks its source once and answers
+false at once. A Standby does not take the window away: the IWDG lies
+outside the core domain, whose registers alone a Standby exit resets
+(RM0481 11.3.1), so a program woken from a Standby finds the window it
+armed before, and its `Clock::init()` fails on the HSE at every such
+wake. A program that sleeps in Standby and needs the HSE at the wake
+runs its IWDG without a window, or brings the clock up on the HSI and
+starts the HSE itself once it can place its own refreshes. The WWDG is refreshed only where its window is open (W =
+0x7F, the reset value, the one the WWDG_SW option byte starts it with);
+with a window the wait refreshes nothing and ends once the counter has
+fallen half the way from where it found it to 0x40, leaving the program
+the other half.
+
 ## The silicon's offer, and what this driver takes
 
 | Feature | Taken? | Why |
@@ -454,6 +477,16 @@ Driver gaps, each with its reason:
   stack limits belong to the platform.
 
 Implemented, not bench-verified, each with what would measure it:
+
+- **A clock source's wait under a running watchdog** (above): letter `k`
+  of `test_stm32h5_reset`, by name, stages it on the LSE in digital bypass
+  with nothing on OSC32_IN - under the IWDG without a window (the wait
+  outlasting the watchdog's longest period, the reset after it), under a
+  windowed WWDG (the wait ended at half the counter's way to 0x40, the
+  program's own refresh after it) and under a windowed IWDG (the wait
+  answering at once) - and judges each at the next boot. Written; its runs
+  on either board would measure it. The HSE's wait is the same code and
+  has no staging of its own (the clock init's crystal is on the board).
 
 - **49.6's refresh on a keyed EWCR write**: `configure()` writes EWCR
   keyed and then WINR, whose own reload makes the question moot there;

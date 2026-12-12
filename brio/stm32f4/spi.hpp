@@ -1913,6 +1913,10 @@ public:
     /// clear after the reset: a closed clock gate, which the pulse cannot open.
     static bool recover() {
         State& s = st_;
+        // The block in flight dropped before its streams stop (DmaStream::
+        // stop()'s order): a completion that raced the stop then finds no
+        // block on the engines and ends nothing.
+        s.dma_active = false;
         s.t.cs.set();
         s.t.dc.set();   // the end of a request, however it ended: both high
         if constexpr (has_engines) {
@@ -1921,7 +1925,6 @@ public:
             arm_rx_engine();
             s.reset_owed = false;   // paid below
         }
-        s.dma_active = false;
         return reset_block();
     }
 
@@ -1932,9 +1935,18 @@ public:
     /// cell would take a stray item (docs/stm32f4/dma.md, "A released
     /// requester"): init() starts from the reset line, which takes it away
     /// before the streams are armed again (docs/design/dma.md, the release
-    /// contract). For an idle bus, from setup or the arbiter's dispatch.
+    /// contract). For an idle bus, from setup or the arbiter's dispatch; a
+    /// block still on the engines is dropped before the streams stop - no
+    /// completion is reported for it, and its select and D/C go high.
     static void release() {
         if constexpr (has_engines) {
+            if (st_.dma_active) {
+                // Dropped first (DmaStream::stop()'s order): a completion that
+                // raced the stop finds no block on the engines and ends nothing.
+                st_.dma_active = false;
+                st_.t.cs.set();
+                st_.t.dc.set();
+            }
             st_.reset_owed = false;   // init()'s reset covers it
             Nvic::disable(S::irq);    // error_isr()'s line, enabled again by init()
             TxEngine::stop();
@@ -2750,6 +2762,7 @@ public:
     [[gnu::always_inline]] static Run answer(std::span<const T> out, uint32_t spins) {
         static_assert(run_frame<T>, "a frame of this block is eight bits or sixteen "
                                     "(CR1.DFF): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         auto& regs = S::regs();
         const T* const first = out.data();
         const T* const end = first + out.size();
@@ -2807,6 +2820,7 @@ public:
                                                uint32_t spins) {
         static_assert(run_frame<T>, "a frame of this block is eight bits or sixteen "
                                     "(CR1.DFF): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint32_t len = out.size() < in.size() ? out.size() : in.size();
         if (len == 0u) {
             return {0, RunEnd::complete};
@@ -2864,6 +2878,7 @@ public:
     [[gnu::always_inline]] static Run receive(std::span<T> in, uint32_t spins) {
         static_assert(run_frame<T>, "a frame of this block is eight bits or sixteen "
                                     "(CR1.DFF): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         auto& regs = S::regs();
         T* const first = in.data();
         T* const q_end = first + in.size();

@@ -556,6 +556,10 @@ void tb_road2() {
 // =============================================================================
 constexpr uint32_t latency_events = 100;
 [[maybe_unused]] uint32_t latency[latency_events];
+/// Each event's own figure in the order taken, and whether the kernel tick
+/// moved across it: latency[] is sorted for the summary, these are not.
+[[maybe_unused]] uint32_t latency_taken[latency_events];
+[[maybe_unused]] bool latency_ticked[latency_events];
 
 [[maybe_unused]] void sort(uint32_t* v, uint32_t n) {
     for (uint32_t i = 1; i < n; ++i) {
@@ -592,29 +596,32 @@ constexpr uint32_t latency_events = 100;
 ///                                                               ---
 ///                                                               165
 /// at zero wait states, 81 instructions, every taken branch's refill at
-/// its three, every load at two cycles. The count is short of the path:
-/// measured, 173 to 186 on every event of a run no other interrupt
-/// touches, where an image whose one difference is a print in this
-/// letter's own code (every function on the path at the same address,
-/// instruction for instruction) measures 162 on nearly every event; so
-/// what the suite's image adds, up to 21 cycles, is the ART's - line
-/// refills from the flash at five wait states, which the core's table
-/// cannot see and which the code around the path decides (the two
-/// images differ there alone). So the quiet path is the measured 173
-/// to 186, not the count; an event over latency_quiet below is one an
-/// interrupt landed in. On top of it, at most one SysTick handler
-/// landing in the path - its entry (12), its fifteen instructions (20),
-/// its return (12) and, when it lands on an exception return, that
-/// return abandoned and started again (12): 58 - and two of the ART's
-/// line misses (12): 186 + 58 + 12 = 256, the bound, from the quiet
-/// path's slowest measured event (the count being short of it).
-/// The letter reads the kernel tick around each event, and every event
-/// over latency_quiet must have had a tick in it.
-constexpr uint32_t latency_bound = 256u;
-
-/// The quiet path's measured 173 to 186 and its own spread, 13, above
-/// it: well below the least a tick adds (45, so 218 over the fastest).
-constexpr uint32_t latency_quiet = 199u;
+/// its three, every load at two cycles. The count is short of the path,
+/// and by how much is the IMAGE's: the ART's line refills from the flash
+/// at five wait states, which the core's table cannot see and which the
+/// code around the path decides. Measured: 173 to 186 on every event of
+/// a run no other interrupt touches in one image, 162 on nearly every
+/// event of an image whose one difference is a print in this letter's
+/// own code (every function on the path at the same address, instruction
+/// for instruction), 196 on nearly every event (173 to 201) of an image
+/// whose drivers elsewhere moved. So the quiet path is no figure this
+/// source can state, and the judge is the run's own FASTEST event, `lo`:
+/// every event of a run takes the same instructions, and what one costs
+/// over another is line refills, measured at most 28 apart in one run (173
+/// to 201).
+///
+/// A SysTick handler landing in the path adds its entry (12), its fifteen
+/// instructions (20) and its return (12) - latency_tick_least, 44, at
+/// least - and, when it lands on an exception return, that return
+/// abandoned and started again (12): 58 at most. An event at lo + 44 or
+/// over is therefore one an interrupt landed in (its own path costs lo at
+/// least), and the letter reads the kernel tick around each event to say
+/// it was the tick; an event under it is quiet, the refills' 28 being
+/// short of 44. The bound on the slowest: a quiet path under lo + 44, the
+/// tick's 58 and two more of the flash accelerator's line refills (12),
+/// lo + 43 + 70 = lo + latency_bound_over.
+constexpr uint32_t latency_tick_least = 44u;
+constexpr uint32_t latency_bound_over = latency_tick_least - 1u + 58u + 12u;
 
 void tc_latency() {
     reset_scenario();
@@ -628,10 +635,6 @@ void tc_latency() {
             return;
         }
         uint32_t missed = 0;
-        // An event slower than the quiet path (latency_quiet) is one a
-        // tick landed in: the kernel tick read around each says so.
-        uint32_t slow = 0;
-        uint32_t slow_ticked = 0;
         for (uint32_t i = 0; i <= latency_events; ++i) {
             const uint32_t r = High::runs;
             const uint32_t t0 = Ticker::ticks();
@@ -645,30 +648,40 @@ void tc_latency() {
             if (i > 0u) {
                 const uint32_t d = High::entered - edge_last;
                 latency[i - 1u] = d;
-                if (d > latency_quiet) {
-                    ++slow;
-                    if (ticked) {
-                        ++slow_ticked;
-                    }
-                }
+                latency_taken[i - 1u] = d;
+                latency_ticked[i - 1u] = ticked;
             }
         }
         sort(latency, latency_events);
         const uint32_t lo = latency[0];
         const uint32_t med = latency[latency_events / 2u];
         const uint32_t hi = latency[latency_events - 1u];
+        // An event at the run's fastest and latency_tick_least or over is
+        // one an interrupt landed in: the kernel tick read around each says
+        // it was the tick.
+        const uint32_t slow_from = lo + latency_tick_least;
+        uint32_t slow = 0;
+        uint32_t slow_ticked = 0;
+        for (uint32_t i = 0; i < latency_events; ++i) {
+            if (latency_taken[i] >= slow_from) {
+                ++slow;
+                if (latency_ticked[i]) {
+                    ++slow_ticked;
+                }
+            }
+        }
         print(Log{}, "  road 1 over the Console's wait: the interrupt's last statement to High's "
               "first, min ", lo, " median ", med, " max ", hi);
         print(Log{}, " cycles over ", latency_events, " events (", missed,
               " missed); the three slowest ", latency[latency_events - 3u]);
         print(Log{}, " ", latency[latency_events - 2u], " ", hi, crlf);
-        print(Log{}, "  events over ", latency_quiet, " cycles: ", slow, ", a kernel tick inside ",
-              slow_ticked, " of them", crlf);
+        print(Log{}, "  events at ", slow_from, " cycles or over (the fastest and ", latency_tick_least, "): ", slow,
+              ", a kernel tick inside ", slow_ticked, " of them; the bound ", lo + latency_bound_over, crlf);
         bench.verdict("every interrupt's post started High within 1 ms", missed == 0u);
-        bench.verdict("every event over the path's own count had a tick land in it",
+        bench.verdict("every event a tick's least over the run's fastest had a tick land in it",
                       slow == slow_ticked);
         bench.verdict("the latency stays under the path's bound (the arithmetic beside it)",
-                      hi <= latency_bound);
+                      hi <= lo + latency_bound_over);
     } else {
         // Handler mode: the Console's dispatch runs inside PendSV, so the
         // interrupt's PendSV waits. 1 ms of wait (180000 cycles, a hundred

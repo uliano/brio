@@ -31,10 +31,13 @@ to the RAM is not established ([README.md](README.md), "What survives a
 flash").
 
 **OpenOCD's `stm32g0x.cfg` writes DBGMCU_CR.DBG_STOP at every
-examination**, which keeps HCLK and SysTick running inside a Stop and
-survives every reset but a power-on, so a board that was ever examined
-does not really stop. `brio flash` therefore ends every G0 flash with a
-reset-halt, a clear of DBGMCU_CR and a resume, and
+examination** (`stm32f4x.cfg` DBG_SLEEP, DBG_STOP and DBG_STANDBY), which
+keeps HCLK and SysTick running inside a Stop and survives every reset
+but a power-on, so a board that was ever examined does not really stop.
+`brio flash` therefore ends every G0 and F4 flash with a reset-halt, a
+clear of DBGMCU_CR's Stop bits (on the F4 DBG_SLEEP stays set, or the
+idle WFI stops HCLK and a probe with no NRST cannot examine the core
+again) and a resume, and
 `Pwr::debug_in_stop()` reads the bit for a suite that judges the state
 it finds ([../stm32g0/pwr.md](../stm32g0/pwr.md)).
 

@@ -984,9 +984,14 @@ packet after 1024 bytes, 9.6 Mbytes written over ten opens of the port.
   KB/s into the port in 3 s and took 898 to 968 KB/s from the host in 2 s,
   with sixteen copy engines (letter l) as without (letter v); the vector
   spent some 600 cycles a packet pouring and some 920 taking, so the rate
-  is the host's schedule against the bus's 1216 KB/s. The letters' floors
-  are these figures' least less their spread (676 and 833 KB/s, the
-  arithmetic beside the verdicts).
+  is the host's schedule against the bus's 1216 KB/s - one run of the
+  same image poured 644 KB/s and others took 702 to 731, with every packet
+  taken and no overrun. So the letters print the rates and judge what the
+  device decides: no overrun, and the vector's cycles a packet under one
+  packet's least time on the wire (45 us, 68 bytes at 12 Mbit/s). Letter u
+  likewise prints what a 20 us hold in the port leaves of each buffer's
+  rate and judges, at the port's entry on every held packet, that the next
+  reception was already granted.
 - CONFIGURED AFTER THE HOST (letter q): the host took SET_CONFIGURATION's
   status stage 800 to 810 us after the device had answered it, on the
   STM32H562RGT6, ten attaches; the device reads CONFIGURED only once it

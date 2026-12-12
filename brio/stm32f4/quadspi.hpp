@@ -511,9 +511,10 @@ struct Quadspi {
                 if (transfer_error()) {
                     return fail(QspiStatus::error);
                 }
-                if (--guard == 0u) {
-                    return fail(QspiStatus::timeout);
+                if (guard == 0u) {
+                    return fail(QspiStatus::timeout);   // tested before the decrement: a zero `spins` cannot wrap
                 }
+                --guard;
             }
             dr8 = data[i];
         }
@@ -562,9 +563,10 @@ struct Quadspi {
                         // short data.
                         return fail(QspiStatus::timeout);
                     }
-                    if (--guard == 0u) {
-                        return fail(QspiStatus::timeout);
+                    if (guard == 0u) {
+                        return fail(QspiStatus::timeout);   // tested before the decrement: a zero `spins` cannot wrap
                     }
+                    --guard;
                     level = fifo_level();
                 } while (level == 0u);
             }

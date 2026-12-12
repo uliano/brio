@@ -156,8 +156,16 @@ resume.
 `target/stm32f4x.cfg`'s examine-end hook writes `DBGMCU_CR.DBG_SLEEP |
 DBG_STOP | DBG_STANDBY` and freezes both watchdogs under halt
 (DBGMCU_APB1_FZ), bits that survive every reset but a power-on. A
-program that measures a sleep takes them down itself at boot
-(`Pwr::debug_low_power(false)`, [pwr.md](pwr.md)); `bin/brio` does not.
+program that measures a Stop takes DBG_STOP and DBG_STANDBY down
+itself at boot (`Pwr::debug_in_stop(false)`, [pwr.md](pwr.md)), and
+`brio flash` ends every flash with the core reset and halted at its
+reset vector, DBG_STOP and DBG_STANDBY cleared, then run - a clear made
+at boot alone did not stand behind that session on the STM32F446RE
+(pwr.md's findings). DBG_SLEEP stays set: with it clear the idle WFI
+stops HCLK and the next session cannot examine the core where no NRST
+wire lets it connect under reset (measured on the black pill, below).
+DBGMCU_APB1_FZ's watchdog freezes are left as the script wrote them:
+they act only while the core is halted.
 
 The black pill is reached by SWD alone: an attach without reset works
 on a firmware that leaves the debug pads to the debug port and never
@@ -252,9 +260,13 @@ on the black pill:
 - **What it leaves behind**: DBGMCU_CR 0x00000007 and DBGMCU_APB1_FZ
   0x00001800, the target script's examine-end hook, DBG_SLEEP |
   DBG_STOP | DBG_STANDBY and both watchdogs frozen under halt. They
-  survive every reset but a power-on, and a `brio flash` sets them
-  again; a Stop measured just after a session is measuring them and not
-  the silicon.
+  survive every reset but a power-on; a `brio flash` clears DBG_STOP
+  and DBG_STANDBY after its last reset, and a Stop measured just after
+  any other session is measuring them and not the silicon. A flash that
+  cleared DBG_SLEEP too left the next one answering "examination
+  failed" against the console's idle WFI; a session made while the
+  console was kept busy (a stream of HELP lines) examined the core and
+  set the three bits again.
 
 ## Editor (clangd)
 
@@ -323,7 +335,7 @@ in the document.
 
 | Document | Content |
 |----------|---------|
-| [platform.md](platform.md) | What the kernel stands on: `Stm32f4Platform<TB>`, a PRIMASK critical section on a core that has BASEPRI and does not use it (the kernel promise kept as on the SAM C21: one priority for every line), WFI idle in Sleep mode, the 16 + 91/97/86/93-entry vector table with the FPU enabled before a line of C++, SysTick at 1000 Hz, `delay_us`; measured on four parts: the pending tick delivered after an ISB, not inside the unmask; on the F446RE the idle contract to the cycle (no edge position of 400 loses its wake, the tick's or an NVIC line's, letter `w`; one kernel turn per tick, letter `k`; a wake from Sleep 20 cycles to the handler against 16 awake); and `Stm32f4RubatoPlatform<TB>`, the preemptive kernel's platform over `cortexm/schedule.hpp` (PendSV at the lowest level returning into the scheduler in thread mode, SVC the way back), measured on the Nucleo-F446RE by `test_stm32f4_rubato` (36 verdicts: road 1 in 173 to 186 cycles, a quiet post 95, a road-2 post 472, the FPU bit-exact across a preemption, 712 bytes of stack for the deepest chain, the console's lines through a LineWriter) and by `test_stm32f4_rubato_link` (230 verdicts: the SPI and UART stacks under Rubato against the STM32G0B1RE's peers with an object preempting at prime periods, byte-exact; the polled SPI loop's limit found and listed) and by `test_stm32f4_rubato_i2c` and its twin `test_stm32f4_rubato_fmpi2c` (202 and 209 verdicts: the I2C stack the same way over both I2C designs against the STM32G0B1RE's `twi_peer`, byte-exact; two driver defects found) |
+| [platform.md](platform.md) | What the kernel stands on: `Stm32f4Platform<TB>`, a PRIMASK critical section on a core that has BASEPRI and does not use it (the kernel promise kept as on the SAM C21: one priority for every line), WFI idle in Sleep mode, the 16 + 91/97/86/93-entry vector table with the FPU enabled before a line of C++, SysTick at 1000 Hz, `delay_us`; measured on four parts: the pending tick delivered after an ISB, not inside the unmask; on the F446RE the idle contract to the cycle (no edge position of 400 loses its wake, the tick's or an NVIC line's, letter `w`; one kernel turn per tick, letter `k`; a wake from Sleep 20 cycles to the handler against 16 awake); and `Stm32f4RubatoPlatform<TB>`, the preemptive kernel's platform over `cortexm/schedule.hpp` (PendSV at the lowest level returning into the scheduler in thread mode, SVC the way back), measured on the Nucleo-F446RE by `test_stm32f4_rubato` (36 verdicts: road 1 in 173 to 201 cycles (the image's flash layout deciding where in that range), a quiet post 95, a road-2 post 472, the FPU bit-exact across a preemption, 712 bytes of stack for the deepest chain, the console's lines through a LineWriter) and by `test_stm32f4_rubato_link` (230 verdicts: the SPI and UART stacks under Rubato against the STM32G0B1RE's peers with an object preempting at prime periods, byte-exact; the polled SPI loop's limit found and listed) and by `test_stm32f4_rubato_i2c` and its twin `test_stm32f4_rubato_fmpi2c` (202 and 209 verdicts: the I2C stack the same way over both I2C designs against the STM32G0B1RE's `twi_peer`, byte-exact; two driver defects found) |
 | [clock.md](clock.md) | The STM32G0's clock model with the APB prescalers no longer pinned: `pclk1_hz`/`pclk2_hz` beside `hz`, `apb_hz(clock, bus)` for a peripheral's own rate, and the way up in the chapter's order (the regulator scale, the PLL, over-drive between the PLL's start and the switch, the flash latency read back); the frequency ladders keyed on the part class and refused where no manual was read; 180 MHz in over-drive on three boards (an MCO in bypass, two crystals), 100 MHz on the fourth; on the STM32F446 the dynamic ladder walks regulator scale 2 (144 MHz) and a PLL fed by the HSI, and the ART accelerator's three switches and two cache resets are each timed |
 | [port.md](port.md) | GPIO: the STM32G0's register block without a BRR (reset through BSRR's upper half), the port clock on AHB1 and off at reset, input floating as the reset state, AF numbers the datasheets' (AF7 the USARTs, AF8 the UARTs), ports A, B, C and H on every part and the rest by bonding; open drain against push-pull, the pull-down, PinSet and a two-pin toggle, and release() blinding the input buffer, on two free pads |
 | [reset.md](reset.md) | Reset and the watchdogs: RCC_CSR's seven flags as an accumulating history with PINRSTF raised by every internal source, the boot cause decoded from them, PWR_CSR.SBF and a mark in `.noinit` before main, the IWDG with no window whose keyed registers do not update until the start key (and whose own reset does stop it), the WWDG on PCLK1 measurable with WDGA never set, the four fault vectors of a Cortex-M4 with the three configurable ones disabled at reset, and the panic breadcrumb across a real reset; the LSI weighed at 33.5 kHz (STM32F429ZI) and 31.4 kHz (STM32F446RE) by a watchdog time-out, both deliberate resets timed, a BusFault and an unaligned access taken at their own vectors, and the IWDG's reload written only after the prescaler has crossed, or a short one is in force before the start's own count |

@@ -72,7 +72,8 @@
 //      far receiver against an 8N1 run
 //   e  the receiver's errors from a foreign sender: PE, FE and ORE on the
 //      polled resource (FIFO on and off) and through the task (its counters
-//      and its skip epoch), the break as an FE, LIN's break detection at
+//      and its skip epoch, a seven-bit frame's byte without its parity bit),
+//      the break as an FE, LIN's break detection at
 //      both lengths, this end's break request at the far receiver
 //   i  the idle line and the receiver time-out after the far bursts: one
 //      IDLE and one RTOF a burst, the time-out's 20 bits between RTO 10 and
@@ -1488,6 +1489,50 @@ void te_errors() {
         bench.verdict("the task drops 16 foreign-parity frames, counts 16 PE and moves its skip epoch; 16 good frames "
                       "after them whole",
                       ok && pe == 16u && n_bad == 0u && moved != 0u && n == 16u && in_order && pe2 == 0u);
+    }
+    // A SEVEN-BIT FRAME'S BYTE through the task: 16 7E1 frames of 0x5B -
+    // five ones in seven bits, so the even parity bit is a one, and RDR
+    // holds it as the word's most significant bit (M counts the parity bit:
+    // an eight-bit word, the USART chapter's parity control and its table of
+    // frame formats) - each delivered as its seven data bits.
+    {
+        link::Cfg sc = c8;
+        sc.bits = 7;
+        sc.parity = 1;
+        // First the word as RDR holds it, unmasked, polled through the
+        // resource: 0xDB, the parity bit as bit 7 - the fact the task's
+        // mask stands on. collect() ends at the sixteenth frame or at
+        // 50 ms (16 frames of ten bits are 1.4 ms at 115200, after
+        // the peer's settle_ms).
+        const bool raw_up = peer_send(sc, 16, 0x5B, link::pattern_fixed) && dut_link(sc);
+        const Drain d = raw_up ? collect(50, 16, 0x1FFu) : Drain{};
+        peer_back();
+        print(serial, "  7E1 frames of 0x5B polled raw: ", d.frames, " frames, the first word ", hex(d.first),
+              ", the last ", hex(d.last), ", PE ", d.pe, crlf);
+        judge("a seven-bit frame's word ", "holds its parity bit as bit 7: 16 frames, the first and the last "
+              "raw word 0xDB, no PE",
+              raw_up && d.frames == 16u && d.first == 0xDBu && d.last == 0xDBu && d.pe == 0u);
+        const UartFormat f7e1{.bits = UartBits::eight, .parity = UartParity::even};
+        const bool ok = peer_send(sc, 16, 0x5B, link::pattern_fixed) && task_up<SmallIrq>(115'200, f7e1);
+        uint32_t got = 0;
+        uint32_t right = 0;
+        const uint32_t t0 = Ruler::now();
+        while (ok && Ruler::now() - t0 < 20u * (SysClock::hz / 1000u)) {
+            const std::span<const uint8_t> run = SmallIrq::read_span();
+            for (const uint8_t b : run) {
+                ++got;
+                right += b == 0x5Bu ? 1u : 0u;
+            }
+            (void)release_run<SmallIrq>(static_cast<uint32_t>(run.size()));
+        }
+        const uint8_t pe = SmallIrq::parity_errors();
+        task_down();
+        peer_back();
+        print(serial, "  7E1 frames of 0x5B (parity bit one) through the task: ", got, " delivered, ", right,
+              " as sent, PE ", pe, crlf);
+        bench.verdict("a seven-bit frame's byte is its seven data bits: 16 frames delivered as sent, the parity bit "
+                      "taken off",
+                      ok && got == 16u && right == 16u && pe == 0u);
     }
     // 2. A nine-bit word whose ninth bit is 0 into an 8N1 receiver: the
     //    stop bit's sample reads 0, FE on every frame, the low byte intact.

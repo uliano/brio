@@ -149,7 +149,12 @@ takes effect only when the current transfer has finished and, on a
 peripheral-to-memory or memory-to-memory stream, when the FIFO has been
 flushed into the destination (10.3.14) - so `EN` reads back 1 until then,
 and **the flush sets TCIF**, which means a caller that reads the flags
-after an abort sees a completion that is really an abort. A write of 1 is
+after an abort sees a completion that is really an abort - and, with TCIE
+standing, a vector that runs one. So `DmaStream::stop()` disarms the
+stream's interrupts before it aborts and clears the flags after, and an
+owner drops the block it has in flight before it stops the stream (a
+transmit engine's `stop()` takes the block's end first, as `abandon()`
+does; the transports drop their own flag). A write of 1 is
 not visible to the load that follows it either (measured; see the findings
 below).
 
@@ -1064,12 +1069,12 @@ Implemented but not bench-verified, each with what would measure it:
   pulled-down level, where a stray item would read the old frame's) and on the wire
   (SCK's rising edges counted on the pad by its EXTI line: 128, where a stray frame
   would add eight), ten rounds. Written; its runs would measure it. Its first
-  verdict, that the released block never completes, stages a defect of the
-  transports' release: `DmaStream::stop()` aborts before it disarms, so the
-  abort's TCIF (9.3.14) runs the stream's vector inside `release()` while the
-  host still marks the block active, and the block is completed `spi_ok`. The
-  verdict stays red until the stop disarms first. The UART and I2C transports'
-  verbs are not run this way.
+  verdict, that the released block never completes, stages the order of a
+  stop on every round: the abort's TCIF (10.3.14) ends a running block, and
+  `DmaStream::stop()` disarms before it aborts and clears after, while the
+  host drops its block before its streams stop, so no completion is reported
+  for the released block. The UART and I2C transports' verbs are not run this
+  way.
 - **The circular shape's half-word and word rings, and its restart.**
   `arm(data, ring)` over a span of `uint16_t` or `uint32_t` is compiled
   (the family fixture) and run nowhere - a converter's stream would

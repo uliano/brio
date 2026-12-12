@@ -68,6 +68,14 @@
 //      Each letter runs 32 times on each board for a whole sweep:
 //          brio run <board> l --app test_stm32h5_reset --expect="fail" --timeout 30
 //          brio run <board> m --app test_stm32h5_reset --expect="fail" --timeout 30
+//   k  (by name only) THREE MORE RESETS: a clock source that never comes,
+//      waited for under a running watchdog - the LSE in digital bypass with
+//      nothing driving OSC32_IN, RtcDomain::lse_wait_ready() at its default
+//      bound - under the IWDG without a window (served through the wait,
+//      the reset after it), under a windowed WWDG (not refreshed, the wait
+//      ended at half the counter's way to 0x40, the program's own refresh
+//      after it), and under a windowed IWDG (the wait answering at once):
+//          brio run <board> k --app test_stm32h5_reset --expect="fail" --timeout 60
 //
 // NOTHING IN z STARTS A WATCHDOG: both are one-way until a reset (RM0481
 // 49.4.3, 50.4.3). Letter i starts both, on legs that are about to be
@@ -87,6 +95,7 @@
 #include "stm32h5/nvic.hpp"
 #include "stm32h5/platform.hpp"
 #include "stm32h5/reset.hpp"
+#include "stm32h5/rtc.hpp"
 #include "stm32h5/ticker.hpp"
 #include "stm32h5/usart.hpp"
 #include "util/print.hpp"
@@ -133,6 +142,13 @@ struct Token {
     uint32_t fault_address;   ///< MMFAR or BFAR, whichever CFSR says is valid
     uint8_t vector;           ///< the fault legs: 1 MemManage, 2 BusFault, 3 UsageFault, 4 HardFault
     uint8_t stage;            ///< leg 9: 1 the in-window refresh made, 2 the early one
+    uint8_t wait_done;        ///< letter k: the LSE's wait returned before the reset
+    uint8_t wait_answer;      ///< letter k: what it answered (1 = ready)
+    uint8_t stage_ok;         ///< letter k: the watchdog armed and the LSE bypassed
+    uint8_t wwdg_t0;          ///< leg 15: the counter as the wait was entered
+    uint8_t wwdg_t_after;     ///< leg 15: the counter as the wait returned
+    uint8_t wwdg_served;      ///< leg 15: the program's own refresh, inside its window, taken
+    uint32_t wait_us;         ///< letter k: the wait's length on the DWT
 };
 
 [[gnu::section(".noinit")]] inline volatile Token token;
@@ -1029,6 +1045,193 @@ void landing_resume(uint8_t variant) {
     print(serial, "  (letter ", key, " closed)", crlf);
 }
 
+// =============================================================================
+// k - a dead clock source waited for under a running watchdog (by name)
+// =============================================================================
+//
+// THE STAGE: the LSE stopped and started again in digital bypass (LSEBYP and
+// LSEEXT, Rcc::lse_enable_bypass()) with nothing driving OSC32_IN - the
+// board's crystal sits on the pin and drives no digital clock, so LSERDY
+// never rises - then RtcDomain::lse_wait_ready() at its default bound,
+// 2 000 000 polls. A poll is a load of RCC_BDCR, the IWDG key's store and the
+// loop's compare and branch: four cycles at the fewest, so the polls alone
+// last 2e6 x 4 / 250 MHz = 32 ms or more.
+// Leg 14: the IWDG at /4, RL 79, no window: 80 periods of LSI / 4, 9.5 to
+// 10.9 ms over DS14258 table 47's 29.4..33.6 kHz. The wait, timed on the DWT,
+// outlasting 10.9 ms - its longest period - was served; it answers not ready,
+// and the watchdog, which nothing in software stops (RM0481 49.4.3), resets
+// the part after it.
+// Leg 15: the WWDG at /8, W = 0x50, started at T = 0x7F: a step is 4096 x 8
+// PCLK1 cycles, 131 us at 250 MHz, so 0x7F to 0x3F is 64 steps, 8.4 ms, far
+// under the polls' 32 ms. The windowed WWDG is not refreshed: the wait ends
+// once T has fallen half the way to 0x40 - 0x5F from 0x7F, 32 steps, 4.2 ms,
+// inside the polls' time - and the program then refreshes inside its window
+// before leaving it to bite.
+// Leg 16: the IWDG armed WITH A WINDOW (leg 9's configuration, its update
+// waited for so that WINR reads what was written): no refresh can be placed,
+// so the wait asks its source once and answers not ready at once - judged
+// under 100 us, a few hundred cycles of register reads, against the polls'
+// 32 ms - and the IWDG resets the part 0x800 periods after its arm (279 ms at
+// the LSI's floor), never refreshed.
+// Without stm32h5/watchdog_wait.hpp legs 14 and 15 reset inside the wait (no
+// wait_done) and leg 16's wait lasts the polls out. Each leg banks what the
+// wait did in the token before the reset; the next boot judges. Every resume
+// puts the LSE back on its crystal.
+
+constexpr uint8_t source_leg_first = 14;
+constexpr uint8_t source_leg_last = 16;
+/// Leg 14's IWDG: 80 periods of LSI / 4, 10.9 ms at the 29.4 kHz floor.
+constexpr IwdgConfig source_iwdg{.prescaler = IwdgPrescaler::div4, .reload = 79};
+constexpr uint32_t source_iwdg_longest_us = 10'900;
+
+/// The LSE taken off its crystal and put in digital bypass with nothing on
+/// the pin. False when the stage did not take.
+bool lse_bypassed_dead() {
+    RtcDomain::unlock(true);
+    Rcc::lse_disable();
+    const bool fell = wait_until<Ruler>([] { return !Rcc::lse_ready(); }, 10'000);
+    const bool bypass = fell && Rcc::lse_enable_bypass();
+    return bypass && Rcc::lse_mode() == LseMode::bypass_digital && !Rcc::lse_ready();
+}
+
+/// The LSE back on its crystal, as the boot found the board.
+void lse_restore() {
+    RtcDomain::unlock(true);
+    Rcc::lse_disable();
+    (void)wait_until<Ruler>([] { return !Rcc::lse_ready(); }, 10'000);
+    (void)Rcc::lse_enable(LseDrive::medium_high);
+}
+
+/// The wait, timed, and banked.
+void timed_lse_wait() {
+    token.wait_done = 0;
+    token.wait_answer = 0;
+    token.wait_us = 0;
+    const uint32_t t0 = CycleCounter::now();
+    const bool ready = RtcDomain::lse_wait_ready();
+    token.wait_us = (CycleCounter::now() - t0) / cycles_per_us;
+    token.wait_answer = ready ? 1u : 0u;
+    token.wait_done = 1u;
+}
+
+[[noreturn]] void leg_source_iwdg() {
+    bank(14);
+    print(serial, "  leg 14: the IWDG at /4, RL 79 (9.5..10.9 ms), then the LSE's wait with nothing on "
+          "OSC32_IN ...", crlf);
+    declare();
+    Reset::clear_flags();
+    const bool dead = lse_bypassed_dead();
+    const bool armed = Iwdg::arm(source_iwdg);
+    token.stage_ok = dead && armed ? 1u : 0u;
+    timed_lse_wait();
+    for (;;) {
+        // nothing refreshes it from here: its reset is the leg's
+    }
+}
+
+[[noreturn]] void leg_source_wwdg() {
+    bank(15);
+    token.wwdg_served = 0;
+    print(serial, "  leg 15: the WWDG at /8, W = 0x50, from 0x7F (8.4 ms), then the LSE's wait with "
+          "nothing on OSC32_IN ...", crlf);
+    declare();
+    Reset::clear_flags();
+    const bool dead = lse_bypassed_dead();
+    Wwdg::bus_clock(true);
+    const bool configured = Wwdg::configure(WwdgConfig{.prescaler = WwdgPrescaler::div8, .window = 0x50});
+    Wwdg::start(0x7F);
+    token.stage_ok = dead && configured ? 1u : 0u;
+    token.wwdg_t0 = Wwdg::counter();
+    timed_lse_wait();
+    token.wwdg_t_after = Wwdg::counter();
+    // The program's own refresh, inside its window: T at or below 0x50,
+    // 15 steps (2 ms) after the mark at the most.
+    if (wait_until<Ruler>([] { return Wwdg::counter() <= 0x50u; }, 10'000)) {
+        Wwdg::refresh(0x7F);
+        token.wwdg_served = Wwdg::counter() > 0x70u ? 1u : 0u;
+    }
+    for (;;) {
+        // nothing refreshes it from here: its reset is the leg's
+    }
+}
+
+[[noreturn]] void leg_source_iwdg_window() {
+    bank(16);
+    print(serial, "  leg 16: the IWDG at /4, RL 0x7FF, WIN 0x400, then the LSE's wait with nothing on "
+          "OSC32_IN ...", crlf);
+    declare();
+    Reset::clear_flags();
+    const bool dead = lse_bypassed_dead();
+    (void)Iwdg::arm(leg_window);
+    // WINR and RLR read what was written once their update has crossed into
+    // the LSI's domain: a few LSI periods (table 546), 1 ms is ample.
+    const bool updated = wait_until<Ruler>([] { return !Iwdg::busy(); }, 1'000);
+    token.stage_ok = dead && updated && Iwdg::running() ? 1u : 0u;
+    timed_lse_wait();
+    for (;;) {
+        // nothing refreshes it from here: its reset is the leg's
+    }
+}
+
+void tk_sources() {
+    bench.verdict("this boot names a reset source", (boot_flags & ResetFlag::all) != 0u);
+    leg_source_iwdg();
+}
+
+/// Letter k after each of its resets.
+void tk_resume() {
+    bench.resume_letter('k', token.pass, token.fail);
+    const uint8_t leg = token.leg;
+    print(serial, crlf, "k (continued after reset ", static_cast<uint8_t>(leg - 13u), " of 3): flags ");
+    print_flags(boot_flags);
+    print(serial, crlf);
+    lse_restore();
+    bench.verdict("the token crossed the reset intact", token.canary == token_canary);
+    bench.verdict("the stage: the watchdog armed and the LSE put in bypass with no clock", token.stage_ok != 0u);
+    print(serial, "  the wait ", token.wait_done != 0u ? "returned" : "DID NOT RETURN", ", answering ",
+          token.wait_answer != 0u ? "ready" : "not ready", ", after ", token.wait_us, " us", crlf);
+    if (leg == 14) {
+        bench.verdict("THE LSE'S WAIT RETURNED UNDER A RUNNING IWDG: the watchdog was served through a wait "
+                      "longer than its longest period (10.9 ms), the reset came after",
+                      token.wait_done != 0u && token.wait_us > source_iwdg_longest_us &&
+                          only(ResetFlag::independent_watchdog | ResetFlag::pin));
+        bench.verdict("and the wait answered not ready: the fallback is the caller's",
+                      token.wait_done != 0u && token.wait_answer == 0u);
+        leg_source_wwdg();
+    }
+    if (leg == 15) {
+        // The mark the wait ends at is computed from the counter it read on
+        // entry: token.wwdg_t0 or the step after it (a step is 32768 cycles;
+        // the two reads are cycles apart). T0 0x7F gives 0x5F, 0x7E gives
+        // 0x5F. The return is seen at the mark or a step under it: a poll
+        // takes tens of cycles.
+        const auto mark_of = [](uint8_t t) { return static_cast<uint8_t>(0x40u + (t - 0x40u) / 2u); };
+        const uint8_t hi = mark_of(token.wwdg_t0);
+        const uint8_t lo = static_cast<uint8_t>(mark_of(static_cast<uint8_t>(token.wwdg_t0 - 1u)) - 1u);
+        print(serial, "  the wait returned at T = ", hex(token.wwdg_t_after), " (entered at ", hex(token.wwdg_t0),
+              "; the mark ", hex(hi), "), the program's refresh ", token.wwdg_served != 0u ? "made" : "NOT made",
+              crlf);
+        bench.verdict("THE LSE'S WAIT RETURNED UNDER A WINDOWED WWDG, refreshing nothing: it ended at half the "
+                      "counter's way to 0x40",
+                      token.wait_done != 0u && token.wait_answer == 0u && token.wwdg_t_after <= hi &&
+                          token.wwdg_t_after >= lo);
+        bench.verdict("and the program served its own window after it; the reset came when it stopped",
+                      token.wwdg_served != 0u && only(ResetFlag::window_watchdog | ResetFlag::pin));
+        leg_source_iwdg_window();
+    }
+    if (leg == 16) {
+        bench.verdict("THE LSE'S WAIT UNDER A WINDOWED IWDG answered not ready at once (under 100 us): no "
+                      "refresh can be placed, so none was tried",
+                      token.wait_done != 0u && token.wait_answer == 0u && token.wait_us < 100u);
+        bench.verdict("and the IWDG, never refreshed, reset the part after it",
+                      only(ResetFlag::independent_watchdog | ResetFlag::pin));
+        token.leg = 0;
+        token.magic = 0;
+        bench.end_letter();
+        print(serial, "  (letter k closed)", crlf);
+    }
+}
+
 void banner() {
     print(serial, crlf, "test_stm32h5_reset - the reset flags, the IWDG, the WWDG (st_wwdg), the fault "
           "switches, the breadcrumb across a reset", crlf);
@@ -1088,6 +1291,8 @@ int main() {
     bench.letter('c', "the WWDG, never activated", tc_wwdg_idle);
     bench.letter('d', "the fault switches", td_faults);
     bench.letter('i', "THIRTEEN REAL RESETS (by name only)", ti_resets, false);
+    bench.letter('k', "THREE MORE: a dead LSE waited for under the IWDG, a windowed WWDG and a windowed IWDG "
+                 "(by name only)", tk_sources, false);
     bench.letter('l', "THE LANDING PROBE, one WWDG reset a run, the phase swept (by name only)", tl_landing,
                  false);
     bench.letter('m', "THE LANDING PROBE with leg 4's early interrupt and SysTick live (by name only)", tm_landing,
@@ -1096,7 +1301,11 @@ int main() {
     // A leg resumes only after the reset it declared: a token found after
     // a hang and a reflash that kept the RAM is dropped, and the first
     // letter run reports the hang.
-    const char resumed_key = token.leg == landing_leg_l ? 'l' : (token.leg == landing_leg_m ? 'm' : 'i');
+    const bool source_leg = token.leg >= source_leg_first && token.leg <= source_leg_last;
+    const char resumed_key = token.leg == landing_leg_l   ? 'l'
+                             : token.leg == landing_leg_m ? 'm'
+                             : source_leg                 ? 'k'
+                                                          : 'i';
     if (token.magic == token_magic && token.leg != 0 && !bench.resumes(resumed_key)) {
         token.magic = 0;
         token.leg = 0;
@@ -1106,6 +1315,8 @@ int main() {
             landing_resume(0);
         } else if (token.leg == landing_leg_m) {
             landing_resume(1);
+        } else if (source_leg) {
+            tk_resume();
         } else {
             ti_resume();
         }

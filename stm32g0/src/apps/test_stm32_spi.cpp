@@ -87,9 +87,11 @@
 //   c  THE MATRIX: four modes x two bit orders, then every data size
 //      from 4 to 16 bits with a pattern that uses every bit
 //   d  THE RATE LADDER: all eight BR codes, where the link stops and WHY
-//   e  NSS, all four ways: software, the client's hardware input, MODF
-//      on a host whose input goes low, SSOE measured from the far end,
-//      and NSSP counted by an EXTI line
+//   e  a client run given a budget of zero, ending stalled at once (on
+//      either desk: the select held high by the self-link or by its own
+//      pull-up); then, on the self-link, NSS all four ways: software, the
+//      client's hardware input, MODF on a host whose input goes low, SSOE
+//      measured from the far end, and NSSP counted by an EXTI line
 //   f  CRC: 8 and 16 bits, the readbacks against a bitwise reference,
 //      CRCERR staged, and the two-frame rule for a 16-bit CRC on 8-bit
 //      frames
@@ -196,6 +198,7 @@
 //
 // build: boards = g0b1re,g071rb,g031k8
 // build: groups = abcdefghijklmnopqsK,rtuvwxySEBO
+// build: groups.g071rb = abcdefghijklmnopqsK,rtuvwxySEBO
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -1944,11 +1947,55 @@ void td_ladder() {
 
 volatile uint16_t nss_edges = 0;
 
+/// Letter e's leg 2b - A ZERO BUDGET ENDS AT ONCE (util/spi_bus.hpp,
+/// spi_run_budget()): the client's NSS high, answer() given spins 0 is taken
+/// as a budget of one - it fills the FIFO, looks at the select pad once and
+/// ends stalled - where a decrement from zero would wrap and wait some four
+/// billion looks. It needs no wire, only SPI2's select reading inactive, so
+/// it runs on either desk: with the self-link the host's CsPin drives PB12
+/// high over the jumper; on the paired desk, where SPI2's pads reach no
+/// wire, the pad's own pull-up holds it (the pad reads high before the run,
+/// judged). Timed on the ruler and on the tick's milliseconds, which do not
+/// wrap inside any run this leg can make (a wrapped budget at four cycles a
+/// look or more takes over 268 s at 64 MHz). The bound: the run's path - the
+/// FIFO's fill, one look, the tail's flush - is a few hundred cycles; 10 000
+/// (156 us) leaves room for a SysTick and a console entry inside it, and the
+/// run straddles one tick at the most.
+void zero_budget_leg() {
+    (void)Peer::init(clock, {.mode = SpiMode::mode0, .bits = SpiDataSize::bits8});
+    if (self_link) {
+        CsPin::output(true);
+    } else {
+        ClientNssPin::pull(PinPull::up);
+    }
+    spin_us<Ruler>(10);   // the 40 k pull-up against the pad's few pF: well under a microsecond
+    const bool idle = !Peer::selected();
+    Peer::enable();
+    static const uint8_t answers[4] = {0x11, 0x22, 0x33, 0x44};
+    const uint32_t ms0 = Ticker::millis();
+    const uint32_t t0 = Ruler::now();
+    const auto run = Peer::answer(std::span<const uint8_t>(answers), 0u);
+    const uint32_t cycles = Ruler::now() - t0;
+    const uint32_t ms = Ticker::millis() - ms0;
+    peer_stop();
+    if (self_link) {
+        CsPin::release();
+    }
+    print(serial, "  answer() with a zero budget and no select (", self_link ? "the self-link's CsPin" : "the pad's pull-up",
+          ", the select ", idle ? "high" : "LOW", "): ", run.count, " answers written, end ",
+          static_cast<uint8_t>(run.end), " (stalled is ", static_cast<uint8_t>(Peer::RunEnd::stalled), "), ", cycles,
+          " core cycles, ", ms, " ms", crlf);
+    bench.verdict("a client run given a budget of zero and no select ends stalled at once: at most "
+                  "10 000 core cycles and one tick",
+                  idle && run.end == Peer::RunEnd::stalled && cycles <= 10'000u && ms <= 1u);
+}
+
 void te_nss() {
     if constexpr (!self_link_possible) {
         (void)need_self_link();
         return;
     }
+    zero_budget_leg();   // 2b, on either desk
     if (!need_self_link()) {
         return;
     }

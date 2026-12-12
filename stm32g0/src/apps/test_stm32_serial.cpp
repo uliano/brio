@@ -154,7 +154,8 @@
 //   3  the frame matrix across the wire, a refusal skipped with its reason
 //   4  the receiver's errors from a foreign sender: PE, the FE onset, ORE
 //      with the FIFO, the start bit's vote, the break with and without
-//      LIN, the FIFO's per-entry flags drained late, the task's counters
+//      LIN, the FIFO's per-entry flags drained late, the task's counters,
+//      and 7E1 frames whose parity bit is a one, delivered as their data
 //   5  the far engine's shapes: where a start is believed (eight pulses a
 //      width, both oversamplings), the operational range of a gapped frame
 //      free of any divisor's rounding, one stretched cell; ES0548 2.11.1
@@ -6970,6 +6971,85 @@ void t4_errors() {
               crlf);
         judge("the task counts every parity error and delivers none of the frames",
               up && pe == 6u && pending == 0u);
+    }
+    // 8. A SEVEN-BIT FRAME'S BYTE through the Uart task: 7E1 frames of 0x5B
+    //    - five ones in seven bits, so the even parity bit is a one, and
+    //    RDR holds it as the word's most significant bit (RM0444 33.5.12,
+    //    table 190: M counts the parity bit, an eight-bit word) - each
+    //    delivered as its seven data bits.
+    {
+        constexpr uint8_t seven_value = 0x5B;
+        constexpr uint16_t n = 32;
+        link::Params a{};
+        a.cfg.rate = 115'200;
+        a.cfg.bits = 7;
+        a.cfg.parity = 1;
+        a.count = n;
+        a.ms = bound_ms(115'200, n);
+        a.value = seven_value;
+        a.pattern = link::pattern_fixed;
+        // First the word as RDR holds it, unmasked, polled through the
+        // resource: 0xDB, the parity bit as bit 7 ("when receiving with
+        // the parity enabled, the value read in the MSB bit is the
+        // received parity bit", 33.5.12) - the fact the task's mask
+        // stands on. Every word is judged. The wait ends at the 32nd
+        // frame or after 20 ms: the peer sends settle_ms (3 ms) after its
+        // ack, and 32 frames of ten bits are 2.8 ms at 115200.
+        uint16_t raw_frames = 0;
+        uint16_t raw_right = 0;
+        uint16_t raw_pe = 0;
+        uint32_t raw_last = 0;
+        const bool raw_acted = peer_act(link::Op::send, a);
+        const bool raw_up = raw_acted && dut_link(a.cfg);
+        if (raw_up) {
+            USART_TypeDef& u = U1::regs();
+            (void)wait_until<Ruler>(
+                [&] {
+                    const uint32_t st = u.ISR;
+                    if ((st & UsartFlag::rxne) != 0u) {
+                        if ((st & UsartFlag::receive_errors) != 0u) {
+                            u.ICR = st & UsartClear::receive_errors;
+                            raw_pe = static_cast<uint16_t>(raw_pe + ((st & UsartFlag::pe) != 0u ? 1u : 0u));
+                        }
+                        raw_last = u.RDR;
+                        ++raw_frames;
+                        raw_right = static_cast<uint16_t>(raw_right + (raw_last == 0xDBu ? 1u : 0u));
+                    }
+                    return raw_frames >= n;
+                },
+                20'000);
+        }
+        link::Report rr{};
+        (void)peer_report(rr, 0);
+        print(serial, "  7E1 frames of ", hex(seven_value), " polled raw: ", raw_frames, " frames, ", raw_right,
+              " of them the word 0xDB, the last ", hex(raw_last), ", ", raw_pe, " with PE", crlf);
+        judge("a seven-bit frame's word holds its parity bit as bit 7: every raw word 0xDB",
+              raw_up && raw_frames == n && raw_right == n && raw_pe == 0u);
+        const bool acted = peer_act(link::Op::send, a);
+        link_task_down();
+        loop_mode = mode_link_irq;
+        const bool up = acted && LinkIrq::init(clock, 115'200, {.bits = UartBits::eight, .parity = UartParity::even});
+        // 32 frames of thirteen bits at 115200, 3.6 ms, after the peer's
+        // settle: 20 ms.
+        spin_us<Ruler>(20'000);
+        uint16_t got = 0;
+        uint16_t right = 0;
+        uint8_t last = 0;
+        uint8_t b = 0;
+        while (LinkIrq::read_byte(b)) {
+            ++got;
+            right = static_cast<uint16_t>(right + (b == seven_value ? 1u : 0u));
+            last = b;
+        }
+        const uint8_t pe = LinkIrq::parity_errors();
+        link_task_down();
+        link::Report r{};
+        const bool have = peer_report(r, 0);
+        print(serial, "  7E1 frames of ", hex(seven_value), " (parity bit one) through the task: ", got,
+              " delivered, ", right, " as sent, the last ", hex(last), ", ", pe, " parity errors", crlf);
+        judge("a seven-bit frame's byte is its seven data bits: every frame delivered as sent, the parity bit "
+              "taken off",
+              up && have && r.count == n && got == n && right == n && pe == 0u);
     }
     {
         link::Params a{};

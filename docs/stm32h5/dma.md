@@ -255,7 +255,12 @@ channel's suspension or for the end of its block, at most
 `dma_suspend_spins` (200 000) turns: a turn of the release build's loop is
 one CxSR and one CxCR load and seven instructions with a taken branch,
 some seventeen cycles, so some 14 ms at 250 MHz - on a bus that no longer
-answers, the one case that takes it. No block start waits. The transmit engine's start reads no register of the
+answers, the one case that takes it. A transmit engine's `stop()` takes
+its block's end before the channel is reset, masked for two stores as
+`abandon()` does, so a block that completes while the channel is being
+suspended reports nothing through `complete()` and no `claim()` starts
+another under the stop; a transport drops its own request before it stops
+its engines. No block start waits. The transmit engine's start reads no register of the
 channel: its own busy flag, taken down by `complete()` in the completion
 interrupt or by `abandon()`, says the register file may be written. The
 receive engine's one-shot start reads CxCR once, refusing a running

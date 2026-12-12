@@ -380,7 +380,13 @@ public:
     /// slot and its write-back cleared, CHCTRLB written (the trigger, TRIGACT
     /// beat, the level), the flags cleared, its interrupts armed. arm() and
     /// abandon() are the same act for a different reason. The owner writes the
-    /// slot's constant half after it.
+    /// slot's constant half after it. The channel is disabled with its
+    /// interrupts still armed, and that order is safe here: a disable mid-block
+    /// is 25.6.3.6's graceful abort, which ends the beat, updates the write-back
+    /// and clears ENABLE, and 25.6.5 raises TCMPL for a completed block, TERR for
+    /// a bus error or an invalid descriptor and SUSP for a suspend - none for an
+    /// abort. That is the data sheet's reading, not measured: no letter disables
+    /// a channel mid-block and reads CHINTFLAG.
     static bool take() {
         if (!off()) {
             return false;

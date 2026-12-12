@@ -320,7 +320,9 @@ struct NvRecord {
     /// the number of byte writes made - zero when the store already held
     /// exactly this value, which is the endurance the whole design is
     /// for. A store that refuses a byte or never becomes ready ends the
-    /// call: the count returned is what got through.
+    /// call: the count returned is what got through, a write counted
+    /// only once the store has been seen ready after it - one whose wait
+    /// runs out is not in the count.
     ///
     /// The order, which is what makes a call ended part-way (a refusal,
     /// a time-out, a power loss) leave the previous record, the new one
@@ -351,9 +353,13 @@ struct NvRecord {
         }
         uint8_t image[nv_record_size<T>];
         build(value, image);
+        // A write counts once the store is seen ready after it - the next
+        // write's wait, or the last wait below - so a wait that runs out
+        // leaves the write it waited for out of the count.
         uint16_t written = 0;
-        if (write_ordered(image, written)) {
-            (void)S::wait_ready();
+        uint16_t pending = 0;
+        if (write_ordered(image, written, pending)) {
+            (void)settle(written, pending);
         }
         S::finish();
         return written;
@@ -420,28 +426,42 @@ private:
         }
     }
 
+    /// The store's bounded wait; once it answers ready, the write it
+    /// waited for (`pending` bytes) has landed and joins `written`.
+    /// False, the pending write left out, when the wait runs out.
+    static bool settle(uint16_t& written, uint16_t& pending) {
+        if (!S::wait_ready()) {
+            return false;
+        }
+        written = static_cast<uint16_t>(written + pending);
+        pending = 0;
+        return true;
+    }
+
     /// store()'s three steps; false when a step ended the call (a
-    /// refusal or a wait that gave up), `written` counting what got
-    /// through either way.
-    static bool write_ordered(const uint8_t (&image)[nv_record_size<T>], uint16_t& written) {
+    /// refusal or a wait that gave up). `written` counts the writes the
+    /// store has been seen to end; `pending` holds the last one's bytes
+    /// until the next wait (here, or store()'s last) sees it end.
+    static bool write_ordered(const uint8_t (&image)[nv_record_size<T>], uint16_t& written,
+                              uint16_t& pending) {
         constexpr uint8_t erased = 0xFFu;
         // 1. Invalid first: a magic over anything but a valid record of this
         // version - another version, or a record an earlier store or clear
         // left torn - is erased before anything else.
-        if (!S::wait_ready()) {
+        if (!settle(written, pending)) {
             return false;
         }
         if (S::read(offset) == nv_record_magic && !load().has_value()) {
             if (!write_one(0, &erased)) {
                 return false;
             }
-            ++written;
+            pending = 1;
         }
         // 2. The body, everything after the magic.
         if constexpr (NvRunStore<S>) {
             uint16_t i = 1;
             while (i < nv_record_size<T>) {
-                if (!S::wait_ready()) {
+                if (!settle(written, pending)) {
                     return false;
                 }
                 const NvRunScan r = nv_scan_run<S>(offset, image, i, nv_record_size<T>);
@@ -452,12 +472,12 @@ private:
                                   image + r.from, r.len)) {
                     return false;
                 }
-                written = static_cast<uint16_t>(written + r.changed);
+                pending = r.changed;
                 i = r.resume;
             }
         } else {
             for (uint16_t i = 1; i < nv_record_size<T>; ++i) {
-                if (!S::wait_ready()) {
+                if (!settle(written, pending)) {
                     return false;
                 }
                 if (S::read(static_cast<uint16_t>(offset + i)) == image[i]) {
@@ -466,18 +486,18 @@ private:
                 if (!S::write(static_cast<uint16_t>(offset + i), image[i])) {
                     return false;
                 }
-                ++written;
+                pending = 1;
             }
         }
         // 3. Valid last, once the body has landed.
-        if (!S::wait_ready()) {
+        if (!settle(written, pending)) {
             return false;
         }
         if (S::read(offset) != image[0]) {
             if (!write_one(0, &image[0])) {
                 return false;
             }
-            ++written;
+            pending = 1;
         }
         return true;
     }

@@ -75,7 +75,8 @@
 //      sub-modes of table 144, the direction flags, and LPTIM2 refused
 //   g  THROUGH STOP: the counter on each of the four kernel clocks
 //      across a real Stop 1, and the compare wake from Stop 0 and Stop 1
-//   h  THE THIRD SLEEP SITE in a real kernel: a deadline met on the wall
+//   h  THE THIRD SLEEP SITE in a real kernel: the compare a disarm leaves
+//      behind served as a lap, the Stop after it still armed; a deadline met on the wall
 //      and never early - and the RTC left at the chapter's own low-power
 //      split while it happens
 //   i  the two errata, as code and as measurement
@@ -679,6 +680,8 @@ void quiet_everything() {
 /// by hand says so: a letter that inherits the previous one's handler
 /// measures a wake that never happened the way it thought.
 volatile bool site_round = false;
+/// The site's vector entries (letter h's stale-compare leg reads them).
+volatile uint32_t site_isrs = 0;
 volatile bool kernel_live = false;
 volatile uint32_t lptim_irqs = 0;
 volatile uint32_t lptim_served0 = 0;
@@ -2627,6 +2630,48 @@ void tg_through_stop() {
 // =============================================================================
 // h - the third sleep site
 // =============================================================================
+/// THE COMPARE A DISARM LEAVES BEHIND (stm32g0/sleep.hpp, the LPTIM
+/// site's consequence 1): a round places its compare and is disarmed
+/// before it matches - what the manager's first event after a foreign
+/// wake does - and the next round arms a Stop with NOTHING waiting. The
+/// compare cannot be cleared, so the counter still meets it; the vector
+/// must serve that match as a lap and leave the Stop armed, where a site
+/// that took it for the round's alarm would consume the round's baseline
+/// and put the machine back on Sleep. Staged AWAKE: the Stop armed and
+/// never entered, the tick the deep arm paused resumed by the letter so
+/// that the HCLK ruler runs - which changes nothing the vector decides.
+constexpr uint32_t stale_deadline_ms = 200;
+/// The wait past the old compare: 200 ms of deadline in whole counts plus
+/// the one the site adds (consequence 4), the 2 to 3 counts a compare
+/// lands late on this block, one more for the vector - under 206 ms at
+/// the default 1024 Hz - with the HSI-rooted HCLK's 1 % and a margin of
+/// more than a third: 300 ms on the ruler.
+constexpr uint32_t stale_wait_us = 300'000;
+
+void th_stale_compare() {
+    Probe::deadline.arm(stale_deadline_ms);
+    const bool first = Site::arm(SleepDepth::deep) && Site::alarm_armed();
+    const uint32_t placed = Site::last_counts();
+    Site::disarm();
+    Probe::deadline.disarm();
+    const bool second = Site::arm(SleepDepth::deep) && !Site::alarm_armed();
+    P::Timebase::resume();   // the HCLK ruler again; the site's mode stays as armed
+    const uint32_t isrs0 = site_isrs;
+    brio::spin_us<Ruler>(stale_wait_us);
+    const uint32_t isrs = site_isrs - isrs0;
+    const SleepDepth still = Site::armed();
+    Site::disarm();
+    print(serial, "  the compare a disarm leaves behind: ", placed, " counts placed and disarmed, a Stop "
+          "armed with nothing waiting; ", stale_wait_us / 1000u, " ms later the vector had run ", isrs,
+          " time(s) and the site was armed at depth ", static_cast<uint32_t>(still), crlf);
+    bench.verdict("the round placed its compare and the next one, with no deadline, placed none",
+                  first && placed != 0u && second);
+    bench.verdict("THE COMPARE A DISARM LEAVES BEHIND IS SERVED AS A LAP: the counter met it inside the "
+                  "window (the vector ran) and the Stop armed after it is still a Stop, where a site "
+                  "that took it for the round's alarm would have put it back to a Sleep",
+                  isrs >= 1u && still == SleepDepth::deep);
+}
+
 void th_site() {
     feed();
     quiet_everything();
@@ -2709,6 +2754,8 @@ void th_site() {
     bench.verdict("a deadline-less round places no alarm at all", no_deadline && no_alarm);
     bench.verdict("and a round that never slept advances at most a tick",
                   napless <= 1u);
+
+    th_stale_compare();
 
     // THE ROUND TRIP.
     K::init_all();
@@ -3626,6 +3673,7 @@ extern "C" void BRIO_STM32G0_USART2_HANDLER() { (void)Serial::isr(); }
 extern "C" void BRIO_STM32G0_LPTIM1_HANDLER() {
     if (site_round) {
         Site::isr();
+        site_isrs = site_isrs + 1u;
         return;
     }
     const uint32_t n = lptim_irqs;

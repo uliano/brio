@@ -716,7 +716,8 @@ gate open, PE set and the block a configured target - an own address in
 OADDR1, a second one (ENDUAL) or the general call (ENGC), which
 `addresses()` alone writes, a host's `init()` never and the block's reset
 clears - so a host on the same instance is not taken for a client, and
-the host's `commit()` stands down on the same test (the driver gaps). The polled
+the host's `prepare()`, `commit()` and `fail_over()` stand down on the same
+test (the driver gaps). The polled
 surface is `addressed()`, `answer_address()` (which also says whether
 the host reads), `data_ready()`/`take()`, `data_wanted()`/`give()`,
 `acknowledge()`, `stop_seen()`/`clear_stop()`, `host_nacked()`, and

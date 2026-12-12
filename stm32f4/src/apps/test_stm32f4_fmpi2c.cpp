@@ -70,7 +70,8 @@
 //      touching no stream, `dma` refused on the engineless one), the last
 //      written byte of a write-then-read refused on the pump and under `dma`,
 //      the next write byte for byte after any refusal, and a START parked
-//      behind a held SDA taken by the clear start() opens with; a failure
+//      behind a held SDA taken by an ICR write, start() over one answering
+//      i2c_bus_busy with nothing written; a failure
 //      where nothing answers 0x3A (the self-link's wires are this board's)
 //   q  THE PUMP'S ENTRIES on the self-link: the event vector's entries counted
 //      per Request shape, identities; a late entry staged with the vector's
@@ -89,9 +90,14 @@
 //   w  THE TARGET FOLLOWS A CLOCK ROUND on the self-link: I2C1's target one of the
 //      DynamicClock's users, brought up once and never again - told not to acknowledge,
 //      still silent after a round to 48 MHz, then at 48 and 16 MHz FREQ read back the
-//      rung's, CCR and TRISE init()'s, and letter m's eight shapes exact at 100 and
+//      rung's, CCR and TRISE init()'s, and letter m's nine shapes exact at 100 and
 //      400 kHz; a round done with the host's closing NACK unread at the target, the
 //      NACK still standing after it
+//   x  BOTH ROLES OF ONE INSTANCE ACROSS A CLOCK ROUND: a DynamicClock listing
+//      FMPI2C1's host and client and I2C1's host and client, the two targets
+//      up and the hosts not - at 16 MHz and back at 180 MHz FMPI2C1 still
+//      refusing as the program told it (CR2.NACK) and I2C1 still acknowledging
+//      with init()'s CCR and TRISE
 //
 // and against the desk partner's `twi_peer` (the second set, `t`):
 //   n  Fast-mode Plus acknowledged, a held SDA and a held clock, the commit
@@ -743,6 +749,9 @@ struct SclReading {
 
 /// The rising edges a period is dated over, SclReading's reason beside it.
 constexpr uint32_t scl_dated_edges = 8u;
+/// The rising edges a probe's tenure gives the pad: nine clocks (eight
+/// address bits and the acknowledge slot) and SCL's rise for the STOP.
+constexpr uint32_t probe_rising_edges = 10u;
 
 template <typename Pad = SclPad>
 SclReading count_scl() {
@@ -886,7 +895,17 @@ void tf_speeds() {
                 (void)host_ready();
                 return;
             }
-            const SclReading r = timed_probe(0x42, s);
+            // A probe's tenure is nine clocks and the STOP's rise: ten rising
+            // edges (probe_rising_edges). A count with fewer missed one - a
+            // short high phase at Fm+ with an entry inside the loop, seen once
+            // as nine edges and a mean of 243 cycles for 202 - and its mean is
+            // no period, nor is one a tick's entry lengthened; either is taken
+            // again, twice at most, as the told rows below take a ticked one.
+            SclReading r = timed_probe(0x42, s);
+            for (uint8_t again = 0; (r.ticked || r.edges < probe_rising_edges) && again != 2u; ++again) {
+                r = timed_probe(0x42, s);
+            }
+            const bool whole = !r.ticked && r.edges >= probe_rising_edges;
             const uint8_t st = Host::status();
             const uint32_t high = r.shortest == 0u ? 0u : SysClock::hz / r.shortest;
             const uint32_t mean_hz = r.average == 0u ? 0u : SysClock::hz / r.average;
@@ -928,8 +947,10 @@ void tf_speeds() {
                 never_faster = false;
             }
             if (rows[k].kernel == FmpI2cClock::pclk) {
-                sync_pclk[i] = sync_ns;
-                sync_slack[i] = r.gaps == 0u ? 0u : r.poll / r.gaps + 1u;
+                if (whole) {
+                    sync_pclk[i] = sync_ns;
+                    sync_slack[i] = r.gaps == 0u ? 0u : r.poll / r.gaps + 1u;
+                }
                 if (i == 0u) {
                     sm_pclk = high;
                 } else if (i == 1u) {
@@ -978,7 +999,12 @@ void tf_speeds() {
         wire.sync_ns = static_cast<uint16_t>(sync_pclk[i]);
         FmpI2cHostConfig c = base_config;
         c.bus = wire;
-        if (sync_pclk[i] == 0u || !Host::init(clock, c) || !Host::speed_ok(s)) {
+        if (sync_pclk[i] == 0u) {
+            print(serial, "  APB1   ", speed_name(i), " no whole count to state (three tries): not told, "
+                  "not judged", crlf);
+            continue;
+        }
+        if (!Host::init(clock, c) || !Host::speed_ok(s)) {
             exact = false;
             continue;
         }
@@ -1701,7 +1727,8 @@ struct Far {
 /// The tenure shapes through one host at one speed against the far end:
 /// the probe, an absent address, a write of eight, reads of one, two,
 /// three, four and eight, a write of two then a read of four. Returns how
-/// many of the eight came back exact.
+/// many of the nine (self_shape_count) came back exact.
+constexpr uint8_t self_shape_count = 9;
 template <typename Bus>
 uint8_t self_shapes(FmpI2cSpeed speed) {
     uint8_t exact = 0;
@@ -1836,13 +1863,13 @@ void tm_self_link() {
     for (const FmpI2cSpeed speed : {FmpI2cSpeed::standard_100k, FmpI2cSpeed::fast_400k}) {
         const uint8_t e = self_shapes<Host>(speed);
         print(serial, "  ", speed == FmpI2cSpeed::fast_400k ? "400" : "100",
-              " kHz, the pump: ", e, " of 9 shapes exact", crlf);
+              " kHz, the pump: ", e, " of ", self_shape_count, " shapes exact", crlf);
         exact = static_cast<uint8_t>(exact + e);
     }
     bench.verdict("THE FMPI2C1'S FIRST ACKNOWLEDGED BYTES: the probe, an absent address, a write "
                   "of eight, reads of one, two, three, four and eight and a write-then-read, "
                   "byte-exact against I2C1 at 100 and 400 kHz",
-                  exact == 18u);
+                  exact == 2u * self_shape_count);
 
     // The engines: the same shapes through DMA1 streams 5 and 2.
     Dma<1>::init();
@@ -1853,8 +1880,8 @@ void tm_self_link() {
     }
     dma_host_live = false;
     DmaHost::release();
-    print(serial, "  400 kHz, the engines: ", dma_exact, " of 9 shapes exact", crlf);
-    bench.verdict("... and through the DMA engines", dma_exact == 9u);
+    print(serial, "  400 kHz, the engines: ", dma_exact, " of ", self_shape_count, " shapes exact", crlf);
+    bench.verdict("... and through the DMA engines", dma_exact == self_shape_count);
 
     // THE ENGINE NAMED, judged on the streams: which mechanism carried a
     // half is read from the stream's memory address (zeroed before the
@@ -2013,8 +2040,11 @@ void tm_self_link() {
     // for as long as the line is held. The clear start() opens with writes
     // ADDRCF, which "also clears the START bit" (23.7.8, ES0298 2.12.6): at once
     // here, where the same sequence on the STM32G0B1RE's block leaves it standing
-    // (docs/stm32g0/i2c.md). So no START reaches start()'s CR2 store, and the
-    // store's own refusal has no branch in the host.
+    // (docs/stm32g0/i2c.md). start() never meets it: it reads the wire first
+    // (util/i2c_bus.hpp, judge_wire()) - BUSY stands under the held SDA, the
+    // lines are not both high - and answers i2c_bus_busy inside the call with
+    // nothing written, CR2 still the parked request's (NBYTES 1, START set). The
+    // PE cycle recover() makes takes the START (23.4.6).
     using HeldSda = Pin<'B', 9>;
     HeldSda::clear();
     HeldSda::output(false, {.open_drain = true});
@@ -2026,12 +2056,14 @@ void tm_self_link() {
     const bool taken = !S::starting();
     (void)S::transfer_now(self_addr, false, 1, true);
     (void)delay_us(clock, 200u);
+    const bool parked_again = S::starting();
     Host::Request parked_on{};
     parked_on.addr = self_addr;
     parked_on.tx = lend<Lease::reply>(static_cast<const uint8_t*>(eight_out));
     parked_on.tx_len = 2;
     xfer_done = false;
     const bool sync_over = Host::start(parked_on);
+    const uint8_t status_over = Host::status();
     const uint32_t cr2_over = S::cr2();
     (void)Host::recover();
     const bool recovered = !S::starting();
@@ -2039,12 +2071,16 @@ void tm_self_link() {
     (void)delay_us(clock, 200u);
     (void)host_ready();
     print(serial, "  a START parked behind a held SDA: stood ", stood, ", the clear took it ", taken,
-          "; start() over one answered ", sync_over, ", CR2 ", hex(cr2_over), crlf);
-    bench.verdict("A START STILL STANDING IS TAKEN BY THE CLEAR THAT OPENS start() on this block: "
-                  "parked behind a held SDA it stood, the ICR write took it at once, and start() "
-                  "over one answers false with its own NBYTES and START in CR2",
-                  stood && taken && !sync_over && recovered &&
-                      ((cr2_over & FMPI2C_CR2_NBYTES_Msk) >> FMPI2C_CR2_NBYTES_Pos) == 2u &&
+          "; start() over one parked again answered ", sync_over, ", status ", status_over,
+          " (i2c_bus_busy ", i2c_bus_busy, "), CR2 ", hex(cr2_over), "; the PE cycle took it ",
+          recovered, crlf);
+    bench.verdict("A START STILL STANDING IS TAKEN BY THE ICR WRITE on this block: parked behind a held "
+                  "SDA it stood, and the clear took it at once",
+                  stood && taken);
+    bench.verdict("... and start() over one parked again answers i2c_bus_busy inside the call, CR2 still "
+                  "the parked request's (NBYTES 1, START set), and the PE cycle takes it",
+                  parked_again && sync_over && status_over == i2c_bus_busy && recovered &&
+                      ((cr2_over & FMPI2C_CR2_NBYTES_Msk) >> FMPI2C_CR2_NBYTES_Pos) == 1u &&
                       (cr2_over & FMPI2C_CR2_START) != 0u);
 }
 
@@ -2413,7 +2449,7 @@ RateChange far_round() {
 
 /// One rung reached with the target as it stands: the round's answer, FREQ
 /// read back the rung's APB1 in megahertz, CCR and TRISE as `init_timing`
-/// (init()'s), letter m's eight shapes exact at both speeds.
+/// (init()'s), letter m's nine shapes exact at both speeds.
 template <uint8_t i>
 bool far_rung(uint32_t apb1, const I2cTiming& init_timing) {
     const bool done = far_round<i>() == RateChange::done;
@@ -2424,9 +2460,10 @@ bool far_rung(uint32_t apb1, const I2cTiming& init_timing) {
           done ? "done" : "NOT done", "): the target's FREQ ", now.freq_mhz, " against APB1's ",
           apb1 / 1'000'000u, " MHz, CCR ", now.ccr, " TRISE ", now.trise, " (init()'s ",
           init_timing.ccr, ", ", init_timing.trise, "); shapes exact ", std_exact,
-          "/8 at 100 kHz, ", fast_exact, "/8 at 400 kHz", crlf);
+          "/", self_shape_count, " at 100 kHz, ", fast_exact, "/", self_shape_count, " at 400 kHz", crlf);
     return done && now.freq_mhz == apb1 / 1'000'000u && now.ccr == init_timing.ccr &&
-           now.trise == init_timing.trise && std_exact == 8u && fast_exact == 8u;
+           now.trise == init_timing.trise && std_exact == self_shape_count &&
+           fast_exact == self_shape_count;
 }
 
 void tw_target_round() {
@@ -2483,7 +2520,7 @@ void tw_target_round() {
     const bool mid = far_rung<1>(Core48::pclk1_hz, init_timing);
     const bool slow = far_rung<2>(Core16::pclk1_hz, init_timing);
     bench.verdict("at 48 MHz, the target not brought up again: FREQ the rung's APB1, CCR and "
-                  "TRISE as init() wrote them, and the eight shapes exact at 100 and 400 kHz",
+                  "TRISE as init() wrote them, and the nine shapes exact at 100 and 400 kHz",
                   mid);
     bench.verdict("... and a round to 16 MHz the same", slow);
 
@@ -2508,13 +2545,13 @@ void tw_target_round() {
     print(serial, "  AF unread: ", standing ? "standing" : "NOT standing", " before the round and ",
           still ? "standing" : "NOT standing", " after it, the target's prepare() ",
           target_ready ? "ready" : "NOT ready", ", the round ", static_cast<uint32_t>(round),
-          ", FREQ ", freq_home, ", shapes exact ", exact_home, "/8", crlf);
+          ", FREQ ", freq_home, ", shapes exact ", exact_home, "/", self_shape_count, crlf);
     bench.verdict("with the host's closing NACK unread at the target, the target's prepare() is "
                   "ready, a round to the boot rate is done, and the NACK still stands after it "
-                  "(nothing cleared): FREQ the boot rate's APB1 and the eight shapes exact once "
+                  "(nothing cleared): FREQ the boot rate's APB1 and the nine shapes exact once "
                   "it is read",
                   read && standing && target_ready && round == RateChange::done && still &&
-                      freq_home == SysClock::pclk1_hz / 1'000'000u && exact_home == 8u);
+                      freq_home == SysClock::pclk1_hz / 1'000'000u && exact_home == self_shape_count);
 
     // Home, whatever the stages answered: the boot rate, the target down, the
     // host on the static clock.
@@ -2524,6 +2561,115 @@ void tw_target_round() {
     const bool host_back = host_ready();
     bench.verdict("the core back at the boot rate and the host up again on the static clock",
                   home_end == RateChange::done && host_back);
+}
+
+// =============================================================================
+// x - both roles of one instance across a clock round, both blocks
+// =============================================================================
+//
+// A clock whose users are BOTH roles of FMPI2C1 (this suite's FmpI2cHost and
+// FmpI2cClient) and BOTH roles of I2C1 (I2cHost and I2cClient), each target
+// listed before its host: the two targets up on the self-link, the two hosts
+// never brought up by this letter (each released first), and nothing
+// addressing either target. A host that re-timed a block it does not hold
+// would land after the target's own commit and be what the registers keep:
+//   FMPI2C1: its TIMINGR written in 23.4.6's PE cycle, which clears CR2's
+//            NACK (23.7.2) - a target the program told to refuse is no
+//            longer refusing;
+//   I2C1:    its row written with PE cleared (27.6.8, 27.6.9), which clears
+//            CR1's ACK (27.6.1) - the target stops acknowledging its own
+//            address - and its CCR and TRISE at the new rate in place of the
+//            target's init()'s.
+// The letter takes the boot rate's 180 MHz (APB1 45 MHz) to the HSI's 16 MHz
+// and back, and judges at each rung: FMPI2C1's NACK as the program left it
+// (set), PE set and OA1EN set; I2C1's ACK set, PE set, OAR1 as init() wrote
+// it, CCR and TRISE init()'s and FREQ the rung's APB1. Every verdict is an
+// equality or a flag: no bound is chosen here. Nothing prints at 16 MHz (the
+// HSI's console, docs/stm32f4/clock.md); every figure is taken on the way.
+
+/// The clock of this letter alone: the boot rate and the HSI, the console,
+/// the tick, and the two roles of each block, targets first.
+using Roles = DynamicClock<Rates<SysClock, Core16>, Ticker, Serial, Peer, Host, ClassicTarget, ClassicHost>;
+using RolesRounds = brio::RateRound<brio::Managed<brio::Stm32f4Platform<>, Roles>>;
+constexpr Roles roles;
+
+template <uint8_t i>
+RateChange roles_round() {
+    return brio::drained_switch<Ruler, Serial>([] { return RolesRounds::template set_index<i>(); });
+}
+
+/// What the two blocks hold at a rung.
+struct RolesSeen {
+    RateChange round = RateChange::refused;
+    bool fmp_nack = false;      ///< FMPI2C1 CR2.NACK
+    bool fmp_up = false;        ///< FMPI2C1 PE and OA1EN
+    I2cTiming classic{};        ///< I2C1 FREQ, CCR, TRISE
+    bool classic_ack = false;   ///< I2C1 CR1.ACK
+    bool classic_pe = false;
+    uint32_t classic_oar1 = 0;
+};
+
+RolesSeen roles_take(RateChange r) {
+    return RolesSeen{r,
+                     (S::cr2() & FMPI2C_CR2_NACK) != 0u,
+                     S::enabled() && (S::oar1() & FMPI2C_OAR1_OA1EN) != 0u,
+                     Classic::timing(),
+                     Classic::acknowledging(),
+                     Classic::enabled(),
+                     static_cast<uint32_t>(Classic::regs().OAR1)};
+}
+
+void roles_print(const char* what, const RolesSeen& s) {
+    print(serial, "  ", what, ": round ", s.round == RateChange::done ? "done" : "NOT done",
+          "; FMPI2C1 NACK ", s.fmp_nack ? 1u : 0u, ", PE and OA1EN ", s.fmp_up ? "set" : "NOT set",
+          "; I2C1 FREQ ", s.classic.freq_mhz, ", CCR ", s.classic.ccr, ", TRISE ", s.classic.trise,
+          ", PE ", s.classic_pe ? 1u : 0u, ", ACK ", s.classic_ack ? 1u : 0u, ", OAR1 ",
+          hex(s.classic_oar1), crlf);
+}
+
+void tx_both_roles() {
+    const RateChange home = roles_round<0>();
+    Host::release();
+    ClassicHost::release();
+    bus_ao_live = false;
+    dma_host_live = false;
+    classic_host_live = false;
+    peer_live = true;
+    const bool fmp_up = Peer::init(roles, FmpI2cAddressConfig{.own = 0x2A}, FmpI2cSpeed::standard_100k,
+                                   base_config);
+    S::nack_next(true);   // the program refusing: what a round must leave as found
+    Far::live = true;
+    Far::refuse_at = 0;
+    Far::deaf_at = 0;
+    const bool classic_up = ClassicTarget::init(roles, I2cAddressConfig{.own = self_addr});
+    const RolesSeen at_init = roles_take(home);
+    const RolesSeen r16 = roles_take(roles_round<1>());
+    const RolesSeen r180 = roles_take(roles_round<0>());
+    const auto kept = [&](const RolesSeen& s, uint32_t apb1) {
+        return s.round == RateChange::done && s.fmp_nack && s.fmp_up && s.classic_ack && s.classic_pe &&
+               s.classic_oar1 == at_init.classic_oar1 && s.classic.ccr == at_init.classic.ccr &&
+               s.classic.trise == at_init.classic.trise && s.classic.freq_mhz == apb1 / 1'000'000u;
+    };
+    const bool v = home == RateChange::done && fmp_up && classic_up && at_init.fmp_nack && at_init.fmp_up &&
+                   at_init.classic_ack && kept(r16, Core16::pclk1_hz) && kept(r180, SysClock::pclk1_hz);
+
+    // Home: the targets down, the static host back.
+    S::nack_next(false);
+    Peer::release();
+    peer_live = false;
+    ClassicTarget::release();
+    Far::live = false;
+    const bool host_back = host_ready();
+
+    roles_print("both targets at their init(), 180 MHz", at_init);
+    roles_print("after a round to 16 MHz", r16);
+    roles_print("after a round back to 180 MHz", r180);
+    bench.verdict("a round lists both roles of FMPI2C1 and of I2C1, the two targets up and the two "
+                  "hosts not: at 16 MHz and back at 180 MHz FMPI2C1 still refuses (CR2.NACK as the "
+                  "program left it) and I2C1 still acknowledges (ACK set) with its own address and "
+                  "init()'s CCR and TRISE, FREQ the rung's APB1 (16, then 45)",
+                  v);
+    bench.verdict("the targets released and the host up again on the static clock", host_back);
 }
 
 // =============================================================================
@@ -3211,15 +3357,24 @@ void tp_refusals() {
                                            FmpI2cSpeed::fast_400k, I2cEngine::dma);
         const bool stream_off = (DmaStream<TxEngine::controller, TxEngine::stream>::regs().CR &
                                  DMA_SxCR_EN) == 0u;
-        while (Ticker::ticks() - t0 < h.ms + 5u) {
-        }
+        // The hold ends at the partner's deadline, which its loop reads once
+        // every 65536 turns (stm32g0/src/apps/twi_peer.cpp, run_hold_sda()):
+        // a turn of at most 16 cycles at 64 MHz puts the release up to 16.4 ms
+        // past h.ms, so SDA is waited for up to h.ms + 18 ms from t0 (taken
+        // after the hold began), then twi_link's arm margin for the partner
+        // to be back on its command address.
+        const bool released = brio::wait_until<Ruler>([] { return SdaPad::read(); },
+                                                      (h.ms + 18u) * 1'000u);
+        const uint32_t held_for = Ticker::ticks() - t0;
+        wait_ms(twilink::arm_ms);
         const bool next = LinkOnPump::command_once(Op::ping, trial_out, 0);
         print(serial, "  a request into a held line after a PE cycle, under dma: status ", st,
-              " (i2c_line_held ", i2c_line_held, "), the stream off ", stream_off, "; the next request ",
+              " (i2c_line_held ", i2c_line_held, "), the stream off ", stream_off, "; the line ",
+              released ? "released" : "STILL HELD", " ", held_for, " ms after the hold began; the next request ",
               next ? "whole" : "WRONG", crlf);
         bench.verdict("a request into a held line after a PE cycle, under dma: i2c_line_held inside start(), "
                       "the stream never armed, and the next request whole",
-                      held && st == i2c_line_held && stream_off && next);
+                      held && st == i2c_line_held && stream_off && released && next);
         dma_host_live = false;
     }
     (void)host_ready();
@@ -4811,6 +4966,7 @@ int main() {
     bench.letter('u', "THE RECEIVE STREAM UNDER A REAL LOAD", tu_load);
     bench.letter('v', "A LOAD THAT TAKES ALL OF APB1, by name only", tv_all_of_apb1, false);
     bench.letter('w', "THE TARGET FOLLOWS A CLOCK ROUND, never brought up again", tw_target_round);
+    bench.letter('x', "BOTH ROLES OF ONE INSTANCE ACROSS A CLOCK ROUND, both blocks", tx_both_roles);
     bench.second_letter('n', "THE DESK PARTNER: Fm+ acknowledged, a held SDA, a held clock",
                         tn_partner);
     bench.second_letter('o', "ES0298 2.12.8: writes in and out of the clock-ratio band",

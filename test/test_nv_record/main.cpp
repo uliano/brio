@@ -52,12 +52,16 @@ struct FakeStore {
     static inline uint16_t finishes = 0;
     static inline uint16_t reads_while_busy = 0;   ///< reads during a write
     static inline int32_t power_left = -1;   ///< writes before the cut; -1 never
+    static inline uint16_t started = 0;            ///< writes accepted
+    static inline int32_t stall_after = -1;        ///< writes accepted before a busy store never
+                                                   ///< becomes ready; -1 never
 
     static void reset(bool deferred = false) {
         for (uint16_t i = 0; i < bytes; ++i) {
             cells[i] = 0xFF;
         }
-        writes = refusals = finishes = reads_while_busy = 0;
+        writes = refusals = finishes = reads_while_busy = started = 0;
+        stall_after = -1;
         refuse_next = busy_flag = false;
         defer = deferred;
         interrupt_armed = ready_flag_ = false;
@@ -78,6 +82,7 @@ struct FakeStore {
             ++refusals;
             return false;
         }
+        ++started;
         if (power_left == 0) {
             return true;              // the chip is off: nothing lands
         }
@@ -108,7 +113,12 @@ struct FakeStore {
     }
 
     static bool ready() { return !busy_flag; }
+    /// Ready, or false - the bounded wait run out - for a busy store once
+    /// `stall_after` writes were accepted: the write in flight never ends.
     static bool wait_ready() {
+        if (busy_flag && stall_after >= 0 && started >= static_cast<uint32_t>(stall_after)) {
+            return false;
+        }
         settle();
         return true;
     }
@@ -508,6 +518,8 @@ struct RunStore {
     static inline uint16_t finishes = 0;
     static inline bool refuse_next = false;
     static inline int32_t power_left = -1;  ///< operations before the cut; -1 never
+    static inline int32_t stall_after = -1; ///< operations before a busy store never becomes
+                                            ///< ready; -1 never
     static inline bool defer = false;
     static inline bool busy_flag = false;
     static inline bool interrupt_armed = false;
@@ -524,6 +536,7 @@ struct RunStore {
         ops = run_ops = over_room = reads_while_busy = finishes = 0;
         refuse_next = busy_flag = interrupt_armed = ready_flag_ = false;
         power_left = -1;
+        stall_after = -1;
         defer = deferred;
     }
 
@@ -597,7 +610,12 @@ struct RunStore {
     }
 
     static bool ready() { return !busy_flag; }
+    /// Ready, or false - the bounded wait run out - for a busy store once
+    /// `stall_after` operations were started: the one in flight never ends.
     static bool wait_ready() {
+        if (busy_flag && stall_after >= 0 && ops >= static_cast<uint32_t>(stall_after)) {
+            return false;
+        }
         settle();
         return true;
     }
@@ -978,6 +996,41 @@ TEST_CASE("a consumed panic record never comes back, wherever the next report "
             CHECK(r->context == 0x22);
         }
     }
+}
+
+TEST_CASE("a write whose wait runs out is not counted: the byte path and the "
+          "run path count only the writes the store was seen to end") {
+    // The byte path: the second byte's write never ends. The first is
+    // counted at the second's wait, the second is not.
+    FakeStore::reset(true);
+    FakeStore::stall_after = 2;
+    CHECK(Rec::store(Settings{0x1234, 0x56, 0x78}) == 1);
+    CHECK(FakeStore::started == 2);
+    CHECK(FakeStore::finishes == 1);
+    // The last write of the record never ends: every byte but it counted.
+    FakeStore::reset(true);
+    const uint16_t all = Rec::store(Settings{0x1234, 0x56, 0x78});
+    FakeStore::reset(true);
+    FakeStore::stall_after = all;
+    CHECK(Rec::store(Settings{0x1234, 0x56, 0x78}) == all - 1u);
+
+    // The run path: the first run's operation never ends, so nothing is
+    // counted though the run was started.
+    using Store = RunStore<8>;
+    using RunRec = NvRecord<Settings, Store, 4>;   // two runs: a unit boundary inside
+    Store::reset(true);
+    Store::stall_after = 1;
+    CHECK(RunRec::store(Settings{0x1234, 0x56, 0x78}) == 0);
+    CHECK(Store::ops == 1);
+    // The second run's never ends: the first run's bytes alone counted.
+    Store::reset(true);
+    const uint16_t both = RunRec::store(Settings{0x1234, 0x56, 0x78});
+    Store::reset(true);
+    Store::stall_after = 2;
+    const uint16_t first = RunRec::store(Settings{0x1234, 0x56, 0x78});
+    CHECK(Store::ops == 2);
+    CHECK(first > 0u);
+    CHECK(first < both);
 }
 
 TEST_CASE("a power cut between the runs of a store leaves the old value, the "

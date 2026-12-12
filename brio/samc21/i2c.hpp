@@ -1704,8 +1704,12 @@ private:
         // clocks one more byte in whatever ACKACT says).
         if ((p & I2cmFlag::sb) != 0u) {
             const uint8_t pos = pos_;
-            (void)S::stop(true);
-            (void)S::wait_sysop();
+            // Both bounded on SYSOP (33.6.6): one that runs out is a block
+            // that no longer synchronizes, and the tenure ends with an
+            // error, the last byte not read - never i2c_ok.
+            if (!S::stop(true) || !S::wait_sysop()) {
+                return finish(i2c_bus_error);
+            }
             const uint8_t v = S::data();
             if (rx_ != nullptr && pos < rx_len_) {
                 rx_[pos] = v;

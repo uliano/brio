@@ -686,8 +686,21 @@ public:
 
     /// Stop the channel (DmaChannel::reset()) and forget the block,
     /// counted as nothing; the binding is written back for the next
-    /// start. The owner's verb when it puts its peripheral away.
-    static void stop() { bind(); }
+    /// start. The owner's verb when it puts its peripheral away. The block
+    /// in flight is dropped before the channel stops, as abandon() takes its
+    /// end: masked for the two stores, the engine marked busy and its end
+    /// taken, so a block that completes while reset() suspends the channel
+    /// (TCF instead of SUSPF, reset()'s comment) reports nothing through
+    /// complete() and no claim() starts a block under the stop; bind() takes
+    /// both down.
+    static void stop() {
+        {
+            InterruptGuard guard;
+            st_.busy = true;
+            st_.ending = true;
+        }
+        bind();
+    }
 
 private:
     template <typename T>

@@ -732,13 +732,23 @@ struct LptimPwm {
         if (!L::set_compare(ch, lptim_pwm_compare(top, 0u)) || !L::wait_cmp_ok(ch)) {   // duty 0
             return false;
         }
-        L::clear_flags(LptimFlag::cmp1ok | LptimFlag::cmp2ok);
+        // This channel's CMPxOK is left standing: it says no write is in
+        // flight, which the first duty() waits for. The other's is cleared.
+        L::clear_flags(ch == 0 ? LptimFlag::cmp2ok : LptimFlag::cmp1ok);
         return L::start_continuous();
     }
-    static void duty(uint16_t v) {
-        (void)L::wait_cmp_ok(ch);
+    /// The duty, in counts out of `max`: waits, bounded, for the previous
+    /// write's CMPxOK before it stores (a second write before it is the
+    /// one the chapter forbids). False, with nothing stored, when that
+    /// write did not complete inside the bound (a kernel clock that
+    /// stopped) or the block refuses the store. A setup's or an active
+    /// object's verb, not a handler's.
+    static bool duty(uint16_t v) {
+        if (!L::wait_cmp_ok(ch)) {
+            return false;
+        }
         L::clear_flags(ch == 0 ? LptimFlag::cmp1ok : LptimFlag::cmp2ok);
-        (void)L::set_compare(ch, lptim_pwm_compare(top, v));
+        return L::set_compare(ch, lptim_pwm_compare(top, v));
     }
     static uint16_t duty() {
         const uint16_t c = L::compare(ch);

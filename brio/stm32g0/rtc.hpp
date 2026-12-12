@@ -182,6 +182,7 @@
 #include "stm32g0/device_tables.hpp"
 #include "stm32g0/exti.hpp"
 #include "stm32g0/nvic.hpp"
+#include "stm32g0/watchdog_wait.hpp"
 
 namespace brio {
 
@@ -306,11 +307,21 @@ struct RtcDomain {
     /// Bounded wait for LSERDY: the one verb of this type that blocks,
     /// polling with interrupts on. False = the crystal did not start in
     /// `spins` turns, which is a fact about the board (no crystal
-    /// fitted, or a bad one) and not an error to be swallowed.
+    /// fitted, or a bad one) and not an error to be swallowed - or a
+    /// running watchdog would not let it wait: one is served at every turn
+    /// where a kick is always safe, and the wait cut or refused where it
+    /// is not (stm32g0/watchdog_wait.hpp).
     static bool lse_wait_ready(uint32_t spins = ready_spins) {
+        if (lse_ready()) {
+            return true;
+        }
+        WatchdogDuringWait w;
         for (uint32_t i = 0; i < spins; ++i) {
             if (lse_ready()) {
                 return true;
+            }
+            if (!w.serve()) {
+                return false;
             }
         }
         return false;

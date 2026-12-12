@@ -675,7 +675,15 @@ negatives fence, and the site's letter sleeps on them the moment its
 `site_cfg` says so, which no build of the suite does; and the
 once-a-lap wake that consequence 1 predicts (a standing compare firing
 64 seconds after a deadline-less round) is argued from the registers
-and has not been sat out on the bench.
+and has not been sat out on the bench. That match is served as a lap:
+`alarm_armed()` rises only once the round's own compare has landed (its
+CMPOK served) and falls at disarm(), and `isr()` takes a compare match
+with it down for a lap - acknowledged, the clock restored, the Stop and
+the round's baseline left alone - where it used to consume the baseline
+and put the machine back on Sleep. The LPTIM suite's letter h stages it
+awake (a compare placed, the round disarmed, a Stop armed with nothing
+waiting, the old compare's count waited past, the site judged still
+armed for a Stop); its runs on the STM32G0B1RE would measure it.
 
 The serial wake's own gaps: USART3's EXTI line is published and never
 armed (USART2 woken from Stop 0 by a host's byte, USART1 from Stop 0 and

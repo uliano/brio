@@ -1078,11 +1078,17 @@ struct LptimPwm {
     /// the chapter promises "unpredictable results" - so this waits,
     /// bounded (write_spins), when the previous duty is still landing,
     /// and is a setup's or an active object's verb, not a handler's.
-    static void duty(uint16_t v) {
-        (void)L::wait_cmp_ok();
+    /// False, with nothing stored, when the previous write did not
+    /// complete inside the bound (a kernel clock that stopped) - a second
+    /// write then is the one the chapter forbids - or when the block is
+    /// not enabled.
+    static bool duty(uint16_t v) {
+        if (!L::wait_cmp_ok()) {
+            return false;
+        }
         (void)L::clear_flags(LptimFlag::cmpok);
         const uint16_t compare = v >= max ? 0u : static_cast<uint16_t>(max - v);
-        (void)L::set_cmp(compare);
+        return L::set_cmp(compare);
     }
     static uint16_t duty() {
         const uint16_t compare = L::cmp();

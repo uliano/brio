@@ -514,10 +514,19 @@ waits for it before every measured sleep.
 RTC backup register, the wake-up timer 2 s out, `Pwr::enter(standby)`:
 the next boot finds PWR_CSR.SBF set and the token intact.
 
-**The debugger's three bits were all SET at boot** - OpenOCD's
+**The debugger's three bits are SET at boot after an OpenOCD session**:
 `target/stm32f4x.cfg` writes them at every connection and they survive
-every reset but a power-on. `main()` takes them down before a sleep is
-weighed. A CURIOSITY worth knowing: once the probe has detached, a write
+every reset but a power-on. `main()` takes DBG_STOP and DBG_STANDBY
+down before a sleep is weighed, and that clear alone did not stand on the STM32F446RE behind a
+`brio flash` session that parks the core before its reset: letter `c`
+read DBG_STOP still set, and letter `d` weighed every regulator variant
+at the same 4545 us a lap, the flash's power-down costing nothing and
+PWR_CSR.UDRDY never set - a Stop that kept HCLK. So `brio flash` ends
+every STM32F4 flash as it ends a G0's and an H5's: the core reset and
+halted at its reset vector, DBG_STOP and DBG_STANDBY cleared, then run
+([../probes/st-link.md](../probes/st-link.md)); with it the two read
+clear at boot, the variants weigh apart again (92 us for the flash's
+power-down) and UDRDY records the under-drive. A CURIOSITY worth knowing: once the probe has detached, a write
 to DBGMCU_CR does not take - the three bits read back 0 after being
 written as a set - while DBGMCU_IDCODE beside them still reads DEV 0x421
 REV 0x1000. So the register can be read and cleared at boot, when the
@@ -525,8 +534,12 @@ debug power domain is still up, and is inert afterwards. With a probe
 still attached (an STLINK-V3 over SWD on the STM32F411) a later set
 takes and a later clear does not - the register belongs to the debug
 domain and the probe, not to the program; what a sleep-measuring program
-can rely on is the clear it makes at boot, and the frozen tick is the
-proof that it took.
+can rely on is a clear made with the core halted before it runs, and
+letter `c`'s frozen tick and letter `d`'s spread of the variants are the
+proof that it took. DBG_SLEEP is left set by both, the flash and
+`main()` (letter `i` puts it back as it found it): with it clear the
+image's idle WFI stops HCLK, and a probe with no NRST wire, the black
+pill's, then cannot examine the core for the next flash.
 
 **The PVD** takes all eight of its codes (2.0, 2.1, 2.3, 2.5, 2.6, 2.7,
 2.8, 2.9 V on this part class) and never reports VDD below any of them

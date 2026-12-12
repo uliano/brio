@@ -1818,8 +1818,9 @@ void te_flags() {
             }
         }
         const bool busy_stands = S1::busy();
-        const auto last = S1::stop_receive_only(SpiDataSize::bits8);
-        const bool stopped = !S1::enabled();
+        const auto stop = S1::stop_receive_only(SpiDataSize::bits8);
+        const auto& last = stop.last;
+        const bool stopped = !S1::enabled() && stop.stopped;
         print(serial, "  receive-only host: ", frames,
               " frames arrived with nothing written, BSY ",
               busy_stands ? "STANDS while SPE is up" : "was down",

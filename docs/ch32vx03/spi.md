@@ -362,7 +362,8 @@ register. That single fact shapes both roles:
   wrong thing to wait for. Such a host is stopped by dropping SPE in the
   gap between two frames and reading the last one out; the driver's
   `disable()` recognizes the configuration and does not wait, and
-  `stop_receive_only()` is the sequence. The chapter does not spell it -
+  `stop_receive_only()` is the sequence, answering the last frame and
+  whether BSY fell within its bounded wait. The chapter does not spell it -
   the bench does.
 
 ### The flags, and the sequence that clears each

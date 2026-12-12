@@ -66,10 +66,14 @@ false when another port is already using the line (a sense selected, an
 interrupt or an event unmasked), and a program that does not read that
 answer has a pad that raises nothing; the `static_assert` catches the
 same mistake at compile time across the pads the program lists in it.
-The configuring verbs are read-modify-writes of registers every line
-shares, with no guard of their own: they are setup verbs, called from
-`main()` or from an active object's handler, not from an interrupt
-handler.
+The configuring verbs of the EXTI block (`sense()`, `interrupt()`,
+`event()`, `trigger()`, `release()` and the line-level verbs over them)
+are read-modify-writes of registers every line shares, and each masks
+interrupts for its own load and store, a few instructions, so they may
+be called from any context. The multiplexer verbs (`select()`, `steal()`,
+`claim()`) read-modify-write SYSCFG_EXTICR with no guard of their own:
+they are setup verbs, called from `main()` or from one active object,
+not from an interrupt handler.
 
 The rest of this page, in order: the documents of record; what the
 silicon does (the lines and which exist, the multiplexer and its clock

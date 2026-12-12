@@ -1552,6 +1552,7 @@ void ti_surface() {
           dbg_standby_at_boot ? "SET" : "clear",
           " - the register survives every reset but a power-on, and a probe "
           "writes all three", crlf);
+    const bool sleep_found = Pwr::debug_in_sleep();
     Pwr::debug_low_power(true);
     const bool s1 = Pwr::debug_in_sleep();
     const bool t1 = Pwr::debug_in_stop();
@@ -1560,6 +1561,7 @@ void ti_surface() {
     const bool s0 = Pwr::debug_in_sleep();
     const bool t0 = Pwr::debug_in_stop();
     const bool b0 = Pwr::debug_in_standby();
+    Pwr::debug_in_sleep(sleep_found);   // put back: main()'s reason
     const DeviceIdcode id = DeviceIdcode::read();
     print(serial, "  written as a set they read back ", s1 ? "1" : "0", t1 ? "1" : "0",
           b1 ? "1" : "0", " and cleared again ", s0 ? "1" : "0", t0 ? "1" : "0",
@@ -1850,10 +1852,14 @@ int main() {
     const bool tick_ok = brio::Ticker::init(clock);
     brio::enable_interrupts();
 
-    // The three debug bits come down before anything is measured: what a
-    // probe left there would keep HCLK alive through a Stop and fake
-    // every number in this suite (pwr.hpp fact 6, ES0298 2.2.1).
-    brio::Pwr::debug_low_power(false);
+    // The Stop and Standby debug bits come down before anything is
+    // measured: what a probe left there would keep HCLK alive through a
+    // Stop and fake every number in this suite (pwr.hpp fact 6, ES0298
+    // 2.2.1). DBG_SLEEP is left as found: no letter's Sleep is weighed
+    // against HCLK, and with it clear the image's idle WFI stops HCLK, so
+    // a probe with no NRST could not reach this image for the next flash.
+    brio::Pwr::debug_in_stop(false);
+    brio::Pwr::debug_in_standby(false);
 
     // The RTC, as the wall clock AND as the timed site's instrument: one
     // init for both, because the site owns the whole peripheral.

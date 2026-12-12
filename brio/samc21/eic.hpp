@@ -22,17 +22,23 @@
  * and the program's EIC_Handler calling Eic::isr().
  *
  * Who calls what. init(), release(), clock_select(), configure_line(),
- * release_line() and nmi_configure() are setup verbs, with no guard of
- * their own (read-modify-write of the block's registers): main, or one
+ * release_line() and nmi_configure() are setup verbs: main, or one
  * active object's handler (an active object is a brio component with its
  * own event queue, served one event at a time by the kernel). The
  * enable-protected ones answer false and write nothing while the block
- * is enabled. init(), reset() and enable() wait for the block's
- * synchronization, bounded (0xFFFF polls), and answer false when it did
- * not complete. isr() is the body the program's EIC_Handler calls for
- * all sixteen lines, take_nmi() the body of NonMaskableInt_Handler; a
- * vector left undefined is the crt's silent spin. The flag and arming
- * verbs are single loads and stores. Nothing here masks interrupts.
+ * is enabled. configure_line() and release_line() mask interrupts
+ * around their test of the enable and their three read-modify-writes
+ * (a few loads and stores), so two of them on different lines, from
+ * whatever contexts, never write back each other's bits; the sequence
+ * around them - disable, configure, enable - is still one owner's, since
+ * a second owner's enable makes the first one's configure_line() answer
+ * false. The other setup verbs have no guard of their own. init(),
+ * reset() and enable() wait for the block's synchronization, bounded
+ * (0xFFFF polls), and answer false when it did not complete. isr() is
+ * the body the program's EIC_Handler calls for all sixteen lines,
+ * take_nmi() the body of NonMaskableInt_Handler; a vector left undefined
+ * is the crt's silent spin. The flag and arming verbs are single loads
+ * and stores.
  *
  *  Eic              the block: APB clock, the clock choice (GCLK_EIC or
  *                   CLK_ULP32K), reset and enable with their
@@ -401,10 +407,13 @@ public:
      * while the block is enabled instead of writing into registers the
      * silicon ignores. It is also the only verb that touches those
      * registers, which is what keeps the three descriptions of one line
-     * in step.
+     * in step. Masks interrupts (the platform's guard) for the enable's
+     * test and the three read-modify-writes, so a configure of another
+     * line from another context is never written back as found; it
+     * never waits.
      */
     static bool configure_line(uint8_t line, const EicLineConfig& cfg) {
-        if (!valid_line(line) || !eic_line_config_valid(cfg) || enabled()) {
+        if (!valid_line(line) || !eic_line_config_valid(cfg)) {
             return false;
         }
         const uint8_t reg = static_cast<uint8_t>(line / 8u);
@@ -412,10 +421,17 @@ public:
         const uint32_t field =
             (static_cast<uint32_t>(cfg.sense) << EIC_CONFIG_SENSE0_Pos) |
             (cfg.filter ? EIC_CONFIG_FILTEN0_Msk : 0u);
+        const uint32_t bit = static_cast<uint32_t>(1u) << line;
+        // The three registers hold every line's fields: their
+        // read-modify-writes are made under the mask, so a configure of
+        // another line from another context lands before or after this
+        // one, never between its load and its store.
+        InterruptGuard guard;
+        if (enabled()) {
+            return false;
+        }
         regs().EIC_CONFIG[reg] =
             (regs().EIC_CONFIG[reg] & ~(0xFu << shift)) | (field << shift);
-
-        const uint32_t bit = static_cast<uint32_t>(1u) << line;
         regs().EIC_ASYNCH =
             cfg.asynchronous ? (regs().EIC_ASYNCH | bit) : (regs().EIC_ASYNCH & ~bit);
         regs().EIC_EVCTRL =

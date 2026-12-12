@@ -22,8 +22,11 @@
  * Which context calls what. The configuring verbs - sense(), select(),
  * interrupt(), event(), release() and ExtInt's claim(), configure(),
  * arm() - are read-modify-writes of registers with no set/clear twins
- * (RTSR, FTSR, IMR, EMR, EXTICR), so two of them racing from two
- * contexts can lose a bit: call them from setup in main() or from an
+ * (RTSR, FTSR, IMR, EMR, EXTICR); those of the EXTI block's own
+ * registers (sense(), interrupt(), event()) mask interrupts for their
+ * load and store, a few instructions, so none loses another context's
+ * bit there, while the multiplexer (EXTICR) has no guard of its own and
+ * two calls racing from two contexts can lose a bit: call them from setup in main() or from an
  * active object's handler (an active object is a brio task the kernel
  * serves one event at a time), never from an interrupt handler that
  * may interrupt another configuring call. The pending clears and the
@@ -224,6 +227,7 @@ public:
             return false;
         }
         const uint32_t b = bit(line);
+        InterruptGuard guard;   // the pair, every line's: mask_bit()'s reason
         *rt = exti_sense_has_rising(s) ? (*rt | b) : (*rt & ~b);
         *ft = exti_sense_has_falling(s) ? (*ft | b) : (*ft & ~b);
         return true;
@@ -439,6 +443,11 @@ private:
             return false;
         }
         const uint32_t b = bit(line);
+        // Masked for the read-modify-write alone: the register is every
+        // line's, and a handler or a preempting active object that
+        // configures another line between the load and the store would
+        // have its bit written back as this load found it.
+        InterruptGuard guard;
         *reg = on ? (*reg | b) : (*reg & ~b);
         return true;
     }

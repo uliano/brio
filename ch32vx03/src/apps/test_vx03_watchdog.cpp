@@ -433,12 +433,12 @@ void tc_iwdg_registers() {
     const bool settled = Iwdg::wait_idle();
     (void)Iwdg::configure({.prescaler = IwdgPrescaler::div16, .reload = 0x0123});
     const bool settled_again = Iwdg::wait_idle();
-    const uint16_t reload_running = Iwdg::reload();
-    const IwdgPrescaler p = Iwdg::prescaler();
-    print(serial, "  with the LSI running: RLDR reads ", reload_running, " and PSCR /",
-          iwdg_prescaler_divider(p), ", STATR=", hex(Iwdg::status()), "; lsi_start() ",
-          lsi_up ? "ready" : "TIMED OUT", ", the flags ", settled ? "cleared" : "STANDING",
-          " and ", settled_again ? "cleared" : "STANDING", " (the LSE ",
+    const auto reload_running = Iwdg::reload();
+    const auto p = Iwdg::prescaler();
+    print(serial, "  with the LSI running: RLDR reads ", reload_running ? *reload_running : 0xFFFFu,
+          " and PSCR /", p ? iwdg_prescaler_divider(*p) : 0u, " (0xFFFF and /0: the update flag stood), STATR=",
+          hex(Iwdg::status()), "; lsi_start() ", lsi_up ? "ready" : "TIMED OUT", ", the flags ",
+          settled ? "cleared" : "STANDING", " and ", settled_again ? "cleared" : "STANDING", " (the LSE ",
           lse_running ? "running" : "stopped", ")", crlf);
     bench.verdict("with the oscillator running the same write arrives, both flags clear "
                   "within their bounded wait, and the prescaler and reload read back whole",
@@ -454,13 +454,14 @@ void tc_iwdg_registers() {
     // LOCK and not the clock.
     Iwdg::regs().RLDR = 0x0456;
     (void)Iwdg::wait_idle();
-    const uint16_t while_open = Iwdg::reload();
+    const auto while_open = Iwdg::reload();
     Iwdg::refresh();                       // the key that closes the window
     Iwdg::regs().RLDR = 0x0789;
     (void)Iwdg::wait_idle();
-    const uint16_t after_relock = Iwdg::reload();
+    const auto after_relock = Iwdg::reload();
     print(serial, "  with the window still open a naked write of 0x456 lands (RLDR reads ",
-          while_open, "); after a refresh, a naked write of 0x789 leaves ", after_relock,
+          while_open ? *while_open : 0xFFFFu, "); after a refresh, a naked write of 0x789 leaves ",
+          after_relock ? *after_relock : 0xFFFFu,
           crlf);
     bench.verdict("the unlock key opens the two registers until ANOTHER key is written - a "
                   "refresh closes them again, and a store with no key before it then "

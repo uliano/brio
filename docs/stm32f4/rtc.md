@@ -492,7 +492,12 @@ a polling loop locates to a few hundred nanoseconds.
   with it set, POL = 0. **POL = 1 inverts it**, and **OPEN DRAIN leaves
   the high to the board** (letter `o`): in push-pull the pad reads high
   at the first poll after the flag, in open drain 327 us later, the
-  Nucleo's own pull-up on the user button's line charging its pad.
+  Nucleo's own pull-up on the user button's line charging its pad. The
+  black pill hangs only its LED on PC13, which does not lift a released
+  pad to a high reading, and PUPDR does not reach the pad the RTC owns:
+  there the open-drain high may or may not come within the letter's
+  10 ms window (the letter prints which), and the letter judges that it
+  is not driven (no high within ten push-pull rises and 20 us).
 - **ES0287 2.2.10 is not measurable here**: the crystal weighed 36 ppm
   before RTC_AF1 was driven and 36 ppm after a second of 512 Hz on it
   (letter `m`). The erratum stands - the measurement's floor is about a

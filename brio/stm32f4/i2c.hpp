@@ -597,6 +597,18 @@ struct I2c {
         return true;
     }
 
+    /// Whether the block holds a configured TARGET: an own address in OAR1
+    /// (bit 14 alone already makes it non-zero), a second one (OAR2's
+    /// ENDUAL) or the general call (CR1's ENGC). addresses() alone writes
+    /// the three, and each resets to zero (27.6.3, 27.6.4, 27.6.1), so a
+    /// block a controller configured from the reset line reads all three
+    /// as zero - as does a block whose bus clock is gated. The one fact
+    /// I2cHost and I2cClient of one instance tell each other apart by.
+    static bool holds_target() {
+        const I2C_TypeDef& r = regs();
+        return r.OAR1 != 0u || (r.OAR2 & I2C_OAR2_ENDUAL) != 0u || (r.CR1 & I2C_CR1_ENGC) != 0u;
+    }
+
     // ---- the peripheral -----------------------------------------------------------
     static void enable() { regs().CR1 |= I2C_CR1_PE; }
     /// 27.6.1: "in controller mode, this bit must not be reset before the
@@ -660,6 +672,9 @@ struct I2c {
     [[gnu::always_inline]] static void stop() { cr1(I2C_CR1_STOP, true); }
     [[gnu::always_inline]] static bool stopping() { return (regs().CR1 & I2C_CR1_STOP) != 0u; }
     [[gnu::always_inline]] static void ack(bool on) { cr1(I2C_CR1_ACK, on); }
+    /// ACK as it stands: set and cleared by software, and cleared by the
+    /// hardware whenever PE goes to 0 (27.6.1).
+    static bool acknowledging() { return (regs().CR1 & I2C_CR1_ACK) != 0u; }
     /// POS: the ACK bit governs the NEXT byte to arrive rather than the
     /// current one - the two-byte receive's arrangement, and 27.6.1 says
     /// it is for that alone.
@@ -986,7 +1001,7 @@ public:
         claim_pads();
         applied_ = I2cSpeed::standard_100k;
         S::software_reset();
-        S::timing(table_[0]);
+        write_row(I2cSpeed::standard_100k);
         (void)S::filter(cfg_.filter);   // refused where the part has no FLTR
         S::enable();
         S::ack(false);
@@ -1027,12 +1042,20 @@ public:
     /// on an engine and ready otherwise, never waiting, so a commit() that
     /// follows a ready prepare() finds the bus idle; commit() is the body
     /// below, after the switch, and fail_over() the forced commit after a
-    /// crystal's failure, which ends a transfer it finds.
+    /// crystal's failure, which ends a transfer it finds. A host that does
+    /// not hold the block (holds_block(): never brought up, released, or
+    /// the instance an I2cClient's) is not running: prepare() answers ready,
+    /// and commit() and fail_over() touch neither the block nor a figure,
+    /// so a clock that lists both roles of one instance re-times only the
+    /// one running.
     static constexpr bool serves(uint32_t) { return true; }
     /// Busy too while a STOP the tenure asked for is still to leave: CR1's
     /// STOP stands until the hardware has sent it (27.6.1), and commit()
     /// clears PE, which would cut it.
     static ClockReady prepare(uint32_t) {
+        if (!holds_block()) {
+            return ClockReady::ready;
+        }
         return t_.phase != Phase::idle || S::stopping() ? ClockReady::busy : ClockReady::ready;
     }
     /// The forced commit after a crystal's failure (util/clock.hpp's
@@ -1043,6 +1066,9 @@ public:
     /// clock_lost(); then commit(), which now finds the bus idle. Main
     /// context; recover()'s own bounded waits.
     static bool fail_over(uint32_t hz) {
+        if (!holds_block()) {
+            return true;   // not running: nothing to cut, nothing to follow
+        }
         bool cut = false;
         {
             // The decision under the mask, the work after it: a completion
@@ -1076,11 +1102,18 @@ public:
     }
     static inline bool clock_lost_ = false;
     static void commit(uint32_t hz) {
+        if (!holds_block()) {
+            return;
+        }
         const uint32_t pclk = apb_hz_at(hz, S::on_apb2);
         const bool was_enabled = S::enabled();
         solve_pclk(pclk, hz);
         if (was_enabled && valid_[static_cast<uint8_t>(applied_)]) {
-            S::timing(table_[static_cast<uint8_t>(applied_)]);
+            // FREQ follows only with the row written: at a rate with no row
+            // the register keeps the old value, and the copy every
+            // control2() writes back keeps it too (docs/design/clock.md,
+            // "A rate the driver cannot make is refused before the switch").
+            write_row(applied_);
             S::enable();
         }
     }
@@ -1551,12 +1584,12 @@ public:
     static bool recover() {
         Nvic::disable(S::event_irq);
         Nvic::disable(S::error_irq);
+        t_.phase = Phase::idle;   // before the streams stop: DmaStream::stop()'s order
         if constexpr (has_engines) {
             put_engines_away();
         }
-        t_.phase = Phase::idle;
         S::software_reset();
-        S::timing(table_[static_cast<uint8_t>(applied_)]);
+        write_row(applied_);
         (void)S::filter(cfg_.filter);
         S::enable();
         S::ack(false);
@@ -1577,15 +1610,20 @@ public:
     /// holding SCL low that long - the block is disabled anyway, against
     /// 27.6.1's two notes (no CR1 write while STOP stands, PE not cleared
     /// before a controller's communication ends), and that STOP never goes
-    /// out; nothing reports it.
+    /// out; nothing reports it. A tenure still in flight is dropped before
+    /// the streams stop - the two lines off, the phase idle - so no vector
+    /// reports it.
     static void release() {
         (void)wait_for_us([] { return !S::stopping(); }, stop_drain_us);
+        // Dropped first (DmaStream::stop()'s order): a stream's completion
+        // that raced the stop then finds no tenure in its phase.
+        Nvic::disable(S::event_irq);
+        Nvic::disable(S::error_irq);
+        t_.phase = Phase::idle;
         if constexpr (has_engines) {
             TxEngine::stop();
             RxEngine::stop();
         }
-        Nvic::disable(S::event_irq);
-        Nvic::disable(S::error_irq);
         S::disable();
         // NO RESET PULSE HERE (docs/design/dma.md, the release contract): on
         // this family a raised request is held through a gated clock while
@@ -1652,6 +1690,19 @@ private:
     /// TxE before it leaves the byte to the buffer vector: about ten APB1
     /// reads, several times the 17 to 20 cycles measured.
     static constexpr uint8_t txe_polls = 10;
+
+    /// The block is this host's: its bus clock open (init() opens it,
+    /// release() closes it) and no target configured in it
+    /// (I2c<n>::holds_target(): no own address, no ENDUAL, no ENGC). Every
+    /// bit a controller sets - PE, FREQ, CCR, TRISE, ACK, the interrupt
+    /// enables - a target sets too, so the host is told by what it leaves
+    /// at their reset value of zero (27.6.1, 27.6.3, 27.6.4): init() starts
+    /// from the RCC's reset line and writes none of the three, and an
+    /// I2cClient of the same instance always writes OAR1's bit 14. A
+    /// program that makes a host's block addressable by hand through the
+    /// resource is taken for a target and not re-timed: it re-runs init()
+    /// after a round.
+    static bool holds_block() { return S::bus_clock() && !S::holds_target(); }
 
     static void claim_pads() {
         SclPin::function(pins.scl.function, {.open_drain = true, .speed = PinSpeed::very_high});
@@ -1983,10 +2034,13 @@ private:
         // Two left: N-1 in DR, N in the shifter.
         S::stop();
         *t_.rx++ = S::data();
-        // Bounded (wait_until's 400 000 polls) and its answer discarded: a
-        // bound that runs out reads DR regardless and the tenure reports
-        // i2c_ok (docs/stm32f4/i2c.md lists it).
-        (void)wait_until([] { return S::flag(I2cFlag::rx_not_empty); });
+        // Bounded (wait_until's 400 000 polls): byte N is in the shifter
+        // already (27.3.3), so a bound that runs out is a block that stopped
+        // receiving - the tenure ends i2c_bus_error, the STOP requested above
+        // and byte N not read.
+        if (!wait_until([] { return S::flag(I2cFlag::rx_not_empty); })) {
+            return finish(i2c_bus_error);
+        }
         *t_.rx = S::data();
         return finish(i2c_ok);
     }
@@ -2043,6 +2097,14 @@ private:
         }
     }
 
+    /// A speed's row into FREQ, CCR and TRISE (S::timing(): PE left down),
+    /// and FREQ's copy with it - the one every control2() writes back into
+    /// CR2 - so the copy is always what the register holds.
+    static void write_row(I2cSpeed s) {
+        S::timing(table_[static_cast<uint8_t>(s)]);
+        t_.freq = table_[static_cast<uint8_t>(s)].freq_mhz;
+    }
+
     /// A speed CHANGE costs a PE cycle: FREQ, CCR and TRISE are all
     /// enable-protected. Paid only when the speed actually moves.
     static void apply(I2cSpeed s) {
@@ -2050,7 +2112,7 @@ private:
             return;
         }
         applied_ = s;
-        S::timing(table_[static_cast<uint8_t>(s)]);
+        write_row(s);
         S::enable();
     }
 
@@ -2062,9 +2124,13 @@ private:
                 s == I2cSpeed::fast_400k ? cfg_.fast_rise_ns : cfg_.standard_rise_ns;
             const auto t = i2c_timing_for(pclk, s, cfg_.duty, rise);
             valid_[i] = t.has_value();
-            table_[i] = t.value_or(I2cTiming{});
+            // A row is stored only where the solver found one: at a rate with
+            // none the old row stays, and recover()'s and start()'s rewrite
+            // after SWRST puts back what the registers held, never a zero row.
+            if (t) {
+                table_[i] = *t;
+            }
         }
-        t_.freq = table_[0].freq_mhz;   // FREQ is the APB clock's, the same on both rows
         delay_rate_ = delay_rate(sysclk);   // the busy-waits count CORE cycles
     }
 
@@ -2151,7 +2217,7 @@ private:
         // Left to the arbiter, this would be answered i2c_bus_busy for ever: a
         // synchronous answer arms no timeout, so no recover() would come.
         S::software_reset();
-        S::timing(table_[static_cast<uint8_t>(applied_)]);
+        write_row(applied_);
         (void)S::filter(cfg_.filter);
         S::enable();
         S::ack(false);
@@ -2491,18 +2557,13 @@ private:
     /// or CR1's ENGC (the general call, 27.6.1) - all three written by
     /// init()'s addresses() and none by a controller: each resets to zero
     /// and I2cHost::init() starts from the RCC's reset line and never writes
-    /// them. So a target answering the general call alone, or its second
+    /// them (I2c<n>::holds_target(), which I2cHost reads the other way
+    /// round). So a target answering the general call alone, or its second
     /// address alone, is followed too, and a host of the same instance is
     /// not read as this client; release() closes the clock. PE is not
     /// asked: the FREQ write needs none, and a target the program takes off
     /// the bus by PE across a round has the right FREQ when PE comes back.
-    static bool running() {
-        if (!S::bus_clock()) {
-            return false;
-        }
-        const I2C_TypeDef& r = S::regs();
-        return r.OAR1 != 0u || (r.OAR2 & I2C_OAR2_ENDUAL) != 0u || (r.CR1 & I2C_CR1_ENGC) != 0u;
-    }
+    static bool running() { return S::bus_clock() && S::holds_target(); }
 
     static inline bool host_reads_ = false;
 };

@@ -186,11 +186,13 @@ judges it.
   `configure<config>()`, which refuses a prescaler code or a reload the
   fields cannot hold; `unlock()` for a caller that writes the registers
   itself.
-- **Reading**: `prescaler()` and `reload()` (each waiting for its update
-  flag, because a read while one stands is invalid), `status()`,
+- **Reading**: `prescaler()` and `reload()` (each waiting, bounded, for
+  its update flag, because a read while one stands is invalid, and
+  answering nothing - an empty `std::optional` - when the flag still
+  stands at the bound), `status()`,
   `busy(mask)`, `wait_idle(mask, turns)`, `running()`, and
   `timeout_us(lsi_hz)` - what is in the registers now, at a rate the
-  caller states.
+  caller states, nothing when a field's update flag stood at its bound.
 - **The arithmetic**, as free functions so a program can compute a
   setting at compile time: `iwdg_prescaler_divider()`,
   `iwdg_timeout_us(p, reload, lsi_hz)`, `iwdg_timeout_ms(...)` and

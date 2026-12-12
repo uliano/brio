@@ -497,7 +497,15 @@ should end `i2c_dma_fault` (read from [dma.md](dma.md)'s measured transfer
 error, not staged on I2C). `init(clock, config)`
 takes an `I2cHostConfig` - the duty shape, the two rise times and the
 filters - and solves both speed rows; `commit(hz)` solves them again
-after a clock change. `speed_ok`, `timing_of`, `scl_hz`,
+after a clock change and rewrites the applied one on an enabled block -
+while the block is the host's: its bus clock open and no target
+configured in it, no own address in OAR1 (which a client's `init()`
+always makes non-zero with bit 14), no OAR2 ENDUAL, no CR1 ENGC, each of
+them zero after the RCC's reset `init()` starts from (27.6.1, 27.6.3,
+27.6.4). Every other bit a controller sets a target sets too. A host never
+brought up, released, or whose instance a client holds is not running: its
+`prepare` answers ready and its `commit` and `fail_over` touch nothing, so
+one clock can list both roles of an instance. `speed_ok`, `timing_of`, `scl_hz`,
 `reference_hz`, `digital_filter_max` and
 `repeated_start_setup_at_risk` are what it will answer about the rate;
 `spurious_bus_errors` and `clear_spurious_bus_errors` are the errata's
@@ -636,8 +644,8 @@ Bus::unstick();      // the WIRE: nine clocks and a STOP by hand;
 **The clock round, for a target.** Under a `DynamicClock` an `I2cClient` must be one
 of the clock's users - `init()` does not compile otherwise - and it then follows
 every clock round by itself ([clock.md](clock.md)): its own `commit()` keeps it
-running, with no `init()` after a switch (a host of the same instance listed in the
-same clock still cycles PE over it, "Not covered yet"). What the rate decides for a target is FREQ alone: it states the APB1 clock,
+running, with no `init()` after a switch, and a host of the same instance listed
+in the same clock leaves the target's block alone. What the rate decides for a target is FREQ alone: it states the APB1 clock,
 and the block derives the data setup and hold times it gives the bus from it (RM0090
 27.6.2). CCR and TRISE are the controller's (27.6.8, 27.6.9: master mode) and a round
 leaves them as `init()` wrote them. FREQ is solved for the one row `init()` uses,
@@ -924,10 +932,13 @@ at 400 kHz and 500 each at 100 kHz, a row stopped after three reads with no answ
 | two every 16, and the copies | 1126 | 0, 0 | 0 | 0 |
 | six every 48, and the copies | 1126, 1127 | 0, 0 | 0 | 0 |
 | two every 8, and the copies | 1500 | 0, 0 | 0 | 0 |
-| three every 16, and the copies | 1689 to 1701 | 1499 of 1500, 491 of 500 | 796 of 6000 | 0 |
+| three every 16, and the copies | 1689 to 1701 | 1499 of 1500, 491 of 500 | 796 of 6000 | 0 in ten runs of one image; 1 to 4 in eleven runs of twelve of another |
 
-Every read answered was exact and `i2c_ok`, 54000 in all, with the stream still once the reply
-stood. A stream late on a run of three or more stretches SCL until it takes the byte ("stretching
+Every read answered was exact and `i2c_ok`, with the stream still once the reply stood. The last
+row is AT THE EDGE: beside the copies, three streams every 16 leave the receive stream unserved
+past the wait's last bound in some images and not in others (a row stops at its third
+unanswered read), as at letter `r`'s figure, so the letter judges that row as `r` judges its own -
+every answered read exact, the unanswered printed - and every other row whole. A stream late on a run of three or more stretches SCL until it takes the byte ("stretching
 SCL low", 27.3.3); on a read of one the wire ends by itself and the answer follows when the
 stream is served, the "wire over" column. The first bound is twice the wire and three ticks and
 the last fifty times that; past it the letter answers as an arbiter's timeout would, with
@@ -1101,6 +1112,27 @@ platform's idle is a WFI that asks no stream anything, and Sleep keeps
 the DMA clocked (RM0390 6.3.15: DMA1LPEN is set at reset and written by
 no verb here) - so on this family `dma` costs no sleep, only its fixed
 cycles.
+
+**The target follows a clock round, never brought up again** (letter `w` of
+`test_stm32f4_fmpi2c` on the self-link, FMPI2C1 the controller, ten runs). Brought up
+once under the `DynamicClock` (OAR1 0x4074, FREQ 45, CCR 225, TRISE 46), the target
+told not to acknowledge was still silent after a round to 48 MHz (`i2c_nack_addr`
+before and after) and answered once told to. At 48 MHz and at 16 MHz, never brought up
+again, it read FREQ back as the rung's APB1 (24, 16) with `init()`'s CCR and TRISE, and
+the nine shapes of letter `m` of that suite were exact at 100 and 400 kHz. With its
+error interrupt off and a read's closing NACK (AF) unread, its `prepare()` was ready,
+the round back to the boot rate was done and AF still stood after it, FREQ 45; read, the
+nine shapes were exact again. In the same suite's letter `x`, both roles of this I2C1
+and of FMPI2C1 in one clock, the targets up and the hosts not, I2C1 kept acknowledging
+with OAR1, `init()`'s CCR and TRISE and FREQ the rung's across a round to 16 MHz and
+back.
+
+**This controller's tenure ends with its STOP requested, not sent.** A write's
+completion comes at the last byte's BTF with CR1.STOP set (27.6.1), the STOP still to
+go out on the wire, which is why `prepare()` answers busy while STOP stands. A target
+on the same wire sees its STOP within an SCL period after that: letter `u` of
+`test_stm32f4_i2c` found the FMPI2C1 target's STOPF not yet up right after the
+tenure's answer, and waits for it (at most 100 us) before it judges it.
 
 **Under the preemptive kernel: `test_stm32f4_rubato_i2c`** on the
 Nucleo-F446RE, against the same partner's `twi_peer` on the same node:
@@ -1289,14 +1321,6 @@ under `z`, wants a finger.
 ## Not covered yet
 
 Driver gaps, each with its reason:
-- A host of the same instance listed in the same `DynamicClock` while the instance
-  is a target: `I2cHost::commit()` tests PE alone, so a listed host that is not up
-  re-applies its row over the live target at every round - `S::timing()` clears PE,
-  and with it ACK, and loads the host's CCR and TRISE - and the target goes deaf at
-  the first round. A program that uses one instance in both roles keeps the host type
-  out of the clock's list while the instance is a target. The cure, the host's
-  `commit()` passing over a block that carries a target's own address, is the
-  host's own change and not made here.
 - The byte a read of three or more clocks when its stream is late across its last two ("A
   load past what the bus takes"). 27.3.3's procedure from byte N-2, a stream of N-3 and two BTF
   entries behind it, would close it at two more entries on every such read; the page's opening
@@ -1345,18 +1369,16 @@ Implemented, not bench-verified (each with what would measure it):
   found (`pe_cycle()`) are read from the code alone: no letter of this
   target lowers ACK or raises ALERT before a flush; a target letter that
   does, its next address judged by a controller, would measure it.
-- The target across a clock round: letter w of `test_stm32f4_fmpi2c` on the
-  Nucleo-F446RE, the chip's FMPI2C1 the far side over the self-link - the target
-  brought up once under the `DynamicClock` and never again, told not to
-  acknowledge and still silent after a round to 48 MHz, FREQ read back the rung's,
-  CCR and TRISE `init()`'s and the eight shapes exact at 48 and 16 MHz, a round
-  done with the controller's closing NACK unread and the NACK still standing after
-  it - is written and has not run.
-- FREQ written with PE set: implemented from the register description (27.6.2 puts
-  no PE condition on it), not measured. Letter w of `test_stm32f4_fmpi2c` on the
-  Nucleo-F446RE reads FREQ back at each rate and judges the far side's transfers;
-  the setup and hold times FREQ gives a target after a live write want a capture of
-  SDA against SCL.
+- Both roles of one instance in one clock: letter v of `test_stm32f4_i2c` on the
+  STM32F411CE (I2C1 on PB8/PB9, nothing on the pads but their pull-ups) lists
+  `I2cHost<1>` and `I2cClient<1>` in one `DynamicClock` and judges, the client up and
+  the host not, ACK, PE, OAR1, CCR and TRISE as `init()` wrote them and FREQ the
+  rung's across a round to 16 MHz and back, then the host's own block re-timed at
+  each rung once the client is released; it is written and has not run (the
+  Nucleo-F446RE's I2C1 target in the same clock is a finding above).
+- The setup and hold times FREQ gives a target after a write with PE set (27.6.2
+  puts no PE condition on it; the target's transfers at each rung are a finding
+  above): a capture of SDA against SCL would measure them.
 - A byte moved in the switch's window, with FREQ stating the old rate: not staged. A
   controller whose tenure is timed across the round, with SDA captured against SCL,
   would measure it.
@@ -1430,8 +1452,8 @@ Implemented, not bench-verified (each with what would measure it):
   swept across this one's.
 - A bus error status (`i2c_bus_error`): the host answers it for an
   overrun, a PEC error or an SMBus time-out or alert inside a controller
-  tenure, none of which a plain controller tenure raises, and no
-  instrument here makes one.
+  tenure, none of which a plain controller tenure raises, and for a read's
+  last byte that never arrives (below); no instrument here makes one.
 - ES0298 2.11.1's spurious BERR told apart from a real one: the count
   moved under the preemptive kernel's suite, once a pass at a write that
   ends the partner's counted serve at 100 kHz, the tenure running on to
@@ -1444,12 +1466,13 @@ Implemented, not bench-verified (each with what would measure it):
   filter does to a glitch wants a glitch generator.
 - The last byte of a read of three or more when its wait runs out: with
   the STOP requested and byte N-1 taken, the event vector polls RxNE up
-  to 400 000 times for byte N and, when the bound runs out, reads DR
-  regardless and reports `i2c_ok` with what it holds (`receive_step()`
-  in `brio/stm32f4/i2c.hpp`). By 27.3.3 byte N is already in the shifter at
+  to 400 000 times for byte N and, when the bound runs out, ends the
+  tenure `i2c_bus_error` with byte N not read (`receive_step()` in
+  `brio/stm32f4/i2c.hpp`). By 27.3.3 byte N is already in the shifter at
   that point ("data N-1 in DR, data N in shift register"), so no client's clock
   stands between the two bytes and a correct wire should not reach the bound;
-  whether any run has is not recorded, and nothing here could stage it.
+  nothing here stages it - a block that stops receiving with the byte in its
+  shifter would.
 - The 88 kHz workaround for ES0206 2.10.4: the suite reports that a
   100 kHz bus sits inside the errata's window, and every repeated start
   it made succeeded - which is not proof the timing is met, only that

@@ -146,6 +146,19 @@ constexpr uint8_t console_instance = 2;
 /// RTC_AF1: the one pad this whole chapter's inputs and outputs share.
 using RtcPad = Pin<rtc_af1_port, rtc_af1_pin>;
 
+/// Whether the board pulls RTC_AF1 up to a level the input reads high:
+/// the Nucleo's button pad carries a real pull-up; the black pill hangs
+/// only its LED on PC13 (from 3.3 V, docs/boards/blackpill-f411ce.md),
+/// whose drop lifted a released pad past the input threshold once in
+/// 18..29 ms and never on other runs (letter n), and PUPDR does not reach
+/// the pad while the RTC owns it (measured, letter n). Letter o's open
+/// drain asks this.
+#if defined(STM32F411xE)
+constexpr bool rtc_pad_pulled_up = false;
+#else
+constexpr bool rtc_pad_pulled_up = true;
+#endif
+
 using Serial = Uart<console_instance, console_pins>;
 constexpr Serial serial;
 
@@ -1212,15 +1225,18 @@ void to_windows_masks_output() {
     const bool inv_came = wait_flag(RtcFlag::wakeup, 1500);
     brio::spin_us<Ruler>(1'000);
     const bool inv_low_set = inv_came && !RtcPad::read();
-    // Push-pull and open drain, POL = 0, the rise timed from the flag.
+    // Push-pull and open drain, POL = 0, the rise timed from the flag over a
+    // 10 ms window (pad_reaches() answers the window when the pad never read
+    // high inside it).
     uint32_t rise[2] = {};
+    bool came[2] = {};
     for (uint8_t k = 0; k < 2u; ++k) {
         const bool push_pull = k == 0u;
         Rtc::alarm_output(RtcOutput::wakeup, false, push_pull);
         Rtc::clear_flags(RtcFlag::wakeup);
         brio::spin_us<Ruler>(20'000);
-        rise[k] = wait_flag(RtcFlag::wakeup, 1500) ? pad_reaches(true, SysClock::hz / 100u)
-                                                   : SysClock::hz / 100u;
+        came[k] = wait_flag(RtcFlag::wakeup, 1500);
+        rise[k] = came[k] ? pad_reaches(true, SysClock::hz / 100u) : SysClock::hz / 100u;
     }
     Rtc::alarm_output(RtcOutput::off);
     Rtc::clear_wakeup();
@@ -1230,10 +1246,26 @@ void to_windows_masks_output() {
           rise[0] / cyc_us, " us after the flag in push-pull and ", rise[1] / cyc_us,
           " us in open drain", crlf);
     bench.verdict("POL = 1 inverts the alarm output", inv_high_clear && inv_low_set);
-    bench.verdict("OPEN DRAIN: the high level is not driven - the pad rises at the pace "
-                  "of what pulls it, where push-pull is high at once",
-                  rise[0] < 5u * cyc_us && rise[1] > 10u * rise[0] + 20u * cyc_us &&
-                      rise[1] < SysClock::hz / 100u);
+    // THE BOUNDS. Push-pull drives the pad: high within 5 us of the flag
+    // (the flag's poll and the pad's poll, a few hundred cycles). Open drain
+    // drives it low only, so after the flag it is high no sooner than what
+    // pulls it lifts it: later than ten push-pull rises and 20 us - a driven
+    // pad would read high as fast as push-pull's and fail here. Where the
+    // board pulls the pad up (rtc_pad_pulled_up) the rise must also come
+    // inside the 10 ms window; on the black pill nothing pulls it high
+    // enough, and the window running out is the reading.
+    const bool not_driven = came[0] && came[1] && rise[0] < 5u * cyc_us && rise[1] > 10u * rise[0] + 20u * cyc_us;
+    if constexpr (rtc_pad_pulled_up) {
+        bench.verdict("OPEN DRAIN: the high level is not driven - the pad rises at the pace "
+                      "of the board's pull-up, where push-pull is high at once",
+                      not_driven && rise[1] < SysClock::hz / 100u);
+    } else {
+        print(serial, "  (this board hangs only its LED on the pad: the open-drain high ",
+              rise[1] < SysClock::hz / 100u ? "came" : "did not come", " within the 10 ms window)", crlf);
+        bench.verdict("OPEN DRAIN: the high level is not driven - with nothing pulling the pad up, it is "
+                      "not high within ten push-pull rises and 20 us, where push-pull is high at once",
+                      not_driven);
+    }
 }
 
 // =============================================================================

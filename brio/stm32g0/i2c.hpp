@@ -1224,15 +1224,16 @@ struct I2c {
     /// why enable() alone brings the same peripheral back and why
     /// recover() needs no reconfiguration.
     ///
-    /// Returns false only if PE would not read back clear (a bus clock
-    /// that is off, and nothing else) - an engine that reports is worth
-    /// more than one that hangs.
+    /// Returns false when PE still reads set after a thousand reads - an
+    /// engine that reports is worth more than one that hangs. The answer
+    /// is PE read once more after the bound, never the count: a read-back
+    /// that runs out answers false, and one that sees PE clear on the last
+    /// read answers true.
     static bool disable() {
         regs().CR1 = regs().CR1 & ~I2C_CR1_PE;
-        uint32_t left = 1000u;
-        while ((regs().CR1 & I2C_CR1_PE) != 0u && left-- != 0u) {
+        for (uint32_t left = 1000u; enabled() && left != 0u; --left) {
         }
-        return left != 0u;
+        return !enabled();
     }
 
     /// The whole of 32.4.6: off, checked, and on again.
@@ -1366,6 +1367,18 @@ struct I2c {
 
     static uint32_t oar1() { return regs().OAR1; }
     static uint32_t oar2() { return regs().OAR2; }
+
+    /// Whether the block holds a configured TARGET: OA1EN, OA2EN (32.9.3,
+    /// 32.9.4) or CR1's GCEN (the general call, 32.9.1) set. addresses() and
+    /// general_call() alone write them, and each resets to zero, so a block
+    /// a controller configured from the reset line reads all three clear -
+    /// as does a block whose bus clock is gated. The one fact I2cHost tells
+    /// an I2cClient of the same instance apart by; a target configured to
+    /// answer nothing at all is not told apart from a host.
+    static bool holds_target() {
+        return (regs().OAR1 & I2C_OAR1_OA1EN) != 0u || (regs().OAR2 & I2C_OAR2_OA2EN) != 0u ||
+               (regs().CR1 & I2C_CR1_GCEN) != 0u;
+    }
 
     /// The 7-bit address OA1 answers to (meaningless in 10-bit mode,
     /// where own_address10() is the reading).
@@ -2012,6 +2025,14 @@ public:
     I2cHost() = delete;
 
     using Resource = S;
+
+    /// What a wire shared with another host asks of the arbiter
+    /// (util/i2c_bus.hpp's OnSharedWire): a timeout. A foreign START taken
+    /// between start()'s read of BUSY and the START this host sets parks
+    /// that START behind the other tenure, BUSY standing, until a STOP
+    /// (docs/design/i2c-bus.md, "The per-bus timeout"'s table): a tenure
+    /// that never ends leaves the request to the arbiter's timeout.
+    static constexpr bool shared_wire_needs_timeout = true;
     static constexpr I2cPins pin_pads = pins;
     /// Are DMA engines bound (both slots name one)? A Request's
     /// `engine = I2cEngine::dma` on a host where this is false is answered
@@ -2112,7 +2133,7 @@ public:
             return false;   // this instance has no multiplexer: PCLK or nothing
         }
         on_hsi16_ = (kernel == I2cClock::hsi16);
-        commit(clock_hz(clock));
+        retime(clock_hz(clock));
         if (!valid_[0]) {
             return false;   // not even a 100 kHz bus is legal at this kernel clock
         }
@@ -2174,9 +2195,19 @@ public:
     /// on an engine and ready otherwise, never waiting, so a commit() that
     /// follows a ready prepare() finds the bus idle; commit() is the body
     /// below, after the switch, and fail_over() the forced commit after a
-    /// crystal's failure, which ends a transfer it finds.
+    /// crystal's failure, which ends a transfer it finds. A host that does
+    /// not hold the block (holds_block(): never brought up, released, or
+    /// the instance an I2cClient's) is not running: prepare() answers
+    /// ready, and commit() and fail_over() touch neither the block nor a
+    /// figure, so a clock that lists the host re-times its block only
+    /// while the block is the host's.
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) { return !idle() ? ClockReady::busy : ClockReady::ready; }
+    static ClockReady prepare(uint32_t) {
+        if (!holds_block()) {
+            return ClockReady::ready;
+        }
+        return !idle() ? ClockReady::busy : ClockReady::ready;
+    }
     /// The forced commit after a crystal's failure (util/clock.hpp's
     /// fail_over): a transfer in flight is claimed under the mask (its
     /// state set idle, so a completion racing the claim ends nothing),
@@ -2185,6 +2216,9 @@ public:
     /// clock_lost(); then commit(), which now finds the bus idle. Main
     /// context; recover()'s own bounded waits.
     static bool fail_over(uint32_t hz) {
+        if (!holds_block()) {
+            return true;   // not running: nothing to cut, nothing to follow
+        }
         bool cut = false;
         {
             // The decision under the mask, the work after it: a completion
@@ -2213,6 +2247,15 @@ public:
     }
     static inline bool clock_lost_ = false;
     static void commit(uint32_t hz) {
+        if (holds_block()) {
+            retime(hz);
+        }
+    }
+private:
+    /// commit()'s body, which init() runs as it is - the rate a constant
+    /// there, so the solver folds (docs/design/clock.md, "One solver,
+    /// three callers") - and commit() behind its test.
+    [[gnu::always_inline]] static void retime(uint32_t hz) {
         pclk_hz_ = hz;
         ker_hz_ = on_hsi16_ ? 16'000'000UL : hz;
         for (uint8_t i = 0; i < 3u; ++i) {
@@ -2232,6 +2275,7 @@ public:
         }
     }
 
+public:
     /// Can this kernel clock produce that speed at all? (ES0548 2.10.1's
     /// floors drop the fast end of the vocabulary first, and at a 2 MHz
     /// core on PCLK they drop all of it.)
@@ -2766,6 +2810,7 @@ public:
     /// no tenure in flight; init() brings it up again from the reset line.
     static void release() {
         Nvic::disable(S::irq());
+        phase_ = Phase::idle;   // before the channels stop, as recover() does
         if constexpr (has_dma) {
             TxEngine::stop();
             RxEngine::stop();
@@ -2773,11 +2818,21 @@ public:
         S::release();
         SclPin::release();
         SdaPin::release();
-        phase_ = Phase::idle;
     }
 
 private:
     enum class Phase : uint8_t { idle, writing, reading };
+
+    /// The block is this host's: its bus clock open (init() opens it,
+    /// release() closes it) and no target configured in it
+    /// (I2c<n>::holds_target(): OA1EN, OA2EN and GCEN clear). Every bit a
+    /// controller sets - PE, TIMINGR, the filters, the interrupt and DMA
+    /// enables - a target sets too, so the host is told by what it leaves at
+    /// the reset value of zero (32.9.1, 32.9.3, 32.9.4): init() starts from
+    /// the RCC's reset line and sets none of the three. A program that makes
+    /// a host's block addressable by hand through the resource is taken for
+    /// a target and not re-timed: it re-runs init() after a round.
+    static bool holds_block() { return S::bus_clock() && !S::holds_target(); }
 
     /// ~5 us: a 100 kHz half bit, timed by a counted spin because this is
     /// a recovery path that must not depend on any timer being alive.

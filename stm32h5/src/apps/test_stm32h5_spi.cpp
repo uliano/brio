@@ -67,7 +67,8 @@
 //      command phase) and a stall (the kernel clock disabled, spi_stalled),
 //      each followed by a clean request
 //   m  the client's select: init()'s pull toward the inactive level, both
-//      polarities read by selected() and written by select(); arm()
+//      polarities read by selected() and written by select(); a run given
+//      a budget of zero ending stalled at once; arm()
 //      refusing 0xFFFF frames with the CRC on; host and client refusing a
 //      per_ck moved off the HSI
 //   o  a starved receive channel on the engines: a request of 1024 bytes at
@@ -1815,6 +1816,32 @@ void tm_client_select() {
         ssi_ok = ssi_ok && on == high && off == !high;
     }
     bench.verdict("select() writes SSI equal to SSIOP when selecting, the other level when not", ssi_ok);
+
+    // A ZERO BUDGET ENDS AT ONCE (util/spi_bus.hpp, spi_run_budget()): the
+    // select inactive on init()'s pull, answer() given spins 0 is taken as a
+    // budget of one - it preloads its frames, looks at the select once and
+    // ends stalled - where a decrement from zero would wrap and wait some
+    // four billion looks. Timed two ways: the DWT, and the tick's
+    // milliseconds, which do not wrap inside any run this leg can make (the
+    // DWT wraps in 17.2 s at 250 MHz; a wrapped budget at three cycles a
+    // look or more takes over 48 s). The bound: the run's path - arm()'s
+    // stores, the FIFO's preload, one look - is a few hundred cycles; 10 000
+    // (40 us) leaves room for a SysTick and a console entry inside it, and
+    // the run straddles one tick at the most.
+    {
+        (void)SoloClient::init(clock, {});
+        static const uint8_t answers[4] = {0x11, 0x22, 0x33, 0x44};
+        const uint32_t ms0 = brio::Ticker::millis();
+        const uint32_t t0 = Ruler::now();
+        const auto run = SoloClient::answer(std::span<const uint8_t>(answers), 0u);
+        const uint32_t cycles = Ruler::now() - t0;
+        const uint32_t ms = brio::Ticker::millis() - ms0;
+        print(serial, "  answer() with a zero budget and no select: end ", static_cast<uint8_t>(run.end), " (stalled is ",
+              static_cast<uint8_t>(SoloClient::RunEnd::stalled), "), ", cycles, " core cycles, ", ms, " ms", crlf);
+        bench.verdict("a client run given a budget of zero and no select ends stalled at once: at most 10 000 core "
+                      "cycles and one tick",
+                      run.end == SoloClient::RunEnd::stalled && cycles <= 10'000u && ms <= 1u);
+    }
 
     // arm() refuses 0xFFFF frames with the CRC on (58.5.3).
     (void)SoloClient::init(clock, {.crc = true, .crc_bits = 8, .crc_polynomial = 0x107u});

@@ -2428,6 +2428,7 @@ public:
     [[gnu::always_inline]] static Run answer(std::span<const T> out, uint32_t spins) {
         static_assert(run_char<T>, "a client's character is eight bits or nine "
                                    "(CTRLB.CHSIZE): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         auto& regs = S::regs();
         const T* const first = out.data();
         const T* const end = first + out.size();
@@ -2480,6 +2481,7 @@ public:
                                                uint32_t spins) {
         static_assert(run_char<T>, "a client's character is eight bits or nine "
                                    "(CTRLB.CHSIZE): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint32_t len = out.size() < in.size() ? out.size() : in.size();
         if (len == 0u) {
             return {0, RunEnd::complete};
@@ -2551,6 +2553,7 @@ public:
     [[gnu::always_inline]] static Run receive(std::span<T> in, uint32_t spins) {
         static_assert(run_char<T>, "a client's character is eight bits or nine "
                                    "(CTRLB.CHSIZE): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         auto& regs = S::regs();
         T* const first = in.data();
         T* const q_end = first + in.size();

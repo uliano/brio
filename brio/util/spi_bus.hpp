@@ -148,6 +148,21 @@ struct SpiStart {
     constexpr operator bool() const { return ended; }
 };
 
+/// The budget a client's run starts from - `spins`, the budget argument of
+/// every family's SpiClient::answer(), exchange() and receive(). Each run
+/// counts its budget down as it waits (one count per idle look, or per
+/// group of looks, as each family's header says) and ends `stalled` when a
+/// decrement reaches zero, so a budget of zero would wrap to some four
+/// billion counts and the run would wait for minutes on a host that never
+/// selects. A zero budget is therefore taken as one, the smallest a run can
+/// spend: the run ends `stalled` at its first idle count, which is what a
+/// program whose computed budget rounds to zero means. One compare once a
+/// run, outside every loop; pure, callable from any context.
+[[gnu::always_inline]] constexpr uint32_t spi_run_budget(uint32_t spins) {
+    return spins != 0u ? spins : 1u;
+}
+static_assert(spi_run_budget(0u) == 1u && spi_run_budget(1u) == 1u && spi_run_budget(7u) == 7u);
+
 /// The arbiter under SPI's name. `pending_depth` is how many requests
 /// may wait while one is in flight (a further one is answered
 /// spi_rejected at once); `timeout_ticks` is per bus and in kernel

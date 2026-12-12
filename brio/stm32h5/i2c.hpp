@@ -1477,6 +1477,14 @@ public:
     I2cHost() = delete;
 
     using Resource = S;
+
+    /// What a wire shared with another host asks of the arbiter
+    /// (util/i2c_bus.hpp's OnSharedWire): a timeout. A foreign START taken
+    /// between start()'s read of BUSY and the START this host sets parks
+    /// that START behind the other tenure, BUSY standing, until a STOP
+    /// (docs/design/i2c-bus.md, "The per-bus timeout"'s table): a tenure
+    /// that never ends leaves the request to the arbiter's timeout.
+    static constexpr bool shared_wire_needs_timeout = true;
     static constexpr I2cPins pin_pads = pins;
     /// Are DMA engines bound (both slots name one)? `dma` on a host where
     /// this is false is answered i2c_rejected by start().
@@ -2134,6 +2142,7 @@ public:
     static void release() {
         Nvic::disable(S::event_irq);
         Nvic::disable(S::error_irq);
+        st_.phase = Phase::idle;   // before the channels stop, as recover() does
         if constexpr (has_dma) {
             TxEngine::stop();
             RxEngine::stop();
@@ -2144,7 +2153,6 @@ public:
         if constexpr (i2c_pin_named(pins.smba)) {
             SmbaPin::release();
         }
-        st_.phase = Phase::idle;
     }
 
 private:

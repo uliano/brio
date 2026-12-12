@@ -59,8 +59,12 @@ detected; CLK_ULP32K is the clock that is always there. A level sense
 whose pad still matches raises its flag again as soon as it is cleared,
 so a handler that only clears spins. `EIC_Handler` is the program's to
 define: left undefined, it is the crt's silent spin, entered at the
-first armed edge. The configuring verbs are setup verbs with no guard
-of their own; `isr()` and the flag verbs are single loads and stores.
+first armed edge. The configuring verbs are setup verbs, for main or
+one active object; `configure_line()` and `release_line()` mask
+interrupts around their three read-modify-writes, so configures of two
+lines never lose each other's bits, while disable, configure, enable
+stays one owner's sequence; `isr()` and the flag verbs are single loads
+and stores.
 
 The page, in order: the documents of record; what the silicon does
 (the lines and the NMI, the pad-to-line map, the one vector, when a

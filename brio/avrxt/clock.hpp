@@ -1208,7 +1208,9 @@ struct Clock {
     }
 
     /// Bring CLK_PER to `hz`. Returns true when running from the
-    /// requested source, false when an external source failed to start
+    /// requested source - for OSCHF itself, once the switch has completed
+    /// and OSCHFS reads stable within their bounded waits, false when
+    /// either runs out - false when an external source failed to start
     /// and the fallback is running instead: OSCHF at the same CLK_PER for
     /// the high-frequency sources, OSC32K for xosc32k. On a part whose
     /// OSCHF rate is a fuse's, false too when the fuse does not match the
@@ -1224,11 +1226,13 @@ struct Clock {
             (void)Oschf::set_hz(src_hz);          // rate static_asserted above
             Oschf::run_standby(true);
             MainClock::prescale(div);
-            (void)MainClock::select(MainSource::oschf);
-            (void)clkctrl_wait(CLKCTRL_OSCHFS_bm, 0xFFFFu);
+            const bool on_oschf = MainClock::select(MainSource::oschf);
+            const bool stable = clkctrl_wait(CLKCTRL_OSCHFS_bm, 0xFFFFu);
             if constexpr (src == ClockSource::internal) {
-                return true;
+                return on_oschf && stable;   // a bounded wait that ran out is no clock
             } else {
+                (void)on_oschf;   // the fallback's: the external source decides the answer
+                (void)stable;
 #if defined(CLKCTRL_XOSCHFCTRLA)
                 if constexpr (src == ClockSource::crystal) {
                     Xoschf::start_crystal(src_hz);
@@ -1278,12 +1282,14 @@ struct Clock {
             constexpr ClockDiv fb = div_for(oschf_hz, hz).div;   // the fallback's prescaler
             Oschf::run_standby(true);               // RMW: bits 3:2 untouched (12.5.8)
             MainClock::prescale(fb);
-            (void)MainClock::select(MainSource::oschf);
-            (void)clkctrl_wait(CLKCTRL_OSCHFS_bm, 0xFFFFu);
+            const bool on_oschf = MainClock::select(MainSource::oschf);
+            const bool stable = clkctrl_wait(CLKCTRL_OSCHFS_bm, 0xFFFFu);
             ClockTimebase::write(clock_timebase_for(hz));
             if constexpr (src == ClockSource::internal) {
-                return true;
+                return on_oschf && stable;   // a bounded wait that ran out is no clock
             } else {
+                (void)on_oschf;   // the fallback's: the external source decides the answer
+                (void)stable;
                 if constexpr (src == ClockSource::crystal) {
                     Xoschf::start_crystal(src_hz);
                 } else {

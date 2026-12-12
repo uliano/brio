@@ -35,21 +35,27 @@
  * Exti::vector_lines(EXTI15_10_IRQn))` for the mask of lines that fired,
  * `ButtonInt::served(fired)` to ask it about line 13, then a post.
  *
- * Who calls what, and from where. The configuring verbs - sense(),
- * interrupt(), event(), select(), steal(), claim(), release() and their
- * line-level faces - are setup verbs: main(), or an active object's
- * handler, never an interrupt handler. Each is a read-modify-write of a
- * register every line shares (RTSR, FTSR, IMR, EMR, SYSCFG_EXTICR) with
- * no guard of its own, so two contexts configuring at once can lose one
- * another's bit. isr() is the interrupt body: the program's handler for
- * an EXTI vector calls it and nothing else should; it reads and clears
- * the pending bits of the lines it is given, one load and one store, and
- * masks nothing. pending(), clear() and clear_lines() are single loads
- * and stores (PR is rc_w1), legal from any context. trigger() is a
- * read-modify-write of SWIER, so a trigger from an interrupt handler
- * racing one from the loop can be lost. Nothing here waits; the
- * multiplexer verbs open SYSCFG's clock gate first. Every verb that takes
- * a line answers false (or reads nothing) for a line the device does not
+ * Who calls what, and from where. The configuring verbs of the EXTI
+ * block - sense(), interrupt(), event(), trigger(), release() and the
+ * ExtiLine and ExtInt verbs over them - read-modify-write RTSR, FTSR, IMR,
+ * EMR or SWIER, which every line shares, and each masks interrupts
+ * (nvic.hpp's InterruptGuard) for its own load and store, a few
+ * instructions: so they may be called from any context, a handler or an
+ * active object a preemptive kernel can interrupt included, and none
+ * loses another's bit. select(), steal() and claim() go through
+ * syscfg.hpp, which read-modify-writes the SYSCFG_EXTICR register four
+ * lines share, with no guard of its own: those belong to setup in main()
+ * or to one active object (a component of a brio program with its own
+ * event queue, served one event at a time by the kernel), or are masked
+ * by their caller against an interrupt handler that routes a line. isr()
+ * is the interrupt body: the program's handler for an EXTI vector calls
+ * it and nothing else should; it reads and clears the pending bits of
+ * the lines it is given, one load and one store, and masks nothing.
+ * pending(), clear() and clear_lines() are single loads and stores (PR is
+ * rc_w1), legal from any context. Nothing here waits, and nothing masks
+ * but the configuring verbs' own read-modify-writes; the multiplexer
+ * verbs open SYSCFG's clock gate first. Every verb that takes a line
+ * answers false (or reads nothing) for a line the device does not
  * implement.
  *
  * EIGHT FACTS THAT SHAPE THE FILE.
@@ -236,6 +242,7 @@ public:
             return false;
         }
         const uint32_t b = bit(line);
+        InterruptGuard guard;   // the pair, every line's: mask_bit()'s reason
         regs().RTSR = exti_sense_has_rising(s) ? (regs().RTSR | b) : (regs().RTSR & ~b);
         regs().FTSR = exti_sense_has_falling(s) ? (regs().FTSR | b) : (regs().FTSR & ~b);
         return true;
@@ -269,6 +276,7 @@ public:
         if (!implemented(line)) {
             return false;
         }
+        InterruptGuard guard;   // every line's register: mask_bit()'s reason
         regs().SWIER |= bit(line);
         return true;
     }
@@ -417,6 +425,11 @@ private:
             return false;
         }
         const uint32_t b = bit(line);
+        // Masked for the read-modify-write alone: the register is every
+        // line's, and a handler or a preempting active object that
+        // configures another line between the load and the store would
+        // have its bit written back as this load found it.
+        InterruptGuard guard;
         reg = on ? (reg | b) : (reg & ~b);
         return true;
     }

@@ -92,7 +92,8 @@
 //   5  ES0298 2.13.2 staged: odd parity in while this end transmits, in
 //      the erratum's order (its PE count printed, not judged), the
 //      workaround's and through the task, both judging the word's parity
-//      as well as PE
+//      as well as PE; and 7E1 frames whose parity bit is a one through the
+//      task, delivered as their seven data bits
 //   6  the far engine's shapes: where a start is believed, the operational
 //      range of a gapped frame, one stretched cell
 //   7  ES0298 2.13.1 staged: IDLE and the receive engine's edge from a
@@ -2963,6 +2964,76 @@ void t5_parity_full_duplex() {
               pending, " bytes delivered", crlf);
         judge("the task's one SR read a vector decides receive and transmit with: every parity error counted "
               "while it transmits, none delivered", up && pe == 64u && pending == 0u);
+    }
+
+    // A SEVEN-BIT FRAME'S BYTE through the task: 32 7E1 frames of 0x5B -
+    // five ones in seven bits, so the even parity bit is a one, DR's bit 7
+    // (RM0390 25.6.2) - each delivered as its seven data bits.
+    {
+        constexpr uint16_t n = 32;
+        link::Params a{};
+        a.cfg.rate = 115'200;
+        a.cfg.bits = 7;
+        a.cfg.parity = 1;
+        a.count = n;
+        a.ms = bound_ms(115'200, n);
+        a.value = 0x5B;
+        a.pattern = link::pattern_fixed;
+        // First the word as DR holds it, unmasked, polled through the
+        // resource: 0xDB, the parity bit as bit 7 ("when receiving with the
+        // parity enabled, the value read in the MSB bit is the received
+        // parity bit", 25.6.2) - the fact the task's mask stands on. The
+        // loop ends 5 ms after the last frame (a 13-bit frame is 113 us at
+        // 115200) or at 60 ms (32 frames are 3.6 ms after the peer's
+        // settle).
+        uint16_t raw_frames = 0;
+        uint32_t raw_last = 0;
+        const bool raw_acted = peer_act(link::Op::send, a);
+        const bool raw_up = raw_acted && dut_link(a.cfg);
+        {
+            USART_TypeDef& u = U1::regs();
+            const uint32_t t0 = Ticker::millis();
+            uint32_t last = t0;
+            while (raw_up && Ticker::millis() - t0 < 60u) {
+                if ((u.SR & UsartFlag::rxne) != 0u) {
+                    raw_last = u.DR;
+                    ++raw_frames;
+                    last = Ticker::millis();
+                }
+                if (raw_frames != 0u && Ticker::millis() - last > 5u) {
+                    break;
+                }
+            }
+        }
+        link::Report rr{};
+        (void)peer_report(rr, 0);
+        print(serial, "  7E1 frames of 0x5B polled raw: ", raw_frames, " frames, the last word ", hex(raw_last),
+              crlf);
+        judge("a seven-bit frame's word holds its parity bit as bit 7: the raw word 0xDB",
+              raw_up && raw_frames == n && raw_last == 0xDBu);
+        const bool acted = peer_act(link::Op::send, a);
+        link_task_down();
+        link_owner = owner_parity;
+        const bool up = acted && LinkPar::init(clock, 115'200, {.bits = UartBits::seven, .parity = UartParity::even});
+        // 32 frames of thirteen bits at 115200, 3.6 ms, after the peer's
+        // settle: 20 ms.
+        brio::spin_us<Ruler>(20'000);
+        uint16_t got = 0;
+        uint16_t right = 0;
+        uint8_t b = 0;
+        while (LinkPar::read_byte(b)) {
+            ++got;
+            right = static_cast<uint16_t>(right + (b == 0x5Bu ? 1u : 0u));
+        }
+        const uint8_t pe = LinkPar::parity_errors();
+        link_task_down();
+        link::Report r{};
+        const bool have = peer_report(r, 0);
+        print(serial, "  7E1 frames of 0x5B (parity bit one) through the task: ", got, " delivered, ", right,
+              " as sent, ", pe, " parity errors", crlf);
+        judge("a seven-bit frame's byte is its seven data bits: every frame delivered as sent, the parity bit "
+              "taken off",
+              up && have && r.count == n && got == n && right == n && pe == 0u);
     }
     link_release();
 }

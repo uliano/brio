@@ -227,6 +227,7 @@
 #include "stm32h5/icache.hpp"
 #include "stm32h5/nvic.hpp"
 #include "stm32h5/pwr.hpp"
+#include "stm32h5/watchdog_wait.hpp"
 #include "util/clock.hpp"
 
 namespace brio {
@@ -602,7 +603,29 @@ struct Rcc {
     }
     static void hse_disable() { RCC->CR &= ~RCC_CR_HSEON; }
     static bool hse_ready() { return (RCC->CR & RCC_CR_HSERDY) != 0u; }
-    static bool hse_wait_ready() { return wait(RCC->CR, RCC_CR_HSERDY, true); }
+    /// Bounded wait for HSERDY (ready_spins polls), a running watchdog
+    /// served meanwhile where a kick is always safe, the wait cut or
+    /// refused where it is not (stm32h5/watchdog_wait.hpp): a crystal or a
+    /// clock that never comes makes this the clock init's long wait. Under
+    /// an IWDG with a window it asks once and answers false - which is
+    /// every wake from a Standby the window was armed before, the IWDG
+    /// keeping its registers through it (the same header).
+    static bool hse_wait_ready() {
+        const uint32_t spins = ready_spins;
+        if (hse_ready()) {
+            return true;
+        }
+        WatchdogDuringWait w;
+        for (uint32_t i = 0; i < spins; ++i) {
+            if (hse_ready()) {
+                return true;
+            }
+            if (!w.serve()) {
+                return false;
+            }
+        }
+        return false;
+    }
     static bool hse_bypassed() { return (RCC->CR & RCC_CR_HSEBYP) != 0u; }
     /// The HSE's clock security system (11.4.10): armed, it watches the
     /// HSE once it is ready, and a failure stops the HSE (and the PLLs it

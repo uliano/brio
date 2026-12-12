@@ -809,12 +809,17 @@ constexpr bool lptim_timed_sleep_config_valid(const LptimTimedSleepConfig& c,
  *    CR.ENABLE (ES0548 2.8.1) and LPTIM_IER is a disabled-only register
  *    (26.7.3) - so CMPMIE stands for the life of the site and the last
  *    compare value stays where it was. A round that places NO alarm (no
- *    deadline) can therefore be woken once per counter lap by the
- *    previous round's compare. That wake is legal by the model - it is
- *    an early wake, the manager disarms, the site resyncs and the next
- *    round re-arms - and it costs one loop iteration every 64 seconds at
- *    the default rate. It is stated rather than hidden because there is
- *    no register in this block that would remove it.
+ *    deadline) can therefore be woken once per counter lap by an earlier
+ *    round's compare, and so can the window between a new compare's
+ *    write and its CMPOK. Such a match is not this round's alarm, and
+ *    `isr()` tells it by `alarm_armed()`, raised by `isr()` itself at
+ *    the CMPOK that lands the round's own compare and lowered by disarm()
+ *    and by the alarm's own service: a match with it down is served as
+ *    a lap is (consequence 2) - acknowledged, the clock restored, the
+ *    armed mode and the round's baseline left alone - so the loop idles
+ *    straight back into the same Stop. It costs one wake every 64
+ *    seconds at the default rate, and it is stated rather than hidden
+ *    because there is no register in this block that would remove it.
  *
  * 2. An ARRM is a legal early wake too. The lap interrupt is what keeps
  *    the high word, so it must be armed; during a Stop it wakes the
@@ -1041,21 +1046,40 @@ struct Stm32g0LptimTimedSleepSite {
         const uint16_t compare =
             static_cast<uint16_t>((static_cast<uint32_t>(*now) + counts) & 0xFFFFu);
         const uint32_t seen = cmp_completions_;
+        // THE ALARM FLAG RISES IN isr(), AT THE CMPOK THAT LANDS THIS
+        // WRITE - never here. With CMPOKIE armed, ES0548 2.8.2 forbids
+        // clearing CMPOK anywhere else, so the handler serving one is the
+        // only honest witness that the write landed. A compare match the
+        // handler serves before that CMPOK is the earlier round's
+        // compare (consequence 1) and is served as a lap; one served with
+        // the CMPOK or after it is this round's alarm. Raising the flag in
+        // main context after the wait instead would leave a window -
+        // between the CMPOK's service and the store - in which this
+        // round's own match, served first, would be taken for a lap and
+        // the machine stopped until the next lap: a time event a lap
+        // late. Raising it before the write would take the earlier
+        // compare's match in the write's window for the alarm: an early
+        // wake, legal but avoidable.
+        placing_ = true;
         if (!L::set_cmp(compare)) {
+            placing_ = false;
             return false;
         }
         last_cmp_ = compare;
         last_counts_ = counts;
-        // THE COMPLETION IS OBSERVED THROUGH THE HANDLER, not through
-        // the flag: with CMPOKIE armed, ES0548 2.8.2 forbids clearing
-        // CMPOK anywhere else, so the only honest witness that the write
-        // landed is the ISR having served one.
         for (uint32_t i = 0; i < L::write_spins; ++i) {
             if (cmp_completions_ != seen) {
                 return true;
             }
         }
-        return cmp_completions_ != seen;
+        // The write did not complete inside the bound. The placement is
+        // withdrawn under the mask, so a CMPOK served later raises no
+        // flag; one served before the withdrawal has raised it, and its
+        // compare is then a real alarm of this round - the answer says
+        // which.
+        typename P::CriticalSection cs;
+        placing_ = false;
+        return alarm_armed_;
     }
 
     /// The plain arm, then - for a deep rung on a site whose init()
@@ -1072,15 +1096,10 @@ struct Stm32g0LptimTimedSleepSite {
         count_at_arm_ = at_arm.value_or(0);
         resync_armed_ = at_arm.has_value();
         tick_at_arm_ = P::Timebase::ticks();
+        alarm_armed_ = false;   // until isr() serves this round's compare write landing
         const std::optional<uint32_t> next = TimeEvents<P>::ticks_to_next();
         if (next.has_value()) {
-            // The flag before place_alarm() enables the interrupt that
-            // clears it: an alarm due at once runs isr() before the next
-            // store. Dropped again when the placement is refused.
-            alarm_armed_ = true;
-            if (!place_alarm(*next)) {
-                alarm_armed_ = false;
-            }
+            (void)place_alarm(*next);   // an untimed round when it fails: alarm_armed() stays down
         }
         return true;
     }
@@ -1089,7 +1108,10 @@ struct Stm32g0LptimTimedSleepSite {
         Plain::disarm();
         // The alarm is NOT cleared - consequence 1 of the header. All
         // that is dropped here is this site's belief that one is
-        // standing.
+        // standing (and any placement still in flight, so its CMPOK
+        // raises nothing), which is what makes isr() serve a later match
+        // of it as a lap.
+        placing_ = false;
         alarm_armed_ = false;
         resync();
     }
@@ -1150,11 +1172,17 @@ struct Stm32g0LptimTimedSleepSite {
         const uint32_t served = Counter::isr();   // act 1: ack, in 2.8.2's order
         if ((served & LptimFlag::cmpok) != 0u) {
             cmp_completions_ = cmp_completions_ + 1u;
+            if (placing_) {   // this round's compare has landed: it is the alarm
+                placing_ = false;
+                alarm_armed_ = true;
+            }
         }
-        if ((served & LptimFlag::cmpm) == 0u) {
-            // A lap, or a write completion, and nothing more: the
-            // deadline is still ahead, so the loop idles back into the
-            // Stop that is still armed and the tick stays paused.
+        if ((served & LptimFlag::cmpm) == 0u || !alarm_armed_) {
+            // A lap, a write completion, or a match of a compare that is
+            // no alarm of this round's (consequence 1), and nothing more:
+            // the deadline - if any - is still ahead, so the loop idles
+            // back into the Stop that is still armed and the tick stays
+            // paused.
             return;
         }
         alarm_armed_ = false;
@@ -1165,10 +1193,15 @@ struct Stm32g0LptimTimedSleepSite {
 
 private:
     static inline bool ready_ = false;
-    /// Cleared by isr() and stored by arm() before the alarm is placed:
-    /// volatile, so the compiler keeps that store ahead of the register
-    /// writes that let the vector run.
+    /// Raised by isr() at the CMPOK that lands the round's own compare
+    /// write, lowered by arm(), disarm() and by isr() at the alarm's
+    /// match: volatile, the program and the vector both write it.
     static inline volatile bool alarm_armed_ = false;
+    /// A compare write of place_alarm()'s is in flight: the next CMPOK
+    /// isr() serves raises alarm_armed_. Set by place_alarm() before the
+    /// store, consumed by isr(), withdrawn by place_alarm() on a refusal
+    /// or a time-out and by disarm().
+    static inline volatile bool placing_ = false;
     static inline bool resync_armed_ = false;
     static inline uint32_t count_at_arm_ = 0;
     static inline uint32_t tick_at_arm_ = 0;

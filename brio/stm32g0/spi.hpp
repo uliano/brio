@@ -2524,6 +2524,9 @@ public:
     /// Returns false when the block did not come back, its enable reading
     /// clear after the reset: a closed clock gate, which the pulse cannot open.
     static bool recover() {
+        // The request on the engines dropped before its channels stop: a
+        // completion that raced the stop then finds none and ends nothing.
+        dma_active_ = false;
         tenure_cs_.set();
         tenure_dc_.set();   // the end of a request, however it ended: both high
         if constexpr (has_engines) {
@@ -2531,7 +2534,6 @@ public:
             arm_engines();
             reset_owed_ = false;   // paid below
         }
-        dma_active_ = false;
         return reset_block();
     }
 
@@ -2544,9 +2546,18 @@ public:
     /// which a DMA enable still set raises again the moment the clock
     /// returns - is withdrawn there, before a channel is armed. The disable
     /// procedure's bounded wait is spent and its answer dropped: that reset
-    /// puts the block right either way.
+    /// puts the block right either way. A request still on the engines is
+    /// dropped before the channels stop - no completion is reported for it,
+    /// and its select and D/C go high.
     static void release() {
         if constexpr (has_engines) {
+            if (dma_active_) {
+                // Dropped first: a completion that raced the stop finds no
+                // request on the engines and ends nothing.
+                dma_active_ = false;
+                tenure_cs_.set();
+                tenure_dc_.set();
+            }
             reset_owed_ = false;   // init()'s reset covers it
             SpiLine<S::irq()>::give(line_held_);   // off only when no other task holds it
             TxEngine::stop();
@@ -3556,6 +3567,7 @@ public:
     [[gnu::always_inline]] static Run answer(std::span<const T> out, uint32_t spins) {
         static_assert(run_frame<T>, "a run carries uint8_t for frames of 4..8 bits "
                                     "(packed in pairs) or uint16_t for 9..16 (CR2.DS)");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const Block b;
         const T* const first = out.data();
         const T* const end = first + out.size();
@@ -3629,6 +3641,7 @@ public:
                                                uint32_t spins) {
         static_assert(run_frame<T>, "a run carries uint8_t for frames of 4..8 bits "
                                     "(packed in pairs) or uint16_t for 9..16 (CR2.DS)");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint32_t len = out.size() < in.size() ? out.size() : in.size();
         if (len == 0u) {
             return {0, RunEnd::complete};
@@ -3730,6 +3743,7 @@ public:
     [[gnu::always_inline]] static Run receive(std::span<T> in, uint32_t spins) {
         static_assert(run_frame<T>, "a run carries uint8_t for frames of 4..8 bits "
                                     "(packed in pairs) or uint16_t for 9..16 (CR2.DS)");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const Block b;
         T* const first = in.data();
         T* q = first;

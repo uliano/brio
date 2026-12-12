@@ -1160,6 +1160,18 @@ STM32F446RE alone; letter `p` on that part's pair would measure it. The
 receive engine's count of a held vector's two marks is in
 [dma.md](dma.md)'s list, with the letter that would measure it.
 
+Implemented, not bench-verified: a seven-bit frame's byte without its
+parity bit. With UartOptions::parity the interrupt receiver hands on the
+format's data bits alone - a 7E1 or 7O1 frame's parity bit is DR's bit 7
+(RM0390 25.6.2), taken off with one more shift of the parity check
+`init()` keeps; a port without the option refuses a parity format, and a
+port with a receive engine cannot carry the option, so no other port
+meets a seven-bit frame. Two-board letter `5`'s last leg sends 32 7E1
+frames whose parity bit is a one, first into the resource polled with no
+mask, judging the raw word 0xDB (the parity bit as bit 7, the fact the
+mask stands on), then into the task, judging every byte as sent; its
+runs on the STM32F446RE against its peer would measure it.
+
 Implemented, not bench-verified, in the peer: the half stop codes as a
 SENDER, which no letter judges (its `send_mpcm`, `stage`, `autobaud_tx`,
 `brk` and IrDA are the far G0 suite's letters `s`, `5` and `9`, `0` and

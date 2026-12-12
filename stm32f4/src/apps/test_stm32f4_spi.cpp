@@ -168,6 +168,8 @@
 //      request on a lower stream at each level
 //   t  A TRANSPORT'S OWN VERBS: release() mid-block, init(), the next block
 //      judged by what it stored and by the SCK edges on the pad
+//   B  A ZERO BUDGET ENDS AT ONCE: SPI2 a client with nothing on its pads,
+//      answer() given a budget of zero ends stalled within 10 000 cycles
 // and `z` runs them all.
 //
 // THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
@@ -6333,12 +6335,14 @@ void td_dma1_arbitration() {
 // edges 2.56 us apart; an EXTI entry, a tick's (some 65 cycles) and the
 // console's (some 60, the banner's tail in the first round) each fit in the
 // 256 cycles between two edges. Ten rounds.
-// THE FIRST VERDICT STAGES A DRIVER DEFECT and is red until it is fixed:
-// release() stops the streams with DmaStream::stop(), which aborts before it
-// disarms, so the abort's TCIF (RM0383 9.3.14) enters the stream's vector
-// inside release(), with TCIE still set and the host's block still marked
-// active, and dma_isr() completes the released block spi_ok - one completion
-// where the verdict asks none.
+// THE FIRST VERDICT STAGES THE STOP'S ORDER on every round: release() stops
+// the streams 300 us into the block, and the abort's TCIF (RM0383 9.3.14)
+// ends a running block. DmaStream::stop() disarms before it aborts, so that
+// TCIF raises no vector, and release() drops the host's block before the
+// streams stop, so a completion that raced it ends nothing: zero completions.
+// A stop that aborted first, under a standing TCIE and a block still marked
+// active, would enter dma_isr() inside release() and complete the released
+// block spi_ok - one completion where the verdict asks none.
 
 constexpr uint8_t verb_rounds = 10;
 constexpr uint16_t verb_frames = 16;
@@ -6443,6 +6447,54 @@ void tt_release_mid_block() {
     (void)Host1::init(clock);
 }
 
+// =============================================================================
+// B - A ZERO BUDGET ENDS AT ONCE
+// =============================================================================
+//
+// A client's run counts its budget down per idle look and ends `stalled` at
+// zero; a budget of zero is taken as one (util/spi_bus.hpp, spi_run_budget()),
+// where a decrement from zero would wrap and the run would wait some four
+// billion looks. SPI2 the client on PB12..PB15 (AF5, DS10314's alternate
+// function table) with nothing on the pads: NSS on its pull-up (init()), so
+// no host selects, MISO not driven (drive_output false). answer() with
+// spins 0 is timed two ways: the core's cycle counter, and the kernel tick's
+// milliseconds, which do not wrap inside any run this letter can make (the
+// cycle counter wraps in 42.9 s at 100 MHz, and a wrapped run takes longer).
+// The bounds: the run's whole path - the clamp, the first DR store, one look
+// at the pad, the decrement, the tail's receive flush - is a few tens of
+// cycles in the release listing; 10 000 cycles (100 us) leaves room for a
+// SysTick and a console entry landing inside it. The tick's figure is at
+// most 1: the run may straddle one tick. A wrapped budget takes over 4e9
+// looks of at least three cycles each, over two minutes: both figures fail.
+
+constexpr SpiPins spi2_pins{.sck = {'B', 13, PinFunction::af5}, .miso = {'B', 14, PinFunction::af5},
+                            .mosi = {'B', 15, PinFunction::af5}, .nss = {'B', 12, PinFunction::af5}};
+using Client2 = SpiClient<2, spi2_pins>;
+
+void tB_zero_budget() {
+    const bool up = Client2::init(clock, Client2::Config{.drive_output = false});
+    Client2::enable();
+    static const uint8_t answers[4] = {0x11, 0x22, 0x33, 0x44};
+    (void)brio::console_drain<Ruler, Serial>();
+    const uint32_t ms0 = Ticker::millis();
+    const uint32_t t0 = Ruler::now();
+    const auto run = Client2::answer(std::span<const uint8_t>(answers), 0u);
+    const uint32_t cycles = Ruler::now() - t0;
+    const uint32_t ms = Ticker::millis() - ms0;
+    (void)Client2::disable();
+    Client2::release();
+    print(serial, "  answer() with a zero budget and no host: ", run.count, " answers written, end ",
+          static_cast<uint32_t>(run.end), " (stalled is ", static_cast<uint32_t>(Client2::RunEnd::stalled),
+          "), ", cycles, " core cycles, ", ms, " ms", crlf);
+    // answer() stores the first answer into DR before it looks at the
+    // select and counts the answers WRITTEN: a run stalled at the select
+    // returns one - loaded, never clocked.
+    bench.verdict("a client run given a budget of zero and no host ends stalled at once: one answer "
+                  "loaded and none clocked, at most 10 000 core cycles and one tick",
+                  up && run.count == 1u && run.end == Client2::RunEnd::stalled && cycles <= 10'000u &&
+                      ms <= 1u);
+}
+
 void banner() {
     print(serial, crlf, "test_stm32f4_spi - the STM32F411CE: SPI1 on its DMA engines beside copies, no wire",
           crlf);
@@ -6527,6 +6579,7 @@ int main() {
     bench.letter('d', "DMA1'S OWN ARBITRATION: SPI2 on its streams beside TIM2's update request", td_dma1_arbitration);
     bench.letter('t', "A TRANSPORT'S OWN VERBS: release() mid-block, init(), the next block at both ends",
                  tt_release_mid_block);
+    bench.letter('B', "A ZERO BUDGET ENDS AT ONCE: a client run with spins 0 and no host", tB_zero_budget);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL 100 MHz" : "FAILED", " tick=",

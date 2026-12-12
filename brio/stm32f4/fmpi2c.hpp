@@ -1251,15 +1251,16 @@ struct FmpI2c {
     /// enable() alone brings the same peripheral back and why recover()
     /// needs no reconfiguration.
     ///
-    /// Returns false only if PE would not read back clear (a bus clock that
-    /// is off, and nothing else) - an engine that reports is worth more
-    /// than one that hangs.
+    /// Returns false when PE still reads set after a thousand reads - an
+    /// engine that reports is worth more than one that hangs. The answer
+    /// is PE read once more after the bound, never the count: a read-back
+    /// that runs out answers false, and one that sees PE clear on the last
+    /// read answers true.
     static bool disable() {
         regs().CR1 = regs().CR1 & ~FMPI2C_CR1_PE;
-        uint32_t left = 1000u;
-        while ((regs().CR1 & FMPI2C_CR1_PE) != 0u && left-- != 0u) {
+        for (uint32_t left = 1000u; enabled() && left != 0u; --left) {
         }
-        return left != 0u;
+        return !enabled();
     }
 
     /// The whole of 23.4.6: off, checked, and on again.
@@ -1386,6 +1387,18 @@ struct FmpI2c {
 
     static uint32_t oar1() { return regs().OAR1; }
     static uint32_t oar2() { return regs().OAR2; }
+
+    /// Whether the block holds a configured TARGET: OA1EN, OA2EN (23.7.3,
+    /// 23.7.4) or CR1's GCEN (the general call, 23.7.1) set. addresses() and
+    /// general_call() alone write them, and each resets to zero, so a block
+    /// a controller configured from the reset line reads all three clear -
+    /// as does a block whose bus clock is gated. The one fact FmpI2cHost and
+    /// FmpI2cClient of one instance tell each other apart by; a target
+    /// configured to answer nothing at all is not told apart from a host.
+    static bool holds_target() {
+        return (regs().OAR1 & FMPI2C_OAR1_OA1EN) != 0u || (regs().OAR2 & FMPI2C_OAR2_OA2EN) != 0u ||
+               (regs().CR1 & FMPI2C_CR1_GCEN) != 0u;
+    }
 
     /// The 7-bit address OA1 answers to (meaningless in 10-bit mode, where
     /// own_address10() is the reading).
@@ -2150,9 +2163,19 @@ public:
     /// on an engine and ready otherwise, never waiting, so a commit() that
     /// follows a ready prepare() finds the bus idle; commit() is the body
     /// below, after the switch, and fail_over() the forced commit after a
-    /// crystal's failure, which ends a transfer it finds.
+    /// crystal's failure, which ends a transfer it finds. A host that does
+    /// not hold the block (holds_block(): never brought up, released, or
+    /// the instance an FmpI2cClient's) is not running: prepare() answers
+    /// ready, and commit() and fail_over() touch neither the block nor a
+    /// figure, so a clock that lists both roles of the instance re-times
+    /// only the one running.
     static constexpr bool serves(uint32_t) { return true; }
-    static ClockReady prepare(uint32_t) { return !idle() ? ClockReady::busy : ClockReady::ready; }
+    static ClockReady prepare(uint32_t) {
+        if (!holds_block()) {
+            return ClockReady::ready;
+        }
+        return !idle() ? ClockReady::busy : ClockReady::ready;
+    }
     /// The forced commit after a crystal's failure (util/clock.hpp's
     /// fail_over): a transfer in flight is claimed under the mask (its
     /// state set idle, so a completion racing the claim ends nothing),
@@ -2161,6 +2184,9 @@ public:
     /// clock_lost(); then commit(), which now finds the bus idle. Main
     /// context; recover()'s own bounded waits.
     static bool fail_over(uint32_t hz) {
+        if (!holds_block()) {
+            return true;   // not running: nothing to cut, nothing to follow
+        }
         bool cut = false;
         {
             // The decision under the mask, the work after it: a completion
@@ -2189,6 +2215,9 @@ public:
     }
     static inline bool clock_lost_ = false;
     static void commit(uint32_t hz) {
+        if (!holds_block()) {
+            return;
+        }
         const bool was_enabled = S::enabled();
         // The APB1 rate DERIVED from the new SYSCLK (`apb_hz_at`, the one
         // statement of the prescaler rule), never read back from the RCC:
@@ -2707,6 +2736,7 @@ public:
     static void release() {
         Nvic::disable(S::event_irq);
         Nvic::disable(S::error_irq);
+        phase_ = Phase::idle;   // before the streams stop: DmaStream::stop()'s order
         if constexpr (has_engines) {
             TxEngine::stop();
             RxEngine::stop();
@@ -2717,11 +2747,21 @@ public:
         if constexpr (pins.smba.valid()) {
             SmbaPin::release();
         }
-        phase_ = Phase::idle;
     }
 
 private:
     enum class Phase : uint8_t { idle, writing, reading };
+
+    /// The block is this host's: its bus clock open (init() opens it,
+    /// release() closes it) and no target configured in it
+    /// (FmpI2c<n>::holds_target(): OA1EN, OA2EN and GCEN clear). Every bit a
+    /// controller sets - PE, TIMINGR, the filters, the interrupt and DMA
+    /// enables - a target sets too, so the host is told by what it leaves at
+    /// the reset value of zero (23.7.1, 23.7.3, 23.7.4): init() starts from
+    /// the RCC's reset line and sets none of the three. A program that makes
+    /// a host's block addressable by hand through the resource is taken for
+    /// a target and not re-timed: it re-runs init() after a round.
+    static bool holds_block() { return S::bus_clock() && !S::holds_target(); }
 
     static_assert([] {
         if constexpr (TxEngine::present) {
@@ -3353,12 +3393,9 @@ private:
     /// each resets to zero and FmpI2cHost::init() starts from the RCC's
     /// reset line and never writes them. So a target answering the general
     /// call alone is followed too, and a host of the same instance is not
-    /// read as this client; release() closes the clock.
-    static bool running() {
-        return armed_ && S::bus_clock() && S::enabled() &&
-               ((S::oar1() & FMPI2C_OAR1_OA1EN) != 0u || (S::oar2() & FMPI2C_OAR2_OA2EN) != 0u ||
-                (S::regs().CR1 & FMPI2C_CR1_GCEN) != 0u);
-    }
+    /// read as this client (FmpI2c<n>::holds_target(), which FmpI2cHost
+    /// reads the other way round); release() closes the clock.
+    static bool running() { return armed_ && S::bus_clock() && S::enabled() && S::holds_target(); }
 
     /// The kernel's rate at SYSCLK `hz`, by the multiplexer the block
     /// holds, APB1 derived (`apb_hz_at`).

@@ -989,11 +989,33 @@ public:
     }
 
     /// Stop the stream and put its flags and interrupt enables back.
-    /// After this the stream is safe to program again.
+    /// After this the stream is safe to program again. ONE STORE disarms
+    /// and disables: SxCR's four interrupt enables and EN cleared together,
+    /// the load and the store under the mask (a handler may be touching
+    /// SxCR through load()). EN cleared on a running stream ends the block
+    /// with TCIF set once the transfer in progress has completed
+    /// (10.3.14), so an abort under a standing TCIE would enter the
+    /// stream's vector and complete a block that never completed - with
+    /// TCIE cleared in the same store, that TCIF raises nothing. A
+    /// separate disarm before the abort would read-modify-write SxCR on a
+    /// RUNNING stream, and a block that ended between its load and its
+    /// store (EN cleared by the hardware, 10.5.5) would have EN written
+    /// back as one; this store writes EN only as zero, so no stale read
+    /// can enable the stream again. Then EN is waited down (bounded, as
+    /// abort() waits), FEIE cleared in SxFCR - written with EN read zero,
+    /// as 10.5.5 asks - and every flag cleared. A vector already pending
+    /// for a flag raised before the store still runs: its owner drops its
+    /// block in flight before calling this.
     static void stop() {
         Block::bus_clock(true);
-        (void)abort();
-        arm(DmaFlag::all, false);
+        {
+            InterruptGuard guard;
+            regs().CR = regs().CR & ~(DMA_SxCR_EN | DMA_SxCR_TCIE | DMA_SxCR_HTIE | DMA_SxCR_TEIE |
+                                      DMA_SxCR_DMEIE);
+        }
+        for (uint32_t spins = 200'000u; enabled() && spins != 0u; --spins) {
+        }
+        arm(DmaFlag::fifo_error, false);
         clear(DmaFlag::all);
     }
 };
@@ -1280,11 +1302,22 @@ public:
 
     /// The stream stopped (EN waited down) and its flags and enables
     /// cleared. The binding survives: the next start() writes the
-    /// configuration word back, enables included.
+    /// configuration word back, enables included. The block in flight is
+    /// dropped before the stream stops, as abandon() takes its end: masked
+    /// for the two stores, the engine marked busy and its end taken, so a
+    /// completion that raced the stop reports nothing through complete()
+    /// and no claim() starts a block under it; both come down once the
+    /// stream has stopped.
     static void stop() {
+        {
+            InterruptGuard guard;
+            st_.busy = true;
+            st_.ending = true;
+        }
         Stream::stop();
-        st_.busy = false;
         st_.in_flight = 0;
+        st_.ending = false;
+        st_.busy = false;
     }
 
 private:

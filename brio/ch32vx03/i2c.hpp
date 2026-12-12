@@ -1167,15 +1167,27 @@ public:
         const uint32_t pb1 = i2c_bus_hz_at(hz);
         return pb1 >= i2c_min_hz && pb1 <= i2c_max_hz;
     }
-    static ClockReady prepare(uint32_t) { return busy() ? ClockReady::busy : ClockReady::ready; }
+    /// On an instance that holds a configured TARGET (the client's block,
+    /// commit() below) the host is not running: ready, whatever a phase
+    /// a released host left behind says.
+    static ClockReady prepare(uint32_t) {
+        if (detail::i2c_holds_target<n>()) {
+            return ClockReady::ready;
+        }
+        return busy() ? ClockReady::busy : ClockReady::ready;
+    }
     /// The forced commit after a crystal's failure (util/clock.hpp's
     /// fail_over): a transfer in flight is claimed under the mask (its
     /// state set idle, so a completion racing the claim ends nothing),
     /// then silenced by recover() outside it and owed
     /// its requester the answer clock_lost_status, told once by
     /// clock_lost(); then commit(), which now finds the bus idle. Main
-    /// context; recover()'s own bounded waits.
+    /// context; recover()'s own bounded waits. On the client's block
+    /// nothing: no recover() over a target.
     static bool fail_over(uint32_t hz) {
+        if (detail::i2c_holds_target<n>()) {
+            return true;
+        }
         bool cut = false;
         {
             // The decision under the mask, the work after it: a completion

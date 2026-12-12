@@ -233,8 +233,8 @@ using Pwm = brio::LptimPwm<brio::Lptim<1>, 1, 99>;   // channel 1 is CH2
 brio::Lptim<1>::init();
 brio::Lptim<1>::kernel_clock(brio::LptimClock::lse);
 brio::LptimPad<brio::PinSel{'B', 4, brio::PinFunction::af4}>::claim();
-if (Pwm::setup()) {
-    Pwm::duty(25);   // high while CNT > 74: CNT 75..99, 25 counts
+if (!Pwm::setup() || !Pwm::duty(25)) {   // high while CNT > 74: CNT 75..99, 25 counts
+    // the timer did not come up, or the write never landed: no output
 }
 ```
 

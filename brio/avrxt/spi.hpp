@@ -1819,6 +1819,7 @@ public:
                                    "run carries uint8_t");
         static_assert(available, "a client run needs the route's SCK, MOSI and SS pins, "
                                  "bonded on this package");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint16_t len = static_cast<uint16_t>(out.size());
         if (len == 0) return {0, RunEnd::complete};
         return S::buffer_mode() ? answer_buffered(out.data(), len, spins)
@@ -1847,6 +1848,7 @@ public:
                                    "run carries uint8_t");
         static_assert(available, "a client run needs the route's SCK, MOSI and SS pins, "
                                  "bonded on this package");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint16_t len = static_cast<uint16_t>(out.size() < in.size() ? out.size()
                                                                          : in.size());
         if (len == 0) return {0, RunEnd::complete};
@@ -1870,6 +1872,7 @@ public:
                                    "run carries uint8_t");
         static_assert(available, "a client run needs the route's SCK, MOSI and SS pins, "
                                  "bonded on this package");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint16_t len = static_cast<uint16_t>(in.size());
         if (len == 0) return {0, RunEnd::complete};
         return S::buffer_mode() ? serve_buffered<false>(nullptr, fill, in.data(), len, spins)

@@ -28,9 +28,9 @@
  * of a key and legal from any context; arm() and configure() are a few
  * stores and wait for nothing; prescaler(), reload() and timeout_us()
  * wait for the register's update flag, polling up to
- * clock_timeout_turns times, and read the register when the bound runs
- * out whether or not the flag cleared (the wait's answer is discarded;
- * wait_idle() is the verb that gives it); force_reset() never returns.
+ * clock_timeout_turns times, and answer nothing (an empty optional) when
+ * the bound runs out with the flag still standing; force_reset() never
+ * returns.
  * Wwdg::bus_clock(), reset() and init() are setup verbs, unguarded
  * read-modify-writes of an RCC register other drivers share;
  * configure() and start() are one store each; refresh() reads CTLR and
@@ -113,6 +113,8 @@
 #pragma once
 
 #include <stdint.h>
+
+#include <optional>
 
 #include "ch32vx03/clock.hpp"
 #include "ch32vx03/device.hpp"
@@ -333,12 +335,20 @@ struct Iwdg {
         return !busy(mask);
     }
 
-    static IwdgPrescaler prescaler() {
-        (void)wait_idle(iwdg_pvu);
+    /// The two fields, read once their update flag is down - or nothing
+    /// when it still stands after the bounded wait: the read would be the
+    /// invalid one 7.3.2 and 7.3.3 warn of (an LSI that does not run is the
+    /// usual cause).
+    static std::optional<IwdgPrescaler> prescaler() {
+        if (!wait_idle(iwdg_pvu)) {
+            return {};
+        }
         return static_cast<IwdgPrescaler>(regs().PSCR & 0x7u);
     }
-    static uint16_t reload() {
-        (void)wait_idle(iwdg_rvu);
+    static std::optional<uint16_t> reload() {
+        if (!wait_idle(iwdg_rvu)) {
+            return {};
+        }
         return static_cast<uint16_t>(regs().RLDR & 0x0FFFu);
     }
 
@@ -355,9 +365,15 @@ struct Iwdg {
 
     /// The time-out of what is IN the registers now, at a stated LSI
     /// rate - the witness for a configure() the program did not make
-    /// itself.
-    static uint32_t timeout_us(uint32_t lsi_hz) {
-        return iwdg_timeout_us(prescaler(), reload(), lsi_hz);
+    /// itself; nothing when either field's update flag still stands at
+    /// its bound.
+    static std::optional<uint32_t> timeout_us(uint32_t lsi_hz) {
+        const auto p = prescaler();
+        const auto r = reload();
+        if (!p || !r) {
+            return {};
+        }
+        return iwdg_timeout_us(*p, *r, lsi_hz);
     }
 
     /// Reset the board through this watchdog, as fast as it can: the

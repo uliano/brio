@@ -293,6 +293,30 @@ def openocd_args(prog, elffile, target_cfg):
                  "-c", "stm32h5x.ap0 mww 0xE0044004 0",
                  "-c", "stm32h5x.ap0 mww 0xE0044008 0",
                  "-c", "resume"]
+    elif "stm32f4" in target_cfg:
+        # THE STM32F4: STOP AND STANDBY DOWN, SLEEP KEPT. OpenOCD's
+        # target/stm32f4x.cfg sets DBGMCU_CR's DBG_SLEEP | DBG_STOP |
+        # DBG_STANDBY in its examine-end hook (RM0390 33.16.1, RM0383
+        # 23.16.1: reset by a power-on alone), and a program's own clear of
+        # them at boot does not reliably stand behind this session: measured
+        # on the STM32F446RE, test_stm32f4_power's main() cleared them and its
+        # letters c and d still read DBG_STOP set, a Stop that kept HCLK
+        # (every regulator variant waking in the same 4545 us, UDRDY never
+        # set). So the core is reset and HALTED at its reset vector and
+        # DBG_STOP and DBG_STANDBY are cleared before it runs. DBG_SLEEP is
+        # left SET: with it clear HCLK stops in Sleep (33.16.1), the idle WFI
+        # of every image, and the next session's examination fails against
+        # an idling core - measured on the black pill, whose probe has no
+        # NRST to connect under reset with: every flash after one that
+        # cleared all three answered "examination failed". With it set a
+        # Sleep keeps HCLK running beside FCLK and the probe reaches the
+        # core; a program that measures a Sleep without it clears it
+        # itself.
+        # The register sits on the private peripheral bus and needs no
+        # clock gate.
+        argv += ["-c", "reset halt",
+                 "-c", "mww 0xE0042004 0x00000001",
+                 "-c", "resume"]
     else:
         argv += ["-c", "reset run"]
     argv += ["-c", "mww 0xE000EDF0 0xA05F0000",

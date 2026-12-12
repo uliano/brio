@@ -114,7 +114,9 @@
  * word's parity itself as well as by SR.PE, which every F4 errata sheet
  * lets a write of DR clear while the port transmits (isr() below); a port
  * without the option refuses a parity format at init(), and a port with
- * a receive engine cannot have it.
+ * a receive engine cannot have it. The byte that receiver hands on is the
+ * format's data bits alone: a seven-bit frame's parity bit, bit 7 of DR
+ * (RM0390 25.6.2), is taken off.
  *
  * Full and not. UART4, UART5, UART7 and UART8 have no synchronous mode,
  * no smartcard and no hardware flow control (30.5 table 148), and the
@@ -330,6 +332,12 @@ constexpr uint32_t uart_parity_check(const UartFormat& f) {
 // 0x5A has four ones: with its parity bit (the word's MSB) clear it is
 // even, set it is odd; a seven-bit word ignores DR's bit 8.
 static_assert(uart_parity_check({}) == 0u);
+// The data bits under a parity format, one bit below the word's mask: what
+// the interrupt receiver hands on (Uart's isr()).
+static_assert((uart_parity_check({.parity = UartParity::even}) >> 17) ==
+              uart_data_mask({.parity = UartParity::even}));
+static_assert((uart_parity_check({.bits = UartBits::seven, .parity = UartParity::odd}) >> 17) ==
+              uart_data_mask({.bits = UartBits::seven, .parity = UartParity::odd}));
 static_assert(!uart_parity_wrong(uart_parity_check({.parity = UartParity::even}), 0x05Au));
 static_assert(uart_parity_wrong(uart_parity_check({.parity = UartParity::even}), 0x15Au));
 static_assert(!uart_parity_wrong(uart_parity_check({.parity = UartParity::odd}), 0x15Au));
@@ -1526,13 +1534,22 @@ public:
             // the case where the byte was already taken but ORE stands:
             // the read clears it, the byte is noise.
             const uint32_t word = r.DR;
-            const uint8_t b = static_cast<uint8_t>(word);
+            uint8_t b = static_cast<uint8_t>(word);
             uint32_t err = st & UsartFlag::receive_errors;
-            // The word's parity, on a frame that arrived (RXNE): an overrun
-            // without RXNE reads a word already judged when it was taken.
             if constexpr (opts.parity) {
+                const uint32_t check = m_parity_check;
+                // The format's data bits alone: with a parity bit the word's
+                // most significant bit is that bit (RM0390 25.6.2) - bit 7
+                // of a seven-bit frame's byte, the receiver's to judge and
+                // not the byte's. The check's high half is the word's mask,
+                // data and parity bit; one bit further down, the data's.
+                if (check != 0u) {
+                    b = static_cast<uint8_t>(word & (check >> 17));
+                }
+                // The word's parity, on a frame that arrived (RXNE): an
+                // overrun without RXNE reads a word already judged when it
+                // was taken.
                 if ((st & UsartFlag::rxne) != 0u) {
-                    const uint32_t check = m_parity_check;
                     if (check != 0u && uart_parity_wrong(check, word)) {
                         err |= UsartFlag::pe;
                     }

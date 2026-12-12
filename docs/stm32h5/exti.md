@@ -151,12 +151,16 @@ arming.
   set of lines.
 
 Contexts: the configuring verbs are read-modify-writes of registers with
-no set/clear twins, called from setup in `main()` or from an active
-object's handler (an active object being a brio task the kernel serves
-one event at a time), never from an interrupt handler that may
-interrupt another configuring call; the pending clears and the trigger
-are single stores, legal from any context; `isr()` is the interrupt
-handler's. Nothing waits and nothing masks interrupts.
+no set/clear twins. Those of the EXTI block's own registers (`sense()`,
+`interrupt()`, `event()`) mask interrupts for their load and store, a few
+instructions, so none loses another context's bit; the multiplexer's
+(EXTICR) has no guard of its own and is called from setup in `main()` or
+from an active object's handler (an active object being a brio task the
+kernel serves one event at a time), never from an interrupt handler that
+may interrupt another configuring call. The pending clears and the
+trigger are single stores, legal from any context; `isr()` is the
+interrupt handler's. Nothing waits, and nothing masks but those
+read-modify-writes.
 
 ## How to use it
 
@@ -236,12 +240,15 @@ skip on the LQFP64, which bonds no port E, 42 on the LQFP100).
   the dispatch at most 194 to 215 cycles a run, and a burst of six queued
   while no step ran was dispatched whole, every edge in order, none
   refused.
-- **The latency, from the cycle before the store that raises PA4 to the
+- **The latency, from the cycle before the store that raises PC4 to the
   third instruction of EXTI4's handler (two literal loads precede the
   stamp): 27 cycles, 108 ns, on every one of 20 edges in each of those
   runs, on both boards** (the printed samples; the verdict bounds the latency at 40
   cycles and its spread at 4), with the main loop interrupted in a run
-  of NOPs and the handler entered once before the timed edges. The
+  of NOPs, the handler entered once and one untimed edge sent through
+  the loop before the timed edges (without that edge the first timed one
+  entered 4 to 7 cycles later on some runs, its loop not yet in the
+  instruction cache). The
   figure contains the core's exception entry
   (PM0264 2.4.7.1: an eight-word frame stacked while the vector is
   fetched - ARM quotes 12 cycles for the M33, a figure none of the

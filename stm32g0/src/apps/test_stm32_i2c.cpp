@@ -142,6 +142,10 @@
 //   D  THE SAME UNDER LOAD: channels above the host's, paced and copies, at 400 kHz
 //      and 1 MHz and on the slower rungs: every read exact, how often the channel
 //      was running at the STOPF entry, and its lag against the bus's window
+//   F  THE HOST'S CLOCK ROUND OVER A CLIENT OF ITS OWN INSTANCE: the two I2C1
+//      hosts users of the DynamicClock and released, an I2cClient up on I2C1:
+//      a round to 16 MHz and back leaves the client's TIMINGR, PE and OA1EN
+//      as its init() left them
 //   n  THE PEER: the twi_link command channel to the peer board, its
 //      ident and ten command round trips
 //   o  the tenure shapes against the peer - write, read, write-then-read
@@ -154,9 +158,9 @@
 //   r  THE KERNEL against the peer: I2cBus (= BusMaster) over I2cHost,
 //      the NACK in its place, the rejection, both votes, and the wedge
 //      the PEER holds answered by the per-bus timeout
-//   s  TWO CONTROLLERS, ONE STOP: this board's held START and the peer's,
-//      released together by I2C2's STOP - they serialize, both tenures
-//      whole, and no START goes out into the third node's tenure
+//   s  TWO CONTROLLERS INTO ONE BUSY BUS: this board's request and the
+//      peer's made inside I2C2's tenure - both refused at start(), and no
+//      START goes out into the third node's tenure
 //   t  THE WAKE FROM STOP by the peer's address: I2C2 the client in Sleep
 //      and then in Stop 1, woken by a write from the other chip, the
 //      sleep timed by the RTC against the peer's lead-in
@@ -171,7 +175,7 @@
 // of the I2C self-link plus the console's two.
 //
 // build: boards = g0b1re,g071rb,g031k8
-// build: groups = abcdefghijklmuxy,nopqrstE,vBCD
+// build: groups = abcdefghijklmuxy,nopqrstE,vBCDF
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -322,7 +326,7 @@ Serial serial;
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
 constexpr char second_key = brio::second_key_for("nopqrstE", 'w');
-TwoKeyTestBench<Serial, second_key, 28> bench;
+TwoKeyTestBench<Serial, second_key, 29> bench;
 
 /// The client's own address, and one it must be deaf to.
 constexpr uint8_t peer_addr = 0x42;
@@ -4004,6 +4008,69 @@ void tm_errata() {
 }
 
 // ===========================================================================
+// F - the host's clock round over a client of its own instance
+// ===========================================================================
+//
+// I2C1's two host types are users of this suite's DynamicClock; a client of
+// the SAME instance is not (the G0's I2cClient follows no round). With the
+// hosts released and that client up, a round must leave the client's block
+// alone: a host that re-timed a block it does not hold would write its row at
+// the new rate into TIMINGR in 32.4.6's PE cycle (32.9.5: TIMINGR "can be
+// written only when PE = 0"), cutting the client's timing and its standing
+// state. The host tells its own block from the client's by what it leaves at
+// reset - OA1EN, OA2EN and GCEN all clear (32.9.1, 32.9.3, 32.9.4) - and the
+// client sets OA1EN.
+//
+// The letter: Host brought up and released (its cached speed standard_100k),
+// the engined host released, the client up at 0x3A on the host's pads at the
+// fast rung (64 MHz), then a round to the mid rung (16 MHz) and back. The
+// verdict: TIMINGR, PE and OA1EN at each rung exactly as the client's init()
+// left them. The rows' arithmetic is pinned below: the host's standard_100k
+// row at 16 MHz is not the client's at 64 MHz, so a host that wrote its row
+// would be read. The vector is silenced for the letter (raw_host_live): the
+// client arms nothing and nothing addresses it. An equality and two flags: no
+// bound is chosen here.
+
+using OwnClient = I2cClient<1, host_pins>;
+constexpr uint8_t own_client_addr = 0x3A;
+static_assert(i2c_timingr(*i2c_timing_for(Mid::hz, I2cSpeed::standard_100k)) !=
+                  i2c_timingr(*i2c_timing_for(Fast::hz, I2cSpeed::standard_100k)),
+              "the host's row at the mid rung must differ from the client's at the fast rung");
+
+void tF_host_over_client() {
+    (void)brio::drained_switch<Ruler, Serial>([&] { return SysClockRounds::set_index(r_fast); });
+    host_ready();   // the host's cached speed standard_100k, whatever a letter before left
+    Host::release();
+    DmaHost::release();
+    dma_host_live = false;
+    bus_ao_live = false;
+    raw_host_live = true;
+    const bool up = OwnClient::init(clock, I2cAddressConfig{.own = own_client_addr});
+    const uint32_t t_init = H::timing_reg();
+    const bool on_init = H::enabled() && (H::oar1() & I2C_OAR1_OA1EN) != 0u;
+    const RateChange to_mid =
+        brio::drained_switch<Ruler, Serial>([&] { return SysClockRounds::set_index(r_mid); });
+    const uint32_t t_mid = H::timing_reg();
+    const bool on_mid = H::enabled() && (H::oar1() & I2C_OAR1_OA1EN) != 0u;
+    const RateChange to_fast =
+        brio::drained_switch<Ruler, Serial>([&] { return SysClockRounds::set_index(r_fast); });
+    const uint32_t t_fast = H::timing_reg();
+    const bool on_fast = H::enabled() && (H::oar1() & I2C_OAR1_OA1EN) != 0u;
+    OwnClient::release();
+    raw_host_live = false;
+    host_ready();
+    print(serial, "  the client up ", up ? "yes" : "NO", ": TIMINGR ", hex(t_init), " at 64 MHz; after a round to 16 MHz (",
+          to_mid == RateChange::done ? "done" : "NOT done", ") ", hex(t_mid), ", back at 64 MHz (",
+          to_fast == RateChange::done ? "done" : "NOT done", ") ", hex(t_fast), "; PE and OA1EN ",
+          on_init && on_mid && on_fast ? "set throughout" : "NOT set throughout", crlf);
+    bench.verdict("a client of I2C1 up with the two I2C1 hosts released: a round to 16 MHz and back "
+                  "leaves its block as its init() left it - TIMINGR, PE and OA1EN - the hosts "
+                  "re-timing nothing they do not hold",
+                  up && on_init && to_mid == RateChange::done && to_fast == RateChange::done &&
+                      t_mid == t_init && t_fast == t_init && on_mid && on_fast);
+}
+
+// ===========================================================================
 // x - the polled trace, OUTSIDE z
 // ===========================================================================
 //
@@ -4666,30 +4733,32 @@ void tr_peer_kernel() {
 }
 
 // ===========================================================================
-// s - TWO CONTROLLERS, ONE STOP: the held STARTs against a second chip
+// s - TWO CONTROLLERS INTO ONE BUSY BUS: both refused at start()
 // ===========================================================================
 //
-// TWO CONTROLLERS' STARTS, RELEASED BY ONE EDGE. Neither controller can be
-// told when the other's START leaves, so a THIRD node frees the bus for
-// both at once. On this desk that node is the board's own I2C2, whose pads
-// tap the same two nodes (the self-link): it opens a tenure nobody answers
-// at about 2 kHz, so the bus is BUSY for some 4.7 ms; inside that window
-// this board's I2C1 sets START, which 32.4.9 holds behind the busy bus,
-// and the peer - told by `arb` to wait for BUSY and a lead-in - sets its
-// own, which RM0390 24.3.3 holds the same way once its engine's bounded
-// wait for a free bus (100 us) has run out. I2C2's STOP releases both.
+// A THIRD NODE HOLDS THE BUS FOR BOTH. On this desk that node is the
+// board's own I2C2, whose pads tap the same two nodes (the self-link): it
+// opens a tenure nobody answers at about 2 kHz, so the bus is BUSY for some
+// 4.7 ms. Inside that window this board's I2C1 is asked for a tenure, and
+// the peer - told by `arb` to wait for BUSY and a lead-in - asks its own
+// host for one. Neither may write a START into the third node's tenure:
+// every host reads the wire first (util/i2c_bus.hpp, i2c_bus_busy and
+// i2c_line_held), and a START it wrote would wait behind the busy bus with
+// no bound (32.4.9).
 //
-// WHAT THE TWO SILICONS DO WITH IT IS SERIALIZE, measured: neither START
-// is committed early enough to meet the other's. A sampled trace of both
-// lines puts this controller's START 5.75, 2.0 and 0.75 us after the STOP
-// at 100 kHz, 400 kHz and 1 MHz, and the peer's within about 2 us; in
-// twelve rendezvous over the three rates and both rendezvous rates, the
-// second controller saw the first's START every time, waited behind it,
-// and went second - no address was ever arbitrated. So this letter judges
-// what holds: two held STARTs on one bus, released together, both run
-// their tenure whole and neither is lost or corrupted. A live arbitration
-// would want one START committed inside the other's few hundred
-// nanoseconds of detection, which nothing here can aim.
+// THIS BOARD'S ANSWER IS i2c_bus_busy BY CONSTRUCTION. I2C1 saw the third
+// node's START, so BUSY stands; the request is made right after SCL's
+// falling edge, so the first look start()'s watch takes reads SCL low -
+// a line low at the first look is a tenure (judge_wire()), whatever the
+// rest of the watch sees - and the low half-period lasts 256 us
+// (rendezvous_timing), far beyond the few microseconds start() takes to
+// reach that look. THE PEER'S is its own host's: it re-initializes its
+// block after the ack, and its answer is i2c_bus_busy or i2c_line_held
+// as its block's BUSY stands or not - either a refusal with nothing
+// written. The letter judges that every rendezvous ends on the third
+// node's own STOP, that this board answers i2c_bus_busy inside the call
+// and the peer a refusal every time, at either address order, and that no
+// arbitration is lost.
 
 /// The rendezvous node's slow timing: PRESC 15 on the 16 MHz kernel is a
 /// 1 us tick, SCLL and SCLH 256 ticks each - a 512 us SCL period, so a
@@ -4795,12 +4864,15 @@ void ts_two_controllers() {
                 peer_stop();
                 return;
             }
-            // Past the peer's lead-in and its engine's 100 us wait, so
-            // both STARTs are held in hardware when the STOP comes.
+            // Past the peer's lead-in and its own request, then SCL's
+            // falling edge: the rendezvous clock's period is 512 us, so
+            // each of the two waits ends within 1 ms.
             spin_us<Ruler>(1500);
             for (uint8_t b = 0; b < 5u; ++b) {
                 tx_buf[b] = static_cast<uint8_t>(0xD0u + b);
             }
+            const bool edge = brio::wait_until<Ruler>([] { return SclPin::read(); }, 1'000u) &&
+                              brio::wait_until<Ruler>([] { return !SclPin::read(); }, 1'000u);
             const uint8_t st = host_tenure(aims[i], tx_buf, 5, nullptr, 0, contend_speed);
             if (rendezvous_close()) {
                 ++rendezvous_ok;
@@ -4812,9 +4884,9 @@ void ts_two_controllers() {
             if (st == i2c_arb_lost || peer_lost) {
                 ++lost;
             }
-            const bool ok = st == i2c_nack_addr && rep &&
+            const bool ok = edge && st == i2c_bus_busy && rep &&
                             (r.flags & twilink::report_host_ran) != 0u &&
-                            r.mstatus == i2c_nack_addr;
+                            (r.mstatus == i2c_bus_busy || r.mstatus == i2c_line_held);
             if (ok) {
                 ++whole;
             }
@@ -4825,15 +4897,15 @@ void ts_two_controllers() {
             }
         }
     }
-    print(serial, "  ", whole, " of ", 2u * reps, " rendezvous ran BOTH tenures whole; ",
-          lost, " arbitration(s) lost; ", rendezvous_ok, " rendezvous tenures closed by "
-          "their STOP", crlf);
-    bench.verdict("the third node's tenure ends on its own STOP every time - neither "
-                  "held START went out into it",
+    print(serial, "  ", whole, " of ", 2u * reps, " rendezvous refused at BOTH controllers (i2c_bus_busy ",
+          i2c_bus_busy, ", i2c_line_held ", i2c_line_held, "); ", lost, " arbitration(s) lost; ",
+          rendezvous_ok, " rendezvous tenures closed by their STOP", crlf);
+    bench.verdict("the third node's tenure ends on its own STOP every time - no START went "
+                  "out into it",
                   rendezvous_ok == 2u * reps);
-    bench.verdict("two held STARTs released by one STOP SERIALIZE: both controllers run "
-                  "their tenure whole to the address nobody answers (i2c_nack_addr at "
-                  "both ends), every time, at either address order",
+    bench.verdict("TWO CONTROLLERS INTO ONE BUSY BUS: this board's start() answers i2c_bus_busy "
+                  "inside the call and the peer's host a refusal of its own (i2c_bus_busy or "
+                  "i2c_line_held), every time, at either address order, no arbitration lost",
                   whole == 2u * reps && lost == 0u);
     bench.verdict("the command channel is back after the rendezvous", command(Op::ping));
 }
@@ -6630,12 +6702,13 @@ int main() {
     bench.second_letter('q', "the three speeds against a second chip", tq_peer_speeds);
     bench.second_letter('r', "THE KERNEL against the peer: I2cBus over I2cHost, and the "
                       "wedge the peer holds", tr_peer_kernel);
-    bench.second_letter('s', "TWO CONTROLLERS, ONE STOP: the held STARTs against the peer's",
+    bench.second_letter('s', "TWO CONTROLLERS INTO ONE BUSY BUS: both refused at start(), against the peer's",
                  ts_two_controllers);
     bench.second_letter('t', "the wake from Stop by ANOTHER CHIP's address, Sleep first",
                  tt_peer_wake);
     bench.second_letter('E', "THE PEER'S STOP: its controller writes to I2C2, the STOP "
                         "events counted by when they come", tE_peer_stop);
+    bench.letter('F', "THE HOST'S CLOCK ROUND OVER A CLIENT OF ITS OWN INSTANCE", tF_host_over_client);
     bench.letter('x', "a POLLED trace of one tenure, both ends by hand", tx_trace,
                  false);
     bench.letter('y', "the same tenure with the vectors LIVE, bounded and counted",

@@ -314,10 +314,11 @@ letters land, nothing wired and nothing lit:
   road; the letter does not read the kernel tick around its events, so
   an event a tick lengthened would go unattributed.
 - **The latency of road 1** (letter c): from the interrupt handler's
-  last statement to High's handler's first, 173 to 186 cycles on every
-  event no kernel tick lands in, a hundred events in each of ten runs
-  (173 the least, 186 the median and the most); 231 and 248 when a tick
-  lands in the path (one event in three of the ten runs). The sum of the path's own counts in
+  last statement to High's handler's first, on every event no kernel
+  tick lands in, 173 to 186 cycles in one image (a hundred events in
+  each of ten runs, 186 the median), 178 to 196 in another (196 the
+  median, ten runs) and 173 to 201 in a third; 231 to 253 when a tick
+  lands in the path. The sum of the path's own counts in
   the listing (the handler's exit, PendSV's entry by tail-chaining, the
   fake frame's return, the entry with its masked store of the ceiling,
   `activate()`'s read of the count of quiet posts, its looks and the
@@ -325,13 +326,16 @@ letters land, nothing wired and nothing lit:
   instructions, short of the measurement. A diagnostic build whose one
   difference is a print in this letter's own code - every function on
   the path at the same address, instruction for instruction - measures
-  162 on nearly every event: the up to 21 cycles the suite's image adds
-  are the flash accelerator's line refills, decided by the code around
-  the path - the finding the STM32G0's page makes of its own flash
+  162 on nearly every event: the up to 39 cycles an image adds are the
+  flash accelerator's line refills, decided by the code around the path
+  - the finding the STM32G0's page makes of its own flash
   ([../stm32g0/platform.md](../stm32g0/platform.md), "Code in SRAM"): a
-  path's cost from flash moves with where the code sits. So the bound,
-  256, is the quiet path's slowest event (186) plus one tick (58) and
-  the flash accelerator's misses (12).
+  path's cost from flash moves with where the code sits. So the letter
+  judges each run against its own fastest event: one at that figure
+  plus the least a tick adds (44) or over must have had the tick in it,
+  the refills within a run measured at most 28 apart; and the bound is
+  that figure plus 43, one tick at its most (58) and two more refills
+  (12).
 - **The scan and the post** (letter d): `activate()` with four empty
   queues below the ceiling, entered and left by hand as the platform's
   entry and exit do, 124 cycles (213 at worst; the listing's count 140),

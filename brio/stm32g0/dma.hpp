@@ -700,7 +700,15 @@ public:
 
     /// Stop the channel and put its flags and interrupt enables back.
     /// What a mid-block disable leaves in CNDTR is not to be trusted
-    /// (10.4.5) - which is why nothing here reports it.
+    /// (10.4.5) - which is why nothing here reports it. Disabled before it
+    /// is disarmed: 10.4.5's "stop and abort a channel" names no flag
+    /// (TCIF rises when the count reaches zero) - a reading, not measured;
+    /// were one raised, the engine's stop() and the hosts have dropped
+    /// their block first, so it would complete nothing. Neither store can
+    /// enable the channel again: the disable's read-modify-write writes EN
+    /// only as zero, and the hardware clears EN on a transfer error alone
+    /// (10.6.3), after which software cannot set it before TEIF is
+    /// cleared - so a stale read written back re-enables nothing.
     static void stop() {
         (void)enable(false);
         arm(DmaFlag::all, false);
@@ -1226,12 +1234,21 @@ public:
     /// and enables put back, the binding (request, CPAR, the kept word)
     /// standing for the next start(). The owner's verb when it puts its
     /// peripheral away (10.4.5: the peripheral's requests stopped
-    /// first); called where no completion
-    /// of this engine can run under it.
+    /// first). The block in flight is dropped before the channel stops,
+    /// as abandon() takes its end: masked for the two stores, the engine
+    /// marked busy and its end taken, so a completion pended before the
+    /// disarm reports nothing through complete() and no claim starts a
+    /// block under the stop; both come down once the channel has stopped.
     static void stop() {
+        {
+            InterruptGuard guard;
+            busy_ = true;
+            ending_ = true;
+        }
         Channel::stop();
-        busy_ = false;
         in_flight_ = 0;
+        ending_ = false;
+        busy_ = false;
     }
 
 private:

@@ -378,6 +378,22 @@ constexpr bool uart_format_valid(const UartFormat& f) {
     return (f.stop_bits == 1 || f.stop_bits == 2);
 }
 
+/// The data bits of a format's character, as a mask of the byte RDR
+/// gives: the word length less the parity bit, which takes the word's
+/// most significant position (RM0444 33.5.12, table 190: 7, 8 or 9 bits
+/// with M, 6, 7 or 8 of them data with PCE) - the receiver's to judge
+/// and not the byte's. Eight data bits or more mask to the whole byte.
+constexpr uint8_t uart_data_mask(const UartFormat& f) {
+    const uint8_t word = static_cast<uint8_t>(f.bits);
+    const uint8_t data = static_cast<uint8_t>(word - (f.parity != UartParity::none ? 1u : 0u));
+    return data >= 8u ? uint8_t{0xFFu} : static_cast<uint8_t>((1u << data) - 1u);
+}
+static_assert(uart_data_mask({}) == 0xFFu &&
+              uart_data_mask({.bits = UartBits::nine, .parity = UartParity::even}) == 0xFFu &&
+              uart_data_mask({.bits = UartBits::eight, .parity = UartParity::even}) == 0x7Fu &&
+              uart_data_mask({.bits = UartBits::seven, .parity = UartParity::odd}) == 0x3Fu &&
+              uart_data_mask({.bits = UartBits::seven}) == 0x7Fu);
+
 /// CR2.STOP, all four codes - 0.5 and 1.5 belong to smartcard mode
 /// (33.5.17) and cannot be reached through UartFormat, which speaks
 /// the shared asynchronous vocabulary alone.
@@ -2252,6 +2268,9 @@ class UartTask {
     // never cleared: rx_skips() is the ring's skips plus this.
     static inline volatile uint32_t m_rx_lost = 0;
     static inline uint32_t m_baud = 0;                  // for prepare() and commit()
+    // The format's data bits (uart_data_mask()): written by init() with
+    // the line disabled, read by the interrupt receiver on every byte.
+    static inline uint8_t m_data_mask = 0xFFu;
 
     /// DMA blocks this transport had to throw away. Touched only from
     /// inside `if constexpr (has_*_engine)` branches, so an engineless
@@ -2381,8 +2400,9 @@ public:
     /// False when the rate cannot be produced at that clock, when the
     /// source of a kernel clock other than the bus clock is not running
     /// (the family's kernel_clock_running(); nothing has been touched
-    /// then), or when the resource refuses the kernel clock or the frame:
-    /// the caller then
+    /// then), when the resource refuses the kernel clock or the frame, or,
+    /// with a receive engine, for a frame of fewer than eight data bits
+    /// AND a parity bit (uart_data_mask(); nothing touched): the caller then
     /// knows the transport is not up, rather than printing into a ring
     /// nothing will drain. Waits for nothing beyond the port clocks'
     /// enable readback; keeps nothing of the caller's (`format` is read
@@ -2406,6 +2426,20 @@ public:
         if (!reg) {
             return false;
         }
+        // A character of fewer than eight data bits WITH a parity bit
+        // carries that bit in the byte RDR gives, as the word's most
+        // significant bit (uart_data_mask()); the receive engine's channel
+        // moves that byte whole, so such a format is refused there,
+        // nothing touched - the interrupt receiver takes the bit off.
+        // Without parity RDR's description names no bit above the word
+        // (33.8.12: the parity bit is the one the MSB may hold), so the
+        // byte is the character and 7N1 runs on the engine - a reading,
+        // not measured.
+        if constexpr (has_rx_engine) {
+            if (format.parity != UartParity::none && uart_data_mask(format) != 0xFFu) {
+                return false;
+            }
+        }
 
         if constexpr (opts.kernel_clock != Chip::KernelClock::pclk) {
             if (!Chip::kernel_clock_running(opts.kernel_clock)) {
@@ -2428,6 +2462,7 @@ public:
         if (!S::configure(format, *reg)) {
             return false;
         }
+        m_data_mask = uart_data_mask(format);
 
         // The chapter options, all of them written with UE still clear -
         // and every one of them elided when it is not asked for, which is
@@ -3036,7 +3071,8 @@ private:
             if (err != 0u) {
                 r.ICR = err;   // the ICR bits sit at the ISR positions
             }
-            const uint8_t b = static_cast<uint8_t>(r.RDR);   // clears RXNE
+            // clears RXNE; the format's data bits alone (uart_data_mask())
+            const uint8_t b = static_cast<uint8_t>(r.RDR & m_data_mask);
             if (err != 0u) {
                 count_errors(err);
             }
@@ -3677,7 +3713,7 @@ private:
         const uint32_t err = s & (UsartFlag::fe | UsartFlag::ne | UsartFlag::pe);
         if (err != 0u) [[unlikely]] {
             r.ICR = err;   // BEFORE the RDR read: the next entry's flags are its own
-            const uint8_t b = static_cast<uint8_t>(r.RDR);
+            const uint8_t b = static_cast<uint8_t>(r.RDR & m_data_mask);
             count_errors(err);
             if ((err & (UsartFlag::fe | UsartFlag::pe)) == 0u) {
                 keep(b);
@@ -3686,7 +3722,7 @@ private:
             }
             return;
         }
-        keep(static_cast<uint8_t>(r.RDR));
+        keep(static_cast<uint8_t>(r.RDR & m_data_mask));   // the format's data bits alone
     }
 
     /// One received character into the ring, or counted as the ring's
@@ -3957,10 +3993,14 @@ struct StIrdaLink {
         S::reset();
         (void)S::kernel_clock(C::KernelClock::pclk);
         // 33.5.18: one stop bit, and OVER8 = 0 (equation 2 of 33.5.7).
-        if (!S::configure({.bits = UartBits::eight, .parity = parity, .stop_bits = 1},
-                          *reg)) {
+        const UartFormat format{.bits = UartBits::eight, .parity = parity, .stop_bits = 1};
+        if (!S::configure(format, *reg)) {
             return false;
         }
+        // With a parity the word is seven data bits and the parity bit,
+        // which RDR gives as bit 7 (RM0444 33.5.12): receive() hands on the data
+        // bits alone.
+        data_mask_ = uart_data_mask(format);
         if (!S::irda(cfg)) {
             return false;
         }
@@ -3997,16 +4037,18 @@ struct StIrdaLink {
         }
         return true;
     }
-    /// One character in, if one has arrived; never waits. The error flags
-    /// travel with it in `flags` (UsartFlag's receive_errors), exactly as
-    /// in the non-FIFO view of the plain receiver, and are cleared here.
+    /// One character in, if one has arrived; never waits. The character
+    /// is the format's data bits alone - with a parity, the seven below
+    /// the parity bit RDR carries as bit 7. The error flags travel with
+    /// it in `flags` (UsartFlag's receive_errors), exactly as in the
+    /// non-FIFO view of the plain receiver, and are cleared here.
     static std::optional<uint8_t> receive(uint32_t& flags) {
         const uint32_t st = S::status();
         if ((st & UsartFlag::rxne) == 0u) {
             return std::nullopt;
         }
         flags = st & UsartFlag::receive_errors;
-        const uint8_t b = S::read_data();
+        const uint8_t b = static_cast<uint8_t>(S::read_data() & data_mask_);
         if (flags != 0u) {
             S::clear_flags(flags);
         }
@@ -4020,6 +4062,10 @@ struct StIrdaLink {
         C::template Pad<pins.rx>::release();
         S::bus_clock(false);
     }
+
+private:
+    /// The format's data bits (uart_data_mask()), written by init().
+    static inline uint8_t data_mask_ = 0xFFu;
 };
 
 /**

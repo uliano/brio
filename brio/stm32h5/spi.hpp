@@ -1320,6 +1320,9 @@ public:
     /// False when the configuration does not read back after the reset
     /// (CFG2.MASTER clear: the gate closed or the instance held in reset).
     static bool recover() {
+        // The request on the engines dropped before its channels stop: a
+        // completion that raced the stop then finds none and ends nothing.
+        dma_active_ = false;
         tenure_cs_.set();
         tenure_dc_.set();
         if constexpr (has_engines) {
@@ -1328,15 +1331,23 @@ public:
             arm_engines();
         }
         reset_owed_ = false;
-        dma_active_ = false;
         return reset_block();
     }
 
     /// Give the instance back: the engines stopped, SPE cleared, the gate
     /// closed, the pads to analog, no reset (the next init() starts from the
-    /// RCC's pulse: docs/design/dma.md, the release contract). Idle bus.
+    /// RCC's pulse: docs/design/dma.md, the release contract). Idle bus; a
+    /// request still on the engines is dropped before the channels stop -
+    /// no completion is reported for it, and its select and D/C go high.
     static void release() {
         if constexpr (has_engines) {
+            if (dma_active_) {
+                // Dropped first: a completion that raced the stop finds no
+                // request on the engines and ends nothing.
+                dma_active_ = false;
+                tenure_cs_.set();
+                tenure_dc_.set();
+            }
             TxEngine::stop();
             RxEngine::stop();
         }
@@ -1743,9 +1754,9 @@ private:
     /// select and the D/C raised) after a command phase. SPE is clear.
     [[gnu::noinline, gnu::cold]] static bool engines_refused(const Request& r, bool first) {
         if constexpr (has_engines) {
+            dma_active_ = false;   // before the channels stop
             TxEngine::stop();
             RxEngine::stop();
-            dma_active_ = false;
             if (first) {
                 status_ = spi_rejected;
             } else {
@@ -2235,6 +2246,7 @@ public:
     template <typename T>
     static Run exchange(std::span<const T> out, std::span<T> in, uint32_t spins) {
         static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4, "a run carries the frame's access");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint16_t len = static_cast<uint16_t>(out.size() < in.size() ? out.size() : in.size());
         if (len == 0u) {
             return {0, RunEnd::complete};
@@ -2292,6 +2304,7 @@ public:
     template <typename T>
     static Run receive(std::span<T> in, uint32_t spins) {
         static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4, "a run carries the frame's access");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint16_t len = static_cast<uint16_t>(in.size());
         if (len == 0u) {
             return {0, RunEnd::complete};
@@ -2337,6 +2350,7 @@ public:
     template <typename T>
     static Run answer(std::span<const T> out, uint32_t spins) {
         static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4, "a run carries the frame's access");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint16_t len = static_cast<uint16_t>(out.size());
         if (len == 0u) {
             return {0, RunEnd::complete};

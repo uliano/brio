@@ -259,7 +259,13 @@ no engines bound (`i2c_rejected` too) - complete inside `start()` and reach
 the requester through the arbiter all the same. A START still standing completes
 there too, as `i2c_bus_error`; only a program's own use of the resource can leave
 one, because the arbiter's `recover()` takes a parked one.
-`init(clock, kernel, filters, bus)`, `commit(hz)` (a ClockUser),
+`init(clock, kernel, filters, bus)`, `commit(hz)` (a ClockUser, which
+re-solves the three speeds and re-applies the one in force only while the
+block is the host's: its bus clock open and OA1EN, OA2EN and GCEN clear,
+each zero after the RCC reset `init()` starts from and none set by a
+controller (32.9.1, 32.9.3, 32.9.4); a host never brought up, released, or
+whose instance an `I2cClient` holds answers `prepare()` ready and its
+`commit()` and `fail_over()` touch nothing),
 `speed_ok()`, `scl_hz()`, `start()`, `isr()`, `dma_isr()`, `status()`,
 `recover()`, `unstick()`, `fast_plus_drive()` and
 `spurious_bus_errors()`. A tenure writes its interrupt and DMA enables
@@ -1223,22 +1229,24 @@ reads the wire first and answers `i2c_bus_busy` or `i2c_line_held` (the
 paragraph before "Documents of record"), which the held-wire letter of the
 preemptive suite accepts beside the codes above - its run is owed.
 
-**Two held STARTs released by one STOP serialize** (letter `s`). The
-third node is this board's I2C2, whose pads tap the same bus: it opens a
-tenure nobody answers at about 2 kHz (4.7 ms busy), this controller sets
-START behind it - held, 32.4.9 - and the peer, told by `arb` to wait for
-BUSY and a lead-in, sets its own, held the same way. I2C2's STOP
-releases both. **Neither silicon commits its START early enough to meet
-the other's**: a sampled trace of both lines (8 core cycles a sample)
-puts this controller's START **5.75, 2.0 and 0.75 us** after the STOP at
-100, 400 and 1000 kHz and the peer's within about 2 us, and in twelve
-rendezvous over the three rates and two rendezvous rates the second
-controller saw the first's START every time, waited, and went second -
-no address was ever arbitrated, whichever order the addresses favoured.
-What the letter judges is what holds: ten rendezvous of ten end on the
-third node's own STOP, both controllers' tenures run whole to the
-address nobody answers (`i2c_nack_addr` at both ends), no arbitration is
-lost. A live arbitration is in the second list below.
+**Two controllers asked into one busy bus are both refused** (letter `s`,
+ten runs). The third node is this board's I2C2, whose pads tap the same
+bus: it opens a tenure nobody answers at about 2 kHz (4.7 ms busy), and
+inside it this controller is asked for a tenure and the peer, told by
+`arb` to wait for BUSY and a lead-in, asks its own host for one. Neither
+writes a START: this controller's `start()` answers `i2c_bus_busy` inside
+the call, the request made on SCL's falling edge so that the first look
+at the wire reads a line low, and the peer's host answers `i2c_line_held`
+(its block re-initialized after the ack and BUSY clear there, the line
+low) - in ten rendezvous of ten, at either address order, every one
+ending on the third node's own STOP, no arbitration lost. A START written
+behind the busy bus is held (32.4.9) and released by the STOP: with both
+controllers' STARTs held that way, a sampled trace of both lines (8 core
+cycles a sample) put this controller's START **5.75, 2.0 and 0.75 us**
+after the STOP at 100, 400 and 1000 kHz and the peer's within about 2 us,
+the second controller seeing the first's START and going second, in
+twelve rendezvous over the three rates - a START no host writes into a busy bus.
+A live arbitration is in the second list below.
 
 **A rate change on a busy bus sends the START into the other's tenure.**
 TIMINGR is PE-gated (32.9.5), so a request at a rate other than the one
@@ -1551,7 +1559,11 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- A wire that is not free answered by `start()`: letter c judges a request into a held SDA (the client's own pad) `i2c_bus_busy` with CR2 unmoved and no vector entered, the next after a PE cycle `i2c_line_held`, and a START parked by the resource's own verb answered `i2c_bus_busy` too; its run on a board would establish them (none of this family is on the desk).
+- **The host's clock round over a client of its own instance**: letter F of
+  `test_stm32_i2c` releases both I2C1 hosts, brings an `I2cClient` up on I2C1 and
+  judges its TIMINGR, PE and OA1EN unmoved across a round to 16 MHz and back; it
+  is written and has not run, and its runs on any G0 board would measure it.
+- A wire that is not free answered by `start()`: letter c judges a request into a held SDA (the client's own pad) `i2c_bus_busy` with CR2 unmoved and no vector entered, the next after a PE cycle `i2c_line_held`, and a START parked by the resource's own verb answered `i2c_bus_busy` too; its run on any G0 board would establish them.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
   No letter of this target holds the clock while `unstick()` runs; a partner's
@@ -1641,10 +1653,9 @@ USART's receive channel would say whether that peripheral does.
 - **Arbitration lost against a real second controller.** ARLO is
   seen on silicon (letter `r`'s wedge, held by the peer from its own
   GPIO), but a live race - two controllers driving addresses at once and
-  the smaller byte winning - is not staged: letter `s` releases this
-  controller's held START and the peer's on one STOP and measures them
-  serializing (the second sees the first's START and waits, at every
-  rate, 0.75 to 5.75 us after the STOP against the peer's 2 us), so a
+  the smaller byte winning - is not staged: two STARTs held behind one
+  STOP serialized (the second sees the first's START and waits, 0.75 to
+  5.75 us after the STOP against the peer's 2 us, the finding above), so a
   race wants one START committed inside the other's detection window, a
   fraction of a microsecond that nothing on this bench can aim. A peer
   whose START is released by software at a delay the DUT sweeps would

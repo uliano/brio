@@ -207,6 +207,21 @@ int main() {
 }
 ```
 
+### The LSE's wait under a running watchdog
+
+`RtcDomain::lse_wait_ready()` serves a watchdog that runs meanwhile, so a
+32 kHz crystal that never starts ends in the caller's fallback and not in
+a reset (`stm32g0/watchdog_wait.hpp`). An IWDG without a window - the one
+the IWDG_SW option byte starts at every boot with its reset values, or one
+a program armed without a window - is refreshed at every poll: a refresh
+is never early there, and the key leaves a stopped IWDG alone. An IWDG
+with a window (WIN below RL) has no readable counter, so no refresh can be
+placed safely: the wait asks the LSE once and answers false at once. The
+WWDG is refreshed only where its window is open (W = 0x7F, the reset
+value, the one the WWDG_SW option byte starts it with); with a window the
+wait refreshes nothing and ends once the counter has fallen half the way
+from where it found it to 0x40, leaving the program the other half.
+
 ## Bench findings
 
 `test_stm32_platform` on the Nucleo-G0B1RE at 64 MHz, nothing wired. A
@@ -380,6 +395,15 @@ Driver gaps (this chapter's option space the stratum does not touch):
   supply monitor, is built in [pwr.md](pwr.md).
 
 Implemented, not bench-verified:
+
+- **The LSE's wait under a running watchdog** (above): letter `l` of
+  `test_stm32_platform`, by name, stages it on the LSE in bypass with
+  nothing driving OSC32_IN - under the IWDG without a window (the wait
+  outlasting the watchdog's longest period, the reset after it), under a
+  windowed WWDG (the wait ended at half the counter's way to 0x40, the
+  program's own refresh after it) and under a windowed IWDG (the wait
+  answering at once) - and judges each at the next boot. Written; its
+  runs on the Nucleo-G0B1RE would measure it.
 - Letter `j` on the STM32G071RB and the STM32G031K8: it needs their
   boards on the desk (letter `i` is measured on both).
 - LPWRRSTF and OBLRSTF, never seen set. LPWRRSTF needs `nRST_STOP` /

@@ -1661,6 +1661,22 @@ Declined with a reason (every field of chapter 33 is implemented):
   brio's business yet.
 
 Implemented, not bench-verified:
+
+- **A character of fewer than eight data bits, without its parity bit.**
+  M counts the parity bit and the parity bit takes the word's most
+  significant position (RM0444 33.5.12, table 190), so a 7E1 character - `UartBits::eight` with parity -
+  carries it as bit 7 of the byte RDR gives: the task's interrupt
+  receiver hands on the format's data bits alone (`uart_data_mask()`, a
+  mask `init()` keeps), and a task with a receive engine, whose channel
+  moves the byte whole, refuses a format of fewer than eight data bits
+  with a parity at `init()`, nothing touched; 7N1 runs on the engine,
+  RDR's register description naming the parity bit alone in the word's
+  most significant position - that the bit above a seven-bit word reads
+  zero is that reading, unmeasured, no letter bringing an engined task
+  up in 7N1. `IrdaLink` masks its received byte the same way. Two-board letter `4` sends
+  thirty-two 7E1 frames of 0x5B, whose parity bit is a one, first polled
+  through the resource, each raw word judged 0xDB, then into the task,
+  every byte judged as sent; its runs would measure it.
 - The verdicts and windows `test_stm32_serial` gained after its last
   bench run: letter `j`'s two staged-NACK legs (one NACK, one retry; a
   NACK on every frame, SCARCNT retries and FE), letter `k`'s
