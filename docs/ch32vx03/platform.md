@@ -356,7 +356,12 @@ instruction straddling a word two more than to an aligned one on the
 V4B, one more on the V4F - where every load, store, multiply and
 straight-line fetch `bench_vx03`'s letter i prices costs the same on
 both. It is what makes the same handler cheaper on the V4F
-([i2c.md](i2c.md), the pump's handler).
+([i2c.md](i2c.md), the pump's handler), and the one cycle of the
+straddling target is what makes a loop that polls a flag read one figure
+or another by where its image puts it: the SPI host's receive loop takes
+9 cycles a poll turn with the poll on a word boundary and 10 two bytes
+off one, and a frame is a fixed part and a whole number of turns ([spi.md](spi.md), "Bench
+findings").
 
 ## Types and verbs
 
@@ -737,16 +742,29 @@ and `o`), run on the CH32V203C8T6 before letter `o` joined the second:
   two cycles of the call on the way in and two to five of the body's
   return on the way out are the trampoline's price where nothing is
   saved, the rest the image's layout.
-- **corecfgr's 0x1F buys nothing measurable here.** Three thousand
+- **corecfgr's 0x1F buys nothing measurable on the V4B; on the V4F it
+  buys a quarter of a driver's fixed paths and costs the cycle's
+  repeatability.** Three thousand
   iterations of a loop with a load and a data-dependent branch over a
   pseudo-random byte table took 36811 HCLK cycles with the register as
   the crt leaves it and 36813 with it cleared to zero - two cycles,
   0.005 per cent, with the register read back as zero to prove the
-  second run really ran without the bits. On the CH32V303VCT6's V4F the
-  same loop is SLOWER with the bits: 37005 to 37101 cycles at 0x1F
-  over three runs against 36811 at zero every time, half to eight
-  tenths of a per cent. The value stays written because it is what the vendor's silicon
-  is shipped running, not because this bench can show what it buys.
+  second run really ran without the bits. On the V4F the bits do move
+  things, and two measurements point opposite ways. On the CH32V303VCT6
+  that loop is SLOWER with them: 37005 to 37101 cycles at 0x1F over three
+  runs against 36811 at zero every time, half to eight tenths of a per
+  cent. On the CH32V303CBT6 a driver's paths are FASTER with them by a
+  quarter and more: the SPI suite's cost letter, in two builds that differ
+  in that instruction - the register as the crt leaves it, and cleared as
+  `main()`'s first instruction -, reads an engined request's fixed cost at 666 cycles
+  against 909, a polled request's fixed part at 257 to 287 against 383
+  to 407 and the receive loop's poll turn at 10 cycles against 12. What
+  the bits cost there is the cycle's repeatability: with them the
+  shortest readings take two or three values from run to run, cleared
+  the same lines read the same in ten runs ([spi.md](spi.md), "Bench
+  findings"). The value stays written: it is what the vendor's silicon
+  is shipped running, and on the V4F it is worth a quarter of a fixed
+  path.
 - **The tick is the HSI's, and the HSI of this die is half a per cent
   fast.** Letter `g` brackets 5000 of its own ticks between two console
   lines; the host's clock timed that bracket at 4.9744 s over three

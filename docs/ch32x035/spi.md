@@ -809,9 +809,18 @@ cost the core less from the smallest count N with F + N x frame >= E, and only
 E - F enters. Letter b measures it as one difference - the engines' 32-frame
 block and a polled line's F, the intercept of a line of 8 frames and one of 24,
 through the same call of the suite, so the call's own cycles cancel - on the
-engined host of each placement, one for a read and one for a write, and finds
-the length itself, the fewest frames whose polled line costs E, within a frame
-of the arithmetic on the same figures in every run:
+engined host of each placement, one for a read and one for a write, finds
+the length itself, the fewest frames whose polled line costs E, and judges it
+against the arithmetic on the same figures within what the readings can tell. A
+polled request returns on a poll of its last wait, so each reading stands up to
+one poll turn above the straight line - 13 cycles from SRAM and 28 from the
+flash by the two cost models ([platform.md](platform.md)), where letter f
+measures 8.9 to 10.6 and 17.3 to 25.5 a poll - and the loop's closing branch is
+one more predicted site, 3 or 4 cycles; the walked length is that far from the
+line through the 8- and the 24-frame readings, levered by the distance where it
+lies past the second: one frame for the reads in both placements, two for the
+write at /2 from the flash and two or three from SRAM, where the frame is the
+wire's 16 cycles. In every run the two were within one frame:
 
 | measured (letter b, ten runs), SRAM / flash | E | F read /4 | F read /2 | F write /2 | E - F read | E - F written | from which length, read /4, read /2, write /2 |
 |---|---|---|---|---|---|---|---|

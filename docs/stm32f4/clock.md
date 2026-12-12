@@ -400,8 +400,8 @@ console spoke at every rate - the verdict lines themselves are that
 evidence.
 
 **On the black pill's STM32F411CE the HSI runs 4 % slow.** The same
-letter, over that part's pack of four rates (100, 84 and 48 MHz from the
-25 MHz crystal, then the HSI), finds the crystal-rooted rates within
+letter, over that part's rates from its 25 MHz crystal through the PLL (100,
+84 and 48 MHz) and the HSI's 16 MHz, finds the crystal-rooted rates within
 250 ppm of the LSE and the HSI's 100 ticks **39 420 to 42 480 ppm long**
 over fifteen runs - the oscillator 3.8 to 4.1 % below 16 MHz - with
 HSITRIM at its reset value 16 and HSICAL reading 0x6F: outside the data
@@ -454,6 +454,13 @@ those buses - [rng.md](rng.md), [fmc.md](fmc.md),
 [quadspi.md](quadspi.md) - call them under their own suites), the
 one-bit VOS path of
 the F405 class (compiled on its headers, no board), and `Clock<hse>`
-undivided at run time (compiled everywhere, never flashed - the boards
-run the PLL or the HSI). Scale 2 and the PLL from the HSI are measured
-on the STM32F446 alone (the other packs name neither).
+undivided at run time: the STM32F411CE's pack in `test_stm32f4_power`
+names the 25 MHz crystal with no PLL, and letter `f` judges SWS reading
+the HSE at that rung and its tick against the wall - its runs would
+measure it. Scale 2 and the PLL from the HSI are measured on the
+STM32F446; the STM32F411CE's pack names both too (84 MHz in scale 2
+between 92 MHz from the HSI's PLL in scale 1 and 48 MHz in scale 3, the
+92 MHz rate judged against DS10314 table 39's HSI band on the side it
+errs - 92 and not 96, whose +4.5 % would pass the part's 100 MHz), and
+letter `f`'s runs there would measure them. The STM32F429 and STM32F469 packs name
+neither.

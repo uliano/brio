@@ -1866,21 +1866,107 @@ void td_dma() {
 }
 
 
+/// The polled lines' two lengths: the frame their difference, F the
+/// intercept.
+constexpr uint16_t line_short = 6;
+constexpr uint16_t line_long = 14;
+
+/// THE POLL TURN of the host's loops, by placement, in HCLK cycles. In the
+/// release listing (test_ch32_spi-2.lst on the CH32V006K8, the loops inline
+/// in poll_write_phase and poll_duplex_phase, and their instances in SRAM)
+/// every wait is five instructions a turn - the load of STATR, the mask, the
+/// branch on it, the count and the branch back - with two taken branches in
+/// a wait inside a frame and one in the tail's.
+///  - FROM THE FLASH the turn is this family's measured figure: its pages
+///    state no fetch model that counts a turn (2.5 cycles a straight-line
+///    instruction, and a taken branch a fetch the core waits for behind two
+///    wait states: docs/ch32v00x/spi.md, platform.md). Letter h's stalled
+///    requests spend 25.0 cycles a poll in the receive loop's wait on the
+///    CH32V006K8U6 - sixteen bytes, its three 32-bit instructions each across
+///    two fetch words - 17 to 18.9 in the transmit-only loop's ten and twelve
+///    bytes, and 14.7 to 16.8 on the CH32V003F4P6; the step between modes 0
+///    and 1 in the page's spi.frame table is the same turn, 24. Taken as 26:
+///    the dearest, and a cycle for the stopwatch that read it.
+///  - FROM SRAM (the engined host's twin, the CH32V006's images) the turn is
+///    read off the same table's SRAM rows: the 8-bit row's dead bus - 12, 16,
+///    14 and 10 cycles, repeating every fourth code - is what frames of
+///    16 x 2^k leave of a turn of 10 (6, 2, 4 and 8 of it: steps of +4, -2 and
+///    -4, the row's), and the 16-bit row's 19 and 11, every second code, of a
+///    turn of 12. Taken as 12.
+constexpr uint32_t flash_poll_turn = 26;
+constexpr uint32_t sram_poll_turn = 12;
+
+/**
+ * THE EDGE'S BOUND, derived. A polled request returns at the first poll of
+ * its last wait at or after the flag, so a polled reading lies between the
+ * straight line F + n x frame and one poll turn above it. Nothing else of a
+ * reading moves with its length: the launch - start(), the phase's call (a
+ * trip into SRAM and back under InRam, twenty to thirty cycles here), the
+ * first frame's write, the loop's exit and the return - stands whole in every
+ * reading of a shape and leaves with F (383 to 492 cycles measured,
+ * docs/ch32v00x/spi.md), and the QingKe V2 predicts a branch statically (its
+ * manual's feature table: a two-stage pipeline, static prediction), so the
+ * loop's closing branch costs a short line what it costs a long one.
+ *
+ * The arithmetic draws its line through two readings, at line_short and
+ * line_long frames, and the walk reads a third at its own length w. Each of
+ * the three is late by between nothing and a turn, so against the line
+ * through the first two the third is off by less than turn x max(1, r),
+ * r = (w - line_short) / (line_long - line_short) past the long length and
+ * (line_long - w) / (line_long - line_short) under the short one: between the
+ * two lengths the three errors amount to one reading's, and outside them the
+ * first two are levered by the distance to the far one. The frame x10 is truncated to a tenth of a cycle,
+ * which lowers the line by under w tenths at w frames. The walk stops at the
+ * first length whose reading reaches E, so that length and the arithmetic's
+ * ceil are both within a frame of where the line crosses E, give or take that
+ * offset in frames:
+ *
+ *   |measured - arithmetic| <= 1 + (turn x max(1, r) + w / 10) / frame
+ *
+ * On the figures the page states - from the flash E 787 to 790 and the edges
+ * at 7 to 8, 12 and 16 frames of 54, 30 and 25 cycles; from SRAM 725 and 8,
+ * 13 and 21 frames of 48, 28 and 16; on the CH32V003 718 and 5, 7 and 12
+ * frames of 54, 38 and 20 - that is one frame for the two reads and two for
+ * the write at /2, whose frame is the shortest and whose edge lies furthest
+ * past the long line.
+ */
+constexpr uint16_t edge_slack(uint16_t walked, uint32_t frame_x10, uint32_t turn) {
+    if (frame_x10 == 0u) {
+        return 0;
+    }
+    const uint32_t span = line_long - line_short;
+    const uint32_t lever = walked > line_long    ? static_cast<uint32_t>(walked) - line_short
+                           : walked < line_short ? static_cast<uint32_t>(line_long) - walked
+                                                 : span;
+    const uint32_t off_x10 = (turn * 10u * lever + span - 1u) / span + walked;
+    return static_cast<uint16_t>(1u + off_x10 / frame_x10);
+}
+
+/// How far under the arithmetic's count the walk starts and how far over it
+/// goes: past the slack edge_slack() answers on this family's figures (two
+/// frames at most). A walk that finds its length at the first one it tries
+/// has not shown it the fewest, and one that finds none has no length: both
+/// report 0 and fail the verdict.
+constexpr uint16_t edge_reach = 5;
+
 /// THE HOST'S COSTS for one placement, on its engined host and through ONE
 /// call (dma_xfer<D>), so that the call's own cycles stand on both sides of
 /// every difference and cancel: E, the engines' fixed cost at /4 (a
 /// 32-frame read block less its frames, the frame from a 256-frame one, the
 /// best of five each);
-/// the polled lines, the loops: 14 frames and
-/// 6, the frame the difference over 8, F the intercept, the 6-frame line less
+/// the polled lines, the loops: line_long frames and
+/// line_short, the frame the difference over the frames between, F the
+/// intercept, the short line less
 /// its frames, the best of five each - at three shapes (cost_shapes); E - F
 /// for a read and a write; and the length from which the engines cost the core
-/// less, measured and by the arithmetic.
+/// less, measured (0 where the walk showed no length the fewest) and by the
+/// arithmetic, with the slack edge_slack() gives each shape.
 struct PathCosts {
     uint32_t engine_fixed;
     uint32_t line_frame[3], line_fixed[3];   ///< a frame x10, F
     uint32_t over_read, over_written;
     uint16_t edge_meas[3], edge_calc[3];
+    uint16_t edge_slack[3];
 };
 
 /// The shapes: a read at /4 (the receive loop's dead bus) and at /2 (its
@@ -1920,27 +2006,38 @@ PathCosts measure_costs() {
         }
         return least;
     };
+    // The placement's poll turn: the flash for the suite's engined host, SRAM
+    // for its twin.
+    constexpr uint32_t turn = std::is_same_v<D, DmaHost> ? flash_poll_turn : sram_poll_turn;
     for (uint8_t k = 0; k < 3u; ++k) {
         const CostShape sh = cost_shapes[k];
-        const uint32_t p6 = polled_same(6, sh.rate, sh.read);
-        const uint32_t p14 = polled_same(14, sh.rate, sh.read);
-        c.line_frame[k] = p14 > p6 ? (p14 - p6) * 10u / 8u : 0u;
-        c.line_fixed[k] = p6 > 6u * c.line_frame[k] / 10u ? p6 - 6u * c.line_frame[k] / 10u : 0u;
+        const uint32_t p6 = polled_same(line_short, sh.rate, sh.read);
+        const uint32_t p14 = polled_same(line_long, sh.rate, sh.read);
+        const uint32_t between = line_long - line_short;
+        c.line_frame[k] = p14 > p6 ? (p14 - p6) * 10u / between : 0u;
+        c.line_fixed[k] =
+            p6 > line_short * c.line_frame[k] / 10u ? p6 - line_short * c.line_frame[k] / 10u : 0u;
         // The arithmetic on these figures: ceil((E - F) / frame).
         const uint32_t over = c.engine_fixed > c.line_fixed[k] ? c.engine_fixed - c.line_fixed[k] : 0u;
         c.edge_calc[k] = c.line_frame[k] != 0u
                              ? static_cast<uint16_t>((over * 10u + c.line_frame[k] - 1u) / c.line_frame[k])
                              : uint16_t{0};
         // THE EDGE MEASURED: the fewest frames whose polled line costs at
-        // least the engines' fixed cost, walked upward from five under the
-        // arithmetic's count to five over it.
-        c.edge_meas[k] = 0;
-        const uint16_t from = c.edge_calc[k] > 5u ? static_cast<uint16_t>(c.edge_calc[k] - 5u) : uint16_t{1};
-        for (uint16_t n = from; n < c.edge_calc[k] + 6u && c.edge_meas[k] == 0u; ++n) {
+        // least the engines' fixed cost, walked upward from edge_reach under
+        // the arithmetic's count to edge_reach over it. A length is the
+        // fewest only where the one under it was read below E, or there is
+        // none under it: a walk that stops at the first length it tries
+        // reports none (0), as one that finds none does.
+        uint16_t found = 0;
+        const uint16_t from =
+            c.edge_calc[k] > edge_reach ? static_cast<uint16_t>(c.edge_calc[k] - edge_reach) : uint16_t{1};
+        for (uint16_t n = from; n <= c.edge_calc[k] + edge_reach && found == 0u; ++n) {
             if (polled_same(n, sh.rate, sh.read) >= c.engine_fixed) {
-                c.edge_meas[k] = n;
+                found = n;
             }
         }
+        c.edge_meas[k] = found > from || from == 1u ? found : uint16_t{0};
+        c.edge_slack[k] = edge_slack(c.edge_meas[k], c.line_frame[k], turn);
     }
     c.over_read = c.engine_fixed > c.line_fixed[0] ? c.engine_fixed - c.line_fixed[0] : 0u;
     c.over_written = c.engine_fixed > c.line_fixed[2] ? c.engine_fixed - c.line_fixed[2] : 0u;
@@ -1948,12 +2045,13 @@ PathCosts measure_costs() {
     return c;
 }
 
-/// The measured edges within one frame of the arithmetic on the same
-/// figures - the count quantizes, the best of five keeps a cycle or two of
-/// noise.
+/// The measured edges, each a length the walk showed the fewest (not 0) on a
+/// line that has a frame (a slack, edge_slack()), within that slack of the
+/// arithmetic on the same figures.
 bool edges_match(const PathCosts& c) {
     for (uint8_t k = 0; k < 3u; ++k) {
-        if (c.edge_meas[k] == 0u || c.edge_meas[k] + 1u < c.edge_calc[k] || c.edge_meas[k] > c.edge_calc[k] + 1u) {
+        if (c.edge_meas[k] == 0u || c.edge_slack[k] == 0u || c.edge_meas[k] + c.edge_slack[k] < c.edge_calc[k] ||
+            c.edge_meas[k] > c.edge_calc[k] + c.edge_slack[k]) {
             return false;
         }
     }
@@ -1974,11 +2072,12 @@ void print_costs(const char* label, const PathCosts& c) {
     line(2);
     print(serial, crlf);
     console_drain();
-    print(serial, "    THE LENGTH FROM WHICH THE ENGINES COST LESS, frames - measured/arithmetic: ");
+    print(serial, "    THE LENGTH FROM WHICH THE ENGINES COST LESS, frames - measured/arithmetic (the frames a poll turn "
+          "allows between them): ");
     for (uint8_t k = 0; k < 3u; ++k) {
-        print(serial, c.edge_meas[k], "/", c.edge_calc[k], " ");
+        print(serial, c.edge_meas[k], "/", c.edge_calc[k], " (", c.edge_slack[k], ") ");
     }
-    print(serial, "(read /4, read /2, write /2)", crlf);
+    print(serial, "- read /4, read /2, write /2", crlf);
     console_drain();
 }
 
@@ -2054,8 +2153,8 @@ void tg_wire() {
         ram_edges = edges_match(ram);
     }
     bench.verdict("THE GUIDANCE IS THE ARITHMETIC'S: the fewest frames a polled transaction spends the engines' measured "
-                  "fixed cost on is within one frame of ceil((E - F) / frame) on the same figures, read at /4 and /2 and "
-                  "written at /2",
+                  "fixed cost on is ceil((E - F) / frame) on the same figures, read at /4 and /2 and written at /2, to "
+                  "within the frames printed beside each - what one poll turn of the loop moves a reading by",
                   edges_match(flash) && ram_edges);
     host_ready();
 }

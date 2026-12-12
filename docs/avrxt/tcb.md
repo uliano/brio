@@ -244,13 +244,13 @@ All static (monostate); a task owns its instance.
 | Entity | Verbs |
 |--------|-------|
 | `TcbConfig` | `mode` (`TcbMode`: periodic, timeout, capture, frequency, pulse_width, frequency_pulse_width, single_shot, pwm8), `clock` (`TcbClock`: div1, div2, tca0, tca1, event), `compare` (CCMP: TOP / pulse width / PWM word), `event_input` (CAPTEI), `edge` (EDGE, meaning per mode), `filter`, `async`, `cascade`, `sync_update`, `output` (CCMPEN, the pin driven as output), `output_init_high`, `alt_pin` (PORTMUX), `run_standby`, `debug_run` |
-| `Tcb<n>` | `init<cfg>()` / `init(cfg)` (disable, route, configure, park CNT, clear flags, enable); `enable`/`disable`/`enabled`; `count`/`count(v)`, `compare`/`compare(v)`, `capture` (CCMP read: clears CAPT), `rearm` (CCMP read and dropped, CAPT cleared: lets the next FRQPW sequence start, 24.3.3.1.6), `running` (STATUS.RUN); `capt_flag`/`ovf_flag`/`clear_capt`/`clear_ovf`; `enable_capt_interrupt`/`enable_ovf_interrupt`; `take_flags` (the ISR body of the one vector: both flags, cleared); `capture_on(channel)` (CAPT user + CAPTEI), `capture_on_events(on)`, `count_on(channel)` (COUNT user); `OutDefault`/`OutAlt` pin types; `CaptEvent`/`OvfEvent` generators, `CaptIn`/`CountIn` users |
-| `PeriodicTick<Tcb>` | `init(clock, hz)`, `init_us(clock, us)` (div1 or div2 picked to fit, false if neither), `serves`/`prepare`/`commit`/`fail_over` (ClockUser, below), `tick` (ISR body), `start`/`stop` |
-| `Timeout<Tcb>` | `init(clock, us, channel, edge, filter)` (start on one edge, stop on the next, CAPT if us elapse first - TOP = ticks, never early), `serves`/`prepare`/`commit`/`fail_over` (ClockUser), `expired` (ISR body), `pending` |
-| `OneShotPulse<Tcb>` | `init(clock, width_us, trigger_channel, {any_edge, async, alt_pin, filter})` (this form is a ClockUser: `commit` keeps the width), `init_ticks(clock, ticks, ...)` (tick domain, the task then follows nothing), `serves`/`prepare`/`commit`/`fail_over`, `width_ticks(t)`, `fire` (a software event on the trigger channel), `busy`, `pulse_done` (ISR body) |
+| `Tcb<n>` | `init<cfg>()` / `init(cfg)` (disable, route, configure, park CNT, clear flags, enable); `enable`/`disable`/`enabled`; `count`/`count(v)`, `compare`/`compare(v)`, `capture` (CCMP read: clears CAPT), `rearm` (CCMP read and dropped, CAPT cleared: lets the next FRQPW sequence start, 24.3.3.1.6), `running` (STATUS.RUN); `capt_flag`/`ovf_flag`/`clear_capt`/`clear_ovf`; `enable_capt_interrupt`/`enable_ovf_interrupt`; `take_flags` (the ISR body of the one vector: both flags, cleared); `capture_on(channel)` (CAPT user + CAPTEI), `capture_on_events(on)`, `count_on(channel)` (COUNT user); `release` (disabled, interrupts off, flags cleared, CTRLB and EVCTRL at reset, the WO pin a CCMPEN drove back to a PORT input, the route bit at default; an event channel stays routed); `OutDefault`/`OutAlt` pin types; `CaptEvent`/`OvfEvent` generators, `CaptIn`/`CountIn` users |
+| `PeriodicTick<Tcb>` | `init(clock, hz)`, `init_us(clock, us)` (div1 or div2 picked to fit, false if neither), `serves`/`prepare`/`commit`/`fail_over` (ClockUser, below), `tick` (ISR body), `start`/`stop`, `release` |
+| `Timeout<Tcb>` | `init(clock, us, channel, edge, filter)` (start on one edge, stop on the next, CAPT if us elapse first - TOP = ticks, never early), `serves`/`prepare`/`commit`/`fail_over` (ClockUser), `expired` (ISR body), `pending`, `release` |
+| `OneShotPulse<Tcb>` | `init(clock, width_us, trigger_channel, {any_edge, async, alt_pin, filter})` (this form is a ClockUser: `commit` keeps the width), `init_ticks(clock, ticks, ...)` (tick domain, the task then follows nothing), `serves`/`prepare`/`commit`/`fail_over`, `width_ticks(t)` (the width then the program's: a round leaves it), `fire` (a software event on the trigger channel), `busy`, `pulse_done` (ISR body), `release` |
 | `PulseCounter<Tcb>` | `init(source_channel)` (clock = event, free-running capture mode), `snapshot_on(channel, falling, filter)`, `count`, `reset`, `overflowed`, `captured` (the latched value; ISR body) |
 | `CascadedCounter<Lsb, Msb>` | `init(source_clock, carry_channel, snapshot_channel)`, `count_on(channel)`, `reset`, `read` (software snapshot + the two captures: 32 bits), `captured` (ISR body after an external snapshot event) |
-| `FrequencyMeter<Tcb>` | `init(clock, source_channel, tcb_clock, falling, filter)`, `period_ticks` (ISR body), `hz(ticks)`, `us(ticks)`, `tick_hz`, `overflowed`, `commit` (ClockUser: the conversions follow, the divisor stays) |
+| `FrequencyMeter<Tcb>` | `init(clock, source_channel, tcb_clock, falling, filter)`, `period_ticks` (ISR body), `hz(ticks)`, `us(ticks)`, `tick_hz`, `overflowed`, `commit` (ClockUser: the conversions follow, the divisor stays), `release` (the three meters) |
 | `PulseWidthMeter<Tcb>` | `init(clock, source_channel, tcb_clock, low, filter)`, `width_ticks` (ISR body), the same helpers |
 | `DutyMeter<Tcb>` | `init(clock, source_channel, tcb_clock, inverted, filter)`, `reading` (ISR body: period then width, in that order), `duty_permille(reading)`, the same helpers |
 | `Pwm8<Tcb, period>` | `init(tcb_clock, alt_pin)`, `duty(v)` (PwmChannel, `max` = period; max = static high from PORT); ratiometric on purpose, NOT a ClockUser: the duty survives a clock change, only the frequency moves |
@@ -277,23 +277,64 @@ it before a switch and tells it after (util/clock.hpp's `ClockUser`):
   clock refuses the round before anything moves; `busy` while a
   `Timeout` is pending or a pulse is out (a count in the old rate's
   ticks), but never for a timer the program has disabled; `ready`
-  otherwise. A task never started - and a
+  otherwise. A task never started or released - and a
   `OneShotPulse` started with `init_ticks()`, whose ticks are the
   caller's - follows nothing and answers `ready`. An `init()` refused
   for its rate under a dynamic clock writes nothing and leaves the task
   following what it ran before, or nothing.
-- `commit(hz)` reloads the count for `hz` and leaves the timer as it
-  found it. A running timer goes through `Tcb::init()`, the phase
-  restarting, the interrupt enables put back (`pulse_done()`'s CAPT
-  included). A timer the program stopped (`stop()`, or the resource's
-  `disable()`) is reloaded in place and never enabled: CTRLA's CLKSEL,
-  CCMP and CNT (at TOP for the one-shot, as `init()` parks it, 0
+- A task follows only a timer that is still its own, and tells that
+  from the timer itself: the TCB must hold the mode word (CTRLB, with
+  the output and its options), EVCTRL's edge and filter, and the counter
+  clock the task writes, and the CCMP it last wrote (`init()` under the
+  dynamic clock, or a commit). What a program pauses a task with is not
+  asked, so a paused task is still the task's and follows the round:
+  ENABLE (`stop()`, the resource's `disable()`), CAPTEI
+  (`capture_on_events(false)`, the gate of a `Timeout` or of a
+  one-shot's trigger), the interrupt enables; the commit writes neither
+  EVCTRL nor INTCTRL (below), so the gate never opens and no edge of a
+  muted watch or a gated trigger lands. A program that hands
+  the TCB to another driver, or rewrites one of the four through the
+  resource (a `width_ticks()` under a one-shot among it), has made the
+  timer its own: the task answers `ready` and writes nothing - no veto,
+  no write - with no call needed, and the commit that finds it so drops
+  the task's figure, so a timer later put back as the task had it is
+  never the task's again with a count of the old rate (a new `init()`
+  takes it back). Another configuration equal in all four (the same
+  mode, options, clock and TOP) is taken for the task's; `release()`
+  removes even that: the task forgets its figure and hands the timer
+  back through `Tcb<n>::release()`. The test reads the 8-bit words
+  first and CCMP only in the task's own mode, where the read clears no
+  flag (CCMP's read clears CAPT in the capture modes alone, 24.5.5),
+  with interrupts masked for its two loads: seven cycles from the CLI
+  to the end of the OUT that puts SREG back, two LDS of three cycles on
+  the AVRxt core (DS40002198B 6.70) and the OUT, read in the release
+  listing - CCMP goes through the instance's TEMP register (8.10.3),
+  which a new owner's handler may use. Only an `init()` under the
+  dynamic clock records the clock and the TOP the test compares: a task
+  only ever started with a static clock's tag follows no round (the
+  rule of every timer task, tca.md and tcd.md); one started with a
+  static tag after an `init()` under the dynamic clock keeps that
+  `init()`'s record, and follows while its registers match it.
+- `commit(hz)` reloads the count for `hz` in place and leaves the timer
+  as it found it, running or stopped: the count held (ENABLE cleared in
+  the store that writes CTRLA's CLKSEL), CCMP and CNT (at TOP for the
+  one-shot, as `init()` parks it, so the enable starts no pulse; 0
   otherwise), none of them locked while the TCB is disabled (24.5.1,
-  24.5.10); the output, INTCTRL and the flags are not touched. Between a `ready` and the commit, an event the
-  task does not hold back can land: a `Timeout`'s start edge or a
-  `OneShotPulse`'s trigger starts a watch or a pulse the commit's
-  `Tcb::init()` cuts short. At a rate `prepare()` would refuse - a
-  commit with no `prepare()` before it - it writes nothing.
+  24.5.10), then ENABLE put back as found - the phase restarts on a
+  running timer, a stopped one stays stopped. Nothing else is written:
+  the mode, EVCTRL (the gate with it), the output, INTCTRL
+  (`pulse_done()`'s CAPT included) and the flags stay as the program
+  left them. CCMP and CNT go through the instance's TEMP register
+  (8.10.3), and the header lets any interrupt handler make a 16-bit
+  access of the instance, so each is stored with interrupts masked:
+  five cycles a store, two STS and the OUT that puts SREG back
+  (DS40002198B). A round is one of the setup calls the header names:
+  a handler that changes INTCTRL or EVCTRL of the instance in it races
+  nothing the commit writes. Between a `ready` and the commit, an event
+  the task does not hold back can land: a `Timeout`'s start edge or a
+  `OneShotPulse`'s trigger starts a watch or a pulse the commit's CNT
+  store cuts short. At a rate `prepare()` would refuse - a commit with
+  no `prepare()` before it - it writes nothing.
 - `fail_over(hz)`, the forced commit after a crystal's failure, answers
   false at such a rate, so the clock's `follow_failure()` says `failed`
   rather than leave a stale count unsaid. These tasks keep no figure
@@ -301,7 +342,9 @@ it before a switch and tells it after (util/clock.hpp's `ClockUser`):
   there.
 - The meters follow by arithmetic alone: `commit()` moves the tick rate
   `hz()`/`us()`/`tick_hz()` convert with, the counter keeps its
-  divisor, and nothing is ever refused.
+  divisor, and nothing is ever refused. A meter never started or
+  released keeps its tick rate at 0, and since its commit writes no
+  register, a TCB another driver now holds costs that driver nothing.
 
 ## How to use it
 
@@ -450,24 +493,37 @@ or implements wrongly):
 
 Implemented but not bench-verified:
 
-- A clock round a task's figure refuses, and a stopped one-shot left
-  stopped with its interrupt on: `test_avr_timer` p on the AVR128DB64
-  would measure both (a `OneShotPulse` of 8 ms the full rate cannot
-  count, the round refused and the pulse read unchanged; a width both
-  rates make followed across the round; the one-shot disabled with its
-  CAPT interrupt on through two rounds). `PeriodicTick` and `Timeout`
-  answer from the same solvers and are compile-verified only
-  (`test/family_avrxt/clock_users.cpp`, every package, which also
-  checks `tcb_count_for_us` against a transcription of the arithmetic of
-  the `init()`s it mirrors); a leg of letter p with a `PeriodicTick` at
-  100 Hz started at half the rate (60000 ticks of CLK_PER/2 at 12 MHz,
-  120000 at 24) would measure the first, and a `Timeout` of 8 ms the
-  second.
-- `fail_over()`'s false and `commit()` writing nothing at a rate the
-  task cannot make: no letter stages a commit without a `prepare()` on a
-  TCB task; the clock failure detector's test bit, as `test_avr_serial`
-  E uses it, with a task whose figure the fallback rate cannot make,
-  would.
+- A clock round a task's figure refuses: `test_avr_timer` p on the
+  AVR128DB64 would measure it (a `OneShotPulse` of 8 ms started at 12
+  MHz answering `cannot` for 24 MHz, the round refused and the pulse
+  read in ticks of CLK_PER/2 before and after it, 48000 within the
+  letter's two; a width of 2 ms both rates make, 24000 ticks after the
+  round to 24 MHz; the one-shot stopped with its CAPT interrupt on, off
+  with the interrupt on through two rounds, its vector never entered;
+  the main prescaler read back after every round).
+- `PeriodicTick` and `Timeout` refusing a round, and `fail_over()`'s
+  false and `commit()` writing nothing at a rate the task cannot make:
+  `test_avr_timer` p, leg 6, on the AVR128DB64 would measure them (a
+  `PeriodicTick` of 100 Hz and a `Timeout` of 8 ms started at half the
+  rate, 60000 and 48000 ticks of CLK_PER/2 there and over 16 bits at
+  the full rate: `cannot`, the round refused, then both verbs told the
+  full rate directly, CLKSEL and CCMP read back). The forced commit
+  itself after a crystal's failure is not staged: the clock failure
+  detector's test bit, as `test_avr_serial` E uses it, with such a
+  task, would.
+- A timer handed over: `test_avr_timer` h on the AVR128DB64 would
+  measure it (a `OneShotPulse` of 8 ms and a `PeriodicTick` started
+  under the dynamic clock, each TCB then a bare periodic count through
+  the resource with no `release()`: the one-shot's veto not cast, the
+  tick's TOP not written, the bare CCMP read back after the round;
+  then `release()` - the TCB off and at reset, PC0 a PORT input - and
+  the bare resource given the released tick's very configuration, left
+  as written; a `Timeout` handed over to a bare time-out count, its
+  TOP read back; a `Timeout` muted with `capture_on_events(false)`
+  across a round, its TOP for the new rate read back and CAPTEI still
+  clear; a tick that found its TCB handed over, given its own registers
+  back, answering `ready` for a rate its figure cannot make; the
+  `release()` of the `Timeout` and of a `FrequencyMeter`, read back).
 - DBGRUN under a halt; the 28/32-pin builds (compile-verified for
   every package, no such part on the bench).
 - The CCMP read in FRQPW's `init()` on the AVR128DB48, AVR128DA48 and

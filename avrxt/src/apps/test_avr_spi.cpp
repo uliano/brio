@@ -1,6 +1,6 @@
 // test_avr_spi - the SPI test SUITE for the AVR DA/DB/EA target.
 //
-// SINGLE BOARD (a..j, t and C, `z`): route handling and teardown (including
+// SINGLE BOARD (a..j, t, C, D, K and x, `z`): route handling and teardown (including
 // the pinless NONE route and the two refusals the package and the errata
 // impose), an ELECTRICAL measurement of all seven bit rates (the SPI's
 // own SCK event through a TCB frequency meter), the data path with the
@@ -17,7 +17,10 @@
 // recover() emptying the FIFO it leaves; and (C) an SCK ceiling the board
 // rate cannot honour - a clock round it refuses, a released engine vetoing
 // nothing while the bare resource is the host, then the clamp at the
-// slowest division after a commit no prepare() preceded, SCK measured.
+// slowest division after a commit no prepare() preceded, SCK measured; and
+// (D) the client's CLK_PER/6 readback, from init() under the static clock
+// and through a clock round; and (K) the engine's refusal of an
+// asynchronous request through the arbiter, in a kernel turned by hand.
 //
 // THE RATE ON THE WIRE, which a board answering itself cannot tell by
 // its data: a frame inside a polled block of the engine timed on the
@@ -107,7 +110,7 @@
 // image.
 //
 // build: boards = db48,db64,da48,ea48
-// build: groups = abcdefghijC,tklmnopx,qrsuvw
+// build: groups = abcdefghijCDK,tklmnopx,qrsuvw
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -126,6 +129,9 @@
 #include "avrxt/usart.hpp"
 #include "avrxt/userrow.hpp"
 #include "kernel/active_object.hpp"
+#include "kernel/fsm.hpp"
+#include "kernel/post.hpp"
+#include "kernel/tenuto.hpp"
 #include "util/test_rate.hpp"
 #include "util/print.hpp"
 #include "util/testbench.hpp"
@@ -193,8 +199,15 @@ using Host = SpiHost<0, SpiRoute::alt1>;
 using Bus = SpiBus<Host, AvrPlatform>;
 static_assert(ActiveObject<Bus>,
               "the SpiBus/BusMaster stratum must still fit over this engine");
+/// The client on the same pins (letters D and v): this board answering a
+/// host, the engine released first.
+using Client = SpiClient<0, SpiRoute::alt1>;
 
-using DynClock = DynamicClock<SysClock, Serial, Host, SckMeter>;
+/// The clock letters i, C, D and s switch, by a round. The engine and the
+/// client share SPI0 and never run at once: the engine tells a client's
+/// configuration from its own by CTRLA and CTRLB (SpiHost::prepare()), and
+/// the client keeps a figure alone, always ready.
+using DynClock = DynamicClock<SysClock, Serial, Host, SckMeter, Client>;
 
 /// The bound of a clock round's wait (this suite runs no kernel tick): the
 /// cascade, started at boot and counting CLK_PER, its rate taken as the
@@ -229,7 +242,7 @@ constexpr char second_key = brio::second_key_for("klmnopqrsuvw", 'y');
 /// one group), and every registration names its key through key<>(), which
 /// fails the build for a key missing here - so the table cannot be too
 /// small for the suite.
-constexpr char suite_keys[] = "abcdefghijCtx" "klmnopqrsuvw";
+constexpr char suite_keys[] = "abcdefghijCDKtx" "klmnopqrsuvw";
 constexpr bool suite_lists(char k) {
     for (const char c : suite_keys) {
         if (c == k) {
@@ -1395,6 +1408,15 @@ void ti_rebase() {
 //     CLK_PER/128, measured, and fail_over() at the same rate answers false
 //     and leaves the clamp there. Nothing is printed while CLK_PER is a
 //     quarter of the console's rate.
+//  4. An init() refused for its rate over a running engine: the engine
+//     brought up at half the rate with a 1.5 MHz ceiling (CLK_PER/8), then
+//     asked again for a 50 kHz ceiling, which even CLK_PER/128 cannot
+//     honour there (93.75 or 78.1 kHz). The init() answers false, and the
+//     running engine keeps its ceiling and its CLK_PER/8, measured. The
+//     round back to the board rate then re-picks the KEPT ceiling,
+//     CLK_PER/16, measured, never the refused one, whose missing division
+//     would read as the CLK_PER/128 clamp. Staged on every run: the
+//     refusal is the 50 kHz figure's at every rate the suite reaches.
 
 /// The rate in force judged on the silicon: the main prescaler read back
 /// (MCLKCTRLB) is the one `hz` needs - /1 for the board rate, /2 for half
@@ -1427,8 +1449,8 @@ void tC_ceiling() {
                   "letter C needs a ceiling /128 honours at half the rate, /64 at a quarter, none at the full rate");
     constexpr uint16_t slowest = 128u;   // CLK_PER cycles a period at CLK_PER/128, at either rate
     print(serial, "C a 100 kHz SCK ceiling the board rate cannot honour: a round refused, a released "
-                  "engine vetoing nothing, then the clamp at CLK_PER/128 after a commit with no "
-                  "prepare()", crlf);
+                  "engine vetoing nothing, the clamp at CLK_PER/128 after a commit with no "
+                  "prepare(), then an init() refused over a running engine", crlf);
     quiesce();
     // An early exit hands back what the letter started: the engine and the
     // meter's interrupt.
@@ -1502,9 +1524,128 @@ void tC_ceiling() {
             Host::sck_hz(SpiClock::div2) == SysClock::hz / 128u);
     verdict("fail_over() at the board rate answers false, the clamp still CLK_PER/128 (128 CLK_PER)",
             !follows && Host::ceiling_clock() == SpiClock::div128 && t_forced == slowest);
-    (void)on_rate(SysClock::hz);
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+
+    // 4. An init() refused for its rate over a running engine keeps its clamp.
+    constexpr uint32_t kept_ceiling = 1'500'000u;
+    constexpr uint32_t refused_ceiling = 50'000u;
+    static_assert(spi_clock_for(half, kept_ceiling) == SpiClock::div8 &&
+                      spi_clock_for(SysClock::hz, kept_ceiling) == SpiClock::div16 &&
+                      !spi_clock_for(half, refused_ceiling),
+                  "letter C's fourth step needs the 1.5 MHz ceiling at /8 at half the rate and /16 at "
+                  "the full rate, and no division for 50 kHz at half the rate");
+    verdict("the round to half the rate is done (the engine's clamp at /128 honours it)", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    const bool up = Host::init(DynClock{}, kept_ceiling) && Host::ceiling_clock() == SpiClock::div8;
+    miso_level(true);
+    Host::prime(SpiMode::mode0, SpiClock::div2);
+    const uint16_t t_kept = measure_now();
+    const bool refused = !Host::init(DynClock{}, refused_ceiling);
+    const bool kept = Host::max_sck_hz() == kept_ceiling && Host::ceiling_clock() == SpiClock::div8;
+    Host::prime(SpiMode::mode0, SpiClock::div2);
+    const uint16_t t_refused = measure_now();
+    print(serial, "  at half the rate: the 1.5 MHz ceiling's SCK ", t_kept, " CLK_PER; after the 50 kHz "
+                  "init() ", refused ? "refused" : "ACCEPTED", ", ceiling ", Host::max_sck_hz(), " Hz, SCK ",
+          t_refused, " CLK_PER", crlf);
+    verdict("engine init at half the rate with a 1.5 MHz ceiling: CLK_PER/8 (12 MHz / 8 = 1.5 MHz, "
+            "1.25 at 10)", up);
+    verdict("a request for CLK_PER/2 runs at CLK_PER/8: 8 CLK_PER a period, exactly", t_kept == 8u);
+    verdict("init() with a 50 kHz ceiling refused: 12 MHz / 128 = 93.75 kHz (78.1 at 10), over 50 kHz",
+            refused);
+    verdict("the running engine keeps its 1.5 MHz ceiling and CLK_PER/8: 8 CLK_PER a period, exactly",
+            kept && t_refused == 8u);
+    verdict("the round back to the board rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    Host::prime(SpiMode::mode0, SpiClock::div2);
+    const uint16_t t_back = measure_now();
+    verdict("the commit re-picks the kept ceiling: CLK_PER/16 at the board rate (24 MHz / 16 = 1.5 MHz, "
+            "1.25 at 20), 16 CLK_PER a period, exactly",
+            Host::ceiling_clock() == SpiClock::div16 && t_back == 16u);
     T0::enable_capt_interrupt(false);
     quiesce();
+}
+
+// ---- D: the client's CLK_PER/6 readback ---------------------------------------
+// A client's SCK ceiling is CLK_PER/6 (DS80000915F clarification 3.7.3;
+// DS80001048D 3.7 on the AVR EA; the chapter's own two peripheral clocks
+// per phase would say /4, the tighter table wins), and SpiClient keeps the rate init() is given for its two
+// readbacks, max_sck_hz() and can_follow(). The figures are integers the
+// driver divides exactly as written below, so every verdict is an equality,
+// no tolerance: CLK_PER / 6 rounded down - 24 MHz / 6 = 4'000'000, 12 MHz / 6
+// = 2'000'000; 20 MHz / 6 = 3'333'333 (3'333'333.3 rounded down), 10 MHz / 6 =
+// 1'666'666 - and can_follow(x) is x <= that figure, true at it and false
+// one hertz above.
+//  1. Under the suite's static clock (the board's own): the figure first set
+//     to another rate's by a commit made by hand - half the board rate's,
+//     what a stale record would hold - and then init(clock) must replace it
+//     with the board rate's. A driver whose init() keeps no rate answers the
+//     stale half-rate figure here (and 0 and false where nothing wrote one).
+//  2. Under the dynamic clock, init() at a rate the static constant cannot
+//     name: a round to half the rate (the main prescaler read back,
+//     on_rate()), the figure set by hand to the board rate's - a stale
+//     record - and init(DynClock{}) must replace it with half the rate's,
+//     the rate in force (a driver storing nothing, or the boot rate, reads
+//     the board rate's). Then the round back to the board rate, and the
+//     client's commit must move the figure to the board rate's again.
+// No wire is driven: the client is configured with MISO not driven (the
+// pad stays an input), and nothing clocks it.
+
+/// The client's ceiling at `hz`, as the verdicts state it (the
+/// clarifications' CLK_PER/6, an integer division).
+constexpr uint32_t client_ceiling(uint32_t hz) { return hz / 6u; }
+static_assert(client_ceiling(24'000'000u) == 4'000'000u && client_ceiling(12'000'000u) == 2'000'000u &&
+                  client_ceiling(20'000'000u) == 3'333'333u && client_ceiling(10'000'000u) == 1'666'666u,
+              "letter D's figures: CLK_PER/6 rounded down at the four rates the boards run");
+
+/// One leg's verdicts: the figure is `hz`'s, and can_follow() answers true
+/// at it and false one hertz above.
+void client_figure(const char* max_name, const char* follow_name, uint32_t hz) {
+    const uint32_t c = client_ceiling(hz);
+    print(serial, "  max_sck_hz() = ", Client::max_sck_hz(), " Hz, expected ", c, crlf);
+    verdict(max_name, Client::max_sck_hz() == c);
+    verdict(follow_name, Client::can_follow(c) && !Client::can_follow(c + 1u));
+}
+
+/// The client configured on SPI0 ALT1, MISO left an input: nothing on the
+/// wire changes.
+template <typename C>
+bool dark_client(C c) {
+    return Client::init(c, {.mode = SpiMode::mode0, .buffer_mode = true, .drive_miso = false});
+}
+
+void tD_client_ceiling() {
+    constexpr uint32_t half = SysClock::hz / 2u;
+    print(serial, "D the client's CLK_PER/6 readback: from init() under the static clock, then "
+                  "through a clock round", crlf);
+    quiesce();
+    auto bail = [] {
+        Client::release();
+        quiesce();
+    };
+
+    // 1. The static clock.
+    Client::commit(half);   // a stale record: half the board rate's figure
+    verdict("client init with the board's static clock", dark_client(clock));
+    client_figure(at24 ? "max_sck_hz() is the board rate's CLK_PER/6: 24 MHz / 6 = 4000000 Hz"
+                       : "max_sck_hz() is the board rate's CLK_PER/6: 20 MHz / 6 = 3333333 Hz",
+                  "can_follow() true at that figure, false one hertz above", SysClock::hz);
+    Client::release();
+
+    // 2. The dynamic clock: init() at half the rate, then a round back.
+    verdict("DynamicClock init (boot = the crystal)", DynClock::init());
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    Client::commit(SysClock::hz);   // a stale record: the board rate's figure
+    verdict("client init with the dynamic clock at half the rate", dark_client(DynClock{}));
+    client_figure(at24 ? "max_sck_hz() is the rate in force's: 12 MHz / 6 = 2000000 Hz"
+                       : "max_sck_hz() is the rate in force's: 10 MHz / 6 = 1666666 Hz",
+                  "can_follow() true at half the rate's figure, false one hertz above", half);
+    verdict("the round back to the board rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    client_figure(at24 ? "max_sck_hz() follows the round: 24 MHz / 6 = 4000000 Hz"
+                       : "max_sck_hz() follows the round: 20 MHz / 6 = 3333333 Hz",
+                  "can_follow() at the board rate's figure again, not one hertz above", SysClock::hz);
+    bail();
 }
 
 // ---- j: the transfer engine (SpiHost) ----------------------------------------
@@ -1668,6 +1809,125 @@ void tj_engine() {
     Host::release();
     verdict("the engine's release hands the pins back",
             !Mosi::is_output() && !Sck::is_output());
+    Ss::input();
+    quiesce();
+}
+
+// ---- K: the refusal through the arbiter, in a kernel ----------------------------
+// Letter j judges the engine's start() refusing an asynchronous request;
+// here the same refusal travels through the arbiter, SpiBus, in a kernel
+// turned by hand (Tenuto's step(): this suite runs no kernel of its own).
+// One dispatch of a requester posts three requests - polled, ASYNCHRONOUS,
+// polled - and each comes back through its own ReplyTo. The witnesses:
+// the replies' order and statuses (spi_ok, spi_rejected, spi_ok); the
+// refused request's rx keeps its marker; the two polled ones fill theirs
+// with the 0xFF a MISO held high shifts in; and the SCK event, counted on
+// TCB1, shows exactly the polled requests' edges - two requests of eight
+// bytes of eight rising edges each, 2 x 8 x 8 = 128 (letter j's instrument:
+// a counter of the SCK event's rising edges, sixteen bits, no wrap below
+// 65536), the refused one adding none. Staged on every run: the middle
+// request names SpiEngine::dma, which this host has not got (has_dma).
+// Every request this host takes ends inside start(), so the kernel needs
+// no time to pass: the step loop serves the requester's dispatch, the
+// bus's three and the requester's three replies, and finds every queue
+// empty. The turns are counted and judged: the requester comes first in
+// the kernel's pack, so a reply is served before the next request - one
+// turn for the requester's kick, then a request and its reply three times,
+// 1 + 3 + 3 = 7. An arbiter that held a request instead of answering it in
+// its own dispatch changes the count or leaves a queue unserved; the loop
+// stops at sixteen whatever it finds.
+namespace kl {
+
+constexpr uint8_t len = 8;
+uint8_t rx[3][len];
+
+struct Refuse {};
+
+struct Requester : Fsm<Requester, SpiDone, Refuse> {
+    static inline EventQueue<Event, 4, AvrPlatform> queue;
+    static inline uint8_t posted = 0;
+    static inline uint8_t replies = 0;
+    static inline uint8_t order[3] = {};   ///< the replies' statuses, in arrival order
+    static void init() {
+        posted = 0;
+        replies = 0;
+        for (uint8_t& o : order) o = 0xEE;
+        start(&running);
+    }
+    static void dispatch(const Event& e) { Fsm::dispatch(e); }
+
+private:
+    static Status running(const Event& e) {
+        return match(
+            e,
+            [](const Refuse&) {
+                for (uint8_t i = 0; i < 3; ++i) {
+                    if (post<Bus>(request(i, i != 1u))) ++posted;
+                }
+                return handled();
+            },
+            [](const SpiDone& d) {
+                if (replies < 3u) order[replies] = d.status;
+                ++replies;
+                return handled();
+            },
+            [](auto) { return unhandled(); });
+    }
+    static Host::Request request(uint8_t i, bool polled) {
+        return Host::Request{Ss::ref(), {}, {}, 0, {}, lend<Lease::reply>(rx[i]), len,
+                             reply_to<Requester, SpiDone>(), SpiClock::div16, SpiMode::mode0,
+                             polled ? SpiEngine::polled : SpiEngine::dma, 0};
+    }
+};
+
+using Kernel = Tenuto<AvrPlatform, Requester, Bus>;
+
+}   // namespace kl
+
+void tK_arbiter() {
+    print(serial, "K the refusal through the arbiter: polled, asynchronous, polled from one "
+                  "dispatch, in a kernel turned by hand", crlf);
+    quiesce();
+    static_assert(!Host::has_dma);
+    verdict("engine init on ALT1", Host::init(clock));
+    miso_level(true);
+    Ss::set();
+    Ss::output();                          // PE3 is the chip select here, as in j
+    for (auto& r : kl::rx) {
+        for (uint8_t& b : r) b = 0x5A;
+    }
+    ChSck::source(S0::SckEvent{});
+    SckCount::init(ChSck{});
+    SckCount::reset();
+    kl::Kernel::init_all();
+    const bool kicked = post<kl::Requester>(kl::Refuse{});
+    uint8_t turns = 0;
+    while (turns < 16u && kl::Kernel::step()) ++turns;
+    const bool drained = !kl::Kernel::step();
+    const uint16_t edges = SckCount::count();
+    T1::disable();
+    ChSck::off();
+    auto all = [](const uint8_t* r, uint8_t v) {
+        for (uint8_t k = 0; k < kl::len; ++k) {
+            if (r[k] != v) return false;
+        }
+        return true;
+    };
+    print(serial, "  ", kl::Requester::posted, " posted, ", kl::Requester::replies, " replies: ",
+          kl::Requester::order[0], ", ", kl::Requester::order[1], ", ", kl::Requester::order[2],
+          " (spi_ok ", spi_ok, ", spi_rejected ", spi_rejected, ") in ", turns, " turns; SCK edges ",
+          edges, " (128); the arbiter turned away ", Bus::rejected_count(), crlf);
+    verdict("one dispatch posted three requests and the kernel drained them in 1 + 3 + 3 = 7 turns",
+            kicked && kl::Requester::posted == 3u && drained && turns == 7u);
+    verdict("the replies came back in order: spi_ok, spi_rejected, spi_ok - the bus carried the next "
+            "request after the refusal",
+            kl::Requester::replies == 3u && kl::Requester::order[0] == spi_ok &&
+                kl::Requester::order[1] == spi_rejected && kl::Requester::order[2] == spi_ok);
+    verdict("the refused request's rx keeps its marker, the polled ones read 0xFF",
+            all(kl::rx[1], 0x5A) && all(kl::rx[0], 0xFF) && all(kl::rx[2], 0xFF));
+    verdict("SCK carried the polled requests alone: 2 x 8 bytes x 8 edges = 128, exactly",
+            edges == 128u);
+    Host::release();
     Ss::input();
     quiesce();
 }
@@ -3597,9 +3857,8 @@ void tu_back_to_back() {
 // the run (`closed`), a run nobody selects and one whose select is held
 // low with no clock (`stalled`, the peer's ss_pulse), and a handler timed
 // into the run (`late`: TCA1 above). Mode 0, MSb first; either peer, whose
-// host_burst division names its own clock (aux16).
-
-using Client = SpiClient<0, SpiRoute::alt1>;
+// host_burst division names its own clock (aux16). The client is `Client`,
+// declared beside the engine above.
 
 constexpr uint16_t client_cap = 16;
 uint8_t c_out[client_cap];
@@ -3646,11 +3905,11 @@ bool become_client(bool buffered, bool bufwr) {
     S0::release();
     Ss::invert(false);
     Ss::input(PinPull::up);
-    return Client::init({.mode = SpiMode::mode0,
-                         .lsb_first = false,
-                         .buffer_mode = buffered,
-                         .buffer_wait = bufwr,
-                         .drive_miso = true});
+    return Client::init(clock, {.mode = SpiMode::mode0,
+                                .lsb_first = false,
+                                .buffer_mode = buffered,
+                                .buffer_wait = bufwr,
+                                .drive_miso = true});
 }
 
 ClientResult client_leg(const ClientLeg& g) {
@@ -4238,7 +4497,9 @@ void register_tests() {
     bench.letter(key<'h'>(), "isr bodies", th_interrupts);
     bench.letter(key<'i'>(), "rebase", ti_rebase);
     bench.letter(key<'j'>(), "engine", tj_engine);
+    bench.letter(key<'K'>(), "the refusal through the arbiter", tK_arbiter);
     bench.letter(key<'C'>(), "a ceiling the faster clock cannot honour", tC_ceiling);
+    bench.letter(key<'D'>(), "the client's CLK_PER/6 readback", tD_client_ceiling);
     bench.letter(key<'t'>(), "the untaken read", tt_untaken);
     bench.letter(key<'x'>(), "the select's rule, and a request of 65536 frames", tx_select);
     bench.second_letter(key<'k'>(), "bring-up", tk_bringup);

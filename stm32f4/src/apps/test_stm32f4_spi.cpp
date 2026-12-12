@@ -146,15 +146,29 @@
 //      then thirty bursts of 32 frames on the DMA host at PCLK1/4
 //
 // ON THE STM32F411CE BLACK PILL THE INSTRUMENT IS NOTHING ON THE PADS:
-// SPI1 on PB3, PB4 and PB5 with the MISO pad's pull-up, and DMA2's copy
-// engines beside the host's streams. Its two letters:
+// SPI1 on PB3, PB4 and PB5 with the MISO pad's pull-up, DMA2's copy
+// engines beside the host's streams, SPI2 on PB13..PB15 with DMA1's streams
+// and TIM2's update request beside them, and the pads' own EXTI lines as
+// counters (PB3's SCK, PB1's select). Its letters:
 //   o  THE STARVED RECEIVE STREAM: requests on the engines beside copies on
 //      DMA2, each judged by the frames it stored and whether it ended
 //   r  THE CEILING ACROSS A CLOCK ROUND: the host a DynamicClock's user with
 //      a ceiling no division honours at the other rate - the round refused,
 //      the forced commit clamped to the slowest division, each division
 //      timed on the core's own counter
-// and `z` runs both.
+//   i  THE ONE BUSY CHECK and A REFUSAL NEVER READ AS spi_ok: two requests
+//      under a block in flight refused with nothing moved (select, D/C,
+//      CR1), and util/test_spi_refusal.hpp's stage over 256 leads
+//   v  OVR AND ITS CLEAR on the resource (RM0383 20.3.10): what raises it,
+//      the frame the buffer keeps (the MISO pad's pull as the content),
+//      which reads clear it and in which order, a zero written, the verbs
+//   e  DMEIF AND FEIF on SPI1's streams beside copies: write-only requests
+//      (the receive stream's MINC clear) and requests into a buffer
+//   d  DMA1'S OWN ARBITRATION: SPI2's engines on DMA1 beside TIM2's update
+//      request on a lower stream at each level
+//   t  A TRANSPORT'S OWN VERBS: release() mid-block, init(), the next block
+//      judged by what it stored and by the SCK edges on the pad
+// and `z` runs them all.
 //
 // THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
 // of this board alone (a, b, c, e and j on the STM32F446RE; every letter on
@@ -5038,8 +5052,9 @@ int main() {
 // =============================================================================
 // =============================================================================
 //
-// One letter, which needs nothing on the pads: whether a request on the
-// engines can lose a frame to a starved receive stream and never end.
+// Letter o needs nothing on the pads: whether a request on the engines can
+// lose a frame to a starved receive stream and never end. The letters after
+// it (i, v, e, d, t) are introduced where they are written, below letter r.
 //
 // THE CLASS. The receive buffer holds one frame (26.3.9) and the host clocks
 // the next as soon as the transmit stream fills DR, so a receive stream not
@@ -5076,7 +5091,9 @@ int main() {
 // THE PADS: the board's PB3 (TRACESWO under JTAG, unused under SWD), PB4
 // (NJTRST, the same) and PB5 carry SPI1; nothing is wired to them.
 
+#include "stm32f4/exti.hpp"
 #include "stm32f4/pin.hpp"
+#include "stm32f4/tim.hpp"
 
 /// The board's 25 MHz crystal through the PLL to 100 MHz: PCLK2 100 MHz,
 /// SPI1's /2 50 MHz - a frame of eight bits every 16 core cycles.
@@ -5604,6 +5621,828 @@ void tr_ceiling_round() {
                   v5);
 }
 
+// =============================================================================
+// The pads and the second host the letters below add to letters o and r
+// =============================================================================
+//
+// THE SELECT AND D/C of letter i: PB1 and PB10, on the black pill's header
+// and wired to nothing, each a push-pull output the host drives as a request
+// names it. The select's falling edges are counted
+// on its own pad by EXTI line 1 (an output pad feeds its input stage and the
+// EXTI, RM0383 8.3.10 and 10.2.5); D/C is read back from its output latch.
+//
+// SPI1'S SCK ON ITS PAD: PB3 in its alternate function is still sampled into
+// IDR (RM0383 8.3.11), and EXTI line 3 counts its rising edges - letter t's
+// witness of how many frames a block clocked, eight edges a frame in mode 0.
+//
+// SPI2 ON DMA1 (letter d): PB13 SCK, PB14 MISO, PB15 MOSI (AF5, DS10314's
+// alternate-function table), wired to nothing, the MISO pad's pull-up making
+// every frame 0xFF; SPI2_RX on DMA1 stream 3 channel 0 and SPI2_TX on stream 4
+// channel 0 (RM0383 table 27). The load on that controller is TIM2's update
+// request on stream 1 channel 3 (table 27), a lower stream number than both.
+
+using CsPin = Pin<'B', 1>;
+using DcPad = Pin<'B', 10>;
+using SelWatch = ExtInt<CsPin>;
+volatile uint16_t sel_falls = 0;
+using SckPad = Pin<'B', 3>;
+using SckWatch = ExtInt<SckPad>;
+volatile uint16_t sck_rises = 0;
+using MisoPad = Pin<'B', 4>;
+/// Completions of SPI1's engined requests: one per transaction, the vector
+/// glue's count beside host_done.
+volatile uint16_t completions = 0;
+
+constexpr SpiPins host2_pins{.sck = {'B', 13, PinFunction::af5}, .miso = {'B', 14, PinFunction::af5},
+                            .mosi = {'B', 15, PinFunction::af5}};
+using Tx2 = DmaTxEngine<1, 4, 0>;
+using Rx2 = DmaRxEngine<1, 3, 0>;
+using Host2 = SpiHost<2, host2_pins, Tx2, Rx2>;
+using S2 = Spi<2>;
+volatile bool host2_done = false;
+
+/// The streams' error flags (FEIF, DMEIF) as each vector found them before
+/// its body ran, OR-ed since the letter last cleared them: a block ended on
+/// a fault has its streams re-bound (flags cleared) inside the body, so the
+/// glue is the one place they can be seen. ONE WRITER: these two words are
+/// written by the vectors alone (the letter zeroes them only before its
+/// request starts, SPI1's three lines quiet); the letter's own looks go into
+/// locals, OR-ed with these after the request has ended.
+volatile uint32_t rx1_flags_seen = 0;
+volatile uint32_t tx1_flags_seen = 0;
+using Rx1Stream = DmaStream<2, 2>;
+using Tx1Stream = DmaStream<2, 3>;
+
+/// Every SPI1 vector's glue calls this first, and nothing else does.
+void note_spi1_streams() {
+    rx1_flags_seen = rx1_flags_seen | Rx1Stream::flags();
+    tx1_flags_seen = tx1_flags_seen | Tx1Stream::flags();
+}
+
+// =============================================================================
+// i - THE ONE BUSY CHECK, AND A REFUSAL NEVER READ AS spi_ok
+// =============================================================================
+//
+// The same two stages as the STM32F446RE's letter s runs against its peer,
+// here on SPI1's engines with nothing on the pads: what is judged is the host's
+// answer and what it leaves on the select, D/C and CR1, none of which needs a
+// far end. util/test_spi_refusal.hpp states the class; the busy check's text
+// is ts_named()'s.
+
+void select_watch(bool on) {
+    if (on) {
+        sel_falls = 0;
+        (void)SelWatch::select();
+        (void)SelWatch::configure(ExtiSense::falling);
+        (void)SelWatch::clear();
+        (void)SelWatch::arm(true);
+        Nvic::enable(SelWatch::irq());
+    } else {
+        (void)SelWatch::arm(false);
+        Nvic::disable(SelWatch::irq());
+        (void)SelWatch::clear();
+    }
+}
+
+void ti_busy_refusal() {
+    (void)Host1::recover();
+    CsPin::output(true);
+    DcPad::output(false);
+
+    // THE ONE BUSY CHECK: a request while this host's own block is on the
+    // streams is refused before anything of it moves, whichever engine it
+    // names. The block in flight frames no select and clocks 64 frames at
+    // PCLK2/256 - 64 x 8 x 256 = 131 072 core cycles, 1.3 ms at 100 MHz -
+    // into nobody; the two requests started under it name the select
+    // (watched for a fall), D/C parked low (a data phase would raise it), and
+    // another mode and rate (a configuration applied would move CR1).
+    Host1::prime(SpiMode::mode0, SpiClock::div256);
+    static uint8_t flight_tx[64];
+    Host1::Request flight{};
+    flight.tx = lend<Lease::reply>(static_cast<const uint8_t*>(flight_tx));
+    flight.len = 64;
+    flight.clock = SpiClock::div256;
+    flight.engine = SpiEngine::dma;
+    host_done = false;
+    completions = 0;
+    const bool flight_async = !Host1::start(flight);
+    const uint32_t busy_cr1 = S1::regs().CR1;
+    select_watch(true);
+    static uint8_t late_tx[4];
+    Host1::Request late{};
+    late.cs = CsPin::ref();
+    late.dc = DcPad::ref();
+    late.tx = lend<Lease::reply>(static_cast<const uint8_t*>(late_tx));
+    late.len = 4;
+    late.clock = SpiClock::div8;
+    late.mode = SpiMode::mode3;
+    late.engine = SpiEngine::dma;
+    // The refusal is start()'s returned value alone (util/spi_bus.hpp's SpiStart).
+    const SpiStart late_dma = Host1::start(late);
+    late.engine = SpiEngine::polled;
+    const SpiStart late_polled = Host1::start(late);
+    const bool busy_regs = S1::regs().CR1 == busy_cr1;
+    const bool busy_dc_low = !DcPad::read_out();
+    const bool busy_cs_high = CsPin::read_out();
+    // 50 ms against the block's 1.3 ms: a time-out only; host_done is judged.
+    (void)brio::wait_until<Ruler>([] { return host_done; }, 50'000);
+    const uint16_t busy_falls = sel_falls;
+    // THE WITNESS'S CONTROL: one fall driven by hand on the select, which the
+    // watch must count exactly once - a line listening to nothing would let
+    // "no fall" pass on its own. 100 us is the EXTI entry's time many times.
+    CsPin::clear();
+    brio::spin_us<Ruler>(100);
+    CsPin::set();
+    brio::spin_us<Ruler>(100);
+    const uint16_t control_falls = static_cast<uint16_t>(sel_falls - busy_falls);
+    select_watch(false);
+    print(serial, "  two requests under a block in flight: on the streams start() ", late_dma.ended ? 1u : 0u,
+          ", status ", late_dma.status, "; polled start() ", late_polled.ended ? 1u : 0u, ", status ",
+          late_polled.status, " (spi_rejected ", spi_rejected, "); select falls ", busy_falls, ", select ",
+          busy_cs_high ? "high" : "LOW", ", D/C ", busy_dc_low ? "untouched" : "MOVED", ", CR1 ",
+          busy_regs ? "untouched" : "MOVED", "; the hand-driven control fall counted ", control_falls,
+          "; the block in flight ended ", host_done ? 1u : 0u, ", status ",
+          Host1::status(), ", completions ", completions, crlf);
+    bench.verdict("THE ONE BUSY CHECK: a request while the host's own block is on the streams - naming the streams or "
+                  "the loop - is refused before anything of it moves: start() true, spi_rejected, its select never "
+                  "fell (the witness counting a hand-driven fall once), D/C and CR1 untouched; the block in "
+                  "flight ends as it would have, one completion, spi_ok",
+                  control_falls == 1u && flight_async && late_dma.ended && late_dma.status == spi_rejected &&
+                      late_polled.ended &&
+                      late_polled.status == spi_rejected && busy_falls == 0u && busy_cs_high && busy_dc_low &&
+                      busy_regs && host_done && completions == 1u && Host1::status() == spi_ok);
+
+    // A REFUSAL IS NEVER READ AS spi_ok (util/test_spi_refusal.hpp): 256 leads
+    // of 8 frames at PCLK2/64 on the streams with no select - 8 x 8 x 64 = 4096
+    // core cycles of wire, the "some thousands" the helper asks so that several
+    // calls of a few tens of cycles land inside each - each overrun by polled
+    // two-frame requests with no select until one starts after its end; that
+    // one runs inside start() and stores the MISO pad's pull-up, 0xFF in both
+    // bytes, never the helper's 0xEE fill. The stage is met at least once every
+    // 64 rounds: the helper sweeps the calls' phase.
+    {
+        Host1::Request lead{};
+        lead.tx = lend<Lease::reply>(static_cast<const uint8_t*>(flight_tx));
+        lead.len = 8;
+        lead.clock = SpiClock::div64;
+        lead.engine = SpiEngine::dma;
+        Host1::Request over = lead;
+        static uint8_t over_rx[2];
+        over.rx = lend<Lease::reply>(static_cast<uint8_t*>(over_rx));
+        over.len = 2;
+        over.engine = SpiEngine::polled;
+        const SpiRefusalTally t = spi_refusal_stage<Host1, Ruler>(lead, over, host_done, over_rx, 2, 256);
+        print(serial, "  256 leads: ", t.refusals, " refused, ", t.ran, " ran after the lead, ", t.lies,
+              " answered spi_ok with nothing received, ", t.wrong, " other faults, leads ended spi_ok ",
+              t.leads_ok, " of ", t.leads_seen, " read; the lead's end beside a refused call in ", t.staged,
+              " rounds", crlf);
+        bench.verdict("A REFUSAL IS NEVER READ AS spi_ok: every request over a lead on the streams is answered "
+                      "spi_rejected inside start(), or runs once the lead has ended; every lead whose own status "
+                      "could be read ended spi_ok",
+                      t.lies == 0u && t.wrong == 0u && t.refusals != 0u && t.leads_ok == t.leads_seen);
+        bench.verdict("the stage: the lead's end landed beside a refused call in at least one of 256 rounds",
+                      t.staged != 0u);
+    }
+    DcPad::release();
+    CsPin::release();
+    (void)Host1::recover();
+}
+
+// =============================================================================
+// v - OVR AND ITS CLEAR on the resource
+// =============================================================================
+//
+// What the resource's sequences rest on, RM0383 20.3.10 ("Overrun condition"):
+// OVR is set when a frame completes while RXNE still stands; "the receiver
+// buffer contents are not updated with the newly received data ... A read
+// from the SPI_DR register returns this byte. All other subsequently
+// transmitted bytes are lost"; and "Clearing the OVR bit is done by a read from
+// the SPI_DR register followed by a read access to the SPI_SR register". The
+// letter stages each claim on SPI1 with no wire. Two frames clocked at
+// PCLK2/256 (a frame 8 x 256 = 2048 core cycles, 20.5 us) with nothing read:
+// the first stays in the buffer, the second is lost. The MISO pad's pull is
+// the content: the first frame runs under its pull-up (0xFF) and, in the
+// stage that reads the buffer's content, the second under a pull-down (0x00),
+// so the byte the DR read returns says which frame the buffer kept. Every
+// judged SR load comes a microsecond after the access before it.
+
+constexpr uint32_t sr_ovr = SPI_SR_OVR;
+constexpr uint32_t sr_rxne = SPI_SR_RXNE;
+constexpr uint32_t sr_both = SPI_SR_OVR | SPI_SR_RXNE;
+
+/// The pull changes the pad's level through its own resistor (some tens of
+/// kilohms, DS10314's RPU/RPD) into a pad that drives nothing: 50 us is
+/// some 250 of that RC's time constants (40 kOhm x 5 pF, 0.2 us).
+void miso_pull(PinPull p) {
+    MisoPad::pull(p);
+    brio::spin_us<Ruler>(50);
+}
+
+uint32_t settled_sr() {
+    brio::spin_us<Ruler>(1);
+    return S1::regs().SR;
+}
+
+/// Two frames out with nothing read; the second under a pull-down when
+/// `second_low`. True when both went (TXE rose for each and BSY fell within
+/// its 1 ms time-out - a frame is 20.5 us).
+bool two_frames_unread(bool second_low) {
+    auto& r = S1::regs();
+    r.DR = 0x11u;
+    bool went = brio::wait_until<Ruler>([] { return S1::tx_empty(); }, 1'000);
+    if (second_low) {
+        // The first frame received before the pull moves: RXNE rises on its
+        // last sampling edge.
+        went = brio::wait_until<Ruler>([] { return S1::rx_ready(); }, 1'000) && went;
+        miso_pull(PinPull::down);
+    }
+    r.DR = 0x22u;
+    went = brio::wait_until<Ruler>([] { return S1::tx_empty(); }, 1'000) && went;
+    went = brio::wait_until<Ruler>([] { return !S1::busy(); }, 1'000) && went;
+    brio::spin_us<Ruler>(25);   // past the last edge of the frame BSY ends on
+    if (second_low) {
+        miso_pull(PinPull::up);
+    }
+    return went;
+}
+
+void tv_overrun() {
+    (void)Host1::recover();
+    Host1::prime(SpiMode::mode0, SpiClock::div256);
+    S1::flush_rx();
+    auto& r = S1::regs();
+    bool staged = true;
+
+    // 1. The content: which frame the buffer kept, the DR read then the SR.
+    staged = two_frames_unread(true) && staged;
+    const uint32_t raised = r.SR;
+    const uint8_t kept = static_cast<uint8_t>(r.DR);
+    const uint32_t after_dr = settled_sr();
+    const uint32_t after_sr = settled_sr();
+    // ... and the receiver takes the next frame once cleared: one frame under
+    // the pull-down, read back.
+    miso_pull(PinPull::down);
+    r.DR = 0x33u;
+    const bool next_came = brio::wait_until<Ruler>([] { return S1::rx_ready(); }, 1'000);
+    const uint8_t next = static_cast<uint8_t>(r.DR);
+    miso_pull(PinPull::up);
+    (void)settled_sr();
+
+    // 2. SR loads with no DR read between them: the order is DR first.
+    staged = two_frames_unread(false) && staged;
+    const uint32_t sr_only_1 = settled_sr();
+    const uint32_t sr_only_2 = settled_sr();
+    (void)r.DR;
+    const uint32_t then_dr = settled_sr();
+    const uint32_t then_sr = settled_sr();
+
+    // 3. A zero written to OVR: SR's OVR is read-only (20.5.3), CRCERR its one
+    // rc_w0 bit, kept at one in the store.
+    staged = two_frames_unread(false) && staged;
+    r.SR = ~sr_ovr;
+    const uint32_t wrote_zero = settled_sr();
+    (void)r.DR;
+    (void)r.SR;
+    const uint32_t after_zero_cleared = settled_sr();
+
+    // 4. The two verbs, each from both flags standing.
+    staged = two_frames_unread(false) && staged;
+    S1::clear_overrun();
+    const uint32_t verb_clear = settled_sr();
+    staged = two_frames_unread(false) && staged;
+    S1::flush_rx();
+    const uint32_t verb_flush = settled_sr();
+
+    // 5. The host's polled write: the answers overrun the buffer from the
+    // second frame, and its tail leaves neither flag. Sixteen frames at /8.
+    static uint8_t write_tx[16];
+    Host1::Request w{};
+    w.tx = lend<Lease::reply>(static_cast<const uint8_t*>(write_tx));
+    w.len = 16;
+    w.clock = SpiClock::div8;
+    w.engine = SpiEngine::polled;
+    const SpiStart wrote = Host1::start(w);
+    const uint32_t after_write = settled_sr();
+
+    print(serial, "  two frames unread at /256, the second under a pull-down: SR ", hex(raised), ", DR read ",
+          hex(kept), ", then SR ", hex(after_dr), " and ", hex(after_sr), "; the next frame ",
+          next_came ? "came" : "NEVER CAME", ", DR ", hex(next), crlf,
+          "  SR read twice with no DR read: ", hex(sr_only_1), " ", hex(sr_only_2), "; then DR, SR ", hex(then_dr),
+          " and ", hex(then_sr), crlf, "  a zero written to OVR: SR ", hex(wrote_zero), ", then the sequence ",
+          hex(after_zero_cleared), crlf, "  clear_overrun() ", hex(verb_clear), ", flush_rx() ", hex(verb_flush),
+          crlf, "  a polled write of 16 frames: start() ", wrote.ended ? 1u : 0u, ", status ", wrote.status,
+          ", SR ", hex(after_write), crlf);
+    bench.verdict("every stage's frames went (TXE and BSY within their time-outs)", staged);
+    bench.verdict("OVR RISES on a frame completed with one standing unread, RXNE still up",
+                  (raised & sr_both) == sr_both);
+    bench.verdict("THE BUFFER KEEPS THE FIRST FRAME: the DR read returns it (0xFF, the pull-up's), not the one lost "
+                  "under the pull-down (0x00)",
+                  kept == 0xFFu);
+    bench.verdict("20.3.10'S ORDER CLEARS IT: the DR read takes RXNE down and leaves OVR, the SR read after it puts "
+                  "OVR down",
+                  (after_dr & sr_both) == sr_ovr && (after_sr & sr_both) == 0u);
+    bench.verdict("once cleared the receiver takes the next frame: RXNE, and the pad's level (0x00) read",
+                  next_came && next == 0x00u);
+    bench.verdict("SR LOADS ALONE DO NOT CLEAR IT: both flags stand through two, and the DR read then the SR read "
+                  "take them down",
+                  (sr_only_1 & sr_both) == sr_both && (sr_only_2 & sr_both) == sr_both &&
+                      (then_dr & sr_both) == sr_ovr && (then_sr & sr_both) == 0u);
+    bench.verdict("A ZERO WRITTEN TO OVR DOES NOTHING: both flags stand, and the sequence then clears them",
+                  (wrote_zero & sr_both) == sr_both && (after_zero_cleared & sr_both) == 0u);
+    bench.verdict("clear_overrun() and flush_rx() each leave neither flag, from both standing",
+                  (verb_clear & sr_both) == 0u && (verb_flush & sr_both) == 0u);
+    bench.verdict("the polled write's tail leaves neither flag: sixteen frames, spi_ok",
+                  wrote.ended && wrote.status == spi_ok && (after_write & sr_both) == 0u);
+    (void)Host1::recover();
+}
+
+// =============================================================================
+// e - DMEIF AND FEIF ON SPI1'S STREAMS, STAGED
+// =============================================================================
+//
+// RM0383 9.3.18 (and 9.5.1's DMEIFx): a direct-mode error "can only be set in
+// the peripheral-to-memory mode while operating in direct mode and when the
+// MINC bit ... is cleared", when "a DMA request occurs while the previous data
+// have not yet been fully transferred into the memory (because the memory bus
+// was not granted)"; in direct mode FEIF can also be set, the receive side's
+// FIFO saturated or the transmit side's underrun when the memory bus was not
+// granted in time. The engines arm both streams in direct mode (DmaRxEngine's
+// bind(), SxFCR 0), and a request that names no receive buffer pours its
+// frames into one sink byte with MINC clear (SpiHost::launch_dma()): the one
+// shape this driver offers where DMEIF can rise. The flags are neither enabled
+// nor acted on (dma_interrupt_enables(): TCIE and TEIE alone), so a DMEIF is a
+// fact the stream records and no request answers.
+//
+// THE STAGE: write-only requests (MINC clear on the receive stream) at PCLK2/2,
+// a frame every 16 core cycles, beside letter o's copies on DMA2 - two or four
+// at very_high on streams 0 and 1 (which win a tie of levels against the
+// receive stream's 2, 9.3.4) and four at low; and, the manual's condition
+// turned round, the same loads beside requests that name a buffer (MINC set),
+// where DMEIF must never rise. The flags are taken by the vectors' glue before
+// each body runs (note_spi1_streams()) and once more when the request has
+// ended. What is judged: what must hold whatever the silicon does - every
+// request ends within its bound, a request naming a buffer never ends spi_ok
+// with a frame missing, DMEIF never with MINC set; how often DMEIF and FEIF
+// rise is printed, the rate the runs establish.
+
+struct FlagCase {
+    bool write_only;
+    uint8_t copies;
+    DmaPriority level;
+    uint8_t runs;
+    const char* name;
+};
+
+constexpr FlagCase flag_cases[] = {
+    {true, 0, DmaPriority::low, 10, "write-only, no copy       "},
+    {true, 2, DmaPriority::very_high, 20, "write-only, two very_high "},
+    {true, 4, DmaPriority::very_high, 20, "write-only, four very_high"},
+    {true, 4, DmaPriority::low, 20, "write-only, four at low   "},
+    {false, 2, DmaPriority::very_high, 20, "into a buffer, two v_high"},
+    {false, 4, DmaPriority::low, 20, "into a buffer, four low   "},
+};
+
+struct FlagTally {
+    uint8_t in_bound = 0;
+    uint8_t ok = 0;
+    uint8_t faulted = 0;
+    uint8_t short_ok = 0;   ///< a buffer named, spi_ok, a frame missing
+    uint8_t dmeif = 0;      ///< runs whose receive stream raised DMEIF
+    uint8_t rx_feif = 0;
+    uint8_t tx_feif = 0;
+};
+
+void flag_run(const FlagCase& c, FlagTally& t) {
+    for (uint8_t& b : starve_rx) {
+        b = 0;
+    }
+    host_done = false;
+    rx1_flags_seen = 0;
+    tx1_flags_seen = 0;
+    const uint32_t wire_us = static_cast<uint32_t>(
+        (static_cast<uint64_t>(starve_frames) * 8u * 2u * 1'000'000u) / SysClock::pclk2_hz);
+    Host1::Request r{};
+    if (!c.write_only) {
+        r.rx = lend<Lease::reply>(starve_rx);
+    }
+    r.len = starve_frames;
+    r.engine = SpiEngine::dma;
+    r.clock = SpiClock::div2;
+    const uint32_t t0 = Ruler::now();
+    const bool answered = Host1::start(r);
+    uint32_t rx_seen = 0;   // the letter's own looks, never the vectors' words
+    uint32_t tx_seen = 0;
+    if (!answered && c.copies != 0u) {
+        while (!host_done && Ruler::now() - t0 < brio::us_cycles<Ruler>(2u * wire_us)) {
+            rx_seen |= Rx1Stream::flags();
+            tx_seen |= Tx1Stream::flags();
+            run_load(c.copies);
+        }
+    }
+    (void)end_load();
+    const uint32_t load_us = (Ruler::now() - t0) / cycles_per_us;
+    // THE BOUND: letter o's (starve_run()), the same block at the same rate.
+    const uint32_t bound_us = load_us + wire_us + 50u;
+    const bool in_bound = answered || brio::wait_until<Ruler>([] { return host_done; }, bound_us - load_us);
+    if (!in_bound) {
+        (void)Host1::recover();
+    }
+    // A request ended spi_ok keeps its streams' flags until the next start:
+    // read once more, with the vectors' words beside the letter's looks.
+    rx_seen |= Rx1Stream::flags() | rx1_flags_seen;
+    tx_seen |= Tx1Stream::flags() | tx1_flags_seen;
+    const uint8_t status = Host1::status();
+    if (in_bound) {
+        ++t.in_bound;
+    }
+    if (status == spi_ok) {
+        ++t.ok;
+        if (!c.write_only && stored_frames() != starve_frames) {
+            ++t.short_ok;
+        }
+    } else if (status == spi_dma_fault) {
+        ++t.faulted;
+    }
+    if ((rx_seen & DmaFlag::direct_mode_error) != 0u) {
+        ++t.dmeif;
+    }
+    if ((rx_seen & DmaFlag::fifo_error) != 0u) {
+        ++t.rx_feif;
+    }
+    if ((tx_seen & DmaFlag::fifo_error) != 0u) {
+        ++t.tx_feif;
+    }
+}
+
+void te_stream_flags() {
+    (void)Host1::recover();
+    bool all_in_bound = true;
+    bool answered_known = true;
+    bool no_short = true;
+    bool no_dmeif_with_minc = true;
+    uint16_t dmeif_write_only = 0;
+    for (const FlagCase& c : flag_cases) {
+        arm_load(c.level);
+        FlagTally t{};
+        for (uint8_t i = 0; i < c.runs; ++i) {
+            flag_run(c, t);
+        }
+        print(serial, "  ", c.name, ": in bound ", t.in_bound, " of ", c.runs, "; spi_ok ", t.ok,
+              ", spi_dma_fault ", t.faulted, ", spi_ok SHORT ", t.short_ok, "; DMEIF on the receive stream ",
+              t.dmeif, ", FEIF on it ", t.rx_feif, ", FEIF on the transmit stream ", t.tx_feif, crlf);
+        all_in_bound = all_in_bound && t.in_bound == c.runs;
+        answered_known = answered_known && t.ok + t.faulted == c.runs;
+        no_short = no_short && t.short_ok == 0u;
+        if (c.write_only) {
+            dmeif_write_only = static_cast<uint16_t>(dmeif_write_only + t.dmeif);
+        } else {
+            no_dmeif_with_minc = no_dmeif_with_minc && t.dmeif == 0u;
+        }
+    }
+    print(serial, "  DMEIF in ", dmeif_write_only, " write-only runs of 70 (printed: the rate these runs establish)",
+          crlf);
+    print(serial, "  THE STAGE: ", dmeif_write_only != 0u ? "STAGED - the write-only runs raised DMEIF"
+                                                        : "NOT STAGED - no write-only run raised DMEIF",
+          crlf);
+    bench.verdict("every request ended within its bound, spi_ok or spi_dma_fault: a stream error flag nobody "
+                  "enables neither ends a request nor keeps one from ending",
+                  all_in_bound && answered_known);
+    bench.verdict("no request naming a buffer ended spi_ok with a frame missing", no_short);
+    // The witness is shown able to see the flag only by a write-only run that
+    // raised it: without one, the MINC verdict would pass on a blind capture,
+    // and is reported as not staged instead.
+    if (dmeif_write_only != 0u) {
+        bench.verdict("DMEIF NEVER WITH MINC SET (9.3.18): no request that named a buffer raised it on its "
+                      "receive stream, the same capture having seen it on the write-only runs",
+                      no_dmeif_with_minc);
+    } else {
+        bench.skip("DMEIF never with MINC set: not staged - no write-only run raised DMEIF, so nothing shows the "
+                   "capture can see it");
+    }
+}
+
+// =============================================================================
+// d - DMA1'S OWN ARBITRATION: SPI2 on its streams beside TIM2's update request
+// =============================================================================
+//
+// Every measurement of the fabric in this suite runs on DMA2; this letter runs
+// an engined host on DMA1, whose streams serve only peripherals (its peripheral
+// port is not on the bus matrix, RM0383 9.3.1, so no copy can load it). The load is a
+// peripheral's: TIM2 counting the APB1 timer clock (2 x PCLK1, 100 MHz) with
+// PSC 0 and ARR 3, an update every 40 ns, its update request (UDE) on DMA1
+// stream 1 channel 3, served by a transmit engine moving one word into TIM2's
+// own CCR1 (a register no output uses) 65535 times. RM0383 9.3.4: requests
+// that stand together are served by the level software gives them, then by
+// the lower stream number. SPI2's receive stream (3) arms at very_high and its
+// transmit stream (4) at high (the host's arm_rx_engine() and init(),
+// DmaPriority's rule). What 9.3.4 PROMISES, and this letter judges:
+//   - the hog at LOW loses every arbitration to both SPI streams, so the SPI
+//     block ends while the hog's block still runs (the hog's NDTR not yet zero
+//     at the SPI's completion) with every frame stored. THE ARITHMETIC: a
+//     receive request waits at most for the hog's beat in progress - one word
+//     read from SRAM through DMA1's memory port and written to TIM2 through
+//     its peripheral port and the APB1 bridge, some ten core cycles - and its
+//     own transfer, an APB1 read of SPI2's DR and an SRAM write, as many: some
+//     twenty against the 32 cycles before the next frame completes and finds
+//     the buffer full (a frame is 16 PCLK1 cycles at /2). The transmit
+//     stream's own wait only pauses the clock.
+// What 9.3.4 does NOT promise, printed and not judged: whether the hog,
+// whose request TIM2 raises again some cycles after each acknowledge
+// (9.3.2's handshake), is standing at every arbitration. With it the hog at
+// high (equal to the transmit stream, a lower number) holds the wire until
+// its block ends, and at very_high (equal to the receive stream) starves the
+// receive stream - OVR when a frame is already in the transmit buffer as the
+// hog takes the port, or a stopped clock when it is not. The letter prints,
+// per level, the frames lost and whether the SPI block ended before the hog's.
+// What every run must show whatever the arbitration: an end within the bound,
+// no spi_ok with a frame missing, and every frame lost ended spi_dma_fault.
+// The SPI2 block: 4096 frames at PCLK1/2 (25 MHz), a frame 16 PCLK1 cycles,
+// 32 core cycles, 1.31 ms in all; the hog is started right after start()
+// returned, with frames already moving. Its 65535 beats are an APB1 write
+// each, two APB1 clocks at least (4 core cycles): 2.6 ms at the least, past
+// the SPI block's 1.31 ms.
+
+using Hog = DmaTxEngine<1, 1, 3, uint32_t>;
+using HogStream = DmaStream<1, 1>;
+using HogTimer = Tim<2>;
+/// In SRAM, as the arithmetic above takes it: a beat reads it through the
+/// bus matrix from SRAM, not through the flash interface.
+alignas(4) uint32_t hog_word = 0x0000'0001u;
+constexpr uint16_t hog_beats = 65535;
+
+struct HogCase {
+    bool hog;
+    DmaPriority level;
+    uint8_t runs;
+    const char* name;
+};
+
+constexpr HogCase hog_cases[] = {
+    {false, DmaPriority::low, 10, "no hog          "},
+    {true, DmaPriority::low, 10, "hog at low      "},
+    {true, DmaPriority::high, 10, "hog at high     "},
+    {true, DmaPriority::very_high, 10, "hog at very_high"},
+};
+
+struct HogTally {
+    uint8_t in_bound = 0;
+    uint8_t ok_whole = 0;
+    uint8_t ok_short = 0;
+    uint8_t lost = 0;
+    uint8_t lost_faulted = 0;
+    uint32_t longest_us = 0;
+    uint32_t hog_us = 0;   ///< the longest hog block
+    uint8_t before_hog = 0;   ///< SPI blocks that ended while the hog's still ran
+};
+
+void hog_run(const HogCase& c, HogTally& t) {
+    for (uint8_t& b : starve_rx) {
+        b = 0;
+    }
+    host2_done = false;
+    const uint32_t wire_us = static_cast<uint32_t>(
+        (static_cast<uint64_t>(starve_frames) * 8u * 2u * 1'000'000u) / SysClock::pclk1_hz);
+    Host2::Request r{};
+    r.rx = lend<Lease::reply>(starve_rx);
+    r.len = starve_frames;
+    r.engine = SpiEngine::dma;
+    r.clock = SpiClock::div2;
+    const uint32_t t0 = Ruler::now();
+    const bool answered = Host2::start(r);
+    bool hog_ended = true;
+    bool spi_first = false;
+    if (!answered && c.hog) {
+        (void)Hog::start_fixed(&hog_word, hog_beats);
+        // The hog's block ends on its own count; 200 ms is a time-out only
+        // (65535 beats of a few tens of cycles each are some milliseconds).
+        // Which ended first: the SPI block seen done with the hog's count
+        // not yet at zero.
+        hog_ended = brio::wait_until<Ruler>([&spi_first] {
+            const bool hog_done = HogStream::flag(DmaFlag::complete);
+            if (!spi_first && host2_done && !hog_done && HogStream::count() != 0u) {
+                spi_first = true;
+            }
+            return hog_done;
+        }, 200'000);
+        Hog::stop();
+    }
+    const uint32_t hog_us = (Ruler::now() - t0) / cycles_per_us;
+    // THE BOUND, DERIVED as letter o's: once the hog has stopped nothing
+    // contends with SPI2's streams on DMA1 (the core's and DMA2's traffic do
+    // not reach its peripheral port), and the frames left - the whole block at
+    // worst - cross at the wire's rate; the completion's vector and this
+    // loop's poll turn are a few microseconds, 50 us covers them tenfold.
+    const uint32_t bound_us = hog_us + wire_us + 50u;
+    const bool in_bound = answered || brio::wait_until<Ruler>([] { return host2_done; }, bound_us - hog_us);
+    const bool late = !in_bound && brio::wait_until<Ruler>([] { return host2_done; }, 50'000u);
+    const uint32_t took_us = (Ruler::now() - t0) / cycles_per_us;
+    if (!in_bound && !late) {
+        (void)Host2::recover();
+    }
+    uint16_t stored = 0;
+    while (stored < starve_frames && starve_rx[stored] == 0xFFu) {
+        ++stored;
+    }
+    const uint8_t status = Host2::status();
+    if (in_bound && hog_ended) {
+        ++t.in_bound;
+    }
+    if ((in_bound || late) && status == spi_ok) {
+        if (stored == starve_frames) {
+            ++t.ok_whole;
+        } else {
+            ++t.ok_short;
+        }
+    }
+    if (stored != starve_frames) {
+        ++t.lost;
+        if (in_bound && status == spi_dma_fault) {
+            ++t.lost_faulted;
+        }
+    }
+    if (took_us > t.longest_us) {
+        t.longest_us = took_us;
+    }
+    if (c.hog && hog_us > t.hog_us) {
+        t.hog_us = hog_us;
+    }
+    if (spi_first) {
+        ++t.before_hog;
+    }
+}
+
+void td_dma1_arbitration() {
+    Dma<1>::init();
+    const bool up = Host2::init(clock);
+    HogTimer::init();
+    const bool timed = HogTimer::configure(TimConfig{.prescaler = 0, .period = 3});
+    HogTimer::interrupts(HogTimer::update_dma, true);
+    HogTimer::enable(true);
+    bool control = true;
+    bool all_in_bound = true;
+    bool none_short = true;
+    bool low_first_whole = true;
+    for (const HogCase& c : hog_cases) {
+        Hog::arm(&HogTimer::regs().CCR1, c.level, DmaInterrupts::none);
+        HogTally t{};
+        for (uint8_t i = 0; i < c.runs; ++i) {
+            hog_run(c, t);
+        }
+        print(serial, "  ", c.name, ": in bound ", t.in_bound, " of ", c.runs, "; spi_ok whole ", t.ok_whole,
+              ", spi_ok SHORT ", t.ok_short, "; a frame lost ", t.lost, ", of them ended spi_dma_fault ",
+              t.lost_faulted, "; ended before the hog's block ", t.before_hog, "; longest request ", t.longest_us,
+              " us, longest hog block ", t.hog_us, " us", crlf);
+        all_in_bound = all_in_bound && t.in_bound == c.runs;
+        none_short = none_short && t.ok_short == 0u && t.lost_faulted == t.lost;
+        if (!c.hog) {
+            control = t.ok_whole == c.runs;
+        } else if (c.level == DmaPriority::low) {
+            low_first_whole = t.ok_whole == c.runs && t.before_hog == c.runs;
+        }
+    }
+    HogTimer::release();
+    Hog::stop();
+    Host2::release();
+    bench.verdict("SPI2's host came up on DMA1's streams 3 and 4, and TIM2's time base was taken", up && timed);
+    bench.verdict("THE CONTROL: with no hog every request on DMA1 ended spi_ok with every frame stored", control);
+    bench.verdict("every request ended within its bound (the hog's block, the wire's time, 50 us), and no request "
+                  "ended spi_ok short; every one that lost a frame ended spi_dma_fault",
+                  all_in_bound && none_short);
+    bench.verdict("9.3.4 ON DMA1, THE LEVEL FIRST: beside a hog at low every request ended spi_ok whole while the "
+                  "hog's block still ran (high and very_high printed above)",
+                  low_first_whole);
+}
+
+// =============================================================================
+// t - A TRANSPORT'S OWN VERBS: released mid-block, initialized again
+// =============================================================================
+//
+// docs/design/dma.md's release contract: release() gates the block's clock and
+// pulses no reset, and init() starts from the reset line, which withdraws a
+// DMA request the gated block still holds before the streams are armed again
+// - here staged through the host's own verbs: a block of 4096 frames at
+// PCLK2/8 (a frame 64 core cycles, 2.6 ms in all) receiving on the engines,
+// release() called 300 us into it - frames moving, a request standing at any
+// instant - then init() and the next block. That block is judged at both of
+// its ends with no far board: what the receive stream stored (16 frames at
+// PCLK2/256 under the MISO pad turned to a pull-down after init(): sixteen
+// 0x00, where a stray item taken from the released block's last frame would
+// read 0xFF or shift the count) and what the wire carried (SCK's rising edges
+// counted on PB3's own pad by EXTI line 3: 16 frames, 128 edges, where a stray
+// transmit item would add a frame's eight). A frame at /256 is 20.5 us and its
+// edges 2.56 us apart; an EXTI entry, a tick's (some 65 cycles) and the
+// console's (some 60, the banner's tail in the first round) each fit in the
+// 256 cycles between two edges. Ten rounds.
+// THE FIRST VERDICT STAGES A DRIVER DEFECT and is red until it is fixed:
+// release() stops the streams with DmaStream::stop(), which aborts before it
+// disarms, so the abort's TCIF (RM0383 9.3.14) enters the stream's vector
+// inside release(), with TCIE still set and the host's block still marked
+// active, and dma_isr() completes the released block spi_ok - one completion
+// where the verdict asks none.
+
+constexpr uint8_t verb_rounds = 10;
+constexpr uint16_t verb_frames = 16;
+
+void sck_watch(bool on) {
+    if (on) {
+        sck_rises = 0;
+        (void)SckWatch::select();
+        (void)SckWatch::configure(ExtiSense::rising);
+        (void)SckWatch::clear();
+        (void)SckWatch::arm(true);
+        Nvic::enable(SckWatch::irq());
+    } else {
+        (void)SckWatch::arm(false);
+        Nvic::disable(SckWatch::irq());
+        (void)SckWatch::clear();
+    }
+}
+
+void tt_release_mid_block() {
+    bool stopped = true;
+    bool silent = true;
+    bool came_up = true;
+    bool next_ok = true;
+    bool next_exact = true;
+    bool edges_exact = true;
+    uint16_t worst_edges = 0;
+    uint16_t worst_completions = 0;
+    for (uint8_t round = 0; round < verb_rounds; ++round) {
+        (void)Host1::init(clock);
+        for (uint8_t& b : starve_rx) {
+            b = 0;
+        }
+        Host1::Request big{};
+        big.rx = lend<Lease::reply>(starve_rx);
+        big.len = starve_frames;
+        big.engine = SpiEngine::dma;
+        big.clock = SpiClock::div8;
+        host_done = false;
+        completions = 0;
+        const bool went = !Host1::start(big);
+        brio::spin_us<Ruler>(300);
+        Host1::release();
+        const bool streams_off = (Rx1Stream::regs().CR & DMA_SxCR_EN) == 0u &&
+                                 (Tx1Stream::regs().CR & DMA_SxCR_EN) == 0u;
+        // The released block would have ended 2.6 ms after its start: 5 ms
+        // with no completion is the block's whole time and twice more.
+        brio::spin_us<Ruler>(5'000);
+        stopped = stopped && went && streams_off;
+        silent = silent && !host_done && completions == 0u;
+
+        // The next block, after init().
+        const bool up = Host1::init(clock);
+        came_up = came_up && up;
+        miso_pull(PinPull::down);
+        static uint8_t next_rx[verb_frames];
+        for (uint8_t& b : next_rx) {
+            b = 0xEEu;
+        }
+        Host1::Request next{};
+        next.rx = lend<Lease::reply>(static_cast<uint8_t*>(next_rx));
+        next.len = verb_frames;
+        next.engine = SpiEngine::dma;
+        next.clock = SpiClock::div256;
+        host_done = false;
+        completions = 0;
+        sck_watch(true);
+        const bool async = !Host1::start(next);
+        // 16 frames at /256: 16 x 2048 = 32 768 core cycles, 328 us; with the
+        // vector and the poll turn's few microseconds, 400 us is the bound.
+        const bool ended = async && brio::wait_until<Ruler>([] { return host_done; }, 400);
+        brio::spin_us<Ruler>(50);   // a stray frame after the end would still be counted
+        sck_watch(false);
+        bool exact = true;
+        for (uint8_t b : next_rx) {
+            exact = exact && b == 0x00u;
+        }
+        next_ok = next_ok && ended && Host1::status() == spi_ok && completions == 1u;
+        next_exact = next_exact && exact;
+        edges_exact = edges_exact && sck_rises == verb_frames * 8u;
+        if (sck_rises != verb_frames * 8u) {
+            worst_edges = sck_rises;
+        }
+        if (completions > worst_completions) {
+            worst_completions = completions;
+        }
+        miso_pull(PinPull::up);
+    }
+    print(serial, "  ", verb_rounds, " rounds of release() 300 us into a block, then init() and 16 frames at /256: ",
+          "an inexact SCK count ", worst_edges, " (0: none; ", verb_frames * 8u, " due), the most completions of a "
+          "next block ", worst_completions, crlf);
+    bench.verdict("release() mid-block stops both streams (EN clear) and the released block never completes",
+                  stopped && silent);
+    bench.verdict("init() after it brings the host up, and the next block ends spi_ok within its bound, one "
+                  "completion",
+                  came_up && next_ok);
+    bench.verdict("THE NEXT BLOCK AT ITS RECEIVING END: sixteen frames, each the pad's level (0x00) - no stray item "
+                  "from the released block",
+                  next_exact);
+    bench.verdict("... AND ON THE WIRE: 128 SCK rising edges on the pad, sixteen frames and not one more",
+                  edges_exact);
+    (void)Host1::init(clock);
+}
+
 void banner() {
     print(serial, crlf, "test_stm32f4_spi - the STM32F411CE: SPI1 on its DMA engines beside copies, no wire",
           crlf);
@@ -5612,21 +6451,59 @@ void banner() {
 
 }   // namespace
 
+// SPI1's three lines: each takes the streams' error flags first (letter e's
+// witness, note_spi1_streams()), then runs the host's body; a transaction's
+// end raises host_done and counts a completion.
 extern "C" void DMA2_Stream2_IRQHandler() {
+    note_spi1_streams();
     if (Host1::dma_isr()) {
+        completions = static_cast<uint16_t>(completions + 1u);
         host_done = true;
     }
 }
 extern "C" void DMA2_Stream3_IRQHandler() {
+    note_spi1_streams();
     if (Host1::dma_isr()) {
+        completions = static_cast<uint16_t>(completions + 1u);
         host_done = true;
     }
 }
 /// SPI1's own line: the host's error body, where a frame the receive stream
 /// lost ends the block (stm32f4/spi.hpp, error_isr()) - letter o's subject.
 extern "C" void SPI1_IRQHandler() {
+    note_spi1_streams();
     if (Host1::error_isr()) {
+        completions = static_cast<uint16_t>(completions + 1u);
         host_done = true;
+    }
+}
+/// SPI2's three lines, letter d's host on DMA1.
+extern "C" void DMA1_Stream3_IRQHandler() {
+    if (Host2::dma_isr()) {
+        host2_done = true;
+    }
+}
+extern "C" void DMA1_Stream4_IRQHandler() {
+    if (Host2::dma_isr()) {
+        host2_done = true;
+    }
+}
+extern "C" void SPI2_IRQHandler() {
+    if (Host2::error_isr()) {
+        host2_done = true;
+    }
+}
+/// SCK's rising edges on PB3 (letter t) and the select's falls on PB1 (letter i).
+extern "C" void EXTI3_IRQHandler() {
+    if (SckWatch::pending()) {
+        (void)SckWatch::clear();
+        sck_rises = static_cast<uint16_t>(sck_rises + 1u);
+    }
+}
+extern "C" void EXTI1_IRQHandler() {
+    if (SelWatch::pending()) {
+        (void)SelWatch::clear();
+        sel_falls = static_cast<uint16_t>(sel_falls + 1u);
     }
 }
 extern "C" void USART1_IRQHandler() { (void)Serial::isr(); }
@@ -5643,6 +6520,13 @@ int main() {
 
     bench.letter('o', "THE STARVED RECEIVE STREAM: requests on the engines beside copies on DMA2", to_starved_receive);
     bench.letter('r', "THE CEILING ACROSS A CLOCK ROUND: refused, then clamped to the slowest division", tr_ceiling_round);
+    bench.letter('i', "THE ONE BUSY CHECK, and a refusal never read as spi_ok", ti_busy_refusal);
+    bench.letter('v', "OVR AND ITS CLEAR on the resource: what raises it, what the buffer keeps, which reads clear it",
+                 tv_overrun);
+    bench.letter('e', "DMEIF AND FEIF on SPI1's streams beside copies: write-only and into a buffer", te_stream_flags);
+    bench.letter('d', "DMA1'S OWN ARBITRATION: SPI2 on its streams beside TIM2's update request", td_dma1_arbitration);
+    bench.letter('t', "A TRANSPORT'S OWN VERBS: release() mid-block, init(), the next block at both ends",
+                 tt_release_mid_block);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL 100 MHz" : "FAILED", " tick=",

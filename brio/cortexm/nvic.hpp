@@ -148,6 +148,18 @@ struct Nvic {
     /// Raise the line in software (the pending bit is the same one the
     /// peripheral sets; clearing it drops an interrupt that has not run).
     static void set_pending(IRQn_Type irq) { NVIC_SetPendingIRQ(irq); }
+    /// The same, and the vector taken before the next instruction when the
+    /// line is enabled and nothing masks or outranks it: the ISPR store, then
+    /// a DSB so that it has completed and an ISB so that the next instruction
+    /// is fetched after the pending interrupt is recognised - DAI 0321A 3.3's
+    /// rule for an SCS write that later code relies on, the parallel of 4.5's
+    /// for enable_now()'s ISER store. For code whose next instruction relies
+    /// on the vector having run.
+    static void set_pending_now(IRQn_Type irq) {
+        NVIC_SetPendingIRQ(irq);
+        __DSB();
+        __ISB();
+    }
     static void clear_pending(IRQn_Type irq) { NVIC_ClearPendingIRQ(irq); }
     static bool pending(IRQn_Type irq) { return NVIC_GetPendingIRQ(irq) != 0u; }
 

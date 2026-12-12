@@ -22,7 +22,8 @@
 // cycles a sector (DS10314 table 47). Letters e, f, g and h ERASE, and
 // are therefore OUT of the z set and asked for by name: one full round
 // of them spends four cycles of the test sector, one of each smaller
-// free sector, and two writes of the configuration sector. THE TEST
+// free sector, and two writes of the configuration sector; letter p,
+// on the STM32F411 alone, three cycles of the test sector more. THE TEST
 // ZONE IS THE LAST SECTOR OF THE ARRAY and every letter checks first
 // that it lies above the image's own last byte (the linker's .data load
 // address plus its length); on a part where it does not, the letter
@@ -50,6 +51,9 @@
 //      completed, the ART on and off, the tick's loss         (WEAR)
 //   h  write protection through the option bytes: a sector protected,
 //      the WRPERR it earns, and the way back                  (WEAR)
+//   p  (the STM32F411 alone) the three parallelisms: the test sector erased
+//      and a block programmed at x8, x16 and x32, each timed against DS10314
+//      table 45 and read back                                 (WEAR)
 //   k  a wrong unlock key: the engine locked until reset      (LAST)
 //   m  the ART accelerator's three switches, each timed on a flash-resident
 //      loop over a flash-resident table, and the two cache resets leaving
@@ -714,6 +718,119 @@ void te_round_trip() {
     (void)Flash::lock();
 }
 
+#if defined(STM32F411xE)
+// =============================================================================
+// p - the three parallelisms on the test sector (WEAR: three erases)
+// =============================================================================
+//
+// FLASH_CR.PSIZE is the caller's claim about its supply (stm32f4/flash.hpp's
+// FlashParallelism) and decides how many bytes one high-voltage pulse
+// programs and erases. DS10314 table 45 gives its cost: the erase of a
+// sector takes longer the narrower the parallelism (a 128 KB sector 2 s
+// typical and 4 s at most at x8, 1.3 and 2.6 s at x16, 1 and 2 s at x32),
+// and one program operation, whatever its width, 16 us typical and 100 us
+// at most. The letter erases the test sector and programs the same 1 KB
+// block at each of x8, x16 and x32 in turn, timing both on TIM2, and judges
+// each against the table's maximum and the data against what was written:
+// the width is otherwise invisible. Its bounds are this part's data sheet's,
+// so it is built for the STM32F411 alone. Ten runs of it spend thirty erase
+// cycles of the sector's 10 000 (DS10314 table 47).
+
+/// DS10314 table 45's maximum erase time for a sector of `bytes` at `p`, in
+/// milliseconds; 0 for a size the table does not list.
+constexpr uint32_t erase_max_ms(uint32_t bytes, FlashParallelism p) {
+    const uint8_t w = p == FlashParallelism::x8 ? 0u : p == FlashParallelism::x16 ? 1u : 2u;
+    constexpr uint32_t k16[] = {800u, 600u, 500u};
+    constexpr uint32_t k64[] = {2400u, 1400u, 1100u};
+    constexpr uint32_t k128[] = {4000u, 2600u, 2000u};
+    return bytes == 16u * 1024u ? k16[w] : bytes == 64u * 1024u ? k64[w] : bytes == 128u * 1024u ? k128[w] : 0u;
+}
+/// DS10314 table 45's tprog maximum, one program operation at any width.
+constexpr uint32_t tprog_max_us = 100;
+/// The driver's own turn around each operation - the store, the BSY poll's
+/// last turn, the loop to the next unit - a few tens of cycles at 100 MHz:
+/// one microsecond covers it many times over.
+constexpr uint32_t program_turn_us = 1;
+
+struct WidthRun {
+    uint32_t erased = 0;
+    bool blank = false;
+    uint32_t erase_us = 0;
+    uint32_t wrote = 0;
+    uint32_t program_us = 0;
+    bool exact = false;
+};
+
+template <FlashParallelism p>
+WidthRun width_run(const FlashSector& zone, std::span<const uint8_t> block) {
+    WidthRun w{};
+    const uint32_t t0 = us_now();
+    w.erased = Flash::erase_sector<p>(zone.number);
+    w.erase_us = us_since(t0);
+    FlashAccel::flush_caches();
+    w.blank = Flash::blank(zone.base, zone.size);
+    const uint32_t t1 = us_now();
+    w.wrote = Flash::program<p>(zone.base, block);
+    w.program_us = us_since(t1);
+    FlashAccel::flush_caches();
+    w.exact = true;
+    for (uint16_t i = 0; i < block.size(); ++i) {
+        if (*reinterpret_cast<const volatile uint8_t*>(zone.base + i) != block[i]) {
+            w.exact = false;
+        }
+    }
+    return w;
+}
+
+void tp_parallelisms() {
+    const std::optional<FlashSector> zone = test_sector();
+    if (!have_test_sector(zone)) {
+        return;
+    }
+    if (!Flash::unlock()) {
+        bench.verdict("the engine opens", false);
+        return;
+    }
+    static uint8_t block[1024];
+    for (uint16_t i = 0; i < sizeof(block); ++i) {
+        block[i] = static_cast<uint8_t>(i * 13u + (i >> 4) + 5u);
+    }
+    const std::span<const uint8_t> b(block, sizeof(block));
+    const WidthRun runs[3] = {width_run<FlashParallelism::x8>(*zone, b), width_run<FlashParallelism::x16>(*zone, b),
+                              width_run<FlashParallelism::x32>(*zone, b)};
+    constexpr FlashParallelism widths[3] = {FlashParallelism::x8, FlashParallelism::x16, FlashParallelism::x32};
+    bool clean = true;
+    bool erase_in_table = true;
+    bool program_in_table = true;
+    bool exact = true;
+    for (uint8_t i = 0; i < 3u; ++i) {
+        const WidthRun& w = runs[i];
+        const uint32_t unit = flash_parallelism_bytes(widths[i]);
+        const uint32_t ops = static_cast<uint32_t>(sizeof(block)) / unit;
+        const uint32_t erase_bound_us = erase_max_ms(zone->size, widths[i]) * 1000u;
+        const uint32_t program_bound_us = ops * (tprog_max_us + program_turn_us);
+        print(serial, "  x", unit * 8u, ": erase of sector ", zone->number, " (", zone->size / 1024u, " KB) ",
+              w.erase_us / 1000u, " ms (table max ", erase_bound_us / 1000u, "), ", ops, " program operations ",
+              w.program_us, " us (bound ", program_bound_us, "), read back ", w.exact ? "exact" : "WRONG", crlf);
+        clean = clean && w.erased == 0u && w.blank && w.wrote == 0u;
+        erase_in_table = erase_in_table && erase_bound_us != 0u && w.erase_us <= erase_bound_us;
+        program_in_table = program_in_table && w.program_us <= program_bound_us;
+        exact = exact && w.exact;
+    }
+    print(serial, "  erase time x8 : x16 : x32 = ", runs[0].erase_us / 1000u, " : ", runs[1].erase_us / 1000u, " : ",
+          runs[2].erase_us / 1000u, " ms (table typical 2000 : 1300 : 1000 for 128 KB)", crlf);
+    (void)Flash::lock();
+    bench.verdict("at each width the erase reported no error, the sector read erased, and the block programmed with "
+                  "no error",
+                  clean);
+    bench.verdict("each erase within DS10314 table 45's maximum for the sector's size at its width", erase_in_table);
+    bench.verdict("each block's program operations within the table's tprog maximum (100 us) and a microsecond "
+                  "of the driver's turn apiece",
+                  program_in_table);
+    bench.verdict("THE WIDTH IS OTHERWISE INVISIBLE: the block reads back exactly at x8, x16 and x32", exact);
+}
+#endif
+
 // =============================================================================
 // f - a second program into a programmed word (WEAR)
 // =============================================================================
@@ -1086,6 +1203,9 @@ int main() {
     bench.letter('f', "a second program into a programmed word", tf_second_write, false);
     bench.letter('g', "the erase stall, per sector size and per ART", tg_stall, false);
     bench.letter('h', "write protection through the option bytes", th_write_protection, false);
+#if defined(STM32F411xE)
+    bench.letter('p', "the three parallelisms on the test sector, timed and read back", tp_parallelisms, false);
+#endif
     bench.letter('k', "a wrong unlock key: the engine locked until reset", tk_wrong_key, false);
 
     if (serial_ok) {

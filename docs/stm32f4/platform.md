@@ -617,20 +617,28 @@ Driver gaps (this chapter's option space the stratum does not touch):
 
 Implemented, not bench-verified: letters `w` and `k` on the F429ZI, the
 F411CE and the F469NI (the same image, run there, is the measurement);
-`Nvic::priority` (nothing assigns one,
-above); `abort()`'s and `HardFault_Handler`'s spins (the fault vectors
-are taken by `test_stm32f4_reset` with `hard_fault_reset` bound,
-[reset.md](reset.md); the crt's spins, what runs where no body is bound,
-no suite has run); the cortex-debug launch entries
+`Nvic::priority` (nothing in brio assigns one; letter `s` of
+`test_stm32f4_platform` sets two levels for its own staging, below);
+`abort()`'s and `HardFault_Handler`'s spins (the fault vectors are taken
+by `test_stm32f4_reset` with `hard_fault_reset` bound,
+[reset.md](reset.md)); the crt's `Default_Handler` spin, what runs where
+no body is bound: letter `s` pends SDIO's line, which the suite binds
+nothing to, one priority level under TIM10, whose vector reads the
+interrupted PC twice (the spin's own address, unmoved) and the stacked
+exception number, then escapes the spin through an exception return - its
+runs would measure it (the crt's `HardFault_Handler` spin outranks every
+interrupt and cannot be watched this way); the cortex-debug launch entries
 ([README.md](README.md)), not driven end to end - halt-and-dump through
 OpenOCD's own console is what the findings were taken with;
-`delay_us` against an INDEPENDENT ruler (the suite judges it on
-SysTick's own counter and the kernel tick, both derived from HCLK; a
-timer on the crystal or the RTC is the ruler the M0+ suites use, and
-the timer chapter brings it); a scheduling request made with PRIMASK
+`delay_us` against an INDEPENDENT ruler (letter `d` judges it on
+SysTick's own counter and the kernel tick, both derived from HCLK;
+letter `l` weighs the core's clock tree against the LSE crystal on
+TIM5's channel 4 and reads every wait in the crystal's time, on a board
+with an LSE - its runs would measure it); a scheduling request made with PRIMASK
 set, served when the mask lifts, which this
 family's suite does not exercise (the STM32G0's letter g does, on the
-same core stratum's code); the preemptive kernel's stack bound under a
+same core stratum's code; on this family a letter of
+`test_stm32f4_rubato`, built for the STM32F446RE alone, would); the preemptive kernel's stack bound under a
 load that never lets the pack drain - at most one run per object, and
 the one empty run a request made in PendSV's first instruction can
 start at an entry (kernel/rubato.hpp, "The stack") - which no letter of

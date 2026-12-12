@@ -192,10 +192,22 @@ way out - the reason `UsbHs` exists here.
 | an OUT transfer of several packets (the transfer-size register's packet count) | taken | `submit_out` counts credits, one per call as the contract says; on an idle endpoint it programs nothing and pends the vector, whose next entry programs one transfer of every credit the arming handed over (a port arms its credits one call at a time), and a credit given while a transfer runs waits for that transfer's completion, which programs the next from every credit then held; the core takes the packets back to back into the shared FIFO with no NAK in between. The cost: one more entry of the vector for each arming of an idle endpoint - a configuration, a read that freed room after the ring filled - so that the first packets after it cross back to back like every other. `out_slots` and `out_slots_shared` are eight (an IN of the same number has registers of its own); the receive FIFO holds eight packets beside the ten words 22.13.1 reserves for setup packets, one for the global OUT NAK pattern and one per OUT endpoint for its completion entry |
 | the shared receive FIFO's level (RXFLVL) | taken | one report of `take_events()` carries one data packet (the contract's `out_data()` is one packet an endpoint), and a FIFO that still holds an entry ends the report with `more`: the device takes the next one in the same entry of the vector, up to eight reports a pass |
 | an IN transfer of several packets | declined | the device hands one IN packet at a time (`in_slots`); with one packet in hand a longer transfer has nothing to hold |
-| one transmit FIFO per IN endpoint | taken, one packet deep | each IN endpoint's slice is one packet (16 words, the register's minimum); one packet in flight means the room is there when the next is handed over, and a packet that finds none is held and pushed by the FIFO-empty interrupt, counted in `fifo_waits()` |
+| one transmit FIFO per IN endpoint | taken, one packet deep | each IN endpoint's slice is one packet (16 words, the register's minimum); one packet in flight means the room is there when the next is handed over. A packet that finds none would be held and pushed by the FIFO-empty interrupt, counted in `fifo_waits()`: no correct program reaches that path (below the table) |
 | the internal DMA | declined | the high-speed core's alone, and this driver drives its embedded full-speed PHY only; the full-speed core has none. The CPU copies, 16 word accesses per 64-byte packet each way |
 | the start-of-frame interrupt | declined | a thousand interrupts a second for a frame number DSTS holds anyway |
 | VBUS sensing, SRP and HNP | declined | brio has no host side, and no bench board wires VBUS to the pad: device mode is forced and the session taken as valid |
+
+**The FIFO-empty path is a guard no correct program reaches.** `claim()`
+sizes each IN endpoint's slice to at least a whole packet of its maximum
+size (`otg_tx_words_for()`, never under the register's 16 words), and the
+device stack hands an endpoint its next packet only at the last one's
+completion, which the core reports once that packet has left the FIFO for
+the host. So a packet the stack hands over always finds its slice empty. The
+controller's verbs are public (the stack and the bench suite call them), and
+nothing refuses a second `submit_in()` on an endpoint whose packet is still
+in its FIFO: a program that calls them itself, outside the stack, is outside
+this argument and owns that rule. The path stays as the guard it is, and a
+`fifo_waits()` that moves under the stack is a finding.
 
 ## Types and verbs
 
@@ -291,8 +303,10 @@ the setup packet at the next entry. Two windows remain:
   first read to the SNAK is shorter than that: five accesses to the core
   - the first read, the transfer-size store, the control register's read
   and store, the second read - then the corrective read and store, with
-  a few instructions between each. Its time at the rates this family runs
-  the core at is owed to a measurement ("Not covered yet"). A setup
+  a few instructions between each. Letter `o` measures it on the
+  STM32F411CE at 96 MHz: 1531 ns alone and 2260 ns under four copies on
+  DMA2 ("Bench findings"); at a slower core clock the window is
+  proportionally longer and is that letter's to judge. A setup
   packet that lands after the CNAK store sets the NAK itself and the
   offer cannot be taken.
 - **A stall's.** Endpoint zero's STALL can be set and never cleared by the
@@ -587,8 +601,10 @@ These are the core's findings, made on the STM32F411CE black pill against
 a Linux host (cdc-acm bound to the port, pyserial as the host end); they
 are facts of the silicon, which the driver's code answers. The reference
 suite under the active-object device, `test_stm32f4_usb`, is built for
-both boards; its letter v ran ten times on the STM32F411CE ("The
-cost"), its other letters not yet ("Not covered yet").
+both boards; on the STM32F411CE every letter has run: the all-key and
+the host letters y, j, w, x, t, r, k and v three times each through the
+host's end, letter v ten times ("The cost"), letters h and o ten times
+each. On the 32F469IDISCOVERY none has ("Not covered yet").
 
 - THE ADDRESS MUST BE IN DCFG BEFORE THE STATUS STAGE. With the address
   written after the status stage of SET_ADDRESS - chapter 9's order - the
@@ -618,6 +634,17 @@ cost"), its other letters not yet ("Not covered yet").
   set, PCGCCTL.PHYSUSP comes up within 1 us; ungated, the host enumerates
   the device as usual. Gated while merely detached, PHYSUSP never comes
   up - the PHY suspends for a suspended bus, not for an absent one.
+- A RELEASE UNGATES: the clocks gated in the attach window
+  (suspended, PCGCCTL 0x13) and left so, the detach reads PCGCCTL 0 -
+  both gate bits clear - and the next attach enumerates; ten runs of
+  ten. In that window no endpoint but zero is enabled, so the release's
+  disabling waits are not reached under the gate.
+- ENDPOINT ZERO'S HAND-OVER FITS THE HOST'S GAP at 96 MHz (letter `o`,
+  ten runs of ten, 64 masked runs of each path in each): the empty
+  packet's offer through the hand-over takes 123 to 140 cycles and the
+  corrective SNAK store 7, 192 to 210 and 7 under four copies on DMA2 -
+  a window of 1531 ns alone and 2260 ns under the copies, against the
+  2410 ns before the host's next token.
 - THE START-OF-FRAME counter: 100 frames in 100001 us.
 - WITHOUT THE GLOBAL OUT NAK THE OUT ENDPOINT NEVER DISABLES (EPDIS and
   SNAK written alone): the 200 000 polls of the disable ran out with EPENA
@@ -683,11 +710,9 @@ Implemented but not bench-verified, each with what would measure it:
   the state registers, the re-attach judged on the pull-up's bit with the
   release timed under 1 ms, suspend in the attach window, the gating, the
   stall bits, print onto a closed and an unread port, the configuration
-  against its status stage, and the host letters y, j, w, x, t, r and k
-  - not yet run on the STM32F411CE or the 32F469IDISCOVERY, and letter v
-  not on the 32F469IDISCOVERY.
-- The hand-over's window on endpoint zero: the STM32H5's letter h is the
-  model of a measurement that times such a path against the host's gap.
+  against its status stage, the hand-over's window and the host letters
+  y, j, w, x, t, r, k and v - not yet run on the 32F469IDISCOVERY; each
+  letter on that board would measure it.
 - The boot cause's cold reading and the first raise at once after a power
   cycle: the host's log of the time from the cable to the first bus reset
   would show it.
@@ -695,13 +720,10 @@ Implemented but not bench-verified, each with what would measure it:
   for every part whose header declares the second base address, written
   from the same chapters, but no board here cables PB14 and PB15 to a
   host. The STM32F429I-DISC1's own OTG HS receptacle would measure it.
-- The release's ungating of clocks `gate_clocks(true)` stopped: read from
-  RM0383 22.8; letter h's window gated, then a detach with
-  `disable_runouts()` read before and after, would measure it.
+- The release's disabling waits under the gate: letter `h` measures the
+  ungating in the attach window, where no endpoint but zero is enabled; a
+  configured device the host has suspended (letter `r`'s script), with the
+  clocks gated there, would measure the waits.
 - The turnaround values below 0x6 (table 132's slower AHB bands): every
   rate that gives the core its 48 MHz here is above 32 MHz, so only the
   fastest band is ever chosen.
-- The empty-level interrupt finishing a packet the FIFO had no room for:
-  with one packet in flight and a transmit FIFO of one packet the room is
-  always there; a transmit FIFO made smaller than a packet would exercise
-  it.

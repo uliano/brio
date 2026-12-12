@@ -114,8 +114,8 @@
 //      for a read and a write, each loop's frame and its fixed part F at every
 //      code, each through one call, the length from which the engines cost
 //      fewer cycles at each code, and that length walked at three shapes
-//      against the arithmetic; SPI2's same figures printed where the part has
-//      it
+//      against the arithmetic, within the frames the loops' poll turn can move
+//      a reading by; SPI2's same figures printed where the part has it
 //   s  WHEN A REQUEST ENDS THE WIRE HAS ENDED, no wire: right after each
 //      request ends the SCK pad read for the mode's idle level, the four modes,
 //      /256 and /64, read, write and a command alone, both engines, through a
@@ -210,10 +210,12 @@
 // THE IMAGES: the 32 KB parts build one per group of the groups line, the
 // CH32V203C8 three (its line) and the CH32V303CB two (its line): the whole
 // suite in one image comes within 5 % of the CH32V303CB's flash, so letter
-// p goes alone and the rest stays one image - in a smaller image letter g's
-// engine costs read differently on that part (its arithmetic verdict then
-// fails one run in three), which is not explained yet. The CH32V303VC
-// builds one.
+// p goes alone and the rest stays one image. The CH32V303VC builds one.
+// Letter g's cost figures are an image's own: where the linker puts the
+// host's polled loops - on a word boundary or two bytes off one - moves each
+// loop's frame by up to one poll turn at a code (docs/ch32vx03/spi.md, "Bench
+// findings"), so two groupings of one source print two tables, and the
+// letter's arithmetic is judged within what a poll turn moves (walk_slack()).
 //
 // build: groups = abe,cvu,fs,g,p
 // build: groups.v203c8 = abcefv,gpsu,djklmnoqrtx
@@ -4912,6 +4914,84 @@ uint8_t xfer_on(const uint8_t* cmd, uint8_t cmd_len, const uint8_t* tx, uint8_t*
 constexpr uint16_t line_short = 4;
 constexpr uint16_t line_long = 12;
 
+/// THE POLL TURN of the host's loops in the release listing (ch32vx03/spi.hpp's
+/// poll_write and poll_duplex, each of their waits): five instructions - the
+/// load of STATR across the bus, the mask, the branch on it, the budget's
+/// decrement and the branch back - two of them taken branches, the second onto
+/// the load. At most 5 + 2 x 3 + 1 + 2 = 14 cycles (docs/ch32vx03/platform.md:
+/// an instruction a cycle, a taken branch one to three more, and up to two more
+/// onto a 32-bit instruction that lies across two words; the load across the
+/// bus one more than an instruction, bench_vx03's "the bus's price" line). On
+/// SPI1 the read frames this letter prints, code by code, fit a turn of 11
+/// cycles on the CH32V203C8T6 and of 9 or 10 on the CH32V303CBT6 - 9 with the
+/// poll on a word boundary, 10 with its load across two, in images of one
+/// source whose loops are the same instructions at the two placements - and
+/// of 12 there with the core's branch prediction off (docs/ch32vx03/spi.md,
+/// "Bench findings"). The 14 is the V4B's worst case, taken for both cores:
+/// the V4F's own figures on that page make the turn 10 at most, so on the
+/// CH32V303 the slack below stands on a turn four cycles longer than its
+/// loops take.
+constexpr uint32_t poll_turn_cycles = 5u + 2u * 3u + 1u + 2u;
+
+/// A POLLED READING ENDS ON A SAMPLE. A polled request returns at the first
+/// poll of its last wait at or after the flag, so its reading lies between the
+/// straight line F + n x frame and one poll turn above it; and the loop's
+/// closing branch, taken at every frame but the last, costs a short line and a
+/// long one differently by at most a taken branch's three cycles. Which sample
+/// catches the flag moves with the length, the code and the image's layout:
+/// one source built as two images prints two tables.
+constexpr uint32_t reading_late_cycles = poll_turn_cycles + 3u;
+
+/// How far under the arithmetic's count the walk starts and how far over it
+/// goes. A walk that finds its length at the first one it tries has not shown
+/// it the fewest, and one that finds none has no length: both fail the
+/// verdict, so the reach only has to exceed the slack walk_slack() answers on
+/// the figures these parts read - four frames at most, a write at /2 whose
+/// frame reads 14.6 cycles and more, walked to 26 frames and fewer.
+constexpr uint16_t walk_reach = 8;
+
+/**
+ * THE WALK'S BOUND, derived. The arithmetic draws its line through two
+ * readings, at line_short and line_long frames; the walk reads a third at its
+ * own length w, and each of the three lies in [line, line + reading_late_cycles).
+ * Against the line through the first two, the third is then off by less than
+ * reading_late_cycles x max(1, r), r = (w - line_short) / (line_long - line_short)
+ * past the long length and (line_long - w) / (line_long - line_short) under
+ * the short one: between the two lengths the three errors amount to one
+ * reading's, and outside them the first two are levered by the distance to
+ * the far one. The frame x10 is
+ * truncated to a tenth of a cycle, which lowers the line by under w tenths at
+ * w frames. The walk stops at the first length whose reading reaches E, so that
+ * length and the arithmetic's ceil are both within a frame of where the line
+ * crosses E, give or take that offset in frames:
+ *
+ *   |walked - calc| <= 1 + (reading_late_cycles x max(1, r) + w / 10) / frame
+ *
+ * A read at /4 keeps one frame of it and a read at /2 one or two (a frame
+ * there is 25 cycles and more, the walked length within a few frames of
+ * line_long); a write at /2, 16 cycles a frame walked to twice line_long,
+ * two to four.
+ *
+ * WHAT THIS VERDICT JUDGES, AND WHAT IT CANNOT: E, F and the frame stand on
+ * both sides of it - the arithmetic is drawn from them and the walk stops
+ * against the same E - so an engine, a loop or a fixed part slower by any
+ * amount moves both alike and leaves it green. It judges that the polled
+ * line is straight from its two readings to where it crosses E, and
+ * nothing of any cost. The costs are the next two verdicts'
+ * (costs_in_listing(), frames_in_listing()).
+ */
+constexpr uint16_t walk_slack(uint16_t walked, uint32_t frame_x10) {
+    if (frame_x10 == 0u) {
+        return 0;
+    }
+    const uint32_t span = line_long - line_short;
+    const uint32_t lever = walked > line_long    ? static_cast<uint32_t>(walked) - line_short
+                           : walked < line_short ? static_cast<uint32_t>(line_long) - walked
+                                                 : span;
+    const uint32_t off_x10 = (reading_late_cycles * 10u * lever + span - 1u) / span + walked;
+    return static_cast<uint16_t>(1u + off_x10 / frame_x10);
+}
+
 /// One code's figures: each loop's frame x10 and its fixed part F, and the
 /// length from which the engines cost the core fewer cycles,
 /// ceil((E - F) / frame), at least one.
@@ -4925,13 +5005,17 @@ struct RungCosts {
 /// a write (a request of 256 and of 32 byte frames at /4, the frame their
 /// difference over 224, E the 32-frame request less its frames); each code's
 /// RungCosts; and the length walked at three shapes - a read at /4 and at /2, a
-/// write at /2 - the fewest frames whose polled line costs at least E, from four
-/// under the arithmetic's count.
+/// write at /2 - the fewest frames whose polled line costs at least E, from
+/// walk_reach under the arithmetic's count, with the slack walk_slack() gives
+/// each; `fewest` is false where the walk found no length, or found it at the
+/// first one it tried above one frame, which shows no shorter one below E.
 struct EngineCosts {
     uint32_t e_read = 0, e_write = 0, block_frame_x10 = 0;
     RungCosts rung[8];
     uint16_t walked[3] = {};
     uint16_t calc[3] = {};
+    uint16_t slack[3] = {};
+    bool fewest[3] = {};
 };
 
 constexpr uint32_t ceil_frames(uint32_t e, uint32_t f, uint32_t frame_x10) {
@@ -4940,6 +5024,147 @@ constexpr uint32_t ceil_frames(uint32_t e, uint32_t f, uint32_t frame_x10) {
     }
     const uint32_t n = ((e - f) * 10u + frame_x10 - 1u) / frame_x10;
     return n > 1u ? n : 1u;
+}
+
+/**
+ * THE COST GUARD: the engines' fixed cost and the loops' frames judged
+ * against counts drawn over the release listing, as test_vx03_rubato draws
+ * its paths' and with its cost model - an instruction one cycle, a load or a
+ * taken branch two, a call or a return three, the trap's entry 16 and its
+ * MRET 25 with the hardware prologue (docs/ch32vx03/platform.md), 19 and 32
+ * without it (that suite's comment) - and a fifth of the count as the
+ * margin: a cost a fifth over its count is a finding, and this is where it
+ * goes red.
+ *
+ * E, SPI1's host through xfer_on<Dma1>, between the two reads of the ruler.
+ * The block's 32 frames are the wire's and leave with them; what stays:
+ *
+ *                                        CH32V203          CH32V303
+ *   THE LAUNCH, from the first read's
+ *   return to the store that raises both
+ *   requests (engine_requests(true,
+ *   true)): the lambda's arguments, the
+ *   wrapper and its Request cleared and
+ *   filled, start() with its busy check,
+ *   the word compared and found applied,
+ *   both channels programmed and counted
+ *   as bus masters under their two
+ *   masked windows - a read                  349               467
+ *   (instructions; loads; taken; calls
+ *   and returns)                       (268; 36; 21; 12) (361; 48; 26; 16)
+ *   a write, its receive channel onto
+ *   the sink                                 353               453
+ *   THE TRAP: entry and MRET            16 + 25 (19 + 32 without the prologue)
+ *   THE RECEIVE CHANNEL'S HANDLER, from
+ *   the vector to its MRET: the entry
+ *   counted, the flags read and cleared,
+ *   finish_dma() - the requests down,
+ *   both engines completed and counted
+ *   out -, the end's stamp, host_done        151               161
+ *   (instructions; loads; taken; calls
+ *   and returns)                       (100; 22; 13; 8)  (105; 23; 13; 10)
+ *   the same handler saving its
+ *   registers in software                    199               264
+ *   THE TAIL: the wait's poll that finds
+ *   host_done, its return, the status,
+ *   the wrapper's epilogue and one whole
+ *   read of the ruler                         58                60
+ *   that poll up to one turn late (six
+ *   instructions, two loads, a taken
+ *   branch)                                    9                 9
+ *   the controller's two beats outside
+ *   the frames, the first sent and the
+ *   last stored, six cycles each
+ *   (docs/ch32vx03/dma.md)                    12                12
+ *                                            ---               ---
+ *   a read, a write                       620, 624          750, 736
+ *   with the fifth                        744, 748          900, 883
+ *   in software                           678, 682          863, 849
+ *   with the fifth                        813, 818         1035, 1018
+ *
+ * The CH32V303's column is the count of its one-image build, a cycle over
+ * the two-image build's in the launch and in the handler. The CH32V203's
+ * launch and handler count the same in its two images that carry this
+ * letter, and its tail is the 32 KB tier's image's, where the wait is
+ * compiled into a helper: a cycle over the other image's 56 and a turn of
+ * 10. The listings counted: test_vx03_spi-2.lst of the CH32V203C8 and
+ * test_vx03_spi-4.lst of the CH32V203C6, test_vx03_spi-1.lst of the
+ * CH32V303CB and test_vx03_spi.lst of the CH32V303VC, and the CH32V203C8's
+ * and the CH32V303CB's images built without the hardware prologue for the
+ * handler's second figure. The letter reads 601 to 614 cycles on the
+ * CH32V203C8T6 and 645 to 689 on the two CH32V303 (docs/ch32vx03/spi.md),
+ * so the bound sees an engine slower by some 135 cycles on the first, a
+ * fifth, and by 210 to 240 on the second, a third: there the model prices
+ * the taken branches dearer than the core's predictor makes them.
+ *
+ * THE LOOPS' FRAMES (ch32vx03/spi.hpp's poll_duplex and poll_write, the same
+ * instructions on both parts). A polled read keeps one frame in flight: the
+ * next goes out only after the last came in, so a frame is never shorter
+ * than its wire, and what it adds - the dead bus - is at most the loop's
+ * turn with no wait and one turn of the poll that sees the flag late: twelve
+ * instructions with three loads and two taken branches, 17, and five with a
+ * load and two taken, 8; 25, and 30 with the fifth. A polled write refills
+ * the buffer a frame ahead, so its frame is the wire's own wherever the
+ * loop's period fits a frame: nine instructions with two loads and two
+ * taken, 13, and a poll turn, 21, 25 with the fifth - under the 32 cycles
+ * of /4 and of every slower code, and the bound itself at /2, whose wire is
+ * 16. Each frame printed is the difference of two readings over the frames
+ * between them, each reading up to reading_late_cycles late, and the
+ * division truncates: reading_late_cycles x 10 / 8 tenths and one,
+ * frame_reading_x10. The letter reads a dead bus of 8.5 to 23.3 cycles and
+ * a written frame within 2.2 cycles of its wire at every code, so the
+ * read's bound sees a loop some nine cycles a frame slower at its worst
+ * code - a call a frame, a second wait - and the write's a loop whose
+ * period passes 27 cycles at /2 or no longer keeps the wire at /4.
+ *
+ * SPI2's figures are printed and not judged: its registers answer across a
+ * bus at half of HCLK, an access taking whole periods of it, and no count
+ * is drawn for that.
+ */
+#if defined(BRIO_CH32_HPE) && BRIO_CH32_HPE
+constexpr bool hpe_build = true;
+#else
+constexpr bool hpe_build = false;
+#endif
+constexpr bool fpu_part = device::has_fpu;
+constexpr uint32_t with_fifth(uint32_t count) { return count + count / 5u; }
+constexpr uint32_t e_launch_read = fpu_part ? 467u : 349u;
+constexpr uint32_t e_launch_write = fpu_part ? 453u : 353u;
+constexpr uint32_t e_trap = hpe_build ? 16u + 25u : 19u + 32u;
+constexpr uint32_t e_handler = hpe_build ? (fpu_part ? 161u : 151u) : (fpu_part ? 264u : 199u);
+constexpr uint32_t e_tail = (fpu_part ? 60u : 58u) + 9u;
+constexpr uint32_t e_beats = 2u * 6u;
+constexpr uint32_t e_read_most = with_fifth(e_launch_read + e_trap + e_handler + e_tail + e_beats);
+constexpr uint32_t e_write_most = with_fifth(e_launch_write + e_trap + e_handler + e_tail + e_beats);
+static_assert(!hpe_build || fpu_part || (e_read_most == 744u && e_write_most == 748u));
+static_assert(!hpe_build || !fpu_part || (e_read_most == 900u && e_write_most == 883u));
+
+constexpr uint32_t read_dead_most = with_fifth((12u + 3u + 2u) + (5u + 1u + 2u));
+constexpr uint32_t write_turn_most = with_fifth((9u + 2u + 2u) + (5u + 1u + 2u));
+constexpr uint32_t frame_reading_x10 =
+    (reading_late_cycles * 10u + (line_long - line_short) - 1u) / (line_long - line_short) + 1u;
+static_assert(read_dead_most == 30u && write_turn_most == 25u && frame_reading_x10 == 23u);
+
+/// The engines' fixed cost, a read's and a write's, each measured and under
+/// its count with the fifth.
+bool costs_in_listing(const EngineCosts& c) {
+    return c.e_read != 0u && c.e_read <= e_read_most && c.e_write != 0u && c.e_write <= e_write_most;
+}
+
+/// SPI1's polled frames at the eight codes (PB2 = HCLK: a byte frame 16 << code
+/// cycles of wire), each inside the bounds above.
+bool frames_in_listing(const EngineCosts& c) {
+    for (uint8_t code = 0; code < 8u; ++code) {
+        const RungCosts& k = c.rung[code];
+        const uint32_t wire = 16UL << code;
+        const uint32_t least = wire * 10u - frame_reading_x10;
+        const uint32_t own = wire > write_turn_most ? wire : write_turn_most;
+        if (k.read_frame_x10 < least || k.read_frame_x10 > (wire + read_dead_most) * 10u + frame_reading_x10 ||
+            k.write_frame_x10 < least || k.write_frame_x10 > own * 10u + frame_reading_x10) {
+            return false;
+        }
+    }
+    return true;
 }
 
 template <typename H>
@@ -4987,13 +5212,20 @@ EngineCosts measure_costs() {
     c.calc[2] = c.rung[0].from_write;
     const SpiClock shape_rate[3] = {SpiClock::div4, SpiClock::div2, SpiClock::div2};
     const uint32_t shape_e[3] = {c.e_read, c.e_read, c.e_write};
+    const uint32_t shape_frame_x10[3] = {c.rung[1].read_frame_x10, c.rung[0].read_frame_x10,
+                                         c.rung[0].write_frame_x10};
     for (uint8_t k = 0; k < 3u; ++k) {
-        const uint16_t from = c.calc[k] > 4u ? static_cast<uint16_t>(c.calc[k] - 4u) : uint16_t{1};
-        for (uint16_t n = from; n < c.calc[k] + 6u && c.walked[k] == 0u; ++n) {
+        const uint16_t from =
+            c.calc[k] > walk_reach ? static_cast<uint16_t>(c.calc[k] - walk_reach) : uint16_t{1};
+        for (uint16_t n = from; n <= c.calc[k] + walk_reach && c.walked[k] == 0u; ++n) {
             if (best(n, shape_rate[k], k != 2u, true) >= shape_e[k]) {
                 c.walked[k] = n;
             }
         }
+        // The fewest only where the length under it was read below E, or
+        // there is none under it.
+        c.fewest[k] = c.walked[k] != 0u && (c.walked[k] > from || from == 1u);
+        c.slack[k] = walk_slack(c.walked[k], shape_frame_x10[k]);
     }
     return c;
 }
@@ -5008,8 +5240,9 @@ void print_costs(const EngineCosts& c) {
               " / ", k.from_read, " frames; ", k.write_frame_x10, " / ", k.write_fixed, " / ", k.from_write, " frames",
               crlf);
     }
-    print(serial, "    that length walked / the arithmetic: read /4 ", c.walked[0], "/", c.calc[0], ", read /2 ",
-          c.walked[1], "/", c.calc[1], ", written /2 ", c.walked[2], "/", c.calc[2], crlf);
+    print(serial, "    that length walked / the arithmetic (the frames a poll turn allows between them): read /4 ",
+          c.walked[0], "/", c.calc[0], " (", c.slack[0], "), read /2 ", c.walked[1], "/", c.calc[1], " (", c.slack[1],
+          "), written /2 ", c.walked[2], "/", c.calc[2], " (", c.slack[2], ")", crlf);
 }
 
 /// D/C's pad in this letter: a latch while it is a floating input, and
@@ -5418,11 +5651,23 @@ void tg_two_ways() {
     print_costs(c);
     bool lengths = true;
     for (uint8_t k = 0; k < 3u; ++k) {
-        lengths = lengths && c.walked[k] != 0u && c.walked[k] + 1u >= c.calc[k] && c.walked[k] <= c.calc[k] + 1u;
+        lengths = lengths && c.fewest[k] && c.walked[k] + c.slack[k] >= c.calc[k] &&
+                  c.walked[k] <= c.calc[k] + c.slack[k];
     }
     bench.verdict("THE ADVICE'S ARITHMETIC HOLDS: at three shapes the fewest frames whose polled line costs the engines' "
-                  "fixed cost is within one frame of ceil((E - F) / frame) on the same figures",
+                  "fixed cost is ceil((E - F) / frame) on the same figures, to within the frames printed beside each - "
+                  "what one poll turn of the loops moves a reading by",
                   lengths);
+    print(serial, "  the listing's bounds: E a read ", e_read_most, ", a write ", e_write_most,
+          "; a read frame its wire to ", read_dead_most, " over it, a written frame its wire (", write_turn_most,
+          " at /2), each within ", frame_reading_x10 / 10u, ".", frame_reading_x10 % 10u, crlf);
+    bench.verdict("THE ENGINES' FIXED COST IS UNDER ITS PATH'S COUNT in this image's listing and a fifth, a read and a "
+                  "write",
+                  costs_in_listing(c));
+    bench.verdict("THE LOOPS' FRAMES ARE THE WIRE'S AND THE LISTING'S at every code: a polled read's frame never under "
+                  "its wire and over it by no more than the loop's turn and one poll turn, a polled write's the "
+                  "wire's own from /4 down and the loop's period at /2",
+                  frames_in_listing(c));
     Dma1::release();
     if constexpr (has_two_spi) {
         // The PB1 instance's figures, printed: its register accesses cross to

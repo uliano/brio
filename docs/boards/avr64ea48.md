@@ -139,7 +139,7 @@ and so on ([README.md](README.md), "How a board joins the bench").
   | `test_avr_rtc` | `a` | - | 89 of 89, three runs; letter 9 declined (the 32 kHz crystal) |
   | `test_avr_nvm` | `z` | - | 110 of 110 |
   | `test_avr_analog` | `a` | - | owed: its waits after a DAC step and letter n's R C verdict are unmeasured here ([../avrxt/dac.md](../avrxt/dac.md)) |
-  | `test_avr_timer-1`, `-2` | `a` | - | 141 of 141, 67 of 67 |
+  | `test_avr_timer-1`, `-2`, `-3` | `a` | - | owed: the three images, the letters that switch the dynamic clock (p, r, h) in the second, not yet run here |
   | `test_avr_sleep-1` | `z` | - | 56 of 56 |
   | `test_avr_sleep-2` | `y` | `sleep_peer` | 47 of 47, three runs |
   | `test_avr_twi-1` | `z` | - | 226 of 226, three runs (letter v alone fifteen more) |

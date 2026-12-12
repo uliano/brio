@@ -1012,18 +1012,33 @@ Implemented but not bench-verified, each with what would measure it:
   remembers a DMA request as FMPI2C1 does.
 
 - **FEIF and DMEIF.** Both are implemented (the flag, the enable, the ISR
-  body, the accounting), and neither can be raised through this driver:
-  every burst/threshold pair table 49 forbids is refused before the enable,
-  and a direct-mode error needs a peripheral requesting faster than the bus
-  matrix can grant. A second bus master hammering the same SRAM while a
-  direct-mode peripheral-to-memory stream runs with MINC clear would
-  measure DMEIF; a driver that could write SxFCR behind `configure()`'s
-  back would measure FEIF, and deliberately is not offered.
-- **DMA1's streams** are exercised only through the F446's console cells
-  and the refusals; every measurement of the fabric above runs on DMA2,
-  because memory-to-memory is the instrument and DMA1 has not got it. A
-  peripheral on DMA1 with its own suite - a timer, an SPI - is what would
-  measure the second controller's own arbitration and flags.
+  body, the accounting). Every burst/threshold pair table 49 forbids is
+  refused before the enable, so the configuration's FEIF is never raised; a
+  driver that could write SxFCR behind `configure()`'s back would measure it,
+  and deliberately is not offered. The direct mode's two (RM0383 9.3.18) can
+  rise under an engine: the SPI hosts' receive streams run in direct mode, and
+  a request naming no receive buffer pours into one sink byte with MINC clear,
+  the one shape DMEIF asks for. `test_stm32f4_spi` letter `e` on the
+  STM32F411CE stages it - write-only requests at PCLK2/2 beside copies on DMA2
+  at both levels, and requests into a buffer beside the same copies as the
+  manual's counter-condition - and takes each stream's flags in the vectors'
+  glue before the bodies run; it judges what must hold whatever the silicon
+  raises (every request ends within its bound, DMEIF never with MINC set) and
+  prints how often DMEIF and FEIF rose. Its runs, ten to twenty, would measure
+  the rate; neither flag is enabled by an engine, so neither ends a request.
+- **DMA1's streams** are exercised through the F446's console cells and the
+  refusals; every measurement of the fabric above runs on DMA2, because
+  memory-to-memory is the instrument and DMA1 has not got it. `test_stm32f4_spi`
+  letter `d` on the STM32F411CE measures DMA1's own arbitration with two
+  peripherals: SPI2's engines on streams 3 and 4 beside TIM2's update request on
+  stream 1, whose engine writes a word into TIM2's CCR1 65535 times at that level,
+  low, high and very_high in turn. It judges what 9.3.4 promises: beside the hog at
+  low every request ends `spi_ok` whole while the hog's block still runs; and at
+  every level no request ends `spi_ok` short and every lost frame ends
+  `spi_dma_fault`. At high and very_high the outcome rests on whether the hog's
+  request, raised again by TIM2 after each acknowledge (9.3.2), stands at every
+  arbitration, which the manual does not say: the frames lost and which block ended
+  first are printed. Written; its runs, ten to twenty, would measure it.
 - **The engines on the other three boards.** Letter d and the suites ran on
   the STM32F446RE; the F429's SPI and I2C suites and the F411's and F469's
   `test_stm32f4_dma` (letters m and n among them, the circular receive on
@@ -1042,16 +1057,29 @@ Implemented but not bench-verified, each with what would measure it:
   letter r measures.
 - **The contract through the transports' own verbs.** Letter r stages each
   requester's release and `init()` at the register level, in the order the
-  transports' `init()` and `release()` take them (read in their code); a run
-  that releases an engined transport mid-block and initializes it again,
-  its next block judged at both ends, would measure the verbs themselves.
+  transports' `init()` and `release()` take them (read in their code).
+  `test_stm32f4_spi` letter `t` on the STM32F411CE runs the verbs themselves on
+  the SPI1 host: `release()` 300 us into a block on the engines, `init()`, then a
+  block of sixteen frames judged at its receiving end (every frame the MISO pad's
+  pulled-down level, where a stray item would read the old frame's) and on the wire
+  (SCK's rising edges counted on the pad by its EXTI line: 128, where a stray frame
+  would add eight), ten rounds. Written; its runs would measure it. Its first
+  verdict, that the released block never completes, stages a defect of the
+  transports' release: `DmaStream::stop()` aborts before it disarms, so the
+  abort's TCIF (9.3.14) runs the stream's vector inside `release()` while the
+  host still marks the block active, and the block is completed `spi_ok`. The
+  verdict stays red until the stop disarms first. The UART and I2C transports'
+  verbs are not run this way.
 - **The circular shape's half-word and word rings, and its restart.**
   `arm(data, ring)` over a span of `uint16_t` or `uint32_t` is compiled
   (the family fixture) and run nowhere - a converter's stream would
-  measure it ([adc.md](adc.md)); the transport's re-binding after a
-  transfer error stopped the stream is never taken here, a receive
-  stream's bus error wanting an address no DMA master reaches - a ring
-  placed at letter j's 0x1000 0000 under the transport would take it.
+  measure it ([adc.md](adc.md)). The transport's re-binding after a
+  transfer error stopped the stream is staged by letter `t` on every board
+  of the suite: the console's half-duplex ring running, its stream moved
+  under the transport to letter j's 0x1000 0000 (disabled with its vector
+  held off, SxM0AR rewritten, enabled again), the next byte faulting it,
+  the consumer's `harvest()` binding it again on the ring, and 32 bytes
+  after it judged by content; its runs would measure it.
 - **Both marks counted, the held vector's lap skipped.** `service_ring()`
   counting the two marks with `ring_laps_of_marks()`, with the half mark
   armed at every circular binding, is compiled on every part and run on
@@ -1059,10 +1087,29 @@ Implemented but not bench-verified, each with what would measure it:
   content shows counted in the skip epoch and three laps counted for the
   three wraps, ten to twenty runs.
 - **ES0287 2.2.11** (the F411's DMA2 corruption on concurrent AHB and APB2
-  requests) is stated as a caller obligation and not measured: it wants a
-  QUADSPI, an FSMC or a GPIO register as a DMA destination on that part.
+  requests) is stated as a caller obligation. Letter `q`, on the STM32F411
+  alone, stages it with a GPIO register as the destination: TIM1's update
+  paces DMA2 writing PB0's BSRR from a set/reset table, one write every
+  10 us, 2000 a run, through the peripheral port and through the memory
+  port (the erratum's workaround), beside SPI1's transmit stream at
+  PCLK2/2; PB0's edges are counted on its EXTI line, where a write performed
+  again after the next one adds two. It judges the controls (no APB2 load,
+  and the memory port beside the load: exactly 2000 edges, ten runs each)
+  and prints how often the peripheral port beside the load shows more; its
+  runs would measure the rate.
 - **The read-back wedge of the STM32F446 and the STM32F411, characterized.** It is measured,
   reproduced at will and avoided; how many cycles after the store a load
-  of SxCR stays dangerous, and why every other block, are not measured
-  (what would: a sweep of the load's distance from the store in assembly
-  on that part), and no errata sheet has an item.
+  of SxCR stays dangerous, and why every other block, are not measured,
+  and no errata sheet has an item. Letter `w`, asked for by name, sweeps
+  it: the EN store and the SxCR load in one block of assembly with 0 to 12
+  sixteen-bit instructions between them, the span from the store to the
+  load measured in core cycles on the cycle counter read in the same block
+  and printed per row; sixteen memory-to-memory blocks at each distance,
+  alone and beside a very_high block on a rival stream (the STM32F411's
+  recorded condition), and sixteen of each with no load as the controls. A
+  block not complete 100 us after its enable is read (SxCR, its flags, the
+  FIFO's status) and counted wedged only with EN standing and no flag, then
+  the controller is reset with `Dma<2>::init()` (the way back above) and the
+  next block on the stream judged byte-exact. The run says per part whether
+  any block wedged. Its runs on the STM32F411CE and the STM32F446RE would
+  measure the window in cycles; why every other block stays unexplained.

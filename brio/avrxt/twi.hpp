@@ -1279,13 +1279,21 @@ public:
     }
 
     /// A clock change: MBAUD is derived from CLK_PER, so it is recomputed
-    /// for the speed in force. False when that speed no longer fits -
-    /// MBAUD then stays as it was, and speed_ok() says no for that
+    /// for the speed in force and written alone (set_baud(): the host half's
+    /// ENABLE cycled, 29.5.4, the client half untouched). FMPEN, and FMEN on
+    /// the AVR EA, belong to the speed, not to the rate, and sit in CTRLA,
+    /// which the two halves share (29.5.1): a clock change leaves them as
+    /// they are - a client that asked for the Fm+ pads keeps them - and
+    /// never takes the client half down. False when that speed no longer
+    /// fits - MBAUD then stays as it was, and speed_ok() says no for that
     /// speed until the clock moves again, so no request runs on it.
     static bool follow_clock(uint32_t hz) {
         clk_per_hz_ = hz;
         refresh_reachable();
-        return set_speed(speed_);
+        const auto b = twi_baud_for(clk_per_hz_, speed_, rise_ns_, fall_ns_);
+        if (!b) return false;
+        set_baud(*b);
+        return true;
     }
 
 private:
@@ -1619,7 +1627,13 @@ public:
     /// transaction is in flight on the interrupt engine and ready
     /// otherwise, never waiting; commit() recomputes MBAUD, derived from
     /// CLK_PER, for the speed in force - the rewrite costs an ENABLE
-    /// cycle, which is why the bus must be idle. Main context.
+    /// cycle of the host half (the client half and CTRLA's FMPEN and FMEN
+    /// untouched: Twi<n>::follow_clock()), which is why the bus must be
+    /// idle. A host not running - its half disabled in MCTRLA (29.5.4:
+    /// never initialized, or released) - has no MBAUD to keep: commit()
+    /// then records the rate alone (Twi<n>::note_clock(), the instance's
+    /// record a client half reads too) and writes no register. Main
+    /// context.
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t) {
         return phase_ == Phase::idle ? ClockReady::ready : ClockReady::busy;
@@ -1664,7 +1678,13 @@ public:
         return lost;
     }
     static inline bool clock_lost_ = false;
-    static void commit(uint32_t hz) { (void)T::follow_clock(hz); }
+    static void commit(uint32_t hz) {
+        if (!T::host_enabled()) {
+            T::note_clock(hz);
+            return;
+        }
+        (void)T::follow_clock(hz);
+    }
 
     /// The SCL the host really produces at the speed in force, on a bus
     /// whose rise time is `t_rise_ns` (0 = the divider's own limit).

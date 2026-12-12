@@ -59,14 +59,18 @@
  * MANUAL DOES NOT SAY WHAT IT HOLDS. corecfgr (CSR 0xBC0) "configures
  * the microprocessor pipeline, instruction prediction and other related
  * features" and "generally does not need to be operated" (QingKe V4
- * manual 8.1), with no bit table anywhere; its value is 0 at the reset
+ * manual 8.3), with no bit table anywhere; its value is 0 at the reset
  * vector (measured over the debug port) and WCH's own startup file
  * writes 0x1F into it before anything else runs, so every program built
  * with their tools runs with those five bits set and none of their
- * documents says what they do. This crt writes the same value for the
- * same reason a driver copies a factory calibration it cannot derive,
- * and the cost of not writing it is a measurement this stratum owes
- * (docs/ch32vx03/README.md's gap list).
+ * documents says what they do. This crt writes the same value because
+ * it is what the vendor's silicon is shipped running, and what the bits
+ * buy is measured (docs/ch32vx03/platform.md, "Bench findings"): on the
+ * CH32V203's V4B nothing, two cycles in 36811 of a timed loop; on the
+ * CH32V303's V4F a quarter and more of a driver's fixed paths - an
+ * engined SPI request 666 cycles against 909 with the register cleared -
+ * at the price of readings that differ by a few cycles from run to run,
+ * and one data-dependent loop half to eight tenths of a per cent slower.
  *
  * THE FPU IS SWITCHED ON HERE, OR THE FIRST FLOAT INSTRUCTION TRAPS.
  * The CH32V303's core is the QingKe V4F, and mstatus.FS (bits 14:13)

@@ -211,7 +211,7 @@ The verbs, by purpose:
 | window comparator | `window(Window::below/above/inside/outside, low, high)` (single-ended format), `window_signed(mode, low, high)` (the differential two's-complement format, 33.5.16), `window_off()`, `window_hit()` (about the last result read), `window_flag()` / `clear_window_flag()` (the live flag) |
 | interrupts | `enable_resrdy_interrupt(bool)`, `enable_wcmp_interrupt(bool)`; ISR bodies `resrdy()`, `wcmp()` (return the result; the app binds the vectors and posts); `selected()` (the MUXPOS code in effect, to label a result in the glue), `input_code(input)` constexpr |
 | events | `start_on(EventChannel<n>{})` (a conversion per rising edge of the channel), `start_on_events(bool)`; generator `EvAdc0Ready`, user `EvAdc0Start` (evsys.hpp) |
-| clock | `commit(hz)` - the `ClockUser` hook a `DynamicClock` calls: re-picks the prescaler for the CLK_ADC chosen at init, within range (a round trip of the clock comes back to it); `clock_ok()` says whether the last commit FOUND an in-range prescaler (commit itself stays void and best-effort by the ClockUser contract) |
+| clock | `commit(hz)` - the `ClockUser` hook a `DynamicClock` calls: re-picks the prescaler for the CLK_ADC chosen at init, within range (a round trip of the clock comes back to it); `clock_ok()` says whether the prescaler in force puts CLK_ADC in range - true after `init()`, which refuses otherwise, and after a commit what that commit FOUND (commit itself stays void and best-effort by the ClockUser contract) |
 
 Arithmetic: `ref_mv(Ref, known_mv)` (`avrxt/vref.hpp`), `adc_mv(counts,
 steps, ref_mv)`, `adc_mv_signed(...)` (`util/analog.hpp`, pure),
@@ -370,9 +370,23 @@ list it fails the `init` of the ADC), its `commit(hz)` re-picks the
 prescaler to keep the CLK_ADC chosen at init as close as possible and
 within range - every commit aims at init's, never at the last one's,
 so a round trip through a rate that forced a slower CLK_ADC comes back
-to init's: it stops, waits for the converter to be idle, rewrites,
-and resumes free-running if it was on. Sample and init delays are in
-CLK_ADC cycles, so they scale with it. What the owner must do: pause
+to init's: it stops the converter and rewrites PRESC, waiting for
+nothing; the forced commit alone waits, bounded, for the stop to land.
+A round never starts a stream it found stopped. The stream a round meets
+is always stopped - `prepare()` answers `busy` while it converts, so its
+owner stops it first - and the owner starts it again after the round;
+the forced commit after a crystal's failure, which asks nothing first,
+finds it running (STCONV reads 1 while a conversion is in progress,
+33.5.9) and starts it again at the new rate. On the AVR EA the commit
+re-arms the start mode the program last set, and `stop()` and the
+paces' off verbs record STOP, so the same holds there. Sample and init
+delays are in CLK_ADC cycles, so they scale with it. An ADC never
+initialized has no CLK_ADC to keep: its `prepare()` answers `ready`,
+and its `commit()` and `fail_over()` write nothing (no SPCONV, no
+PRESC). Its `serves()` is a fact of the rate alone and still refuses
+the rungs where even /2 leaves CLK_ADC under its floor - CLK_PER under
+250 kHz on the DA/DB, 600 kHz on the AVR EA - for every program that
+lists it, initialized or not. What the owner must do: pause
 event-started conversions (`start_on_events(false)`) before asking for
 a clock round, because an event may start a conversion at any
 instant - the general rule of [clock.md](../design/clock.md), here with its
@@ -433,6 +447,15 @@ at 2000 mV from the 2.048 V reference against VDD as the reference:
   With commit aiming at the last CLK_ADC instead (each commit rewriting
   the one target), the same letter came back at 1.5 MHz: the run that
   proves the letter can fail.
+- What a round leaves alone (letter x on the AVR128DB64, ten runs of
+  ten): an ADC never initialized writes nothing at a round - the suite's
+  `main()` commits at 12 MHz before the boot's first `init()` and CTRLC
+  reads back 0 with no CLK_ADC kept; a free-running stream its owner
+  stopped is still stopped after a round each way (24 -> 12 -> 24 MHz:
+  no result in 2 ms, the positive control converting before the stop
+  and after the owner's own start); and a commit made by hand at
+  100 kHz, the chip at 24 MHz, reads `clock_ok()` false (/2 gives 50 kHz,
+  under the 125 kHz floor), then `init()` at /12 reads it true again.
 - `run_standby`, in a real STANDBY (`test_avr_sleep` o, 5 V): a
   conversion started by a PIT divider through the event system runs
   with the CPU asleep and its RESRDY interrupt ends the sleep, reading
@@ -576,7 +599,7 @@ set for a pair; `input_code(in)` says it at compile time.
 | window | `window(mode, low, high, source)` / `window_signed(...)` (false where refused), `window_thresholds(low, high)`, `window_off()`, `window_hit()` (the last read), `window_flag()`, `clear_window_flag()` |
 | interrupts | `enable_resrdy_interrupt`, `enable_samprdy_interrupt`, `enable_wcmp_interrupt`, `enable_error_interrupt`; bodies `resrdy()`, `samprdy()`, `error()` |
 | paces | `start_on(EventChannel<n>{})`, `start_on_events(bool)`, `start_on_select(bool)` |
-| clock | `commit(hz)` (a `ClockUser`) |
+| clock | `commit(hz)` (a `ClockUser`; one never initialized answers `ready` and writes nothing) |
 | arithmetic | `temp_kelvin(result)`; `adc_clock_hz`, `adc_presc_for`, `adc_min_sample_duration`, `adc_period_cycles`, `adc_result_bits`; `adc_sum_mv` in `util/analog.hpp` for a sum of any width |
 
 `AdcConfigured<0, cfg>` is the converter with its configuration as a
@@ -814,6 +837,11 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- a free-running stream its owner stopped, still stopped after a round,
+  on the AVR EA: letter x on the AVR64EA48 at 20 -> 10 -> 20 MHz would
+  measure it; the forced commit's restart of a stream it finds running
+  is compile-verified only (the clock failure detector's test bit under
+  a running stream would measure it);
 - the commit's fix on the AVR128DB48 and the AVR128DA48 (every DA/DB
   image that commits moved with it): measured on the AVR128DB64 alone,
   the other boards being off the desk; letter x on each would;

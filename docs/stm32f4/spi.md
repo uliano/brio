@@ -1637,7 +1637,19 @@ Driver gaps:
   close it; none exists on this block.
 
 Implemented, not bench-verified (each with what would measure it):
-- The busy check's refusal answered in `start()`'s returned value, never in `status()`: `test_stm32f4_spi`'s busy-check letter judges it over 256 leads on the streams whose end lands beside a refused call; its run on the STM32F411CE's board, the one on the desk, would establish it.
+- The busy check's refusal answered in `start()`'s returned value, never in `status()`:
+  `test_stm32f4_spi` judges it over 256 leads on the streams whose end lands beside a
+  refused call, letter `s` against the peer on the STM32F446RE and letter `i` on SPI1
+  alone on the STM32F411CE (with the busy check itself: two requests under a block in
+  flight refused, nothing of either moved); runs of either letter, ten to twenty,
+  would establish it.
+- The overrun's whole surface on SPI1 (RM0383 20.3.10): the frame the receive buffer
+  keeps when a second one is lost, SR loads alone leaving both flags, a zero written
+  to OVR doing nothing, `clear_overrun()` and `flush_rx()` from both flags standing,
+  the receiver taking the next frame once cleared, and the polled write's tail
+  leaving neither flag. Letter `v` on the STM32F411CE stages each with the MISO pad's
+  pull as the frames' content; the DR-then-SR sequence alone is measured above, on
+  the STM32F429I-DISC1 and the STM32F446RE. Runs of letter `v` would measure the rest.
 - `error_isr()` ending a block that lost a frame `spi_dma_fault`, the instance's line
   enabled at `init()`: letter `o` on the STM32F411CE judges it (every request that lost
   a frame ended so within its bound, and at /2 at least one did), owed its runs; on

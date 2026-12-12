@@ -39,7 +39,9 @@
  *                                 direction from input B if wanted
  *  A task owns its instance: nothing checks that two tasks are not
  *  started on one Tca<n>, and the second init() resets the instance
- *  under the first.
+ *  under the first. The two clock users follow a round only while the
+ *  TCA still holds what they wrote, and their release() (over
+ *  Tca<n>::release()) hands the instance back.
  *
  * The smallest use, six LED channels on PC0..PC5:
  *
@@ -63,8 +65,8 @@
  * the program: `ISR(TCA0_OVF_vect) { Beat::beat(); }` for a
  * `using Beat = brio::Heartbeat<0, 'D'>;`.
  *
- * Which context may call what. Nothing here waits, nothing masks
- * interrupts, nothing holds a caller's buffer.
+ * Which context may call what. Nothing here waits or holds a caller's
+ * buffer; one test masks interrupts, below.
  *  - The configuring verbs - init(), init<cfg>(), the tasks' init(),
  *    reset(), route(), clock(), enable()/disable(), output<ch>(),
  *    output_value<ch>(), the interrupt enables, event_a_on/event_b_on,
@@ -95,7 +97,10 @@
  *    read-modify-write CTRLB, and FrequencyGenerator::set_hz() CTRLA:
  *    one context per instance.
  *  - prepare() and commit() are called by the DynamicClock that lists
- *    the task, from its set().
+ *    the task, from its set(). Heartbeat's first ask whether the timer is
+ *    still the task's, which reads PER with interrupts masked for its two
+ *    loads - seven cycles, the one masked section of this header.
+ *  - release(), the tasks' and the resource's, is a setup verb.
  *
  * Facts that shape the code (23.3, 23.5, errata DS80000915F 2.12.1 and,
  * for the DA parts, DS80000882C 2.11.1/2.11.2):
@@ -142,6 +147,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <avr/interrupt.h>
 #include <avr/io.h>
 
 #include "avrxt/device_tables.hpp"
@@ -438,6 +444,37 @@ public:
         split().CTRLA = 0;
         split().CTRLESET = static_cast<uint8_t>(static_cast<uint8_t>(TCA_SPLIT_CMD_RESET_gc) |
                                                 static_cast<uint8_t>(TCA_SPLIT_CMDEN_BOTH_gc));
+    }
+
+    /// Hand the instance back: disabled and hard-reset (reset(): the
+    /// RESET command sets every register of the instance to its initial
+    /// value, 23.3.3.5 - normal mode, no waveform output, the interrupts
+    /// off), the WO pins back to PORT inputs, and this instance's PORTMUX
+    /// field at its reset value. The pins are read from the instance before
+    /// the RESET, on the port its PORTMUX field routes it to: every WO whose
+    /// compare output is enabled (CMPnEN in the normal view, LCMPnEN and
+    /// HCMPnEN in the split view), and beside them the WOs in `wo_mask`
+    /// (bits 0..5) - a task names those it drove as outputs whatever their
+    /// enable now says (a WO the program muted with output<ch>(false) is
+    /// still a PORT output). Setup context; a read-modify-write of
+    /// PORTMUX.TCAROUTEA, as route() is.
+    static void release(uint8_t wo_mask = 0) {
+        const uint8_t field = static_cast<uint8_t>(PORTMUX.TCAROUTEA & tca_route_gm(n));
+        const uint8_t ctrlb = single().CTRLB;
+        const bool split_mode = (single().CTRLD & TCA_SINGLE_SPLITM_bm) != 0;
+        const uint8_t enabled = split_mode
+                                    ? static_cast<uint8_t>((ctrlb & 0x07u) | ((ctrlb >> 1) & 0x38u))
+                                    : static_cast<uint8_t>((ctrlb >> 4) & 0x07u);
+        reset();
+        constexpr char ports[] = {'A', 'B', 'C', 'D', 'E', 'F', 'G'};
+        for (const char p : ports) {
+            const uint8_t code = tca_route_code(n, p);
+            if (code != 0xFF && code == field) {
+                port_of(p).DIRCLR = tca_pin_mask(n, p, static_cast<uint8_t>(enabled | wo_mask));
+                break;
+            }
+        }
+        PORTMUX.TCAROUTEA = static_cast<uint8_t>(PORTMUX.TCAROUTEA & ~tca_route_gm(n));
     }
 
     // ---- the counter ------------------------------------------------------
@@ -849,6 +886,43 @@ public:
     static_assert(PwmChannel<Channel<0>>);
 };
 
+namespace detail {
+/// A 16-bit register of a TCA stored with interrupts masked for its two
+/// byte stores: they go through the instance's one TEMP register (23.5.13),
+/// and the header's rule lets ANY interrupt handler make a 16-bit access of
+/// the instance, so holding off the instance's own vectors (INTCTRL) would
+/// not protect TEMP. Masked from the CLI to the end of the OUT that puts
+/// SREG back: two STS of two cycles (DS40002198B 6.117, table 6-117,
+/// AVRxt) and the OUT, five cycles; the value is computed before.
+[[gnu::always_inline]] inline void tca_store16(volatile uint16_t& r, uint16_t v) {
+    const uint8_t sreg = SREG;
+    cli();
+    r = v;
+    SREG = sreg;
+}
+
+/// The compare output enables of the normal view's CTRLB (CMP0EN..CMP2EN):
+/// a run-time switch (Tca::output<ch>()), as ENABLE is.
+inline constexpr uint8_t tca_cmpen_gm =
+    static_cast<uint8_t>(TCA_SINGLE_CMP0EN_bm | TCA_SINGLE_CMP1EN_bm | TCA_SINGLE_CMP2EN_bm);
+
+/// Whether TCA n, in its normal (16-bit) view, still holds the words a
+/// clocked task's init() and commit() write: CTRLB's waveform mode and
+/// ALUPD, the prescaler (CTRLA's CLKSEL), and the split mode off (CTRLD).
+/// What the program pauses a task with is not asked, so a task paused is
+/// still the task's and follows the round: ENABLE, the compare output
+/// enables (output<ch>(), which mutes a WO and leaves the count running),
+/// the interrupt enables; nor are CTRLC's parked levels, the flags and the
+/// count. 8-bit reads only. Main context.
+template <uint8_t n>
+bool tca_holds(uint8_t ctrlb, TcaClock clock) {
+    auto& t = Tca<n>::single();
+    return (t.CTRLD & TCA_SINGLE_SPLITM_bm) == 0 &&
+           (t.CTRLB & static_cast<uint8_t>(~tca_cmpen_gm)) == static_cast<uint8_t>(ctrlb & ~tca_cmpen_gm) &&
+           (t.CTRLA & TCA_SINGLE_CLKSEL_gm) == static_cast<uint8_t>(clock);
+}
+} // namespace detail
+
 /// FrequencyGenerator<n, port>: a square wave of a frequency on WO0
 /// (pin 0 of the route), FRQ mode: f = CLK_PER / (2 N (CMP0 + 1)) - the
 /// prescaler is the smallest that fits, the frequency is rounded to the
@@ -891,26 +965,49 @@ public:
         return true;
     }
     /// ClockUser (util/clock.hpp). serves() is true for every rate (the
-    /// frequency is a run-time figure). prepare() answers `cannot` when
-    /// no prescaler and compare make the frequency at `clk_per_hz` -
-    /// above CLK_PER, the half period rounds to no tick (init()'s
-    /// refusal) - and `ready` otherwise, nothing being in flight in a
-    /// free-running wave, and for a generator never started. commit()
-    /// keeps the frequency on the new CLK_PER (the prescaler and the
-    /// buffered compare: a stopped generator stays stopped); at a rate
-    /// prepare() would refuse it writes no register, and the rate kept for
-    /// actual_hz() is the new CLK_PER's all the same, so actual_hz() tells
-    /// what the kept registers now make; fail_over() answers false there.
-    /// Main context; none waits.
+    /// frequency is a run-time figure). Only a generator that owns its timer
+    /// has anything to follow: one started, not released, whose TCA still
+    /// holds the frequency mode at the prescaler the generator last chose
+    /// (detail::tca_holds) - a timer the program has handed to another
+    /// driver, or reprogrammed through the resource, is the program's: a
+    /// round neither asks the generator nor writes the timer, and the commit
+    /// that finds it so drops the frequency (a new init() takes it back). A
+    /// wave the program muted with output<0>(false), or stopped, is still the
+    /// generator's and follows. Another driver running the same TCA in the
+    /// frequency mode at the same prescaler is taken for the generator: CMP0,
+    /// the one register left to tell them apart, reads back its old value
+    /// after a buffered change the wave already follows (actual_hz()), so it
+    /// is not asked. prepare() answers `ready` for a generator that owns
+    /// nothing, `cannot` when no prescaler and compare make the frequency at
+    /// `clk_per_hz` - above CLK_PER, the half period rounds to no tick
+    /// (init()'s refusal) - and `ready` otherwise, nothing being in flight in
+    /// a free-running wave. commit() keeps the frequency on the new CLK_PER
+    /// (the prescaler and the buffered compare: a stopped generator stays
+    /// stopped); at a rate prepare() would refuse it writes no register, and
+    /// the rate kept for actual_hz() is the new CLK_PER's all the same, so
+    /// actual_hz() tells what the kept registers now make; fail_over()
+    /// answers false there. Main context; none waits.
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t clk_per_hz) {
-        if (hz_ == 0) return ClockReady::ready;
+        if (!owns()) return ClockReady::ready;
         return timing(clk_per_hz, hz_).ticks != 0 ? ClockReady::ready : ClockReady::cannot;
     }
     static void commit(uint32_t clk_per_hz) {
+        if (!owns()) {
+            hz_ = 0;                         // not the generator's: the figure dropped, no register touched
+            return;
+        }
         clk_per_ = clk_per_hz;               // what the wave is counted from, whatever follows
-        if (hz_ == 0 || timing(clk_per_hz, hz_).ticks == 0) return;
-        (void)set_hz(hz_);
+        const TcaTiming w = timing(clk_per_hz, hz_);
+        if (w.ticks == 0) return;
+        // set_hz()'s stores, the figures computed first: the prescaler, then
+        // CMP0BUF - a 16-bit store through the instance's TEMP register
+        // (23.5.13) that ANY handler may use (the header's rule), so masked
+        // (detail::tca_store16(): five cycles), as Heartbeat::reload().
+        div_ = w.clock;
+        ticks_ = w.ticks;
+        R::clock(w.clock);
+        detail::tca_store16(R::single().CMP0BUF, static_cast<uint16_t>(w.ticks - 1));
     }
     static bool fail_over(uint32_t clk_per_hz) {
         const bool follows = prepare(clk_per_hz) != ClockReady::cannot;
@@ -926,8 +1023,24 @@ public:
     }
     static void stop() { R::disable(); }
     static void start() { R::enable(); }
+    /// Stop the wave and hand the timer back (Tca::release(): WO0's pin a
+    /// PORT input again, the route at its reset value), the frequency
+    /// forgotten: a round neither asks the generator nor writes the timer
+    /// until the next init(). Setup context.
+    static void release() {
+        hz_ = 0;
+        R::release(0x01);
+    }
 
 private:
+    /// The timer is the generator's: a frequency kept, and the TCA holding
+    /// the frequency mode at the prescaler last chosen (CMP0EN not asked).
+    static bool owns() {
+        return hz_ != 0 &&
+               detail::tca_holds<n>(static_cast<uint8_t>(static_cast<uint8_t>(TcaMode::frequency) |
+                                                         TCA_SINGLE_CMP0EN_bm),
+                                    div_);
+    }
     /// Half periods in CLK_PER ticks: CLK_PER / (2 hz).
     static constexpr TcaTiming timing(uint32_t clk_per_hz, uint32_t hz) {
         if (hz == 0) return {TcaClock::div1, 0};
@@ -956,8 +1069,11 @@ public:
     Heartbeat() = delete;
 
     /// `hz` beats per second; outputs: WO mask for the pulses (their
-    /// widths start at 0 = static low). False if the period fits no
-    /// prescaler (below 0.36 Hz at 24 MHz).
+    /// widths start at 0 = static low, whatever an earlier init() and
+    /// pulse_us() left: an init() is a configuration whole, and a width
+    /// kept from another use of the timer would be state the call does not
+    /// show). False if the period fits no prescaler (below 0.36 Hz at 24
+    /// MHz).
     template <typename Clock>
     static bool init(Clock clock, uint32_t hz, uint8_t outputs = 0, bool interrupt = true) {
         static_assert(clock_follows<Clock, Heartbeat>(),
@@ -968,21 +1084,28 @@ public:
             const uint32_t was_clk = clk_per_;
             const uint32_t was_hz = hz_;
             const uint8_t was_outputs = outputs_;
+            const uint32_t was_pulse[3] = {pulse_us_[0], pulse_us_[1], pulse_us_[2]};
             clk_per_ = clock_hz(clock);
             hz_ = hz;
             outputs_ = outputs & 0x07;
+            clear_pulses();
             if (!set()) {
                 clk_per_ = was_clk;
                 hz_ = was_hz;
                 outputs_ = was_outputs;
+                pulse_us_[0] = was_pulse[0];
+                pulse_us_[1] = was_pulse[1];
+                pulse_us_[2] = was_pulse[2];
                 return false;
             }
+            per_ = top_at(clk_per_);
             R::enable_ovf_interrupt(interrupt);
             return true;
         }
         clk_per_ = clock_hz(clock);
         hz_ = hz;
         outputs_ = outputs & 0x07;
+        clear_pulses();
         if (!set()) return false;
         R::enable_ovf_interrupt(interrupt);
         return true;
@@ -994,34 +1117,42 @@ public:
         pulse_us_[ch] = us;
         R::template compare_buffered<ch>(ticks_for(us, R::period()));
     }
-    /// ClockUser (util/clock.hpp). serves() is true for every rate (the
-    /// rate is a run-time figure). prepare() answers `cannot` when no
-    /// prescaler makes the period at `clk_per_hz` (init()'s refusal),
-    /// `ready` otherwise and for a task never started. commit() re-derives
-    /// the period and the pulses and leaves the timer as it found it:
-    /// running, through Tca::init() with the interrupt enables put back;
-    /// disabled, reloaded in place - CLKSEL, PER and CMP0..2 with their
-    /// buffers, CNT at 0 - and never enabled, CTRLC (the parked WO levels,
-    /// 23.5.3), INTCTRL and the flags untouched. At a rate prepare() would
-    /// refuse it writes no register, and the rate kept for tick_hz() and
-    /// pulse_us() is the new CLK_PER's all the same, so both tell what the
-    /// kept registers now make; fail_over() answers false there. Main
-    /// context; none waits.
+    /// ClockUser (util/clock.hpp). serves() is true for every rate (the rate
+    /// is a run-time figure). Only a task that owns its timer has anything to
+    /// follow: one started under this clock, not released, whose TCA still
+    /// holds the single-slope mode, the prescaler and the period (PER) the
+    /// task last wrote (detail::tca_holds and PER) - a timer the program has
+    /// handed to another driver, or reprogrammed through the resource, is the
+    /// program's: a round neither asks the task nor writes the timer, and the
+    /// commit that finds it so drops the rate (a new init() takes it back). A
+    /// pulse the program muted with output<ch>(false), or a timer it stopped,
+    /// is still the task's: the beat follows, and the pulse stays muted.
+    /// prepare() answers `ready` for a task that owns nothing, `cannot` when
+    /// no prescaler makes the period at `clk_per_hz` (init()'s refusal),
+    /// `ready` otherwise. commit() re-derives the period and the pulses and
+    /// writes them in place, running or stopped (reload()): CNT at 0, CLKSEL,
+    /// PER and CMP0..2 with their buffers, and nothing else - a stopped timer
+    /// stays stopped, and the compare output enables, CTRLC (the parked WO
+    /// levels, 23.5.3), INTCTRL, the flags and the pins stay as found. At a
+    /// rate prepare() would refuse it writes no register, and the rate kept
+    /// for tick_hz() and pulse_us() is the new CLK_PER's all the same, so
+    /// both tell what the kept registers now make; fail_over() answers false
+    /// there. Main context; none waits, and the ownership test masks
+    /// interrupts for seven cycles (owns()).
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t clk_per_hz) {
-        if (hz_ == 0) return ClockReady::ready;
+        if (!owns()) return ClockReady::ready;
         return fits(clk_per_hz) ? ClockReady::ready : ClockReady::cannot;
     }
     static void commit(uint32_t clk_per_hz) {
-        clk_per_ = clk_per_hz;               // what the period is counted from, whatever follows
-        if (hz_ == 0 || !fits(clk_per_hz)) return;
-        if ((R::single().CTRLA & TCA_SINGLE_ENABLE_bm) == 0) {
-            reload_stopped();
+        if (!owns()) {
+            hz_ = 0;                         // not the task's: the figure dropped, no register touched
             return;
         }
-        const uint8_t ints = R::single().INTCTRL;
-        set();
-        R::single().INTCTRL = ints;
+        clk_per_ = clk_per_hz;               // what the period is counted from, whatever follows
+        if (!fits(clk_per_hz)) return;
+        reload();                            // running or stopped: in place, nothing else written
+        per_ = top_at(clk_per_);
     }
     static bool fail_over(uint32_t clk_per_hz) {
         const bool follows = prepare(clk_per_hz) != ClockReady::cannot;
@@ -1030,35 +1161,95 @@ public:
     }
     [[gnu::always_inline]] static void beat() { R::clear_ovf(); }
     static uint32_t tick_hz() { return clk_per_ / tca_divisor(div_); }
+    /// Stop the period and hand the timer back (Tca::release(): the pulse
+    /// outputs' pins PORT inputs again, the route at its reset value, the
+    /// OVF interrupt off), the rate and the pulse widths forgotten: a round
+    /// neither asks the task nor writes the timer until the next init().
+    /// Setup context.
+    static void release() {
+        const uint8_t o = outputs_;
+        hz_ = 0;
+        outputs_ = 0;
+        clear_pulses();
+        R::release(o);
+    }
 
 private:
+    static void clear_pulses() {
+        pulse_us_[0] = 0;
+        pulse_us_[1] = 0;
+        pulse_us_[2] = 0;
+    }
+    /// The timer is the task's: a rate kept, and the TCA holding the
+    /// single-slope mode, at the prescaler and the period last written (the
+    /// compare output enables are the program's run-time switch: not
+    /// asked). PER goes through the instance's TEMP register (8.10.3), so
+    /// its two loads run with interrupts masked - seven cycles from the CLI
+    /// to the end of the OUT that puts SREG back: two LDS of three cycles on
+    /// the AVRxt core and the OUT (DS40002198B 6.70) - against an interrupt
+    /// handler of a new owner reading a 16-bit register of the instance.
+    static bool owns() {
+        if (hz_ == 0 ||
+            !detail::tca_holds<n>(static_cast<uint8_t>(static_cast<uint8_t>(TcaMode::single_slope) |
+                                                       static_cast<uint8_t>(outputs_ << 4)),
+                                  div_)) {
+            return false;
+        }
+        const uint8_t sreg = SREG;
+        cli();
+        const uint16_t per = R::single().PER;
+        SREG = sreg;
+        return per == per_;
+    }
+    /// The TOP set() and reload() write at `clk_per_hz` (the period
+    /// fits there: fits()).
+    static uint16_t top_at(uint32_t clk_per_hz) {
+        return static_cast<uint16_t>(tca_timing(tca_period_ticks(clk_per_hz, hz_)).ticks - 1u);
+    }
     /// set()'s test alone (tca_timing, init()'s solver) at `clk_per_hz`:
     /// does the period fit a prescaler there?
     static bool fits(uint32_t clk_per_hz) {
         return tca_timing(tca_period_ticks(clk_per_hz, hz_)).ticks != 0;
     }
-    /// commit()'s path for a stopped timer: set()'s values written in
-    /// place with no RESET and no ENABLE - CLKSEL (CTRLA, ENABLE kept at
-    /// 0), PER and CMP0..2 and their buffers (so an update still pending
-    /// loads the same values), CNT at 0 as init() leaves it. None of these
-    /// is locked while the TCA is disabled (23.5.1, 23.5.14 to 23.5.18).
-    static void reload_stopped() {
+    /// commit()'s write: set()'s rate-dependent values written in place,
+    /// with no RESET, no ENABLE and nothing else - CLKSEL (CTRLA's
+    /// prescaler alone, ENABLE as found: the prescaler changes under a
+    /// running timer, 23.5.1), PER and CMP0..2 each with its buffer, the
+    /// buffer first (an UPDATE between the two then loads the new value, not
+    /// an older one a pulse_us() left valid), then CNT at 0 last: the phase
+    /// restarts as init() leaves it, and a count that stood above the new
+    /// PER when PER was written (it would run on to MAX, 23.3.3.3) is cut by
+    /// that store some thirty cycles later. None of these is locked while
+    /// the TCA runs or is disabled (23.5.1, 23.5.14 to 23.5.18), so the
+    /// mode, the compare output enables, CTRLC's parked levels, the event
+    /// actions, the direction, INTCTRL, the flags and the pins stay as the
+    /// program left them. Every figure is computed first; the nine 16-bit
+    /// stores then go through the instance's one TEMP register (23.5.13),
+    /// which the header's rule lets ANY interrupt handler use, so each is
+    /// made with interrupts masked (detail::tca_store16(): five cycles a
+    /// store). Restarting the phase cuts the beat in progress: a pulse high
+    /// at the commit runs up to its width again from the new BOTTOM, and a
+    /// pulse already over in the old period gets no second one in the
+    /// restarted period - whether the CNT store itself moves a single-slope
+    /// WO is the silicon's, not measured.
+    static void reload() {
         const TcaTiming w = tca_timing(tca_period_ticks(clk_per_, hz_));
         div_ = w.clock;
         const uint16_t top = static_cast<uint16_t>(w.ticks - 1);
         const uint16_t c0 = ticks_for(pulse_us_[0], top);
         const uint16_t c1 = ticks_for(pulse_us_[1], top);
         const uint16_t c2 = ticks_for(pulse_us_[2], top);
+        auto& t = R::single();
         R::clock(w.clock);
-        R::period(top);
-        R::period_buffered(top);
-        R::template compare<0>(c0);
-        R::template compare_buffered<0>(c0);
-        R::template compare<1>(c1);
-        R::template compare_buffered<1>(c1);
-        R::template compare<2>(c2);
-        R::template compare_buffered<2>(c2);
-        R::count(0);
+        detail::tca_store16(t.PERBUF, top);
+        detail::tca_store16(t.PER, top);
+        detail::tca_store16(t.CMP0BUF, c0);
+        detail::tca_store16(t.CMP0, c0);
+        detail::tca_store16(t.CMP1BUF, c1);
+        detail::tca_store16(t.CMP1, c1);
+        detail::tca_store16(t.CMP2BUF, c2);
+        detail::tca_store16(t.CMP2, c2);
+        detail::tca_store16(t.CNT, 0);
     }
     static bool set() {
         const TcaTiming w = tca_timing(tca_period_ticks(clk_per_, hz_));
@@ -1082,6 +1273,7 @@ private:
     static inline uint8_t outputs_ = 0;
     static inline TcaClock div_ = TcaClock::div1;
     static inline uint32_t pulse_us_[3] = {0, 0, 0};
+    static inline uint16_t per_ = 0;     ///< the PER last written, under a dynamic clock
 };
 
 /// EventCounter<n>: the TCA counting events on input A - positive

@@ -528,9 +528,12 @@ Driver gaps (this chapter's option space the stratum does not touch):
 Implemented, not bench-verified:
 
 - The MemManage VECTOR. Letter `d` enables and disables it, and no
-  letter takes one: a MemManage needs the MPU (above), and what would
-  measure it is a leg that programs one region without access and
-  touches it.
+  letter of this suite takes one: a MemManage needs the MPU (above).
+  `test_stm32f4_platform` letter `m` programs one region with no access
+  through the MPU's registers, loads a word of it with `Faults::enable()`'s
+  MemManage on, and judges the vector's entry, its record (DACCVIOL,
+  MMARVALID, MMFAR the word's address) and the load re-executed once the
+  handler turned the MPU off; its runs would measure it.
 - `boot_cause()` on the bench: host-tested row by row; a power cycle, a
   pin reset after it, a software reset and a watchdog's, each read back by
   a letter that prints it, would measure the map on the silicon.

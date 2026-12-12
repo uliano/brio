@@ -128,11 +128,11 @@ void hold_ss_up() {
 /// DARK: normal mode, mode 0, MSb first, MISO NOT driven. Everything
 /// returns here.
 bool go_dark() {
-    const bool ok = Client::init({.mode = SpiMode::mode0,
-                                  .lsb_first = false,
-                                  .buffer_mode = false,
-                                  .buffer_wait = false,
-                                  .drive_miso = false});
+    const bool ok = Client::init(clock, {.mode = SpiMode::mode0,
+                                         .lsb_first = false,
+                                         .buffer_mode = false,
+                                         .buffer_wait = false,
+                                         .drive_miso = false});
     hold_ss_up();
     decoder.reset();
     return ok;
@@ -142,11 +142,11 @@ bool go_dark() {
 /// first write goes straight to the shift register and byte 0 of the
 /// window is already the answer frame's magic - no dummy to skip.
 bool arm_answer() {
-    const bool ok = Client::init({.mode = SpiMode::mode0,
-                                  .lsb_first = false,
-                                  .buffer_mode = true,
-                                  .buffer_wait = true,
-                                  .drive_miso = true});
+    const bool ok = Client::init(clock, {.mode = SpiMode::mode0,
+                                         .lsb_first = false,
+                                         .buffer_mode = true,
+                                         .buffer_wait = true,
+                                         .drive_miso = true});
     hold_ss_up();
     return ok;
 }
@@ -164,11 +164,11 @@ SpiMode mode_of(uint8_t m) {
 bool apply_cfg(const spilink::Cfg& c, bool drive_miso = true) {
     const bool buffered = c.regime != spilink::regime_normal;
     const bool wait = c.regime == spilink::regime_buffer_wait;
-    const bool ok = Client::init({.mode = mode_of(c.mode),
-                                  .lsb_first = c.dord != 0,
-                                  .buffer_mode = buffered,
-                                  .buffer_wait = wait,
-                                  .drive_miso = drive_miso});
+    const bool ok = Client::init(clock, {.mode = mode_of(c.mode),
+                                         .lsb_first = c.dord != 0,
+                                         .buffer_mode = buffered,
+                                         .buffer_wait = wait,
+                                         .drive_miso = drive_miso});
     hold_ss_up();
     return ok;
 }

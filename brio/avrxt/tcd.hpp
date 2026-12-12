@@ -73,13 +73,23 @@
  *  - The verbs of disciplines 1 and 2 wait: each polls STATUS.ENRDY or
  *    STATUS.CMDRDY at most `spins` times (tcd_sync_spins, 65535, by
  *    default) and returns false when the window never opened, a CLK_TCD
- *    source that is not running being the usual cause. On CLK_PER both
- *    windows reopen within one further read (measured,
- *    docs/avrxt/tcd.md); on a slow CLK_TCD the wait is that clock's.
+ *    source that is not running being the usual cause. On CLK_PER the
+ *    window reopens within one further read after an ENABLE write and
+ *    after a SYNC strobe (measured, docs/avrxt/tcd.md); after an
+ *    end-of-cycle request (SYNCEOC) it stays shut for most of the cycle -
+ *    about 83 % of a 43.7 ms cycle strobed at its start (measured, the
+ *    same page) - and reopens before the cycle ends, once the request has
+ *    been taken with the buffers' values: a write made then waits for
+ *    the next update. So a duty() under AUPDATE called twice in one cycle
+ *    waits most of that cycle. The bounded wait covers the longest cycle
+ *    on CLK_PER (65535
+ *    polls of about 21 cycles, 1.38 million, against 4096 x 256); on a
+ *    CLK_TCD slower than CLK_PER it may not, and the verb answers false.
  *    The compare and dither setters, TcdPwm::duty(), sync() and
  *    sync_at_end() are among them; a sequence of them (TcdPwm::duty()
  *    writes two or three compares) is not atomic against another caller,
- *    so one context drives an instance's compares.
+ *    so one context drives an instance's compares - main context under a
+ *    dynamic clock, whose round writes them too (TcdPwm::commit()).
  *  - The interrupt bodies - ovf() for TCD0_OVF_vect, take_triggers() for
  *    TCD0_TRIG_vect - are called from the program's ISR() for that
  *    vector and nowhere else; each clears its flags with one store.
@@ -99,7 +109,9 @@
  *     and the AUPDATE path may only be issued while STATUS.CMDRDY is
  *     '1'; the same bounded wait guards them, and the double-buffered
  *     registers (CMPxSET/CLR, DLYCTRL/DLYVAL, DITCTRL/DITVAL, DBGCTRL)
- *     are written under it too.
+ *     are written under it too - the compares while the TCD runs; a
+ *     disabled TCD takes them with no wait, as the initialization does
+ *     (25.3.2), and loads them at its enable.
  *  3. The static registers (CTRLB, CTRLC, CTRLD, EVCTRLA/B, INPUTCTRLA/
  *     B, FAULTCTRL and every CTRLA bit except ENABLE) cannot be written
  *     while the TCD is enabled. The setters enforce it: they return
@@ -581,9 +593,12 @@ struct TcdActivity {
 // ---- the resource -----------------------------------------------------------
 
 /// How many spins the bounded ENRDY/CMDRDY waits take before giving up.
-/// A closed window costs a handful of CLK_TCD cycles; a source that is
-/// not running never opens it, and the verb returns false instead of
-/// hanging the program.
+/// A window closed by an ENABLE write or a SYNC strobe costs a handful of
+/// CLK_TCD cycles; one closed by an end-of-cycle request (SYNCEOC, or
+/// AUPDATE's CMPBCLR high-byte write) stays shut for most of the cycle,
+/// until the request is taken (the header's opening); a source that is not
+/// running never opens it,
+/// and the verb returns false instead of hanging the program.
 inline constexpr uint16_t tcd_sync_spins = 0xFFFFu;
 
 template <uint8_t n>
@@ -779,24 +794,43 @@ public:
     // auto-updating application calls last.
 
     static bool compare_a_set(uint16_t v, uint16_t spins = tcd_sync_spins) {
-        if (!wait_command_ready(spins)) return false;
+        if (!buffer_ready(spins)) return false;
         write12(regs().CMPASETL, regs().CMPASETH, v);
         return true;
     }
     static bool compare_a_clear(uint16_t v, uint16_t spins = tcd_sync_spins) {
-        if (!wait_command_ready(spins)) return false;
+        if (!buffer_ready(spins)) return false;
         write12(regs().CMPACLRL, regs().CMPACLRH, v);
         return true;
     }
     static bool compare_b_set(uint16_t v, uint16_t spins = tcd_sync_spins) {
-        if (!wait_command_ready(spins)) return false;
+        if (!buffer_ready(spins)) return false;
         write12(regs().CMPBSETL, regs().CMPBSETH, v);
         return true;
     }
     static bool compare_b_clear(uint16_t v, uint16_t spins = tcd_sync_spins) {
-        if (!wait_command_ready(spins)) return false;
+        if (!buffer_ready(spins)) return false;
         write12(regs().CMPBCLRL, regs().CMPBCLRH, v);
         return true;
+    }
+    /// The double-buffer discipline for one compare or dither write: CMDRDY
+    /// while the TCD runs (25.3.3.1); none while it is disabled, where the
+    /// initialization sequence writes the compares before the enable with
+    /// no check (25.3.2, as init() does) and the enable loads them - so a
+    /// request a write made while disabled (AUPDATE's CMPBCLR high byte)
+    /// never holds a later write back. ENABLE is asked at every poll: a TCD
+    /// going down under a stop_at_end() ends the wait. The CMDRDY wait is
+    /// also what keeps a write from riding an update already requested: the
+    /// window reopens once the request has been taken with the buffers'
+    /// values - before the end of the cycle, about 83 % into a 43.7 ms one
+    /// after a SYNCEOC at its start - and a write made then is loaded by
+    /// the next update alone (test_avr_tcd o legs 8 and 9, measured). False
+    /// when a running TCD's window never opened.
+    static bool buffer_ready(uint16_t spins) {
+        while (spins--) {
+            if (!enabled() || command_ready()) return true;
+        }
+        return !enabled() || command_ready();
     }
     static uint16_t compare_a_set() { return read12(regs().CMPASETL, regs().CMPASETH); }
     static uint16_t compare_a_clear() { return read12(regs().CMPACLRL, regs().CMPACLRH); }
@@ -807,7 +841,7 @@ public:
     /// adopted at the next update condition.
     static bool dither(uint8_t v, uint16_t spins = tcd_sync_spins) {
         if (v > 0x0F) return false;
-        if (!wait_command_ready(spins)) return false;
+        if (!buffer_ready(spins)) return false;
         regs().DITVAL = v;
         return true;
     }
@@ -1152,11 +1186,14 @@ constexpr uint32_t tcd_pwm_period(uint32_t cnt_hz, uint32_t hz, uint16_t period_
  *
  * A ClockUser: commit() re-derives the period from the new CLK_PER when
  * the TCD is clocked from CLK_PER and the caller asked for a frequency,
- * and prepare() refuses a clock at which that period does not fit; with
- * a period in ticks only the counter's rate moves (counter_hz(),
- * cycle_hz()), and commit() refreshes that figure alone, the outputs
- * untouched; a TCD on OSCHF, the PLL or EXTCLK does not move with the
- * main clock at all, and a released task owns no timer: commit() then
+ * keeps the dead times never shorter in time than configured and the
+ * duty the program asked as the same fraction of the period, and writes
+ * the four compares alone; prepare() refuses a clock at which that
+ * geometry does not fit. With a period in ticks only the counter's rate
+ * moves (counter_hz(), cycle_hz()) unless a faster counter makes the dead
+ * times grow. A TCD on OSCHF, the PLL or EXTCLK does not move with the
+ * main clock at all, and a released task, or one whose TCD the program
+ * has reconfigured through the resource, owns no timer: commit() then
  * leaves it alone.
  *
  *   using Pwm = brio::TcdPwm<brio::TcdRoute::def>;
@@ -1194,7 +1231,10 @@ struct TcdPwm {
             }
             const Kept was = kept();
             cfg_ = cfg;
-            if (apply(src_hz)) return true;
+            if (apply(src_hz)) {
+                dead_hz_ = counter_hz_;              // the rate the dead times were asked at
+                return true;
+            }
             // Refused by the resource, after apply() wrote the figures: the
             // timer still running runs what was kept, and a timer left off
             // (the final ENRDY window, or one stopped before) runs nothing
@@ -1212,31 +1252,40 @@ struct TcdPwm {
 
     /// ClockUser (util/clock.hpp): only a running task on a TCD clocked
     /// from CLK_PER has anything to follow - one released, or never
-    /// started, owns no timer, and one on OSCHF, the PLL or EXTCLK does
-    /// not move; those answer ready and commit nothing. serves() is true
-    /// for every rate (the configuration is a run-time figure). prepare()
-    /// answers `cannot` when a rate asked in hertz gives, at `clk_per_hz`,
-    /// a period outside 4..4096 ticks or one too short for the two dead
-    /// times (init()'s refusals), `ready` otherwise: the counter runs
-    /// free, nothing is in flight. commit() re-derives the whole geometry
-    /// for a rate in hertz - Tcd<0>::init() again, the outputs
-    /// reprogrammed, the duty back to the configured one - leaving the
-    /// TCD as it found it once a disable in flight has landed: one the
-    /// program stopped (stop(), or stop_at_end() whose cycle has not
-    /// ended yet) is configured with no enable, and the interrupt enables
-    /// are put back. For a period in ticks no register depends on the
-    /// rate. Either way counter_hz() and cycle_hz() then tell the
-    /// counter's rate at `clk_per_hz` - also at a rate prepare() would
-    /// refuse, where commit() writes no register and fail_over() answers
-    /// false. Where Tcd<0>::init() refuses (an ENRDY window that never
-    /// opened), every figure stays as it was and fail_over() answers
-    /// false. prepare() never waits; commit() and fail_over() with a rate
-    /// in hertz wait as Tcd<0>::init() does - bounded polls of ENRDY, each
-    /// at most tcd_sync_spins reads, the first of them out to the end of
-    /// the cycle a stop_at_end() left in flight. Main context.
+    /// started, owns no timer, one on OSCHF, the PLL or EXTCLK does not
+    /// move, and one whose TCD no longer holds what the task wrote (the
+    /// clock and prescalers, one ramp, CTRLC's output plumbing, FAULTCTRL,
+    /// CMPBCLR: holds()) has been given to another driver or reconfigured
+    /// through the resource; those answer ready and commit nothing.
+    /// serves() is true for every rate (the configuration is a run-time
+    /// figure). The dead times are kept in TIME, never shorter than
+    /// configured (dead_at(): rounded up to whole ticks at the new
+    /// counter rate; with a period in ticks they only grow). prepare()
+    /// answers `cannot` when, at `clk_per_hz`, a rate asked in hertz gives a
+    /// period outside 4..4096 ticks, or the period leaves no room for the
+    /// two dead times so kept (init()'s refusals at that rate), `ready`
+    /// otherwise: the counter runs free, nothing is in flight. commit()
+    /// re-derives the geometry - the period, the dead times as kept, the
+    /// duty kept as the fraction of the period it was asked at
+    /// (kept_duty()) - and writes the four compares alone (reapply()): no
+    /// static register, no enable, no pin, no interrupt enable, so what the
+    /// program set beside the task (an event input, a fault, the delay
+    /// block, the dither) stays, and a TCD the program stopped stays off.
+    /// For a period in ticks whose dead times stand as they are, no
+    /// register depends on the rate. Either way counter_hz() and cycle_hz()
+    /// then tell the counter's rate at `clk_per_hz` - also at a rate
+    /// prepare() would refuse, where commit() writes no register and
+    /// fail_over() answers false. Where a CMDRDY window never opens, every
+    /// figure stays as it was and fail_over() answers false. prepare()
+    /// never waits; a commit() and a fail_over() that re-derive wait in
+    /// bounded polls (tcd_sync_spins reads each) - for ENRDY once, out to
+    /// the end of a cycle a stop_at_end() left in flight, then for CMDRDY
+    /// before each compare and the strobe. Under a dynamic clock the commit
+    /// is a second driver of the compares: duty() is then called from main
+    /// context alone, as the commit is. Main context.
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t clk_per_hz) {
-        if (!on_clk_per() || cfg_.hz == 0) return ClockReady::ready;
+        if (!on_clk_per() || !holds()) return ClockReady::ready;
         return period_at(clk_per_hz) != 0 ? ClockReady::ready : ClockReady::cannot;
     }
     static void commit(uint32_t clk_per_hz) { (void)follow(clk_per_hz); }
@@ -1269,6 +1318,7 @@ struct TcdPwm {
         if (!T::compare_a_clear(a_clr)) return false;
         if (!T::compare_b_set(b_set)) return false;
         duty_ = v;
+        requested_ = true;                   // the program's request: a round scales from it
         // With AUPDATE the write of CMPBCLR's high byte is the request,
         // so rewriting the (unchanged) period is what schedules the
         // update - and it costs nothing else.
@@ -1292,25 +1342,111 @@ private:
     /// counting CLK_PER.
     static bool on_clk_per() { return period_ != 0 && cfg_.clock == TcdClock::clkper; }
 
-    /// apply()'s geometry test at `clk_per_hz`, through tcd_pwm_period():
-    /// the period in counter ticks, 0 when it does not fit 12 bits or
-    /// leaves no room for the two dead times.
+    /// The TCD still holds the configuration the task wrote: CTRLA's clock
+    /// and the two prescalers (ENABLE aside: a task the program stopped is
+    /// still the task's), one ramp in CTRLB, CTRLC's output plumbing
+    /// (AUPDATE as asked, CMPCSEL/CMPDSEL, no override, no FIFTY),
+    /// FAULTCTRL's outputs and fault levels, and CMPBCLR = period - 1. Any
+    /// other driver's configuration, or the program's own through the
+    /// resource, differs in one of them unless it is this geometry's
+    /// complementary pair by another name. Six 8-bit loads (CTRLA, CTRLB,
+    /// CTRLC, FAULTCTRL, and CMPBCLR's two: the TCD reads its compares a
+    /// byte at a time, no TEMP register among them, 25.4); main context.
+    static bool holds() {
+        auto& r = T::regs();
+        const TcdConfig c = config();
+        const uint8_t ctrla = static_cast<uint8_t>(static_cast<uint8_t>(c.clock) |
+                                                   static_cast<uint8_t>(c.sync_prescaler) |
+                                                   static_cast<uint8_t>(c.count_prescaler));
+        const uint8_t ctrlc = static_cast<uint8_t>(
+            (c.auto_update ? TCD_AUPDATE_bm : 0) |
+            (c.wo_c == TcdWaveformSelect::pwm_b ? TCD_CMPCSEL_bm : 0) |
+            (c.wo_d == TcdWaveformSelect::pwm_b ? TCD_CMPDSEL_bm : 0));
+        const uint8_t fault = static_cast<uint8_t>(
+            TCD_CMPAEN_bm | TCD_CMPBEN_bm |
+            (c.enable_woc ? TCD_CMPCEN_bm : 0) | (c.enable_wod ? TCD_CMPDEN_bm : 0) |
+            (c.fault_woa ? TCD_CMPA_bm : 0) | (c.fault_wob ? TCD_CMPB_bm : 0) |
+            (c.fault_woc ? TCD_CMPC_bm : 0) | (c.fault_wod ? TCD_CMPD_bm : 0));
+        return (r.CTRLA & static_cast<uint8_t>(~TCD_ENABLE_bm)) == ctrla &&
+               r.CTRLB == static_cast<uint8_t>(TcdWaveform::one_ramp) && r.CTRLC == ctrlc &&
+               r.FAULTCTRL == fault && T::compare_b_clear() == c.compare_b_clear;
+    }
+
+    /// The duty a round keeps (25.3.3.2.1: in one ramp the on-time of WOA is
+    /// CMPACLR - CMPASET ticks of a cycle CMPBCLR + 1 ticks long, so the
+    /// fraction of the cycle WOA drives is duty / period): `duty` ticks of
+    /// a `from`-tick period scaled to a `to`-tick one, rounded to the
+    /// nearest tick (a half tick up), and clipped to `max`, the on-time the
+    /// new period leaves after the two dead times (dead_at()). A
+    /// rate asked in hertz keeps the cycle's length in time, so the scaled
+    /// duty keeps WOA's on-time in time too, to the tick. Widths: duty <=
+    /// 4095 and to <= 4096, so the product stays under 2^24; 32 bits.
+    static constexpr uint16_t kept_duty(uint16_t duty, uint16_t from, uint16_t to, uint16_t max) {
+        const uint32_t scaled = (static_cast<uint32_t>(duty) * to + from / 2u) / from;
+        return scaled > max ? max : static_cast<uint16_t>(scaled);
+    }
+
+    /// apply()'s geometry test at `clk_per_hz`, through tcd_pwm_period(),
+    /// with the dead times dead_at() keeps there: the period in counter
+    /// ticks, 0 when it does not fit 12 bits or leaves no room for the two
+    /// dead times.
     static uint32_t period_at(uint32_t clk_per_hz) {
-        return tcd_pwm_period(tcd_counter_hz(clk_per_hz, cfg_.sync_prescaler, cfg_.count_prescaler),
-                              cfg_.hz, cfg_.period_ticks, cfg_.dead_time_ticks);
+        const uint32_t cnt_hz = tcd_counter_hz(clk_per_hz, cfg_.sync_prescaler, cfg_.count_prescaler);
+        return tcd_pwm_period(cnt_hz, cfg_.hz, cfg_.period_ticks, dead_at(cnt_hz));
+    }
+
+    /// The dead time a round keeps at a counter rate of `cnt_hz`, in ticks:
+    /// never shorter in TIME than the one configured, which init() asked
+    /// at dead_hz_ - so ceil(dead x cnt_hz / dead_hz_), the time the
+    /// configuration gave rounded up to the next whole tick. With a rate in
+    /// hertz the dead times follow the counter as the cycle does (fewer
+    /// ticks at a slower counter, the same time or a fraction of a tick
+    /// more); with a period in ticks the geometry is the program's in
+    /// ticks, so they only ever grow, where a faster counter would make
+    /// them shorter in time than asked. The configured figure where no
+    /// rate was recorded (an init() with a static clock's tag). Widths:
+    /// dead <= 4095 and a counter under 2^26 (48 MHz): 64 bits; the
+    /// division runs in prepare() and commit() only, never in an image
+    /// with a static clock. Saturated at 0xFFFF, which no period holds:
+    /// tcd_pwm_period() then refuses.
+    static uint16_t dead_at(uint32_t cnt_hz) {
+        const uint16_t dead = cfg_.dead_time_ticks;
+        if (dead_hz_ == 0 || cnt_hz == dead_hz_ || dead == 0) return dead;
+        const uint64_t need = (static_cast<uint64_t>(dead) * cnt_hz + dead_hz_ - 1u) / dead_hz_;
+        const uint16_t kept = need > 0xFFFFu ? static_cast<uint16_t>(0xFFFFu) : static_cast<uint16_t>(need);
+        return cfg_.hz == 0 && kept < dead ? dead : kept;
     }
 
     /// commit()'s work, and whether the task follows `clk_per_hz`: true
-    /// with nothing to follow (not running, not on CLK_PER) or a period in
-    /// ticks; false, no register written and the counter's rate moved
-    /// alone, at a rate the configuration cannot make; reapply()'s answer
+    /// with nothing to follow (not running, not on CLK_PER, the TCD not the
+    /// task's any more) or a period in ticks whose dead times stand as they
+    /// are; false, no register written and the counter's rate moved
+    /// alone, at a rate the configuration cannot make (the period, or the
+    /// dead times dead_at() keeps, do not fit); reapply()'s answer
     /// otherwise.
     static bool follow(uint32_t clk_per_hz) {
         if (!on_clk_per()) return true;
-        if (cfg_.hz == 0 || period_at(clk_per_hz) == 0) {
-            // No register written: the counter's rate alone follows.
-            counter_hz_ = tcd_counter_hz(clk_per_hz, cfg_.sync_prescaler, cfg_.count_prescaler);
-            return cfg_.hz == 0;
+        if (!holds()) {
+            // Not the task's any more: the figures dropped, no register
+            // touched, so the TCD is never the task's again with a geometry
+            // of the old rate (a new init() takes it back).
+            period_ = 0;
+            max_ = 0;
+            return true;
+        }
+        const uint32_t cnt_hz = tcd_counter_hz(clk_per_hz, cfg_.sync_prescaler, cfg_.count_prescaler);
+        const uint16_t dead = dead_at(cnt_hz);
+        if (tcd_pwm_period(cnt_hz, cfg_.hz, cfg_.period_ticks, dead) == 0) {
+            // A rate the configuration cannot make: no register written,
+            // the counter's rate alone follows.
+            counter_hz_ = cnt_hz;
+            return false;
+        }
+        if (cfg_.hz == 0 && dead == dead_) {
+            // A period in ticks and the dead times as they are: no register
+            // depends on the rate.
+            counter_hz_ = cnt_hz;
+            return true;
         }
         return reapply(clk_per_hz);
     }
@@ -1319,9 +1455,12 @@ private:
     struct Kept {
         TcdPwmConfig cfg;
         uint32_t counter_hz;
-        uint16_t period, dead, a_set, max, duty;
+        uint16_t period, dead, a_set, max, duty, ref_duty, ref_period;
+        bool requested;
     };
-    static Kept kept() { return {cfg_, counter_hz_, period_, dead_, a_set_, max_, duty_}; }
+    static Kept kept() {
+        return {cfg_, counter_hz_, period_, dead_, a_set_, max_, duty_, ref_duty_, ref_period_, requested_};
+    }
     static void restore(const Kept& k) {
         cfg_ = k.cfg;
         counter_hz_ = k.counter_hz;
@@ -1330,39 +1469,74 @@ private:
         a_set_ = k.a_set;
         max_ = k.max;
         duty_ = k.duty;
+        ref_duty_ = k.ref_duty;
+        ref_period_ = k.ref_period;
+        requested_ = k.requested;
     }
 
-    /// commit()'s apply() for a rate in hertz at `clk_per_hz`: the same
-    /// geometry and the same Tcd<0>::init(), with the instance left as
-    /// found - enabled only when it was, read once ENRDY says a disable in
-    /// flight has landed (25.5.5: after a DISEOC strobe ENRDY stays low
-    /// until the TCD is down), the interrupt enables put back (init()
-    /// writes INTCTRL 0). False as apply() is, and then every figure as it
-    /// was before the call.
+    /// commit()'s work where the geometry moves: the period (a rate in
+    /// hertz), the dead times dead_at() keeps, and the duty the program
+    /// asked kept as the same fraction of the period - the four compares
+    /// and nothing else. A round changes the counter's rate and nothing
+    /// else the TCD holds (its clock source and prescalers stay), so no
+    /// static register is written, the TCD is never disabled, and what the
+    /// program set beside the task through the resource - the event inputs
+    /// and their modes (a fault input), the delay block, the dither, the
+    /// interrupt enables - stays as it is. The four compares are written
+    /// through the double buffer (25.3.3.1) - under CMDRDY (tcd_sync_spins
+    /// polls) where the TCD runs, with no wait where it is off (25.3.2) -
+    /// and the update this commit requests loads them at the end of the
+    /// cycle in progress (AUPDATE's CMPBCLR high-byte write, or a SYNCEOC
+    /// strobe), or the next enable loads them where the TCD is off, read
+    /// once ENRDY says a disable in flight has landed (25.5.5: after a
+    /// DISEOC strobe ENRDY stays low until the TCD is down). An update requested
+    /// before (a duty() under AUPDATE, the program's sync_at_end()) is
+    /// pending in the cycle the commit runs in; the CMDRDY wait before the
+    /// first compare holds the commit until the request has been taken
+    /// with the old values (CMDRDY reopens then, before the cycle ends:
+    /// test_avr_tcd o leg 8), and a compare written after it does not ride
+    /// that request (letter o leg 9: SYNCEOC and AUPDATE's request, at /1
+    /// and at /256, every run), so no update loads a mix of old and new
+    /// compares, nor a compare between its two byte stores (no TEMP among
+    /// them: no order of whole registers could cover that).
+    /// Until they land the old geometry runs at the new rate, as it has
+    /// since the switch.
+    /// The duty is the program's request - the last duty(v), or init()'s
+    /// where duty() was never called - with the period it was asked at
+    /// (ref_duty_, ref_period_, taken when requested_ marks a new one),
+    /// scaled at every round from that request and clipped to the new
+    /// max(): a round trip back to the period it was asked at gives it back
+    /// exactly, whatever a round between clipped.
+    /// False when a CMDRDY window never opened, and then every figure as it
+    /// was before the call (the compares written so far are the TCD's: the
+    /// geometry on the wire is then not the task's figures).
     static bool reapply(uint32_t clk_per_hz) {
         const uint32_t cnt_hz = tcd_counter_hz(clk_per_hz, cfg_.sync_prescaler, cfg_.count_prescaler);
-        const uint32_t period = tcd_pwm_period(cnt_hz, cfg_.hz, cfg_.period_ticks, cfg_.dead_time_ticks);
+        const uint16_t dead = dead_at(cnt_hz);
+        const uint32_t period = tcd_pwm_period(cnt_hz, cfg_.hz, cfg_.period_ticks, dead);
         if (period == 0) return false;
         (void)T::wait_enable_ready();        // a stop_at_end() in flight has landed: ENABLE now tells
-        const bool on = T::enabled();
-        const uint8_t ints = T::regs().INTCTRL;
         const Kept was = kept();
-        const uint16_t dead = cfg_.dead_time_ticks;
+        if (requested_) {                    // a duty() or an init() since the last round: the new request
+            ref_duty_ = duty_;
+            ref_period_ = period_;
+            requested_ = false;
+        }
         counter_hz_ = cnt_hz;
         period_ = static_cast<uint16_t>(period);
         dead_ = dead;
         a_set_ = dead == 0 ? 0u : static_cast<uint16_t>(dead - 1u);
         max_ = static_cast<uint16_t>(period_ - 1u - a_set_ - dead_);
-        uint16_t duty = cfg_.duty_ticks;
-        if (duty == 0 || duty > max_) duty = static_cast<uint16_t>(max_ / 2u);
-        duty_ = duty;
-        TcdConfig c = config();
-        c.enable = on;
-        const bool ok = T::init(c);
-        T::regs().INTCTRL = ints;
+        duty_ = kept_duty(ref_duty_, ref_period_, period_, max_);
+        const uint16_t a_clr = static_cast<uint16_t>(a_set_ + duty_);
+        const uint16_t b_set = static_cast<uint16_t>(a_clr + dead_);
+        bool ok = T::compare_a_set(a_set_) && T::compare_a_clear(a_clr) && T::compare_b_set(b_set) &&
+                  T::compare_b_clear(static_cast<uint16_t>(period_ - 1u));   // last: with AUPDATE, the request
+        if (ok && !cfg_.auto_update && T::enabled()) ok = T::sync_at_end();
         if (!ok) restore(was);
         return ok;
     }
+
     /// The resource configuration of the geometry kept (apply()'s, field
     /// for field).
     static TcdConfig config() {
@@ -1415,6 +1589,7 @@ private:
         uint16_t duty = cfg_.duty_ticks;
         if (duty == 0 || duty > max_) duty = static_cast<uint16_t>(max_ / 2u);
         duty_ = duty;
+        requested_ = true;                   // the configured duty is the request until duty()
 
         const uint16_t a_clr = static_cast<uint16_t>(a_set_ + duty_);
         const uint16_t b_set = static_cast<uint16_t>(a_clr + dead_);
@@ -1449,6 +1624,19 @@ private:
     static inline uint16_t a_set_ = 0;
     static inline uint16_t max_ = 0;
     static inline uint16_t duty_ = 0;
+    /// The duty the program asked - the last duty(v), or init()'s - and the
+    /// period it was asked at: what a round scales the duty from
+    /// (reapply()). duty() and init() mark a new request alone (one byte,
+    /// the one store the control-loop verb pays for it, a fixed clock's
+    /// image included); reapply() takes duty_ and period_ as the request
+    /// when it finds the mark - neither moves between a duty() and the
+    /// next round.
+    static inline uint16_t ref_duty_ = 0;
+    static inline uint16_t ref_period_ = 0;
+    static inline bool requested_ = false;
+    /// The counter rate the dead times were configured at (init() under a
+    /// dynamic clock); 0 where none was recorded.
+    static inline uint32_t dead_hz_ = 0;
 };
 
 static_assert(ClockUser<TcdPwm<TcdRoute::def>>);

@@ -65,6 +65,10 @@
 //   i  the surface nothing on this board can stage: the PVD at every
 //      threshold and its EXTI line, the wake-up pins and the one flag
 //      they share, the backup regulator, and the DBGMCU bits AS FOUND
+//   w  THE WFE PATH, Pwr::enter(sleep, true), with PRIMASK set: an event
+//      waiting ends it at once; emptied, the masked tick does not and the
+//      RTC's EXTI line in event mode does; with SEVONPEND the masked tick's
+//      pend does
 //
 //   s  (by name only) STANDBY. The 1.2 V domain is powered off and the
 //      wake comes back THROUGH THE RESET VECTOR, so this letter reboots
@@ -129,11 +133,23 @@ constexpr Serial serial;
 // names all six.
 // ---------------------------------------------------------------------------
 #if defined(STM32F411xE)
+// Three rungs beside the crystal's PLL: 92 MHz from the PLL FED BY THE HSI
+// (in scale 1, above scale 2's 84 MHz ceiling; 92 and not 96 because the
+// rung carries the RC's tolerance, and DS10314 table 39's +4.5 % over -40 to
+// 105 C makes 92 MHz 96.1, inside the part's 100 MHz and PCLK1's 50, where
+// 96 would reach 100.3), 84 MHz, the one rate of the
+// pack in regulator scale 2's band (RM0383 5.1.3 and the reserve's ladder:
+// scale 3 to 64 MHz, scale 2 to 84, scale 1 to 100), and the 25 MHz crystal
+// UNDIVIDED, Clock<hse> with no PLL - the root no board's boot rate uses.
 using R0 = Clock<ClockSource::pll_hse, 100'000'000, 25'000'000>;
+using R2a = Clock<ClockSource::pll_hsi, 92'000'000>;
 using R1 = Clock<ClockSource::pll_hse, 84'000'000, 25'000'000>;
 using R2 = Clock<ClockSource::pll_hse, 48'000'000, 25'000'000>;
+using Rh = Clock<ClockSource::hse, 25'000'000, 25'000'000>;
 using R3 = Clock<ClockSource::hsi, 16'000'000>;
-using RatePack = Rates<R0, R1, R2, R3>;
+using RatePack = Rates<R0, R2a, R1, R2, Rh, R3>;
+#define POWER_SCALE2_AND_PLL_HSI 1
+#define POWER_HSE_UNDIVIDED 1
 #elif defined(STM32F429xx) || defined(STM32F469xx)
 using R0 = Clock<ClockSource::pll_hse, 180'000'000, 8'000'000>;
 using R1 = Clock<ClockSource::pll_hse, 168'000'000, 8'000'000>;
@@ -143,7 +159,7 @@ using R4 = Clock<ClockSource::pll_hse, 48'000'000, 8'000'000>;
 using R5 = Clock<ClockSource::hsi, 16'000'000>;
 using RatePack = Rates<R0, R1, R2, R3, R4, R5>;
 #else
-// Two rungs the other packs have not: 144 MHz, the one rate of the pack
+// Two rungs the STM32F429 and STM32F469 packs have not: 144 MHz, the one rate of the pack
 // in regulator scale 2's band (RM0390 3.4.1 note: scale 3 to 120 MHz, scale 2
 // to 144), and 96 MHz from the PLL FED BY THE HSI - the root no board's
 // boot rate uses.
@@ -859,6 +875,10 @@ void tf_ladder() {
 #if defined(POWER_SCALE2_AND_PLL_HSI)
     uint8_t scale_at[16] = {};
     uint32_t ppm_at[16] = {};
+    bool slow_at[16] = {};
+#endif
+#if defined(POWER_HSE_UNDIVIDED)
+    SysclkSource sws_at[16] = {};
 #endif
 
     // Down the pack (the pack is ordered top rate first), then up again.
@@ -882,6 +902,10 @@ void tf_ladder() {
 #if defined(POWER_SCALE2_AND_PLL_HSI)
         scale_at[i] = static_cast<uint8_t>(Pwr::scale());
         ppm_at[i] = ppm;
+        slow_at[i] = err > 0;
+#endif
+#if defined(POWER_HSE_UNDIVIDED)
+        sws_at[i] = Rcc::sysclk_status();
 #endif
         print(serial, "  rate ", static_cast<uint32_t>(i), ": ", SysClock::hz(),
               " Hz (PCLK1 ", SysClock::pclk1_hz(), ", PCLK2 ", SysClock::pclk2_hz(),
@@ -957,19 +981,53 @@ void tf_ladder() {
     bench.verdict("the ladder ended where it started",
                   SysClock::rate_index() == start && SysClock::hz() == SysClock::rate_hz(start));
 #if defined(POWER_SCALE2_AND_PLL_HSI)
-    // The two rungs only this pack has, by their index in it.
-    constexpr uint8_t i144 = 2;
+    // The rungs only these packs have, by their index in each. The scale-2
+    // rate sits between a scale-1 rate above it and a scale-3 rate below.
+#if defined(STM32F411xE)
+    constexpr uint8_t i_scale2 = 2;   // 84 MHz
+    constexpr uint8_t i96 = 1;       // the HSI's PLL, 92 MHz here
+    constexpr uint32_t scale2_hz = 84'000'000u;
+    constexpr uint32_t pll_hsi_hz = 92'000'000u;
+    // The HSI's accuracy the bound takes: DS10314 table 39's -8 to +4.5 %
+    // over -40 to 105 C (this board's HSI runs some 4 % slow, outside the
+    // -10 to 85 C row's +-4 %: docs/stm32f4/clock.md), with the wall's
+    // 1800 ppm - the bands the loop above gives an HSI-rooted rate, slow
+    // and fast.
+    constexpr uint32_t pll_hsi_slow_ppm = 86'957u + 1'800u;
+    constexpr uint32_t pll_hsi_fast_ppm = 43'063u + 1'800u;
+    constexpr const char* pll_hsi_sheet = "DS10314 table 39: -8 to +4.5 % from -40 to 105 C";
+#else
+    constexpr uint8_t i_scale2 = 2;   // 144 MHz
     constexpr uint8_t i96 = 4;
-    static_assert(SysClock::rate_hz(i144) == 144'000'000u && SysClock::rate_hz(i96) == 96'000'000u);
-    print(serial, "  144 MHz ran at scale ", scale_at[i144], " (", ppm_at[i144],
-          " ppm); 96 MHz from the HSI-fed PLL at scale ", scale_at[i96], " (", ppm_at[i96],
-          " ppm against the crystal's wall)", crlf);
-    bench.verdict("REGULATOR SCALE 2 is what 144 MHz runs at - the one rate of the pack in "
+    constexpr uint32_t scale2_hz = 144'000'000u;
+    constexpr uint32_t pll_hsi_hz = 96'000'000u;
+    constexpr uint32_t pll_hsi_slow_ppm = 40'000u;
+    constexpr uint32_t pll_hsi_fast_ppm = 40'000u;
+    constexpr const char* pll_hsi_sheet = "DS10693 table 41: 4 % from -10 to 85 C";
+#endif
+    static_assert(SysClock::rate_hz(i_scale2) == scale2_hz && SysClock::rate_hz(i96) == pll_hsi_hz &&
+                  SysClock::rate_regime(i_scale2).scale == VoltageScale::scale2);
+    const uint32_t pll_hsi_band_ppm = slow_at[i96] ? pll_hsi_slow_ppm : pll_hsi_fast_ppm;
+    print(serial, "  ", scale2_hz / 1'000'000u, " MHz ran at scale ", scale_at[i_scale2], " (", ppm_at[i_scale2],
+          " ppm); ", pll_hsi_hz / 1'000'000u, " MHz from the HSI-fed PLL at scale ", scale_at[i96], " (", ppm_at[i96],
+          slow_at[i96] ? " slow" : " fast",
+          " ppm against the crystal's wall, bound ", pll_hsi_band_ppm, " from ", pll_hsi_sheet, ")", crlf);
+    bench.verdict("REGULATOR SCALE 2 is what the pack's scale-2 rate runs at - the one rate of the pack in "
                   "its band - between scale 1 above it and scale 3 below",
-                  scale_at[i144] == 2u && scale_at[i144 - 1u] == 1u && scale_at[i144 + 1u] == 3u);
-    bench.verdict("THE PLL FED BY THE HSI runs the core at 96 MHz, within the HSI's "
-                  "own accuracy (DS10693 table 41: 4 % from -10 to 85 C, the band above)",
-                  ppm_at[i96] <= 40'000u && SysClock::rate_source(i96) == SysclkSource::pll);
+                  scale_at[i_scale2] == 2u && scale_at[i_scale2 - 1u] == 1u && scale_at[i_scale2 + 1u] == 3u);
+    bench.verdict("THE PLL FED BY THE HSI runs the core, within the HSI's "
+                  "own accuracy on the side it errs (the part's sheet, printed above)",
+                  ppm_at[i96] <= pll_hsi_band_ppm && SysClock::rate_source(i96) == SysclkSource::pll);
+#endif
+#if defined(POWER_HSE_UNDIVIDED)
+    // Clock<hse>: the crystal as SYSCLK with no PLL, by its index.
+    constexpr uint8_t i_hse = 4;
+    static_assert(SysClock::rate_hz(i_hse) == 25'000'000u && SysClock::rate_source(i_hse) == SysclkSource::hse);
+    print(serial, "  the 25 MHz crystal undivided: SWS ", static_cast<uint32_t>(sws_at[i_hse]), " (HSE is ",
+          static_cast<uint32_t>(SysclkSource::hse), "), ", ppm_at[i_hse], " ppm against the wall", crlf);
+    bench.verdict("CLOCK<HSE> UNDIVIDED runs the core: SWS reads the HSE at its rung, and its tick agrees with the "
+                  "wall within the HSE-rooted band (5000 ppm, above)",
+                  sws_at[i_hse] == SysclkSource::hse && ppm_at[i_hse] <= 5'000u);
 #endif
 
     // The rate a program NAMES rather than indexes.
@@ -1320,6 +1378,169 @@ void th_timed_site() {
 }
 
 // =============================================================================
+// w - THE WFE PATH: Pwr::enter(mode, use_wfe = true)
+// =============================================================================
+//
+// What WFE waits for is not an interrupt but the EVENT REGISTER, one bit
+// (PM0214's WFE and SEV, and the SCR's SEVONPEND): an event raised before the WFE -
+// by SEV, by an EXTI line in event mode - is waiting in it, and the WFE then
+// clears it and does not sleep at all. Asleep, it wakes on an event: an EXTI line in event mode
+// (RM0383 10.2.3, "wakeup event management"), an interrupt that would preempt
+// what runs, or with SEVONPEND any interrupt entering the pending state, masked
+// or not. The letter runs the Sleep rung with PRIMASK set throughout, so the
+// kernel's tick becomes pending every millisecond and is taken by nobody:
+//   1. SEV, then enter(sleep, true): the event waiting, the WFE returns at once;
+//   2. the register emptied (SEV then WFE), the RTC's wake-up timer armed with
+//      WUTIE on - RM0383 5.3.6 asks the wake-up interrupt enabled in RTC_CR
+//      for a wake through EXTI line 22 in interrupt or event mode, and
+//      13.4.20 says the same of that signal - and its EXTI line then moved to
+//      EVENT mode alone (the interrupt mask closed, the event mask opened, the
+//      NVIC's RTC_WKUP line disabled), then enter(sleep, true): the masked
+//      ticks do not end it, the RTC's event does - 41 counts of RTCCLK/16,
+//      20.02 ms. Should the event never come, nothing ends this WFE but the
+//      suite's independent watchdog (some 32 s, main()): the letter's
+//      time-out is that reset;
+//   3. the tick left pending by stage 2 taken (the guard lifted, the tick
+//      count waited to move), the core then put on the NEXT tick's edge
+//      (at_tick_edge(), once more), the register emptied, SEVONPEND set,
+//      enter(sleep, true): the next tick ENTERING its pending state ends it,
+//      about one tick period after that edge - and SysTick's pending bit read
+//      after the wake says it was the tick. Its time-out: the wake-up timer in
+//      event mode again, armed some 50 ms out before the two edges.
+// Every span is the DWT's cycle count, which runs through a Sleep, at the rate
+// the letter runs at.
+//
+// THE BOUNDS, DERIVED. 1: a WFE that finds the event register set completes
+// at once; with Pwr::enter()'s two calls (arm() and the bus clock), the DSB
+// and the two counter loads around, some 65 cycles by the listing, 0.65 us
+// at 100 MHz - 2 us is a bound no sleep can meet (the next event is a tick or
+// more away). 2: the wake-up timer counts WUT + 1 = 41 periods of RTCCLK/16
+// (2048 Hz on the 32 768 Hz crystal, 488.3 us), 20.02 ms, from WUTE's store,
+// with the prescaler's phase at that store putting the first count up to one
+// period early, and RM0383 17.3.5's note - a change of RTC_CR taken into
+// account after one to two RTCCLK periods, 30.5 to 61 us - putting the start
+// that much late: 20 019.5 - 488.3 + 30.5 = 19 561.7 us at the least, 20 019.5
+// + 61 = 20 080.5 us at the most, plus the wake's few cycles and the ruler's
+// crystal (the HSE, within 250 ppm: 5 us): 19.5 to 20.1 ms. 3: the stage
+// starts within some microseconds of a tick's edge (the tick handler, the
+// return of at_tick_edge()'s poll, the guard, SEV, WFE and the SCR store -
+// tens of cycles each, well under 100 us at the slowest rate of the pack), and
+// the next tick pends one period after that edge: the sleep lasts 900 to
+// 1 050 us, the 50 us above for the wake and the loads. A WFE that returned at
+// once fails the floor. The board whose RTC runs on the LSI (the
+// STM32F429I-DISC1) has no crystal to time the second stage by: there it is
+// printed, not judged.
+
+using RtcEvent = ExtiLine<Rtc::wakeup_exti_line>;
+
+uint32_t cycles_to_us_now(uint32_t cycles) { return cycles / (SysClock::hz() / 1'000'000u); }
+
+void tw_wfe() {
+    feed();
+    if (!wall_up()) {
+        bench.verdict("the wall clock reads", false);
+        return;
+    }
+    console_drain();
+    const ExtiSense sense_before = RtcEvent::sense();
+    const bool armed_before = RtcEvent::armed();
+    uint32_t at_once = 0;
+    uint32_t on_event = 0;
+    uint32_t on_pend = 0;
+    bool alarm = false;
+    bool rtc_flag = false;
+    bool ticks_pended = false;
+    {
+        InterruptGuard guard;
+        // 1. The event waiting.
+        __SEV();
+        uint32_t t0 = Ruler::now();
+        Pwr::enter(PwrMode::sleep, true);
+        at_once = Ruler::now() - t0;
+
+        // 2. The register emptied, the RTC's event the only wake. WUTIE on
+        // (set_wakeup()'s third argument, which also opens the line's interrupt
+        // mask), then the line moved to its event mask alone; the first flag is
+        // 20 ms away, the NVIC's line disabled throughout.
+        Nvic::disable(Rtc::wakeup_irq());
+        alarm = Rtc::set_wakeup(RtcWakeupClock::div16, 40u, true);
+        (void)RtcEvent::configure(ExtiSense::rising);
+        (void)RtcEvent::arm(false);
+        (void)RtcEvent::event(true);
+        __SEV();
+        __WFE();
+        t0 = Ruler::now();
+        if (alarm) {   // with no alarm armed nothing could end this WFE
+            Pwr::enter(PwrMode::sleep, true);
+        }
+        on_event = Ruler::now() - t0;
+        rtc_flag = Rtc::flag(RtcFlag::wakeup);
+        ticks_pended = (SCB->ICSR & SCB_ICSR_PENDSTSET_Msk) != 0u;
+        Rtc::clear_wakeup();
+        (void)RtcEvent::event(false);
+        (void)RtcEvent::clear();
+    }
+    // 3. The tick stage 2 left pending taken (the count moves), then the
+    // next tick's edge; then the register emptied and SEVONPEND set. Its
+    // time-out: the wake-up timer armed again in event mode at 103 counts of
+    // RTCCLK/16, some 50 ms, so a SEVONPEND that did not wake the core ends
+    // in a red verdict (some 48 ms against the 1.05 ms judged), not a reset.
+    // It is armed BEFORE the two edges, whose waits it outlasts (2 ms at
+    // most), so that its synchronizing waits stay out of the stage's start.
+    Nvic::disable(Rtc::wakeup_irq());
+    const bool backstop = Rtc::set_wakeup(RtcWakeupClock::div16, 102u, true);
+    (void)RtcEvent::configure(ExtiSense::rising);
+    (void)RtcEvent::arm(false);
+    (void)RtcEvent::event(true);
+    at_tick_edge();
+    at_tick_edge();
+    bool pended_at_wake = false;
+    {
+        InterruptGuard guard;
+        __SEV();
+        __WFE();
+        Pwr::event_on_pending(true);
+        const uint32_t t0 = Ruler::now();
+        if (backstop) {
+            Pwr::enter(PwrMode::sleep, true);
+        }
+        on_pend = Ruler::now() - t0;
+        pended_at_wake = (SCB->ICSR & SCB_ICSR_PENDSTSET_Msk) != 0u;
+        Pwr::event_on_pending(false);
+        Rtc::clear_wakeup();
+        (void)RtcEvent::event(false);
+        (void)RtcEvent::clear();
+    }
+    (void)RtcEvent::configure(sense_before);
+    (void)RtcEvent::arm(armed_before);
+    const uint32_t at_once_ns = static_cast<uint32_t>(static_cast<uint64_t>(at_once) * 1000u /
+                                                      (SysClock::hz() / 1'000'000u));
+    const uint32_t event_us = cycles_to_us_now(on_event);
+    const uint32_t pend_us = cycles_to_us_now(on_pend);
+    print(serial, "  WFE with the event waiting: ", at_once, " cycles (", at_once_ns, " ns); with it emptied and "
+          "PRIMASK set: woken by the RTC's EXTI event after ", event_us, " us (the masked tick ",
+          ticks_pended ? "pending" : "NOT pending", ", WUTF ", rtc_flag ? "set" : "clear", "); with SEVONPEND: "
+          "woken after ", pend_us, " us (the tick ", pended_at_wake ? "pending" : "NOT pending", " at the wake)",
+          crlf);
+    bench.verdict("AN EVENT WAITING ENDS THE WFE AT ONCE: after SEV, enter(sleep, true) returns within 2 us",
+                  at_once_ns <= 2'000u);
+    bench.verdict("the wake-up timer was armed and its flag stood at the wake", alarm && rtc_flag);
+    if (wall_is_crystal) {
+        bench.verdict("WITH THE REGISTER EMPTIED, A MASKED INTERRUPT DOES NOT END IT and the RTC's EXTI line in event "
+                      "mode does: 19.5 to 20.1 ms, the masked tick left pending",
+                      event_us >= 19'500u && event_us <= 20'100u && ticks_pended);
+    } else {
+        print(serial, "  (the RTC runs on the LSI here: the second stage is printed, not judged)", crlf);
+        bench.verdict("WITH THE REGISTER EMPTIED, A MASKED INTERRUPT DOES NOT END IT: the masked tick left pending, "
+                      "the sleep longer than a tick",
+                      ticks_pended && event_us > 1'050u);
+    }
+    bench.verdict("SEVONPEND: the tick entering its pending state, masked, ends the WFE one period after the "
+                  "edge the stage started on (900 to 1050 us), the tick pending at the wake",
+                  pend_us >= 900u && pend_us <= 1'050u && pended_at_wake);
+}
+
+// =============================================================================
 // i - the surface nothing on this board can stage
 // =============================================================================
 void ti_surface() {
@@ -1651,6 +1872,7 @@ int main() {
     bench.letter('g', "a Stop through a real kernel", tg_kernel_stop);
     bench.letter('h', "the timed site: the deadline met on the wall", th_timed_site);
     bench.letter('i', "the surface nothing here can stage", ti_surface);
+    bench.letter('w', "the WFE path: an event waiting, the RTC's EXTI event, SEVONPEND", tw_wfe);
     bench.letter('u', "a baud change never waits: the console under a line, then idle", tu_baud_change);
     bench.letter('v', "a dynamic clock's switch never waits: busy under the console's line, then done",
                  tv_busy_switch);

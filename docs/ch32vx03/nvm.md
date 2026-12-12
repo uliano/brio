@@ -715,6 +715,13 @@ erase each at the end of the tail, and `r` reads what `s` left there at
   and a program come back `refused_rate` (0x40000000) with nothing
   written and the medium's `erase()` answers false; back at 96 MHz the
   access clock is 48 MHz against the chapter's 60 MHz ceiling.
+- **The refusal after a round that raised the rate under a whole access
+  clock** (letter `g`, ten runs on the CH32V203C8T6 and ten on the
+  CH32V303CBT6): SCKMOD made whole at 48 MHz and a round to 96 MHz, the
+  array then read at 96 MHz, over the chapter's 60 - and an erase and a
+  program both come back `refused_rate` (0x40000000), the verbs reading
+  SCKMOD at the call and asking the rate before they write any register
+  of the operation; the access clock is put back at half afterwards.
 - **The page cycle** (letter `w`, one erase): a 256-byte page erased
   with no error in 9770 us on the CH32V203C8 and 16862 us on the
   CH32V303VC, reading 0xE339E339 afterwards; a whole page
@@ -836,12 +843,6 @@ Driver gaps, each with its reason:
   first program that needs the room.
 
 Implemented but not bench-verified, each with what would measure it:
-
-- **The refusal after a round that raised the rate under a whole access
-  clock** (letter g's second half): SCKMOD made whole at 48 MHz, a round
-  to 96 MHz, and an erase and a program answering `refused_rate` with
-  nothing written - written and built, not yet run; ten runs on the
-  CH32V203C8T6 and ten on the CH32V303CBT6 would measure it.
 
 - **The ten parts other than the CH32V203C8, the CH32V303CB and the
   CH32V303VC.** The

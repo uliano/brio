@@ -67,7 +67,14 @@ What decides correctness even there:
   runs at its reset rate drives SCL off by the ratio of the two rates
   until the clock task brings CLK_PER to the claimed rate, and nothing
   refuses it. A `DynamicClock` must list the host
-  among its users, or `init()` fails to compile.
+  among its users, or `init()` fails to compile. At a round its
+  `commit()` recomputes MBAUD for the speed in force and writes it alone,
+  the host half's ENABLE cycled around it (29.5.4): FMPEN, and FMEN on
+  the AVR EA, belong to the speed and sit in CTRLA, which both halves
+  share (29.5.1), so a round leaves them as they are - a client that
+  asked for the Fm+ pads keeps them - and never takes the client half
+  down. A host not running - its half disabled in MCTRLA: never started,
+  or released - records the rate alone and writes no register.
 - **The host vector bound by the program.** `init()` enables RIEN and
   WIEN, so the address packet's interrupt arrives at
   `TWI0_TWIM_vect`; a vector left unbound enters avr-libc's
@@ -1232,6 +1239,13 @@ implement):
   compile here instead of being refused at run time.
 
 **Implemented but not bench-verified**:
+
+- a round that leaves CTRLA's pads to the speed: `test_avr_twi` j on the
+  AVR128DB64 would measure it (a host at 100 kHz and a client asking for
+  the Fm+ pads in combined mode, FMPEN and both halves read back after a
+  round each way; a host at 1 MHz released and the client alone, FMPEN
+  clear and the client enabled after them); the AVR EA's FMEN, the same
+  letter on the AVR64EA48;
 
 - `unstick()` on a client-only instance after a clock round (its half
   periods timed from the rate the client's commit wrote): no letter

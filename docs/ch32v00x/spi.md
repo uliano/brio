@@ -439,8 +439,13 @@ r).
   flash in mode 0, 54 in mode 1. The 24 cycles between modes 0 and 1 at /2, /8,
   /32 and /128 are one turn of the poll from the flash, whose miss takes two
   taken branches: which turn sees the flag is fixed by the code and the mode.
-  The 8 and 16 cycles between the columns of one row are not that turn and have
-  not been bisected. A long read that wants the wire's rate names the engines.
+  The 8 and 16 cycles between the columns of one row are that turn's phase: a
+  frame is the wire rounded up to whole turns, and frames of 16 x 2^k cycles
+  leave 16 and 8 cycles of a 24-cycle turn at alternate codes. The SRAM rows
+  step the same way against a turn of 10 cycles in 8-bit frames (6, 2, 4 and 8
+  of it left, every fourth code alike: the row's +4, -2 and -4) and of 12 in
+  16-bit ones - read off this table, not measured apart. A long read that
+  wants the wire's rate names the engines.
   Under the benchmark's console
   and tick the same loop reads 56.7 cycles a byte at HCLK/4, 154.9 to 155.6 at
   HCLK/16 and 31.9 at HCLK/2, and 94.2 to 94.9, 283.2 to 283.5 and 69.4 to 69.5 a
@@ -645,7 +650,16 @@ less its frames (the frame from a 256-frame block, the best of five each), F the
 intercept of a polled line of 6 and one of 14 frames (the best of five), at three
 shapes - a read at HCLK/4, a read at HCLK/2, a write at HCLK/2 - and the letter
 finds the length itself, the fewest frames whose polled line costs E, and judges
-it within a frame of the arithmetic on the same figures (equal in every run).
+it against the arithmetic on the same figures within what the readings can tell.
+A polled request returns on a poll of its last wait, so each reading stands up
+to one poll turn above the straight line - 26 cycles at most from the flash
+(letter h measures 25.0 a poll on the CH32V006K8U6 and 16.8 on the CH32V003F4P6)
+and 12 from SRAM (the turn the table above steps by) - and the walked length is
+that far from the line through the 6- and the 14-frame readings, levered by the
+distance where it lies past the second: one frame for the two reads, two for the
+write at HCLK/2, whose frame is the shortest. The QingKe V2 predicts its branches
+statically, so nothing else of a reading moves with its length, and the two were
+equal in every run.
 
 | measured (letter g, ten runs) | E | F read /4, read /2, write /2 | E - F read, written | from which length, read /4, read /2, write /2 |
 |---|---|---|---|---|

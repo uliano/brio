@@ -94,7 +94,7 @@ static_assert(!spi_route_exists(0, SpiRoute::alt1));
 #endif
 void use_ea() {
     (void)SpiHost<0, SpiRoute::alt4>::init(SysClock{});
-    (void)SpiClient<0, SpiRoute::alt5>::init();
+    (void)SpiClient<0, SpiRoute::alt5>::init(SysClock{});
 }
 #elif defined(PORTG)
 // 64 pins: every route of both instances, ALT2 included.
@@ -111,7 +111,7 @@ static_assert(spi_pin(1, SpiRoute::alt2, SpiSignal::sck).port == 'B');  // PB6
 static_assert(spi_pin(1, SpiRoute::alt2, SpiSignal::sck).bonded);
 void use_64() {
     (void)SpiHost<0, SpiRoute::alt2>::init(SysClock{});
-    (void)SpiClient<1, SpiRoute::alt2>::init();
+    (void)SpiClient<1, SpiRoute::alt2>::init(SysClock{});
 }
 #elif defined(PORTE)
 // 48 pins: ALT1 on both instances; SPI0 ALT2 (PORTG) does not exist and
@@ -130,7 +130,7 @@ void use_48() {
     (void)SpiHost<0, SpiRoute::alt1>::init(SysClock{}, 2'000'000u);
     (void)SpiHost<0, SpiRoute::alt1>::clock_for(1'000'000u);
     SpiHost<0, SpiRoute::alt1>::prime(SpiMode::mode3, SpiClock::div16);
-    (void)SpiClient<0, SpiRoute::alt1>::init();
+    (void)SpiClient<0, SpiRoute::alt1>::init(SysClock{});
     (void)SpiHost<1, SpiRoute::alt1>::init(SysClock{});
 }
 #else
@@ -142,7 +142,7 @@ static_assert(!spi_route_exists(1, SpiRoute::alt1));
 static_assert(!spi_route_exists(1, SpiRoute::alt2));
 void use_small() {
     (void)SpiHost<1>::init(SysClock{});
-    (void)SpiClient<1>::init();
+    (void)SpiClient<1>::init(SysClock{});
 }
 #endif
 
@@ -225,7 +225,7 @@ void use_tasks() {
     (void)Host0::sck_hz(SpiClock::div4);
     Host0::release();
 
-    (void)Client1::init({.mode = SpiMode::mode1, .buffer_mode = true});
+    (void)Client1::init(SysClock{}, {.mode = SpiMode::mode1, .buffer_mode = true});
     (void)Client1::selected();
     Client1::preload(0xA5);
     (void)Client1::poll();
@@ -248,7 +248,8 @@ void use_tasks() {
            v.end == Client1::RunEnd::complete || v.end == Client1::RunEnd::stalled);
     (void)Client1::flags();
     (void)Client1::take_buffer();
-    Client1::commit(24'000'000u);
+    // The readbacks hold the rate init() was given: CLK_PER/6 under the
+    // static clock, the host's SCK judged against it.
     (void)Client1::max_sck_hz();
     (void)Client1::can_follow(1'000'000u);
     Client1::release();

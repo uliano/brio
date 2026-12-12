@@ -56,7 +56,7 @@ set(BRIO_BOARD_DIR "${BRIO_ROOT}/boards/${AVR_BOARD}")
 #     The GROUP axis (design/overview.md, "A suite's image fits the
 #     family's smallest chip"): a suite whose whole image does not fit
 #     the SPLIT TIER declares its groups of letters in the same header
-#     ("// build: groups = 123456789norsdt,cmliwekx"). On a board type of
+#     ("// build: groups = 123456789nosdt,prh,cmliwekx"). On a board type of
 #     AVR_SPLIT_BOARDS the app then builds as one image PER GROUP -
 #     <app>-1, <app>-2, ... - each compiled with BRIO_TEST_LETTERS set to
 #     its group's keys, which util/testbench.hpp reads to register those

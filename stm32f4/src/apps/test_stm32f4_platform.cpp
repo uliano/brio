@@ -14,12 +14,12 @@
 //
 // NOTHING TO WIRE. The console is the board's ST-LINK virtual COM port
 // (or the probe's bridge on the black pill, as console.cpp says) and
-// every clock this suite measures is inside the chip. THERE IS NO
-// INDEPENDENT RULER on this family yet (the RTC and the timers are
-// chapters of their own), so the SysTick tick judges delay_us in bulk
-// and delay_us is judged for its at-least contract against SysTick's
-// own counter; the tick's own rate is judged by the reload's arithmetic
-// and, on the desk, by the console's uptime against a clock.
+// every clock this suite measures is inside the chip. Letter d judges
+// delay_us on HCLK's own rulers - in bulk on the SysTick tick, for its
+// at-least contract on SysTick's counter - and letter l on an
+// INDEPENDENT one, the backup domain's LSE crystal captured by TIM5,
+// where a board has that crystal; the tick's own rate is judged by the
+// reload's arithmetic.
 //
 // What is exercised, letter by letter:
 //   a  the boot story: the device id and revision, the unique id, the
@@ -60,6 +60,14 @@
 //   t  the runtime's seven functions (rt/rt.cpp) over every alignment,
 //      length and overlap: rt/selftest.hpp's cases, the host suite's own,
 //      against the symbols this image links - in `z`
+//   l  delay_us AGAINST AN INDEPENDENT RULER: the core's clock tree weighed
+//      on TIM5 against the LSE crystal (TI4_RMP), then every wait of letter
+//      d read in the crystal's time; skipped where no LSE starts
+//   s  THE CRT'S SPIN: a line with no body bound (SDIO's) pended under TIM10,
+//      whose vector reads the interrupted PC twice - Default_Handler's own
+//      loop, unmoved - and then escapes it through an exception return
+//   m  THE MEMMANAGE VECTOR: one MPU region with no access, a load from it,
+//      the vector's record (DACCVIOL, MMFAR) and the load completed after it
 //
 // build: boards = f429zi,f446re,f411ce,f469ni
 // build: monitor_speed = 115200
@@ -77,6 +85,8 @@
 #include "stm32f4/pin.hpp"
 #include "stm32f4/platform.hpp"
 #include "stm32f4/pwr.hpp"
+#include "stm32f4/reset.hpp"
+#include "stm32f4/rtc.hpp"
 #include "stm32f4/ticker.hpp"
 #include "stm32f4/tim.hpp"
 #include "stm32f4/usart.hpp"
@@ -823,6 +833,322 @@ void banner() {
     bench.menu();
 }
 
+// =============================================================================
+// l - delay_us against an INDEPENDENT ruler: the LSE crystal
+// =============================================================================
+//
+// Letter d judges delay_us on SysTick's counter and the kernel tick, both
+// HCLK's, so a wrong HCLK - a clock constant the PLL does not make - leaves
+// every one of its verdicts true. This letter weighs the core's clock tree
+// against the backup domain's 32 768 Hz crystal, which no PLL setting moves:
+// TIM5's channel 4 captures the LSE (TIM5_OR.TI4_RMP, RM0383 13.4.20, brio's
+// Tim5Input4::lse) every eighth period while TIM5 counts the APB1 timer
+// clock, so 512 captures - 4096 LSE periods, 125 ms - count that clock in
+// crystal time. Each wait of delay_us is then read on TIM5 and converted to
+// the LSE's microseconds.
+//
+// THE BOUNDS, DERIVED. The weighing's own error - the two capture edges'
+// synchronizer, a timer count each over some 12.5 million at 100 MHz - is
+// under a ppm, so the band is the two crystals' and what it must catch. What
+// it must catch is a WRONG rate, and the nearest wrong rate a PLL makes is
+// one step of its multiplier: 1/N of the rate, and N is at most 432
+// (RM0383 6.3.2's PLLN), so one step is at least 2315 ppm. The two crystals
+// were measured 250 ppm apart at most on these boards (docs/stm32f4/clock.md,
+// the ladder against the LSE), and neither part's tolerance is in a document
+// here. 1000 ppm lies between: four times the crystals' measured distance,
+// under half the finest step. A wait of D us on the LSE's time must lie in
+// D x (1 -+ 1000 ppm), plus at most 3 us above it for the fixed cost around
+// the wait: the call and its return, the two TIM5 loads that frame it,
+// delay_us's last turn of its VAL loop (tens of cycles at 100 MHz, under a
+// microsecond) and the vectors that may land inside it - the tick's
+// (Ticker::tick() with the letter w stamps, some 65 cycles) and the
+// console's (some 60, tail-chained after it), the console drained before the
+// waits and nothing printed among them. The thousand waits of the bulk the
+// same way: 100 ms x (1 - 1000 ppm) = 99.9 ms at the least, 100 ms x (1 +
+// 1000 ppm) + 1000 x 3 us = 103.1 ms at the most. A board whose LSE does not
+// start (no crystal on the pads) skips the letter.
+
+using LseMeter = Tim<5>;
+constexpr uint32_t lse_tim_hz = tim_clock_hz(clock, false);
+constexpr uint32_t lse_per_capture = 8;
+constexpr uint32_t lse_captures = 512;
+constexpr uint32_t lse_band_ppm = 1'000;
+
+/// The LSE started (or found running): the backup domain's write gate opened
+/// for the enable, closed again.
+bool lse_running() {
+    RtcDomain::pwr_bus_clock(true);
+    if (RtcDomain::lse_ready()) {
+        return true;
+    }
+    (void)RtcDomain::unlock(true);
+    RtcDomain::lse_enable(true);
+    const bool up = RtcDomain::lse_wait_ready();
+    if (!up) {
+        RtcDomain::lse_enable(false);   // no crystal: the backup domain left as found
+    }
+    (void)RtcDomain::unlock(false);
+    return up;
+}
+
+/// TIM5 counts in 4096 LSE periods, or 0 on a capture lost or a time-out
+/// (512 captures of 244 us: 125 ms; 500 ms is a time-out only).
+uint32_t weigh_against_lse() {
+    LseMeter::init();
+    (void)LseMeter::input4_source(Tim5Input4::lse);
+    (void)LseMeter::configure({.prescaler = 0, .period = LseMeter::max_period});
+    (void)LseMeter::capture_channel(3, {.select = TimChannelSelect::direct,
+                                        .polarity = TimCapturePolarity::rising,
+                                        .prescaler = TimCapturePrescaler::every8});
+    LseMeter::enable(true);
+    const auto next = [] {
+        return brio::wait_until<Ruler>([] { return LseMeter::flag(LseMeter::compare_flag(3)); }, 500'000);
+    };
+    if (!next()) {
+        return 0;
+    }
+    const uint32_t first = LseMeter::compare(3);
+    uint32_t last = first;
+    for (uint32_t i = 0; i < lse_captures; ++i) {
+        if (!next()) {
+            return 0;
+        }
+        last = LseMeter::compare(3);
+    }
+    if (LseMeter::flag(LseMeter::overcapture_flag(3))) {
+        return 0;
+    }
+    return last - first;
+}
+
+/// TIM5 counts to nanoseconds of the LSE's time, given the weighing.
+uint32_t lse_ns(uint32_t counts, uint32_t weighed) {
+    // weighed counts take lse_captures x lse_per_capture / 32768 s = 125 ms.
+    return static_cast<uint32_t>(static_cast<uint64_t>(counts) * 125'000'000ULL / weighed);
+}
+
+void tl_delay_on_lse() {
+    if (!lse_running()) {
+        bench.skip("delay_us against the LSE: the crystal did not start (none on this board)");
+        return;
+    }
+    const uint32_t weighed = weigh_against_lse();
+    if (weighed == 0u) {
+        LseMeter::release();
+        bench.verdict("the LSE weighed on TIM5 (512 captures, none lost)", false);
+        return;
+    }
+    const uint32_t nominal = lse_tim_hz / 8u;   // counts in 125 ms at the declared rate
+    const uint32_t off = weighed > nominal ? weighed - nominal : nominal - weighed;
+    const uint32_t ppm = static_cast<uint32_t>(static_cast<uint64_t>(off) * 1'000'000ULL / nominal);
+    print(serial, "  TIM5 counted ", weighed, " in 4096 LSE periods (", nominal, " at the declared ",
+          lse_tim_hz, " Hz): the clock tree ", ppm, " ppm ", weighed > nominal ? "fast" : "slow",
+          " against the crystal", crlf);
+    bench.verdict("the core's clock tree is the declared one against the LSE crystal (within 1000 ppm)",
+                  ppm <= lse_band_ppm);
+
+    static const uint32_t spans[] = {5, 30, 100, 500, 900};
+    uint32_t shortest[5] = {};
+    uint32_t longest[5] = {};
+    bool all_in = true;
+    console_drain();
+    for (uint8_t j = 0; j < 5u; ++j) {
+        const uint32_t d = spans[j];
+        shortest[j] = 0xFFFF'FFFFu;
+        for (uint8_t k = 0; k < 10u; ++k) {
+            const uint32_t t0 = LseMeter::count();
+            const bool ok = delay_us(clock, d);
+            const uint32_t ns = lse_ns(LseMeter::count() - t0, weighed);
+            const uint64_t lo = static_cast<uint64_t>(d) * 1000u * (1'000'000u - lse_band_ppm) / 1'000'000u;
+            const uint64_t hi = static_cast<uint64_t>(d) * 1000u * (1'000'000u + lse_band_ppm) / 1'000'000u + 3'000u;
+            shortest[j] = ns < shortest[j] ? ns : shortest[j];
+            longest[j] = ns > longest[j] ? ns : longest[j];
+            all_in = all_in && ok && ns >= lo && ns <= hi;
+        }
+    }
+    for (uint8_t j = 0; j < 5u; ++j) {
+        print(serial, "  delay_us(", spans[j], ") on the LSE: ", shortest[j], " to ", longest[j], " ns", crlf);
+    }
+    console_drain();
+    bench.verdict("every wait of 5..900 us lasts its span on the LSE's time: at least D less the band, at most D "
+                  "plus the band and 3 us (ten of each)",
+                  all_in);
+    console_drain();   // the verdict's line out of the ring before the bulk's first stamp
+    const uint32_t b0 = LseMeter::count();
+    for (uint16_t k = 0; k < 1000; ++k) {
+        (void)delay_us(clock, 100u);
+    }
+    const uint32_t bulk_us = lse_ns(LseMeter::count() - b0, weighed) / 1000u;
+    print(serial, "  1000 x delay_us(100) = ", bulk_us, " us on the LSE (100 000 due)", crlf);
+    bench.verdict("a thousand 100 us waits are 100 ms on the LSE: 99.9 to 103.1 ms (the band, and 3 us a wait)",
+                  bulk_us >= 99'900u && bulk_us <= 103'100u);
+    LseMeter::release();
+}
+
+// =============================================================================
+// s - THE CRT'S SPIN: what runs where no body is bound
+// =============================================================================
+//
+// Every vector the crt's table names and the program does not bind is a weak
+// alias of Default_Handler, a one-instruction loop (stm32f4/src/glue's crt).
+// The letter pends a line this suite binds nothing to - SDIO's, a block never
+// clocked here - with that line one priority level below TIM10's update
+// (PM0214, the NVIC's priority registers: a lower number preempts; nothing
+// else in brio assigns one),
+// and lets TIM10 interrupt it every 50 us. TIM10's vector reads the frame the
+// core stacked for the interrupted context (PM0214's exception entry: R0-R3, R12, LR, PC,
+// xPSR at the stack pointer on entry, the extended frame keeping that order)
+// twice: the PC both times, and the exception number in the stacked xPSR.
+// At the second entry it points the stacked PC at a `bx lr` of the suite's
+// own: the context resumes there with LR still the EXC_RETURN the spin was
+// entered with (the spin is a branch to itself and writes no register), so it
+// returns from SDIO's exception to the letter. A spin that is not the crt's,
+// or one that moves, is a wrong PC; a handler that never returns hangs the
+// letter, which the reader sees as the run's end.
+
+extern "C" void Default_Handler();
+using Prodder = Tim<10>;
+constexpr IRQn_Type unbound_line = SDIO_IRQn;
+volatile uint32_t spin_pc[2] = {0, 0};
+volatile uint32_t spin_xpsr = 0;
+volatile uint8_t spin_entries = 0;
+
+}   // namespace
+
+/// The escape the stacked PC is pointed at: an exception return through the
+/// EXC_RETURN still in LR.
+extern "C" [[gnu::naked, gnu::noinline]] void crt_spin_escape() { asm volatile("bx lr"); }
+
+/// TIM10's body: `frame` is the interrupted context's stacked frame.
+extern "C" [[gnu::used]] void crt_spin_watch(uint32_t* frame) {
+    Prodder::clear_flags(Prodder::update_flag);
+    const uint8_t n = spin_entries;
+    if (n < 2u) {
+        spin_pc[n] = frame[6];
+        spin_xpsr = frame[7];
+    }
+    if (n == 1u) {
+        frame[6] = reinterpret_cast<uint32_t>(&crt_spin_escape) & ~1u;
+        Prodder::interrupts(Prodder::update_interrupt, false);
+    }
+    spin_entries = static_cast<uint8_t>(n + 1u);
+}
+
+/// The interrupted context ran on the main stack (a handler, or the
+/// program's thread, which uses MSP here): the frame is at MSP on entry.
+extern "C" [[gnu::naked]] void TIM1_UP_TIM10_IRQHandler() {
+    asm volatile("mrs r0, msp\n\tb crt_spin_watch");
+}
+
+namespace {
+
+void ts_crt_spin() {
+    spin_entries = 0;
+    spin_pc[0] = 0;
+    spin_pc[1] = 0;
+    spin_xpsr = 0;
+    Prodder::init();
+    // 50 us at a 1 MHz count: the timer clock divided by PSC + 1.
+    const bool timed = Prodder::configure(
+        {.prescaler = static_cast<uint16_t>(Prodder::clock_hz(clock) / 1'000'000u - 1u), .period = 49});
+    (void)Nvic::priority(Prodder::irq(), 0);
+    (void)Nvic::priority(unbound_line, 1);
+    Nvic::clear_pending(unbound_line);
+    Prodder::clear_flags(Prodder::update_flag);
+    Prodder::interrupts(Prodder::update_interrupt, true);
+    Nvic::enable(Prodder::irq());
+    const uint32_t t0 = Ruler::now();
+    Prodder::enable(true);
+    Nvic::enable(unbound_line);
+    Nvic::set_pending_now(unbound_line);   // taken before the next instruction; the letter goes on after the escape
+    const uint32_t took = Ruler::now() - t0;
+    Nvic::disable(unbound_line);
+    (void)Nvic::priority(unbound_line, 0);
+    Nvic::disable(Prodder::irq());
+    Prodder::release();
+    const uint32_t spin = reinterpret_cast<uint32_t>(&Default_Handler) & ~1u;
+    const uint32_t number = spin_xpsr & 0x1FFu;
+    print(serial, "  the interrupted PC at TIM10's two entries ", hex(spin_pc[0]), " and ", hex(spin_pc[1]),
+          " (Default_Handler at ", hex(spin), "), the stacked exception number ", number, " (SDIO's is ",
+          16u + static_cast<uint32_t>(unbound_line), "), back after ", took / (SysClock::hz / 1'000'000u), " us",
+          crlf);
+    bench.verdict("TIM10's time base was taken", timed);
+    bench.verdict("A LINE WITH NO BODY BOUND RUNS THE CRT'S SPIN: the interrupted PC is Default_Handler's own loop, "
+                  "inside SDIO's exception",
+                  spin_entries == 2u && spin_pc[0] >= spin && spin_pc[0] < spin + 4u &&
+                      number == 16u + static_cast<uint32_t>(unbound_line));
+    bench.verdict("... and it is a spin: the same PC 50 us later, and the letter back only after both entries "
+                  "(at least 50 us)",
+                  spin_pc[1] == spin_pc[0] && took >= 50u * (SysClock::hz / 1'000'000u));
+}
+
+// =============================================================================
+// m - THE MEMMANAGE VECTOR TAKEN
+// =============================================================================
+//
+// stm32f4/reset.hpp's Faults::enable() raises SHCSR's MEMFAULTENA (PM0214); a
+// MemManage needs the MPU, which no brio driver programs. The letter programs
+// one region (PM0214's MPU: RBAR with VALID and the region number, RASR with
+// ENABLE, SIZE 4 - 2^(4+1) = 32 bytes - and AP 000, no access), enables the
+// MPU with PRIVDEFENA (the default map everywhere else), and loads a word of
+// the region: a data access violation, DACCVIOL with MMARVALID and MMFAR the
+// word's address (PM0214's MMFSR and MMFAR). The suite's MemManage_Handler
+// records Faults::read(), turns the MPU off and clears the record; returning,
+// the core re-executes the load (the stacked PC is the faulting instruction's),
+// which now reads the word.
+
+alignas(32) volatile uint32_t guarded[8] = {0x600D'0000u, 0x600D'0001u, 0x600D'0002u, 0x600D'0003u,
+                                            0x600D'0004u, 0x600D'0005u, 0x600D'0006u, 0x600D'0007u};
+volatile uint8_t mem_entries = 0;
+volatile uint32_t mem_cfsr = 0;
+volatile uint32_t mem_address = 0;
+
+}   // namespace
+
+extern "C" void MemManage_Handler() {
+    const brio::FaultRecord r = brio::Faults::read();
+    mem_cfsr = r.cfsr;
+    mem_address = r.address;
+    mem_entries = static_cast<uint8_t>(mem_entries + 1u);
+    MPU->CTRL = 0u;
+    __DSB();
+    __ISB();
+    brio::Faults::clear();
+}
+
+namespace {
+
+void tm_memmanage() {
+    mem_entries = 0;
+    mem_cfsr = 0;
+    mem_address = 0;
+    Faults::clear();
+    const bool was_enabled = Faults::mem_enabled();
+    Faults::enable(true, Faults::bus_enabled(), Faults::usage_enabled());
+    const uint32_t base = reinterpret_cast<uint32_t>(&guarded[0]);
+    MPU->RNR = 0u;
+    MPU->RBAR = base | MPU_RBAR_VALID_Msk | 0u;
+    MPU->RASR = (4u << MPU_RASR_SIZE_Pos) | (0u << MPU_RASR_AP_Pos) | MPU_RASR_XN_Msk | MPU_RASR_ENABLE_Msk;
+    MPU->CTRL = MPU_CTRL_PRIVDEFENA_Msk | MPU_CTRL_ENABLE_Msk;
+    __DSB();
+    __ISB();
+    const uint32_t read = guarded[2];
+    const bool mpu_off = (MPU->CTRL & MPU_CTRL_ENABLE_Msk) == 0u;
+    MPU->RNR = 0u;
+    MPU->RASR = 0u;
+    Faults::enable(was_enabled, Faults::bus_enabled(), Faults::usage_enabled());
+    const uint32_t want = base + 8u;
+    print(serial, "  MemManage entries ", mem_entries, ", CFSR ", hex(mem_cfsr), ", MMFAR ", hex(mem_address),
+          " (the word at ", hex(want), "), the load read ", hex(read), crlf);
+    bench.verdict("THE MEMMANAGE VECTOR IS TAKEN: one entry on a load from a region with no access",
+                  mem_entries == 1u);
+    bench.verdict("its record: DACCVIOL with MMARVALID, MMFAR the word's address",
+                  (mem_cfsr & SCB_CFSR_DACCVIOL_Msk) != 0u && (mem_cfsr & SCB_CFSR_MMARVALID_Msk) != 0u &&
+                      mem_address == want);
+    bench.verdict("returning, the core re-executed the load, which read the word (the MPU off)",
+                  mpu_off && read == 0x600D'0002u);
+}
+
 } // namespace
 
 // ---- target glue ------------------------------------------------------------
@@ -896,6 +1222,9 @@ int main() {
     bench.letter('w', "the idle hook against an interrupt's edge, placed to the cycle", tw_edge);
     bench.letter('k', "the kernel's turn: how many per interrupt, what one costs", tk_turns);
     bench.letter('t', "the runtime's seven functions at every alignment (rt/rt.cpp)", tt_runtime);
+    bench.letter('l', "delay_us against an independent ruler: the LSE crystal on TIM5", tl_delay_on_lse);
+    bench.letter('s', "the crt's spin where no body is bound, watched and escaped", ts_crt_spin);
+    bench.letter('m', "the MemManage vector taken: an MPU region with no access", tm_memmanage);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL" : "FAILED", " tick=",

@@ -227,7 +227,7 @@ RUNSTDBY control of its own.
 | `SpiConfig`, `spi_config_valid<n>` | the whole configuration, and what this package and the errata allow |
 | `Spi<n>` | the RESOURCE: `init<cfg>()`/`init(cfg)`/`release()`, enable, role and demotion, rate, mode, SSD, buffer mode, DATA, both flag sets with their clear verbs, `flush_receive()` (the receive FIFO emptied whatever RXCIF says), the interrupt enables, `take_normal()`/`take_buffer()` ISR bodies, `routed()` |
 | `SpiHost<n, route>` | the transfer ENGINE, the instance in BUFFER MODE: `Request` descriptors (21 bytes, no padding: two `PinRef`s, three pointers, the lengths, the reply, four settings - the field names every stratum shares), `has_dma` (false: no DMA on these parts), `start()` (a request completes inside it, reading the lent request and copying nothing; one naming `SpiEngine::dma` is refused before the registers or the select are touched), `status()` (`spi_rejected` after a refusal, `spi_ok` otherwise - a polled transfer has no fault of its own to report here), an optional SCK ceiling with `clock_for(max_sck_hz)` as the chooser at the engine's own clock, `prime(mode, clock)` for a caller framing the select by hand (a CPOL change moves the SCK pad to its new idle level, one edge a selected client counts), `serves()`/`prepare()`/`commit()`/`fail_over()` (below), and `recover()` - the verb a timed `SpiBus` calls on a transaction that never answered (util/bus_master.hpp), which no transaction of this host can be: a demoted host re-armed and the FIFO read out whatever RXCIF says, nothing waited for |
-| `SpiClient<n, route>` | the client side: `init()` (in buffer mode the receive FIFO emptied, the resource's `flush_receive()`), `selected()`, THE RUNS `answer()`, `exchange()` and `receive()` - a transaction's bytes in one polled call, eight-bit characters (a run of `uint16_t` does not compile, nor one on a client the package cannot bond), in buffer mode READ BY COUNT and the read before the write (The client's runs, below), each returning `Run{count, end}` with `RunEnd` `complete`, `closed`, `stalled` and this family's fourth, `late` (a turn that missed its transfer: TXCIF or BUFOVF in buffer mode, WRCOL in normal mode, whose run leaves that turn's byte out of the count) -, the per-byte verbs `preload()`, `poll()`, `wait()` and `exchange(byte)` (paced by RXCIF: one byte at a time for a host that leaves a gap), the buffer-mode readbacks and `flags()`, the ISR bodies, `max_sck_hz()`, and `frames_ahead` (ONE: how many answers a pump must keep queued ahead of the host's clock - the one integer that differs between this family's client pump and the other strata's) |
+| `SpiClient<n, route>` | the client side: `init(clock, options)` (the clock tag kept for the CLK_PER/6 readback; in buffer mode the receive FIFO emptied, the resource's `flush_receive()`), `selected()`, THE RUNS `answer()`, `exchange()` and `receive()` - a transaction's bytes in one polled call, eight-bit characters (a run of `uint16_t` does not compile, nor one on a client the package cannot bond), in buffer mode READ BY COUNT and the read before the write (The client's runs, below), each returning `Run{count, end}` with `RunEnd` `complete`, `closed`, `stalled` and this family's fourth, `late` (a turn that missed its transfer: TXCIF or BUFOVF in buffer mode, WRCOL in normal mode, whose run leaves that turn's byte out of the count) -, the per-byte verbs `preload()`, `poll()`, `wait()` and `exchange(byte)` (paced by RXCIF: one byte at a time for a host that leaves a gap), the buffer-mode readbacks and `flags()`, the ISR bodies, `max_sck_hz()` and `can_follow(sck_hz)` (the CLK_PER/6 ceiling of clarification 3.7.3 at the rate in force), `serves()`/`prepare()`/`commit()` (below), and `frames_ahead` (ONE: how many answers a pump must keep queued ahead of the host's clock - the one integer that differs between this family's client pump and the other strata's) |
 
 Both tasks are `ClockUser`s (a type a `DynamicClock` asks before a
 rate change and tells after it). The engine's divisions travel per
@@ -268,9 +268,13 @@ fastest division that honours it:
 
 The client records the peripheral clock alone, because the fastest SCK
 it can follow is CLK_PER/6: `max_sck_hz()` and `can_follow()` read it.
-Its `init()` takes no clock tag, so only a dynamic clock's commit writes
-it (see "Not covered yet"). The client never refuses a round. Neither
-task may be committed with a transfer in flight.
+Its `init()` takes the clock tag and keeps the rate it names, under a
+static clock as under a dynamic one, and a dynamic clock's commit moves
+it to the rate reached; while neither has given it a rate the two
+answer 0 and false. A dynamic clock that feeds the client lists it
+among its users, or its `init()` does not compile. The client never
+refuses a round. Neither task may be committed with a transfer in
+flight.
 
 ## How to use it
 
@@ -301,14 +305,25 @@ const auto in = S::transfer(0x9F);              // one polled byte
 ```
 
 **A client** - a transaction served as one run, called with the select
-still high so that the first answers are in place before the host clocks:
+still high so that the first answers are in place before the host clocks.
+An excerpt of a function of the program's: `clock` is the clock task's
+tag, `answers`, `received` and `spins` the program's own:
 
 ```cpp
 using C = brio::SpiClient<1>;
-C::init({.mode = brio::SpiMode::mode0, .buffer_mode = true, .buffer_wait = true});
+if (!C::init(clock, {.mode = brio::SpiMode::mode0, .buffer_mode = true, .buffer_wait = true})) {
+    return;   // the resource refused the configuration: no client
+}
 const auto r = C::exchange(std::span<const uint8_t>(answers),
                            std::span<uint8_t>(received), spins);
 if (r.end == C::RunEnd::complete) { /* received[0 .. r.count) is the host's */ }
+```
+
+**A host's rate against the client's ceiling** - CLK_PER/6 at the rate
+in force (clarification 3.7.3), after `init()`:
+
+```cpp
+if (!C::can_follow(host_sck_hz)) { /* the host must clock at or below C::max_sck_hz() */ }
 ```
 
 **One byte of a gapped host** - the degenerate case:
@@ -327,11 +342,10 @@ const auto c = brio::spi_clock_for(brio::clock_hz(clock), 2'500'000u);  // XPT20
 ## Bench findings
 
 Measured on rev. A5 at 5 V, CLK_PER 24 MHz, SPI0 on ALT1 (PE0-PE3).
-`test_avr_spi`: `z` = the single board, 189 verdicts; `y` = the same
-four pins against a second AVR128DB48 running `spi_peer` as a real
-client, 111 verdicts. The desk wires PORTE straight through (each PEn to
-the peer's PEn), so MOSI, MISO, SCK and SS are one four-wire bus between
-the two boards.
+`test_avr_spi`: `z` = the single board; `y` = the same four pins
+against a second AVR128DB48 running `spi_peer` as a real client. The
+desk wires PORTE straight through (each PEn to the peer's PEn), so MOSI,
+MISO, SCK and SS are one four-wire bus between the two boards.
 
 The peer may also be a SAM C21 running its own `spi_peer` (PE0 to PA16,
 PE1 to PA18, PE2 to PA19, PE3 to PA17), and `y` asks which: the ident's
@@ -1040,10 +1054,6 @@ client selects itself with INVEN on its own pulled-up SS pin.
   the resource's ISR bodies, and the AO that would sit on it (the mirror
   of `BusMaster` for a client) is not written - it will be born with its
   first user;
-- the client's `max_sck_hz()` and `can_follow()` read a peripheral clock
-  that only a dynamic clock's commit writes: under a static clock they
-  answer 0 and false. The cure changes the public surface - a clock tag
-  for `init()`, or the two readbacks taking one and keeping nothing;
 - the engine's SCK ceiling clamps a request DOWN silently; it does not
   report that it did - a stated caveat, since a slower transfer is
   still a correct one;
@@ -1058,6 +1068,14 @@ client selects itself with INVEN on its own pulled-up SS pin.
 
 **Implemented but not bench-verified:**
 
+- the client's readback, `max_sck_hz()` and `can_follow()`, from the rate
+  `init()` is given and across a clock round: compile-verified only;
+  `test_avr_spi` D on the AVR128DB64 would measure it - CLK_PER/6 after
+  `init()` under the board's static clock (a record of another rate
+  replaced), `can_follow()` true at it and false one hertz above, then
+  `init()` under the dynamic clock at half the board rate (a board-rate
+  record replaced) and the figure moved by the round back, the main
+  prescaler read back after each round;
 - the ceiling across a clock round: `test_avr_spi` C on the AVR128DB64
   would measure it - a 100 kHz ceiling refusing the round from half the
   board rate to the board rate, SCK measured at CLK_PER/128 before and
@@ -1067,9 +1085,12 @@ client selects itself with INVEN on its own pulled-up SS pin.
   rate holding the clamp at CLK_PER/128, SCK measured there; the main
   prescaler read back after every round;
 - an `init()` refused for its rate over a running engine keeping its
-  clamp: compile-verified only; a leg of letter C asking the running
-  engine for a 50 kHz ceiling at 12 MHz and measuring SCK after would
-  measure it;
+  clamp: compile-verified only; `test_avr_spi` C's fourth step on the
+  AVR128DB64 would measure it - the engine running at half the board rate
+  with a 1.5 MHz ceiling (CLK_PER/8), a second `init()` asking 50 kHz
+  refused, the ceiling and CLK_PER/8 kept, SCK measured, then the round
+  back to the board rate re-picking the kept ceiling, CLK_PER/16, SCK
+  measured;
 
 - `test_avr_spi` letters `j` (the refusal, the request's end), `t` (the
   held-core sweep on the polled loop alone) and `x` on the AVR128DA48,
@@ -1089,9 +1110,12 @@ client selects itself with INVEN on its own pulled-up SS pin.
   ([../samc21/spi.md](../samc21/spi.md));
 - the refusal through the arbiter on this silicon: `start()`'s refusal
   is measured (test `j`) and the arbiter's answer to a synchronous
-  `spi_rejected` is host-tested (`test_sim_spi_host`); a kernel letter
-  posting an asynchronous request among polled ones would measure the
-  pair here, as `test_samc_spi` g does on the SAM C21;
+  `spi_rejected` is host-tested (`test_sim_spi_host`); `test_avr_spi` K
+  on the AVR128DB64 would measure the pair here - polled, asynchronous,
+  polled posted from one dispatch in a kernel turned by hand, the
+  replies `spi_ok`, `spi_rejected`, `spi_ok` in order, the refused
+  request's buffer untouched and SCK carrying the two polled requests'
+  128 edges alone;
 - MULTI-HOST arbitration as a protocol: the demotion mechanism is
   measured on the wire (above), but two hosts actually contending for
   one bus - and the driver's part in resolving it - is not written and

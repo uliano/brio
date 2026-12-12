@@ -23,6 +23,14 @@ void tcb_clock_users() {
     PulseWidthMeter<Tcb<1>>::init(Dyn{}, EventChannel<2>{});
     DutyMeter<Tcb<2>>::init(Dyn{}, EventChannel<2>{});
     FrequencyMeter<Tcb<0>>::commit(12'000'000);
+    // release(): the tasks forget their figures and hand the timer back
+    // through the resource's release(), which every instance compiles.
+    PeriodicTick<Tcb<0>>::release();
+    Timeout<Tcb<1>>::release();
+    OneShotPulse<Tcb<2>>::release();
+    FrequencyMeter<Tcb<0>>::release();
+    PulseWidthMeter<Tcb<1>>::release();
+    DutyMeter<Tcb<2>>::release();
     PulseCounter<Tcb<1>>::init(EventChannel<2>{});
     PulseCounter<Tcb<1>>::snapshot_on(EventChannel<3>{}, true, true);
 }
@@ -91,6 +99,7 @@ void tcb_big_package() {
     Tcb<4>::init<TcbConfig{.mode = TcbMode::periodic, .compare = 1000, .output = true}>();
     Tcb<4>::capture_on(EventChannel<3>{});
     Tcb<4>::count_on(EventChannel<4>{});
+    Tcb<4>::release();                         // both positions bonded: the run-time choice
     EvTcbCaptIn<4>::listen(EventChannel<3>{});
     EvTcbCountIn<4>::listen(EventChannel<4>{});
     (void)EvTcbCapt<4>::code;

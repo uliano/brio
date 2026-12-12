@@ -224,7 +224,7 @@ constexpr bool have_dac = dac_present();
 constexpr bool have_adc2 = adc_present(2);
 
 /// APB2 is what the converter's prescaler divides - 90 MHz on the two
-/// 180 MHz boards, 50 MHz on the black pill.
+/// 180 MHz boards, 100 MHz on the black pill (fADC 22.5 and 25 MHz).
 constexpr uint32_t pclk2 = SysClock::pclk2_hz;
 
 // =============================================================================
@@ -372,15 +372,21 @@ uint16_t abs_diff(uint16_t a, uint16_t b) { return a > b ? a - b : b - a; }
 // =============================================================================
 //
 // DS10693, the STM32F446's data sheet (the bench part), in LSB of 12 bits on
-// a reference of VDDA. A DAC and an ADC that share VDDA as their reference
-// cancel its value: what is left is each converter's own error.
+// a reference of VDDA - and on the STM32F411, DS10314, its own, whose rows
+// give the same figures (the table numbers below, F446 first, then F411).
+// A DAC and an ADC that share VDDA as their reference cancel its value:
+// what is left is each converter's own error. The STM32F429's and the
+// STM32F469's sheets are not read here (docs/stm32f4/adc.md, "Not covered
+// yet").
 
-/// The ADC's total unadjusted error: table 76's +-5 at fADC = 30 MHz, the
-/// worse of the two tables (table 75, 18 MHz, +-4) that bracket the 22.5 MHz
-/// this suite runs at.
+/// The ADC's total unadjusted error: +-5 at fADC = 30 MHz (DS10693 table 76,
+/// DS10314 table 67), the worse of the two tables (+-4 at 18 MHz, tables 75
+/// and 66) that bracket the 22.5 MHz the F446 runs at and the 25 MHz the
+/// F411 runs at.
 constexpr uint16_t adc_et_lsb = 5;
-/// The conversion's noise: four times the 0.91 LSB rms that table 79's least
-/// SNR, 64 dB, gives at 12 bits (4096 / (2 x sqrt 2) / 10^(64/20)).
+/// The conversion's noise: four times the 0.91 LSB rms that the least SNR,
+/// 64 dB (DS10693 table 79, DS10314 tables 69 and 70), gives at 12 bits
+/// (4096 / (2 x sqrt 2) / 10^(64/20)).
 constexpr uint16_t adc_noise_lsb = 4;
 /// The DAC's own error at a code (table 85, 12 bits): the offset, +-10 mV
 /// (12.4 at 3.3 V; the table's +-12 LSB row is at 3.6 V), the gain error,
@@ -396,8 +402,9 @@ static_assert(loop_error_lsb == 46u, "the verdicts' texts quote 46");
 /// to 0xF1C). Outside it the buffer's output is the part's, not the sheet's.
 constexpr uint16_t dac_linear_lo = 0x1C7;
 constexpr uint16_t dac_linear_hi = 0xE38;
-/// The least VREFINT can read: 1.18 V (table 83) on a VDDA of 3.6 V at most
-/// (table 74) is 1342 counts, less the ADC's error and noise.
+/// The least VREFINT can read: 1.18 V (DS10693 table 83, DS10314 table 74) on
+/// a VDDA of 3.6 V at most (tables 74 and 14) is 1342 counts, less the ADC's
+/// error and noise.
 constexpr uint16_t vrefint_floor =
     static_cast<uint16_t>(1180UL * 4096UL / 3600UL - adc_et_lsb - adc_noise_lsb);
 static_assert(vrefint_floor == 1333u);
@@ -1093,11 +1100,12 @@ void tg_scale() {
     print(serial, "  VREFINT reads ", vrefint, " against a calibration of ",
           AdcFactory::vrefint_cal(), " -> VDDA ", vdda, " mV", crlf);
     // The bound, derived: VDDA = 3300 x VREFINT_CAL / raw carries the
-    // reference's drift from the calibration's 30 C, 5 mV at most (table
-    // 83, 0.42 % of 1.18 V), and the ADC's error and noise twice, the
-    // factory's reading and this one (2 x 9 LSB on a count of at least
-    // 1333, 1.35 %): 1.8 % in all. VDDA itself lies in the sheet's 1.7 to
-    // 3.6 V (table 74), so the reading lies in 1669 to 3665 mV. A board's
+    // reference's drift from the calibration's 30 C, 5 mV at most (DS10693
+    // table 83, DS10314 table 74's VREFINT_s: 0.42 % of 1.18 V), and the
+    // ADC's error and noise twice, the factory's reading and this one (2 x 9
+    // LSB on a count of at least 1333, 1.35 %): 1.8 % in all. VDDA itself
+    // lies in the sheet's 1.7 to 3.6 V (DS10693 table 74, DS10314 table 14),
+    // so the reading lies in 1669 to 3665 mV. A board's
     // regulator is tighter, but no document here gives its tolerance: how
     // near 3300 the reading comes is printed, not judged.
     bench.verdict("VREFINT measures a supply inside the sheet's VDDA range, 1.7 to 3.6 V, "
@@ -1115,9 +1123,10 @@ void tg_scale() {
     // The room's temperature is the bench's, not the part's: printed above,
     // not judged. The two formulas' difference, derived: the typical one
     // is off by the curve's offset from chip to chip, up to 45 C (RM0390
-    // 13.10); the calibrated one by the sensor's linearity, 2 C (table 80),
-    // and the ADC's error and noise, 9 LSB against a slope of about 3.1 LSB
-    // a degree (2.5 mV a degree, table 80, at 0.8 mV an LSB), 3 C: 50 C.
+    // 13.10); the calibrated one by the sensor's linearity, 2 C (DS10693
+    // table 80, DS10314 table 71), and the ADC's error and noise, 9 LSB
+    // against a slope of about 3.1 LSB a degree (2.5 mV a degree, the same
+    // tables, at 0.8 mV an LSB), 3 C: 50 C.
     // VDDA's own error moves both alike (each scales the reading by it).
     bench.verdict("and the two formulas disagree by less than the sensor's part-to-part "
                   "offset (45 C, RM0390 13.10) plus the calibrated one's own error (5 C)",
@@ -1133,7 +1142,8 @@ void tg_scale() {
           vbat_mv, " mV", crlf);
     // The bound, derived, for a board whose VBAT is tied to VDD and VDD to
     // VDDA (the Nucleo-64: UM1724 table 10, SB45 and SB57): the bridge's
-    // ratio is within 1 % of 4 (table 82, Er), the ADC's error and noise are
+    // ratio is within 1 % of 4 (DS10693 table 82, DS10314 table 73, Er), the
+    // ADC's error and noise are
     // 9 LSB on the quarter, 36 on VBAT (0.88 % of full scale), and VDDA's
     // own error cancels, both readings being scaled by it; adc_mv()
     // truncates under 1 mV, 4 times. So |VBAT - VDDA| < VDDA x 1.9 % + 4.

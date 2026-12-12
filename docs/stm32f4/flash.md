@@ -528,8 +528,13 @@ Implemented but not bench-verified, each with what would measure it:
 - **The x8 and x16 parallelisms.** Only x32 was run. The datasheet's
   erase times differ by up to a factor of two between x8 and x32 (400
   against 250 ms for a 16 Kbyte sector, 2 s against 1 for a 128 Kbyte
-  one), so a run at each width on the same sector would measure both
-  the time and the claim that the width is otherwise invisible.
+  one). Letter `p` of `test_stm32f4_flash`, built for the STM32F411 alone
+  (its bounds are DS10314 table 45's), erases the test sector and programs
+  the same 1 KB block at x8, x16 and x32 in turn, each erase judged against
+  the table's maximum for the sector's size at its width, each program
+  operation against tprog's 100 us, and each block read back; its runs
+  (three erase cycles of the sector apiece) would measure both the time and
+  the claim that the width is otherwise invisible.
 - **The instruction cache's half of the stale-line problem.** The
   D-cache's lie is measured above; the I-cache's needs an erase of a
   sector holding code that is about to be executed, which cannot be

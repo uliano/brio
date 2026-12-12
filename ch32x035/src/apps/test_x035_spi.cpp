@@ -1465,6 +1465,86 @@ uint32_t loop_frame_x10(F loop, SpiClock rate) {
 
 void print_x10(uint32_t v) { print(serial, v / 10u, ".", v % 10u); }
 
+/// The engined host's polled lines' two lengths (measure_costs()): the frame
+/// their difference, F the intercept.
+constexpr uint16_t line_short = 8;
+constexpr uint16_t line_long = 24;
+
+/// THE POLL TURN of the host's loops, by placement, in HCLK cycles. In the
+/// release listing (test_x035_spi-1.lst: the loops inline in the flash hosts'
+/// poll_write_phase and poll_duplex_phase, and the SRAM hosts' instances in
+/// .fast_text) every wait is five instructions a turn - the load of STATR,
+/// the mask, the branch on it, the count and the branch back - with two
+/// taken transfers in a wait inside a frame. By the two cost models
+/// (docs/ch32x035/platform.md):
+///  - FROM SRAM a load 2, an instruction 1, a taken transfer 2 or 3:
+///    2 + 1 + 3 + 1 + 3 = 10, and 3 for one predicted site guessed wrong, 13.
+///    Letter f's stalled requests measure 8.9 to 10.6 cycles a poll.
+///  - FROM THE FLASH a 32-bit instruction 4, a compressed one 2, a taken
+///    transfer 8 to its target: 4 + 2 + 8 + 2 + 8 = 24 (the receive loop's
+///    wait, its load the one 32-bit instruction, on a word since the host
+///    aligns the function), and 4 for a predicted site, 28. Measured 17.3 to
+///    25.5.
+constexpr uint32_t sram_poll_turn = 2u + 1u + 3u + 1u + 3u + 3u;
+constexpr uint32_t flash_poll_turn = 4u + 2u + 8u + 2u + 8u + 4u;
+
+/// A POLLED READING ENDS ON A SAMPLE: a polled request returns at the first
+/// poll of its last wait at or after the flag, so its reading lies between
+/// the straight line F + n x frame and one poll turn above it. And the QingKe
+/// V4C predicts its branches (corecfgr's 0x1F, platform.md): the loop's closing
+/// branch, taken at every frame but the last, is one more predicted site, which
+/// a short line and a long one may pay differently - 3 cycles in SRAM, 4 from
+/// the flash. Nothing else of a reading moves with its length: the launch -
+/// start(), the phase's call (from the flash into SRAM and back 16 cycles
+/// under InRam), the first frame's write, the loop's exit and the return -
+/// stands whole in every reading of a shape and leaves with F (529 to 564
+/// cycles measured, docs/ch32x035/spi.md).
+constexpr uint32_t sram_reading_late = sram_poll_turn + 3u;
+constexpr uint32_t flash_reading_late = flash_poll_turn + 4u;
+
+/**
+ * THE EDGE'S BOUND, derived. The arithmetic draws its line through two
+ * readings, at line_short and line_long frames, and the walk reads a third at
+ * its own length w. Each of the three is late by between nothing and
+ * `late` cycles, so against the line through the first two the third is off
+ * by less than late x max(1, r), r = (w - line_short) / (line_long -
+ * line_short) past the long length and (line_long - w) / (line_long -
+ * line_short) under the short one: between the two lengths the three errors
+ * amount to one reading's, and outside them the first two are levered by the
+ * distance to the far one.
+ * The frame x10 is truncated to a tenth of a cycle, which lowers the line by
+ * under w tenths at w frames. The walk stops at the first length whose
+ * reading reaches E, so that length and the arithmetic's ceil are both within
+ * a frame of where the line crosses E, give or take that offset in frames:
+ *
+ *   |measured - arithmetic| <= 1 + (late x max(1, r) + w / 10) / frame
+ *
+ * On the figures the page states - from SRAM E 1116 to 1128 and the edges at
+ * 15, 25 to 26 and 35 to 37 frames of 40, 24 to 26 and 16 cycles; from the
+ * flash 1240 to 1244 and 15, 15 and 30 frames of 48, 48 and 24 - that is one
+ * frame for the reads in both placements, two for the write at /2 from the
+ * flash and two or three from SRAM, where the frame is the wire's 16 cycles
+ * and the edge lies furthest past the long line.
+ */
+constexpr uint16_t edge_slack(uint16_t walked, uint32_t frame_x10, uint32_t late) {
+    if (frame_x10 == 0u) {
+        return 0;
+    }
+    const uint32_t span = line_long - line_short;
+    const uint32_t lever = walked > line_long    ? static_cast<uint32_t>(walked) - line_short
+                           : walked < line_short ? static_cast<uint32_t>(line_long) - walked
+                                                 : span;
+    const uint32_t off_x10 = (late * 10u * lever + span - 1u) / span + walked;
+    return static_cast<uint16_t>(1u + off_x10 / frame_x10);
+}
+
+/// How far under the arithmetic's count the walk starts and how far over it
+/// goes: past the slack edge_slack() answers on this part's figures (three
+/// frames at most). A walk that finds its length at the first one it tries
+/// has not shown it the fewest, and one that finds none has no length: both
+/// report 0 and fail the verdict.
+constexpr uint16_t edge_reach = 5;
+
 /// THE HOST'S COSTS for one placement (a plain host and an engined one of
 /// it): the engines' fixed cost at /4; the plain host's polled loops'
 /// frames at /2, /4, /16, /8 and /64 and the receive loop's fixed cost at
@@ -1478,10 +1558,13 @@ struct PathCosts {
     uint32_t empty, three;
     /// The engined host's polled lines through dma_xfer<D>, a frame (x10)
     /// and F, at the three shapes (edge_shapes); E - F for a read and a write;
-    /// the edge measured and the edge the arithmetic gives on these figures.
+    /// the edge measured (0 where the walk showed no length the fewest) and
+    /// the edge the arithmetic gives on these figures, with the slack
+    /// edge_slack() gives each shape.
     uint32_t line_frame[3], line_fixed[3];
     uint32_t over_read, over_written;
     uint16_t edge_meas[3], edge_calc[3];
+    uint16_t edge_slack[3];
 };
 
 /// The shapes the edge is measured at: a read at /4 (the receive loop's
@@ -1500,9 +1583,9 @@ PathCosts measure_costs() {
     (void)frame_x1000<D>(SpiClock::div4, SpiMode::mode0, SpiDataSize::bits8, 256, 32, &c.engine_fixed);
     // THE ENGINED HOST'S POLLED LINES through the same call the engines'
     // fixed cost was taken through (dma_xfer<D>, so the call's own cycles
-    // stand on both sides and cancel), the loops: 24 frames and 8, the
-    // frame the difference over 16, F the intercept, the 8-frame line less its
-    // frames, the best of five each.
+    // stand on both sides and cancel), the loops: line_long frames and
+    // line_short, the frame the difference over the frames between, F the
+    // intercept, the short line less its frames, the best of five each.
     auto polled_same = [](uint16_t n, SpiClock rate, bool read) {
         uint32_t least = 0xFFFFFFFFu;
         for (uint8_t j = 0; j < 5u; ++j) {
@@ -1513,27 +1596,38 @@ PathCosts measure_costs() {
         }
         return least;
     };
+    // The placement's lateness: SRAM for the suite's engined host, the flash
+    // for its twin.
+    constexpr uint32_t late = std::is_same_v<D, DmaHost> ? sram_reading_late : flash_reading_late;
     for (uint8_t k = 0; k < 3u; ++k) {
         const EdgeShape sh = edge_shapes[k];
-        const uint32_t p8 = polled_same(8, sh.rate, sh.read);
-        const uint32_t p24 = polled_same(24, sh.rate, sh.read);
-        c.line_frame[k] = p24 > p8 ? (p24 - p8) * 10u / 16u : 0u;
-        c.line_fixed[k] = p8 > 8u * c.line_frame[k] / 10u ? p8 - 8u * c.line_frame[k] / 10u : 0u;
+        const uint32_t p8 = polled_same(line_short, sh.rate, sh.read);
+        const uint32_t p24 = polled_same(line_long, sh.rate, sh.read);
+        const uint32_t between = line_long - line_short;
+        c.line_frame[k] = p24 > p8 ? (p24 - p8) * 10u / between : 0u;
+        c.line_fixed[k] =
+            p8 > line_short * c.line_frame[k] / 10u ? p8 - line_short * c.line_frame[k] / 10u : 0u;
         // The arithmetic on these figures: ceil((E - F) / frame).
         const uint32_t over = c.engine_fixed > c.line_fixed[k] ? c.engine_fixed - c.line_fixed[k] : 0u;
         c.edge_calc[k] = c.line_frame[k] != 0u
                              ? static_cast<uint16_t>((over * 10u + c.line_frame[k] - 1u) / c.line_frame[k])
                              : uint16_t{0};
         // THE EDGE MEASURED: the fewest frames whose polled line costs at
-        // least the engines' fixed cost, walked upward from five under the
-        // arithmetic's count to five over it.
-        c.edge_meas[k] = 0;
-        const uint16_t from = c.edge_calc[k] > 5u ? static_cast<uint16_t>(c.edge_calc[k] - 5u) : uint16_t{1};
-        for (uint16_t n = from; n < c.edge_calc[k] + 6u && c.edge_meas[k] == 0u; ++n) {
+        // least the engines' fixed cost, walked upward from edge_reach under
+        // the arithmetic's count to edge_reach over it. A length is the
+        // fewest only where the one under it was read below E, or there is
+        // none under it: a walk that stops at the first length it tries
+        // reports none (0), as one that finds none does.
+        uint16_t found = 0;
+        const uint16_t from =
+            c.edge_calc[k] > edge_reach ? static_cast<uint16_t>(c.edge_calc[k] - edge_reach) : uint16_t{1};
+        for (uint16_t n = from; n <= c.edge_calc[k] + edge_reach && found == 0u; ++n) {
             if (polled_same(n, sh.rate, sh.read) >= c.engine_fixed) {
-                c.edge_meas[k] = n;
+                found = n;
             }
         }
+        c.edge_meas[k] = found > from || from == 1u ? found : uint16_t{0};
+        c.edge_slack[k] = edge_slack(c.edge_meas[k], c.line_frame[k], late);
     }
     c.over_read = c.engine_fixed > c.line_fixed[0] ? c.engine_fixed - c.line_fixed[0] : 0u;
     c.over_written = c.engine_fixed > c.line_fixed[2] ? c.engine_fixed - c.line_fixed[2] : 0u;
@@ -1588,14 +1682,17 @@ PathCosts measure_costs() {
 // shorter than its SCK periods, and a frame x10 is the 256-frame span less
 // the 32-frame span, x 10 / 224, each span the least of three. A span's
 // excess: the ruler, 2 in a difference; the end seen up to one turn of the
-// loop's last wait late - a load across the bus, a mask and a taken branch:
-// from SRAM 2 + 1 + 3 and 3 for the predicted site, 9; from the flash two
-// words 8, a taken transfer 12 and the predicted site 4, 24 (the two cost
-// models, docs/ch32x035/platform.md); and, where three runs of a length
-// outlast two tick periods (/16, 32 768 cycles of frames a run), a tick's
-// handler at each end. The truncating x10 division only lowers the figure.
-constexpr uint32_t sram_wait_turn = 9;
-constexpr uint32_t flash_wait_turn = 24;
+// loop's last wait late - the transmit-only loop's wait on BSY, five
+// instructions in the listing as every wait of the two loops is (the load
+// of STATR, the mask, the branch on it, the count and the branch back),
+// with one taken transfer a turn where the compiler set the count in line
+// and two where it set it out of line - both occur, by instance and by
+// path: sram_poll_turn and flash_poll_turn above, the turn of two taken
+// transfers by the two cost models, 13 cycles from SRAM and 28 from the
+// flash, bound both (letter f's stalled requests measure up to 10.6 and
+// 25.5 cycles a poll); and, where three runs of a length outlast two tick
+// periods (/16, 32 768 cycles of frames a run), a tick's handler at each
+// end. The truncating x10 division only lowers the figure.
 
 /// A polled loop's frame x10 at `wire` cycles a frame, its last wait's turn
 /// `turn`: at the wire within the excess spread over the 224 frames.
@@ -1604,12 +1701,13 @@ bool loop_at_wire(uint32_t frame_x10, uint32_t wire, uint32_t turn) {
     return frame_x10 <= wire * 10u + (excess * 10u + 223u) / 224u;
 }
 
-/// The measured edges within one frame of the arithmetic on the same
-/// figures - the count quantizes, the best of five keeps a cycle or two of
-/// noise.
+/// The measured edges, each a length the walk showed the fewest (not 0) on a
+/// line that has a frame (a slack, edge_slack()), within that slack of the
+/// arithmetic on the same figures.
 bool edges_match(const PathCosts& c) {
     for (uint8_t k = 0; k < 3u; ++k) {
-        if (c.edge_meas[k] == 0u || c.edge_meas[k] + 1u < c.edge_calc[k] || c.edge_meas[k] > c.edge_calc[k] + 1u) {
+        if (c.edge_meas[k] == 0u || c.edge_slack[k] == 0u || c.edge_meas[k] + c.edge_slack[k] < c.edge_calc[k] ||
+            c.edge_meas[k] > c.edge_calc[k] + c.edge_slack[k]) {
             return false;
         }
     }
@@ -1860,8 +1958,11 @@ void tb_ladder() {
     line(flash, 2);
     print(serial, crlf);
     console_drain();
-    print(serial, "      THE LENGTH FROM WHICH THE ENGINES COST LESS, frames - measured/arithmetic: ");
-    auto edge = [](const PathCosts& c, uint8_t k) { print(serial, c.edge_meas[k], "/", c.edge_calc[k], " "); };
+    print(serial, "      THE LENGTH FROM WHICH THE ENGINES COST LESS, frames - measured/arithmetic (the frames a poll "
+          "turn allows between them): ");
+    auto edge = [](const PathCosts& c, uint8_t k) {
+        print(serial, c.edge_meas[k], "/", c.edge_calc[k], " (", c.edge_slack[k], ") ");
+    };
     for (uint8_t k = 0; k < 3u; ++k) {
         edge(ram, k);
     }
@@ -1869,22 +1970,23 @@ void tb_ladder() {
     for (uint8_t k = 0; k < 3u; ++k) {
         edge(flash, k);
     }
-    print(serial, "(read /4, read /2, write /2)", crlf);
+    print(serial, "- read /4, read /2, write /2", crlf);
     bench.verdict("THE TRANSMIT-ONLY LOOP IN SRAM is at the wire at /2, /4, /8 and /16: a frame its SCK periods, "
                   "to the measurement's excess spread over the frames",
-                  loop_at_wire(ram.wr[0], 16, sram_wait_turn) && loop_at_wire(ram.wr[1], 32, sram_wait_turn) &&
-                      loop_at_wire(ram.wr[3], 64, sram_wait_turn) && loop_at_wire(ram.wr[2], 128, sram_wait_turn));
+                  loop_at_wire(ram.wr[0], 16, sram_poll_turn) && loop_at_wire(ram.wr[1], 32, sram_poll_turn) &&
+                      loop_at_wire(ram.wr[3], 64, sram_poll_turn) && loop_at_wire(ram.wr[2], 128, sram_poll_turn));
     // From the flash at /2 the loop's turn fetched behind the wait states
     // is the bound - 24.0 cycles a frame with its function on a word, 28.0
     // half a word off (the host aligns it): the fetch's figure, under the
     // wire's 32 at /4.
     bench.verdict("and from the flash at the wire at /4, /8 and /16",
-                  loop_at_wire(flash.wr[1], 32, flash_wait_turn) && loop_at_wire(flash.wr[3], 64, flash_wait_turn) &&
-                      loop_at_wire(flash.wr[2], 128, flash_wait_turn));
+                  loop_at_wire(flash.wr[1], 32, flash_poll_turn) && loop_at_wire(flash.wr[3], 64, flash_poll_turn) &&
+                      loop_at_wire(flash.wr[2], 128, flash_poll_turn));
     bench.verdict("SRAM shortens the receive loop's frame at /2", ram.rd[0] < flash.rd[0]);
     bench.verdict("THE GUIDANCE IS THE ARITHMETIC'S: the fewest frames a polled transaction spends the engines' measured "
-                  "fixed cost on is within one frame of ceil((E - F) / frame) on the same figures, read at /4 and /2 and "
-                  "written at /2, in both placements",
+                  "fixed cost on is ceil((E - F) / frame) on the same figures, read at /4 and /2 and written at /2, in "
+                  "both placements, to within the frames printed beside each - what one poll turn of the loop moves a "
+                  "reading by",
                   edges_match(ram) && edges_match(flash));
     host_ready();
     console_drain();

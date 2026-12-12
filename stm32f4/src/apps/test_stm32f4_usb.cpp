@@ -78,7 +78,12 @@
 //      the pull-up rising and the host noticing it) raises the early
 //      suspend and the suspend, and the host's reset ends it
 //   h  the clock gating of 22.8: the PHY clock stopped while suspended
-//      and the port alive afterwards
+//      and the port alive afterwards; then the clocks left gated and the
+//      device detached, the release's own ungating read in PCGCCTL
+//   o  ENDPOINT ZERO'S HAND-OVER against the host's gap: the core brought
+//      up by hand with the pull-up down, the empty packet's offer and the
+//      corrective SNAK timed, 64 masked runs each, alone and under four
+//      copies on DMA2, their slowest sum judged against 2.41 us
 //   i  the stall bits and the data toggle: both directions of the bulk
 //      pair stalled and read back, cleared with the IN's toggle at DATA0
 //      and the OUT's credits and transfer kept
@@ -149,6 +154,7 @@
 #include "kernel/time.hpp"
 #include "stm32f4/clock.hpp"
 #include "stm32f4/delay.hpp"
+#include "stm32f4/dma.hpp"
 #include "stm32f4/dwt.hpp"
 #include "stm32f4/nvic.hpp"
 #include "stm32f4/pin.hpp"
@@ -206,7 +212,10 @@ void pump();
 using Console = TurningConsole<Serial, pump>;
 constexpr Console console;
 
-TestBench<Console, 20> bench;
+/// 20 letters are registered below; main() keeps every registration's
+/// answer and names a refused one on the boot line (the bench fails every
+/// all-key run for it as well).
+TestBench<Console, 24> bench;
 
 constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000u;
 
@@ -708,6 +717,157 @@ void tb_budget() {
 }
 
 // =============================================================================
+// o - endpoint zero's hand-over, timed against the host's gap
+// =============================================================================
+//
+// docs/stm32f4/usb.md's OFFER'S WINDOW: a setup packet landing between the
+// hand-over's first STUPCNT read and its CNAK store has its NAK cleared by
+// that store until the corrective SNAK, and the host's next token comes no
+// sooner than 29 bit times after the setup packet's handshake, 2.41 us
+// (usb_host_gap_ns). The window is closed when the path from the first read
+// to the corrective store is shorter than that. That path is submit_in(0)'s
+// - the first read, the transfer-size store, the control register's read and
+// store, the second read - and then the corrective SNAK, a read and a store of
+// the same register; the push of the packet's bytes lies after the second
+// read and is outside it. The corrective store is timed as the letter's own
+// copy of the driver's (a read-modify-write of DIEPCTL0 setting SNAK): the
+// driver has no verb that makes it alone. The letter times both where the board alone controls
+// endpoint zero (letter b's way: the device detached, the core brought up by
+// hand with its line disabled and the pull-up down, so no host sends a token):
+// submit_in(0) of the empty packet, whose path is the window's own with no
+// push, and an SNAK store on DIEPCTL0 as the corrective step does it - each
+// with every interrupt masked, 64 runs, the counter's two reads subtracted
+// (the fewest of 64 empty runs), alone and under four copies on DMA2 that
+// share the SRAM the stack lives in. The stall's path (stall_control()) is
+// timed beside them, printed: the stall's window is the bus's span from the
+// SETUP token to STUPCNT's move, 11.7 us, not a path of code.
+//
+// THE BOUND: the host's 2.41 us, at the suite's clock - the slowest offer
+// plus the slowest corrective store, each at its slowest of 64, must fit in
+// it, alone and under the copies. Both readings include the call's entry and
+// return around the window's own accesses, so the sum over-states the window.
+
+using HandoverCopyA = DmaCopyEngine<2, 0>;
+using HandoverCopyB = DmaCopyEngine<2, 1>;
+using HandoverCopyC = DmaCopyEngine<2, 4>;
+using HandoverCopyD = DmaCopyEngine<2, 6>;
+alignas(16) uint32_t handover_src[4][256];
+alignas(16) uint32_t handover_dst[4][256];
+
+template <typename E>
+void handover_keep(uint8_t i) {
+    if (!E::busy()) {
+        (void)E::copy(handover_dst[i], handover_src[i], 256u);
+    }
+}
+void handover_load() {
+    handover_keep<HandoverCopyA>(0);
+    handover_keep<HandoverCopyB>(1);
+    handover_keep<HandoverCopyC>(2);
+    handover_keep<HandoverCopyD>(3);
+}
+
+struct Timed {
+    uint32_t fewest = 0xFFFF'FFFFu;
+    uint32_t slowest = 0;
+};
+
+/// 64 masked runs of `f`, each between two counter reads, `between` run
+/// before each one (unmasked).
+template <typename F, typename G>
+Timed timed64(F f, G between) {
+    Timed t{};
+    for (uint8_t k = 0; k < 64u; ++k) {
+        between();
+        uint32_t d = 0;
+        {
+            InterruptGuard masked;
+            const uint32_t t0 = Ruler::now();
+            f();
+            d = Ruler::now() - t0;
+        }
+        t.fewest = d < t.fewest ? d : t.fewest;
+        t.slowest = d > t.slowest ? d : t.slowest;
+    }
+    return t;
+}
+
+uint32_t ns_of(uint32_t cycles) {
+    return static_cast<uint32_t>(static_cast<uint64_t>(cycles) * 1'000'000'000ULL / SysClock::hz);
+}
+
+void to_handover() {
+    (void)detach();
+    bool up = false;
+    {
+        InterruptGuard masked;
+        up = Usb::init<P>(clock);
+        Nvic::disable(Usb::irq_line);
+    }
+    const bool alone = up && !Usb::pulled_up();
+    const auto nothing = [] {};
+    const Timed empty = timed64([] {}, nothing);
+    // Every offer must take the window's whole path: answered `offered`,
+    // counted (a refusal or an `overtaken` at the first read would time a
+    // shorter path).
+    static uint8_t offered = 0;
+    static UsbSubmit last_answer = UsbSubmit::refused;
+    offered = 0;
+    // The answer is kept in the timed span, counted outside it (the next
+    // run's `between`, and once after the last).
+    const auto offer_once = [] { last_answer = Usb::submit_in(0, {}); };
+    const auto count_answer = [] {
+        if (last_answer == UsbSubmit::offered) {
+            offered = static_cast<uint8_t>(offered + 1u);
+        }
+        last_answer = UsbSubmit::refused;
+    };
+    const Timed offer = timed64(offer_once, [count_answer] {
+        count_answer();
+        Usb::withdraw_control();
+    });
+    count_answer();
+    const Timed snak = timed64([] { Usb::in_ep(0).DIEPCTL |= USB_OTG_DIEPCTL_SNAK; }, nothing);
+    const Timed stall = timed64([] { (void)Usb::stall_control(); }, nothing);
+    Dma<2>::init();
+    HandoverCopyA::arm(DmaPriority::very_high);
+    HandoverCopyB::arm(DmaPriority::very_high);
+    HandoverCopyC::arm(DmaPriority::very_high);
+    HandoverCopyD::arm(DmaPriority::very_high);
+    const Timed offer_l = timed64(offer_once, [count_answer] {
+        count_answer();
+        Usb::withdraw_control();
+        handover_load();
+    });
+    count_answer();
+    const Timed snak_l = timed64([] { Usb::in_ep(0).DIEPCTL |= USB_OTG_DIEPCTL_SNAK; }, [] { handover_load(); });
+    (void)brio::wait_until<Ruler>([] {
+        return !HandoverCopyA::busy() && !HandoverCopyB::busy() && !HandoverCopyC::busy() && !HandoverCopyD::busy();
+    }, 10'000);
+    Usb::withdraw_control();
+    Usb::deconfigure_endpoints();
+    Usb::release<P>();
+    const uint32_t e = empty.fewest;
+    const uint32_t window = (offer.slowest - e) + (snak.slowest - e);
+    const uint32_t window_l = (offer_l.slowest - e) + (snak_l.slowest - e);
+    print(console, "  endpoint zero, the pull-up down (fewest to slowest of 64, cycles at ", SysClock::hz / 1'000'000u,
+          " MHz): the empty packet offered ", offer.fewest - e, " to ", offer.slowest - e, ", the corrective SNAK ",
+          snak.fewest - e, " to ", snak.slowest - e, ", the stall ", stall.fewest - e, " to ", stall.slowest - e, crlf);
+    print(console, "  under four copies: the offer ", offer_l.fewest - e, " to ", offer_l.slowest - e, ", the SNAK ",
+          snak_l.fewest - e, " to ", snak_l.slowest - e, crlf);
+    print(console, "  the offer's window: ", ns_of(window), " ns alone, ", ns_of(window_l),
+          " ns under the copies, against the host's ", usb_host_gap_ns, " ns", crlf);
+    const bool back = back_on_the_bus();
+    bench.verdict("the core came up by hand with the pull-up down", alone);
+    bench.verdict("every one of the 128 timed offers answered offered: each took the window's whole path",
+                  offered == 128u);
+    bench.verdict("THE OFFER'S WINDOW IS CLOSED AT THIS CLOCK: the slowest offer and the slowest corrective store "
+                  "together under the host's 2.41 us, alone and under four copies on DMA2",
+                  alone && offered == 128u && ns_of(window) < usb_host_gap_ns && ns_of(window_l) < usb_host_gap_ns);
+    bench.verdict("the device attaches and the host configures it again", back);
+}
+
+// =============================================================================
 // c - the core's state registers
 // =============================================================================
 void tc_state() {
@@ -997,6 +1157,40 @@ void th_gating() {
     print(console, "  ungated: PHY awake=", awake, ", configured in ", shown(took), " us", crlf);
     bench.verdict("the clocks back on and the host enumerates the device through the same window",
                   awake && took.has_value());
+
+    // THE RELEASE'S OWN UNGATING (deconfigure_endpoints(), RM0383 22.8: with
+    // the PHY clock stopped and HCLK gated only the register interface runs,
+    // so no disable could ever be confirmed). The same window, the clocks
+    // gated and LEFT gated, then a detach: PCGCCTL read raw right after it
+    // (STOPCLK bit 0, GATECLK bit 1), the run-outs counted before and after.
+    // In this window no endpoint but zero is enabled (the host has not
+    // configured the device yet), so the release finds nothing to disable:
+    // what is judged is that it took the gate down and that the next attach
+    // enumerates; the run-out count with endpoints enabled under the gate
+    // wants the host's own suspend of a configured device.
+    (void)detach();
+    const uint8_t before2 = Probe::attach_replies;
+    (void)post<Device>(UsbAttach{reply_to<Probe, UsbAttachReply>()});
+    (void)pump_until([before2] { return Probe::attach_replies != before2; }, 1'000'000u);
+    (void)pump_until([] { return Usb::suspended(); }, 100'000u);
+    const bool suspended2 = Usb::suspended();
+    Usb::gate_clocks(true);
+    volatile uint32_t& pcgcctl = *reinterpret_cast<volatile uint32_t*>(USB_OTG_FS_PERIPH_BASE + USB_OTG_PCGCCTL_BASE);
+    const uint32_t gated = pcgcctl;
+    const uint32_t runouts_before = Usb::disable_runouts();
+    const bool left = detach().has_value();
+    const uint32_t after_release = pcgcctl;
+    const uint32_t runouts_after = Usb::disable_runouts();
+    const bool back = back_on_the_bus();
+    print(console, "  gated in the window (suspended=", suspended2, "): PCGCCTL ", hex(gated), "; after a detach ",
+          hex(after_release), ", disabling run-outs ", runouts_before, " -> ", runouts_after,
+          "; the next attach ", back ? "enumerated" : "DID NOT enumerate", crlf);
+    constexpr uint32_t gate_bits = USB_OTG_PCGCCTL_STOPCLK | USB_OTG_PCGCCTL_GATECLK;
+    bench.verdict("A RELEASE UNGATES: the clocks gated in the window and left so, the detach answered and PCGCCTL "
+                  "read with both gate bits clear after it (no endpoint but zero enabled here: the run-out count "
+                  "cannot move in this window, and is printed)",
+                  suspended2 && (gated & gate_bits) == gate_bits && left && (after_release & gate_bits) == 0u);
+    bench.verdict("and the next attach enumerates", back);
     (void)quiet_port("after the re-enumeration");
 }
 
@@ -1900,29 +2094,35 @@ int main() {
     brio::enable_interrupts();
     Kernel::init_all();
 
-    bench.letter('a', "the core, and the host enumerating the device", ta_enumerate);
-    bench.letter('b', "the FIFO budget and the claims that are refused", tb_budget);
-    bench.letter('c', "the core's state registers", tc_state);
-    bench.letter('d', "the control endpoint's tally", td_control);
-    bench.letter('e', "the start-of-frame counter", te_frames);
-    bench.letter('f', "a re-attach: the minimum detach, the release, the host's fresh enumeration", tf_reattach);
-    bench.letter('g', "suspend before the host notices the device", tg_suspend);
-    bench.letter('h', "the PHY clock gated while suspended", th_gating);
-    bench.letter('i', "the stall bits and the data toggle", ti_stall);
-    bench.letter('n', "print onto the port detached and unread returns at once", tn_print);
-    bench.letter('q', "configured against the host's SET_CONFIGURATION", tq_config_window);
-    bench.letter('y', "echo for 10 s (host-assisted)", ty_echo, false);
-    bench.letter('j', "halts and clears over a running echo (host-assisted)", tj_halts, false);
-    bench.letter('w', "the line coding and DTR from the host (host-assisted)", tw_line, false);
-    bench.letter('v', "throughput both ways (host-assisted)", tv_throughput, false);
-    bench.letter('x', "NAK flow control (host-assisted)", tx_nak, false);
-    bench.letter('t', "the zero-length packet closing a full run (host-assisted)", tt_zlp, false);
-    bench.letter('r', "the bus events under a running echo (host-assisted)", tr_events, false);
-    bench.letter('k', "a control answer the host stopped waiting for (host-assisted)", tk_late_control, false);
+    bool registered = true;
+    const auto add = [&registered](char key, const char* title, void (*fn)(), bool in_all = true) {
+        registered = bench.letter(key, title, fn, in_all) && registered;
+    };
+    add('a', "the core, and the host enumerating the device", ta_enumerate);
+    add('b', "the FIFO budget and the claims that are refused", tb_budget);
+    add('c', "the core's state registers", tc_state);
+    add('d', "the control endpoint's tally", td_control);
+    add('e', "the start-of-frame counter", te_frames);
+    add('f', "a re-attach: the minimum detach, the release, the host's fresh enumeration", tf_reattach);
+    add('g', "suspend before the host notices the device", tg_suspend);
+    add('h', "the PHY clock gated while suspended", th_gating);
+    add('o', "endpoint zero's hand-over timed against the host's gap", to_handover);
+    add('i', "the stall bits and the data toggle", ti_stall);
+    add('n', "print onto the port detached and unread returns at once", tn_print);
+    add('q', "configured against the host's SET_CONFIGURATION", tq_config_window);
+    add('y', "echo for 10 s (host-assisted)", ty_echo, false);
+    add('j', "halts and clears over a running echo (host-assisted)", tj_halts, false);
+    add('w', "the line coding and DTR from the host (host-assisted)", tw_line, false);
+    add('v', "throughput both ways (host-assisted)", tv_throughput, false);
+    add('x', "NAK flow control (host-assisted)", tx_nak, false);
+    add('t', "the zero-length packet closing a full run (host-assisted)", tt_zlp, false);
+    add('r', "the bus events under a running echo (host-assisted)", tr_events, false);
+    add('k', "a control answer the host stopped waiting for (host-assisted)", tk_late_control, false);
 
     if (serial_ok) {
         brio::print(console, brio::crlf, "boot: clk=", clock_ok ? "PLL" : "FAILED", " tick=",
-                    tick_ok ? "SysTick" : "FAILED", " usb boot cause=", boot_name(Device::boot_cause()), brio::crlf);
+                    tick_ok ? "SysTick" : "FAILED", " usb boot cause=", boot_name(Device::boot_cause()),
+                    registered ? "" : " A LETTER WAS REFUSED AT REGISTRATION", brio::crlf);
         banner();
         bench.prompt();
     }

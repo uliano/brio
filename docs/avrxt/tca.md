@@ -217,12 +217,12 @@ it; split mode is reached by the `TcaPwm` task through the resource's
 | Entity | Verbs |
 |--------|-------|
 | `TcaConfig` | `mode` (`TcaMode`: normal, frequency, single_slope, dual_slope_top/both/bottom), `clock` (`TcaClock`: div1..div1024), `period` (PER), `compare0..2`, `outputs` (CMPnEN mask, pins driven as outputs), `route` (the PORTMUX group; the routes the driver knows are below), `event_a` (`TcaEventA`: none, count_posedge, count_anyedge, count_while_high, direction), `event_b` (`TcaEventB`: none, direction, restart_posedge/anyedge/while_high), `auto_lock_update`, `count_down`, `run_standby`, `debug_run` |
-| `Tca<n>` | `init<cfg>()` / `init(cfg)` (disable, hard reset, route, drive outputs, configure, clear flags, enable; the compile-time form static_asserts the route), `enable`/`disable`, `clock(c)` (prescaler under run), `route(p)`, `reset` (disable + CMD RESET); `count`/`count(v)`, `period`/`period(v)`, `compare<ch>()`/`compare<ch>(v)` (immediate), `period_buffered(v)`, `compare_buffered<ch>(v)` (land at UPDATE), `update_pending`, `output<ch>(on)`; `restart`, `update`, `direction_down(b)`, `counting_down`, `lock_update(b)`; `ovf_flag`/`cmp_flag<ch>`/`clear_ovf`/`clear_cmp<ch>`, `enable_ovf_interrupt`/`enable_cmp_interrupt<ch>`, `ovf()`/`cmp<ch>()` (ISR bodies, one vector per flag), `take_flags`; `output_value<ch>(high)`/`output_value<ch>()` (CTRLC parking); split-mode `lunf_flag`/`hunf_flag`/`lcmp_flag<ch>` with their clears, `enable_lunf/hunf/lcmp_interrupt`, ISR bodies `lunf()`/`hunf()`/`lcmp<ch>()` (LUNF shares the OVF vector, HUNF has its own); `event_a_on(channel)`/`event_b_on(channel)` (the action is in the config); `single()`/`split()` register views, `drive_outputs(port, mask)`, `port_of(p)`; `OvfEvent`/`HunfEvent`/`CmpEvent<ch>` generators, `EventA`/`EventB` users |
+| `Tca<n>` | `init<cfg>()` / `init(cfg)` (disable, hard reset, route, drive outputs, configure, clear flags, enable; the compile-time form static_asserts the route), `enable`/`disable`, `clock(c)` (prescaler under run), `route(p)`, `reset` (disable + CMD RESET); `count`/`count(v)`, `period`/`period(v)`, `compare<ch>()`/`compare<ch>(v)` (immediate), `period_buffered(v)`, `compare_buffered<ch>(v)` (land at UPDATE), `update_pending`, `output<ch>(on)`; `restart`, `update`, `direction_down(b)`, `counting_down`, `lock_update(b)`; `ovf_flag`/`cmp_flag<ch>`/`clear_ovf`/`clear_cmp<ch>`, `enable_ovf_interrupt`/`enable_cmp_interrupt<ch>`, `ovf()`/`cmp<ch>()` (ISR bodies, one vector per flag), `take_flags`; `output_value<ch>(high)`/`output_value<ch>()` (CTRLC parking); split-mode `lunf_flag`/`hunf_flag`/`lcmp_flag<ch>` with their clears, `enable_lunf/hunf/lcmp_interrupt`, ISR bodies `lunf()`/`hunf()`/`lcmp<ch>()` (LUNF shares the OVF vector, HUNF has its own); `event_a_on(channel)`/`event_b_on(channel)` (the action is in the config); `single()`/`split()` register views, `drive_outputs(port, mask)`, `port_of(p)`; `release(wo_mask = 0)` (disable + RESET: every register at its initial value, 23.3.3.5; the WO pins whose compare output is enabled, and those of the mask, back to PORT inputs on the route PORTMUX names; the route field at reset); `OvfEvent`/`HunfEvent`/`CmpEvent<ch>` generators, `EventA`/`EventB` users |
 | `TcaPwm<n, port>` | split mode, six 8-bit channels WO0..5 on pins 0..5: `init(TcaClock)`, `clock(c)`, `duty<ch>(uint8_t)` (0/255 from PORT), `Channel<ch>` (PwmChannel, max 255); `channels = 6` |
 | `TcaPwm16<n, port, steps>` | single-slope, three 16-bit channels of one period: `init(TcaClock, outputs)`, `clock(c)`, `duty<ch>(v)` (buffered; 0 = low, steps = high), `Channel<ch>` (PwmChannel, max = steps). The clean endpoints use CMP > TOP, so PER = MAX (65536 steps) is deliberately not expressible: the last step buys glitch-free rails |
 | `TcaPwmCentered<n, port, steps>` | dual-slope (center-aligned): three 16-bit PwmChannels of one period, pulse symmetric around BOTTOM, f = CLK_PER / N / (2 steps); `init(TcaClock, outputs, EventAt::top/both/bottom)` places the OVF event at the electrically quiet instants (pulse centre / low centre) - the ADC-pacing knob (EvTcaOvf -> EvAdc0Start); `duty<ch>(v)` buffered, endpoints from PORT; ratiometric, not a ClockUser; works on the three-channel TCA1 routes |
-| `FrequencyGenerator<n, port>` | FRQ on WO0: `init(clock, hz)`, `set_hz(hz)` (buffered), `actual_hz`, `serves`/`prepare`/`commit`/`fail_over` (ClockUser), `start`/`stop` |
-| `Heartbeat<n, port>` | a period at a rate with pulses: `init(clock, hz, outputs, interrupt)`, `pulse_us<ch>(us)` (from the start of each period, buffered), `beat` (ISR body), `serves`/`prepare`/`commit`/`fail_over` (ClockUser), `tick_hz` |
+| `FrequencyGenerator<n, port>` | FRQ on WO0: `init(clock, hz)`, `set_hz(hz)` (buffered), `actual_hz`, `serves`/`prepare`/`commit`/`fail_over` (ClockUser), `start`/`stop`, `release` |
+| `Heartbeat<n, port>` | a period at a rate with pulses: `init(clock, hz, outputs, interrupt)` (every pulse width back to 0, whatever an earlier init left), `pulse_us<ch>(us)` (from the start of each period, buffered), `beat` (ISR body), `serves`/`prepare`/`commit`/`fail_over` (ClockUser), `tick_hz`, `release` |
 | `EventCounter<n>` | `init(source_channel, action)`, `direction_on(channel)` (input B level: down while high), `count`, `reset`, `overflowed`, `ovf` (ISR body) |
 | helpers | `tca_divisor(c)`, `tca_route_code(n, p)`, `tca_wo_pin(n, p, wo)`, `tca_pin_mask`, `tca_timing(ticks_at_div1)` (the smallest prescaler that fits), `tca_period_ticks(clk_per, hz)` |
 
@@ -326,12 +326,28 @@ microseconds, and leaves the timer as it found it. `FrequencyGenerator`
 writes only the prescaler and a buffered compare, so a stopped one
 stays stopped - and, restarted after a round, runs its first half
 period at the old count, the buffered compare landing at its first
-toggle. A running `Heartbeat` goes through `Tca::init()`, the interrupt
-enables put back; a stopped one is reloaded in place and never
-enabled - CLKSEL, PER and CMP0..2 with their buffers, CNT at 0, none of
-them locked while the TCA is disabled (23.5.1, 23.5.14 to 23.5.18) -
-with CTRLC, the levels a program parks its WO pins at (23.5.3),
-INTCTRL and the flags untouched. At a rate `prepare()` would refuse - a commit with no
+toggle. A `Heartbeat`, running or stopped, is reloaded in place:
+CLKSEL, PER and CMP0..2 with their buffers, then CNT at 0 last (the
+phase restarts; a count that stood above the new PER when PER was
+written, which would send it on to MAX, 23.3.3.3, is cut by that store
+a few cycles later), none of them locked while the TCA runs or is
+disabled (23.5.1, 23.5.14 to 23.5.18), and nothing else: a stopped one
+stays stopped, and the compare output enables, CTRLC (the levels a
+program parks its WO pins at, 23.5.3), the event actions, the
+direction, INTCTRL, the flags and the pins stay as found. Each buffer
+is written before its register, so an UPDATE between the two loads the
+new value. Restarting the phase cuts the beat in progress: a pulse high
+at the commit runs up to its width again from the new BOTTOM, and a
+pulse already over in the old period gets no second one in the
+restarted period (whether the CNT store itself moves a single-slope WO
+is the silicon's and is not measured). Those nine sixteen-bit stores,
+and the generator's buffered compare, go through the instance's one
+TEMP register (23.5.13), which the header lets any interrupt handler
+use, where the program cannot put a critical section around them: every
+figure is computed first, then each store is made with interrupts
+masked - five cycles, two STS of two cycles and the OUT that puts SREG
+back (DS40002198B 6.117) - so no handler lands between two halves.
+At a rate `prepare()` would refuse - a commit with no
 `prepare()` before it - `commit()` writes no register, and
 `fail_over(hz)`, the forced commit after a crystal's failure, answers
 false. Either way the rate the two keep for their getters is the new
@@ -339,6 +355,41 @@ CLK_PER's, so `actual_hz()`, `tick_hz()` and `pulse_us()` tell what the
 registers in force make at the rate in force. An `init()` refused for
 its rate under a dynamic clock writes nothing and leaves the task
 following what it ran before, or nothing.
+
+A task follows only a timer that is still its own, and reads that from
+the TCA itself: split mode off (CTRLD), CTRLB's waveform mode and ALUPD,
+and the prescaler the task last chose, plus, for `Heartbeat`, the PER it
+last wrote under the dynamic clock. What a program pauses a task with is
+not asked, so a paused task is still the task's and follows: ENABLE, the
+compare output enables (`Tca::output<ch>(false)` mutes a WO and leaves
+the count running), INTCTRL; CTRLC's parked levels, the flags and the
+count are not asked either. A muted `Heartbeat`'s beat follows the round
+and its pulse stays muted (the commit writes neither compare output
+enable); a muted `FrequencyGenerator` follows with its output still off.
+A program that hands the TCA to another task or to the bare resource, or
+rewrites one of the words asked through it, has made the timer its own:
+the task answers `ready`, its `commit()` writes nothing, no call needed,
+and the commit that finds it so drops the task's rate, so a timer later
+put back as the task had it is never the task's again with figures of
+the old rate (a new `init()` takes it back). Another configuration equal
+in all of them is taken for the task's - for a `FrequencyGenerator` that
+is any frequency-mode wave at the same prescaler, CMP0 being no witness
+(it reads its old value after a buffered change the wave already
+follows, below); for a `Heartbeat` any single slope at its prescaler and
+PER, whose compares a round then writes with the task's widths, 0 where
+none was asked - and `release()` removes even that: the task forgets
+its rate and hands the timer back through `Tca<n>::release()`, which
+reads the route and the enabled outputs from the instance itself.
+`Heartbeat`'s PER goes through the instance's TEMP register (8.10.3), so
+its two loads run with interrupts masked: seven cycles from the CLI to
+the end of the OUT that puts SREG back, two LDS of three cycles on the
+AVRxt core (DS40002198B 6.70) and the OUT, read in the release listing.
+Which tag `init()` was given decides whether a task follows a round: a
+`Heartbeat` only ever started with a static clock's tag records no PER
+and follows none, while a `FrequencyGenerator` keeps its prescaler in
+both forms and follows whichever tag it was given; the TCB tasks are as
+`Heartbeat` ([tcb.md](tcb.md)), and `TcdPwm` follows but keeps its dead
+times in ticks ([tcd.md](tcd.md)).
 
 ## Bench findings
 
@@ -350,8 +401,10 @@ following what it ran before, or nothing.
 - The split -> normal escape works (RESET carries CMDEN through the
   split view): a `TcaPwm` at 50 % on PC0 measures 4096 ticks, a
   `FrequencyGenerator` initialized right after it runs exact (24000).
-  HUNF is alive in split mode: the flag sets within a period and the
-  event counts 117 +-2 per 20 ms at div16/256. `CTRLC` parks WO0 high
+  HUNF is alive in split mode: the flag sets within a period, and its
+  events counted over 20 ms timed by TCB2 on the same CLK_PER read 117 in
+  ten runs of ten at 24 MHz (div16/256: 4096 cycles a period, 117.19 in
+  the window, so 117 or 118 whatever the phase). `CTRLC` parks WO0 high
   and low while disabled, read back from the pin.
 - `TcaPwmCentered` measured (1 kHz from 12000 steps at div1): period
   2 x steps and width 2 x CMP exact, buffered duty lands at BOTTOM;
@@ -433,6 +486,7 @@ PORTB and its PORTC route. And the EA's own (letter x):
   WO0..2 on PE4..PE6 (period 24000, widths 6000 to 18000), each read on
   the pad's own event generator, every PORTG pad first checked from PORT.
 
+
 ## Not covered yet
 
 Driver gaps:
@@ -448,19 +502,34 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- A stopped `Heartbeat` left stopped by a round: `test_avr_timer` p on
+  the AVR128DB64 would measure it (TCA0 disabled with WO0 parked high
+  through CTRLC, through a round to 12 MHz and one back, PD0 read high
+  after each).
 - The two clock users' refusal of a rate (`prepare()`'s `cannot`,
-  `commit()` writing nothing and `fail_over()`'s false), and a stopped
-  `Heartbeat` left stopped by a round: compile-verified on every package
-  (`test/family_avrxt/clock_users.cpp`). The bench boards' ladders hold
-  no rung where a TCA figure a program would use is refused and the
-  460800-baud console still runs (it needs 7.4 MHz; a 16-bit count with
-  the /1024 prescaler reaches below 1 Hz at that rate, and a
-  `FrequencyGenerator` refuses only above CLK_PER). A letter that moves
-  the console to a slower baud, or keeps the board silent across the
-  round, and asks a `FrequencyGenerator` for more than the lowest rung
-  would measure the refusal. A stopped `Heartbeat` kept stopped, its
-  parked WO0 kept high, is measured by `test_avr_timer` p on the
-  AVR128DB64.
+  `commit()` writing nothing and `fail_over()`'s false):
+  `test_avr_timer` p, leg 5, on the AVR128DB64 would measure it. A TCA
+  figure is refused only where it falls to no tick at all - a
+  `FrequencyGenerator` above CLK_PER, a `Heartbeat` above twice CLK_PER
+  (a 16-bit count at /1024 reaches below 1 Hz on every bench rung) - so
+  the leg asks for 13 MHz and 25 MHz at 24 MHz, one tick each, and a
+  round to 12 MHz: `cannot`, the round refused, the registers read
+  back, then `fail_over()` and `commit()` told 12 MHz directly. The
+  forced commit itself after a crystal's failure is not staged.
+- A timer handed over: `test_avr_timer` h on the AVR128DB64 would
+  measure it (a `Heartbeat` started under the dynamic clock, TCA0 then
+  a bare single-slope count through the resource with no `release()`:
+  the bare PER read back after the round; then `release()` - TCA0 reset,
+  CTRLA, CTRLB, CTRLC, CTRLD and INTCTRL read back 0 and PER 0xFFFF,
+  PD0 a PORT input - and the bare resource given the released task's
+  very configuration, left as written; a `FrequencyGenerator` handed
+  over to a bare single-slope count, its CLKSEL and CMP0BUF read back; a
+  `Heartbeat` and a 150 Hz generator muted with `output<0>(false)`
+  across a round, PER and CLKSEL for the new rate read back and CMP0EN
+  still clear; the generator's `release()`).
+- A `Heartbeat` initialized again with no width asked:
+  `test_avr_timer` 3 on the AVR128DB64 would measure it (CMP0 read back
+  0, no pulse on WO0 in three periods).
 - DBGRUN under a halt (needs a debugger session).
 - The FRQ phase on CMP1 (WO1 = PD1, the pad the analog suite's DAC wire
   may share; CMP2's is measured above by the same method).

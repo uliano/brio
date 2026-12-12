@@ -45,6 +45,19 @@
 //   n  the circular receive's two edges: a lap the consumer slept
 //      through, counted and skipped, and the vectors' edge re-opened by a
 //      drain
+//   t  the receive ring bound again after a transfer error: the running
+//      stream moved to an address no DMA master reaches, the byte that
+//      faults it, the transport's count, the consumer's look re-binding it,
+//      and 32 bytes after it by content
+//   q  (the STM32F411 alone) ES0287 2.2.11: DMA2 writing PB0's BSRR from a
+//      set/reset table paced by TIM1, through the peripheral port and
+//      through the memory port, beside SPI1's transmit stream - PB0's
+//      edges counted on its EXTI line against the table's
+//   w  (by name, outside z) THE READ-BACK WEDGE SWEPT: SxCR loaded 0 to 12
+//      sixteen-bit instructions after a memory-to-memory block's EN store,
+//      alone and beside a very_high rival, the span measured in cycles, a
+//      failed block read and classed and the stream recovered by
+//      Dma<2>::init(); STAGED or NOT STAGED printed per part
 //   o  the receive ring's vector held under PRIMASK for 1.5 laps of the
 //      wire from the second lap's last four elements (one completion flag
 //      for two wraps), at 115200: the bytes judged by content, a stream
@@ -72,12 +85,15 @@
 #include <stdint.h>
 
 #include <span>
+#include <utility>
 
 #include "stm32f4/adc.hpp"
 #include "stm32f4/clock.hpp"
 #include "stm32f4/dma.hpp"
 #include "stm32f4/dwt.hpp"
+#include "stm32f4/exti.hpp"
 #include "stm32f4/nvic.hpp"
+#include "stm32f4/pin.hpp"
 #include "stm32f4/spi.hpp"
 #include "stm32f4/ticker.hpp"
 #include "stm32f4/tim.hpp"
@@ -170,7 +186,11 @@ using StressSerial = Uart<console_instance, console_pins, stress_ring_bytes, 256
 /// ring (letters u and p).
 constexpr uint32_t sink_fed_floor = 2u * stress_ring_bytes;
 
-TestBench<Serial, 20> bench;
+/// The letters registered below: 21 on every board, 22 on the STM32F411
+/// (letter q is that part's alone). main() keeps every
+/// registration's answer: a refused one is named on the boot line, and the
+/// bench fails every all-key run for it.
+TestBench<Serial, 24> bench;
 
 // ---- the wireless instrument: memory to memory on DMA2 ------------------------
 
@@ -1496,6 +1516,325 @@ void tn_receive_edges() {
     bench.verdict("no overrun in silicon, no fault", hw == 0u && faults == 0u);
 }
 
+// ---- t  the ring bound again after a transfer error --------------------------------
+//
+// A transfer error stops a receive stream in hardware (RM0383 9.5.5, the EN
+// bit's own description, and its RM0090 and RM0390 twins: TEIF clears EN),
+// and the Uart's ring cannot go on
+// by itself: its vector counts the fault and leaves the restart to the
+// consumer, whose next look - harvest() or any read verb - binds the stream
+// again, the ring restarted empty (stm32f4/usart.hpp, dma_isr() and
+// harvest()). A bus error on the receive stream wants a memory address no
+// DMA master reaches, and the transport's ring is its own storage, so the
+// letter MOVES the running stream there: the stream disabled with its
+// vector held off (EN cleared, which raises TCIF on its own, 9.3.14 - taken
+// down before the vector could count it as a lap), SxM0AR pointed at letter
+// j's unreachable_address (the CCM, which no DMA master reaches, or nothing
+// at all on the parts without one) and read back, the flags cleared, EN set
+// again. The next byte
+// on the half-duplex loop is the stream's first write there: TEIF, the
+// transport's vector, its fault. Then the consumer's look, and 32 bytes
+// more through the loop, each judged by content.
+
+void tt_restart_after_error() {
+    Block::init();
+    Dma<1>::init();
+    console_drain();
+    Serial::release();
+    engined_console = 2;
+    const bool up = LoopSerial::init(clock, 115200);
+    LoopSerial::clear_errors();
+
+    // The ring working: 16 bytes through it.
+    loop_send(0, 16);
+    bool order1 = false;
+    const uint16_t d1 = loop_drain(0, order1);
+    const uint32_t ring_at = ConsoleRxStream::regs().M0AR;
+    const uint8_t faults0 = LoopSerial::dma_faults();
+
+    // The stream moved under the transport, its vector held off.
+    bool moved = false;
+    {
+        Nvic::disable(ConsoleRxStream::irq());
+        DMA_Stream_TypeDef& r = ConsoleRxStream::regs();
+        r.CR = r.CR & ~DMA_SxCR_EN;
+        // EN reads clear once the current beat is over: a few bus cycles; a
+        // time-out of 100 us.
+        const bool down = brio::wait_until<Ruler>([&r] { return (r.CR & DMA_SxCR_EN) == 0u; }, 100);
+        r.M0AR = unreachable_address;
+        // Read back BEFORE the EN store: a load of the stream's registers in
+        // the cycles after it is the read-back that wedges a stream on the
+        // STM32F446 and the STM32F411 (letter w, and the page).
+        moved = down && r.M0AR == unreachable_address;
+        const uint32_t on = r.CR | DMA_SxCR_EN;
+        ConsoleRxStream::clear(DmaFlag::all);
+        Nvic::clear_pending(ConsoleRxStream::irq());
+        r.CR = on;
+        Nvic::enable(ConsoleRxStream::irq());
+    }
+    // One byte into the hole: the stream's first write there.
+    loop_send(16, 1);
+    const bool stopped = (ConsoleRxStream::regs().CR & DMA_SxCR_EN) == 0u;
+    const uint8_t faults1 = LoopSerial::dma_faults();
+    // The consumer's look binds the stream again. Nothing of the stream is
+    // read until the 32 bytes have crossed: the bytes are the proof it runs.
+    (void)LoopSerial::harvest();
+    loop_send(17, 32);
+    bool order2 = false;
+    const uint16_t d2 = loop_drain(17, order2);
+    const uint32_t rebound_at = ConsoleRxStream::regs().M0AR;
+    const uint8_t hw = LoopSerial::hw_overruns();
+
+    LoopSerial::release();
+    engined_console = 0;
+    (void)Serial::init(clock, 115200);
+
+    print(serial, "  the ring at ", hex(ring_at), ": ", d1, " bytes before; the stream moved to ",
+          hex(unreachable_address), moved ? "" : " (NOT MOVED)", ", after one byte its EN ",
+          stopped ? "clear" : "STILL SET", " and the faults ", faults0, " -> ", faults1,
+          "; after the look ", d2, " bytes, the stream at ", hex(rebound_at), crlf);
+    bench.verdict("the port comes up in half duplex and its ring carries 16 bytes in order",
+                  up && d1 == 16u && order1);
+    bench.verdict("THE STAGE: the stream moved to an address no DMA master reaches stops at its next byte "
+                  "(EN cleared by the transfer error) and the transport's vector counts the fault",
+                  moved && stopped && faults1 == faults0 + 1u);
+    bench.verdict("THE CONSUMER'S LOOK BINDS IT AGAIN: the 32 bytes after it read whole and in order through "
+                  "the transport's own ring, no overrun in silicon",
+                  d2 == 32u && order2 && hw == 0u && rebound_at == ring_at);
+}
+
+// ---- w  the read-back wedge, swept ---------------------------------------------
+//
+// The finding the page states (docs/stm32f4/dma.md, "A load of SxCR in the
+// cycles after the EN store WEDGES the stream"), per part as it was seen:
+//   - on the STM32F446RE, a memory-to-memory block whose SxCR is read one
+//     instruction after its EN store stops with its FIFO full, EN standing and
+//     no flag, every other block, until the controller is reset through the
+//     RCC - Dma<n>::init(), the page's way back, which letter b runs there;
+//   - on the STM32F411CE letter b's same read-back has read "0 wedged" in
+//     every run kept, and the one stall recorded was a `low` stream enabled
+//     right after a `very_high` one on the same controller, with its enable
+//     read back;
+//   - the STM32F429ZI takes the read-back without harm.
+// How far after the store the load stays dangerous was never measured. This
+// letter sweeps it, on one stream and then with a rival running:
+//   - THE ONE-STREAM ROWS: the EN store and the SxCR load in ONE asm block,
+//     D sixteen-bit ADDS between them (eight to a 16-byte flash line, so the
+//     prefetch keeps ahead of them at every latency of the family), D from 0
+//     to 12, sixteen 64-byte blocks at each, every interrupt masked; and the
+//     same sixteen with no load at all - enable() as the driver has it - as the
+//     control;
+//   - THE TWO-STREAM ROWS, the STM32F411CE's recorded condition: a 512-byte
+//     block on the rival stream (3) at very_high enabled first, then the swept
+//     stream's (0, low) store and load at each distance.
+// THE AXIS IS MEASURED, not assumed: the cycle counter is read in the same asm
+// block right before the store and right after the load, so each row prints
+// the store-to-load span its blocks really had (fewest and most, in core
+// cycles, the two counter loads included).
+// A WEDGE is told apart from every other way a block can fail to complete: a
+// block not complete 100 us after its enable (64 bytes take some 280 cycles at
+// this beat, the page's ladder: 2.8 us at 100 MHz) is read - SxCR, its flags,
+// SxFCR's FIFO status - and counted WEDGED only with EN standing and no flag
+// up, the page's state; anything else is counted apart and printed. Every
+// failed block is followed by Dma<2>::init() and a plain block on the same
+// stream, which must complete byte-exact. The run prints, per part, STAGED
+// when any block wedged and NOT STAGED when none did; the recovery verdict is
+// judged only when there was something to recover. Until its first runs on
+// each part the letter is asked for by name: a recovery that fails would take
+// the letters after it in `z` with it.
+
+constexpr uint8_t sweep_blocks = 16;
+constexpr uint8_t sweep_distances = 13;
+
+struct SweepRow {
+    uint8_t wedged = 0;
+    uint8_t other = 0;        ///< not complete and not the wedge's state
+    uint8_t exact = 0;        ///< completed byte-exact
+    uint8_t recovered = 0;    ///< failed, then a plain block byte-exact after Dma<2>::init()
+    uint8_t failed = 0;       ///< wedged + other
+    uint16_t ndtr = 0;        ///< the last failed block's NDTR
+    uint32_t cr = 0;          ///< its SxCR
+    uint32_t flags = 0;       ///< its flags
+    uint32_t fcr = 0;         ///< its SxFCR (FS: the FIFO's level)
+    uint32_t fewest = 0xFFFF'FFFFu;   ///< the store-to-load span, core cycles
+    uint32_t most = 0;
+    bool rival_ok = true;     ///< every rival block completed
+};
+
+/// CYCCNT, the EN store, D sixteen-bit ADDS, the SxCR load, CYCCNT - one asm
+/// block, low registers throughout so every instruction between is 16 bits.
+template <uint8_t D>
+[[gnu::always_inline]] inline uint32_t enable_then_load(uint32_t on) {
+    volatile uint32_t* const cr = &Work::regs().CR;
+    volatile uint32_t* const cyc = &DWT->CYCCNT;
+    uint32_t t0 = 0;
+    uint32_t t1 = 0;
+    uint32_t out = 0;
+    uint32_t scratch = 0;
+    asm volatile("ldr %[t0], [%[cyc]]\n\t"
+                 "str %[on], [%[cr]]\n\t"
+                 ".rept %c[n]\n\tadds %[s], #1\n\t.endr\n\t"
+                 "ldr %[out], [%[cr]]\n\t"
+                 "ldr %[t1], [%[cyc]]"
+                 : [t0] "=&l"(t0), [t1] "=&l"(t1), [out] "=&l"(out), [s] "+l"(scratch)
+                 : [cr] "l"(cr), [cyc] "l"(cyc), [on] "l"(on), [n] "i"(D)
+                 : "cc", "memory");
+    (void)out;
+    return t1 - t0;
+}
+
+constexpr uint8_t sweep_control = 255;
+
+/// The rival's block: 512 bytes at very_high on stream 3, enabled at once.
+void start_rival() {
+    for (uint16_t i = 0; i < rival_bytes; ++i) {
+        rival_src[i] = static_cast<uint8_t>(i ^ 0x5Au);
+        rival_dst[i] = 0;
+    }
+    DmaTransfer r = mem_to_mem(rival_bytes, DmaWidth::byte, DmaBurst::single, DmaFifoThreshold::full);
+    r.peripheral = rival_src;
+    r.memory = rival_dst;
+    r.config.priority = DmaPriority::very_high;
+    (void)Rival::prepare(r);
+    (void)Rival::trigger();
+}
+
+bool rival_done() {
+    const bool done = brio::wait_until<Ruler>([] { return Rival::flag(DmaFlag::complete); }, 1'000);
+    bool same_bytes = true;
+    for (uint16_t i = 0; i < rival_bytes; ++i) {
+        same_bytes = same_bytes && rival_dst[i] == static_cast<uint8_t>(i ^ 0x5Au);
+    }
+    Rival::stop();
+    return done && same_bytes;
+}
+
+/// One block: prepared, enabled the way `D` says, waited for; a failed one
+/// read, classed, recovered as the file says.
+template <uint8_t D, bool with_rival>
+void sweep_block(SweepRow& row) {
+    fill_source();
+    const DmaTransfer t = mem_to_mem(64, DmaWidth::byte, DmaBurst::single, DmaFifoThreshold::full);
+    if (!Work::prepare(t)) {
+        ++row.other;
+        ++row.failed;
+        return;
+    }
+    const uint32_t on = Work::regs().CR | DMA_SxCR_EN;   // read before the store: EN is clear
+    {
+        InterruptGuard masked;
+        if constexpr (with_rival) {
+            start_rival();
+        }
+        if constexpr (D == sweep_control) {
+            (void)Work::trigger();
+        } else {
+            const uint32_t span = enable_then_load<D>(on);
+            row.fewest = span < row.fewest ? span : row.fewest;
+            row.most = span > row.most ? span : row.most;
+        }
+    }
+    const bool done = brio::wait_until<Ruler>([] { return Work::flag(DmaFlag::complete); }, 100);
+    if constexpr (with_rival) {
+        row.rival_ok = rival_done() && row.rival_ok;
+    }
+    if (done) {
+        if (same(64)) {
+            ++row.exact;
+        }
+        Work::stop();
+        return;
+    }
+    // Read once, after the 100 us: the stream is long past its store.
+    row.cr = Work::regs().CR;
+    row.flags = Work::flags();
+    row.fcr = Work::regs().FCR;
+    row.ndtr = Work::count();
+    if ((row.cr & DMA_SxCR_EN) != 0u && row.flags == 0u) {
+        ++row.wedged;
+    } else {
+        ++row.other;
+    }
+    ++row.failed;
+    Block::init();   // the RCC's reset: the page's way back
+    fill_source();
+    const bool again = Work::load(mem_to_mem(64, DmaWidth::byte, DmaBurst::single, DmaFifoThreshold::full)) &&
+                       brio::wait_until<Ruler>([] { return Work::flag(DmaFlag::complete); }, 100) && same(64);
+    Work::stop();
+    if (again) {
+        ++row.recovered;
+    }
+}
+
+template <uint8_t D, bool with_rival>
+SweepRow sweep_row() {
+    SweepRow row{};
+    for (uint8_t k = 0; k < sweep_blocks; ++k) {
+        sweep_block<D, with_rival>(row);
+    }
+    return row;
+}
+
+template <bool with_rival, uint8_t... Ds>
+void sweep_all(SweepRow* rows, std::integer_sequence<uint8_t, Ds...>) {
+    ((rows[Ds] = sweep_row<Ds, with_rival>()), ...);
+}
+
+void print_row(const char* what, uint8_t d, const SweepRow& r) {
+    print(serial, "  ", what, d, " ADDS (", r.fewest, " to ", r.most, " cycles from the counter's load before the "
+          "store to its load after the SxCR load): ", r.wedged, " of ", sweep_blocks, " wedged");
+    if (r.other != 0u) {
+        print(serial, ", ", r.other, " failed otherwise");
+    }
+    if (r.failed != 0u) {
+        print(serial, " (the last: SxCR ", hex(r.cr), ", flags ", hex(r.flags), ", SxFCR ", hex(r.fcr), ", NDTR ",
+              r.ndtr, "), ", r.recovered, " recovered");
+    }
+    print(serial, ", ", r.exact, " byte-exact", crlf);
+}
+
+void tw_wedge_sweep() {
+    Block::init();
+    SweepRow alone[sweep_distances]{};
+    SweepRow rivalled[sweep_distances]{};
+    sweep_all<false>(alone, std::make_integer_sequence<uint8_t, sweep_distances>{});
+    sweep_all<true>(rivalled, std::make_integer_sequence<uint8_t, sweep_distances>{});
+    const SweepRow control = sweep_row<sweep_control, false>();
+    const SweepRow control_rival = sweep_row<sweep_control, true>();
+    Block::init();
+    uint16_t wedges = 0;
+    bool all_recovered = true;
+    bool all_accounted = true;
+    bool rival_ok = control_rival.rival_ok;
+    for (uint8_t d = 0; d < sweep_distances; ++d) {
+        print_row("one stream, ", d, alone[d]);
+        print_row("beside a very_high rival, ", d, rivalled[d]);
+        for (const SweepRow* r : {&alone[d], &rivalled[d]}) {
+            wedges = static_cast<uint16_t>(wedges + r->wedged);
+            all_recovered = all_recovered && r->recovered == r->failed;
+            all_accounted = all_accounted && r->exact + r->failed == sweep_blocks;
+        }
+        rival_ok = rival_ok && rivalled[d].rival_ok;
+    }
+    print(serial, "  the controls, no load after the store: ", control.wedged + control.other, " failed alone, ",
+          control_rival.wedged + control_rival.other, " beside the rival; ", control.exact, " and ",
+          control_rival.exact, " byte-exact of ", sweep_blocks, crlf);
+    print(serial, "  THE STAGE: ", wedges != 0u ? "STAGED - " : "NOT STAGED - ", wedges,
+          " block(s) wedged (EN standing, no flag) on this part", crlf);
+    bench.verdict("THE CONTROLS: with nothing read after the EN store, alone and beside the rival, every block "
+                  "completes byte-exact",
+                  control.exact == sweep_blocks && control_rival.exact == sweep_blocks);
+    bench.verdict("every block of the sweep either completed byte-exact or failed and was read and classed; every "
+                  "rival block completed byte-exact",
+                  all_accounted && rival_ok);
+    if (wedges != 0u) {
+        bench.verdict("EVERY FAILED STREAM CAME BACK through Dma<2>::init(): the next block on it completed byte-exact",
+                      all_recovered);
+    } else {
+        bench.skip("the recovery through Dma<2>::init(): not staged - no block wedged on this part");
+    }
+}
+
 // ---- o  the receive ring's vector held past a lap -----------------------------------
 //
 // Letter n's consumer sleeps while the vectors run, and the lap count sees
@@ -2598,6 +2937,186 @@ void tr_released_requester() {
                   ad[5].moved == 0u && ad[5].moved_ungated == 0u);
 }
 
+#if defined(STM32F411xE)
+// ---- q  ES0287 2.2.11: DMA2 writing a GPIO register beside an APB2 peripheral ------
+//
+// The erratum: "When the DMA2 is managing concurrent requests of AHB and APB2
+// peripherals, the transfer on the AHB can be performed several times", a
+// GPIO register written in memory-to-peripheral mode through DMA2's AHB
+// PERIPHERAL port among the impacted ones; the workaround writes the GPIO
+// through the MEMORY port instead (the stream turned round: peripheral-to-
+// memory, SxPAR the SRAM table read through the peripheral port with PINC,
+// SxM0AR the GPIO register written through the memory port, AN4031). This
+// part's driver states it as a caller obligation; this letter measures it.
+//
+// THE STAGE, no wire: TIM1's update request (DMA2 stream 5 channel 6, the
+// cell letter r stages it on) paces a stream writing PB0's BSRR from a table
+// that alternates the set and the reset of the pin - every write an edge -
+// one write every 10 us (TIM1 at 1 MHz, ARR 9), 2000 writes a run; beside it
+// SPI1, enabled at PCLK2/2 with TXDMAEN, fed by a circular stream on DMA2
+// stream 3 channel 3 (letter r's SPI1 cell): an APB2 request every frame, 16
+// core cycles. PB0's own EXTI line counts its edges (an output pad feeds its
+// input stage, RM0383 8.3.10), 10 us apart against a handler of well under a
+// microsecond. A write performed twice in place is invisible on a set/reset
+// pair; one performed again AFTER the next would put back the level the next
+// one changed, two edges more than the table's. So: 2000 edges is the
+// table's own count; more is the erratum's corruption, seen.
+//
+// What is judged: the workaround's run and the runs with no APB2 load show
+// exactly 2000 edges, ten runs each (a count that must not move). How often
+// the peripheral port beside the load shows more is printed - the erratum
+// says "in some specific cases", and these runs establish this board's rate.
+
+using GpioWriter = DmaStream<2, 5>;
+using SpiLoad = DmaStream<2, 3>;
+static_assert(spi1_cell.stream == 3u, "letter q feeds SPI1 on letter r's cell, stream 3");
+using EdgePad = Pin<'B', 0>;
+using EdgeWatch = ExtInt<EdgePad>;
+volatile uint32_t pad_edges = 0;
+constexpr uint16_t gpio_writes = 2000;
+alignas(4) uint32_t bsrr_table[gpio_writes];
+alignas(4) uint8_t spi_feed[64];
+
+struct GpioRun {
+    bool done = false;
+    uint32_t edges = 0;
+    bool low_at_end = false;
+};
+
+GpioRun gpio_run(bool memory_port, bool load) {
+    using S1 = Spi<1>;
+    using T1 = Tim<1>;
+    GpioRun g{};
+    EdgePad::output(false);
+    pad_edges = 0;
+    (void)EdgeWatch::select();
+    (void)EdgeWatch::configure(ExtiSense::both);
+    (void)EdgeWatch::clear();
+    (void)EdgeWatch::arm(true);
+    Nvic::enable(EdgeWatch::irq());
+    if (load) {
+        S1::bus_clock(true);
+        S1::reset();
+        (void)S1::configure(SpiConfig{.clock = SpiClock::div2, .dma_transmit = true});
+        DmaTransfer f{};
+        f.peripheral = S1::data_address();
+        f.memory = spi_feed;
+        f.count = sizeof spi_feed;
+        f.config = DmaStreamConfig{.channel = spi1_cell.channel,
+                                   .direction = DmaDirection::memory_to_peripheral,
+                                   .circular = true,
+                                   .memory_increment = true};
+        (void)SpiLoad::load(f);
+        S1::enable();
+    }
+    T1::init();
+    (void)T1::configure(TimConfig{.prescaler = static_cast<uint16_t>(T1::clock_hz(clock) / 1'000'000u - 1u),
+                                  .period = 9});
+    T1::interrupts(T1::update_dma, true);
+    DmaTransfer w{};
+    w.count = gpio_writes;
+    if (memory_port) {
+        w.peripheral = bsrr_table;
+        w.memory = &GPIOB->BSRR;
+        w.config = DmaStreamConfig{.channel = 6,
+                                   .direction = DmaDirection::peripheral_to_memory,
+                                   .peripheral_increment = true,
+                                   .memory_increment = false,
+                                   .peripheral_width = DmaWidth::word,
+                                   .memory_width = DmaWidth::word};
+    } else {
+        w.peripheral = &GPIOB->BSRR;
+        w.memory = bsrr_table;
+        w.config = DmaStreamConfig{.channel = 6,
+                                   .direction = DmaDirection::memory_to_peripheral,
+                                   .memory_increment = true,
+                                   .peripheral_width = DmaWidth::word,
+                                   .memory_width = DmaWidth::word};
+    }
+    const bool started = GpioWriter::load(w);
+    T1::enable(true);
+    // 2000 writes 10 us apart: 20 ms; 100 ms is a time-out only.
+    g.done = started && brio::wait_until<Ruler>([] { return GpioWriter::flag(DmaFlag::complete); }, 100'000);
+    T1::release();
+    GpioWriter::stop();
+    if (load) {
+        SpiLoad::stop();
+        (void)S1::disable();
+        S1::reset();
+        S1::bus_clock(false);
+    }
+    brio::spin_us<Ruler>(50);   // an edge in flight to the EXTI counted
+    (void)EdgeWatch::arm(false);
+    Nvic::disable(EdgeWatch::irq());
+    (void)EdgeWatch::clear();
+    g.edges = pad_edges;
+    g.low_at_end = !EdgePad::read();
+    EdgePad::release();
+    return g;
+}
+
+void tq_gpio_erratum() {
+    Block::init();
+    for (uint16_t i = 0; i < gpio_writes; ++i) {
+        bsrr_table[i] = (i % 2u) == 0u ? (1UL << 0) : (1UL << 16);   // set PB0, then reset it
+    }
+    for (uint8_t i = 0; i < sizeof spi_feed; ++i) {
+        spi_feed[i] = static_cast<uint8_t>(0xA5u ^ i);
+    }
+    struct Mode {
+        bool memory_port;
+        bool load;
+        const char* name;
+    };
+    constexpr Mode modes[] = {
+        {false, false, "peripheral port, no APB2 load"},
+        {true, true, "memory port (the workaround), SPI1 beside it"},
+        {false, true, "peripheral port, SPI1 beside it"},
+    };
+    bool controls_exact = true;
+    for (const Mode& m : modes) {
+        uint8_t exact = 0;
+        uint8_t more = 0;
+        uint8_t fewer = 0;
+        uint8_t done = 0;
+        uint32_t worst = gpio_writes;
+        for (uint8_t k = 0; k < 10u; ++k) {
+            const GpioRun g = gpio_run(m.memory_port, m.load);
+            done = static_cast<uint8_t>(done + (g.done && g.low_at_end ? 1u : 0u));
+            if (g.edges == gpio_writes) {
+                ++exact;
+            } else if (g.edges > gpio_writes) {
+                ++more;
+            } else {
+                ++fewer;
+            }
+            if (g.edges != gpio_writes && (worst == gpio_writes || g.edges > worst)) {
+                worst = g.edges;
+            }
+        }
+        print(serial, "  ", m.name, ": ", done, " of 10 ran out their 2000 writes with the pad low at the end; ",
+              exact, " exact, ", more, " with MORE edges, ", fewer, " with fewer (the farthest ", worst, ")", crlf);
+        if (!(m.load && !m.memory_port)) {
+            controls_exact = controls_exact && done == 10u && exact == 10u;
+        }
+    }
+    bench.verdict("THE CONTROLS: with no APB2 load, and through the memory port (ES0287 2.2.11's workaround) beside "
+                  "SPI1's stream, every run shows exactly the table's 2000 edges on PB0",
+                  controls_exact);
+}
+
+}   // namespace
+
+extern "C" void EXTI0_IRQHandler() {
+    if (EdgeWatch::pending()) {
+        (void)EdgeWatch::clear();
+        pad_edges = pad_edges + 1u;
+    }
+}
+
+namespace {
+#endif
+
 // ---- the menu -----------------------------------------------------------------------
 
 void banner() {
@@ -2685,34 +3204,45 @@ int main() {
     const bool tick_ok = brio::Ticker::init(clock);
     brio::enable_interrupts();
 
-    bench.letter('a', "the two controllers and their sixteen vectors", ta_block);
-    bench.letter('b', "a memory-to-memory block, byte-exact", tb_memory_to_memory);
-    bench.letter('c', "what the driver refuses", tc_refusals);
-    bench.letter('d', "the FIFO, table 49 cell by cell", td_fifo);
-    bench.letter('e', "the throughput ladder", te_throughput);
-    bench.letter('f', "the counting and alignment rules", tf_counting);
-    bench.letter('g', "circular mode on the console's transmitter", tg_circular);
-    bench.letter('h', "the double buffer", th_double_buffer);
-    bench.letter('i', "the abort and the resume", ti_abort);
-    bench.letter('j', "a transfer error", tj_transfer_error);
-    bench.letter('k', "priority arbitration between two streams", tk_priority);
-    bench.letter('l', "the console through the DMA engines", tl_engines);
-    bench.letter('m', "the circular receive, on the transmitter's own echo", tm_receive);
-    bench.letter('n', "the circular receive's two edges: a lap missed, the drain",
+    bool registered = true;
+    const auto add = [&registered](char key, const char* title, void (*fn)(), bool in_all = true) {
+        registered = bench.letter(key, title, fn, in_all) && registered;
+    };
+    add('a', "the two controllers and their sixteen vectors", ta_block);
+    add('b', "a memory-to-memory block, byte-exact", tb_memory_to_memory);
+    add('c', "what the driver refuses", tc_refusals);
+    add('d', "the FIFO, table 49 cell by cell", td_fifo);
+    add('e', "the throughput ladder", te_throughput);
+    add('f', "the counting and alignment rules", tf_counting);
+    add('g', "circular mode on the console's transmitter", tg_circular);
+    add('h', "the double buffer", th_double_buffer);
+    add('i', "the abort and the resume", ti_abort);
+    add('j', "a transfer error", tj_transfer_error);
+    add('k', "priority arbitration between two streams", tk_priority);
+    add('l', "the console through the DMA engines", tl_engines);
+    add('m', "the circular receive, on the transmitter's own echo", tm_receive);
+    add('n', "the circular receive's two edges: a lap missed, the drain",
                  tn_receive_edges);
-    bench.letter('o', "the receive ring's vector held past a lap", to_held_lap);
-    bench.letter('s', "the copy engine at every width and misalignment, and abandon()",
+    add('o', "the receive ring's vector held past a lap", to_held_lap);
+    add('t', "the receive ring bound again after a transfer error", tt_restart_after_error);
+    add('w', "the read-back wedge swept: the load's distance from the EN store, alone and beside a rival",
+        tw_wedge_sweep, false);
+#if defined(STM32F411xE)
+    add('q', "ES0287 2.2.11: DMA2 writing PB0's BSRR beside SPI1, both ports", tq_gpio_erratum);
+#endif
+    add('s', "the copy engine at every width and misalignment, and abandon()",
                  ts_copy_widths);
-    bench.letter('r', "a released requester: what its own stream sees after init(), and the control",
+    add('r', "a released requester: what its own stream sees after init(), and the control",
                  tr_released_requester);
-    bench.letter('u', "brio stress: the host's stream into the receive engine", tu_stress,
+    add('u', "brio stress: the host's stream into the receive engine", tu_stress,
                  false);
-    bench.letter('p', "brio stress: the console's ring beside four copies on DMA2",
+    add('p', "brio stress: the console's ring beside four copies on DMA2",
                  tp_ring_beside_copies, false);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "PLL" : "FAILED", " tick=",
-                    tick_ok ? "SysTick" : "FAILED", brio::crlf);
+                    tick_ok ? "SysTick" : "FAILED", registered ? "" : " A LETTER WAS REFUSED AT REGISTRATION",
+                    brio::crlf);
         banner();
         bench.prompt();
     }

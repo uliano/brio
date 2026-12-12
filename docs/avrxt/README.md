@@ -258,8 +258,8 @@ ATmega4809's own board type joins the list when it is born). On those
 board types:
 
 - a suite that declares its groups of letters (`// build: groups =
-  123456789norsdt,cmliwekx`) builds as one image per group,
-  `test_avr_timer-1`, `test_avr_timer-2`, each compiled with
+  123456789nosdt,prh,cmliwekx`) builds as one image per group,
+  `test_avr_timer-1`, `test_avr_timer-2`, `test_avr_timer-3`, each compiled with
   `BRIO_TEST_LETTERS` naming its group, which `util/testbench.hpp` reads
   to register those letters alone; the menu of such an image says which
   letters it carries. A group names lower-case letters, digits and, once
@@ -278,7 +278,7 @@ On the 128 KB DA and DB board types a suite stays one image with every
 letter, unless it names that board type's own groups (`// build:
 groups.da48 = ...`), which split it there alone. The roster
 (`build-cmake/apps_avrxt.json`) carries `split_boards` and each app's
-groups, so `brio flash <board> test_avr_timer-2` names an image on an EA
+groups, so `brio flash <board> test_avr_timer-3` names an image on an EA
 board and the bare name is refused there with the list; `brio run`
 judges each image's own `ALL:` line, and a two-key suite (`z` alone, `y`
 against the partner) answers each key with the letters of that set the
@@ -293,7 +293,7 @@ with every image's margin against the tier read by `brio fit avrxt`:
 
 | suite | groups | what each group is |
 |---|---|---|
-| `test_avr_timer` | `123456789norsdt`, `cmliwekx` | the TCA and TCB tasks; the CCL, the AC, the event system and the EA's own letter |
+| `test_avr_timer` | `123456789nosdt`, `prh`, `cmliwekx` | the TCA and TCB tasks; the three letters that switch the dynamic clock; the CCL, the AC, the event system and the EA's own letter |
 | `test_avr_sleep` | `abcdefgnop`, `hijklmq` | the single-board set `z`; the two-board set `y` |
 | `test_avr_serial` | `abcdefghiITRF`, `jklmnopq`, `rstuvwxB` | the single-board set (F the EA's own); the two-board set in two halves, the by-name letters with the second |
 | `test_avr_spi` | `abcdefghij`, `tklmnop`, `qrsuvw` | the single-board set but letter t; t with the first half of the two-board set; its second half |

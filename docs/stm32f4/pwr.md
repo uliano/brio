@@ -581,10 +581,17 @@ Implemented, not bench-verified:
   and again on the STM32F469 (92 us over the main regulator against the
   91 of the flash in power-down alone). A colder or hotter part would
   say whether the table's typical is conservative or both parts are fast.
-- `Pwr::enter(mode, use_wfe = true)` - the WFE path. Every sleep here is
-  a WFI, which is what the kernel's idle hook executes; the WFE entry
-  and its SEVONPEND interaction (5.3.3) would want an EXTI line in event
-  mode to wake it.
+- `Pwr::enter(mode, use_wfe = true)` - the WFE path. Every sleep the
+  kernel takes is a WFI. Letter `w` of `test_stm32f4_power` runs the WFE
+  entry in Sleep with PRIMASK set: an event already waiting (after a SEV)
+  ends it at once; with the event register emptied the masked tick does
+  not and the RTC's wake-up line in EXTI event mode does (WUTIE on, as
+  RM0383 5.3.6 asks, the line's interrupt mask closed and its event mask
+  open); with SEVONPEND (5.3.3) the tick entering its pending state does,
+  one period after the tick edge the stage starts on. Its runs would
+  measure them; a wake-up event that never came would leave the second
+  stage asleep until the suite's independent watchdog resets the board. A caller of the WFE path owns the event register: an
+  event left in it ends the WFE at once (PM0214, WFE).
 - `sleep_on_exit` and `event_on_pending`: read and asserted clear, never
   set - a brio program's idle path is the kernel loop's, and an ISR that
   never returned to it would starve every queue.

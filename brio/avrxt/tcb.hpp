@@ -37,7 +37,11 @@
  *    Pwm8<Tcb, period>     PWM8: an 8-bit PwmChannel on WO
  *  The resource and the tasks are monostates (classes whose state is
  *  static, with no instances). A task owns its instance; two tasks on
- *  one Tcb<n> is the app's bug, and nothing checks it.
+ *  one Tcb<n> at once is the app's bug, and nothing checks it. Handing
+ *  the instance on is not: the clock users that write the timer
+ *  (PeriodicTick, Timeout, OneShotPulse) follow a round only while the
+ *  TCB still holds what they wrote, and release() - theirs, the meters'
+ *  and the resource's - hands it back.
  *
  * The smallest use, a frequency meter on the pin PD0, its period posted
  * to an active object (a component of a brio program with its own event
@@ -67,8 +71,8 @@
  * reads the capture: that read is what clears CAPT. A channel a pin's
  * event cannot reach is refused at compile time by source().
  *
- * Which context may call what. Nothing here masks interrupts and nothing
- * holds a caller's buffer; one verb waits, below.
+ * Which context may call what. Nothing here holds a caller's buffer; one
+ * verb waits, and one test masks interrupts, below.
  *  - The configuring verbs - init(), init<cfg>(), the tasks' init(),
  *    init_us() and init_ticks(), snapshot_on(), capture_on(),
  *    capture_on_events(), count_on(), rearm(), the interrupt enables,
@@ -102,7 +106,11 @@
  *    CAPT flags at most 16 times: a miswired pair returns stale values
  *    instead of hanging. Main context or an active object's handler.
  *  - prepare() and commit() are called by the DynamicClock that lists
- *    the task, from its set().
+ *    the task, from its set(). In PeriodicTick, Timeout and OneShotPulse
+ *    they first ask whether the timer is still the task's
+ *    (detail::tcb_holds), which reads CCMP with interrupts masked for its
+ *    two loads - seven cycles, the one masked section of this header.
+ *  - release(), the tasks' and the resource's, is a setup verb.
  *
  * Facts that shape the code (24.3, 24.5, errata DS80000915F 2.13.x and,
  * for the DA, DS80000882C 2.12.1):
@@ -149,6 +157,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <avr/interrupt.h>
 #include <avr/io.h>
 #include <type_traits>
 
@@ -328,6 +337,30 @@ public:
     static void disable() { regs().CTRLA &= static_cast<uint8_t>(~TCB_ENABLE_bm); }
     static bool enabled() { return (regs().CTRLA & TCB_ENABLE_bm) != 0; }
 
+    /// Hand the instance back: disabled (CTRLA at its reset value), its
+    /// interrupts off and its flags cleared, the mode, the waveform output
+    /// and the event input at their reset values (CTRLB, EVCTRL), the WO
+    /// pin the waveform drove - CCMPEN read before, at the position the
+    /// instance's PORTMUX bit names - back to a PORT input, and that bit
+    /// back to the default position. An event channel capture_on() or
+    /// count_on() routed is the event system's and stays routed; with
+    /// CAPTEI clear and CLKSEL not EVENT the instance ignores it. Setup
+    /// context; a read-modify-write of PORTMUX.TCBROUTEA, as init() is.
+    static void release() {
+        auto& t = regs();
+        const bool drove = (t.CTRLB & TCB_CCMPEN_bm) != 0;
+        const bool alt = (PORTMUX.TCBROUTEA & static_cast<uint8_t>(1u << n)) != 0;
+        t.CTRLA = 0;
+        t.INTCTRL = 0;
+        t.CTRLB = 0;
+        t.EVCTRL = 0;
+        t.INTFLAGS = TCB_CAPT_bm | TCB_OVF_bm;
+        if (drove) {
+            release_output(alt);
+        }
+        route(false);
+    }
+
     // ---- the counter ------------------------------------------------------
 
     static uint16_t count() { return regs().CNT; }
@@ -416,6 +449,17 @@ public:
     }
 
 private:
+    /// drive_output()'s inverse: the WO position back to a PORT input,
+    /// the branch for a position this package lacks compiled out.
+    static void release_output(bool alt) {
+        if constexpr (has_alt_pin && has_default_pin) {
+            if (alt) OutAlt::input(); else OutDefault::input();
+        } else if constexpr (has_default_pin) {
+            (void)alt; OutDefault::input();
+        } else if constexpr (has_alt_pin) {
+            (void)alt; OutAlt::input();
+        }
+    }
     static void irq(uint8_t bit, bool on) {
         if (on) regs().INTCTRL |= bit; else regs().INTCTRL &= static_cast<uint8_t>(~bit);
     }
@@ -450,19 +494,89 @@ constexpr TcbTiming tcb_count_for_us(uint32_t clk_per_hz, uint32_t us) {
     return w.ticks <= 0xFFFFu ? w : TcbTiming{TcbClock::div1, 0};
 }
 namespace detail {
-/// A stopped TCB's rate-dependent registers reloaded in place, for a clock
-/// verb that finds the timer off: CTRLA's CLKSEL (ENABLE kept at 0) and
-/// CCMP, and CNT where init() parks it - TOP for single-shot, so the next
-/// enable starts no pulse, 0 otherwise. Neither register is locked while
-/// the TCB is disabled (24.5.1, 24.5.10), so nothing else is written: no
-/// count runs, the output, INTCTRL and the flags stay as they are. Main
-/// context; CCMP and CNT go through the instance's TEMP register.
+/// A 16-bit register of a TCB stored with interrupts masked for its two
+/// byte stores: they go through the instance's one TEMP register (8.10.3),
+/// and the header's rule lets ANY interrupt handler make a 16-bit access
+/// of the instance, so holding off the instance's own vectors (INTCTRL)
+/// would not protect TEMP. Masked from the CLI to the end of the OUT that
+/// puts SREG back: two STS of two cycles (DS40002198B 6.117, table
+/// 6-117, AVRxt) and the OUT, five cycles; the value is computed before.
+[[gnu::always_inline]] inline void tcb_store16(volatile uint16_t& r, uint16_t v) {
+    const uint8_t sreg = SREG;
+    cli();
+    r = v;
+    SREG = sreg;
+}
+
+/// A TCB's rate-dependent registers reloaded in place, for a clock verb,
+/// running or stopped: the count held for the length of it (ENABLE
+/// cleared in the same store that writes CTRLA's CLKSEL - "never change
+/// mode while enabled" asks the same of CTRLB, 24.5.1), CCMP, and CNT where
+/// init() parks it - TOP for single-shot, so the enable starts no pulse,
+/// 0 otherwise - then ENABLE put back as it was found. Neither register is
+/// locked while the TCB is disabled (24.5.1, 24.5.10), so nothing else is
+/// written: the mode, the event control (CAPTEI, the gate the program may
+/// have closed, with it), the output, INTCTRL and the flags stay as they
+/// are. CCMP and CNT through tcb_store16(). Main context.
 template <typename T>
-void tcb_reload_stopped(TcbClock clock, uint16_t compare, uint16_t count) {
+void tcb_reload(TcbClock clock, uint16_t compare, uint16_t count) {
     auto& t = T::regs();
-    t.CTRLA = static_cast<uint8_t>((t.CTRLA & static_cast<uint8_t>(~TCB_CLKSEL_gm)) | static_cast<uint8_t>(clock));
-    T::compare(compare);
-    T::count(count);
+    const uint8_t ctrla = t.CTRLA;
+    t.CTRLA = static_cast<uint8_t>((ctrla & static_cast<uint8_t>(~(TCB_CLKSEL_gm | TCB_ENABLE_bm))) |
+                                   static_cast<uint8_t>(clock));
+    tcb_store16(t.CCMP, compare);
+    tcb_store16(t.CNT, count);
+    if ((ctrla & TCB_ENABLE_bm) != 0) {
+        t.CTRLA = static_cast<uint8_t>(t.CTRLA | TCB_ENABLE_bm);
+    }
+}
+
+/// What a clocked TCB task last wrote that makes the instance its own: the
+/// counter clock and CCMP (the rate-dependent pair init() and commit()
+/// choose), beside the mode word and the event control the task derives
+/// from its kept options.
+struct TcbMark {
+    /// EVENT until a first record: no clocked task counts events, so a
+    /// task that never recorded one (started with a static clock's tag)
+    /// owns nothing a round could follow.
+    TcbClock clock = TcbClock::event;
+    uint16_t compare = 0;
+};
+
+/// Whether a clocked task's instance still holds the configuration the
+/// task last wrote: CTRLB (the mode, the waveform output and its options),
+/// EVCTRL's edge and filter, CTRLA's CLKSEL and CCMP, each as given.
+/// What the program pauses a task with is not asked, so a task paused is
+/// still the task's and follows the round: ENABLE (stop(), disable()),
+/// EVCTRL's CAPTEI (capture_on_events(), the gate of a time-out or a
+/// one-shot's trigger), the interrupt enables; nor are the flags and the
+/// count. A program that hands the instance to another driver, or
+/// rewrites one of the words asked through the resource, makes it the
+/// program's, and the task then neither vetoes a round nor writes at one
+/// (docs/design/clock.md, "A rate the driver cannot make is refused before
+/// the switch"). Another configuration equal in all four - the same mode,
+/// options, clock and compare - is taken for the task's. The 8-bit words
+/// are read first, so CCMP is read only in the mode the task wrote
+/// (periodic, time-out or single-shot), where the read clears no flag (its
+/// read clears CAPT in the capture modes alone, 24.5.5); it goes through
+/// the instance's TEMP register (8.10.3), so its two loads run with
+/// interrupts masked - seven cycles from the CLI to the end of the OUT that
+/// puts SREG back: two LDS of three cycles on the AVRxt core and the OUT
+/// (DS40002198B 6.70) - against an interrupt handler of the instance's new
+/// owner that reads CNT or CCMP. Main context.
+template <typename T>
+bool tcb_holds(uint8_t ctrlb, uint8_t evctrl, const TcbMark& m) {
+    auto& t = T::regs();
+    constexpr uint8_t gate = TCB_CAPTEI_bm;
+    if (t.CTRLB != ctrlb || (t.EVCTRL & static_cast<uint8_t>(~gate)) != static_cast<uint8_t>(evctrl & ~gate) ||
+        (t.CTRLA & TCB_CLKSEL_gm) != static_cast<uint8_t>(m.clock)) {
+        return false;
+    }
+    const uint8_t sreg = SREG;
+    cli();
+    const uint16_t c = t.CCMP;
+    SREG = sreg;
+    return c == m.compare;
 }
 } // namespace detail
 
@@ -510,35 +624,43 @@ struct PeriodicTick {
         return set(clock_hz(clock), interrupt);
     }
 
-    /// ClockUser (util/clock.hpp). serves() is true for every rate: the
-    /// rate is a run-time figure, so whether a clock makes it is
-    /// prepare()'s question. prepare() answers `cannot` when the period
-    /// fits neither CLK_PER nor CLK_PER/2 in 16 bits at `clk_per_hz` (the
-    /// refusal init() makes), `ready` otherwise - nothing is in flight in
-    /// a free-running period - and `ready` for a task never started (the
-    /// rate and the period both 0). commit() loads the count for
-    /// `clk_per_hz` (the phase restarts) and leaves the timer as it found
-    /// it: running, through Tcb::init() with the interrupt enables put
-    /// back; stopped (stop()), reloaded in place - CLKSEL and CCMP - and
-    /// never enabled. At a rate prepare() would refuse it writes nothing.
-    /// fail_over() is the forced commit: false, nothing written, at such a
-    /// rate. Main context; none waits.
+    /// ClockUser (util/clock.hpp). serves() is true for every rate: the rate
+    /// is a run-time figure, so whether a clock makes it is prepare()'s
+    /// question. Only a task that owns its timer has anything to follow: one
+    /// started under this clock (init() or init_us()), not released, whose
+    /// TCB still holds the periodic mode, the counter clock and the TOP the
+    /// task last wrote (detail::tcb_holds) - so a timer the program has
+    /// handed to another driver, or reprogrammed through the resource, is the
+    /// program's, and a round neither asks the task nor writes the timer; the
+    /// commit that finds it so drops the task's figure, so the timer is never
+    /// the task's again with a count of the old rate (a new init() takes it
+    /// back). A task the program paused - stop(), the interrupt off, CAPTEI
+    /// cleared - is still the task's and follows. prepare() answers `ready`
+    /// for a task that owns nothing, `cannot` when the period fits neither
+    /// CLK_PER nor CLK_PER/2 in 16 bits at `clk_per_hz` (the refusal init()
+    /// makes), `ready` otherwise - nothing is in flight in a free-running
+    /// period. commit() loads the count for `clk_per_hz` (the phase restarts)
+    /// in place, running or stopped (detail::tcb_reload(): CLKSEL, CCMP and
+    /// CNT under a held count, ENABLE as found, nothing else written - the
+    /// interrupt enables and CAPTEI stay as the program left them). At a rate
+    /// prepare() would refuse it writes nothing. fail_over() is the forced
+    /// commit: false, nothing written, at such a rate. Main context; none
+    /// waits, and the ownership test masks interrupts for seven cycles
+    /// (detail::tcb_holds).
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t clk_per_hz) {
-        if (!running()) return ClockReady::ready;
+        if (!owns()) return ClockReady::ready;
         return timing_at(clk_per_hz).ticks != 0 ? ClockReady::ready : ClockReady::cannot;
     }
     static void commit(uint32_t clk_per_hz) {
-        if (!running()) return;
-        const TcbTiming w = timing_at(clk_per_hz);
-        if (w.ticks == 0) return;
-        if (!T::enabled()) {
-            detail::tcb_reload_stopped<T>(w.clock, static_cast<uint16_t>(w.ticks - 1), 0);
+        if (!owns()) {
+            forget();
             return;
         }
-        const uint8_t ints = T::regs().INTCTRL;
-        (void)set(clk_per_hz, (ints & TCB_CAPT_bm) != 0);
-        T::regs().INTCTRL = ints;
+        const TcbTiming w = timing_at(clk_per_hz);
+        if (w.ticks == 0) return;
+        detail::tcb_reload<T>(w.clock, static_cast<uint16_t>(w.ticks - 1), 0);
+        mark(w);
     }
     static bool fail_over(uint32_t clk_per_hz) {
         const bool follows = prepare(clk_per_hz) != ClockReady::cannot;
@@ -551,6 +673,13 @@ struct PeriodicTick {
 
     static void stop() { T::disable(); }
     static void start() { T::count(0); T::enable(); }
+    /// Stop the tick and hand the timer back (Tcb::release()), the rate
+    /// forgotten: a round neither asks the task nor writes the timer until
+    /// the next init(). Setup context.
+    static void release() {
+        forget();
+        T::release();
+    }
 
 private:
     static bool set(uint32_t clk_per_hz, bool interrupt) {
@@ -567,8 +696,25 @@ private:
     static TcbTiming timing_at(uint32_t clk_per_hz) {
         return hz_ ? tcb_timing_for_hz(clk_per_hz, hz_) : tcb_timing_for_us(clk_per_hz, us_);
     }
-    /// A figure is kept (init() or init_us() succeeded since boot).
+    /// A figure is kept (init() or init_us() succeeded, release() not
+    /// called since).
     static bool running() { return hz_ != 0 || us_ != 0; }
+    /// The timer is the task's: a figure kept, and the TCB holding the
+    /// periodic mode with no output and no event input, the clock and the
+    /// TOP the task last wrote.
+    static bool owns() {
+        return running() && detail::tcb_holds<T>(static_cast<uint8_t>(TcbMode::periodic), 0, mark_);
+    }
+    /// Record what init() or commit() wrote: the clock and TOP = ticks - 1.
+    static void mark(const TcbTiming& w) { mark_ = {w.clock, static_cast<uint16_t>(w.ticks - 1)}; }
+    /// The figure dropped: what release() forgets, and what a commit
+    /// forgets when it finds the timer not the task's, so that a timer
+    /// put back as it was later is never owned again with a count of the
+    /// old rate. No register is touched.
+    static void forget() {
+        hz_ = 0;
+        us_ = 0;
+    }
     /// init() under a dynamic clock: the new figure kept only when it
     /// fits - the one refusal init() has, set() refusing before any
     /// register is written - so a refused init() leaves the task following
@@ -578,13 +724,17 @@ private:
         const uint32_t was_us = us_;
         hz_ = hz;
         us_ = us;
-        if (set(clk_per_hz, interrupt)) return true;
+        if (set(clk_per_hz, interrupt)) {
+            mark(timing_at(clk_per_hz));
+            return true;
+        }
         hz_ = was_hz;
         us_ = was_us;
         return false;
     }
     static inline uint32_t hz_ = 0;
     static inline uint32_t us_ = 0;
+    static inline detail::TcbMark mark_{};
 };
 
 /// Timeout<Tcb>: watches an event - the counter starts on one edge and
@@ -619,6 +769,7 @@ struct Timeout {
                 us_ = was_us; edge_ = was_edge; filter_ = was_filter;
                 return false;
             }
+            mark(tcb_count_for_us(clock_hz(clock), us_));
             T::capture_on(c);
             return true;
         }
@@ -629,45 +780,59 @@ struct Timeout {
     }
 
     /// ClockUser (util/clock.hpp). serves() is true for every rate (the
-    /// microseconds are a run-time figure). prepare() answers `cannot`
-    /// when they fit no 16-bit count of CLK_PER or CLK_PER/2 at
-    /// `clk_per_hz` (init()'s refusal), `busy` while a time-out is pending,
-    /// `ready` otherwise and for a task never started (no microseconds
-    /// kept); a timer the program disabled is never busy. commit() loads
-    /// the count and leaves the timer as it found it: running, through
-    /// Tcb::init() with the interrupt enables put back; disabled,
-    /// reloaded in place - CLKSEL, CCMP, CNT at 0 - and never enabled. At
-    /// a rate prepare() would refuse it writes nothing, and fail_over()
-    /// answers false. A start edge that lands between a `ready` and the
-    /// commit is cut: the commit's Tcb::init() resets the count, and the
-    /// watch begins again at the next start edge. Main context; none
-    /// waits.
+    /// microseconds are a run-time figure). Only a task that owns its timer
+    /// has anything to follow: one started under this clock, not released,
+    /// whose TCB still holds the time-out mode, the event edge and filter it
+    /// was given, the counter clock and the TOP the task last wrote
+    /// (detail::tcb_holds) - a timer the program has handed to another
+    /// driver, or reprogrammed through the resource, is the program's: a
+    /// round neither asks the task nor writes the timer, and the commit that
+    /// finds it so drops the microseconds (a new init() takes it back). The
+    /// watch the program silenced with capture_on_events(false) is still the
+    /// task's, follows, and stays silenced. prepare() answers `ready` for a
+    /// task that owns nothing, `cannot` when the microseconds fit no 16-bit
+    /// count of CLK_PER or CLK_PER/2 at `clk_per_hz` (init()'s refusal),
+    /// `busy` while a time-out is pending, `ready` otherwise; a timer the
+    /// program disabled is never busy. commit() loads the count in place,
+    /// running or stopped (detail::tcb_reload(): CLKSEL, CCMP, CNT at 0
+    /// under a held count, ENABLE as found, nothing else written - the
+    /// interrupt enables and the gate CAPTEI stay as the program left them,
+    /// so a muted watch is never opened). At a rate prepare() would refuse it
+    /// writes nothing, and fail_over() answers false. A start edge that lands
+    /// between a `ready` and the commit is cut: the commit's CNT store resets
+    /// the count, and the watch begins again at the next start edge. Main context; none waits, and the
+    /// ownership test masks interrupts for seven cycles (detail::tcb_holds).
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t clk_per_hz) {
-        if (us_ == 0) return ClockReady::ready;
+        if (!owns()) return ClockReady::ready;
         if (!fits(clk_per_hz)) return ClockReady::cannot;
         return T::enabled() && pending() ? ClockReady::busy : ClockReady::ready;
     }
     static void commit(uint32_t clk_per_hz) {
-        if (us_ == 0) return;
-        const TcbTiming w = tcb_count_for_us(clk_per_hz, us_);
-        if (w.ticks == 0) return;
-        if (!T::enabled()) {
-            detail::tcb_reload_stopped<T>(w.clock, static_cast<uint16_t>(w.ticks), 0);
+        if (!owns()) {
+            us_ = 0;                                 // not the task's: the figure dropped, no register touched
             return;
         }
-        const uint8_t ints = T::regs().INTCTRL;
-        (void)set(clk_per_hz);
-        T::regs().INTCTRL = ints;
+        const TcbTiming w = tcb_count_for_us(clk_per_hz, us_);
+        if (w.ticks == 0) return;
+        detail::tcb_reload<T>(w.clock, static_cast<uint16_t>(w.ticks), 0);
+        mark(w);
     }
     static bool fail_over(uint32_t clk_per_hz) {
-        const bool follows = us_ == 0 || fits(clk_per_hz);
+        const bool follows = !owns() || fits(clk_per_hz);
         commit(clk_per_hz);
         return follows;
     }
     [[gnu::always_inline]] static void expired() { T::clear_capt(); }
     /// Still between the start edge and the stop edge.
     static bool pending() { return T::running(); }
+    /// Stop the watch and hand the timer back (Tcb::release()), the
+    /// microseconds forgotten: a round neither asks the task nor writes the
+    /// timer until the next init(). Setup context.
+    static void release() {
+        us_ = 0;
+        T::release();
+    }
 
 private:
     static bool set(uint32_t clk_per_hz) {
@@ -679,12 +844,24 @@ private:
         T::enable_capt_interrupt(true);
         return true;
     }
+
     /// set()'s test at `clk_per_hz`, through tcb_count_for_us(): does the
     /// time-out fit a count there?
     static bool fits(uint32_t clk_per_hz) { return tcb_count_for_us(clk_per_hz, us_).ticks != 0; }
+    /// The timer is the task's: microseconds kept, and the TCB holding what
+    /// set() writes - the time-out mode, CAPTEI with the edge and the
+    /// filter kept - at the clock and the TOP the task last wrote.
+    static bool owns() {
+        const uint8_t ev = static_cast<uint8_t>(TCB_CAPTEI_bm | (edge_ ? TCB_EDGE_bm : 0) |
+                                                (filter_ ? TCB_FILTER_bm : 0));
+        return us_ != 0 && detail::tcb_holds<T>(static_cast<uint8_t>(TcbMode::timeout), ev, mark_);
+    }
+    /// Record what init() or commit() wrote: the clock and TOP = ticks.
+    static void mark(const TcbTiming& w) { mark_ = {w.clock, static_cast<uint16_t>(w.ticks)}; }
     static inline uint32_t us_ = 0;
     static inline bool edge_ = false;
     static inline bool filter_ = false;
+    static inline detail::TcbMark mark_{};
 };
 
 /// OneShotPulse<Tcb>: a pulse of a width on WO, started by an event
@@ -717,6 +894,9 @@ struct OneShotPulse {
         if (w.ticks == 0 || w.ticks > 0xFFFFu) return false;
         if (!init_ticks(w.clock, static_cast<uint16_t>(w.ticks), trigger, o)) return false;
         width_us_ = width_us; options_ = o;
+        if constexpr (!Clock::is_static) {
+            mark(w);
+        }
         return true;
     }
     /// Width in ticks of the chosen clock (div1/div2/a TCA's clock) -
@@ -732,49 +912,55 @@ struct OneShotPulse {
         T::capture_on(trigger);
         return true;
     }
-    /// ClockUser (util/clock.hpp), for the microsecond form; a task
-    /// started by init_ticks(), or never started, follows nothing and
-    /// answers ready. serves() is true for every rate (the width is a
-    /// run-time figure). prepare() answers `cannot` when the width fits no
-    /// 16-bit count of CLK_PER or CLK_PER/2 at `clk_per_hz` (init()'s
+    /// ClockUser (util/clock.hpp), for the microsecond form; a task started
+    /// by init_ticks(), never started or released follows nothing and answers
+    /// ready, and so does one whose timer is no longer its own: the TCB no
+    /// longer holding the single-shot mode with the output and options, the
+    /// trigger's edge and filter, the counter clock and the width the task
+    /// last wrote (detail::tcb_holds) - handed to another driver,
+    /// reprogrammed through the resource, or given a width in ticks by
+    /// width_ticks(), which makes the width the program's; the commit that
+    /// finds it so drops the microseconds (a new init() takes it back). A
+    /// trigger the program gated with capture_on_events(false) is still the
+    /// task's, follows, and stays gated. serves() is true for every rate (the
+    /// width is a run-time figure). prepare() answers `cannot` when the width
+    /// fits no 16-bit count of CLK_PER or CLK_PER/2 at `clk_per_hz` (init()'s
     /// refusal), `busy` while a pulse is out, `ready` otherwise. commit()
-    /// recomputes the count on the new CLK_PER and leaves the timer as it
-    /// found it: running, through Tcb::init() with the interrupt enables
-    /// put back (pulse_done()'s CAPT kept); disabled, reloaded in place -
-    /// CLKSEL, CCMP, CNT parked at CCMP - and never enabled, the output
-    /// and the flags untouched. A disabled one-shot is never busy. At a
-    /// rate prepare() would refuse it writes nothing: the old pulse stays,
-    /// and fail_over() answers false. A trigger that lands between a
-    /// `ready` and the commit starts a pulse the commit's Tcb::init() cuts
-    /// short. Main context; none waits.
+    /// recomputes the count on the new CLK_PER and loads it in place, running
+    /// or stopped (detail::tcb_reload(): CLKSEL, CCMP, CNT parked at CCMP so
+    /// the enable starts no pulse, under a held count, ENABLE as found,
+    /// nothing else written - the interrupt enables, pulse_done()'s CAPT,
+    /// the trigger's gate CAPTEI, the output and the flags stay as found). A
+    /// disabled one-shot is never busy. At a rate prepare() would refuse it
+    /// writes nothing: the old pulse stays, and fail_over() answers false. A
+    /// trigger that lands between a `ready` and the commit starts a pulse the
+    /// commit's CNT store cuts short. Main context; none waits, and the ownership
+    /// test masks interrupts for seven cycles (detail::tcb_holds).
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t clk_per_hz) {
-        if (width_us_ == 0) return ClockReady::ready;
+        if (!owns()) return ClockReady::ready;
         if (tcb_count_for_us(clk_per_hz, width_us_).ticks == 0) return ClockReady::cannot;
         return T::enabled() && busy() ? ClockReady::busy : ClockReady::ready;
     }
     static void commit(uint32_t clk_per_hz) {
-        if (width_us_ == 0) return;                  // tick-domain init: the owner converts
-        const TcbTiming w = tcb_count_for_us(clk_per_hz, width_us_);
-        if (w.ticks == 0) return;
-        if (!T::enabled()) {
-            detail::tcb_reload_stopped<T>(w.clock, static_cast<uint16_t>(w.ticks), static_cast<uint16_t>(w.ticks));
+        if (!owns()) {
+            width_us_ = 0;                           // the tick form, or the timer not the task's: nothing kept
             return;
         }
-        const uint8_t ints = T::regs().INTCTRL;
-        (void)T::init({.mode = TcbMode::single_shot, .clock = w.clock,
-                       .compare = static_cast<uint16_t>(w.ticks),
-                       .event_input = true, .edge = options_.any_edge, .filter = options_.filter,
-                       .async = options_.async, .output = true, .alt_pin = options_.alt_pin});
-        T::regs().INTCTRL = ints;
+        const TcbTiming w = tcb_count_for_us(clk_per_hz, width_us_);
+        if (w.ticks == 0) return;
+        detail::tcb_reload<T>(w.clock, static_cast<uint16_t>(w.ticks), static_cast<uint16_t>(w.ticks));
+        mark(w);
     }
     static bool fail_over(uint32_t clk_per_hz) {
-        const bool follows = width_us_ == 0 || tcb_count_for_us(clk_per_hz, width_us_).ticks != 0;
+        const bool follows = !owns() || tcb_count_for_us(clk_per_hz, width_us_).ticks != 0;
         commit(clk_per_hz);
         return follows;
     }
-    /// Change the width for the next pulse (takes effect at once: do it
-    /// while idle).
+    /// Change the width for the next pulse, in ticks of the clock in force
+    /// (takes effect at once: do it while idle). The width is the
+    /// program's from then on: CCMP no longer holds what a round would
+    /// write, so a round leaves it alone (prepare()).
     static void width_ticks(uint16_t t) { T::compare(t); }
 
     /// Software trigger: a pulse on the trigger channel (ORed with the
@@ -782,11 +968,33 @@ struct OneShotPulse {
     static void fire() { evsys_pulse(channel_); }
     static bool busy() { return T::running(); }
     [[gnu::always_inline]] static void pulse_done() { T::clear_capt(); }
+    /// Stop the one-shot and hand the timer back (Tcb::release(): the WO
+    /// pin a PORT input again), the width forgotten: a round neither asks
+    /// the task nor writes the timer until the next init(). Setup context.
+    static void release() {
+        width_us_ = 0;
+        T::release();
+    }
 
 private:
+    /// The timer is the task's: a width in microseconds kept, and the TCB
+    /// holding what the microsecond form writes - single-shot with the
+    /// output (and ASYNC as asked), CAPTEI with the edge and the filter -
+    /// at the clock and the width in ticks the task last wrote.
+    static bool owns() {
+        const uint8_t ctrlb = static_cast<uint8_t>(static_cast<uint8_t>(TcbMode::single_shot) | TCB_CCMPEN_bm |
+                                                   (options_.async ? TCB_ASYNC_bm : 0));
+        const uint8_t ev = static_cast<uint8_t>(TCB_CAPTEI_bm | (options_.any_edge ? TCB_EDGE_bm : 0) |
+                                                (options_.filter ? TCB_FILTER_bm : 0));
+        return width_us_ != 0 && detail::tcb_holds<T>(ctrlb, ev, mark_);
+    }
+    /// Record what init() or commit() wrote: the clock and the width in
+    /// ticks (TOP is the ticks themselves in single-shot).
+    static void mark(const TcbTiming& w) { mark_ = {w.clock, static_cast<uint16_t>(w.ticks)}; }
     static inline uint8_t channel_ = 0;
     static inline uint32_t width_us_ = 0;
     static inline Options options_{};
+    static inline detail::TcbMark mark_{};
 };
 
 /// PulseCounter<Tcb>: counts the positive edges of an event (a pin, a
@@ -908,10 +1116,22 @@ struct CaptureMeterBase {
 
     /// ClockUser: on a CLK_PER change only the conversion arithmetic
     /// moves (hz()/us()/tick_hz()); the counter keeps its divisor and
-    /// a capture in flight across the switch is the caller's garbage.
+    /// a capture in flight across the switch is the caller's garbage. No
+    /// register is written, so a meter whose timer another driver holds
+    /// costs that driver nothing; one never started, released, or clocked
+    /// by a TCA (tick_hz() 0) keeps its figure at 0.
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t) { return ClockReady::ready; }
-    static void commit(uint32_t clk_per_hz) { tick_hz_ = tcb_tick_hz(clk_per_hz, tclk_); }
+    static void commit(uint32_t clk_per_hz) {
+        if (tick_hz_ != 0) tick_hz_ = tcb_tick_hz(clk_per_hz, tclk_);
+    }
+    /// Stop the meter and hand the timer back (Tcb::release(): its CAPT
+    /// interrupt off), the rate forgotten: hz(), us() and tick_hz()
+    /// answer 0 until the next init(). Setup context.
+    static void release() {
+        tick_hz_ = 0;
+        T::release();
+    }
 
 protected:
     // clock-lint: a helper of the three meters' init(), each of which asserts clock_follows

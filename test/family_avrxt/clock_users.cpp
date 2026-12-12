@@ -73,7 +73,7 @@ void clock_users(uint32_t hz) {
     (void)Sync::init(Dyn{}, 1'000'000u);
     (void)Mspi::init(Dyn{}, 1'000'000u);
     (void)Host::init(Dyn{}, 100'000u);
-    (void)SpiPeer::init();
+    (void)SpiPeer::init(Dyn{});
     (void)TwiPeer::init(Dyn{}, {.address = 0x42});
     verbs<Tick>(hz);
     verbs<Watch>(hz);
@@ -96,6 +96,14 @@ void clock_users(uint32_t hz) {
     (void)Pwm::init(Dyn{}, {.hz = 50'000, .dead_time_ticks = 4});
     verbs<Pwm>(hz);
 #endif
+    // Each timer task handed back: a round then neither asks it nor writes.
+    Tick::release();
+    Watch::release();
+    Pulse::release();
+    Gen::release();
+    Beat::release();
+    verbs<Tick>(hz);
+    verbs<Beat>(hz);
 }
 
 // ---- the solver written twice, proven one ---------------------------------

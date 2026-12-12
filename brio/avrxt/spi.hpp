@@ -1670,17 +1670,30 @@ public:
         bool drive_miso = true;     ///< the answer line; the pad tri-states while SS is high
     };
 
-    /// Configure the instance as a client. False (nothing programmed)
-    /// when this package cannot bond the route's pins. Called with the
-    /// client deselected: in buffer mode the receive FIFO is emptied
-    /// (the resource's flush_receive()), because the resource's init()
-    /// leaves what a former user left there under a lowered RXCIF and a
-    /// client that waits for RXCIF would never hear another byte.
-    static bool init(Options o = {}) {
+    /// Configure the instance as a client. `clock` is the program's
+    /// clock tag (`constexpr SysClock clock;`): the host does the
+    /// clocking, so nothing here divides CLK_PER, but the fastest SCK a
+    /// client follows is CLK_PER/6 (errata clarification 3.7.3) and the
+    /// rate is kept for that readback, max_sck_hz() and can_follow().
+    /// False (nothing programmed) when this package cannot bond the
+    /// route's pins. Called with the client deselected: in buffer mode
+    /// the receive FIFO is emptied (the resource's flush_receive()),
+    /// because the resource's init() leaves what a former user left
+    /// there under a lowered RXCIF and a client that waits for RXCIF
+    /// would never hear another byte. Setup context, after the clock
+    /// task's init; it never waits.
+    template <typename Clock>
+    static bool init(Clock clock, Options o = {}) {
+        static_assert(clock_follows<Clock, SpiClient>(),
+                      "this SpiClient is initialized with a DynamicClock that does not "
+                      "list it among its Users: its CLK_PER/6 readback would go stale "
+                      "on a clock change");
         if constexpr (!available) {
+            (void)clock;
             (void)o;
             return false;
         } else {
+            clk_per_hz_ = clock_hz(clock);
             if (!S::init({.route = route, .role = SpiRole::client, .mode = o.mode,
                           .lsb_first = o.lsb_first,
                           .client_select_disable = true,   // SSD is a host bit; keep it out of the way
@@ -1875,13 +1888,21 @@ public:
 
     /// ClockUser: a client derives no rate from CLK_PER - the host does
     /// the clocking - but the fastest SCK it can follow is CLK_PER/6
-    /// (errata clarification 3.7.3), so the peripheral clock is kept for
-    /// that readback. Nothing is reprogrammed.
+    /// (errata clarification 3.7.3), so the peripheral clock init() was
+    /// given is kept for that readback and commit() moves it to the rate
+    /// a dynamic clock reached. Always ready (the far end drives the
+    /// wire, and quieting it is the protocol's); nothing is reprogrammed.
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t) { return ClockReady::ready; }
     static void commit(uint32_t hz) { clk_per_hz_ = hz; }
+    /// The fastest SCK this client follows at the peripheral clock in
+    /// force: CLK_PER/6 (errata clarification 3.7.3). 0 while no init()
+    /// and no clock commit has given it a rate. Main context: init() and
+    /// commit() store the 32-bit figure there, unguarded.
     static uint32_t max_sck_hz() { return spi_max_client_sck_hz(clk_per_hz_); }
-    /// Can this client follow a host running at `sck_hz`?
+    /// Can this client follow a host running at `sck_hz` - at or below
+    /// max_sck_hz()? False while no rate is kept (max_sck_hz() 0). Main
+    /// context, as max_sck_hz().
     static bool can_follow(uint32_t sck_hz) {
         return clk_per_hz_ != 0 && sck_hz <= spi_max_client_sck_hz(clk_per_hz_);
     }

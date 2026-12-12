@@ -43,12 +43,17 @@
 // Letter a's route table is the package's: ALT1's WOC/WOD (PB6/PB7) and
 // ALT3 (PORTG) exist on the 64-pin parts alone.
 //
-// Commands: ? for the menu, z runs a..n (m: the alternate routes ALT1 and,
+// Commands: ? for the menu, z runs a..o (m: the alternate routes ALT1 and,
 // on 64 pins, ALT3 as waveform sources, each pad read back as its event; n:
 // TcdPwm as a user of the dynamic clock - a round its rate refuses, a period
 // in ticks whose counter rate alone follows, a stopped task a round leaves
 // stopped, a released task that neither vetoes a round nor writes the
-// timer; the rate read back from the main prescaler after every round).
+// timer; the rate read back from the main prescaler after every round; o:
+// TcdPwm's duty kept as a fraction of the cycle across a round, set by
+// duty() or by the configuration, its dead times never shorter in time
+// than configured across a round that raises CLK_PER, a TCD handed to the
+// bare resource without release() that the task neither vetoes nor
+// writes, and a double-buffered compare's read-back before its sync).
 
 // build: boards = db48,db64,da48
 // build: monitor_speed = 460800
@@ -159,12 +164,14 @@ bool near(int32_t a, int32_t b, int32_t tol) {
 
 // ---- waits -------------------------------------------------------------------
 // The suite's time-outs are counted on the delay verb, not on the kernel
-// tick of util/test_wait.hpp: the four TCBs are the instruments, and the
-// tick's 1024 Hz handler, which no letter needs, would be one more
-// interrupt inside the letters' delay windows and pulse edges. Each turn
-// of a wait is one look at its condition and a 1 us delay on the
-// crystal, so a wait of N turns lasts at least N microseconds and sees
-// its condition within about a microsecond.
+// tick of util/test_wait.hpp: the four TCBs are the instruments. The
+// tick itself runs - main() starts it, the bound of a clock round's wait
+// (util/test_rate.hpp) - a 1024 Hz handler of about a hundred cycles,
+// 0.4 % of the CPU, inside every window. Each turn of a wait is one look
+// at its condition and a delay of at least 1 us on the crystal, so a wait
+// of N turns lasts at least N microseconds; a turn is longer than the
+// delay (51 CLK_PER cycles, 2.1 us at 24 MHz, for letter o's CMDRDY poll
+// in the release listing), so a condition is seen within one turn.
 
 /// Wait until done() holds, at most `us` turns of at least 1 us each:
 /// false when the condition was still false after them. Main context;
@@ -2127,15 +2134,23 @@ void tm_alt_waves() {
 // number of the CLK_PER cycles the meter counts (one crystal: no rate error,
 // no wander), the meter adds back its restart cycle, and the event system's
 // synchronizer puts each edge on a CLK_PER edge - one tick of phase.
-//  1. A rate in hertz the halved clock cannot make: the task answers cannot,
-//     the round is refused, the prescaler stays /1 and the cycle stays.
+//  1. A rate in hertz the doubled clock cannot make (5 kHz started at 12
+//     MHz: 4800 ticks at 24, over 12 bits): the task answers cannot, the
+//     round is refused, the prescaler stays /2 and the cycle stays; then
+//     fail_over() and commit() told that rate directly (the forced commit's
+//     calls, the silicon left at 12 MHz): false, CMPBCLR and the cycle
+//     unchanged, counter_hz() at the rate told; released, and back to 24.
 //  2. A period in ticks: no register depends on the rate - the round is
 //     done, the cycle keeps its ticks - and the counter's rate is the one
 //     figure that follows (counter_hz(), cycle_hz()), and back.
 //  3. A stopped task (stop(), the period in hertz): the round is done and
 //     the TCD is still off after it - the re-derivation does not restart it;
 //     the same after stop_at_end() with the round asked inside the cycle the
-//     disable waits for.
+//     disable waits for; and with AUPDATE, two rounds while stopped, then
+//     start() runs the rate in force's geometry (cycle, WOA, WOB and the
+//     dead times read), CMDRDY printed after the first stopped round;
+//     duty() twice on a stopped task, then start(); and a commit that
+//     meets a pending request (duty() under AUPDATE, the round at once).
 //  4. A released task, then the bare resource on the same TCD: the round is
 //     done (no veto) and the bare cycle keeps its ticks (no write) - from a
 //     configuration 12 MHz cannot make, and from one it can.
@@ -2173,7 +2188,7 @@ uint16_t cycle_ticks() { return gather<CycleTcb>([] { return Cycle::period_ticks
 
 void tn_rounds() {
     static_assert(SysClock::hz == 24'000'000u, "the figures below are the 24 MHz boards'");
-    print(serial, "n TcdPwm across a clock round: a rate the halved clock cannot make refused, "
+    print(serial, "n TcdPwm across a clock round: a rate the doubled clock cannot make refused, "
                   "a period in ticks followed by its counter rate alone, a stopped task left "
                   "stopped, a released task neither vetoing nor touching the timer", crlf);
     quiesce();
@@ -2188,24 +2203,42 @@ void tn_rounds() {
     Cycle::init(DynClock{}, ChA{});
     quiet_meters();
 
-    // 1. Refused before the switch. 20 kHz at 24 MHz: (24e6 + 1e4) / 2e4 =
-    // 1200 ticks; at 12 MHz 600, under the 2 x 300 + 2 = 602 two dead times
-    // of 300 need.
-    constexpr uint16_t hz_period = 24'000'000u / 20'000u;   // 1200 ticks
-    verdict("init on CLK_PER: 20 kHz, 300 ticks of dead time",
-            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u, .dead_time_ticks = 300}));
+    // 1. Refused before the switch: 5 kHz at 12 MHz is (12e6 + 2500) / 5e3 =
+    // 2400 ticks; at 24 MHz 4800, over the 4096 a 12-bit CMPBCLR + 1 holds.
+    verdict("the round to 12 MHz is done", round_to(12'000'000u) == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    constexpr uint16_t hz_period = 12'000'000u / 5'000u;    // 2400 ticks
+    verdict("init on CLK_PER at 12 MHz: 5 kHz, 60 ticks of dead time",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 5'000u, .dead_time_ticks = 60}));
     const uint16_t before = cycle_ticks();
-    verdict("the task answers cannot for 12 MHz (600 ticks, the dead times need 602)",
-            Pwm::prepare(12'000'000u) == ClockReady::cannot);
-    const brio::RateChange refused = round_to(12'000'000u);
+    verdict("the task answers cannot for 24 MHz (4800 ticks, over 4096)",
+            Pwm::prepare(24'000'000u) == ClockReady::cannot);
+    const brio::RateChange refused = round_to(24'000'000u);
     const uint16_t after = cycle_ticks();
     print(serial, "    cycle ", before, " ticks before the round, ", after, " after; the round answered ",
           static_cast<uint8_t>(refused), " (2 = refused)", crlf);
-    verdict("the cycle is 24 MHz / 20 kHz = 1200 ticks (+-1, the synchronizer)", near(before, hz_period, 1));
-    verdict("the round to 12 MHz is refused", refused == brio::RateChange::refused);
+    verdict("the cycle is 12 MHz / 5 kHz = 2400 ticks (+-1, the synchronizer)", near(before, hz_period, 1));
+    verdict("the round to 24 MHz is refused", refused == brio::RateChange::refused);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    verdict("the TCD's count unchanged, 2400 CLK_PER ticks (+-1), and the task's figures with it",
+            near(after, hz_period, 1) && Pwm::period_ticks() == hz_period && Pwm::counter_hz() == 12'000'000u);
+    // 1b. The forced commit's verb, fail_over(), and a commit with no
+    // prepare(), told 24 MHz directly - the calls follow_failure() makes
+    // after a crystal's failure, the silicon left at 12 MHz: false, and no
+    // register written (CMPBCLR read back 2399, the cycle on the wire 2400
+    // ticks), while counter_hz(), the figure that describes the counter,
+    // moves to the rate told.
+    verdict("fail_over(24 MHz) answers false", !Pwm::fail_over(24'000'000u));
+    Pwm::commit(24'000'000u);
+    const uint16_t forced = cycle_ticks();
+    print(serial, "    after fail_over() and commit() at 24 MHz: CMPBCLR ", D::compare_b_clear(), ", cycle ",
+          forced, " ticks, counter_hz() ", Pwm::counter_hz(), crlf);
+    verdict("nothing written: CMPBCLR 2399, the cycle 2400 ticks (+-1), period_ticks() 2400",
+            D::compare_b_clear() == hz_period - 1u && near(forced, hz_period, 1) && Pwm::period_ticks() == hz_period);
+    verdict("counter_hz() the rate told, 24 MHz", Pwm::counter_hz() == 24'000'000u);
+    verdict("release()", Pwm::release());
+    verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
     if (!on_rate(24'000'000u)) { bail(); return; }
-    verdict("the TCD's count unchanged, 1200 CLK_PER ticks (+-1), and the task's figures with it",
-            near(after, hz_period, 1) && Pwm::period_ticks() == hz_period && Pwm::counter_hz() == 24'000'000u);
 
     // 2. A period in ticks: the counter's rate alone follows. 1200 ticks are
     // 24 MHz / 1200 = 20 kHz, and at 12 MHz 10 kHz, the cycle 1200 ticks of
@@ -2230,8 +2263,10 @@ void tn_rounds() {
     verdict("counter_hz() 24 MHz, cycle_hz() 20 kHz again",
             Pwm::counter_hz() == 24'000'000u && Pwm::cycle_hz() == 20'000u);
 
-    // 3. Stopped: the round re-derives 20 kHz at 12 MHz (600 ticks, 60 of
-    // dead time fit) and leaves the TCD off.
+    // 3. Stopped: the round re-derives 20 kHz at 12 MHz (600 ticks, the
+    // dead times 30) and leaves the TCD off; the compares it wrote land at
+    // the next enable (25.3.3.1): start() runs a 600-tick cycle (+-1), and
+    // stop() takes it down again before the round back.
     verdict("init on CLK_PER: 20 kHz, 60 ticks of dead time",
             Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u, .dead_time_ticks = 60}));
     verdict("stop()", Pwm::stop());
@@ -2241,6 +2276,9 @@ void tn_rounds() {
           Pwm::period_ticks(), " ticks", crlf);
     verdict("the stopped TCD is still off, its period re-derived: 12 MHz / 20 kHz = 600 ticks",
             !D::enabled() && Pwm::period_ticks() == 600u);
+    verdict("start(): the compares the round wrote run, a 600-tick cycle (+-1)",
+            Pwm::start() && near(cycle_ticks(), 600, 1));
+    verdict("stop()", Pwm::stop());
     verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
     if (!on_rate(24'000'000u)) { bail(); return; }
     verdict("still off at 24 MHz", !D::enabled());
@@ -2259,6 +2297,76 @@ void tn_rounds() {
     if (!on_rate(24'000'000u)) { bail(); return; }
     verdict("still off at 24 MHz", !D::enabled());
     verdict("release()", Pwm::release());
+    // 3b. Stopped with AUPDATE, two rounds: each round's last write,
+    // CMPBCLR's high byte, is an update request (25.3.3.1) made while the
+    // TCD is disabled; the second round writes again without waiting on
+    // CMDRDY (25.3.2: a disabled TCD takes its compares with no check), and
+    // start() runs the geometry of the rate in force: 24 MHz / 20 kHz =
+    // 1200 ticks (+-1). A second round held up by the first one's request
+    // would answer `failed` to its compares and leave the 600-tick cycle.
+    verdict("init: 20 kHz, 60 ticks of dead time, AUPDATE",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u, .dead_time_ticks = 60,
+                                   .auto_update = true}));
+    verdict("stop()", Pwm::stop());
+    verdict("the round to 12 MHz is done", round_to(12'000'000u) == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    print(serial, "    after the first stopped round, its CMPBCLR request made while disabled: CMDRDY ",
+          D::command_ready() ? 1 : 0, crlf);
+    verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    arm_meters(ChA{}, ChB{});
+    verdict("start() after two stopped rounds", Pwm::start());
+    {
+        // At 24 MHz: dead 60, max() 1200 - 120 = 1080, the configured duty
+        // max() / 2 = 540: WOA 540, WOB 540, the dead times 2 x 60 (+-1,
+        // +-1, +-3: letter b's bounds, the last three readings combined).
+        const Wave w = measure();
+        show_wave(w);
+        const int32_t dead2 = static_cast<int32_t>(w.cycle.mean()) - w.high_a.mean() - w.high_b.mean();
+        verdict("every compare the stopped rounds wrote: cycle 1200, WOA 540, WOB 540, dead 2 x 60 (+-1, +-1, +-1, +-3)",
+                near(w.cycle.mean(), 1200, 1) && near(w.high_a.mean(), 540, 1) && near(w.high_b.mean(), 540, 1) &&
+                    near(dead2, 120, 3) && Pwm::period_ticks() == 1200u);
+    }
+    // duty() on a stopped task: two calls while off (under AUPDATE each a
+    // request made while disabled), then start(): WOA the second, 400 (+-1).
+    verdict("stop(), duty(300), duty(400) while stopped",
+            Pwm::stop() && Pwm::duty(300) && Pwm::duty(400));
+    verdict("start(): WOA 400 (+-1)", Pwm::start() &&
+            near(gather<WidthATcb>([] { return WidthA::width_ticks(); }).mean(), 400, 1));
+    verdict("release()", Pwm::release());
+
+    // 3c. A commit that meets a pending request: 1 kHz at SYNCPRES 8 (a
+    // 3000-tick, 1 ms cycle), dead 30, AUPDATE; duty(1000) - a request
+    // pending until the end of the cycle - and the round to 12 MHz at once,
+    // nothing printed between. At 12 MHz: the counter 1.5 MHz, a 1500-tick
+    // cycle, dead ceil(30 x 1.5 / 3) = 15, max() 1500 - 30 = 1470, the
+    // duty 1000 x 1500 / 3000 = 500: WOA 500 x 8 = 4000 CLK_PER ticks, WOB
+    // 970 x 8 = 7760, the cycle 12000 (+-1 each). Eight captures each from
+    // the round's return: the first may still hold the cycle the round
+    // landed in (printed); the last six are judged.
+    arm_meters(ChA{}, ChB{});
+    verdict("init: 1 kHz at SYNCPRES 8, 30 ticks of dead time, AUPDATE",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .sync_prescaler = TcdSyncPrescaler::div8,
+                                   .hz = 1'000u, .dead_time_ticks = 30, .auto_update = true}));
+    (void)console_drain();
+    const bool asked = Pwm::duty(1000);
+    const brio::RateChange met = DynClockRounds::set(12'000'000u);
+    const Stat wa = gather<WidthATcb>([] { return WidthA::width_ticks(); }, 8, 0);
+    const Stat wb = gather<WidthBTcb>([] { return WidthB::width_ticks(); }, 8, 0);
+    const Stat wa6 = gather<WidthATcb>([] { return WidthA::width_ticks(); }, 6, 0);
+    const Stat wb6 = gather<WidthBTcb>([] { return WidthB::width_ticks(); }, 6, 0);
+    print(serial, "    after the round: WOA ", wa.min, "..", wa.max, ", WOB ", wb.min, "..", wb.max,
+          " in the first eight; then WOA ", wa6.min, "..", wa6.max, ", WOB ", wb6.min, "..", wb6.max, crlf);
+    verdict("duty(1000) asked, the round to 12 MHz done at once", asked && met == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    verdict("then the new geometry on every cycle: WOA 4000, WOB 7760 CLK_PER ticks (+-1)",
+            wa6.n != 0 && wb6.n != 0 && near(wa6.min, 4000, 1) && near(wa6.max, 4000, 1) &&
+                near(wb6.min, 7760, 1) && near(wb6.max, 7760, 1) && Pwm::duty() == 500u);
+    verdict("release()", Pwm::release());
+    verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    Cycle::init(DynClock{}, ChA{});
+    quiet_meters();
 
     // 4. Released: no veto, no write. The bare one ramp's cycle is CMPBCLR +
     // 1 = 1000 ticks; a TcdPwm commit at 12 MHz would have written its own
@@ -2266,7 +2374,7 @@ void tn_rounds() {
     constexpr uint16_t bare_period = 999u + 1u;
     struct Released { uint16_t dead; const char* name; };
     constexpr Released legs[] = {
-        {300, "released from 20 kHz with 300 dead (12 MHz cannot make it)"},
+        {599, "released from 20 kHz with 599 dead (12 MHz cannot make it: 300 there, 602 over 600)"},
         {60, "released from 20 kHz with 60 dead (12 MHz makes it: 600 ticks)"},
     };
     for (const Released& leg : legs) {
@@ -2294,6 +2402,368 @@ void tn_rounds() {
     quiet_meters();
 }
 
+// ---- o: the duty and the dead times across a round, a TCD handed over -------
+// TcdPwm keeps the program's duty as a fraction of the cycle across a round
+// and its dead times never shorter in time than configured; a task whose TCD
+// the program has handed to the bare resource - with no release() - neither
+// vetoes a round nor writes the timer; and a double-buffered compare reads
+// back what was written before it is synchronized. The TCD runs on CLK_PER
+// with both prescalers DIV1, so every figure is in CLK_PER ticks of the rate
+// in force, which the meters count too. 20 kHz, AUPDATE on (a duty lands at
+// the end of its cycle):
+//   24 MHz, dead 60: cycle 24e6 / 20e3 = 1200, CMPASET = 59,
+//                    max() = 1200 - 1 - 59 - 60 = 1080;
+//   12 MHz:          dead ceil(60 x 12 / 24) = 30, cycle 600, CMPASET 29,
+//                    max() = 600 - 1 - 29 - 30 = 540.
+// WOA's on-time is CMPACLR - CMPASET = the duty, WOB's CMPBCLR - CMPBSET =
+// max() - duty, and the two dead times together cycle - WOA - WOB =
+// 2 x dead (the one-ramp layout of tcd.hpp, letter b's measurements).
+// Every width and cycle bound is one tick, letter b's and n's: one crystal
+// clocks the TCD and the meters, so a width is a whole number of CLK_PER
+// cycles with no rate error; each edge crosses into the meter's domain
+// through the event system's synchronizer, one CLK_PER of phase, and the
+// meter adds back its restart cycle. The dead time read from the wire is
+// three readings combined: +-3.
+//  1. duty(270): 270 of 1200 ticks, 22.5 %. At 12 MHz the round keeps the
+//     fraction, 270 x 600 / 1200 = 135 ticks (WOB 540 - 135 = 405); back at
+//     24 MHz, exactly 270 again (WOB 810). A round that put the configured
+//     duty back would give max() / 2: 270 at 12 MHz, 540 at 24.
+//  2. The configured duty, never changed by duty(): duty_ticks 300 (25 %)
+//     gives 150 at 12 MHz, 300 back at 24; one put back by its ticks would
+//     stay 300 at 12 MHz (50 % there).
+//  3. A round that raises CLK_PER: started at 12 MHz with 45 ticks of dead
+//     time (3.75 us), the round to 24 MHz makes them ceil(45 x 24 / 12) = 90
+//     ticks - 3.75 us still, never less - CMPASET 89 read back, cycle -
+//     WOA - WOB = 180 ticks on the wire. Dead times kept in ticks would be
+//     45 at 24 MHz, 1.875 us: half the margin asked.
+//  4. Handed over: the task started (20 kHz, dead 599, which 12 MHz cannot
+//     make: ceil(599 / 2) = 300 ticks there, 2 x 300 + 2 = 602 over the
+//     600-tick cycle, so it answers cannot while it owns the TCD; then dead
+//     60, which it can), then the bare resource on the same TCD - a 1000-
+//     tick one ramp - and no release(): the task answers ready, the round is
+//     done, the bare cycle keeps its 1000 ticks at 12 MHz.
+//  6. (after 5) A fault input (input A in mode 4, through the resource)
+//     and the dither set beside the task survive a round each way, read
+//     back, and the fault still stops WOA; a round writes the four compares
+//     alone.
+//  7. A duty a round clipped (a period of 1000 ticks, 100 of dead time from
+//     12 MHz: at 24 MHz 200 and max() 600) comes back as the request, 700,
+//     at 12 MHz; a duty(600) asked at 24 - the clipped value itself - is the
+//     new request, 600 at 12.
+//  5. The read-back of a double-buffered compare (25.3.3.1: the I/O write
+//     lands in the core domain at a synchronization): the bare 1200-tick
+//     cycle, CMPBCLR written 999 with no AUPDATE and no strobe - read back
+//     999 while the wire still runs 1200 ticks; after sync(), 1000 ticks,
+//     read back 999. The ownership test (holds()) compares CMPBCLR's
+//     read-back with the cycle the task wrote.
+//  8. (after 7) A probe: the turns CMDRDY stays low after a SYNCEOC strobed
+//     at a boundary of a 43.7 ms cycle, against the turns of one whole
+//     cycle counted by the same loop: held to the end, reopened before, or
+//     past, printed; judged to reopen by the end (+5 turns).
+//  9. A write right after an end-of-cycle request (SYNCEOC, or AUPDATE's
+//     CMPBCLR write), at /1 and at /256: WOA keeps the old width - the
+//     CMDRDY wait held the write until the request had loaded.
+void to_duty_and_owner() {
+    static_assert(SysClock::hz == 24'000'000u, "the figures below are the 24 MHz boards'");
+    print(serial, "o TcdPwm's duty and dead times across a round; a TCD handed to the bare resource "
+                  "without release() neither vetoed nor written; a compare's read-back before its sync", crlf);
+    quiesce();
+    auto bail = [] {
+        (void)Pwm::release();
+        quiesce();
+    };
+    verdict("DynamicClock init (boot = the crystal)", DynClock::init());
+    probe_ab();
+    arm_meters(ChA{}, ChB{});
+    constexpr uint16_t p24 = 24'000'000u / 20'000u;            // 1200 ticks
+    constexpr uint16_t p12 = 12'000'000u / 20'000u;            // 600 ticks
+    // One wave read at the rate in force, judged against the period, the
+    // duty and the dead time of that rate (max() = period - 2 x dead).
+    auto judge = [](const char* at, uint16_t period, uint16_t duty, uint16_t dead) {
+        const uint16_t max = static_cast<uint16_t>(period - 2u * dead);
+        const Wave w = measure();
+        show_wave(w);
+        const int32_t dead_wire = static_cast<int32_t>(w.cycle.mean()) - w.high_a.mean() - w.high_b.mean();
+        print(serial, "    ", at, ": duty() ", Pwm::duty(), " max() ", Pwm::max(), " period ",
+              Pwm::period_ticks(), " dead ", Pwm::dead_ticks(), "; expected duty ", duty, ", WOB ",
+              static_cast<uint16_t>(max - duty), ", dead ", dead, "; on the wire 2 x dead = ", dead_wire, crlf);
+        verdict("  the task's figures: duty(), max(), period_ticks(), dead_ticks()",
+                Pwm::duty() == duty && Pwm::max() == max && Pwm::period_ticks() == period &&
+                    Pwm::dead_ticks() == dead);
+        verdict("  the cycle on WOA (+-1)", near(w.cycle.mean(), period, 1));
+        verdict("  WOA's on-time is the duty (+-1)", near(w.high_a.mean(), duty, 1));
+        verdict("  WOB's on-time is max() - duty (+-1)", near(w.high_b.mean(), max - duty, 1));
+        verdict("  the two dead times on the wire, cycle - WOA - WOB = 2 x dead (+-3)",
+                near(dead_wire, 2 * static_cast<int32_t>(dead), 3));
+    };
+
+    // 1. duty(v), kept as a fraction.
+    verdict("init on CLK_PER: 20 kHz, 60 ticks of dead time, AUPDATE",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u, .dead_time_ticks = 60,
+                                   .auto_update = true}));
+    verdict("duty(270)", Pwm::duty(270));
+    judge("24 MHz", p24, 270, 60);
+    verdict("the round to 12 MHz is done", round_to(12'000'000u) == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    judge("12 MHz", p12, 135, 30);
+    verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    judge("24 MHz again", p24, 270, 60);
+
+    // 2. The configured duty, kept the same way.
+    verdict("init on CLK_PER: 20 kHz, 60 ticks of dead time, AUPDATE, duty_ticks 300",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u, .dead_time_ticks = 60,
+                                   .duty_ticks = 300, .auto_update = true}));
+    judge("24 MHz", p24, 300, 60);
+    verdict("the round to 12 MHz is done", round_to(12'000'000u) == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    judge("12 MHz", p12, 150, 30);
+    verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    judge("24 MHz again", p24, 300, 60);
+
+    // 3. The dead times across a round that raises CLK_PER. At 12 MHz: dead
+    // 45, max() 600 - 90 = 510, the default duty 255; at 24 MHz: dead 90,
+    // max() 1200 - 180 = 1020, the duty 255 x 1200 / 600 = 510.
+    (void)Pwm::release();
+    verdict("the round to 12 MHz is done", round_to(12'000'000u) == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    verdict("init on CLK_PER at 12 MHz: 20 kHz, 45 ticks of dead time (3.75 us), AUPDATE",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u, .dead_time_ticks = 45,
+                                   .auto_update = true}));
+    judge("12 MHz", p12, 255, 45);
+    verdict("the round to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    judge("24 MHz", p24, 510, 90);
+    const uint16_t a_set = D::compare_a_set();
+    print(serial, "    CMPASET read back ", a_set, " (90 - 1 = 89): dead time A 90 ticks = 3.75 us", crlf);
+    verdict("CMPASET 89: dead time A ceil(45 x 24 / 12) = 90 ticks, 3.75 us as configured", a_set == 89u);
+
+    // 4. Handed to the bare resource, no release().
+    constexpr uint16_t bare_period = 999u + 1u;
+    struct Handed { uint16_t dead; bool refused_at_12; const char* name; };
+    constexpr Handed legs[] = {
+        {599, true, "handed over from 20 kHz with 599 dead (12 MHz cannot make it: 300 there, 602 over 600)"},
+        {60, false, "handed over from 20 kHz with 60 dead (12 MHz makes it: 600 ticks, dead 30)"},
+    };
+    for (const Handed& leg : legs) {
+        print(serial, "    ", leg.name, crlf);
+        verdict("init", Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u,
+                                               .dead_time_ticks = leg.dead}));
+        verdict("while it owns the TCD the task answers as its geometry says for 12 MHz",
+                Pwm::prepare(12'000'000u) == (leg.refused_at_12 ? ClockReady::cannot : ClockReady::ready));
+        verdict("the bare resource on the same TCD, a 1000-tick cycle (no release())",
+                D::init(base_one_ramp(50, 150, 200, 999)));
+        verdict("the task, its TCD given away, answers ready for 12 MHz",
+                Pwm::prepare(12'000'000u) == ClockReady::ready);
+        const uint16_t bare24 = cycle_ticks();
+        const brio::RateChange down = round_to(12'000'000u);
+        const uint16_t bare12 = cycle_ticks();
+        print(serial, "    the bare cycle ", bare24, " ticks at 24 MHz, ", bare12, " at 12", crlf);
+        verdict("the bare cycle is CMPBCLR + 1 = 1000 ticks (+-1)", near(bare24, bare_period, 1));
+        verdict("the round to 12 MHz is done: the task does not veto", down == brio::RateChange::done);
+        if (!on_rate(12'000'000u)) { bail(); return; }
+        verdict("the bare cycle keeps its 1000 ticks (+-1): the task wrote nothing",
+                near(bare12, bare_period, 1));
+        verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+        if (!on_rate(24'000'000u)) { bail(); return; }
+        quiesce();
+    }
+    (void)Pwm::release();
+
+    // 5. A double-buffered compare's read-back before and after its sync.
+    verdict("the bare resource: a 1200-tick one ramp, no AUPDATE", D::init(base_one_ramp(100, 400, 700, 1199)));
+    const uint16_t c1200 = cycle_ticks();
+    verdict("CMPBCLR written 999, no strobe", D::compare_b_clear(999));
+    const uint16_t pending = D::compare_b_clear();
+    const uint16_t still = cycle_ticks();
+    verdict("sync()", D::sync());
+    const uint16_t c1000 = cycle_ticks();
+    const uint16_t synced = D::compare_b_clear();
+    print(serial, "    cycle ", c1200, " ticks; CMPBCLR written 999: read back ", pending, ", cycle ", still,
+          "; after sync(): cycle ", c1000, ", read back ", synced, crlf);
+    verdict("before the sync CMPBCLR reads back 999 (what was written) while the wire runs 1200 ticks (+-1)",
+            pending == 999u && near(c1200, 1200, 1) && near(still, 1200, 1));
+    verdict("after the sync the wire runs 1000 ticks (+-1) and CMPBCLR reads 999", near(c1000, 1000, 1) && synced == 999u);
+    quiesce();
+
+    // 6. What the program set beside the task survives a round: a fault
+    // input (mode 4 on input A, PD3's level, through the resource), the
+    // dither, read back after a round each way, and the fault still
+    // stopping WOA (letter h's mode 4 and its 20 ms look at the pad).
+    probe_ab();
+    arm_meters(ChA{}, ChB{});
+    verdict("init on CLK_PER: 20 kHz, 60 ticks of dead time",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .hz = 20'000u, .dead_time_ticks = 60}));
+    verdict("stop() for the static registers", Pwm::stop());
+    verdict("a fault input set through the resource: input A, mode 4",
+            D::event_input_a({.enable = true, .action = TcdEventAction::fault, .rising = true,
+                              .config = TcdEventConfig::neither, .mode = TcdInputMode::freq}));
+    arm_level_sources();
+    verdict("dither 3 set through the resource", D::dither(3));
+    verdict("start()", Pwm::start());
+    auto& tr = D::regs();
+    const uint8_t ev = tr.EVCTRLA, in = tr.INPUTCTRLA;
+    const uint8_t dither = D::dither();
+    verdict("the round to 12 MHz is done", round_to(12'000'000u) == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    const bool kept12 = tr.EVCTRLA == ev && tr.INPUTCTRLA == in && D::dither() == dither && D::enabled();
+    verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    const uint8_t ev24 = tr.EVCTRLA, in24 = tr.INPUTCTRLA;
+    print(serial, "    EVCTRLA ", hex(ev), " INPUTCTRLA ", in, " DITVAL ", dither, " before; after the rounds ",
+          hex(ev24), " ", in24, " ", D::dither(), crlf);
+    verdict("the fault input and the dither read back as set after each round",
+            kept12 && ev24 == ev && in24 == in && D::dither() == dither && ev != 0 && dither == 3);
+    const bool free_a = output_moving<WoaPin>();
+    LevelA::set();
+    delay_us(clock, 2000);
+    const bool held_a = output_moving<WoaPin>();
+    LevelA::clear();
+    delay_us(clock, 2000);
+    const bool back_a = output_moving<WoaPin>();
+    verdict("the fault still stops WOA: moving, stopped while PD3 is high, moving again",
+            free_a && !held_a && back_a);
+    (void)Pwm::release();
+    quiesce();
+
+    // 7. A duty the round clipped, and a duty() of the clipped value. A
+    // period of 1000 ticks with 100 of dead time, started at 12 MHz: max()
+    // 1000 - 1 - 99 - 100 = 800, duty(700). At 24 MHz the dead times grow
+    // to ceil(100 x 24 / 12) = 200, max() 1000 - 1 - 199 - 200 = 600, and
+    // the duty is clipped to 600; back at 12 MHz the program's request, 700,
+    // comes back. Asked duty(600) at 24 MHz - the clipped value itself -
+    // the request is 600, and 600 comes back at 12. WOA's on-time read at
+    // 12 MHz (+-1, as above; at 24 MHz WOB has no on-time to read).
+    verdict("the round to 12 MHz is done", round_to(12'000'000u) == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    probe_ab();
+    arm_meters(ChA{}, ChB{});
+    verdict("init on CLK_PER at 12 MHz: a period of 1000 ticks, 100 of dead time",
+            Pwm::init(DynClock{}, {.clock = TcdClock::clkper, .period_ticks = 1000, .dead_time_ticks = 100}));
+    verdict("duty(700)", Pwm::duty(700));
+    auto duty_on_a = [] { return gather<WidthATcb>([] { return WidthA::width_ticks(); }).mean(); };
+    verdict("the round to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    verdict("at 24 MHz: dead 200, max() 600, the duty clipped to 600",
+            Pwm::dead_ticks() == 200 && Pwm::max() == 600 && Pwm::duty() == 600);
+    verdict("the round to 12 MHz is done", round_to(12'000'000u) == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    const uint16_t back700 = duty_on_a();
+    verdict("back at 12 MHz the request comes back: duty() 700, WOA 700 ticks (+-1)",
+            Pwm::duty() == 700 && near(back700, 700, 1));
+    verdict("the round to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    verdict("duty(600), the clipped value itself, asked at 24 MHz", Pwm::duty(600));
+    verdict("the round to 12 MHz is done", round_to(12'000'000u) == brio::RateChange::done);
+    if (!on_rate(12'000'000u)) { bail(); return; }
+    const uint16_t back600 = duty_on_a();
+    print(serial, "    WOA at 12 MHz: ", back700, " ticks after the clip, ", back600, " after duty(600)", crlf);
+    verdict("back at 12 MHz the new request: duty() 600, WOA 600 ticks (+-1)",
+            Pwm::duty() == 600 && near(back600, 600, 1));
+    (void)Pwm::release();
+    verdict("the round back to 24 MHz is done", round_to(24'000'000u) == brio::RateChange::done);
+    if (!on_rate(24'000'000u)) { bail(); return; }
+    quiesce();
+
+    // 8. A probe: how long CMDRDY stays low after an end-of-cycle request,
+    // timed against the cycle itself. A slow cycle - SYNCPRES 8 and CNTPRES
+    // 32, 24 MHz / 256 = 93.75 kHz, CMPBCLR 4095: 4096 ticks, 43.7 ms. One
+    // loop counts its turns twice: first those of one whole cycle (from an
+    // OVF flag, 25.5.9, to the next), then, SYNCEOC strobed at the cycle
+    // boundary that count ended on, those until CMDRDY reads 1. The turn's
+    // length (51 CLK_PER cycles in the release listing) and the kernel
+    // tick's share cancel. The bound, +-5 turns: the tick handler falling
+    // once more or less in one count (about 2 turns), one turn of
+    // granularity at each end of each count, and the strobe's own cycles
+    // (about 2 turns). Held to the end of the cycle reads the cycle's count
+    // within it; reopened at once reads a handful of turns; anything else
+    // prints as it is. Judged: CMDRDY back by the cycle's end plus the
+    // bound (a window that never reopened would block every compare write).
+    {
+        TcdConfig slow = base_one_ramp(100, 400, 700, 4095);
+        slow.sync_prescaler = TcdSyncPrescaler::div8;
+        slow.count_prescaler = TcdCountPrescaler::div32;
+        verdict("the bare resource: a 4096-tick cycle at 24 MHz / 256 (43.7 ms)", D::init(slow));
+        // Turns of the one loop until `done()`, at most 100000 (more than
+        // two cycles at 51 cycles a turn).
+        auto turns_until = [](auto done) -> uint32_t {
+            uint32_t turns = 0;
+            (void)wait_crystal_us(
+                [&] {
+                    if (done()) return true;
+                    ++turns;
+                    return false;
+                },
+                100'000);
+            return turns;
+        };
+        D::clear_ovf();
+        (void)turns_until([] { return D::ovf_flag(); });          // a cycle boundary
+        D::clear_ovf();
+        const uint32_t cycle_turns = turns_until([] { return D::ovf_flag(); });
+        D::clear_ovf();
+        const bool strobed = D::sync_at_end();
+        const uint32_t held_turns = turns_until([] { return D::command_ready(); });
+        const bool to_end = held_turns + 5u >= cycle_turns && held_turns <= cycle_turns + 5u;
+        print(serial, "    one cycle: ", cycle_turns, " turns; CMDRDY low after SYNCEOC: ", held_turns, " turns - ",
+              to_end ? "held to the end of the cycle" : held_turns + 5u < cycle_turns ? "REOPENED before the end" : "held PAST the end", crlf);
+        verdict("SYNCEOC strobed at a boundary, CMDRDY back by the cycle's end (+5 turns)",
+                strobed && cycle_turns > 0 && held_turns <= cycle_turns + 5u);
+        quiesce();
+    }
+
+    // 9. Does a write made right after an end-of-cycle request ride it? The
+    // bare resource, each of four ways: SYNCEOC strobed, or (AUPDATE)
+    // CMPBCLR's high byte written with its own value; then compare_a_clear()
+    // of a longer WOA at once - its CMDRDY wait inside - and nothing more
+    // requested. WOA read over the next cycles. The old width: the wait held
+    // the write until the request had loaded, the write went to a buffer
+    // nothing loads, and no update can load a mix of old and new compares
+    // nor a compare between its two byte stores. The new width: the write
+    // rode the request - mixes would be live, and the driver's guard is not
+    // the wait. At /1, a 1200-tick cycle: WOA 300 (CMPACLR 400 - CMPASET
+    // 100), the new 500 (CMPACLR 600, under CMPBSET 700); at /256, a
+    // 120-tick cycle of 1.28 ms: WOA 30 ticks = 7680 CLK_PER, the new 45 =
+    // 11520 (CMPACLR 55 under CMPBSET 70). Each width within one tick of
+    // CLK_PER, letter b's bound: edges on the CLK_PER grid through the
+    // synchronizer, the TCD's ticks whole CLK_PER multiples.
+    {
+        probe_ab();
+        arm_meters(ChA{}, ChB{});
+        struct Settle { const char* name; bool slow; bool aupdate; };
+        constexpr Settle ways[] = {
+            {"/1, SYNCEOC", false, false},
+            {"/1, AUPDATE's CMPBCLR write", false, true},
+            {"/256, SYNCEOC", true, false},
+            {"/256, AUPDATE's CMPBCLR write", true, true},
+        };
+        for (const Settle& way : ways) {
+            TcdConfig c = way.slow ? base_one_ramp(10, 40, 70, 119) : base_one_ramp(100, 400, 700, 1199);
+            if (way.slow) {
+                c.sync_prescaler = TcdSyncPrescaler::div8;
+                c.count_prescaler = TcdCountPrescaler::div32;
+            }
+            c.auto_update = way.aupdate;
+            const uint16_t old_w = way.slow ? 30u * 256u : 300u;
+            const uint16_t new_w = way.slow ? 45u * 256u : 500u;
+            const uint16_t new_clr = way.slow ? 55u : 600u;
+            verdict(way.name, D::init(c));
+            const bool requested = way.aupdate ? D::compare_b_clear(c.compare_b_clear) : D::sync_at_end();
+            const bool written = D::compare_a_clear(new_clr);
+            const Stat a = gather<WidthATcb>([] { return WidthA::width_ticks(); });
+            print(serial, "    ", way.name, ": WOA ", a.min, "..", a.max, " CLK_PER ticks (old ", old_w, ", new ",
+                  new_w, ") - ", near(a.min, old_w, 1) && near(a.max, old_w, 1) ? "the old width: the wait guards"
+                  : near(a.min, new_w, 1) && near(a.max, new_w, 1) ? "the NEW width: the write rode the request"
+                  : "neither", crlf);
+            verdict("  the write right after the request did not ride it: WOA keeps the old width (+-1)",
+                    requested && written && a.n != 0 && near(a.min, old_w, 1) && near(a.max, old_w, 1));
+            (void)D::sync();                          // the written value lands; the next way re-inits
+        }
+        quiesce();
+    }
+}
+
 // ---- the menu ----------------------------------------------------------------
 
 using TestFn = void (*)();
@@ -2302,9 +2772,9 @@ constexpr Test tests[] = {
     {'a', ta_routes}, {'b', tb_one_ramp}, {'c', tc_ramps}, {'d', td_dual_slope},
     {'e', te_clocks}, {'f', tf_pll}, {'g', tg_capture}, {'h', th_input_modes},
     {'i', ti_dither}, {'j', tj_outputs}, {'k', tk_vectors}, {'l', tl_progev_fifty},
-    {'m', tm_alt_waves}, {'n', tn_rounds},
+    {'m', tm_alt_waves}, {'n', tn_rounds}, {'o', to_duty_and_owner},
 };
-constexpr char all_tests[] = "abcdefghijklmn";
+constexpr char all_tests[] = "abcdefghijklmno";
 
 void run(TestFn fn) {
     passed = failed = 0;
@@ -2330,8 +2800,9 @@ void help() {
                   "c two and four ramp | d dual slope | e clocks and prescalers | "
                   "f the PLL | g capture | h input modes | i dithering | "
                   "j output plumbing | k the two vectors | l PROGEV, FIFTY with AUPDATE | "
-                  "m the alternate routes' waveforms | n TcdPwm across a clock round    "
-                  "-> z = all of a..n", crlf);
+                  "m the alternate routes' waveforms | n TcdPwm across a clock round | "
+                  "o TcdPwm's duty and dead times across a round, a TCD handed over, a compare's "
+                  "read-back    -> z = all of a..o", crlf);
     print(serial, board::pa7_free && board::xosc32k
                       ? "  No wires: WOA..WOD on PA4..PA7 read back as pin events into TCB "
                         "meters, the TCD's own CMPBCLR event as the cycle counter, PD3/PD4 "

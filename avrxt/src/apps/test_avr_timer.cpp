@@ -28,7 +28,8 @@
 // Commands: ? | 1 frequency | 2 PWM16 duty | 3 heartbeat | 4 one-shot
 // | 5 Pwm8 | 6 pulse counter | 7 32-bit cascade | 8 tick + timeout
 // | 9 event counter | c CCL | m comparators | n timeout duration
-// | o meter variants | p a refused round | r live commit | s TCA split escape
+// | o meter variants | p a refused round | r live commit | h a timer handed over
+// | s TCA split escape
 // | d centered PWM | l CCL logic | i CCL inputs | w AC extras
 // | t TCA modes | e EVSYS generators and positions | k CCL extras
 // | g the 64-pin pads (64-pin parts only) | a all
@@ -44,6 +45,8 @@
 //      agrees; endpoints 0 and max: static pin, no capture;
 //   3  Heartbeat 100 Hz with a 500 us pulse on WO0: OVF interrupts
 //      counted for 1 s (Ticker) = 100 +-1; the pulse width 500 us +-1 us;
+//      init() again with no width asked: CMP0 0 and no pulse (the widths
+//      start at 0);
 //   4  OneShotPulse (TCB3, PB5) 100 us fired by software -> PulseWidth-
 //      Meter (TCB1 via EvPin PB5): 2400 ticks +-2; async variant; busy()
 //      during the pulse; a second fire() during the pulse is ignored
@@ -83,6 +86,13 @@
 //      interrupt on, two rounds leaving both so and its vector never
 //      entered; then a stopped Heartbeat with WO0 parked high, two rounds
 //      leaving PD0 high; the main prescaler read back after every round;
+//   h  a timer handed over: OneShotPulse (TCB2), PeriodicTick (TCB1) and
+//      Heartbeat (TCA0) started under the dynamic clock, then their timer
+//      reprogrammed through the bare resource with no release(): no veto
+//      (the one-shot's 8 ms the full rate cannot make), no write (the bare
+//      TOP read back after the round); then each released - the timer off
+//      and reset, the output's pad a PORT input - and the bare resource
+//      given the task's very configuration, left as written by the round;
 //   t  TCA's other modes: dual slope with OVF at TOP (PER + CMP after
 //      the rising edge) and at BOTH (two a period); the split mode's
 //      LUNF/HUNF/LCMP0 vectors on TCA1 against the LUNF event counted
@@ -111,13 +121,14 @@
 // test_avr_sleep o), AC response time (the DAC's slew dominates), TCD
 // beyond its outputs as LUT inputs (letter k).
 
-// THE AVR64EA48 builds the suite as two images, held to the ATmega4809's
+// THE AVR64EA48 builds the suite as three images, held to the ATmega4809's
 // 48 KB (the groups line below; docs/avrxt/README.md, "The group axis"):
-// the TCA and TCB letters in one, the CCL, AC and event-system letters
-// with the EA's own x in the other; the 128 KB DA and DB build one.
+// the TCA and TCB letters in one, the three that switch the dynamic clock
+// (p, r, h) in a second, the CCL, AC and event-system letters with the EA's
+// own x in the third; the 128 KB DA and DB build one.
 //
 // build: boards = db48,db64,da48,ea48
-// build: groups = 123456789noprsdt,cmliwekx
+// build: groups = 123456789nosdt,prh,cmliwekx
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -264,8 +275,36 @@ void seen() {
 }
 
 // ---- the bench ---------------------------------------------------------------
+/// suite_keys is every key register_tests() registers, under the same
+/// conditions: the table is sized from it where the image carries the
+/// whole suite, and every registration names its key through key<>(),
+/// which fails the build for a key missing here - so the table cannot be
+/// too small for the suite.
+constexpr char suite_keys[] = "123456789cmnoprhsdliwtek"
+#if defined(__AVR_AVR64EA48__)
+                              "x"
+#endif
+#if defined(PORTG)
+                              "g"
+#endif
+    ;
+constexpr bool suite_lists(char k) {
+    for (const char c : suite_keys) {
+        if (c == k) {
+            return true;
+        }
+    }
+    return false;
+}
+template <char K>
+constexpr char key() {
+    static_assert(suite_lists(K), "test_avr_timer: a registered key missing from suite_keys");
+    return K;
+}
+constexpr uint8_t letters_max = test_letters == nullptr ? static_cast<uint8_t>(sizeof suite_keys - 1u)
+                                                        : test_letters_default_max();
 // 'a' runs every letter this image carries (the suite's all-key).
-TestBench<Serial> bench('a');
+TestBench<Serial, letters_max> bench('a');
 
 void verdict(const char* name, bool ok) { bench.verdict(name, ok); }
 bool near(int32_t a, int32_t b, int32_t tol) {
@@ -321,6 +360,21 @@ bool console_drain() {
 bool drained_for_window() {
     if (console_drain()) return true;
     verdict("the console drained before the timed window", false);
+    return false;
+}
+
+/// The next CAPT of TCB `T` (its flag seen, then cleared) by a tight poll -
+/// a few cycles a look, so a window between two CAPTs is timed to within
+/// them - bounded at 1,000,000 looks (each at least 4 CLK_PER cycles: over
+/// 160 ms at 24 MHz, against a 5 ms period): false on the bound.
+template <typename T>
+[[nodiscard]] bool next_capt() {
+    for (uint32_t look = 0; look < 1'000'000u; ++look) {
+        if (T::capt_flag()) {
+            T::clear_capt();
+            return true;
+        }
+    }
     return false;
 }
 // ---- the partner's nets ----------------------------------------------------------
@@ -511,6 +565,19 @@ void t3_heartbeat() {
     await_captures(3, 100);
     print(serial, "  pulse width: ", cap_a, " ticks = ", PulseWidthMeter<T0>::us(cap_a), " us", crlf);
     verdict("pulse 500 us +-1 us", near(PulseWidthMeter<T0>::us(cap_a), 500, 1));
+    // init() again with no pulse_us(): the widths start at 0, whatever the
+    // previous init() and pulse_us() left - CMP0 reads 0 (single slope: a
+    // static low, 23.3.3.4.3) and WO0 makes no pulse for the meter in 30 ms,
+    // three periods of 10 ms. A width kept from before would read 500 us of
+    // ticks and pulse every period.
+    verdict("init again, no pulse asked", Beat::init(clock, 100, 0x01));
+    hold_ms(25);                                      // past two periods: a buffered value would have landed
+    clear_captures();
+    const bool no_pulse = !wait_captures(1, 30);
+    print(serial, "  after the second init: CMP0 ", Tca<0>::compare<0>(), ", ", no_pulse ? "no pulse" : "a PULSE",
+          " in 30 ms", crlf);
+    verdict("the widths start at 0: CMP0 0 and no pulse on WO0 in three periods",
+            Tca<0>::compare<0>() == 0 && no_pulse && !GenPin::read());
     quiesce();
 }
 
@@ -1180,7 +1247,13 @@ void to_meter_variants() {
 /// in its microsecond form only inside that letter, which ends it in the
 /// tick form - so no other letter's round asks it anything or moves it.
 using Pulse = OneShotPulse<T2>;
-using DynClock = DynamicClock<SysClock, Serial, Beat, FrequencyMeter<T0>, Pulse>;
+/// Letter h's periodic tick on TCB1 (and letter p's): a user of the clock
+/// inside those letters alone, each of which releases it.
+using Tick1 = PeriodicTick<T1>;
+/// Letter p's time-out on TCB1, a user inside that letter alone (released
+/// there).
+using Watch1 = Timeout<T1>;
+using DynClock = DynamicClock<SysClock, Serial, Beat, FrequencyMeter<T0>, Pulse, Tick1, Watch1, Gen>;
 using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
 
 /// A switch of the dynamic clock from a letter: the console - one of the
@@ -1238,7 +1311,8 @@ void tr_rebase_live() {
 // timer stopped by the program (Tcb<2>::disable()) with pulse_done()'s CAPT
 // interrupt enabled, and two rounds that must leave both as they were and
 // never enter its vector; then a stopped Heartbeat with WO0 parked high
-// through CTRLC, two rounds that must leave the pad high. The
+// through CTRLC, two rounds that must leave the pad high; then the refusal
+// and the forced commit of the other timer tasks (legs 5 and 6, below). The
 // width is read on PC0 by TCB1's PulseWidthMeter at CLK_PER/2, fired by a
 // software event; the meter is not a user of this clock (its raw count alone
 // is judged, the expected count derived from the rate in force). The rate
@@ -1249,6 +1323,26 @@ void tr_rebase_live() {
 // synchronizer, one CLK_PER of phase at either edge, and a tick at
 // CLK_PER/2 drops the half cycle of the restart either way (the meters'
 // note).
+//  5. At the full rate, the two TCA tasks with a figure half the rate cannot
+//     make: a FrequencyGenerator of 13 MHz (half period (24e6 + 13e6) /
+//     26e6 = 1 tick at 24 MHz, so CMP0 0 at /1 and a 12 MHz wave; at 12 MHz
+//     (12e6 + 13e6) / 26e6 = 0 ticks, refused) and a Heartbeat of 25 MHz
+//     (period (24e6 + 12.5e6) / 25e6 = 1 tick, PER 0; at 12 MHz 0 ticks):
+//     each answers cannot, the round is refused and the registers read back
+//     as init() wrote them; then the forced commit's verb, fail_over(), told
+//     that rate directly - the call follow_failure() makes after a crystal's
+//     failure, here with the silicon left where it is - answers false and
+//     writes nothing, while the figure that describes the hardware moves to
+//     the rate told (actual_hz() 12e6 / 2 = 6 MHz, tick_hz() 12 MHz).
+//  6. At half the rate, the two TCB tasks with a figure the full rate cannot
+//     make: a PeriodicTick of 100 Hz (60000 ticks of CLK_PER/2 at 12 MHz,
+//     TOP 59999; 120000 at 24, over 16 bits at either clock) and a Timeout
+//     of 8 ms (48000 ticks of CLK_PER/2, TOP 48000; 96000 at 24): each
+//     answers cannot, the round is refused, and fail_over() and commit()
+//     told the full rate write nothing - CLKSEL /2 and CCMP read back.
+// The register verdicts of legs 5 and 6 are exact reads, no bound. These
+// legs stage the refusal and the forced commit every run; the paths they
+// judge are older than the ownership test.
 
 /// The rate in force judged on the silicon: the main prescaler read back
 /// (MCLKCTRLB) is the one `hz` needs - /1 for the board rate, /2 for half
@@ -1271,6 +1365,33 @@ bool on_rate(uint32_t hz) {
     return ok;
 }
 
+/// TCB `T` holds its count at the clock and TOP given (CCMP read with the
+/// instance's interrupt off or acknowledging only, no 16-bit access in its
+/// vector: the TEMP note of tcb.hpp).
+template <typename T>
+bool tcb_count_is(TcbClock clock, uint16_t top) {
+    return (T::regs().CTRLA & TCB_CLKSEL_gm) == static_cast<uint8_t>(clock) && T::compare() == top;
+}
+
+/// TCB `T` holds a bare periodic count at CLK_PER of TOP `top` (CCMP read
+/// with the instance's interrupts off: Tcb::init() leaves INTCTRL 0).
+template <typename T>
+bool bare_periodic(uint16_t top) {
+    return (T::regs().CTRLB & TCB_CNTMODE_gm) == static_cast<uint8_t>(TcbMode::periodic) &&
+           (T::regs().CTRLA & TCB_CLKSEL_gm) == static_cast<uint8_t>(TcbClock::div1) && T::compare() == top;
+}
+/// TCA0 holds a bare single-slope count at /1 of PER `per`, WO0 alone.
+bool bare_single_slope(uint16_t per) {
+    auto& t = Tca<0>::single();
+    return (t.CTRLB & TCA_SINGLE_WGMODE_gm) == static_cast<uint8_t>(TcaMode::single_slope) &&
+           (t.CTRLA & TCA_SINGLE_CLKSEL_gm) == static_cast<uint8_t>(TcaClock::div1) && Tca<0>::period() == per;
+}
+/// TCA0's bare program: single slope at /1, WO0 on PD0, PER `per`.
+void tca0_bare(uint16_t per) {
+    (void)Tca<0>::init({.mode = TcaMode::single_slope, .clock = TcaClock::div1, .period = per,
+                        .outputs = 0x01, .route = 'D'});
+}
+
 void tp_refused_width() {
     constexpr uint32_t half = SysClock::hz / 2u;
     constexpr uint32_t long_us = 8'000;
@@ -1290,6 +1411,9 @@ void tp_refused_width() {
     auto bail = [] {
         T2::enable_capt_interrupt(false);
         (void)Pulse::init_ticks(TcbClock::div1, 100, ChSoft{});
+        Gen::release();
+        Tick1::release();
+        Watch1::release();
         quiesce();                                 // TCA0 disabled: CTRLC writable (23.5.3)
         Tca<0>::output_value<0>(false);
     };
@@ -1375,8 +1499,378 @@ void tp_refused_width() {
     verdict("the stopped Heartbeat's parked WO0 stays high on the pad and in CTRLC across both rounds",
             parked && high_half && high_full);
     Tca<0>::output_value<0>(false);
+
+    // 5. The TCA tasks: a figure half the rate cannot make, at the full rate.
+    constexpr uint32_t gen_hz = 13'000'000;
+    constexpr uint32_t beat_hz = 25'000'000;
+    static_assert(tca_timing((static_cast<uint64_t>(SysClock::hz) + gen_hz) / (2ull * gen_hz)).ticks == 1 &&
+                      (static_cast<uint64_t>(half) + gen_hz) / (2ull * gen_hz) == 0,
+                  "letter p's generator: one tick at the full rate, none at half");
+    static_assert(tca_timing(tca_period_ticks(SysClock::hz, beat_hz)).ticks == 1 &&
+                      tca_period_ticks(half, beat_hz) == 0,
+                  "letter p's Heartbeat: one tick at the full rate, none at half");
+    verdict("init: a FrequencyGenerator of 13 MHz on PD0 (CMP0 0 at /1)", Gen::init(DynClock{}, gen_hz));
+    verdict("the generator answers cannot for half the rate", Gen::prepare(half) == ClockReady::cannot);
+    {
+        (void)console_drain();
+        const brio::RateChange g = DynClockRounds::set(half);
+        verdict("the round to half the rate is refused", g == brio::RateChange::refused);
+    }
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    auto& t0 = Tca<0>::single();
+    const bool gen_kept = (t0.CTRLB & TCA_SINGLE_WGMODE_gm) == static_cast<uint8_t>(TcaMode::frequency) &&
+                          (t0.CTRLA & TCA_SINGLE_CLKSEL_gm) == static_cast<uint8_t>(TcaClock::div1) &&
+                          Gen::actual_hz() == SysClock::hz / 2u;
+    verdict("TCA0 still FRQ at /1, actual_hz() CLK_PER / 2", gen_kept);
+    verdict("fail_over(half) answers false", !Gen::fail_over(half));
+    print(serial, "  after fail_over(half): actual_hz() ", Gen::actual_hz(), crlf);
+    verdict("TCA0 still FRQ at /1 (CLKSEL and the mode read); actual_hz() now (half) / 2, the kept registers "
+            "at the rate told",
+            (t0.CTRLA & TCA_SINGLE_CLKSEL_gm) == static_cast<uint8_t>(TcaClock::div1) &&
+                (t0.CTRLB & TCA_SINGLE_WGMODE_gm) == static_cast<uint8_t>(TcaMode::frequency) &&
+                Gen::actual_hz() == half / 2u);
+    Gen::release();
+    verdict("init: a Heartbeat of 25 MHz (PER 0 at /1), no output, no interrupt",
+            Beat::init(DynClock{}, beat_hz, 0, false));
+    verdict("the Heartbeat answers cannot for half the rate", Beat::prepare(half) == ClockReady::cannot);
+    {
+        (void)console_drain();
+        const brio::RateChange b = DynClockRounds::set(half);
+        verdict("the round to half the rate is refused", b == brio::RateChange::refused);
+    }
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    verdict("TCA0 still single slope at /1 with PER 0", bare_single_slope(0));
+    verdict("fail_over(half) answers false", !Beat::fail_over(half));
+    Beat::commit(half);
+    verdict("after fail_over() and commit() at half: PER 0 at /1 (nothing written), tick_hz() the rate told",
+            bare_single_slope(0) && Beat::tick_hz() == half);
+    Beat::release();
+
+    // 6. The TCB tasks: a figure the full rate cannot make, at half the rate.
+    constexpr uint32_t tick_hz = 100;
+    constexpr uint32_t watch_us = 8'000;
+    constexpr TcbTiming tick_half = tcb_timing_for_hz(half, tick_hz);
+    constexpr TcbTiming watch_half = tcb_count_for_us(half, watch_us);
+    static_assert(tick_half.ticks != 0 && tcb_timing_for_hz(SysClock::hz, tick_hz).ticks == 0 &&
+                      watch_half.ticks != 0 && tcb_count_for_us(SysClock::hz, watch_us).ticks == 0,
+                  "letter p's tick and time-out: made at half the rate, not at the full rate");
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    verdict("init: a PeriodicTick of 100 Hz on TCB1, no interrupt", Tick1::init(DynClock{}, tick_hz, false));
+    verdict("the tick answers cannot for the full rate", Tick1::prepare(SysClock::hz) == ClockReady::cannot);
+    {
+        (void)console_drain();
+        const brio::RateChange r1 = DynClockRounds::set(SysClock::hz);
+        verdict("the round to the full rate is refused", r1 == brio::RateChange::refused);
+    }
+    if (!on_rate(half)) { bail(); return; }
+    const uint16_t tick_top = static_cast<uint16_t>(tick_half.ticks - 1u);
+    verdict("TCB1 still at /2 with TOP 59999 (49999 at 20 MHz)", tcb_count_is<T1>(TcbClock::div2, tick_top));
+    verdict("fail_over(full) answers false", !Tick1::fail_over(SysClock::hz));
+    Tick1::commit(SysClock::hz);
+    verdict("after fail_over() and commit() at the full rate: /2 and TOP unchanged (nothing written)",
+            tcb_count_is<T1>(TcbClock::div2, tick_top));
+    Tick1::release();
+    verdict("init: a Timeout of 8 ms on TCB1", Watch1::init(DynClock{}, watch_us, ChGen{}));
+    Watch1::expired();
+    T1::enable_capt_interrupt(false);              // nothing drives ChGen: no capture is expected
+    verdict("the time-out answers cannot for the full rate", Watch1::prepare(SysClock::hz) == ClockReady::cannot);
+    {
+        (void)console_drain();
+        const brio::RateChange r2 = DynClockRounds::set(SysClock::hz);
+        verdict("the round to the full rate is refused", r2 == brio::RateChange::refused);
+    }
+    if (!on_rate(half)) { bail(); return; }
+    const uint16_t watch_top = static_cast<uint16_t>(watch_half.ticks);
+    verdict("TCB1 still at /2 with TOP 48000 (40000 at 20 MHz)", tcb_count_is<T1>(TcbClock::div2, watch_top));
+    verdict("fail_over(full) answers false", !Watch1::fail_over(SysClock::hz));
+    Watch1::commit(SysClock::hz);
+    verdict("after fail_over() and commit() at the full rate: /2 and TOP unchanged (nothing written)",
+            tcb_count_is<T1>(TcbClock::div2, watch_top));
+    Watch1::release();
+    verdict("the round back to the full rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
     // The tick form: the task follows nothing from here on.
     (void)Pulse::init_ticks(TcbClock::div1, 100, ChSoft{});
+    quiesce();
+}
+
+// ---- h a timer handed over ---------------------------------------------------------
+// Three of the clock's timer tasks, each started under the dynamic clock and
+// then handed over with no release(): the instance reprogrammed through its
+// bare resource, as a program gives a timer to another use. The task must
+// neither veto a round nor write the timer (docs/design/clock.md: a user
+// that is not running answers ready and commits nothing; the TCA and TCB
+// tasks tell it from their own configuration of the block). Each verdict
+// on the hand-over is a register read back - an exact figure, no bound.
+// The bare programs share the task's mode, options and clock wherever they
+// can, so the one register left to tell them apart is the count's TOP:
+//  1. The veto: OneShotPulse on TCB2, 8 ms at half the rate (letter p's
+//     figure, which the full rate cannot make: it answers cannot while it
+//     owns TCB2), then TCB2 a bare periodic count of 1000 at CLK_PER: the
+//     task answers ready for the full rate, the round is done, TCB2 still
+//     periodic at CLK_PER with CCMP 999.
+//  2. The write: PeriodicTick on TCB1 at 1 kHz at the full rate, then TCB1 a
+//     bare periodic count at CLK_PER - the tick's own mode, options and
+//     clock - of TOP 4999: the round to half the rate is done and CCMP still
+//     reads 4999, where the tick would write half / 1 kHz - 1 (11999 at 24
+//     MHz, 9999 at 20).
+//  3. The same on TCA0: Heartbeat at 1 kHz with WO0 on PD0 at half the
+//     rate, then TCA0 a bare single-slope count with WO0 at /1 - the task's
+//     mode, outputs and prescaler - of PER 4999: the round to the full rate
+//     is done and PER still reads 4999, where the task would write 23999
+//     (19999).
+//  4. release(): PeriodicTick and Heartbeat started again, released - the
+//     timer off, its interrupt off, its output's pad a PORT input - and the
+//     bare resource given the very configuration the task had written,
+//     where only release() tells them apart: the round leaves it as written.
+//     The one-shot's release() hands PC0 back.
+//  5.-7. A task the program PAUSED is still its own and follows: a
+//     time-out muted with capture_on_events(false) (TOP 1 ms at the new
+//     rate, CAPTEI still clear), a Heartbeat whose WO0 is muted with
+//     output<0>(false) (PER of 1 kHz at the new rate, CMP0EN still clear),
+//     a 150 Hz generator muted the same way (/1 and CMP0BUF at half the
+//     rate, where it was /2).
+//  8.-9. A Timeout and a FrequencyGenerator handed over (a bare time-out
+//     count, a bare single slope): no write.
+//  10. A task that found its timer handed over forgets its figure: TCB1
+//     given back the tick's own registers, the tick answers ready for a
+//     rate its 100 Hz figure cannot make.
+//  11. The time-out's, the generator's and a meter's release().
+// Legs 1-3 and 5-10 fail on a driver whose tasks follow a timer they do
+// not own, or stop following one the program only paused; the releases do
+// not build without release().
+
+void th_handed_over() {
+    constexpr uint32_t half = SysClock::hz / 2u;
+    constexpr uint32_t long_us = 8'000;
+    constexpr uint16_t bare_top = 4999;
+    // What each task would write, from its own solver at the rate it meets.
+    constexpr uint16_t tick_top_half = static_cast<uint16_t>(tcb_timing_for_hz(half, 1000).ticks - 1u);
+    constexpr uint16_t tick_top_full = static_cast<uint16_t>(tcb_timing_for_hz(SysClock::hz, 1000).ticks - 1u);
+    constexpr uint16_t beat_top_half = static_cast<uint16_t>(tca_timing(tca_period_ticks(half, 1000)).ticks - 1u);
+    constexpr uint16_t beat_top_full = static_cast<uint16_t>(tca_timing(tca_period_ticks(SysClock::hz, 1000)).ticks - 1u);
+    static_assert(tick_top_half != bare_top && beat_top_full != bare_top,
+                  "letter h's bare TOP must differ from what the tasks would write");
+    static_assert(tcb_timing_for_us(half, long_us).ticks != 0 &&
+                      tcb_timing_for_us(SysClock::hz, long_us).ticks == 0,
+                  "letter h needs a width only the half rate makes");
+    print(serial, "h a timer handed over: a task whose timer the program reprogrammed through the "
+                  "resource, or released, neither vetoes a round nor writes the timer", crlf);
+    quiesce();
+    auto bail = [] {
+        Tick1::release();
+        Pulse::release();
+        Beat::release();
+        Watch1::release();
+        Gen::release();
+        quiesce();
+    };
+    verdict("DynamicClock init (boot = the crystal)", DynClock::init());
+
+    // 1. The veto.
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    verdict("init: a pulse of 8 ms on TCB2 at the half rate", Pulse::init(DynClock{}, long_us, ChSoft{}));
+    verdict("while it owns TCB2 the one-shot answers cannot for the full rate",
+            Pulse::prepare(SysClock::hz) == ClockReady::cannot);
+    (void)T2::init({.mode = TcbMode::periodic, .clock = TcbClock::div1, .compare = 999});
+    verdict("TCB2 handed to the bare resource: the one-shot answers ready",
+            Pulse::prepare(SysClock::hz) == ClockReady::ready);
+    verdict("the round to the full rate is done: no veto", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    verdict("TCB2 still periodic at CLK_PER with CCMP 999: not written", bare_periodic<T2>(999));
+    T2::disable();
+
+    // 2. The write.
+    verdict("init: PeriodicTick on TCB1 at 1 kHz", Tick1::init(DynClock{}, 1000, false));
+    (void)T1::init({.mode = TcbMode::periodic, .clock = TcbClock::div1, .compare = bare_top});
+    verdict("TCB1 handed to the bare resource (TOP 4999): the tick answers ready",
+            Tick1::prepare(half) == ClockReady::ready);
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    const uint16_t ccmp1 = T1::compare();
+    print(serial, "  TCB1's CCMP after the round: ", ccmp1, " (the tick would have written ", tick_top_half,
+          ")", crlf);
+    verdict("TCB1 still periodic at CLK_PER with CCMP 4999: not written", bare_periodic<T1>(bare_top));
+    T1::disable();
+
+    // 3. The same on TCA0.
+    verdict("init: Heartbeat on TCA0 at 1 kHz, WO0 on", Beat::init(DynClock{}, 1000, 0x01, false));
+    tca0_bare(bare_top);
+    verdict("TCA0 handed to the bare resource (PER 4999): the Heartbeat answers ready",
+            Beat::prepare(SysClock::hz) == ClockReady::ready);
+    verdict("the round to the full rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    const uint16_t per0 = Tca<0>::period();
+    print(serial, "  TCA0's PER after the round: ", per0, " (the Heartbeat would have written ", beat_top_full,
+          ")", crlf);
+    verdict("TCA0 still single slope at /1 with PER 4999: not written", bare_single_slope(bare_top));
+    Tca<0>::disable();
+
+    // 4. release(), then the very configuration the task wrote.
+    verdict("init: PeriodicTick on TCB1 at 1 kHz", Tick1::init(DynClock{}, 1000, false));
+    Tick1::release();
+    verdict("PeriodicTick::release(): TCB1 off, its mode, event input and interrupts at reset, "
+            "the tick answers ready",
+            !T1::enabled() && T1::regs().CTRLB == 0 && T1::regs().EVCTRL == 0 && T1::regs().INTCTRL == 0 &&
+                Tick1::prepare(half) == ClockReady::ready);
+    (void)T1::init({.mode = TcbMode::periodic, .clock = TcbClock::div1, .compare = tick_top_full});
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    verdict("TCB1 keeps the released tick's own TOP at CLK_PER: not written",
+            bare_periodic<T1>(tick_top_full));
+    T1::disable();
+    verdict("init: Heartbeat on TCA0 at 1 kHz, WO0 on", Beat::init(DynClock{}, 1000, 0x01, false));
+    Beat::release();
+    // RESET sets every register of the instance to its initial value
+    // (23.3.3.5): the words Heartbeat's ownership test reads - CTRLA's
+    // CLKSEL, CTRLB, CTRLD, PER (reset 0xFFFF, 23.5.15) - and the ones a
+    // release must clear besides (CTRLC's parked levels, INTCTRL), each read
+    // back.
+    auto& tr = Tca<0>::single();
+    const uint8_t ra = tr.CTRLA, rb = tr.CTRLB, rc = tr.CTRLC, rd = tr.CTRLD, ri = tr.INTCTRL;
+    const uint16_t per_reset = Tca<0>::period();
+    print(serial, "  after Heartbeat::release(): CTRLA ", ra, " CTRLB ", rb, " CTRLC ", rc, " CTRLD ", rd,
+          " INTCTRL ", ri, " PER ", per_reset, crlf);
+    verdict("Heartbeat::release(): TCA0 reset (CTRLA, CTRLB, CTRLC, CTRLD, INTCTRL 0, PER 0xFFFF), PD0 a PORT "
+            "input, the Heartbeat answers ready",
+            ra == 0 && rb == 0 && rc == 0 && rd == 0 && ri == 0 && per_reset == 0xFFFFu && !GenPin::is_output() &&
+                Beat::prepare(SysClock::hz) == ClockReady::ready);
+    tca0_bare(beat_top_half);
+    verdict("the round to the full rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    verdict("TCA0 keeps the released Heartbeat's own PER at /1: not written", bare_single_slope(beat_top_half));
+    Tca<0>::disable();
+    verdict("init: a pulse of 2 ms on TCB2", Pulse::init(DynClock{}, 2'000, ChSoft{}));
+    Pulse::release();
+    verdict("OneShotPulse::release(): TCB2 off, its output off, PC0 a PORT input, the one-shot answers ready",
+            !T2::enabled() && T2::regs().CTRLB == 0 && !Pwm8Pin::is_output() &&
+                Pulse::prepare(half) == ClockReady::ready);
+
+    // 5. A muted time-out follows: its gate is the program's.
+    constexpr uint32_t watch_us = 1'000;
+    constexpr uint16_t watch_top_full = static_cast<uint16_t>(tcb_count_for_us(SysClock::hz, watch_us).ticks);
+    constexpr uint16_t watch_top_half = static_cast<uint16_t>(tcb_count_for_us(half, watch_us).ticks);
+    verdict("init: a Timeout of 1 ms on TCB1", Watch1::init(DynClock{}, watch_us, ChGen{}));
+    T1::enable_capt_interrupt(false);              // nothing drives ChGen: no expiry is expected
+    T1::capture_on_events(false);                  // the watch muted through the resource
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    const bool watch_gate = (T1::regs().EVCTRL & TCB_CAPTEI_bm) != 0;
+    const uint16_t watch_ccmp = T1::compare();
+    print(serial, "  the muted time-out after the round: CCMP ", watch_ccmp, " (", watch_top_half, " expected, ",
+          watch_top_full, " before), CAPTEI ", watch_gate ? 1 : 0, crlf);
+    verdict("the muted time-out followed: TOP 1 ms at half the rate, CAPTEI still clear",
+            tcb_count_is<T1>(TcbClock::div1, watch_top_half) && !watch_gate);
+    T1::capture_on_events(true);
+    // A rate the 1 ms figure cannot make - 200 MHz: 200000 ticks, 100000 at
+    // /2, both over 16 bits - is refused by an owner alone.
+    verdict("unmuted, it is the task's: it refuses 200 MHz, which only an owner answers",
+            Watch1::prepare(200'000'000u) == ClockReady::cannot);
+    Watch1::release();
+
+    // 6. A Heartbeat whose pulse is muted follows: the beat is the task's.
+    verdict("init: Heartbeat on TCA0 at 1 kHz, WO0 on", Beat::init(DynClock{}, 1000, 0x01, false));
+    Tca<0>::output<0>(false);                      // the pulse muted through the resource
+    verdict("the round to the full rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    const uint16_t beat_per = Tca<0>::period();
+    const bool beat_muted = (Tca<0>::single().CTRLB & TCA_SINGLE_CMP0EN_bm) == 0;
+    print(serial, "  the muted Heartbeat after the round: PER ", beat_per, " (", beat_top_full, " expected), WO0 ",
+          beat_muted ? "muted" : "ENABLED", crlf);
+    verdict("the muted Heartbeat followed: PER of 1 kHz at the full rate, WO0 still muted",
+            beat_per == beat_top_full && beat_muted);
+    Beat::release();
+
+    // 7. A FrequencyGenerator whose output is muted follows. 150 Hz: half
+    // periods of (24e6 + 150) / 300 = 80000 ticks at 24 MHz - /2, 40000 -
+    // and 40000 at 12 MHz - /1 (66667 and 33333 at 20 and 10 MHz): the
+    // prescaler moves with the round.
+    constexpr uint32_t gen_low = 150;
+    constexpr uint32_t gen_half_ticks = (half + gen_low) / (2u * gen_low);
+    static_assert(gen_half_ticks <= 0x10000u && (SysClock::hz + gen_low) / (2u * gen_low) > 0x10000u,
+                  "letter h's generator: /1 at half the rate, /2 at the full rate");
+    verdict("init: a FrequencyGenerator of 150 Hz on PD0 (/2 at the full rate)", Gen::init(DynClock{}, gen_low));
+    Tca<0>::output<0>(false);
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    auto& tg = Tca<0>::single();
+    const bool gen_div1 = (tg.CTRLA & TCA_SINGLE_CLKSEL_gm) == static_cast<uint8_t>(TcaClock::div1);
+    const bool gen_muted = (tg.CTRLB & TCA_SINGLE_CMP0EN_bm) == 0;
+    const uint16_t gen_buf = tg.CMP0BUF;
+    print(serial, "  the muted generator after the round: CLKSEL ", gen_div1 ? "/1" : "not /1", ", CMP0BUF ", gen_buf,
+          " (", gen_half_ticks - 1u, " expected), WO0 ", gen_muted ? "muted" : "ENABLED", ", actual_hz() ",
+          Gen::actual_hz(), crlf);
+    verdict("the muted generator followed: /1 and CMP0BUF for 150 Hz at half the rate, WO0 still muted",
+            gen_div1 && gen_buf == gen_half_ticks - 1u && gen_muted && Gen::actual_hz() == half / (2u * gen_half_ticks));
+    Gen::release();
+
+    // 8. A Timeout handed over: the bare resource's own time-out count.
+    verdict("init: a Timeout of 1 ms on TCB1", Watch1::init(DynClock{}, watch_us, ChGen{}));
+    T1::enable_capt_interrupt(false);
+    (void)T1::init({.mode = TcbMode::timeout, .clock = TcbClock::div1, .compare = bare_top, .event_input = true});
+    verdict("TCB1 handed to the bare resource (a time-out of TOP 4999): the time-out answers ready",
+            Watch1::prepare(SysClock::hz) == ClockReady::ready);
+    verdict("the round to the full rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    verdict("TCB1 still a time-out at CLK_PER with CCMP 4999: not written",
+            (T1::regs().CTRLB & TCB_CNTMODE_gm) == static_cast<uint8_t>(TcbMode::timeout) &&
+                tcb_count_is<T1>(TcbClock::div1, bare_top));
+    T1::disable();
+
+    // 9. A FrequencyGenerator handed over: TCA0 a bare single-slope count.
+    verdict("init: a FrequencyGenerator of 150 Hz on PD0", Gen::init(DynClock{}, gen_low));
+    tca0_bare(bare_top);
+    verdict("TCA0 handed to the bare resource: the generator answers ready",
+            Gen::prepare(half) == ClockReady::ready);
+    verdict("the round to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    const uint16_t bare_buf = Tca<0>::single().CMP0BUF;
+    verdict("TCA0 still single slope at /1 with PER 4999 and CMP0BUF 0 (the RESET's): not written",
+            bare_single_slope(bare_top) && bare_buf == 0);
+    Tca<0>::disable();
+
+    // 10. A task that found its timer handed over forgets its figure: put
+    // back as the task had it, the timer is not the task's again. A tick of
+    // 100 Hz at half the rate (/2, 60000 ticks; 120000 at the full rate,
+    // over 16 bits): it answers cannot for the full rate while it owns
+    // TCB1; handed over, a round; TCB1 then given the tick's own registers
+    // back (periodic, /2, TOP 59999): forgotten, it answers ready.
+    constexpr TcbTiming hundred = tcb_timing_for_hz(half, 100);
+    static_assert(hundred.ticks != 0 && tcb_timing_for_hz(SysClock::hz, 100).ticks == 0,
+                  "letter h's forgotten tick: made at half the rate alone");
+    verdict("init: PeriodicTick on TCB1 at 100 Hz", Tick1::init(DynClock{}, 100, false));
+    verdict("while it owns TCB1 the tick answers cannot for the full rate",
+            Tick1::prepare(SysClock::hz) == ClockReady::cannot);
+    (void)T1::init({.mode = TcbMode::periodic, .clock = TcbClock::div1, .compare = bare_top});
+    verdict("handed over: the round to the full rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
+    verdict("the round back to half the rate is done", switched(half));
+    if (!on_rate(half)) { bail(); return; }
+    (void)T1::init({.mode = TcbMode::periodic, .clock = hundred.clock,
+                    .compare = static_cast<uint16_t>(hundred.ticks - 1u)});
+    verdict("TCB1 given the tick's own registers back: the forgotten tick answers ready for the full rate",
+            Tick1::prepare(SysClock::hz) == ClockReady::ready);
+    T1::disable();
+
+    // 11. The other releases: the time-out's, the generator's, a meter's.
+    verdict("init: a Timeout of 1 ms on TCB1", Watch1::init(DynClock{}, watch_us, ChGen{}));
+    Watch1::release();
+    verdict("Timeout::release(): TCB1 off, its mode, event input and interrupts at reset, the time-out ready",
+            !T1::enabled() && T1::regs().CTRLB == 0 && T1::regs().EVCTRL == 0 && T1::regs().INTCTRL == 0 &&
+                Watch1::prepare(SysClock::hz) == ClockReady::ready);
+    verdict("init: a FrequencyGenerator of 150 Hz on PD0", Gen::init(DynClock{}, gen_low));
+    Gen::release();
+    verdict("FrequencyGenerator::release(): TCA0 reset (CTRLA, CTRLB 0), PD0 a PORT input, the generator ready",
+            Tca<0>::single().CTRLA == 0 && Tca<0>::single().CTRLB == 0 && !GenPin::is_output() &&
+                Gen::prepare(SysClock::hz) == ClockReady::ready);
+    FrequencyMeter<T0>::init(DynClock{}, ChGen{});
+    FrequencyMeter<T0>::release();
+    verdict("FrequencyMeter::release(): TCB0 off, its interrupt off, tick_hz() 0",
+            !T0::enabled() && T0::regs().INTCTRL == 0 && FrequencyMeter<T0>::tick_hz() == 0);
+    verdict("the round back to the full rate is done", switched(SysClock::hz));
+    if (!on_rate(SysClock::hz)) { bail(); return; }
     quiesce();
 }
 
@@ -1403,17 +1897,35 @@ void ts_tca_split() {
     verdict("HUNF flag sets in split mode", Tca<0>::hunf_flag());
     ChCarry::source(Tca<0>::HunfEvent{});
     PulseCounter<T1>::init(ChCarry{});
-    PulseCounter<T1>::reset();
-    hold_ms(20);
-    const uint16_t hunfs = PulseCounter<T1>::count();
-    // CLK_PER / 16 / 256 for 20 ms: 117.2 at 24 MHz, 97.7 at 20 MHz.
-    constexpr int32_t hunf_20ms = static_cast<int32_t>((SysClock::hz / 4096u + 25u) / 50u);
-    if constexpr (at24) {
-        print(serial, "  HUNF events in 20 ms: ", hunfs, " (expect 117)", crlf);
-    } else {
-        print(serial, "  HUNF events in 20 ms: ", hunfs, " (expect ", hunf_20ms, ")", crlf);
+    // The window, 20 ms, timed on the crystal by TCB2 in periodic mode at
+    // CLK_PER/2 with TOP for 5 ms (CLK_PER / 400 ticks: 60000 at 24 MHz,
+    // 50000 at 20): the count reset at one CAPT and read four CAPTs later,
+    // each seen by the same tight poll, so both ends lag their CAPT alike
+    // and the window is 20 ms to within a few microseconds (a console
+    // interrupt landing in one poll and not the other: the line is drained
+    // first, so none is pending). HUNF comes every 16 x 256 = 4096 CLK_PER
+    // cycles (170.7 us at 24 MHz, 204.8 at 20), from the same crystal: in
+    // 20 ms +-10 us there are 117.13..117.25 periods at 24 MHz and
+    // 97.61..97.71 at 20, so the count is the whole part or one more,
+    // whatever the phase: 117 or 118 (97 or 98).
+    constexpr uint32_t five_ms = SysClock::hz / 2u / 200u;
+    static_assert(five_ms - 1u <= 0xFFFFu, "letter s: 5 ms of CLK_PER/2 in a 16-bit TOP");
+    constexpr uint32_t hunf_min = (SysClock::hz / 50u) / 4096u;                 // whole periods in 20 ms
+    T2::init({.mode = TcbMode::periodic, .clock = TcbClock::div2, .compare = static_cast<uint16_t>(five_ms - 1u)});
+    uint16_t hunfs = 0;
+    bool timed = drained_for_window();
+    if (timed) {
+        T2::clear_capt();
+        timed = next_capt<T2>();
+        PulseCounter<T1>::reset();
+        for (uint8_t k = 0; k < 4 && timed; ++k) timed = next_capt<T2>();
+        hunfs = PulseCounter<T1>::count();
     }
-    verdict(at24 ? "HUNF event rate (117 +-2)" : "HUNF event rate (CLK_PER / 4096 +-2)", near(hunfs, hunf_20ms, 2));
+    T2::disable();
+    print(serial, "  HUNF events in 20 ms of TCB2's crystal count: ", hunfs, " (expect ", hunf_min, " or ",
+          hunf_min + 1u, ")", crlf);
+    verdict("HUNF event rate: CLK_PER / 4096 over 20 ms, the whole part or one more",
+            timed && (hunfs == hunf_min || hunfs == hunf_min + 1u));
     T1::disable();
 
     // the escape: a normal-mode task right after split
@@ -2976,34 +3488,35 @@ void tg_pads64() {
 #endif
 
 void register_tests() {
-    bench.letter('1', "frequency", t1_frequency);
-    bench.letter('2', "PWM16 duty", t2_pwm16);
-    bench.letter('3', "heartbeat", t3_heartbeat);
-    bench.letter('4', "one-shot", t4_one_shot);
-    bench.letter('5', "Pwm8", t5_pwm8);
-    bench.letter('6', "pulse counter", t6_pulse_counter);
-    bench.letter('7', "32-bit cascade", t7_cascade);
-    bench.letter('8', "tick + timeout", t8_tick_timeout);
-    bench.letter('9', "event counter", t9_event_counter);
-    bench.letter('c', "CCL", tc_ccl);
-    bench.letter('m', "comparators", tm_comparators);
-    bench.letter('n', "timeout duration", tn_timeout_exact);
-    bench.letter('o', "meter variants", to_meter_variants);
-    bench.letter('p', "a round a timer's figure refuses", tp_refused_width);
-    bench.letter('r', "live rebase", tr_rebase_live);
-    bench.letter('s', "TCA split escape", ts_tca_split);
-    bench.letter('d', "centered PWM", td_pwm_centered);
-    bench.letter('l', "CCL logic", tl_ccl_logic);
-    bench.letter('i', "CCL inputs", ti_ccl_inputs);
-    bench.letter('w', "AC extras", tw_ac_extras);
-    bench.letter('t', "TCA modes", tt_tca_modes);
-    bench.letter('e', "EVSYS generators and positions", te_evsys);
-    bench.letter('k', "CCL extras", tk_ccl_extras);
+    bench.letter(key<'1'>(), "frequency", t1_frequency);
+    bench.letter(key<'2'>(), "PWM16 duty", t2_pwm16);
+    bench.letter(key<'3'>(), "heartbeat", t3_heartbeat);
+    bench.letter(key<'4'>(), "one-shot", t4_one_shot);
+    bench.letter(key<'5'>(), "Pwm8", t5_pwm8);
+    bench.letter(key<'6'>(), "pulse counter", t6_pulse_counter);
+    bench.letter(key<'7'>(), "32-bit cascade", t7_cascade);
+    bench.letter(key<'8'>(), "tick + timeout", t8_tick_timeout);
+    bench.letter(key<'9'>(), "event counter", t9_event_counter);
+    bench.letter(key<'c'>(), "CCL", tc_ccl);
+    bench.letter(key<'m'>(), "comparators", tm_comparators);
+    bench.letter(key<'n'>(), "timeout duration", tn_timeout_exact);
+    bench.letter(key<'o'>(), "meter variants", to_meter_variants);
+    bench.letter(key<'p'>(), "a round a timer's figure refuses", tp_refused_width);
+    bench.letter(key<'r'>(), "live rebase", tr_rebase_live);
+    bench.letter(key<'h'>(), "a timer handed over", th_handed_over);
+    bench.letter(key<'s'>(), "TCA split escape", ts_tca_split);
+    bench.letter(key<'d'>(), "centered PWM", td_pwm_centered);
+    bench.letter(key<'l'>(), "CCL logic", tl_ccl_logic);
+    bench.letter(key<'i'>(), "CCL inputs", ti_ccl_inputs);
+    bench.letter(key<'w'>(), "AC extras", tw_ac_extras);
+    bench.letter(key<'t'>(), "TCA modes", tt_tca_modes);
+    bench.letter(key<'e'>(), "EVSYS generators and positions", te_evsys);
+    bench.letter(key<'k'>(), "CCL extras", tk_ccl_extras);
 #if defined(__AVR_AVR64EA48__)
-    bench.letter('x', "the AVR EA's own", tx_ea);
+    bench.letter(key<'x'>(), "the AVR EA's own", tx_ea);
 #endif
 #if defined(PORTG)
-    bench.letter('g', "the 64-pin pads", tg_pads64);
+    bench.letter(key<'g'>(), "the 64-pin pads", tg_pads64);
 #endif
 }
 

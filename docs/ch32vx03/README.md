@@ -247,8 +247,11 @@ other ten the sweep and the link guard are the only checks there are.
   no bit table, and says the products set it in their startup file;
   WCH's own writes 0x1F, and so does this crt. What those five bits buy
   is not the same on the two cores: two cycles in 36811 of a timed loop
-  on the CH32V203C8T6's V4B, and on the CH32V303VCT6's V4F the same
-  loop half to eight tenths of a per cent slower with them than without
+  on the CH32V203C8T6's V4B; on the V4F that loop half to eight tenths
+  of a per cent slower with them than without (the CH32V303VCT6), and a
+  driver's fixed paths a quarter and more faster - an engined SPI
+  request 666 cycles against 909 on the CH32V303CBT6 - at the price of
+  readings that differ by a few cycles from run to run
   ([platform.md](platform.md)).
 - **The V4F's floating-point unit is off out of reset, and its vectors
   are trampolines.** mstatus.FS is 00 at the reset vector and every FP

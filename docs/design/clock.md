@@ -343,10 +343,11 @@ register that reads back wrong:
 - a user that is not running - never initialized, or released - answers
   `ready` and commits nothing, and its driver says which fact tells and
   what else can share that fact: a register of the instance more often
-  than not (a UART's enable bit; an SPI host's bus gate and its host role;
-  an I2C target's own addresses), which another driver of the same
-  instance can hold too - so a clock lists one driver per instance, or
-  each says how it tells the other apart;
+  than not (a UART's enable bit; an SPI host's bus gate and its host
+  role; an I2C target's own addresses; the mode, clock and count a timer
+  task wrote, which the AVR's timer tasks read back), which another
+  driver of the same instance can hold too - so a clock lists one driver
+  per instance, or each says how it tells the other apart;
 - every user that can answer `cannot` has `fail_over(hz)`: false at
   such a rate and no register written, so `follow_failure()` answers
   `failed` rather than leave a stale figure unsaid. A user without it

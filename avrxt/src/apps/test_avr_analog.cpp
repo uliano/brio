@@ -70,7 +70,11 @@
 //   x  extras: the three DACREFs as inputs, the signed window, the DAC
 //      readback, a live 24 -> 12 -> 24 MHz commit (the reading kept), and
 //      a round trip from init at /12 that must come back to init's 2 MHz
-//      CLK_ADC, not to the 1.5 MHz the 12 MHz leg forced.
+//      CLK_ADC, not to the 1.5 MHz the 12 MHz leg forced, clock_ok()
+//      true again after an init() that follows a commit no prescaler
+//      served, and a free-running stream its owner stopped, still stopped
+//      after a round each way (the AVR EA's letter x the same at
+//      20 -> 10 -> 20 MHz).
 // Not tested here (no instruments): absolute accuracy of the internal
 // references (needs a trusted meter), the DAC's drive current (taken
 // from the datasheet), RUNSTDBY/ALWAYSON (sleep timing), DACREF0-2
@@ -203,6 +207,14 @@ void hold_ms(uint32_t ms) {
         delay_us(clock, 1);
     }
     return A::ready();
+}
+/// ADCBUSY low within `us` turns of at least 1 us each, or false.
+[[nodiscard]] bool idle_within(uint32_t us) {
+    while (us--) {
+        if (!A::busy()) return true;
+        delay_us(clock, 1);
+    }
+    return !A::busy();
 }
 
 /// Every queued console byte off the wire, bounded (at least 10 us a
@@ -1422,6 +1434,35 @@ void tx_extras() {
           " (exp ~2048)", crlf);
     verdict("TIMEBASE 20: the first conversion right", near(first[1], 2048, two_refs(2048)));
     D::set(0);
+
+    // A stream its owner stopped stays stopped across a round (adc.hpp: the
+    // commit re-arms only the start mode the program last set, and stop()
+    // records STOP). Free-running on GND at the configuration above: a
+    // sample duration of 64 CLK_ADC (sd_internal) and the 12-bit
+    // conversion's 13, about 77 CLK_ADC - 39 us at 2 MHz, 47 us at the
+    // 1.67 MHz the commit keeps at 10 MHz (adc_period_cycles(), letter 7's
+    // measured formula) - so a running stream sets RESRDY over forty times
+    // in 2 ms: the window both verdicts use, the positive control first
+    // proving it on the board.
+    AdcConfig fr = at(Ref::v2048, sd_internal);
+    fr.free_running = true;
+    verdict("init free-running accepted", A::init(DynClock{}, fr));
+    A::select(AdcInput::gnd);
+    A::start();
+    (void)A::result();
+    verdict("running: a result within 2 ms", wait_ready(2'000));
+    A::stop();
+    verdict("stopped by its owner: the converter idle within 2 ms", idle_within(2'000));
+    (void)A::result();
+    verdict("switch to 10 MHz", switched(10'000'000u));
+    const bool quiet10 = !wait_ready(2'000) && !A::busy();
+    verdict("back to 20 MHz", switched(20'000'000u));
+    const bool quiet20 = !wait_ready(2'000) && !A::busy();
+    verdict("the stopped stream is still stopped after each round (no result in 2 ms, not busy)",
+            quiet10 && quiet20);
+    A::start();
+    verdict("and its owner starts it again: a result within 2 ms", wait_ready(2'000));
+    A::stop();
 }
 
 void register_tests() {
@@ -1552,11 +1593,33 @@ bool near(int32_t a, int32_t b, int32_t tol) {
     return d <= tol;
 }
 
+/// What a commit made before the ADC's first init() left (main()).
+uint8_t boot_ctrlc = 0xFF;
+uint32_t boot_clk_adc = 0xFFFFFFFFu;
+
 // N single readings, averaged (blocking).
 uint16_t read_avg(uint8_t n) {
     uint32_t sum = 0;
     for (uint8_t i = 0; i < n; ++i) sum += A::read();
     return static_cast<uint16_t>(sum / n);
+}
+
+/// RESRDY within `us` turns of at least 1 us each of crystal time (the
+/// delay verb, as next_tick() counts), or false.
+[[nodiscard]] bool result_within(uint32_t us) {
+    for (uint32_t turn = 0; turn < us; ++turn) {
+        if (A::ready()) return true;
+        delay_us(clock, 1);
+    }
+    return A::ready();
+}
+/// STCONV low within `us` turns of at least 1 us each, or false.
+[[nodiscard]] bool idle_within(uint32_t us) {
+    for (uint32_t turn = 0; turn < us; ++turn) {
+        if (!A::busy()) return true;
+        delay_us(clock, 1);
+    }
+    return !A::busy();
 }
 
 /// The next tick of the Ticker, the rate windows' time base: true once it
@@ -2419,6 +2482,62 @@ void t15_extras() {
     print(serial, "  back at 24 MHz: CLK_ADC ", A::clock_hz_adc(), " Hz (exp 2000000)", crlf);
     verdict("CLK_ADC back to init's 2 MHz (commit aims at init's, not the last)",
             A::clock_hz_adc() == 2'000'000u);
+
+    // A commit's false is past once init() has checked the rate in force.
+    // Staged on every run by a commit made by hand at 100 kHz, the chip
+    // still at 24 MHz: there /2, the smallest division, gives 50 kHz,
+    // under the 125 kHz floor, so no prescaler is in range and clock_ok()
+    // reads false; then init() at 24 MHz and /12 (2 MHz, in range) must
+    // read true. A driver whose init() leaves the flag to the commits
+    // still reads false.
+    A::commit(100'000u);
+    const bool staged = !A::clock_ok();
+    const bool again =
+        A::init(DynClock{}, AdcConfig{.reference = Ref::v2048, .prescaler = AdcPresc::div12});
+    verdict("a commit at 100 kHz finds no prescaler in range: clock_ok() false (/2 gives 50 kHz, "
+            "under 125 kHz)", staged);
+    verdict("init() at 24 MHz and /12 (2 MHz) accepted, and clock_ok() true again",
+            again && A::clock_ok());
+
+    // The ADC never initialized (main(), before the first init()): the
+    // commit told 12 MHz wrote no PRESC (CTRLC at its reset 0, 33.5.3) and
+    // kept no CLK_ADC.
+    print(serial, "  a commit before the first init(): CTRLC ", boot_ctrlc, ", CLK_ADC kept ", boot_clk_adc, crlf);
+    verdict("a commit before any init() writes nothing: CTRLC 0, no CLK_ADC kept",
+            boot_ctrlc == 0 && boot_clk_adc == 0);
+
+    // A stream its owner stopped stays stopped across a round: a round never
+    // starts what it found off (adc.hpp's commit; prepare() answers busy
+    // while the stream converts, so the owner stops it first and starts it
+    // after). Free-running at /16 on GND: CLK_ADC 1.5 MHz at 24 MHz, and
+    // at 12 MHz the commit keeps it at 1.5 MHz (/8, the one init chose). A
+    // conversion is the default 2-cycle sample and 13.5 CLK_ADC of 12-bit
+    // conversion plus up to four CLK_PER (33.3.3.4): 15.5 / 1.5 MHz + 4 /
+    // 12 MHz, under 11 us at either rate, so a running stream sets RESRDY
+    // over a hundred times in 2 ms - the window both verdicts use, the
+    // positive control first proving it on the board.
+    verdict("init free-running at /16 accepted",
+            A::init(DynClock{}, AdcConfig{.reference = Ref::v2048, .prescaler = AdcPresc::div16,
+                                          .free_running = true}));
+    A::select(AdcInput::gnd);
+    A::start();
+    (void)A::result();                              // RESRDY cleared: the next one is the stream's
+    verdict("running: a result within 2 ms", result_within(2'000));
+    A::stop();
+    verdict("stopped by its owner: the converter idle within 2 ms", idle_within(2'000));
+    (void)A::result();
+    verdict("switch to 12 MHz", switched(12'000'000u));
+    const bool quiet12 = !result_within(2'000) && !A::busy();
+    verdict("back to 24 MHz", switched(24'000'000u));
+    const bool quiet24 = !result_within(2'000) && !A::busy();
+    print(serial, "  the stopped stream after the rounds: ", quiet12 ? "stopped" : "RUNNING", " at 12 MHz, ",
+          quiet24 ? "stopped" : "RUNNING", " at 24", crlf);
+    verdict("the stopped stream is still stopped after each round (no result in 2 ms, STCONV 0)",
+            quiet12 && quiet24);
+    A::start();
+    verdict("and its owner starts it again: a result within 2 ms", result_within(2'000));
+    A::stop();
+    (void)idle_within(2'000);
 }
 
 void register_tests() {
@@ -2454,6 +2573,13 @@ int main() {
     const bool xtal = SysClock::init();
     Serial::init(clock, 460800);
     Ticker::init();
+    // Before any init() of the ADC, the one moment of a boot a converter
+    // never initialized exists: a commit told 12 MHz must write nothing
+    // (no PRESC: CTRLC keeps its reset 0) and keep no CLK_ADC. Letter x
+    // judges what is recorded here.
+    A::commit(12'000'000u);
+    boot_ctrlc = ADC0.CTRLC;
+    boot_clk_adc = A::clock_hz_adc();
     sei();
     // Measure the supply first: VDD/10 against the 2.048 V reference,
     // sampled long (internal divider), averaged. Everything else follows.

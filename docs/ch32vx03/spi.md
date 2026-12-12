@@ -896,8 +896,26 @@ request over 224), for a read and for a write; at every code each loop's
 frame as the difference of a 12- and a 4-frame polled line over 8, and F
 as the 4-frame line less its frames, the line extrapolated to no frames;
 and N from those, which it then walks at a read at /4 and /2 and a write
-at /2 - the fewest frames whose polled line costs E - and finds equal to
-the arithmetic. At 144 MHz, ten runs a part, cycles:
+at /2 - the fewest frames whose polled line costs E - and judges against
+the arithmetic within what the readings can tell. A polled request returns
+on a poll of its last wait, so each reading stands up to one poll turn
+above the straight line - fourteen cycles at most, and three more for the
+loop's closing branch - and the walked length is that far from the line
+through the 4- and the 12-frame readings, levered by the distance where it
+lies past the second: one frame for the read at /4, one or two for the read
+at /2, two to four for the write at /2, whose 16-cycle frames are walked
+to twice that length. That verdict judges the line's straightness and
+none of the cost: E, F and the frame stand on both sides of it. The cost
+has two verdicts of its own, against counts drawn over the release
+listing (an instruction a cycle, a load or a taken branch two, a call or
+a return three, the trap's entry and MRET as [platform.md](platform.md)
+measures them) with a fifth of the count as the margin: E under 744 and
+748 cycles for a read and a write on the CH32V203, 900 and 883 on the
+CH32V303, in the builds with the hardware prologue; and at every code a polled read's frame no shorter than its
+wire and at most 30 cycles over it (the loop's turn with no wait and one
+poll turn), a polled write's the wire's own from /4 down and at most 25
+cycles at /2, each within the 2.3 cycles two readings can tell. At 144
+MHz, ten runs a part, cycles:
 
 | figure | CH32V203C8T6 (V4B) | CH32V303VCT6 (V4F) |
 |---|---|---|
@@ -920,10 +938,17 @@ the wire sets the frame, halving the byte figure would not give theirs):
 | /32 | 2 / 2 | 2 / 2 | 1 / 1 | 1 / 1 |
 | /64, /128, /256 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
 
+Both tables are one image's per part, and a loop's placement moves them
+("Bench findings"): the V4F's SPI1 column is the image whose receive
+poll sits on a word boundary; two bytes off one, letter g reads N 15 to
+17 / 24 to 26 at /2 and 9 to 10 / 12 to 13 at /4 on the CH32V303CBT6.
+On the CH32V203C8T6 another image of the same source reads E 608 / 614
+and F 305 at /4 on SPI1.
+
 In words: on SPI1, whose bus is HCLK, a single frame costs the core more
 polled than on the engines at /64 and slower on both cores, while at /2 a
-read repays the engines from 11 frames on the CH32V203 and 13 or 14 on the
-CH32V303 and a write from 19 and 23 to 25; on SPI2, whose bus is half of HCLK
+read repays the engines from 11 frames on the CH32V203 and 13 to 17 on the
+CH32V303 and a write from 19 and 22 to 26; on SPI2, whose bus is half of HCLK
 and whose frames are twice as long in core cycles at a code, a single
 frame at /32 and slower. The table is SPI1's and SPI2's; SPI3 shares
 SPI2's bus and is not in it. The arithmetic is advice: nothing in the code
@@ -933,8 +958,8 @@ on the engines also pays the post of `TransferDone` and its dispatch,
 which E leaves out, so there N sits a little higher. The V4F's E is the
 longer by its DMA vector, a naked trampoline over a handler that saves
 the f-registers ([platform.md](platform.md)); its loops are the quicker by
-a few cycles. A loop's figures move by a few cycles with where the image
-places it (on the CH32V203C8T6 `bench_vx03`'s letter e reads the receive
+a few cycles. A loop's figures move with where the image places it, by up
+to one poll turn a frame ("Bench findings"; on the CH32V203C8T6 `bench_vx03`'s letter e reads the receive
 loop's frame on SPI1 at /4 in 8-bit frames 10 cycles over the wire and
 `test_vx03_spi`'s letter g 19; on the CH32V303VCT6 14 and 10 to 11).
 
@@ -1184,11 +1209,59 @@ other's `spi_peer` - in the one after it.
   ones. RXNE rises at the frame's end ("No FIFO" above), so the turn shows
   at every rate and in both modes, no half bit hiding it. The figures step
   by a few cycles from code to code in no order of the rate, the same to a
-  tenth of a cycle in the letter's three runs: the frame's length against
-  the five instructions of the poll decides where in a poll RXNE lands,
-  which is a reading of the pattern and has not been bisected. Placement
-  moves them too: on the CH32V203C8T6 the same loop on SPI1 at /4 in 8-bit
-  frames reads 10 cycles here and 19 in `test_vx03_spi`'s image (letter g). A POLLED REQUEST OF THREE BYTES - a
+  tenth of a cycle in the letter's three runs. SPI1's in 8-bit frames, on
+  the CH32V303CBT6 and in letter g's image on the CH32V203C8T6, follow one
+  rule (the 16-bit loop and SPI2 are not known to, "Not covered yet"): A
+  FRAME IS THE WIRE ROUNDED UP TO WHOLE TURNS OF THE POLL, the five
+  instructions that wait for RXNE. On the CH32V303CBT6, SPI1 in 8-bit
+  frames, a frame of W cycles on the wire takes K + P x ceil((W - 6) / P):
+  P is the poll's turn, 9 cycles where its first instruction - the load of
+  STATR, which the turn's branch comes back to - sits on a word boundary
+  and 10 where it lies across two (a taken branch onto such an instruction
+  costs the V4F one cycle more, [platform.md](platform.md)), and K is 16
+  while the wait is three turns or fewer and 19 or 20 beyond. WHERE THE
+  IMAGE PUTS THE LOOP PICKS THE ROW among images of one source in mode 0
+  with the branch prediction on (the mode and corecfgr move it too,
+  below):
+  `test_vx03_spi` letter g, in eight images of the suite - two groupings
+  of its letters, each as built and with the host's two polled functions
+  moved onto the other placement - reads 32.8 to 34.5, 42.2 to 43.5, 81.5
+  to 82.5, 144.6 to 146.0, 270.6 to 271.5, 531.5 to 532.5, 1044.1 to
+  1045.3 and 2060.7 to 2062.6 cycles a frame at /2 to /256 with them on a
+  word boundary (25 runs in four images; the rule's 34, 43, 82, 145, 271,
+  532, 1045, 2062) and 24.5 to 26.3, 45.6 to 46.1, 79.7 to 80.1, 149.6 to
+  151.3, 270.0 to 270.1, 529.7 to 530.3, 1039.7 to 1040.1 and 2069.0 to
+  2071.3 two bytes off one (33 runs in four; 26, 46, 80, 150, 270, 530,
+  1040, 2070), whichever grouping carries them. A cycle more a turn moves
+  which poll sees the flag, not every frame by a cycle: the placement
+  with the slower poll reads 8 cycles a frame less at /2 and 3 more at
+  /4, and over the eight codes the two read alike, 16.6 and 16.3 cycles
+  over the wire. So the table's CH32V303 rows for SPI1 in 8-bit frames
+  are two placements and not two parts: the CH32V303VCT6's is the
+  word-boundary rule to the cycle, the CH32V303CBT6's mode 0 row the
+  other with one cell a cycle off, and its mode 1 row fits the same rule
+  with the flag seen a cycle later, which costs one turn more at the two
+  codes whose last poll meets the flag on its very cycle in mode 0, /2
+  and /32. This page's two readings of the CH32V303VCT6 are the two rows
+  as well: 43 and 145 cycles a frame at /4 and /16 in the table, 46 and
+  150 in the letter's lines below. On the CH32V203C8T6 the rule holds
+  with a turn of 11 cycles and one K at every code (29, 51, 84, 139, 271,
+  524, 1040 to 1042 and 2064 cycles a frame in letter g's image, the poll
+  on a word boundary), and placement moves its figures too: the same loop
+  on SPI1 at /4 in 8-bit frames reads 10 cycles over the wire here and 19
+  there. THE V4F'S BRANCH PREDICTION IS IN THESE FIGURES, measured by
+  letter g on the CH32V303CBT6 in the image whose loop lies two bytes off
+  a word, with corecfgr as the crt leaves it and cleared as `main()`'s
+  first instruction (ten runs): cleared, a frame takes 35, 47, 83, 143,
+  274 to 275, 527, 1042 to 1043 and 2062 to 2063 cycles - a turn of 12
+  where it was 10, and one K, 23, at every code, so the three or four
+  cycles K gains past a wait of three turns are the predictor's - and the
+  /2 and /4 lines read the same in all ten runs, where with the prediction
+  on the /2 lines take two or three values from run to run (a 4-frame read
+  379 or 385 cycles, a 12-frame write 462 or 469). The fixed costs go the
+  other way and further: E 909 cycles a read and 896 a write against 666
+  and 658, F 383 to 407 against 257 to 287 ([platform.md](platform.md)).
+  A POLLED REQUEST OF THREE BYTES - a
   command and two data, the D/C scripted, the select and the D/C on two
   pads - costs 232 cycles above its wire time at /16 (the stopwatch's 28
   inside), one byte 184, sixteen 224: the price of a DCS command. Of the four pin
@@ -1455,17 +1528,37 @@ other's `spi_peer` - in the one after it.
   (20.4.10).
 
 - **The busy check's refusal is answered in `start()`'s returned value,
-  never in `status()`** (letter g on the CH32V303CBT6, ten runs): over 64
-  leads on the engines, a request started over a lead is refused or runs
-  once the lead has ended, none answered `spi_ok` with nothing received,
-  the lead's end landing beside a refused call in 21 or 22 of the 64.
-- **A starved receive channel ends its request** (letter u on the
-  CH32V303CBT6, ten runs): 1024 frames at /16 on the engines with an
-  unpaced copy at the same level on a lower channel - the copy runs whole,
-  a frame is lost, and the request ends, status `spi_dma_fault`, 2278 to
-  2298 cycles in against a bound of about 134000 (the reference block's
-  131725 cycles, the copy's 1745 and the derived slack); with nothing called the next 256
-  bytes on the engines run `spi_ok`, read back exact.
+  never in `status()`** (letter g, ten runs a part): over 64 leads on the
+  engines, a request started over a lead is refused or runs once the
+  lead has ended, none answered `spi_ok` with nothing received, the
+  lead's end landing beside a refused call in 21 or 22 of the 64 on the
+  CH32V303CBT6 and in 19 to 21 on the CH32V203C8T6.
+- **A starved receive channel ends its request** (letter u, ten runs a
+  part): 1024 frames at /16 on the engines with an unpaced copy at the
+  same level on a lower channel - the copy runs whole, a frame is lost,
+  and the request ends, status `spi_dma_fault`, 2278 to 2298 cycles in on
+  the CH32V303CBT6 against a bound of about 134000 (the reference block's
+  131725 cycles, the copy's 1745 and the derived slack) and 2132 cycles in
+  every run on the CH32V203C8T6 against about 133900 (131605 to 131623,
+  1689 and the slack); with nothing called the next 256 bytes on the
+  engines run `spi_ok`, read back exact.
+- **THE CEILING ACROSS A CLOCK ROUND** (letter p, no wire: ten runs on the
+  CH32V203C8T6, twenty on the CH32V303CBT6): SPI1 on its second column
+  under a DynamicClock at 48 MHz with a ceiling of 400 kHz comes up
+  clamped to /128 (375 kHz; /64 would make 750), and sixteen frames asked
+  at /2 run at /128 - 128 rising edges counted on PB3, in 16492 cycles on
+  the CH32V203C8T6 and 16475 to 16486 on the CH32V303CBT6 against the
+  wire's 16384. The round to 144 MHz, where no division honours the
+  ceiling (/256 makes 562.5 kHz), is REFUSED BEFORE THE SWITCH: the rate
+  stays 48 MHz, the clamp /128, the next request as before. A `commit()`
+  at 144 MHz with no `prepare()` leaves the clamp at /256 - never none,
+  never the /128 of the rate left - and the request after it, on the 48
+  MHz still in force, runs at /256: 128 edges, in 32969 or 32970 cycles
+  on the CH32V203C8T6 and 32958 to 32970 on the CH32V303CBT6 against
+  32768. `fail_over()` to 144 MHz answers false and leaves /256 too,
+  `commit()` at 48 MHz puts /128 back (the request after it 16593 cycles,
+  and 16574 to 16579), and a released host does not veto: with its
+  ceiling still standing the round to 144 MHz is made.
 
 ### On the CH32V303VCT6
 
@@ -1773,17 +1866,14 @@ Driver gaps:
 
 Implemented but not bench-verified, each with what would measure it:
 
-- **The ceiling across a clock round** (letter p, single-board): a round
-  to a rate where no division honours the host's ceiling refused before
-  the switch, a `commit()` at such a rate with no `prepare()` clamping to
-  /256, `fail_over()` answering false, and a released host not vetoing,
-  SCK counted on PB3 - written and built, not yet run; ten runs on the
-  CH32V203C8T6 and ten on the CH32V303CBT6 would measure it.
-- **Letters g's busy-check refusal and u's starved block on the
-  CH32V203C8T6**: both sit in the suite's second image on that part,
-  which these runs did not take; ten runs of it would measure them there
-  (both are measured on the CH32V303CBT6, Bench findings).
-
+- **The `spi.frame` table read by placement.** Each of its CH32V303
+  rows for SPI1 is one placement of the loop, in an image whose placement
+  is on no record; the letter's image as the tree builds it has the loop
+  two bytes off a word boundary on both parts, where the rule above gives
+  the CH32V303VCT6 the other row. The letter run on each part in two
+  images that differ in the placement of the host's two polled functions
+  would put both rows under each part, and say whether the 16-bit loop
+  and SPI2's follow the same rule.
 - **The receive loop's frame on SPI3**: SPI3 sits on PB1 as SPI2 does,
   and its row of the letter's table wants the evaluation board's jumpers
   free; the pair's ladder reads 86 cycles a frame at /4 on it, in mode 0

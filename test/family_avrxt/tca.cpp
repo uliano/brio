@@ -24,6 +24,10 @@ void tca_common() {
     (void)TcaPwmCentered<0, 'D', 12000>::init();
     TcaPwmCentered<0, 'D', 12000>::duty<0>(3000);
     FrequencyGenerator<0, 'D'>::commit(12'000'000);
+    FrequencyGenerator<0, 'D'>::release();
+    Heartbeat<0, 'D'>::release();
+    Tca<0>::release();
+    Tca<0>::release(0x3F);
 }
 
 #if defined(__AVR_AVR128DB48__) || defined(__AVR_AVR128DB64__) || \
@@ -33,6 +37,7 @@ void tca1_exists() {
     static_assert(tca_route_code(1, 'C') != 0xFF);      // three channels, pins 4..6
     static_assert(tca_wo_pin(1, 'C', 2) == 6);
     (void)TcaPwmCentered<1, 'C', 24000>::init();        // centered PWM on a three-channel route
+    Tca<1>::release();                                   // the route read from PORTMUX
 }
 #endif
 

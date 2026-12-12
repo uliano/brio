@@ -425,7 +425,10 @@ the pad the two converters share. Where a verdict judges a converter's
 value, its bound is the STM32F446 data sheet's (DS10693 tables 74 to 85:
 the ADC's total unadjusted error and its noise, the DAC's offset, gain
 error and INL, the buffer's specified range), written beside it in the
-suite; what the sheet gives no figure for is printed and not judged.
+suite; what the sheet gives no figure for is printed and not judged. On
+the STM32F411 the ADC's bounds are its own sheet's: DS10314's rows (tables
+14, 66, 67, 69, 70, 71, 73 and 74) give the same figures as DS10693's, and
+the suite cites both.
 
 **The clock.** `init()` picks PCLK2/4: half the bus is 45 MHz, past the
 36 MHz ceiling, and the next division is the first that fits. fADC
@@ -685,7 +688,6 @@ Implemented, not bench-verified:
 - Letter `s` on the STM32F411, the STM32F429 and the STM32F469: their
   boards are not on the desk (on the F411, which has no TIM8, the two
   TIM8 rows of each table are skipped by name).
-- The value bounds of letters c to g, j, m, o and r on the STM32F429,
-  the STM32F411 and the STM32F469: they are the STM32F446 data sheet's,
-  and a run of the suite on each board, against its own sheet's tables,
-  would measure them.
+- The value bounds of letters c to g, j, m, o and r on the STM32F429 and
+  the STM32F469: they are the STM32F446 data sheet's, and a run of the
+  suite on each board, against its own sheet's tables, would measure them.

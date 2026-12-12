@@ -1809,6 +1809,41 @@ void tj_rebase() {
         verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
     }
 
+    // FMPEN across a round. The Fm+ pads (CTRLA.FMPEN, 29.5.1) are the
+    // speed's, and CTRLA is one register for both halves: a round rewrites
+    // MBAUD alone, so it never clears the pads a client asked for nor takes
+    // the client half down. Register reads, exact.
+    //  - combined: the host at 100 kHz, then the client asking for the Fm+
+    //    pads (the other host of its bus runs Fm+): FMPEN set; a round to
+    //    half the rate and back leaves FMPEN set and both halves enabled;
+    //  - a released host: the host at 1 MHz (FMPEN set), released (CTRLA 0),
+    //    the client alone on the instance: a round leaves FMPEN clear and the
+    //    client enabled - a commit of a host that runs nothing writes no
+    //    register (where 1 MHz has an MBAUD at half the rate, a commit that
+    //    re-derived the released host's speed would set FMPEN there).
+    quiesce();
+    verdict("host init at 100 kHz", Host::init(DynClock{}));
+    verdict("the client joins asking for the Fm+ pads",
+            Client::init(DynClock{}, {.address = client_addr, .fm_plus = true}));
+    verdict("FMPEN set, both halves enabled", T::fm_plus() && T::host_enabled() && T::client_enabled());
+    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", switched(SysClock::hz / 2u));
+    const bool pads_half = T::fm_plus() && T::host_enabled() && T::client_enabled();
+    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
+    const bool pads_full = T::fm_plus() && T::host_enabled() && T::client_enabled();
+    verdict("the client's FMPEN and both halves kept across the rounds", pads_half && pads_full);
+    quiesce();
+    verdict("host init at 1 MHz", Host::init(DynClock{}, {.speed = I2cSpeed::fast_plus_1m}));
+    const bool fmp_host = T::fm_plus();
+    Host::release();
+    verdict("the client alone on the instance", Client::init(DynClock{}, {.address = client_addr}));
+    verdict("FMPEN set by the 1 MHz host, clear once it is released and the client runs alone",
+            fmp_host && !T::fm_plus() && !T::host_enabled() && T::client_enabled());
+    verdict(at24 ? "switch to 12 MHz" : "switch to 10 MHz", switched(SysClock::hz / 2u));
+    const bool alone_half = !T::fm_plus() && T::client_enabled() && !T::host_enabled();
+    verdict(at24 ? "back to 24 MHz" : "back to 20 MHz", switched(SysClock::hz));
+    const bool alone_full = !T::fm_plus() && T::client_enabled() && !T::host_enabled();
+    verdict("the released host's commit wrote nothing: FMPEN clear, the client enabled",
+            alone_half && alone_full);
     quiesce();
 }
 

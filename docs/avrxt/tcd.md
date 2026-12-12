@@ -255,38 +255,116 @@ clocked from CLK_PER has anything to follow. One on OSCHF, the PLL or
 EXTCLK does not move with the main prescaler, and one released (or
 never started) owns no timer: those answer `ready` and their `commit()`
 writes nothing - the bare resource may be driving the same TCD by then.
+So does a task whose TCD no longer holds what the task wrote, which it
+reads from the TCD itself: CTRLA's clock and prescalers (ENABLE aside,
+so a stopped task is still the task's), one ramp in CTRLB, CTRLC's
+output plumbing, FAULTCTRL's outputs and fault levels, and CMPBCLR
+(the cycle minus one). A program that hands the TCD to the bare
+resource, or reconfigures one of these through it, needs no
+`release()` for the task to stand aside; a configuration equal in all
+of them - the same complementary pair by another name - is taken for
+the task's.
 For the rest, `serves(hz)` is true for every rate (the configuration is
 given at run time) and:
 
 - with a rate in hertz, `prepare(hz)` answers `cannot` where `init()`
-  would refuse the same configuration at `hz` - a period outside 4 to
-  4096 counter ticks, or one too short for the two dead times
-  (`tcd_pwm_period`, checked at compile time against a transcription of
-  `init()`'s arithmetic) - so the round is refused before anything moves, and
-  `ready` otherwise (the counter runs free, nothing is in flight);
-  `commit(hz)` re-derives the whole geometry and runs `Tcd<0>::init()`
-  again (the outputs reprogrammed, the duty back to the configured one),
-  leaving the TCD as it found it once a disable in flight has landed
-  (it waits for ENRDY first: after `stop_at_end()` ENRDY stays low until
-  the TCD is down, 25.5.5): one the program stopped stays off, and the
-  interrupt enables are put back. Where `Tcd<0>::init()` refuses (an
-  ENRDY window that never opened), every figure stays as it was and
-  `fail_over()` answers false;
-- with a period in ticks, no register depends on the rate and the round
-  is never refused;
+  would refuse the configuration at `hz` with the dead times a round
+  keeps (below) - a period outside 4 to 4096 counter ticks, or one too
+  short for the two dead times (`tcd_pwm_period`, checked at compile
+  time against a transcription of `init()`'s arithmetic) - so the round
+  is refused before anything moves, and `ready` otherwise (the counter
+  runs free, nothing is in flight); `commit(hz)` re-derives the
+  geometry (the period, the dead times and the duty kept, below) and
+  writes the four compares and nothing else, through the double buffer
+  (25.3.3.1): the update the commit requests loads them at the end of
+  the cycle in progress (AUPDATE's CMPBCLR high-byte write, or a SYNCEOC
+  strobe), or the next enable of a TCD the program stopped loads them,
+  the TCD staying off (a disabled TCD takes its compares with no CMDRDY
+  wait, as the initialization does, 25.3.2). An update the program
+  requested before the commit (a `duty()` under AUPDATE, its own
+  `sync_at_end()`) is pending in the cycle the commit runs in; the CMDRDY
+  wait before each compare is what keeps it from loading a mix of old and
+  new compares, or a compare between its two byte stores (no TEMP among
+  the compares, 25.4, so no order of whole registers could cover that):
+  an end-of-cycle request holds CMDRDY shut until the request has been
+  taken with the buffers' values - before the end of the cycle - so the
+  first write waits for that, and every write after it goes to a buffer
+  only the commit's own update loads (both measured, letter o legs 8 and
+  9, below). The compares are written CMPASET,
+  CMPACLR, CMPBSET, then CMPBCLR, the request under AUPDATE. A round
+  changes the counter's rate and nothing else the TCD holds, so no
+  static register is written and the TCD is never disabled: what the
+  program set beside the task through the resource - an event input and
+  its mode (a fault input), the delay block, the dither, the interrupt
+  enables - stays. It waits for ENRDY first (after `stop_at_end()` ENRDY
+  stays low until the TCD is down, 25.5.5), then, where the TCD runs, for
+  CMDRDY before each compare; where a CMDRDY window never opens, every
+  figure stays as it
+  was and `fail_over()` answers false. Between the switch and the end
+  of that cycle the old geometry runs at the new rate: a round that
+  raises CLK_PER shortens the dead times in time for that stretch, the
+  one place a round does not keep them (the switch moves the counter
+  before any user is told; stop the bridge around such a round where
+  that margin matters);
+- with a period in ticks, the geometry is the program's in ticks: no
+  register depends on the rate while the dead times stand, and a round
+  to a faster counter, where they must grow, rewrites them, or is
+  refused where they no longer fit the period;
 - at a rate `prepare()` would refuse - a commit with no `prepare()`
   before it - `commit()` writes no register, and `fail_over(hz)`, the
   forced commit after a crystal's failure, answers false, so the
   clock's `follow_failure()` says `failed` rather than leave a stale
   period unsaid.
 
+**The duty across a round.** In one ramp WOA's on-time is CMPACLR -
+CMPASET counter ticks of a cycle CMPBCLR + 1 ticks long (25.3.3.2.1),
+so the fraction of the cycle the high side conducts - what a half
+bridge's output follows - is the duty over the period. A round with a
+rate in hertz keeps the cycle's length in time, and keeps that fraction
+too: the new duty is the duty the program set, scaled by the new period
+over the period it was set at, rounded to the nearest tick, and clipped
+to the new `max()`. The duty the program set is the last `duty(v)`, or
+the configured `duty_ticks` (half of `max()` when 0) where `duty()` was
+never called; the task keeps it with the period it was set at and
+scales every round from it, so a round trip back to the same period
+gives it back exactly (20 kHz, 60 ticks of dead time: `duty(270)` at
+24 MHz is 135 at 12 MHz and 270 again at 24), whatever a round between
+clipped. A `duty()` the program calls between rounds replaces it - the
+clipped value itself included (a period of 1000 ticks with 100 of dead
+time from 12 MHz: 200 at 24 MHz and `max()` 600, `duty(700)` clipped to
+600 there and 700 again at 12; `duty(600)` asked at 24 is 600 at 12).
+Under a dynamic clock the commit writes the compares too, so `duty()`
+is called from main context, as the commit is.
+
+**The dead times across a round.** A dead time is a shoot-through
+margin: the gate driver's turn-off, in nanoseconds. A round keeps each
+one never shorter in time than configured: at a counter rate f, the
+configured `dead_time_ticks` asked at the rate f0 of `init()` becomes
+ceil(dead x f / f0) ticks - the same time rounded up to a whole tick.
+With a rate in hertz they follow the counter as the cycle does (60
+ticks at 24 MHz are 30 at 12 and 60 again at 24; 45 ticks at 12 MHz are
+90 at 24); with a period in ticks they only grow (the program's ticks
+stand where the counter slows). Where the dead times so kept do not fit
+the period - two of them and two ticks over it, as at `init()` - the
+round is refused before the switch (20 kHz with 599 ticks at 24 MHz:
+300 at 12 MHz, and 2 x 300 + 2 = 602 over the 600-tick cycle). Only an
+`init()` under the dynamic clock records f0; a task only ever started
+with a static clock's tag follows rounds with its dead times in ticks,
+and one started with a static tag after an `init()` under the dynamic
+clock scales them from that `init()`'s rate.
+(The TCB tasks and `Heartbeat` started so follow none,
+[tcb.md](tcb.md), [tca.md](tca.md).)
+
 In every case `counter_hz()` and `cycle_hz()` tell the counter's rate
 at the rate in force with the registers in force: a commit moves the
 counter's rate even where it writes no register. `prepare()` never
-waits; `commit()` and `fail_over()` with a rate in hertz wait as
-`Tcd<0>::init()` does, in bounded polls of ENRDY (`tcd_sync_spins`
-reads each), the first out to the end of a cycle `stop_at_end()` left
-in flight.
+waits; a `commit()` and a `fail_over()` that rewrite the compares wait
+in bounded polls (`tcd_sync_spins` reads each): ENRDY once, out to the
+end of a cycle `stop_at_end()` left in flight, then CMDRDY before each
+compare and the strobe. A task whose TCD no longer holds what it wrote
+is not followed, and the commit that finds it so drops the task's
+geometry (a new `init()` takes it back), so a TCD later put back as the
+task had it is never the task's again with figures of the old rate.
 
 An `init()` refused under a dynamic clock leaves the task as it was.
 Refused for its rate, it writes nothing. Refused by the resource after
@@ -559,6 +637,25 @@ CLK_PER, 5 V; `z` 256 verdicts, letters `f` and `j` twelve runs each):
   tick, ten runs of ten. A board that loads PA7 runs letter j without
   them (the ALT2 route below).
 
+**After an end-of-cycle request CMDRDY reopens before the cycle ends,
+and a write made then does not ride the request** (`test_avr_tcd` o on
+the AVR128DB64, ten runs each):
+
+- leg 8: on a 43.7 ms cycle (SYNCPRES 8, CNTPRES 32, 4096 ticks), one
+  whole cycle counted 24280 to 24282 turns of the letter's poll loop;
+  SYNCEOC strobed at the boundary that count ended on, CMDRDY then read
+  low for 20076 to 20079 turns of the same loop - about 83 % of the
+  cycle, some 7 ms before its end, in every run;
+- leg 9: the request made (SYNCEOC, or AUPDATE's CMPBCLR high-byte
+  write), then `compare_a_clear()` of a longer WOA at once - its CMDRDY
+  wait inside - and nothing more: WOA kept the old width in every run,
+  300 CLK_PER ticks (not 500) at /1 on a 1200-tick cycle and 7680 (not
+  11520) at /256 on a 120-tick one, both requests alike.
+
+So the request is taken, with the buffers' values, when CMDRDY reopens,
+and a compare written after the wait is loaded by the next update alone.
+The driver relies on that (the compares' CMDRDY wait, above).
+
 ## Not covered yet
 
 Driver gaps:
@@ -576,23 +673,47 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
-- **`TcdPwm` across a clock round.** `test_avr_tcd` n on the AVR128DB64
-  would measure it: a rate in hertz the halved clock cannot make (20 kHz
-  with 300 ticks of dead time) refusing the round, the cycle read
-  unchanged at 1200 ticks; a period in ticks across 24 -> 12 -> 24 MHz,
-  `counter_hz()` and `cycle_hz()` following while the cycle stays 1200
-  ticks; a stopped task left off by a round, after `stop()` and after
-  `stop_at_end()` with the round asked inside that cycle; a released
-  task neither
-  vetoing the round nor writing the bare resource's 1000-tick cycle; the
-  main prescaler read back after every round.
-- **`fail_over()`'s false, `commit()` writing nothing at a rate it cannot
-  make, and an `init()` refused by the resource:** compile-verified only
-  (`test/family_avrxt/clock_users.cpp`). The clock failure detector's
-  test bit, as `test_avr_serial` E uses it, under a configuration the
-  fallback rate cannot make, would measure the first two; an output the
-  route does not bond (`.woc` on a 48-pin ALT1) over a running task, the
-  third.
+- **`TcdPwm` across a clock round:** `test_avr_tcd` n on the AVR128DB64
+  would measure it: a period of 1200 ticks across 24 -> 12 MHz keeping
+  1200 ticks on the wire, then 100 us, with `counter_hz()` 12 MHz and
+  `cycle_hz()` 10 kHz, and back; a task stopped by `stop()`, and one by
+  `stop_at_end()` with the round asked inside that cycle, off through
+  the round with its period re-derived (600 ticks at 12 MHz); a released
+  task neither vetoing the round nor writing the bare resource's
+  1000-tick cycle.
+- **The duty and the dead times kept across a round, a TCD handed over,
+  a compare's read-back.** `test_avr_tcd` o on the AVR128DB64 would
+  measure them: `duty(270)` and a configured `duty_ticks` 300 at 20 kHz
+  read on WOA and WOB across 24 -> 12 -> 24 MHz (135 and 150 at 12 MHz,
+  270 and 300 back, the dead times 60 -> 30 -> 60 read as cycle - WOA -
+  WOB); 45 ticks of dead time started at 12 MHz, 90 at 24 (CMPASET read
+  back 89); the bare resource's 1000-tick cycle on a TCD the task was
+  started on and not released, neither vetoed (599 ticks of dead time,
+  which 12 MHz cannot make) nor written (60 ticks); CMPBCLR written with
+  no sync read back as written while the wire keeps the old cycle; a
+  fault input (input A, mode 4) and the dither set beside the task, read
+  back after a round each way and the fault still stopping WOA; a
+  clipped duty coming back as the request (700 after 600 at 24 MHz) and
+  a `duty()` of the clipped value taken as the new one (600).
+- **A stopped task's compares landing at its enable, and a commit that
+  meets a pending request:** `test_avr_tcd` n, legs 3 to 3c, would
+  measure them (start() after the round at 12 MHz, a 600-tick cycle;
+  with AUPDATE, two rounds while stopped, CMDRDY printed after the
+  first, and start() at 24 MHz: cycle 1200, WOA 540, WOB 540, dead
+  2 x 60; `duty()` twice on a stopped task, then start(): WOA the
+  second; `duty()` under AUPDATE on a 1 ms cycle and the round at once:
+  the new geometry on every cycle after the first).
+- **A rate refused for its period, `fail_over()`'s false and `commit()`
+  writing nothing:** `test_avr_tcd` n, legs 1 and 1b, on the AVR128DB64
+  would measure them (5 kHz started at 12 MHz, 4800 ticks at 24: the
+  round refused, then both verbs told 24 MHz directly, CMPBCLR read back
+  and the cycle on the wire, `counter_hz()` at the rate told). The
+  forced commit itself after a crystal's failure is not staged: the
+  clock failure detector's test bit, as `test_avr_serial` E uses it,
+  with this configuration, would.
+- **An `init()` refused by the resource:** compile-verified only
+  (`test/family_avrxt/clock_users.cpp`); an output the route does not
+  bond (`.woc` on a 48-pin ALT1) over a running task would measure it.
 - **`TcdClock::extclk` on the DB.** On the DB the field's EXTCLK is
   "External Clock or external crystal oscillator" (DS40002247 25.5.1),
   so a DB board's crystal clocks the TCD there (measured on the DA's

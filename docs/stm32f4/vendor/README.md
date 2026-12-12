@@ -41,6 +41,7 @@ part class, keyed in `stm32f4/device_tables.hpp`.
 | STM32F401xD/xE device errata | **ES0299 Rev 6** | `es0299-*.pdf` | no part on the bench; read for its USART items alone |
 | STM32F413/F423 device errata | **ES0372 Rev 8** | `es0372-*.pdf` | no part on the bench; read for its USART items alone |
 | STM32 Cortex-M4 programming manual | **PM0214 Rev 10** | `pm0214-*.pdf` | the core: PRIMASK/BASEPRI, SysTick, the NVIC, the FPU's CPACR and lazy stacking, the ISB the pending-interrupt test needs |
+| ARM Cortex-M Programming Guide to Memory Barrier Instructions (application note 321) | ARM DAI 0321A | - | 3.3 (an SCS write takes effect when it completes; a DSB, then an ISB, before instructions that rely on it), 4.5 and 4.6: `cortexm/nvic.hpp`'s `Nvic::enable_now()`, `Nvic::set_pending_now()` and `Nvic::disable()` |
 | ARMv7-M Architecture Reference Manual | ARM DDI 0403E.e | `DDI0403E_e_armv7m_arm.pdf` | the architecture behind PM0214; B1.5.19 (the WFI's wake-up events, PRIMASK ignored in deciding one), B3.3.1 (SysTick's reload after a write to its current value) |
 | Cortex-M4 Technical Reference Manual | ARM DDI 0439B | `DDI0439B_cortex_m4_r0p0_trm.pdf` | 3.9.1: the exception entry's and return's twelve cycles at zero wait states, the tail chain's six |
 | Cortex-M4 Devices Generic User Guide | ARM DUI 0553B | `DUI0553.pdf` | |

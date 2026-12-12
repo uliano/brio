@@ -189,14 +189,14 @@ struct Rate : brio::Fsm<Rate, brio::RateOutcome> {
 };
 void serve_once();   // one turn of the program's loop (main(), below)
 
-/// A rate switch the run counts on: the console's last line let out
-/// first (bounded), a converter's conversion stopped (its prepare()
-/// answers busy while one runs, and the commit restarts a free-running
-/// watch), then a clock round: a RateRequested to the manager, the loop
-/// served until it answers, 500 ms at most on the PIT's millis(). The
-/// run calls it from the loop itself, between dispatches (main(), below),
-/// never from a dispatch; a switch refused or unanswered is counted and
-/// reported.
+/// A rate switch the run counts on: the console's last line let out first
+/// (bounded), a converter's conversion stopped (its prepare() answers busy
+/// while one runs, and a round never restarts a stream: a free-running watch
+/// stopped here stays stopped after the round), then a clock round: a
+/// RateRequested to the manager, the loop served until it answers, 500 ms at
+/// most on the PIT's millis(). The run calls it from the loop itself, between
+/// dispatches (main(), below), never from a dispatch; a switch refused or
+/// unanswered is counted and reported.
 uint16_t refused_switches = 0;
 void switch_rate(uint32_t hz) {
     for (uint32_t spins = 0; !Serial::tx_idle() && spins < 2'000'000u; ++spins) {
