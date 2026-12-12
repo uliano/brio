@@ -165,14 +165,26 @@ flashes a board between a declaration and its reset.
 ## Which OpenOCD
 
 Which OpenOCD build drives a board is a property of the target, not of
-the probe. The bench has three under `/sw`, each named by absolute path
-in the manifest: the 0.12.0 release for every SWD path of the SAM C21
-and STM32 targets and for the Pico; a build from git for the RP2040 boards
-whose flash chip the release does not identify; and Raspberry Pi's fork
-for the RP2350, the only one of the three that can reach that chip at
-all ([../rp2350/README.md](../rp2350/README.md) says why, and
-`cli/bench/flash.py` is where each is chosen). WCH's fork, a fourth
-build, is the WCH-Link's alone.
+the probe. The bench has four under `/sw`, each named by absolute path
+in the manifest or the project's cache variable: the 0.12.0 release
+(`/sw/openocd`, built from the release tarball with CMSIS-DAP on hidapi
+and ST-LINK support) for every SWD path of the SAM C21 and STM32 targets
+and for the Pico; a build from git at a pinned commit
+(`/sw/openocd-git-bedefa2`) for the RP2040 boards whose flash chip the
+release does not identify; Raspberry Pi's fork (`/sw/openocd-rpi-acff23f`)
+for the RP2350, the only one of the builds that can reach that chip at
+all - the release does not know it and the git build cannot debug
+Hazard3, its RISC-V driver taking no DAP - and the one that examines all
+four cores and flashes from either side
+([../rp2350/README.md](../rp2350/README.md) says why); and the STM32H5
+build (`/sw/openocd-h5-0967bbd-nocache`, the project's `STM32H5_OPENOCD`),
+the only one that knows that chip's flash and that keeps the debug
+port's accesses non-cacheable, without which a debug read of the flash's
+read-only area fails while the chip's instruction cache is on
+([../stm32h5/README.md](../stm32h5/README.md) says how it is made).
+`cli/bench/flash.py` is where each is chosen. WCH's fork, a fifth
+build, is the WCH-Link's alone. Every `/sw` build is made by a script
+under `/sw/src`, never taken from a system package.
 
 ## The probe of an -upload target
 

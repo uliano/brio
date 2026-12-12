@@ -433,7 +433,29 @@ layers above, not what the peripheral is.
   translation unit per package, plus negative tests proving that what
   must be refused fails to compile) and its `test_<target>_<subject>`
   suite passes on the bench. The family compile takes seconds and
-  needs no hardware; the bench chip alone masks half the family.
+  needs no hardware; the bench chip alone masks half the family (on
+  the AVR DA and DB it hid the SWEVENTB register, the second TCA and
+  the upper half of PORTB). On the AVR the smoke translation unit is
+  compiled with `avr-g++ -mmcu=avr128{d,b}{28,48,64} -std=gnu++23 -Os
+  -c -I brio`, and `brio check` then links every app on every preset of
+  the family and names each image with under 5 per cent of its flash or
+  RAM left (`brio fit`).
+- **A driver's definition of done, beyond compiling and passing.** What
+  a peer can judge is judged by a peer: a loop on one board proves only
+  that the chip agrees with itself (rates, polarities, the order a pad
+  is handed over, a FIFO's state across windows). A driver with DMA is
+  also run under the chip's worst public DMA load by a suite letter that
+  judges its bytes, its interrupts and its answer, ten to twenty runs.
+  Its document is judged by someone who did not write it: a cold reader,
+  given the pages alone, answers what the thing is, how it is used,
+  where the trap is and what could not be established, and a fact check
+  reads every claim against the code, the configuration or the
+  measurement it rests on. A reader who finds a sentence proves only
+  that the page says it; the defect an editorial pass most often leaves
+  is a claim with no source, or an absolute that the page's own findings
+  contradict. A comment or a document is a reference for the code as it
+  is, and a claim about another part of the tree is a pointer a tool
+  can check (`brio prose`), never a statement that ages.
 - **A driver is written from its chapter, not from its sibling.** What
   travels between strata is the surface: the task's name, the request,
   the functions, the events. It is copied on purpose. The engine under
@@ -456,7 +478,20 @@ layers above, not what the peripheral is.
   as an oracle of shape and cost and never as a source: how it
   performs each operation and what that costs. brio need not win every
   comparison; a gap of more than about a fifth is a finding to settle
-  before the driver is done.
+  before the driver is done. The vendor's library is also the
+  instrument of last resort when every variant of brio's own code fails
+  the same way on a board, the trigger being a written list of measured
+  variants (sequence, memory, width, instance, clock, reset, interrupts)
+  and not an impression. Then, in order: the vendor's sequence is read
+  and compared register for register with brio's; if reading does not
+  discriminate, a test built on the vendor's library alone runs the same
+  operation on the same board; if it passes, the two sequences are
+  bisected down to the one difference, and that difference is recorded
+  with its reason in the driver and its document (never the vendor's
+  code or its shape); if it fails too, the cause is the silicon or the
+  board, and worth a question to the vendor. A behaviour the vendor's
+  library never triggers never reaches an errata sheet, so the absence
+  of an erratum is evidence of nothing.
 - **A driver's cost is part of what it is, judged against the
   silicon's limit.** A transport or an engine has three numbers: the
   cycles per byte or per frame on its hot path, the interrupts taken

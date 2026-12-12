@@ -156,6 +156,16 @@ documents), and the strata that sit between `util/` and the families:
   opening, the examples, the API comment and every summary of the same
   guarantee are narrowed in the same change; a correctness-critical
   exception never stays hidden below an unconditional promise.
+- **A header's comments are written for the same reader.** The opening
+  comment of a header says what the header is for, when a program uses
+  it and its essential constraints. The comment of a public operation
+  says what it does, from which context it may be called, whether it
+  waits, blocks or masks interrupts, who owns the storage and for how
+  long, and which requirement the compiler or the run time checks and
+  which stays the caller's duty. A comment a tool reads (a `// build:`
+  line, a waiver, a vector statement) is never changed by an editorial
+  pass, and a comments-only edit is proved by `brio gate` (whole, or
+  `--tokens` where no toolchain is at hand).
 - **A step is verified, configured or unavailable - and says which.**
   A workflow page states, for every step, whether it was performed on
   the named configuration, is configured but awaits an interactive
