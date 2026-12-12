@@ -394,6 +394,8 @@ the silicon has already disabled.
   channel reset and configured whatever its state), `enabled()`,
   `waiting()` (enabled, nothing pending, no beat moving; when its transport
   has also read the channel's trigger standing, that is a dead block),
+  `moving()` (a trigger pending or a beat moving: PENDCH or BUSYCH holds
+  the channel's bit, 25.8.12-25.8.13, read with no selector and no mask),
   `priority()`
   (the level read back, nothing when CTRL leaves it disabled),
   `take_interrupt()` (the channel's flags taken and cleared, one load of
@@ -419,7 +421,7 @@ the silicon has already disabled.
   DATA, at level 3: `arm`, `release`, `prepare(run, count)` then
   `launch()` (the enable alone, for a transport whose critical section
   covers it),
-  `start(run, count)`, `idle()`, `remaining()` (the beats still to move,
+  `start(run, count)`, `idle()`, `moving()`, `remaining()` (the beats still to move,
   through `observe()`, no mask), `block()` (the block in flight's number,
   moved by every `prepare()`), `take_landed(remaining)` (what a reading
   says landed since the last take - the owner takes it where it has

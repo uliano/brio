@@ -44,7 +44,9 @@
  * of RCC_BDCR, RTC_CR and the EXTI's registers are one context's, and
  * nothing in this file masks interrupts. Every wait is bounded - the
  * domain's register waits by RtcDomain::ready_spins, the crystal's start
- * by lse_ready_spins (seconds at most, an argument of lse_wait_ready()),
+ * by lse_ready_spins (an argument of lse_wait_ready(); about 10 s at
+ * 100 MHz for a crystal that never starts, each poll a BDCR read and the
+ * watchdog's serve(), a call of about 25 cycles),
  * every RTC synchronization by Rtc::sync_spins - and a bound that runs
  * out is a false, which is what a stopped RTCCLK looks like; read()
  * makes at most four tries before it answers false. The three ISR
@@ -281,7 +283,9 @@ struct RtcDomain {
     /// The bound for an LSE CRYSTAL, which is a different order of
     /// magnitude: the oscillator's start-up is specified in seconds, not
     /// cycles (DS10314 table 39 gives 2 s typical), and measured at
-    /// 0.4 s on the bench board. Sized for four times that at 100 MHz;
+    /// 0.4 s on the bench board. 40 000 000 polls of a BDCR read and the
+    /// watchdog's serve() (a call, about 25 cycles a poll in the release
+    /// image) last about 10 s at 100 MHz, and at least 2 s at five cycles;
     /// lse_wait_ready() takes the bound as an argument for a board that
     /// wants to wait longer or give up sooner.
     static constexpr uint32_t lse_ready_spins = 40'000'000UL;
@@ -353,11 +357,20 @@ struct RtcDomain {
 
     /// Bounded wait for LSERDY. False = the crystal did not start in
     /// `spins` turns, which is a FACT about the board (no crystal fitted,
-    /// or a bad one) and not an error to be swallowed.
+    /// or a bad one) and not an error to be swallowed - or a windowed
+    /// WWDG's half of its time ran out first. A running watchdog is served
+    /// at every turn (stm32f4/watchdog_wait.hpp): the wait is seconds long.
     static bool lse_wait_ready(uint32_t spins = lse_ready_spins) {
+        if (lse_ready()) {
+            return true;
+        }
+        WatchdogDuringWait w;
         for (uint32_t i = 0; i < spins; ++i) {
             if (lse_ready()) {
                 return true;
+            }
+            if (!w.serve()) {
+                return false;
             }
         }
         return false;

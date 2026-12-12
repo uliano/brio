@@ -97,6 +97,7 @@
 #include "sam.h"
 
 #include "samc21/nvm.hpp"
+#include "samc21/watchdog_wait.hpp"
 
 namespace brio {
 
@@ -387,7 +388,10 @@ struct Xosc32k {
             (cfg.run_standby ? OSC32KCTRL_XOSC32K_RUNSTDBY_Msk : 0u) |
             (cfg.on_demand ? OSC32KCTRL_XOSC32K_ONDEMAND_Msk : 0u) |
             OSC32KCTRL_XOSC32K_ENABLE_Msk);
-        while (!ready() && spins-- != 0u) {
+        // A running WDT served through the wait where a clear is always
+        // safe, the wait refused where it is not (samc21/watchdog_wait.hpp).
+        WatchdogDuringWait w;
+        while (!ready() && spins-- != 0u && w.serve()) {
         }
         return ready();
     }

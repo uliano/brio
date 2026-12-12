@@ -1114,6 +1114,17 @@ public:
     I2cHost() = delete;
 
     using Resource = S;
+
+    /// What a wire shared with another host asks of the arbiter
+    /// (util/i2c_bus.hpp's OnSharedWire): a timeout. A foreign START taken
+    /// between start()'s read of BUSSTATE and the ADDR write parks the
+    /// address behind that tenure until the bus reads IDLE
+    /// (docs/design/i2c-bus.md, "The per-bus timeout"'s table), and a
+    /// tenure that never ends leaves the request to the arbiter - unless
+    /// the inactive-bus time-out is armed, which is a run-time option this
+    /// compile-time fact cannot see, so a shared wire asks for the
+    /// arbiter's timeout either way.
+    static constexpr bool shared_wire_needs_timeout = true;
     static constexpr I2cPads pin_pads = pads;
     static constexpr uint8_t core_generator = generator;
     /// A transmit engine is bound: a write may ride the DMA.

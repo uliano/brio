@@ -195,6 +195,35 @@ enum class I2cEngine : uint8_t {
     dma = 1,
 };
 
+/// A host on a wire it shares with another host - a controller of its own
+/// that may put a START on it - as the program declares it:
+///
+///     using I2cHw = brio::OnSharedWire<brio::I2cHost<0>>;   // the family's host
+///     using I2c = brio::I2cBus<I2cHw, P, 4, brio::BusPassThrough, brio::ticks_from_ms<P>(50)>;
+///
+/// It is the host itself (every verb, the Request, the interrupt body are
+/// the host's, inherited), with one fact added: what such a wire asks of the
+/// arbiter. Every host's start() reads the wire and answers a busy one at
+/// once ("A wire that is not free", docs/design/i2c-bus.md), but a foreign
+/// START taken in the instants between that read and the START this host
+/// writes leaves the request in flight behind a tenure that is not this
+/// host's; on a peripheral that holds a START until the bus goes free, or
+/// that can lose it without an interrupt, only the arbiter's timeout ends
+/// it when that tenure never does. Each host says whether it is such a
+/// peripheral (`shared_wire_needs_timeout`, from its chapter), and where it
+/// is, an I2cBus over OnSharedWire<Host> with timeout_ticks = 0 does not
+/// compile (util/bus_master.hpp's bus_needs_timeout()). A host on a wire it
+/// alone controls is named plainly and pays nothing. A DynamicClock lists
+/// the plain host type, whose init() is the one that runs.
+template <typename Host>
+struct OnSharedWire : Host {
+    static_assert(requires { Host::shared_wire_needs_timeout; },
+                  "this host does not state what a wire shared with another host asks of the "
+                  "arbiter (shared_wire_needs_timeout)");
+    OnSharedWire() = delete;
+    static constexpr bool needs_timeout = Host::shared_wire_needs_timeout;
+};
+
 /// The arbiter under I2C's name. `pending_depth` is how many requests
 /// may wait while one is in flight (a further one is answered
 /// i2c_rejected at once). `timeout_ticks` is per bus and in kernel ticks

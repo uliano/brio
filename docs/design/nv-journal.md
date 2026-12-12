@@ -200,18 +200,24 @@ room. Every writer asks for it at compile time
 that differs, the last one that differs within that byte's room, and
 write that run, an operation per write unit the change touches
 instead of one per byte, the same bytes stored and the same count
-returned; `PersistentPanic`'s eight bytes on a unit boundary are one
-operation. On the run path a writer waits for the store before every
-read, because on such silicon a read during an operation is a bus
-wait that holds the CPU and its interrupts to the operation's end. A
-store that does not offer the refinement is served a byte at a time,
-exactly as the contract always did, and nothing in its images changes.
+returned. `NvRecord` writes its magic byte, the one that makes the
+record valid, last and in an operation of its own, after the rest has
+landed (`util/nv_record.hpp`): nothing in the contract says the bytes
+of one operation land together when the power fails during it. So
+`PersistentPanic`'s eight bytes on a unit boundary are two operations
+when the slot was erased or consumed, the seven after the magic and
+then the magic. `NvRecord` waits for the store before every read, on
+either path, and the writer active object reads only with no operation
+of its own in flight, because on such silicon a read during an
+operation is a bus wait that holds the CPU and its interrupts to the
+operation's end. A store that does not offer the refinement is served a byte at a
+time.
 The byte functions keep their meaning beside the run: `write(a, b)` is
 a run of one.
 
 | stratum | the store | the run |
 |---|---|---|
-| avrxt, the AVR EA | `EepromStore` over NVM version 3 (`avrxt/nvm.hpp`) | offered: the page of 8 bytes, `write_run` the engine's store run (only the differing bytes loaded, the cheapest of the three operations); the panic record one operation of 2.73 ms where the byte path takes eight (21.4 ms), measured ([the AVR NVM page](../avrxt/nvm.md)) |
+| avrxt, the AVR EA | `EepromStore` over NVM version 3 (`avrxt/nvm.hpp`) | offered: the page of 8 bytes, `write_run` the engine's store run (only the differing bytes loaded, the cheapest of the three operations); one operation of a page 2.73 ms, measured, and the panic record into a consumed slot two of them where the byte path takes eight ([the AVR NVM page](../avrxt/nvm.md)) |
 | avrxt, the AVR DA/DB | `EepromStore` over NVM version 2 | not offered: the EEPROM writes a byte per operation there, so the room would be one; adopted in its family's phase (its document's gap list) |
 | host | the suites' simulated stores | one without the refinement and one with it at any write unit: the run path proven equal to the byte path, run by run inside its room, with a power cut between any two runs |
 

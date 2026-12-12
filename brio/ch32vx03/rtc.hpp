@@ -338,11 +338,20 @@ struct RtcDomain {
     /// `spins` turns, which is a FACT ABOUT THE BOARD (no crystal
     /// fitted, or a bad one) and not an error to swallow. The bound
     /// counts polling turns, so its length in time follows the core's
-    /// clock; nothing is masked while it spins.
+    /// clock; nothing is masked while it spins. A running watchdog is
+    /// served at every turn where a kick is always safe, and the wait cut
+    /// where it is not (ch32vx03/watchdog_wait.hpp): false then too.
     static bool lse_wait_ready(uint32_t spins = lse_ready_spins) {
+        if (lse_ready()) {
+            return true;
+        }
+        WatchdogDuringWait w;
         for (uint32_t i = 0; i < spins; ++i) {
             if (lse_ready()) {
                 return true;
+            }
+            if (!w.serve()) {
+                return false;
             }
         }
         return false;

@@ -71,6 +71,10 @@
 //      running, a panic through ResetReporter, a deliberate HardFault
 //      through hard_fault_reset(), a watchdog time-out, and a window
 //      violation.
+//   x  a dead clock source under the watchdog: XOSC in external-clock
+//      mode with nothing driving XIN, waited for with the WDT armed in
+//      Normal mode - the wait clears it, answers false, no reset - and
+//      in Window mode - the wait refused at once
 //   t  the runtime's seven functions (rt/rt.cpp) over every alignment,
 //      length and overlap: rt/selftest.hpp's cases, the host suite's own,
 //      against the symbols this image links - in `z`
@@ -244,7 +248,11 @@ void ta_boot() {
     // drivers meet: samc21/nvm.hpp reads the NVM User Row, samc21/reset.hpp
     // reads the registers 23.6.2.2 says are loaded from it. They must
     // agree, and if they ever stop agreeing one of the two decodings is
-    // wrong.
+    // wrong. 23.6.2.2 loads them "after a Power-on Reset" and after no
+    // other: a user reset (SYST measured) leaves CONFIG and EWCTRL as the
+    // last program wrote them - this image's letters restore them, another
+    // image need not - so the comparison is judged on a power-on boot
+    // alone, and printed on every boot.
     const NvmUserRow fuses = NvmUserRow::read();
     print(serial, "  fuses : wdt=", fuses.wdt_enabled() ? "on" : "off",
           fuses.wdt_always_on() ? " always-on" : "", " per=", fuses.wdt_period(),
@@ -255,17 +263,22 @@ void ta_boot() {
           static_cast<uint8_t>(Watchdog::window()), " ewoffset=",
           static_cast<uint8_t>(Watchdog::ew_offset()), crlf);
 
-    bench.verdict("CTRLA.ENABLE came from the user row",
-                  Watchdog::enabled() == fuses.wdt_enabled());
-    bench.verdict("CTRLA.ALWAYSON came from the user row",
-                  Watchdog::always_on() == fuses.wdt_always_on());
-    bench.verdict("CONFIG.PER came from the user row",
-                  static_cast<uint8_t>(Watchdog::period()) == fuses.wdt_period());
-    bench.verdict("CONFIG.WINDOW came from the user row",
-                  static_cast<uint8_t>(Watchdog::window()) == fuses.wdt_window());
-    bench.verdict("EWCTRL.EWOFFSET came from the user row",
-                  static_cast<uint8_t>(Watchdog::ew_offset()) ==
-                      fuses.wdt_ew_offset());
+    if (boot_cause != ResetCause::power_on) {
+        bench.skip("the user row loads the watchdog's fields after a power-on reset alone "
+                   "(23.6.2.2): judged on a boot after one");
+    } else {
+        bench.verdict("CTRLA.ENABLE came from the user row",
+                      Watchdog::enabled() == fuses.wdt_enabled());
+        bench.verdict("CTRLA.ALWAYSON came from the user row",
+                      Watchdog::always_on() == fuses.wdt_always_on());
+        bench.verdict("CONFIG.PER came from the user row",
+                      static_cast<uint8_t>(Watchdog::period()) == fuses.wdt_period());
+        bench.verdict("CONFIG.WINDOW came from the user row",
+                      static_cast<uint8_t>(Watchdog::window()) == fuses.wdt_window());
+        bench.verdict("EWCTRL.EWOFFSET came from the user row",
+                      static_cast<uint8_t>(Watchdog::ew_offset()) ==
+                          fuses.wdt_ew_offset());
+    }
 
     // The board's fuse setting, a premise of letter i and not a property
     // of either driver: printed, and letter i declines its reset legs when
@@ -1584,6 +1597,68 @@ void tp_priorities() {
     (void)Nvic::priority(nest_line, 0);
 }
 
+// ---- x: a dead clock source waited for under a running watchdog -------------
+//
+// THE STAGE: XOSC in external-clock mode (XTALEN clear) - XIN is PA14, where
+// the board's 24 MHz crystal sits and drives no digital clock with the
+// oscillator off - waited for by Xosc::init() for 4 000 000 polls, over half
+// a second at 48 MHz even at the six cycles a poll took without the
+// watchdog's serve(). The board fits no 32 kHz crystal and forbids enabling
+// XOSC32K (docs/boards/samc21j.md), so XOSC is the source that stays dead.
+// Normal mode: the WDT at 128 cycles of its 1.024 kHz clock, 125 ms nominal
+// - OSCULP32K's error, which letter c measures, is far from the factor of
+// four the wait is longer by. Without samc21/watchdog_wait.hpp the WDT
+// resets the board inside the wait; with it the wait clears the WDT at every
+// poll, answers false, and the letter goes on - timed on the kernel tick,
+// at least 250 ticks, twice the period. Window mode: the WDT at 1024
+// cycles with a closed window of 1024; no clear is safe there, so the wait
+// is refused at once - judged as a span on the kernel tick under two ticks
+// (2 ms), where the wait it would have spent is hundreds. The WDT disabled
+// after each, XOSC stopped.
+void tx_sources() {
+    constexpr XoscConfig dead{.hz = 24'000'000, .crystal = false};
+    constexpr WdtConfig normal{.period = WdtCycles::cyc128};
+    const bool armed = Watchdog::arm(normal);
+    const uint32_t n0 = Ticker::ticks();
+    const bool ready = Xosc::init(dead, 4'000'000UL);
+    const uint32_t spent_n = Ticker::ticks() - n0;
+    const bool still_on = Watchdog::enabled();
+    Xosc::stop();
+    const bool off = Watchdog::disable();
+    print(serial, "  Normal mode: the dead XOSC's wait answered ", ready ? "READY" : "not ready",
+          " after ", spent_n, " ticks, the WDT ", still_on ? "still running" : "NOT running",
+          " after it", crlf);
+    bench.verdict("the stage: the WDT armed in Normal mode at 128 cycles", armed);
+    // The wait's length: at least 250 ticks, twice the period's 125 ms - so
+    // it outlasted the WDT whatever OSCULP32K's error (letter c: well under
+    // a factor of two), and was served. The polls alone, 4 000 000 of at
+    // least six cycles at 48 MHz, are 500 ms.
+    bench.verdict("THE WAIT RETURNED UNDER A RUNNING WDT, cleared through it: not ready, at "
+                  "least 250 ticks (twice the period), the board not reset",
+                  !ready && still_on && spent_n >= 250u);
+    bench.verdict("and the WDT disabled after it", off);
+
+    constexpr WdtConfig windowed{
+        .period = WdtCycles::cyc1024,
+        .window_mode = true,
+        .window = WdtCycles::cyc1024,
+    };
+    const bool armed_w = Watchdog::arm(windowed);
+    const uint32_t t0 = Ticker::ticks();
+    const bool ready_w = Xosc::init(dead, 4'000'000UL);
+    const uint32_t spent = Ticker::ticks() - t0;
+    Xosc::stop();
+    const bool off_w = Watchdog::disable();
+    print(serial, "  Window mode: the wait answered ", ready_w ? "READY" : "not ready", " after ",
+          spent, " ticks", crlf);
+    bench.verdict("the stage: the WDT armed in Window mode", armed_w);
+    bench.verdict("THE WAIT IS REFUSED AT ONCE UNDER A WINDOW-MODE WDT: not ready, under two "
+                  "ticks, no clear made",
+                  !ready_w && spent < 2u);
+    bench.verdict("and the WDT disabled after it", off_w);
+    restore_wdt_boot_regs();   // CONFIG and EWCTRL as the boot found them (letter b's note)
+}
+
 /// t: the runtime's seven functions (rt/rt.cpp) over every alignment,
 /// length and overlap - rt/selftest.hpp's cases, the ones the host suite
 /// runs, against the symbols this image really links.
@@ -1626,6 +1701,7 @@ int main() {
     bench.letter('p', "NVIC priorities: preemption, and its absence", tp_priorities);
     bench.letter('i', "SIX REAL RESETS (reboots the board)", ti_resets, false);
     bench.letter('t', "the runtime's seven functions at every alignment (rt/rt.cpp)", tt_runtime);
+    bench.letter('x', "a dead XOSC waited for under the WDT, Normal and Window mode", tx_sources);
 
     // A pending token means a leg of letter i is waiting to be judged:
     // resume it instead of printing a banner nobody asked for - only

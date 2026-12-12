@@ -122,7 +122,13 @@ inline constexpr uint8_t nv_refused = 3;    ///< the store refused a byte or a r
 /// are skipped (endurance, exactly as in NvRecord::store), so `written`
 /// in the reply can be smaller than `len`: zero when the store already
 /// held them all. A request that leaves the store is answered with
-/// nv_bad_range and writes nothing.
+/// nv_bad_range and writes nothing. The bytes go down in address order:
+/// a record image (NvRecord::build()) posted whole writes its magic first,
+/// and a cut then can bring an old value back - a record keeps
+/// NvRecord::store()'s orders here only as the requests its comment
+/// orders, each posted once the last reply has come: the magic erased
+/// where it stands over anything but a valid record of this version, the
+/// bytes after it, then the magic.
 struct NvWrite {
     uint16_t addr;
     /// The source bytes, read as the writer advances: lent until the

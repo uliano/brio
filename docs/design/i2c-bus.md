@@ -561,6 +561,26 @@ Three decisions worth their line:
   the clients one by one is the application's decision.
 - **A timeout is not a completion.** The retry `Policy` is never
   consulted, since the host never spoke.
+- **An engine that needs one says so, and then cannot go without.** A
+  host type with a transfer only the arbiter's timeout can end declares
+  `needs_timeout`, and a `BusMaster` over it with `timeout_ticks` 0 does
+  not compile (`util/bus_master.hpp`'s `bus_needs_timeout()`). A wire
+  shared with another host is the case today: the program names its host
+  `OnSharedWire<Host>` (`util/i2c_bus.hpp`), and each family's host states
+  in `shared_wire_needs_timeout` whether a foreign START taken between its
+  `start()`'s read of the wire and its own START leaves the request in
+  flight behind a tenure that may never end. A peripheral that keeps a
+  bus state holds a START written while the bus is another's until the
+  bus is free ("A wire that is not free", the table), and the AVR's can
+  lose it in a BUSERR that raises no interrupt at all; there the
+  declaration asks for the timeout. The hosts that state it are the AVR
+  TWI's, the SAM C21's, the CH32V203 and CH32V303's and both STM32F4
+  peripherals', each asking for one. A host that does not state it - the
+  STM32G0's, the STM32H5's, the CH32V00x's, the CH32X035's and the
+  DesignWare host of the RP2040 and the RP2350 - cannot be named
+  `OnSharedWire<Host>` (a `static_assert` in `util/i2c_bus.hpp` refuses
+  it), so a program there declares no shared wire and keeps the window.
+  A host on a wire it alone controls is named plainly and pays nothing.
 
 With `timeout_ticks = 0` (the default) none of this exists: the
 generated code is byte-identical to the untimed arbiter's.

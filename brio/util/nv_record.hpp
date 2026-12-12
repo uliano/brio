@@ -6,17 +6,19 @@
  * record is one typed value at a fixed offset, checked by its version
  * byte and its CRC when loaded, updated in place with no second
  * committed copy, each store touching only the bytes that changed. An
- * update cut short (a refusal, a time-out, a power loss) that reached
- * the payload or the checksum leaves a record load() reports as "no
- * value", as an erased store and one written by an older layout are; one
- * that reached nothing leaves the previous record standing. Two tears
- * revive what should be gone: after clear(), which erases the magic byte
- * alone, a store cut short right after that byte makes the PREVIOUS
- * value valid again; and a store of a new version over an old record of
- * the same size, cut short right after the version byte, leaves the old
- * payload under the new version with the old checksum still matching,
- * so load() returns old-layout bytes as the new type - store()'s comment
- * has both sequences.
+ * update cut short (a refusal, a time-out, a power loss) leaves the
+ * previous record, the new one, or a record load() reports as "no value",
+ * as an erased store and one written by an older layout are - and a
+ * value no store wrote only where a torn payload's CRC-16 matches by
+ * chance (below); a value cleared or overwritten does not come back. Two
+ * orders make that so: a record is made valid last (its magic byte is
+ * written after every other byte of the store has landed) and made
+ * invalid first (a store over anything but a valid record of its own
+ * version, and clear(), erase the magic before anything else) - store()'s
+ * comment has the sequences. The orders are this type's: the writer
+ * active object below writes the bytes it is given in address order, the
+ * magic first, so a record handed to it as one image has none of them
+ * (build()'s comment).
  *
  * The smallest use names the value's type, a store and an offset, then
  * loads and stores it:
@@ -33,17 +35,22 @@
  * Who calls what, and from where. NvRecord is a set of synchronous
  * static functions with no state of its own and no critical section.
  * load() and valid() only read. store() and clear() wait: before each
- * operation and after the last one they poll the store's bounded
- * wait_ready(), so the call returns once the last operation is over, the
+ * read of the store, before each operation and after the last one they
+ * poll the store's bounded wait_ready(), so no read meets an operation
+ * in flight and the call returns once the last operation is over, the
  * store refused one, or a bounded wait gave up. The wait is one
  * operation per differing byte on a byte store and one per write unit
- * touched on a store that takes a run (below); on the AVR EA the
- * eight-byte panic record is one operation of 2.73 ms on the run path
- * where the byte path takes eight, 21.4 ms (docs/design/nv-journal.md,
- * "The EEPROM spelling's store: a byte, and a run where the silicon
- * writes one"). A caller that must not wait that long uses the writer
- * active object instead (util/nv_writer.hpp), which starts one operation
- * per dispatch and waits for nothing. The value passed to store() is
+ * touched on a store that takes a run, the magic's own operation added
+ * when it changes (below); on the AVR EA the eight-byte panic record
+ * onto an erased or cleared slot is two operations on the run path - the
+ * seven bytes after the magic, then the magic; one such operation of a
+ * page is 2.73 ms there - where the byte path takes eight
+ * (docs/design/nv-journal.md, "The EEPROM spelling's store: a byte, and
+ * a run where the silicon writes one"). A caller that must not wait that
+ * long uses the writer active object instead (util/nv_writer.hpp), which
+ * starts one operation per dispatch and waits for nothing - and writes in
+ * address order, so a record goes to it as the requests store()'s comment
+ * orders (util/nv_writer.hpp's NvWrite). The value passed to store() is
  * copied into a local image before the first write; the caller's object
  * is not kept.
  *
@@ -71,25 +78,38 @@
  * only when all three agree - an erased store (0xFF everywhere), a
  * record written by an older layout, and a write torn by a power loss
  * are all indistinguishable from "no value", which is exactly what the
- * caller can act on - with the two exceptions above: a store over a
- * cleared record writes the magic first, so a tear right after it
- * revives the old payload and its old checksum, which still agree, and
- * a store of a new version over a same-sized old record writes the
- * version before the checksum, so a tear between them leaves the old
- * payload readable as the new type. The
- * magic is deliberately not rewritten around each store: the checksum
- * already catches a tear inside the payload, and rewriting the magic
- * twice per store would wear one byte at twice the rate of the payload
- * it guards.
+ * caller can act on. The magic is the byte that makes a record valid,
+ * so it is the last one a store writes and the first one an
+ * invalidation writes: a store over an invalid record (erased, cleared,
+ * torn) writes the version, the checksum and the payload, waits for
+ * them, and only then the magic; a store over a magic that stands over
+ * anything but a valid record of its own version - another version, or a
+ * record an earlier store cut short left torn - erases the magic first,
+ * so neither an old payload under a new version byte nor a checksum half
+ * rewritten by two cut stores can line up with an old payload again. A
+ * store over a valid record of the same version leaves the magic alone:
+ * a cut in its body leaves a checksum that no longer matches the payload.
+ * That is a check of sixteen bits, not a proof: a torn payload whose
+ * CRC-16 happens to equal the checksum standing is a value no store
+ * wrote, read as valid. The magic is deliberately not rewritten around every store:
+ * that would wear one byte at twice the rate of the payload it guards,
+ * where it is now written only when the record goes from invalid to
+ * valid.
  *
  * The run. A run is a stretch of neighbouring bytes. A store whose
  * silicon writes several of them in one operation (a page buffer) says
  * so with two more verbs - the NvRunStore refinement below - and
  * store() then writes a run per operation instead of a byte: the same
  * bytes end up stored and the same count is returned, in as many
- * operations as the record touches write units. A store without them
- * is served a byte at a time. The choice is made at compile time from
- * the store's type; nothing is asked at run time.
+ * operations as the record's bytes after the magic touch write units,
+ * plus one for each write of the magic. The magic goes in an operation
+ * of its own even where its write unit holds the rest of the record:
+ * nothing in the store contract says that the bytes of one operation
+ * land together when the power fails during it, so a magic written in
+ * the same operation as the bytes it validates could land without them.
+ * A store without the run verbs is served a byte at a time. The choice
+ * is made at compile time from the store's type; nothing is asked at run
+ * time.
  *
  * Not built: wear levelling, journaling, more than one copy. Those are
  * policies that need a user with real numbers behind them; the
@@ -242,10 +262,8 @@ inline constexpr uint16_t nv_record_size =
  * T must be trivially copyable: the record is its object representation,
  * byte for byte, and nothing is serialized. `version` travels in the
  * header, so changing T's layout and bumping the version makes every
- * older record read back as "no value" instead of as garbage - but for
- * a store of the new version over it cut short right after its version
- * byte, which leaves the old payload readable as the new type (store()'s
- * comment). A monostate:
+ * older record read back as "no value" instead of as garbage, a store of
+ * the new version cut short included (store()'s comment). A monostate:
  * every verb is static and nothing is constructed (one record is one
  * place in one store, named by its type). `offset` is where its
  * nv_record_size<T> bytes live; nothing checks that two records or a
@@ -264,11 +282,11 @@ struct NvRecord {
         static_cast<uint16_t>(offset + nv_record_size<T>);
 
     /// The stored value, or nothing when the store holds no valid record
-    /// of this version at this offset (erased, older version, or a write
-    /// torn by a power loss) - or, after one of the two torn-write
-    /// sequences store()'s comment records, a previous value as if it
-    /// were current. Reads only; a store too small for the record's
-    /// offset answers nothing as well.
+    /// of this version at this offset (erased, older version, cleared, or
+    /// a write torn by a power loss). Reads only, and reads the store as
+    /// it is: a caller that may meet an operation in flight waits for the
+    /// store first. A store too small for the record's offset answers
+    /// nothing as well.
     static std::optional<T> load() {
         if (!fits()) {
             return std::nullopt;
@@ -299,30 +317,34 @@ struct NvRecord {
 
     /// Write the value, touching only the bytes that differ from what is
     /// already stored, and return when the last write is over. Returns
-    /// the number of bytes actually written - zero when the store
-    /// already held exactly this value, which is the endurance the whole
-    /// design is for. A store that refuses a byte or never becomes ready
-    /// ends the call: the count returned is what got through. When
-    /// nothing got through the previous record stands. The bytes go
-    /// down in address order, the magic first; over a valid record a
-    /// call ended part-way (a refusal, a time-out, a power loss) leaves
-    /// a checksum that no longer matches, and load() reports no value.
-    /// Over a record clear() invalidated, whose payload and checksum
-    /// clear() left in place, a call ended right after the magic (on a
-    /// byte store, or a run store whose first run is the magic alone)
-    /// makes the OLD record valid again: PersistentPanic's take() then a
-    /// report() cut there brings back the failure take() consumed. Over
-    /// a valid record of an OLDER version with the same size, a call
-    /// ended right after the version byte (the checksum comes later in
-    /// address order) leaves the old payload and its still-matching
-    /// checksum under the new version, and load() returns those bytes as
-    /// the new type.
-    /// Zero, writing nothing, when the store is too small for the
-    /// record's offset.
+    /// the number of byte writes made - zero when the store already held
+    /// exactly this value, which is the endurance the whole design is
+    /// for. A store that refuses a byte or never becomes ready ends the
+    /// call: the count returned is what got through.
     ///
-    /// On an NvRunStore the differing bytes go a run per operation, and
-    /// every read waits for the store to be idle first; on a byte store
-    /// each differing byte is an operation of its own.
+    /// The order, which is what makes a call ended part-way (a refusal,
+    /// a time-out, a power loss) leave the previous record, the new one
+    /// or no record - never a value cleared or overwritten before, the
+    /// CRC-16's chance match aside (the header comment):
+    ///  1. invalid first: when the magic stands over anything but a
+    ///     valid record of this version - another version, or a record an
+    ///     earlier store cut short left torn - the magic is erased before
+    ///     anything else, so neither an old payload under the new version
+    ///     byte nor a checksum half rewritten by two cut stores can line
+    ///     up with the old payload again;
+    ///  2. the body: the version, the checksum and the payload, in
+    ///     address order, each differing byte (or run) after the store
+    ///     is idle. Over a valid record of this version a cut here leaves
+    ///     a checksum that no longer matches the payload, which load()
+    ///     rejects (the CRC-16's limit, the header comment's); over an
+    ///     invalid one the magic still says no record;
+    ///  3. valid last: once the body has landed, the magic, when it is
+    ///     not already there - an operation of its own on a store that
+    ///     takes a run.
+    /// So a record clear() invalidated stays invalid through any cut of a
+    /// later store until that store's last write. Every read of the store
+    /// here follows a wait for it to be idle. Zero, writing nothing, when
+    /// the store is too small for the record's offset.
     static uint16_t store(const T& value) {
         if (!fits()) {
             return 0;
@@ -330,61 +352,35 @@ struct NvRecord {
         uint8_t image[nv_record_size<T>];
         build(value, image);
         uint16_t written = 0;
-        if constexpr (NvRunStore<S>) {
-            uint16_t i = 0;
-            while (i < nv_record_size<T>) {
-                if (!S::wait_ready()) {
-                    break;
-                }
-                const NvRunScan r = nv_scan_run<S>(offset, image, i, nv_record_size<T>);
-                if (r.len == 0) {
-                    break;
-                }
-                if (!S::write_run(static_cast<uint16_t>(offset + r.from),
-                                  image + r.from, r.len)) {
-                    break;
-                }
-                written = static_cast<uint16_t>(written + r.changed);
-                i = r.resume;
-            }
+        if (write_ordered(image, written)) {
             (void)S::wait_ready();
-            S::finish();
-            return written;
         }
-        for (uint16_t i = 0; i < nv_record_size<T>; ++i) {
-            const uint16_t addr = static_cast<uint16_t>(offset + i);
-            if (S::read(addr) == image[i]) {
-                continue;
-            }
-            if (!S::wait_ready() || !S::write(addr, image[i])) {
-                break;
-            }
-            ++written;
-        }
-        (void)S::wait_ready();
         S::finish();
         return written;
     }
 
     /// Invalidate the record with one byte write: the magic goes to the
     /// erased pattern and load() reports nothing from here on. The
-    /// payload and its checksum are left as they are - this is a
-    /// "consume it" verb, not a scrub, and that is its limit: the next
-    /// store() writes the magic first, so a store cut short right after
-    /// that byte makes this record valid again (store()'s comment). A
-    /// consume that must hold through any later tear needs a scrub of
-    /// the checksum too, which nothing here does. Waits for the write
-    /// like store(); true when the magic is
-    /// erased (or already was), false when the store refused or never
-    /// became ready.
+    /// payload and its checksum are left as they are: the magic is what
+    /// validates them, and a later store() writes it only after its own
+    /// body has landed (store()'s comment), so no cut of that store
+    /// brings this record back. Waits for the store before it reads it
+    /// and for the write after it; true when the magic is erased (or
+    /// already was), false when the store refused or never became ready.
     static bool clear() {
         if (!fits()) {
             return false;
         }
+        if (!S::wait_ready()) {
+            S::finish();
+            return false;
+        }
         if (S::read(offset) == 0xFFu) {
+            S::finish();
             return true;
         }
-        const bool ok = S::wait_ready() && S::write(offset, 0xFFu);
+        constexpr uint8_t erased = 0xFFu;
+        const bool ok = write_one(0, &erased);
         const bool settled = S::wait_ready();
         S::finish();
         return ok && settled;
@@ -392,7 +388,12 @@ struct NvRecord {
 
     /// The record's bytes as they would be stored. Exposed so a caller
     /// that must write from a context where reads are unsafe (a panic
-    /// reporter) can hand the image to the store itself.
+    /// reporter) can hand the image to the store itself; such a caller
+    /// keeps store()'s order - the magic, image[0], erased first unless
+    /// it stands over a valid record of this version (another version, or
+    /// a record a cut store or clear left torn, is erased first), the
+    /// body next, the magic written last, after the rest has landed - or
+    /// a cut can bring an old value back.
     static void build(const T& value, uint8_t (&image)[nv_record_size<T>]) {
         const uint8_t* const bytes = reinterpret_cast<const uint8_t*>(&value);
         uint16_t crc = 0xFFFFu;
@@ -407,6 +408,80 @@ struct NvRecord {
     }
 
 private:
+    /// One byte of the image at offset `at` of the record, as one
+    /// operation: write() on a byte store, a run of one on a store that
+    /// takes a run (so the record never falls back to the byte verb).
+    static bool write_one(uint16_t at, const uint8_t* src) {
+        const uint16_t addr = static_cast<uint16_t>(offset + at);
+        if constexpr (NvRunStore<S>) {
+            return S::write_run(addr, src, 1);
+        } else {
+            return S::write(addr, *src);
+        }
+    }
+
+    /// store()'s three steps; false when a step ended the call (a
+    /// refusal or a wait that gave up), `written` counting what got
+    /// through either way.
+    static bool write_ordered(const uint8_t (&image)[nv_record_size<T>], uint16_t& written) {
+        constexpr uint8_t erased = 0xFFu;
+        // 1. Invalid first: a magic over anything but a valid record of this
+        // version - another version, or a record an earlier store or clear
+        // left torn - is erased before anything else.
+        if (!S::wait_ready()) {
+            return false;
+        }
+        if (S::read(offset) == nv_record_magic && !load().has_value()) {
+            if (!write_one(0, &erased)) {
+                return false;
+            }
+            ++written;
+        }
+        // 2. The body, everything after the magic.
+        if constexpr (NvRunStore<S>) {
+            uint16_t i = 1;
+            while (i < nv_record_size<T>) {
+                if (!S::wait_ready()) {
+                    return false;
+                }
+                const NvRunScan r = nv_scan_run<S>(offset, image, i, nv_record_size<T>);
+                if (r.len == 0) {
+                    break;
+                }
+                if (!S::write_run(static_cast<uint16_t>(offset + r.from),
+                                  image + r.from, r.len)) {
+                    return false;
+                }
+                written = static_cast<uint16_t>(written + r.changed);
+                i = r.resume;
+            }
+        } else {
+            for (uint16_t i = 1; i < nv_record_size<T>; ++i) {
+                if (!S::wait_ready()) {
+                    return false;
+                }
+                if (S::read(static_cast<uint16_t>(offset + i)) == image[i]) {
+                    continue;
+                }
+                if (!S::write(static_cast<uint16_t>(offset + i), image[i])) {
+                    return false;
+                }
+                ++written;
+            }
+        }
+        // 3. Valid last, once the body has landed.
+        if (!S::wait_ready()) {
+            return false;
+        }
+        if (S::read(offset) != image[0]) {
+            if (!write_one(0, &image[0])) {
+                return false;
+            }
+            ++written;
+        }
+        return true;
+    }
+
     /// The store may be smaller than the record's offset asks for. Not
     /// constexpr: a store's size() is a fact of the silicon it stands
     /// for, and the concept does not demand a compile-time one.

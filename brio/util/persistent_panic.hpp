@@ -55,11 +55,13 @@
  * Size. Eight bytes of the store (four of header, four of record). On
  * a store that takes a run (util/nv_record.hpp's NvRunStore) whose
  * write unit holds all eight - an `offset` on a unit boundary of eight
- * bytes or more - report() is one operation; on a byte store it is one
- * per differing byte. Measured on the AVR EA: one operation of 2.73 ms
- * where the byte path takes eight, 21.4 ms (docs/design/nv-journal.md,
- * "The EEPROM spelling's store: a byte, and a run where the silicon
- * writes one").
+ * bytes or more - persist() into an erased or consumed slot is two
+ * operations: the seven bytes after the magic, then the magic, which
+ * NvRecord writes last and alone so that a cut leaves no record rather
+ * than a revived one; on a byte store it is one operation per differing
+ * byte. On the AVR EA one operation of a page is 2.73 ms
+ * (docs/design/nv-journal.md, "The EEPROM spelling's store: a byte, and
+ * a run where the silicon writes one").
  * Endurance. Written once per panic and cleared once per boot that
  * finds one, so the wear is one erase/write per failure, not per run.
  */
@@ -137,9 +139,9 @@ struct PersistentPanic {
     /// single byte write (NvRecord::clear(), which waits for it). A
     /// second call returns nothing once the clear went through: its
     /// answer is not read here, so a store that refused the write leaves
-    /// the record for the next call, and a report() torn right after the
-    /// magic byte brings the consumed record back (nv_record.hpp,
-    /// store()'s comment).
+    /// the record for the next call. A later persist() cut short leaves
+    /// no record at all, never the consumed one again: NvRecord writes
+    /// the magic last (nv_record.hpp, store()'s comment).
     static std::optional<PanicRecord> take() {
         const std::optional<PanicRecord> r = peek();
         if (r) {

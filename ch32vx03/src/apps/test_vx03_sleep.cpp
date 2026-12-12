@@ -120,8 +120,14 @@
 //      not; the domain back on the crystal after, and taken back first by
 //      a boot that found it elsewhere
 //
+// The CH32V203's 32 KB parts build it as four images (the groups line);
+// the CH32V203C8 as two, the letters that end in the suite's own boot and
+// the ones that reset the board (the groups.v203c8 line), each image above
+// a twentieth of the part's flash; the CH32V303CB and VC as one.
+//
 // build: boards = v203c6,v203c8,v303cb,v303vc
 // build: groups = abcdh,efgij,kwp,lrx
+// build: groups.v203c8 = abcdefhjk,gilprwx
 // build: monitor_speed = 115200
 
 #include <stdint.h>

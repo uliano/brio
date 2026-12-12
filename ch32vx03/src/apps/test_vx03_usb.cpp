@@ -132,7 +132,7 @@
 // The host/device controller's own letters are listed in test_vx03_usbfs.
 //
 // build: boards = v203c6,v203c8
-// build: groups = auoc,ayj,awv,as,ahd,ak,r
+// build: groups = auoc,ayj,aw,as,ahd,ak,r,av
 // build: monitor_speed = 115200
 
 #include <stdint.h>

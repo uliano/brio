@@ -279,7 +279,9 @@ the RCC still holds the old prescalers when the users are asked.
 `hse_start`/`hse_stop`/`hse_ready`/`hse_in_low_power`, `lsi_enable`/
 `lsi_start`/`lsi_stop`/`lsi_ready` - the `enable` verb returning at once
 and the `start` verb waiting a bounded time, which is what lets a
-program time a ramp. The PLL: `pll_start(from_hse, divided, mul)`,
+program time a ramp - the LSI's bound its own, `lsi_start_turns`, at
+least 20 ms: four times the datasheets' typical start with the LSE
+stopped, which the bound the other roots share does not cover. The PLL: `pll_start(from_hse, divided, mul)`,
 `pll_stop`, `pll_ready`, `pll_from_hse`, `pll_input_divided`,
 `pll_multiplier`. The switch and the dividers: `sysclk_select`,
 `sysclk_status`, `prescalers`, `hpre_code`, `ppre1_code`, `ppre2_code`,

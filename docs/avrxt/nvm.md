@@ -52,12 +52,15 @@ store it lives in (`EepromStore`, the EEPROM) and the byte offset where
 it starts, 16 - and the record takes four header bytes (a magic byte,
 the version, a CRC-16) plus the payload, eight bytes here, 16 to 23;
 `load()` returns the stored value, or nothing when the EEPROM holds no
-valid record of this version at that offset (erased, an older layout, a
-write torn by a power loss - but for the two torn-write sequences
-`util/nv_record.hpp`'s `store()` comment records, after which an old
-value comes back as if current); `store()` writes only the bytes that differ
-from what is stored and returns how many it wrote, zero when the value
-is already there.
+valid record of this version at that offset (erased, an older layout,
+cleared, a write torn by a power loss); `store()` writes only the bytes
+that differ from what is stored and returns how many it wrote, zero when
+the value is already there. A store cut short leaves the previous
+record, the new one or none, never a value cleared or overwritten before
+(a checksum of sixteen bits matching a torn payload by chance aside): the
+record's magic byte is written last, once the rest has landed, and erased
+first when what it stands over is not a valid record of this version
+(`util/nv_record.hpp`, `store()`'s comment).
 
 What decides correctness even there:
 
@@ -71,7 +74,8 @@ What decides correctness even there:
   every differing byte is an erase-and-write of about 10 ms (10087 us
   measured on an AVR128DB48, below); on the EA the differing bytes of
   one 8-byte page are one operation of about 2.6 ms, or 5.2 ms when it
-  must erase and write. Called from an active object's handler, that
+  must erase and write, and a store that makes the record valid adds
+  one more for the magic byte alone. Called from an active object's handler, that
   time is taken from every other active object; the writer that does
   not block is `NvWriter` ("Writing the EEPROM without stalling"
   below), and it needs the NVMCTRL vector bound by the program with
@@ -673,6 +677,7 @@ erase cycles:
 | scratch pages 24..27 | 3 each | 1000 | ~330 |
 | the other scratch pages 2..31 | 2 each | 1000 | ~500 |
 | EEPROM bytes 0..7, 16..23, 32..63, 96..103 | at most 10 | 100k | ~10000 |
+| EEPROM bytes 72..79 (letter c's cut record) | at most 77 (byte 72, the magic: seven a cut, eleven cuts) | 100k | ~1300 |
 | User Row | 0 | Flash class | - |
 
 Letter `u` costs the User Row **one erase cycle per run** and is
@@ -944,11 +949,8 @@ same request through a store without the run verb (the suite's
 `EepromByteStore`, the same EEPROM with the verb hidden) is eight
 operations and eight interrupts, 21.58 to 21.60 ms.
 
-The panic record's report with interrupts masked, onto an erased page
-0: **2.73 ms on the run path** (54 507 to 54 747 cycles) - one operation
-of page 0, timed in the same run at 53 399 to 53 663, plus 1000 to 1264
-cycles of the reporter's own work - against **21.37 to 21.45 ms on the
-byte path**, eight operations to within 0.33 %.
+One operation of page 0, the panic slot, takes 53 399 to 53 663
+cycles (2.67 to 2.68 ms at 20 MHz).
 
 A run's CPU cost, masked, eight differing bytes: **the scan 319
 cycles** (the first and last differing byte within the room: eight
@@ -962,12 +964,11 @@ operation it is 0.15 %. The byte path spends about the same CPU in
 total - eight `EepromStore::write`s at 78 - but in eight dispatches
 and eight operations.
 
-A 12-byte record over two pages, stored under a 1 ms alarm: on the run
-path the longest gap between two alarm runs is **20 002 cycles** for a
+A 12-byte record over two pages, stored under a 1 ms alarm on the run
+path: the longest gap between two alarm runs is **20 002 cycles** for a
 period of 20 000 - nothing held the interrupt, because the record waits
-for the EEPROM before every read; on the byte path it is 54 493 to
-54 744 cycles: each read of the next byte holds the CPU and the alarm to
-the end of the write before it.
+for the EEPROM before every read. A read made while an operation runs
+would hold the CPU and the alarm to the end of it (the bus wait above).
 
 **EEWP**: set, every verb refuses; the raw sequence past the driver is
 refused by the silicon with WRITEPROTECT, an erase included, the byte
@@ -990,6 +991,7 @@ EEPER alone):
 | 40..47 (letter b's second page) | b | at most 16 (byte 40) | 100k | ~6000 |
 | 48..55 (letter e's page) | e | at most 15 (byte 48) | 100k | ~6600 |
 | 56 | f | 2 | 100k | ~50000 |
+| 72..79 (letter c's cut record) | c | at most 77 (byte 72) | 100k | ~1300 |
 | 96..103 (the writer's run) | c | 6 | 100k | ~16000 |
 | 104..119 (letter e's record, pages 13 and 14) | e | 5 | 100k | ~20000 |
 
@@ -1012,12 +1014,6 @@ Driver gaps - the chapter's features this driver does not implement:
   writes its EEPROM a byte per operation, so its room would be one and
   the verb would change only the writers' loop (the item below):
   adopted in its family's phase.
-- **`NvRecord::store`'s byte path reads the next byte before it waits
-  for the previous write** - the path the DA/DB's store takes. The run
-  path waits before every read (on the AVR EA such a read is a bus wait
-  that holds the CPU and its interrupts to the operation's end,
-  measured above); the byte path keeps its shape until the DA/DB adopt
-  the run verb in their family's phase.
 - **The VLM as a write guard (AVR EA, 11.3.3)**: declined until a
   battery-powered program needs a write refused near the brown-out
   level; `supply_guarded()` covers the erratum on a mains-powered one.
@@ -1063,8 +1059,22 @@ Implemented but not bench verified:
   codes** (the EA's collision is measured, above). The
   driver's own sequencing waits for the busy flags and passes through
   NOCMD, so it cannot produce either; they have never been seen.
+- **The record's write orders on the silicon** (`test_avr_nvm` c, its
+  cut store): a store cut after every number of operations from none to
+  the whole, over a cleared record and as a new version over a valid
+  one, never bringing an old value back, and no read of the EEPROM
+  meeting an operation in flight. The host suite (`test_nv_record`)
+  judges the same orders on a byte store and on run stores of five
+  write units; letter c on the AVR128DB64 (the byte path) and on the
+  AVR64EA48 (the run path) would measure them.
+- **The AVR EA's record paths with the magic written last**: the
+  panic record's report onto an erased page as two operations, about
+  2 x 2.67 ms (letter c's verdict), and the byte path's record store
+  under the 1 ms alarm holding no interrupt (letter e's): letters c and
+  e on the AVR64EA48.
 - **A power loss during a write.** The checksum is designed to catch a
-  torn record and does so against a corrupted byte, but no test has cut
-  the supply mid-write. The data sheet's advice (11.3.3) - enable the
+  torn record and does so against a corrupted byte, and the cut store
+  above stops a store between two operations, but no test has cut the
+  supply mid-write. The data sheet's advice (11.3.3) - enable the
   BOD, use the VLM to refuse a write near the brown-out level - is not
   implemented as policy anywhere.

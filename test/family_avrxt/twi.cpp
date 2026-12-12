@@ -412,3 +412,17 @@ void timed_bus_surface() {
     (void)TimedTwiBus::rejected_count();
     (void)TimedTwiBus::stale_events();
 }
+
+// A host declared on a wire shared with another host needs the arbiter's
+// timeout (util/i2c_bus.hpp's OnSharedWire): with one it compiles
+// (neg/twi_multi_host_without_timeout.cpp is the refusal without).
+using SharedHost0 = OnSharedWire<Host0>;
+static_assert(SharedHost0::needs_timeout && Host0::shared_wire_needs_timeout);
+static_assert(!bus_needs_timeout<Host0>() && bus_needs_timeout<SharedHost0>());
+using SharedTwiBus = I2cBus<SharedHost0, AvrPlatform, 4, BusPassThrough,
+                            ticks_from_ms<AvrPlatform>(250)>;
+
+void shared_bus_surface() {
+    SharedTwiBus::init();
+    (void)SharedTwiBus::rejected_count();
+}

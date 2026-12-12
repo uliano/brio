@@ -51,6 +51,7 @@ struct FakeStore {
     static inline bool ready_flag_ = false;
     static inline uint16_t finishes = 0;
     static inline uint16_t reads_while_busy = 0;   ///< reads during a write
+    static inline int32_t power_left = -1;   ///< writes before the cut; -1 never
 
     static void reset(bool deferred = false) {
         for (uint16_t i = 0; i < bytes; ++i) {
@@ -60,6 +61,7 @@ struct FakeStore {
         refuse_next = busy_flag = false;
         defer = deferred;
         interrupt_armed = ready_flag_ = false;
+        power_left = -1;
     }
 
     static constexpr uint16_t size() { return bytes; }
@@ -75,6 +77,12 @@ struct FakeStore {
             refuse_next = false;
             ++refusals;
             return false;
+        }
+        if (power_left == 0) {
+            return true;              // the chip is off: nothing lands
+        }
+        if (power_left > 0) {
+            --power_left;
         }
         if (defer) {
             busy_flag = true;
@@ -667,7 +675,11 @@ void same_as_byte_path() {
         const T v = step_value<T>(step);
         uint8_t image[nv_record_size<T>];
         RunRec::build(v, image);
-        const uint16_t units = Store::units_differing(offset, image, nv_record_size<T>);
+        // The body's units, then the magic in an operation of its own
+        // when it changes (written last, util/nv_record.hpp).
+        const uint16_t units = static_cast<uint16_t>(
+            Store::units_differing(offset + 1, image + 1, nv_record_size<T> - 1) +
+            (Store::cells[offset] != image[0] ? 1u : 0u));
         const uint16_t ops_before = Store::run_ops;
         const uint16_t n_byte = ByteRec::store(v);
         const uint16_t n_run = RunRec::store(v);
@@ -721,19 +733,251 @@ TEST_CASE("the record on a run store: the byte path's bytes and count, a run "
     sweep<Wide, 64>();
 }
 
-TEST_CASE("the byte path reads the next byte while the last one is still "
-          "being written; the run path waits before every read") {
-    FakeStore::reset(true);
+TEST_CASE("every path waits for the store before every read") {
+    FakeStore::reset(true);   // deferred: a read before a wait would show
     (void)Rec::store(Settings{0x1234, 0x56, 0x78});
-    CHECK(FakeStore::reads_while_busy > 0);
+    (void)Rec::store(Settings{0x4321, 0x65, 0x87});
+    (void)Rec::clear();
+    CHECK(FakeStore::reads_while_busy == 0);
 
     using Store = RunStore<8>;
     using RunRec = NvRecord<Settings, Store, 4>;   // straddles a unit boundary
     Store::reset(true);
     (void)RunRec::store(Settings{0x1234, 0x56, 0x78});
+    // From erased: the body's two units ([5..7] and [8..11]), then the
+    // magic alone.
+    CHECK(Store::run_ops == 3);
     (void)RunRec::store(Settings{0x4321, 0x65, 0x87});
-    CHECK(Store::run_ops == 4);   // two units, twice
+    // The magic stands: the checksum's unit and the payload's.
+    CHECK(Store::run_ops == 5);
+    (void)RunRec::clear();
     CHECK(Store::reads_while_busy == 0);
+}
+
+namespace {
+
+bool same(const std::optional<Settings>& v, const Settings& w) {
+    return v && v->a == w.a && v->b == w.b && v->c == w.c;
+}
+
+/// The orders store() keeps, on store S cut after every number of writes
+/// (or operations) it lets through, from none to past the whole store:
+/// over a record clear() invalidated, over a valid record of another
+/// version, over a valid record of its own version. Every cut leaves the
+/// previous record, the new one or none - and the previous one only where
+/// it was still valid and the cut came before anything landed.
+template <typename S>
+void cut_at_every_write() {
+    using V1 = NvRecord<Settings, S, 8, 1>;
+    using V2 = NvRecord<Settings, S, 8, 2>;
+    const Settings a{0x1234, 0x56, 0x78};
+    const Settings b{0x4321, 0x65, 0x87};
+    constexpr int32_t cuts = 3 * nv_record_size<Settings>;
+
+    // 1. Over a cleared record: the old value never comes back.
+    int32_t first_new = -1;
+    for (int32_t cut = 0; cut <= cuts; ++cut) {
+        S::reset();
+        (void)V1::store(a);
+        REQUIRE(V1::clear());
+        S::power_left = cut;
+        (void)V1::store(b);
+        S::power_left = -1;
+        const std::optional<Settings> v = V1::load();
+        CAPTURE(cut);
+        CHECK(!same(v, a));
+        if (same(v, b)) {
+            if (first_new < 0) first_new = cut;
+        } else {
+            CHECK(!v.has_value());
+            CHECK(first_new < 0);          // once whole, every longer run is whole
+        }
+        (void)V1::store(b);               // the power back: the next store completes it
+        CHECK(same(V1::load(), b));
+    }
+    CHECK(first_new > 1);                  // more than the magic alone is needed
+
+    // 2. A new version over a valid old record: the old payload never
+    //    reads as the new type.
+    first_new = -1;
+    for (int32_t cut = 0; cut <= cuts; ++cut) {
+        S::reset();
+        (void)V1::store(a);
+        S::power_left = cut;
+        (void)V2::store(b);
+        S::power_left = -1;
+        const std::optional<Settings> v = V2::load();
+        CAPTURE(cut);
+        CHECK(!same(v, a));
+        CHECK(V1::valid() == (cut == 0));  // the first write is the old magic's erase
+        if (same(v, b)) {
+            if (first_new < 0) first_new = cut;
+        } else {
+            CHECK(!v.has_value());
+            CHECK(first_new < 0);
+        }
+    }
+    CHECK(first_new > 2);
+
+    // 3. Over a valid record of its own version: the old value before
+    //    anything landed, the new one once everything did, none between.
+    first_new = -1;
+    for (int32_t cut = 0; cut <= cuts; ++cut) {
+        S::reset();
+        (void)V1::store(a);
+        S::power_left = cut;
+        (void)V1::store(b);
+        S::power_left = -1;
+        const std::optional<Settings> v = V1::load();
+        CAPTURE(cut);
+        if (cut == 0) {
+            CHECK(same(v, a));
+        } else if (same(v, b)) {
+            if (first_new < 0) first_new = cut;
+        } else {
+            CHECK(!v.has_value());
+            CHECK(first_new < 0);
+        }
+    }
+    CHECK(first_new >= 1);
+}
+
+} // namespace
+
+namespace {
+
+/// Cut after cut: a seeded sequence of stores of two versions and of
+/// clears, each cut short after a number of writes (or operations) drawn
+/// at random, or let through whole - so a cut lands on a record an
+/// earlier cut left torn, as in the field. After every step, for each
+/// version: no record, the record that version held before the step, or
+/// the value the step itself stored - never another (a value cleared or
+/// overwritten coming back). The values are drawn at random too, so two
+/// cuts inside the checksum meet a low byte equal to an old one's - one
+/// draw in 256 of those, the sequence the case below spells out; a CRC-16
+/// chance match on a torn payload would read as a value no store wrote and
+/// fail here too, and no seed below meets one.
+template <typename S>
+uint32_t cut_after_cut(uint32_t seed, uint32_t steps) {
+    using V1 = NvRecord<Settings, S, 8, 1>;
+    using V2 = NvRecord<Settings, S, 8, 2>;
+    uint32_t x = seed;
+    const auto next = [&x](uint32_t n) {
+        x = x * 1664525u + 1013904223u;          // the classic LCG, full period mod 2^32
+        return (x >> 8) % n;
+    };
+    uint32_t violations = 0;
+    S::reset();
+    for (uint32_t step = 0; step < steps; ++step) {
+        const std::optional<Settings> before1 = V1::load();
+        const std::optional<Settings> before2 = V2::load();
+        const uint32_t op = next(5);             // 0..1 store v1, 2..3 store v2, 4 clear
+        const Settings v{static_cast<uint16_t>(next(65536)), static_cast<uint8_t>(next(256)),
+                         static_cast<uint8_t>(next(256))};
+        const uint32_t cut = next(12);           // 0..10 a cut, 11 whole
+        S::power_left = cut == 11u ? -1 : static_cast<int32_t>(cut);
+        if (op < 2u) {
+            (void)V1::store(v);
+        } else if (op < 4u) {
+            (void)V2::store(v);
+        } else if (next(2) == 0u) {
+            (void)V1::clear();
+        } else {
+            (void)V2::clear();
+        }
+        S::power_left = -1;
+        const std::optional<Settings> after1 = V1::load();
+        const std::optional<Settings> after2 = V2::load();
+        const auto allowed = [&](const std::optional<Settings>& after,
+                                 const std::optional<Settings>& before, bool stored_here) {
+            if (!after) return true;
+            if (before && same(after, *before)) return true;
+            return stored_here && same(after, v);
+        };
+        if (!allowed(after1, before1, op < 2u) || !allowed(after2, before2, op >= 2u && op < 4u)) {
+            ++violations;
+        }
+    }
+    return violations;
+}
+
+} // namespace
+
+TEST_CASE("cut after cut, stores of two versions and clears: never a value "
+          "cleared or overwritten before") {
+    for (uint32_t seed = 1; seed <= 8u; ++seed) {
+        CAPTURE(seed);
+        CHECK(cut_after_cut<FakeStore>(seed, 40'000) == 0u);
+        CHECK(cut_after_cut<RunStore<1>>(seed, 10'000) == 0u);
+        CHECK(cut_after_cut<RunStore<4>>(seed, 10'000) == 0u);
+        CHECK(cut_after_cut<RunStore<8>>(seed, 10'000) == 0u);
+    }
+}
+
+TEST_CASE("two cuts inside the checksum do not line it up with the old payload") {
+    // The sequence a search found against a store that erased the magic
+    // only for a version change: a valid record a, a store of b cut after
+    // its first write (the checksum's low byte), a store of c cut the same
+    // way - where c's low checksum byte is a's, a's checksum over a's
+    // payload stood again. Three values chosen so: their CRC-16s' low
+    // bytes, a's and c's, equal, b's not.
+    using Rec1 = NvRecord<Settings, FakeStore, 8, 1>;
+    const Settings a{0x45d3, 0x79, 0xdd};
+    const Settings b{0xe8ad, 0xeb, 0xb3};
+    const Settings c{0xd156, 0x0f, 0xc7};
+    FakeStore::reset();
+    (void)Rec1::store(a);
+    FakeStore::power_left = 1;
+    (void)Rec1::store(b);
+    FakeStore::power_left = -1;
+    CHECK(!Rec1::load().has_value());   // the stage: a's checksum no longer stands
+    FakeStore::power_left = 1;
+    (void)Rec1::store(c);
+    FakeStore::power_left = -1;
+    CHECK(!same(Rec1::load(), a));
+}
+
+TEST_CASE("a store cut after any write leaves the previous record, the new "
+          "one or none: never a cleared value, never an old version's bytes") {
+    cut_at_every_write<FakeStore>();
+    cut_at_every_write<RunStore<1>>();
+    cut_at_every_write<RunStore<4>>();
+    cut_at_every_write<RunStore<8>>();
+    cut_at_every_write<RunStore<16>>();
+}
+
+TEST_CASE("a version change erases the old magic first and writes the new one "
+          "last") {
+    FakeStore::reset();
+    using V1 = NvRecord<Settings, FakeStore, 8, 1>;
+    using V2 = NvRecord<Settings, FakeStore, 8, 2>;
+    (void)V1::store(Settings{1, 2, 3});
+    FakeStore::writes = 0;
+    // The same payload under another version: the version byte, and the
+    // magic twice (erased, then written) - the payload and its checksum
+    // are already the bytes the new record wants.
+    CHECK(V2::store(Settings{1, 2, 3}) == 3);
+    CHECK(V2::valid());
+    CHECK(!V1::valid());
+}
+
+TEST_CASE("a consumed panic record never comes back, wherever the next report "
+          "is cut") {
+    using Panic = PersistentPanic<FakeStore, 0>;
+    for (int32_t cut = 0; cut <= 9; ++cut) {
+        FakeStore::reset();
+        Panic::persist(PanicCode::assert_failed, 0x11);
+        REQUIRE(Panic::take().has_value());
+        FakeStore::power_left = cut;
+        Panic::persist(PanicCode::kernel_fault, 0x22);
+        FakeStore::power_left = -1;
+        const std::optional<PanicRecord> r = Panic::peek();
+        CAPTURE(cut);
+        if (r) {
+            CHECK(r->code == static_cast<uint8_t>(PanicCode::kernel_fault));
+            CHECK(r->context == 0x22);
+        }
+    }
 }
 
 TEST_CASE("a power cut between the runs of a store leaves the old value, the "
@@ -777,8 +1021,8 @@ TEST_CASE("a power cut between the runs of a store leaves the old value, the "
     CHECK(saw_none == needed - 1);   // every cut strictly inside the store
 }
 
-TEST_CASE("the panic record on a run store is one operation, and is taken "
-          "once") {
+TEST_CASE("the panic record on a run store is two operations - the body, "
+          "then the magic - and is taken once") {
     using Store = RunStore<8>;
     using Panic = PersistentPanic<Store, 0>;
     using BytePanic = PersistentPanic<FakeStore, 0>;
@@ -786,7 +1030,7 @@ TEST_CASE("the panic record on a run store is one operation, and is taken "
     FakeStore::reset();
     Panic::persist(PanicCode::assert_failed, 0x5A);   // the writing half, before the breakpoint
     BytePanic::persist(PanicCode::assert_failed, 0x5A);
-    CHECK(Store::run_ops == 1);
+    CHECK(Store::run_ops == 2);
     CHECK(FakeStore::writes == nv_record_size<PanicRecord>);   // eight, one each
     for (uint16_t i = 0; i < 8; ++i) {
         CHECK(Store::cells[i] == FakeStore::cells[i]);
@@ -795,14 +1039,15 @@ TEST_CASE("the panic record on a run store is one operation, and is taken "
     REQUIRE(r.has_value());
     CHECK(r->code == static_cast<uint8_t>(PanicCode::assert_failed));
     CHECK(r->context == 0x5A);
-    CHECK(Store::ops == 2);           // the take's clear is a byte: one more
+    CHECK(Store::ops == 3);           // the take's clear is a byte: one more
     CHECK(!Panic::take().has_value());
 
-    // Off a unit boundary the eight bytes straddle two units: two runs.
+    // Off a unit boundary the eight bytes straddle two units: two runs
+    // for the body, then the magic.
     using Straddling = PersistentPanic<Store, 12>;
     Store::reset();
     Straddling::persist(PanicCode::kernel_fault, 1);
-    CHECK(Store::run_ops == 2);
+    CHECK(Store::run_ops == 3);
     CHECK(Straddling::pending());
 }
 

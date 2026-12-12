@@ -111,8 +111,9 @@ inaccurate - "the exact time-out period may vary from device-to-device"
 (23.5.3) - so a watchdog margin here is a real margin and not a rounding.
 And CTRLA.ENABLE, CTRLA.ALWAYSON, CTRLA.WEN, CONFIG.PER, CONFIG.WINDOW
 and EWCTRL.EWOFFSET are all loaded from the NVM User Row at power-on
-(23.6.2.2): what a program finds in those registers at boot is what the
-fuse row says. `samc21/nvm.hpp`'s `NvmUserRow` reads that row, so the two
+(23.6.2.2): what a program finds in those registers after a power-on
+reset is what the fuse row says - and after a user reset, what the
+program before it last wrote (the bench findings below). `samc21/nvm.hpp`'s `NvmUserRow` reads that row, so the two
 drivers describe the same thing from two directions and must agree.
 
 **Three periods, one encoding.** CONFIG.PER (the time-out, or the OPEN
@@ -260,6 +261,22 @@ panic<SamPlatform, ResetReporter>(PanicCode::assert_failed, my_context);
 // ... and at the next boot, take_panic_record() has the story
 ```
 
+### A clock source's wait under the watchdog
+
+`Xosc::init()` and `Xosc32k::init()` wait up to 40 000 000 polls by
+default for a crystal, seconds, and the DPLL's waits (each of
+`Fdpll::init()`'s synchronizations and its output, `Fdpll::wait_locked()`)
+4 000 000 for a loop whose reference may never come; the WDT may be
+running then - the User Row can enable it at power-on, or set it
+Always-On, which runs it whatever ENABLE says (23.6.8.1). They serve it
+(`samc21/watchdog_wait.hpp`):
+in Normal mode a clear is safe whenever it comes, so the wait writes the
+key 0xA5 at every poll whose last clear has synchronized; in Window mode a
+clear in the closed window resets the part, the counter is not readable
+and nothing here can time the window, so the wait asks its source once and
+answers false at once. A crystal that never starts then ends in the
+caller's fallback and not in a reset.
+
 ## Bench findings
 
 From `test_samc_platform`, whose letter `i` sits outside `z`: it
@@ -267,10 +284,16 @@ reboots the board six times and must be asked for by name, with
 `brio run <board> i --expect="->"`. Nothing to wire, and nothing costs
 endurance.
 
-- **The fuse row and the watchdog registers agree**, field by field:
-  ENABLE, ALWAYSON, PER, WINDOW and EWOFFSET all read back what
-  `NvmUserRow` reports. This board carries the production defaults - the
-  watchdog off, all three period fields at 0xB.
+- **The fuse row and the watchdog registers agree**, field by field,
+  after a power-on reset: ENABLE, ALWAYSON, PER, WINDOW and EWOFFSET all
+  read back what `NvmUserRow` reports. This board carries the production
+  defaults - the watchdog off, all three period fields at 0xB. **A system
+  reset request does not reload them**: after one, CONFIG.PER,
+  CONFIG.WINDOW and EWCTRL.EWOFFSET read what the program before it last
+  wrote (7, 7 and 0 against the row's 0xB), as 23.6.2.2's "after a
+  Power-on Reset" says. A program that reads its watchdog's configuration
+  at boot to learn the fuses learns them only after a power-on reset, and
+  letter `a` judges the comparison on such a boot alone.
 - **RCAUSE really is exclusive**: exactly one bit set at every one of the
   seven boots the suite observes, and reading it changes nothing.
 - **OSCULP32K measured, by difference: 1030.4 Hz** against a nominal
@@ -339,6 +362,13 @@ Driver gaps (not built):
   produced here.
 
 Implemented but not bench-verified:
+
+- **A clock source's wait under the watchdog** (above): `test_samc_platform`
+  letter `x` - XOSC in external-clock mode with nothing driving XIN, waited
+  for with the WDT in Normal mode at 128 cycles (the wait must return, not
+  ready, the board not reset) and in Window mode (refused under two
+  ticks); written and built, its bench run owed. Whether XOSCRDY stays low
+  in external-clock mode with no clock on XIN is the stage's own verdict.
 
 - **The two brown-out causes.** `ResetCause::brown_out_vdd` and
   `brown_out_core` are

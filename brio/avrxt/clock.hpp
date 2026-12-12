@@ -83,11 +83,15 @@
  *    interrupts off for the four instructions after the CCP key, which
  *    the hardware does (DS40002247B 7.4.6, DS40002443A 7.4.6). Its waits
  *    are bounded polls: OSCHF's status and each source switch (0xFFFF
- *    polls), XOSCHF's start-up for a crystal or a clock
- *    (Xoschf::wait_stable(), 0xFFFF polls), on the DA the external clock
- *    asked of TCD0 (extclk_seen() below), and for the 32 kHz crystal
- *    xosc32k_start_polls on OSC32K, selected first: 4 s at least and
- *    5.3 s at most whatever rate the part was left at. None hangs; an external
+ *    polls), XOSCHF's start-up for a crystal or a clock (0xFFFF polls at
+ *    least), on the DA the external clock asked of TCD0 (extclk_seen()
+ *    below), and for the 32 kHz crystal xosc32k_start_polls on OSC32K,
+ *    selected first: 4 s at least and 6.2 s at most whatever rate the part
+ *    was left at. The waits for a source serve a running watchdog
+ *    (SourceWait): a CTRLA write still synchronizing waited out first
+ *    (three watchdog cycles at the most), then kicked at every poll in
+ *    Normal mode, cut to half its open period in Window mode, where a
+ *    source slower than that is refused. None hangs; an external
  *    source's wait that runs out is the false above, while the answer of
  *    the wait for OSCHF itself is not looked at.
  *  - DynamicClock's prepare(), commit(), abandon(), set<hz>(), set(hz),
@@ -185,6 +189,243 @@ inline bool clkctrl_wait(uint8_t mask, uint32_t spins) {
     return false;
 }
 
+/// THE WATCHDOG DURING A WAIT FOR A CLOCK SOURCE. A crystal or an external
+/// clock that never starts makes its wait long, and a watchdog running
+/// meanwhile - the WDTCFG fuse loads WDT.CTRLA at the end of the start-up
+/// sequence (8.8.2.1, 22.3.1; the AVR EA's 21.3.1), a program's
+/// Watchdog::arm() writes it - resets the part inside the wait, before the
+/// caller's fallback. Every such wait here is a SourceWait. Its
+/// constructor first waits out a CTRLA write still synchronizing
+/// (STATUS.SYNCBUSY, 22.3.6: until it clears, CTRLA reads the configuration
+/// asked for and not the one in force), then reads CTRLA once and decides:
+///  - off: the polls the wait asked for;
+///  - Normal mode (WINDOW off): a WDR at construction and one after every
+///    poll. A WDR restarts the period whenever it comes in Normal mode
+///    (22.3.3.1), so it needs no timing: the period restarts at most every
+///    two to three watchdog cycles, the WDR's own synchronization (22.3.6),
+///    once the polls run; what bounds the shortest period it serves is the
+///    stretch from the constructor's WDR to the first poll's, which the
+///    caller counts (Clock<xosc32k>'s below, with a kick() between);
+///  - Window mode: no WDR at all - one inside the closed window resets the
+///    part as a missing one does (22.3.3.2), and nothing tells where the
+///    window stands: the first WDR after the window is enabled opens it
+///    unjudged, and a program may have made it before. A wait that knows
+///    how many CPU cycles a watchdog cycle lasts at the fewest (the boot
+///    steps of Clock::init()) spends at most half the open period: the
+///    caller names the cycles it spends at that rate outside the polls, the
+///    rest of the half is cut into polls counted at their most cycles, and
+///    a half not above the caller's cycles asks once. A wait that does not
+///    know the rate (a program's own Xosc32k::wait_stable() or
+///    Xoschf::wait_stable()) asks once and answers false. Either way the
+///    source is refused when it takes longer, and the caller's fallback
+///    runs;
+///  - a synchronization that never ends (the wait below ran out: OSC32K,
+///    the watchdog's clock, stopped): the configuration in force is not
+///    known, so the wait asks once and answers false.
+/// The polls are clkctrl_poll_run()'s and tcd0_ready_run()'s, a few
+/// instructions of assembly so that their cost is the instructions' and not
+/// an inliner's: LDS (two or three cycles, DS40002198B's AVRxt column), AND,
+/// BRNE falling through, the WDR where there is one, SBIW, BRNE taken - 8 to
+/// 9 cycles a poll, 9 to 10 with the WDR.
+inline constexpr uint8_t source_poll_cycles_least = 8;
+inline constexpr uint8_t source_poll_cycles_most = 9;            ///< without the WDR (Window mode, off)
+inline constexpr uint8_t source_poll_cycles_most_kicked = 10;    ///< with it (Normal mode)
+
+/// One run of at most `n` polls (1..65535) of MCLKSTATUS & `mask`, a WDR
+/// after each when `kick`: the polls left when a bit of the mask was seen
+/// (at least 1), 0 when the run ran out.
+[[gnu::always_inline]] inline uint16_t clkctrl_poll_run(uint8_t mask, uint16_t n, bool kick) {
+    uint8_t t;
+    if (kick) {
+        __asm__ __volatile__("1: lds %[t], %[a]\n\t"
+                             "and %[t], %[m]\n\t"
+                             "brne 2f\n\t"
+                             "wdr\n\t"
+                             "sbiw %[n], 1\n\t"
+                             "brne 1b\n"
+                             "2:"
+                             : [t] "=&r"(t), [n] "+w"(n)
+                             : [a] "i"(&CLKCTRL.MCLKSTATUS), [m] "r"(mask));
+    } else {
+        __asm__ __volatile__("1: lds %[t], %[a]\n\t"
+                             "and %[t], %[m]\n\t"
+                             "brne 2f\n\t"
+                             "sbiw %[n], 1\n\t"
+                             "brne 1b\n"
+                             "2:"
+                             : [t] "=&r"(t), [n] "+w"(n)
+                             : [a] "i"(&CLKCTRL.MCLKSTATUS), [m] "r"(mask));
+    }
+    return n;
+}
+
+/// The bound of the constructor's wait for WDT.STATUS.SYNCBUSY, in polls of
+/// wdt_sync_run()'s loop: LDS (two or three cycles), SBRS skipping the RJMP
+/// (two), SBIW (two), BRNE taken (two) - 8 to 9 cycles a poll. The chapter
+/// gives a WDR's synchronization as two to three cycles of the watchdog's
+/// 1.024 kHz clock (22.3.6) and no figure for a CTRLA write's, which crosses
+/// the same two domains. Three cycles at that clock 10 % slow (921.6 Hz,
+/// 22.1, 26.2) are 3.26 ms; at the fastest CLK_PER of the three series, the
+/// DB's 32 MHz external clock, that is 104 167 cycles, 13 021 polls at their
+/// fewest. 0xFFFF polls, 524 280 cycles at the fewest, are five times that
+/// (16.4 ms at 32 MHz, 21.8 ms at 24 MHz), and only a synchronization that
+/// never ends spends them all: 65535 x 9 cycles, 147 ms at the reset 4 MHz.
+/// What the wait costs when it is needed is what the synchronization lasts,
+/// two to three watchdog cycles at most after the write; when it is not, one
+/// poll.
+inline constexpr uint16_t wdt_sync_polls = 0xFFFFu;
+static_assert(static_cast<uint32_t>(wdt_sync_polls) * 8u > 5ul * 104'167ul,
+              "five times three watchdog cycles at their slowest, at 32 MHz");
+
+/// One run of at most `n` polls (1..65535) of WDT.STATUS.SYNCBUSY: the
+/// polls left when it was seen clear (at least 1), 0 when the run ran out.
+/// No WDR: until the write lands, the configuration in force is not known.
+[[gnu::always_inline]] inline uint16_t wdt_sync_run(uint16_t n) {
+    uint8_t t;
+    __asm__ __volatile__("1: lds %[t], %[a]\n\t"
+                         "sbrs %[t], %[b]\n\t"
+                         "rjmp 2f\n\t"
+                         "sbiw %[n], 1\n\t"
+                         "brne 1b\n"
+                         "2:"
+                         : [t] "=&r"(t), [n] "+w"(n)
+                         : [a] "i"(&WDT.STATUS), [b] "I"(WDT_SYNCBUSY_bp));
+    return n;
+}
+
+/// A wait for a clock source with the watchdog served (above). `polls` is
+/// the wait's bound; `cpu_cycles_per_wdt` the fewest CPU cycles a watchdog
+/// cycle lasts during it (0 when the caller cannot say), and
+/// `outside_cycles` the CPU cycles at that rate the caller spends outside
+/// the polls inside the half - both read in Window mode only. One
+/// SourceWait is one budget: a boot step that waits twice (the DA's
+/// external clock) spends one budget across both waits.
+class SourceWait {
+public:
+    SourceWait(uint32_t polls, uint16_t cpu_cycles_per_wdt, uint16_t outside_cycles = 0) {
+        const uint32_t once = polls != 0u ? 1u : 0u;
+        if (wdt_sync_run(wdt_sync_polls) == 0u) {
+            left_ = once;                        // the configuration in force not known: asked once
+            return;
+        }
+        const uint8_t ctrla = WDT.CTRLA;
+        uint8_t code = static_cast<uint8_t>(ctrla & WDT_PERIOD_gm);
+        const bool windowed = (ctrla & WDT_WINDOW_gm) != 0u;
+        left_ = polls;
+        if (code != 0u && windowed) {
+            if (code > 0xBu) {
+                code = 1u;                       // reserved: taken for the shortest
+            }
+            // Half the open period, 2^(PERIOD+1) watchdog cycles (8 << (PERIOD - 1),
+            // halved), in CPU cycles: 32 bits, the product reaching 4096 x 65535.
+            const uint32_t half_cycles = static_cast<uint32_t>(cpu_cycles_per_wdt) * (4ul << (code - 1u));
+            if (half_cycles <= outside_cycles) {
+                left_ = once;
+            } else {
+                // What the caller does not spend, in polls of the most cycles.
+                const uint32_t cut = (half_cycles - outside_cycles) / source_poll_cycles_most;
+                left_ = cut == 0u ? once : (cut < polls ? cut : polls);
+            }
+        } else if (code != 0u) {
+            kick_ = true;
+            __asm__ __volatile__("wdr");         // Normal mode: the period restarts from here
+        }
+    }
+
+    /// Wait for a bit of MCLKSTATUS & `mask`, spending the budget: true
+    /// once one is seen, false when the budget ran out (and for good).
+    bool clkctrl(uint8_t mask) {
+        while (left_ != 0u) {
+            const uint16_t n = left_ > 0xFFFFu ? static_cast<uint16_t>(0xFFFFu) : static_cast<uint16_t>(left_);
+            const uint16_t rest = clkctrl_poll_run(mask, n, kick_);
+            left_ -= static_cast<uint32_t>(n - (rest != 0u ? rest - 1u : 0u));
+            if (rest != 0u) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+#if !defined(CLKCTRL_XOSCHFCTRLA)
+    /// The DA's TCD0 enable synchronization (TCD0.STATUS.ENRDY), the same
+    /// way, from the same budget.
+    bool tcd0_enable_ready() {
+        while (left_ != 0u) {
+            const uint16_t n = left_ > 0xFFFFu ? static_cast<uint16_t>(0xFFFFu) : static_cast<uint16_t>(left_);
+            uint8_t t;
+            uint16_t rest = n;
+            const uint8_t mask = TCD_ENRDY_bm;
+            if (kick_) {
+                __asm__ __volatile__("1: lds %[t], %[a]\n\t"
+                                     "and %[t], %[m]\n\t"
+                                     "brne 2f\n\t"
+                                     "wdr\n\t"
+                                     "sbiw %[n], 1\n\t"
+                                     "brne 1b\n"
+                                     "2:"
+                                     : [t] "=&r"(t), [n] "+w"(rest)
+                                     : [a] "i"(&TCD0.STATUS), [m] "r"(mask));
+            } else {
+                __asm__ __volatile__("1: lds %[t], %[a]\n\t"
+                                     "and %[t], %[m]\n\t"
+                                     "brne 2f\n\t"
+                                     "sbiw %[n], 1\n\t"
+                                     "brne 1b\n"
+                                     "2:"
+                                     : [t] "=&r"(t), [n] "+w"(rest)
+                                     : [a] "i"(&TCD0.STATUS), [m] "r"(mask));
+            }
+            left_ -= static_cast<uint32_t>(n - (rest != 0u ? rest - 1u : 0u));
+            if (rest != 0u) {
+                return true;
+            }
+        }
+        return false;
+    }
+#endif
+
+    /// A WDR in Normal mode, nothing otherwise: for a caller whose own step
+    /// between two polls is long (Clock<xosc32k>'s switch to OSC32K).
+    [[gnu::always_inline]] void kick() const {
+        if (kick_) {
+            __asm__ __volatile__("wdr");
+        }
+    }
+    /// Whether the watchdog is kicked at every poll (Normal mode).
+    bool kicks() const { return kick_; }
+    /// The polls the budget has left.
+    uint32_t left() const { return left_; }
+
+private:
+    uint32_t left_ = 0;
+    bool kick_ = false;
+};
+
+/// The CPU cycles a high-frequency boot step of Clock::init() spends on its
+/// SourceWait outside the polls, all at the one rate the step runs at:
+/// the constructor (906 at the most, Window mode's path: the division of
+/// the cut, __udivmodsi4, 665 of them), each wait's entry and exit (82),
+/// and on the DA the TCD0 steps between its waits and the extra runs of a
+/// budget above 0xFFFF polls. Counted in the release listing of avr-gcc
+/// 16.2 at -Os (LDS three cycles, PUSH one, POP two, CALL three, RET four, a
+/// branch taken two): 1007 on the DB and the EA (one wait), 1351 on the DA
+/// (four). The source
+/// switch after the wait is not counted; at 24 MHz 1400 cycles are 0.07
+/// watchdog cycles.
+inline constexpr uint16_t source_wait_own_cycles = 1400u;
+
+/// The fewest CPU cycles a watchdog cycle lasts with CLK_PER at
+/// `clk_per_hz` from OSCHF: OSCHF 10 % slow (the widest of its calibrated
+/// bands, 1 to 3 MHz; 2 to 5 % at 4 MHz and above) against the watchdog's
+/// 1.024 kHz - OSC32K divided by 32 (22.1, 26.2) - 10 % fast, 1126.4 Hz:
+/// clk_per_hz x 0.9 / 1126.4 = clk_per_hz x 9 / 11264, in 32 bits (24 MHz
+/// x 9 is 216 000 000), 19176 at 24 MHz.
+constexpr uint16_t oschf_cycles_per_wdt(uint32_t clk_per_hz) {
+    return static_cast<uint16_t>(clk_per_hz * 9ul / 11264ul);
+}
+static_assert(oschf_cycles_per_wdt(24'000'000ul) == 19176u && oschf_cycles_per_wdt(1'000'000ul) == 799u,
+              "the arithmetic in 32 bits on every compiler");
+
 #if !defined(CLKCTRL_XOSCHFCTRLA)
 /// DA: whether a clock arrives on PA0 (EXTCLK), asked without committing
 /// the main clock. EXTS is set only while EXTCLK is requested (DS40002183A
@@ -198,28 +439,26 @@ inline bool clkctrl_wait(uint8_t mask, uint32_t spins) {
 /// on the pin its enable never synchronizes and TCD0 is left waiting for
 /// one; the caller - a Clock init, first thing in main() - uses no TCD
 /// yet.
-inline bool extclk_seen(uint32_t spins) {
-    auto enable_ready = [] {
-        for (uint16_t i = 0; i < 0xFFFFu; ++i) {
-            if (TCD0.STATUS & TCD_ENRDY_bm) {
-                return true;
-            }
-        }
-        return false;
-    };
-    if (!enable_ready()) {
+/// Its waits spend one SourceWait, the boot step's single budget: the
+/// enable's synchronization before, EXTS, and the enable's after - and none
+/// after EXTS did not come, the enable then never synchronizing (above):
+/// TCD0 is left enabled on EXTCLK, waiting for a clock that is not there.
+inline bool extclk_seen(SourceWait& w) {
+    if (!w.tcd0_enable_ready()) {
         return false;
     }
     TCD0.CTRLA = TCD_CLKSEL_EXTCLK_gc;
     TCD0.CTRLA = TCD_CLKSEL_EXTCLK_gc | TCD_ENABLE_bm;
-    const bool seen = clkctrl_wait(CLKCTRL_EXTS_bm, spins);
-    if (enable_ready()) {
+    if (!w.clkctrl(CLKCTRL_EXTS_bm)) {
+        return false;
+    }
+    if (w.tcd0_enable_ready()) {
         TCD0.CTRLA = TCD_CLKSEL_EXTCLK_gc;
-        if (enable_ready()) {
+        if (w.tcd0_enable_ready()) {
             TCD0.CTRLA = 0;
         }
     }
-    return seen;
+    return true;
 }
 #endif
 
@@ -397,39 +636,89 @@ struct Xosc32k {
     static bool enabled() { return (CLKCTRL.XOSC32KCTRLA & CLKCTRL_ENABLE_bm) != 0; }
     static bool stable() { return (CLKCTRL.MCLKSTATUS & CLKCTRL_XOSC32KS_bm) != 0; }
     /// Wait for stable() with a bound of `spins` polls, which is a time only
-    /// at a known CPU rate (a poll is some ten cycles: a 1 s crystal start-up
+    /// at a known CPU rate (a poll is 8 to 10 cycles: a 1 s crystal start-up
     /// at 24 MHz needs millions). Meaningful only while the oscillator is
-    /// forced on or requested (above). Clock<xosc32k>::init() waits on OSC32K
-    /// with xosc32k_start_polls, a bound in time.
+    /// forced on or requested (above). A running watchdog is served through
+    /// it (SourceWait, above): a CTRLA write still synchronizing waited out
+    /// first, then kicked at every poll in Normal mode; in Window mode the
+    /// crystal is asked once and the answer is false at once - this verb
+    /// does not know the CPU's rate, so it cannot time half a window.
+    /// Clock<xosc32k>::init() waits on OSC32K with a budget of its own, a
+    /// bound in time (xosc32k_start_polls below).
     static bool wait_stable(uint32_t spins = 0x00FFFFFFu) {
-        return clkctrl_wait(CLKCTRL_XOSC32KS_bm, spins);
+        SourceWait w(spins, 0u);
+        return w.clkctrl(CLKCTRL_XOSC32KS_bm);
     }
 };
 
-/// The polls Clock<xosc32k>::init() gives the crystal, the CPU on OSC32K
-/// undivided (the init divides them by its prescaler): at least
-/// xosc32k_start_ms at OSC32K's fastest, 36045 Hz (the chapter's +-10 % on
-/// 32.768 kHz), and the fewest cycles a poll of clkctrl_wait() takes
-/// (xosc32k_poll_cycles_least), so a crystal that starts inside that time is
-/// never refused: 4000 x 36.045 / 13 = 11090 polls. At OSC32K's slowest,
-/// 29491 Hz, and the loop's most cycles the same polls last
-/// 11090 x 14 / 29491 = 5.3 s at most. The poll, read in the -Os listing of
-/// Clock<xosc32k, 32768>::init() for the AVR128DB48: LDS, MOV, ANDI, SBRC
-/// skipping the exit, ADIW, CPI, LDI, CPC, BRNE taken - 13 cycles with LDS
-/// at two, 14 at three (DS40002198B, the AVRxt column), the count sixteen
-/// bits wide because the bound fits.
-/// The time: CSUT's 64K cycles, 2 s of the crystal once it oscillates
-/// (the start the driver writes), the oscillation's own start - about
-/// 300 ms typical, 1 s in low-power mode (above) - and a second over. A
-/// watchdog the fuses start with a period under 5.3 s (FUSE.WDTCFG) resets
-/// the part inside this wait when the crystal does not start, before the
-/// fallback: nothing here kicks it, the wait being the boot's and the reset
-/// the watchdog's answer to a boot that does not finish in its period.
+/// Clock<xosc32k>::init()'s wait for the crystal: the bound and the
+/// watchdog's arithmetic.
+///
+/// THE WAIT IS A TIME, counted in cycles of OSC32K: init() selects OSC32K,
+/// the fallback, with the prescaler off before it waits, and writes the
+/// type's prescaler after, so every poll counts cycles of a clock whose
+/// rate the chapter bounds (29491 to 36045 Hz, +-10 % on 32.768 kHz)
+/// instead of whatever the part was left at. The polls are SourceWait's,
+/// 8 to 9 cycles without the WDR and 9 to 10 with it (above).
+/// xosc32k_start_polls of them last at least xosc32k_start_ms at OSC32K's
+/// fastest and the fewest cycles - 4000 x 36.045 / 8 = 18023 polls - so a
+/// crystal that starts inside that time is never refused, and at most
+/// 18023 x 10 / 29491 = 6.2 s at its slowest with the WDR. The time asked
+/// for: CSUT's 64K cycles, 2 s of the crystal once it oscillates (the start
+/// the driver writes), the oscillation's own start - about 300 ms typical,
+/// 1 s in low-power mode (above) - and a second over.
+///
+/// THE WATCHDOG. During the polls the watchdog's clock and the CPU's are
+/// the same oscillator - the watchdog's 1.024 kHz is OSC32K divided by 32
+/// (22.1, 26.2) - so a watchdog cycle is exactly 32 CPU cycles. init()
+/// builds the SourceWait BEFORE the switch, at the rate the part was left
+/// at, so its constructor (the division of Window mode's cut, about 900
+/// cycles) never runs at 32 kHz. What does run there, counted in the release
+/// listing of avr-gcc 16.2 at -Os (LDS at three cycles, PUSH one, POP two,
+/// CALL three, RET four, a branch taken two):
+///  - between the switch and the first poll, select()'s return from its
+///    SOSC loop (23 cycles at the most), the test of its answer and of the
+///    WDR (14), and the store of the prescaler: 37 cycles at OSC32K over
+///    the prescaler the part was left at; then the call into
+///    SourceWait::clkctrl() and its entry (40) at OSC32K undivided;
+///  - between the last poll and the store of the type's prescaler,
+///    clkctrl()'s accounting and return (46) and the store (6), 52 cycles.
+/// Window mode deducts them from the half before cutting it into polls:
+/// 92 + 37 = 129 cycles with no prescaler before, 92 + 37 x 64 = 2460 with
+/// one (64, the largest, taken for any). The 1 s window's half, 512
+/// watchdog cycles, is 16384 cycles: (16384 - 129) / 9 = 1806 polls. The
+/// switch itself, which the chapter does not time (12.3.2), is not
+/// deducted; test_avr_clock's letter 9 counts it inside its Window bound.
+/// Normal mode gives a WDR at the constructor, one right after the switch
+/// (SourceWait::kick()) and one at every poll. With no prescaler before
+/// (the bench's) the longest stretch between two of them is the one from
+/// the switch's WDR to the first poll's: 5 cycles of the prescaler's store
+/// and 44 to the WDR, 49 cycles, 1.53 watchdog cycles; the one before it is
+/// 55 cycles at the rate the part was left at (2.3 us at 24 MHz), the
+/// switch, and 31 cycles of OSC32K (0.97 watchdog cycles). A period
+/// restarts two to three watchdog cycles after its WDR (22.3.6), so two
+/// restarts are at most the stretch plus one apart: under the shortest
+/// period, 8 cycles, 8 - 1 - 1.53 = 5.47 cycles are left, the switch's own
+/// length included while it stays under 0.56 cycles (6.03 - the switch
+/// when longer). With a prescaler P before, the 31 cycles take P times as
+/// long: at the AVR EA's reset /6 they are 5.8 watchdog cycles, and an
+/// 8 ms period keeps 1.2 cycles less the switch.
 inline constexpr uint32_t xosc32k_start_ms = 4000;
-inline constexpr uint32_t xosc32k_poll_cycles_least = 13;
-inline constexpr uint32_t xosc32k_poll_cycles_most = 14;
-inline constexpr uint32_t xosc32k_start_polls =
-    xosc32k_start_ms * 36045u / 1000u / xosc32k_poll_cycles_least;
+inline constexpr uint16_t xosc32k_start_polls = static_cast<uint16_t>(
+    (xosc32k_start_ms * 36045ul / 1000ul + source_poll_cycles_least - 1u) / source_poll_cycles_least);
+static_assert(xosc32k_start_polls == 18023u, "4 s at OSC32K's fastest and the fewest cycles a poll");
+static_assert(static_cast<uint64_t>(xosc32k_start_polls) * source_poll_cycles_most_kicked * 1000u / 29491u <= 6200u,
+              "the wait's longest is 6.2 s at OSC32K's slowest");
+
+/// The cycles of the above outside the polls: at OSC32K undivided, and at
+/// OSC32K over the prescaler the part was left at.
+inline constexpr uint16_t xosc32k_outside_undivided = 40u + 52u;
+inline constexpr uint16_t xosc32k_outside_before_prescale = 37u;
+inline constexpr uint16_t xosc32k_outside_cycles = xosc32k_outside_undivided + xosc32k_outside_before_prescale;
+inline constexpr uint16_t xosc32k_outside_cycles_prescaled =
+    xosc32k_outside_undivided + xosc32k_outside_before_prescale * 64u;
+static_assert(xosc32k_outside_cycles == 129u && xosc32k_outside_cycles_prescaled == 2460u,
+              "the counts above");
 
 // ---- XOSCHF -----------------------------------------------------------------
 
@@ -485,7 +774,14 @@ struct Xoschf {
     /// Crystal stable / external clock running (EXTS). DB errata 2.5.1
     /// (A4): not set for EXTCLK + RUNSTDBY without a requester.
     static bool stable() { return (CLKCTRL.MCLKSTATUS & CLKCTRL_EXTS_bm) != 0; }
-    static bool wait_stable(uint32_t spins = 0xFFFFu) { return clkctrl_wait(CLKCTRL_EXTS_bm, spins); }
+    /// Wait for stable() with a bound of `spins` polls, a running watchdog
+    /// served as Xosc32k::wait_stable() serves it (SourceWait): kicked at
+    /// every poll in Normal mode, the source asked once in Window mode.
+    /// Clock::init() waits with its own budget, which knows the CPU's rate.
+    static bool wait_stable(uint32_t spins = 0xFFFFu) {
+        SourceWait w(spins, 0u);
+        return w.clkctrl(CLKCTRL_EXTS_bm);
+    }
 };
 #endif
 
@@ -815,6 +1111,10 @@ struct Clock {
     static constexpr uint32_t source_hz = src_hz;
     static constexpr uint32_t divisor = clock_divisor(div);
     static constexpr uint32_t hz = src_hz / divisor;   ///< CLK_PER = CLK_CPU
+    /// The fewest CPU cycles a watchdog cycle lasts during init()'s wait
+    /// for an external source, CLK_PER at hz from OSCHF meanwhile
+    /// (oschf_cycles_per_wdt()): what Window mode's cut is counted with.
+    static constexpr uint16_t wdt_cycles = oschf_cycles_per_wdt(hz);
     static constexpr bool is_static = true;
 
     static constexpr bool hf = src == ClockSource::internal || src == ClockSource::crystal ||
@@ -935,7 +1235,8 @@ struct Clock {
                 } else {
                     Xoschf::start_external(src_hz);
                 }
-                if (!Xoschf::wait_stable()) {
+                SourceWait w(0xFFFFu, wdt_cycles, source_wait_own_cycles);   // the boot step's one budget
+                if (!w.clkctrl(CLKCTRL_EXTS_bm)) {
                     Xoschf::stop();                         // release PA0/PA1, stay on OSCHF
                     return false;
                 }
@@ -950,7 +1251,9 @@ struct Clock {
                 // requested: ask through extclk_seen() BEFORE selecting,
                 // because a selected source that never toggles leaves a
                 // switch pending that only a reset clears.
-                if (!extclk_seen(0xFFFFu)) {
+                // Three waits of 0xFFFF polls each at the most, one budget.
+                SourceWait w(3ul * 0xFFFFu, wdt_cycles, source_wait_own_cycles);
+                if (!extclk_seen(w)) {
                     return false;                   // stay on the OSCHF fallback
                 }
                 if (!MainClock::select(MainSource::extclk)) {
@@ -986,7 +1289,8 @@ struct Clock {
                 } else {
                     Xoschf::start_external(src_hz);
                 }
-                if (!Xoschf::wait_stable()) {
+                SourceWait w(0xFFFFu, wdt_cycles, source_wait_own_cycles);   // the boot step's one budget
+                if (!w.clkctrl(CLKCTRL_EXTS_bm)) {
                     Xoschf::stop();                 // release PA0/PA1, stay on OSCHF
                     return false;
                 }
@@ -1020,8 +1324,8 @@ private:
     /// The 32 kHz sources as the main clock (inlined: one body, the init
     /// of every part).
     [[gnu::always_inline]] static bool init_32k() {
-        MainClock::prescale(div);
         if constexpr (src == ClockSource::osc32k) {
+            MainClock::prescale(div);
             Osc32k::run_standby(true);
             (void)clkctrl_wait(CLKCTRL_OSC32KS_bm, 0xFFFFu);
             return MainClock::select(MainSource::osc32k);
@@ -1032,11 +1336,16 @@ private:
             // unless whoever started it had asked for it.
             //
             // THE WAIT IS A TIME: it runs on OSC32K, the fallback, selected
-            // first, so its polls count a clock whose rate the chapter
-            // bounds instead of whatever the part was left at (the DA/DB's
-            // reset 4 MHz over the prescaler just written, the EA's fuse
-            // rate) - xosc32k_start_polls's arithmetic, over the prescaler
-            // already written.
+            // first and with the prescaler off, so its polls count a clock
+            // whose rate the chapter bounds instead of whatever the part was
+            // left at (the DA/DB's reset 4 MHz, the EA's fuse rate), and
+            // the watchdog's cycles with them - the arithmetic beside
+            // xosc32k_start_polls. The prescaler goes off only once the switch to
+            // OSC32K has completed, so CLK_PER never exceeds the rate it
+            // had; a switch that did not complete leaves the prescaler and
+            // makes the wait one whose rate is not known (Window mode then
+            // asks the crystal once). The type's prescaler is written after
+            // the wait, on either outcome.
             const bool was_forced = Xosc32k::enabled() && Xosc32k::forced_on();
             const bool osc32k_was_forced = Osc32k::forced_on();
             if (!Xosc32k::enabled()) {
@@ -1046,8 +1355,24 @@ private:
             }
             Osc32k::run_standby(true);
             (void)clkctrl_wait(CLKCTRL_OSC32KS_bm, 0xFFFFu);
-            (void)MainClock::select(MainSource::osc32k);
-            if (!Xosc32k::wait_stable(xosc32k_start_polls / divisor)) {
+            // The wait's budget is built here, at the rate the part was left
+            // at, so that none of its own work runs at 32 kHz: a WDR in
+            // Normal mode, the cut in Window mode, the cycles outside the
+            // polls deducted (the arithmetic beside xosc32k_start_polls).
+            const bool prescaled = (static_cast<uint8_t>(MainClock::prescaler()) & CLKCTRL_PEN_bm) != 0u;
+            SourceWait w(xosc32k_start_polls, 32u,
+                         prescaled ? xosc32k_outside_cycles_prescaled : xosc32k_outside_cycles);
+            const bool on_osc32k = MainClock::select(MainSource::osc32k);
+            bool up;
+            if (on_osc32k) {
+                w.kick();                           // Normal mode: the switch behind, a period restarts
+                MainClock::prescale(ClockDiv::div1);
+                up = w.clkctrl(CLKCTRL_XOSC32KS_bm);
+            } else {
+                up = Xosc32k::wait_stable(xosc32k_start_polls);
+            }
+            MainClock::prescale(div);
+            if (!up) {
                 Xosc32k::stop();
                 return false;                       // the fallback runs: OSC32K, forced as the osc32k source leaves it
             }

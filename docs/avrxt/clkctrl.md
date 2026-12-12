@@ -201,7 +201,7 @@ Tasks - what an application names ([design/clock.md](../design/clock.md)):
 
 | Task | Verbs |
 |------|-------|
-| `Clock<ClockSource, source_hz, ClockDiv, oschf_hz>` | `init()` -> bool (running from the requested source), `matches_fuse()` (true where FRQSEL sets OSCHF's rate; the EA's one fuse read), `hz`, `is_static = true`; `oschf_hz` the fallback's OSCHF rate, the source's own on the DA/DB and the fuse's claim on the EA (below); sources `internal`, `crystal` (DB, EA), `external` (DB and EA via XOSCHF; DA directly on PA0, asked of TCD0 first because EXTS answers only while the clock is requested, and selected only when it answers), `osc32k`, `xosc32k` (forced on while it is waited for, the force dropped once the main clock requests it; the wait runs on OSC32K, selected first and forced for it, the force given back when the crystal takes over and kept with OSC32K as the fallback) |
+| `Clock<ClockSource, source_hz, ClockDiv, oschf_hz>` | `init()` -> bool (running from the requested source), `matches_fuse()` (true where FRQSEL sets OSCHF's rate; the EA's one fuse read), `hz`, `is_static = true`; `oschf_hz` the fallback's OSCHF rate, the source's own on the DA/DB and the fuse's claim on the EA (below); sources `internal`, `crystal` (DB, EA), `external` (DB and EA via XOSCHF; DA directly on PA0, asked of TCD0 first because EXTS answers only while the clock is requested, and selected only when it answers), `osc32k`, `xosc32k` (forced on while it is waited for, the force dropped once the main clock requests it; the wait runs on OSC32K, selected first and forced for it, the force given back when the crystal takes over and kept with OSC32K as the fallback; a running watchdog kicked through the wait in Normal mode, the wait cut to half its period in Window mode) |
 | `DynamicClock<Boot, Users...>` | `init()`, `init<hz>()` / `init(hz)` (a starting rate), `hz()`, `state()`, `run_begins()`, the keyed `set(RateKey, hz)` -> `RateChange` (the power manager's clock round, the one switch), `failure_isr()` and `follow_failure()` (the DB and the EA), `can_run_at(hz)`, `lists<U>`; `is_static = false` |
 | vocabulary | `ClockDiv`, `clock_divisor()`, `div_for()`, `oschf_frqsel()` (DA/DB), `clock_timebase_for()`, `MainSource`, `CfdSource`, `PllSource`, `PllMultiplier`, `Xosc32kStartup`, `XoschfStartup` |
 | waits | `delay_us(clock, us)`, `delay_us_runtime(cycles_per_us, us)`, `cycles_per_us(hz)`, `delay_cycles(n)` (raw cycles: for clocks below 1 MHz) (`avrxt/delay.hpp`) |
@@ -247,6 +247,13 @@ Xosc32k::start_crystal(Xosc32kStartup::cycles64k, false, true);   // forced on
 if (Xosc32k::wait_stable()) Oschf::autotune(true);   // OSCHF trimmed against it
 Ticker::init();                      // the RTC driver picks XOSC32K when it is stable
 ```
+
+`wait_stable()` polls up to 0x00FFFFFF times, seconds, and a watchdog
+running meanwhile is served: kicked at every poll in Normal mode; in
+Window mode the crystal is asked once and the answer is false, this verb
+not knowing the CPU's rate to time half a window (`SourceWait` in
+`avrxt/clock.hpp`). A program under a windowed watchdog starts its
+crystal before it arms the window, or waits for it in its own loop.
 
 **Trimming OSCHF by hand** (a few tenths of a percent per step):
 
@@ -585,10 +592,12 @@ decline whole, and letters 3, 5 and 6 run what needs no ruler).**
   15 / 52 / 203..208 us for 256 / 1k / 4k cycles - the counted cycles at
   20 MHz (12.8 / 51.2 / 204.8 us) and a microsecond or two, the board's
   quartz up at once; EXTS reads 0 a millisecond after `Xoschf::stop()`
-  in every run. The driver's `wait_stable(0xFFFF)` spins for 52.7 ms at
-  20 MHz (1054080 cycles, 16 a poll) - 250 times the slowest start-up
-  seen. The floor of that verdict is the counted cycles less OSCHF's 3 %
-  (an exact floor failed by 2 us: the ruler, not the oscillator).
+  in every run. The floor of that verdict is the counted cycles less
+  OSCHF's 3 % (an exact floor failed by 2 us: the ruler, not the
+  oscillator). `Clock::init()`'s wait for the crystal is 0xFFFF polls of
+  `SourceWait`'s loop, 8 to 10 cycles each, 26 to 33 ms at 20 MHz - over
+  a hundred times the slowest start-up seen; letter 8 times that wait
+  beside the start-ups (below, not bench-verified on the AVR EA).
 
 ## Not covered yet
 
@@ -609,16 +618,53 @@ Driver gaps:
 
 Implemented but not bench-verified:
 
+- Letter 8's timing of `Clock::init()`'s wait for the crystal, a
+  `SourceWait` of 0xFFFF polls with a mask nothing sets, on the AVR64EA48
+  (the board the letter's start-ups were measured on): its verdict, that
+  the wait outlasts the slowest start-up, is derived above and not run.
 - `Clock<xosc32k>::init()`'s wait for a crystal that never starts, a
-  time: OSC32K selected first, then 11090 polls of 13 to 14 cycles -
-  4 s at OSC32K's fastest, 5.3 s at its slowest (`xosc32k_start_polls`,
-  its arithmetic beside it in `avrxt/clock.hpp`, the poll's cycles read in
-  one -Os listing for the AVR128DB48) - the answer false and OSC32K
-  running. A watchdog the fuses start with a shorter period (FUSE.WDTCFG)
-  resets the part inside that wait, before the fallback: nothing in
-  `init()` kicks it. A board whose 32 kHz crystal does not oscillate (the
-  AVR64EA48 board's) would time the wait; the crystal that runs is
-  measured above.
+  time: OSC32K selected first with the prescaler off, then 18023 polls of
+  8 to 10 cycles, a few instructions of assembly whose cost is theirs and
+  not an inliner's - 4 s at OSC32K's fastest, 6.2 s at its slowest
+  (`xosc32k_start_polls` and `SourceWait`, their arithmetic beside them
+  in `avrxt/clock.hpp`) - the answer false and OSC32K running. A board
+  whose 32 kHz crystal does not oscillate (the AVR64EA48 board's) would
+  time the wait; the crystal that runs is measured above.
+- Every wait for a clock source under a running watchdog (`SourceWait`
+  in `avrxt/clock.hpp`): the watchdog's configuration read from WDT.CTRLA,
+  where the WDTCFG fuse puts it at boot (8.8.2.1, 22.3.1) and a program's
+  `Watchdog::arm()` writes it, after a write still synchronizing
+  (STATUS.SYNCBUSY, 22.3.6) is waited out - three watchdog cycles at the
+  most, so a watchdog armed or switched off just before costs the wait
+  that time and refuses no source. In Normal mode the wait gives a WDR at
+  its start and after every poll: a WDR is safe at any time there
+  (22.3.3.1) and needs no
+  timing, the period restarting at most every two to three watchdog
+  cycles, its own synchronization (22.3.6). In Window mode it gives none -
+  a WDR inside the closed window resets the part (22.3.3.2), and nothing
+  tells where the window stands - and a boot step of `Clock::init()` cuts
+  its polls to what is left of half the open period once the cycles it
+  spends outside them are counted (`source_wait_own_cycles`,
+  `xosc32k_outside_cycles`, counted in the release listing): on the 32 kHz
+  path the wait's budget is built before the switch to OSC32K, and the
+  watchdog's
+  1.024 kHz is OSC32K divided by 32 (22.1, 26.2), so a watchdog cycle is
+  exactly 32 CPU cycles; on the high-frequency paths (XOSCHF's start on
+  the DB and the EA, the DA's external clock asked of TCD0, its three
+  waits one budget) a watchdog cycle is counted at its shortest, OSCHF
+  10 % slow against OSC32K 10 % fast (`oschf_cycles_per_wdt()`, 19176
+  cycles at 24 MHz). A program's own `Xosc32k::wait_stable()` and
+  `Xoschf::wait_stable()` do not know the CPU's rate: in Window mode they
+  ask once and answer false. `test_avr_clock` 9's watchdog legs, on the AVR128DB64,
+  would measure it: Normal mode at 8 ms, 16 ms and 1 s on the 32 kHz path
+  (the crystal taken, no reset), Window mode at 1 s (the crystal refused
+  within half the open period, timed in CLK_PER cycles of OSC32K, between
+  bounds counted in the release listing), a wait built right after a
+  CTRLA write (the whole budget left, kicked as the configuration in force
+  says), and the high-frequency path's wait with a mask nothing raises
+  under 8, 16 and 32 ms in Normal mode and a window in Window mode (no
+  reset; every leg timed against its length); written and built, the
+  bench run owed.
 - On the AVR EA, the verdicts of `test_avr_clock` that need the 32 kHz
   crystal running (the bench board's does not run - its page): the
   prescaler ladder's rates, OSCHF's accuracy at the fuse's rate, the

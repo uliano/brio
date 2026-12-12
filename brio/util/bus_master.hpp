@@ -373,7 +373,9 @@ constexpr bool bus_policy_may_retry() {
  * assertion below). `timeout_ticks` is per bus and in kernel ticks
  * (ticks_from_ms<P>() converts): one wedged device on a shared bus
  * starves every other client of that bus, so the limit is a property of
- * the wire, not of a request. 0 means no timeout, and no timeout code.
+ * the wire, not of a request. 0 means no timeout, and no timeout code -
+ * refused at compile time over an engine that declares it needs one
+ * (bus_needs_timeout() below).
  */
 /// What an engine's start() answered, read one way whatever its shape: true
 /// in `ended` when the transfer ended inside the call, and then its code in
@@ -409,6 +411,23 @@ bool bus_ended_with(const Req& r, uint8_t code) {
     return a.ended && a.status == code;
 }
 
+/// Whether an engine, as its type is configured, can leave a transfer that
+/// no completion of its own ever ends - one only the arbiter's timeout
+/// answers. An engine says so with `static constexpr bool needs_timeout =
+/// true` (an I2C host on a wire it shares with another host,
+/// util/i2c_bus.hpp's OnSharedWire), and a BusMaster over it with
+/// timeout_ticks = 0 does not
+/// compile: the request would otherwise wait for ever, and the arbiter's
+/// queue behind it. An engine that does not name the member needs none.
+template <typename Bus>
+consteval bool bus_needs_timeout() {
+    if constexpr (requires { Bus::needs_timeout; }) {
+        return static_cast<bool>(Bus::needs_timeout);
+    } else {
+        return false;
+    }
+}
+
 template <typename Bus, Platform P, uint8_t pending_depth = 4,
           typename Policy = BusPassThrough, uint32_t timeout_ticks = 0>
 class BusMaster
@@ -428,6 +447,10 @@ class BusMaster
     static_assert(requires { { Bus::status() } -> std::convertible_to<uint8_t>; },
                   "a Bus reports its last completion in status(): the reply of a synchronous "
                   "start() and the TransferDone payload of an asynchronous one");
+    static_assert(timed || !bus_needs_timeout<Bus>(),
+                  "this engine declares a transfer that only the arbiter's timeout can end "
+                  "(its needs_timeout; an I2C host on a wire shared with another host, "
+                  "OnSharedWire<Host>): give the arbiter a timeout_ticks above 0");
     static_assert(!timed || requires { Bus::recover(); },
                   "a timed BusMaster needs Bus::recover(): the verb that puts a dead "
                   "engine back where start() is legal again. The WIRE is not its job - "

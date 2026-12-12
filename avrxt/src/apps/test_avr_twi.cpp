@@ -14,10 +14,12 @@
 // slowed clock cannot make, refused inside start() and answered
 // i2c_rejected through the arbiter, where the clock has a rate both slow
 // enough for that and fast enough for the console (the AVR EA's 10 MHz;
-// none on the AVR DA and DB, where the leg is skipped). Letter w runs a bus error through
-// Host::start() and the vector - a write held behind the injector's START,
-// its STOP landing mid-byte - and asks unstick() about a clock the injector
-// holds low. Letter G bit-bangs a general call from the injector, the one
+// none on the AVR DA and DB, where the leg is skipped). Letter w runs a write into
+// a foreign tenure through Host::start() - refused there - and a line taken
+// behind the address (i2c_arb_lost from the vector), asks unstick() about a
+// clock the injector holds low, lands a START and a STOP inside the host's own
+// acknowledge clock (i2c_bus_error from the vector, once), and times
+// unstick()'s pulses on a client alone after a clock round. Letter G bit-bangs a general call from the injector, the one
 // controller here that may send one, to the client with SADDR[0] set and
 // clear.
 //
@@ -99,15 +101,17 @@
 // are the images a board type of the split tier builds it as, held to
 // the ATmega4809's 48 KB: the single-board set in one, the two-board set
 // in the second, and letters w and G, single-board too, in a third with
-// the two-board x (the first left under 5 % of the tier with w, the
-// second with x). The 128 KB DA and DB build one image.
+// the two-board x and t (the first left under 5 % of the tier with w, the
+// second with x, then with t). The 128 KB DA and DB build one image.
 //
 // build: boards = db48,db64,da48,ea48
-// build: groups = abcdefghiuv,klmnopqrst,jwGx
+// build: groups = abcdefghiuv,klmnopqrs,jwGxt
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
 #include <stdint.h>
+
+#include <bit>
 
 #include <avr/io.h>
 #if defined(TWI_FMEN_bm)   // letter v's SDA-hold window (the AVR EA)
@@ -195,7 +199,11 @@ using Watch = CascadedCounter<WatchLo, WatchHi>;
 using ChCarry = EventChannel<2>;
 using ChSnap = EventChannel<3>;
 
-// The arbiter that rides the engine (util/i2c_bus.hpp).
+// The arbiter that rides the engine (util/i2c_bus.hpp). The two-board
+// letters put a second host on the wire (n, x) with Host named plainly and
+// this untimed arbiter: a program would name OnSharedWire<Host> and a
+// timeout there (util/i2c_bus.hpp); a letter bounds its own waits instead,
+// and an unanswered request is its verdict, not a hang.
 using Bus = I2cBus<Host, P>;
 static_assert(ActiveObject<Bus>,
               "the I2cBus/BusMaster stratum must still fit over this engine");
@@ -210,6 +218,12 @@ using TimedBus = I2cBus<Host, P, 3, BusPassThrough, ticks_from_ms<P>(timed_ms)>;
 using DynClock = DynamicClock<SysClock, Serial, Host, Client, SclFreq>;
 
 using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
+/// Letter w's unstick leg: a dynamic clock that lists the client and not
+/// the host, so the clock figure unstick() times its pulses from can come
+/// from the client's commit() alone (the leg's instruments, the watch and
+/// the edge counter, read raw CLK_PER ticks and edges: no rate to follow).
+using ClientClock = DynamicClock<SysClock, Serial, Client>;
+using ClientClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, ClientClock>>;
 
 // The addresses this suite uses. 0x42 is the client under test; 0x77 is
 // held by nobody on this bus and is the address every NACK case sends to.
@@ -1605,6 +1619,7 @@ volatile bool host_done = false;
 volatile uint16_t host_ints = 0;
 /// The completions the vector heard (isr() true), counted: letter w judges one a request.
 volatile uint8_t host_completions = 0;
+volatile uint8_t host_entry_status = 0;   ///< MSTATUS at the last entry the vector made in isr_mode
 
 void ti_interrupts() {
     print(serial, "i the two vectors: one host interrupt per byte, the client's "
@@ -3338,6 +3353,180 @@ void tt_timed() {
 // THE BOUNDS. The look for an answer through the vector is 30 ms, a six-byte
 // write at 100 kHz being 0.6 ms; the look for a straggler is 10 ms more,
 // sixteen times that write.
+// THE BUS-ERROR BRANCH THROUGH THE VECTOR: a probe of twilink::deaf_addr,
+// where nobody answers, and inside its ninth clock - the acknowledge, where
+// the host drives nothing and the pull-up holds SDA high - the injector pulls
+// SDA down and lets it up again with SCL high: a START directly followed by a
+// STOP, the protocol violation 29.5.6 names, inside the host's own tenure.
+// The injector counts SCL's rising edges on PC3 with interrupts masked (the
+// host shifts the address by itself, and its vector waits for the byte's
+// end) and makes the pair within a microsecond of the ninth: some 40 cycles
+// at 24 MHz in a high phase of about 5 us, 120 cycles. Judged: the request
+// answered through the vector, once, i2c_bus_error - M4 (29.3.2.2.3) sets
+// ARBLOST beside BUSERR for a bus error, and the host asks BUSERR first -
+// nothing after it in the 10 ms more, and the next probe answered
+// i2c_nack_addr on a clean bus. The entry's MSTATUS is printed: a BUSERR that
+// raised no WIF would enter no vector, and the request would stand unanswered
+// (the case only a timed arbiter answers, docs/avrxt/twi.md). The bounds: the
+// edge count has 20000 turns, 2.5 ms at the least, where the probe's nine
+// clocks are 90 us; the answer's look is letter w's 30 ms.
+void tw_bus_error_in_ack() {
+    print(serial, "  a START and a STOP inside the host's own acknowledge clock", crlf);
+    quiesce();
+    verdict("host init", Host::init(clock));
+    cli();
+    host_done = false;
+    host_completions = 0;
+    host_entry_status = 0;
+    isr_mode = true;
+    sei();
+    const bool went = !Host::start({twilink::deaf_addr, {}, 0, {}, 0, {}});
+    uint8_t rises = 0;
+    {
+        P::CriticalSection cs;   // the host shifts the address by itself; its vector waits
+        bool high = InjScl::read();
+        for (uint16_t turn = 0; turn < 20000u && rises < 9u; ++turn) {
+            const bool now = InjScl::read();
+            if (now && !high) {
+                rises = static_cast<uint8_t>(rises + 1u);
+            }
+            high = now;
+        }
+        if (rises == 9u) {
+            inj_sda(true);       // SDA down under a high SCL: a START
+            delay_us(clock, 1);
+            inj_sda(false);      // and up again under it: a STOP
+        }
+    }
+    (void)brio::wait_ticks<P>([] { return host_done; }, brio::ticks_from_ms<P>(30));
+    wait_ms(10);
+    const uint8_t answers = host_completions;
+    const uint8_t status = Host::status();
+    const uint8_t entry = host_entry_status;
+    cli();
+    host_done = false;
+    sei();
+    const bool next_went = !Host::start({twilink::deaf_addr, {}, 0, {}, 0, {}});
+    (void)brio::wait_ticks<P>([] { return host_done; }, brio::ticks_from_ms<P>(30));
+    const uint8_t next_status = Host::status();
+    cli();
+    isr_mode = false;
+    sei();
+    print(serial, "  the probe ", went ? "went" : "was answered in start()", ", the ninth clock ",
+          rises == 9u ? "met" : "NOT met", "; MSTATUS at the answering entry ", hex(entry),
+          ", answers ", answers, ", status ", status, " (i2c_bus_error = ", i2c_bus_error,
+          ", i2c_arb_lost = ", i2c_arb_lost, "); the next probe ", next_status, crlf);
+    verdict("the stage: the probe went and its ninth clock was met", went && rises == 9u);
+    verdict("A BUS ERROR IN THE HOST'S OWN TENURE IS ANSWERED THROUGH THE VECTOR, ONCE: i2c_bus_error",
+            answers == 1u && status == i2c_bus_error);
+    verdict("and the next probe runs on a clean bus: i2c_nack_addr",
+            next_went && host_done && next_status == i2c_nack_addr);
+    quiesce();
+}
+
+// UNSTICK() ON A CLIENT-ONLY INSTANCE AFTER A ROUND: unstick() times its
+// half periods from the clock the resource last noted (Twi<n>::unstick(),
+// clk_per_hz_), which a client alone on the instance writes in its commit().
+// The client alone on TWI0 under a dynamic clock that lists it and not the
+// host (ClientClock: the host's commit() writes the same figure, so a clock
+// listing both could not tell which wrote it), the injector holding SDA
+// low so unstick() clocks all nine pulses and its STOP (it answers
+// unstick_failed only then: neither SDA freed nor SCL held), at the board
+// rate, then after a round to half of it. Two readings per rate:
+//
+//  - the figure itself, Twi<0>::clk_per_hz(), against the rate of the leg;
+//  - the whole call on the 32-bit watch (TCB2 + TCB3 at CLK_PER, no
+//    interrupt), the console drained and every interrupt masked around
+//    it, so the count is the call's instructions alone - no capture
+//    interrupt of a meter, no transmit interrupt of the console, no tick.
+//    The call makes 23 half-period waits (one before the first pulse, two
+//    per pulse, four in the STOP), each delay_us_runtime()'s
+//    (cycles_per_us x 5 + 3) / 4 turns of four cycles, and around them the
+//    same instructions at either rate, but one: the figure's division
+//    (__udivmodsi4, 32 turns) costs three cycles more for each 1 bit of
+//    its quotient, cycles_per_us (the listing: BRCS taken, two cycles,
+//    against not taken and four SUB/SBC, five). So the two readings, in
+//    CLK_PER ticks, differ by 92 x (the turns at the board rate less those
+//    at half of it) + 3 x (the 1 bits of the one cycles_per_us less the
+//    other's): 92 x (30 - 15) + 3 x (2 - 2) = 1380 at 24 and 12 MHz,
+//    92 x (25 - 13) + 0 = 1104 at 20 and 10 MHz. A half period timed from
+//    the board rate's figure at half of it would make them differ by 0.
+//    Each reading is the watch's from its start to the software snapshot,
+//    both one store of the CPU, the snapshot's event two or three CLK_PER
+//    behind it (the data sheet's event latency): one tick each, so the
+//    difference is judged to two.
+//
+// Masked for one call: about 23 x 5 us and the call's own few hundred
+// cycles, under 200 us at either rate; the RTC PIT's tick that falls inside
+// waits, it is not lost.
+struct UnstickRun {
+    uint32_t ticks = 0;
+    uint32_t figure = 0;
+    uint16_t rises = 0;
+    uint8_t answer = 0;
+};
+
+UnstickRun unstick_timed() {
+    UnstickRun r{};
+    r.figure = T::clk_per_hz();
+    ChScl::source(EvPin<Scl>{});
+    SclCount::init(ChScl{});
+    SclCount::reset();
+    Watch::init(TcbClock::div1, ChCarry{}, ChSnap{});
+    (void)console_drain();
+    inj_sda(true);                       // SDA held: every pulse is clocked
+    {
+        P::CriticalSection cs;
+        Watch::reset();
+        r.answer = T::unstick();
+        r.ticks = Watch::read();
+    }
+    r.rises = SclCount::count();
+    inj_sda(false);
+    Stopwatch::disable();
+    WatchLo::disable();
+    WatchHi::disable();
+    return r;
+}
+
+void tw_unstick_after_round() {
+    constexpr uint32_t half = SysClock::hz / 2u;
+    constexpr uint8_t cpu_full = cycles_per_us(SysClock::hz);
+    constexpr uint8_t cpu_half = cycles_per_us(half);
+    constexpr uint16_t turns_full = static_cast<uint16_t>((cpu_full * T::unstick_half_us + 3u) >> 2);
+    constexpr uint16_t turns_half = static_cast<uint16_t>((cpu_half * T::unstick_half_us + 3u) >> 2);
+    constexpr uint8_t waits = 1u + 2u * 9u + 4u;   // before the pulses, nine pulses, the STOP
+    constexpr int32_t expected =
+        4 * static_cast<int32_t>(waits) * (static_cast<int32_t>(turns_full) - static_cast<int32_t>(turns_half)) +
+        3 * (std::popcount(cpu_full) - std::popcount(cpu_half));
+    print(serial, "  unstick() on a client alone, at the board rate and after a round to half of it",
+          crlf);
+    quiesce();
+    verdict("a dynamic clock that lists the client and not the host (boot = the crystal)",
+            ClientClock::init());
+    verdict("the client alone on TWI0, on that clock",
+            Client::init(ClientClock{}, {.address = client_addr}) && !T::host_enabled());
+    const UnstickRun full = unstick_timed();
+    const bool down = ClientClockRounds::set(half) == brio::RateChange::done;
+    const UnstickRun at_half = unstick_timed();
+    const bool up = ClientClockRounds::set(SysClock::hz) == brio::RateChange::done;
+    (void)DynClock::init();   // the suite's own clock again, for the letters after
+    const int32_t diff = static_cast<int32_t>(full.ticks) - static_cast<int32_t>(at_half.ticks);
+    print(serial, "  the call took ", full.ticks, " ticks at ", SysClock::hz, " Hz (figure ", full.figure,
+          ", answer ", full.answer, ", SCL rises ", full.rises, "), ", at_half.ticks, " at ", half,
+          " Hz (figure ", at_half.figure, ", answer ", at_half.answer, ", SCL rises ", at_half.rises,
+          "): ", diff, " apart (", expected, " for half periods timed from each rate)", crlf);
+    verdict("the stage: nine pulses and the STOP at each rate against the held SDA (unstick_failed, "
+            "ten SCL rises), the round down and back done",
+            full.answer == T::unstick_failed && at_half.answer == T::unstick_failed && full.rises == 10u &&
+                at_half.rises == 10u && down && up);
+    verdict("the figure unstick() reads is the board rate, then the rate the client's commit wrote",
+            full.figure == SysClock::hz && at_half.figure == half);
+    verdict("UNSTICK() ON A CLIENT ALONE TIMES ITS PULSES FROM THE RATE THE CLIENT'S COMMIT WROTE",
+            diff >= expected - 2 && diff <= expected + 2);
+    quiesce();
+}
+
 void tw_bus_error_and_held_clock() {
     print(serial, "w a bus error answered through the vector; unstick() against a held clock", crlf);
     quiesce();
@@ -3443,6 +3632,9 @@ void tw_bus_error_and_held_clock() {
             T::bus_state() == TwiBusState::idle && client_polled() &&
                 run_request<Client>({client_addr, lend<Lease::reply>(tx_buf), 2, {}, 0, {}}) == i2c_ok);
     quiesce();
+
+    tw_bus_error_in_ack();
+    tw_unstick_after_round();
 }
 
 // ---- G: the client's general call, from the injector ------------------------------
@@ -3824,6 +4016,7 @@ ISR(TWI0_TWIM_vect) {
         T::enable_write_interrupt(false);
         return;
     }
+    host_entry_status = T::host_status();
     if (Host::isr()) {
         host_done = true;
         host_completions = static_cast<uint8_t>(host_completions + 1u);

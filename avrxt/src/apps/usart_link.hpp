@@ -349,6 +349,9 @@ constexpr Cfg get_cfg(const uint8_t* p) {
 inline constexpr uint8_t pattern_counting = 0;   ///< value, value+1, value+2, ...
 inline constexpr uint8_t pattern_fixed = 1;      ///< value every time
 inline constexpr uint8_t pattern_prbs = 2;       ///< an 8-bit LFSR seeded with value
+/// Parity errors at known places, for an even-parity receiver fed by an
+/// 8N2 sender: parity_hits_byte() below. Served by the avrxt peer alone.
+inline constexpr uint8_t pattern_parity_hits = 3;
 
 /// `Params::value` for `hold_pad`: which pad of the peer's link, by the
 /// role the pad plays in the link (its TXD, its RXD, its XCK), whatever
@@ -753,5 +756,89 @@ constexpr bool stream_is_pattern_value() {
     return true;
 }
 static_assert(stream_is_pattern_value(), "Stream must produce pattern_value's sequence");
+
+// ---- the parity-hit stream ------------------------------------------------------
+//
+// A STREAM WITH PARITY ERRORS AT KNOWN PLACES (pattern_parity_hits), for a
+// DUT whose receive path must be judged by what it hands out. Sent as 8N2
+// and received as 8E1 - the same eleven bit times, the sender's first stop
+// bit, always 1, read as the parity bit - a byte is clean to an even-parity
+// receiver exactly when it has an ODD number of ones. Frame i carries
+// j = (seed + i) mod 85 in its low seven bits, and bit 7 makes its ones odd,
+// except where j is 0, 16, 32, 48 or 64: there they are even, a parity
+// error the receiver must never hand out as data. Five hits in each 85
+// frames, 16 or 21 apart. 256 frames are 1 modulo 85 (85 divides 255), so a
+// receiver that takes the stream in runs of 256 meets the hit phases at its
+// runs' ends one step a run. The avrxt peer serves it (usart_peer.cpp, from
+// firmware 0x0106); a DUT asks for it from that peer only (Ident::version),
+// since another peer's generator sends its counting pattern in its place.
+
+inline constexpr uint8_t parity_hits_period = 85;
+
+/// Whether the frame carrying `j` (0 .. 84) is a hit.
+constexpr bool parity_hits_hit(uint8_t j) { return (j & 0x0Fu) == 0u && j < 80u; }
+
+/// The j after `j`.
+constexpr uint8_t parity_hits_next(uint8_t j) {
+    return j + 1u >= parity_hits_period ? static_cast<uint8_t>(0) : static_cast<uint8_t>(j + 1u);
+}
+
+/// True when `v` has an odd number of ones: the byte an even-parity
+/// receiver takes as clean from the 8N2 sender.
+constexpr bool odd_ones(uint8_t v) {
+    v = static_cast<uint8_t>(v ^ (v >> 4));
+    v = static_cast<uint8_t>(v ^ (v >> 2));
+    v = static_cast<uint8_t>(v ^ (v >> 1));
+    return (v & 1u) != 0u;
+}
+
+/// The byte that carries `j`: j in bits 0..6, bit 7 setting the parity of
+/// the ones - odd for a clean frame, even for a hit.
+constexpr uint8_t parity_hits_byte(uint8_t j) {
+    const uint8_t low = static_cast<uint8_t>(j & 0x7Fu);
+    const bool odd = odd_ones(low);
+    const bool want_odd = !parity_hits_hit(low);
+    return static_cast<uint8_t>(low | (odd != want_odd ? 0x80u : 0u));
+}
+
+/// The stream's frame `i` from `seed`.
+constexpr uint8_t parity_hits_value(uint8_t seed, uint32_t i) {
+    return parity_hits_byte(static_cast<uint8_t>((seed % parity_hits_period + i % parity_hits_period) %
+                                                 parity_hits_period));
+}
+
+/// The stream running: next() is frame 0, 1, 2, ... at a constant cost a
+/// frame, as a gapless blast needs.
+class ParityHitStream {
+public:
+    constexpr explicit ParityHitStream(uint8_t seed)
+        : j_(static_cast<uint8_t>(seed % parity_hits_period)) {}
+
+    constexpr uint8_t next() {
+        const uint8_t out = parity_hits_byte(j_);
+        j_ = parity_hits_next(j_);
+        return out;
+    }
+
+private:
+    uint8_t j_;
+};
+
+/// The stream's own checks: every byte's ones odd but at a hit, five hits a
+/// period, the running and the indexed forms one sequence.
+constexpr bool parity_hits_checks() {
+    uint8_t hits = 0;
+    for (uint8_t j = 0; j < parity_hits_period; ++j) {
+        const uint8_t b = parity_hits_byte(j);
+        if ((b & 0x7Fu) != j || odd_ones(b) == parity_hits_hit(j)) return false;
+        hits = static_cast<uint8_t>(hits + (parity_hits_hit(j) ? 1u : 0u));
+    }
+    ParityHitStream st(0x5Du);
+    for (uint32_t i = 0; i < 300u; ++i) {
+        if (st.next() != parity_hits_value(0x5Du, i)) return false;
+    }
+    return hits == 5u && 256u % parity_hits_period == 1u;
+}
+static_assert(parity_hits_checks(), "the parity-hit stream: odd ones but at its five hits a period");
 
 }  // namespace link

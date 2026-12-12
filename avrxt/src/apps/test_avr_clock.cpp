@@ -82,7 +82,13 @@
 //      report the crystal, and CLK_PER is timed against the 24 MHz
 //      external clock through the TCD (EXTCLK, 1048576 cycles a period on
 //      WOA) and a TCB counting CLK_PER - the ratio within the two
-//      crystals' tolerance, where OSC32K would be per cent off.
+//      crystals' tolerance, where OSC32K would be per cent off; then the
+//      same init under a 1 s watchdog the program arms, shorter than the
+//      crystal's start (8 ms, 16 ms and 1 s in Normal mode: the init serves
+//      it and takes the crystal; 1 s windowed: it kicks nothing and cuts
+//      its wait to half the open period, timed, refusing the crystal), and
+//      the high-frequency path's wait under 8, 16, 32 ms and a window - the
+//      part reset in none.
 // Not testable here: an external clock on the DB's PA0 (its crystal sits
 // there), the NMI form of the CFD interrupt (locks the configuration
 // until reset: run once, on purpose, not in a suite). The PLL running is
@@ -99,6 +105,7 @@
 #include "avrxt/evsys.hpp"
 #include "avrxt/pin.hpp"
 #include "avrxt/platform.hpp"
+#include "avrxt/reset.hpp"
 #include "avrxt/rtc.hpp"
 #include "avrxt/tcb.hpp"
 #include "avrxt/tcd.hpp"
@@ -873,6 +880,196 @@ void t8_autotune() {
             kept == 8);
 }
 
+/// Letter 9's watchdog legs: the clock source waits under a watchdog the
+/// program arms (Watchdog::arm(): CTRLA reads as the fuse would make it,
+/// 22.3.1, and the program's can be switched off again), synchronized first
+/// (sync(), 22.3.6) except in the leg that stages the synchronization. "No
+/// reset" is the letter going on to its verdicts: a reset restarts the
+/// suite at its banner instead.
+///
+/// THE 32 kHz PATH, Clock<xosc32k>::init() with the board's crystal, whose
+/// CSUT alone is 64K cycles, 2 s:
+///  - Normal mode at 8 ms, 16 ms and 1 s: the wait gives a WDR at its
+///    construction, one right after the switch and one at every poll, the
+///    crystal is taken, no reset. Under 8 ms the longest stretch between two
+///    WDRs is 1.53 watchdog cycles and the switch's own length below 0.56
+///    of one, 5.47 cycles left (the arithmetic beside xosc32k_start_polls in
+///    avrxt/clock.hpp). A WDR right after init() and the watchdog off,
+///    before the init's own tail can outlast 8 ms.
+///  - Window mode, 1 s closed and 1 s open: no WDR; the wait is cut to what
+///    is left of half the open period - 512 watchdog cycles, 16384 CPU
+///    cycles of OSC32K (the watchdog's clock is OSC32K / 32, 22.1, 26.2) -
+///    once the 129 cycles outside the polls are deducted:
+///    (16384 - 129) / 9 = 1806 polls; the crystal refused, OSC32K the
+///    fallback, no reset. Timed by TCB0 counting CLK_PER from the arm to
+///    init()'s return, counted in the release listing at LDS three cycles:
+///    at most 1030 counts at 24 MHz before the switch (init's entry, the
+///    crystal's start, the SourceWait's construction with its division, 906,
+///    and select()'s write), then on OSC32K the 129, the polls at 9 cycles,
+///    16254, init()'s return on the refusal (39) and the read (4) - 17456 -
+///    and 32 for the switch, which the chapter does not time (12.3.2): one
+///    watchdog cycle of OSC32K, a switch longer than that a finding. At
+///    least the polls at 8 cycles, 14448: a wait asked once or cut short
+///    fails it. TCB0 counts 16 bits in its periodic mode to a TOP of 0xFFFF,
+///    so a wait past 65535 counts would alias: CAPT, which the TOP match
+///    sets in that mode (avrxt/tcb.hpp's TcbMode::periodic), is cleared at
+///    the start and judged clear.
+///  - A CTRLA write still synchronizing (STATUS.SYNCBUSY): Watchdog::off()
+///    and, at once, a SourceWait of 1000 polls - its constructor waits the
+///    synchronization out and takes the configuration in force, the
+///    watchdog off, so the whole budget is left and nothing is kicked; then
+///    Watchdog::arm() to 16 ms Normal mode and at once the same: the budget
+///    whole, kicked at every poll. SYNCBUSY read set before each
+///    construction (the stage happened) and clear after it.
+/// THE HIGH-FREQUENCY PATH, Clock::init()'s budget for XOSCHF or the DA's
+/// external clock, staged with a mask nothing raises:
+/// SourceWait(0xFFFF, SysClock::wdt_cycles, source_wait_own_cycles)
+/// .clkctrl(0), 65535 polls of 9 to 10 cycles at 24 MHz, 24.6 to 27.3 ms:
+///  - Normal mode at 8, 16 and 32 ms: no reset, the wait runs out (false);
+///    an unserved wait of that length resets the part under 8 and 16 ms
+///    (8 and 16 watchdog cycles at the 1.024 kHz 10 % fast are 7.1 and
+///    14.2 ms); under 32 ms (28.4 ms at the fastest) it may not, so that
+///    leg judges only that the served wait runs out with no reset. Each
+///    wait's length judged on the kernel's tick, the PIT's 1024 Hz from
+///    OSC32K or the 32 kHz crystal, at most 10 % slow: 24.6 ms at the
+///    fewest cycles, x 0.9216 = 22.6 ticks, less one of quantization - at
+///    least 21 ticks, where a wait asked once reads 0.
+///  - Window mode, 16 ms closed and 16 ms open: the wait cut to half the
+///    open period, 8 watchdog cycles at the fewest CPU cycles a watchdog
+///    cycle lasts (oschf_cycles_per_wdt(): 19176), 153408 cycles, less the
+///    1400 outside the polls - 16889 polls - and timed on the kernel's
+///    tick: the wait lasts at most the 153408 cycles, 6.4 ms at 24 MHz from
+///    the crystal, 7.2 ticks of a PIT up to 10 % fast, and one tick of
+///    quantization: at most 9 ticks; at least 16889 polls of 8 cycles,
+///    5.63 ms, x 0.9216 less one, 4 ticks.
+void t9_watchdog() {
+    print(serial, "  the same init under a watchdog: Normal mode at 8 ms, 16 ms, 1 s, then "
+                  "Window mode - silent for about 8 s", crlf);
+    using Xtal32 = Clock<ClockSource::xosc32k, 32768>;
+    const auto normal_leg = [](WdtTime t, bool& ok, MainSource& src) {
+        Xosc32k::stop();
+        retune(32'768);
+        Ticker::pause();
+        const bool armed = Watchdog::arm(t) && Watchdog::sync();
+        ok = Xtal32::init();
+        Watchdog::clear();
+        src = MainClock::source();
+        const bool off = Watchdog::off() && Watchdog::sync();
+        retune(24'000'000);
+        (void)SysClock::init();
+        Ticker::resume();
+        back_to_boot();
+        Xosc32k::stop();
+        return armed && off;
+    };
+    bool ok8 = false, ok16 = false, ok1s = false;
+    MainSource src8{}, src16{}, src1s{};
+    const bool ctl8 = normal_leg(WdtTime::ms8, ok8, src8);
+    const bool ctl16 = normal_leg(WdtTime::ms16, ok16, src16);
+    const bool ctl1s = normal_leg(WdtTime::s1, ok1s, src1s);
+
+    // Window mode on the 32 kHz path.
+    Xosc32k::stop();
+    retune(32'768);
+    Ticker::pause();
+    (void)MeterTcb::init({.mode = TcbMode::periodic, .clock = TcbClock::div1, .compare = 0xFFFF});
+    MeterTcb::count(0);
+    const bool armed_w = Watchdog::arm(WdtTime::s1, WdtTime::s1) && Watchdog::sync();
+    MeterTcb::count(0);
+    MeterTcb::clear_capt();
+    const bool window_ok = Xtal32::init();
+    const uint16_t window_cycles = MeterTcb::count();
+    const bool window_wrapped = MeterTcb::capt_flag();
+    const MainSource window_src = MainClock::source();
+    const bool window_off = Watchdog::off() && Watchdog::sync();
+    MeterTcb::disable();
+    retune(24'000'000);
+    (void)SysClock::init();
+    Ticker::resume();
+    back_to_boot();
+    Xosc32k::stop();
+
+    // A CTRLA write still synchronizing: the constructor waits it out and
+    // decides from the configuration in force.
+    const auto sync_leg = [](bool arm, bool& staged, bool& synced, uint32_t& left, bool& kicks) {
+        const bool wrote = arm ? Watchdog::arm(WdtTime::ms16) : Watchdog::off();
+        staged = Watchdog::busy();
+        SourceWait w(1000u, SysClock::wdt_cycles, source_wait_own_cycles);
+        synced = !Watchdog::busy();
+        left = w.left();
+        kicks = w.kicks();
+        const bool off = Watchdog::off() && Watchdog::sync();
+        return wrote && off;
+    };
+    bool st_off = false, sy_off = false, k_off = true, st_on = false, sy_on = false, k_on = false;
+    uint32_t left_off = 0, left_on = 0;
+    const bool ctl_off = Watchdog::arm(WdtTime::ms16) && Watchdog::sync() &&
+                         sync_leg(false, st_off, sy_off, left_off, k_off);
+    const bool ctl_on = sync_leg(true, st_on, sy_on, left_on, k_on);
+
+    // The high-frequency path's budget, a mask nothing raises.
+    const auto hf_leg = [](WdtTime period, WdtTime window, uint32_t& ticks) {
+        const bool armed = Watchdog::arm(period, window) && Watchdog::sync();
+        const uint32_t t0 = P::now();
+        SourceWait w(0xFFFFu, SysClock::wdt_cycles, source_wait_own_cycles);
+        const bool seen = w.clkctrl(0u);
+        ticks = P::now() - t0;
+        if (window == WdtTime::off) {
+            Watchdog::clear();   // Normal mode: a WDR is safe whenever it comes
+        }
+        const bool off = Watchdog::off() && Watchdog::sync();
+        return armed && off && !seen;
+    };
+    uint32_t t8 = 0, t16 = 0, t32 = 0, tw = 0;
+    const bool hf8 = hf_leg(WdtTime::ms8, WdtTime::off, t8);
+    const bool hf16 = hf_leg(WdtTime::ms16, WdtTime::off, t16);
+    const bool hf32 = hf_leg(WdtTime::ms32, WdtTime::off, t32);
+    const bool hfw = hf_leg(WdtTime::ms16, WdtTime::ms16, tw);
+
+    print(serial, "  32 kHz path, Normal mode: 8 ms ", ok8 ? "taken" : "REFUSED", ", 16 ms ",
+          ok16 ? "taken" : "REFUSED", ", 1 s ", ok1s ? "taken" : "REFUSED", "; Window mode: init ",
+          window_ok ? "true" : "false", ", source ", hex(static_cast<uint8_t>(window_src)), " after ",
+          window_cycles, " CLK_PER cycles", crlf);
+    print(serial, "  high-frequency path: the wait ran ", t8, ", ", t16, ", ", t32,
+          " ticks under 8, 16, 32 ms; ", tw, " under the 16 ms window", crlf);
+    verdict("the watchdog armed, synchronized and switched off around each leg",
+            ctl8 && ctl16 && ctl1s && armed_w && window_off);
+    verdict("NORMAL MODE ON THE 32 kHz PATH: THE INIT SERVES 8 ms, 16 ms AND 1 s WATCHDOGS through the "
+            "crystal's 2 s start - the crystal taken each time, the part not reset",
+            ok8 && ok16 && ok1s && src8 == MainSource::xosc32k && src16 == MainSource::xosc32k &&
+                src1s == MainSource::xosc32k);
+    // The Window leg's bounds (the comment above): 1806 polls, at most 1030
+    // counts before the switch, 129 + 39 + 4 around the polls after it and
+    // 32 for the switch; at least the polls at 8 cycles.
+    constexpr uint16_t w32_polls = (16384u - xosc32k_outside_cycles) / source_poll_cycles_most;
+    static_assert(w32_polls == 1806u, "the cut of the 1 s window's half");
+    constexpr uint16_t w32_most = static_cast<uint16_t>(1030u + xosc32k_outside_cycles +
+                                                        w32_polls * source_poll_cycles_most + 39u + 4u + 32u);
+    constexpr uint16_t w32_least = static_cast<uint16_t>(w32_polls * source_poll_cycles_least);
+    static_assert(w32_most == 17488u && w32_least == 14448u, "the arithmetic above");
+    print(serial, "  a CTRLA write still synchronizing: off ", st_off ? "staged" : "NOT STAGED", ", ",
+          left_off, " polls left, ", k_off ? "KICKED" : "not kicked", "; Normal ",
+          st_on ? "staged" : "NOT STAGED", ", ", left_on, " polls left, ",
+          k_on ? "kicked" : "NOT KICKED", crlf);
+    verdict("WINDOW MODE ON THE 32 kHz PATH: NO WDR, the wait cut to what is left of half the open "
+            "period (1806 polls), the crystal refused, OSC32K the fallback, the part not reset - "
+            "14448 to 17488 CLK_PER counts from the arm to init()'s return",
+            !window_ok && window_src == MainSource::osc32k && !window_wrapped &&
+                window_cycles >= w32_least && window_cycles <= w32_most);
+    verdict("A CTRLA WRITE STILL SYNCHRONIZING IS WAITED OUT, NOT REFUSED: after Watchdog::off() the "
+            "whole budget and no WDR, after arm(16 ms) the whole budget and a WDR at every poll "
+            "(SYNCBUSY set before each construction, clear after)",
+            ctl_off && ctl_on && st_off && sy_off && st_on && sy_on && left_off == 1000u && !k_off &&
+                left_on == 1000u && k_on);
+    verdict("NORMAL MODE ON THE HIGH-FREQUENCY PATH: 65535 polls (24.6 to 27.3 ms) served under 8, 16 "
+            "and 32 ms watchdogs - the wait ran out, at least 21 ticks each, the part not reset",
+            hf8 && hf16 && hf32 && t8 >= 21u && t16 >= 21u && t32 >= 21u);
+    verdict("WINDOW MODE ON THE HIGH-FREQUENCY PATH: the wait ended within half the open period, 8 "
+            "watchdog cycles - 4 to 9 ticks of the PIT",
+            hfw && tw >= 4u && tw <= 9u);
+    verdict("back on the external clock", MainClock::source() == MainSource::extclk);
+}
+
 void t9_xosc32k_main() {
     print(serial, "9 Clock<xosc32k> as the main clock: CLK_PER timed against the 24 MHz external "
                   "clock (TCD on EXTCLK, 1048576 cycles a period on PA4) - silent for about 4 s",
@@ -922,6 +1119,8 @@ void t9_xosc32k_main() {
     verdict("CLK_PER is 32768 Hz against the external clock (within 250 ppm)",
             sum != 0 && ppm > -250 && ppm < 250);
     verdict("back on the external clock", MainClock::source() == MainSource::extclk);
+
+    t9_watchdog();
 }
 
 using TestFn = void (*)();
@@ -1621,7 +1820,8 @@ volatile uint8_t t8_failed = 0;           ///< bit i: verdict i of the letter fa
 // 12.5.12); the cascade counts CLK_PER from the start to EXTS. 35.10.3
 // leaves the start-up blank: the times are printed, judged only against
 // the floor (the counted cycles at 20 MHz: 12.8 / 51.2 / 204.8 us) and
-// the driver's wait_stable() bound, which must outlast every one. The
+// init()'s wait for the crystal (a SourceWait of 0xFFFF polls, timed here
+// with a mask nothing sets), which must outlast every one. The
 // times are read on OSCHF (untuned, within 3 %): the floor is the counted
 // cycles less that 3 %.
 void t8_xtal_startup() {
@@ -1658,24 +1858,25 @@ void t8_xtal_startup() {
         // ticks (4096 -> 3973); the two clocks agree no better than that.
         if (t1 - t0 < floors_cycles[i] * 97u / 100u) above = false;
     }
-    // The driver's bound: wait_stable(0xFFFF) spins, timed on a stable
-    // oscillator's worst case - each spin a load, a test and the loop.
+    // init()'s bound for the crystal: 0xFFFF polls of SourceWait's loop
+    // (avrxt/clock.hpp), timed whole with a mask nothing sets.
     const uint32_t s0 = Wide::read();
-    (void)clkctrl_wait(0, 0xFFFFu);                  // a mask nothing sets: the full bound
+    SourceWait bound(0xFFFFu, SysClock::wdt_cycles, source_wait_own_cycles);   // init()'s own budget
+    (void)bound.clkctrl(0u);                           // a mask nothing sets: the full bound
     const uint32_t spin_cycles = Wide::read() - s0;
     wait_bound_us = spin_cycles / (board_hz / 1'000'000u);
     (void)SysClock::init();
     WideLo::disable();
     WideHi::disable();
     print(serial, "  start-up to EXTS: ", us[0], " / ", us[1], " / ", us[2],
-          " us; wait_stable(0xFFFF) spins for ", spin_cycles / (board_hz / 1'000'000u),
+          " us; init()'s wait of 0xFFFF polls spins for ", spin_cycles / (board_hz / 1'000'000u),
           " us at 20 MHz", crlf);
     const bool outlasts = came && spin_cycles / (board_hz / 1'000'000u) > us[2];
     const bool back = MainClock::source() == MainSource::extclk;
     t8_failed = static_cast<uint8_t>((came ? 0 : 1) | (above ? 0 : 2) | (outlasts ? 0 : 4) | (back ? 0 : 8));
     verdict("the crystal came up with every CSUTHF", came);
     verdict("each start-up at least its counted cycles (less OSCHF's 3 %)", above);
-    verdict("the driver's wait outlasts the slowest start-up seen", outlasts);
+    verdict("init()'s wait outlasts the slowest start-up seen", outlasts);
     verdict("back on the crystal", back);
 }
 

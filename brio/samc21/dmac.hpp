@@ -449,6 +449,18 @@ public:
         });
     }
 
+    /// A trigger pending or a beat moving on this channel: PENDCH or BUSYCH holds
+    /// its bit (25.8.13, 25.8.12) - PENDCH from the arbiter's queueing of the
+    /// request to its grant, BUSYCH from the grant until the trigger action is
+    /// complete (25.6.2.4). PENDCH is read first, so a grant between the two
+    /// loads is seen in BUSYCH. The controller's own registers, no selector:
+    /// nothing is masked, any context.
+    [[gnu::always_inline]] static bool moving() {
+        const uint32_t pending = Dmac::regs().DMAC_PENDCH;
+        const uint32_t busy = Dmac::regs().DMAC_BUSYCH;
+        return ((pending | busy) & (1u << ch)) != 0u;
+    }
+
     /// The level the armed channel reads back (CHCTRLB.LVL), when CTRL enables
     /// that level - nothing when it does not, the channel then invisible to the
     /// arbiter (25.6.2.4). For an owner that holds the engine armed: the block's
@@ -882,6 +894,11 @@ public:
 
     /// DmaChannel::waiting(), for the owner's dead-block predicate.
     static bool waiting() { return Channel::waiting(); }
+
+    /// DmaChannel::moving(): a trigger pending or a beat moving - for an owner
+    /// waiting for the receiver's characters to land (samc21/sercom.hpp's
+    /// harvest_settle()).
+    [[gnu::always_inline]] static bool moving() { return Channel::moving(); }
 
     /// DmaChannel::priority().
     static std::optional<uint8_t> priority() { return Channel::priority(); }

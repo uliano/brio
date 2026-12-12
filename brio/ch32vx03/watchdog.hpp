@@ -116,6 +116,7 @@
 
 #include "ch32vx03/clock.hpp"
 #include "ch32vx03/device.hpp"
+#include "ch32vx03/watchdog_wait.hpp"
 
 namespace brio {
 
@@ -123,16 +124,7 @@ namespace brio {
 // The independent watchdog (RM ch. 7)
 // =============================================================================
 
-/// Table 7-1: four sixteen-bit registers, on a four-byte stride.
-struct IwdgRegs {
-    volatile uint16_t CTLR;    uint16_t RESERVED0;   ///< 0x00 the key, write-only
-    volatile uint16_t PSCR;    uint16_t RESERVED1;   ///< 0x04 the prescaler
-    volatile uint16_t RLDR;    uint16_t RESERVED2;   ///< 0x08 the reload value
-    volatile uint16_t STATR;   uint16_t RESERVED3;   ///< 0x0c PVU and RVU, read-only
-};
-
-inline IwdgRegs* iwdg_regs() { return reinterpret_cast<IwdgRegs*>(pb1_base + 0x3000); }
-
+/// (The register view: ch32vx03/watchdog_wait.hpp.)
 /// IWDG_PSCR's three bits (7.3.2). Both 110 and 111 divide by 256,
 /// which is why the enumerators stop at one of them.
 enum class IwdgPrescaler : uint8_t {
@@ -388,18 +380,7 @@ struct Iwdg {
 // The window watchdog (RM ch. 8)
 // =============================================================================
 
-/// Table 8-1: three sixteen-bit registers on a four-byte stride.
-struct WwdgRegs {
-    volatile uint16_t CTLR;   uint16_t RESERVED0;   ///< 0x00 WDGA and the counter
-    volatile uint16_t CFGR;   uint16_t RESERVED1;   ///< 0x04 EWI, WDGTB, the window
-    volatile uint16_t STATR;  uint16_t RESERVED2;   ///< 0x08 EWIF, write zero to clear
-};
-
-inline WwdgRegs* wwdg_regs() { return reinterpret_cast<WwdgRegs*>(pb1_base + 0x2c00); }
-
-inline constexpr uint16_t wwdg_t_mask   = 0x7Fu;      ///< CTLR's counter
-inline constexpr uint16_t wwdg_wdga     = 1u << 7;    ///< CTLR's activation bit
-inline constexpr uint16_t wwdg_w_mask   = 0x7Fu;      ///< CFGR's window
+/// (The register view: ch32vx03/watchdog_wait.hpp.)
 inline constexpr uint16_t wwdg_wdgtb_mask  = 3u << 7;
 inline constexpr uint8_t wwdg_wdgtb_shift  = 7;
 inline constexpr uint16_t wwdg_ewi      = 1u << 9;    ///< CFGR's early-wake-up enable

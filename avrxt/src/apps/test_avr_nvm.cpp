@@ -54,7 +54,8 @@
 // `z` still ends with one ALL: line. It is always run last.
 //
 // Commands: ? | a identity and geometry | b EEPROM primitives and times
-// | c the record, the writer AO and the endurance policy | d Flash in
+// | c the record (its write orders under a store cut after every
+// operation included), the writer AO and the endurance policy | d Flash in
 // the scratch region | e the CPU stall | f protections and the
 // persistent panic across four REAL resets | z = a..f
 // Not in z, because each costs more than a test should cost per run:
@@ -157,6 +158,60 @@ struct Settings {
 using SettingsRecord = NvRecord<Settings, Store, 16>;
 constexpr uint16_t raw_base = 32;      ///< scratch EEPROM for b
 constexpr uint16_t writer_base = 96;   ///< scratch EEPROM for the writer AO
+constexpr uint16_t cut_base = 72;      ///< scratch EEPROM for c's cut store (72..79)
+
+/// The EEPROM as a store that lets `left` more operations through and
+/// refuses the rest: NvRecord::store() ends at a refusal (its comment), so
+/// what a store through it leaves in the EEPROM is what a power cut after
+/// that many operations leaves - every operation before the cut whole,
+/// none after. It also counts the reads that meet an operation in flight
+/// (ready() false at the read), the bus wait the record must never take.
+/// The run verbs exist where the EEPROM has them (the AVR EA), so the cut
+/// counts what the record's own path makes: bytes on the DA/DB, runs on
+/// the EA. A template over the store so the run verbs can be constrained.
+template <typename Base>
+struct CutStoreOver {
+    CutStoreOver() = delete;
+    static inline uint8_t left = 0xFFu;
+    static inline uint16_t busy_reads = 0;
+    static constexpr uint16_t size() { return Base::size(); }
+    static uint8_t read(uint16_t addr) {
+        if (!Base::ready()) {
+            busy_reads = static_cast<uint16_t>(busy_reads + 1u);
+        }
+        return Base::read(addr);
+    }
+    static bool write(uint16_t addr, uint8_t value) {
+        if (left == 0u) {
+            return false;
+        }
+        --left;
+        return Base::write(addr, value);
+    }
+    static uint16_t run_room(uint16_t addr)
+        requires NvRunStore<Base>
+    {
+        return Base::run_room(addr);
+    }
+    static bool write_run(uint16_t addr, const uint8_t* src, uint16_t len)
+        requires NvRunStore<Base>
+    {
+        if (left == 0u) {
+            return false;
+        }
+        --left;
+        return Base::write_run(addr, src, len);
+    }
+    static bool ready() { return Base::ready(); }
+    static bool wait_ready() { return Base::wait_ready(); }
+    static void finish() { Base::finish(); }
+};
+using CutStore = CutStoreOver<Store>;
+static_assert(NvStore<CutStore> && NvRunStore<CutStore> == NvRunStore<Store>);
+using CutRecord = NvRecord<Settings, CutStore, cut_base, 1>;
+using CutRecordV2 = NvRecord<Settings, CutStore, cut_base, 2>;
+using CutWhole = NvRecord<Settings, Store, cut_base, 1>;     ///< the same record, read whole
+using CutWholeV2 = NvRecord<Settings, Store, cut_base, 2>;
 
 #if defined(NVMCTRL_FLBUSY_bm)
 /// The same EEPROM as a store WITHOUT the contract's run verb: the
@@ -1299,6 +1354,78 @@ bool serve_turn() {
 /// them; a request answered without an operation takes microseconds.
 constexpr uint32_t request_budget_us = 500'000;
 
+bool same_settings(const std::optional<Settings>& v, const Settings& w) {
+    return v && v->rate == w.rate && v->mode == w.mode && v->flags == w.flags;
+}
+
+/// c's cut store: NvRecord's two orders, staged with a store cut after
+/// every number of operations from none to the whole store (CutStore).
+/// Over a record clear() invalidated, a store of another value cut
+/// anywhere leaves no record or the new one - never the cleared value; a
+/// store of a new version over a valid old record cut anywhere leaves the
+/// old record (no operation landed), no record, or the new one - never the
+/// old payload read as the new version. And no read meets an operation in
+/// flight. The value of every record is read back whole, through the
+/// plain store. The bound on the cuts: a record of eight bytes is at most
+/// nine operations (the old magic erased, the seven bytes after it, the
+/// magic written, on the byte path; three runs on the EA, the record a
+/// page of its own), so cuts 0 to 10 pass the whole store by one.
+void tc_cuts() {
+    constexpr Settings old_value{1111, 1, 0x11};
+    constexpr Settings new_value{2222, 2, 0x22};
+    constexpr uint8_t cuts = 10;
+    CutStore::busy_reads = 0;
+    bool cleared_never_back = true, cleared_ends_new = false, cleared_none_between = true;
+    bool version_never_old = true, version_ends_new = false, version_none_between = true;
+    bool version_old_only_uncut = true;
+    uint8_t cleared_whole_at = 0, version_whole_at = 0;
+    for (uint8_t cut = 0; cut <= cuts; ++cut) {
+        // Over a cleared record.
+        CutStore::left = 0xFFu;
+        (void)CutRecord::store(old_value);
+        (void)CutRecord::clear();
+        CutStore::left = cut;
+        (void)CutRecord::store(new_value);
+        std::optional<Settings> v = CutWhole::load();
+        if (same_settings(v, old_value)) cleared_never_back = false;
+        if (same_settings(v, new_value)) {
+            if (cleared_whole_at == 0u) cleared_whole_at = cut;
+            if (cut == cuts) cleared_ends_new = true;
+        } else if (v || cleared_whole_at != 0u) {
+            cleared_none_between = false;
+        }
+        // A new version over a valid old record.
+        CutStore::left = 0xFFu;
+        (void)CutRecord::store(old_value);
+        CutStore::left = cut;
+        (void)CutRecordV2::store(new_value);
+        v = CutWholeV2::load();
+        if (same_settings(v, old_value)) version_never_old = false;
+        if (CutWhole::valid() != (cut == 0u)) version_old_only_uncut = false;
+        if (same_settings(v, new_value)) {
+            if (version_whole_at == 0u) version_whole_at = cut;
+            if (cut == cuts) version_ends_new = true;
+        } else if (v || version_whole_at != 0u) {
+            version_none_between = false;
+        }
+        // Back to a record of the first version for the next cut.
+        CutStore::left = 0xFFu;
+        (void)CutRecordV2::clear();
+    }
+    CutStore::left = 0xFFu;
+    print(serial, "  cut stores at ", cut_base, ": over a cleared record whole from ", cleared_whole_at,
+          " operations, a new version from ", version_whole_at, "; reads meeting an operation ",
+          CutStore::busy_reads, crlf);
+    verdict("A CLEARED RECORD NEVER COMES BACK: a store cut after any number of operations leaves "
+            "no record or the new one",
+            cleared_never_back && cleared_none_between && cleared_ends_new && cleared_whole_at > 1u);
+    verdict("A NEW VERSION NEVER READS THE OLD PAYLOAD: cut anywhere, the old record (nothing landed), "
+            "no record, or the new one",
+            version_never_old && version_old_only_uncut && version_none_between && version_ends_new &&
+                version_whole_at > 2u);
+    verdict("no read of the store met an operation in flight", CutStore::busy_reads == 0u);
+}
+
 void tc_services() {
     print(serial, "c the typed record, its endurance policy and the writer AO", crlf);
     quiesce();
@@ -1349,6 +1476,8 @@ void tc_services() {
     Nvm::clear_command();
     verdict("and putting the byte back makes it valid again",
             SettingsRecord::valid());
+
+    tc_cuts();
 
     // ---- the writer AO: one byte per interrupt, nothing waits ----
     for (uint8_t i = 0; i < 8; ++i) {
@@ -1525,11 +1654,11 @@ void tc_services() {
     verdict("the scan finds the whole page as one run and the store takes it",
             cost_ok && page_reads(writer_base, payload, 8));
 
-    // ---- the panic record: one operation on the run path, eight on the byte path ----
+    // ---- the panic record: two operations on the run path, eight on the byte path ----
     // Interrupts masked, as panic() leaves them. Page 0 is erased first
     // each time and the erase is the ruler: an EEPER and an EEPW of one
     // page take the same time to a few cycles (letter b), so the run
-    // path is one ruler plus the reporter's own work, the byte path eight.
+    // path is two rulers plus the reporter's own work, the byte path eight.
     uint32_t t_ref = 0, t_run = 0, t_byte = 0;
     bool panic_back = false, panic_byte_back = false;
     {
@@ -1566,15 +1695,19 @@ void tc_services() {
           us_of(t_ref), " us (", t_ref, ")", crlf);
     verdict("the panic record reads back after the run path's report", panic_back);
     verdict("and after the byte path's, and is taken once", panic_byte_back);
-    // One operation is t_ref to letter b's 1 % (same page, same kind of
-    // operation) plus the reporter's work - the record built, its CRC,
-    // eight reads, the store run: under 2000 cycles, 4 % of t_ref. Two
-    // operations would be 1.98 t_ref at the least: 1.5 sits between.
-    verdict("the run path's report is ONE operation",
-            t_run + t_ref / 100u >= t_ref && t_run < t_ref + t_ref / 2u);
-    // Eight operations, each t_ref to 1 %, each read of the next byte
-    // held to the operation's end and 70..120 us beyond it (letter e: at
-    // most 2400 cycles, 5 % of t_ref) seven times: under 8.4 t_ref; 9
+    // The record writes its magic last and alone (util/nv_record.hpp):
+    // two operations onto the erased page, the seven bytes after the
+    // magic and then the magic. Each is t_ref to letter b's 1 % (same
+    // page, same kind of operation) and the reporter's work - the record
+    // built, its CRC, the reads, two store runs - is under 2000 cycles, 4 %
+    // of t_ref: 1.98 t_ref at the least, under 2.1. Three operations would
+    // be 2.97 t_ref at the least, one 1.01 at the most: 2.5 and 1.98 sit
+    // between.
+    verdict("the run path's report is TWO operations: the body, then the magic",
+            t_run + t_ref / 50u >= 2u * t_ref && t_run < 2u * t_ref + t_ref / 2u);
+    // Eight operations, each t_ref to 1 %, and the reads between them made
+    // once the store is idle (letter e: a read right after EEBUSY drops
+    // takes ten cycles): under 8.1 t_ref with the work around them; 9
     // leaves room, 7.5 sits a half operation below the floor.
     verdict("the byte path's is eight",
             t_byte > t_ref * 15u / 2u && t_byte < t_ref * 9u);
@@ -2024,11 +2157,10 @@ void te_stall() {
             alarms_ran && reading_worst > op / 2u);
 
     // ---- a record store, on each path, under a 1 ms alarm ----
-    // The record straddles two pages. On the store's run path it waits
-    // for the EEPROM before every read, so nothing it does holds an
-    // interrupt; on the byte path it reads the next byte while the last
-    // one is being written, and that read holds the CPU and the alarm
-    // to the operation's end (above). The ISR keeps the longest gap
+    // The record straddles two pages. On either path it waits for the
+    // EEPROM before every read, so nothing it does holds an interrupt; a
+    // read of the next byte while the last one is being written would hold
+    // the CPU and the alarm to the operation's end (above). The ISR keeps the longest gap
     // between two of its runs; the main context reads no stopwatch
     // meanwhile (the cascade's latch is shared with the ISR), so its two
     // waits for the alarm's runs are bounded on the delay verb instead
@@ -2103,13 +2235,12 @@ void te_stall() {
     // store or load back, or an alarm that stopped running.
     verdict("the run path's record store holds no interrupt",
             gap_run >= one_ms && gap_run < one_ms + 200u);
-    // On the byte path each read of the next byte holds the alarm for
-    // the rest of an EEPW onto an erased byte - 52 000 cycles less the
-    // few hundred the store took to start it - so the longest gap is at
-    // least that. `op` is the erase-and-write above, two EEPWs: the
-    // period plus a quarter of it is 46 000, under the floor.
-    verdict("the byte path's holds one for most of an operation",
-            gap_byte > one_ms + op / 4u);
+    // The byte path waits for the EEPROM before every read too, so the
+    // same bound holds there: a read that met an operation would hold the
+    // alarm for the rest of an EEPW onto an erased byte, some 52 000
+    // cycles, far outside it.
+    verdict("and neither does the byte path's",
+            gap_byte >= one_ms && gap_byte < one_ms + 200u);
 
     (void)erase_page(page_e);
     Nvm::clear_command();

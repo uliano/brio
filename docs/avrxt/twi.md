@@ -42,7 +42,9 @@ brio::post<I2c>(I2cHw::Request{addr, brio::lend<brio::Lease::reply>(tx), 3,
 ```
 
 Line by line: `I2cHw` names the host on TWI0 with its route at the
-default, `TwiRoute::def`, which puts SDA on PA2 and SCL on PA3; `I2c`
+default, `TwiRoute::def`, which puts SDA on PA2 and SCL on PA3, named
+plainly: this host is the wire's only controller (a shared wire is
+declared, below); `I2c`
 names the arbiter over that host, `P` being the platform
 (`brio::AvrPlatform`, [platform.md](platform.md)); the `ISR()` line
 binds the host vector to `isr()`, which returns true on the interrupt
@@ -98,6 +100,28 @@ What decides correctness even there:
   0 it never answers a tenure that never completes; a timed `I2cBus`
   answers `i2c_timeout` and recovers the host ("A wedged tenure" under
   "Bench findings").
+- **A wire shared with another host is declared, and then needs a
+  timeout.** A host named plainly is the wire's only controller; on a wire
+  another host shares, the program names it `brio::OnSharedWire<Host>`
+  (`util/i2c_bus.hpp`) - the same host, with the fact that such a wire
+  asks the arbiter for a timeout. A foreign START taken between `start()`'s
+  read of the bus and its address write can leave this host's request
+  with no answer from the host at all ("The bus-error branch" under
+  "Bench findings"), so an `I2cBus` over it whose `timeout_ticks` is 0
+  does not compile (`neg/twi_multi_host_without_timeout.cpp`). An
+  excerpt, the two declarations of the smallest use above for such a
+  wire, `P` its platform type:
+
+  ```c++
+  using I2cHw = brio::OnSharedWire<brio::I2cHost<0>>;
+  using I2c = brio::I2cBus<I2cHw, P, 4, brio::BusPassThrough, brio::ticks_from_ms<P>(20)>;
+  ```
+
+  The declaration is the program's: nothing on the wire tells the two
+  apart before it matters, and a host named plainly on a shared wire
+  keeps the window unanswered. The timeout's size is a whole worst-case
+  tenure at the slowest device on the bus (`util/i2c_bus.hpp`). A
+  `DynamicClock` lists the plain `I2cHost<0>`, whose `init()` runs.
 
 **A wire that is not free is answered at once.** `start()` reads BUSSTATE
 and both pads (VPORT IN, the pads left to the TWI) before it writes MADDR.
@@ -854,8 +878,10 @@ time-out matures over a held START, and not yet known for the STOP
 inside a byte - enters no vector: that request
 is never answered by the host, and the timed arbiter's `timeout_ticks` is
 what answers it (`i2c_timeout`, then `recover()`), as for any tenure
-parked on a held wire; with no timeout it is never answered. A program on
-a bus shared with another host names one ("Not covered yet").
+parked on a held wire. A host declared `OnSharedWire<...>` under an
+arbiter with no timeout does not compile (the page's opening, "A wire
+shared with another host is declared"), and on a wire of one host no
+foreign START can come.
 
 ### With a second chip on the wire
 
@@ -1188,15 +1214,6 @@ SDA node follows, instead of assuming either way.
 **Driver gaps** (the chapter's own features this driver does not
 implement):
 
-- **A START the wire takes between `start()`'s read of the bus and its
-  address write, if its BUSERR then raises no WIF, is never answered by
-  the host** (above, "The bus-error branch"): `start()` refuses a bus it
-  reads Busy with a tenure, so no START is held behind a tenure it sees,
-  but in that window of a few instructions the host still holds one, no
-  interrupt source reports its naked BUSERR, and its bound is the
-  arbiter's `timeout_ticks`; an `I2cBus` without one leaves it
-  unanswered. Not closed: it needs a foreign host to start inside those
-  instructions, and a bus shared with another host names a timeout.
 - **The AVR EA's ALT3** (SDA PA0, SCL PA1): in the route table and the
   fixture only - the bench's EA board has its quartz on PA0/PA1, and no
   letter routes there.
@@ -1248,20 +1265,23 @@ implement):
   letter on the AVR64EA48;
 
 - `unstick()` on a client-only instance after a clock round (its half
-  periods timed from the rate the client's commit wrote): no letter
-  combines a round with the client alone on an instance; one that
-  halves the clock with only the client up and times `unstick()`'s
-  pulses on SCL with TCB0's period meter (letter b's instrument) would
-  measure it;
+  periods timed from the rate the client's commit wrote): letter w's
+  last leg halves a dynamic clock that lists the client and not the host
+  (whose commit writes the same figure), only the client up, reads the
+  figure back at each rate and times the whole call on TCB2 and TCB3 at
+  CLK_PER with every interrupt masked, the two counts 92 x (30 - 15) =
+  1380 ticks apart at 24 and 12 MHz (23 half-period waits of four-cycle
+  turns); written and built, its bench run owed;
 - A START into a foreign tenure refused against a second AVR (letter
   n): against the SAM C21 peer the letter skips, that peer firing no
   START held behind a phantom hold; an AVR peer would measure it.
-- the host's bus-error branch through the vector (one answer, nothing
-  after an `i2c_bus_error`): reached by a START the wire takes between
-  `start()`'s read and its address write with a foreign STOP then landing
-  inside a byte; letter w stages that window with a line taken instead
-  (ARBLOST), and a leg landing the injector's STOP inside the first byte
-  there would measure it;
+- the host's bus-error branch through the vector (one answer,
+  `i2c_bus_error`, nothing after it): letter w lands a START and a STOP
+  from the injector inside the host's own acknowledge clock, a probe of
+  an address nobody answers, and judges the answer and the next probe;
+  written and built, its bench run owed. The host asks BUSERR before
+  ARBLOST, because the chapter's case M4 (29.3.2.2.3) sets ARBLOST
+  beside BUSERR for a bus error; the leg prints the entry's MSTATUS;
 - letters `d` and `q`'s refusal of the reserved addresses on the AVR DA:
   run on the AVR64EA48 and on the AVR128DB64, the AVR128DA48 being off
   the desk;

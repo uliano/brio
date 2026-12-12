@@ -23,6 +23,7 @@
 //     brio run <board> w --app test_vx03_watchdog --expect=fail --timeout 60
 //     brio run <board> v --app test_vx03_watchdog --expect=fail --timeout 60
 //     brio run <board> p --app test_vx03_watchdog --expect=fail --timeout 60
+//     brio run <board> k --app test_vx03_watchdog --expect=fail --timeout 60
 // Their legs are the ones only a reset can prove: the independent
 // watchdog's time-out MEASURED against the tick and IWDGRSTF at the next
 // boot, the window one's time-out and WWDGRSTF, a refresh BEFORE the
@@ -58,6 +59,10 @@
 //   v  (by name) THE WINDOW WATCHDOG'S THREE RESETS: the time-out from
 //      a refresh, a refresh BEFORE the window opens, and the early
 //      wake-up interrupt taken one tick before the reset
+//   k  (by name) A DEAD CLOCK SOURCE UNDER EACH WATCHDOG: the LSE's wait
+//      with no clock on its pin under the armed independent watchdog,
+//      then under a windowed window watchdog - the wait must return,
+//      served or cut, and the reset come after it (two resets)
 //   p  (by name) THE INDEPENDENT WATCHDOG AT EVERY PRESCALER, AND THE
 //      TWO force_reset()s: seven resets, one per prescaler, each ~400 ms
 //      at the typical LSI, the seven implied LSI rates judged against
@@ -74,6 +79,7 @@
 #include "ch32vx03/pin.hpp"
 #include "ch32vx03/platform.hpp"
 #include "ch32vx03/reset.hpp"
+#include "ch32vx03/rtc.hpp"
 #include "ch32vx03/ticker.hpp"
 #include "ch32vx03/usart.hpp"
 #include "ch32vx03/watchdog.hpp"
@@ -117,6 +123,17 @@ struct Token {
     /// from tick_start while tick_marks is set.
     volatile uint32_t tick_start;
     volatile uint8_t tick_marks;
+    /// Letter k: what the LSE's wait did under the watchdog before the
+    /// reset - returned, its answer, the stage, and for the window one the
+    /// counter on entry, on return, and the program's own refresh after it.
+    volatile uint8_t wait_done;
+    volatile uint8_t wait_answer;
+    volatile uint8_t stage_ok;
+    volatile uint8_t t0;
+    volatile uint8_t t_after;
+    volatile uint8_t served;
+    /// Letter k, leg 1: the kernel ticks (1 ms) the LSE's wait lasted.
+    volatile uint32_t wait_ms;
 };
 [[gnu::section(".noinit")]] inline volatile Token token;
 
@@ -406,7 +423,12 @@ void tc_iwdg_registers() {
     // With the oscillator running, the same write lands and the flags
     // go. This is what a program does when it wants the setting ready
     // before it commits - and what arm() does by starting the watchdog,
-    // which forces the LSI on by itself.
+    // which forces the LSI on by itself. The LSI's start is the LSE's
+    // business too: 0.2 ms with the LSE running, 3 to 5 ms with it stopped
+    // (docs/ch32vx03/clock.md), and a letter that leaves the LSE stopped
+    // (k) hands this one the slow case - lsi_start()'s own bound covers
+    // both (ch32vx03/clock.hpp's lsi_start_turns).
+    const bool lse_running = RtcDomain::lse_ready();
     const bool lsi_up = Rcc::lsi_start();
     const bool settled = Iwdg::wait_idle();
     (void)Iwdg::configure({.prescaler = IwdgPrescaler::div16, .reload = 0x0123});
@@ -414,7 +436,10 @@ void tc_iwdg_registers() {
     const uint16_t reload_running = Iwdg::reload();
     const IwdgPrescaler p = Iwdg::prescaler();
     print(serial, "  with the LSI running: RLDR reads ", reload_running, " and PSCR /",
-          iwdg_prescaler_divider(p), ", STATR=", hex(Iwdg::status()), crlf);
+          iwdg_prescaler_divider(p), ", STATR=", hex(Iwdg::status()), "; lsi_start() ",
+          lsi_up ? "ready" : "TIMED OUT", ", the flags ", settled ? "cleared" : "STANDING",
+          " and ", settled_again ? "cleared" : "STANDING", " (the LSE ",
+          lse_running ? "running" : "stopped", ")", crlf);
     bench.verdict("with the oscillator running the same write arrives, both flags clear "
                   "within their bounded wait, and the prescaler and reload read back whole",
                   lsi_up && settled && settled_again && reload_running == 0x0123u &&
@@ -711,6 +736,140 @@ void tp_resume() {
     }
 }
 
+// ===========================================================================
+// k - a dead clock source waited for under a running watchdog, by name
+// ===========================================================================
+//
+// THE STAGE: the LSE in bypass with no clock on OSC32_IN - the board's
+// crystal sits there and drives no digital clock, so LSERDY never rises -
+// and RtcDomain::lse_wait_ready() at its default bound, 40 000 000 polls:
+// over a second at 144 MHz even at four cycles a poll. Leg 1: the
+// independent watchdog at /32, reload 249 - 133 to 320 ms over the part's
+// LSI (device::lsi_max_hz, lsi_min_hz) - armed before the wait. Leg 2: the
+// window watchdog at /8 with W = 0x50, started at 0x7F: a tick is 4096 x 8
+// PCLK1 cycles, 455 us at 72 MHz, 64 of them to the reset, 29 ms. Without
+// ch32vx03/watchdog_wait.hpp the watchdog resets the board inside the wait,
+// every run. With it: the independent one is refreshed at every poll, the
+// wait answers false and the watchdog - which only a reset stops - resets
+// the board after it, the leg's declared reset; the window one is not
+// refreshed, the wait ends once the counter has fallen half the way to 0x40
+// (0x5F from 0x7F), and the program then refreshes inside its window before
+// leaving it to bite. The token carries what the wait did across the reset.
+//     brio run <board> k --app test_vx03_watchdog --expect=fail --timeout 60
+// Each leg puts the LSE back (off, bypass off) at the next boot.
+
+/// The LSE taken out of whatever ran it and put in bypass with nothing on
+/// the pin. False when the backup domain would not let it (the stage).
+bool lse_bypassed_dead() {
+    if (!RtcDomain::unlock(true)) {
+        return false;
+    }
+    RtcDomain::lse_enable(false);
+    const bool fell = brio::wait_until<Ruler>([] { return !RtcDomain::lse_ready(); }, 10'000);
+    const bool bypass = fell && RtcDomain::lse_bypass(true);
+    RtcDomain::lse_enable(true);
+    return bypass;
+}
+
+void lse_restore() {
+    (void)RtcDomain::unlock(true);
+    RtcDomain::lse_enable(false);
+    (void)brio::wait_until<Ruler>([] { return !RtcDomain::lse_ready(); }, 10'000);
+    (void)RtcDomain::lse_bypass(false);
+}
+
+void tk_sources() {
+    token.pass = 0;
+    token.fail = 0;
+    print(serial, "  leg 1: the independent watchdog at /32, reload 249 (133..320 ms), then "
+                  "the LSE's wait with no clock on OSC32_IN", crlf);
+    Reset::clear_flags();
+    mark_leg('k', 1);
+    token.wait_done = 0;
+    token.wait_answer = 0;
+    const bool dead = lse_bypassed_dead();
+    const bool armed = Iwdg::arm({.prescaler = IwdgPrescaler::div32, .reload = 249});
+    token.stage_ok = dead && armed ? 1u : 0u;
+    token.wait_ms = 0;
+    const uint32_t t0 = Ticker::ticks();
+    const bool ready = RtcDomain::lse_wait_ready();
+    token.wait_ms = Ticker::ticks() - t0;
+    token.wait_answer = ready ? 1u : 0u;
+    token.wait_done = 1u;
+    for (;;) {
+        // nothing refreshes it from here: its reset is the leg's
+    }
+}
+
+[[noreturn]] void tk_leg2() {
+    print(serial, "  leg 2: the window watchdog at /8, W = 0x50, from 0x7F (29 ms), then the "
+                  "LSE's wait with no clock on OSC32_IN", crlf);
+    Reset::clear_flags();
+    mark_leg('k', 2);
+    token.wait_done = 0;
+    token.wait_answer = 0;
+    token.served = 0;
+    const bool dead = lse_bypassed_dead();
+    wwdg_off();
+    const bool configured = Wwdg::configure({.prescaler = WwdgPrescaler::div8, .window = 0x50});
+    Wwdg::start(0x7F);
+    token.stage_ok = dead && configured ? 1u : 0u;
+    token.t0 = Wwdg::counter();
+    const bool ready = RtcDomain::lse_wait_ready();
+    token.t_after = Wwdg::counter();
+    token.wait_answer = ready ? 1u : 0u;
+    token.wait_done = 1u;
+    // The program's own refresh, inside its window: the counter at or
+    // below 0x50.
+    if (brio::wait_until<Ruler>([] { return Wwdg::counter() <= 0x50u; }, 50'000)) {
+        Wwdg::refresh(0x7F);
+        token.served = Wwdg::counter() > 0x70u ? 1u : 0u;
+    }
+    for (;;) {
+        // nothing refreshes it from here: its reset is the leg's
+    }
+}
+
+void tk_resume() {
+    print(serial, crlf, "-> back from letter k's leg ", token.leg, crlf);
+    print_flags(boot_flags);
+    lse_restore();
+    judge("the stage: the watchdog armed and the LSE put in bypass", token.stage_ok != 0u);
+    if (token.leg == 1u) {
+        print(serial, "  the wait ", token.wait_done != 0u ? "returned" : "DID NOT RETURN",
+              ", answering ", token.wait_answer != 0u ? "ready" : "not ready", ", after ",
+              token.wait_ms, " ms", crlf);
+        // The wait outlasted the watchdog's longest period, 320 ms (/32,
+        // reload 249, at the part's slowest LSI), so it was served: the polls
+        // alone are over a second at their fewest cycles, and the tick is the
+        // core's (1 ms, no error to speak of against the LSI's).
+        judge("THE LSE'S WAIT RETURNED UNDER A RUNNING INDEPENDENT WATCHDOG: served through "
+              "a wait longer than its longest period (over 320 ms), the reset came after",
+              token.wait_done != 0u && token.wait_ms > 320u &&
+                  (boot_flags & ResetFlag::independent_watchdog) != 0u);
+        judge("and the wait answered not ready: the fallback is the caller's",
+              token.wait_done != 0u && token.wait_answer == 0u);
+        tk_leg2();
+    }
+    // Leg 2. The mark the wait ends at is computed from the counter it
+    // read on entry - token.t0 or the tick after it (a tick is 32768 PCLK1
+    // cycles, the two reads cycles apart) - and the return is seen at the
+    // mark or one tick under it (a poll is tens of cycles).
+    const auto mark_of = [](uint8_t t) { return static_cast<uint8_t>(0x40u + (t - 0x40u) / 2u); };
+    const uint8_t hi = mark_of(token.t0);
+    const uint8_t lo = static_cast<uint8_t>(mark_of(static_cast<uint8_t>(token.t0 - 1u)) - 1u);
+    print(serial, "  the wait ", token.wait_done != 0u ? "returned" : "DID NOT RETURN",
+          " at T = ", hex(token.t_after), " (entered at ", hex(token.t0), ", the mark ", hex(hi),
+          "), the program's refresh ", token.served != 0u ? "made" : "NOT made", crlf);
+    judge("THE LSE'S WAIT RETURNED UNDER A WINDOWED WINDOW WATCHDOG, refreshing nothing: it "
+          "ended at half the counter's way to 0x40",
+          token.wait_done != 0u && token.wait_answer == 0u && token.t_after <= hi &&
+              token.t_after >= lo);
+    judge("and the program served its own window after it; the reset came when it stopped",
+          token.served != 0u && (boot_flags & ResetFlag::window_watchdog) != 0u);
+    bench.end_letter();
+}
+
 void tw_iwdg_reset() {
     token.pass = 0;
     token.fail = 0;
@@ -936,6 +1095,8 @@ int main() {
                  false);
     bench.letter('v', "THE WINDOW WATCHDOG'S THREE RESETS (reboots the board)", tv_wwdg_reset,
                  false);
+    bench.letter('k', "A DEAD LSE WAITED FOR UNDER EACH WATCHDOG (reboots the board twice)",
+                 tk_sources, false);
     bench.letter('p', "THE INDEPENDENT WATCHDOG AT EVERY PRESCALER, AND BOTH force_reset()s "
                       "(reboots the board nine times)", tp_iwdg_prescalers, false);
 
@@ -956,6 +1117,8 @@ int main() {
             bench.resume_letter(letter, token.pass, token.fail);
             if (letter == 'w') {
                 tw_resume();
+            } else if (letter == 'k') {
+                tk_resume();
             } else if (letter == 'p') {
                 tp_resume();
             } else {

@@ -1141,17 +1141,20 @@ three AVR64EA packages, but NOT bench-verified:
   64), the generator timed unchanged on the ruler after it and the main
   prescaler read back, then the task released and the round done. The
   two synchronous hosts' XCK ceiling as `prepare()`'s `cannot`
-  (`SyncHost`, `MspiHost`) is compile-verified only
-  (`test/family_avrxt/clock_users.cpp`, which also checks their solver
-  against a transcription of their `init()`'s arithmetic): a letter that lists
-  `MspiHost` on the link, starts it at 8 MHz at the board rate, asks a
-  round to half the rate (6 MHz at most there) and releases it after
-  would measure it;
+  (`SyncHost`, `MspiHost`; `test/family_avrxt/clock_users.cpp` checks
+  their solver against a transcription of their `init()`'s arithmetic):
+  letter N lists both on the link, starts each at XCK = CLK_PER / 2 -
+  its ceiling, and an exact rate there - asks a round to half the rate,
+  where the ceiling is CLK_PER / 4, and judges `cannot`, the round
+  refused and BAUD unchanged; written and built, its bench run owed;
 - **`fail_over()`'s false and `commit()` writing nothing at a rate the
-  task cannot make**: no letter reaches a commit without a `prepare()`
-  on a polled task; letter E's clock failure, with the one-wire task at
-  a baud the fallback rate cannot make (above 250 kbaud at the DB's
-  4 MHz), would;
+  task cannot make**: letter E's second leg runs the clock failure with
+  the one-wire task at 1 Mbaud (BAUD 96 at 24 MHz, 16 at the DB's 4 MHz
+  fallback, under the floor of 64) and judges BAUD left at 96 by the
+  forced commit, and the task's own `fail_over()` and `commit()` at the
+  fallback's rate answering false and writing nothing; the AVR EA
+  skips it (its fallback, the fuse's rate, makes 1 Mbaud). Written and
+  built, its bench run on the AVR128DB64 owed;
 - **`DBGCTRL.DBGRUN`**;
 - **IRCOM's fixed transmit pulse across the wire** (TXPLCTRL other than
   0): this desk's peer transmits 3/16 pulses only, and `s` skips the leg

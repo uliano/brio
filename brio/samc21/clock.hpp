@@ -115,6 +115,7 @@
 #include "sam.h"
 
 #include "samc21/nvm.hpp"
+#include "samc21/watchdog_wait.hpp"
 
 namespace brio {
 
@@ -514,7 +515,10 @@ struct Xosc {
         OSCCTRL_REGS->OSCCTRL_CFDPRESC = static_cast<uint8_t>(cfd_word(cfg));
         Oscctrl::clear_flags(OscctrlFlag::xosc_ready | OscctrlFlag::xosc_fail);
         OSCCTRL_REGS->OSCCTRL_XOSCCTRL = ctrl_word(cfg);
-        while (!ready() && spins-- != 0u) {
+        // A running WDT served through the wait where a clear is always
+        // safe, the wait refused where it is not (samc21/watchdog_wait.hpp).
+        WatchdogDuringWait w;
+        while (!ready() && spins-- != 0u && w.serve()) {
         }
         if (!ready()) {
             return false;
@@ -1078,6 +1082,14 @@ struct Fdpll {
         }
         return !sync_busy(mask);
     }
+    /// wait_sync() with a running WDT served at every poll (init()'s waits,
+    /// samc21/watchdog_wait.hpp): one load of SYNCBUSY.CLEAR a poll more,
+    /// and in Window mode one look and the answer.
+    static bool wait_sync_served(uint8_t mask, uint32_t spins, WatchdogDuringWait& w) {
+        while (sync_busy(mask) && spins-- != 0u && w.serve()) {
+        }
+        return !sync_busy(mask);
+    }
 
     /**
      * INTFLAG.DPLLLTO - and it does NOT mean what its name says.
@@ -1141,20 +1153,27 @@ struct Fdpll {
         if (!config_valid(cfg)) {
             return false;
         }
+        // Every wait below may be a source's: with a reference that never
+        // comes, which of them lasts is the silicon's (the ENABLE
+        // synchronization needs the output clock CK to sample the bit,
+        // 20.6.5.1.1), so each is served as wait_locked() serves its wait,
+        // one WatchdogDuringWait for the five (samc21/watchdog_wait.hpp) -
+        // and in Window mode each asks once.
+        WatchdogDuringWait w;
         // Disabled first: CTRLB is enable-protected, and a running loop
         // would ignore the writes and raise a PAC error.
         OSCCTRL_REGS->OSCCTRL_DPLLCTRLA = 0;
-        if (!wait_sync(OSCCTRL_DPLLSYNCBUSY_ENABLE_Msk, spins)) {
+        if (!wait_sync_served(OSCCTRL_DPLLSYNCBUSY_ENABLE_Msk, spins, w)) {
             return false;
         }
         OSCCTRL_REGS->OSCCTRL_DPLLCTRLB = ctrlb_word(cfg);
         OSCCTRL_REGS->OSCCTRL_DPLLRATIO = ratio_word(cfg.ldr, cfg.ldr_frac);
-        if (!wait_sync(OSCCTRL_DPLLSYNCBUSY_DPLLRATIO_Msk, spins)) {
+        if (!wait_sync_served(OSCCTRL_DPLLSYNCBUSY_DPLLRATIO_Msk, spins, w)) {
             return false;
         }
         OSCCTRL_REGS->OSCCTRL_DPLLPRESC =
             OSCCTRL_DPLLPRESC_PRESC(static_cast<uint32_t>(cfg.prescaler));
-        if (!wait_sync(OSCCTRL_DPLLSYNCBUSY_DPLLPRESC_Msk, spins)) {
+        if (!wait_sync_served(OSCCTRL_DPLLSYNCBUSY_DPLLPRESC_Msk, spins, w)) {
             return false;
         }
 
@@ -1169,11 +1188,12 @@ struct Fdpll {
         OSCCTRL_REGS->OSCCTRL_DPLLCTRLA =
             OSCCTRL_DPLLCTRLA_ENABLE_Msk |
             (cfg.run_standby ? OSCCTRL_DPLLCTRLA_RUNSTDBY_Msk : 0u);
-        if (!wait_sync(OSCCTRL_DPLLSYNCBUSY_ENABLE_Msk, spins)) {
+        if (!wait_sync_served(OSCCTRL_DPLLSYNCBUSY_ENABLE_Msk, spins, w)) {
             return false;
         }
+        // The loop's output with a reference that may never come.
         uint32_t left = spins;
-        while (!clock_ready() && left-- != 0u) {
+        while (!clock_ready() && left-- != 0u && w.serve()) {
         }
         return clock_ready();
     }
@@ -1205,7 +1225,12 @@ struct Fdpll {
     /// issued. Worth asking when the jitter matters; not worth hanging
     /// on, hence the bound and the bool.
     static bool wait_locked(uint32_t spins = 4'000'000UL) {
-        while (!locked() && spins-- != 0u) {
+        // A reference that never comes (XOSC32K or XOSC dead under its
+        // generator) makes this a source's wait: a running WDT served
+        // through it, the wait refused where it cannot be
+        // (samc21/watchdog_wait.hpp).
+        WatchdogDuringWait w;
+        while (!locked() && spins-- != 0u && w.serve()) {
         }
         return locked();
     }

@@ -163,9 +163,13 @@
 //   R  RS-485: TE timed on its own pad on the shared wire, GTIME 0..7
 //   W  the one-wire bus on the shared wire, and COLDEN against the far
 //      collide: the abort, and what restarts the transmitter after it
+//   P  parity errors from the far sender under the both-engine pair: a hit
+//      character standing in the receiver at a block's end, met by the held
+//      completion and by harvest() inside the hold - none handed out, every
+//      hit counted and told (needs the avrxt usart_peer, firmware 0x0106)
 //
 // build: boards = c21j
-// build: groups = abcgoqrtuvwx25JKLMNOQSCRW4,cdefhijklmnps3
+// build: groups = abcgoqrtuvwx25JKLMNOQSCRWP4,cdefhijklmnps3
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -236,7 +240,7 @@ using Sc5 = UPlain::Resource;
 // set: they need the far board's usart_peer and fail without it).
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
-constexpr char second_key = brio::second_key_for("JKLMNOQSCRW", 'y');
+constexpr char second_key = brio::second_key_for("JKLMNOQSCRWP", 'y');
 TwoKeyTestBench<UPlain, second_key, 32> bench;
 /// The wire the peer proof and every letter's own check name.
 constexpr char peer_wire[] = "the USART link (usart_peer's ping)";
@@ -1337,7 +1341,7 @@ using LPlain = Uart<1, loop_pads, 512, 512>;
 using LTxDma = Uart<1, loop_pads, 512, 512, EngineIf<loop_image, DmaTxEngine<0>>>;
 using Sc1 = LPlain::Resource;
 
-enum class Loop : uint8_t { none, plain, txdma, link_dma, pair };
+enum class Loop : uint8_t { none, plain, txdma, link_dma, pair, hit };
 volatile Loop loop_live = Loop::none;
 /// The receive edges the loop's vector returned.
 volatile uint32_t loop_edges = 0;
@@ -6552,6 +6556,381 @@ void tW_onewire() {
 }
 
 // =============================================================================
+// P - parity errors from the far sender, under the pair's receive engine
+// =============================================================================
+//
+// THE PATH: with the receive engine the channel takes DATA and nobody reads
+// STATUS per character. STATUS's errors describe the character at the head of
+// the receiver and stay set until written (31.6.2.6.2, 31.8.9), so an error
+// read at a publish may belong to a character still standing in the receiver
+// - one the next beat takes. Reported before that character is published, the
+// skip it causes lands short of it and the character is handed out after the
+// skip as clean data. Two looks meet it: the block's completion, when a hit
+// character stands in the receiver at the block's end, and harvest(), when it
+// finds the block over before its completion has run. Neither happens at
+// 500 kbaud by itself - the vector runs within a frame of the block's end - so
+// this letter MAKES THEM HAPPEN, three times each, every run.
+//
+// THE STREAM: the far AVR's usart_peer blasts usart_link.hpp's parity-hit
+// stream at 8N2, gapless, and this end receives it at 8E1 - the same eleven
+// bit times, the far first stop bit read as the parity bit. A byte is clean
+// to this receiver exactly when it has an odd number of ones; five frames in
+// each 85 are sent with an even number, parity errors whose bytes must never
+// be handed out. Each byte carries its place in the 85 (bits 0..6), so a run
+// that does not follow on from the one before is seen.
+//
+// THE HOLDS: the main loop masks interrupts when the armed receive block has
+// six beats or fewer left and the frame after its last is a hit - read from
+// the last landed byte's place, under that mask. It waits for the block's end,
+// then for the hit frame to complete in the receiver (RXC, PERR standing), and
+// lets the DMAC's vector run, the consumer looking BEFORE the owner asks
+// harvest() again (a consumer woken by the completion's edge, an owner asking
+// on a timer); or it asks harvest() inside the mask first - the look that
+// finds the block over with the hit standing. A driver that reports the loss
+// at the look that finds the flag hands the hit byte out either way: the skip
+// lands before the byte's run, and the next harvest() publishes it, its flag
+// already cleared. The hold kinds alternate, three of each.
+//
+// THE BOUNDS. 60000 frames of eleven bits at 500 kbaud are 1320 ms of wire on
+// the far crystal; the peer starts at most settle_ms + 2 ms + one
+// millisecond's grain after its ack, 3 ms after peer_act() returns; 5 % of the
+// wire (66 ms) is left for the far loop's slips, and 0.65 % (9 ms) for
+// OSC48M, the ruler, slow against the far crystal (docs/samc21/clock.md's two
+// boards): 1398 ms, the leg runs 1400. The hit phase at a block's end moves one
+// step a block (256 frames, 1 modulo 85), and the widest step between two hit
+// phases is 21: six holds come within 6 x 21 blocks, 32256 frames, when every
+// block is 256 long (a block a frame short, the consumer a whole block behind
+// at a wrap, walks no step).
+//
+// Under a hold: at most six beats to the block's end, 132 us, bounded at
+// 300 us; the hit frame completes one frame (22 us) after the block's last,
+// waited for up to 60 us, short of the three frames (66 us) whose third start
+// bit would overflow the receiver. The mask lasts under 400 us and the
+// harvest() inside it, below the SysTick period, so the ruler reads through
+// it. THE RACE THE HOLD RUNS against that overflow is from RXC of the hit
+// frame H (the middle of its stop bit) to the vector's first read of DATA
+// (drop_standing()): H and H+1 fill the two levels, H+2 waits in the shifter,
+// and H+3's start bit, two frames and half a bit after RXC(H), overflows
+// (31.8.9, BUFOVF) - 45 us, 2160 cycles at 48 MHz, 2145 on OSC48M slow. The
+// ruler marks RXC and the hold's end, and what it does not see is counted in
+// the release listing of test_samc_uart-1 at three core cycles an instruction
+// (one wait state's fetch, a load or a branch at most): before the mark, RXC
+// rising just after a turn of the wait read it low, the rest of that turn and
+// the next to the counter's sample, 54 instructions, 162 cycles; after the
+// last mark, the ruler's 20 instructions past its sample, the hold's 13 to the
+// unmask, and the vector to its first read of DATA - the dispatch, the
+// receive channel's flags, the publish, the STATUS test, settle_block_end()
+// and drop_standing()'s first turn - 96, so 129 instructions and the
+// exception's entry (15 cycles), 402 cycles. Judged: the longest marked tail
+// plus 162 plus 402 within 2145.
+//
+// THE COUNTS are exact, one parity error and one move of the skip epoch a
+// hit, when every hit is its own report. Hits are 16 or 21 frames apart, and
+// a hold's mask begins at most seven frames ahead of its hit (six beats and
+// the frame), so nine frames (198 us, 9504 cycles, 9442 on OSC48M slow) pass
+// between the earlier hit's completion and the mask; the loop's turn under
+// way and the next one, whose harvest() settles that hit, fit in them when
+// two of the longest turn do: judged. 60000 = 705 x 85 + 75, five hits in
+// each 85, and from seed 1 the last 75 frames carry j = 1 .. 75 with four
+// more: 3529 hits, the last frame (j = 75) clean.
+
+/// The pair on the crossed pair's pads. With both engines it arms no SERCOM
+/// interrupt (init()), so SERCOM1's vector has no case for it; the DMAC's
+/// vector has.
+using LHit = Uart<1, link_pads, 512, 64, EngineIf<loop_image, DmaTxEngine<0>>,
+                  EngineIf<loop_image, DmaRxEngine<1>>>;
+
+constexpr uint32_t hit_baud = 500'000u;
+constexpr uint16_t hit_frames = 60000;
+constexpr uint8_t hit_seed = 1;
+constexpr uint8_t hit_holds = 3;   // of each kind
+constexpr uint32_t hit_span_us = 1'400'000u;
+constexpr uint32_t hit_block_end_us = 300u;
+constexpr uint32_t hit_frame_wait_us = 60u;
+/// The beats left at which a hold is decided (THE BOUNDS: nine frames for
+/// the loop to report the hit before).
+constexpr uint16_t hit_hold_beats = 6;
+/// The race a hold runs, in ruler cycles (THE BOUNDS): the overflow's horizon
+/// from RXC of the hit frame, and what the ruler does not see of the path,
+/// before its first mark and after its last.
+constexpr uint32_t hit_horizon_cycles = 2145u;
+constexpr uint32_t hit_rxc_lag_cycles = 162u;
+constexpr uint32_t hit_vector_cycles = 402u;
+/// Two of the loop's turns, at most, between a hit and the next hold's mask
+/// (THE BOUNDS: nine frames).
+constexpr uint32_t hit_two_turns_cycles = 9442u;
+
+/// The stream's hits: the frames whose j is a hit.
+constexpr uint32_t hits_in(uint8_t seed, uint32_t frames) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < frames; ++i) {
+        if (link::parity_hits_hit(static_cast<uint8_t>((seed + i) % link::parity_hits_period))) {
+            ++n;
+        }
+    }
+    return n;
+}
+constexpr uint32_t hit_count = hits_in(hit_seed, hit_frames);
+static_assert(hit_count == 3529u, "705 periods of five hits, and four in the last 75 frames");
+static_assert(!link::parity_hits_hit((hit_seed + hit_frames - 1u) % link::parity_hits_period),
+              "the stream's last frame is clean: its byte is the one the consumer must reach");
+
+/// What a consumer of the parity-hit stream is handed, judged byte by byte.
+struct HitCheck {
+    uint32_t epoch = 0;        ///< the skip epoch at the last look, modulo 2^8
+    uint32_t delivered = 0;
+    uint32_t even = 0;         ///< bytes handed out with an even number of ones: hit characters
+    uint32_t first_even = 0;   ///< 1-based delivered index of the first
+    uint32_t gaps = 0;         ///< moves of the epoch between two looks
+    uint32_t joins = 0;        ///< bytes that do not follow on, the epoch unmoved
+    uint32_t first_join = 0;
+    bool have = false;         ///< a byte to follow on from since the last move
+    uint8_t expect = 0;        ///< the place the next byte must carry
+    uint8_t last = 0;
+
+    void start(uint32_t epoch_now) { epoch = epoch_now & 0xFFu; }
+
+    void look(std::span<const uint8_t> run, uint32_t epoch_now) {
+        const uint32_t e = epoch_now & 0xFFu;
+        if (e != epoch) {
+            gaps += (e - epoch) & 0xFFu;
+            epoch = e;
+            have = false;
+        }
+        for (const uint8_t b : run) {
+            ++delivered;
+            if (!link::odd_ones(b)) {
+                ++even;
+                if (first_even == 0u) {
+                    first_even = delivered;
+                }
+            }
+            const uint8_t j = static_cast<uint8_t>(b & 0x7Fu);
+            if (have && j != expect) {
+                ++joins;
+                if (first_join == 0u) {
+                    first_join = delivered;
+                }
+            }
+            expect = link::parity_hits_next(j);
+            have = true;
+            last = b;
+        }
+    }
+};
+
+struct HitLeg {
+    bool up;
+    bool report_ok;
+    link::Report rep;
+    uint8_t holds_completion;    ///< holds over the completion
+    uint8_t holds_harvest;       ///< holds with harvest() asked inside
+    uint8_t staged_completion;   ///< of them, the hit frame standing with PERR at the hold's end
+    uint8_t staged_harvest;
+    uint32_t tail_completion;    ///< the longest hold tail of each kind, ruler cycles (hit_hold())
+    uint32_t tail_harvest;
+    uint32_t turn_most;          ///< the longest loop turn that took no hold, ruler cycles
+    uint32_t perr;               ///< parity_errors() accumulated
+    uint8_t hw, over, frame, faults;
+    HitCheck check;
+};
+
+/// Every run published, judged and released (look_runs()'s shape).
+void look_hits(HitCheck& c) {
+    for (;;) {
+        const auto run = LHit::read_span();
+        c.look(run, LHit::rx_skips());
+        if (run.empty()) {
+            return;
+        }
+        LHit::consume(static_cast<uint32_t>(run.size()));
+    }
+}
+
+/// parity_errors() widened: its byte read at every turn, far fewer than 256
+/// apart (a hit at most every 16 frames).
+void take_perr(HitLeg& r, uint8_t& seen) {
+    const uint8_t now = LHit::parity_errors();
+    r.perr += static_cast<uint8_t>(now - seen);
+    seen = now;
+}
+
+/// One hold, when the armed block qualifies (the comment above); false when
+/// it does not. THE DECISION IS TAKEN UNDER THE MASK THE HOLD KEEPS (letter
+/// x's hold_once()): no completion can retire the block between the reading
+/// and the hold. observe() reads behind the beats at worst, so the byte it
+/// names as the last landed has landed, and the frames of a block are
+/// consecutive on the wire: the frame after the block's last carries that
+/// byte's place plus the beats left plus one. The byte is read where the
+/// channel wrote it, the slot's end address less the beats left less one -
+/// the ring's memory, read and not taken.
+bool hit_hold(HitLeg& r, bool harvest_inside) {
+    SamPlatform::CriticalSection cs;
+    const auto left = DmaChannel<1>::observe();
+    if (!left || *left == 0u || *left > hit_hold_beats) {
+        return false;
+    }
+    volatile dmac_descriptor_registers_t& slot = DmaChannel<1>::slot();
+    if (slot.DMAC_BTCNT <= *left) {
+        return false;
+    }
+    const uint8_t last = *reinterpret_cast<const volatile uint8_t*>(slot.DMAC_DSTADDR - *left - 1u);
+    const uint8_t j = static_cast<uint8_t>(last & 0x7Fu);
+    if (j >= link::parity_hits_period ||
+        !link::parity_hits_hit(static_cast<uint8_t>((j + *left + 1u) % link::parity_hits_period))) {
+        return false;
+    }
+    const bool ended =
+        brio::wait_until<Ruler>([] { return !DmaChannel<1>::enabled(); }, hit_block_end_us);
+    // The ruler marked where RXC is seen and again as the hold lets go: the
+    // tail the receiver's overflow races (THE BOUNDS).
+    uint32_t at_rxc = 0;
+    const bool standing = ended && brio::wait_until<Ruler>(
+                                       [&at_rxc] {
+                                           if (!Lk::rxc_flag()) {
+                                               return false;
+                                           }
+                                           at_rxc = Ruler::now();
+                                           return true;
+                                       },
+                                       hit_frame_wait_us);
+    const bool staged = standing && (Lk::status() & SercomStatus::parity_error) != 0u;
+    if (harvest_inside) {
+        (void)LHit::harvest();
+        r.holds_harvest = static_cast<uint8_t>(r.holds_harvest + 1u);
+        r.staged_harvest = static_cast<uint8_t>(r.staged_harvest + (staged ? 1u : 0u));
+    } else {
+        r.holds_completion = static_cast<uint8_t>(r.holds_completion + 1u);
+        r.staged_completion = static_cast<uint8_t>(r.staged_completion + (staged ? 1u : 0u));
+    }
+    if (standing) {
+        const uint32_t tail = Ruler::now() - at_rxc;
+        uint32_t& most = harvest_inside ? r.tail_harvest : r.tail_completion;
+        most = tail > most ? tail : most;
+    }
+    return true;
+}
+
+HitLeg hit_leg() {
+    HitLeg r{};
+    link::Cfg pc{};
+    pc.rate = hit_baud;
+    pc.stop = 2;
+    link::Params a{};
+    a.cfg = pc;
+    a.count = hit_frames;
+    a.ms = 3000;
+    a.pattern = link::pattern_parity_hits;
+    a.value = hit_seed;
+    const bool sent = peer_act(link::Op::blast, a);
+    loop_live = Loop::hit;
+    r.up = sent && LHit::init(clock, hit_baud, UartFormat{.parity = UartParity::even});
+    HitCheck& c = r.check;
+    c.start(LHit::rx_skips());
+    uint8_t seen = LHit::parity_errors();
+    if (r.up) {
+        bool inside = false;
+        bool held = true;   // the first turn has no turn before it to measure
+        uint32_t turn_from = Ruler::now();
+        // A span, not a condition: the wait always runs out (THE BOUNDS).
+        (void)brio::wait_until<Ruler>(
+            [&] {
+                const uint32_t now = Ruler::now();
+                if (!held && now - turn_from > r.turn_most) {
+                    r.turn_most = now - turn_from;
+                }
+                turn_from = now;
+                held = false;
+                (void)LHit::harvest();
+                look_hits(c);
+                take_perr(r, seen);
+                if (r.holds_completion + r.holds_harvest < 2u * hit_holds && hit_hold(r, inside)) {
+                    // The consumer looks first, the owner asks after.
+                    look_hits(c);
+                    take_perr(r, seen);
+                    inside = !inside;
+                    held = true;
+                }
+                return false;
+            },
+            hit_span_us);
+        (void)LHit::harvest();
+        look_hits(c);
+        take_perr(r, seen);
+    }
+    r.hw = LHit::hw_overruns();
+    r.over = LHit::rx_overruns();
+    r.frame = LHit::frame_errors();
+    r.faults = LHit::dma_faults();
+    LHit::release();
+    loop_live = Loop::none;
+    r.report_ok = link_begin() && peer_report(r.rep, 0);
+    return r;
+}
+
+void tP_parity_hits() {
+    if (!ensure_link()) {
+        bench.verdict("no peer answered on ", peer_wire, false);
+        link_end();
+        return;
+    }
+    link::Ident d{};
+    const bool served = peer_ident(d) && link::peer_kind(d.version) == link::peer_avrxt &&
+                        (d.version & 0xFFu) >= 0x06u;
+    bench.verdict("the far peer serves the parity-hit stream (avrxt usart_peer, firmware 0x0106 or "
+                  "later)",
+                  served);
+    if (!served) {
+        link_end();
+        return;
+    }
+    const HitLeg r = hit_leg();
+    const HitCheck& c = r.check;
+    const uint8_t last_byte = link::parity_hits_value(hit_seed, hit_frames - 1u);
+    print(plain, "  500 kbaud 8E1 from 8N2, ", hit_frames, " frames, ", hit_count,
+          " hits: the peer sent ", r.report_ok ? r.rep.count : 0u, ", handed out ", c.delivered,
+          " (", static_cast<int32_t>(hit_frames - hit_count) - static_cast<int32_t>(c.delivered),
+          " clean bytes discarded with the hits)", crlf);
+    print(plain, "     holds over the completion ", r.holds_completion, " (staged ", r.staged_completion,
+          "), with harvest() inside ", r.holds_harvest, " (staged ", r.staged_harvest,
+          "); even bytes handed out ", c.even, " (first at ", c.first_even, "), parity errors ",
+          r.perr, ", epoch moves ", c.gaps, ", silent joins ", c.joins, " (first at ", c.first_join,
+          ")", crlf);
+    const UartSettles st = LHit::rx_settles();
+    print(plain, "     hold tails (RXC to the hold's end) ", r.tail_completion, " and ",
+          r.tail_harvest, " cycles, + ", hit_rxc_lag_cycles, " unseen before and ",
+          hit_vector_cycles, " after, against ", hit_horizon_cycles, "; the longest loop turn ",
+          r.turn_most, " cycles", crlf);
+    print(plain, "     settled at harvest() ", st.at_harvest, ", kept by harvest() ", st.kept,
+          ", at a block's end ", st.at_block_end, " (", st.dropped, " characters dropped, ",
+          st.unsettled, " unsettled)", crlf);
+    print(plain, "     hw_overrun ", r.hw, ", rx_overrun ", r.over, ", frame ", r.frame,
+          ", DMA faults ", r.faults, ", last byte ", hex(c.last), " (the stream's ", hex(last_byte),
+          ")", crlf);
+    bench.verdict("the stage: the peer sent the whole stream, and three holds of each kind found the "
+                  "hit frame standing in the receiver with PERR",
+                  r.up && r.report_ok && r.rep.count == hit_frames &&
+                      (r.rep.flags & link::report_timed_out) == 0u &&
+                      r.holds_completion == hit_holds && r.holds_harvest == hit_holds &&
+                      r.staged_completion == hit_holds && r.staged_harvest == hit_holds);
+    const uint32_t tail_most = r.tail_completion > r.tail_harvest ? r.tail_completion : r.tail_harvest;
+    bench.verdict("the hold's tail fits the receiver: RXC of the hit frame to the vector's first read "
+                  "of DATA under two frames and half a bit",
+                  r.up && tail_most + hit_rxc_lag_cycles + hit_vector_cycles <= hit_horizon_cycles);
+    bench.verdict("the loop looks twice in the nine frames between a hit and the next hold's mask",
+                  r.up && 2u * r.turn_most <= hit_two_turns_cycles);
+    bench.verdict("NO HIT CHARACTER HANDED OUT: every byte delivered has an odd number of ones",
+                  r.up && c.delivered != 0u && c.even == 0u);
+    bench.verdict("EVERY HIT TOLD AND COUNTED: one parity error and one move of the skip epoch for "
+                  "each hit the stream carried",
+                  r.perr == hit_count && c.gaps == hit_count);
+    bench.verdict("no silent join, nothing else lost, and the stream's last byte handed out",
+                  c.joins == 0u && r.hw == 0u && r.over == 0u && r.frame == 0u && r.faults == 0u &&
+                      c.last == last_byte);
+    link_end();
+}
+
+// =============================================================================
 // The menu
 // =============================================================================
 
@@ -6626,7 +7005,14 @@ extern "C" void DMAC_Handler() {
             case Loop::pair: (void)LPair::dma_isr(); break;
             case Loop::link_dma: (void)LkDma::dma_isr(); break;
             case Loop::txdma: (void)LTxDma::dma_isr(); break;
-            default: break;
+            default:
+                // Letter P's pair, asked apart: a fourth case turns the
+                // switch into a table (a library call ahead of every
+                // completion of the other three).
+                if (loop_live == Loop::hit) {
+                    (void)LHit::dma_isr();
+                }
+                break;
         }
     } else {
         if (live == Mode::txdma) {
@@ -6659,7 +7045,7 @@ int main() {
     const bool serial_ok = mode_init(Mode::plain, 115200);
     brio::enable_interrupts();
 
-    if constexpr (brio::test_letters_carry_any("JKLMNOQSCRW")) {
+    if constexpr (brio::test_letters_carry_any("JKLMNOQSCRWP")) {
         bench.peer_proof(ensure_link, peer_wire);
     }
 
@@ -6715,6 +7101,8 @@ int main() {
                         tC_flow);
     bench.second_letter('R', "RS-485: TE timed on its own pad (the shared wire)", tR_rs485);
     bench.second_letter('W', "one-wire and collision detection (the shared wire)", tW_onewire);
+    bench.second_letter('P', "parity errors from the far sender under the pair's receive engine: "
+                             "no hit character handed out, every hit told", tP_parity_hits);
 
     if (serial_ok) {
         print(plain, crlf, "boot: clk=", clock_ok ? "OSC48M" : "FAILED",

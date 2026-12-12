@@ -70,10 +70,12 @@
  *    device", 23.5.3) - a watchdog margin here is a real margin, not a
  *    rounding. And CTRLA.ENABLE, CTRLA.ALWAYSON, CTRLA.WEN, CONFIG.PER,
  *    CONFIG.WINDOW and EWCTRL.EWOFFSET are all loaded from the NVM User
- *    Row at power-on (23.6.2.2): what this driver sees at boot is what
- *    the fuse row says, and samc21/nvm.hpp's `NvmUserRow` is where to read
- *    that intent from. The two must agree, and the bench suite checks
- *    that they do.
+ *    Row after a power-on reset and after no other (23.6.2.2): what this
+ *    driver sees at a power-on boot is what the fuse row says, and
+ *    samc21/nvm.hpp's `NvmUserRow` is where to read that intent from. The
+ *    two must agree, and the bench suite checks that they do on such a
+ *    boot. After a user reset CONFIG and EWCTRL hold what the program
+ *    before it last wrote (measured after a system reset request).
  *
  * 4. The CLEAR register is a loaded gun. Writing 0xA5 restarts the
  *    period; "writing any other value than 0xA5 to CLEAR will issue an

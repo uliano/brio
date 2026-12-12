@@ -33,7 +33,8 @@
  * interrupt handler that woke the chip among it. The timed site's init()
  * is main()'s, once, after the clock init and before the manager's first
  * round: it waits, bounded, for the LSE crystal's start
- * (RtcDomain::lse_ready_spins, seconds at most) and for the RTC's
+ * (RtcDomain::lse_ready_spins, about 10 s at 100 MHz for a crystal that
+ * never starts) and for the RTC's
  * synchronizations, and answers false when any of them refuses. Its
  * arm() also reads the RTC (Rtc::read(), at most four tries) and places
  * the alarm through Rtc::set_wakeup(), which polls WUTWF up to

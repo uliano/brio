@@ -900,6 +900,14 @@ public:
     I2cHost() = delete;
 
     using Resource = S;
+
+    /// What a wire shared with another host asks of the arbiter
+    /// (util/i2c_bus.hpp's OnSharedWire): a timeout. A foreign START taken
+    /// between start()'s read of BUSY and CR1.START parks this host's START
+    /// until the bus is free (docs/design/i2c-bus.md, "The per-bus
+    /// timeout"'s table: it parks, a PE cycle not forgetting it): a tenure
+    /// that never ends leaves the request to the arbiter's timeout.
+    static constexpr bool shared_wire_needs_timeout = true;
     static constexpr I2cPins pin_sel = pins;
     static constexpr bool has_engines = TxEngine::present;
     /// Are DMA engines bound (both slots name one)? A Request's

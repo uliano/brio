@@ -64,7 +64,12 @@
 //   t  (by name, WIPES THE DATA REGISTERS) the tamper input, driven
 //      from PC13's own port
 //
+// On a board type of the 32 KB tier the suite builds as two images (the
+// line below): the letters `z` runs, then the three by name, each of
+// which resumes in its own image.
+//
 // build: boards = v203c6,v203c8,v303cb,v303vc
+// build: groups = abcdefghk,wvt
 // build: monitor_speed = 115200
 
 #include <stdint.h>

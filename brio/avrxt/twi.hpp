@@ -1460,6 +1460,17 @@ private:
  * START whose BUSERR raises no WIF enters no vector at all: only the timed
  * arbiter's timeout answers that request (docs/avrxt/twi.md).
  *
+ * A wire shared with another host. That held START needs a foreign START
+ * between start()'s read of the bus and its address write: on a wire with
+ * another host, a window of a few instructions that only the arbiter's
+ * timeout closes. So shared_wire_needs_timeout is true, and a program that
+ * declares the wire shared - OnSharedWire<I2cHost<n, route>>,
+ * util/i2c_bus.hpp - cannot give it an I2cBus with timeout_ticks = 0
+ * (util/bus_master.hpp's bus_needs_timeout()). A host named plainly is the
+ * wire's only controller: no foreign START can come, and the arbiter pays
+ * for no timeout. The declaration is the program's: nothing on the wire
+ * tells the two apart before it matters.
+ *
  * Buffer ownership travels with the request (the client hands the spans
  * off until its I2cDone comes back). Bus speed travels per request, as
  * on SPI: a shared bus can carry a 100 kHz sensor and a 400 kHz DAC.
@@ -1493,6 +1504,9 @@ public:
     using Resource = T;
     static constexpr TwiRoute pin_route = route;
     static constexpr bool available = twi_route_exists(n, route);
+    /// What a wire shared with another host asks of the arbiter: a
+    /// timeout (the class comment; util/i2c_bus.hpp's OnSharedWire).
+    static constexpr bool shared_wire_needs_timeout = true;
 
     /// This host has no DMA (the AVR DA, DB and EA have no DMA controller),
     /// so every tenure runs on its interrupt. A portable program asks
@@ -1963,18 +1977,22 @@ private:
     }
 
     /// Everything but the two common cases, in the chapter's order: a
-    /// lost arbitration or a bus error first (M4: the flags say nothing
-    /// else is valid), then a NACK, then a quick command's flag.
+    /// bus error or a lost arbitration first (M4: the flags say nothing
+    /// else is valid), then a NACK, then a quick command's flag. The bus
+    /// error is asked first because M4 (29.3.2.2.3) sets ARBLOST with it -
+    /// "the BUSERR flag ... is set to '1', in addition to the WIF and
+    /// ARBLOST flags" - so ARBLOST alone is the lost arbitration, and
+    /// ARBLOST with BUSERR is the bus error.
     [[gnu::always_inline]] static bool slow(uint8_t st) {
         if (phase_ == Phase::idle) [[unlikely]] {
             return stray(st);
         }
+        if ((st & TWI_BUSERR_bm) != 0u) {       // protocol violation: the tenure ended for good
+            return bus_error();
+        }
         if ((st & TWI_ARBLOST_bm) != 0u) {      // another host won: not our bus
             T::clear_host_flags(TWI_ARBLOST_bm | TWI_WIF_bm);
             return finish(i2c_arb_lost);
-        }
-        if ((st & TWI_BUSERR_bm) != 0u) {       // protocol violation: the tenure ended for good
-            return bus_error();
         }
         if ((st & TWI_WIF_bm) != 0u) {
             // WIF with RXACK set (M3, or a data byte refused), or WIF

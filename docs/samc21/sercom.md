@@ -444,7 +444,10 @@ taking a burst, and what this driver does with each:
   dropped for a frame or parity error - the look discarding what the
   ring held. A step an event, not a character: the hardware reports an overflow, not how
   many it lost. Moved on those rare paths alone, nothing on a clean
-  character's),
+  character's), `rx_settles()` (with a receive engine, how its errors
+  were settled - at `harvest()`, kept for a later look, at a block's end
+  with the characters it dropped, and the rare emptying that ran out of
+  turns: rare-path diagnostics, `UartSettles`),
   `serves`/`prepare(hz)`/`commit(hz)` for a program that moves the
   reference itself (no dynamic clock exists here), `set_baud(hz, baud)`
   (a new rate under the running port, never waiting: `busy` while TX is
@@ -569,21 +572,36 @@ The engines are a policy, not a feature of the task:
   read (`DmaRxEngine::block()`); under the mask it compares the number -
   unchanged, no completion retired that block and started the next in
   between - reads STATUS, takes the landed beats and publishes them: the
-  decision alone, the reading outside it - 59 instructions masked on the
-  clean path in the release listing of `test_samc_uart` (40 inline and
+  decision alone, the reading outside it - 57 instructions masked on the
+  clean path in the release listing of `test_samc_uart` (38 inline and
   the ring's publish, 19, out of line), the reading - `observe()`, 54
-  more - unmasked before it; the cycles are not timed. An error in STATUS
-  may belong to a frame that landed after the reading, so behind one the
-  count is read again under the mask before the publish, and the run
-  published reaches the hit frame the loss then discards - as far as the
-  re-read count reaches: the count runs behind the beats at worst, so a hit
-  frame whose beat has landed and is not yet counted is still published
-  after the loss, clean. The completion reads STATUS before its re-arm:
-  read after it, an error could belong to the next block's first frames,
-  and the skip would land before the hit byte; read before it, the frames
-  standing in the receiver's two levels, the next block's first, can still
-  carry an error raised at their reception, with the same result. Both
-  residues are listed under "Not covered yet". It never retires a block: a finished one
+  more - unmasked before it; the cycles are not timed. AN ERROR IS
+  REPORTED AFTER ITS CHARACTER: STATUS's errors describe the character at
+  the head of the receiver and stay set until written (31.6.2.6.2,
+  31.8.9), so one found at a publish may belong to a character still
+  standing in the receiver or riding a beat the count has not reached -
+  reported before that character is published, the skip lands short of it
+  and the character is handed out after the skip as clean data. So the
+  completion, whose channel is idle until its re-arm, publishes the block,
+  reads DATA until RXC is clear - 31.6.2.6.2's own way of emptying the
+  receiver - and clears the errors, asking RXC again after the clear, and
+  reports the loss only then: what stood in the receiver is dropped with
+  the hit character. And `harvest()`, behind an error, publishes nothing
+  at once: unmasked it polls until RXC is clear and the channel has
+  nothing pending or moving (`DmaRxEngine::moving()`: PENDCH and BUSYCH,
+  25.8.12-25.8.13), at most 64 polls of 18 to 22 instructions, some 30 to
+  37 cycles each before the flash's wait states, about 2000 to 2400 cycles
+  when the bound is reached (a channel that does not take a standing
+  character) and one or two polls otherwise; then under the mask it takes
+  the errors, counting them there, asks the receiver and the channel
+  again, and only when both are still reads the count, publishes the
+  landed beats and reports the loss behind them - about 180 instructions
+  masked in the release listing, observe(), the ring's publish and the
+  report among them, about 50 when it keeps the errors. Not still - a character arriving in the gap, or the block
+  over with its completion waiting - it keeps the errors and publishes
+  nothing, and the next look settles them: the
+  next `harvest()`, or the completion. While errors are kept no run is
+  published without the report behind it. It never retires a block: a finished one
   reads its whole count, and its completion publishes and re-arms it in
   the handler. STATUS is read at each publish, and
   an error found there - an overflow, a frame or parity error - is
@@ -1060,9 +1078,7 @@ bridge between the pads and the PC - as much as of the driver.
   counted once however often the owner asks while the ring stays full -
   ten runs or more, all green. Letters u, v and x run over `harvest()`'s
   narrowed mask (the reading taken unmasked, the block's number compared,
-  STATUS read and the landed beats published under the mask, the count
-  read again there behind an error) and pass with it; the error's window
-  behind the reading is a residue under "Not covered yet".
+  STATUS read and the landed beats published under the mask).
 - **`tx_room()` and `tx_drained()`, with and without the transmit
   engine** (letter 5, ten runs of ten, on the loop): the room reads the
   capacity (511) idle, 463 after 48 bytes written under the mask, the
@@ -1352,14 +1368,24 @@ Driver gaps (not built):
 
 Implemented but not bench-verified:
 
-- **The two residues of a receive error's attribution under the engine**,
-  unstaged and unmeasured: a hit frame landed but not yet counted when
-  `harvest()` re-reads the count behind an error, and a hit frame standing
-  in the receiver's two levels when a completion reads STATUS - each
-  published after the loss it caused, so handed out clean. A letter: the
-  pair's receiver against a sender at 8E1 (the far AVR's `usart_peer`),
-  `harvest()` asked in a tight loop, StreamCheck requiring no delivered
-  byte with an even number of ones.
+- **A receive error reported after its character under the engine**
+  ("RX fills the ring in blocks", above): letter P stages a hit character
+  standing in the receiver at a block's end three times over the held
+  completion and three times with `harvest()` asked inside the hold, in
+  a stream of 60000 frames at 500 kbaud carrying 3529 parity errors (the
+  far AVR's link peer sending 8N2 into this end's 8E1), `harvest()`
+  asked in a tight loop between the holds, and judges the hold's race
+  against the receiver's overflow, that no byte with an even number of
+  ones is handed out, one parity error and one move of the skip epoch a
+  hit, no silent join; it prints how each error was settled
+  (`rx_settles()`): an even byte after settles at `harvest()` would say
+  the channel's count was not current behind BUSYCH (25.6.2.5 puts the
+  count's decrement at the channel's next grant), one after settles at a
+  block's end that PERR rose after the channel's read; not run yet.
+  Letters u, v, x and 2 run the same engine and are owed a run on it,
+  and letter u's vector figures above (146, 411 to 413 and 422 cycles)
+  a re-measure: the receive completion now also reads the errors a look
+  kept, and the suite's DMAC vector dispatches one more pair.
 - The console's CPU share at 115200, through the interrupt transport
   and with one engine, and the per-byte plateau through the bridge:
   `serial_speed`'s occupancy and throughput, whose host side - the

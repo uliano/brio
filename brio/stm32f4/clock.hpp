@@ -23,7 +23,8 @@
  * set_index() are main-context verbs: they mask no interrupt, and each
  * of their waits on a ready flag or on SWS is bounded by
  * Rcc::ready_spins (a million polls, hundreds of milliseconds at the
- * reset rate - a hardware fault, not a slow start) and turns into a
+ * reset rate, about 1.5 s for the HSE's, whose polls serve the watchdog -
+ * a hardware fault, not a slow start) and turns into a
  * false answer. A set() also asks every listed user first (prepare(),
  * waiting for none: one with work in flight answers busy and nothing
  * moves) and tells each one after the switch (commit()), in list order.
@@ -160,6 +161,7 @@
 #include "stm32f4/device_tables.hpp"
 #include "stm32f4/flash.hpp"
 #include "stm32f4/pwr.hpp"
+#include "stm32f4/watchdog_wait.hpp"
 #include "util/clock.hpp"
 
 namespace brio {
@@ -448,7 +450,9 @@ struct Rcc {
     /// Bounded waits on a ready flag: the HSI is ready in microseconds,
     /// a crystal in up to a couple of milliseconds, the PLL in hundreds
     /// of microseconds; a million iterations at the 16 MHz reset rate is
-    /// hundreds of milliseconds - a hardware fault, not a slow start.
+    /// hundreds of milliseconds, and about 1.5 s for hse_wait_ready(),
+    /// whose polls call the watchdog's serve() (about 25 cycles each) - a
+    /// hardware fault, not a slow start.
     static constexpr uint32_t ready_spins = 1'000'000u;
 
     // ---- HSI (7.3.1) --------------------------------------------------------------
@@ -468,7 +472,24 @@ struct Rcc {
         }
     }
     static bool hse_ready() { return (RCC->CR & RCC_CR_HSERDY) != 0u; }
-    static bool hse_wait_ready() { return wait(RCC->CR, RCC_CR_HSERDY, true); }
+    /// Bounded wait for HSERDY (ready_spins polls), a running watchdog
+    /// served meanwhile (stm32f4/watchdog_wait.hpp): a crystal or a clock
+    /// that never comes makes this wait the long one of the clock init.
+    static bool hse_wait_ready() {
+        if (hse_ready()) {
+            return true;
+        }
+        WatchdogDuringWait w;
+        for (uint32_t spins = 0; spins < ready_spins; ++spins) {
+            if (hse_ready()) {
+                return true;
+            }
+            if (!w.serve()) {
+                return false;
+            }
+        }
+        return false;
+    }
     static bool hse_bypassed() { return (RCC->CR & RCC_CR_HSEBYP) != 0u; }
 
     /// The clock security system on the HSE (7.2.7): an HSE failure then

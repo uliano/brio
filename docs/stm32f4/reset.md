@@ -355,6 +355,22 @@ extern "C" void UsageFault_Handler() {
 }
 ```
 
+### A clock source's wait under a running watchdog
+
+The HSE's wait in `Clock::init()` (`Rcc::hse_wait_ready()`) and the LSE's
+(`RtcDomain::lse_wait_ready()`, seconds at its default bound) serve a
+watchdog that runs meanwhile, so a crystal that never starts ends in the
+caller's fallback and not in a reset (`stm32f4/watchdog_wait.hpp`). The
+IWDG of this family has no window, so a refresh is never early: the waits
+write the refresh key at every poll, which serves the IWDG a WDG_SW option
+byte starts before any software runs as well as one a program armed, and
+leaves a stopped one alone. The WWDG is served only where its window is
+open (W = 0x7F); with a window, a refresh from the wait could land before
+one the program's own schedule makes early, so the wait refreshes nothing
+and ends once the counter has fallen half the way from where it found it
+to 0x40, leaving the program the other half to serve its window. A wait
+ended that way answers false, as a crystal that did not start does.
+
 ## Bench findings
 
 `test_stm32f4_reset` at 180 MHz (PCLK1 45 MHz), nothing wired. Four
@@ -526,6 +542,14 @@ Driver gaps (this chapter's option space the stratum does not touch):
   instruction.
 
 Implemented, not bench-verified:
+
+- **A clock source's wait under a running watchdog** (above): letter `k`
+  on the STM32F411CE, by name, two resets - the LSE in bypass with no
+  clock on its pin waited for under the IWDG (the wait must return, the
+  reset come after it) and under a windowed WWDG (the wait ends at half
+  the counter's way to 0x40, the program refreshes in its window after
+  it); written and built, its bench run owed, and the HSE's wait, which
+  the board's crystal answers, staged by nothing.
 
 - The MemManage VECTOR. Letter `d` enables and disables it, and no
   letter of this suite takes one: a MemManage needs the MPU (above).

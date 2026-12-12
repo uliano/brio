@@ -165,6 +165,7 @@
 
 #include "ch32vx03/device.hpp"
 #include "ch32vx03/pin.hpp"
+#include "ch32vx03/watchdog_wait.hpp"
 #include "util/clock.hpp"
 
 namespace brio {
@@ -312,6 +313,21 @@ constexpr uint32_t timclk_hz_at(uint32_t pclk, uint8_t ppre_code) {
 /// and let the program say so.
 inline constexpr uint32_t clock_timeout_turns = 100'000UL;
 
+/// Rcc::lsi_start()'s bound, which clock_timeout_turns is not: that one
+/// lasts 3.5 ms at 144 MHz and five cycles a turn, and the LSI's start is
+/// rated in milliseconds - 230 us with the LSE running and 5 ms with it
+/// stopped, typical, no maximum (the CH32V203 datasheet's table 4-14, the
+/// CH32V303's 4-15), measured at 3.1 ms on a CH32V203C8T6 and 4.4 ms on a
+/// CH32V303VCT6 with the LSE stopped (docs/ch32vx03/clock.md). The bound
+/// is four times the typical start with the LSE stopped, 20 ms, at the
+/// part's fastest HCLK and the fewest cycles a turn can take - its load,
+/// its mask, its branch, the count's add and the loop's branch, five
+/// instructions of a cycle at least: 20 ms x sysclk_max_hz / 5, 576 000
+/// turns at 144 MHz. At a slower HCLK, or more cycles a turn, it lasts
+/// longer, never shorter.
+inline constexpr uint32_t lsi_start_turns =
+    static_cast<uint32_t>(20ULL * device::sysclk_max_hz / 1000ULL / 5ULL);
+
 /// Which bus a peripheral's enable and reset bits sit on (RM 3.4.5..3.4.8).
 enum class Bus : uint8_t { hb, pb2, pb1 };
 
@@ -431,12 +447,19 @@ struct Rcc {
         rcc()->CTLR |= rcc_hseon;
     }
 
-    /// The same, waiting a bounded time for HSERDY.
+    /// The same, waiting a bounded time for HSERDY, a running watchdog
+    /// served meanwhile where a kick is always safe and the wait cut where
+    /// it is not (ch32vx03/watchdog_wait.hpp): a crystal or a clock that
+    /// never comes makes this the clock init's long wait.
     static bool hse_start(bool bypass) {
         hse_enable(bypass);
+        WatchdogDuringWait w;
         for (uint32_t i = 0; i < clock_timeout_turns; ++i) {
             if ((rcc()->CTLR & rcc_hserdy) != 0u) {
                 return true;
+            }
+            if (!w.serve()) {
+                return false;
             }
         }
         return false;
@@ -552,9 +575,13 @@ struct Rcc {
             rcc()->RSTSCKR &= ~rcc_lsion;
         }
     }
-    static bool lsi_start() {
+    /// LSION, then a bounded wait for LSIRDY: true once it stands, false
+    /// when `turns` polls (lsi_start_turns: 20 ms or more, four times the
+    /// datasheets' typical start with the LSE stopped) saw none. Main
+    /// context; masks nothing.
+    static bool lsi_start(uint32_t turns = lsi_start_turns) {
         lsi_enable(true);
-        for (uint32_t i = 0; i < clock_timeout_turns; ++i) {
+        for (uint32_t i = 0; i < turns; ++i) {
             if ((rcc()->RSTSCKR & rcc_lsirdy) != 0u) {
                 return true;
             }

@@ -1725,6 +1725,27 @@ constexpr bool sercom_dma_claimed() {
     }
 }
 
+/**
+ * How a Uart's receive engine settled its receive errors since init()
+ * (Uart::rx_settles()): diagnostics of the rare paths, each a count modulo
+ * 2^16, read field by field - a snapshot of several is not one instant.
+ */
+struct UartSettles {
+    /// harvest() looks that published the hit character's run and reported.
+    uint16_t at_harvest = 0;
+    /// harvest() looks that kept the errors for a later look: the receiver
+    /// or the channel not still, the block over under the look, or a reading
+    /// refused.
+    uint16_t kept = 0;
+    /// Completions that settled errors: the receiver emptied, then the report.
+    uint16_t at_block_end = 0;
+    /// Characters those completions read from the receiver and dropped.
+    uint16_t dropped = 0;
+    /// Completions whose emptying ran out of turns on a standing character
+    /// (a second report owed by the next look).
+    uint16_t unsettled = 0;
+};
+
 template <uint8_t n, UartPads pads, uint32_t rx_size = 64, uint32_t tx_size = 256,
           typename TxEngine = NoDmaEngine, typename RxEngine = NoDmaEngine,
           typename Placement = InFlash>
@@ -1792,8 +1813,10 @@ class Uart {
     // ring (util/ring.hpp's SkipRing), whose consumer's next look skips
     // everything queued, the skip epoch moving between the last run before
     // the loss and the first after it. A RECEIVE ENGINE publishes into the
-    // same ring: STATUS is read once a block, an error reported after the
-    // block's publish, so the consumer is handed no run that holds it.
+    // same ring: STATUS is read at each publish, and an error is reported
+    // only once every character it may belong to has been published or
+    // dropped (settle_block_end(), harvest_settle()), so the consumer is
+    // handed no run that holds a hit character.
     //
     // BOTH RINGS START ON A WORD BOUNDARY (alignas(4): a Ring opens with
     // its slots, and a SkipRing with its Ring): a run starting at a slot
@@ -1827,6 +1850,27 @@ class Uart {
     /// comes, and the consumer's next look is what starts the next (resume_rx());
     /// cleared by the re-arm that starts a block.
     static inline volatile bool m_rx_stalled = false;
+    /// Receive errors taken from STATUS (cleared there, and counted when
+    /// taken) whose loss is not reported yet: the characters they may belong
+    /// to were still in the receiver or on a beat the count had not reached,
+    /// so the report waits for a look that settles them - the block's
+    /// completion always does (settle_block_end()), harvest() when it finds
+    /// the receiver empty and the channel still (harvest_settle()). Nonzero,
+    /// no run is published without the report behind it in the same masked
+    /// step. Written by harvest() under the mask and by the DMAC's vector;
+    /// rx_unsettled is a loss to report again.
+    static inline volatile uint16_t m_rx_hit = 0;
+    /// How the receive errors were settled (rx_settles()): main context
+    /// writes the first two under harvest()'s mask, the DMAC's vector the
+    /// other three, one writer a word. Rare paths only.
+    static inline volatile uint16_t m_settled_harvest = 0;
+    static inline volatile uint16_t m_kept_harvest = 0;
+    static inline volatile uint16_t m_settled_block_end = 0;
+    static inline volatile uint16_t m_dropped = 0;
+    static inline volatile uint16_t m_unsettled = 0;
+    static constexpr uint16_t rx_unsettled = 0x8000u;
+    static_assert((SercomStatus::receive_errors & rx_unsettled) == 0u,
+                  "the unsettled mark lies outside STATUS's receive errors");
     static inline uint32_t m_baud = 0;                  // for prepare() and commit()
     /// A byte was handed to the transmitter since init(). TXC is clear out
     /// of configure() and only a frame's departure sets it, so a port that
@@ -1962,6 +2006,12 @@ public:
             }
             m_rx_armed = false;
             m_rx_stalled = false;
+            m_rx_hit = 0;
+            m_settled_harvest = 0;
+            m_kept_harvest = 0;
+            m_settled_block_end = 0;
+            m_dropped = 0;
+            m_unsettled = 0;
             rearm_rx();
         } else {
             S::enable_rxc_interrupt(true);
@@ -2210,7 +2260,12 @@ public:
     /// that stopped short of its block's end. When to ask is the owner's
     /// knowledge - a line protocol at its terminator's expected time, a stream
     /// at its end, a kernel time event for a stream of unknown length. Main
-    /// context; it never waits.
+    /// context. On the clean path it never waits; behind a receive error it
+    /// polls the receiver and the channel unmasked for the hit character's
+    /// beat to land - at most 64 polls, about 2000 to 2400 core cycles, the
+    /// usual case one or two - then takes one masked step: about 50
+    /// instructions when it keeps the errors, about 180 when it publishes and
+    /// reports (harvest_settle(), docs/samc21/sercom.md).
     ///
     /// THE READING NEEDS NO SUSPEND: a software suspend of a running channel
     /// corrupts the other channel's live descriptor (docs/samc21/dmac.md, "The
@@ -2222,20 +2277,30 @@ public:
     /// verb and the completion's handler. The reading is taken first, unmasked,
     /// with the number of the block it read (DmaRxEngine::block()); under the
     /// mask the number is compared - unchanged, no completion retired that block
-    /// and started the next between the two - STATUS is read, and the landed
-    /// beats are taken and published: a compare, a load, a store and the ring's
-    /// publish. An error in STATUS may belong to a frame that landed after the
-    /// reading, so it has the count read again under the mask before the
-    /// publish (the rare path): the run published reaches the hit frame, and
-    /// the loss reported behind it discards it with the rest. A reading of another block is dropped, the
-    /// completion having published that block whole. A block found over is left
-    /// to its completion (a finished block reads its whole count, so nothing is
-    /// taken here), which re-arms it in the handler.
+    /// and started the next between the two - STATUS and the kept errors are
+    /// read, and the landed beats are taken and published (the masked
+    /// instructions counted in docs/samc21/sercom.md). A reading of another block is dropped, the completion
+    /// having published that block whole. A block found over is left to its
+    /// completion (a finished block reads its whole count, so nothing is taken
+    /// here), which re-arms it in the handler.
+    ///
+    /// AN ERROR IS REPORTED AFTER ITS CHARACTER, NEVER BEFORE. STATUS's errors
+    /// describe the character at the head of the receiver and stay set until
+    /// written (31.6.2.6.2, 31.8.9): one found here may belong to a character
+    /// still standing in the receiver, or on a beat the count has not reached -
+    /// published after the report, it would be handed out clean. So an error
+    /// takes the rare path (harvest_settle()): nothing is published on this
+    /// look until the receiver is empty and the channel still, the loss then
+    /// reported behind the run that reaches the hit character.
     ///
     /// WHAT IS TRADED AWAY, and it cannot be given back: per-byte error
     /// attribution. With the channel consuming RXC nobody reads STATUS per
     /// character - it is read at each publish, and an error discards what the
-    /// ring holds (the SkipRing) rather than a byte. A protocol with its own
+    /// ring holds (the SkipRing) rather than a byte; when the loss is settled
+    /// at a block's end the DMAC's vector itself reads DATA, the channel idle
+    /// between two blocks, and drops what stands in the receiver behind the
+    /// block - its two levels and what completes meanwhile - inside the same
+    /// reported loss (settle_block_end()). A protocol with its own
     /// framing does not care; a console that wants exact attribution takes no
     /// receive engine.
     ///
@@ -2246,33 +2311,21 @@ public:
             return false;
         } else {
             bool edge = false;
+            bool hit = false;
             const uint8_t block = RxEngine::block();
             const std::optional<uint16_t> left = RxEngine::remaining();
             {
                 typename SamPlatform::CriticalSection cs;
                 if (m_rx_armed && left && RxEngine::block() == block) {
-                    // STATUS before the publish, and an error re-reads the count:
-                    // the frame it belongs to may have landed after the reading,
-                    // and the run published must reach it, or the skip the error
-                    // causes would discard the bytes before it and leave the hit
-                    // byte to a later run, handed out clean.
-                    // A re-reading refused (observe()'s erratum check) publishes
-                    // nothing and leaves the error in STATUS for the next
-                    // publish, whose run reaches the frame.
-                    const uint16_t errors = status_now();
-                    const std::optional<uint16_t> count = errors == 0u ? left : recount();
-                    if (count) {
-                        const bool was_empty = m_rx.empty();
-                        const uint16_t fresh = RxEngine::take_landed(*count);
-                        if (fresh != 0u) {
-                            m_rx.publish(static_cast<typename decltype(m_rx)::index_t>(fresh));
-                            edge = was_empty;
-                        }
-                        if (errors != 0u) [[unlikely]] {
-                            status_errors(errors);
-                        }
+                    if ((status_now() | m_rx_hit) == 0u) [[likely]] {
+                        edge = publish_landed(*left);
+                    } else {
+                        hit = true;
                     }
                 }
+            }
+            if (hit) [[unlikely]] {
+                edge = harvest_settle(block);
             }
             resume_rx();
             return edge;
@@ -2518,6 +2571,20 @@ public:
      * clean character's path.
      */
     static uint32_t rx_skips() { return m_rx.skips(); }
+
+    /// How the receive engine settled its receive errors since init()
+    /// (UartSettles). Main context. All zero, and free, without the engine.
+    static UartSettles rx_settles() {
+        if constexpr (has_rx_engine) {
+            return UartSettles{.at_harvest = m_settled_harvest,
+                               .kept = m_kept_harvest,
+                               .at_block_end = m_settled_block_end,
+                               .dropped = m_dropped,
+                               .unsettled = m_unsettled};
+        } else {
+            return {};
+        }
+    }
 
     static uint8_t frame_errors() { return m_frame_errors; }
     static uint8_t parity_errors() { return m_parity_errors; }
@@ -2820,18 +2887,20 @@ private:
             edge = was_empty;
         }
         m_rx_armed = false;
-        // STATUS BEFORE THE RE-ARM: read after it, an error could belong to a
-        // frame the next block's first beats have already taken, and the skip
-        // would land before the hit byte, leaving it to that block's run,
-        // handed out clean. Read before it, the frames it can belong to are
-        // those of the block just published and those standing in the
-        // receiver's two levels, which the next block's first beats will take:
-        // for the latter the same window stays open - an error raised at a
-        // frame's reception and read here (31.6.2.6) reports a loss whose hit
-        // byte the next block hands out after the skip. Not staged by any
-        // letter (docs/samc21/sercom.md, "Not covered yet"). The clean path's
-        // cost ahead of the race is a load, a mask and a branch.
-        take_status();
+        // STATUS BEFORE THE RE-ARM, and the receiver emptied behind an error.
+        // The block's beats have all landed and are published, so an error in
+        // STATUS belongs to one of them - reported now, behind its run - or to
+        // a character standing in the receiver's two levels (STATUS speaks for
+        // the head, 31.8.9), which the next block's first beat would take and
+        // hand out after the skip, clean. The channel is idle until the re-arm,
+        // so the receiver is this handler's alone: settle_block_end() drops
+        // what stands there before the report. A loss harvest() could not
+        // settle (m_rx_hit) is settled here the same way. The clean path's
+        // cost ahead of the race is two loads, an AND, an OR and a branch -
+        // m_rx_hit's load and the OR over STATUS's alone (release listing).
+        if ((status_now() | m_rx_hit) != 0u) [[unlikely]] {
+            settle_block_end();
+        }
         rearm_rx();
         return edge;
     }
@@ -2876,31 +2945,43 @@ private:
         }
     }
 
-    /// STATUS read once and its receive errors counted and cleared, at the
-    /// engine's granularity, a run and not a byte, the honest resolution this
-    /// mode has. The bits clear by being written (31.8.9); DATA is the channel's
-    /// alone. Reported to the SkipRing.
-    [[gnu::always_inline]] static void take_status() {
-        const uint16_t errors = status_now();
-        if (errors != 0u) [[unlikely]] {
-            status_errors(errors);
-        }
-    }
-
     /// The receive errors STATUS holds now.
     [[gnu::always_inline]] static uint16_t status_now() {
         return static_cast<uint16_t>(S::status() & SercomStatus::receive_errors);
     }
 
-    /// harvest()'s count read again, inside its mask, behind an error: the
-    /// rare path, out of line (observe()'s loads are the work the mask was
-    /// spared on the clean path).
-    [[gnu::noinline, gnu::cold]] static std::optional<uint16_t> recount() {
-        return RxEngine::remaining();
+    /// The receive errors STATUS holds, taken: cleared by being written
+    /// (31.8.9) with the combined ERROR flag that travels with them, never by
+    /// a read of DATA, so the clear takes no character the channel is owed.
+    [[gnu::always_inline]] static uint16_t take_errors() {
+        const uint16_t errors = status_now();
+        if (errors != 0u) {
+            S::clear_status(errors);
+            S::clear_flags(SercomFlag::error);
+        }
+        return errors;
     }
-    [[gnu::noinline, gnu::cold]] static void status_errors(uint16_t errors) {
-        S::clear_status(errors);
-        S::clear_flags(SercomFlag::error);
+
+    /// The landed beats a reading counts, taken and published; true when the
+    /// ring went from empty to non-empty. Under the caller's mask, the block
+    /// the reading was taken of still the armed one.
+    [[gnu::always_inline]] static bool publish_landed(uint16_t remaining) {
+        const bool was_empty = m_rx.empty();
+        const uint16_t fresh = RxEngine::take_landed(remaining);
+        if (fresh == 0u) {
+            return false;
+        }
+        m_rx.publish(static_cast<typename decltype(m_rx)::index_t>(fresh));
+        return was_empty;
+    }
+
+    /// Receive errors counted by class, where they are taken from STATUS - so a
+    /// count moves even while its loss waits for a look that settles it (a
+    /// receiver that never empties included). The loss itself is reported to
+    /// the SkipRing apart, at the engine's granularity - a run and not a byte,
+    /// the honest resolution this mode has - and only once every character it
+    /// may belong to has been published or dropped (the callers').
+    [[gnu::noinline, gnu::cold]] static void count_errors(uint16_t errors) {
         if ((errors & SercomStatus::overflow) != 0u) {
             m_hw_overruns = m_hw_overruns + 1;
         }
@@ -2910,7 +2991,128 @@ private:
         if ((errors & SercomStatus::parity_error) != 0u) {
             m_parity_errors = m_parity_errors + 1;
         }
+    }
+
+    /// The turns drop_standing() takes at most. A turn reads at most four
+    /// characters and the flags, a few dozen cycles; a character completes
+    /// at most once a frame, 112 core cycles at the fastest the generator
+    /// makes (3 Mbaud, 5N1: seven bits of sixteen cycles at 48 MHz), so the
+    /// second turn finds the receiver empty after its clear, and the third is
+    /// margin.
+    static constexpr uint8_t drop_turns = 3;
+
+    /// The receiver's standing characters dropped and their errors taken,
+    /// the clear proven to follow every character whose flag it wipes. A turn
+    /// reads DATA while RXC stands - "empty the two-level RX buffer by reading
+    /// RxDATA, until the receiver complete interrupt flag (INTFLAG.RXC) is
+    /// cleared" (31.6.2.6.2) - gathering STATUS before each read (31.8.9: it
+    /// speaks for the head), clears the errors, and asks RXC again: a character
+    /// that completed between the reads and the clear may have lost its flag
+    /// to the clear, and the next turn drops it too. Returns the errors
+    /// gathered, with rx_unsettled when the turns ran out on a standing
+    /// character. ON AN IDLE CHANNEL ALONE (the completion's, before its
+    /// re-arm): a character read here is one no beat will take.
+    [[gnu::noinline, gnu::cold]] static uint16_t drop_standing() {
+        uint16_t seen = 0;
+        for (uint8_t turn = 0; turn < drop_turns; ++turn) {
+            for (uint8_t k = 0; k < 4u && S::rxc_flag(); ++k) {
+                seen = static_cast<uint16_t>(seen | status_now());
+                (void)S::data();
+                m_dropped = static_cast<uint16_t>(m_dropped + 1u);
+            }
+            seen = static_cast<uint16_t>(seen | take_errors());
+            if (!S::rxc_flag()) {
+                return seen;
+            }
+        }
+        return static_cast<uint16_t>(seen | rx_unsettled);
+    }
+
+    /// The completion's rare path: an error in STATUS, or one harvest() left
+    /// unsettled. The block is published and the channel idle, so dropping
+    /// what stands in the receiver settles every character the errors may
+    /// belong to, and the loss is reported behind the block's run. Should the
+    /// turns run out on a standing character (drop_standing()), the loss is
+    /// reported now and once more by the next look, which the mark keeps from
+    /// publishing anything without a report behind it. The errors harvest()
+    /// kept were counted when it took them; those taken here are counted here.
+    [[gnu::noinline, gnu::cold]] static void settle_block_end() {
+        const uint16_t dropped = drop_standing();
+        const uint16_t errors = static_cast<uint16_t>(dropped & SercomStatus::receive_errors);
+        if (errors != 0u) {
+            count_errors(errors);
+        }
+        m_rx_hit = static_cast<uint16_t>(dropped & rx_unsettled);
+        m_settled_block_end = static_cast<uint16_t>(m_settled_block_end + 1u);
+        if ((dropped & rx_unsettled) != 0u) {
+            m_unsettled = static_cast<uint16_t>(m_unsettled + 1u);
+        }
         rx_lost();
+    }
+
+    /// The polls harvest_settle() gives the channel unmasked, each a load of
+    /// RXC, a selected read of CHCTRLA under a short mask and two loads of the
+    /// controller's busy and pending registers: 18 to 22 instructions in the
+    /// release listing, some 30 to 37 core cycles before the flash's wait
+    /// states, so 64 polls are at most about 2000 to 2400 cycles, 40 to 50 us
+    /// at 48 MHz - several frames at 3 Mbaud, where a standing character waits
+    /// for one beat, tens of cycles. The bound is reached only where RXC stays
+    /// up over an enabled channel that does not take it (a channel that lost
+    /// its trigger), and then every harvest() pays it.
+    static constexpr uint8_t settle_polls = 64;
+
+    /// harvest()'s rare path: an error in STATUS, or one taken before and not
+    /// reported (m_rx_hit). The hit character may stand in the receiver or ride
+    /// a beat not yet counted, so first, unmasked, the channel is given the
+    /// receiver's characters: polled until RXC is clear and the channel has
+    /// nothing pending or moving (DmaRxEngine::moving()), or its block is over.
+    /// Then, under the mask, the block's number compared as on the clean path,
+    /// STATUS's errors are taken and kept in m_rx_hit, and THEN the receiver and
+    /// the channel asked again, RXC first: clear and still, every character
+    /// that completed before the clear - whose flag the clear may have wiped -
+    /// has been taken by a beat that has landed, so the count read after them
+    /// reaches it; the landed beats are published and the loss reported behind
+    /// them. Not still - a character arriving in the gap, or the block over
+    /// with its completion waiting behind this mask - nothing is published, and
+    /// the next look settles the kept errors: harvest(), or the completion,
+    /// which empties the receiver itself. A reading refused (observe()'s erratum
+    /// check), or one the block ended under, waits the same way. A completion that ran during the polls has
+    /// settled STATUS's errors itself, and the block's number says so.
+    [[gnu::noinline, gnu::cold]] static bool harvest_settle(uint8_t block) {
+        for (uint8_t poll = 0; poll < settle_polls; ++poll) {
+            if (RxEngine::idle() || (!S::rxc_flag() && !RxEngine::moving())) {
+                break;
+            }
+        }
+        typename SamPlatform::CriticalSection cs;
+        if (!m_rx_armed || RxEngine::block() != block) {
+            return false;
+        }
+        const uint16_t taken = take_errors();
+        if (taken != 0u) {
+            count_errors(taken);
+            m_rx_hit = static_cast<uint16_t>(m_rx_hit | taken);
+        }
+        if (RxEngine::idle() || S::rxc_flag() || RxEngine::moving()) {
+            m_kept_harvest = static_cast<uint16_t>(m_kept_harvest + 1u);
+            return false;
+        }
+        // The block asked once more AFTER the reading: one that ended under it
+        // - a character completing and taken as its last beat - reads its
+        // whole count, takes nothing, and would leave the hit character to
+        // its completion's publish, behind this report.
+        const std::optional<uint16_t> count = RxEngine::remaining();
+        if (!count || RxEngine::idle()) {
+            m_kept_harvest = static_cast<uint16_t>(m_kept_harvest + 1u);
+            return false;
+        }
+        const bool edge = publish_landed(*count);
+        if (m_rx_hit != 0u) {
+            m_rx_hit = 0;
+            m_settled_harvest = static_cast<uint16_t>(m_settled_harvest + 1u);
+            rx_lost();
+        }
+        return edge;
     }
 
     /// The consumer looked: a receive engine left idle on a full ring gets its run

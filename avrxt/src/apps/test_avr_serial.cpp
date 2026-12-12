@@ -19,7 +19,8 @@
 // test bit stages (E, on the DB and the EA); and the transmit ring's room
 // and edge with the platform's in_handler() (H, util/test_tx_room.hpp);
 // and a clock round a polled task's baud refuses, the task's generator
-// timed unchanged after it (N).
+// timed unchanged after it, and one each synchronous host's XCK ceiling
+// refuses (N).
 // Every lower-case letter was taken, hence the capitals.
 //
 // THE RATE ON THE WIRE, which a loop alone cannot tell (both ends share
@@ -94,11 +95,12 @@
 // Its groups (the line below; docs/avrxt/README.md, "The group axis")
 // are the images a board type of the split tier builds it as, held to
 // the ATmega4809's 48 KB: the single-board set in one, the two-board set
-// in two halves with the by-name letters in the second. The 128 KB DA
-// and DB build one image.
+// in two halves with the by-name letters in the second - and N, a
+// single-board letter, beside the first half, the first image left under
+// 5 % of the tier with it. The 128 KB DA and DB build one image.
 //
 // build: boards = db48,db64,da48,ea48
-// build: groups = abcdefghiITRHFN,jklmnopq,rstuvwxBCDE
+// build: groups = abcdefghiITRHF,jklmnopqN,rstuvwxBCDE
 // build: monitor_speed = 460800
 
 #include <avr/interrupt.h>
@@ -241,7 +243,10 @@ using UlTx = Uart<link_n, link_route, 32, 32>;
 /// A polled task on the same instance, letter R's last leg: listed after
 /// the Uart, so a commit it should not make would land last.
 using UlPolled = OneWire<link_n, link_route>;
-using DynClock = DynamicClock<SysClock, Serial, UlTx, Meter, UlPolled>;
+/// The two synchronous hosts on the same instance, letter N's XCK legs:
+/// users of the clock whose ceiling, XCK at CLK_PER / 2, is a rate's.
+using DynClock = DynamicClock<SysClock, Serial, UlTx, Meter, UlPolled, MspiHost<link_n, link_route>,
+                              SyncHost<link_n, link_route>>;
 using DynClockRounds = brio::RateRound<brio::Managed<brio::AvrPlatform, DynClock>>;   // its one switch: a clock round
 
 /// z runs the single-board letters, y the two-board ones; v, w and x are
@@ -362,12 +367,23 @@ bool near(int32_t a, int32_t b, int32_t tol) {
 /// Everything back to a known quiet state: USART0/1/3/4 released (pins
 /// handed to PORT), the meter and its channels off - USART3 where the
 /// part has it (the AVR EA carries USART0..2, the link its USART1).
+/// The link's polled tasks are released through their own release(), not
+/// the instance's alone: a task keeps the rate it was started at until
+/// then (avrxt/usart.hpp's UsartTaskBase), and three of them are users of
+/// DynClock - one a letter left bound would answer every later round for
+/// that rate against the mode of whatever owns the instance next, and
+/// commit its BAUD over that owner's. The one-wire task's release covers
+/// every asynchronous task of the link (RS-485, auto-baud), whose rate is
+/// the same word, and the synchronous host's the synchronous client's.
 void quiesce() {
     U0::release();
     U1::release();
 #if defined(USART3)
     U3::release();
 #endif
+    UlPolled::release();
+    MspiHost<link_n, link_route>::release();
+    SyncHost<link_n, link_route>::release();
     Ul::release();
     T0::disable();
     T0::enable_capt_interrupt(false);
@@ -4185,6 +4201,7 @@ void tD_busy_switch() {
 /// (BAUD would be under 64), so nothing is printed between the fall and
 /// the recovery: the readings are kept and printed after.
 #if defined(CLKCTRL_CFDEN_bm)
+void tE_polled_cannot();
 void tE_forced_commit() {
     print(serial, "E the forced commit after a clock failure (CFDTST over the crystal)", crlf);
     if constexpr (SysClock::source != ClockSource::crystal && SysClock::source != ClockSource::external) {
@@ -4285,10 +4302,113 @@ void tE_forced_commit() {
         verdict("back on the crystal and every user told it", booted && told == RateChange::done &&
                                                                  MainClock::source() == MainSource::extclk);
         UlTx::release();
+        tE_polled_cannot();
         quiesce();
     }
 }
+
+/// E's second leg: the same forced fall with the one-wire task - a listed
+/// user, polled - at 1 Mbaud in the Uart's place. BAUD = 4 x CLK_PER /
+/// 1 Mbaud is 96 at 24 MHz and 16 at the DB's 4 MHz fallback, under the
+/// register's floor of 64, so the task cannot follow the fall: its
+/// fail_over() answers false and its commit() writes nothing at that rate
+/// (avrxt/usart.hpp's UsartTaskBase). Judged: the forced commit leaves the
+/// link's BAUD at 96 and the task's rate at 1 Mbaud (its answer, failed,
+/// is the console's too, and is printed, not judged), and the task's own
+/// fail_over() and commit() at the fallback's rate, called again after it,
+/// answer false and leave BAUD alone; then the crystal
+/// again, the task's 96 rewritten by the round that tells the users (the
+/// same register, so judged as the read back), and the task released. On
+/// the EA the fallback is the fuse's rate, where 1 Mbaud has a BAUD: the
+/// leg skips there, by the arithmetic.
+void tE_polled_cannot() {
+    constexpr uint32_t fallback_hz = SysClock::cfd_source_hz;
+    constexpr uint32_t baud = 1'000'000u;
+    constexpr uint16_t reg_full = usart_baud_reg(SysClock::hz, baud);   // 96 at 24 MHz
+    if constexpr (usart_baud_reg(fallback_hz, baud) != 0u) {
+        bench.skip("the fallback's rate makes 1 Mbaud: the one-wire task follows the fall there");
+        return;
+    } else {
+        verdict("DynamicClock init (boot = the crystal)", DynClock::init());
+        verdict("the one-wire task at 1 Mbaud", UlPolled::init(DynClock{}, baud));
+        (void)console_drain();
+        ClockFailure::clear();
+        ClockFailure::interrupt(false);
+        ClockFailure::watch(CfdSource::main);
+        ClockFailure::test(true);
+        const bool fell = brio::wait_ticks<P>([] {
+            (void)DynClock::failure_isr();
+            return DynClock::state() == ClockState::failed;
+        }, brio::ticks_from_ms<P>(20));   // the detector answers within 305 us (above)
+        const RateChange followed = DynClock::follow_failure();
+        const uint16_t reg_fallen = Ul::baud_reg();
+        const bool own_fail_over = UlPolled::fail_over(fallback_hz);
+        UlPolled::commit(fallback_hz);
+        const uint16_t reg_after_own = Ul::baud_reg();
+        const uint32_t kept_baud = UlPolled::requested_baud();
+        ClockFailure::test(false);
+        ClockFailure::interrupt(false);
+        ClockFailure::stop();
+        ClockFailure::clear();
+        const bool booted = DynClock::init();
+        const RateChange told = DynClockRounds::set(SysClock::hz);
+        const uint16_t reg_back = Ul::baud_reg();
+        UlPolled::release();
+        print(serial, "  the one-wire task at 1 Mbaud through the fall: BAUD ", reg_fallen,
+              " after the forced commit, ", reg_after_own, " after its own fail_over() and commit(), ",
+              reg_back, " back on the crystal; the forced commit answered ", static_cast<uint8_t>(followed),
+              " (3 = failed)", crlf);
+        verdict("the stage: the clock said failed", fell);
+        // The forced commit's own answer is not the task's: the console's
+        // 460800 has no BAUD at 4 MHz either, so it answers failed whatever
+        // the task says (the first leg). The task is judged by what it left
+        // and by its own fail_over() below.
+        print(serial, "  (the forced commit answered ", static_cast<uint8_t>(followed),
+              ", the console's answer among the users')", crlf);
+        verdict("THE FORCED COMMIT LEFT THE TASK AS IT WAS: the link's BAUD still 4 x 24 MHz / 1 Mbaud = "
+                "96 (16 at 4 MHz is under 64), the task's rate kept",
+                reg_fallen == reg_full && kept_baud == baud);
+        verdict("the task's own fail_over() at the fallback answers false, and its commit() writes nothing",
+                !own_fail_over && reg_after_own == reg_full);
+        verdict("back on the crystal and every user told it, BAUD 96 again",
+                booted && told == RateChange::done && reg_back == reg_full &&
+                    MainClock::source() == MainSource::extclk);
+    }
+}
 #endif
+
+/// N's XCK legs: a synchronous host task (MspiHost, SyncHost) started at
+/// XCK = CLK_PER / 2, its ceiling (27.3.3.1, S = 2) and an exact rate there
+/// - BAUD[15:6] = 1, 12 MHz at 24 MHz (10 at 20); a round to half the rate
+/// puts the ceiling at 6 MHz (5), under it, so the task answers cannot and
+/// the round is refused, BAUD read back unchanged and the main prescaler
+/// still /1. Then the task released, answering ready for that rate. No
+/// frame moves: the refusal is prepare()'s arithmetic and the round's
+/// answer, judged on the registers.
+template <typename H>
+void tN_xck_ceiling(const char* name) {
+    constexpr uint32_t xck = SysClock::hz / 2u;
+    constexpr uint32_t half = SysClock::hz / 2u;
+    static_assert(Ul::max_host_xck_hz(SysClock::hz) == xck && Ul::max_host_xck_hz(half) < xck,
+                  "letter N's XCK legs need a rate only the board rate makes");
+    print(serial, "  ", name, " at XCK = CLK_PER / 2, then a round to half the rate", crlf);
+    verdict(name, " starts at CLK_PER / 2 (its ceiling)", H::init(DynClock{}, xck));
+    const uint16_t reg = Ul::baud_reg();
+    const ClockReady asked = H::prepare(half);
+    (void)console_drain();
+    const brio::RateChange r = DynClockRounds::set(half);
+    const uint16_t reg_after = Ul::baud_reg();
+    print(serial, "  BAUD ", reg, " before the round, ", reg_after, " after; the round answered ",
+          static_cast<uint8_t>(r), " (2 = refused)", crlf);
+    verdict(name, " answers cannot for half the rate (its ceiling there is CLK_PER / 4)",
+            asked == ClockReady::cannot);
+    verdict(name, ": the round to half the rate is refused, BAUD unchanged",
+            r == brio::RateChange::refused && reg_after == reg);
+    // on_rate() judges the rate and, red, puts the board back at it itself.
+    (void)on_rate(SysClock::hz);
+    H::release();
+    verdict(name, " released answers ready for half the rate", H::prepare(half) == ClockReady::ready);
+}
 
 /// N: a round a USART task's baud refuses. The one-wire task - a user of
 /// the dynamic clock, listed - on the link at 1 Mbaud: BAUD = 4 x CLK_PER /
@@ -4304,6 +4424,7 @@ void tE_forced_commit() {
 /// task released: it answers ready for the rate it could not make, and the
 /// round is done, and back - each landing read back too, the letter ending
 /// with the board back at its rate when one is not where it should be.
+/// Then the two synchronous hosts' XCK legs (tN_xck_ceiling()).
 void tN_refused_baud() {
     constexpr uint32_t baud = 1'000'000u;
     constexpr uint32_t half = SysClock::hz / 2u;
@@ -4344,7 +4465,9 @@ void tN_refused_baud() {
     verdict("the round to half the rate is done", switched(half));
     if (!on_rate(half)) { bail(); return; }
     verdict("and back to the board rate", switched(SysClock::hz));
-    (void)on_rate(SysClock::hz);
+    if (!on_rate(SysClock::hz)) { quiesce(); return; }
+    tN_xck_ceiling<Mspi>("MspiHost");
+    tN_xck_ceiling<SyncH>("SyncHost");
     quiesce();
 }
 

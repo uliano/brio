@@ -273,6 +273,21 @@ const uint32_t flags = brio::Reset::take_flags();
 if ((flags & brio::ResetFlag::independent_watchdog) != 0u) { ... }
 ```
 
+### A clock source's wait under a running watchdog
+
+The HSE's wait in `Clock::init()` (`Rcc::hse_start()`) and the LSE's
+(`RtcDomain::lse_wait_ready()`, over a second at its default bound) serve
+a watchdog that runs meanwhile, so a crystal that never starts ends in the
+caller's fallback and not in a reset (`ch32vx03/watchdog_wait.hpp`). The
+independent watchdog has no window, so a refresh is never early: the
+waits write the refresh key at every poll, which serves the one the
+IWDG_SW user option starts at every boot as well as one a program armed,
+and leaves a stopped one alone. The window watchdog is refreshed only
+where its window is open (W = 0x7F); with a window the wait refreshes
+nothing and ends once the counter has fallen half the way from where it
+found it to 0x40, leaving the program the other half to serve its window.
+A wait ended that way answers false, as a crystal that did not start does.
+
 ## Bench findings
 
 `test_vx03_watchdog` at 144 MHz (PCLK1 72 MHz), nothing wired: **16
@@ -403,3 +418,14 @@ Driver gaps, each with its reason:
   the peripheral bus clock, which a Stop takes away, and what it does
   across one is untested; the independent one is measured there, and
   is no way back out of a Stop (above).
+
+Implemented but not bench-verified, each with what would measure it:
+
+- **A clock source's wait under a running watchdog** (above): letter `k`,
+  by name, two resets - the LSE in bypass with no clock on its pin waited
+  for under the independent watchdog (the wait must return, the reset
+  come after it), then under a windowed window watchdog (the wait ends at
+  half the counter's way to 0x40, the program refreshes in its window
+  after it); written and built, its bench run on the CH32V203C8 and the
+  CH32V303CB owed. The HSE's wait, which the boards' crystals answer, is
+  staged by nothing.

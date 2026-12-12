@@ -295,9 +295,9 @@ with every image's margin against the tier read by `brio fit avrxt`:
 |---|---|---|
 | `test_avr_timer` | `123456789nosdt`, `prh`, `cmliwekx` | the TCA and TCB tasks; the three letters that switch the dynamic clock; the CCL, the AC, the event system and the EA's own letter |
 | `test_avr_sleep` | `abcdefgnop`, `hijklmq` | the single-board set `z`; the two-board set `y` |
-| `test_avr_serial` | `abcdefghiITRF`, `jklmnopq`, `rstuvwxB` | the single-board set (F the EA's own); the two-board set in two halves, the by-name letters with the second |
-| `test_avr_spi` | `abcdefghij`, `tklmnop`, `qrsuvw` | the single-board set but letter t; t with the first half of the two-board set; its second half |
-| `test_avr_twi` | `abcdefghijuv`, `klmnopqrst` | the single-board set (u and v the EA's own); the two-board set |
+| `test_avr_serial` | `abcdefghiITRHF`, `jklmnopqN`, `rstuvwxBCDE` | the single-board set (F the EA's own); the two-board set in two halves, N with the first half and the by-name letters with the second |
+| `test_avr_spi` | `abcdefghijCDK`, `tklmnopx`, `qrsuvw` | the single-board set but letter t; t with the first half of the two-board set; its second half |
+| `test_avr_twi` | `abcdefghiuv`, `klmnopqrs`, `jwGxt` | the single-board set (u and v the EA's own); the two-board set but x and t; letters j, w and G, single-board too, with the two-board x and t |
 
 Every other suite fits the tier whole; the benchmark skeleton (the app
 that measures the drivers' costs, [../design/benchmark.md](../design/benchmark.md))

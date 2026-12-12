@@ -121,7 +121,7 @@ using LinePin = Pin<link_port, link_pin0>;                               // TXD 
 using RxdPin = Pin<link_port, static_cast<uint8_t>(link_pin0 + 1u)>;    // RXD pad: DRIVE_RXD drives the DUT's TXD
 using XckPin = Pin<link_port, static_cast<uint8_t>(link_pin0 + 2u)>;
 
-constexpr uint16_t firmware_version = 0x0105;   ///< see usart_link.hpp's Ident
+constexpr uint16_t firmware_version = 0x0106;   ///< see usart_link.hpp's Ident
 
 /// THE SPAN'S RULER: TCB0 counts CLK_PER, TCB1 counts TCB0's overflow,
 /// both capture on one software event - a coherent 32-bit count of 24 MHz
@@ -585,7 +585,11 @@ link::Report run_echo(const link::Params& a, bool sink) {
                : run_echo_as<UsartBits::eight>(a, sink);
 }
 
-link::Report run_send(const link::Params& a, bool blast) {
+/// `send` and `blast` over one generator: link::Stream for the shared
+/// patterns, link::ParityHitStream for pattern_parity_hits - both a constant
+/// cost a frame.
+template <typename Gen>
+link::Report run_send_with(const link::Params& a, bool blast, Gen stream) {
     link::Report r{};
     settle();
     // `send` reads aux16 as EXTRA lead-in milliseconds: a DUT that has to
@@ -601,7 +605,6 @@ link::Report run_send(const link::Params& a, bool blast) {
     // every frame, so a blast stays gapless whatever the pattern.
     const uint16_t repeats = blast && a.aux16 > 1u ? a.aux16 : 1u;
     const uint32_t repeat_gap_us = static_cast<uint32_t>(a.aux8) * 100u;
-    link::Stream stream(a.pattern, a.value);
     const uint32_t t0 = Ticker::millis();
     line_talk();
     for (uint16_t k = 0; k < repeats; ++k) {
@@ -627,6 +630,13 @@ link::Report run_send(const link::Params& a, bool blast) {
     }
     line_listen();
     return r;
+}
+
+link::Report run_send(const link::Params& a, bool blast) {
+    if (a.pattern == link::pattern_parity_hits) {
+        return run_send_with(a, blast, link::ParityHitStream(a.value));
+    }
+    return run_send_with(a, blast, link::Stream(a.pattern, a.value));
 }
 
 /// Address frame (ninth bit set) followed by its data frames, per group.
