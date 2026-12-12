@@ -205,8 +205,13 @@ defaults - with eight channels:
 - `DmaCopyEngine<ch, Elem>` is memory to memory on any channel:
   `arm(priority, interrupt)` once, low unless named; `copy(dst, src, n)`
   and `fill(dst, cell, n)` - the cell in memory, the caller's -, `busy()`
-  (polled, it frees the engine at the completion or the error it finds),
-  `abandon()`, `isr()`, `faults()`.
+  (it takes the completion or the error it finds and frees the engine,
+  armed with the interrupt or not, interrupts masked or not; the look
+  and the take are one masked decision shared with `isr()`, which then
+  answers 0, so an end is counted once),
+  `abandon()` (its test, the halt and the free one masked decision shared
+  with `isr()` too, so exactly one of the two ends a block and
+  `abandon()` answers true only for one it ended), `isr()`, `faults()`.
 - [brio/ch32x035/dma_engine.hpp](../../brio/ch32x035/dma_engine.hpp) is
   what a transport may know without the controller: the `NoDmaEngine`
   tag, `DmaPriority`, `dma_engine_channel()`, `dma_engines_distinct()`,
@@ -382,8 +387,9 @@ no pad. The transport's engines across a wire are `test_x035_usart`'s
   bytes, 216 to 224 as half-words, 120 to 128 as words, over three runs -
   six cycles an item, the width the rate.
 - **The eight vectors** (letter `c`): a block on each of channels 1..5 and
-  8 ended in its own handler, the eighth at entry 44; 6 and 7 are the
-  console's engines'.
+  8 ended in its own handler, the eighth at entry 44, each handler clearing
+  the flags it armed and leaving the unarmed half-transfer flag standing with
+  GIF; 6 and 7 are the console's engines'.
 - **No hole raises TEIF** (letter `d`): reads from 0x3000 0000 (which
   answered a byte that changed between sessions and held within one),
   0x4003 0000, 0x5000 0000, 0x6000 0000 and 0xA000 0000 each completed as
@@ -515,6 +521,16 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **The copy engine's `busy()` and `abandon()` under its own
+  interrupt**: each takes a block's end in one masked decision shared
+  with `isr()`, so a poll with interrupts masked ends and each block is
+  ended once. Two legs of `test_x035_dma`'s letter `g` measure it: one
+  block polled by `busy()` with interrupts masked, the handler judged to
+  count nothing once the mask lifts - which establishes that `busy()`
+  takes the end and its flags, the leg running under an outer mask that
+  hides whether the take is masked of its own -, and `abandon()` swept
+  across an 8-word block's end, 4096 trials each judged ended exactly
+  once, which stages the race itself. Ten runs would establish both.
 - The benchmark row's verdicts (letter `m`): that each of its 72 copies
   and fills and its paced block was taken, ended inside a 50 ms budget,
   and raised no transfer error. A run of the letter would judge them.

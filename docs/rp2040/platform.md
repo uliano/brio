@@ -390,7 +390,11 @@ with, so a two-kernel program takes the pair body, built and measured
   - `delay_us` is exact when warm, and THE FIRST CALL OF A COLD ROUTINE
     COSTS THE XIP CACHE FILL: a 5 us delay took about 17 us the first
     time and 5 us after, so a program's first delay of a code path is
-    long, never short. The suite measures the cold call apart;
+    long, never short. The suite measures the cold call apart, and reads
+    its series of spans (5 to 900 us) on a second pass: read on the first,
+    after a fresh boot, the 5 us span took 8 us, the measuring loop's own
+    code filling the cache; on the second pass every span reads its length
+    or one microsecond more, in twelve runs;
   - `Resets::cycle` sees RESET_DONE within 3 us of the release, the
     PWM block among the ones the bootrom leaves in reset;
   - the WFI idle: 200 ticks of an empty loop keep the core awake 4 us

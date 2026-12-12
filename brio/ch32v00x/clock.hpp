@@ -100,6 +100,7 @@
 
 #include "ch32v00x/afio.hpp"
 #include "ch32v00x/device.hpp"
+#include "ch32v00x/watchdog_wait.hpp"
 #include "util/clock.hpp"
 
 namespace brio {
@@ -365,7 +366,12 @@ struct Clock {
                 rcc()->CTLR &= ~rcc_hsebyp;
             }
             rcc()->CTLR |= rcc_hseon;
-            if (!wait_for([] { return (rcc()->CTLR & rcc_hserdy) != 0u; })) {
+            // A running watchdog is served through it where a kick is
+            // always safe, and the wait cut where it is not
+            // (ch32v00x/watchdog_wait.hpp).
+            WatchdogDuringWait w;
+            if (!wait_for([&w] { return (rcc()->CTLR & rcc_hserdy) != 0u || !w.serve(); }) ||
+                (rcc()->CTLR & rcc_hserdy) == 0u) {
                 return false;
             }
         }
@@ -494,29 +500,47 @@ struct DynamicClock {
     static constexpr bool lists = (std::same_as<U, Users> || ...);
 
     /// Boot's init(): the root at its undivided rate, HPRE 1, rate index
-    /// 0. Its answer is Boot::init()'s; called once in main() as
-    /// Clock::init() is. After a failure, fallen() says whom it tells.
+    /// 0. Its answer is Boot::init()'s, and false as well when the HSE it
+    /// brought back fails again before init() tests for that failure, a
+    /// few instructions before it returns (the failure body's record
+    /// stands: follow_failure() then tells the users); a failure landing
+    /// after that test leaves init() true and state() failed, as any later
+    /// failure does. Called once in main() as Clock::init() is. After a
+    /// failure, fallen() says whom it tells.
     static bool init() {
+        const bool was_fallen = fell_;
+        // Cleared BEFORE the root comes back, never after: from Boot::init()'s
+        // switch on, the security system watches the HSE again, and a
+        // failure the body records then must stand (the state's comment
+        // below).
+        failed_ = false;
         const bool ok = Boot::init();
-        if (!fell_) {
-            hz_ = Boot::hz;
-            idx_ = 0;
-            return ok;
-        }
         // After a fall: the crystal back, or still dead. Boot::init() put
         // HPRE at 1 before it tried the root, so HCLK moved under the
-        // users either way. A root that came back lifts fallen(), the tick
-        // is told, and a set() tells the rest. A root still dead keeps
-        // fallen(), so no set() can follow: every user is told here the
-        // rate the silicon holds, by the forced commit's verbs.
-        if (ok) {
-            hz_ = Boot::hz;
-            idx_ = 0;
-            fell_ = false;
-            users_commit_tick<Users...>(hz_);
-        } else {
+        // users either way. A root still dead keeps fallen(), so no set()
+        // can follow: every user is told here the rate the silicon holds,
+        // by the forced commit's verbs.
+        if (was_fallen && !ok) {
             record_fall();
             (void)users_fail_over<false, Users...>(hz_);   // init()'s false already says the root is dead
+            return ok;
+        }
+        hz_ = Boot::hz;
+        idx_ = 0;
+        if (failed_) {
+            // The root came back and failed again: the body ran, and its
+            // record - read back from the silicon - wins over the two
+            // stores above whichever came first; hz() answers the HSI's
+            // rate, follow_failure() tells the users, and the answer is
+            // the root's death.
+            record_fall();
+            return false;
+        }
+        if (was_fallen) {
+            // A root that came back lifts fallen(), the tick is told, and a
+            // set() tells the rest.
+            fell_ = false;
+            users_commit_tick<Users...>(hz_);
         }
         return ok;
     }
@@ -776,6 +800,14 @@ private:
     static inline uint8_t idx_ = 0;
     static inline uint8_t pending_ = no_rate;
     static inline bool running_ = false;
+    /// Set by the failure body, which runs as the NMI (no critical section
+    /// keeps it out), and cleared by main context only where a store the
+    /// body makes meanwhile is no news: in follow_failure(), after the
+    /// fall has been followed (the HSE stopped by the silicon, so no
+    /// second failure can come), and in init() BEFORE Boot::init() brings
+    /// the HSE back, never after. The record the body writes (hz_, idx_,
+    /// record_fall()) is re-read from the silicon by main context wherever
+    /// it finds failed_ set after a store of its own (commit(), init()).
     static inline volatile bool failed_ = false;
     static inline bool fell_ = false;
 };

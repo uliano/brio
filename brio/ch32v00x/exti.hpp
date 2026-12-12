@@ -23,13 +23,15 @@
  * routed and its edges armed by init(), its interrupt enabled in the
  * EXTI and its vector in the PFIC; the program binds the vector, and
  * its handler asks INTFR which line fired and clears the flag it
- * serves. Who calls what: init(), interrupt(), event(), rising(),
- * falling() and port() are read-modify-writes of the EXTI's enable and
- * edge registers (and port() of AFIO_EXTICR and the AFIO gate) with no
- * guard - setup verbs, for main or an active object, never beside a
- * handler that writes the same registers; flag() is one load, clear()
- * and soft() one store each, safe from the handler. Nothing here waits
- * or masks.
+ * serves. Who calls what: interrupt(), event(), rising() and falling()
+ * are read-modify-writes of the EXTI's enable and edge registers, each
+ * masked for its own load and store (a few instructions), so they may be
+ * called from any context and lose no other line's bit; init() is made of
+ * them and port(), whose read-modify-writes of AFIO_EXTICR and the AFIO
+ * gate have no guard - a setup verb, for main or an active object, never
+ * beside a handler that routes a line; flag() is one load, clear() and
+ * soft() one store each, safe from the handler. Nothing here waits, and
+ * nothing masks but those four verbs.
  *
  * The lines. EXTI0..EXTI7 are pins: line n is pin n of one port, the
  * port chosen per line in AFIO_EXTICR (two bits each: A, B, C, D), so
@@ -60,6 +62,7 @@
 #include <stdint.h>
 
 #include "ch32v00x/device.hpp"
+#include "ch32v00x/pfic.hpp"
 #include "ch32v00x/pin.hpp"
 
 namespace brio {
@@ -90,17 +93,17 @@ inline constexpr uint8_t exti_line_count = 10;
 struct Exti {
     Exti() = delete;
 
-    static void interrupt(uint8_t line, bool on) {
-        if (on) { exti()->INTENR |= bit(line); } else { exti()->INTENR &= ~bit(line); }
-    }
-    static void event(uint8_t line, bool on) {
-        if (on) { exti()->EVENR |= bit(line); } else { exti()->EVENR &= ~bit(line); }
-    }
-    static void rising(uint8_t line, bool on) {
-        if (on) { exti()->RTENR |= bit(line); } else { exti()->RTENR &= ~bit(line); }
-    }
-    static void falling(uint8_t line, bool on) {
-        if (on) { exti()->FTENR |= bit(line); } else { exti()->FTENR &= ~bit(line); }
+    // Each a read-modify-write of a register every line shares, masked
+    // for its few instructions: a handler or a preempting active object
+    // that configures another line between the load and the store would
+    // have its bit written back as this load found it.
+    static void interrupt(uint8_t line, bool on) { mask_bit(exti()->INTENR, line, on); }
+    static void event(uint8_t line, bool on) { mask_bit(exti()->EVENR, line, on); }
+    static void rising(uint8_t line, bool on) { mask_bit(exti()->RTENR, line, on); }
+    static void falling(uint8_t line, bool on) { mask_bit(exti()->FTENR, line, on); }
+    [[gnu::always_inline]] static void mask_bit(volatile uint32_t& reg, uint8_t line, bool on) {
+        InterruptGuard guard;
+        reg = on ? (reg | bit(line)) : (reg & ~bit(line));
     }
     /// Raise the line by software: the flag comes up as if the edge had.
     static void soft(uint8_t line) { exti()->SWIEVR = bit(line); }
@@ -139,7 +142,8 @@ struct ExtInt {
     /// clear a flag left standing; the interrupt or the event is enabled
     /// apart (interrupt(), event()). The pad itself is configured by the
     /// caller (input, with or without a pull) - the line only listens.
-    /// A setup verb (the file header): read-modify-writes, no guard.
+    /// A setup verb (the file header): port()'s read-modify-writes of
+    /// AFIO have no guard; the edges' are masked each for its own.
     static void init(bool on_rising, bool on_falling) {
         Exti::port(line, port_code);
         Exti::rising(line, on_rising);

@@ -99,9 +99,14 @@ close to the STOP as the request comes, so two hosts starting on one STOP
 both read it free and race for the bus; after any other end (an abort, an
 engine's completion, a `recover()`) they are read after the disable, which
 completes once the block has sent that tenure's STOP. The DesignWare block
-keeps no state for another controller's tenure, so it never answers
-`i2c_bus_busy`: a foreign tenure met with a line low is `i2c_line_held`,
-and one met with both high goes out and is arbitration's. On
+shows a program no state for another controller's tenure, so it never
+answers `i2c_bus_busy`: a foreign tenure met with a line low is
+`i2c_line_held`, and one met with both high - its START sent while this
+block was disabled, so the block never saw it - goes out and is
+arbitration's. A foreign tenure whose START the enabled block sees, one
+that begins after the pads were read, holds this host's until its STOP (4.3.8: no master takes a bus another holds), so a wire
+shared with another host is named `OnSharedWire<Host>` and its arbiter
+needs a timeout (`shared_wire_needs_timeout`). On
 `i2c_line_held` freeing the wire is the program's (`unstick()`, or the
 client's power) before the next request ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free"). The check is two pad reads.
 

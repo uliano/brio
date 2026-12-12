@@ -625,15 +625,18 @@ struct Spi {
     }
 
     /// The word a host on the engines raises around a block and drops at its
-    /// end: the two DMA requests and ERRIE in ONE store, ERRIE up while either
-    /// request is. A receive channel starved past a frame's time loses that
-    /// frame to OVR (16.2.7) and the block's count can then never reach zero;
-    /// ERRIE is what carries the overrun to the instance's vector.
+    /// end: the two DMA requests and ERRIE in ONE store, ERRIE up with the
+    /// transmit request. A receive channel starved past a frame's time loses
+    /// that frame to OVR (16.2.7) and the block's count can then never reach
+    /// zero; ERRIE is what carries the overrun to the instance's vector. It
+    /// rises with the transmit request because that request is what starts
+    /// the clock: before it no frame moves and none can be lost, and a guard
+    /// raised with the receive request alone would let a flag end the block
+    /// while its transmit side is still being started.
     static void engine_requests(bool tx, bool rx) {
         uint16_t v = static_cast<uint16_t>(regs().CTLR2 & ~(spi_txdmaen | spi_rxdmaen | spi_errie));
-        if (tx) { v |= spi_txdmaen; }
+        if (tx) { v |= spi_txdmaen | spi_errie; }
         if (rx) { v |= spi_rxdmaen; }
-        if (tx || rx) { v |= spi_errie; }
         regs().CTLR2 = v;
     }
 
@@ -1639,6 +1642,11 @@ private:
             in = r.rx.get();
             count = r.len;
         }
+        // The receive buffer emptied and its OVR cleared before the engines
+        // start (flush_rx()): a frame left there would be the receive
+        // channel's first item, and an OVR left standing would end the block
+        // at its first instant through the guard it raises (ERRIE).
+        S::flush_rx();
         dma_active_ = true;
         // THE REQUESTS ARE ARMED AROUND THE ENGINES AND NOWHERE ELSE. A
         // request that rises while its channel is disabled is LATCHED by
@@ -2080,6 +2088,7 @@ public:
         static_assert(run_frame<T>, "brio SpiClient: a frame of this block is eight bits or sixteen (DFF): "
                                     "a run is over uint8_t or uint16_t");
         static_assert(pins.miso.valid(), "brio SpiClient: an answering run needs a MISO pad to answer on");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         SpiRegs& regs = S::regs();
         const T* const first = out.data();
         const T* const end = first + out.size();
@@ -2135,6 +2144,7 @@ public:
         static_assert(run_frame<T>, "brio SpiClient: a frame of this block is eight bits or sixteen (DFF): "
                                     "a run is over uint8_t or uint16_t");
         static_assert(pins.miso.valid(), "brio SpiClient: an answering run needs a MISO pad to answer on");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint32_t len = out.size() < in.size() ? out.size() : in.size();
         if (len == 0u) {
             return {0, RunEnd::complete};
@@ -2209,6 +2219,7 @@ public:
     [[gnu::always_inline]] static Run receive(std::span<T> in, uint32_t spins) {
         static_assert(run_frame<T>, "brio SpiClient: a frame of this block is eight bits or sixteen (DFF): "
                                     "a run is over uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         SpiRegs& regs = S::regs();
         T* const first = in.data();
         T* const q_end = first + in.size();

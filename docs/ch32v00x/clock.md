@@ -157,6 +157,19 @@ brio::post<Pm>(brio::RateRequested{SysClock::rate_hz(1), brio::reply_to<Me, brio
 A program with one rate names `Clock<...>` alone and every driver
 folds the rate at compile time.
 
+### The HSE's wait under a running watchdog
+
+`Clock::init()`'s wait for HSERDY serves a watchdog that runs meanwhile,
+so a crystal or a clock that never starts ends in the init's false and
+not in a reset (`ch32v00x/watchdog_wait.hpp`). The independent watchdog
+has no window (RM 4.3), so a refresh is never early: the wait
+writes the refresh key at every poll, which serves the one the IWDG_SW
+user option starts at every boot as well as one a program armed, and
+leaves a stopped one alone. The window watchdog is refreshed only where
+its window is open (W = 0x7F); with a window the wait refreshes nothing
+and ends once the counter has fallen half the way from where it found it
+to 0x40, leaving the program the other half.
+
 ## Bench findings
 
 The reference suite is `test_ch32_clock` (32 verdicts in `z` on the
@@ -226,6 +239,13 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **The HSE's wait under a running watchdog** (above):
+  `test_ch32_watchdog`'s letter `k` stages it on a board with no crystal
+  (the CH32V006F8's): the HSE as the PLL's source with nothing on PA1 and
+  PA2, waited for under the independent watchdog at a period shorter than
+  the wait, then under a window watchdog with a window. Its runs would
+  measure it.
+
 - The rates of the divided rungs in hertz and the trim steps' worth:
   the ladder is proven by the console reading clean at each rung
   (within UART tolerance) and by tick counts that the rate itself
@@ -236,6 +256,11 @@ Implemented but not bench-verified, each with what would measure it:
   dynamic clock's `failure_isr()` and `follow_failure()` behind it: a
   failure needs a crystal that stops, which a soldered one does not;
   the CSS's NMI also needs a handler bound by the program that arms it.
+  Within it, a failure landing while `init()` brings the HSE back after
+  a fall: `init()` clears the failed state before `Boot::init()` and
+  re-reads the record from the silicon when it finds it set after its own
+  stores, so the body's record stands whichever lands first - argued
+  from the code, a window of a few instructions no letter can aim at.
 - The bypass (`ClockSource::external`, a clock into PA1 with HSEBYP):
   compiled and refused where the chapter refuses (the rate outside
   4..25 MHz, a PLL past 48 MHz, a rate not named); both bench boards

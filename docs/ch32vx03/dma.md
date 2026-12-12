@@ -774,8 +774,11 @@ low unless named,
 `copy(dst, src, n)` and `fill(dst, cell, n)` - `n` in elements, the
 element type the beat, the fill's cell the caller's and in memory,
 because the controller reads an address every beat -, `busy()` (which,
-armed without the interrupt, also finds the completion), `abandon()`,
-`service()` (the ISR body that ends the block), `faults()`, `stop()`.
+armed without the interrupt, also finds the completion), `abandon()`
+(its test, the halt, the flags' clear and the free one masked decision
+against `service()`, so exactly one of the two ends a block and
+`abandon()` answers true only for one it ended), `service()` (the ISR
+body that ends the block), `faults()`, `stop()`.
 
 Two engines of one transport name two channels: a channel moves data one
 way, and the table gives each direction its own.
@@ -1380,6 +1383,11 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **The copy engine's `abandon()` against its own vector**: one masked
+  decision, so each block is ended once, by `abandon()` or by
+  `service()`. `test_vx03_dma`'s letter `g` sweeps `abandon()` across a
+  16-word block's end, 8192 trials, and judges every one; ten runs on the
+  CH32V203C8T6 and ten on the CH32V303CBT6 would establish it.
 - **The priority rule under paced loads.** Letter q measures the rule
   at 115200, 1 and 4.5 Mbaud against an unpaced copy (the bench finding
   "The priority rule on the bench"). One claim behind the rule

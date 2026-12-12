@@ -74,6 +74,7 @@
 #include <stdint.h>
 
 #include "ch32v00x/device.hpp"
+#include "ch32v00x/watchdog_wait.hpp"
 #include "kernel/panic.hpp"
 #include "kernel/platform.hpp"
 
@@ -141,18 +142,7 @@ struct Reset {
 // IWDG (RM ch. 4)
 // =============================================================================
 
-struct IwdgRegs {
-    volatile uint16_t CTLR;   ///< 0x00 the key register, write-only
-    uint16_t RESERVED0;
-    volatile uint16_t PSCR;   ///< 0x04
-    uint16_t RESERVED1;
-    volatile uint16_t RLDR;   ///< 0x08
-    uint16_t RESERVED2;
-    volatile uint16_t STATR;  ///< 0x0c
-    uint16_t RESERVED3;
-};
-
-inline IwdgRegs* iwdg() { return reinterpret_cast<IwdgRegs*>(pb1_base + 0x3000); }
+// (The register view: ch32v00x/watchdog_wait.hpp.)
 
 inline constexpr uint16_t iwdg_pvu = 1u << 0;
 inline constexpr uint16_t iwdg_rvu = 1u << 1;
@@ -285,18 +275,7 @@ struct Iwdg {
 // WWDG (RM ch. 5)
 // =============================================================================
 
-struct WwdgRegs {
-    volatile uint16_t CTLR;   ///< 0x00 WDGA + T[6:0]
-    uint16_t RESERVED0;
-    volatile uint16_t CFGR;   ///< 0x04 EWI, WDGTB, W[6:0]
-    uint16_t RESERVED1;
-    volatile uint16_t STATR;  ///< 0x08 EWIF
-    uint16_t RESERVED2;
-};
-
-inline WwdgRegs* wwdg() { return reinterpret_cast<WwdgRegs*>(pb1_base + 0x2C00); }
-
-inline constexpr uint16_t wwdg_wdga = 1u << 7;
+// (The register view: ch32v00x/watchdog_wait.hpp.)
 inline constexpr uint16_t wwdg_t6   = 1u << 6;
 inline constexpr uint16_t wwdg_ewi  = 1u << 9;
 inline constexpr uint16_t wwdg_ewif = 1u << 0;

@@ -107,7 +107,10 @@
  * zero over them. The handler therefore reads the status once, decides
  * from that copy, and lets the DATAR read do the clearing. A byte that
  * arrived with an error is dropped rather than pushed, and the counter
- * says it happened.
+ * says it happened. A byte pushed is the format's data bits alone: with
+ * a parity bit the last bit of the word is that bit (14.2), a seven-bit
+ * frame's bit 7, which a port with a receive engine would move whole -
+ * so that port refuses a seven-bit format.
  *
  * The modes exclude each other the way 14.4 .. 14.7 say, and the
  * exclusions are not symmetrical: the synchronous clock wants SCEN, HDSEL
@@ -743,6 +746,8 @@ struct Usart {
     /// DATAR pair is what clears the error flags.
     static uint16_t read_word() { return static_cast<uint16_t>(regs().DATAR); }
     static void write_word(uint16_t w) { regs().DATAR = w; }
+    /// The low byte of DATAR: with a seven-bit frame's parity bit as its
+    /// bit 7 (14.2) - a polled reader masks it with uart_data_mask().
     static uint8_t read_data() { return static_cast<uint8_t>(regs().DATAR & 0xFFu); }
     static void write_data(uint8_t b) { regs().DATAR = b; }
 
@@ -876,6 +881,12 @@ struct Uart {
     static_assert(RxEngine::present || opts.rx_priority == DmaPriority::very_high,
                   "brio Uart: rx_priority ranks the receive engine's channel - this port has no "
                   "receive engine");
+    static_assert(!RxEngine::present || format.bits != UartBits::seven,
+                  "brio Uart: the receive engine's channel moves DATAR's low byte whole, and a "
+                  "seven-bit frame's parity bit is that byte's bit 7 (RM 14.2: the last bit of the "
+                  "word is the parity bit) - the ring would hand it on as data, and taking it "
+                  "off would cost the consumer a mask per byte; a port with a receive engine "
+                  "runs eight data bits");
 
     Uart() = default;   // a tag instance: constexpr Uart<2, P> serial;
 
@@ -1196,7 +1207,11 @@ private:
                 rx_edge = rx_end_entry(status);
             }
         } else if ((status & usart_rxne) != 0u) {
-            const uint8_t byte = static_cast<uint8_t>(regs().DATAR & 0xFFu);
+            // The format's data bits alone: with a parity bit the last bit
+            // of the word is that bit (RM 14.2) - bit 7 of a seven-bit
+            // frame's byte, the receiver's to judge and not the byte's.
+            // Eight data bits mask to the whole byte.
+            const uint8_t byte = static_cast<uint8_t>(regs().DATAR & uart_data_mask(format));
             // Every byte lost is reported to the receive ring (lost()):
             // the flagged byte dropped here - with an overrun's, lost in
             // the shift register - and one a full ring refuses. The

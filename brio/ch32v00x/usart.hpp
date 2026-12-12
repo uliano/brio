@@ -134,7 +134,11 @@
  * once, decides from that copy, and lets the DATAR read do the
  * clearing. A byte that arrived with an error is dropped rather than
  * pushed: a corrupted byte in a line assembler is worse than a gap,
- * and the counter says it happened.
+ * and the counter says it happened. A byte pushed is the format's data
+ * bits alone: with a parity bit the last bit of the word is that bit
+ * (14.2, the CH32V003's 12.2), a seven-bit frame's bit 7, which a port
+ * with a receive engine would move whole - so that port refuses a
+ * seven-bit format.
  *
  * Two optional DMA engine slots, one for each of the instance's two
  * requests (14.6, DMAT and DMAR). A run is a contiguous stretch of
@@ -739,6 +743,8 @@ struct Usart {
     /// A 9-bit word (M set): the ninth bit is data or, with parity on,
     /// the receiver's parity bit.
     static void write_word(uint16_t v) { regs().DATAR = static_cast<uint16_t>(v & 0x1FFu); }
+    /// The low byte of DATAR: with a seven-bit frame's parity bit as its
+    /// bit 7 (14.2, the CH32V003's 12.2) - a polled reader masks it with uart_data_mask().
     static uint8_t read_data() { return static_cast<uint8_t>(regs().DATAR & 0xFFu); }
     static uint16_t read_word() { return static_cast<uint16_t>(regs().DATAR & 0x1FFu); }
     static volatile uint16_t* data_address() { return &regs().DATAR; }
@@ -867,6 +873,12 @@ struct Uart {
     static_assert(RxEngine::present || opts.rx_priority == DmaPriority::very_high,
                   "brio Uart: rx_priority ranks the receive engine's channel - this port has no "
                   "receive engine");
+    static_assert(!RxEngine::present || opts.format.bits != UartBits::seven,
+                  "brio Uart: the receive engine's channel moves DATAR's low byte whole, and a "
+                  "seven-bit frame's parity bit is that byte's bit 7 (RM 14.2, the CH32V003's 12.2: the last bit of the "
+                  "word is the parity bit) - the ring would hand it on as data, and taking it "
+                  "off would cost the consumer a mask per byte; a port with a receive engine "
+                  "runs eight data bits");
 
     Uart() = default;   // a tag instance: constexpr Uart<1, P> serial;
 
@@ -1141,7 +1153,11 @@ struct Uart {
                 rx_edge = rx_end_entry(status);
             }
         } else if ((status & usart_rxne) != 0u) {
-            const uint8_t byte = static_cast<uint8_t>(regs().DATAR & 0xFFu);
+            // The format's data bits alone: with a parity bit the last bit
+            // of the word is that bit (RM 14.2, the CH32V003's 12.2) - bit 7 of a seven-bit
+            // frame's byte, the receiver's to judge and not the byte's.
+            // Eight data bits mask to the whole byte.
+            const uint8_t byte = static_cast<uint8_t>(regs().DATAR & uart_data_mask(opts.format));
             // Every byte lost is reported to the receive ring (lost()):
             // the flagged byte dropped here - with an overrun's, lost in
             // the shift register - and one a full ring refuses. The

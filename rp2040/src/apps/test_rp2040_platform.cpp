@@ -35,7 +35,8 @@
 //      200 ticks against the ruler (the PLL's ratio), and the VAL-delta
 //      accumulation delay.hpp is built on
 //   d  delay_us on the SysTick counter, bracketed by the ruler: at
-//      least, never early, the cap, the no-counter refusal
+//      least, never early (the series read on its second, warm pass), the
+//      cap, the no-counter refusal
 //   e  the reset controller: a block held and released, RESET_DONE's
 //      latency, cycle()
 //   f  the atomic aliases (set, clear, xor, masked write) on a scratch
@@ -454,29 +455,42 @@ void td_delay() {
     // THE BOUND, derived. The wait counts SysTick at clk_sys, 125 cycles
     // a microsecond exactly (cortexm/delay.hpp's ceil adds nothing at
     // 125 MHz), and ends at the first poll past its count: a poll is a few
-    // cycles, the call's entry and return a few dozen, all warm (the call
-    // above filled the XIP cache) - under 1 us. The console is drained
-    // before each span, so no UART entry lands in it; a kernel tick may
-    // (one a millisecond, the 500 and 900 us spans may meet one): SysTick's
-    // handler is 17 instructions on its common path in the release
-    // listing, some 30 cycles, and the core's entry and return some 30
-    // more - under 60 cycles, half a microsecond at 125 MHz, warm in the
-    // XIP cache since it runs every millisecond. The ruler reads whole
-    // microseconds, its empty bracket measured as zero_max. So a span
-    // lasts at most spans[i] + 1 + 1 us, read as at most that plus
-    // zero_max.
+    // cycles, the call's entry and return a few dozen - under 1 us, ALL
+    // WARM. Warm is arranged, not assumed: the series runs twice and only
+    // the second pass is read. The first pass fills the XIP cache with the
+    // bracket's own instructions - this loop's, which neither call above
+    // ran - and with delay_us, and nothing runs between the two passes or
+    // between two spans of a pass but the loop: the console is drained once
+    // before both and printed to after them, so no UART entry lands in a
+    // span and no print evicts a line. Run once, with a print between two
+    // spans, the first span read 8 us for 5 on a fresh boot and 5 or 6 once
+    // the loop was cached: the cold loop's 2 to 3 us. A kernel tick may still land in a span (one a millisecond,
+    // the 500 and 900 us spans may meet one): SysTick's handler is 17
+    // instructions on its common path in the release listing, some 30
+    // cycles, and the core's entry and return some 30 more - under 60
+    // cycles, half a microsecond at 125 MHz, warm in the XIP cache since it
+    // runs every millisecond. The ruler reads whole microseconds, its empty
+    // bracket measured as zero_max. So a span lasts at most spans[i] + 1 +
+    // 1 us, read as at most that plus zero_max.
     constexpr uint32_t late_us = 2u;
     static const uint32_t spans[] = {5, 30, 100, 500, 900};
-    bool all_exact = true;
-    for (uint8_t i = 0; i < sizeof(spans) / sizeof(spans[0]); ++i) {
-        if (!console_drain()) {
-            return;
+    constexpr uint8_t span_count = sizeof(spans) / sizeof(spans[0]);
+    uint32_t span_took[span_count] = {};
+    bool served[span_count] = {};
+    if (!console_drain()) {
+        return;
+    }
+    for (uint8_t pass = 0; pass < 2u; ++pass) {
+        for (uint8_t i = 0; i < span_count; ++i) {
+            const uint32_t t0 = Ruler::now();
+            served[i] = delay_us(clock, spans[i]);
+            span_took[i] = Ruler::now() - t0;
         }
-        const uint32_t t0 = Ruler::now();
-        const bool ok = delay_us(clock, spans[i]);
-        const uint32_t took = Ruler::now() - t0;
-        print(serial, "  delay_us(", spans[i], ") -> ", took, " us measured", crlf);
-        if (!ok || took < spans[i] || took > spans[i] + zero_max + late_us) {
+    }
+    bool all_exact = true;
+    for (uint8_t i = 0; i < span_count; ++i) {
+        print(serial, "  delay_us(", spans[i], ") -> ", span_took[i], " us measured", crlf);
+        if (!served[i] || span_took[i] < spans[i] || span_took[i] > spans[i] + zero_max + late_us) {
             all_exact = false;
         }
     }

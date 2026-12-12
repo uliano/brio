@@ -1039,19 +1039,25 @@ public:
         return begin<T>(0u, dma_address_of(cell), dma_address_of(dst), n);
     }
 
-    /// A block started and not yet seen to end. Polled, it reads the
-    /// channel's flags while a block runs and frees the engine at the
-    /// completion or the error it finds; under the interrupt, isr() has
-    /// done that already.
+    /// A block started and not yet seen to end. While a block runs it reads
+    /// the channel's flags and, at the completion or the error it finds,
+    /// takes them (cleared), frees the engine and counts an error - armed
+    /// with the interrupt or not, and with interrupts masked or not, so a
+    /// poll always ends. The look and the take are one masked decision
+    /// shared with isr(): whichever of the two finds the block's end first
+    /// takes it, the other finds the flags gone (isr() then answers 0), so
+    /// an end is counted once. Never waits; masks interrupts for the
+    /// flags' load, their clear and the engine's two stores.
     static bool busy() {
         if (!busy_) {
             return false;
         }
-        const uint32_t f = (Dma::flags() >> Line::shift) & (DmaFlag::complete | DmaFlag::error);
-        if (f == 0u) {
-            return true;
+        InterruptGuard guard;
+        const uint32_t up = Line::service(Dma::flags(), DmaFlag::complete | DmaFlag::error);
+        if (up == 0u) {
+            return busy_;   // still running, or isr() took the end before the mask
         }
-        if ((f & DmaFlag::error) != 0u) {
+        if ((up & DmaFlag::error) != 0u) {
             faults_ = faults_ + 1u;
         }
         busy_ = false;
@@ -1059,11 +1065,22 @@ public:
     }
 
     /// Stop a running block where it stands - EN cleared, CNTR holding
-    /// what was left, the flags cleared - and free the engine. False when
-    /// no block was running.
+    /// what was left, the flags cleared - and free the engine. The test,
+    /// the halt and the free are one masked decision shared with isr() and
+    /// busy(): exactly one of them ends a block, and a vector pending when
+    /// the mask lifts finds the flags gone and answers 0. True only for a
+    /// block abandon() ended (one whose last beat had landed is ended here
+    /// too, CNTR at 0); false when no block was running or isr() or busy()
+    /// ended it first. A transfer error standing is counted here as isr()
+    /// would count it. Never waits; masks interrupts for the test, one load
+    /// of the flags and Line::halt()'s two stores.
     static bool abandon() {
+        InterruptGuard guard;
         if (!busy_) {
-            return false;
+            return false;   // nothing ran, or isr() or busy() took the end first
+        }
+        if ((Channel::flags() & DmaFlag::error) != 0u) {
+            faults_ = faults_ + 1u;
         }
         Line::halt();
         busy_ = false;
@@ -1072,7 +1089,8 @@ public:
 
     /// The channel's ISR body: the armed flags that are up, cleared and
     /// handed back; a completion or an error frees the engine (an error
-    /// counted). Non-zero when the block ended.
+    /// counted). Non-zero when the block ended; 0 when busy() or abandon()
+    /// took the end first.
     [[gnu::always_inline]] static uint8_t isr() {
         const uint32_t up = Line::service(Dma::flags(), armed_);
         if (up != 0u) {

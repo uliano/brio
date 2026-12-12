@@ -140,7 +140,11 @@ recovering: on `i2c_bus_busy` the request may be posted again, and on
 `i2c_line_held` freeing the wire is the program's (`unstick()`, or the
 client's power) before the next request ([design/i2c-bus.md](../design/i2c-bus.md), "A wire that is not free"). On a free bus the check is
 the BUSY load and one pad load; `lines_high()` offers the pad read to a
-program.
+program. A foreign START taken between that read and CTLR1.START holds
+this host's START until the bus is free (15.9.1: START generated "when
+the bus is free"), so a wire shared with another host is named
+`OnSharedWire<Host>` and its arbiter needs a timeout
+(`shared_wire_needs_timeout`).
 
 ## Documents of record
 
@@ -317,7 +321,9 @@ write-then-read's repeated START; with BTF already up the completion's entry tak
 - `I2c<1>` is the resource: `present()` (the lot probe), `remap(code)`,
   `timing(I2cTiming)` (FREQ and CKCFGR with PE clear),
   `addresses(I2cAddressConfig)` (refused by `i2c_address_config_valid()`),
-  `enable()`/`disable()`, `pe_cycle()` (PE cleared and set again, ACK -
+  `enable()`/`disable()`, `bus_clock()` (the gate open), `holds_target()`
+  (an own address, ENDUAL or ENGC configured: a target's block, not a
+  host's), `pe_cycle()` (PE cleared and set again, ACK -
   the one bit the cycle clears that is the program's setting rather than
   one transfer's - written back as it found it), `software_reset()`, the
   control bits as verbs
@@ -1124,6 +1130,19 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **Both roles of one instance under a dynamic clock.** The host's
+  `prepare()`, `commit()` and `fail_over()` act only on a block it holds -
+  its bus gate open and no target configured in it
+  (`I2c<1>::holds_target()`: OADDR1, OADDR2's ENDUAL, CTLR1's ENGC, all
+  zero from the RCC reset its `init()` starts from, 15.9.1, 15.9.3,
+  15.9.4) - so a client's block keeps its timing and ACK across a clock
+  round, and a host not running vetoes nothing and cuts nothing. A target
+  given the own address 0x00 and nothing else reads as no target, and a
+  host's block made addressable by hand through the resource reads as one.
+  Letter `o` of `test_x035_clock` stages it: the client up and the host a
+  clock user never brought up, a round to 24 MHz, the client's words
+  judged equal; then the host's own block re-timed. Ten runs would
+  establish it.
 - `flush()` keeping the ACK the program set (`I2c<1>::pe_cycle()`):
   letter `1` of `test_x035_i2c` lowers ACK at the first of two reads of the
   peer's controller, flushes at its closing NACK and judges the second

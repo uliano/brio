@@ -2012,6 +2012,14 @@ private:
                 return true;
             }
         }
+        // The receive buffer emptied and its OVR cleared before the engines
+        // start (flush_rx()): a frame left there would be the receive
+        // channel's first item, and an OVR left standing would end the block
+        // at its first instant through the guard it raises (ERRIE). The
+        // CH32X035's polled write left one, its BSY falling before the last
+        // frame lands; this host's tail measured clean (test_vx03_spi letter
+        // s), and the flush keeps the engines from depending on it.
+        S::flush_rx();
         dma_active_ = true;
         if constexpr (engines_take_halfwords) {
             if (wide) {

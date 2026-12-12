@@ -1053,6 +1053,17 @@ class DwApbI2cHost {
 public:
     DwApbI2cHost() = delete;
     using Resource = S;
+    /// What a wire shared with another host asks of the arbiter
+    /// (util/i2c_bus.hpp's OnSharedWire): a timeout. Once another master
+    /// holds the bus no other can take it until its STOP leaves the bus
+    /// idle (RP2040 4.3.8, RP2350 12.2.8), and the block counts that idle
+    /// itself (IC_SS_SCL_HCNT's note, RP2040 4.3.17), so a tenure written
+    /// while another host holds the bus waits for its STOP (own_stop()
+    /// below, measured on the RP pair): a foreign START taken
+    /// between start()'s read of the pads and the first command leaves the
+    /// request behind a tenure that, if it never ends, only the arbiter's
+    /// timeout answers.
+    static constexpr bool shared_wire_needs_timeout = true;
     static constexpr typename Chip::Pins pin_set = pins;
     static constexpr bool has_engines = TxEngine::present;
     /// The name util/i2c_bus.hpp's I2cEngine speaks of: are DMA engines

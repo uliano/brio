@@ -60,6 +60,9 @@
 //      measured by their own completion flags - once with the software
 //      priority against the channel number, once with the channel
 //      number alone
+//   g  THE COPY ENGINE'S abandon() SWEPT ACROSS A BLOCK'S END under its
+//      own interrupt: every block ended exactly once, by abandon() or by
+//      the channel's vector, and no bus master left counted
 //   h  THE VECTORS: a block on each of DMA1's channels, each one's flag
 //      reaching its own handler body and no other
 // and on the CH32V303 alone, the second controller:
@@ -81,6 +84,7 @@
 #include <utility>
 
 #include "ch32vx03/clock.hpp"
+#include "ch32vx03/delay.hpp"
 #include "ch32vx03/dma.hpp"
 #include "ch32vx03/pfic.hpp"
 #include "ch32vx03/pin.hpp"
@@ -173,6 +177,14 @@ void note(uint8_t index, uint32_t flags) {
         channel_mask[index] = channel_mask[index] | flags;
     }
 }
+
+/// Letter g's copy engine, on DMA1's channel 4 under that channel's copy tag
+/// (letter d's engine too): while `abandon_sweep` stands, channel 4's vector
+/// serves it and counts the blocks it ended; otherwise the vector notes the
+/// bare channel's flags as every other channel's does.
+using SweepCopier = DmaCopyEngine<1, 4>;
+volatile bool abandon_sweep = false;
+volatile uint32_t sweep_ends = 0;
 
 // ---------------------------------------------------------------------------
 // Transfers, named once
@@ -984,6 +996,87 @@ void th_vectors() {
 }
 
 // ===========================================================================
+// g - the copy engine's abandon() swept across a block's end
+// ===========================================================================
+//
+// TWO CONTEXTS END A BLOCK ARMED WITH THE INTERRUPT: the thread's abandon()
+// and the channel's vector, whose body is service(). abandon()'s test of the
+// engine, the halt, the flags' clear and the free are one masked decision,
+// so exactly one of the two ends each block: abandon() answers true only for
+// a block it ended, and a vector pending when its mask lifts finds the flags
+// gone and answers 0. An abandon() that tested the engine outside the mask
+// answers true for a block the vector ended inside its few instructions, or
+// halts one whose completion flag stands and leaves that flag to the vector:
+// the block reported twice.
+//
+// THE STAGE, no pad: a block of 16 words, SRAM to SRAM (destination's upper
+// half into its lower), and abandon() issued after a spin of d turns - a
+// few instructions a turn, so 511 turns are several hundred cycles - d from
+// 0 to 511, sixteen times over, then 20 us for a vector to run (a vector comes within tens of
+// cycles of the block's last beat; 20 us are 2880 cycles at 144 MHz). The
+// block is some hundred controller cycles, so the early trials cut it
+// (abandon() true, the vector silent), the late ones find it ended by the
+// vector (abandon() false, one end counted there), and in between the halt
+// lands within the vector's entry of the last beat. Judged per trial, with
+// no tolerance: abandon()'s answer plus the vector's count is 1, and no bus
+// master stands counted after it (the ledger, the controller's count of
+// working channels, given back once). The sweep is judged to have crossed
+// the end - both kinds seen - so the letter cannot pass without staging the
+// race.
+void tg_copy_abandon() {
+    all_off();
+    constexpr uint16_t sweep_turns = 512;
+    constexpr uint8_t sweep_rounds = 16;
+    constexpr uint16_t half = source_bytes / 2u;
+    uint32_t* const to = reinterpret_cast<uint32_t*>(destination);
+    const uint32_t* const from = reinterpret_cast<const uint32_t*>(destination + half);
+    SweepCopier::arm(DmaPriority::low, true);
+    SweepCopier::clear_faults();
+    abandon_sweep = true;
+    uint32_t trials = 0;
+    uint32_t cut = 0;          ///< abandon() ended it
+    uint32_t ended = 0;        ///< the vector ended it
+    uint32_t wrong = 0;        ///< both, or neither, or the block refused
+    uint32_t left_counted = 0; ///< trials after which a bus master stood counted
+    for (uint8_t round = 0; round < sweep_rounds; ++round) {
+        for (uint16_t d = 0; d < sweep_turns; ++d) {
+            const uint32_t before = sweep_ends;
+            const bool started = SweepCopier::copy(to, from, 16u);
+            for (uint32_t k = d; k != 0u; --k) {
+                __asm__ volatile("");
+            }
+            const bool abandoned = SweepCopier::abandon();
+            (void)delay_us(clock, 20u);
+            const uint32_t by_vector = sweep_ends - before;
+            ++trials;
+            if (!started || (abandoned ? 1u : 0u) + by_vector != 1u) {
+                ++wrong;
+            } else if (abandoned) {
+                ++cut;
+            } else {
+                ++ended;
+            }
+            if (BusActivity::active() != 0u) {
+                ++left_counted;
+            }
+        }
+    }
+    abandon_sweep = false;
+    const uint32_t faults = SweepCopier::faults();
+    SweepCopier::arm(DmaPriority::low, false);
+    print(serial, "  abandon() swept across a block's end: ", trials, " trials, ", cut, " cut by abandon(), ",
+          ended, " ended by the vector, ", wrong, " ended twice, never or not started; ", left_counted,
+          " left a bus master counted; faults ", faults, crlf);
+    bench.verdict("ABANDON() SWEPT ACROSS A BLOCK'S END UNDER ITS OWN INTERRUPT: exactly one of abandon() and the "
+                  "vector ends every block, no bus master is left counted and no fault is raised",
+                  wrong == 0u && left_counted == 0u && faults == 0u &&
+                      trials == uint32_t{sweep_rounds} * sweep_turns);
+    bench.verdict("... and the sweep crossed the end: blocks cut by abandon() and blocks ended by the vector both seen",
+                  cut != 0u && ended != 0u);
+    all_off();
+}
+
+// ===========================================================================
 // The second controller - the CH32V303's alone (letters i, j and m)
 // ===========================================================================
 //
@@ -1297,8 +1390,8 @@ void banner() {
 
 /// THE IMAGE'S DMA SLOTS (docs/design/dma.md, "The ownership rule"): every
 /// channel of every controller the part has is a copy's, under that
-/// channel's copy tag - the copy engine of letter d making the same claim
-/// on its channel - and no request has one.
+/// channel's copy tag - the copy engine of letters d and g making the same
+/// claim on its channel - and no request has one.
 template <uint8_t c, uint8_t... index>
 constexpr bool copies_own_every_channel(std::integer_sequence<uint8_t, index...>) {
     return (dma_claim<DmaSlotId<c, index + 1u>, DmaCopyOwner<c, index + 1u>> && ...);
@@ -1313,7 +1406,15 @@ static_assert(copies_own_every_channel<2>(std::make_integer_sequence<uint8_t, dm
 BRIO_CH32_VECTOR(dma1_channel1_handler) { note(0, brio::DmaChannel<1, 1>::isr()); }
 BRIO_CH32_VECTOR(dma1_channel2_handler) { note(1, brio::DmaChannel<1, 2>::isr()); }
 BRIO_CH32_VECTOR(dma1_channel3_handler) { note(2, brio::DmaChannel<1, 3>::isr()); }
-BRIO_CH32_VECTOR(dma1_channel4_handler) { note(3, brio::DmaChannel<1, 4>::isr()); }
+BRIO_CH32_VECTOR(dma1_channel4_handler) {
+    if (abandon_sweep) {
+        if (SweepCopier::service() != 0u) {
+            sweep_ends = sweep_ends + 1u;
+        }
+    } else {
+        note(3, brio::DmaChannel<1, 4>::isr());
+    }
+}
 BRIO_CH32_VECTOR(dma1_channel5_handler) { note(4, brio::DmaChannel<1, 5>::isr()); }
 BRIO_CH32_VECTOR(dma1_channel6_handler) { note(5, brio::DmaChannel<1, 6>::isr()); }
 BRIO_CH32_VECTOR(dma1_channel7_handler) { note(6, brio::DmaChannel<1, 7>::isr()); }
@@ -1347,6 +1448,8 @@ int main() {
     bench.letter('d', "the transfer error: five holes read and written, the locked flash written, the SRAM region's top",
                  td_error);
     bench.letter('f', "the priorities: two channels contending for one bus", tf_priority);
+    bench.letter('g', "the copy engine's abandon() swept across a block's end under its own interrupt",
+                 tg_copy_abandon);
     bench.letter('h', "the vectors: one line per channel", th_vectors);
     register_dma2_letters();
 

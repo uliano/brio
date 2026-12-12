@@ -1741,13 +1741,27 @@ public:
         return busy_;
     }
 
-    /// Stop the block where it stands - CNTR then holds what was left -
-    /// and free the engine. False when nothing was in flight.
+    /// Stop the block where it stands - CNTR then holds what was left, the
+    /// flags cleared - and free the engine. The test, the halt, the flags'
+    /// clear and the free are one masked decision against service():
+    /// exactly one of the two ends a block, and a vector pending when the
+    /// mask lifts finds the flags gone and answers 0. True only for a block
+    /// abandon() ended (one whose last beat had landed is ended here too,
+    /// CNTR at 0); false when nothing was in flight or service() or busy()
+    /// ended it first. A transfer error standing is counted here as
+    /// service() would count it. Never waits; masks interrupts for the
+    /// test, one load of the flags, the channel's stores and the ledger's
+    /// give-back.
     static bool abandon() {
+        InterruptGuard guard;
         if (!busy_) {
-            return false;
+            return false;   // nothing in flight, or service() or busy() took the end first
+        }
+        if ((B::flags() & DmaFlag::error) != 0u) {
+            faults_ = faults_ + 1u;
         }
         finish();
+        B::clear_register() = B::flag_bits;
         return true;
     }
 

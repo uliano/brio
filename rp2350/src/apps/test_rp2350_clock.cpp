@@ -775,17 +775,20 @@ void tk_usb_pll() {
     print(serial, "  clk_hstx divided by ", Clocks::hstx_divider(), ":", crlf);
     count("clk_hstx / 3", CountSource::clk_hstx, Boot::hz / 3u, 2);
 
-    Clocks::hstx_stop();
-    Clocks::adc_stop();
-    Clocks::usb_stop();
+    // Each stop answers whether its generator reads stopped (ENABLED clear)
+    // within its bounded wait (100 000 looks of the control register).
+    const bool hstx_stopped = Clocks::hstx_stop();
+    const bool adc_stopped = Clocks::adc_stop();
+    const bool usb_stopped = Clocks::usb_stop();
     PllUsb::stop();
     const std::optional<uint32_t> usb_dead = Boot::count_hz(CountSource::clk_usb, 10);
     const std::optional<uint32_t> hstx_dead = Boot::count_hz(CountSource::clk_hstx, 10);
     print(serial, "  stopped: clk_usb ", usb_dead ? "counts " : "DEAD", usb_dead ? *usb_dead : 0u,
           ", clk_hstx ", hstx_dead ? "counts " : "DEAD", hstx_dead ? *hstx_dead : 0u, crlf);
-    bench.verdict("a stopped generator counts dead or zero, and its PLL is powered down",
-                  (!usb_dead || *usb_dead == 0u) && (!hstx_dead || *hstx_dead == 0u) &&
-                      PllUsb::stopped());
+    bench.verdict("each stop answers stopped, a stopped generator counts dead or zero, and its PLL is "
+                  "powered down",
+                  hstx_stopped && adc_stopped && usb_stopped && (!usb_dead || *usb_dead == 0u) &&
+                      (!hstx_dead || *hstx_dead == 0u) && PllUsb::stopped());
 }
 
 // -----------------------------------------------------------------------------

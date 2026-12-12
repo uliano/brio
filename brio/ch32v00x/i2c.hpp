@@ -524,6 +524,21 @@ struct I2c {
         return true;
     }
 
+    /// Whether the instance's bus gate is open (a closed gate reads every
+    /// register as zero).
+    static bool bus_clock() { return (rcc()->PB1PCENR & rcc_pb1_i2c1) != 0u; }
+    /// Whether the block holds a configured TARGET: an own address in
+    /// OADDR1, a second one (OADDR2's ENDUAL) or the general call (CTLR1's
+    /// ENGC). addresses() alone writes the three and the RCC reset clears
+    /// them (15.10.1, 15.10.3, 15.10.4: reset value 0), so a block a
+    /// controller configured from that reset reads all three as zero. The
+    /// one fact I2cHost tells an I2cClient of the same instance apart by; a
+    /// target given the own address 0x00 and nothing else is not told
+    /// apart from a host.
+    static bool holds_target() {
+        return regs().OADDR1 != 0u || (regs().OADDR2 & i2c_endual) != 0u || (regs().CTLR1 & i2c_engc) != 0u;
+    }
+
     static void enable() { regs().CTLR1 = static_cast<uint16_t>(regs().CTLR1 | i2c_pe); }
     static void disable() { regs().CTLR1 = static_cast<uint16_t>(regs().CTLR1 & ~i2c_pe); }
     static bool enabled() { return (regs().CTLR1 & i2c_pe) != 0u; }
@@ -860,6 +875,14 @@ public:
     I2cHost() = delete;
 
     using Resource = S;
+    /// What a wire shared with another host asks of the arbiter
+    /// (util/i2c_bus.hpp's OnSharedWire): a timeout. CTLR1.START set while
+    /// the block is not yet the bus's host generates the START "when the
+    /// bus is idle" (RM 15.10.1; the CH32V003's 13.11.1), so a foreign
+    /// START taken between start()'s read of BUSY and CTLR1.START leaves
+    /// the request behind a tenure that, if it never ends, only the
+    /// arbiter's timeout answers.
+    static constexpr bool shared_wire_needs_timeout = true;
     static constexpr I2cPins pin_pads = pins;
     /// Are DMA engines bound (both slots name one)? A Request naming
     /// `I2cEngine::dma` on a host where this is false is answered
@@ -919,7 +942,7 @@ public:
         S::bus_clock(true);
         S::reset();
         Afio::remap_i2c1(pins.remap);
-        commit(clock_hz(clock));
+        retime(clock_hz(clock));
         if (!valid_[0]) {
             return false;
         }
@@ -969,7 +992,13 @@ public:
     /// on an engine and ready otherwise, never waiting, so a commit() that
     /// follows a ready prepare() finds the bus idle; commit() is the body
     /// below, after the switch, and fail_over() the forced commit after a
-    /// crystal's failure, which ends a transfer it finds.
+    /// crystal's failure, which ends a transfer it finds. A host that does
+    /// not hold the block (never brought up, released, or the instance an
+    /// I2cClient's) is not running: its own state is idle - release()
+    /// leaves it so - so prepare() answers ready and fail_over() cuts
+    /// nothing, and commit() touches neither the block nor a figure
+    /// (holds_block(), asked there alone: the host's own state answers for
+    /// the other two).
     static constexpr bool serves(uint32_t) { return true; }
     static ClockReady prepare(uint32_t) { return phase_ != Phase::idle ? ClockReady::busy : ClockReady::ready; }
     /// The forced commit after a crystal's failure (util/clock.hpp's
@@ -1013,6 +1042,15 @@ public:
     }
     static inline bool clock_lost_ = false;
     static void commit(uint32_t hz) {
+        if (holds_block()) {
+            retime(hz);
+        }
+    }
+private:
+    /// commit()'s body, which init() runs as it is - the rate a constant
+    /// there, so the solver folds (docs/design/clock.md, "One solver,
+    /// three callers") - and commit() behind its test.
+    [[gnu::always_inline]] static void retime(uint32_t hz) {
         pclk_hz_ = hz;
         for (uint8_t i = 0; i < i2c_speed_count; ++i) {
             const auto t = i2c_timing_for(hz, static_cast<I2cSpeed>(i), duty_);
@@ -1033,6 +1071,8 @@ public:
             S::enable();
         }
     }
+
+public:
 
     static bool speed_ok(I2cSpeed s) { return valid_[static_cast<uint8_t>(s)]; }
     static I2cTiming timing_of(I2cSpeed s) { return table_[static_cast<uint8_t>(s)]; }
@@ -1479,9 +1519,20 @@ public:
         S::bus_clock(false);
         SclPin::release();
         SdaPin::release();
+        phase_ = Phase::idle;   // released, the host vetoes no clock round
     }
 
 private:
+    /// The block is this host's: its bus gate open (init() opens it,
+    /// release() closes it) and no target configured in it
+    /// (I2c<n>::holds_target()). Every bit a controller sets - PE, FREQ,
+    /// CKCFGR, ACK, the interrupt enables - a target sets too, so the host
+    /// is told by what it leaves at the reset value of zero: init() starts
+    /// from the RCC's reset line and writes none of the three own-address
+    /// fields. A program that makes a host's block addressable by hand
+    /// through the resource is taken for a target and not re-timed.
+    static bool holds_block() { return S::bus_clock() && !S::holds_target(); }
+
     /// `restart`: the repeated START requested behind the last written
     /// byte, SB not yet seen - the phase in which a NACK is that byte's.
     /// `refused`: that NACK taken, the Sr still coming; `closing`: the

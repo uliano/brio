@@ -991,8 +991,11 @@ struct PioPwm {
             return false;
         }
         Sm::push(period);
-        (void)Sm::exec_wait(pio_pull(false, false));
-        (void)Sm::exec_wait(pio_out(PioOut::isr, 32));
+        // The period into ISR by two forced instructions, each bounded: one
+        // that does not complete leaves no period, and init() says so.
+        if (!Sm::exec_wait(pio_pull(false, false)) || !Sm::exec_wait(pio_out(PioOut::isr, 32))) {
+            return false;
+        }
         Sm::push(0);
         Sm::enable(true);
         return true;

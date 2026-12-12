@@ -223,7 +223,8 @@ that stopped.
   `ref_from_aux(RefAux)`, `ref_source`, `ref_aux_source`, `ref_divider`.
   clk_sys: `sys_from_ref`, `sys_from_aux(SysAux)`, `sys_source`,
   `sys_aux_source`, `sys_divider(int, frac)` with both read back. The
-  four with an aux mux alone, each `*_select(aux, div)` / `*_stop` /
+  four with an aux mux alone, each `*_select(aux, div)` / `*_stop` (true
+  once the generator reads stopped, false when its bounded wait runs out) /
   `*_enabled` / `*_source` / `*_divider`: `peri_`, `usb_`, `adc_`,
   `hstx_`. And the top-level gates: `wake_enables`, `sleep_enables`,
   `enabled`, over a `SleepClocks` pair of words with `sleep_clocks_all`
@@ -245,7 +246,8 @@ that stopped.
   hardware's own PASS / SLOW / FAST / DIED verdict beside the number;
   `start_delay`, `running`, `stop`.
 - `ClockOut<n>` (n 0..3 on GP21, GP23, GP24, GP25): `init(GpoutSource,
-  div_int, div_frac)`, `stop`, `enabled`, `running`, `source`,
+  div_int, div_frac)`, `stop` (the same answer as the generators'),
+  `enabled`, `running`, `source`,
   `divider` / `divider_frac`, and the three controls the always-on
   generators have not - `duty_correction`, `phase`, `nudge`.
   `ClockIn<n>` (n 0..1 on GP20, GP22): `init`, `release`,

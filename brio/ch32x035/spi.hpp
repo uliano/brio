@@ -689,15 +689,18 @@ struct Spi {
     }
 
     /// The word a host on the engines raises around a block and drops at its
-    /// end: the two DMA requests and ERRIE in ONE store, ERRIE up while either
-    /// request is. A receive channel starved past a frame's time loses that
-    /// frame to OVR (16.2.7) and the block's count can then never reach zero;
-    /// ERRIE is what carries the overrun to the instance's vector.
+    /// end: the two DMA requests and ERRIE in ONE store, ERRIE up with the
+    /// transmit request. A receive channel starved past a frame's time loses
+    /// that frame to OVR (16.2.7) and the block's count can then never reach
+    /// zero; ERRIE is what carries the overrun to the instance's vector. It
+    /// rises with the transmit request because that request is what starts
+    /// the clock: before it no frame moves and none can be lost, and a guard
+    /// raised with the receive request alone would let a flag end the block
+    /// while its transmit side is still being started.
     static void engine_requests(bool tx, bool rx) {
         uint16_t v = static_cast<uint16_t>(regs().CTLR2 & ~(spi_txdmaen | spi_rxdmaen | spi_errie));
-        if (tx) { v |= spi_txdmaen; }
+        if (tx) { v |= spi_txdmaen | spi_errie; }
         if (rx) { v |= spi_rxdmaen; }
-        if (tx || rx) { v |= spi_errie; }
         regs().CTLR2 = v;
     }
 
@@ -847,8 +850,10 @@ inline constexpr uint8_t spi_dma_fault = bus_engine_status;
  * before the shifter needs it, so the clock never pauses and an interrupt
  * only pauses the stream - the answers left to overrun the receive buffer,
  * harmless to the transmit side (16.2.7), and cleared at the tail by the
- * DATAR read after the STATR load in which TXE and then BSY say the last
- * frame is out, one STATR load behind it for 16.2.7's own order.
+ * DATAR read after the STATR load in which, TXE and then BSY having said the
+ * last frame is out, the receive buffer shows that frame landed (its OVR, or
+ * a lone frame's RXNE: BSY falls a few cycles before it on this die), one
+ * STATR load behind it for 16.2.7's own order.
  * A phase with an in buffer runs the receive loop, ONE frame in flight at
  * every rate: write k, wait RXNE, read k and write k + 1 in the next
  * instruction. This host owns the clock, and the clock waits for the read:
@@ -1541,9 +1546,10 @@ private:
 
     /// The transmit-only loop (16.2.2): a frame written whenever TXE says
     /// the buffer is free, the answers left to overrun the receive buffer
-    /// (16.2.7), the tail waiting TXE then not BSY and clearing RXNE and
-    /// OVR with a DATAR read after that wait's last load, and a STATR load
-    /// behind it for 16.2.7's own order. Specialized on the out buffer's
+    /// (16.2.7), the tail waiting TXE, then not BSY, then the last frame's
+    /// mark in the receive buffer (OVR, or RXNE for a lone frame), and
+    /// clearing RXNE and OVR with a DATAR read after that wait's last load,
+    /// and a STATR load behind it for 16.2.7's own order. Specialized on the out buffer's
     /// presence, so the stride is a constant and the dummy an immediate:
     /// the loop is one poll (a load, a test, a branch not taken), the
     /// frame's load, the store, the step and ONE taken branch. From the
@@ -1590,6 +1596,21 @@ private:
             }
         }
         while ((regs.STATR & spi_bsy) != 0u) {
+            if (--spins == 0u) {
+                budget = 0;
+                return false;
+            }
+        }
+        // BSY low is not yet the last frame in the receive buffer: in mode 3
+        // at /256 its OVR has landed a few cycles after the load that showed
+        // BSY low, between that load and the DATAR read, and stood after the
+        // tail (test_x035_spi letter g) - this die clears OVR only at a DATAR
+        // read after a load that showed it. So the tail waits for the last
+        // frame's own mark, OVR behind a frame left unread or RXNE for a lone
+        // frame (the host is full duplex: every frame lands), and reads DATAR
+        // after that load.
+        const uint16_t landed = count > 1u ? spi_ovr : spi_rxne;
+        while ((regs.STATR & landed) == 0u) {
             if (--spins == 0u) {
                 budget = 0;
                 return false;
@@ -1760,6 +1781,11 @@ private:
             in = r.rx.get();
             count = r.len;
         }
+        // The receive buffer emptied and its OVR cleared before the engines
+        // start (flush_rx()): a frame left there would be the receive
+        // channel's first item, and an OVR left standing would end the block
+        // at its first instant through the guard it raises (ERRIE).
+        S::flush_rx();
         dma_active_ = true;
         if constexpr (engines_carry_halfwords) {
             if (spi_frame_is_halfword(r.bits)) {
@@ -2161,6 +2187,7 @@ public:
     template <typename T>
     [[gnu::always_inline]] static Run answer(std::span<const T> out, uint32_t spins) {
         static_assert(run_frame<T>, "a frame of this block is eight bits or sixteen (DFF): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         SpiRegs& regs = S::regs();
         const T* const first = out.data();
         const T* const end = first + out.size();
@@ -2206,6 +2233,7 @@ public:
     template <typename T>
     [[gnu::always_inline]] static Run exchange(std::span<const T> out, std::span<T> in, uint32_t spins) {
         static_assert(run_frame<T>, "a frame of this block is eight bits or sixteen (DFF): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         const uint32_t len = out.size() < in.size() ? out.size() : in.size();
         if (len == 0u) {
             return {0, RunEnd::complete};
@@ -2253,6 +2281,7 @@ public:
     template <typename T>
     [[gnu::always_inline]] static Run receive(std::span<T> in, uint32_t spins) {
         static_assert(run_frame<T>, "a frame of this block is eight bits or sixteen (DFF): uint8_t or uint16_t");
+        spins = spi_run_budget(spins);   // a zero budget is one (util/spi_bus.hpp)
         SpiRegs& regs = S::regs();
         T* const first = in.data();
         T* const q_end = first + in.size();

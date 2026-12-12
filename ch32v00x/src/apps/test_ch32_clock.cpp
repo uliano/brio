@@ -33,6 +33,10 @@
 //   k  (by name) a bracket of 30 000 ticks between two console lines, for
 //      a host that time-stamps them: the root's rate against the host's
 //      clock
+//   o  ONE I2C INSTANCE, TWO ROLES, ACROSS A CLOCK ROUND (the CH32V006):
+//      I2C1's host a user of the clock and not up, its client
+//      up - a round leaves the client's block as its init() wrote it; then
+//      the host up, and the round re-times its own block
 //
 // A BOARD WITH NO CRYSTAL (board.hpp: WeAct's) roots the same suite
 // on the HSI's PLL, and the two letters about the crystal - g and h - are
@@ -40,7 +44,7 @@
 // verified on the bench.
 //
 // build: boards = v006k8,v006f8,v003f4
-// build: groups.v006k8 = abcgdefk,hk
+// build: groups.v006k8 = abcgdefko,hk
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -49,6 +53,7 @@
 
 #include "ch32v00x/clock.hpp"
 #include "ch32v00x/delay.hpp"
+#include "ch32v00x/i2c.hpp"
 #include "ch32v00x/pfic.hpp"
 #include "ch32v00x/pin.hpp"
 #include "ch32v00x/platform.hpp"
@@ -88,7 +93,14 @@ using PllBoot = std::conditional_t<board::has_crystal, Clock<ClockSource::pll, 4
                                    Clock<ClockSource::pll, 48'000'000>>;
 using HseBoot = Clock<ClockSource::crystal, 24'000'000, 24'000'000>;
 using Boot = std::conditional_t<hse_image, HseBoot, PllBoot>;
-using SysClock = DynamicClock<Boot, Ticker, Serial>;
+/// Letter o's subject, on the CH32V006 alone (the CH32V003's 16 KB keep
+/// the suite without it): I2C1's host a user of the clock, its client not
+/// one (the client writes FREQ once, at its init()).
+constexpr bool i2c_round_letter = device::part == Ch32Part::v006;
+using RoundHost = I2cHost<1>;
+using RoundClient = I2cClient<1>;
+using SysClock = std::conditional_t<i2c_round_letter, DynamicClock<Boot, Ticker, Serial, RoundHost>,
+                                    DynamicClock<Boot, Ticker, Serial>>;
 using SysClockRounds = brio::RateRound<brio::Managed<brio::Ch32v00xPlatform<>, SysClock>>;   // its one switch: a clock round
 constexpr SysClock clock;
 
@@ -221,6 +233,91 @@ void td_ladder() {
 }
 
 // ---------------------------------------------------------------------------
+// o - one I2C instance, two roles, across a clock round (the CH32V006)
+// ---------------------------------------------------------------------------
+// THE STAGE, nothing addressing the pads: I2C1's client up at 48 MHz with
+// its own address, ACK set; the host not up - never brought up on a boot's
+// first run of the letter, released by the control below on every later
+// one, and either way the block it would re-time holds the client's
+// address; a round to 24 MHz, the block read there, and back. The host's commit() re-times
+// only a block it holds - its gate open and no target configured in it
+// (RM 15.10.3, 15.10.4, 15.10.1: OADDR1, OADDR2's ENDUAL and CTLR1's ENGC,
+// all zero from the RCC reset a host's init() starts from) - so at 24 MHz
+// the client's CTLR1, CTLR2, CKCFGR and OADDR1 read as its init() wrote
+// them. A host that re-timed any enabled block would have written its own
+// row for 24 MHz with PE cleared over the client's: FREQ 24 and the
+// standard-mode CKCFGR for 24 MHz in place of the client's for 48 (the
+// static_assert below: the two words differ), every run. Then the control:
+// the client released, the host up, the round re-times the host's own
+// block - FREQ and CKCFGR its row at each rung. Every verdict an equality
+// on register words; the figures are taken at 24 MHz and printed at 48.
+
+constexpr auto row48 = i2c_timing_for(48'000'000u, I2cSpeed::standard_100k);
+constexpr auto row24 = i2c_timing_for(24'000'000u, I2cSpeed::standard_100k);
+static_assert(row48 && row24 && row48->ckcfgr != row24->ckcfgr && row48->freq_mhz == 48u &&
+              row24->freq_mhz == 24u);
+
+/// I2C1's words a round could move.
+struct I2cWords {
+    uint16_t ctlr1;
+    uint16_t ctlr2;
+    uint16_t ckcfgr;
+    uint16_t oaddr1;
+};
+I2cWords i2c_words() {
+    auto& r = I2c<1>::regs();
+    return {r.CTLR1, r.CTLR2, r.CKCFGR, r.OADDR1};
+}
+void print_words(const char* what, const I2cWords& w) {
+    print(serial, "  ", what, ": CTLR1 ", hex(w.ctlr1), ", FREQ ", w.ctlr2 & i2c_freq_mask, ", CKCFGR ",
+          hex(w.ckcfgr), ", OADDR1 ", hex(w.oaddr1), crlf);
+}
+
+void to_i2c_round() {
+    if constexpr (i2c_round_letter) {
+        constexpr uint8_t own_addr = 0x3A;
+        const bool client_up = RoundClient::init(clock, I2cAddressConfig{.own = own_addr});
+        const I2cWords before = i2c_words();
+        console_drain();
+        const bool down = SysClockRounds::set(24'000'000u) == RateChange::done;
+        const I2cWords at24 = i2c_words();
+        const bool up = SysClockRounds::set(48'000'000u) == RateChange::done;
+        const I2cWords back = i2c_words();
+        RoundClient::release();
+        print_words("the client at 48 MHz", before);
+        print_words("at 24 MHz, the host not up", at24);
+        print_words("back at 48 MHz", back);
+        bench.verdict("the client up at 48 MHz: PE and ACK set, FREQ 48, its CKCFGR the standard row, its address",
+                      client_up && (before.ctlr1 & (i2c_pe | i2c_ack)) == (i2c_pe | i2c_ack) &&
+                          (before.ctlr2 & i2c_freq_mask) == 48u && before.ckcfgr == row48->ckcfgr &&
+                          before.oaddr1 == static_cast<uint16_t>(own_addr << 1));
+        bench.verdict("A HOST THAT DOES NOT HOLD THE BLOCK RE-TIMES NOTHING: at 24 MHz and back, the client's "
+                      "CTLR1, CTLR2, CKCFGR and OADDR1 as its init() wrote them",
+                      down && up && at24.ctlr1 == before.ctlr1 && at24.ctlr2 == before.ctlr2 &&
+                          at24.ckcfgr == before.ckcfgr && at24.oaddr1 == before.oaddr1 &&
+                          back.ctlr1 == before.ctlr1 && back.ckcfgr == before.ckcfgr);
+
+        // The control: the host's own block follows the round.
+        const bool host_up = RoundHost::init(clock);
+        const I2cWords h48 = i2c_words();
+        console_drain();
+        const bool hdown = SysClockRounds::set(24'000'000u) == RateChange::done;
+        const I2cWords h24 = i2c_words();
+        const bool hup = SysClockRounds::set(48'000'000u) == RateChange::done;
+        const I2cWords h48b = i2c_words();
+        RoundHost::release();
+        print_words("the host at 48 MHz", h48);
+        print_words("the host at 24 MHz", h24);
+        bench.verdict("and the host up: its own block re-timed to its row at each rung (FREQ 48, 24, 48 and their "
+                      "CKCFGR), PE kept",
+                      host_up && hdown && hup && (h48.ctlr2 & i2c_freq_mask) == 48u && h48.ckcfgr == row48->ckcfgr &&
+                          (h24.ctlr2 & i2c_freq_mask) == 24u && h24.ckcfgr == row24->ckcfgr &&
+                          (h24.ctlr1 & i2c_pe) != 0u && (h48b.ctlr2 & i2c_freq_mask) == 48u &&
+                          h48b.ckcfgr == row48->ckcfgr);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // e - the monitor and the MCO
 // ---------------------------------------------------------------------------
 void te_monitor() {
@@ -334,6 +431,23 @@ void banner() {
 } // namespace
 
 BRIO_CH32_VECTOR(systick_handler) { brio::Ticker::tick(); }
+/// Letter o's host, whose init() enables I2C1's two lines: its bodies, on
+/// the part that carries the letter (a template, so that the CH32V003's
+/// image compiles no host into its vectors).
+template <bool on = i2c_round_letter>
+void round_host_event() {
+    if constexpr (on) {
+        (void)RoundHost::isr();
+    }
+}
+template <bool on = i2c_round_letter>
+void round_host_error() {
+    if constexpr (on) {
+        (void)RoundHost::error_isr();
+    }
+}
+BRIO_CH32_VECTOR(i2c1_ev_handler) { round_host_event<>(); }
+BRIO_CH32_VECTOR(i2c1_er_handler) { round_host_error<>(); }
 BRIO_CH32_VECTOR(usart1_handler) { (void)Serial::isr(); }
 
 int main() {
@@ -355,6 +469,9 @@ int main() {
         bench.letter('h', "the crystal as SYSCLK itself, no PLL (its own image)", th_hse_sysclk);
     }
     bench.letter('k', "a bracket of 30 000 ticks for a host to time (by name)", tk_bracket, false);
+    if constexpr (i2c_round_letter) {
+        bench.letter('o', "one I2C instance, two roles, across a clock round", to_i2c_round);
+    }
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? (hse_image ? "HSE24" : "PLL48") : "FAILED",

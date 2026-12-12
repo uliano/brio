@@ -58,7 +58,8 @@
 //      the mode's idle level at the flag the end is read from and right after
 //      start() or dma_isr() answered, all four modes, /256 and /64, read and
 //      write, both engines, both placements, with a select and through a null
-//      one
+//      one; and the transmit-only tail staged: 2048 polled writes over both
+//      placements, no OVR or RXNE left
 //   b  THE RATE LADDER ON THE WIRE, the select high: a frame inside an
 //      engined block timed (the difference of two block lengths) against
 //      its SCK periods at every BR code, 8 and 16 bits; THE HIGH-SPEED
@@ -82,10 +83,12 @@
 //      reset does not open, and a block over each hole in the map; a polled
 //      request on the engined host over a receive channel a timer's held
 //      request leaves dead (its loop, spi_ok, no channel touched), the
-//      engines over it answered by the caller's bound and
-//      recover(); and the block's own transmit request let go four ways -
+//      engines over it ended by the overrun guard, spi_dma_fault, and both
+//      paths spi_ok once the timer is reset and recover() has run; and the
+//      block's own transmit request let go four ways -
 //      release(), SPE cleared and the gate closed with no reset, leaving the
-//      next owner of channel 3 nothing
+//      next owner of channel 3 nothing; and a client's run given a budget
+//      of zero, with no host: stalled at once
 //   e  OVR AND ITS CLEAR, wireless, on the resource: what raises the flag
 //      (judged), which reads clear it (printed against 16.2.7), flush_rx()
 //   u  MODF RAISED IN SOFTWARE, wireless: a host on software NSS with SSI
@@ -2023,17 +2026,19 @@ void tb_ladder() {
 // or not) against the mode's idle level, CPOL. Three places:
 //  - AT THE FLAG, interrupts masked, one frame: the first STATR load that shows
 //    RXNE, the pad read in the next instruction; the first INTFR load that shows
-//    the receive channel's completion, the same. Each poll also reads the pad, so
-//    the pass sees SCK move or says it did not, and the polls over the frame's
-//    cycles give the instrument's own grain. The polls from the flag to the pad's
-//    idle level are the early part, if there is one.
+//    the receive channel's completion, the same. Before the flag's poll the pass
+//    waits for the frame's first SCK edge on the pad alone (first_edge()), so it
+//    sees SCK move or says it did not, and the flag's polls from that edge give the
+//    instrument's own grain. The polls from the flag to the pad's idle level are
+//    the early part, if there is one.
 //  - RIGHT AFTER THE REQUEST, on both engines: the pad read on the instruction after
 //    start() returned true, or in the vector after dma_isr() returned true, with a
 //    select and through a null one.
 //
 // THE BOUND, the arithmetic. Half a bit is the code's divisor over two in HCLK
-// cycles: 128 at /256, 32 at /64. A poll turn is the frame's cycles over the polls a
-// frame the letter prints, 29 to 57 cycles from the flash on these parts, and the pad
+// cycles: 128 at /256, 32 at /64. A poll turn is the frame's cycles, less at most
+// half a bit before the first edge, over the polls the letter prints, 18 to 37
+// cycles from the flash on these parts, and the pad
 // read on the flag's own turn comes a few cycles after the load that showed it. So
 // at /256 an early flag leaves the pad off its idle level for two polls at the least
 // and cannot be missed; at /64 it is seen on most passes and not on every one; from
@@ -2054,9 +2059,25 @@ constexpr uint32_t flag_spins = 200'000UL;
 /// Cycles from the channel's flag seen in channel_pass() to the vector's read.
 uint32_t vector_read_after = 0;
 
+/// The frame's first SCK edge, waited for by reading the pad alone: true when
+/// the pad left its idle level within flag_spins reads. A read turn is the port's
+/// input load, the mask, the test and the loop's count and branch - five
+/// instructions in the listing, no call, well under the 32 cycles of half a bit
+/// at /64 even at a flash fetch for each, so the first half bit off idle cannot
+/// fall between two reads. The flag's poll cannot carry this: a turn that also
+/// loads the flag's register is near a whole SCK period at /64, and its eight
+/// or nine samples of a frame can all land in the idle halves.
+[[gnu::always_inline]] inline bool first_edge(bool idle) {
+    const uint32_t idle_bits = idle ? SckPin::mask : 0u;
+    uint32_t reads = flag_spins;
+    while ((SckPin::P::in() & SckPin::mask) == idle_bits && --reads != 0u) {
+    }
+    return reads != 0u;
+}
+
 struct FlagPass {
     bool at_idle = false;      ///< the pad at its idle level at the flag
-    bool moved = false;        ///< seen off the idle level before the flag
+    bool moved = false;        ///< left the idle level before the flag (first_edge())
     uint16_t polls_to_idle = 0;
     uint32_t polls = 0;
     bool came = false;
@@ -2071,9 +2092,9 @@ FlagPass rxne_pass(SpiMode m, SpiClock c) {
     FlagPass f{};
     InterruptGuard guard;
     S::regs().DATAR = 0xA5u;
+    f.moved = first_edge(idle);
     uint32_t spins = flag_spins;
     while ((S::regs().STATR & spi_rxne) == 0u && --spins != 0u) {
-        f.moved = f.moved || (SckPin::read() != idle);
         ++f.polls;
     }
     f.came = spins != 0u;
@@ -2104,9 +2125,9 @@ FlagPass channel_pass(SpiMode m, SpiClock c) {
     {
         InterruptGuard guard;
         (void)DmaHost::start(r);
+        f.moved = first_edge(idle);
         uint32_t spins = flag_spins;
         while ((DmaChannel<2>::flags() & DmaFlag::complete) == 0u && --spins != 0u) {
-            f.moved = f.moved || (SckPin::read() != idle);
             ++f.polls;
         }
         f.came = spins != 0u;
@@ -2166,6 +2187,43 @@ void end_of_request(SpiClock c, uint16_t& asked, uint16_t& off_polled, uint16_t&
     }
 }
 
+/// THE TRANSMIT-ONLY TAIL, STAGED: `rounds` polled writes of two frames on host
+/// `H` in each of the four modes at /256 and /64, a null select, and STATR read on
+/// the instruction after start() returned. The loop writes the second frame while
+/// the first shifts and reads neither, so the second lands on the unread first:
+/// OVR, and RXNE with it. The tail must see that landing before it clears the
+/// receive side - a flag still up here is a frame that landed after the tail
+/// looked, the case that, left standing, ends the next request on the engines at
+/// its start. Each write's own end is cleared before the next (flush_rx()), so
+/// no count carries into the next write. The flags left are counted, per mode.
+template <typename H>
+void write_tails(uint16_t rounds, uint16_t& asked, uint16_t& left, uint16_t (&per_mode)[4]) {
+    const SpiClock rungs[2] = {SpiClock::div256, SpiClock::div64};
+    for (const SpiClock c : rungs) {
+        for (uint8_t m = 0; m < 4u; ++m) {
+            const SpiMode mode = static_cast<SpiMode>(m);
+            H::prime(mode, c);
+            for (uint16_t k = 0; k < rounds; ++k) {
+                typename H::Request r{};
+                r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+                r.rx = lend<Lease::reply>(static_cast<uint8_t*>(nullptr));
+                r.len = 2;
+                r.mode = mode;
+                r.clock = c;
+                r.engine = SpiEngine::polled;
+                (void)H::start(r);
+                const uint16_t st = S::status();
+                ++asked;
+                if ((st & (spi_ovr | spi_rxne)) != 0u) {
+                    ++left;
+                    ++per_mode[m];
+                    S::flush_rx();
+                }
+            }
+        }
+    }
+}
+
 void tg_wire_end() {
     fill_pattern(tx_buf, 16, 0x5A);
     LoneCs::output(true);
@@ -2181,7 +2239,7 @@ void tg_wire_end() {
             const FlagPass w = rxne_pass<SpiDataSize::bits16>(static_cast<SpiMode>(m), c);
             print(serial, "  RXNE /", 2u << static_cast<uint8_t>(c), " mode ", m, ": at the flag SCK ",
                   f.at_idle ? "idle" : "OFF IDLE", ", ", f.polls_to_idle, " polls to idle, ", f.polls,
-                  " polls a frame; 16-bit ", w.at_idle ? "idle" : "OFF IDLE", ", ", w.polls_to_idle, crlf);
+                  " polls from the first edge to the flag; 16-bit ", w.at_idle ? "idle" : "OFF IDLE", ", ", w.polls_to_idle, crlf);
             console_drain();
             flag_passes = static_cast<uint8_t>(flag_passes + 2u);
             if (f.came && f.moved && w.came && w.moved) {
@@ -2203,7 +2261,8 @@ void tg_wire_end() {
             const FlagPass f = channel_pass(static_cast<SpiMode>(m), c);
             vector_worst = vector_read_after > vector_worst ? vector_read_after : vector_worst;
             print(serial, "  the receive channel /", 2u << static_cast<uint8_t>(c), " mode ", m, ": at its flag SCK ",
-                  f.at_idle ? "idle" : "OFF IDLE", ", ", f.polls_to_idle, " polls to idle, ", f.polls, " polls a frame",
+                  f.at_idle ? "idle" : "OFF IDLE", ", ", f.polls_to_idle, " polls to idle, ", f.polls,
+                  " polls from the first edge to the flag",
                   crlf);
             console_drain();
             if (f.came && f.moved) {
@@ -2234,7 +2293,14 @@ void tg_wire_end() {
     for (const SpiClock c : rungs) {
         end_of_request<FlashDmaHost>(c, asked, off_polled, off_engines, bad);
     }
+    uint16_t writes = 0;
+    uint16_t tails_left = 0;
+    uint16_t tails_by_mode[4] = {};
+    write_tails<FlashDmaHost>(128, writes, tails_left, tails_by_mode);
     FlashDmaHost::release();
+    dma_ready();
+    write_tails<DmaHost>(128, writes, tails_left, tails_by_mode);
+    DmaHost::release();
     host_ready();
     print(serial, "  ", asked, " pairs of requests: SCK off idle after start() ", off_polled, ", after dma_isr() ",
           off_engines, ", a bad answer or a select down ", bad, crlf);
@@ -2246,6 +2312,12 @@ void tg_wire_end() {
     bench.verdict("every request of the pass answered spi_ok, start() true on the loop and false on the engines, the "
                   "select high",
                   asked != 0u && bad == 0u);
+    print(serial, "  ", writes, " polled writes of two frames: a receive flag left after start() ", tails_left,
+          " (modes 0..3: ", tails_by_mode[0], " ", tails_by_mode[1], " ", tails_by_mode[2], " ", tails_by_mode[3], ")",
+          crlf);
+    bench.verdict("THE TRANSMIT-ONLY TAIL SEES ITS LAST FRAME LAND: no OVR and no RXNE left after a polled write, "
+                  "all four modes, /256 and /64",
+                  writes != 0u && tails_left == 0u);
 }
 
 // ===========================================================================
@@ -2365,7 +2437,8 @@ void tc_refusals() {
 // compare request held on DMA channel 2 (its channel 1's row, figure 9-1)
 // with no channel to take it, its gate closed with no reset (the I2C
 // suite's letter p measured the hold on this die) -, the asynchronous
-// engines over the same dead channel answered by the caller's bound and
+// engines over the same dead channel ended by the overrun guard
+// (error_isr(): the receive buffer overruns behind the dead channel), then
 // recover(); and the block's own transmit request left on channel 3 under
 // TXDMAEN, let go four ways, release() the one that must leave nothing.
 
@@ -2808,8 +2881,12 @@ void tf_faults() {
                                                           SpiDataSize::bits8, true);
     const uint32_t dead_polled_cycles = Ruler::now() - t0;
     const uint32_t dead_polled_entries = dma_isr_entries - polled_e0;
-    // 3. THE ASYNCHRONOUS ENGINES over the same dead channel: no completion
-    // edge ever comes; the caller's bound (dma_xfer's spin) and recover().
+    // 3. THE ASYNCHRONOUS ENGINES over the same dead channel: the receive
+    // channel's completion never comes, but the transmit side keeps the clock
+    // running and the second frame lands on the unread first, OVR (16.2.7):
+    // the guard the host raises with the block (ERRIE, error_isr()) ends it
+    // spi_dma_fault from SPI1's vector, long before the caller's bound
+    // (dma_xfer's spin, no_answer). Then recover().
     const uint8_t st_async = dma_xfer<FlashDmaHost>({}, nullptr, 0, tx_buf, rx_buf, 64, SpiClock::div16,
                                                     SpiDataSize::bits8, false);
     free_compare_request<DeadRx>();
@@ -2831,9 +2908,10 @@ void tf_faults() {
     bench.verdict("A POLLED REQUEST ON THE ENGINED HOST OVER THE DEAD CHANNEL runs its loop: spi_ok, no channel "
                   "interrupt, a polled request depending on no channel and no vector",
                   st_dead_polled == spi_ok && dead_polled_entries == 0u);
-    bench.verdict("the asynchronous engines over it never claim a completion: the caller's bound answers it, "
-                  "and once TIM1 is reset and recover() has run both paths complete spi_ok",
-                  st_async == no_answer && rec2 && st_live_polled == spi_ok && st_live_async == spi_ok);
+    bench.verdict("the asynchronous engines over it never claim a completion: the overrun guard ends the block "
+                  "spi_dma_fault before the caller's bound, and once TIM1 is reset and recover() has run both paths "
+                  "complete spi_ok",
+                  st_async == spi_dma_fault && rec2 && st_live_polled == spi_ok && st_live_async == spi_ok);
 
     // 4. THE BLOCK'S OWN TRANSMIT REQUEST, let go. SPE up as a
     // host with nothing written - TXE stands - and TXDMAEN set with no
@@ -2872,6 +2950,32 @@ void tf_faults() {
                   moved[3] == 0u);
     bench.verdict("and no way of letting go hands the next owner more than the one item a held request is",
                   moved[1] <= 1u && moved[2] <= 1u);
+    // A Client'S RUN WITH A BUDGET OF ZERO: answer() with no host on the
+    // wire, its budget 0, timed. A run counts its budget down as it waits
+    // and ends `stalled` at zero, so a zero budget, taken as it stands,
+    // would wrap to 2^32 - 1 looks - at three cycles a look at least, 1.3e10
+    // cycles, some 270 s at 48 MHz - where taken as one (util/spi_bus.hpp's
+    // spi_run_budget()) it ends at its first idle look: a preload, the
+    // enable, one look and the tail, a few tens of instructions by the
+    // source. Judged on the ruler (at most
+    // 10 000 cycles, 208 us at 48 MHz) and on the tick, which wraps never in
+    // such a span (at most one tick edge crossed).
+    {
+        using ZeroClient = Client;
+        static const uint8_t answer_bytes[4] = {0x11, 0x22, 0x33, 0x44};
+        const bool client_up = ZeroClient::init(clock, ZeroClient::Config{});
+        const uint32_t tick0 = Ticker::ticks();
+        const uint32_t t0 = Ruler::now();
+        const auto run = ZeroClient::answer(std::span<const uint8_t>(answer_bytes, 4u), 0u);
+        const uint32_t span = Ruler::now() - t0;
+        const uint32_t ticks = Ticker::ticks() - tick0;
+        ZeroClient::release();
+        print(serial, "  a client's answer() with a budget of 0 and no host: ended ",
+              run.end == ZeroClient::RunEnd::stalled ? "stalled" : "NOT stalled", " after ", span, " cycles, ", ticks,
+              " tick(s)", crlf);
+        bench.verdict("A Client'S RUN WITH A BUDGET OF ZERO ENDS AT ONCE: stalled, within 10 000 cycles and one tick",
+                      client_up && run.end == ZeroClient::RunEnd::stalled && span <= 10'000u && ticks <= 1u);
+    }
     host_ready<Host>();
 }
 

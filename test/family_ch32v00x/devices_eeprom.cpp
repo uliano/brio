@@ -43,6 +43,13 @@ struct App : Fsm<App<Plat>, EepromDone> {
 
 using EepromBus = I2cBus<Host, P>;
 using TimedEepromBus = I2cBus<Host, P, 2, BusPassThrough, ticks_from_ms<P>(50)>;
+
+// A host on a wire shared with another host needs the arbiter's timeout
+// (util/i2c_bus.hpp's OnSharedWire): with one it compiles
+// (neg/i2c_shared_wire_without_timeout.cpp is the refusal without).
+static_assert(!bus_needs_timeout<Host>() && bus_needs_timeout<OnSharedWire<Host>>());
+using SharedBus = I2cBus<OnSharedWire<Host>, P, 2, BusPassThrough, ticks_from_ms<P>(50)>;
+void shared_bus_surface() { SharedBus::init(); }
 /// The board-file form: the part and the address, the default speed.
 /// The board file's form of the device: the part and the address.
 struct Device {

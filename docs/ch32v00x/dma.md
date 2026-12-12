@@ -259,10 +259,16 @@ of one channel to another: there is nothing more to use or decline.
   in elements of the beat the pointers' type names, each refused while
   a block runs and for an `n` of zero or over CNTR's 65535 or an end
   off its beat's boundary; `busy()`, which while a block runs reads the
-  flags and frees the engine at the completion or the error it finds
-  (the witness when the engine was armed with no interrupt);
+  flags and, at the completion or the error it finds, takes them and
+  frees the engine - armed with the interrupt or not, interrupts masked
+  or not, so a poll always ends; the look and the take are one masked
+  decision shared with `isr()`, so whichever finds the end first counts
+  it and the other answers nothing;
   `abandon()`, which stops a running block where it stands (EN
-  cleared, CNTR holding what was left) and frees the engine; `isr()`,
+  cleared, CNTR holding what was left) and frees the engine - its test,
+  the halt and the free one masked decision shared with `isr()` too, so
+  exactly one of the two ends a block and `abandon()` answers true only
+  for one it ended; `isr()`,
   the ISR body that frees it from the vector; `faults()`. Elem
   defaults to uint32_t.
 - [brio/ch32v00x/dma_engine.hpp](../../brio/ch32v00x/dma_engine.hpp)
@@ -477,7 +483,9 @@ verbs, on both parts:
   of six cycles an item over an overhead of some 340 (the load and
   the poll's own latency). The width is the rate: 8, 16 and 32 MB/s.
 - **Five blocks in a row counted by their own handler**, the ISR
-  body clearing as it went, no error.
+  body clearing the flags it armed as it went, no error; the half-transfer
+  flag it did not arm left standing with GIF (INTFR's channel field 0x5 after
+  the five).
 - **The engines on every path that names one**, on both parts unless
   named: the console's two (letter e: 272 bytes in nine blocks with no
   fault, and every command typed through the receive ring), USART2's
@@ -615,6 +623,16 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **The copy engine's `busy()` and `abandon()` under its own
+  interrupt**: each takes a block's end in one masked decision shared
+  with `isr()`, so a poll with interrupts masked ends and each block is
+  ended once. Two legs of `test_ch32_dma`'s letter `g` measure it: one
+  block polled by `busy()` with interrupts masked, the handler judged to
+  count nothing once the mask lifts - which establishes that `busy()`
+  takes the end and its flags, the leg running under an outer mask that
+  hides whether the take is masked of its own -, and `abandon()` swept
+  across an 8-word block's end, 4096 trials each judged ended exactly
+  once, which stages the race itself. Ten runs would establish both.
 - **The I2C host's engines on the CH32V003F4P6**: `test_ch32_i2c`
   letter g in its group image against a peer, which that board's desk
   has not got (on the CH32V006K8U6 the letter is green, above).

@@ -5256,9 +5256,15 @@ BRIO_CH32_VECTOR(i2c1_ev_handler) {
         }
         return;
     }
+    bool client_only = false;
     if (live_client_letters && live_client) {
         // Letter j's client half, for the peer's long tenure: ADDR cleared, a byte
-        // taken. The host's own body runs behind it: only its SB is for it.
+        // taken. The host's own body runs behind it only for its SB, a START of its
+        // own: with no tenure open it drops the event and buffer enables (the idle
+        // phase of I2cHost::isr(), ch32v00x/i2c.hpp), which would leave this client
+        // half's next byte unread and its clock held low for the rest of the peer's
+        // tenure. The STOPF the peer's STOP leaves in the client half is cleared here
+        // as the host's body would clear it.
         const uint16_t s1 = H::status1();
         if ((s1 & i2c_addr) != 0u) {
             (void)H::status2();
@@ -5267,6 +5273,12 @@ BRIO_CH32_VECTOR(i2c1_ev_handler) {
             const uint8_t v = H::data();
             live_count = live_count + 1u;
             live_sum = live_sum + v;
+        }
+        if ((s1 & i2c_sb) == 0u) {
+            client_only = true;
+            if ((s1 & i2c_stopf) != 0u && !H::starting() && !H::stopping()) {
+                H::clear_stopf();
+            }
         }
     }
     host_isr_entries = host_isr_entries + 1u;
@@ -5277,6 +5289,9 @@ BRIO_CH32_VECTOR(i2c1_ev_handler) {
         storm_s2 = H::status2();
         H::event_interrupt(false);
         H::buffer_interrupt(false);
+        return;
+    }
+    if (client_only) {
         return;
     }
     if (dma_letters && dma_host_live) {

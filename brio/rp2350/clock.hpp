@@ -967,7 +967,7 @@ struct Clocks {
         return aux_select(CLOCKS->CLK_PERI_CTRL, CLOCKS->CLK_PERI_DIV, static_cast<uint32_t>(aux),
                           div_word(div, CLOCKS_CLK_PERI_DIV_INT_LSB, CLOCKS_CLK_PERI_DIV_INT_BITS));
     }
-    static void peri_stop() { generator_stop(CLOCKS->CLK_PERI_CTRL); }
+    static bool peri_stop() { return generator_stop(CLOCKS->CLK_PERI_CTRL); }
     static bool peri_enabled() { return generator_enabled(CLOCKS->CLK_PERI_CTRL); }
     static PeriAux peri_source() {
         return static_cast<PeriAux>(aux_of(CLOCKS->CLK_PERI_CTRL));
@@ -982,7 +982,7 @@ struct Clocks {
         return aux_select(CLOCKS->CLK_USB_CTRL, CLOCKS->CLK_USB_DIV, static_cast<uint32_t>(aux),
                           div_word(div, CLOCKS_CLK_USB_DIV_INT_LSB, CLOCKS_CLK_USB_DIV_INT_BITS));
     }
-    static void usb_stop() { generator_stop(CLOCKS->CLK_USB_CTRL); }
+    static bool usb_stop() { return generator_stop(CLOCKS->CLK_USB_CTRL); }
     static bool usb_enabled() { return generator_enabled(CLOCKS->CLK_USB_CTRL); }
     static UsbAux usb_source() { return static_cast<UsbAux>(aux_of(CLOCKS->CLK_USB_CTRL)); }
     static uint8_t usb_divider() {
@@ -995,7 +995,7 @@ struct Clocks {
         return aux_select(CLOCKS->CLK_ADC_CTRL, CLOCKS->CLK_ADC_DIV, static_cast<uint32_t>(aux),
                           div_word(div, CLOCKS_CLK_ADC_DIV_INT_LSB, CLOCKS_CLK_ADC_DIV_INT_BITS));
     }
-    static void adc_stop() { generator_stop(CLOCKS->CLK_ADC_CTRL); }
+    static bool adc_stop() { return generator_stop(CLOCKS->CLK_ADC_CTRL); }
     static bool adc_enabled() { return generator_enabled(CLOCKS->CLK_ADC_CTRL); }
     static AdcAux adc_source() { return static_cast<AdcAux>(aux_of(CLOCKS->CLK_ADC_CTRL)); }
     static uint8_t adc_divider() {
@@ -1009,7 +1009,7 @@ struct Clocks {
         return aux_select(CLOCKS->CLK_HSTX_CTRL, CLOCKS->CLK_HSTX_DIV, static_cast<uint32_t>(aux),
                           div_word(div, CLOCKS_CLK_HSTX_DIV_INT_LSB, CLOCKS_CLK_HSTX_DIV_INT_BITS));
     }
-    static void hstx_stop() { generator_stop(CLOCKS->CLK_HSTX_CTRL); }
+    static bool hstx_stop() { return generator_stop(CLOCKS->CLK_HSTX_CTRL); }
     static bool hstx_enabled() { return generator_enabled(CLOCKS->CLK_HSTX_CTRL); }
     static HstxAux hstx_source() { return static_cast<HstxAux>(aux_of(CLOCKS->CLK_HSTX_CTRL)); }
     static uint8_t hstx_divider() {
@@ -1069,9 +1069,12 @@ private:
         }
         return false;
     }
-    static void generator_stop(volatile uint32_t& ctrl) {
+    /// ENABLE cleared, then ENABLED waited out, bounded: true once the
+    /// generator reads stopped, false when the wait ran out with it still
+    /// running. Every `*_stop()` above answers this.
+    static bool generator_stop(volatile uint32_t& ctrl) {
         hw_clear(ctrl, CLOCKS_CLK_PERI_CTRL_ENABLE_BITS);
-        (void)wait_enabled(ctrl, false);
+        return wait_enabled(ctrl, false);
     }
     static bool generator_enabled(volatile uint32_t& ctrl) {
         return (ctrl & CLOCKS_CLK_PERI_CTRL_ENABLE_BITS) != 0u;
@@ -1464,11 +1467,14 @@ struct ClockOut {
         return Pin<pin>::function(PinFunction::gpck, cfg);
     }
 
-    /// The output off and the pin released.
-    static void stop() {
+    /// The output off and the pin released: true once the generator reads
+    /// stopped (ENABLED clear), false when the bounded wait ran out with it
+    /// still running - the pin is released either way.
+    static bool stop() {
         hw_clear(ctrl(), CLOCKS_CLK_GPOUT0_CTRL_ENABLE_BITS);
-        (void)wait_enabled(false);
+        const bool stopped = wait_enabled(false);
         (void)Pin<pin>::release();
+        return stopped;
     }
 
     /// Whether the generator was asked to run, and whether it is.

@@ -87,7 +87,9 @@
 //      status, the select released, the block put back by the host alone, the
 //      next requests spi_ok with no recover(). A real transfer error, a block
 //      running past the end of a memory, the same. A closed clock gate, which a
-//      reset does not open, and a block over each hole in the map
+//      reset does not open, and a block over each hole in the map. And a
+//      client's run given a budget of zero, with no host: stalled at once
+//      (not on the CH32V003: its image of this letter has no room)
 //   t  THE NEXT REQUEST AFTER A FAILURE, against the peer, with no recover():
 //      a stall and a transfer error, directly and queued through SpiBus, the
 //      next request polled and asynchronous exact both ways, in both
@@ -106,7 +108,8 @@
 //   w  WHEN A REQUEST ENDS, THE WIRE HAS ENDED, wireless: the SCK pad against
 //      the mode's idle level at the flag the end is read from and right after
 //      start() or dma_isr() answered, all four modes, /256 and /64, read and
-//      write, both engines, with a select and through a null one
+//      write, both engines, with a select and through a null one; and the
+//      transmit-only tail staged: 2048 polled writes, no OVR or RXNE left
 //   n  THE PEER: the command channel, ident (kind 0x07), ten pings
 //   o  the matrix: this host in the four modes against the foreign
 //      client on both of its serves, LSb first as an exact two-way
@@ -1480,74 +1483,65 @@ void tb_async() {
     // A command phase then a data phase: the command in the loop inside start(),
     // the data on the engines, one interrupt, whatever the command's length. A
     // command alone rides the engines. The client hears every frame, this end
-    // keeps the data phase's answers and discards the command's echo.
-    Exchange c{};
-    c.path = Path::engines;
-    c.rate = SpiClock::div8;
-    c.count = 10;
-    c.cmd_len = 2;
-    c.seed_a = 0x77;
-    c.seed_b = 0x3E;
-    const bool short_cmd = exchange_line(c, "2 command + 8 data");
-    bench.verdict("two command frames in the loop inside start(), eight data frames on the engines (one DMA "
-                  "interrupt): the client heard ten, this end read the data, the echo discarded",
-                  short_cmd && c.dma_entries == 1u);
-    Exchange k{};
-    k.path = Path::engines;
-    k.rate = SpiClock::div8;
-    k.count = 32;
-    k.cmd_len = 8;
-    k.seed_a = 0x2B;
-    k.seed_b = 0x4D;
-    const bool block_cmd = exchange_line(k, "8 command + 24 data");
-    bench.verdict("eight command frames in the loop too, then 24 data frames on the engines (one DMA interrupt): the "
-                  "client heard 32, this end read the data",
-                  block_cmd && k.dma_entries == 1u);
-    Exchange ca{};
-    ca.path = Path::engines;
-    ca.rate = SpiClock::div8;
-    ca.count = 8;
-    ca.cmd_len = 8;
-    ca.seed_a = 0x35;
-    ca.seed_b = 0x6C;
-    const bool cmd_alone = exchange_line(ca, "8 command alone");
-    bench.verdict("a command with no data phase rides the engines as the whole request (one DMA interrupt): the client "
-                  "heard eight",
-                  cmd_alone && ca.dma_entries == 1u);
-    // Read with no out buffer: the 0xFF cell goes out, the client hears it.
-    Exchange d{};
-    d.path = Path::engines;
-    d.rate = SpiClock::div8;
-    d.count = 8;
-    d.no_out = true;
-    d.pattern = spilink::pattern_fixed;
-    d.seed_a = 0xFF;
-    d.seed_b = 0x5A;
-    bench.verdict("a read with no out buffer clocks the 0xFF cell - the client heard eight 0xFF - and reads the "
-                  "client's answers",
-                  exchange_line(d, "no out buffer"));
-    // ONE FRAME against the peer at /8, where the loop costs the core less than
-    // the engines (the guidance, letter g): on the engines all the same, one
-    // interrupt, exact both ways, and the written frame heard.
-    Exchange q{};
-    q.path = Path::engines;
-    q.rate = SpiClock::div8;
-    q.count = 1;
-    q.seed_a = 0x19;
-    q.seed_b = 0xC4;
-    const bool one_read = exchange_line(q, "one frame read");
-    bench.verdict("ONE FRAME READ ON THE ENGINES: one DMA interrupt, no SPI one, exact both ways",
-                  one_read && q.dma_entries == 1u && q.spi_entries == 0u);
-    Exchange qw{};
-    qw.path = Path::engines;
-    qw.rate = SpiClock::div8;
-    qw.count = 1;
-    qw.no_in = true;
-    qw.seed_a = 0x2D;
-    qw.seed_b = 0x92;
-    const bool one_written = exchange_line(qw, "one frame written");
-    bench.verdict("ONE FRAME WRITTEN ON THE ENGINES: one DMA interrupt, the client heard it", one_written &&
-                  qw.dma_entries == 1u && qw.spi_entries == 0u);
+    // keeps the data phase's answers and discards the command's echo. A read
+    // with no out buffer clocks the 0xFF cell, the client hears it. ONE FRAME
+    // against the peer at /8, where the loop costs the core less than the
+    // engines (the guidance, letter g): on the engines all the same, one
+    // interrupt, exact both ways, and the written frame heard. All at /8, one
+    // table, so the 16 KB part's image holds the letter whole.
+    enum class Interrupts : uint8_t { not_judged, one_dma, one_dma_no_spi };
+    struct EngineCase {
+        const char* label;
+        const char* verdict;
+        uint16_t count;
+        uint8_t cmd_len;
+        uint8_t seed_a;
+        uint8_t seed_b;
+        bool no_out;
+        bool no_in;
+        Interrupts judged;
+    };
+    static constexpr EngineCase cases[] = {
+        {"2 command + 8 data",
+         "two command frames in the loop inside start(), eight data frames on the engines (one DMA "
+         "interrupt): the client heard ten, this end read the data, the echo discarded",
+         10, 2, 0x77, 0x3E, false, false, Interrupts::one_dma},
+        {"8 command + 24 data",
+         "eight command frames in the loop too, then 24 data frames on the engines (one DMA interrupt): the "
+         "client heard 32, this end read the data",
+         32, 8, 0x2B, 0x4D, false, false, Interrupts::one_dma},
+        {"8 command alone",
+         "a command with no data phase rides the engines as the whole request (one DMA interrupt): the client "
+         "heard eight",
+         8, 8, 0x35, 0x6C, false, false, Interrupts::one_dma},
+        {"no out buffer",
+         "a read with no out buffer clocks the 0xFF cell - the client heard eight 0xFF - and reads the "
+         "client's answers",
+         8, 0, 0xFF, 0x5A, true, false, Interrupts::not_judged},
+        {"one frame read", "ONE FRAME READ ON THE ENGINES: one DMA interrupt, no SPI one, exact both ways",
+         1, 0, 0x19, 0xC4, false, false, Interrupts::one_dma_no_spi},
+        {"one frame written", "ONE FRAME WRITTEN ON THE ENGINES: one DMA interrupt, the client heard it",
+         1, 0, 0x2D, 0x92, false, true, Interrupts::one_dma_no_spi},
+    };
+    for (const EngineCase& t : cases) {
+        Exchange x{};
+        x.path = Path::engines;
+        x.rate = SpiClock::div8;
+        x.count = t.count;
+        x.cmd_len = t.cmd_len;
+        x.no_out = t.no_out;
+        x.no_in = t.no_in;
+        if (t.no_out) {
+            x.pattern = spilink::pattern_fixed;
+        }
+        x.seed_a = t.seed_a;
+        x.seed_b = t.seed_b;
+        const bool exact = exchange_line(x, t.label);
+        const bool one_dma = x.dma_entries == 1u;
+        const bool no_spi = x.spi_entries == 0u;
+        bench.verdict(t.verdict, exact && (t.judged == Interrupts::not_judged ||
+                                           (one_dma && (t.judged == Interrupts::one_dma || no_spi))));
+    }
     bench.verdict("the select is released after every window", CsPin::read_out());
 }
 
@@ -2861,6 +2855,42 @@ void th_stalled() {
     DmaTx::clear_faults();
     DmaRx::clear_faults();
     xfer_dc = PinRef{};
+    // A SpiClient<1, ch32pair::spi_pins>'S RUN WITH A BUDGET OF ZERO: answer() with no host on the
+    // wire, its budget 0, timed. A run counts its budget down as it waits
+    // and ends `stalled` at zero, so a zero budget, taken as it stands,
+    // would wrap to 2^32 - 1 looks - at three cycles a look at least, 1.3e10
+    // cycles, some 270 s at 48 MHz - where taken as one (util/spi_bus.hpp's
+    // spi_run_budget()) it ends at its first idle look: a preload, the
+    // enable, one look and the tail, a few tens of instructions by the
+    // source. Judged on the ruler (at most
+    // 10 000 cycles, 208 us at 48 MHz) and on the tick, which wraps never in
+    // such a span (at most one tick edge crossed).
+    // The client answers (MISO handed to the peripheral), which this family
+    // serves with CPOL = 1 alone (spi_client_may_answer()), so the run is
+    // made in mode 3: the default mode 0 would be refused by init() and the
+    // leg would judge nothing. The partner stays idle in its peer image,
+    // whose client never drives MISO.
+    // Not on the CH32V003, whose 16 KB image of this letter has no room
+    // for a client; the same driver code is judged on the CH32V006.
+    if constexpr (device::part != Ch32Part::v003) {
+        using ZeroClient = SpiClient<1, ch32pair::spi_pins>;
+        static constexpr ZeroClient::Config zero_config{.mode = SpiMode::mode3};
+        static_assert(ZeroClient::config_served(zero_config),
+                      "letter h: the zero-budget run needs a configuration this part serves");
+        static const uint8_t answer_bytes[4] = {0x11, 0x22, 0x33, 0x44};
+        const bool client_up = ZeroClient::init(clock, zero_config);
+        const uint32_t tick0 = Ticker::ticks();
+        const uint32_t t0 = Ruler::now();
+        const auto run = ZeroClient::answer(std::span<const uint8_t>(answer_bytes, 4u), 0u);
+        const uint32_t span = Ruler::now() - t0;
+        const uint32_t ticks = Ticker::ticks() - tick0;
+        ZeroClient::release();
+        print(serial, "  a client's answer() with a budget of 0 and no host: ended ",
+              run.end == ZeroClient::RunEnd::stalled ? "stalled" : "NOT stalled", " after ", span, " cycles, ", ticks,
+              " tick(s)", crlf);
+        bench.verdict("A SpiClient<1, ch32pair::spi_pins>'S RUN WITH A BUDGET OF ZERO ENDS AT ONCE: stalled, within 10 000 cycles and one tick",
+                      client_up && run.end == ZeroClient::RunEnd::stalled && span <= 10'000u && ticks <= 1u);
+    }
     host_ready();
 }
 
@@ -3074,17 +3104,19 @@ void tu_mode_fault() {
 // or not) against the mode's idle level, CPOL. Three places:
 //  - AT THE FLAG, interrupts masked, one frame: the first STATR load that shows
 //    RXNE, the pad read in the next instruction; the first INTFR load that shows
-//    the receive channel's completion, the same. Each poll also reads the pad, so
-//    the pass sees SCK move or says it did not, and the polls over the frame's
-//    cycles give the instrument's own grain. The polls from the flag to the pad's
-//    idle level are the early part, if there is one.
+//    the receive channel's completion, the same. Before the flag's poll the pass
+//    waits for the frame's first SCK edge on the pad alone (first_edge()), so it
+//    sees SCK move or says it did not, and the flag's polls from that edge give the
+//    instrument's own grain. The polls from the flag to the pad's idle level are
+//    the early part, if there is one.
 //  - RIGHT AFTER THE REQUEST, on both engines: the pad read on the instruction after
 //    start() returned true, or in the vector after dma_isr() returned true, with a
 //    select and through a null one.
 //
 // THE BOUND, the arithmetic. Half a bit is the code's divisor over two in HCLK
-// cycles: 128 at /256, 32 at /64. A poll turn is the frame's cycles over the polls a
-// frame the letter prints, 29 to 57 cycles from the flash on these parts, and the pad
+// cycles: 128 at /256, 32 at /64. A poll turn is the frame's cycles, less at most
+// half a bit before the first edge, over the polls the letter prints, 18 to 37
+// cycles from the flash on these parts, and the pad
 // read on the flag's own turn comes a few cycles after the load that showed it. So
 // at /256 an early flag leaves the pad off its idle level for two polls at the least
 // and cannot be missed; at /64 it is seen on most passes and not on every one; from
@@ -3100,9 +3132,26 @@ constexpr uint32_t flag_spins = 200'000UL;
 /// Cycles from the channel's flag seen in channel_pass() to the vector's read.
 uint32_t vector_read_after = 0;
 
+/// The frame's first SCK edge, waited for by reading the pad alone: true when
+/// the pad left its idle level within flag_spins reads. A read turn is the port's
+/// input load, the mask, the test and the loop's count and branch - six
+/// instructions in the listing (RV32E keeps the idle level on the stack: one
+/// load more), no call, well under the 32 cycles of half a bit
+/// at /64 even at a flash fetch for each, so the first half bit off idle cannot
+/// fall between two reads. The flag's poll cannot carry this: a turn that also
+/// loads the flag's register is near a whole SCK period at /64, and its eight
+/// or nine samples of a frame can all land in the idle halves.
+[[gnu::always_inline]] inline bool first_edge(bool idle) {
+    const uint32_t idle_bits = idle ? SckPin::mask : 0u;
+    uint32_t reads = flag_spins;
+    while ((SckPin::P::in() & SckPin::mask) == idle_bits && --reads != 0u) {
+    }
+    return reads != 0u;
+}
+
 struct FlagPass {
     bool at_idle = false;      ///< the pad at its idle level at the flag
-    bool moved = false;        ///< seen off the idle level before the flag
+    bool moved = false;        ///< left the idle level before the flag (first_edge())
     uint16_t polls_to_idle = 0;
     uint32_t polls = 0;
     bool came = false;
@@ -3117,9 +3166,9 @@ FlagPass rxne_pass(SpiMode m, SpiClock c) {
     FlagPass f{};
     InterruptGuard guard;
     S::regs().DATAR = 0xA5u;
+    f.moved = first_edge(idle);
     uint32_t spins = flag_spins;
     while ((S::regs().STATR & spi_rxne) == 0u && --spins != 0u) {
-        f.moved = f.moved || (SckPin::read() != idle);
         ++f.polls;
     }
     f.came = spins != 0u;
@@ -3150,9 +3199,9 @@ FlagPass channel_pass(SpiMode m, SpiClock c) {
     {
         InterruptGuard guard;
         (void)DmaHost::start(r);
+        f.moved = first_edge(idle);
         uint32_t spins = flag_spins;
         while ((DmaChannel<2>::flags() & DmaFlag::complete) == 0u && --spins != 0u) {
-            f.moved = f.moved || (SckPin::read() != idle);
             ++f.polls;
         }
         f.came = spins != 0u;
@@ -3211,6 +3260,43 @@ void end_of_request(SpiClock c, uint16_t& asked, uint16_t& off_polled, uint16_t&
     }
 }
 
+/// THE TRANSMIT-ONLY TAIL, STAGED: `rounds` polled writes of two frames on host
+/// `H` in each of the four modes at /256 and /64, a null select, and STATR read on
+/// the instruction after start() returned. The loop writes the second frame while
+/// the first shifts and reads neither, so the second lands on the unread first:
+/// OVR, and RXNE with it. The tail must see that landing before it clears the
+/// receive side - a flag still up here is a frame that landed after the tail
+/// looked, the case that, left standing, ends the next request on the engines at
+/// its start. Each write's own end is cleared before the next (flush_rx()), so
+/// no count carries into the next write. The flags left are counted, per mode.
+template <typename H>
+void write_tails(uint16_t rounds, uint16_t& asked, uint16_t& left, uint16_t (&per_mode)[4]) {
+    const SpiClock rungs[2] = {SpiClock::div256, SpiClock::div64};
+    for (const SpiClock c : rungs) {
+        for (uint8_t m = 0; m < 4u; ++m) {
+            const SpiMode mode = static_cast<SpiMode>(m);
+            H::prime(mode, c);
+            for (uint16_t k = 0; k < rounds; ++k) {
+                typename H::Request r{};
+                r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+                r.rx = lend<Lease::reply>(static_cast<uint8_t*>(nullptr));
+                r.len = 2;
+                r.mode = mode;
+                r.clock = c;
+                r.engine = SpiEngine::polled;
+                (void)H::start(r);
+                const uint16_t st = S::status();
+                ++asked;
+                if ((st & (spi_ovr | spi_rxne)) != 0u) {
+                    ++left;
+                    ++per_mode[m];
+                    S::flush_rx();
+                }
+            }
+        }
+    }
+}
+
 void tw_wire_end() {
     dma_ready();
     fill_pattern(tx_buf, 16, 0x5A);
@@ -3226,7 +3312,7 @@ void tw_wire_end() {
             const FlagPass w = rxne_pass<SpiDataSize::bits16>(static_cast<SpiMode>(m), c);
             print(serial, "  RXNE /", 2u << static_cast<uint8_t>(c), " mode ", m, ": at the flag SCK ",
                   f.at_idle ? "idle" : "OFF IDLE", ", ", f.polls_to_idle, " polls to idle, ", f.polls,
-                  " polls a frame; 16-bit ", w.at_idle ? "idle" : "OFF IDLE", ", ", w.polls_to_idle, crlf);
+                  " polls from the first edge to the flag; 16-bit ", w.at_idle ? "idle" : "OFF IDLE", ", ", w.polls_to_idle, crlf);
             console_drain();
             flag_passes = static_cast<uint8_t>(flag_passes + 2u);
             if (f.came && f.moved && w.came && w.moved) {
@@ -3247,7 +3333,8 @@ void tw_wire_end() {
             const FlagPass f = channel_pass(static_cast<SpiMode>(m), c);
             vector_worst = vector_read_after > vector_worst ? vector_read_after : vector_worst;
             print(serial, "  the receive channel /", 2u << static_cast<uint8_t>(c), " mode ", m, ": at its flag SCK ",
-                  f.at_idle ? "idle" : "OFF IDLE", ", ", f.polls_to_idle, " polls to idle, ", f.polls, " polls a frame",
+                  f.at_idle ? "idle" : "OFF IDLE", ", ", f.polls_to_idle, " polls to idle, ", f.polls,
+                  " polls from the first edge to the flag",
                   crlf);
             console_drain();
             if (f.came && f.moved) {
@@ -3276,6 +3363,10 @@ void tw_wire_end() {
     for (const SpiClock c : rungs) {
         end_of_request<DmaHost>(c, asked, off_polled, off_engines, bad);
     }
+    uint16_t writes = 0;
+    uint16_t tails_left = 0;
+    uint16_t tails_by_mode[4] = {};
+    write_tails<DmaHost>(256, writes, tails_left, tails_by_mode);
     dma_done();
     if constexpr (image_ram_twin) {
         dma_ready<RamDmaHost>();
@@ -3295,6 +3386,12 @@ void tw_wire_end() {
     bench.verdict("every request of the pass answered spi_ok, start() true on the loop and false on the engines, the "
                   "select high",
                   asked != 0u && bad == 0u);
+    print(serial, "  ", writes, " polled writes of two frames: a receive flag left after start() ", tails_left,
+          " (modes 0..3: ", tails_by_mode[0], " ", tails_by_mode[1], " ", tails_by_mode[2], " ", tails_by_mode[3], ")",
+          crlf);
+    bench.verdict("THE TRANSMIT-ONLY TAIL SEES ITS LAST FRAME LAND: no OVR and no RXNE left after a polled write, "
+                  "all four modes, /256 and /64",
+                  writes != 0u && tails_left == 0u);
 }
 
 // ===========================================================================

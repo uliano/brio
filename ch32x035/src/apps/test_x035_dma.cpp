@@ -30,7 +30,9 @@
 //      after a completed block; a half-word block on an odd address moving
 //      the even one's bytes (9.3.5/9.3.6); the rate at each width
 //   c  the vectors: a block on each of channels 1..5 and 8 ended by its own
-//      handler (6 and 7 are the console's engines'), the eighth at entry 44
+//      handler (6 and 7 are the console's engines'), the eighth at entry 44,
+//      each handler clearing the flags it armed and leaving the unarmed HTIF
+//      standing with GIF
 //   d  a transfer error: 9.2.1 promises TEIF and an automatic EN drop for a
 //      reserved address; holes in the map are read and written, and one
 //      word written into the flash (locked, onto a word already zero, so
@@ -40,7 +42,11 @@
 //      through it, the blocks counted, no fault, timed against its wire
 //   f  the console's receive engine: a typed line (asks; not in z)
 //   g  the copy engine: copy and fill at the three beats, polled and by its
-//      own interrupt, its refusals and abandon()
+//      own interrupt, its refusals and abandon(); and one block polled by
+//      busy() with interrupts masked under its own interrupt: the end
+//      counted once, the handler finding nothing; abandon() swept across
+//      a block's end under the interrupt, each block ended exactly once,
+//      by abandon() or by the handler
 //   h  circular mode: USART3's transmitter paces a circular block of four
 //      bytes for twelve laps, HTIF and TCIF each lap, CNTR reloaded
 //   i  THE RELEASE CONTRACT: USART3's transmit request raised under DMAT and
@@ -331,7 +337,15 @@ bool one_vector() {
     C::enable(true);
     (void)delay_us(clock, 200);
     Pfic::disable(C::irq());
-    const bool hit = vector_hits[ch] == before + 1u && C::flags() == 0u;
+    // isr() clears exactly the armed flags it read (TCIF, TEIF here), never
+    // CGIF, which would take HTIF with them (9.3.2): the unarmed half-transfer
+    // flag stays up, and GIF, the OR of the three, with it.
+    const uint32_t left = C::flags();
+    const bool hit = vector_hits[ch] == before + 1u && left == (DmaFlag::half | DmaFlag::global);
+    if (!hit) {
+        print(serial, "  channel ", ch, ": handler entries ", vector_hits[ch] - before, ", flags left ", hex(left),
+              crlf);
+    }
     C::stop();
     return hit;
 }
@@ -347,9 +361,10 @@ void tc_vectors() {
     const bool v8 = one_vector<8>();
     print(serial, "  handlers: ch1 ", v1, " ch2 ", v2, " ch3 ", v3, " ch4 ", v4, " ch5 ", v5, " ch8 ", v8,
           " (6 and 7: the console's engines)", crlf);
-    bench.verdict("channels 1..5 each ended a block in its own handler (entries 22..26), flags cleared there",
+    bench.verdict("channels 1..5 each ended a block in its own handler (entries 22..26), which cleared the flags "
+                  "it armed and left the unarmed HTIF standing with GIF",
                   v1 && v2 && v3 && v4 && v5);
-    bench.verdict("channel 8 in its own handler, at table 7-1's entry 44", v8);
+    bench.verdict("channel 8 in its own handler, at table 7-1's entry 44, the same flags left", v8);
 }
 
 // ---------------------------------------------------------------------------
@@ -595,6 +610,97 @@ void tg_copy_engine() {
           " completions in the handler, faults ", CopyEngine::faults(), crlf);
     bench.verdict("every block started and ended in the channel's handler",
                   started == 5u && engine_completions == 5u && !CopyEngine::busy());
+
+    // POLLED UNDER ITS OWN INTERRUPT, INTERRUPTS MASKED: one block started
+    // and waited for by busy() inside an InterruptGuard, then the mask
+    // lifted and the vector given 100 us to run. busy() takes the end with
+    // its flags in the one masked decision it shares with isr(), so the
+    // vector, entered or not once the mask lifts, finds nothing: the end is
+    // counted once, by busy(). A busy() that left TCIF standing would hand
+    // the same end to the vector, and its count would read 1, every run.
+    // THE MASKED BUDGET. The ruler is Ticker::cycles(), the tick count
+    // composed with STK's position and its pending flag; with interrupts
+    // masked the flag stands for one uncounted period and the periods
+    // beyond it are lost (util/cycle_count.hpp, "The reads"). From a start
+    // p0 cycles into a period P the difference it shows climbs to at least
+    // P - 1 (p0 = P - 1) before it falls back, so a budget under one period
+    // is always reached: 500 us, 24 000 cycles at 48 MHz against P = 48 000
+    // at the 1 kHz tick - under half a period, the other half left to a
+    // turn's lateness (static_asserted). A busy() that never ended under the
+    // mask fails the verdict 500 us in instead of spinning for ever; the
+    // block, 16 words, is some hundred controller cycles.
+    constexpr uint32_t masked_budget_us = 500;
+    static_assert(masked_budget_us * (SysClock::hz / 1'000'000u) <= SysClock::hz / Ticker::ticks_per_second / 2u,
+                  "letter g: the masked wait's budget must stay under half a tick period, which the "
+                  "ruler always reaches with interrupts masked");
+    engine_completions = 0;
+    const uint32_t faults_before = CopyEngine::faults();
+    bool masked_started = false;
+    bool masked_ended = false;
+    {
+        InterruptGuard masked;
+        masked_started = CopyEngine::copy(dst32, src32, 16u);
+        masked_ended = masked_started && brio::wait_until<Ruler>([] { return !CopyEngine::busy(); }, masked_budget_us);
+    }
+    (void)delay_us(clock, 100);
+    const uint32_t vector_counted = engine_completions;
+    print(serial, "  one block polled with interrupts masked under its own interrupt: started ", masked_started,
+          ", ended ", masked_ended, ", then ", vector_counted, " completion(s) in the handler", crlf);
+    bench.verdict("POLLED WITH INTERRUPTS MASKED UNDER ITS OWN INTERRUPT, the end is busy()'s alone: the poll "
+                  "ends, the handler counts nothing after the mask lifts, no fault",
+                  masked_started && masked_ended && vector_counted == 0u && !CopyEngine::busy() &&
+                      CopyEngine::faults() == faults_before);
+
+    // ABANDON() SWEPT ACROSS A BLOCK'S END, UNDER ITS OWN INTERRUPT. A block
+    // of 8 words started, abandon() issued after a spin of d turns (three
+    // instructions each in the release listing, so 255 turns are several
+    // hundred cycles), d from 0 to 255, sixteen times over, then 20 us with interrupts enabled for a vector to run -
+    // a vector comes within tens of cycles of the block's last beat, 960
+    // cycles being 20 us at 48 MHz. The block is some fifty controller
+    // cycles, so the early trials cut it (abandon() true, the handler
+    // silent), the late ones find it ended by the vector (abandon() false,
+    // the handler counting 1), and in between the halt lands within the
+    // vector's entry of the last beat, the race. abandon()'s test, halt and
+    // free are one masked decision shared with isr(), so exactly one of the
+    // two ends each block: per trial abandon()'s answer plus the handler's
+    // count is 1, an equality. An abandon() that tested the engine outside
+    // the mask answers true for a block the vector ended within its few
+    // instructions, a count of 2. The sweep is judged to have crossed the
+    // end (both kinds seen), so the letter cannot pass without staging it.
+    constexpr uint16_t sweep_turns = 256;
+    constexpr uint8_t sweep_rounds = 16;
+    uint32_t sweep_trials = 0;
+    uint32_t sweep_cut = 0;      ///< abandon() ended it
+    uint32_t sweep_ended = 0;    ///< the vector ended it
+    uint32_t sweep_wrong = 0;    ///< both, or neither, or the block refused
+    for (uint8_t round = 0; round < sweep_rounds; ++round) {
+        for (uint16_t d = 0; d < sweep_turns; ++d) {
+            const uint32_t before = engine_completions;
+            const bool sweep_started = CopyEngine::copy(dst32, src32, 8u);
+            for (uint32_t k = d; k != 0u; --k) {
+                __asm__ volatile("");
+            }
+            const bool abandoned = CopyEngine::abandon();
+            (void)delay_us(clock, 20);
+            const uint32_t by_vector = engine_completions - before;
+            ++sweep_trials;
+            if (!sweep_started || (abandoned ? 1u : 0u) + by_vector != 1u) {
+                ++sweep_wrong;
+            } else if (abandoned) {
+                ++sweep_cut;
+            } else {
+                ++sweep_ended;
+            }
+        }
+    }
+    print(serial, "  abandon() swept across a block's end: ", sweep_trials, " trials, ", sweep_cut,
+          " cut by abandon(), ", sweep_ended, " ended by the vector, ", sweep_wrong, " ended twice, never or not started",
+          crlf);
+    bench.verdict("ABANDON() SWEPT ACROSS A BLOCK'S END UNDER ITS OWN INTERRUPT: exactly one of abandon() and the "
+                  "handler ends every block",
+                  sweep_wrong == 0u && sweep_trials == uint32_t{sweep_rounds} * sweep_turns);
+    bench.verdict("... and the sweep crossed the end: blocks cut by abandon() and blocks ended by the vector both seen",
+                  sweep_cut != 0u && sweep_ended != 0u);
     (void)CopyEngine::abandon();
     role5 = Role::count;
 }

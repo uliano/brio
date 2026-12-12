@@ -61,7 +61,13 @@
  * enabled while a verb runs when the ruler is built on the kernel tick,
  * as a ticker's cycles() is, and always for wait_ticks() and
  * TickWitness: with them masked the tick stops and a time-out never
- * comes. The condition is any callable returning bool - a lambda
+ * comes. The one exception is a short wait on a ticker's cycles(): masked,
+ * its pending flag still counts one period past the last tick counted,
+ * and the reads lose every period after it (util/cycle_count.hpp, "The
+ * reads"), so from any start the difference climbs to at least one
+ * period less one cycle before it falls back. A budget under one tick
+ * period is therefore always reached under a mask; a longer one may never
+ * be. The condition is any callable returning bool - a lambda
  * usually - called in the caller's context, as often as the loop turns;
  * whatever it spends is added to the turn, and to how late a time-out is
  * seen, so it should not wait itself.

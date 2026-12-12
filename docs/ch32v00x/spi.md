@@ -346,7 +346,9 @@ no `y` and runs its letter by name).
   `answer(out, spins)`, `exchange(out, in, spins)`, `receive(in, spins)`
   over `uint8_t` or `uint16_t` frames, each returning a `Run` - the
   frames moved and how it ended, `complete`, `closed` (the host raised
-  the select) or `stalled` (the spin budget). A run over a wider element,
+  the select) or `stalled` (the spin budget; a budget of zero is taken
+  as one, util/spi_bus.hpp's `spi_run_budget()`, so the run ends at its
+  first idle look). A run over a wider element,
   and an answering run on a client whose pins name no MISO pad, do not
   compile (`test/family_ch32v00x/neg/spi_client_*.cpp`).
 
@@ -596,18 +598,30 @@ r).
   null one, the loops in the flash and (on the CH32V006K8U6) in SRAM. At every
   flag the pad is at its idle level, zero polls to idle, and after every request
   too, 0 of 192 pairs (96 on the CH32V003F4P6). The bound is derived beside the
-  letter: half a bit is 128 cycles at /256 and 32 at /64; a poll turn is the
-  frame's cycles over the polls a frame the letter prints, some 29 cycles on the
-  CH32V003F4P6 (71 polls over a 2048-cycle frame at /256, 17 over 512 at /64)
-  and 37 on the CH32V006K8U6 (55 and 14, at RXNE and at the channel's flag).
-  So an early flag would leave the pad off idle for some four
-  polls at /256 and one at /64 on the CH32V003F4P6, and some three at /256 on
-  the CH32V006K8U6, where at /64 a half bit is under a turn and would be seen on
-  some passes and not on every one; from /32 up the half bit is under a turn on
-  both parts and the instrument cannot see it. The vector reads the pad at
+  letter: half a bit is 128 cycles at /256 and 32 at /64. That the pad shows
+  the wire is read first: a loop that reads the pad alone, five or six
+  instructions a turn, waits for the frame's first SCK edge, and saw it on every
+  pass. A poll turn of the flag is then the frame's cycles from that edge over
+  the polls the letter prints: on the CH32V006F8U6 some 19 cycles at RXNE (105
+  polls at /256, 25 at /64) and 22 at the channel's flag (91 and 21). So an
+  early flag would leave the pad off idle for some six polls at /256 and one at
+  /64; from /32 up the half bit is under a turn and the instrument cannot see
+  it. (The flag's poll alone cannot say the pad moved: when it also read the
+  pad, its turn at the channel's flag was near a whole SCK period at /64 and its
+  eight samples of a frame all fell in the idle halves.) The vector reads the pad at
   most 385 to 417 cycles after the flag on the CH32V003F4P6 and 285 to 336 on
   the CH32V006K8U6 (each run's worst), so after the request the letter sees an
-  early end only past that. The letter
+  early end only past that. The letter also stages the transmit-only tail:
+  2048 polled writes of two frames, the four modes at /256 and /64, STATR read
+  on the instruction after `start()` - on the CH32V006F8U6 no OVR and no RXNE
+  left in any of ten runs. (The CH32X035 drops BSY before such a write's last
+  frame lands and left a flag in 10 to 12 of 2048 under the same letter, in the
+  CPHA = 1 modes, until its tail waited for that landing: [the CH32X035 SPI
+  page](../ch32x035/spi.md), letter g.) The engined host empties the receive
+  buffer and clears OVR before its engines start all the same - a frame left
+  there would be the receive channel's first item, and an OVR left standing
+  would end the block at its first instant through ERRIE - and ERRIE rises with
+  the transmit request, which starts the clock. The letter
   has teeth: a scratch host whose transmit-only tail skips the wait on BSY fails
   it, 16 polled requests and 48 on the engines ending with SCK off idle. So the
   host adds no wait for the edge: the receive loop and the vector end at their

@@ -121,7 +121,9 @@
 //      /256 and /64, read, write and a command alone, both engines, through a
 //      select and through a null one, on every instance; RXNE and BSY sampled
 //      against SCK's last edge on the resource, and the delay from that edge
-//      to the vector's read, which are what say how far the reading can see
+//      to the vector's read, which are what say how far the reading can see;
+//      and the transmit-only tail staged: 2048 polled writes an instance, no
+//      OVR or RXNE left
 //   u  A STARVED RECEIVE CHANNEL, no wire: an engined block on SPI1 with an
 //      unpaced copy on DMA1's channel 1 at the receive channel's level, a
 //      lower number winning every arbitration - a frame lost under it, and
@@ -5969,6 +5971,48 @@ void end_matrix(const char* name, bool& polled_all, bool& dma_all, bool& flags_a
           delay < half_bit<H>(SpiClock::div256) ? "would see" : "could NOT see", " an end half a bit early at /256", crlf);
 }
 
+/// THE TRANSMIT-ONLY TAIL, STAGED: `rounds` polled writes of two frames on host
+/// `H` (its resource `R`) in each of the four modes at /256 and /64, a null
+/// select, and STATR read on the instruction after start() returned. The loop
+/// writes the second frame while the first shifts and reads neither, so the
+/// second lands on the unread first: OVR, and RXNE with it. The tail must see
+/// that landing before it clears the receive side - a flag still up here is a
+/// frame that landed after the tail looked: an OVR left standing ends the next
+/// request on the engines at its start through the guard it raises, a frame
+/// left would be its receive channel's first item. A flag found is cleared
+/// (flush_rx()) so no count carries into the next write.
+struct TailTally {
+    uint16_t writes = 0;
+    uint16_t left = 0;
+    uint16_t by_mode[4] = {};
+};
+template <typename H, typename R>
+void write_tails(uint16_t rounds, TailTally& t) {
+    const SpiClock rungs[2] = {SpiClock::div256, SpiClock::div64};
+    for (const SpiClock c : rungs) {
+        for (uint8_t m = 0; m < 4u; ++m) {
+            const SpiMode mode = static_cast<SpiMode>(m);
+            for (uint16_t k = 0; k < rounds; ++k) {
+                typename H::Request r{};
+                r.tx = lend<Lease::reply>(static_cast<const uint8_t*>(tx_buf));
+                r.rx = lend<Lease::reply>(static_cast<uint8_t*>(nullptr));
+                r.len = 2;
+                r.mode = mode;
+                r.clock = c;
+                r.engine = SpiEngine::polled;
+                (void)H::start(r);
+                const uint16_t st = R::status();
+                ++t.writes;
+                if ((st & (spi_ovr | spi_rxne)) != 0u) {
+                    ++t.left;
+                    ++t.by_mode[m];
+                    R::flush_rx();
+                }
+            }
+        }
+    }
+}
+
 void ts_select_rule() {
     third_pad_idle();
     fill_pattern(tx_buf, 16, 0xA6);
@@ -5978,6 +6022,8 @@ void ts_select_rule() {
     (void)Dma1::init(clock);
     NssPad::release();
     end_matrix<Dma1>("SPI1 (half a bit at /256: 128 cycles)", polled_all, dma_all, flags_all);
+    TailTally tails{};
+    write_tails<Dma1, S1>(256, tails);
     const uint32_t delay_spi1 = vector_delay<Dma1>();
     Dma1::release();
     uint32_t delay_pb1 = 0;
@@ -5985,6 +6031,7 @@ void ts_select_rule() {
         (void)Spi2Dma::init(clock);
         console_drain();
         end_matrix<Spi2Dma>("SPI2 (half a bit at /256: 256 cycles)", polled_all, dma_all, flags_all);
+        write_tails<Spi2Dma, S2>(256, tails);
         delay_pb1 = vector_delay<Spi2Dma>();
         Spi2Dma::release();
     }
@@ -5996,6 +6043,7 @@ void ts_select_rule() {
         (void)PairDma::init(clock);
         console_drain();
         end_matrix<PairDma>("SPI3 (half a bit at /256: 256 cycles)", polled_all, dma_all, flags_all);
+        write_tails<PairDma, PairS>(256, tails);
         PairDma::release();
         PairNss::release();
         pair_dma_live = false;
@@ -6009,6 +6057,12 @@ void ts_select_rule() {
     bench.verdict("THIS SILICON'S RXNE DOES NOT LEAD SCK'S LAST EDGE: sampled on the resource, within one turn of the sampling "
                   "loop, in all four modes at /256 and /64 on every instance",
                   flags_all);
+    print(serial, "  ", tails.writes, " polled writes of two frames over every instance: a receive flag left after start() ",
+          tails.left, " (modes 0..3: ", tails.by_mode[0], " ", tails.by_mode[1], " ", tails.by_mode[2], " ",
+          tails.by_mode[3], ")", crlf);
+    bench.verdict("THE TRANSMIT-ONLY TAIL SEES ITS LAST FRAME LAND: no OVR and no RXNE left after a polled write, all four "
+                  "modes, /256 and /64, on every instance",
+                  tails.writes != 0u && tails.left == 0u);
     const uint32_t half_pb1 = has_two_spi ? half_bit<Spi2Dma>(SpiClock::div256) : 0xFFFF'FFFFUL;
     print(serial, "  the vector's delay against half a bit at /256: SPI1 ", delay_spi1, " against ", half_bit<Dma1>(SpiClock::div256),
           "; the PB1 instance ", delay_pb1, " against ", half_pb1, crlf);

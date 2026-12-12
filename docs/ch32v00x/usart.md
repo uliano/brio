@@ -784,6 +784,26 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **A seven-bit frame's byte without its parity bit.** With a parity bit
+  the last bit of the word is that bit (14.2, the CH32V003's 12.2), so a
+  7E1 or 7O1 frame's byte carries it as bit 7: the interrupt receiver
+  hands on the format's data bits alone, and a port with a receive engine,
+  whose channel moves the byte whole, refuses a seven-bit format at
+  compile time. Key letter `0`'s last leg sends 7E1 frames whose parity
+  bit is a one, polled raw (the word judged 0xDB) and into a 7E1
+  transport (every byte judged as sent); its
+  runs against the CH32X035 peer would measure it.
+- **A parity error in full duplex.** The interrupt receiver judges a
+  frame's parity by the PE of its one status read and writes DATAR after
+  it; whether a write clears PE as a read does is not in the chapter
+  (14.8.1 names the read). Key letter `0` sends the peer's odd-parity
+  frames into an even receiver while this end transmits - the write held
+  40 us after a status read that found no frame, which a clearing write
+  would turn into some four frames in ten lost every run, and the
+  transport itself - and its runs would measure it. (The same staging on
+  the CH32V203C8T6 and the CH32V303CBT6 found PE standing on every frame:
+  [the CH32V203/CH32V303 USART page](../ch32vx03/usart.md).)
+
 - **The receive ring counted by its marks**: the transport arms the ring's
   half and full marks and counts both found at one entry as a lap more than
   they prove (`count_marks()`, util/ring.hpp's half-and-full rule), so a

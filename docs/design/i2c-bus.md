@@ -573,13 +573,13 @@ Three decisions worth their line:
   bus state holds a START written while the bus is another's until the
   bus is free ("A wire that is not free", the table), and the AVR's can
   lose it in a BUSERR that raises no interrupt at all; there the
-  declaration asks for the timeout. The hosts that state it are the AVR
-  TWI's, the SAM C21's, the CH32V203 and CH32V303's and both STM32F4
-  peripherals', each asking for one. A host that does not state it - the
-  STM32G0's, the STM32H5's, the CH32V00x's, the CH32X035's and the
-  DesignWare host of the RP2040 and the RP2350 - cannot be named
-  `OnSharedWire<Host>` (a `static_assert` in `util/i2c_bus.hpp` refuses
-  it), so a program there declares no shared wire and keeps the window.
+  declaration asks for the timeout. Every host in the tree states it and
+  asks for one: the AVR TWI's, the SAM C21's, the STM32G0's, both STM32F4
+  peripherals', the STM32H5's, the CH32V00x's, the CH32V203 and
+  CH32V303's, the CH32X035's and the DesignWare host of the RP2040 and the
+  RP2350 (whose tenure waits for another master's STOP). A host that does
+  not state it cannot be named `OnSharedWire<Host>` (a `static_assert` in
+  `util/i2c_bus.hpp` refuses it).
   A host on a wire it alone controls is named plainly and pays nothing.
 
 With `timeout_ticks = 0` (the default) none of this exists: the
@@ -613,7 +613,7 @@ it:
 | AVR TWI, SAM C21 | BUSSTATE Busy with a tenure on the wire (the AVR watches 100 us: the lines moving or one low; still and high, it forces Idle and goes; the SAM C21's armed inactive-bus time-out returns such a Busy to IDLE by itself) | a line low with BUSSTATE Idle or Unknown (Owner is this host's own STOP still going out, and is left to the address write as before) |
 | STM32G0, STM32H5, STM32F4's FMPI2C1 | BUSY standing through a 100 us watch with the lines moving or one low (it rises on a START and falls on a STOP or with PE; this host's own STOP after a transfer error falls in the watch; still and high, a PE cycle in place and the START goes) | a line low with BUSY clear |
 | STM32F4's classic I2C, CH32V00x, CH32V203/V303, CH32X035 | BUSY standing past `bus_free_us` (100 us) with the lines moving: another controller's clock (still and high, the block reset in place, SWRST, and the START goes) | BUSY standing past `bus_free_us` with the lines still and one low, or a line low with BUSY clear |
-| RP2040, RP2350 (DesignWare) | never: the block keeps no state for another controller's tenure | a line low before the first command |
+| RP2040, RP2350 (DesignWare) | never: the block shows a program no state for another controller's tenure (its own START waits for that tenure's STOP) | a line low before the first command |
 
 A held SDA that fell while SCL was high is a START to the peripherals that
 watch for one (the AVR, the SAM C21, the STM32G0, the STM32H5 and the

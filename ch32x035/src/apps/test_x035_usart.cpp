@@ -121,12 +121,21 @@
 //      one and of two frames into a one-shot channel 8, STATR read once
 //      after each - the first group's IDLE judged, and whether one frame
 //      after an idle that was read raises IDLE printed
+//   v  (y) PE IN FULL DUPLEX: the peer's 1024 odd-parity frames into an even
+//      receiver while this end transmits, the write held 40 us after a
+//      status read that found no frame (a clearing write would lose some
+//      four frames in ten), the transport counting every one; then 7E1
+//      frames whose parity bit is a one, delivered as their seven data bits
 //
 // THE SUPPLY at boot: the voltage detector at 3.0 V (pwr.hpp); an image
 // that drives a link pad from a sagging rail refuses every letter and
 // says so.
 //
+// THE CH32X035's 62 KB HOLD THE SUITE AS TWO IMAGES (the build's group
+// axis): -1 the single-board letters, -2 the two-board key.
+//
 // build: boards = x035f8
+// build: groups = abcdefhi,jklmnopqrstuv
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -182,7 +191,7 @@ using RingOnly = Uart<4, P, 512, 256, UartFormat{}, NoDmaEngine, DmaRxEngine<8>>
 // the letters that arm an engine or program the channel by hand there name it.
 using U4Rx = DmaOwner<DmaPeriph::usart, 4, DmaSignal::rx>;
 /// Which transport owns USART4 and its two channels: the vectors serve it.
-enum class U4Owner : uint8_t { irq, engined, engined_flash, engined_low, ring_only };
+enum class U4Owner : uint8_t { irq, engined, engined_flash, engined_low, ring_only, parity, seven };
 volatile U4Owner u4_owner = U4Owner::irq;
 volatile uint32_t u4_entries = 0;
 volatile uint32_t dma_entries = 0;
@@ -196,7 +205,8 @@ using Rx4 = Pin<'B', 1>;
 using U4 = Usart<4>;
 using Debug3 = Uart<3, P, 16, 16, UartFormat{}, NoDmaEngine, NoDmaEngine, 1>;
 
-TwoKeyTestBench<Serial, 'y'> bench;
+constexpr char second_key = brio::second_key_for("jklmnopqrstuv", 'y');
+TwoKeyTestBench<Serial, second_key> bench;
 
 /// The suite's ruler (util/test_wait.hpp): the kernel ticker's composed
 /// cycles(), the tick count and STK's position, for every wait with
@@ -2636,6 +2646,228 @@ void banner() {
     print(serial, crlf);
 }
 
+// ---------------------------------------------------------------------------
+// v - PE in full duplex: whether the transmitter's write takes a parity
+//     error from the receiver; and a seven-bit frame's byte
+// ---------------------------------------------------------------------------
+//
+// RM 14.10.1 gives PE one clear - a status read, then a READ of DATAR -
+// and says nothing of a WRITE after a status read, which is what decides a
+// full-duplex receiver: the transport's vector reads STATR once, reads
+// DATAR when RXNE stands and writes DATAR when TXE stands, and judges a
+// frame's parity by that one status read's PE. The far chip asks it: 1024
+// frames of 0x5A with ODD parity at 115200 into this end's EVEN receiver -
+// every frame a parity error - while this end transmits back to back:
+//   a write between the error and the receive's status read on every turn:
+//      PE printed, the reads judged;
+//   THE WINDOW WIDENED: the transport's order with a spin of 40 us between a
+//      status read that found no frame and the write - a write that clears
+//      PE loses some 40 / 95.5 of the frames (the spin over this end's
+//      transmit period), every run; the verdict is that none is lost;
+//   the transport's order with no spin over four sends, the misses printed;
+//   the transport itself counting every one, none delivered.
+// Then 7E1 frames of 0x5B, whose parity bit - the word's last bit (14.2)
+// - is a one, through a 7E1 transport: every byte delivered as sent.
+
+constexpr uint16_t pe_frames = 1024;
+constexpr uint8_t pe_plain_sends = 4;
+/// Under half this end's transmit period (eleven bits at 115200, 95.5 us)
+/// and under the far frames' period (thirteen bits, 112.8 us).
+constexpr uint32_t pe_window_us = 40;
+static_assert(2u * pe_window_us * 115'200u < 11'000'000u, "the spin is under half a transmit period");
+
+/// USART4 in 8E1 (eight data bits and the parity bit: M set) and in 7E1,
+/// the interrupt receiver and transmitter.
+using LinkParity = Uart<4, P, 64, 64, UartFormat{UartBits::eight, UartParity::even}>;
+using LinkSeven = Uart<4, P, 64, 64, UartFormat{UartBits::seven, UartParity::even}>;
+constexpr uint8_t seven_value = 0x5B;   ///< five ones in seven bits: the even parity bit is a one
+
+/// The nine bits of an even-parity frame of eight data bits count even.
+constexpr bool even_word_wrong(uint16_t w) { return (__builtin_popcount(static_cast<uint32_t>(w & 0x1FFu)) & 1) != 0; }
+static_assert(even_word_wrong(0x15Au) && !even_word_wrong(0x05Au));
+
+struct PeLeg {
+    bool up = false;
+    uint16_t frames = 0, pe = 0, by_word = 0, ore = 0;
+    uint16_t last = 0;   ///< the last word DATAR held, unmasked
+};
+
+/// The far chip's 1024 odd frames, this end's even receiver polled while it
+/// transmits 0x33: order 0 a write between two status reads, 1 the
+/// transport's, 2 the transport's with the write held pe_window_us after a
+/// status read that found no frame.
+PeLeg pe_polled(uint8_t order) {
+    PeLeg l{};
+    link::Params a{};
+    a.cfg.rate = 115'200;
+    a.cfg.parity = 2;
+    a.count = pe_frames;
+    a.ms = bound_ms(115'200, pe_frames);
+    a.value = 0x5A;
+    a.pattern = link::pattern_fixed;
+    link::Cfg ec = a.cfg;
+    ec.parity = 1;
+    const bool acted = peer_act(link::Op::send, a);
+    l.up = acted && dut_link(ec);
+    const uint32_t t0 = Ticker::millis();
+    uint32_t last = t0;
+    while (l.up && Ticker::millis() - t0 < a.ms) {
+        uint16_t st = 0;
+        if (order == 0u) {
+            (void)U4::status();
+            U4::write_word(0x33u);
+            st = U4::status();
+        } else {
+            st = U4::status();
+        }
+        const bool rxne = (st & usart_rxne) != 0u;
+        if (rxne) {
+            const uint16_t w = U4::read_word();
+            l.last = w;
+            const bool flag = (st & usart_pe) != 0u;
+            l.pe = static_cast<uint16_t>(l.pe + (flag ? 1u : 0u));
+            l.by_word = static_cast<uint16_t>(l.by_word + (!flag && even_word_wrong(w) ? 1u : 0u));
+            l.ore = static_cast<uint16_t>(l.ore + ((st & usart_ore) != 0u ? 1u : 0u));
+            ++l.frames;
+            last = Ticker::millis();
+        }
+        if (order != 0u && (st & usart_txe) != 0u) {
+            if (order == 2u && !rxne) {
+                brio::spin_us<Ruler>(pe_window_us);
+            }
+            U4::write_word(0x33u);
+        }
+        if (l.frames == pe_frames || (l.frames != 0u && Ticker::millis() - last > 5u)) {
+            break;
+        }
+    }
+    (void)wait_tc();
+    link::Report r{};
+    (void)peer_report(r, 0);
+    return l;
+}
+
+void print_pe_leg(const char* name, const PeLeg& l) {
+    print(serial, "  ", name, ": ", l.frames, " frames, PE on ", l.pe, ", the word's parity alone on ", l.by_word,
+          ", ORE on ", l.ore, ", the last word ", hex(l.last), crlf);
+}
+
+void tv_parity_full_duplex() {
+    if (!need_peer()) {
+        return;
+    }
+    const PeLeg between = pe_polled(0);
+    print_pe_leg("the write in between (status, write, status)", between);
+    // 0x15A: 0x5A's four ones and the odd parity bit, a one, as the ninth
+    // bit of DATAR - the received parity bit read back, measured.
+    judge("the control: the write in between reads all 1024 frames, none overrun, and DATAR's ninth bit is the "
+          "received parity bit (the last word 0x15A)",
+          between.up && between.frames == pe_frames && between.ore == 0u && between.last == 0x15Au);
+    const PeLeg wide = pe_polled(2);
+    print_pe_leg("the transport's order, the write 40 us after the status read", wide);
+    judge("A WRITE OF DATAR AFTER A STATUS READ LEAVES PE STANDING: with 40 us between a status read that found "
+          "no frame and the write, every one of 1024 odd frames read with PE, none by the word's parity alone",
+          wide.up && wide.frames == pe_frames && wide.pe == pe_frames && wide.by_word == 0u && wide.ore == 0u);
+    PeLeg plain{};
+    plain.up = true;
+    for (uint8_t i = 0; i < pe_plain_sends; ++i) {
+        const PeLeg one = pe_polled(1);
+        plain.up = plain.up && one.up;
+        plain.frames = static_cast<uint16_t>(plain.frames + one.frames);
+        plain.pe = static_cast<uint16_t>(plain.pe + one.pe);
+        plain.by_word = static_cast<uint16_t>(plain.by_word + one.by_word);
+        plain.ore = static_cast<uint16_t>(plain.ore + one.ore);
+    }
+    print_pe_leg("the transport's order, four sends", plain);
+    judge("the transport's order reads all 4096 frames with PE on every one - none found by the word's parity "
+          "alone",
+          plain.up && plain.frames == pe_plain_sends * pe_frames && plain.pe == plain.frames &&
+              plain.by_word == 0u && plain.ore == 0u);
+    {
+        link::Params a{};
+        a.cfg.rate = 115'200;
+        a.cfg.parity = 2;
+        a.count = pe_frames;
+        a.ms = bound_ms(115'200, pe_frames);
+        a.value = 0x5A;
+        a.pattern = link::pattern_fixed;
+        const bool acted = peer_act(link::Op::send, a);
+        u4_owner = U4Owner::parity;
+        const bool up = acted && LinkParity::init(clock, 115'200);
+        (void)Rx4::input(PinPull::up);
+        static const uint8_t fill[64] = {};
+        // The far send's span, thirteen bits a frame at 115200 - 115.6 ms
+        // for 1024 - with a margin: 150 ms, the ring topped up throughout.
+        (void)brio::wait_until<Ruler>(
+            [] {
+                (void)LinkParity::write_bulk(std::span<const uint8_t>(fill, sizeof fill));
+                return false;   // the span's end is the time-out
+            },
+            150'000u);
+        const uint16_t pe = LinkParity::parity_errors();
+        const uint32_t pending = LinkParity::rx_pending();
+        LinkParity::release();
+        u4_owner = U4Owner::irq;
+        link::Report r{};
+        const bool have = peer_report(r, 0);
+        print(serial, "  through the transport, transmitting the whole time: ", pe, " parity errors counted of ",
+              have ? r.count : 0u, " sent, ", pending, " bytes delivered", crlf);
+        judge("the transport's one status read decides receive and transmit: every parity error counted while it "
+              "transmits, none delivered",
+              up && have && r.count == pe_frames && pe == pe_frames && pending == 0u);
+    }
+    {
+        constexpr uint16_t n = 32;
+        link::Params a{};
+        a.cfg.rate = 115'200;
+        a.cfg.bits = 7;
+        a.cfg.parity = 1;
+        a.count = n;
+        a.ms = bound_ms(115'200, n);
+        a.value = seven_value;
+        a.pattern = link::pattern_fixed;
+        // First the word as DATAR holds it, unmasked, polled through the
+        // resource: 0xDB, the parity bit as bit 7 - the fact the
+        // transport's mask and its receive engine's refusal stand on.
+        const bool raw_acted = peer_act(link::Op::send, a);
+        const bool raw_up = raw_acted && dut_link(a.cfg);
+        const Drain raw = collect(bound_ms(115'200, n));
+        link::Report rr{};
+        (void)peer_report(rr, 0);
+        print(serial, "  7E1 frames of ", hex(seven_value), " polled raw: ", raw.frames, " frames, the last word ",
+              hex(raw.last), crlf);
+        judge("a seven-bit frame's word holds its parity bit as bit 7: the raw word 0xDB",
+              raw_up && raw.frames == n && raw.last == static_cast<uint16_t>(seven_value | 0x80u));
+        const bool acted = peer_act(link::Op::send, a);
+        u4_owner = U4Owner::seven;
+        const bool up = acted && LinkSeven::init(clock, 115'200);
+        (void)Rx4::input(PinPull::up);
+        // 32 frames of twelve bits with the peer's two idle bits at 115200,
+        // 3.3 ms, after the peer's settle: 20 ms.
+        brio::spin_us<Ruler>(20'000);
+        uint16_t got = 0;
+        uint16_t right = 0;
+        uint8_t last = 0;
+        uint8_t b = 0;
+        while (LinkSeven::read_byte(b)) {
+            ++got;
+            right = static_cast<uint16_t>(right + (b == seven_value ? 1u : 0u));
+            last = b;
+        }
+        const uint16_t pe = LinkSeven::parity_errors();
+        LinkSeven::release();
+        u4_owner = U4Owner::irq;
+        link::Report r{};
+        const bool have = peer_report(r, 0);
+        print(serial, "  7E1 frames of ", hex(seven_value), " (parity bit one) through the transport: ", got,
+              " delivered, ", right, " as sent, the last ", hex(last), ", ", pe, " parity errors", crlf);
+        judge("a seven-bit frame's byte is its seven data bits: every frame delivered as sent, the parity bit "
+              "taken off",
+              up && have && r.count == n && got == n && right == n && pe == 0u);
+    }
+    (void)link_command_mode();
+}
+
 }  // namespace
 
 BRIO_CH32_VECTOR(systick_handler) { brio::Ticker::tick(); }
@@ -2660,6 +2892,8 @@ BRIO_CH32_VECTOR(usart4_handler) {
         case U4Owner::engined_flash: (void)EnginedFlash::isr(); break;
         case U4Owner::engined_low: (void)EnginedLow::isr(); break;
         case U4Owner::ring_only: (void)RingOnly::isr(); break;
+        case U4Owner::parity: (void)LinkParity::isr(); break;   // letter v
+        case U4Owner::seven: (void)LinkSeven::isr(); break;     // letter v
         default: (void)Loop::isr(); break;
     }
 }
@@ -2734,6 +2968,8 @@ int main() {
     bench.second_letter('t', "the receive vector's guards: the overrun with nothing to take, the stall bound",
                         tt_guards);
     bench.second_letter('u', "the idle line under the channel's clear, frame by frame", tu_idle_under_clear);
+    bench.second_letter('v', "PE in full duplex, and a seven-bit frame's byte, against the peer",
+                        tv_parity_full_duplex);
 
     if (serial_ok) {
         brio::print(serial, brio::crlf, "boot: clk=", clock_ok ? "HSI48" : "FAILED", " tick=",

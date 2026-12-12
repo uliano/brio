@@ -372,7 +372,9 @@ own `spi_peer` is that board's suite's instrument (below).
   listener), and the runs a transaction is served by - `answer()`,
   `exchange()`, `receive()`, polled on TXE and RXNE with the NSS pad as
   the window, returning how many frames moved and how the run ended -
-  with `frames_ahead` = 1.
+  with `frames_ahead` = 1. A run's budget of zero is taken as one
+  (util/spi_bus.hpp's `spi_run_budget()`): the run ends `stalled` at its
+  first idle look.
 
 A host's MOSI and SCK, or a client's MISO, on a pad this part shares with
 another does not compile; nor does a column whose pads it does not bond,
@@ -621,16 +623,34 @@ printed, not judged.
   read and write, a select and a null one, both placements. At every flag
   the pad is at its idle level, zero polls to idle, and after every request
   too, 0 of 192 pairs. The bound is derived beside the letter: half a bit is
-  128 cycles at /256 and 32 at /64, a poll turn 44 to 57 cycles (40 to 47
-  polls over a 2048-cycle frame at /256, 9 or 10 over 512 at /64), so an early
-  flag would leave the pad off idle for two polls at /256, and at /64 would
-  be seen on most passes; from /32 up the instrument cannot see it. The vector
+  128 cycles at /256 and 32 at /64. That the pad shows the wire is read first:
+  a loop that reads the pad alone, five instructions a turn, waits for the
+  frame's first SCK edge, and saw it on every pass. A poll turn of the flag is
+  then the frame's cycles from that edge over the polls the letter prints, 26
+  to 37 cycles (66 polls at RXNE and 78 or 79 at the channel's flag at /256, 14
+  and 15 at /64), so an early flag would leave the pad off idle for some four
+  polls at /256, and at /64 would be seen on most passes; from /32 up the
+  instrument cannot see it. The vector
   reads the pad at most 364 to 488 cycles after the flag (each run's worst; the
   shortest is not printed), so its read is taken to prove the order alone, and
   the flag's read the timing. So the host adds no wait for the edge: the
   receive loop and the vector end at their flag, and the transmit-only loop's
   tail is the wait on TXE and then on BSY it needs to know the shifter is
   empty, the frames the loop wrote ahead having left it no other witness.
+- **BSY falls before a polled write's last frame lands** (letter g): in mode 3
+  at /256 the transmit-only loop's OVR rose a few cycles after the STATR load
+  that showed BSY low, between it and the tail's DATAR read, so the flag
+  outlived the loop (STATR 0x42 after it, OVR and TXE); the next request on
+  the engines then ended `spi_dma_fault` at its start through the overrun
+  guard, and a block it left running ended later with SCK still moving - 16 to
+  48 of the 192 pairs in a run, in about half the runs. So the tail also waits
+  for the frame's own mark in the receive buffer, OVR or a lone frame's RXNE,
+  and the engined host empties the receive buffer and clears OVR before its
+  engines start, ERRIE rising with the transmit request that starts the
+  clock: 0 of 192 pairs in each of eleven runs since. The letter stages the
+  tail too, 2048 polled writes of two frames over both placements with STATR
+  read right after `start()`: with the old tail a flag was left in 10 to 12 of
+  them every run, all in modes 1 and 3 (CPHA = 1), and none in ten runs since.
 - **The SPI stack under the preemptive kernel** (`test_x035_rubato_link`
   key `y`, 120 verdicts, on each scheduler placement, the CH32V006's
   `spi_peer` its client, every data window in a CPOL = 1 mode its client
@@ -922,9 +942,10 @@ gap list).
   ([dma.md](dma.md)) - and a polled request of 64 on the engined host over it runs its loop to
   `spi_ok`, no channel touched and no channel interrupt: a polled request
   depends on neither. The engines over the same channel never
-  claim a completion (the suite's bound answers them): this is the failure
-  the host cannot see, a timeout's and `recover()`'s, and with TIM1 reset and
-  `recover()` run, both paths complete `spi_ok`.
+  claim a completion: the transmit side keeps clocking, the second frame
+  overruns the unread first, and the guard the host raises with the block
+  ends it `spi_dma_fault` from SPI1's vector, before the suite's own bound;
+  with TIM1 reset and `recover()` run, both paths complete `spi_ok`.
 - **The block's own transmit request outlives its gate while SPE stands**
   (letter f): SPE up as a host with nothing written - TXE standing - and
   TXDMAEN set with no channel enabled; channel 3's next block then
@@ -1001,13 +1022,6 @@ Driver gaps, each with its reason:
 Implemented but not bench-verified, each with what would measure it:
 
 - The busy check's refusal answered in `start()`'s returned value, never in `status()`: its busy-check letter judges it over 64 leads on the engines whose end lands beside a refused call; owed, no board of this family on the desk.
-- **`error_isr()` ending a block whose receive channel was starved**: the
-  host raises ERRIE with its two requests and ends a block on an overrun
-  `spi_dma_fault`, the design measured on the CH32V203C8T6, where with no
-  interrupt of the block armed such a block never ended ([the CH32V203
-  SPI page](../ch32vx03/spi.md), letter u). A letter of `test_x035_spi` like it -
-  an engined block with a copy on channel 1 at very_high, the request
-  judged to end within its own time plus the copy's - would measure it here.
 
 - **Letter s's verdict that every block ended** and letter x's that the
   command channel answers after the slips: a run of each letter would

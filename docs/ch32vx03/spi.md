@@ -1343,7 +1343,14 @@ other's `spi_peer` - in the one after it.
   and 3, every run) and in a few runs of the CH32V303VCT6's instances (66 to 73,
   and once 118), BSY last seen up on that sample or a turn or two after it. The
   flag never leads the pad's return to idle, where an early end would show it
-  up to half a bit, 256 cycles, ahead.
+  up to half a bit, 256 cycles, ahead. The letter also stages the transmit-only
+  tail: 2048 polled writes of two frames an instance, the four modes at /256
+  and /64, STATR read on the instruction after `start()` - no OVR and no RXNE
+  left on the CH32V203C8T6 or the CH32V303CBT6, ten runs each (the CH32X035
+  drops BSY before such a write's last frame lands and left one in 10 to 12 of
+  2048: [its SPI page](../ch32x035/spi.md), letter g). The engined host empties
+  the receive buffer and clears OVR before its engines start all the same, so
+  a block never depends on what the last polled request left.
 - **A POLLED WAIT THAT RUNS OUT ends `spi_stalled`** (letter f, both
   parts): a polled write of 16 frames started with SPI1's gate closed
   under the engine - every STATR load reading zero, so TXE never comes -
