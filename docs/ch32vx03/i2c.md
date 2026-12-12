@@ -185,10 +185,9 @@ What the host waits for, and where - five places, each bounded:
   polls of at most sixteen STAR1 reads each, before it leaves a byte, or
   the repeated START, to the buffer interrupt.
 - **The end of a read of three bytes or more on the pump**, for the
-  last byte's RxNE: at most 100 000 STAR1 polls, whose answer the code
-  discards - when they run out, DATAR is read regardless and the tenure
-  reported `i2c_ok` with what it holds; no correct program spends them ("Not
-  covered yet").
+  last byte's RxNE: at most 100 000 STAR1 polls - when they run out the
+  tenure ends `i2c_bus_error` with that byte unread and the buffer's last
+  byte as it was; no correct program spends them ("Not covered yet").
 - **A write's completion that finds BTF up**, behind a late channel or a late
   vector, for the last byte's end: about two bytes from a live client, in the
   DMA vector ("The DMA rows", below).
@@ -647,8 +646,11 @@ a target's addresses: one 7- or 10-bit own address, an optional second
 ### The resource
 
 `I2c<n>` is the register block: its gate and its RCC reset, the timing
-written with PE clear, the own addresses, the enable, the software
-reset, every control bit as a verb (START, STOP, ACK, POS, the general
+written with PE clear, the own addresses, the enable, `pe_cycle()` (PE
+cleared and set again, ACK and ALERT - the two bits 19.12.1 has the cycle
+clear (ACK's clear measured, ALERT's not) that
+are the program's settings rather than one transfer's - written back as it
+found them), the software reset, every control bit as a verb (START, STOP, ACK, POS, the general
 call, NOSTRETCH, PEC and its next-byte bit, the SMBus mode and type,
 ARP, the alert, the DMA enable with LAST), the data register, both
 status words with the sequences that clear ADDR, STOPF and the errors,
@@ -663,8 +665,13 @@ bus clock and claims the pads open-drain; `commit()` re-solves them
 after a clock change, and under a `DynamicClock` the host's `serves()`
 refuses a rate whose PB1 is outside 19.12.2's 4..60 MHz window - FREQ has
 no legal value there - at compile time, while a speed a served rate cannot
-make is refused per request; `speed_ok()`, `timing_of()` and `scl_hz()` report
-what a speed resolved to. The Request's `engine` field names the
+make is refused per request. A `commit()` that still meets such a rate (the
+landing on the internal oscillator after a failed switch, a forced commit)
+writes no register and keeps the rows the registers hold, so `recover()`
+and the unwedge behind it write back the block's own timing and FREQ, and
+every request is refused until a rate with a row comes back; `speed_ok()`,
+`timing_of()` and `scl_hz()` report what a speed resolved to (at such a
+rate, the kept row at the new bus rate). The Request's `engine` field names the
 mechanism of its data halves (`I2cEngine::interrupt` by default,
 `I2cEngine::dma`), and `has_dma` says whether the host was given its two
 engines. `start()` returns true when it answers the request itself,
@@ -714,7 +721,8 @@ surface is `addressed()`, `answer_address()` (which also says whether
 the host reads), `data_ready()`/`take()`, `data_wanted()`/`give()`,
 `acknowledge()`, `stop_seen()`/`clear_stop()`, `host_nacked()`, and
 `flush()`, the PE cycle that throws away a byte the controller never
-clocked. `service()` and `error_service()` are the two ISR bodies, each
+clocked and leaves ACK as the program set it: a client told
+`acknowledge(false)` still refuses its address after a flush. `service()` and `error_service()` are the two ISR bodies, each
 reporting one `I2cClientEvent`, and a polled client calls `service()`
 from its loop instead (the polled target below). A `stop` event can come
 when no tenure for this target is in progress: a START condition followed
@@ -1009,7 +1017,15 @@ they differ. In this section a letter with no suite named is `test_vx03_i2c`'s.
   aiming at 0x11 it keeps the bus (`i2c_nack_addr` here, nobody being at
   0x11) and the far controller reports the loss. The far controller sets its
   START on this board's hand-made STOP: set inside the window before it, its
-  tick would release it alone ("A START on a busy bus" above).
+  tick would release it alone ("A START on a busy bus" above). Letter `i` on
+  the CH32V203C8T6, ten runs with the CH32V303CBT6 on `twi_peer`: both
+  directions as prescribed and the losing round again through the DMA host
+  under `dma` (`i2c_arb_lost`), three races a run and none missed; its
+  client half took the far controller's six bytes exact with one STOP event
+  behind them, its pads reading SCL high 4.7 to 5.0 us after the last byte
+  and SDA 4.7 to 5.0 us after SCL (one sample every 358 ns), and saw no
+  match, no byte and no STOP event for a tenure to 0x23 past it, in every
+  run.
 - **The target half answers a real controller.** With the host released
   and `I2cClient<1>` at its own address, the far controller wrote six
   bytes into it: one address match, six bytes byte-exact, the tenure
@@ -1049,7 +1065,24 @@ they differ. In this section a letter with no suite named is `test_vx03_i2c`'s.
   idle port; `flush()` belongs where the question is real, after the
   host's closing NACK. The PE cycle it runs spares the configuration:
   both own addresses, CKCFGR, RTR and CTLR2 all read back what they
-  held, and only ACK has to be put back up.
+  held. The cycle takes ACK down (19.12.1's sentence is garbled): letter
+  `j` reads ACK at 0 with PE down and at 0 again once PE is up, before any
+  write-back, ten runs on each part; `pe_cycle()` writes ACK back as it
+  found it, and letter `j` reads it back up on a client that had it up and
+  down on one the program had told `acknowledge(false)`.
+- **The client across a `DynamicClock`'s round** (letter `m`, ten runs on
+  each part, the CH32V203C8T6 and the CH32V303CBT6, the other board on
+  `twi_peer`): this board's target brought up once at 96 MHz under a clock
+  of 96 and 8 MHz and never initialized again. Told `acknowledge(false)`,
+  the far controller's write was refused at the address
+  (`i2c_nack_addr`, no byte taken) with no round and again after a round
+  to 8 MHz and back - ACK as the program set it survives the commit. With
+  ACK on, FREQ read 8 at 8 MHz (PB1 8) and 48 back at 96, as the new PB1
+  wants, and the far controller's two-byte write was taken whole and
+  byte-exact at 8 MHz and again after the round back (`i2c_ok`). A STOPF
+  made by a START and a STOP by hand, left unread, was still standing at
+  8 MHz and back at 96: the commit clears no flag. Every run alike on both
+  parts.
 - **A far target stuck mid-byte** (letter `n`): a read of zeros from the
   far target cut off a few bit times into its first byte by taking this
   host through its reset line leaves that target holding SDA low with
@@ -1120,10 +1153,13 @@ they differ. In this section a letter with no suite named is `test_vx03_i2c`'s.
   the CH32V303VCT6), 405 thousand bytes moved, not one failure at either
   end, and every byte read checked against the far end's counting
   sequence with none out of step.
-- **A held SDA answered by `start()`, and `unstick()` freeing it** (letter b on the
-  CH32V303CBT6, ten runs): the far chip holding SDA low, a tenure into it is answered
-  `i2c_line_held` by `start()` itself with no START on the wire, and `unstick()`
-  reported four pulses, four SCL rising edges counted on the pad by a timer.
+- **A held SDA answered by `start()`, and `unstick()` freeing it** (letter b, ten runs
+  on the CH32V303CBT6 and ten on the CH32V203C8T6, the other board on `twi_peer`): the
+  far chip holding SDA low, a tenure into it is answered `i2c_line_held` by `start()`
+  itself with no START on the wire, and `unstick()` reported four pulses, four SCL rising
+  edges counted on the pad by a timer. On the CH32V203C8T6 an absent address answered
+  `i2c_nack_addr` for a probe and a write alike, BUSY clearing 9 us after the engine
+  answered, in every run.
 - **The remedies under a held clock** (letter v, ten runs on each part): the far target
   holding SCL 45 ms behind a write of two, this host's STOP standing. `unstick()` answers
   `i2c_unstick_clock_held` in 9 us, after its one half bit, pulsing nothing and SCL still
@@ -1568,7 +1604,10 @@ Driver gaps:
   as no target, so the client is not followed and the host's commit runs
   over it (its PE cycle cutting the client's tenure and taking its flags);
   and a host a program made addressable by hand through the resource
-  reads as a target, so its timing is not re-derived by a round.
+  reads as a target, so its timing is not re-derived by a round. The
+  host's PE cycle over such a client also takes its ACK down by 19.12.1
+  (measured on the bare cycle, letter `j`), which the
+  client's own `pe_cycle()` would have kept.
 - The byte more a read of three bytes or more can take under `dma` (the top of this page): POS has no
   equal past two bytes, and holding a read's tail to the event vector, the chapter's BTF
   procedure, costs every such read two event entries; not chosen.
@@ -1601,10 +1640,6 @@ Driver gaps:
 
 Implemented, not bench-verified (each with what would measure it):
 
-- Letters b and i on the CH32V203C8T6 - a held SDA answered by `start()`, the two hosts
-  raced on one STOP: they sit in the suite's first images on that part, which these runs
-  did not take; ten runs of them would measure them there (both are measured on the
-  CH32V303CBT6, Bench findings).
 - **`I2cClient` on a bus with another target.** A STOP behind an address nobody
   acknowledged raises no `stop` event here, and a START followed by a STOP with no
   clock between them raises one (the bench findings); whether the STOP of a tenure
@@ -1637,16 +1672,27 @@ Implemented, not bench-verified (each with what would measure it):
 - **NOSTRETCH, and the overrun it admits.** The option is written and
   read back; measuring it wants a controller that will not wait, which
   the peer's host is not.
-- **The client across a `DynamicClock`'s round** (letter m): told
-  `acknowledge(false)` and carried to 8 MHz (PB1 8) and back with no
-  `init()` between, the far controller still refused as with no round;
-  with ACK on, FREQ read back at each rate and a write taken whole at 8
-  MHz and again at 96; a STOPF left unread across a round, still standing
-  after it - written and built, not yet run; ten runs on each board of the
-  pair, the other on `twi_peer`, would measure it (the host's commit is
-  measured, Bench findings). A tenure in flight across the switch is not
-  staged by any letter; a far host told to write at the moment of the
-  switch would measure what it sees.
+- **A host's `commit()` at a rate with no row.** That it writes no
+  register, keeps the rows the registers hold and refuses every request
+  until a rate with a row comes back (The host, above) is read from the
+  code: no letter of `test_vx03_i2c` commits a PB1 outside 19.12.2's 4..60
+  MHz window. A letter that commits such a rate, judges a request refused
+  `i2c_rejected`, runs `recover()` and reads FREQ, CKCFGR and RTR back
+  would measure it.
+- **A tenure in flight across a client's clock round.** Letter `m`
+  re-times the client between tenures (Bench findings); a far host told
+  to write at the moment of the switch would measure what it sees.
+- **`flush()` keeping the ACK the program set.** On the wire (letter
+  `1`): ACK lowered at the first of two reads, `flush()` at its closing
+  NACK, the far controller's second address judged refused; and with ACK
+  raised after the flush, the second read answered and exact. On the
+  register alone (letter `j`): ACK lowered, a flush, ACK read back down;
+  and ACK printed across a bare PE cycle, the fact this page does not yet
+  state.
+  Written and built, not yet run; ten runs of each on each board of the
+  pair, the other on `twi_peer` for letter `1`, would measure them. ALERT kept across the cycle is read from
+  the code alone: no letter drives the alert, and a letter that sets it
+  before a flush and reads it back would measure it.
 - **I2C1's second column, PB8/PB9.** The pads are bonded on both
   boards' parts and the remap is refused where they are not; both
   boards' bus is on PB6/PB7 (and the evaluation board's PB8 carries a
@@ -1668,8 +1714,8 @@ Implemented, not bench-verified (each with what would measure it):
   the pump, a read of three or more bytes sets STOP at its
   second BTF, reads byte N-1 and waits for byte N's RxNE with a bound of
   100 000 polls, tens of milliseconds at the poll length letter `t` times (this loop is
-  not timed), every other interrupt held out, whose answer is discarded: when the bound
-  runs out, DATAR is read regardless and the tenure reported `i2c_ok` with what it holds
+  not timed), every other interrupt held out: when the bound runs out the tenure ends
+  `i2c_bus_error`, byte N unread and the buffer's last byte as it was
   (`receive_step()` and `wait_until()` in
   [brio/ch32vx03/i2c.hpp](../../brio/ch32vx03/i2c.hpp)). No correct program reaches it:
   at that BTF byte N is already in the shifter, so its RxNE follows the read of N-1

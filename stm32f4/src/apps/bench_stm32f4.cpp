@@ -2469,15 +2469,9 @@ extern "C" void I2C1_ER_IRQHandler() {
         i2c_peer_meter.enter();
         if (I2cTarget::error_service() == I2cClientEvent::nacked) {
             // The host's closing NACK: the byte the shifter asked for ahead
-            // of it is dropped by a PE cycle (27.6.1: the address and the
-            // timing survive it), held down a few bus cycles.
+            // of it is dropped by the client's flush(), a PE cycle.
             i2c_serving = false;
-            I2c<1>::disable();
-            (void)I2c<1>::enabled();
-            (void)I2c<1>::enabled();
-            (void)I2c<1>::enabled();
-            I2c<1>::enable();
-            I2c<1>::ack(true);
+            (void)I2cTarget::flush();   // its answer only says whether DR was full
         }
         i2c_peer_meter.leave();
         return;

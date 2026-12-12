@@ -126,9 +126,13 @@
  * a second over four million reads and a roll-over of the low half: the
  * retry never fired and no read was ever torn - but the count does step
  * backwards by up to three ticks now and then, which is a read crossing
- * back out of the RTC's clock domain and seeing a stale copy. A program
- * that reads this counter faster than it ticks cannot assume the number
- * only grows.
+ * back out of the RTC's clock domain and seeing a stale copy. The tick
+ * there was one RTCCLK period (a prescaler of one), so the three are
+ * three periods of RTCCLK, some 92 us; at a slower tick a copy that old
+ * is at most one count behind, if the lag is one of time - only that
+ * rate was measured, so a reader at another tick assumes up to three
+ * counts. A program that reads this counter
+ * faster than it ticks cannot assume the number only grows.
  *
  * The alarm and the prescaler reload are write-only: RTC_ALRMH/L and
  * RTC_PSCRH/L cannot be read back at all (6.3.3, 6.3.4, 6.3.9, 6.3.10).

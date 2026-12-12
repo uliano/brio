@@ -308,29 +308,13 @@ uint8_t matched_address() {
 }
 
 /// The byte a target transmitter was asked for and the controller never
-/// took - see the header. TAKEN AT THE END OF EVERY READ TENURE, not
-/// only when TxE says DR is full: the flag cannot see the SHIFTER, and a
-/// tenure closed with TxE standing has been measured to leave a byte
-/// inside anyway - after which the next read HANGS, this end holding SCL
-/// with no flag raised at either end.
-///
-/// PE IS DOWN FOR A FEW BUS READS AND NOT ONE INSTRUCTION LONGER. The
-/// block wants the LEVEL - two adjacent stores are one bus cycle and the
-/// state machine does not always see them - but a controller that puts
-/// its next START on the wire microseconds after the one it just closed
-/// finds a deaf target if the window is a microsecond wide (measured:
-/// the next tenure's address matched and the clock then stopped). Three
-/// reads of the register are the shortest window that is still a level.
-/// True when DR was visibly full, which is what the console counts as
-/// `dropped=`.
+/// took - see the header. TAKEN AT THE END OF EVERY READ TENURE through
+/// the client's flush(), which runs its PE cycle whatever TxE says (the
+/// flag cannot see the SHIFTER) and holds PE down for a level and no
+/// longer (stm32f4/i2c.hpp). True when DR was visibly full, which is what
+/// the console counts as `dropped=`.
 bool drop_unclocked_byte() {
-    const bool had_one = !Client::data_wanted();
-    Raw::disable();
-    (void)Raw::enabled();
-    (void)Raw::enabled();
-    (void)Raw::enabled();
-    Raw::enable();
-    Raw::ack(true);   // a control bit, so the PE cycle took it down
+    const bool had_one = Client::flush();
     if (had_one) {
         ++flushes;
     }

@@ -76,7 +76,9 @@
 //      judged on the ruler where the pull-up's state is read, independently
 //      of the device's stamps - and the host's fresh enumeration
 //   o  PRINT NEVER WAITS ON THE HOST: onto the port detached (closed:
-//      nothing written, at once) and onto the port configured with no
+//      nothing written, at once) - then 200 ms detached, the kernel turned,
+//      and the device still detached, no bus reset counted, the block's
+//      clock gated - and onto the port configured with no
 //      program on the host reading it (what fits written, the rest dropped,
 //      at once); what it poured is discarded
 //   c  ENDPOINT ZERO'S HAND-OVER, TIMED: the device detached and the block
@@ -657,6 +659,11 @@ void tu_reattach() {
 // =============================================================================
 // o - print never waits on the host
 // =============================================================================
+/// Letter o's window with the device detached: twice the 100 ms within
+/// which the host/device controller was measured to call a detached bus's
+/// SE0 a reset (ch32vx03/usbfs.hpp).
+constexpr uint32_t detached_window_ms = 200;
+
 void to_print() {
     // The bound of both verdicts: a print of the 64 characters below that
     // waits on nothing is its formatting and one refused or short write -
@@ -677,6 +684,25 @@ void to_print() {
                   "gave the bus count back",
                   closed.state == PortState::closed && closed.written == 0u && closed.dropped == 64u &&
                       closed_us <= 200u && P::bus_masters_active() == 0u);
+    // THE DETACHED DEVICE HEARS NOTHING OF THE BUS. With the pull-up down
+    // the bus is SE0 - the host's two pull-downs and nobody's pull-up - and
+    // a running transceiver takes that for a bus reset (the host/device
+    // controller, measured: one within 100 ms of every detach,
+    // ch32vx03/usbfs.hpp). The detach's own dispatch drops the pull-up and
+    // releases the block - its line disabled, the block in reset, its clock
+    // gated - so no reset can come after the reply; a window of twice that
+    // 100 ms, the kernel turned throughout, then the state read.
+    const UsbDeviceTallies d0 = Device::tallies();
+    pump_window_ms(detached_window_ms, [] {});
+    const UsbDeviceTallies d1 = Device::tallies();
+    const UsbBusState after = Device::state().state;
+    print(console, "  detached for ", detached_window_ms, " ms: state=", state_name(after), ", resets +",
+          since(d1.resets, d0.resets), ", pull-up ", UsbBlock::pulled_up() ? "UP" : "down", ", block clock ",
+          UsbBlock::clocked() ? "ON" : "gated", crlf);
+    bench.verdict("detached for 200 ms with the kernel turned, the device is still detached: no bus reset counted, "
+                  "the pull-up down, the block's clock gated",
+                  after == UsbBusState::detached && since(d1.resets, d0.resets) == 0u && !UsbBlock::pulled_up() &&
+                      !UsbBlock::clocked());
     if (!back_on_the_bus()) {
         bench.verdict("the device configured again (the host enumerates it)", false);
         return;

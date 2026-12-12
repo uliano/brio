@@ -60,10 +60,14 @@
 //      bound, the synchronization a wake owes, the tree coming back on
 //      the HSI and the time the task takes to put it back, and the tick
 //      the deep branch of the idle path drops
-//   e  THE TIMED SITE UNDER A REAL KERNEL: a time event five hundred
-//      milliseconds out, the loop idling into a Stop, the alarm placed
-//      by the site and its counter read as the witness - the event
-//      served on the WALL and never early
+//   e  THE TIMED SITE UNDER A REAL KERNEL: first the alarm a disarm
+//      leaves behind - a round that placed one and was disarmed before
+//      it fired, then a Stop armed with nothing waiting, the old alarm's
+//      count waited out awake: no vector, the Stop still armed, the line
+//      closed; then a time event five hundred milliseconds out, the loop
+//      idling into a Stop, the alarm placed by the site and its counter
+//      read as the witness - the event served on the WALL and never
+//      early
 //   f  THE VOTE ROUND: one not-ok ends it, a standing lock clamps the
 //      depth, the deadline guard refuses a deep round before anyone is
 //      asked, and an arm over a running DMA channel - of either
@@ -117,7 +121,7 @@
 //      a boot that found it elsewhere
 //
 // build: boards = v203c6,v203c8,v303cb,v303vc
-// build: groups = abcdh,efgijrx,kwp,l
+// build: groups = abcdh,efgij,kwp,lrx
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -242,6 +246,10 @@ uint32_t boot_sctlr = 0;
 uint32_t boot_dbg = 0;
 bool boot_pwr_gate = false;
 bool site_ready = false;
+/// The alarm's line as Timed::init() left it, read in main() before the
+/// kernel's first init (the manager's, a disarm, closes it too): letter a
+/// judges it closed.
+bool line_closed_at_init = false;
 
 /// Which body the alarm's vector runs: the raw recorder of letter d or
 /// the timed site's own four acts.
@@ -481,11 +489,17 @@ void ta_found() {
     if (site_ready) {
         Pwr::clear_flags();
         const bool clear_before = !Pwr::wakeup_flag();
-        // The alarm's own vector is already armed by the site's init, and
-        // its body clears ALRF - so what says the alarm arrived is the
-        // handler's own count and not the flag it acknowledged.
+        // The site's init left the alarm's line closed (it opens it only
+        // for an alarm of its own), so the letter opens it, as every
+        // letter that places a raw alarm does; the vector's body clears
+        // ALRF - so what says the alarm arrived is the handler's own count
+        // and not the flag it acknowledged.
+        bench.verdict("the timed site's init() leaves the alarm's line closed, its interrupt and its event "
+                      "both (read in main() before any kernel init)",
+                      line_closed_at_init);
         timed_round = false;
         alarm_hits = 0;
+        (void)Rtc::arm_wake(true);
         const uint32_t at = place_alarm(3);
         const uint32_t took = us_until([] { return alarm_hits != 0u; }, 20'000u);
         const bool raised = Pwr::wakeup_flag();
@@ -1071,6 +1085,80 @@ void pump_until_blip(uint32_t guard_ms) {
     }
 }
 
+/// The deadline of the round letter e disarms before its alarm fires,
+/// and the counts the site places for it: 200 x 1024 / 1000 = 204.8,
+/// rounded up (counts_for()).
+constexpr uint32_t stale_deadline_ms = 200;
+static_assert(Timed::counts_for(stale_deadline_ms) == 205u);
+/// Where the old alarm's vector would have run by, in counts after the
+/// settled count read before the round: the site's own read of the count
+/// lies under one count after that one (the arm between them is tens of
+/// microseconds, a count 976 us), the event comes on the armed count or
+/// the one after it (letter d), and one count more leaves the vector -
+/// microseconds long - behind: placed + 1 + 1 + 1.
+constexpr uint32_t stale_seen_by = Timed::counts_for(stale_deadline_ms) + 3u;
+/// The wait's time-out, which is no verdict of the old alarm's (the wait
+/// failing is): the counts above and the three a stale read of the count
+/// can lag (rtc_since() only reads late), 211 counts of 976.5625 us =
+/// 206 ms, with the two crystals' disagreement (under 0.1 %) and a
+/// margin of a fifth over it: 250 ms on the HCLK ruler.
+constexpr uint32_t stale_wait_us = 250'000;
+static_assert((stale_seen_by + 3u) * 1'000'000u / tr_hz < stale_wait_us);
+
+/// THE ALARM A DISARM LEAVES BEHIND (ch32vx03/sleep.hpp, "The alarm's
+/// line"): a round that placed an alarm and was disarmed before it fired -
+/// what the manager's first event after a foreign wake does - then a Stop
+/// armed with NOTHING waiting. The alarm register still holds the old
+/// value, and the counter still reaches it; with the line left open its
+/// vector would run the site's four acts on a round that placed no alarm:
+/// the baseline consumed and the Stop put back to a Sleep, the next Stop
+/// demoted for no deadline. Staged AWAKE, the Stop armed and never
+/// entered, so the letter needs no way back of its own: a vector that does
+/// not run here wakes nothing in a real Stop either, and one that ran
+/// would have ended it.
+void te_stale_alarm() {
+    const uint32_t hits0 = alarm_hits;
+    const uint32_t c_ref = settled_count();
+    Probe::deadline.arm(stale_deadline_ms);
+    const bool first = Timed::arm(SleepDepth::deep) && Timed::alarm_armed();
+    const uint32_t placed = Timed::last_counts();
+    Timed::disarm();
+    Probe::deadline.disarm();
+    const bool nothing_waiting = !TimeEvents<P>::ticks_to_next().has_value();
+    const bool second = Timed::arm(SleepDepth::deep) && !Timed::alarm_armed();
+    const bool closed = !Exti::interrupt(Rtc::wake_line) && !Exti::event(Rtc::wake_line);
+    const uint32_t waited = us_until([c_ref] { return rtc_since(c_ref) >= stale_seen_by; }, stale_wait_us);
+    const uint32_t hits = alarm_hits - hits0;
+    const SleepDepth still = Timed::armed();
+    const bool stop = Pwr::mode() == PwrMode::stop;
+    // The witnesses of the match itself: ALRF up (the counter did reach
+    // the old value) and no flag on the closed line.
+    const bool matched = Rtc::alarmed();
+    const bool line_flag = Exti::pending(Rtc::wake_line);
+    Timed::disarm();
+    print(serial, "  the alarm a disarm leaves behind: ", placed, " counts placed and disarmed, a Stop armed with ",
+          nothing_waiting ? "nothing" : "SOMETHING", " waiting, its line ", closed ? "closed" : "OPEN", "; ",
+          waited, " us waited past the old count, the vector ran ", hits, " time(s), the site armed at depth ",
+          static_cast<uint32_t>(still), "; ALRF ", matched ? "up" : "DOWN", ", the line's flag ",
+          line_flag ? "UP" : "down", crlf);
+    // A tick may pass between the time event's arm and the site's: the
+    // deadline the site reads is 200 or 199 ticks, 205 or 204 counts.
+    bench.verdict("the round placed its alarm and the next one, with no time event left, placed none",
+                  first && placed >= Timed::counts_for(stale_deadline_ms - 1u) &&
+                      placed <= Timed::counts_for(stale_deadline_ms) && nothing_waiting && second);
+    bench.verdict("THE ALARM A DISARM LEAVES BEHIND IS TAKEN DOWN: past the count it was placed for, its "
+                  "vector never ran, and the Stop armed after it is still a Stop - SLEEPDEEP read back - "
+                  "where a line left open would have run the four acts and put it back to a Sleep",
+                  waited != 0u && hits == 0u && still == SleepDepth::deep && stop);
+    bench.verdict("and the old alarm DID match while the line was closed - ALRF up - and the closed line "
+                  "raised no flag of its own (a line enabled nowhere raises none, measured here for the "
+                  "alarm's line)",
+                  matched && !line_flag);
+    bench.verdict("and between rounds the line is closed, its interrupt and its event both - the site "
+                  "opens it for an alarm of its own and for nothing else",
+                  closed);
+}
+
 void te_kernel() {
     if (!site_ready) {
         bench.verdict("the timed site's RTC is up (the crystal, a 1024 Hz tick)", false);
@@ -1090,6 +1178,12 @@ void te_kernel() {
                   "ticks of a span rounded DOWN so a resync is short",
                   Timed::counts_for(500u) >= 512u && Timed::ticks_for(1024u) <= 1000u);
 
+    te_stale_alarm();
+
+    // The 500 ms round below is also the proof that a placement opens the
+    // line a take-down closed: one that did not would leave the loop in a
+    // Stop nothing ends, and the bench's hang report would be the verdict.
+    Probe::clear();
     console_drain();
     const uint32_t c0 = Rtc::count();
     const uint32_t k0 = Ticker::ticks();
@@ -2665,6 +2759,7 @@ int main() {
     brio::enable_interrupts();
 
     site_ready = Timed::init();
+    line_closed_at_init = !Exti::interrupt(Rtc::wake_line) && !Exti::event(Rtc::wake_line);
 
     bench.letter('a', "what the boot found: the debug bits, the mode pair, the two flags",
                  ta_found);

@@ -519,13 +519,32 @@ both roles - the alarm on EXTI line 17 as the wake, the counter as the
 witness of the span slept - and so lifts the restriction that a program
 with armed time events must not Stop. Beside the model's three verbs it
 has `init` (route the clock, start the oscillator, set the prescaler,
-arm the line), `ready`, `alarm_armed`, `place_alarm`, `counts_for`,
-`ticks_for`, `resync`, `last_advance`, `last_counts`, and `isr`, the
-four-act body the application binds to the alarm's vector. That binding
-is not optional: `init()` enables the line in the interrupt controller,
-and an unbound vector on this target's crt is a spin. The site also owns
-the RTC whole - the domain gate, the clock select, the prescaler and the
-alarm - so a program using it does not drive that counter elsewhere.
+point EXTI line 17 at the alarm), `ready`, `alarm_armed`, `place_alarm`,
+`counts_for`, `ticks_for`, `resync`, `last_advance`, `last_counts`, and
+`isr`, the four-act body the application binds to the alarm's vector.
+That binding is not optional: `init()` enables the vector's line in the
+interrupt controller, and an unbound vector on this target's crt is a
+spin. The site also owns the RTC whole - the domain gate, the clock
+select, the prescaler and the alarm - so a program using it does not
+drive that counter elsewhere.
+
+The alarm's EXTI line is open only while an alarm of the site's own
+stands. The alarm register has no enable and is write-only (RM 6.3.9,
+6.3.10), the counter raises the alarm event whenever it reaches the
+value, and the register keeps that value through every reset but the
+backup domain's (6.2.2): an alarm a `disarm()` left in the register -
+after a wake by another interrupt - or one written before the boot would
+otherwise end a later Stop that placed none, and its vector would put
+that round back on Sleep. So `init()` leaves the line's interrupt and
+event disabled, `place_alarm()` enables both after the write with the
+flags cleared, and `disarm()` - and an `arm()` into Stop that places no
+alarm because no time event waits; an `arm()` into Sleep leaves the line
+as it was - disables them and clears what stood, and so does the alarm's vector once
+it has served the alarm. A line enabled nowhere raises no flag
+([pin.md](pin.md), the EXTI section), so a match while it is closed wakes
+nothing. The two enable registers are every line's: the Exti verbs mask
+interrupts around each read-modify-write, so the manager's handler and
+another context configuring another line lose no bit to each other.
 
 `TimedSleepConfig` states the RTC's rate and the tick wanted out of it,
 `timed_sleep_divider` and `timed_sleep_tr_hz` derive the prescaler and
@@ -599,6 +618,14 @@ silicon can measure while its core is stopped ONE RTCCLK PERIOD, thirty
 microseconds. Every letter that stops or stands the chip by arms the
 RTC's alarm as its way back first, and a Standby is entered only once
 that counter has been seen counting.
+
+**The alarm a disarm leaves behind is taken down, on both parts.**
+Letter e's first leg places an alarm 200 ms out, disarms before it
+fires, arms a Stop with nothing waiting and waits past the old count
+awake: the vector never ran, the Stop is still armed, the line is
+closed, and the old alarm matched (ALRF up) with no flag raised on the
+closed line. Letter a judges the line closed after `init()`. Ten runs of
+each on the CH32V203C8T6 and ten on the CH32V303CBT6, all passed.
 
 ### On the CH32V203C8T6
 
@@ -939,6 +966,18 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- **Two adjacent counter reads both lagging.** The timed site reads
+  the counter twice once the line is open, because a read now and then
+  lags it by up to three counts (ch32vx03/rtc.hpp): the second read
+  catches a lagging first one. If both lagged past an alarm already
+  due, the Stop would wait for another wake. Whether two adjacent reads
+  can both lag is not measured: the RTC suite's carry loop run at the
+  site's 1024 Hz, counting adjacent pairs, would measure it.
+- **A match on the closed line wakes nothing from a real Stop.** Letter
+  e's leg is staged awake, and the claim for a Stop rests on 2.3.3 (a
+  Stop ends on an EXTI line's interrupt or event); a Stop armed with no
+  deadline needs a second wake to come back from, and letter l's console
+  rescue is the instrument that would measure it.
 - **Letter j on the CH32V203C8T6** - a Sleep ended by TIM3's edge on
   the wire: it builds for that part and its 32 KB tier, and what would
   measure it is a wire from PA6 to PA1, which that board does not carry

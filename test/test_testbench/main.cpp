@@ -248,26 +248,48 @@ TEST_CASE("a refused registration leaves the original letter running") {
     CHECK(contains(Capture::text, "-- [a] the first thing\r\n"));
 }
 
-TEST_CASE("a letter registration refused fails every all-key run, and says so") {
+TEST_CASE("a letter registration refused fails every run, by name included, and says so") {
     Capture::clear();
     order.clear();
+    // Letters that judge nothing of their own (and touch no other bench):
+    // every FAIL below is the refusal's.
     brio::TestBench<Capture, 2> small;
-    REQUIRE(small.letter('a', "one", ta));
-    REQUIRE(small.letter('b', "two", tb));
+    REQUIRE(small.letter('a', "one", +[] { order.push_back('a'); }));
+    REQUIRE(small.letter('b', "two", +[] { order.push_back('b'); }));
     CHECK(!small.letter('c', "three", tc));       // the table is full
     CHECK(!small.letter('a', "again", tb));       // the key is taken
 
-    // By name nothing changes: the letter's own verdicts are its own.
+    // The menu says it on its first line.
+    small.menu();
+    CHECK(Capture::text.rfind("  (a letter was refused at registration: see letter())\r\n", 0) == 0);
+
+    // By name: the letter that did register runs, and its run fails on the
+    // refusal, inside its own tally.
+    Capture::clear();
     const auto one = small.handle('a');
     REQUIRE(one.has_value());
-    CHECK(one->fail == 0);
+    CHECK(one->fail == 1);
+    CHECK(contains(Capture::text, "  FAIL  a letter was refused at registration"));
+    CHECK(find_marked(Capture::text, "-> ") != "");
+    CHECK(contains(find_marked(Capture::text, "-> "), "1 fail"));
 
+    // Under the all-key: each letter run fails once, and the run once more.
     Capture::clear();
     const auto all = small.handle('z');
     REQUIRE(all.has_value());
     CHECK(contains(Capture::text, "  FAIL  a letter was refused at registration"));
-    CHECK(all->fail == 1);
+    CHECK(all->fail == 3);
     CHECK(contains(Capture::text, " fail\r\n"));
+
+    // A half resumed after a reset, closed by hand through end_letter():
+    // it fails on the refusal too.
+    Capture::clear();
+    small.reset_tally();
+    small.verdict("the half after the reset", true);
+    small.end_letter();
+    CHECK(small.failed() == 1);
+    CHECK(contains(Capture::text, "  FAIL  a letter was refused at registration"));
+    CHECK(contains(find_marked(Capture::text, "-> "), "1 pass, 1 fail"));
 }
 
 TEST_CASE("a bench that refused nothing prints no such line") {
@@ -276,6 +298,8 @@ TEST_CASE("a bench that refused nothing prints no such line") {
     Bench b = make();
     active = &b;
     (void)b.handle('z');
+    (void)b.handle('a');
+    b.menu();
     CHECK(!contains(Capture::text, "refused at registration"));
 }
 

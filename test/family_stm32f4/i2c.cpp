@@ -159,6 +159,7 @@ void resource_smoke() {
     S::enable();
     (void)S::enabled();
     S::disable();
+    S::pe_cycle();
     S::software_reset();
 
     S::start();
@@ -315,6 +316,7 @@ void client_smoke() {
     (void)Peer::data_wanted();
     Peer::give(0x33u);
     Peer::acknowledge(true);
+    (void)Peer::flush();
     (void)Peer::stop_seen();
     Peer::clear_stop();
     (void)Peer::host_nacked();

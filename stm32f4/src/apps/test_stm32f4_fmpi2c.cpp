@@ -1690,16 +1690,11 @@ struct Far {
     [[gnu::always_inline]] static void error() {
         if (ClassicTarget::error_service() == I2cClientEvent::nacked) {
             // The host's closing NACK: the byte the shifter asked for ahead
-            // of it is dropped by a PE cycle (27.6.1: the address and the
-            // timing survive it), held down a few bus cycles.
+            // of it is dropped by the client's flush(), a PE cycle.
             serving = false;
-            Classic::disable();
-            (void)Classic::enabled();
-            (void)Classic::enabled();
-            (void)Classic::enabled();
-            Classic::enable();
+            (void)ClassicTarget::flush();   // its answer only says whether DR was full
         }
-        ClassicTarget::acknowledge(true);
+        ClassicTarget::acknowledge(true);   // this far end answers again after every error event
     }
 };
 
@@ -2505,8 +2500,8 @@ void tw_target_round() {
     const RateChange round = far_round<0>();
     const bool still = ClassicTarget::host_nacked();
     const uint8_t freq_home = Classic::timing().freq_mhz;
-    // Read as the error vector reads it: the NACK cleared, the PE cycle that
-    // drops the byte asked for one ahead, ACK back up.
+    // Read as the error vector reads it: the NACK cleared, flush() dropping
+    // the byte asked for one ahead, ACK back up.
     Far::error();
     Classic::error_interrupt(true);
     const uint8_t exact_home = self_shapes<Host>(FmpI2cSpeed::standard_100k);

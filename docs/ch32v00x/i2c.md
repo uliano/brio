@@ -117,7 +117,7 @@ event vector moves a request's data one byte an entry when the request
 names no DMA (the byte pump, or the pump, below), the entry that clears ADDR
 loading a write's first two, and it waits once: in a
 pumped read of three bytes or more it polls for the last byte, a bound of
-100 000 polls behind which it reports `i2c_ok` whatever DATAR holds. That byte
+100 000 polls behind which it ends the tenure `i2c_bus_error`, that byte unread. That byte
 is in the shifter by then, so no correct program spends the bound ("Not covered
 yet").
 
@@ -323,8 +323,10 @@ a write-then-read's repeated START; with BTF already up the completion's entry t
 - `I2c<1>` is the resource: `timing(I2cTiming)` (FREQ and CKCFGR with
   PE clear), `addresses(I2cAddressConfig)` (7 or 10 bits, a second
   7-bit address under ENDUAL, the general call - refused by
-  `i2c_address_config_valid()`), `enable()`/`disable()`,
-  `software_reset()` (SWRST pulsed), the control bits as verbs
+  `i2c_address_config_valid()`), `enable()`/`disable()`, `pe_cycle()`
+  (PE cleared and set again, ACK - the one bit the cycle clears that is
+  the program's setting rather than one transfer's - written back as it
+  found it), `software_reset()` (SWRST pulsed), the control bits as verbs
   (`start()`, `stop()`, `ack()`, `pos()`, `no_stretch()`, `pec()`,
   `dma(on, last)`) and as one store each way (`control(set, clear)` on
   CTLR1, `interrupts(set, clear)` on CTLR2), the flags and the clearing
@@ -430,7 +432,8 @@ a write-then-read's repeated START; with BTF already up the completion's entry t
   direction, `take()`/`give()`, `stop_seen()`, `host_nacked()`),
   `flush()` - the PE cycle that drops the byte a target transmitter is
   asked for beyond the host's closing NACK (15.10.1 and 15.10.6: PE
-  clear clears the flags and ACK, the addresses and the timing stay) -
+  clear clears the flags and ACK, the addresses and the timing stay), ACK
+  put back as the program left it -
   and two ISR bodies, `service()` and `error_service()`, each reporting
   one `I2cClientEvent`.
 
@@ -1117,6 +1120,12 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- `flush()` keeping the ACK the program set (`I2c<1>::pe_cycle()`):
+  letter `1` of `test_ch32_i2c` lowers ACK at the first of two reads of the
+  peer's controller, flushes at its closing NACK and judges the second
+  address refused, then raises ACK after the flush and judges the second
+  read answered and exact - built for the CH32V006 alone (the CH32V003's images carry no client letter), not run; ten runs against a partner on
+  `twi_peer` would establish it.
 - A wire that is not free answered by `start()`: letter h judges the peer's held SDA answered `i2c_line_held` within 2 ticks through the timed arbiter, letter j's watch every request into a live tenure `i2c_bus_busy` with no reset, and a race round answered `i2c_bus_busy` counted as a miss. Their runs against the desk's partner would establish them (this family's boards are not on the desk).
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
@@ -1181,10 +1190,10 @@ Implemented but not bench-verified, each with what would measure it:
 - The last byte of a pumped read of three bytes or more when the wait
   for RxNE runs out: the host waits for it inside the event vector with
   a bound of 100 000 polls, tens of milliseconds at letter t's poll lengths (this
-  loop is not timed), every other interrupt held out; when the bound runs out it reads DATAR regardless and reports `i2c_ok` with what it holds
+  loop is not timed), every other interrupt held out; when the bound runs out it ends the
+  tenure `i2c_bus_error`, byte N unread and the buffer's last byte as it was
   ([brio/ch32v00x/i2c.hpp](../../brio/ch32v00x/i2c.hpp), `receive_step()`). No
   correct program reaches it: at that point byte N is already in the shifter, so its
   RxNE follows the read of byte N-1 whatever the target does, and `bench_ch32_i2c`'s
   reads stay within 2100 cycles of their wire, against the bound's hundreds of
-  thousands. An image with the poll's answer forced false would measure the path, and
-  whether the verdict should then be a timeout rather than a success is open.
+  thousands. An image with the poll's answer forced false would measure the path.

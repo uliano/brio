@@ -107,8 +107,8 @@ What decides correctness even there:
   runs each is a count of polls, 30 ms and 1 ms ("The two bounds of `start()`",
   below). And on the pump (the event vector moving a request's data) a read of
   three bytes or more waits inside the event vector for its last byte, a bound of
-  100 000 polls no correct program spends, then reports `i2c_ok` whatever DATAR
-  holds ("Not covered yet").
+  100 000 polls no correct program spends, then ends the tenure `i2c_bus_error`
+  with that byte unread ("Not covered yet").
 - `release()`, in main context, waits on `start()`'s first bound too, timed the
   same way, for the last tenure's STOP ("A tenure completes before its STOP is on
   the wire", below); when it runs out the block is disabled anyway and that STOP
@@ -317,7 +317,10 @@ write-then-read's repeated START; with BTF already up the completion's entry tak
 - `I2c<1>` is the resource: `present()` (the lot probe), `remap(code)`,
   `timing(I2cTiming)` (FREQ and CKCFGR with PE clear),
   `addresses(I2cAddressConfig)` (refused by `i2c_address_config_valid()`),
-  `enable()`/`disable()`, `software_reset()`, the control bits as verbs
+  `enable()`/`disable()`, `pe_cycle()` (PE cleared and set again, ACK -
+  the one bit the cycle clears that is the program's setting rather than
+  one transfer's - written back as it found it), `software_reset()`, the
+  control bits as verbs
   (`start()`, `stop()`, `ack()`, `pos()`, `general_call()`,
   `no_stretch()`, `pec()`, `pec_next()`, `arp()`, `dma(on, last)`) and
   CTLR2 in one store (`control2(freq, enables)`), the flags and the
@@ -392,7 +395,8 @@ write-then-read's repeated START; with BTF already up the completion's entry tak
   polled client with `.interrupts = false` -, the polled surface
   (`addressed()`, `answer_address()` returning the direction,
   `take()`/`give()`, `stop_seen()`, `host_nacked()`), `flush()` (the PE
-  cycle that drops a byte the host never clocked), and two ISR bodies,
+  cycle that drops a byte the host never clocked, ACK left as the program
+  set it), and two ISR bodies,
   `service()` and `error_service()`, each reporting one `I2cClientEvent`.
 
 ## How to use it
@@ -1120,6 +1124,12 @@ Driver gaps, each with its reason:
 
 Implemented but not bench-verified, each with what would measure it:
 
+- `flush()` keeping the ACK the program set (`I2c<1>::pe_cycle()`):
+  letter `1` of `test_x035_i2c` lowers ACK at the first of two reads of the
+  peer's controller, flushes at its closing NACK and judges the second
+  address refused, then raises ACK after the flush and judges the second
+  read answered and exact - built, not run; ten runs against a partner on
+  `twi_peer` would establish it.
 - A wire that is not free answered by `start()`: letter h judges the peer's held SDA answered `i2c_line_held` within 2 ticks; letter j races the two hosts on one STOP, a round answered `i2c_bus_busy` counted as a miss; letter w counts start()'s `i2c_bus_busy` into a live tenure. Their runs against a partner would establish them.
 - `unstick()` reads the clock first and at every release: SCL low answers
   `i2c_unstick_clock_held` (util/i2c_bus.hpp), the pulses stopped and no STOP.
@@ -1167,8 +1177,8 @@ Implemented but not bench-verified, each with what would measure it:
   read of three or more bytes sets STOP at its
   second BTF, reads byte N-1 and waits for byte N's RxNE with a bound of
   100 000 polls, tens of milliseconds at the poll length letter t times (this loop is
-  not timed), every other interrupt held out, whose answer is discarded: when the bound
-  runs out, DATAR is read regardless and the tenure reported `i2c_ok` with what it holds
+  not timed), every other interrupt held out: when the bound runs out the tenure ends
+  `i2c_bus_error`, byte N unread and the buffer's last byte as it was
   (`receive_step()` and `wait_until()` in
   [brio/ch32x035/i2c.hpp](../../brio/ch32x035/i2c.hpp)). No correct program reaches it:
   at that BTF byte N is already in the shifter, so its RxNE follows the read of N-1

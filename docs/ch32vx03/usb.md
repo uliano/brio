@@ -643,6 +643,17 @@ replaces another only by a reflash, the probe holding the core with the
 line down for its erase and write - so the attach made at once follows a
 detach the host has seen.
 
+A detached device hears no bus reset. With the pull-up down the bus is
+SE0, which a running transceiver takes for a reset; the device's detach
+drops the pull-up and releases the block (its line disabled, the block in
+reset, its clock gated) in one dispatch, and the device drops every
+controller event outside a session
+([usb_device.hpp](../../brio/util/usb/usb_device.hpp)), so the state read
+after a detach stays `detached`, and nothing the bus does can move it.
+Letter `o` judges it: after a 200 ms detached window with the kernel
+turned, no reset counted, the pull-up down and the block's clock gated,
+ten runs on the CH32V203C8T6.
+
 The block has no VBUS input, so the report never carries the cable's
 supply: a cable pulled from a board with its own supply ends no session
 the device can see, the bus goes idle and the block reports a suspend 3

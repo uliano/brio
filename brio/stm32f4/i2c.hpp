@@ -247,6 +247,17 @@ struct I2cFlag {
                                        pec_error | timeout | smb_alert;
 };
 
+/// The CR1 bits a PE clear takes down that are the PROGRAM'S SETTINGS
+/// rather than one transfer's. 27.6.1 names five bits the hardware clears
+/// when PE=0 - ALERT, PEC, POS, ACK and START. ACK decides whether the
+/// next address match and the bytes received after it are answered, and
+/// ALERT holds the SMBA pad low until the program lets it go: those two
+/// are settings. START and PEC are requests of the transfer under way,
+/// and POS is, by 27.6.1's own note, for a controller's two-byte receive
+/// alone, written at each: a PE cycle may drop those three. A PE cycle
+/// (I2c::pe_cycle()) puts the two settings back as it found them.
+inline constexpr uint32_t i2c_pe_settings = I2C_CR1_ACK | I2C_CR1_ALERT;
+
 /// The two speeds 27.1 names. This block has no Fm+: 400 kHz is the top.
 enum class I2cSpeed : uint8_t { standard_100k = 0, fast_400k = 1 };
 
@@ -594,10 +605,50 @@ struct I2c {
     static void disable() { regs().CR1 &= ~I2C_CR1_PE; }
     static bool enabled() { return (regs().CR1 & I2C_CR1_PE) != 0u; }
 
-    /// SWRST: the state machines and the flags back to reset, the
-    /// configuration kept - 27.6.1's own verb for a bus that shows BUSY
-    /// with no STOP in sight, and the workaround ES0206 2.10.3 prescribes
-    /// for a START that will not come out. Pulsed here: set, then cleared.
+    /// A PE CYCLE THAT KEEPS THE PROGRAM'S SETTINGS: PE cleared, held down
+    /// across three reads of CR1, set again, and then the bits of
+    /// i2c_pe_settings (ACK, ALERT) written back as they stood before. With
+    /// PE down the state machines and the status flags are reset while
+    /// CR2, OAR1, OAR2, CCR and TRISE are untouched (27.6.1; measured, the
+    /// address and the timing surviving, docs/stm32f4/i2c.md). THE THREE
+    /// READS ARE THE WINDOW, and both of its bounds are measured
+    /// (docs/stm32f4/i2c.md): two adjacent stores are one bus cycle, which
+    /// the block does not always see as a level, and a window a microsecond
+    /// wide makes a target deaf to a controller that opens its next tenure
+    /// at once. So the window - PE's read-modify-write down, the three
+    /// reads, PE's read-modify-write up - and the settings' read-modify-write
+    /// after it, nine accesses to the block, run with interrupts masked: a
+    /// handler taken inside the window from main context would hold PE down
+    /// for its own length, and one taken between PE's rise and the
+    /// write-back would run with PE up and ACK still down (27.6.1 clears
+    /// ACK with PE), the target refusing its address meanwhile. The
+    /// settings' read before the masked span is not masked: a write to CR1
+    /// from a vector between that read and the mask is undone, as with any
+    /// read-modify-write of the register. Waits for nothing else. FOR A
+    /// TARGET BETWEEN TENURES, AT A READ'S CLOSING NACK: never
+    /// with a controller tenure of this block in flight (27.6.1: PE "must
+    /// not be reset before the end of the communication" in master mode -
+    /// the START and the state machine go, and the host's vector waits for
+    /// events that will not come), and on a target it cuts whatever tenure
+    /// is open, the lines released mid-byte.
+    static void pe_cycle() {
+        const uint32_t kept = regs().CR1 & i2c_pe_settings;
+        InterruptGuard guard;   // the PE-low window and the write-back, nothing else
+        disable();
+        (void)enabled();
+        (void)enabled();
+        (void)enabled();
+        enable();
+        regs().CR1 |= kept;
+    }
+
+    /// SWRST: the state machines, the flags and the whole register file
+    /// back to reset - the configuration included (measured, CCR, OAR1 and
+    /// PE all read zero after it, docs/stm32f4/i2c.md), so a caller writes
+    /// again everything it configured, as the host's recovery does -
+    /// 27.6.1's own verb for a bus that shows BUSY with no STOP in sight,
+    /// and the workaround ES0206 2.10.3 prescribes for a START that will
+    /// not come out. Pulsed here: set, then cleared.
     static void software_reset() {
         regs().CR1 |= I2C_CR1_SWRST;
         regs().CR1 &= ~I2C_CR1_SWRST;
@@ -2188,7 +2239,7 @@ enum class I2cClientEvent : uint8_t {
     byte_received,   ///< RxNE: take() it
     byte_wanted,     ///< TxE: give() the next
     stop,            ///< STOPF: the tenure ended
-    nacked,          ///< AF: the controller refused a byte this client gave
+    nacked,          ///< AF: the controller refused a byte this client gave - a read's close: flush() is owed
     error,           ///< BERR, ARLO or OVR
 };
 
@@ -2200,7 +2251,9 @@ enum class I2cClientEvent : uint8_t {
  * (27.3.2); every byte then comes on RxNE or is asked for on TxE, with the
  * clock stretched while the flag stands unless NOSTRETCH. A read tenure
  * ends with the controller's NACK (AF, on the error vector); a write
- * tenure with STOPF.
+ * tenure with STOPF. EVERY READ'S NACK OWES A flush(): the byte the
+ * shifter was asked for ahead of the NACK otherwise stays inside, and the
+ * next read can wedge (flush(), docs/stm32f4/i2c.md).
  *
  * NOSTRETCH IS A CHOICE WITH A PRICE, and ES0206 2.10.5 is the price: a
  * target transmitter with the clock stretch given up can violate the data
@@ -2342,6 +2395,36 @@ public:
     static bool overrun() { return S::flag(I2cFlag::overrun); }
     static void clear_overrun() { S::clear_errors(I2cFlag::overrun); }
     static uint32_t flags() { return S::status1(); }
+
+    /**
+     * THROW AWAY A BYTE THE CONTROLLER NEVER TOOK. A target transmitter is
+     * asked for one byte more than the controller takes: DR empties into
+     * the shifter and TxE rises again before the byte's acknowledge pulse,
+     * so a byte loaded then is never clocked out when the controller
+     * NACKs, and would be the FIRST byte of the next read tenure. The
+     * chapter has no verb that discards it; a PE cycle does
+     * (I2c::pe_cycle(): the addresses and the timing survive it, and ACK
+     * and ALERT come back as they were - a client told acknowledge(false)
+     * stays deaf to its address after a flush until the program says
+     * otherwise).
+     *
+     * CALLED AT THE CLOSE OF EVERY READ TENURE - the controller's NACK -
+     * and not only when TxE says DR is full: the flag does not see the
+     * shifter, and a tenure closed with TxE standing has been measured to
+     * leave a byte inside anyway, after which the next read holds SCL low
+     * with no flag raised at either end (docs/stm32f4/i2c.md). So the cycle
+     * runs whatever TxE says. True when DR was visibly full (TxE down)
+     * before it - a count a program may keep, never a reason to skip the
+     * call. From main context or the error vector, at the closing NACK and
+     * not inside a tenure (I2c::pe_cycle()); masks interrupts across the
+     * PE-low window and the write-back of ACK and ALERT alone, nine
+     * accesses to the block; waits for nothing else.
+     */
+    static bool flush() {
+        const bool had_one = !S::flag(I2cFlag::tx_empty);
+        S::pe_cycle();
+        return had_one;
+    }
 
     // ---- the ISR bodies ------------------------------------------------------------
 

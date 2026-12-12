@@ -317,6 +317,9 @@ pull-downs and nobody's pull-up - and the transceiver, still on, calls
 that a bus reset (measured: one within 100 ms of every detach, which put
 the stack back in its default state as if a host had attached it). The
 driver acknowledges and drops every flag while the field is down.
+Letter `o` of the suite judges it through the stack's detach: after a
+200 ms detached window with the kernel turned, no reset counted, the
+pull-up down and the block's clock gated, ten runs on the CH32V303CBT6.
 
 ### The pads need no port clock
 

@@ -50,7 +50,13 @@
  *    arm() fall back to the plain Sleep and still answer true. Its
  *    disarm() and isr() resynchronize (`resync()`): up to one RTCCLK
  *    period, thirty microseconds on the crystal, spinning bounded for
- *    RSF, and a bound that runs out advances nothing.
+ *    RSF, and a bound that runs out advances nothing. arm(), place_alarm(),
+ *    disarm() and isr() open and close the alarm's EXTI line (below, "The
+ *    alarm's line"): read-modify-writes of EXTI_INTENR and EXTI_EVENR,
+ *    which every line shares, each masked inside the Exti verb for its
+ *    load and store (ch32vx03/exti.hpp), so another context configuring
+ *    another line meanwhile - a handler, or an active object a preemptive
+ *    kernel runs over the manager - loses no bit and takes none.
  *  - `init()` runs once, in main() after the clock task's init() and
  *    before the manager's first round; it spins, bounded, for the LSE
  *    crystal (`RtcDomain::lse_ready_spins` polls) or the LSI's ready
@@ -66,8 +72,10 @@
  *    answer goes to OnClockFault there too; its last act is the plain
  *    site's disarm().
  *  - What masks interrupts: `resync()`'s test-and-clear of its baseline,
- *    under the platform's critical section, and `Ticker::advance()`'s
- *    own guard around the counters it adds to; nothing else here masks.
+ *    under the platform's critical section, `Ticker::advance()`'s own
+ *    guard around the counters it adds to, and the Exti verbs' guards
+ *    around each of the line's two enables (a few instructions each);
+ *    nothing else here masks.
  *  - `enter_standby()` is the program's own one-shot, from main() or a
  *    handler; it does not ask the bus-master count (`Pwr::enter()` does
  *    not refuse), and what follows it is normally the boot path.
@@ -226,6 +234,30 @@
  * util/power.hpp's convention (a wake path with nothing to say sends
  * SleepRequested{none}) is load-bearing with this site.
  *
+ * ## The alarm's line
+ *
+ * An alarm the site placed and a disarm() left behind would still be in
+ * the RTC: RTC_ALRM is write-only and has no enable (6.3.9, 6.3.10), the
+ * counter raises the alarm event whenever it reaches the value (6.2.1),
+ * and that event reaches EXTI line 17 with the RTC's own ALRIE clear, as
+ * this site runs it (docs/ch32vx03/sleep.md).
+ * Left open, the line would let such an alarm - a foreign wake's, or
+ * one written before this boot, since the alarm register keeps its value
+ * through every reset but the backup domain's (6.2.2) - end a later Stop
+ * that placed none, and its vector would consume that round's baseline
+ * and put the machine back on Sleep: the next Stop demoted to a Sleep,
+ * for no deadline. So the site keeps line 17 OPEN ONLY WHILE AN ALARM
+ * OF ITS OWN STANDS. init() points the line at the alarm's rising edge
+ * and leaves its interrupt and its event disabled; place_alarm() takes
+ * down an alarm of its own still standing, then opens both after the
+ * write and the flags cleared; disarm(), and a deep arm() (a Stop)
+ * that places no alarm because no time event waits, close them and
+ * clear what stood - an arm() into Sleep leaves the line as it was. A line enabled
+ * nowhere raises no flag (ch32vx03/exti.hpp, fact 5), so a match while
+ * it is closed wakes nothing and leaves only ALRF, which the next
+ * placement clears before it opens the line. isr() closes it too, the
+ * alarm it served being spent.
+ *
  * ## What the site owns
  *
  * The RTC, whole: the domain gate, the clock select, the prescaler and
@@ -237,9 +269,10 @@
  * A vector left unbound is the crt's weak default_handler, a spin loop
  * (the crt is the startup code that runs before main(),
  * ch32vx03/src/glue/startup_ch32vx03.S), and init() has enabled the
- * line, so the first alarm stops the program there with no fault and no
- * message. On the CH32V303's images (the F extension, the project's
- * CH32VX03_HPE option on) the macro makes a naked trampoline whose body
+ * vector's line at the PFIC, so the first alarm the site places stops
+ * the program there with no fault and no message. On the CH32V303's
+ * images (the F extension, the project's CH32VX03_HPE option on) the
+ * macro makes a naked trampoline whose body
  * must do no floating-point work; a body that adds float work binds
  * with BRIO_CH32_VECTOR_FLOAT (ch32vx03/pfic.hpp).
  *
@@ -544,9 +577,10 @@ struct Ch32vx03TimedSleepSite {
     static constexpr uint32_t alarm_floor_counts = 4;
 
     /**
-     * Route the RTC, start its oscillator, set the prescaler and arm the
-     * alarm's EXTI line. Call once, after the clock init, before the
-     * manager's first round.
+     * Route the RTC, start its oscillator, set the prescaler, point EXTI
+     * line 17 at the alarm with the line closed (the file header, "The
+     * alarm's line") and enable the vector's line at the PFIC. Call once,
+     * after the clock init, before the manager's first round.
      *
      * False = the domain or the RTC refused: a clock select already
      * taken by something else with `wipe_domain` not given, an
@@ -582,14 +616,15 @@ struct Ch32vx03TimedSleepSite {
         }
         // The RTC's own vector carries the second and the overflow as
         // well as the alarm, and this site wants none of them: the wake
-        // is the alarm ALONE, on the line that survives a Stop.
+        // is the alarm ALONE, on the line that survives a Stop - and that
+        // line pointed at it here and left CLOSED, because whatever the
+        // alarm register holds from before this boot is no alarm of this
+        // site's (the file header, "The alarm's line").
         (void)Rtc::interrupts(0);
-        if (!Rtc::arm_wake(true) || !Rtc::arm_wake_event(true)) {
+        if (!Exti::sense(Rtc::wake_line, ExtiSense::rising)) {
             return false;
         }
-        Rtc::clear(rtc_alrf);
-        (void)Exti::clear(Rtc::wake_line);
-        Pfic::clear_pending(Irq::rtc_alarm);
+        close_line();
         [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Irq::rtc_alarm)>
             vector_need{};   // util/vector_need.hpp
         Pfic::enable(Irq::rtc_alarm);
@@ -624,20 +659,48 @@ struct Ch32vx03TimedSleepSite {
     }
 
     /**
-     * Place the alarm for a deadline `ticks` kernel ticks away. False =
-     * the RTC refused the write, or the counter had already passed the
-     * value by the time the write landed - which is checked, because an
-     * alarm in the past is a wake that never comes.
+     * Place the alarm for a deadline `ticks` kernel ticks away and open
+     * its line (the file header, "The alarm's line"): an alarm of the
+     * site's still standing taken down first, `alarm_armed()` raised, the
+     * write, then ALRF, the line's flag and the PFIC's pending bit cleared
+     * - whatever an earlier value matched while the line was closed - and
+     * the line's interrupt and event enabled. False = the RTC refused the
+     * write (the line closed, `alarm_armed()` lowered), or the counter had
+     * already passed the value by the time the line opened - which is
+     * checked, because an alarm in the past is a wake that never comes -
+     * and then the line is closed again and `alarm_armed()` lowered. The
+     * program's verb, as arm() is; it spins in the write window
+     * (`Rtc::alarm()`).
      */
     static bool place_alarm(uint32_t ticks) {
+        // An alarm of this site's still standing (a placement with no
+        // disarm() since) comes down first: with its line closed no vector
+        // runs until open_line() below, so none can lower the mirror over
+        // the new alarm.
+        if (alarm_armed_) {
+            take_down();
+        }
         const uint32_t counts = counts_for(ticks);
         const uint32_t at = Rtc::count() + counts;
+        // Raised before the write and lowered again on a refusal: the line
+        // is closed until open_line(), and it is the vector that lowers it.
+        alarm_armed_ = true;
         if (!Rtc::alarm(at)) {
+            alarm_armed_ = false;
             return false;
         }
         last_counts_ = counts;
-        // Wrap-safe: the difference is what matters, not the order.
-        return static_cast<int32_t>(at - Rtc::count()) > 0;
+        open_line();
+        // Wrap-safe: the difference is what matters, not the order. Two
+        // reads, either one at or past the value taking the alarm down: a
+        // read of the counter now and then lags it by up to three counts
+        // (ch32vx03/rtc.hpp), and the second read catches a lagging first
+        // one - unless both lag, which this does not cover.
+        if (static_cast<int32_t>(at - Rtc::count()) <= 0 || static_cast<int32_t>(at - Rtc::count()) <= 0) {
+            take_down();
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -664,7 +727,11 @@ struct Ch32vx03TimedSleepSite {
         resync_armed_ = true;
         const std::optional<uint32_t> next = TimeEvents<P>::ticks_to_next();
         if (!next.has_value()) {
-            return true;   // nothing waiting: the sleep may last
+            // Nothing waiting: the sleep may last, and no alarm of an
+            // earlier round may end it (the file header, "The alarm's
+            // line").
+            take_down();
+            return true;
         }
         if (!place_alarm(*next)) {
             // Shallower rather than blind, and through disarm() rather
@@ -676,20 +743,19 @@ struct Ch32vx03TimedSleepSite {
             Plain::disarm();
             return true;
         }
-        alarm_armed_ = true;
         return true;
     }
 
     /// The manager's, from its handler, on its first event after a wake:
     /// the plain site's disarm() (the clock put back, its answer
-    /// discarded), the alarm taken down if it still stands - a foreign
-    /// wake - and the resync, which waits up to one RTCCLK period.
+    /// discarded), the alarm taken down - its line closed and its flags
+    /// cleared, whether it still stood (a foreign wake) or was spent (the
+    /// file header, "The alarm's line") - and the resync, which waits up
+    /// to one RTCCLK period.
     static void disarm() {
         Plain::disarm();
-        if (alarm_armed_) {
-            Rtc::clear(rtc_alrf);
-            (void)Exti::clear(Rtc::wake_line);
-            alarm_armed_ = false;
+        if (ready_) {
+            take_down();
         }
         resync();
     }
@@ -744,18 +810,48 @@ struct Ch32vx03TimedSleepSite {
     /// vector and nowhere else; with a PLL clock act 0 spends the
     /// clock task's start-up inside the handler; a clock that does not
     /// come back is OnClockFault's (the default panics), and act 1's
-    /// answer is discarded.
+    /// answer is discarded. Act 1 also closes the alarm's line, the alarm
+    /// it served being spent (the file header, "The alarm's line").
     [[gnu::always_inline]] static void isr() {
         if (!Plain::resume_clock()) {   // act 0
             OnClockFault::fault();   // the clock did not come back (util/power.hpp, SleepClockPanic)
         }
         (void)Rtc::alarm_isr();        // act 1: the EXTI line's flag and ALRF
-        alarm_armed_ = false;
+        take_down();                   // ... and the line closed
         resync();                      // act 2
         Plain::disarm();               // act 3: SLEEPDEEP down again
     }
 
 private:
+    /// The alarm's line opened (the file header, "The alarm's line"):
+    /// what a match raised while it was closed - ALRF, the line's flag,
+    /// the PFIC's pending bit - cleared first, then its interrupt and its
+    /// event enabled: three stores and two masked read-modify-writes.
+    static void open_line() {
+        Rtc::clear(rtc_alrf);
+        (void)Exti::clear(Rtc::wake_line);
+        Pfic::clear_pending(Irq::rtc_alarm);
+        (void)Exti::interrupt(Rtc::wake_line, true);
+        (void)Exti::event(Rtc::wake_line, true);
+    }
+
+    /// The line closed - its interrupt and its event disabled first, so
+    /// nothing raises a flag after the clears - and what stood cleared.
+    static void close_line() {
+        (void)Exti::interrupt(Rtc::wake_line, false);
+        (void)Exti::event(Rtc::wake_line, false);
+        Rtc::clear(rtc_alrf);
+        (void)Exti::clear(Rtc::wake_line);
+        Pfic::clear_pending(Irq::rtc_alarm);
+    }
+
+    /// No alarm of this site's stands any more: the line closed, then the
+    /// mirror lowered.
+    static void take_down() {
+        close_line();
+        alarm_armed_ = false;
+    }
+
     static inline bool ready_ = false;
     static inline volatile bool alarm_armed_ = false;   // the alarm's vector clears it, the program tests it
     static inline bool resync_armed_ = false;

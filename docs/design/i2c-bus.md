@@ -804,6 +804,16 @@ what it does about a BUSY left standing after the second.
   `i2c_bus_error` with the STOP and then a data-register store that clears
   ADD10, which the STOP alone does not (measured on the STM32F446 and the
   CH32V303).
+- The client's `flush()` drops the byte a target transmitter was asked for
+  beyond the closing NACK with a PE cycle, which keeps the addresses and
+  the timing and writes back as it found them the control bits the
+  program sets - ACK, and ALERT where the register has one
+  (`I2c<n>::pe_cycle()`); so a client told `acknowledge(false)` still
+  refuses its address after a flush. The program calls `flush()` at every
+  read's closing NACK (`nacked`). On the STM32F4 the cycle holds PE down
+  across three reads of the register, interrupts masked across that
+  window, and runs whatever TxE says, its TxE not seeing the shifter; on
+  the WCH blocks it runs when TxE is down.
 
 **STM32F4's classic host (`stm32f4`).** `reference_hz()` is the instance's
 own APB1 clock. An `I2cHostConfig` at init holds fast mode's duty shape, the

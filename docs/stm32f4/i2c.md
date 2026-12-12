@@ -442,7 +442,13 @@ stands, or past DNF's four bits; `addresses` writes OAR1 and OAR2 from
 an `I2cAddressConfig`, refused when the address does not fit its mode
 or when a ten-bit address is paired with a second one, and it keeps
 OAR1's bit 14 at one as 27.6.3 asks. `enable` / `disable` / `enabled`
-are PE; `software_reset` is the SWRST pulse. The control bits are verbs
+are PE; `pe_cycle` clears PE, holds it down across three reads of CR1
+and sets it again, then writes back as it found them the two bits the cycle clears that
+are the program's settings rather than one transfer's, ACK and ALERT
+(`i2c_pe_settings`, 27.6.1), interrupts masked across the window and the
+write-back alone, nine accesses to the block - a target's verb between tenures, at a read's
+close, which cuts any tenure open on the target and is never run under a
+controller tenure of the block; `software_reset` is the SWRST pulse. The control bits are verbs
 one for one: `start`, `starting`, `stop`, `stopping`, `ack`, `pos`,
 `general_call`, `no_stretch`. SMBus is `smbus` (an `I2cSmbusConfig`),
 `alert`, `pec`, `pec_transfer`, `pec_pending`, `pec_value`. The DMA
@@ -520,9 +526,12 @@ no_stretch)`, then the polled surface `addressed`, `answer_address`
 (which returns the direction), `second_address_matched`,
 `general_call_matched`, `data_ready` / `take`, `data_wanted` / `give`,
 `acknowledge`, `stop_seen` / `clear_stop`, `host_nacked` /
-`clear_nack`, `overrun` / `clear_overrun`, `flags`, `host_reads`; and
-the two ISR bodies `service` and `error_service`, each answering one
-`I2cClientEvent`. `serves`, `prepare` and `commit` are the clock-user
+`clear_nack`, `overrun` / `clear_overrun`, `flags`, `host_reads`;
+`flush`, the PE cycle (`pe_cycle`) run at the close of every read tenure
+to drop the byte the shifter asked for beyond the controller's NACK,
+answering whether DR was visibly full and leaving ACK as the program set
+it; and the two ISR bodies `service` and `error_service`, each answering
+one `I2cClientEvent`. `serves`, `prepare` and `commit` are the clock-user
 verbs a `DynamicClock` calls (How to use it, "The clock round, for a
 target").
 
@@ -763,7 +772,11 @@ same letter shows the mechanism each Request names on the streams
   belongs at the end of every read, with PE held down for a few bus
   cycles and no longer: two adjacent stores are one bus cycle, and a
   microsecond-wide window makes the target deaf to a controller that
-  opens its next tenure at once.
+  opens its next tenure at once. That cycle is `flush()`'s, run whatever
+  TxE says, PE held down across three reads of CR1 with interrupts masked
+  across that window and the write-back of ACK and ALERT after it, so
+  that no handler stretches the window or runs with PE up and ACK still
+  down.
 
 `test_stm32f4_i2c` on the Nucleo-F446RE, I2C1 on PB8/PB9 against the
 chip's own FMPI2C1 on PC6/PC7 - two wires and a 2.2 kOhm pull-up on each
@@ -1322,6 +1335,16 @@ Driver gaps, each with its reason:
   target object.
 
 Implemented, not bench-verified (each with what would measure it):
+- `I2cClient::flush()` as the driver's verb: the same sequence - PE down
+  across three reads of CR1, then up, at every closing NACK - ran by hand in
+  the instrument that measured it (the target-half finding above), now with
+  the window masked; as a verb it runs in `twi_peer` on the Nucleo-F446RE at
+  the close of every command read and in `test_stm32f4_fmpi2c`'s far end, and
+  runs of that suite and of `test_stm32_i2c` on the STM32G0B1RE against the
+  peer would establish it there. ACK and ALERT written back as
+  found (`pe_cycle()`) are read from the code alone: no letter of this
+  target lowers ACK or raises ALERT before a flush; a target letter that
+  does, its next address judged by a controller, would measure it.
 - The target across a clock round: letter w of `test_stm32f4_fmpi2c` on the
   Nucleo-F446RE, the chip's FMPI2C1 the far side over the self-link - the target
   brought up once under the `DynamicClock` and never again, told not to

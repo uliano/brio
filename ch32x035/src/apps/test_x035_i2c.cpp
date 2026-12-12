@@ -119,6 +119,11 @@
 //      them, up before the START, caught at the third byte and on a read's second-
 //      last byte, writes and reads: the status, the far end's count, the next read's
 //      bytes, the event vector's entries
+//   1  FLUSH() KEEPS THE ACK THE PROGRAM SET: the peer's controller reading this
+//      board's target twice back to back, ACK lowered at the first read's address
+//      and flush() at its closing NACK - the PE cycle run - then the peer's second
+//      address refused; and the same with ACK raised after the flush, the second
+//      read answered and exact
 //
 // THE SUPPLY at boot: the voltage detector at 3.0 V (pwr.hpp); an image
 // that drives a link pad from a sagging rail leaves PB3 floating, refuses
@@ -131,8 +136,9 @@
 // THE SUITE IS TWO IMAGES (design/overview.md, "A suite's image fits the
 // family's smallest chip"): whole it is over the 62 KB every part of the
 // series has, so test_x035_i2c-1 carries the single-host wire letters and
-// test_x035_i2c-2 the kernel, the two-host, the dead-channel, the stuck-BUSY,
-// the vectors' client, the cost, the bounds' and the live tenure's letters.
+// the flush's, and test_x035_i2c-2 the kernel, the two-host, the dead-channel,
+// the stuck-BUSY, the vectors' client, the cost, the bounds' and the live
+// tenure's letters.
 // THE TWO KEYS (util/testbench.hpp, "A second set"): `z` runs the letters
 // of this board alone, a and i, whatever image the far board runs; `P` runs
 // every other letter with that board on `twi_peer`. Each letter of `P`
@@ -141,7 +147,7 @@
 // peer answered" without it.
 //
 // build: boards = x035f8
-// build: groups = abcdefgiknry,hjpquvxtw
+// build: groups = abcdefgiknry1,hjpquvxtw
 // build: monitor_speed = 115200
 
 #include <stdint.h>
@@ -200,7 +206,7 @@ static_assert(i2c1_default_pins.remap == 2u && i2c1_default_pins.scl == SclPin::
 
 /// The second set's key, where this image carries its letters beside
 /// others (util/testbench.hpp, "A second set").
-constexpr char second_key = brio::second_key_for("bcdefgnhjkpyquvrtwx", 'P');
+constexpr char second_key = brio::second_key_for("bcdefgnhjkpyquvrtwx1", 'P');
 TwoKeyTestBench<Serial, second_key> bench;
 
 /// An address nobody on this bus answers.
@@ -1679,7 +1685,8 @@ void th_kernel() {
 /// A speed the clock in force cannot make is refused INSIDE start() and
 /// reaches the requester through the arbiter as i2c_rejected, with the
 /// wire and the vector untouched. The clock itself is not moved: commit()
-/// is told a rate below 15.9.2's window, which empties the timing table.
+/// is told a rate below 15.9.2's window, at which neither speed has a row
+/// (the table keeps the rows it had, and speed_ok() refuses both).
 void ti_refusal() {
     host_ready();
     kl::BusKernel::init_all();
@@ -2166,6 +2173,174 @@ void tj_arbitration() {
     // The collision case (twi_link's `coll`, two clients on ONE address
     // with a third party reading) has no third party on this desk: the
     // document's gap list says so.
+}
+
+// ===========================================================================
+// 1 - flush() keeps the ACK the program set
+// ===========================================================================
+//
+// THE STAGING. The peer's controller reads this board's target twice back to back
+// (twi_link.hpp's host_read, ack_read_n bytes each). The target, polled, lowers ACK
+// with acknowledge(false) as soon as the FIRST read's address is answered: this side
+// transmits in that tenure, so ACK decides nothing inside it and decides the NEXT
+// address match (15.9.1). At that read's closing NACK it calls flush(), which finds the
+// byte the shifter asked for beyond the NACK standing in DATAR (one at every closing
+// NACK: letter j's two reads) and runs its PE cycle - the cycle that takes ACK down with PE. The
+// peer's second address is then the judge: refused, i2c_nack_addr with one read
+// completed, when the cycle put ACK back as the program left it; answered when the
+// cycle put it back up from a constant. The verdict asks flush() to have answered
+// true, so a run in which no PE cycle ran fails instead of passing on an ACK nothing
+// touched. THE CONTROL: the same run with acknowledge(true) straight after the flush -
+// the second address answered, both reads exact, the second opening on its own first
+// byte.
+//
+// THE BOUNDS. Every count is an integer with no instrument between: the reads this
+// target answered, the closing NACKs, flush()'s answers, and the peer's report - its
+// status, the reads it completed, the bytes and their sum, each read's first byte.
+// THE POLL: 300 ms on the core's counter (Ruler). The peer's controller starts aux16 =
+// 400 us after the STOP that closes this board's window; each read is an address and
+// ack_read_n = 4 bytes, 5 x 9 = 45 clocks, 450 us at the peer's 100 kHz, and its next
+// START follows the STOP within tens of microseconds: the second address is on the
+// wire within some 1.2 ms of the window, and 300 ms is over two hundred times that
+// and inside the peer's 800 ms action. A refused second read opens nothing here, so
+// the staging leg runs to the bound; the control ends at its second closing NACK.
+// THE RACE: from the closing NACK to the second address's acknowledge clock the
+// peer's controller needs its STOP and a START - standard mode's 4.0 us of STOP
+// setup, 4.7 us of bus free time and 4.0 us of START hold - and eight bit periods,
+// 80 us: no less than 92 us. This side's work in it is one pass of the poll, the
+// flag cleared, flush() and acknowledge(true): in this part's release listing the
+// poll's whole lambda is under 150 instructions over all its branches and flush()
+// with its calls a few dozen more, with 12 accesses to the block on the path - under
+// 300 core cycles even at ten cycles an access, about 6 us at 48 MHz, a margin over
+// fourteen.
+constexpr uint8_t ack_read_n = 4;
+
+/// One leg of letter 1: what this board's target saw and what the peer's controller
+/// reported.
+struct AckLeg {
+    bool up;            ///< the target's init() answered true
+    bool asked;         ///< the peer took the host_read command
+    bool rep;           ///< and reported afterwards
+    twilink::Report r;  ///< its report: its last status, the reads it completed
+    uint8_t reads;      ///< read tenures this target answered
+    uint8_t nacks;      ///< the closing NACKs it took
+    bool first_flush;   ///< flush() at the FIRST closing NACK answered true: its PE cycle ran
+    uint8_t flushed;    ///< closing NACKs at which flush() answered true
+};
+
+AckLeg ack_leg(bool raise_after_flush, uint8_t seed) {
+    AckLeg out{};
+    host_ready();
+    twilink::Params a{};
+    a.ms = 800;
+    a.addr = twilink::dut_addr;
+    a.target = twilink::dut_addr;
+    a.count = ack_read_n;
+    a.aux8 = 2;   // two reads back to back
+    a.seed = seed;
+    a.aux16 = 400;
+    out.asked = peer_act(Op::host_read, a);
+    if (!out.asked) {
+        return out;
+    }
+    Host::release();
+    out.up = Client::init(clock, {.own = twilink::dut_addr}, {.no_stretch = false, .interrupts = false});
+    hold_bus_busy(400);
+    bool serving = false;
+    uint8_t pos = 0;
+    // ONE STAR1 SNAPSHOT A PASS, every decision taken on it: the closing NACK is a
+    // level, and a second read of the register that cleared the error flags would
+    // swallow it uncounted. The wait's own answer is not judged: what the legs saw is.
+    (void)brio::wait_until<Ruler>([&] {
+        const uint16_t s1 = H::status1();
+        if ((s1 & i2c_addr) != 0u) {
+            serving = Client::answer_address();
+            if (serving) {
+                ++out.reads;
+                pos = 0;
+                if (out.reads == 1u) {
+                    Client::acknowledge(false);   // for the NEXT match: this tenure is a read
+                }
+            }
+        } else if ((s1 & i2c_af) != 0u) {
+            H::clear_errors(static_cast<uint16_t>(s1 & i2c_errors));
+            serving = false;
+            ++out.nacks;
+            const bool dropped = Client::flush();
+            if (dropped) {
+                ++out.flushed;
+            }
+            if (out.nacks == 1u) {
+                out.first_flush = dropped;
+            }
+            if (raise_after_flush) {
+                Client::acknowledge(true);
+            }
+            return out.nacks >= 2u;
+        } else if (serving && (s1 & i2c_txe) != 0u) {
+            Client::give(twilink::pattern_value(twilink::pattern_counting, seed, pos));
+            ++pos;
+        } else if ((s1 & i2c_stopf) != 0u) {
+            Client::clear_stop();
+        } else if ((s1 & i2c_rxne) != 0u) {
+            (void)Client::take();   // no write is aimed at this target here
+        } else if ((s1 & i2c_errors) != 0u) {
+            H::clear_errors(static_cast<uint16_t>(s1 & i2c_errors));
+        }
+        return false;
+    }, 300'000);
+    Client::release();
+    settle_ms(200);
+    host_ready();
+    out.rep = peer_report(out.r);
+    return out;
+}
+
+/// The sum the peer's report carries for `reads` reads of the counting pattern from
+/// `seed`, ack_read_n bytes each.
+uint16_t ack_read_sum(uint8_t seed, uint8_t reads) {
+    uint16_t one = 0;
+    for (uint8_t i = 0; i < ack_read_n; ++i) {
+        one = static_cast<uint16_t>(one + twilink::pattern_value(twilink::pattern_counting, seed, i));
+    }
+    return static_cast<uint16_t>(one * reads);
+}
+
+void print_ack_leg(const char* what, const AckLeg& l) {
+    print(serial, "  ", what, ": init=", l.up ? 1 : 0, " reads answered=", l.reads, " closing NACKs=", l.nacks,
+          " flush() true at the first ", l.first_flush ? "yes" : "NO", ", at ", l.flushed, " in all; the peer ",
+          l.rep ? "reported" : "DID NOT REPORT", " status ", l.r.mstatus, ", reads completed ", l.r.addr_hits,
+          ", bytes ", l.r.count, ", sum ", hex(l.r.sum), ", first ", hex(l.r.first), ", the last read's first ",
+          hex(l.r.aux0), crlf);
+}
+
+void t1_ack_kept() {
+    if (!need_peer()) {
+        return;
+    }
+    constexpr uint8_t kept_seed = 0x30;
+    constexpr uint8_t raised_seed = 0x50;
+    const AckLeg kept = ack_leg(false, kept_seed);
+    const AckLeg raised = kept.asked ? ack_leg(true, raised_seed) : AckLeg{};
+    if (!kept.asked || !raised.asked) {
+        bench.verdict("the peer accepted the host_read command (the extended repertoire)", false);
+        return;
+    }
+    print_ack_leg("acknowledge(false) at the first read's address, then flush()", kept);
+    print_ack_leg("the same, and acknowledge(true) after the flush", raised);
+    bench.verdict("THE STAGING: ACK lowered at the first read's address and flush() run at its closing NACK, "
+                  "a byte standing there (the PE cycle ran) and the read exact - and the peer's SECOND address "
+                  "refused, i2c_nack_addr with one read completed: the cycle kept ACK as the program set it",
+                  kept.up && kept.rep && kept.reads == 1u && kept.nacks == 1u && kept.first_flush &&
+                      kept.r.mstatus == i2c_nack_addr && kept.r.addr_hits == 1u && kept.r.count == ack_read_n &&
+                      kept.r.sum == ack_read_sum(kept_seed, 1) && kept.r.first == kept_seed);
+    bench.verdict("THE CONTROL: the same, then acknowledge(true) straight after the flush - the second address "
+                  "answered and both reads exact, the second opening on its own first byte",
+                  raised.up && raised.rep && raised.reads == 2u && raised.nacks == 2u && raised.first_flush &&
+                      raised.r.mstatus == i2c_ok && raised.r.addr_hits == 2u &&
+                      raised.r.count == 2u * ack_read_n && raised.r.sum == ack_read_sum(raised_seed, 2) &&
+                      raised.r.first == raised_seed && raised.r.aux0 == raised_seed);
+    bench.verdict("the command channel is back after the role swaps", command(Op::ping));
 }
 
 // ===========================================================================
@@ -4712,7 +4887,7 @@ int main() {
         rail_on();
     }
 
-    if constexpr (brio::test_letters_carry_any("bcdefgnhjkpyquvrtwx")) {
+    if constexpr (brio::test_letters_carry_any("bcdefgnhjkpyquvrtwx1")) {
         bench.peer_proof(link_peer, peer_wire);
     }
 
@@ -4740,6 +4915,8 @@ int main() {
     bench.second_letter('u', "a BUSY left standing over an idle wire, taken out by start()", tu_unwedge);
     bench.second_letter('v', "THIS BOARD AS THE CLIENT FROM ITS VECTORS: written to and read from by the peer's "
                       "controller", tv_client_vectors);
+    bench.second_letter('1', "FLUSH() KEEPS THE ACK THE PROGRAM SET: ACK lowered in a read, the flush at its NACK, "
+                             "the next address refused; raised again, answered", t1_ack_kept);
     bench.second_letter('r', "THE REPEATED START on the last byte's TxE, acknowledged and refused", tr_restart);
     bench.second_letter('t', "THE TWO BOUNDS OF start() against their names, and with the STK stopped", tt_bounds);
     bench.second_letter('w', "A REQUEST INTO A TENURE ANOTHER CONTROLLER IS CLOCKING: the resets taken, what each side saw",

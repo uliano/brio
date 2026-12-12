@@ -92,8 +92,8 @@
  * checks it. Inside the event vector one wait remains: the last byte of
  * a pumped read of three bytes or more is waited for after the read of
  * the one before it (receive_step(), up to 100 000 polls of RxNE), and if
- * that bound runs out DATAR is read regardless and the tenure reports
- * i2c_ok. unstick(), recover() and release() are for main or the
+ * that bound runs out the tenure ends i2c_bus_error, that byte unread.
+ * unstick(), recover() and release() are for main or the
  * arbiter, with no tenure in flight; release() waits, bounded by
  * stop_drain_us, for the last tenure's STOP to leave CTLR1 before it
  * disables the block.
@@ -295,6 +295,19 @@ inline constexpr uint16_t i2c_ack       = 1u << 10;
 inline constexpr uint16_t i2c_pos       = 1u << 11;
 inline constexpr uint16_t i2c_pec       = 1u << 12;
 inline constexpr uint16_t i2c_swrst     = 1u << 15;
+/// The CTLR1 bits a PE clear takes down that are the PROGRAM'S SETTINGS
+/// rather than one transfer's. The CH32V003's 13.11.1 has ACK, PEC, POS
+/// and START cleared by the hardware with PE; the CH32V006's 15.10.1 names
+/// the same four, its sentence for ACK the garbled "when the PE bit is set,
+/// it can be cleared by hardware" (not measured: the write-back below is
+/// right either way). The setting among them is ACK
+/// alone, which decides whether the next address match and the bytes
+/// received after it are answered. START and PEC are requests of the
+/// transfer under way, and POS is the two-byte receive's arrangement,
+/// written at each controller receive: a PE cycle may drop those three.
+/// This register has no ALERT. A PE cycle (I2c::pe_cycle()) puts ACK
+/// back as it found it.
+inline constexpr uint16_t i2c_pe_settings = i2c_ack;
 // CTLR2 (15.10.2)
 inline constexpr uint16_t i2c_freq_mask = 0x3Fu;
 inline constexpr uint16_t i2c_iterren   = 1u << 8;
@@ -515,9 +528,41 @@ struct I2c {
     static void disable() { regs().CTLR1 = static_cast<uint16_t>(regs().CTLR1 & ~i2c_pe); }
     static bool enabled() { return (regs().CTLR1 & i2c_pe) != 0u; }
 
-    /// SWRST: the state machines and the flags back to reset, the
-    /// configuration kept - 15.10.1's verb for a bus that shows BUSY
-    /// with no STOP in sight. Pulsed here: set, then cleared.
+    /// A PE CYCLE THAT KEEPS THE PROGRAM'S SETTINGS: PE cleared and set
+    /// again, which resets the state machines and the status flags
+    /// (15.10.6's "or by hardware when PE is 0") while CTLR2, both own
+    /// addresses and CKCFGR keep what they hold, and then ACK
+    /// (i2c_pe_settings) written back as it stood before, once PE is up
+    /// again. The PE-low window -
+    /// PE's read-modify-write down and its read-modify-write up - and the
+    /// settings' read-modify-write after it, six accesses to the block, run
+    /// with interrupts masked: a handler taken inside the window from main
+    /// context would hold PE down for its own length, the target deaf
+    /// meanwhile, and one taken between PE's rise and the write-back would
+    /// run with PE up and ACK still down (13.11.1 and 15.10.1 have the hardware
+    /// clear ACK with PE; not measured), the target refusing its address meanwhile.
+    /// The settings' read before the masked span is not masked: a write to
+    /// CTLR1 from a vector between that read and the mask is undone, as
+    /// with any read-modify-write of the register. Waits for nothing.
+    /// FOR A TARGET BETWEEN TENURES, AT A READ'S CLOSING NACK: never with a
+    /// controller tenure of this block in flight (PE clear drops START and
+    /// the state machine, and the host's vector then waits for events that
+    /// will not come), and on a target it cuts whatever tenure is open, the
+    /// lines released mid-byte.
+    static void pe_cycle() {
+        const uint16_t kept = static_cast<uint16_t>(regs().CTLR1 & i2c_pe_settings);
+        InterruptGuard guard;   // the PE-low window and the write-back, nothing else
+        disable();
+        enable();
+        regs().CTLR1 = static_cast<uint16_t>(regs().CTLR1 | kept);
+    }
+
+    /// SWRST: the state machines and the flags back to reset, and CTLR1,
+    /// CTLR2 and CKCFGR with them (read back zero after it, measured,
+    /// docs/ch32v00x/i2c.md), so a caller writes again everything it
+    /// configured, as the host's recovery does (reset_block()) - 15.10.1's
+    /// verb for a bus that shows BUSY with no STOP in sight. Pulsed here:
+    /// set, then cleared.
     static void software_reset() {
         regs().CTLR1 = static_cast<uint16_t>(regs().CTLR1 | i2c_swrst);
         regs().CTLR1 = static_cast<uint16_t>(regs().CTLR1 & ~i2c_swrst);
@@ -972,7 +1017,15 @@ public:
         for (uint8_t i = 0; i < i2c_speed_count; ++i) {
             const auto t = i2c_timing_for(hz, static_cast<I2cSpeed>(i), duty_);
             valid_[i] = t.has_value();
-            table_[i] = t.value_or(I2cTiming{});
+            // A speed with no row at this rate keeps the row it had - the
+            // registers' own, for the applied one: recover() and the
+            // unwedge (reset_block()) then write back what the block holds,
+            // so a rate the block cannot take moves no register, and
+            // speed_ok() refuses every request at it (docs/design/clock.md,
+            // "A rate the driver cannot make is refused before the switch").
+            if (t) {
+                table_[i] = *t;
+            }
         }
         delay_rate_ = delay_rate(hz);
         if (S::enabled() && valid_[static_cast<uint8_t>(applied_)]) {
@@ -1763,10 +1816,13 @@ private:
         ++pos_;
         // N's RxNE follows N-1's read, N being in the shifter already, so a
         // client holding SCL cannot hold it back. It is waited for here,
-        // inside the vector, up to wait_until()'s 100 000 polls. The answer is
-        // discarded - if the bound runs out, DATAR is read regardless and
-        // the tenure reports i2c_ok with whatever it held.
-        (void)wait_until([] { return S::flag(i2c_rxne); });
+        // inside the vector, up to wait_until()'s 100 000 polls. If the bound
+        // runs out the tenure ends i2c_bus_error with N unread and the
+        // buffer's last byte left as it was: no read of DATAR stands for a
+        // byte that did not come.
+        if (!wait_until([] { return S::flag(i2c_rxne); })) {
+            return finish(i2c_bus_error);
+        }
         out[pos_] = S::data();
         ++pos_;
         return finish(i2c_ok);
@@ -2074,7 +2130,9 @@ public:
      * TxE, RxNE, BTF, ADDR, STOPF and the error flags (15.10.6) and ACK
      * (15.10.1), while CTLR2, OADDR1, OADDR2 and CKCFGR keep what they
      * hold - so the addresses and the timing survive and only the loaded
-     * byte is lost. ACK goes back up here.
+     * byte is lost. ACK comes back AS IT WAS (I2c::pe_cycle()): a client
+     * told acknowledge(false) stays deaf to its address after a flush
+     * until the program says otherwise.
      *
      * True when there was a byte to drop; false when DATAR was already
      * empty (TxE standing). Asked at the moment after the host's closing
@@ -2085,9 +2143,7 @@ public:
         if (S::flag(i2c_txe)) {
             return false;
         }
-        S::disable();
-        S::enable();
-        S::ack(true);
+        S::pe_cycle();
         return true;
     }
 

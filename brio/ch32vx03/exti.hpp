@@ -46,18 +46,22 @@
  * Who calls what. The configuring verbs - sense(), interrupt(), event(),
  * trigger(), release(), and the ExtiLine and ExtInt verbs over them -
  * read-modify-write INTENR, EVENR, RTENR, FTENR or SWIEVR, which every
- * line shares, with no guard of their own; select() and steal() go
- * through afio.hpp, which opens AFIO's gate (a read-modify-write of
+ * line shares, and each masks interrupts (pfic.hpp's InterruptGuard) for
+ * its own load and store, a few instructions: so they may be called from
+ * any context, a handler or an active object a preemptive kernel can
+ * interrupt included, and none loses another's bit. select() and steal()
+ * go through afio.hpp, which opens AFIO's gate (a read-modify-write of
  * RCC_PB2PCENR) and read-modify-writes the EXTICR register four lines
- * share; claim() is pin.hpp's input() and then select(). They belong to
- * setup in main() or to one active object (a component of a brio program
- * with its own event queue, served one event at a time by the kernel), or
- * are masked (pfic.hpp's InterruptGuard) against an interrupt handler
- * that configures any line. isr() is the bound vector's body and runs
+ * share, with no guard of their own; claim() is pin.hpp's input() and then
+ * select(). Those belong to setup in main() or to one active object (a
+ * component of a brio program with its own event queue, served one event
+ * at a time by the kernel), or are masked by their caller against an
+ * interrupt handler that routes a line. isr() is the bound vector's body and runs
  * there: one load of INTFR and, when a line fired, one store. pending()
  * is one load and clear() and clear_lines() one store each, legal from any
  * context; implemented(), irq(), vector_lines() and served() touch no
- * register. Nothing here waits or masks. A false from a verb is a line
+ * register. Nothing here waits, and nothing masks but the configuring
+ * verbs' own read-modify-writes. A false from a verb is a line
  * this part has not got, or, for select(), a line that is not a pin
  * line, a port this package does not bond, or a line another port is
  * using; no EXTI register and no EXTICR field is written then, but
@@ -137,6 +141,7 @@
 
 #include "ch32vx03/afio.hpp"
 #include "ch32vx03/device.hpp"
+#include "ch32vx03/pfic.hpp"
 #include "ch32vx03/pin.hpp"
 
 namespace brio {
@@ -301,6 +306,7 @@ public:
             return false;
         }
         const uint32_t b = bit(line);
+        InterruptGuard guard;   // the pair, every line's: mask_bit()'s reason
         regs().RTENR = exti_sense_has_rising(s) ? (regs().RTENR | b) : (regs().RTENR & ~b);
         regs().FTENR = exti_sense_has_falling(s) ? (regs().FTENR | b) : (regs().FTENR & ~b);
         return true;
@@ -339,6 +345,7 @@ public:
         if (!implemented(line)) {
             return false;
         }
+        InterruptGuard guard;   // every line's register: mask_bit()'s reason
         regs().SWIEVR |= bit(line);
         return true;
     }
@@ -446,6 +453,7 @@ public:
         (void)event(line, false);
         (void)sense(line, ExtiSense::none);
         (void)clear(line);
+        InterruptGuard guard;   // every line's register: mask_bit()'s reason
         regs().SWIEVR &= ~bit(line);
         return true;
     }
@@ -474,6 +482,11 @@ private:
             return false;
         }
         const uint32_t b = bit(line);
+        // Masked for the read-modify-write alone: the register is every
+        // line's, and a handler or a preempting active object that
+        // configures another line between the load and the store would
+        // have its bit written back as this load found it.
+        InterruptGuard guard;
         reg = on ? (reg | b) : (reg & ~b);
         return true;
     }

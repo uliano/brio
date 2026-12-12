@@ -267,7 +267,11 @@ a..l and r run on both parts.
   bits including the parity bit, so seven data bits exist only with
   parity and nine only without. Measured on the wire as the low run of a
   zero word: nine bit times for 8N1 and 7E1, ten for 8E1 and for a
-  nine-bit word.
+  nine-bit word. With a parity bit the last bit of the word is that bit
+  (18.2), so a seven-bit frame's byte carries it as bit 7: the transport's
+  interrupt receiver hands on the format's data bits alone, and a port
+  with a receive engine, whose channel moves the byte whole, refuses a
+  seven-bit format at compile time.
 - **Two of the four stop codes are an ordinary frame's.** The gap
   between two zero words sent back to back is one bit time under the 1
   code and two under the 2 code - and also one and two under the 0.5 and
@@ -1180,9 +1184,44 @@ the desk pair's SPI link, and that part's letters m, q and s with it.
   receiver's check under `configure()`'s parity frames and the
   transmitter's only in a frame with no parity bit ("Not covered yet").
 
+**A write of DATAR leaves PE standing, on both parts.** 18.10.1 clears
+PE by a status read and a read of DATAR and says nothing of a write,
+while the interrupt receiver judges a frame by the PE of its one status
+read and its transmitter writes DATAR after that read. Key letter `0`,
+ten runs on the CH32V203C8T6 and ten on the CH32V303CBT6, each against
+the other running usart_peer: 1024 odd-parity frames at 115200 into an
+even receiver while this end transmitted back to back. With a write
+between the error and the receive's status read on every turn, PE stood
+on 1024 of 1024; with the transport's order and a 40 us spin between a
+status read that found no frame and its write - a clearing write would
+have lost some four frames in ten - PE stood on 1024 of 1024 and the
+word's own parity found no frame PE had missed; the same order with no
+spin, 4096 of 4096; and the transport counted 1024 parity errors of
+1024 and delivered no byte. So the vector's one status read is enough
+on this silicon, and the transport judges parity by PE alone.
+
+**A seven-bit frame's byte is its seven data bits.** With a parity bit
+the last bit of the word is that bit (18.2), bit 7 of a seven-bit
+frame's DATAR. The same letter's last leg sent 32 7E1 frames of 0x5B,
+whose parity bit is a one, into a 7E1 transport: 32 delivered as 0x5B,
+no parity error, in each of the twenty runs.
+
+**DATAR returns the received parity bit.** 18.2 says where the
+transmitter puts it and 18.10.2 nothing of a read. Key letter `0` judges
+the last raw word of its 8E1 legs and of a polled 7E1 run: 0x15A (the
+parity bit as bit 8) and 0xDB for a 0x5B sent (as bit 7), ten runs on
+each part. This is the premise of the transport's mask and of the
+refusal of a seven-bit format under a receive engine.
+
 ## Not covered yet
 
 Driver gaps, each with its reason:
+
+- **A seven-bit format under a receive engine**: refused at compile
+  time. The channel moves DATAR's low byte whole, and a seven-bit frame's
+  parity bit is that byte's bit 7 (18.2); taking it off would cost the
+  consumer a mask per byte, so a port with a receive engine runs eight
+  data bits.
 
 - **Exact error counts under the receive engine**: bounded, not exact
   (above) - an exact count would need the CPU's read of DATAR, which the

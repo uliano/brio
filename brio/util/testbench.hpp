@@ -661,9 +661,15 @@ public:
      * False when the table is full, when the key is already taken, or
      * when it collides with the all-key. Registration happens once at
      * startup, so a false return is a programming error, not a runtime
-     * condition to recover from. An app need not read it: every all-key run
-     * then fails one verdict that says so, so a letter that was lost cannot
-     * pass unnoticed. A key
+     * condition to recover from. An app need not read it: from then on
+     * every letter that closes through end_letter() fails - each letter
+     * run, by name or under an all-key, and each half resumed after a
+     * reset, ends with one failing verdict that says so, and an all-key
+     * run with one more - and the menu says so on its first line (the
+     * same words in parentheses; every byte of it counts on a 16 KB part), so a
+     * letter that was lost cannot pass unnoticed, not even in a run of
+     * the letters that did register. A letter ended by deliberate_end()
+     * prints no tally and is not covered. A key
      * this image does not carry (test_letter_carried) is accepted and
      * not registered: the decision is at the call site, always inlined,
      * so the test's address is never taken in that image.
@@ -760,6 +766,9 @@ public:
     /// answer, and `brio check` refuses a suite that holds a TestBench
     /// and never calls menu().
     void menu() const {
+        if (refused_) {
+            print(Sink{}, "  (", refused_text, ")", crlf);
+        }
         for (uint8_t i = 0; i < count_; ++i) {
             if (letters_[i].in_all && in_second_set(i)) {
                 print(Sink{}, "  ", letters_[i].key, "  ", letters_[i].title, "   (in ", all_key_,
@@ -945,8 +954,15 @@ public:
     /// handle() calls this; a test that spans a reset calls it itself when
     /// it resumes. The tally carries the letter's skips when there were
     /// any and, through a writer, the lines the writer lost during the
-    /// letter. The breadcrumb is cleared: the letter ended.
+    /// letter. The breadcrumb is cleared: the letter ended. When
+    /// registration refused a letter, one failing verdict says so first,
+    /// so a resumed half that ends here fails as run() does (letter()).
     void end_letter() {
+        if (refused_) {
+            // A registration was refused: no run of this image may pass,
+            // by name included, a resumed half too (letter()).
+            verdict(refused_text, false);
+        }
         booted_ = true;
         if (settle_ != nullptr) {
             settle_(*this);
@@ -1143,13 +1159,18 @@ private:
         return true;
     }
 
-    /// An all-key run fails a verdict when registration refused a letter:
-    /// nothing else would show that one is missing. It reuses verdict(), which
-    /// every image already carries, so the smallest images pay few bytes.
+    /// What a run says when registration refused a letter (letter()).
+    static constexpr const char* refused_text = "a letter was refused at registration: see letter()";
+
+    /// An all-key run fails a verdict more when registration refused a
+    /// letter, beside the one each letter it ran failed (end_letter()): so even
+    /// an all-key with no letter in this image fails. It reuses verdict(),
+    /// which every image already carries, so the smallest images pay few
+    /// bytes.
     void report_refused(Totals& t) {
         if (refused_) {
             failed_ = 0;
-            verdict("a letter was refused at registration: see letter()", false);
+            verdict(refused_text, false);
             t.fail = static_cast<uint16_t>(t.fail + failed_);
         }
     }
