@@ -190,7 +190,7 @@ function(stm32_add_app name)
     # a BKPT, and a flashing session must not leave the board deaf to it.
     # On a Black Magic Probe the upload target is gdb's scripted load
     # (cmake/probe.cmake, brio_probe_bmp()), and none of the OpenOCD steps
-    # below runs: no target script, no `reset run`, no DHCSR write.
+    # below runs: no target script, no brio_start_image, no DHCSR write.
     if(BRIO_PROBE_KIND STREQUAL "bmp")
         brio_probe_bmp(_bmp_prepare _upload ${name} "${ARM_GDB}" "$<TARGET_FILE:${name}>")
         add_custom_target(${name}-upload
@@ -210,7 +210,7 @@ function(stm32_add_app name)
                 ${_legs_args}
                 -c "program $<TARGET_FILE:${name}> verify"
                 -c "brio_end_legs"   # a flash ends every leg: cmake/end_legs.tcl
-                -c "reset run"
+                -c "brio_start_image stm32f4"   # the last reset, DBG_STOP and DBG_STANDBY down: cmake/end_legs.tcl
                 -c "mww 0xE000EDF0 0xA05F0000"
                 -c "exit"
             DEPENDS ${name}

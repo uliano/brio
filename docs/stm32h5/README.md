@@ -213,7 +213,8 @@ The sequence, the same in `brio flash` (cli/bench/flash.py) and in an
   view of DBGMCU at 0xE00E4000; the script's addresses are the ones
   that work, read back on both boards). So the sequence resets the core
   and halts it at its reset vector, writes both registers 0 (read back 0
-  on both boards), and only then resumes it;
+  on both boards), and only then resumes it - `cmake/end_legs.tcl`'s
+  `brio_start_image`, which `brio flash` calls too;
 - DHCSR written with its key and every control bit zero, so that a BKPT
   (every `panic()` ends in one) faults instead of halting a core nobody
   debugs.

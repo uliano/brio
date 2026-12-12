@@ -198,8 +198,8 @@ other diagnosis ([docs/probes/st-link.md](../probes/st-link.md)). A
 debug session and a flash cannot share the probe: stop the session
 first.
 
-Like the command-line `-upload`, a flash leaves the chip's DBG_STOP bit
-set until a power-on, of no consequence for `blink`
+Like the command-line `-upload` it is, a flash takes the chip's DBG_STOP
+bit down before the program runs, of no consequence for `blink`
 ([the command-line page, step 3](command-line.md#step-3-flash-it)).
 
 ## Debug
@@ -253,7 +253,7 @@ Two facts of this probe and this family, for reading variables: halt
 the core before reading memory, because a read through the ST-LINK
 while the core sleeps in its wait-for-interrupt instruction can return
 wrong values, and `blink` sleeps that way between events; and a session
-leaves the DBG_STOP bit set like a flash does, which matters only to a
+leaves the DBG_STOP bit set until the next flash, which matters only to a
 program that measures the Stop modes
 ([docs/stm32g0/README.md, "Upload"](../stm32g0/README.md)).
 

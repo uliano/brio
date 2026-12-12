@@ -131,8 +131,9 @@ and V2-B or the standalone V3 on the black pill
 ([../probes/st-link.md](../probes/st-link.md)): `interface/stlink.cfg`
 plus `target/stm32f4x.cfg` (the stm32f2x flash driver underneath, which
 identifies the part and its size itself: `device id = 0x20036419, flash
-size = 2048 KiB`), `program <app>.elf verify`, then `reset run` and a
-write of DHCSR that clears C_DEBUGEN. That last write matters: a core
+size = 2048 KiB`), `program <app>.elf verify`, then the core reset and
+halted, DBG_STOP and DBG_STANDBY cleared and the core resumed (below),
+and a write of DHCSR that clears C_DEBUGEN. That last write matters: a core
 left with halting debug enabled halts on a BKPT instruction instead of
 faulting, and every `panic()` ends in one. OpenOCD, the 0.12.0 release
 at `/sw/openocd`, drives all four probes; another path is named with
@@ -158,7 +159,8 @@ DBG_STOP | DBG_STANDBY` and freezes both watchdogs under halt
 (DBGMCU_APB1_FZ), bits that survive every reset but a power-on. A
 program that measures a Stop takes DBG_STOP and DBG_STANDBY down
 itself at boot (`Pwr::debug_in_stop(false)`, [pwr.md](pwr.md)), and
-`brio flash` ends every flash with the core reset and halted at its
+`brio flash` and every `-upload` target end every flash (both through
+`cmake/end_legs.tcl`'s `brio_start_image`) with the core reset and halted at its
 reset vector, DBG_STOP and DBG_STANDBY cleared, then run - a clear made
 at boot alone did not stand behind that session on the STM32F446RE
 (pwr.md's findings). DBG_SLEEP stays set: with it clear the idle WFI
@@ -260,7 +262,7 @@ on the black pill:
 - **What it leaves behind**: DBGMCU_CR 0x00000007 and DBGMCU_APB1_FZ
   0x00001800, the target script's examine-end hook, DBG_SLEEP |
   DBG_STOP | DBG_STANDBY and both watchdogs frozen under halt. They
-  survive every reset but a power-on; a `brio flash` clears DBG_STOP
+  survive every reset but a power-on; a flash clears DBG_STOP
   and DBG_STANDBY after its last reset, and a Stop measured just after
   any other session is measuring them and not the silicon. A flash that
   cleared DBG_SLEEP too left the next one answering "examination

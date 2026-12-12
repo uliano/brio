@@ -167,8 +167,10 @@ three.
 Flashing goes through OpenOCD driving the Nucleo's on-board
 ST-LINK/V2.1 ([../probes/st-link.md](../probes/st-link.md)):
 `interface/stlink.cfg` plus `target/stm32g0x.cfg` (the stm32l4x flash
-driver underneath), `program <app>.elf verify`, then `reset run`, then a
-write of DHCSR that clears C_DEBUGEN. That last write matters: a core
+driver underneath), connecting under reset (the ST-LINK drives NRST),
+`program <app>.elf verify`, then the core reset and halted, DBGMCU_CR
+cleared and the core resumed (below), then a write of DHCSR that clears
+C_DEBUGEN. That last write matters: a core
 left with halting debug enabled halts on a BKPT instruction instead of
 faulting, and every `panic()` ends in one, so without it a panic would
 stop the board in silence. OpenOCD is the 0.12.0 release, built from its
@@ -202,10 +204,12 @@ right after `reset run`). The register survives every reset but a
 power-on. With DBG_STOP set the debug logic keeps HCLK, and SysTick with
 it, running inside a Stop, which cuts a Stop entered with the kernel
 tick armed from its full 250 ms to one tick (a millisecond on the
-SysTick timebase). `bin/brio` therefore ends
+SysTick timebase). `brio flash` and the `-upload` targets therefore end
 every G0 flash with `reset halt`, a clear of DBGMCU_CR through its clock
-gate (the gate put back to its reset value) and a `resume`, so a board
-leaves the bench as a power-on would leave it. A cortex-debug session
+gate (the gate put back to its reset value) and a `resume`
+(`cmake/end_legs.tcl`'s `brio_start_image`), so a board leaves the
+flash as a power-on would leave it; an image in Stop is then out of the
+debug port's reach, which is why both connect under reset. A cortex-debug session
 sets the bits again, and `Pwr::debug_in_stop()` ([pwr.md](pwr.md)) is
 how firmware tells. Both states are measured in `test_stm32_sleep`
 letter c. For a program that never uses the Stop modes, `blink` among

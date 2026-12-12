@@ -219,10 +219,7 @@ function(stm32h5_add_app name)
                 ${_legs_args}
                 -c "program $<TARGET_FILE:${name}> verify"
                 -c "brio_end_legs"   # a flash ends every leg: cmake/end_legs.tcl
-                -c "reset halt"
-                -c "stm32h5x.ap0 mww 0xE0044004 0"
-                -c "stm32h5x.ap0 mww 0xE0044008 0"
-                -c "resume"
+                -c "brio_start_image stm32h5"   # the last reset, DBGMCU_CR and APB1LFZR down: cmake/end_legs.tcl
                 -c "mww 0xE000EDF0 0xA05F0000"
                 -c "shutdown"
             DEPENDS ${name}

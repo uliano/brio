@@ -156,3 +156,58 @@ proc brio_end_panic_records {} {
 proc brio_one_line {text} {
     return [string trim [regsub -all {\s+} $text " "]]
 }
+
+# ----------------------------------------------------------------------------
+#  brio_start_image <family> - the last reset of a session that programmed
+#  an STM32F4, STM32G0 or STM32H5, and the debug-in-low-power bits taken
+#  down before the image runs. `brio flash` (cli/bench/flash.py) and each
+#  of those families' <app>-upload targets call it after brio_end_legs, in
+#  place of `reset run`, so the two paths leave a board alike.
+#
+#  The three target scripts set the DBGMCU's debug-in-low-power bits in
+#  their examine-end hooks ("enable debug during low power modes"), the
+#  target is re-examined at every reset OpenOCD issues, and the register
+#  is reset by a power-on alone. With DBG_STOP set HCLK, SysTick and the
+#  core domain keep running inside a Stop: measured on the STM32G0B1RE, a
+#  Stop with the kernel tick armed lasted 1 ms instead of its 250; on the
+#  STM32F446RE every regulator variant woke in the same 4545 us and
+#  PWR_CSR.UDRDY never rose. A program's own clear at boot did not stand
+#  behind the session on the F446. So the core is reset and HALTED at its
+#  reset vector (no firmware has run, every RCC gate at its reset value),
+#  the bits are cleared, and only then does it run.
+#
+#    stm32g0  DBGMCU_CR (0x40015804) cleared, its RCC gate (APBENR1 bit 27)
+#             opened for the write and closed again. With every bit down
+#             an image in Stop or Standby cannot be examined: the session
+#             connects under reset (the Nucleo's ST-LINK drives NRST).
+#    stm32h5  DBGMCU_CR (0xE0044004) and DBGMCU_APB1LFZR (0xE0044008)
+#             cleared through the access port the target script calls ap0
+#             (RM0481 66.12.4; no clock gate, read back 0 on both bench
+#             boards); the session connects under reset too.
+#    stm32f4  DBG_STOP and DBG_STANDBY cleared, DBG_SLEEP left SET
+#             (0xE0042004 = 1): with it clear HCLK stops in Sleep (RM0390
+#             33.16.1, RM0383 23.16.1), the idle WFI of every image, and a
+#             probe with no NRST to connect under reset - the black pill's
+#             - answered "examination failed" at every later session.
+# ----------------------------------------------------------------------------
+proc brio_start_image {family} {
+    reset halt
+    switch -- $family {
+        stm32g0 {
+            mmw 0x4002103C 0x08000000 0
+            mww 0x40015804 0x00000000
+            mmw 0x4002103C 0 0x08000000
+        }
+        stm32h5 {
+            stm32h5x.ap0 mww 0xE0044004 0
+            stm32h5x.ap0 mww 0xE0044008 0
+        }
+        stm32f4 {
+            mww 0xE0042004 0x00000001
+        }
+        default {
+            error "brio_start_image: no ending for family '$family'"
+        }
+    }
+    resume
+}

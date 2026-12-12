@@ -146,11 +146,12 @@ enumerates; name the right one with
 `-DBRIO_PROBE_SERIAL=<serial>` at configure time (the `-upload`
 target then passes `adapter serial`).
 
-One thing this leaves behind, of no consequence for `blink`: the
-chip's DBG_STOP bit stays set until a power-on, which matters only to
-a program that measures the Stop modes
-([docs/stm32g0/README.md, "Upload"](../stm32g0/README.md) says what it
-does and how `brio flash` clears it).
+One thing the upload takes care of, of no consequence for `blink`: the
+debugger sets the chip's DBG_STOP bit, which keeps the clocks running
+inside a Stop and survives every reset but a power-on, so the upload
+ends with the core halted, that bit cleared and the core resumed; a
+debug session sets it again. It matters only to a program that measures
+the Stop modes ([docs/stm32g0/README.md, "Upload"](../stm32g0/README.md)).
 
 If it fails. Two messages look alike and mean different things. "open
 failed" (or a libusb permission error) means OpenOCD could not reach the
@@ -171,8 +172,8 @@ part's option bytes mean.
 (`cli/bench/bench_boards.py` holds an example entry per board type;
 the real manifest is private to each desk), `brio flash <position>
 blink` configures, builds and flashes in one step through the same
-OpenOCD sequence, and ends the flash with a halt, a clear of DBG_STOP
-and a resume, so the board leaves the bench as a power-on would leave it
+OpenOCD sequence, its ending included (the halt, the clear of DBG_STOP
+and the resume), so the board leaves the bench as a power-on would leave it
 ([docs/boards/README.md](../boards/README.md), "How a board joins the
 bench"). The `flash` verb is the action name after `brio`; `brio
 --help` lists the others. The first-time route above does not need it;

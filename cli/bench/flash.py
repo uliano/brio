@@ -242,7 +242,7 @@ def openocd_args(prog, elffile, target_cfg):
         argv += ["-c", "adapter speed 5000"]
     if "stm32g0" in target_cfg or "stm32h5" in target_cfg:
         # CONNECT UNDER RESET. This verb leaves a G0 as a power-on would
-        # (DBGMCU_CR clear, below), so a program that then enters a Stop
+        # (DBGMCU_CR clear, brio_start_image below), so a program that then enters a Stop
         # or a Standby is a board the probe cannot attach to any more:
         # "init mode failed (unable to connect to the target)" at the
         # next flash, measured with a suite whose last letter sleeps in
@@ -252,71 +252,14 @@ def openocd_args(prog, elffile, target_cfg):
         argv += ["-c", "reset_config srst_only srst_nogate connect_assert_srst"]
     argv += end_legs_setup(elffile)
     argv += ["-c", "program %s verify" % elffile] + END_LEGS
-    if "stm32g0" in target_cfg:
-        # AND THE DEBUG-IN-STOP BITS ARE TAKEN BACK DOWN, AFTER THE LAST
-        # RESET. OpenOCD's own target/stm32g0x.cfg sets DBGMCU_CR.DBG_STOP
-        # | DBG_STANDBY in its examine-end hook ("enable debug during low
-        # power modes"), and the target is re-examined after every reset
-        # OpenOCD issues - so the bits come back on the `reset` that
-        # `program` ends with, whatever was cleared before it (measured:
-        # cleared to 0 while halted, read 6 again right after `reset
-        # run`). With them set HCLK, SysTick and the whole VCORE domain
-        # keep running inside a Stop, and DBGMCU_CR survives every reset
-        # but a power-on. Measured 2026-09-03: with the bit set a Stop
-        # entered with the kernel tick armed lasts 1 ms, with it clear
-        # the same Stop lasts its full 250 - and the difference had been
-        # recorded as a silicon fact by a whole campaign. So the board is
-        # reset and HALTED at its reset vector (no firmware has run, every
-        # RCC gate is at its reset value), the DBGMCU's gate is opened,
-        # DBGMCU_CR cleared, the gate put back, and only then does the
-        # core run: it leaves the bench exactly as a probe-less power-on
-        # would leave it.
-        argv += ["-c", "reset halt",
-                 "-c", "mmw 0x4002103C 0x08000000 0",
-                 "-c", "mww 0x40015804 0x00000000",
-                 "-c", "mmw 0x4002103C 0 0x08000000",
-                 "-c", "resume"]
-    elif "stm32h5" in target_cfg:
-        # THE STM32H5 THE SAME WAY, FROM ITS OWN FACTS. ST's
-        # target/st/stm32h5x.cfg sets, in its examine-end hook,
-        # DBGMCU_CR.DBG_STOP | DBG_STANDBY and the IWDG/WWDG freeze bits of
-        # DBGMCU_APB1LFZR, through the access port it calls ap0 at
-        # 0xE0044004 and 0xE0044008 - registers reset only by a power-on
-        # (RM0481 66.12.4) - and the target is re-examined after every
-        # reset OpenOCD issues. So, as on the G0, the core is reset and
-        # HALTED at its reset vector, both registers are cleared through
-        # ap0 (the DBGMCU needs no clock gate on this chip: read back 0
-        # after the write, measured on both bench boards), and only then
-        # does the core run. NRST is wired on both WeAct boards, hence
-        # the connection under reset above.
-        argv += ["-c", "reset halt",
-                 "-c", "stm32h5x.ap0 mww 0xE0044004 0",
-                 "-c", "stm32h5x.ap0 mww 0xE0044008 0",
-                 "-c", "resume"]
-    elif "stm32f4" in target_cfg:
-        # THE STM32F4: STOP AND STANDBY DOWN, SLEEP KEPT. OpenOCD's
-        # target/stm32f4x.cfg sets DBGMCU_CR's DBG_SLEEP | DBG_STOP |
-        # DBG_STANDBY in its examine-end hook (RM0390 33.16.1, RM0383
-        # 23.16.1: reset by a power-on alone), and a program's own clear of
-        # them at boot does not reliably stand behind this session: measured
-        # on the STM32F446RE, test_stm32f4_power's main() cleared them and its
-        # letters c and d still read DBG_STOP set, a Stop that kept HCLK
-        # (every regulator variant waking in the same 4545 us, UDRDY never
-        # set). So the core is reset and HALTED at its reset vector and
-        # DBG_STOP and DBG_STANDBY are cleared before it runs. DBG_SLEEP is
-        # left SET: with it clear HCLK stops in Sleep (33.16.1), the idle WFI
-        # of every image, and the next session's examination fails against
-        # an idling core - measured on the black pill, whose probe has no
-        # NRST to connect under reset with: every flash after one that
-        # cleared all three answered "examination failed". With it set a
-        # Sleep keeps HCLK running beside FCLK and the probe reaches the
-        # core; a program that measures a Sleep without it clears it
-        # itself.
-        # The register sits on the private peripheral bus and needs no
-        # clock gate.
-        argv += ["-c", "reset halt",
-                 "-c", "mww 0xE0042004 0x00000001",
-                 "-c", "resume"]
+    # THE LAST RESET, AND THE DEBUG-IN-LOW-POWER BITS DOWN before the image
+    # runs, on the three STM32 families whose target scripts set them:
+    # cmake/end_legs.tcl's brio_start_image, the one implementation the
+    # <app>-upload targets call too (that file says what each family's
+    # ending writes and why).
+    family = next((f for f in ("stm32g0", "stm32h5", "stm32f4") if f in target_cfg), None)
+    if family is not None:
+        argv += ["-c", "brio_start_image %s" % family]
     else:
         argv += ["-c", "reset run"]
     argv += ["-c", "mww 0xE000EDF0 0xA05F0000",
