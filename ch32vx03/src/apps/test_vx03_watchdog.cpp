@@ -118,7 +118,7 @@ struct Token {
     volatile uint32_t tick_start;
     volatile uint8_t tick_marks;
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 
@@ -544,9 +544,9 @@ void mark_leg(char letter, uint8_t leg) {
 void judge(const char* what, bool ok) {
     bench.verdict(what, ok);
     if (ok) {
-        ++token.pass;
+        token.pass = static_cast<uint16_t>(token.pass + 1u);
     } else {
-        ++token.fail;
+        token.fail = static_cast<uint16_t>(token.fail + 1u);
     }
 }
 

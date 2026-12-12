@@ -223,12 +223,12 @@ struct Rp2350Platform {
     /// NOLOAD and the crt neither loads nor zeroes it, so the record
     /// survives a warm reset and can be reported at the next boot. One
     /// record per core: a static of this template.
-    static PanicRecord& panic_record() { return panic_record_; }
+    static volatile PanicRecord& panic_record() { return panic_record_; }
 
 private:
     // gcc emits the COMDAT section for an inline variable with a custom
     // section attribute without the group name and gas warns; harmless.
-    [[gnu::section(".noinit")]] static inline PanicRecord panic_record_;
+    [[gnu::section(".noinit")]] static inline volatile PanicRecord panic_record_;
 };
 
 static_assert(Platform<Rp2350Platform<>>);

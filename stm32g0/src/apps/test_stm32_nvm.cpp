@@ -108,7 +108,7 @@ struct Token {
     uint8_t busy[4];    ///< and whether CFGBSY was still standing
     uint32_t ret[4];    ///< what provoke() answered
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 
 namespace {

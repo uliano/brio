@@ -111,7 +111,7 @@ struct NoinitToken {
     uint32_t expect;
     uint32_t before;
 };
-[[gnu::section(".noinit")]] inline NoinitToken noinit_token;
+[[gnu::section(".noinit")]] inline volatile NoinitToken noinit_token;
 inline constexpr uint32_t noinit_magic = 0xC3A5F00Du;
 
 namespace {
@@ -177,7 +177,11 @@ void token_set(uint8_t leg, uint8_t code = 0, uint8_t context = 0) {
     Scratch<2>::write(expect);
     Scratch<3>::write(boot_causes);
     Scratch<0>::write(token_magic | leg);
-    noinit_token = NoinitToken{noinit_magic, leg, tally, expect, boot_causes};
+    noinit_token.leg = leg;
+    noinit_token.tally = tally;
+    noinit_token.expect = expect;
+    noinit_token.before = boot_causes;
+    noinit_token.magic = noinit_magic;
 }
 void token_clear() {
     Scratch<0>::write(0);
@@ -711,8 +715,7 @@ void tn_breadcrumb() {
                   reinterpret_cast<uintptr_t>(&noinit_token) >= 0x20000000u &&
                       reinterpret_cast<uintptr_t>(&noinit_token) < 0x20082000u);
     bench.verdict("nothing is pending", !take_panic_record<P>());
-    P::panic_record() =
-        PanicRecord{panic_magic, static_cast<uint8_t>(PanicCode::assert_failed), 0x42};
+    record_panic<P>(PanicCode::assert_failed, 0x42);
     const auto taken = take_panic_record<P>();
     bench.verdict("a written record is taken with its code and context",
                   taken && taken->code == static_cast<uint8_t>(PanicCode::assert_failed) &&

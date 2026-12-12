@@ -147,7 +147,8 @@ struct SimDynamicClock<SimCrystalRates<crystal_mask, Hz...>, Users...> {
     /// The boot rate, telling nobody; the bench's fallback set to the
     /// pack's last rate. The state back to `boot`.
     static bool init() {
-        state_ = 0;
+        running_ = false;
+        failed_ = false;
         pending_ = no_rate;
         SimClockBench::fallback_hz = rates_[rate_count - 1u];
         SimClockBench::hz = rates_[0];
@@ -173,23 +174,23 @@ struct SimDynamicClock<SimCrystalRates<crystal_mask, Hz...>, Users...> {
     }
 
     static ClockState state() {
-        if ((state_ & failed_bit) != 0u) {
+        if (failed_) {
             return ClockState::failed;
         }
-        return (state_ & running_bit) != 0u ? ClockState::running : ClockState::boot;
+        return running_ ? ClockState::running : ClockState::boot;
     }
-    static void run_begins() { state_ = static_cast<uint8_t>(state_ | running_bit); }
+    static void run_begins() { running_ = true; }
 
 private:   // the switch is the power manager's: its key below, nothing else (util/clock.hpp)
     static ClockReady prepare(uint32_t hz) {
-        if (state_ != 0u) {
+        if (running_ || failed_) {
             pending_ = no_rate;
             return ClockReady::cannot;
         }
         return prepare_rate(index_of(hz));
     }
     static ClockReady prepare(RateKey, uint32_t hz) {
-        if ((state_ & failed_bit) != 0u) {
+        if (failed_) {
             pending_ = no_rate;
             return ClockReady::cannot;
         }
@@ -210,7 +211,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
             SimClockBench::crystal_fails();
             (void)failure_isr();
         }
-        if ((state_ & failed_bit) != 0u) {
+        if (failed_) {
             users_commit_tick<Users...>(hz_);   // the held tick runs at the record
             return RateChange::failed;
         }
@@ -246,7 +247,7 @@ public:
     /// The keyed switch to the rate at index `i`, named exactly (the pack
     /// may hold two rates at one figure, as a family's pack may).
     static RateChange set_index(RateKey, uint8_t i) {
-        if ((state_ & failed_bit) != 0u) {
+        if (failed_) {
             pending_ = no_rate;
             return RateChange::refused;
         }
@@ -260,7 +261,7 @@ public:
             return false;
         }
         SimClockBench::css_flag = false;
-        state_ = static_cast<uint8_t>(state_ | failed_bit);
+        failed_ = true;
         idx_ = static_cast<uint8_t>(rate_count - 1u);
         hz_ = rates_[idx_];
         users_commit_tick<Users...>(hz_);
@@ -271,19 +272,17 @@ public:
     /// before the fall; done, failed (a user cannot follow) or refused (no
     /// failure).
     static RateChange follow_failure() {
-        if ((state_ & failed_bit) == 0u) {
+        if (!failed_) {
             return RateChange::refused;
         }
         pending_ = no_rate;
         const bool all = users_fail_over<false, Users...>(hz_);
-        state_ = static_cast<uint8_t>(state_ & ~failed_bit);
+        failed_ = false;
         return all ? RateChange::done : RateChange::failed;
     }
 
 private:
     static constexpr uint8_t no_rate = 0xFFu;
-    static constexpr uint8_t running_bit = 1u;
-    static constexpr uint8_t failed_bit = 2u;
     static constexpr uint32_t rates_[rate_count] = {Hz...};
     template <typename Seq>
     struct CrystalBits;
@@ -314,7 +313,12 @@ private:
     static inline uint32_t hz_ = rates_[0];
     static inline uint8_t idx_ = 0;
     static inline uint8_t pending_ = no_rate;
-    static inline uint8_t state_ = 0;
+    /// The state as the families keep it: one byte per fact, no byte
+    /// read-modify-written by one side and written by the other (running_
+    /// main context's, failed_ set by the failure body and cleared by
+    /// follow_failure() and init()).
+    static inline bool running_ = false;
+    static inline bool failed_ = false;
 };
 
 }  // namespace brio

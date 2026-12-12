@@ -82,9 +82,12 @@
  * body wrote it, because on this core that is a property of the debug
  * state and not of the program. Bind both.
  *
- * Costs nothing it is not asked for. The trace buffer is ordinary .bss
- * and the record ordinary .noinit; a program that never names the type
- * pays neither. `arm()` is a line of the app's own, so a program that
+ * Costs nothing it is not asked for. The trace buffer is ordinary .bss,
+ * the record a volatile object in .noinit (written on a path that never
+ * returns, where a plain object's stores may be deleted; kernel/
+ * platform.hpp, panic_record()) and the boot side's copy of its packets
+ * ordinary .bss again; a program that never names the type pays none of
+ * them. `arm()` is a line of the app's own, so a program that
  * wants the trace only around one suspect region arms it there.
  */
 
@@ -150,9 +153,11 @@ struct MtbPostMortem {
     static constexpr uint32_t buffer_bytes = trace_bytes;
     static constexpr uint32_t kept = keep_packets;
 
-    /// The record as it sits in .noinit. Public because a boot-side
-    /// report may want the raw count before deciding to take it; every
-    /// field is meaningless unless `pending()`.
+    /// The record as it sits in .noinit, as a volatile object (the reason
+    /// is the store's: its reader is the next boot, which the compiler
+    /// does not see). Public because a boot-side report may want the raw
+    /// count before deciding to take it; every field is meaningless
+    /// unless `pending()`.
     struct Record {
         uint32_t magic;
         uint16_t crc;
@@ -203,9 +208,8 @@ struct MtbPostMortem {
         if (pending()) {
             return false;
         }
-        Record& r = record_;
-        const uint32_t n = Mtb::snapshot(
-            buffer_, trace_bytes, std::span<MtbPacket>(r.packets, keep_packets));
+        volatile Record& r = record_;
+        const uint32_t n = Mtb::snapshot(buffer_, trace_bytes, r.packets, keep_packets);
         r.count = static_cast<uint8_t>(n);
         r.source = source;
         r.crc = checksum(r);
@@ -218,33 +222,35 @@ struct MtbPostMortem {
     /// Whether a trace of a previous run is waiting: the magic word, a
     /// count the record could hold, and the checksum over both.
     static bool pending() {
-        const Record& r = record_;
+        const volatile Record& r = record_;
         return r.magic == mtb_trace_magic && r.count <= keep_packets &&
                r.crc == checksum(r);
     }
 
-    /// A non-destructive view of the packets, oldest first. Empty unless
-    /// pending().
+    /// A non-destructive view of the packets, oldest first, copied out of
+    /// the record into the store's own .bss (copied() below). Empty
+    /// unless pending(). Main context, the boot side's: it rewrites that
+    /// one shared copy, so a second caller - another context, or a later
+    /// call of this or take() - replaces what an earlier span shows.
     static std::span<const MtbPacket> packets() {
         if (!pending()) {
             return {};
         }
-        return std::span<const MtbPacket>(record_.packets, record_.count);
+        return copied();
     }
 
     /**
      * Read and invalidate: the packets and the source byte, once. The
-     * span points into the record itself, which nothing writes again
-     * until the next capture() - invalidating clears the magic word, not
-     * the data - so it stays readable for as long as it takes to print.
+     * span points into the store's copy of the packets (copied() below),
+     * which nothing writes again until the next take() or packets(), so
+     * it stays readable for as long as it takes to print. Main context,
+     * as packets(): one copy, one reader at a time.
      */
     static std::optional<MtbTrace> take() {
         if (!pending()) {
             return std::nullopt;
         }
-        const MtbTrace t{std::span<const MtbPacket>(record_.packets,
-                                                    record_.count),
-                         record_.source};
+        const MtbTrace t{copied(), record_.source};
         record_.magic = 0;
         return t;
     }
@@ -254,32 +260,60 @@ struct MtbPostMortem {
 
     /// The record as it stands, valid or not - for a boot-side report
     /// that wants to say WHY it refused one.
-    static const Record& raw() { return record_; }
+    static const volatile Record& raw() { return record_; }
 
     /// CRC-16/CCITT-FALSE over the count, the source and exactly the
     /// packets the count claims. Deliberately not over the unused tail:
-    /// a shorter trace must not be judged by bytes nobody wrote.
-    static uint16_t checksum(const Record& r) {
-        if (r.count > keep_packets) {
+    /// a shorter trace must not be judged by bytes nobody wrote. Reads
+    /// the record it is given byte by byte, the stored one through its
+    /// volatile object.
+    static uint16_t checksum(const volatile Record& r) {
+        const uint8_t count = r.count;
+        if (count > keep_packets) {
             return 0;
         }
-        const uint8_t* p = reinterpret_cast<const uint8_t*>(&r.count);
+        const volatile uint8_t* p = reinterpret_cast<const volatile uint8_t*>(&r.count);
         const uint16_t len = static_cast<uint16_t>(
-            2u + r.count * static_cast<uint16_t>(sizeof(MtbPacket)));
-        return crc16(p, len);
+            2u + count * static_cast<uint16_t>(sizeof(MtbPacket)));
+        uint16_t crc = 0xFFFF;
+        for (uint16_t i = 0; i < len; ++i) {
+            crc = crc16_byte(crc, p[i]);
+        }
+        return crc;
     }
 
 private:
+    /// The record's packets copied into view_, the count's worth, and
+    /// the span over them: the boot side's packets as plain values, read
+    /// once through the volatile record, which a span cannot view (a
+    /// span of a volatile class type is no range the library accepts).
+    static std::span<const MtbPacket> copied() {
+        const uint8_t stored = record_.count;   // pending() has bounded it; kept bounded here
+        const uint8_t count = stored <= keep_packets ? stored : static_cast<uint8_t>(keep_packets);
+        for (uint8_t i = 0; i < count; ++i) {
+            view_[i].source_word = record_.packets[i].source_word;
+            view_[i].destination_word = record_.packets[i].destination_word;
+        }
+        return std::span<const MtbPacket>(view_, count);
+    }
+
     // Ordinary .bss: the rolling buffer does not have to survive
     // anything - the record does, and it is a checked copy. Aligned to
     // its own size because the write pointer wraps within a naturally
     // aligned region (samc21/mtb.hpp).
     alignas(trace_bytes) static inline uint32_t buffer_[trace_bytes / 4]{};
 
+    // Ordinary .bss too: the packets as packets() and take() hand them
+    // out, keep_packets of them, 8 bytes each.
+    static inline MtbPacket view_[keep_packets]{};
+
     // NOTE: the same gcc 16 COMDAT-section quirk samc21/platform.hpp
     // records for its own .noinit variable - harmless, and the section
-    // is right.
-    [[gnu::section(".noinit")]] static inline Record record_;
+    // is right. Volatile, as every object in reset-surviving storage is:
+    // capture() runs on a path that never returns, and a plain object's
+    // stores there have no reader the compiler can see
+    // (kernel/platform.hpp, panic_record()).
+    [[gnu::section(".noinit")]] static inline volatile Record record_;
 };
 
 /**

@@ -95,7 +95,7 @@ struct Token {
     uint16_t fail;
     uint8_t skipped;
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 
@@ -1004,7 +1004,7 @@ extern "C" void SERCOM5_Handler() { (void)Serial::isr(); }
 /// is not a valid record, so a fault from somewhere else still resets but
 /// writes no breadcrumb it cannot vouch for.
 extern "C" void HardFault_Handler() {
-    const brio::PanicRecord& r = brio::SamPlatform::panic_record();
+    const volatile brio::PanicRecord& r = brio::SamPlatform::panic_record();
     if (r.magic == brio::panic_magic && token.magic == token_magic && !Panic::pending()) {
         write_breadcrumb(static_cast<brio::PanicCode>(r.code), r.context, 2);
     }

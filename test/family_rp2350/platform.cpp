@@ -29,7 +29,7 @@ void platform_verbs() {
     (void)P::on_own_core();
     (void)P::now();
     (void)P::core_id();
-    (void)P::panic_record();
+    (void)&P::panic_record();
     P::sleep_hook = nullptr;
 
     (void)Ticker::init(clock);

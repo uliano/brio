@@ -296,7 +296,10 @@ private:
     // A section of its own under .noinit (the ld scripts take .noinit.*):
     // an inline variable's COMDAT section beside a program's plain .noinit
     // object in one translation unit is a section type conflict for gcc.
-    [[gnu::section(".noinit.brio_boot_mark")]] static inline uint32_t warm_mark_[2];
+    // Volatile, as every object in reset-surviving storage is: its
+    // reader is the next boot, which the compiler does not see
+    // (kernel/platform.hpp, panic_record()).
+    [[gnu::section(".noinit.brio_boot_mark")]] static inline volatile uint32_t warm_mark_[2];
 };
 
 static_assert(BootCauseSource<Reset>);
@@ -424,10 +427,8 @@ struct ResetReporter {
  */
 template <Platform P>
 [[noreturn]] void fault_reset(uint8_t context) {
-    PanicRecord& r = P::panic_record();
-    if (r.magic != panic_magic) {
-        r = PanicRecord{panic_magic,
-                        static_cast<uint8_t>(PanicCode::kernel_fault), context};
+    if (P::panic_record().magic != panic_magic) {
+        record_panic<P>(PanicCode::kernel_fault, context);
     }
     Reset::software();
 }

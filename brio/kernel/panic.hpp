@@ -34,16 +34,24 @@
  * is returned once and cleared. The target's reset-cause register tells
  * the rest of the story.
  *
+ * The record is written by record_panic<P>(), panic()'s own write and
+ * the one a target's fault handler makes before its reset: through the
+ * volatile object the platform hands out (kernel/platform.hpp says why
+ * it is volatile), the magic cleared first and set last, so that a
+ * reset cutting the write short leaves no valid record rather than a
+ * valid one with a code from one failure and a context from another.
+ *
  * Where the record lives is each platform's business: a static inline
- * member of the platform type placed with gnu::section(".noinit"), a
- * section the crt neither loads nor zeroes. That member is a COMDAT
- * variable, and gcc 16 emits its section as `.noinit,"awG"` with no
- * group name on every backend brio builds with (RISC-V, Arm, AVR): the
- * assembler warns "group name for SHF_GROUP not specified", drops the
- * group and places the record in a plain .noinit as a weak symbol -
- * harmless in an image of one translation unit, which every brio image
- * is (a second unit instantiating the platform would add its own copy's
- * bytes to .noinit, the one weak symbol resolving to one of them). The
+ * volatile member of the platform type placed with
+ * gnu::section(".noinit"), a section the crt neither loads nor zeroes.
+ * That member is a COMDAT variable, and gcc 16 emits its section as
+ * `.noinit,"awG"` with no group name on every backend brio builds with
+ * (RISC-V, Arm, AVR): the assembler warns "group name for SHF_GROUP not
+ * specified", drops the group and places the record in a plain .noinit
+ * as a weak symbol - harmless in an image of one translation unit, which
+ * every brio image is (a second unit instantiating the platform would
+ * add its own copy's bytes to .noinit, the one weak symbol resolving to
+ * one of them). The
  * warning is not silenced by gnu::noinit, which WCH's RISC-V gcc ignores
  * and lets the record fall into .sbss, where the crt zeroes it; nor by a
  * section name of its own, which that gcc and Arm's type PROGBITS with a
@@ -85,14 +93,28 @@ template <typename Reporter>
     }
 }
 
+/// Write a valid record into the platform's reset-surviving storage:
+/// the magic cleared, the code and the context stored, the magic set -
+/// four stores through the volatile object, in that order (the header's
+/// opening). Any context; it masks nothing, so a caller that must not be
+/// interrupted between its own test of the record and this write holds
+/// its guard (panic() and the fault handlers run masked).
+template <Platform P>
+[[gnu::always_inline]] inline void record_panic(PanicCode code, uint8_t context) {
+    volatile PanicRecord& r = P::panic_record();
+    r.magic = 0;
+    r.code = static_cast<uint8_t>(code);
+    r.context = context;
+    r.magic = panic_magic;
+}
+
 /// Unrecoverable failure: breadcrumb, the reporter's persist(), then
 /// break_here(), then its report(). Never returns; interrupts stay masked
 /// from here on. Any context.
 template <Platform P, typename Reporter = HaltReporter>
 [[noreturn]] void panic(PanicCode code, uint8_t context = 0) {
     typename P::CriticalSection cs;  // masked for good: never destroyed
-    P::panic_record() = PanicRecord{
-        panic_magic, static_cast<uint8_t>(code), context};
+    record_panic<P>(code, context);
     panic_persist<Reporter>(code, context);
     P::break_here();
     Reporter::report(code, context);
@@ -104,11 +126,11 @@ template <Platform P, typename Reporter = HaltReporter>
 /// and cleared. Empty when the stored record carries no valid magic.
 template <Platform P>
 std::optional<PanicRecord> take_panic_record() {
-    PanicRecord& r = P::panic_record();
+    volatile PanicRecord& r = P::panic_record();
     if (r.magic != panic_magic) {
         return std::nullopt;
     }
-    const PanicRecord copy = r;
+    const PanicRecord copy{panic_magic, r.code, r.context};
     r.magic = 0;
     return copy;
 }

@@ -204,13 +204,13 @@ struct Rp2040Platform {
     /// SRAM is not powered down by any reset short of a power cycle, and
     /// the magic word take_panic_record() checks is what makes a cold
     /// word harmless. One record per core: a static of this template.
-    static PanicRecord& panic_record() { return panic_record_; }
+    static volatile PanicRecord& panic_record() { return panic_record_; }
 
 private:
     // gcc 16 emits the COMDAT section for an inline variable with a
     // custom section attribute as `"awG"` without the group name and gas
     // warns; harmless.
-    [[gnu::section(".noinit")]] static inline PanicRecord panic_record_;
+    [[gnu::section(".noinit")]] static inline volatile PanicRecord panic_record_;
 };
 
 static_assert(Platform<Rp2040Platform<>>);

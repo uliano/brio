@@ -187,13 +187,13 @@ struct Stm32h5Platform {
     /// survives a warm reset and can be reported at the next boot. The
     /// magic word take_panic_record() checks is what makes a cold word
     /// harmless.
-    static PanicRecord& panic_record() { return panic_record_; }
+    static volatile PanicRecord& panic_record() { return panic_record_; }
 
 private:
     // gcc 16 emits the COMDAT section for an inline variable with a
     // custom section attribute as `"awG"` without the group name and gas
     // warns; harmless.
-    [[gnu::section(".noinit")]] static inline PanicRecord panic_record_;
+    [[gnu::section(".noinit")]] static inline volatile PanicRecord panic_record_;
 };
 
 static_assert(Platform<Stm32h5Platform<>>);

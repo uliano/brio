@@ -174,6 +174,7 @@
 
 #include "stm32f4xx.h"
 
+#include "kernel/shared.hpp"
 #include "stm32f4/clock.hpp"
 #include "stm32f4/device_tables.hpp"
 #include "stm32f4/dma_engine.hpp"
@@ -1227,10 +1228,12 @@ public:
 
     /// The block ended - called from the stream's handler when its
     /// completion flag is up, or by an owner that has proof of the end
-    /// from elsewhere. Returns the elements the block carried, so the owner
-    /// can release exactly that much of its ring.
+    /// from elsewhere in a context no handler of this engine preempts.
+    /// Returns the elements the block carried, so the owner can release
+    /// exactly that much of its ring; 0 when no block runs or abandon() has
+    /// already taken its end (abandon()).
     static uint16_t complete() {
-        if (!st_.busy) {
+        if (!st_.busy || st_.ending) {
             return 0;
         }
         st_.busy = false;
@@ -1249,12 +1252,25 @@ public:
      * the peripheral's owner can read the flags that make "dead" a fact
      * rather than a timeout. What is lost is the untransmitted tail, and
      * it is counted rather than papered over.
+     *
+     * Exactly one of complete() and abandon() ends a block. The decision -
+     * a block running and its end not taken, the end taken, the fault
+     * counted - is made with interrupts masked, because abandon() runs in
+     * the program (a host's recover()) beside a handler's complete() and
+     * in handlers beside the program; the stream's stop and the binding,
+     * the work, run unmasked, the engine still busy so nothing claims it,
+     * and a complete() meanwhile reports nothing. False, and nothing done,
+     * when no block runs or complete() took its end first.
      */
     static bool abandon() {
-        if (!st_.busy) {
-            return false;
+        {
+            InterruptGuard guard;
+            if (!st_.busy || st_.ending) {
+                return false;
+            }
+            st_.ending = true;
+            st_.faults = st_.faults + 1u;
         }
-        st_.faults = st_.faults + 1u;
         bind();
         return true;
     }
@@ -1307,8 +1323,9 @@ private:
         r.PAR = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(st_.data));
         r.FCR = 0u;   // direct mode, FEIE clear
         r.CR = st_.control;
-        st_.busy = false;
         st_.in_flight = 0;
+        st_.ending = false;
+        st_.busy = false;
     }
 
     /// The engine's state in ONE object, so a block start loads one base
@@ -1324,6 +1341,9 @@ private:
         volatile uint16_t in_flight;
         uint8_t irq_flags;         ///< what service() reports
         volatile bool busy;
+        /// abandon() has taken the running block's end: complete() reports
+        /// nothing until bind() frees the stream.
+        volatile bool ending;
     };
     static inline State st_{};
 };
@@ -1584,7 +1604,7 @@ public:
     static uint16_t taken() { return st_.taken; }
 
     static bool abandon() {
-        st_.faults = st_.faults + 1u;
+        increment_masked<InterruptGuard>(st_.faults);   // a handler counts here too
         bind();
         return true;
     }

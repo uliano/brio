@@ -167,6 +167,7 @@
 
 #include "sam.h"
 
+#include "kernel/shared.hpp"
 #include "samc21/clock.hpp"
 #include "samc21/nvic.hpp"
 #include "samc21/platform.hpp"
@@ -717,10 +718,15 @@ public:
     [[gnu::always_inline]] static uint8_t take_interrupt() { return Channel::take_interrupt(); }
 
     /**
-     * The block ended (TCMPL, or the owner's proof on a silent channel): how many
-     * bytes it carried, so the owner consumes exactly that much of its ring.
+     * The block ended (TCMPL, or the owner's proof on a silent channel, in a context
+     * no handler of this engine preempts): how many bytes it carried, so the owner
+     * consumes exactly that much of its ring; 0 when abandon() has already taken the
+     * block's end (abandon()).
      */
     [[gnu::always_inline]] static uint16_t complete() {
+        if (ending_) {
+            return 0;
+        }
         const uint16_t moved = in_flight_;
         in_flight_ = 0;
         busy_ = false;
@@ -737,15 +743,29 @@ public:
      * owner's completion flattened into its vector, or placed in SRAM, carries none
      * of it. A channel still enabled here is disabled mid-block: docs/samc21/dmac.md's
      * rule says what that can do to another running channel.
+     *
+     * Exactly one of complete() and abandon() ends a block. The decision - a block
+     * running and its end not taken, the end taken, the fault counted - is made with
+     * interrupts masked, because abandon() runs in the program (the transport's
+     * refused-write repair, a host's recover()) beside a handler's complete() and in
+     * handlers beside the program; the channel's reset and the slot's rewrite, the
+     * work, run unmasked, the engine still busy so nothing reserves it, and a
+     * complete() meanwhile reports nothing. False, and nothing done, when no block
+     * runs or complete() took its end first.
      */
     [[gnu::noinline, gnu::cold]] static bool abandon() {
-        if (!busy_) {
-            return false;
+        {
+            typename SamPlatform::CriticalSection cs;
+            if (!busy_ || ending_) {
+                return false;
+            }
+            ending_ = true;
+            faults_ = faults_ + 1u;
         }
-        faults_ = faults_ + 1u;
         (void)Channel::take();
         constant_half();
         in_flight_ = 0;
+        ending_ = false;
         busy_ = false;
         return true;
     }
@@ -778,6 +798,9 @@ private:
     static inline volatile uint16_t in_flight_ = 0;
     static inline volatile uint32_t faults_ = 0;
     static inline volatile bool busy_ = false;
+    /// abandon() has taken the running block's end: complete() reports nothing until
+    /// the channel is handed back.
+    static inline volatile bool ending_ = false;
 };
 
 /**
@@ -909,7 +932,7 @@ public:
     /// As DmaTxEngine::abandon(), with nothing to ask: the block's bytes are the
     /// owner's to count before it calls this.
     [[gnu::noinline, gnu::cold]] static void abandon() {
-        faults_ = faults_ + 1u;
+        increment_masked<SamPlatform::CriticalSection>(faults_);   // a handler counts here too
         (void)Channel::take();
         constant_half();
         capacity_ = 0;

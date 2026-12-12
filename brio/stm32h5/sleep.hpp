@@ -563,8 +563,14 @@ struct Stm32h5TimedSleepSite {
             resync_armed_ = true;
         }
         const std::optional<uint32_t> next = TimeEvents<P>::ticks_to_next();
-        if (next.has_value() && place_alarm(*next)) {
+        if (next.has_value()) {
+            // The flag before place_alarm() enables the interrupt that
+            // clears it: an alarm due at once runs isr() before the next
+            // store. Dropped again when the placement is refused.
             alarm_armed_ = true;
+            if (!place_alarm(*next)) {
+                alarm_armed_ = false;
+            }
         }
         return true;
     }

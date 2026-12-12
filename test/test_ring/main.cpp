@@ -40,8 +40,8 @@ struct NarrowPlatform {
     static uint32_t now() { return 0; }
     static constexpr uint32_t ticks_per_second = 1000;
     static constexpr unsigned atomic_width = 1;
-    static brio::PanicRecord& panic_record() {
-        static brio::PanicRecord rec{};
+    static volatile brio::PanicRecord& panic_record() {
+        static volatile brio::PanicRecord rec{};
         return rec;
     }
 };

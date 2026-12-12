@@ -56,11 +56,20 @@
  *    needs a CriticalSection; the platform states the fact, generic
  *    code chooses the path with if constexpr - no #ifdef, no per-use
  *    knob.
- *  - panic_record(): reference to a PanicRecord in storage that
- *    SURVIVES a reset without being zeroed by startup (a .noinit
+ *  - panic_record(): a VOLATILE reference to a PanicRecord in storage
+ *    that SURVIVES a reset without being zeroed by startup (a .noinit
  *    section or the target's equivalent), so a panic breadcrumb written
  *    just before a watchdog reset can be reported at the next boot (see
- *    kernel/panic.hpp).
+ *    kernel/panic.hpp). Volatile because the record's reader is the next
+ *    boot, which the compiler does not see: written through a plain
+ *    object on a path that never returns - panic()'s own, a fault
+ *    handler's ending in a reset - the stores have no reader the
+ *    compiler knows of, and gcc may delete them as dead (measured on a
+ *    test suite's reset-surviving token). A volatile object makes every
+ *    store happen, in program order. The concept refuses a plain
+ *    reference - the compiler's check; that the object it names is
+ *    neither loaded nor zeroed by startup, and so survives a reset, stays
+ *    the platform's duty, which the concept cannot check.
  *
  * Optional member, NOT part of the concept - a platform whose timebase
  * keeps counting while the core sleeps (a low-power timer, not a tick
@@ -189,7 +198,10 @@ namespace brio {
 
 /// Panic breadcrumb: written by panic() BEFORE any reporter runs, read
 /// (and cleared) at the next boot via take_panic_record<P>(). Lives in
-/// platform-provided reset-surviving storage.
+/// platform-provided reset-surviving storage, a volatile object (the
+/// concept's panic_record() above says why); the record is a value type,
+/// and kernel/panic.hpp's record_panic() and take_panic_record() are the
+/// accesses that move it in and out of that storage field by field.
 ///
 /// Defined HERE and not in kernel/panic.hpp on purpose: it is the one
 /// kernel data type a Platform must host, so the concept below has to
@@ -209,7 +221,7 @@ concept Platform =
         { P::idle() } -> std::same_as<void>;
         { P::break_here() } -> std::same_as<void>;
         { P::now() } -> std::same_as<uint32_t>;
-        { P::panic_record() } -> std::same_as<PanicRecord&>;
+        { P::panic_record() } -> std::same_as<volatile PanicRecord&>;
         // must be a positive compile-time constant (usable in constexpr)
         requires P::ticks_per_second > 0u;
         requires P::atomic_width > 0u;

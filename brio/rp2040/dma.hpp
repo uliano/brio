@@ -145,6 +145,7 @@
 #include <optional>
 #include <span>
 
+#include "kernel/shared.hpp"
 #include "rp2040/device.hpp"
 
 #include "rp2040/dma_engine.hpp"
@@ -926,9 +927,10 @@ public:
     /// Throw the running block away (E13's abort) and hand the channel
     /// back bound and ready. From main or from the DMA line's handler
     /// (a transport's fault path); it spins, bounded, inside the abort
-    /// (at most 100 000 polls of BUSY) and masks nothing.
+    /// (at most 100 000 polls of BUSY), unmasked, and masks interrupts
+    /// only for the fault count's increment, which both contexts make.
     static bool abandon() {
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         busy_ = false;
         in_flight_ = 0;
         bind();
@@ -936,7 +938,7 @@ public:
     }
     /// abandon() inline in the caller, for a path placed in SRAM (DmaChannel::abort()).
     [[gnu::always_inline]] static bool abandon_inline() {
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         busy_ = false;
         in_flight_ = 0;
         Binding::bind_inline(base_ | dma_beat_bits<Elem>() | DMA_CH0_CTRL_TRIG_INCR_READ_BITS, line, true);
@@ -1077,9 +1079,10 @@ public:
     /// The running run thrown away (E13's abort) and the channel handed
     /// back bound and ready. From main or from the DMA line's handler
     /// (a transport's fault path); it spins, bounded, inside the abort
-    /// (at most 100 000 polls of BUSY) and masks nothing.
+    /// (at most 100 000 polls of BUSY), unmasked, and masks interrupts
+    /// only for the fault count's increment, which both contexts make.
     static bool abandon() {
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         capacity_ = 0;
         taken_ = 0;
         bind();

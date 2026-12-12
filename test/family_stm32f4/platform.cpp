@@ -53,7 +53,7 @@ void kernel_verbs() {
     P::idle();
     (void)P::interrupts_enabled();
     (void)P::now();
-    (void)P::panic_record();
+    (void)&P::panic_record();
     (void)take_panic_record<P>();
 }
 

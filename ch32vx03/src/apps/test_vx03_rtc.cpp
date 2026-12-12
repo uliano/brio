@@ -105,7 +105,7 @@ struct Token {
     uint16_t fail;
     uint16_t wrote;   ///< what letter v put in the data registers
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 

@@ -507,7 +507,7 @@ struct QingkePlatform {
      * the magic word take_panic_record() checks is what makes a cold,
      * random word harmless.
      */
-    static PanicRecord& panic_record() { return panic_record_; }
+    static volatile PanicRecord& panic_record() { return panic_record_; }
 
 private:
     /// The CH32V003's wfi ("The CH32V003", above): executed masked from
@@ -563,7 +563,7 @@ private:
         }
     }
 
-    [[gnu::section(".noinit")]] static inline PanicRecord panic_record_;
+    [[gnu::section(".noinit")]] static inline volatile PanicRecord panic_record_;
 };
 
 /**

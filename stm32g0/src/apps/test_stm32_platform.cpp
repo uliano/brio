@@ -96,8 +96,6 @@
 
 #include <stdint.h>
 
-#include <atomic>
-
 #include <optional>
 
 #include "stm32g0/clock.hpp"
@@ -134,6 +132,12 @@ constexpr SysClock clock;
 //
 // Its magic word is not decoration: RM0444 promises nothing about SRAM
 // across a reset, so every read of this object is guarded.
+//
+// VOLATILE, because its reader is the next boot, which the compiler does
+// not see: a leg's last stores lie on a path that never returns, or are
+// overwritten before anything this boot reads them, and gcc may delete
+// such stores to a plain object as dead. A volatile object makes every
+// store happen, in program order (kernel/platform.hpp, panic_record()).
 // ---------------------------------------------------------------------------
 inline constexpr uint16_t token_magic = 0x5A12;
 inline constexpr uint16_t token_canary = 0xC3A5;
@@ -160,7 +164,7 @@ struct Token {
     uint32_t elapsed_cycles;   ///< legs 7..11: from the call to the reset
     uint8_t quiet;             ///< leg 2's sit-still: 1 while it runs, 2 once it survived
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 
 namespace {
@@ -200,15 +204,6 @@ struct Ruler {
     static constexpr uint32_t hz() { return SysClock::hz; }
 };
 static_assert(CycleRuler<Ruler>);
-
-/// Every plain store made to the token so far reaches memory here. A leg
-/// ends in a loop that never returns, and to the compiler a store that
-/// nothing reads before such a loop is dead - the next boot, which does
-/// read it, would find the old value. A compiler fence costs nothing at
-/// run time.
-[[gnu::always_inline]] inline void token_flush() {
-    std::atomic_signal_fence(std::memory_order_seq_cst);
-}
 
 constexpr uint32_t cycles_per_us = SysClock::hz / 1'000'000UL;
 uint32_t cycles_to_us(uint32_t cycles) { return cycles / cycles_per_us; }
@@ -1417,7 +1412,6 @@ void declare() {
 [[noreturn]] void await_reset(const char* what) {
     print(serial, "  ", what, crlf);
     console_drain();
-    token_flush();
     for (;;) {
     }
 }
@@ -1459,15 +1453,9 @@ void declare() {
         .reload = 0x0EEE,
         .window = 0x0FFF,
     }) ? 1u : 0u;
-    // THROUGH A VOLATILE POINTER, and it is not decoration: a plain
-    // store to a non-volatile object inside a loop that never exits is
-    // one gcc is entitled to sink out of the loop - which is to say,
-    // never to perform, and the leg then banks a beautiful zero.
-    volatile uint32_t* const elapsed = &token.elapsed_ms;
-    token_flush();   // armed_ok above, which the next boot judges
     const uint32_t t0 = Ticker::ticks();
     for (;;) {
-        *elapsed = Ticker::ticks() - t0;
+        token.elapsed_ms = Ticker::ticks() - t0;
     }
 }
 
@@ -1624,10 +1612,9 @@ void ti_resume() {
         // verdict exists to see, judged there instead of re-running.
         bool bitten = token.quiet == 1u;
         if (!bitten) {
-            volatile uint8_t* const stage = &token.quiet;
-            *stage = 1u;
+            token.quiet = 1u;
             brio::spin_us<Ruler>(1'500'000);
-            *stage = 2u;
+            token.quiet = 2u;
             print(serial, "  1500 ms have passed with NOTHING refreshing the "
                   "watchdog, and this line is being printed", crlf);
         } else {
@@ -1736,17 +1723,14 @@ bool alone(uint32_t f) {
 /// few milliseconds, every time-out the legs could fall into is longer.
 constexpr uint32_t fallback_cycles = 2u * SysClock::hz;
 
-/// Stamp the elapsed cycles through a volatile pointer (a plain store
-/// in a loop that never exits may be sunk out of it - leg 2's reason)
-/// and, past `fallback_cycles`, say so and reset by software, so that a
-/// verb that did NOT reset still ends the leg and is judged by the next
-/// boot.
+/// Stamp the elapsed cycles into the token until the reset ends the
+/// loop and, past `fallback_cycles`, say so and reset by software, so
+/// that a verb that did NOT reset still ends the leg and is judged by the
+/// next boot.
 [[noreturn]] void stamp_until_reset(uint32_t t0) {
-    volatile uint32_t* const elapsed = &token.elapsed_cycles;
-    token_flush();   // what the leg banked before the call, judged by the next boot
     for (;;) {
         const uint32_t e = Ruler::now() - t0;
-        *elapsed = e;
+        token.elapsed_cycles = e;
         if (e > fallback_cycles) {
             token.fell_back = 1;
             Reset::software();
@@ -1871,7 +1855,6 @@ void until_ms(uint32_t t0, uint32_t ms) {
     declare();
     Reset::clear_flags();
     token.flags_before = 0;
-    volatile uint8_t* const refreshes = &token.refreshes;
     token.armed_ok = Iwdg::arm(IwdgConfig{.prescaler = IwdgPrescaler::div32,
                                           .reload = 999,
                                           .window = 499})
@@ -1881,7 +1864,7 @@ void until_ms(uint32_t t0, uint32_t ms) {
         until_ms(t, 700u);
         Iwdg::refresh();
         t = Ticker::ticks();
-        *refreshes = static_cast<uint8_t>(*refreshes + 1u);
+        token.refreshes = static_cast<uint8_t>(token.refreshes + 1u);
     }
     token.retimed_ok = Iwdg::configure(IwdgConfig{.prescaler = IwdgPrescaler::div16,
                                                   .reload = 999,
@@ -1891,7 +1874,7 @@ void until_ms(uint32_t t0, uint32_t ms) {
     until_ms(t, 350u);
     Iwdg::refresh();
     t = Ticker::ticks();
-    *refreshes = static_cast<uint8_t>(*refreshes + 1u);
+    token.refreshes = static_cast<uint8_t>(token.refreshes + 1u);
     until_ms(t, 20u);
     const uint32_t t0 = Ruler::now();
     Iwdg::refresh();

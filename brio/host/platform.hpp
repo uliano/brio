@@ -84,10 +84,12 @@ struct HostPlatform {
     /// platform with atomic_width = 1 (see test_ring).
     static constexpr unsigned atomic_width = 4;
 
-    /// On the host a plain static plays the reset-surviving storage;
-    /// reset() clears it like a cold boot would leave it invalid.
-    static PanicRecord& panic_record() {
-        static PanicRecord rec{};
+    /// On the host a static plays the reset-surviving storage, volatile
+    /// as the Platform concept asks of every platform's record (kernel/
+    /// platform.hpp); reset() clears it like a cold boot would leave it
+    /// invalid.
+    static volatile PanicRecord& panic_record() {
+        static volatile PanicRecord rec{};
         return rec;
     }
 
@@ -99,7 +101,9 @@ struct HostPlatform {
         in_isr = false;
         CriticalSection::depth = 0;
         CriticalSection::entries = 0;
-        panic_record() = PanicRecord{};
+        panic_record().magic = 0;
+        panic_record().code = 0;
+        panic_record().context = 0;
     }
 };
 

@@ -102,7 +102,12 @@ constexpr SysClock clock;
 // linker script says which), inline, and outside the anonymous namespace (an inline variable
 // with external linkage), for the COMDAT reason the platform's
 // own panic_record_ gives, and guarded by a magic word because RM0481
-// promises nothing about SRAM across a reset.
+// promises nothing about SRAM across a reset. VOLATILE, because its reader
+// is the next boot, which the compiler does not see: a leg's last stores
+// lie on a path that never returns, or are overwritten before anything
+// this boot reads them, and gcc may delete such stores to a plain object
+// as dead; a volatile object makes every store happen, in program order
+// (kernel/platform.hpp, panic_record()).
 // ---------------------------------------------------------------------------
 inline constexpr uint16_t token_magic = 0x4855;   // "HU"
 inline constexpr uint16_t token_canary = 0xC3A5;
@@ -130,7 +135,7 @@ struct Token {
     uint8_t stage;            ///< leg 9: 1 the in-window refresh made, 2 the early one
 };
 
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 /// Letters l and m's sweeps, kept across their runs, one row each: the
 /// phase step N the next run takes (0..31), the runs resumed, the runs with
@@ -148,16 +153,19 @@ struct Sweep {
     uint32_t magic;
     SweepRow row[2];
 };
-[[gnu::section(".noinit")]] inline Sweep sweep;
+[[gnu::section(".noinit")]] inline volatile Sweep sweep;
 
 /// The word letters l and m store to: the last of sixty-four in .noinit,
 /// 252 bytes past the array's start - far from SRAM1's base wherever the
 /// compiler places the array among the .noinit objects.
-[[gnu::section(".noinit")]] inline uint32_t landing_target[64];
+[[gnu::section(".noinit")]] inline volatile uint32_t landing_target[64];
 
 /// The linker script's landing (stm32h5/ld/stm32h562rg.ld): SRAM1's first
-/// eight bytes, which nothing in the image uses.
-extern "C" uint32_t __brio_landing_start[];
+/// eight bytes, which nothing in the image uses. Volatile for the reason
+/// every reset-surviving object is: main() zeroes it for the next boot,
+/// a reader the compiler does not see (kernel/platform.hpp,
+/// panic_record()).
+extern "C" volatile uint32_t __brio_landing_start[];
 
 namespace {
 
@@ -222,15 +230,10 @@ void print_flags(uint32_t f) {
 }
 
 /// Count elapsed microseconds from `t_ref` into the token until the reset
-/// comes. THROUGH A VOLATILE POINTER: a store inside a loop that never
-/// exits is one gcc may sink out of it.
+/// comes, the last store the one the next boot reads.
 [[noreturn]] void count_until_reset(uint32_t t_ref) {
-    // Every store the leg made to the token is in memory before the loop:
-    // a compiler barrier, since the loop never returns to commit them.
-    __asm volatile("" ::: "memory");
-    volatile uint32_t* const elapsed = &token.elapsed_us;
     for (;;) {
-        *elapsed = (CycleCounter::now() - t_ref) / cycles_per_us;
+        token.elapsed_us = (CycleCounter::now() - t_ref) / cycles_per_us;
     }
 }
 
@@ -457,14 +460,11 @@ constexpr IwdgConfig leg_iwdg{.prescaler = IwdgPrescaler::div4, .reload = 0x7FF,
     // A second EWIF before the reset would mean the acknowledgement
     // refreshed (49.6 says an EWCR write does); without a refresh the
     // counter goes on down to its end, 0x400 periods after the first EWIF.
-    __asm volatile("" ::: "memory");   // the stores above reach the token before the endless loop
-    volatile uint32_t* const second = &token.ewif_us_2;
-    volatile uint32_t* const elapsed = &token.elapsed_us;
     for (;;) {
         const uint32_t now_us = (CycleCounter::now() - t_ack) / cycles_per_us;
-        *elapsed = now_us;
-        if (*second == 0u && Iwdg::flag()) {
-            *second = now_us;
+        token.elapsed_us = now_us;
+        if (token.ewif_us_2 == 0u && Iwdg::flag()) {
+            token.ewif_us_2 = now_us;
         }
     }
 }
@@ -550,10 +550,7 @@ constexpr IwdgConfig leg_window{.prescaler = IwdgPrescaler::div4, .reload = 0x7F
 
 [[noreturn]] void leg_iwdg_window() {
     bank(9);
-    // The stages through a volatile pointer: two stores to one field with
-    // no read between them are one store to the compiler.
-    volatile uint8_t* const stage = &token.stage;
-    *stage = 0;
+    token.stage = 0;
     Rcc::lsi_enable(true);
     (void)wait_until<Ruler>([] { return Rcc::lsi_ready(); }, 2000);
     const uint32_t c = LseRuler::cycles_over(2048, SysTickClock::lsi);
@@ -575,12 +572,12 @@ constexpr IwdgConfig leg_window{.prescaler = IwdgPrescaler::div4, .reload = 0x7F
     }
     Iwdg::refresh();   // inside the window: taken, the counter back at RL
     token.ewif_us_1 = (CycleCounter::now() - t_armed) / cycles_per_us;
-    *stage = 1;
+    token.stage = 1;
     // The reload lands within TDRefresh, 2 Tk + Tp = 6 LSI periods at /4
     // (table 546), 204 us at the 29.4 kHz floor; 500 us later the counter
     // is a few periods under RL = 0x7FF, far above WIN.
     spin_us<Ruler>(500);
-    *stage = 2;
+    token.stage = 2;
     const uint32_t t_early = CycleCounter::now();
     Iwdg::refresh();   // above the window: a reset
     count_until_reset(t_early);
@@ -924,10 +921,15 @@ constexpr uint32_t gcd(uint32_t a, uint32_t b) {
 /// lands only in m points at the interrupt path, not the bus at the reset.
 [[noreturn]] void landing_run(uint8_t variant) {
     if (sweep.magic != sweep_magic) {
-        sweep = Sweep{};
+        for (volatile SweepRow& r : sweep.row) {
+            r.step = 0;
+            r.runs = 0;
+            r.hits = 0;
+            r.phases = 0;
+        }
         sweep.magic = sweep_magic;
     }
-    SweepRow& row = sweep.row[variant];
+    volatile SweepRow& row = sweep.row[variant];
     bank(variant == 0u ? landing_leg_l : landing_leg_m);
     token.ewi_fired = 0;
     token.ewi_us = 0;
@@ -953,7 +955,7 @@ constexpr uint32_t gcd(uint32_t a, uint32_t b) {
           " (gcd ", gcd(pp, ps), "), step ", n, ", phase ", residue, " of ", ps, crlf);
     declare();
     Reset::clear_flags();
-    for (uint32_t& w : landing_target) {
+    for (volatile uint32_t& w : landing_target) {
         w = 0;
     }
     Wwdg::bus_clock(true);
@@ -984,7 +986,7 @@ void tm_landing() { landing_run(1); }
 void landing_resume(uint8_t variant) {
     const char key = variant == 0u ? 'l' : 'm';
     bench.resume_letter(key, token.pass, token.fail);
-    SweepRow& row = sweep.row[variant];
+    volatile SweepRow& row = sweep.row[variant];
     const uint32_t residue = token.lsi_hz;
     // main() zeroed the landing words at the previous boot: anything there
     // now was written across this reset.

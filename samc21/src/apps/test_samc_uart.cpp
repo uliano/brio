@@ -257,7 +257,10 @@ using brio::print;
 
 // The numbers are brio stress's protocol.
 enum class Mode : uint8_t { plain = 0, txdma = 1 };
-Mode live = Mode::plain;
+// Written by main before the transport's init() and read in SERCOM5_Handler
+// and DMAC_Handler: volatile, so the store stays ahead of the init's
+// register writes that let the vectors run, and a vector's read is a load.
+volatile Mode live = Mode::plain;
 
 const char* mode_name(Mode m) { return m == Mode::txdma ? "dmaTX+irqRX" : "irqTX+irqRX"; }
 

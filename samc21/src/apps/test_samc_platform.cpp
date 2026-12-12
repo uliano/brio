@@ -138,7 +138,7 @@ struct Token {
     uint16_t pass;      ///< letter i's tally so far
     uint16_t fail;
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 

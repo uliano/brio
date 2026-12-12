@@ -97,6 +97,17 @@ constexpr SysClock clock;
 //
 // Its magic word is not decoration: RM0090 promises nothing about SRAM
 // across a reset, so every read of this object is guarded.
+//
+// VOLATILE, because its reader is the next boot, which the compiler does
+// not see: a leg's last stores lie on a path that never returns (the
+// loop the watchdog ends, the reset verb), or are overwritten before
+// anything this boot reads them (leg 2's silence, banked "trying" and
+// then "survived"), and gcc may delete such stores to a plain object as
+// dead - it deleted both of those in this suite's images: Iwdg::running()'s
+// answer, banked before leg 2's loop, was never stored, and the next boot
+// judged an earlier run's zero. A volatile
+// object makes every store happen, in program order (kernel/platform.hpp,
+// panic_record()).
 // ---------------------------------------------------------------------------
 inline constexpr uint16_t token_magic = 0xF429;
 inline constexpr uint16_t token_canary = 0xC3A5;
@@ -136,7 +147,7 @@ struct Token {
     uint16_t lsi_segments;   ///< leg 2: how many weighings completed before the reset
     uint16_t lsi_overruns;   ///< leg 2: weighings thrown away for a missed capture
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 
 namespace {
@@ -830,19 +841,10 @@ void declare() {
     // reach: with the watchdog live and LSION never written, the LSI is
     // forced on and Iwdg::running() must say so (7.2.9).
     token.armed_running = Iwdg::running() ? 1u : 0u;
-    // THROUGH VOLATILE POINTERS, and it is not decoration: a plain
-    // store to a non-volatile object inside a loop that never exits is
-    // one gcc is entitled to sink out of the loop - which is to say,
-    // never to perform, and the leg then banks a beautiful zero.
-    volatile uint32_t* const elapsed = &token.elapsed_ms;
-    volatile uint32_t* const lsi_min = &token.lsi_min_mhz;
-    volatile uint32_t* const lsi_max = &token.lsi_max_mhz;
-    volatile uint16_t* const segments = &token.lsi_segments;
-    volatile uint16_t* const overruns = &token.lsi_overruns;
-    *lsi_min = 0xFFFFFFFFu;
-    *lsi_max = 0;
-    *segments = 0;
-    *overruns = 0;
+    token.lsi_min_mhz = 0xFFFFFFFFu;
+    token.lsi_max_mhz = 0;
+    token.lsi_segments = 0;
+    token.lsi_overruns = 0;
     const uint32_t t0 = Ticker::ticks();
     // THE LSI WEIGHED ALL THROUGH THE TIME-OUT IT TIMES: TIM5 captures
     // every eighth LSI period from here to the reset, and each run of 64
@@ -856,7 +858,7 @@ void declare() {
     uint32_t from = 0;
     uint32_t taken = 0;
     for (;;) {
-        *elapsed = Ticker::ticks() - t0;
+        token.elapsed_ms = Ticker::ticks() - t0;
         if (!Meter::flag(Meter::compare_flag(3))) {
             continue;
         }
@@ -867,7 +869,7 @@ void declare() {
             // register kept is not this letter's question: the next
             // capture starts a new run.
             Meter::clear_flags(Meter::overcapture_flag(3));
-            *overruns = static_cast<uint16_t>(*overruns + 1u);
+            token.lsi_overruns = static_cast<uint16_t>(token.lsi_overruns + 1u);
             have_first = false;
             continue;
         }
@@ -879,13 +881,13 @@ void declare() {
         }
         if (++taken == lsi_captures) {
             const uint32_t mhz = lsi_mhz_of(at - from);
-            if (mhz < *lsi_min) {
-                *lsi_min = mhz;
+            if (mhz < token.lsi_min_mhz) {
+                token.lsi_min_mhz = mhz;
             }
-            if (mhz > *lsi_max) {
-                *lsi_max = mhz;
+            if (mhz > token.lsi_max_mhz) {
+                token.lsi_max_mhz = mhz;
             }
-            *segments = static_cast<uint16_t>(*segments + 1u);
+            token.lsi_segments = static_cast<uint16_t>(token.lsi_segments + 1u);
             from = at;
             taken = 0;
         }
@@ -999,9 +1001,9 @@ volatile int32_t quotient = 0;
 /// answered with a bus error by the matrix.
 extern "C" uint32_t __stack_top[];
 
-/// Leg 8: Iwdg::force_reset(), TIMED from the call to the reset. The
-/// elapsed cycles are stored through a volatile pointer for the same
-/// reason as leg 2's milliseconds.
+/// Leg 8: Iwdg::force_reset(), TIMED from the call to the reset: the
+/// loop stores the elapsed cycles into the token until the reset ends it,
+/// the last store the one the next boot reads.
 [[noreturn]] void leg_iwdg_force() {
     bank(8);
     print(serial, "  leg 8: Iwdg::force_reset() on a stopped watchdog, flags "
@@ -1011,16 +1013,10 @@ extern "C" uint32_t __stack_top[];
     token.flags_before = 0;
     token.elapsed_cycles = 0;
     token.forced_timed = 0;
-    volatile uint32_t* const elapsed = &token.elapsed_cycles;
-    // The answer is stored through a volatile access, as the elapsed
-    // count is: a plain store before a loop that never ends is dead to
-    // the compiler, which drops it (seen in the release listing, the
-    // answer read as false at the next boot).
-    volatile uint8_t* const forced = &token.forced_timed;
     const uint32_t t0 = Ruler::now();
-    *forced = Iwdg::force_reset() ? 1u : 0u;
+    token.forced_timed = Iwdg::force_reset() ? 1u : 0u;
     for (;;) {
-        *elapsed = Ruler::now() - t0;
+        token.elapsed_cycles = Ruler::now() - t0;
     }
 }
 
@@ -1034,11 +1030,10 @@ extern "C" uint32_t __stack_top[];
     token.flags_before = 0;
     token.elapsed_cycles = 0;
     Wwdg::bus_clock(true);   // the write lands nowhere with the gate shut
-    volatile uint32_t* const elapsed = &token.elapsed_cycles;
     const uint32_t t0 = Ruler::now();
     Wwdg::force_reset();
     for (;;) {
-        *elapsed = Ruler::now() - t0;
+        token.elapsed_cycles = Ruler::now() - t0;
     }
 }
 

@@ -162,7 +162,7 @@ struct Token {
     uint16_t magic;
     uint8_t stage;      ///< which sleep was in flight (0 = none)
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 

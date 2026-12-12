@@ -354,7 +354,10 @@ private:
     // gcc 16 emits the COMDAT section for an inline variable with a custom
     // section attribute as `"awG"` without the group name and gas warns;
     // harmless in an image of one translation unit (kernel/panic.hpp).
-    [[gnu::section(".noinit")]] static inline uint32_t warm_mark_[2];
+    // Volatile, as every object in reset-surviving storage is: its
+    // reader is the next boot, which the compiler does not see
+    // (kernel/platform.hpp, panic_record()).
+    [[gnu::section(".noinit")]] static inline volatile uint32_t warm_mark_[2];
 };
 
 static_assert(BootCauseSource<Reset>);
@@ -886,9 +889,8 @@ struct ResetReporter {
  */
 template <Platform P>
 [[noreturn]] void hard_fault_reset(uint8_t context = 0) {
-    PanicRecord& r = P::panic_record();
-    if (r.magic != panic_magic) {
-        r = PanicRecord{panic_magic, static_cast<uint8_t>(PanicCode::kernel_fault), context};
+    if (P::panic_record().magic != panic_magic) {
+        record_panic<P>(PanicCode::kernel_fault, context);
     }
     Reset::software();
 }

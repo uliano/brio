@@ -102,7 +102,7 @@ struct ResetTrail {
     uint32_t magic;
     uint32_t armed;
 };
-[[gnu::section(".noinit")]] ResetTrail trail;
+[[gnu::section(".noinit")]] volatile ResetTrail trail;
 constexpr uint32_t trail_magic = 0x5EC7'0A11u;
 enum : uint32_t {
     armed_none = 0,
@@ -483,7 +483,8 @@ void tg_reset_flags() {
     }
     Rcc::clear_reset_flags();
     const uint32_t after = Rcc::reset_flags();
-    trail = ResetTrail{trail_magic, armed_outside};
+    trail.armed = armed_outside;
+    trail.magic = trail_magic;
     bench.verdict("cleared now, the trail armed for the next reset", after == 0u);
 }
 
@@ -493,7 +494,8 @@ void tg_reset_flags() {
 /// power controller's reset line (letter f says why).
 void tr_software_reset() {
     Rcc::clear_reset_flags();
-    trail = ResetTrail{trail_magic, armed_software};
+    trail.armed = armed_software;
+    trail.magic = trail_magic;
     bench.deliberate_end("the flags cleared, PFIC_CFGR's SYSRST next: send g after the boot");
     console_drain();
     pfic()->CFGR = 0xBEEF'0000u | (1u << 7);

@@ -178,14 +178,14 @@ struct AvrPlatform {
     /// what each reset clears (table 14-1) and SRAM is in no list, for
     /// any source including power-on. Hence take_panic_record()'s magic
     /// word: cold RAM is what makes the check necessary, not optional.
-    static PanicRecord& panic_record() { return panic_record_; }
+    static volatile PanicRecord& panic_record() { return panic_record_; }
 
 private:
     // NOTE: gcc 16 emits the COMDAT section for an inline variable with a
     // custom section attribute as `"awG"` without the group name, and gas
     // warns "group name for SHF_GROUP not specified". Harmless (the symbol
     // lands in .noinit, weak dedup works); candidate upstream bug report.
-    [[gnu::section(".noinit")]] static inline PanicRecord panic_record_;
+    [[gnu::section(".noinit")]] static inline volatile PanicRecord panic_record_;
 };
 
 static_assert(Platform<AvrPlatform> && HandlerAware<AvrPlatform>);

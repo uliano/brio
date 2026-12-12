@@ -29,6 +29,17 @@ print at least one fixture's line (POS, NEG, RT, RAM, LINK, GUARD) over
 the strata checked, or the check fails saying the filter matched no
 fixture - a misspelt filter never reads as a clean check.
 
+THEN THE NOINIT GUARD, when no filter is given (cli/noinit_guard.py,
+whose help states what it reads and what it cannot see): every
+declaration whose attribute places it in a .noinit section, in kernel/,
+util/, the stratum and the strata it includes, its project's sources,
+the board files, the experiments and its compile fixtures, must be
+volatile or carry a waiver with its reason - the object's reader is the
+next boot, which the compiler does not see (docs/design/kernel.md,
+section 10) - and the noinit attribute, a macro carrying the section and
+a section named through anything but one literal are refused outright;
+a refusal fails the check naming the declaration.
+
 THEN THE LINK GUARD, when no filter is given: every app of the
 stratum's build project built on every release preset - the family's
 smallest part among them - by `brio fit` (cli/fit.py), so an app that
@@ -467,6 +478,20 @@ def run_script(name, rest):
     return code, fixtures
 
 
+def noinit_paths(n):
+    """What the noinit guard reads for stratum `n` (cli/noinit_guard.py):
+    the strata its images compile - kernel/, util/, the stratum and the
+    core and IP strata it includes -, its project's sources, the board
+    files, every experiment (its halves and the headers they share) and
+    its compile fixtures."""
+    from cli import shared_lint
+    paths = [os.path.join(ROOT, "brio", s) for s in ("kernel", "util", "gfx", "devices", "rt")]
+    paths += [os.path.join(ROOT, "brio", s) for s in shared_lint.strata_of(n)]
+    paths += [os.path.join(ROOT, n, "src"), os.path.join(ROOT, "test", "family_" + n),
+              os.path.join(ROOT, "boards"), os.path.join(ROOT, "experiments")]
+    return [p for p in paths if os.path.exists(p)]
+
+
 def check_stratum(n, filt, lint_strata):
     """One stratum's check: its family script, then (unfiltered) the link
     guard, the vector guard where it applies, the vector needs guard, the
@@ -474,7 +499,8 @@ def check_stratum(n, filt, lint_strata):
     external guard; (status, fixture lines)."""
     status, fixtures = run_script(n, filt)
     if not filt:
-        from cli import clock_lint, fit, shared_lint
+        from cli import clock_lint, fit, noinit_guard, shared_lint
+        status |= noinit_guard.guard(noinit_paths(n))
         status |= fit.run([n], quiet=True)
         if n in GUARDED:
             status |= vector_guard(n)

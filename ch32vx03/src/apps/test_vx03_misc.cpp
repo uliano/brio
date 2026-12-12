@@ -90,7 +90,7 @@ struct Token {
 };
 // Not `inline`: an inline variable placed in a named section is emitted as
 // a COMDAT member with no group name, which the assembler warns about.
-[[gnu::section(".noinit")]] Token token;
+[[gnu::section(".noinit")]] volatile Token token;
 
 namespace {
 

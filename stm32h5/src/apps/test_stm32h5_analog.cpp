@@ -838,7 +838,7 @@ constexpr uint32_t ring_len = 512;
 alignas(4) uint16_t adc_ring[ring_len];
 using AdcView = HardwareRing<adc_ring, AdcRing>;
 
-struct Tally {
+struct IsrTally {
     volatile uint32_t entries;
     volatile uint32_t cycles;
     void reset() {
@@ -846,8 +846,8 @@ struct Tally {
         cycles = 0;
     }
 };
-Tally ring_tally{};
-Tally player_tally{};
+IsrTally ring_tally{};
+IsrTally player_tally{};
 volatile bool streaming = false;
 
 // ---- the copy load: fourteen copy engines --------------------------------------------------
@@ -1836,7 +1836,7 @@ void banner() {
 } // namespace
 
 template <typename Fn>
-[[gnu::always_inline]] inline void tallied(Tally& t, Fn&& fn) {
+[[gnu::always_inline]] inline void tallied(IsrTally& t, Fn&& fn) {
     const uint32_t t0 = brio::CycleCounter::now();
     fn();
     t.cycles = t.cycles + (brio::CycleCounter::now() - t0);

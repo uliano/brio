@@ -97,7 +97,7 @@ struct PacToken {
     uint32_t armed;
 };
 inline constexpr uint32_t pac_magic = 0x50414331UL;   // "PAC1"
-[[gnu::section(".noinit")]] inline PacToken pac_token;
+[[gnu::section(".noinit")]] inline volatile PacToken pac_token;
 
 using SysClock = brio::Clock<brio::ClockSource::internal, 48'000'000>;
 constexpr SysClock clock;

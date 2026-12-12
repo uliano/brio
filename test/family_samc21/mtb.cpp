@@ -95,4 +95,6 @@ void tail() {
                         std::span<MtbPacket>(kept, 8));
     (void)Mtb::snapshot(trace_buffer, sizeof(trace_buffer),
                         std::span<MtbPacket>(kept, 0));
+    volatile MtbPacket survives[4]{};
+    (void)Mtb::snapshot(trace_buffer, sizeof(trace_buffer), survives, 4u);
 }

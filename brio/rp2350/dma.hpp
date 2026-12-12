@@ -202,6 +202,7 @@
 #include <optional>
 #include <span>
 
+#include "kernel/shared.hpp"
 #include "rp2350/device.hpp"
 
 #include "rp2350/core.hpp"
@@ -1270,7 +1271,7 @@ public:
     /// Throw the running block away (the abort with E5's preparation) and
     /// hand the channel back bound and ready.
     static bool abandon() {
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         busy_ = false;
         in_flight_ = 0;
         bind();
@@ -1278,7 +1279,7 @@ public:
     }
     /// abandon() inline in the caller, for a path placed in SRAM (DmaChannel::abort()).
     [[gnu::always_inline]] static bool abandon_inline() {
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         busy_ = false;
         in_flight_ = 0;
         Binding::bind_inline(base_ | dma_beat_bits<Elem>() | DMA_CH0_CTRL_TRIG_INCR_READ_BITS, line, true);
@@ -1418,7 +1419,7 @@ public:
     static uint32_t taken() { return taken_; }
 
     static bool abandon() {
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         capacity_ = 0;
         taken_ = 0;
         bind();

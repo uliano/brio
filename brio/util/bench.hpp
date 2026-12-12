@@ -200,7 +200,7 @@ struct BenchIdle : bench_detail::BenchIdleCores<P>, bench_detail::BenchIdleHook<
 
     static void break_here() { P::break_here(); }
     static uint32_t now() { return P::now(); }
-    static PanicRecord& panic_record() { return P::panic_record(); }
+    static volatile PanicRecord& panic_record() { return P::panic_record(); }
 
     /// Called with interrupts masked, as P::idle() is; the window opens
     /// before the ruler is read and closes after, so the window holds

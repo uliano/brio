@@ -1124,7 +1124,19 @@ struct DynamicClock {
                          "runtime clock - the rate has one truth, Clock::hz");
 #endif
 
-    static uint32_t hz() { return hz_; }
+    /// The rate in force. Any context: after a failure, until
+    /// follow_failure(), the fallback's rate at the index the failure body
+    /// recorded - two byte loads, so a reading the failure body lands
+    /// beside is never half of one rate and half of another (hz_ is a
+    /// 32-bit word main context alone writes; the body writes bytes).
+    static uint32_t hz() {
+#if defined(CLKCTRL_CFDEN_bm)
+        if (failed_) {
+            return fallback_hz_[idx_];
+        }
+#endif
+        return hz_;
+    }
 
     /// The discrete-rate surface (what avrxt/delay.hpp dispatches on).
     /// A dynamic clock only ever runs at source_hz / clock_divs[i]: the
@@ -1153,17 +1165,30 @@ struct DynamicClock {
     /// back, is recorded and told to every user here, by the forced
     /// commit's verbs. See Clock::init for the return.
     static bool init() {
+        const bool was_fallen = fell_;
+        // Cleared BEFORE the root comes back, never after: from Boot::init()'s
+        // selection on, the detector watches the crystal again, and a failure
+        // the body records then must stand (the state's comment below).
+        failed_ = false;
         const bool ok = Boot::init();
 #if defined(CLKCTRL_CFDEN_bm)
-        if ((state_ & fell_bit) != 0u && !ok) {
+        if (was_fallen && !ok) {
             record_running();
             (void)users_fail_over<false, Users...>(hz_);   // init()'s false already says the root is dead
             return ok;
         }
+        if (failed_) {
+            // Back and fallen again: the body's record stands - hz() answers
+            // the fallback, follow_failure() follows it - and the answer is
+            // the root's death, as above.
+            return false;
+        }
+#else
+        (void)was_fallen;   // no detector on this part: nothing ever falls
 #endif
         hz_ = Boot::hz;
-        idx_ = 0;
-        state_ = static_cast<uint8_t>(state_ & running_bit);
+        idx_ = 0;   // the prescaler Boot::init() wrote: a body landing here records the same index
+        fell_ = false;
         return ok;
     }
 
@@ -1203,20 +1228,20 @@ struct DynamicClock {
 
     /// The situation a switch is in (util/clock.hpp's ClockState).
     static ClockState state() {
-        if ((state_ & failed_bit) != 0u) {
+        if (failed_) {
             return ClockState::failed;
         }
-        return (state_ & running_bit) != 0u ? ClockState::running : ClockState::boot;
+        return running_ ? ClockState::running : ClockState::boot;
     }
     /// The program's kernel runs from now on: the one switch is the keyed
     /// one, the power manager's. One store; main context,
     /// called once as run() begins.
-    static void run_begins() { state_ = static_cast<uint8_t>(state_ | running_bit); }
+    static void run_begins() { running_ = true; }
     /// After a failure the clock runs on OSCHF over the prescaler, and
     /// the rates of its set - the crystal's over the prescalers - are not
     /// the silicon's any more: follow_failure() leaves this true, every
     /// switch refused, until init() brings the crystal back.
-    static bool fallen() { return (state_ & fell_bit) != 0u; }
+    static bool fallen() { return fell_; }
 
     // ---- the switch: ask, then tell -----------------------------------------
 
@@ -1228,7 +1253,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
     /// clock is not in `boot` - see run_begins() - or has fallen, so the
     /// switch is not this caller's). Main context.
     static ClockReady prepare(uint32_t hz) {
-        if (state_ != 0u) {
+        if (running_ || failed_ || fell_) {
             return ClockReady::cannot;
         }
         return prepare_rate(hz);
@@ -1237,7 +1262,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
     /// same question in `boot` or `running`; `cannot` only after a failure
     /// that follow_failure() has not followed yet.
     static ClockReady prepare(RateKey, uint32_t hz) {
-        if ((state_ & (failed_bit | fell_bit)) != 0u) {
+        if (failed_ || fell_) {
             return ClockReady::cannot;
         }
         return prepare_rate(hz);
@@ -1261,7 +1286,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
         users_hold_tick<Users...>();
         apply(i);
 #if defined(CLKCTRL_CFDEN_bm)
-        if ((state_ & failed_bit) != 0u) {
+        if (failed_) {
             record_fall();
             return RateChange::failed;
         }
@@ -1337,8 +1362,8 @@ public:
             return false;
         }
         ClockFailure::clear();
-        state_ = static_cast<uint8_t>(state_ | failed_bit);
         record_fall();
+        failed_ = true;
         return true;
     }
 
@@ -1356,34 +1381,33 @@ public:
     /// to; a declaring program's power manager calls it from its next
     /// dispatch (util/power.hpp).
     static RateChange follow_failure() {
-        if ((state_ & failed_bit) == 0u) {
+        if (!failed_) {
             return RateChange::refused;
         }
+        hz_ = fallback_hz_[idx_];   // the failure body's record, main context's word from here
 #if defined(CLKCTRL_TIMEBASE_gm)
         ClockTimebase::write(clock_timebase_for(hz_));
 #endif
         pending_ = no_rate;
         const bool all = users_fail_over<false, Users...>(hz_);
-        state_ = static_cast<uint8_t>((state_ & ~failed_bit) | fell_bit);
+        fell_ = true;
+        failed_ = false;
         return all ? RateChange::done : RateChange::failed;
     }
 #endif
 
 private:
     static constexpr uint8_t no_rate = 0xFFu;
-    static constexpr uint8_t running_bit = 1u;
-    static constexpr uint8_t failed_bit = 2u;
-    static constexpr uint8_t fell_bit = 4u;
 
 #if defined(CLKCTRL_CFDEN_bm)
-    /// The fall's record: the rate OSCHF's reset frequency over the
-    /// prescaler the silicon holds, and that prescaler's index (the
-    /// delay's dispatch: a rate of the crystal's never below the
-    /// fallback's, checked where failure_isr() is bound).
+    /// The fall's record: the index of the prescaler the silicon holds
+    /// (the delay's dispatch: a rate of the crystal's never below the
+    /// fallback's, checked where failure_isr() is bound), whose rate over
+    /// OSCHF's reset frequency hz() answers until follow_failure() makes it
+    /// hz_. One byte store: the failure body may be the NMI, which no mask
+    /// keeps out, so it writes no word wider than the core's single access.
     [[gnu::always_inline]] static void record_fall() {
-        const uint8_t i = clock_div_index(MainClock::prescaler());
-        idx_ = i;
-        hz_ = fallback_hz_[i];
+        idx_ = clock_div_index(MainClock::prescaler());
     }
 
     /// The record of what the silicon runs, every term read back: the
@@ -1479,9 +1503,28 @@ private:
 #endif
 
     static inline uint32_t hz_ = Boot::hz;
+    /// The state, one byte per fact, because the failure body may run as
+    /// the NMI (ClockFailure::interrupt(true, true)), which no critical
+    /// section keeps out: a read-modify-write in main context of a byte
+    /// the body writes would lose the body's store landing inside it, so
+    /// neither side read-modify-writes a byte the other writes, and main
+    /// context stores over a byte the body writes only where a store the
+    /// body makes meanwhile is no news. running_ and fell_ are main
+    /// context's alone. failed_ is set by the body; main context clears it
+    /// in follow_failure(), after the fall has been followed - the main
+    /// clock already OSCHF, a second entry of the body there records the
+    /// same fallback the users were just told - and in init() BEFORE
+    /// Boot::init() brings the crystal back, never after. idx_ is the body's record_fall() and
+    /// main context's apply(), init() and record_running(): commit()
+    /// re-reads the record after apply() when the body has run, init()
+    /// stores the index of the prescaler Boot::init() wrote, which is the
+    /// one the body would record, and record_running() runs on a root
+    /// that is dead.
     static inline uint8_t idx_ = 0;
     static inline uint8_t pending_ = no_rate;
-    static inline volatile uint8_t state_ = 0;
+    static inline volatile bool running_ = false;
+    static inline volatile bool failed_ = false;
+    static inline volatile bool fell_ = false;
 };
 
 } // namespace brio

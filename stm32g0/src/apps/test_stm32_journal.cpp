@@ -99,7 +99,7 @@ struct Token {
     uint32_t free_before;   ///< cells free in the active half before the panic
     uint8_t via_fault;      ///< 1 = the HardFault body wrote the journal record
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 
@@ -842,7 +842,7 @@ extern "C" void SysTick_Handler() { brio::Ticker::tick(); }
 /// it refuses to write a second record over a standing one, the way
 /// hard_fault_reset() refuses to overwrite the SRAM breadcrumb.
 extern "C" void HardFault_Handler() {
-    const brio::PanicRecord& r = brio::Stm32g0Platform<>::panic_record();
+    const volatile brio::PanicRecord& r = brio::Stm32g0Platform<>::panic_record();
     if (r.magic == brio::panic_magic && !Panic::pending()) {
         Panic::persist(static_cast<brio::PanicCode>(r.code), r.context);
         if (token.magic == token_magic) {

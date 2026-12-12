@@ -184,6 +184,7 @@
 
 #include "stm32g0xx.h"
 
+#include "kernel/shared.hpp"
 #include "stm32g0/clock.hpp"
 #include "stm32g0/device_tables.hpp"
 #include "stm32g0/dma_engine.hpp"
@@ -1164,10 +1165,12 @@ public:
 
     /// The block ended - called from the channel's handler when its
     /// completion flag is up, or by an owner that holds another proof of
-    /// it. Returns the elements the block carried, so the owner can
-    /// release exactly that much of its ring.
+    /// it in a context no handler of this engine preempts. Returns the
+    /// elements the block carried, so the owner can release exactly that
+    /// much of its ring; 0 when no block runs or abandon() has already
+    /// taken its end (abandon()).
     static uint16_t complete() {
-        if (!busy_) {
+        if (!busy_ || ending_) {
             return 0;
         }
         busy_ = false;
@@ -1190,15 +1193,29 @@ public:
      * LINE: the error path, never flattened into the vector of a driver
      * that runs its body through a placement (util/placement.hpp) - nor,
      * under InRam, into SRAM.
+     *
+     * Exactly one of complete() and abandon() ends a block. The decision -
+     * a block running and its end not taken, the end taken, the fault
+     * counted - is made with interrupts masked, because abandon() runs in
+     * the program (a host's recover()) beside a handler's complete() and
+     * in handlers beside the program; the channel's stop, the work, runs
+     * unmasked, the engine still busy so nothing claims it, and a
+     * complete() meanwhile reports nothing. False, and nothing done, when
+     * no block runs or complete() took its end first.
      */
     [[gnu::noinline, gnu::cold]] static bool abandon() {
-        if (!busy_) {
-            return false;
+        {
+            InterruptGuard guard;
+            if (!busy_ || ending_) {
+                return false;
+            }
+            ending_ = true;
+            faults_ = faults_ + 1u;
         }
-        faults_ = faults_ + 1u;
         Channel::stop();
-        busy_ = false;
         in_flight_ = 0;
+        ending_ = false;
+        busy_ = false;
         return true;
     }
 
@@ -1255,6 +1272,9 @@ private:
     static inline uint16_t in_flight_ = 0;
     static inline volatile uint32_t faults_ = 0;   // abandon() runs in handlers too
     static inline volatile bool busy_ = false;
+    /// abandon() has taken the running block's end: complete() reports
+    /// nothing until the channel is stopped and the engine freed.
+    static inline volatile bool ending_ = false;
 };
 
 /**
@@ -1502,7 +1522,7 @@ public:
     /// channel stopped with its binding standing. Cold and out of line,
     /// DmaTxEngine::abandon()'s reason.
     [[gnu::noinline, gnu::cold]] static bool abandon() {
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         Channel::stop();
         capacity_ = 0;
         taken_ = 0;
@@ -1689,7 +1709,7 @@ public:
         if (!busy_) {
             return false;
         }
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         Channel::stop();
         busy_ = false;
         return true;
@@ -1879,7 +1899,7 @@ public:
         if (table_ == nullptr) {
             return false;
         }
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         return launch();
     }
 
@@ -1898,8 +1918,11 @@ private:
         if (table_ == nullptr || length_ == 0u) {
             return false;
         }
-        Channel::restart(ccr_, table_, length_);
+        // The flag before the channel runs: a lap that ends before the
+        // next instruction - a table of one element, its request standing -
+        // finds the stream running and is counted (complete()).
         running_ = true;
+        Channel::restart(ccr_, table_, length_);
         return true;
     }
 
@@ -2143,7 +2166,7 @@ public:
         if (stalled_ || !running_) {
             return false;
         }
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         return launch();
     }
 
@@ -2165,8 +2188,11 @@ private:
         if (buffer_[fill_] == nullptr || length_ == 0u) {
             return false;
         }
-        Channel::restart(ccr_, buffer_[fill_], length_);
+        // The flag before the channel runs: a block that ends before the
+        // next instruction finds the stream running and is handed over
+        // (complete()).
         running_ = true;
+        Channel::restart(ccr_, buffer_[fill_], length_);
         return true;
     }
 

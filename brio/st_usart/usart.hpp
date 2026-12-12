@@ -2669,6 +2669,11 @@ public:
     /// Out of line: once a burst or half a lap, not once a byte, and from
     /// both vectors, so the placement's flatten copies it into neither -
     /// nor, under InRam, into SRAM (the class comment).
+    ///
+    /// It masks interrupts (the chip's Guard) for three decisions and
+    /// nothing else: the error flags' read, clear and counts; the restart's
+    /// loss count; the edge's test and clear. The restart itself, the
+    /// channel's programming, runs unmasked.
     [[gnu::noinline]] static bool harvest() {
         if constexpr (!has_rx_engine) {
             return false;
@@ -2678,24 +2683,31 @@ public:
                     unpark_rx();
                 }
             }
-            const uint32_t st = S::status();
-            const uint32_t errors = st & UsartFlag::receive_errors;
-            if (errors != 0u) {
-                S::clear_flags(errors);   // the ICR bits sit at the ISR positions
-                if ((errors & UsartFlag::ore) != 0u) {
-                    bump(m_hw_overruns);
-                }
-                if ((errors & UsartFlag::fe) != 0u) {
-                    bump(m_frame_errors);
-                }
-                if ((errors & UsartFlag::pe) != 0u) {
-                    bump(m_parity_errors);
-                }
-                if ((errors & UsartFlag::ne) != 0u) {
-                    bump(m_noise_errors);
-                }
-                if ((errors & (UsartFlag::ore | UsartFlag::fe | UsartFlag::pe)) != 0u) {
-                    m_rx_lost = m_rx_lost + 1u;   // characters the channel never took
+            // The flags read, cleared and counted under the mask: this body
+            // runs from both vectors and from the program, and a vector
+            // landing between the program's read and its clear would take
+            // the same errors and count them twice, or lose an increment of
+            // its own under the program's store.
+            {
+                typename Chip::Guard guard;
+                const uint32_t errors = S::status() & UsartFlag::receive_errors;
+                if (errors != 0u) {
+                    S::clear_flags(errors);   // the ICR bits sit at the ISR positions
+                    if ((errors & UsartFlag::ore) != 0u) {
+                        bump(m_hw_overruns);
+                    }
+                    if ((errors & UsartFlag::fe) != 0u) {
+                        bump(m_frame_errors);
+                    }
+                    if ((errors & UsartFlag::pe) != 0u) {
+                        bump(m_parity_errors);
+                    }
+                    if ((errors & UsartFlag::ne) != 0u) {
+                        bump(m_noise_errors);
+                    }
+                    if ((errors & (UsartFlag::ore | UsartFlag::fe | UsartFlag::pe)) != 0u) {
+                        m_rx_lost = m_rx_lost + 1u;   // characters the channel never took
+                    }
                 }
             }
 
@@ -2706,10 +2718,18 @@ public:
             // unread with the abandoned lap a gap in the stream.
             if (RxEngine::idle()) {
                 m_rx.clear();
-                m_rx_lost = m_rx_lost + 1u;
+                {
+                    typename Chip::Guard guard;   // the count's increment alone: a vector counts here too
+                    m_rx_lost = m_rx_lost + 1u;
+                }
                 m_rx_drained = true;
                 (void)RxEngine::start();
             }
+            // THE EDGE'S TEST AND ITS CLEAR UNDER THE MASK: this body runs
+            // from both vectors and from the program, and a vector landing
+            // between the program's test and its clear would report the same
+            // edge a second time.
+            typename Chip::Guard guard;
             if (!m_rx_drained || m_rx.waiting() == 0u) {
                 return false;
             }

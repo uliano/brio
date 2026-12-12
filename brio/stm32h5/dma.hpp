@@ -121,6 +121,7 @@
 
 #include "stm32h5xx.h"
 
+#include "kernel/shared.hpp"
 #include "stm32h5/clock.hpp"
 #include "stm32h5/device_tables.hpp"
 #include "stm32h5/dma_engine.hpp"
@@ -624,10 +625,12 @@ public:
     }
 
     /// The block ended - from the channel's handler on its completion
-    /// flag, or by an owner holding another proof. Returns the elements it
-    /// carried, so the owner releases exactly that much of its ring.
+    /// flag, or by an owner holding another proof in a context no handler
+    /// of this engine preempts. Returns the elements it carried, so the
+    /// owner releases exactly that much of its ring; 0 when no block runs
+    /// or abandon() has already taken its end (abandon()).
     static uint16_t complete() {
-        if (!st_.busy) {
+        if (!st_.busy || st_.ending) {
             return 0;
         }
         st_.busy = false;
@@ -655,12 +658,25 @@ public:
      * the same channel") and the binding written back, so the next start
      * needs nothing re-armed. Cold and out of line: the error path, never
      * flattened into a vector's body.
+     *
+     * Exactly one of complete() and abandon() ends a block. The decision -
+     * a block running and its end not taken, the end taken, the fault
+     * counted - is made with interrupts masked, because abandon() runs in
+     * the program (a host's recover()) beside a handler's complete() and
+     * in handlers beside the program; the reset and the binding, the work,
+     * run unmasked, the engine still busy so nothing claims it, and a
+     * complete() meanwhile reports nothing. False, and nothing done, when
+     * no block runs or complete() took its end first.
      */
     [[gnu::noinline, gnu::cold]] static bool abandon() {
-        if (!st_.busy) {
-            return false;
+        {
+            InterruptGuard guard;
+            if (!st_.busy || st_.ending) {
+                return false;
+            }
+            st_.ending = true;
+            st_.faults = st_.faults + 1u;
         }
-        st_.faults = st_.faults + 1u;
         bind();
         return true;
     }
@@ -709,8 +725,9 @@ private:
         r.CLLR = 0u;
         r.CCR = st_.cr;
         st_.tr1 = ~0u;
-        st_.busy = false;
         st_.in_flight = 0;
+        st_.ending = false;
+        st_.busy = false;
     }
 
     /// The engine's state in ONE object, so a block start loads one base
@@ -724,6 +741,9 @@ private:
         volatile uint32_t faults;  ///< abandon() runs in handlers too; read by the thread
         volatile uint16_t in_flight;   ///< complete() zeroes it in the handler; in_flight() reads it
         volatile bool busy;
+        /// abandon() has taken the running block's end: complete() reports
+        /// nothing until bind() frees the channel.
+        volatile bool ending;
     };
     static inline State st_{};
 };
@@ -1003,7 +1023,7 @@ public:
     /// reset with its binding standing (16.4.17's reset after an error).
     /// Cold and out of line.
     [[gnu::noinline, gnu::cold]] static bool abandon() {
-        st_.faults = st_.faults + 1u;
+        increment_masked<InterruptGuard>(st_.faults);   // a handler counts here too
         (void)Channel::reset();
         st_.capacity = 0;
         st_.taken = 0;
@@ -1239,7 +1259,7 @@ public:
     /// A channel the silicon stopped on an error, counted and reset (its
     /// binding standing for the next start()). Cold and out of line.
     [[gnu::noinline, gnu::cold]] static bool abandon() {
-        st_.faults = st_.faults + 1u;
+        increment_masked<InterruptGuard>(st_.faults);   // a handler counts here too
         (void)Channel::reset();
         return true;
     }

@@ -602,8 +602,14 @@ struct Stm32g0TimedSleepSite {
         tick_at_arm_ = P::Timebase::ticks();
         resync_armed_ = rtc_at_arm_ != 0xFFFFFFFFu;
         const std::optional<uint32_t> next = TimeEvents<P>::ticks_to_next();
-        if (next.has_value() && place_alarm(*next)) {
+        if (next.has_value()) {
+            // The flag before place_alarm() enables the interrupt that
+            // clears it: an alarm due at once runs isr() before the next
+            // store. Dropped again when the placement is refused.
             alarm_armed_ = true;
+            if (!place_alarm(*next)) {
+                alarm_armed_ = false;
+            }
         }
         return true;
     }
@@ -668,7 +674,10 @@ struct Stm32g0TimedSleepSite {
 
 private:
     static inline bool ready_ = false;
-    static inline bool alarm_armed_ = false;
+    /// Cleared by isr() and stored by arm() before the alarm is placed:
+    /// volatile, so the compiler keeps that store ahead of the register
+    /// writes that let the vector run.
+    static inline volatile bool alarm_armed_ = false;
     static inline bool resync_armed_ = false;
     static inline bool last_fast_ = true;
     static inline uint32_t rtc_at_arm_ = 0;
@@ -1064,8 +1073,14 @@ struct Stm32g0LptimTimedSleepSite {
         resync_armed_ = at_arm.has_value();
         tick_at_arm_ = P::Timebase::ticks();
         const std::optional<uint32_t> next = TimeEvents<P>::ticks_to_next();
-        if (next.has_value() && place_alarm(*next)) {
+        if (next.has_value()) {
+            // The flag before place_alarm() enables the interrupt that
+            // clears it: an alarm due at once runs isr() before the next
+            // store. Dropped again when the placement is refused.
             alarm_armed_ = true;
+            if (!place_alarm(*next)) {
+                alarm_armed_ = false;
+            }
         }
         return true;
     }
@@ -1150,7 +1165,10 @@ struct Stm32g0LptimTimedSleepSite {
 
 private:
     static inline bool ready_ = false;
-    static inline bool alarm_armed_ = false;
+    /// Cleared by isr() and stored by arm() before the alarm is placed:
+    /// volatile, so the compiler keeps that store ahead of the register
+    /// writes that let the vector run.
+    static inline volatile bool alarm_armed_ = false;
     static inline bool resync_armed_ = false;
     static inline uint32_t count_at_arm_ = 0;
     static inline uint32_t tick_at_arm_ = 0;

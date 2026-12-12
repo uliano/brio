@@ -25,7 +25,7 @@ void platform_verbs() {
     (void)P::interrupts_enabled();
     (void)P::now();
     (void)P::core_id();
-    (void)P::panic_record();
+    (void)&P::panic_record();
     (void)Ticker::init(clock);
     Ticker::tick();
     (void)Ticker::ticks();

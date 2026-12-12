@@ -111,7 +111,7 @@ struct Token {
     uint16_t fail;
     uint32_t written[5];
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 

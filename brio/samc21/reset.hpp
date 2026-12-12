@@ -546,10 +546,8 @@ struct ResetReporter {
  */
 template <Platform P>
 [[noreturn]] void hard_fault_reset(uint8_t context = 0) {
-    PanicRecord& r = P::panic_record();
-    if (r.magic != panic_magic) {
-        r = PanicRecord{panic_magic,
-                        static_cast<uint8_t>(PanicCode::kernel_fault), context};
+    if (P::panic_record().magic != panic_magic) {
+        record_panic<P>(PanicCode::kernel_fault, context);
     }
     Reset::software();
 }

@@ -1580,7 +1580,11 @@ struct Uart {
         } else {
             restart_if_stopped();
             // waiting(): a look that writes nothing - empty() may skip,
-            // moving the tail under a run the consumer holds.
+            // moving the tail under a run the consumer holds. THE EDGE'S
+            // TEST AND ITS CLEAR UNDER THE MASK: told() takes the same edge
+            // in the vectors, and one landing between this test and this
+            // clear would report it a second time.
+            typename P::CriticalSection cs;
             if (!m_rx_drained || m_rx.waiting() == 0u) {
                 return false;
             }
@@ -2139,9 +2143,12 @@ private:
             if (RxEngine::idle() || m_rx_given_up) {
                 m_rx_given_up = false;
                 m_rx.clear();
-                m_rx_lost = m_rx_lost + 1u;   // the unread bytes went with the stopped lap
                 (void)RxEngine::start();
                 typename P::CriticalSection cs;
+                // The unread bytes went with the stopped lap: counted under
+                // the mask, the receive vector counting an overrun into the
+                // same word (rx_end_entry()).
+                m_rx_lost = m_rx_lost + 1u;
                 m_rx_waiting = false;
                 regs().CTLR1 = static_cast<uint16_t>((regs().CTLR1 & ~usart_rxneie) |
                                                      usart_idleie | usart_peie);

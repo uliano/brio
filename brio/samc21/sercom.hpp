@@ -207,6 +207,7 @@
 
 #include "sam.h"
 
+#include "kernel/shared.hpp"
 #include "samc21/clock.hpp"
 #include "samc21/nvic.hpp"
 #include "samc21/pin.hpp"
@@ -1813,7 +1814,10 @@ class Uart {
     /// DMA blocks abandoned because the silicon had stopped running them
     /// (see nudge_blocked_tx()). Touched only from inside `if constexpr
     /// (has_tx_engine)` branches, so an engineless Uart never odr-uses it
-    /// and does not carry the byte.
+    /// and does not carry the byte. The DMAC's vector increments it bare;
+    /// the paths the program runs too (nudge_blocked_tx(), and
+    /// relaunch_born_dead() under pump_tx()) increment it under the mask,
+    /// so neither loses the other's count.
     static inline volatile uint8_t m_dma_faults = 0;
     /// The receive engine's block in flight: set under the mask with its
     /// enable (rearm_rx()), so nobody sees a block on a channel not yet
@@ -2636,7 +2640,7 @@ private:
             // the two is false.
             if (TxEngine::busy() && transmitter_idle() && tx_block_dead()) {
                 if (TxEngine::abandon()) {
-                    m_dma_faults = m_dma_faults + 1;
+                    increment_masked<SamPlatform::CriticalSection>(m_dma_faults);
                 }
             }
             pump_tx();
@@ -2772,7 +2776,7 @@ private:
     [[gnu::noinline, gnu::cold]] static void relaunch_born_dead() {
         for (uint8_t tries = 0; tries < 2u; ++tries) {
             if (TxEngine::abandon()) {
-                m_dma_faults = m_dma_faults + 1;
+                increment_masked<SamPlatform::CriticalSection>(m_dma_faults);
             }
             if (tries != 0u) {
                 return;

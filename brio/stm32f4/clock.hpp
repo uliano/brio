@@ -1357,15 +1357,15 @@ struct DynamicClock<Rates<Rs...>, Users...> {
 
     /// The situation a switch is in (util/clock.hpp's ClockState).
     static ClockState state() {
-        if ((state_ & failed_bit) != 0u) {
+        if (failed_) {
             return ClockState::failed;
         }
-        return (state_ & running_bit) != 0u ? ClockState::running : ClockState::boot;
+        return running_ ? ClockState::running : ClockState::boot;
     }
     /// The program's kernel runs from now on: the one switch is the keyed
     /// one, the power manager's. One store; main context,
     /// called once as run() begins.
-    static void run_begins() { state_ = static_cast<uint8_t>(state_ | running_bit); }
+    static void run_begins() { running_ = true; }
 
     // ---- the switch: ask, then tell -----------------------------------------
 
@@ -1380,7 +1380,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
     static ClockReady prepare(uint32_t hz) { return prepare_index(index_of(hz)); }
     /// The same by position, for a program whose rates share an hz.
     static ClockReady prepare_index(uint8_t i) {
-        if (state_ != 0u) {
+        if (running_ || failed_) {
             pending_ = no_rate;
             return ClockReady::cannot;
         }
@@ -1393,7 +1393,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
         return prepare_index(key, index_of(hz));
     }
     static ClockReady prepare_index(RateKey, uint8_t i) {
-        if ((state_ & failed_bit) != 0u) {
+        if (failed_) {
             pending_ = no_rate;
             return ClockReady::cannot;
         }
@@ -1422,7 +1422,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
         pending_ = no_rate;
         users_hold_tick<Users...>();
         const bool ok = enter(i);
-        if ((state_ & failed_bit) != 0u) {
+        if (failed_) {
             // The failure landed inside the switch: the record, read from
             // the silicon as the switch left it, wins, and the tick the
             // switch held runs again at it - whatever the order of the two.
@@ -1435,7 +1435,7 @@ private:   // the switch is the power manager's: its key below, nothing else (ut
             return RateChange::done;
         }
         const bool back = enter(from);
-        if ((state_ & failed_bit) != 0u) {
+        if (failed_) {
             record_fall();
             users_commit_tick<Users...>(hz_);
             return RateChange::failed;
@@ -1554,7 +1554,7 @@ public:
             return false;
         }
         Rcc::clear_css();
-        state_ = static_cast<uint8_t>(state_ | failed_bit);
+        failed_ = true;
         record_fall();
         users_commit_tick<Users...>(hz_);
         return true;
@@ -1578,20 +1578,18 @@ public:
     /// stays off: starting it again is a switch, which the pack's other
     /// rates still are.
     static RateChange follow_failure() {
-        if ((state_ & failed_bit) == 0u) {
+        if (!failed_) {
             return RateChange::refused;
         }
         pending_ = no_rate;
         (void)enter(fallback_index());
         const bool all = users_fail_over<false, Users...>(hz_);
-        state_ = static_cast<uint8_t>(state_ & ~failed_bit);
+        failed_ = false;
         return all ? RateChange::done : RateChange::failed;
     }
 
 private:
     static constexpr uint8_t no_rate = 0xFFu;
-    static constexpr uint8_t running_bit = 1u;
-    static constexpr uint8_t failed_bit = 2u;
     static constexpr uint32_t rate_hz_[rate_count] = {Rs::hz...};
     static constexpr bool rate_crystal_[rate_count] = {Rs::uses_hse...};
     /// The crystal or external clock the pack's rates name, 0 when none
@@ -1762,7 +1760,16 @@ private:
     static inline uint32_t hz_ = rate_hz_[0];
     static inline uint8_t idx_ = 0;
     static inline uint8_t pending_ = no_rate;
-    static inline volatile uint8_t state_ = 0;
+    /// The state, one byte per fact: the failure body runs as the NMI
+    /// handler (7.2.7), which no critical section keeps out, so neither
+    /// side read-modify-writes a byte the other writes, and main context
+    /// stores over the body's byte only where the body cannot be writing
+    /// it. running_ is main context's alone. failed_ is set by the body
+    /// and cleared by follow_failure(), with the HSE stopped by the
+    /// security system itself (7.2.7), whose detector then has nothing to
+    /// fail.
+    static inline volatile bool running_ = false;
+    static inline volatile bool failed_ = false;
     static inline volatile bool switching_ = false;
 };
 

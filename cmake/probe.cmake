@@ -215,10 +215,11 @@ endfunction()
 # A flash ends every leg of a bench letter (cmake/end_legs.tcl says why).
 # Sets <prepare> to the command an OpenOCD <app>-upload target runs before
 # OpenOCD - cmake/end_legs.cmake, writing <name>.legs.tcl in the build
-# directory with the address of <elf>'s letter record - and <args> to the
-# two files the OpenOCD command line sources before its `program`; the
-# command line then calls `brio_end_legs` after `program` and before the
-# reset that starts the image. <elf> is passed through as given (a
+# directory with the addresses of <elf>'s letter record and panic records
+# - and <args> to the two files the OpenOCD command line sources before
+# its `program`; the command line then calls `brio_end_legs` after
+# `program` and before the reset that starts the image, which ends a
+# declared leg and clears the panic records. <elf> is passed through as given (a
 # generator expression).
 set(BRIO_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}")
 function(brio_end_legs prepare args name elf)
@@ -230,7 +231,7 @@ function(brio_end_legs prepare args name elf)
     set(${args} -f ${_out} -f ${BRIO_CMAKE_DIR}/end_legs.tcl PARENT_SCOPE)
 endfunction()
 
-# brio_probe_bmp(<out> <gdb> <elf>)
+# brio_probe_bmp(<prepare> <out> <name> <gdb> <elf>)
 #
 # Sets <out> to the whole command that loads <elf> through a Black Magic
 # Probe on BRIO_PROBE_PORT: <gdb> connects to the probe's own gdb server,
@@ -238,16 +239,26 @@ endfunction()
 # compares every loaded section with the target's memory, ends a declared
 # leg of a bench letter (cmake/end_legs.tcl says why: the letter record's
 # magic cleared when it is the deliberate one, in one expression; an image
-# with no record has no such symbol, and gdb reports it and goes on) and
-# ends the session with `kill`. <elf> is passed through as given (a generator
-# expression).
+# with no record has no such symbol, and gdb reports it and goes on),
+# prints and clears the image's panic records and ends the session with
+# `kill`. The records' addresses are the linked image's, so <prepare> is
+# the command the target runs first, at build time - cmake/end_legs.cmake
+# writing <name>.legs.gdb in the build directory, two lines per record -
+# and the gdb command runs that file with -x after `load`, as the OpenOCD
+# targets source <name>.legs.tcl. <elf> is passed through as given (a
+# generator expression).
 # This is the sequence the probe's own documentation gives for a scripted
 # load. gdb's exit status tells the last command only (measured, gdb
 # 17.2): the target fails when `kill` finds nothing attached - no probe on
 # the port, no target, a refused attach - and does not fail on a section
 # that compare-sections prints as MIS-MATCHED. What gdb prints is the
 # verdict there; `brio flash` reads it (cli/bench/flash.py, bmp_flash).
-function(brio_probe_bmp out gdb elf)
+function(brio_probe_bmp prepare out name gdb elf)
+    set(_records "${CMAKE_CURRENT_BINARY_DIR}/${name}.legs.gdb")
+    set(${prepare}
+        ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DELF=${elf} -DGDB=${_records}
+            -P ${BRIO_CMAKE_DIR}/end_legs.cmake
+        PARENT_SCOPE)
     set(${out}
         ${gdb} -nx --batch
             -ex "target extended-remote ${BRIO_PROBE_PORT}"
@@ -256,6 +267,7 @@ function(brio_probe_bmp out gdb elf)
             -ex "load"
             -ex "compare-sections"
             -ex "set var *(unsigned short *) &'brio::letter_crumb' = *(unsigned short *) &'brio::letter_crumb' == 0xb7de ? 0 : *(unsigned short *) &'brio::letter_crumb'"
+            -x ${_records}
             -ex "kill"
             ${elf}
         PARENT_SCOPE)

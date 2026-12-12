@@ -18,13 +18,19 @@
  * Who calls what. stamp() may be called from an interrupt handler and
  * from main context alike, by any number of writers: it reads P::now()
  * and then takes the platform's critical section (interrupts masked)
- * for the slot's store and the three counters, and never waits.
- * dump(), at(), held() and count() are main context's: dump() prints
- * through util/print.hpp and so waits as print waits (print.hpp,
- * "Delivery policy"), and a dump taken while marks are still arriving
- * is a snapshot of a moving target that says so by its own timestamps.
- * clear() takes the same critical section, so it is safe beside a
- * stamp.
+ * for the slot's store and the three counters, and never waits. at(),
+ * held() and count() may be called from any context: each copies what
+ * it returns under the same critical section, so a record comes back
+ * whole - never the time of one stamp beside the tag of the next - and
+ * the 32-bit count is one value even on the AVR, which loads it a byte
+ * at a time. dump() is main context's: it prints through util/print.hpp
+ * and so waits as print waits (print.hpp, "Delivery policy"). It copies
+ * the ring's position and count once, then each record under the guard
+ * as it prints it, so a dump taken while marks are still arriving shows
+ * whole records: one overwritten while the dump printed shows its newer
+ * stamp, out of order by its own timestamp, and a closing line counts
+ * the stamps that arrived during the dump. clear() takes the same
+ * critical section, so it is safe beside a stamp.
  *
  * What it is for. On a machine with one console and no debugger
  * attached, the two things a program cannot do while something
@@ -92,9 +98,9 @@ struct TraceRecord {
  *
  * stamp() is safe from an interrupt and from the loop: the index update
  * runs under the platform's critical section, so two writers cannot
- * claim the same slot. Reading (dump, at()) is main-context: a dump
- * taken while stamps are still arriving is a snapshot of a moving
- * target and says so by its own timestamps.
+ * claim the same slot. The readers copy under the same section (the
+ * file header): at(), held() and count() from any context, dump() from
+ * main context, which says how many stamps arrived while it printed.
  */
 template <uint8_t N, Platform P, bool enabled = true>
 class Trace {
@@ -134,41 +140,78 @@ public:
 
     /// How many marks were ever stamped since the last clear()
     /// (saturating at UINT32_MAX): the ring holds at most N of them, and
-    /// this is how one knows the difference.
-    uint32_t count() const { return count_; }
+    /// this is how one knows the difference. Any context; copied under
+    /// the critical section.
+    uint32_t count() const {
+        typename P::CriticalSection cs;
+        return count_;
+    }
 
     /// How many the ring is holding right now: N once it has wrapped.
-    uint8_t held() const { return held_; }
+    /// Any context; copied under the critical section.
+    uint8_t held() const {
+        typename P::CriticalSection cs;
+        return held_;
+    }
 
     /// The i-th mark held, oldest first. i >= held() is a zero record.
+    /// Any context: the record and the two indices that find it are read
+    /// under the critical section, so the record is one stamp's.
     TraceRecord at(uint8_t i) const {
+        typename P::CriticalSection cs;
         if (i >= held_) {
             return TraceRecord{};
         }
-        // Widened on purpose: the sum reaches 2N - 2, which a uint8_t
-        // would wrap for a ring bigger than 128.
-        uint16_t slot = static_cast<uint16_t>(next_ + N - held_ + i);
-        if (slot >= N) {
-            slot = static_cast<uint16_t>(slot - N);
-        }
-        return records_[slot];
+        return records_[slot_of(next_, held_, i)];
     }
 
     /// One line per mark, oldest first, closing with what was dropped
-    /// ("-- <held> of <count> stamps"). Main context: it prints, so it
-    /// waits as print() waits. The sink is any ByteSink, so a host test
-    /// reads the same bytes a console would.
+    /// ("-- <held> of <count> stamps") and, when marks arrived while it
+    /// printed, a second line saying how many ("-- <k> stamped during
+    /// the dump"; none when a clear() came during it). Main context: it
+    /// prints, so it waits as print() waits; it masks interrupts only to
+    /// copy the position, each record and the count, never across a
+    /// print. The sink is any ByteSink, so a host
+    /// test reads the same bytes a console would.
     template <ByteSink S>
     void dump(S sink) const {
-        const uint8_t n = held_;
+        uint8_t next;
+        uint8_t n;
+        uint32_t before;
+        {
+            typename P::CriticalSection cs;
+            next = next_;
+            n = held_;
+            before = count_;
+        }
         for (uint8_t i = 0; i < n; ++i) {
-            const TraceRecord r = at(i);
+            TraceRecord r;
+            {
+                typename P::CriticalSection cs;
+                r = records_[slot_of(next, n, i)];
+            }
             print(sink, "t ", r.t, " tag ", r.tag, " arg ", r.arg, crlf);
         }
-        print(sink, "-- ", n, " of ", count_, " stamps", crlf);
+        print(sink, "-- ", n, " of ", before, " stamps", crlf);
+        const uint32_t after = count();
+        if (after > before) {   // a clear() during the dump says nothing here
+            print(sink, "-- ", after - before, " stamped during the dump", crlf);
+        }
     }
 
 private:
+    /// The slot of the i-th mark held, oldest first, for a ring whose next
+    /// slot is `next` and which holds `held`. Widened on purpose: the sum
+    /// reaches 2N - 2, which a uint8_t would wrap for a ring bigger than
+    /// 128.
+    static uint16_t slot_of(uint8_t next, uint8_t held, uint8_t i) {
+        uint16_t slot = static_cast<uint16_t>(next + N - held + i);
+        if (slot >= N) {
+            slot = static_cast<uint16_t>(slot - N);
+        }
+        return slot;
+    }
+
     TraceRecord records_[N]{};
     uint32_t count_ = 0;
     uint8_t next_ = 0;

@@ -299,8 +299,7 @@ TEST_CASE("panic() through the persistent reporter leaves both breadcrumbs") {
     using Panic = PersistentPanic<FakeStore, 0>;
     // panic() never returns, so the reporter is exercised the way the
     // kernel calls it plus the record write the kernel does first.
-    HostPlatform::panic_record() =
-        PanicRecord{panic_magic, static_cast<uint8_t>(PanicCode::kernel_fault), 9};
+    record_panic<HostPlatform>(PanicCode::kernel_fault, 9);
     brio::panic_persist<Panic>(PanicCode::kernel_fault, 9);   // what panic() runs before the breakpoint
     Panic::report(PanicCode::kernel_fault, 9);
 

@@ -631,8 +631,10 @@ struct SamTimedSleepSite {
                 P::ticks_per_second;
             Rtc::clear_flags(RtcFlag::compare0);
             if (Rtc::set_comp32(rtc_at_arm_ + static_cast<uint32_t>(counts))) {
-                Rtc::arm(RtcFlag::compare0);
+                // The flag before the interrupt that clears it is enabled:
+                // an alarm due at once runs isr() before the next store.
                 alarm_armed_ = true;
+                Rtc::arm(RtcFlag::compare0);
             }
         }
         return true;

@@ -111,7 +111,9 @@
 #pragma once
 
 #include <stdint.h>
+#include <concepts>
 #include <span>
+#include <type_traits>
 
 #include "sam.h"
 
@@ -382,21 +384,33 @@ struct Mtb {
      *
      * `out` is the caller's storage and is never exceeded: with room for
      * fewer packets than the buffer holds, the OLDEST are the ones
-     * dropped, which is the right end to lose in a post-mortem.
+     * dropped, which is the right end to lose in a post-mortem. The
+     * second form takes the room as a pointer and a count, and its
+     * packets may be volatile - the post-mortem record that survives a
+     * reset is (samc21/postmortem.hpp), and a span of a volatile class
+     * type is no range the library accepts; each packet is written as its
+     * two words.
      *
-     * Bounded and allocation-free - `out.size()` iterations of two loads
-     * - and it does not touch the block's registers except to read
-     * POSITION. It does NOT stop the trace: call freeze() first, or
+     * Bounded and allocation-free - one iteration of two loads per packet
+     * of room - and it does not touch the block's registers except to
+     * read POSITION. It does NOT stop the trace: call freeze() first, or
      * measure the reader instead of the program.
      *
-     * Zero for a span with no room, for a geometry that is not a trace
+     * Zero for no room, for a geometry that is not a trace
      * buffer's, and for a POSITION that does not point inside `buffer`
      * at all - the last being the "somebody else's buffer" case, which
      * is worth a zero rather than a wild read.
      */
     static uint32_t snapshot(const void* buffer, uint32_t bytes,
                              std::span<MtbPacket> out) {
-        if (out.empty() || !geometry_valid(bytes)) {
+        return snapshot(buffer, bytes, out.data(), static_cast<uint32_t>(out.size()));
+    }
+
+    template <typename Packet>
+        requires std::same_as<std::remove_volatile_t<Packet>, MtbPacket>
+    static uint32_t snapshot(const void* buffer, uint32_t bytes, Packet* out,
+                             uint32_t room) {
+        if (room == 0u || !geometry_valid(bytes)) {
             return 0;
         }
         const uint32_t start =
@@ -408,14 +422,15 @@ struct Mtb {
         const uint32_t total = packets_for(bytes);
         const uint32_t next = (now - start) / packet_bytes;
         const uint32_t available = wrapped() ? total : next;
-        const uint32_t room = static_cast<uint32_t>(out.size());
         const uint32_t n = available < room ? available : room;
         if (n == 0u) {
             return 0;
         }
         uint32_t index = (next + total - n) % total;
         for (uint32_t i = 0; i < n; ++i) {
-            out[i] = packet(buffer, index);
+            const MtbPacket p = packet(buffer, index);
+            out[i].source_word = p.source_word;
+            out[i].destination_word = p.destination_word;
             index = index + 1u == total ? 0u : index + 1u;
         }
         return n;

@@ -28,9 +28,29 @@
 //
 // Commands: ? | a folded delay | b runtime delay | c delay across a
 // commit | d delay_cycles | e critical section | f idle | g ring and
-// queue on the silicon | h timebase | k the kernel's turns | w the idle
-// path against an edge placed to the cycle | i panic breadcrumb across
-// real resets | z = all
+// queue on the silicon | h timebase | k the kernel's turns | t a trace
+// read whole beside a stamping handler | v the clock failure body
+// beside the program's reads | w the idle path against an edge placed
+// to the cycle | i panic breadcrumb across real resets | z = all
+//
+//   t  WHOLE READS: TCB0 stamps a one-slot util/trace.hpp ring at 50 kHz,
+//      each mark its own number (the tag the number's low byte), while
+//      the loop reads the slot back with at() and the 32-bit count with
+//      count() for a second. The AVR loads both a byte at a time, so a
+//      read the handler lands inside would hand back halves of two
+//      marks; the trace copies each under the platform's mask, and the
+//      verdicts judge every read whole.
+//   v  THE CLOCK FAILURE BESIDE THE PROGRAM: the detector watching the
+//      main clock, its failure forced by CFDTST 512 times with its vector
+//      off, while the loop calls run_begins() and reads state() and hz();
+//      TCB0's handler then enables the vector one cycle later each trial,
+//      so the dynamic clock's failure body first enters at every
+//      instruction boundary of the loop's turn in turn. The failure's
+//      mark must never be lost under the program's own write of the
+//      clock's state, and hz() must read one rate or the other, never
+//      half of each. A dry trial first times the turn, which the sweep
+//      must span. Between failures the crystal is brought back by init().
+//      The DB and the EA (the DA has no detector).
 //
 // The two letters of the idle contract (design/kernel.md section 11):
 //   w  NO LOST WAKE: TCB0's compare, started at a known store, raises
@@ -58,6 +78,7 @@
 
 #include <avr/interrupt.h>
 #include <stdint.h>
+#include <atomic>
 #include <optional>
 
 #include "avrxt/clock.hpp"
@@ -79,6 +100,7 @@
 #include "util/print.hpp"
 #include "util/ring.hpp"
 #include "util/test_wait.hpp"
+#include "util/trace.hpp"
 
 #include "board.hpp"
 
@@ -111,7 +133,7 @@ struct Token {
     uint16_t all_skip;    ///< the skips banked with all_pass / all_fail
     uint8_t sweep;        ///< phase 7: the index of the period whose reset is pending
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 
@@ -163,7 +185,7 @@ void stopwatch_init() {
 }
 
 // ---- shared with the ISRs -----------------------------------------------------
-volatile uint8_t alarm_mode = 0;      ///< 0 off, 1 = f's alarm, 2 = g's producer, 3 = w's edge
+volatile uint8_t alarm_mode = 0;      ///< 0 off, 1 = f's alarm, 2 = g's producer, 3 = w's edge, 4 = t's stamps, 5 = v's placed failure
 volatile uint32_t alarm_stamp = 0;
 volatile bool alarm_ran = false;
 volatile uint8_t edge_hits = 0;       ///< w: the alarm's edges taken in this try
@@ -178,6 +200,15 @@ static_assert(decltype(ring)::lock_free,
 volatile uint16_t produce_seq = 0;
 volatile uint16_t produce_limit = 0;
 volatile uint16_t produce_rejects = 0;
+
+/// v's: the failure body's entries in the detector's vector.
+volatile uint8_t cfd_entries = 0;
+
+/// t's: the ring TCB0 stamps in alarm_mode 4, one slot, so every read of
+/// at(0) meets the slot the handler writes; and the mark's number, the
+/// handler's alone.
+Trace<1, P> race_trace;
+volatile uint16_t race_seq = 0;
 
 // ---- the breadcrumb token (spans the resets of test i) -------------------------
 constexpr uint16_t token_magic = 0x5A17;
@@ -967,6 +998,327 @@ void tg_ring() {
     quiesce();
 }
 
+// ---- t a trace read whole beside a stamping handler --------------------------------
+void tt_whole() {
+    print(serial, "t a trace read whole beside a stamping handler", crlf);
+    quiesce();
+    race_trace.clear();
+    race_seq = 0;
+    // 50 kHz: CLK_PER / 50000 = 480 cycles a period at 24 MHz (400 at 20),
+    // and the handler's stamp - P::now() under its own mask, the record and
+    // three counters - well under it, so no period is lost to the one
+    // before and the loop still turns tens of thousands of times a second.
+    constexpr uint32_t stamp_hz = 50'000u;
+    constexpr uint32_t window_us = 1'000'000u;
+    if (!drained_for_window()) {
+        quiesce();
+        return;
+    }
+    uint32_t reads = 0;
+    uint32_t torn = 0;
+    uint32_t backwards = 0;
+    uint32_t leaps = 0;
+    const uint32_t first = race_trace.count();
+    uint32_t last = first;
+    const bool started = PeriodicTick<Alarm>::init(clock, stamp_hz);
+    // The window's two ends: each store of alarm_mode and its ruler read
+    // under one mask, so no entry of the handler falls between them.
+    uint32_t t_on;
+    {
+        P::CriticalSection cs;
+        alarm_mode = 4;
+        t_on = Ruler::now();
+    }
+    // THE WINDOW through the shared wait, whose condition never holds: it
+    // ends at its budget, a second on the cascade. Nothing prints inside.
+    (void)wait_until<Ruler>(
+        [&] {
+            const TraceRecord r = race_trace.at(0);
+            const uint32_t c = race_trace.count();
+            ++reads;
+            if (r.tag != static_cast<uint8_t>(r.arg)) {
+                ++torn;
+            }
+            // A whole count moves by the marks of one turn of this loop: a
+            // turn is some hundreds of cycles and a mark every 480, so a
+            // step of a few. A count read across the carry out of a byte
+            // is off by a multiple of 256, so it shows as a step backwards
+            // or one past 128 - half that, the turn far shorter than the
+            // 128 x 480 = 61440 cycles that many marks would take.
+            if (c < last) {
+                ++backwards;
+            } else if (c - last > 128u) {
+                ++leaps;
+            }
+            last = c;
+            return false;
+        },
+        window_us);
+    uint32_t t_off;
+    {
+        P::CriticalSection cs;
+        alarm_mode = 0;
+        t_off = Ruler::now();
+    }
+    Alarm::enable_capt_interrupt(false);
+    Alarm::disable();
+    const uint32_t marks = race_trace.count() - first;
+    const uint32_t span = t_off - t_on;
+    constexpr uint32_t period = crystal_hz / stamp_hz;   // 480 cycles at 24 MHz, 400 at 20
+    print(serial, "  ", marks, " marks stamped in ", span, " cycles (", period, " a period), ", reads,
+          " reads: ", torn, " records torn, ", backwards, " counts backwards, ", leaps,
+          " counts leaping", crlf);
+    verdict("the stamping handler ran", started && marks != 0u);
+    // THE BOUND, against the ruler and not against a turn. The ruler and
+    // TCB0 count the same CLK_PER, and TCB0's TOP is exactly period - 1
+    // (crystal_hz / stamp_hz is whole on every board: 24 and 20 MHz), so
+    // the compares fall on a grid of `period` cycles. Name s2 the end of
+    // the first masked section and s3 the start of the second: an entry
+    // stamps exactly when it begins between them, so the marks are at most
+    // the compares in (s2 - L, s3) and at least those in [s2, s3 - L], L
+    // the longest a compare waits for its entry. s3 - s2 is at most span
+    // (each ruler read lies inside its section) and at least span - M, M
+    // the cycles of the two sections outside s2..s3: from the first read's
+    // capture strobe to the first OUT, and from the second CLI to its
+    // strobe. Counted in the release listing, the same instructions on the
+    // DB64 and the AVR64EA48 (AVRxt timings: LDS 3, LD 2, POP 2):
+    //   L <= 87 (the loop's longest mask, at()'s copy, CLI to OUT)
+    //        + 101 (the RTC PIT tick's handler, a lower vector, so served
+    //        first when both wait) + 5 (an instruction under way)
+    //        + 5 (the response) = 198 cycles; an entry never waits for the
+    //        one before it, since 198 + 201 (the DB64's handler) < 480 and
+    //        198 + 192 (the EA48's) < 400;
+    //   M <= 36 + 50 = 86 cycles (after the strobe, both captures up by
+    //        the first poll - the MSB's one CLK_PER behind, tcb.hpp's
+    //        read() - and before it, the strobe's index shift at its
+    //        eight steps).
+    // An open interval of span + L cycles holds fewer than
+    // (span + L) / period + 1 grid points, so with L < period the marks are
+    // fewer than span / period + 2; a closed one of span - M - L cycles
+    // more than (span - M - L) / period - 1, so with M + L <= 284 < 400 <=
+    // period they are more than span / period - 2. Within 2, both ways.
+    verdict("the handler stamped at its rate: within 2 marks of the ruler's span / period",
+            marks * period < span + 2u * period && span < marks * period + 2u * period);
+    // THE POPULATION: a turn of the loop is under 400 cycles of loop code
+    // (353 counted in the DB64 listing, 344 in the AVR64EA48's) and the
+    // handlers take under half of the CPU (the stamp 201 of 480 cycles,
+    // 192 of 400; the tick 101 cycles 1024 times a second, under 0.5 %),
+    // so a second holds at least crystal_hz / 2 / 400 turns:
+    // crystal_hz / 800, 30 000 at 24 MHz, 25 000 at 20.
+    verdict("the reads below judge a population: at least crystal_hz / 800 turns in the second",
+            reads >= crystal_hz / 800u);
+    verdict("every record read whole: its tag is its number's low byte", torn == 0u);
+    verdict("the 32-bit count read whole: never backwards, never a byte's carry ahead",
+            backwards == 0u && leaps == 0u);
+    quiesce();
+}
+
+// ---- v the clock failure body beside the program -------------------------------------
+#if defined(CLKCTRL_CFDEN_bm)
+/// The detector's vector body: the dynamic clock's failure body, counted.
+/// A template so the body is formed only where the board's clock is one a
+/// failure body serves (a crystal or an external clock).
+template <typename C>
+[[gnu::always_inline]] inline void cfd_body() {
+    if constexpr (C::source == ClockSource::crystal || C::source == ClockSource::external) {
+        if (C::failure_isr()) {
+            cfd_entries = static_cast<uint8_t>(cfd_entries + 1u);
+        }
+    } else {
+        ClockFailure::clear();
+    }
+}
+#endif
+
+void tv_failure() {
+    print(serial, "v the clock failure body beside the program's reads", crlf);
+#if !defined(CLKCTRL_CFDEN_bm)
+    skip("this part has no clock failure detector (the DA)");
+#else
+    if constexpr (DynClock::source != ClockSource::crystal && DynClock::source != ClockSource::external) {
+        skip("the board's clock is internal: a failure body has nothing to fail");
+    } else if constexpr (DynClock::source_hz == SysClock::cfd_source_hz) {
+        skip("the fallback runs at the crystal's rate here: hz() has no two rates to tell apart");
+    } else {
+        quiesce();
+        (void)DynClock::init();
+        if (!drained_for_window()) {
+            quiesce();
+            return;
+        }
+        // No tick inside a trial: the PIT's handler landing between the
+        // alarm's start and its edge would move the entry's place in the
+        // loop by its own length. quiesce() at the end starts it again.
+        Ticker::pause();
+        // The two rates hz() may answer: the crystal's (the boot prescaler
+        // is div1) and, after the failure, OSCHF's reset rate over it
+        // (12.3.7.1: the main clock moved to OSCHF, the prescaler kept).
+        constexpr uint32_t before_hz = DynClock::source_hz;
+        constexpr uint32_t after_hz = SysClock::cfd_source_hz;
+        // THE STAGING. A race between the body and the program is visible
+        // only at the body's FIRST entry of a trial, the one that changes
+        // the state and the rate; a later entry stores what is already
+        // there. So each trial forces the failure with the vector off
+        // (the flag rises, the main clock moves to OSCHF, nothing runs),
+        // and TCB0's handler enables the vector `lead + s` CLK_PER cycles
+        // after the alarm starts, s = 0 .. sweep - 1, one value a trial.
+        // The flag already up, the body's vector is pending from that
+        // write and enters once the handler's RETI ends its level, at an
+        // instruction boundary a fixed number of boundaries from the one
+        // the alarm's edge interrupted - a place in the loop that moves by
+        // one cycle a trial (15.3.2.3: the response finishes the
+        // instruction under way, so an edge falling inside a multi-cycle
+        // instruction meets the boundary after it). Over `sweep`
+        // consecutive cycles, at least one turn of the loop long (judged
+        // below), the first entry meets every instruction boundary of the
+        // turn: every window of a read-modify-write or a multi-byte read in
+        // it is entered on some trial of every run, not by chance. (Without
+        // the alarm the first entry came before the loop, a fixed distance
+        // after the test bit, and the windows were never visited.)
+        // The lead is two sweeps: with the turn no longer than the sweep
+        // (judged), at least two whole turns pass before the earliest
+        // placement, so every entry lands in the loop's steady turns
+        // (judged too, by the turn it ends the wait at).
+        constexpr uint16_t sweep = 512;
+        constexpr uint16_t lead = 2u * sweep;
+        // 12.3.7.2: the condition re-raises the flag every ten OSC32K
+        // cycles, 305 us at 32.768 kHz, 339 us at the oscillator's -10 %;
+        // the first one, after the forced test, within that (Figure 12-5's
+        // sampling and verify, eight reference cycles). 5 ms is fourteen
+        // of those periods. Both budgets count CLK_PER at crystal_hz: at
+        // the fallback's 4 MHz they last six times longer in real time
+        // (five at a 20 MHz crystal), never shorter.
+        constexpr uint32_t flag_budget_us = 5'000u;
+        // The entry comes lead + sweep - 1 = 1535 cycles after the alarm
+        // starts at the latest, plus the alarm's response and handler with
+        // its CCP write (some 100 cycles in the DB64 listing: 21 registers
+        // pushed and popped), plus one turn (under `sweep`, judged): under
+        // 2 300 cycles; the budget is 2 ms, 48 000 cycles at 24 MHz,
+        // 40 000 at 20.
+        constexpr uint32_t budget_us = 2'000u;
+        // The dry trial times the turn: 2 ms of turns with no failure.
+        constexpr uint32_t dry_budget_us = 2'000u;
+        (void)Alarm::init({.mode = TcbMode::periodic, .clock = TcbClock::div1, .compare = 0xFFFF});
+        Alarm::disable();
+        uint16_t ran = 0;
+        uint16_t armed_trials = 0;
+        uint32_t fewest_turns = 0xFFFFFFFFu;
+        uint32_t turn_cycles = 0;
+        uint32_t reads = 0;
+        uint32_t torn = 0;
+        uint32_t lost = 0;
+        uint32_t other_rate = 0;
+        uint32_t turns = 0;
+        // One turn of the program: its own write of the clock's state, then
+        // the body's count read FIRST, then the state and the rate. The
+        // body counts its entry after it has marked the state failed, so a
+        // count read non-zero means the mark was made before the state is
+        // read; a state read other than failed then means the mark was
+        // lost - stored over by run_begins() - with nothing in the trial
+        // to clear it.
+        const auto turn = [&] {
+            DynClock::run_begins();   // the program's own write of the clock's state
+            std::atomic_signal_fence(std::memory_order_seq_cst);   // every read below a load
+            const uint8_t n = cfd_entries;
+            const bool f = DynClock::state() == ClockState::failed;
+            const uint32_t hz = DynClock::hz();
+            ++turns;
+            if (hz != before_hz && hz != after_hz) {
+                ++torn;
+            }
+            if (n != 0u && !f) {
+                ++lost;
+            }
+            return n != 0u;
+        };
+        // Trial 0 is dry; trials 1 .. sweep each place the entry.
+        for (uint16_t k = 0; k <= sweep; ++k) {
+            const bool dry = k == 0u;
+            bool raised = false;
+            cfd_entries = 0;
+            if (!dry) {
+                ClockFailure::clear();
+                ClockFailure::interrupt(false);
+                ClockFailure::watch(CfdSource::main);
+                ClockFailure::test(true);   // the failure forced; the vector is still off
+                raised = wait_until<Ruler>([] { return ClockFailure::failed(); }, flag_budget_us);
+                if (raised) {
+                    ++armed_trials;
+                    alarm_mode = 5;
+                    Alarm::count(0);
+                    Alarm::compare(static_cast<uint16_t>(lead + k - 1u));
+                    Alarm::clear_capt();
+                    Alarm::enable_capt_interrupt(true);
+                    Alarm::enable();   // the alarm's count starts here
+                }
+            }
+            if (dry || raised) {
+                // One call site for both kinds of trial: the turn the dry
+                // trial times is the turn the entries are placed in.
+                turns = 0;
+                const uint32_t c0 = cycles_now();
+                const bool entered = wait_until<Ruler>(turn, dry ? dry_budget_us : budget_us);
+                const uint32_t c1 = cycles_now();
+                if (dry) {
+                    // The span holds `turns` turns, the call's own entry and
+                    // exit and the stamps: the quotient rounded up is never
+                    // under the turn.
+                    turn_cycles = turns == 0u ? 0xFFFFFFFFu : (c1 - c0 + turns - 1u) / turns;
+                } else if (entered) {
+                    ++ran;
+                    if (turns < fewest_turns) {
+                        fewest_turns = turns;
+                    }
+                }
+            }
+            reads += turns;
+            if (!dry) {
+                alarm_mode = 0;
+                Alarm::enable_capt_interrupt(false);
+                Alarm::disable();
+                ClockFailure::test(false);
+                ClockFailure::interrupt(false);
+                ClockFailure::stop();
+                ClockFailure::clear();
+                if (DynClock::hz() != after_hz) {
+                    ++other_rate;
+                }
+                (void)DynClock::init();   // the crystal back, the failure forgotten
+            }
+        }
+        // The console's BAUD was written for the crystal and init() brings
+        // the crystal back: it talks again from here.
+        print(serial, "  ", ran, " of ", sweep, " forced failures entered the body (", armed_trials,
+              " raised the flag); the turn ", turn_cycles, " cycles, the entry placed over ", sweep,
+              ", at the earliest in turn ", fewest_turns, "; ", reads, " reads: ", torn,
+              " rates torn, ", lost, " failure marks lost, ", other_rate,
+              " failures answering another rate", crlf);
+        verdict("every forced failure ran the failure body from the detector's vector", ran == sweep);
+        // THE POPULATION. The placements cover `sweep` consecutive cycles
+        // of a loop whose turn is turn_cycles long, so every boundary of a
+        // turn is met when turn_cycles <= sweep. The windows judged below
+        // are inside that turn - in the DB64 listing of the clock before
+        // its state was split into bytes, run_begins() was LDS, ORI, STS
+        // on the byte the body sets (a body entering at either of the two
+        // boundaries between them is stored over), and hz() four LDS of
+        // the word the body rewrote (three boundaries that tear it). The placement holds
+        // only in the loop's steady turns: the entry returned the wait at
+        // its third turn or later, so it came after the second turn's read
+        // of the count.
+        verdict("the entry swept a whole turn of the loop: the turn no longer than the sweep",
+                turn_cycles <= sweep);
+        verdict("every entry came with the loop turning: after its second read of the count",
+                ran != 0u && fewest_turns >= 3u);
+        verdict("the failure's mark is never lost under run_begins()'s write of the state", lost == 0u);
+        verdict("hz() reads the crystal's rate or the fallback's, never a mix of their bytes", torn == 0u);
+        verdict("after the body, hz() answers OSCHF's reset rate over the kept prescaler",
+                other_rate == 0u);
+        verdict("the crystal is back after the last trial", MainClock::source() != MainSource::oschf);
+        quiesce();
+    }
+#endif
+}
+
 // ---- h the timebase ------------------------------------------------------------------
 void th_timebase() {
     print(serial, "h now() / ticks_per_second, and break_here()", crlf);
@@ -1637,9 +1989,9 @@ struct Test { char key; TestFn fn; };
 constexpr Test tests[] = {
     {'a', ta_folded}, {'b', tb_runtime}, {'c', tc_rebase}, {'d', td_cycles},
     {'e', te_critical}, {'f', tf_idle}, {'g', tg_ring}, {'h', th_timebase},
-    {'k', tk_turns}, {'w', tw_edge}, {'i', ti_reset},
+    {'k', tk_turns}, {'t', tt_whole}, {'v', tv_failure}, {'w', tw_edge}, {'i', ti_reset},
 };
-constexpr char all_keys[] = "abcdefghkwi";
+constexpr char all_keys[] = "abcdefghktvwi";
 
 void run(TestFn fn) {
     passed = failed = 0;
@@ -1673,7 +2025,7 @@ void help() {
     print(serial, "test_avr_platform: a delay_us folded | b delay_us runtime | "
                   "c delay across a rebase | d delay_cycles | e critical section | "
                   "f idle | g ring and queue | h timebase | k the kernel's turns | "
-                  "w the idle path against a placed edge | i panic breadcrumb "
+                  "t a trace read whole | v the clock failure beside the program | w the idle path against a placed edge | i panic breadcrumb "
                   "across sixteen REAL resets (the watchdog's periods among them)    -> z = all (i last)", crlf);
 }
 
@@ -1682,6 +2034,9 @@ void help() {
 ISR(USART2_RXC_vect) { (void)Serial::rxc(); }
 ISR(USART2_DRE_vect) { Serial::dre(); }
 ISR(RTC_PIT_vect)    { Ticker::pit(); }
+#if defined(CLKCTRL_CFDEN_bm)
+ISR(CLKCTRL_CFD_vect) { cfd_body<DynClock>(); }
+#endif
 
 ISR(TCB0_INT_vect) {
     if (alarm_mode == 3) {
@@ -1700,9 +2055,23 @@ ISR(TCB0_INT_vect) {
         return;
     }
     (void)Alarm::take_flags();
+#if defined(CLKCTRL_CFDEN_bm)
+    if (alarm_mode == 5) {
+        // v's placement: one edge, then the detector's vector, whose flag
+        // is already up, enters after this handler's RETI.
+        alarm_mode = 0;
+        Alarm::disable();
+        ClockFailure::interrupt(true, /*nmi=*/false);
+        return;
+    }
+#endif
     if (alarm_mode == 1) {
         alarm_stamp = cycles_now();
         alarm_ran = true;
+    } else if (alarm_mode == 4) {
+        const uint16_t n = static_cast<uint16_t>(race_seq + 1u);
+        race_seq = n;
+        race_trace.stamp(static_cast<uint8_t>(n), n);
     } else if (alarm_mode == 2) {
         for (uint8_t k = 0; k < 4; ++k) {
             const uint16_t next = produce_seq;

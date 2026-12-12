@@ -164,6 +164,18 @@ accesses around it, and nothing in the declaration says who writes it.
 - `Tally` is a diagnostic counter with one writer, sixteen bits,
   wrapping and never cleared; `since()` takes the difference of two
   readings across the wrap.
+- `increment_masked<G>(counter)` is one increment of a counter both
+  contexts increment - a fault a DMA engine's `abandon()` counts from a
+  handler's error path and from the program's give-up - its load, add
+  and store under a guard of type `G` it opens, so neither side loses
+  the other's count. A word a handler writes that no mask keeps out (a
+  clock failure body bound to the NMI) has no such remedy: there the
+  state is kept as one byte per fact, neither side read-modify-writes a
+  byte the other writes, and the program stores over the handler's byte
+  only where the handler cannot be writing it (the hardware it watches
+  stopped, or before it is started again) or where what the handler
+  would write is no news (the fall it records already followed) - as
+  the dynamic clocks keep theirs.
 
 On the host the platform's optional `interleave_point()` (the hook the
 event queue already calls) is called at every access of a `SharedOf`
@@ -1524,8 +1536,8 @@ Overflow is the queue's counter
 ([queues](#5-queues-kernelevent_queuehpp)). **Panic** is the one hook
 for unrecoverable failures. `panic<P, Reporter>(code, ctx)` never
 returns. In order, it masks interrupts for good, writes the breadcrumb
-(`PanicRecord{magic, code, context}`) into the platform's
-reset-surviving storage, runs the application-chosen `Reporter`'s
+(`record_panic<P>()`: the magic, the code and the context of a
+`PanicRecord`) into the platform's reset-surviving storage, runs the application-chosen `Reporter`'s
 `persist()` if it has one, executes `P::break_here()`, and hands over
 to the `Reporter`'s `report()`. `break_here()` stops the debugger if
 one is attached; with none it does what the core does with a
@@ -1545,6 +1557,30 @@ compositions are target or application code. Because the breadcrumb
 is written before any reporter runs, the information is safe whatever
 the reporter does. At boot, `take_panic_record<P>()` returns it once
 and clears it; the reset-cause register tells the rest of the story.
+
+The record's reader is the next boot, which the compiler does not see.
+A store whose only reader is a later boot is dead to it: on a path
+that never returns - `panic()`'s own, a fault handler's that ends in a
+reset, a loop only a watchdog ends - or overwritten before this boot
+reads it, gcc may delete it, and the next boot then reads what an
+earlier run left. So every object in reset-surviving storage is a
+volatile object, and `P::panic_record()` is a volatile reference, which
+the `Platform` concept requires (`kernel/platform.hpp`): every store is
+made, in program order. `record_panic<P>(code, context)` is the record's
+one writer - `panic()`'s and each target's fault handler's - and stores
+the magic first cleared and last set, so a reset that cuts the write
+short leaves no valid record - on the AVR too, where the sixteen-bit
+magic is two byte stores: cleared first, a magic cut between its two
+bytes is half zero, which is not the magic. The concept checks the
+reference's qualifier; that the object lives where the startup code
+neither loads nor zeroes it stays the platform's duty. `brio check`
+reads every declaration whose attribute places it in a `.noinit`
+section, in the strata, the projects' sources, the board files, the
+experiments and the fixtures, and refuses one that is not volatile and
+carries no waiver with its reason, along with the spellings it cannot
+judge - the `noinit` attribute, a macro carrying the section, a section
+named through anything but one literal (`cli/noinit_guard.py` says what
+it reads and what it cannot see).
 
 ### Realizations: where a panic goes
 
@@ -1631,8 +1667,10 @@ time event. The members:
   `atomic_width` (the widest single-access load or store in bytes: 1
   on an 8-bit core, 4 on a 32-bit one; `Ring` chooses lock-free or
   guarded with `if constexpr` on it).
-- `panic_record()`: a reference to a `PanicRecord` in storage that
-  survives a reset without being zeroed by the startup code.
+- `panic_record()`: a volatile reference to a `PanicRecord` in storage
+  that survives a reset without being zeroed by the startup code (the
+  qualifier is the concept's check, the storage the platform's duty;
+  [section 10](#10-failures-overflow-and-panic-kernelpanichpp)).
 - Optional, as a set, the three members of a preemptive platform, the
   one Rubato runs on, detected by the `Preemptive` concept:
   `preemptive` (true), `ceiling` (a byte, the list index of the object
@@ -1890,7 +1928,7 @@ balancing. The host proves the protocol deterministically
 | `Rubato<P, Aos...>` | `rubato.hpp` | the preemptive kernel over the same list: `init_all` (the queues' indices, the ceiling held at 0), `activate(base)` (the scheduler, re-entrant, entered and left by the platform), `idle_if_empty` (the base's exit), `run` |
 | `TimeEvents<P>` (incl. `ticks_to_next`, `next_deadline`), `TimeEvent<P, Ao, Ev>` | `time_event.hpp` | the armed list and the owned time events |
 | `ticks_from_ms`, `ticks_from_secs` | `time.hpp` | `constexpr` tick conversions |
-| `PanicCode`, `panic_magic`, `HaltReporter`, `panic`, `take_panic_record` | `panic.hpp` | unrecoverable failures |
+| `PanicCode`, `panic_magic`, `HaltReporter`, `panic`, `record_panic`, `take_panic_record` | `panic.hpp` | unrecoverable failures |
 
 Include graph (arrows mean "is included by"; nothing here includes
 anything outside `kernel/` and the standard freestanding library):

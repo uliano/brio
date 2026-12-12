@@ -161,7 +161,7 @@ struct SamPlatform {
     /// cause resets and no row of it mentions SRAM, for any source
     /// including power-on. Hence take_panic_record()'s magic word: cold
     /// RAM is what makes that check necessary, not merely prudent.
-    static PanicRecord& panic_record() { return panic_record_; }
+    static volatile PanicRecord& panic_record() { return panic_record_; }
 
 private:
     // gcc 16 emits the COMDAT section for an inline variable with a
@@ -169,7 +169,7 @@ private:
     // warns "group name for SHF_GROUP not specified". Harmless (the symbol
     // lands in .noinit, weak dedup works) and not specific to this back
     // end - it appears on others too, so it is a candidate gcc bug.
-    [[gnu::section(".noinit")]] static inline PanicRecord panic_record_;
+    [[gnu::section(".noinit")]] static inline volatile PanicRecord panic_record_;
 };
 
 static_assert(Platform<SamPlatform>);

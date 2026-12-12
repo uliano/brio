@@ -64,8 +64,8 @@ struct FakePlatform {
         }
         return ticks;
     }
-    static brio::PanicRecord& panic_record() {
-        static brio::PanicRecord record{};
+    static volatile brio::PanicRecord& panic_record() {
+        static volatile brio::PanicRecord record{};
         return record;
     }
     static constexpr uint32_t ticks_per_second = 1000;
@@ -563,8 +563,8 @@ struct ByteWidePlatform {
     static void idle() {}
     static void break_here() {}
     static uint32_t now() { return 0; }
-    static brio::PanicRecord& panic_record() {
-        static brio::PanicRecord record{};
+    static volatile brio::PanicRecord& panic_record() {
+        static volatile brio::PanicRecord record{};
         return record;
     }
     static constexpr uint32_t ticks_per_second = 1000;

@@ -566,6 +566,24 @@ class FlashEndsLegs(unittest.TestCase):
             self.assertIn('set BRIO_LETTER_CRUMB "0x20000544"', setup)
             self.assertIn('set BRIO_LETTER_CRUMB ""', flash.end_legs_setup(without))
 
+    def test_the_panic_records_are_found_in_the_image(self):
+        # One record per platform type: two on a part with a kernel per
+        # core, none in an image that never names the record.
+        core0 = "_ZN4brio14Rp2040PlatformILh0ENS_11BasicTickerILt1000ENS_7CoreTagILh0EEEEEE13panic_record_E"
+        core1 = "_ZN4brio14Rp2040PlatformILh1ENS_11BasicTickerILt1000ENS_7CoreTagILh1EEEEEE13panic_record_E"
+        with tempfile.TemporaryDirectory() as d:
+            two = os.path.join(d, "multicore.elf")
+            with open(two, "wb") as f:
+                f.write(tiny_elf([("main", 0x10000101), (core0, 0x20002d3c), (core1, 0x20002d38),
+                                  ("_ZN4brio9not_panic_record_Ex", 0x20000000)]))
+            none = os.path.join(d, "blink.elf")
+            with open(none, "wb") as f:
+                f.write(tiny_elf([("main", 0x8000101)]))
+            self.assertEqual(flash.panic_records(two), [0x20002d38, 0x20002d3c])
+            self.assertEqual(flash.panic_records(none), [])
+            self.assertIn('set BRIO_PANIC_RECORDS "0x20002d38 0x20002d3c"', flash.end_legs_setup(two))
+            self.assertIn('set BRIO_PANIC_RECORDS ""', flash.end_legs_setup(none))
+
     def openocd(self):
         for path in (getattr(flash.manifest, "OPENOCD", None), shutil.which("openocd")):
             if path and os.path.isfile(path):
@@ -576,12 +594,14 @@ class FlashEndsLegs(unittest.TestCase):
     WRITE = 'proc write_memory {a w d} {echo "WRITE $a $w $d"}'
     FAILS = 'proc %s {args} {error "Failed to read memory\nat 0x20000544"}'
 
-    def end_legs_run(self, read, write):
+    def end_legs_run(self, read, write, records=""):
         """OpenOCD's exit status and what it printed, running brio_end_legs
         with its memory commands played by the procedures `read` and
-        `write`, then a command standing for the flash's starting reset."""
+        `write` and the panic records at `records`, then a command
+        standing for the flash's starting reset."""
         argv = [self.openocd(), "-c", read, "-c", write,
-                "-c", "set BRIO_LETTER_CRUMB 0x20000544", "-f", flash.END_LEGS_TCL,
+                "-c", "set BRIO_LETTER_CRUMB 0x20000544",
+                "-c", "set BRIO_PANIC_RECORDS {%s}" % records, "-f", flash.END_LEGS_TCL,
                 "-c", "brio_end_legs", "-c", "echo {THE STARTING RESET}", "-c", "shutdown"]
         out = subprocess.run(argv, capture_output=True, text=True, timeout=20)
         return out.returncode, out.stdout + out.stderr
@@ -608,6 +628,45 @@ class FlashEndsLegs(unittest.TestCase):
                       "memory at 0x20000544): a leg it declared, if any, is not ended by this "
                       "flash\n", said)
         self.assertNotIn("WRITE", said)
+        self.assertIn("THE STARTING RESET", said)
+
+    def test_every_panic_record_is_cleared(self):
+        if self.openocd() is None:
+            print("judge_cases: no OpenOCD on this host, the Tcl case is not run")
+            return
+        said = self.end_legs_run(self.READ % "0x00 0x00", self.WRITE, "0x20002d38 0x20002d3c")[1]
+        self.assertIn("WRITE 0x20002d38 8 0 0", said)
+        self.assertIn("WRITE 0x20002d3c 8 0 0", said)
+        self.assertNotIn("WRITE 0x20000544", said)
+        said = self.end_legs_run(self.READ % "0x00 0x00", self.WRITE)[1]
+        self.assertNotIn("WRITE", said)
+
+    def test_a_pending_record_is_said_before_it_is_cleared(self):
+        if self.openocd() is None:
+            print("judge_cases: no OpenOCD on this host, the Tcl case is not run")
+            return
+        said = self.end_legs_run(self.READ % "0x10 0xb2 0x02 0x5a", self.WRITE, "0x20000370")[1]
+        self.assertIn("brio: a panic record was pending at 0x20000370 (code 0x02, context 0x5a): "
+                      "cleared by the flash", said)
+        self.assertIn("WRITE 0x20000370 8 0 0", said)
+        self.assertLess(said.index("was pending"), said.index("WRITE 0x20000370"))
+        said = self.end_legs_run(self.READ % "0x10 0x00 0x02 0x5a", self.WRITE, "0x20000370")[1]
+        self.assertNotIn("was pending", said)
+        self.assertIn("WRITE 0x20000370 8 0 0", said)
+        said = self.end_legs_run(self.FAILS % "read_memory", self.WRITE, "0x20000370")[1]
+        self.assertNotIn("was pending", said)
+        self.assertIn("WRITE 0x20000370 8 0 0", said)
+
+    def test_a_record_that_cannot_be_cleared_is_reported_and_the_flash_goes_on(self):
+        if self.openocd() is None:
+            print("judge_cases: no OpenOCD on this host, the Tcl case is not run")
+            return
+        status, said = self.end_legs_run(self.READ % "0x00 0x00", self.FAILS % "write_memory",
+                                         "0x20000370")
+        self.assertEqual(status, 0, said)
+        self.assertIn("brio: the panic record at 0x20000370 could not be cleared (Failed to read "
+                      "memory at 0x20000544): the new image may report a record an earlier image "
+                      "left\n", said)
         self.assertIn("THE STARTING RESET", said)
 
     def test_a_failing_write_is_reported_and_the_flash_goes_on(self):

@@ -79,7 +79,9 @@ TEST_CASE("take_panic_record returns a valid record exactly once") {
 
 TEST_CASE("garbage in the record does not masquerade as a panic") {
     HostPlatform::reset();
-    HostPlatform::panic_record() = brio::PanicRecord{0xDEAD, 1, 1};
+    HostPlatform::panic_record().magic = 0xDEAD;
+    HostPlatform::panic_record().code = 1;
+    HostPlatform::panic_record().context = 1;
 
     CHECK_FALSE(brio::take_panic_record<HostPlatform>().has_value());
 }

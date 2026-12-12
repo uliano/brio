@@ -55,7 +55,9 @@ record (`kernel/panic.hpp`), the bench's letter record, which names the
 letter a board hung in (`util/testbench.hpp`, "The breadcrumb"), and a
 suite's tally banked across a reset of its own; on the STM32H5 the boot
 cause's mark too. A reflash keeps them only when the programmer writes
-no RAM over them and the reset it ends with keeps the RAM. OpenOCD's
+no RAM over them and the reset it ends with keeps the RAM, and the
+flashing session then ends a declared leg and clears the panic record
+on purpose (below). OpenOCD's
 `program` runs its loader and its verify checksum in a work area the
 target script places, and on four targets the script places it at the
 bottom of SRAM without a backup; `brio flash` and every `-upload`
@@ -80,6 +82,54 @@ board: no letter yet flashes a board and reads its record back.
 A record a flash overwrote checks only by chance (its magic half is
 sixteen bits wide), so the next boot then almost always reports nothing
 rather than something false.
+
+On the ST-LINK the backup needs one more step. `program`'s verify leaves
+the core halted on its checksum loader's breakpoint inside the work area,
+and the backup then writes the previous program's RAM over that loader.
+OpenOCD's reset through the ST-LINK (the `hla_target` target type) writes
+DHCSR with C_HALT clear first, which restarts the core, and asks for the
+reset one transfer later, so for that moment the core runs the restored
+RAM as code with the loader's registers. On the STM32F411CE that RAM took
+a bus fault, the new image's fault handler recorded it, and the image's
+first boot reported a panic it never had, after every flash that kept the
+RAM of a run of the same image (twelve flashes of twelve). So before the
+reset the session steps the halted core onto the image's own
+`Default_Handler`, a branch to itself (`brio_park_core` in
+`cmake/end_legs.tcl`, the address read from the image's symbols by
+`brio flash` and by the `-upload` targets' command file), and the restart
+spins there until the reset lands: six flashes of six then booted clean.
+A session through a CMSIS-DAP or J-Link probe needs no park (its reset
+never clears C_HALT on a core with debug enabled), nor one that holds NRST
+across the DHCSR write, as the STM32G0 and STM32H5 sessions of
+`brio flash` do.
+
+A flash clears the new image's panic record. The record lives at the
+address the new image gives it, and what the RAM holds there is an
+earlier image's - its own record never taken, a word of its `.bss` that
+happens to carry the magic, a taken record's copy - which the sixteen-bit
+magic cannot tell from the new image's own. So every OpenOCD session
+that programs an image reads the four bytes of each panic record the
+image keeps (one per platform type: one, or one per core on the RP2040
+and the RP2350), then writes zero over its magic, after `program` and
+before the reset that starts the image, at the addresses the image's
+symbols give, in the same step that ends a declared leg (below,
+`cmake/end_legs.tcl`). A record the read finds valid is said first,
+`brio: a panic record was pending at <address> (code <c>, context <x>):
+cleared by the flash` - the case of a board a panic stopped, flashed again
+with the same image: the cause reaches the flash's console rather than
+vanishing. A Black Magic Probe does the same through gdb, `brio flash` by
+the addresses it reads from the image and an `-upload` target through a
+command file a build step writes from the image (`cmake/probe.cmake`),
+printing the four bytes rather than a sentence. A write that fails never
+fails the flash: the session prints `brio: the panic record at <address>
+could not be cleared (<error>): the new image may report a record an
+earlier image left` and goes on. Two paths cannot, avrdude and the
+ST-LINK's drive, for the reason the next paragraph gives for the letter
+record: a panic record from before the flash then reaches the new image's
+first `take_panic_record()`. Configured, not measured on a board: the Tcl
+was run with its memory commands played by procedures, reading a pending
+record, writing and failing, and the gdb command file was read by gdb
+without a target.
 
 A flash ends every leg a letter declared. A letter that resets the board
 on purpose marks the letter record deliberate, and the next boot resumes

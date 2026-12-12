@@ -88,6 +88,10 @@ if(BRIO_PYTHON3)
     # cases - the shapes it must print, the guards, the waiver forms.
     add_test(NAME test_clock_lint
         COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_clock_lint/lint_cases.py)
+    # The noinit guard's reading of a declaration (cli/noinit_guard.py):
+    # its host cases - what it refuses, what passes, what is no declaration.
+    add_test(NAME test_noinit_guard
+        COMMAND ${BRIO_PYTHON3} -I ${CMAKE_CURRENT_SOURCE_DIR}/test_noinit_guard/guard_cases.py)
 endif()
 
 # A suite's refusals: every test_*/neg/*.cpp is a TU that must FAIL to

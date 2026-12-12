@@ -144,7 +144,7 @@ struct NoinitToken {
     uint32_t leg;
     uint32_t tally;
 };
-[[gnu::section(".noinit")]] inline NoinitToken noinit_token;
+[[gnu::section(".noinit")]] inline volatile NoinitToken noinit_token;
 inline constexpr uint32_t noinit_magic = 0x51A5'F00Du;
 
 namespace {
@@ -1270,7 +1270,9 @@ void token_set(uint8_t leg) {
     Powman::scratch(0, token_magic | leg);
     Scratch<1>::write(tally);
     Scratch<0>::write(token_magic | leg);
-    noinit_token = NoinitToken{noinit_magic, leg, tally};
+    noinit_token.leg = leg;
+    noinit_token.tally = tally;
+    noinit_token.magic = noinit_magic;
 }
 void token_clear() {
     Powman::scratch(0, 0u);

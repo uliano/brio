@@ -370,16 +370,22 @@ public:
     }
 
     /// With `peak`: the lines and the bytes published into the transport
-    /// since the program started (the "lost N" marks not counted). Written
-    /// by the lock's holder alone; read as a snapshot.
+    /// since the program started (the "lost N" marks not counted). Any
+    /// context: the lock's holder counts a line in the masked step that
+    /// frees its stage, and each read copies its word under the same
+    /// mask, so a 32-bit count is one value even where the core loads it
+    /// a byte at a time (the AVR) and a handler's line is counted between
+    /// two reads, never inside one.
     static uint32_t lines_written()
         requires(opts.peak)
     {
+        typename P::CriticalSection cs;
         return lines_;
     }
     static uint32_t bytes_written()
         requires(opts.peak)
     {
+        typename P::CriticalSection cs;
         return bytes_;
     }
 
@@ -638,14 +644,13 @@ private:
             const bool fits = waits || Transport::tx_room() >= n;
             if (fits) {
                 put(s->data, n);
-                if constexpr (opts.peak) {
-                    lines_ = lines_ + 1u;
-                    bytes_ = bytes_ + n;
-                }
             }
             typename P::CriticalSection cs;
             if (!fits) {
                 note_loss();
+            } else if constexpr (opts.peak) {
+                lines_ = lines_ + 1u;
+                bytes_ = bytes_ + n;
             }
             free_stage(*s);
             s = oldest_in<st_pending>();
@@ -707,7 +712,7 @@ private:
     static inline uint16_t marked_ = 0;   ///< lost_ at the last mark; the lock's holder's
     static inline uint8_t held_ = 0;      ///< with `peak`: stages not free, under the guard
     static inline uint8_t peak_ = 0;
-    static inline uint32_t lines_ = 0;    ///< with `peak`: the lock's holder's
+    static inline uint32_t lines_ = 0;    ///< with `peak`: the lock's holder's, under the guard
     static inline uint32_t bytes_ = 0;
 };
 

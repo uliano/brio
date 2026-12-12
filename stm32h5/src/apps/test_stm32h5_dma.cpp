@@ -152,7 +152,7 @@ volatile uint8_t loop_mode = 0;
 volatile bool console_dma = false;
 
 /// The vectors' tallies: entries and the cycles spent in each body.
-struct Tally {
+struct IsrTally {
     volatile uint32_t entries;
     volatile uint32_t cycles;
     void reset() {
@@ -160,11 +160,11 @@ struct Tally {
         cycles = 0;
     }
 };
-Tally tx_tally{};
-Tally rx_tally{};
-Tally usart_tally{};
-Tally console_tx_tally{};
-Tally console_usart_tally{};
+IsrTally tx_tally{};
+IsrTally rx_tally{};
+IsrTally usart_tally{};
+IsrTally console_tx_tally{};
+IsrTally console_usart_tally{};
 
 // ---- the copy load: thirteen copy engines --------------------------------------
 
@@ -2269,7 +2269,7 @@ extern "C" void GPDMA2_Channel7_IRQHandler() {
     console_tx_tally.entries = console_tx_tally.entries + 1u;
 }
 template <typename Fn>
-[[gnu::always_inline]] inline void tallied(Tally& t, Fn&& fn) {
+[[gnu::always_inline]] inline void tallied(IsrTally& t, Fn&& fn) {
     const uint32_t t0 = brio::CycleCounter::now();
     fn();
     t.cycles = t.cycles + (brio::CycleCounter::now() - t0);

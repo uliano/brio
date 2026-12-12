@@ -89,7 +89,7 @@ struct Token {
     uint32_t address;   ///< where the block was, before the reset
     uint32_t build;     ///< the build id the map carried
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 

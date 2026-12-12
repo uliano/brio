@@ -384,11 +384,14 @@ struct Rp2040TimedSleepSite {
                                     P::ticks_per_second;
                 // The witness and its marks stored before the alarm can
                 // fire: its handler reads them (resync()).
+                // The flag too, before the interrupt that clears it is
+                // enabled: an alarm due at once runs isr() before the next
+                // store.
+                alarm_armed_ = true;
                 std::atomic_signal_fence(std::memory_order_release);
                 Timer::clear(alarm_n);
                 Timer::alarm_in(alarm_n, us > 0xFFFF'FFFFu ? 0xFFFF'FFFFu : static_cast<uint32_t>(us));
                 Timer::interrupt(alarm_n, true);
-                alarm_armed_ = true;
             }
             return true;
         }
@@ -426,11 +429,11 @@ struct Rp2040TimedSleepSite {
                 Plain::disarm();
                 return false;
             }
+            rtc_alarm_armed_ = true;   // before the interrupt that clears it (rtc_isr()) is enabled
             Rtc::interrupt(true);
             [[maybe_unused]] static constexpr NeedsVector<static_cast<uint32_t>(Rtc::irq())>
                 vector_need{};   // util/vector_need.hpp
             Nvic::enable(Rtc::irq());
-            rtc_alarm_armed_ = true;
             // The wake now exists: the plain site's refusal is re-asked.
             if (!Plain::dormant_wake_ready()) {
                 Plain::disarm();

@@ -218,8 +218,9 @@ function(rp2040_add_app name)
     # brio_probe_bmp()), and none of the OpenOCD steps below runs: no
     # USE_CORE, no target script, no `reset run`, no DHCSR write.
     if(BRIO_PROBE_KIND STREQUAL "bmp")
-        brio_probe_bmp(_upload "${ARM_GDB}" "$<TARGET_FILE:${name}>")
+        brio_probe_bmp(_bmp_prepare _upload ${name} "${ARM_GDB}" "$<TARGET_FILE:${name}>")
         add_custom_target(${name}-upload
+            COMMAND ${_bmp_prepare}
             COMMAND ${_upload}
             DEPENDS ${name}
             VERBATIM

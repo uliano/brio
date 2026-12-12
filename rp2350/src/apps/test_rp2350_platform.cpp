@@ -175,7 +175,7 @@ using P = brio::Rp2350Platform<>;
 // because gcc gives an inline variable with a section attribute a COMDAT
 // group, as it gives the platform's own panic_record_, and a plain
 // variable in the same section would clash with that group.
-[[gnu::section(".noinit")]] inline uint32_t noinit_canary;
+[[gnu::section(".noinit")]] inline volatile uint32_t noinit_canary;
 inline constexpr uint32_t canary_value = 0xC3A5F00Du;
 
 namespace {
@@ -564,8 +564,7 @@ void tg_breadcrumb() {
                   reinterpret_cast<uintptr_t>(&noinit_canary) >= 0x20000000u &&
                       reinterpret_cast<uintptr_t>(&noinit_canary) < 0x20082000u);
     bench.verdict("nothing is pending", !take_panic_record<P>());
-    P::panic_record() =
-        PanicRecord{panic_magic, static_cast<uint8_t>(PanicCode::assert_failed), 0x42};
+    record_panic<P>(PanicCode::assert_failed, 0x42);
     const auto taken = take_panic_record<P>();
     bench.verdict("a written record is taken with its code and context",
                   taken && taken->code == static_cast<uint8_t>(PanicCode::assert_failed) &&
@@ -1332,8 +1331,7 @@ void tr_across_reset() {
         return;
     }
     noinit_canary = canary_value;
-    P::panic_record() =
-        PanicRecord{panic_magic, static_cast<uint8_t>(PanicCode::queue_overflow), 0x33};
+    record_panic<P>(PanicCode::queue_overflow, 0x33);
     Scratch<0>::write(r_armed_note);
     r_armed_this_boot = true;
     print(serial, "  armed: a .noinit canary and a panic record are in SRAM, the note in the "

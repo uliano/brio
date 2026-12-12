@@ -221,13 +221,13 @@ struct Stm32g0Platform {
     /// disabled) a read of uninitialized SRAM raises an NMI - the
     /// breadcrumb's first read after a power-on would. Nothing here
     /// enables the check, and the bench boards ship with it off.
-    static PanicRecord& panic_record() { return panic_record_; }
+    static volatile PanicRecord& panic_record() { return panic_record_; }
 
 private:
     // gcc 16 emits the COMDAT section for an inline variable with a
     // custom section attribute as `"awG"` without the group name and gas
     // warns; harmless.
-    [[gnu::section(".noinit")]] static inline PanicRecord panic_record_;
+    [[gnu::section(".noinit")]] static inline volatile PanicRecord panic_record_;
 };
 
 static_assert(Platform<Stm32g0Platform<>>);

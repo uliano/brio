@@ -38,7 +38,7 @@ struct FakePlatform {
     struct CriticalSection {};
     static inline void (*on_idle)() = nullptr;
     static inline uint32_t idle_calls = 0;
-    static inline brio::PanicRecord record{};
+    static inline volatile brio::PanicRecord record{};
     static void idle() {
         ++idle_calls;
         FakeRuler::t += 100;
@@ -48,7 +48,7 @@ struct FakePlatform {
     }
     static void break_here() {}
     static uint32_t now() { return 0; }
-    static brio::PanicRecord& panic_record() { return record; }
+    static volatile brio::PanicRecord& panic_record() { return record; }
     static constexpr uint32_t ticks_per_second = 1000;
     static constexpr unsigned atomic_width = 4;
 };

@@ -922,8 +922,8 @@ struct FakePlatform {
     static void idle() {}
     static void break_here() {}
     static uint32_t now() { return ticks; }
-    static brio::PanicRecord& panic_record() {
-        static brio::PanicRecord record{};
+    static volatile brio::PanicRecord& panic_record() {
+        static volatile brio::PanicRecord record{};
         return record;
     }
     static constexpr uint32_t ticks_per_second = 1000;

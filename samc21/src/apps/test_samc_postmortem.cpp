@@ -68,7 +68,7 @@ struct Token {
     uint16_t pass;
     uint16_t fail;
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 extern "C" void HardFault_Handler();
 
@@ -252,7 +252,7 @@ void ta_record() {
                   Mtb::buffer_valid(Trace::buffer(), Trace::buffer_bytes));
     bench.verdict("and it is not the record: the rolling buffer is ordinary "
                   ".bss, what survives is the checked copy",
-                  Trace::buffer() != static_cast<const void*>(&Trace::raw()));
+                  Trace::buffer() != static_cast<const volatile void*>(&Trace::raw()));
     bench.verdict("nothing is pending after a clear()", !Trace::pending());
 
     // A window, then the capture. Nothing is printed between the drain and
@@ -286,7 +286,13 @@ void ta_record() {
 
     // THE CHECKSUM, on a copy - the record itself is never corrupted by
     // this suite, since a torn one is exactly what must not be believed.
-    Trace::Record local = Trace::raw();
+    Trace::Record local{};
+    local.count = Trace::raw().count;
+    local.source = Trace::raw().source;
+    for (uint32_t i = 0; i < Trace::kept; ++i) {
+        local.packets[i].source_word = Trace::raw().packets[i].source_word;
+        local.packets[i].destination_word = Trace::raw().packets[i].destination_word;
+    }
     const uint16_t good = Trace::checksum(local);
     local.packets[0].destination_word ^= 0x40UL;
     const uint16_t bad = Trace::checksum(local);
@@ -301,8 +307,8 @@ void ta_record() {
     // THE RULE: a standing record is not overwritten. The second window
     // is a DIFFERENT chain, so a record that had been replaced would say
     // so.
-    const MtbPacket first_kept =
-        Trace::raw().count > 0u ? Trace::raw().packets[0] : MtbPacket{0, 0};
+    const MtbPacket first_kept{Trace::raw().count > 0u ? Trace::raw().packets[0].source_word : 0u,
+                               Trace::raw().count > 0u ? Trace::raw().packets[0].destination_word : 0u};
     if (!drained_for_window()) {
         Trace::clear();
         Trace::disarm();

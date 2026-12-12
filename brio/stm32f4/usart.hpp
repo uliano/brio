@@ -229,6 +229,7 @@
 
 #include "stm32f4xx.h"
 
+#include "kernel/shared.hpp"
 #include "stm32f4/clock.hpp"
 #include "stm32f4/device_tables.hpp"
 #include "stm32f4/dma_engine.hpp"
@@ -1343,6 +1344,10 @@ public:
             if (m_rx_parked) {
                 unpark_rx();
             }
+            // THE EDGE'S TEST AND ITS CLEAR UNDER THE MASK: told() takes the
+            // same edge in the vectors, and one landing between this test and
+            // this clear would report it a second time.
+            Stm32f4Platform<>::CriticalSection cs;
             if (m_rx.waiting() != 0u && m_rx_drained) {
                 m_rx_drained = false;
                 return true;
@@ -1922,7 +1927,10 @@ private:
     static void arm_rx() {
         if constexpr (has_rx_engine) {
             if (m_rx_restart) {
-                m_rx_lost = m_rx_lost + 1u;   // the unread bytes went with the stopped stream
+                // The unread bytes went with the stopped stream: counted under
+                // the mask, the receive vector counting an overrun into the
+                // same word (count_errors()).
+                increment_masked<Stm32f4Platform<>::CriticalSection>(m_rx_lost);
             }
             m_rx_restart = false;
             // At the options' level, very_high unless the program says

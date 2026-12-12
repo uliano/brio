@@ -1681,7 +1681,7 @@ struct BootLegToken {
     uint8_t skipped;
 };
 constexpr uint32_t boot_leg_magic = 0x5B7562u;
-[[gnu::section(".noinit")]] BootLegToken boot_leg;
+[[gnu::section(".noinit")]] volatile BootLegToken boot_leg;
 
 /// What the device read at this boot, and SBF as main() found it - the
 /// gate of the Standby leg (RM 2.4.2: PWR_CSR is unchanged across a

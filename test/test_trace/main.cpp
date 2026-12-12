@@ -137,6 +137,50 @@ TEST_CASE("dump prints one line per mark, oldest first, and says what was droppe
           "-- 4 of 6 stamps\r\n");
 }
 
+namespace {
+/// A sink that plays a handler stamping while the dump prints: at the end
+/// of the first record's line it stamps twice into the trace being dumped,
+/// overwriting the slot just printed and the next one, still to print.
+Small racing;
+struct StampingCapture {
+    static inline bool done = false;
+    static bool write_byte(uint8_t b) {
+        Capture::write_byte(b);
+        if (b == '\n' && !done) {
+            done = true;
+            HostPlatform::ticks = 700;
+            racing.stamp(7, 14);
+            HostPlatform::ticks = 800;
+            racing.stamp(8, 16);
+        }
+        return true;
+    }
+};
+} // namespace
+
+TEST_CASE("a dump with stamps arriving prints whole records and counts the arrivals") {
+    reset();
+    racing.clear();
+    StampingCapture::done = false;
+    for (uint8_t i = 1; i <= 4; ++i) {
+        HostPlatform::ticks = i * 100u;
+        racing.stamp(i, static_cast<uint16_t>(i * 2));
+    }
+    racing.dump(StampingCapture{});
+    // The position was copied before the first line: the two stamps after
+    // it took slots 0 (printed already) and 1, so the second line is the
+    // newer stamp, whole, out of order by its timestamp - and the closing
+    // line counts the two.
+    CHECK(Capture::text ==
+          "t 100 tag 1 arg 2\r\n"
+          "t 800 tag 8 arg 16\r\n"
+          "t 300 tag 3 arg 6\r\n"
+          "t 400 tag 4 arg 8\r\n"
+          "-- 4 of 4 stamps\r\n"
+          "-- 2 stamped during the dump\r\n");
+    CHECK(racing.count() == 6);
+}
+
 TEST_CASE("an empty trace dumps only its summary line") {
     reset();
     Small t;

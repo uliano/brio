@@ -125,7 +125,7 @@ struct Token {
     uint16_t f_fail;
     uint8_t f_skip;
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 

@@ -819,7 +819,7 @@ void tg_breadcrumb() {
                   reinterpret_cast<uintptr_t>(&P::panic_record()) >= 0x20000000u &&
                       reinterpret_cast<uintptr_t>(&P::panic_record()) < 0x20040000u);
     bench.verdict("nothing is pending", !take_panic_record<P>());
-    P::panic_record() = PanicRecord{panic_magic, static_cast<uint8_t>(PanicCode::assert_failed), 0x42};
+    record_panic<P>(PanicCode::assert_failed, 0x42);
     const auto taken = take_panic_record<P>();
     bench.verdict("a written record is taken with its code and context",
                   taken && taken->code == static_cast<uint8_t>(PanicCode::assert_failed) &&

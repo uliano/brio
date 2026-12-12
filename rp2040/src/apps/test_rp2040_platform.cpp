@@ -135,7 +135,7 @@ using P = brio::Rp2040Platform<>;
 // it). Inline, because gcc gives an inline variable with a section
 // attribute a COMDAT group like the platform's own panic_record_, and a
 // plain one would clash.
-[[gnu::section(".noinit")]] inline uint32_t noinit_canary;
+[[gnu::section(".noinit")]] inline volatile uint32_t noinit_canary;
 inline constexpr uint32_t canary_value = 0xC3A5F00Du;
 
 namespace {
@@ -618,7 +618,7 @@ void tg_breadcrumb() {
                   reinterpret_cast<uintptr_t>(&noinit_canary) >= 0x20000000u &&
                       reinterpret_cast<uintptr_t>(&noinit_canary) < 0x20040000u);
     bench.verdict("nothing is pending", !take_panic_record<P>());
-    P::panic_record() = PanicRecord{panic_magic, static_cast<uint8_t>(PanicCode::assert_failed), 0x42};
+    record_panic<P>(PanicCode::assert_failed, 0x42);
     const auto taken = take_panic_record<P>();
     bench.verdict("a written record is taken with its code and context",
                   taken && taken->code == static_cast<uint8_t>(PanicCode::assert_failed) &&

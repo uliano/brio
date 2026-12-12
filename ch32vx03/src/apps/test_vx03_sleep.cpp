@@ -195,8 +195,8 @@ struct Kept {
     Token token;
     uint32_t paint[paint_words];
 };
-[[gnu::section(".noinit")]] inline Kept kept;
-inline Token& token = kept.token;
+[[gnu::section(".noinit")]] inline volatile Kept kept;
+inline volatile Token& token = kept.token;
 
 namespace {
 

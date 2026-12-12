@@ -36,6 +36,11 @@
  *  - Recovery, Recovered<Count> - what a recover() found.
  *  - Tally, since() - a diagnostic counter: one writer, 16 bits,
  *    wrapping, never cleared; a reader takes differences.
+ *  - increment_masked() - a counter both contexts increment (a fault an
+ *    engine's abandon() counts from a handler's error path and from the
+ *    program's give-up): the load, the add and the store under the
+ *    caller's named guard type, so an increment a handler makes between
+ *    the program's load and its store is not lost.
  *
  * The guard. Every program-side store of a By::both word, every access
  * of a wide word, and every program-side transition of an InFlight takes
@@ -280,6 +285,18 @@ public:
 private:
     SharedWord<State, By::both, 1u, Hook> state_;
 };
+
+/// One increment of a counter both contexts increment (the header's
+/// opening), its three accesses under a G the function opens: G is a guard
+/// type (MasksInterrupts), the platform's CriticalSection or the core's
+/// InterruptGuard. Any context; masks interrupts for the load, the add
+/// and the store. Wraps at T's width.
+template <typename G, typename T>
+    requires MasksInterrupts<G> && std::is_unsigned_v<T>
+[[gnu::always_inline]] inline void increment_masked(volatile T& counter) {
+    G guard;
+    counter = static_cast<T>(counter + 1u);
+}
 
 /// A diagnostic counter (the header's opening): one writer, 16 bits,
 /// wrapping, never cleared.

@@ -269,6 +269,7 @@
 #include "ch32vx03/device.hpp"
 #include "ch32vx03/dma_engine.hpp"
 #include "ch32vx03/pfic.hpp"
+#include "kernel/shared.hpp"
 #include "util/ring.hpp"
 #include "util/vector_need.hpp"
 
@@ -1221,7 +1222,7 @@ public:
 
     /// Throw the running block away and hand the channel back ready.
     static bool abandon() {
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         B::halt(cfg_);
         busy_ = false;
         in_flight_ = 0;
@@ -1562,7 +1563,7 @@ public:
     /// Throw the standing run away: what an owner does to a receive
     /// that outlived its sender, so the next start() begins clean.
     static bool abandon() {
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         B::halt(cfg_);
         capacity_ = 0;
         taken_ = 0;
@@ -1889,8 +1890,11 @@ public:
         length_ = length;
         laps_ = 0;
         faults_ = 0;
-        B::rearm(m, length, cfg_);
+        // The flag before the channel runs: a lap that ends before the
+        // next instruction - a table of one element, its request standing -
+        // finds the stream running and is counted (lap()).
         running_ = true;
+        B::rearm(m, length, cfg_);
         return true;
     }
 
@@ -2261,7 +2265,7 @@ public:
         if (!running_) {
             return false;
         }
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         stop();
         return true;
     }

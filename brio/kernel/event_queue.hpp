@@ -49,7 +49,9 @@
  * cores, events cross between them through util/inbox.hpp, never
  * through push() from the other core; where the platform can tell
  * which core is running (`on_own_core()`, kernel/platform.hpp), push()
- * refuses and counts a copy from the wrong core (misposts()). A
+ * refuses and counts a copy from the wrong core (misposts(): the count
+ * is a witness of a programming error, unmasked by construction, so two
+ * wrong posts racing may count one - misposts() says why). A
  * single-core platform compiles no such check.
  *
  * The rest of this comment is the implementation, for whoever reads or

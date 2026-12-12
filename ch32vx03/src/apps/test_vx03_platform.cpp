@@ -192,7 +192,7 @@ struct Token {
     uint16_t pass;      ///< letter i's tally so far
     uint16_t fail;
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 
@@ -747,7 +747,11 @@ void ti_resets() {
 
 void ti_judge(const char* what, bool ok) {
     bench.verdict(what, ok);
-    if (ok) { ++token.pass; } else { ++token.fail; }
+    if (ok) {
+        token.pass = static_cast<uint16_t>(token.pass + 1u);
+    } else {
+        token.fail = static_cast<uint16_t>(token.fail + 1u);
+    }
 }
 
 void ti_resume() {

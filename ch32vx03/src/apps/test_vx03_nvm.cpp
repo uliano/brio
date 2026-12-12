@@ -150,7 +150,7 @@ struct Token {
     uint8_t skipped;
     uint32_t mark;    ///< what the leg wrote before the reset
 };
-[[gnu::section(".noinit")]] inline Token token;
+[[gnu::section(".noinit")]] inline volatile Token token;
 
 namespace {
 

@@ -178,7 +178,11 @@ the buffer").
   been round. A span with room for fewer packets than the buffer holds
   drops the oldest, which is the right end to lose; an unwrapped buffer
   answers short; a geometry that is not a trace buffer's, or a POSITION
-  that does not point inside the buffer given, answers zero.
+  that does not point inside the buffer given, answers zero. A second
+  form, `snapshot(buffer, bytes, packets, room)`, takes the room as a
+  pointer and a count and accepts volatile packets, which a span of a
+  class type cannot hold: the post-mortem record below is written
+  through it.
 
 `samc21/postmortem.hpp` is the glue that makes those two survive a reset,
 beside the kernel's panic breadcrumb rather than inside it - a trace is
@@ -188,7 +192,13 @@ differently or not at all.
 `MtbPostMortem<trace_bytes, keep_packets>` - the store. It owns the
 rolling buffer (ordinary `.bss`, aligned to its own size) and a
 **separate `.noinit` record**: magic word, CRC-16 (`util/crc.hpp`),
-count, a `source` byte and the packets. `arm()` / `disarm()`;
+count, a `source` byte and the packets. The record is a volatile
+object, as every object in reset-surviving storage is in brio: it is
+written on a path that never returns, where a plain object's stores
+have no reader the compiler can see and may be deleted
+(`kernel/platform.hpp`, `panic_record()`); `raw()` hands it out as
+such, and `packets()` and `take()` hand out a copy of its packets in
+the store's own `.bss` (8 bytes a packet kept). `arm()` / `disarm()`;
 `capture(source)`, which **freezes first**, refuses to overwrite a
 record that already stands (the rule `hard_fault_reset()` applies to the
 PanicRecord, for the same reason: a fault after a diagnosis is a

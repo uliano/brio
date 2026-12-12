@@ -33,12 +33,23 @@ import struct
 #  that starts the image - cmake/end_legs.tcl's brio_end_legs, which
 #  clears a deliberate record and keeps a running one (a hang, to be
 #  reported) - and the gdb session of a Black Magic Probe does the same in
-#  one expression. avrdude reads nothing before the session's closing
-#  reset, and the ST-LINK's drive reads nothing at all: those two paths
-#  leave the record as it was, a declared gap (docs/probes/README.md).
+#  one expression. The same step reads every panic record the new image
+#  keeps, says a pending one, and clears its magic, at the addresses the
+#  image gives them: what the RAM holds there is an earlier image's, which
+#  the record's magic cannot tell from the new image's own
+#  (cmake/end_legs.tcl). avrdude reads
+#  nothing before the session's closing reset, and the ST-LINK's drive
+#  reads nothing at all: those two paths leave both records as they were,
+#  a declared gap (docs/probes/README.md).
 # ---------------------------------------------------------------------------
 
 LETTER_CRUMB_SYMBOL = "_ZN4brio12letter_crumbE"
+# The end of the mangled name of every platform type's panic record, the
+# static member `panic_record_` (brio/kernel/panic.hpp says where it lives).
+PANIC_RECORD_SUFFIX = b"13panic_record_E"
+# The crt's spin loop, where the core is parked before the reset that
+# starts the image (cmake/end_legs.tcl, brio_park_core).
+PARK_SYMBOL = "Default_Handler"
 END_LEGS_TCL = os.path.join(ROOT, "cmake", "end_legs.tcl")
 # After `program`, the core halted, before the reset that starts the image.
 END_LEGS = ["-c", "brio_end_legs"]
@@ -47,6 +58,15 @@ END_LEGS = ["-c", "brio_end_legs"]
 def elf_symbol(path, name):
     """The value of the symbol `name` in the ELF file at `path` (32 or 64
     bits, either byte order), or None when the file has no such symbol."""
+    want = name.encode("ascii")
+    found = elf_symbols(path, lambda n: n == want)
+    return found[0][1] if found else None
+
+
+def elf_symbols(path, match):
+    """Every (name, value) of the symbol table of the ELF file at `path`
+    (32 or 64 bits, either byte order) whose name, as bytes, `match`
+    accepts, in the table's order."""
     with open(path, "rb") as f:
         data = f.read()
     if data[:4] != b"\x7fELF":
@@ -70,7 +90,7 @@ def elf_symbol(path, name):
                 end + "IIIIIIIIII", data, at)
         return kind, off, size, link, entsize
 
-    want = name.encode("ascii")
+    found = []
     for i in range(shnum):
         kind, off, size, link, entsize = section(i)
         if kind != 2 or not entsize:      # SHT_SYMTAB
@@ -82,18 +102,37 @@ def elf_symbol(path, name):
             else:
                 st_name, value, _, _, _, _ = struct.unpack_from(end + "IIIBBH", data, at)
             start = stroff + st_name
-            if data[start:data.index(b"\0", start)] == want:
-                return value
-    return None
+            name = data[start:data.index(b"\0", start)]
+            if match(name):
+                found.append((name.decode("ascii", "replace"), value))
+    return found
+
+
+def panic_records(path):
+    """The addresses of the image's panic records (cmake/end_legs.tcl):
+    every symbol whose mangled name ends in PANIC_RECORD_SUFFIX - the
+    static member each platform type keeps its record in - sorted, each
+    once."""
+    return sorted({v for _, v in elf_symbols(path, lambda n: n.endswith(PANIC_RECORD_SUFFIX))})
 
 
 def end_legs_setup(elffile):
-    """The arguments that give an OpenOCD session brio_end_legs and the
+    """The arguments that give an OpenOCD session brio_end_legs, the
     letter record's address in `elffile` (nothing for an image that keeps
-    no record): placed before `program`, with END_LEGS after it."""
-    address = elf_symbol(os.path.join(ROOT, elffile), LETTER_CRUMB_SYMBOL)
+    no record) and its panic records' addresses (none for an image that
+    keeps none): placed before `program`, with END_LEGS after it."""
+    path = os.path.join(ROOT, elffile)
+    address = elf_symbol(path, LETTER_CRUMB_SYMBOL)
     value = "" if address is None else "0x%x" % address
-    return ["-c", "set BRIO_LETTER_CRUMB \"%s\"" % value, "-f", END_LEGS_TCL]
+    records = " ".join("0x%x" % a for a in panic_records(path))
+    # Where brio_park_core leaves the core before the reset
+    # (cmake/end_legs.tcl says why): the crt's spin loop, the Thumb bit
+    # of the symbol's value cleared - it is the address of an instruction.
+    park = elf_symbol(path, PARK_SYMBOL)
+    park = "" if park is None else "0x%x" % (park & ~1)
+    return ["-c", "set BRIO_LETTER_CRUMB \"%s\"" % value,
+            "-c", "set BRIO_PANIC_RECORDS \"%s\"" % records,
+            "-c", "set BRIO_PARK \"%s\"" % park, "-f", END_LEGS_TCL]
 
 
 def avrdude_args(prog, mcu, hexfile, chip_erase=False):
@@ -481,9 +520,11 @@ def bmp_args(prog, elffile):
     and the command is the toolchain's gdb (the manifest's ARM_GDB) on
     the entry's "port" - the same command cmake/probe.cmake's
     brio_probe_bmp() gives an <app>-upload target. gdb connects, scans
-    the SWD port, attaches to the first target found, loads the image,
+    the SWD port, attaches to the target the scan finds, loads the image,
     compares every loaded section with the target's memory, ends a
-    declared leg (BMP_END_LEGS) and ends the session with `kill`. This is
+    declared leg (BMP_END_LEGS), prints the four bytes of each panic record
+    the image keeps and clears its magic, by its address (cmake/end_legs.tcl
+    says why), and ends the session with `kill`. This is
     the sequence the probe's own
     documentation gives for a scripted load. gdb's exit status tells the
     last command only, so what it prints - compare-sections' "matched" or
@@ -496,13 +537,19 @@ def bmp_args(prog, elffile):
     if not os.path.exists(port):
         die("bmp port %s does not exist (brio list)" % port)
     gdb = getattr(manifest, "ARM_GDB", "/sw/arm-none-eabi/bin/arm-none-eabi-gdb")
+    records = []
+    for address in panic_records(os.path.join(ROOT, elffile)):
+        # The four bytes printed first: a pending record's code and
+        # context reach the console before the magic goes (end_legs.tcl).
+        records += ["-ex", "x/4xb 0x%x" % address,
+                    "-ex", "set var *(unsigned short *) 0x%x = 0" % address]
     return [gdb, "-nx", "--batch",
             "-ex", "target extended-remote %s" % port,
             "-ex", "monitor swd_scan",
             "-ex", "attach 1",
             "-ex", "load",
             "-ex", "compare-sections",
-            "-ex", BMP_END_LEGS,
+            "-ex", BMP_END_LEGS] + records + [
             "-ex", "kill",
             elffile]
 

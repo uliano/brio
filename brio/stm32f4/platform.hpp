@@ -135,13 +135,13 @@ struct Stm32f4Platform {
     /// content is promised nowhere across a reset (RM0090 2.3.1 says
     /// only what Standby loses); the magic word take_panic_record()
     /// checks is what makes a cold word harmless.
-    static PanicRecord& panic_record() { return panic_record_; }
+    static volatile PanicRecord& panic_record() { return panic_record_; }
 
 private:
     // gcc 16 emits the COMDAT section for an inline variable with a
     // custom section attribute as `"awG"` without the group name and gas
     // warns; harmless.
-    [[gnu::section(".noinit")]] static inline PanicRecord panic_record_;
+    [[gnu::section(".noinit")]] static inline volatile PanicRecord panic_record_;
 };
 
 static_assert(Platform<Stm32f4Platform<>>);

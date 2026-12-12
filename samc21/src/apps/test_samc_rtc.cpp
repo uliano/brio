@@ -93,7 +93,7 @@ struct RtcTokenStore {
     uint16_t pass;
     uint16_t fail;
 };
-[[gnu::section(".noinit")]] inline RtcTokenStore rtc_token_store;
+[[gnu::section(".noinit")]] inline volatile RtcTokenStore rtc_token_store;
 
 namespace {
 
@@ -1663,7 +1663,7 @@ void ti_more() {
 // Run it with `brio run <board> r --expect="->"`.
 
 /// The banked leg; its magic is checked before any field is trusted.
-RtcTokenStore& rtc_token() { return rtc_token_store; }
+volatile RtcTokenStore& rtc_token() { return rtc_token_store; }
 inline constexpr uint32_t rtc_token_magic = 0x52544321u;   // "RTC!"
 constexpr uint32_t rtc_moved_to = 1u << 30;
 constexpr uint32_t rtc_ten_seconds = 10u * 32768u;

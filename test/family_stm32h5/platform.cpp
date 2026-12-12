@@ -62,7 +62,7 @@ void kernel_verbs() {
     (void)P::interrupts_enabled();
     (void)P::in_handler();
     (void)P::now();
-    (void)P::panic_record();
+    (void)&P::panic_record();
     (void)take_panic_record<P>();
 }
 

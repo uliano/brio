@@ -469,8 +469,8 @@ struct Rp2350TimedSleepSite {
         // handler reads them (resync()).
         std::atomic_signal_fence(std::memory_order_release);
         if (next.has_value()) {
+            alarm_armed_ = true;   // before the alarm whose isr() clears it can fire
             AonTimer::alarm_in(ticks_to_ms(*next));
-            alarm_armed_ = true;
         }
         // A dormant with no way back must not be armed, and the alarm
         // just placed may be exactly the way back the plain site was

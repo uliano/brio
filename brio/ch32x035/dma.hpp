@@ -131,6 +131,7 @@
 #include "ch32x035/device.hpp"
 #include "ch32x035/dma_engine.hpp"
 #include "ch32x035/pfic.hpp"
+#include "kernel/shared.hpp"
 #include "util/ring.hpp"
 #include "util/vector_need.hpp"
 
@@ -688,7 +689,7 @@ public:
     /// transfer error has already cleared it, a time-out has not) - and
     /// count the fault. The binding stands: the next start() needs no arm().
     static bool abandon() {
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         Line::halt();
         busy_ = false;
         in_flight_ = 0;
@@ -852,7 +853,7 @@ public:
     /// Throw the running block away - the channel halted - and count the
     /// fault. The binding stands.
     static bool abandon() {
-        faults_ = faults_ + 1u;
+        increment_masked<InterruptGuard>(faults_);   // a handler counts here too
         Line::halt();
         capacity_ = 0;
         taken_ = 0;
