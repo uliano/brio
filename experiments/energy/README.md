@@ -217,7 +217,95 @@ golden vector in every log; divergence invalidates the run.
   the crossover map, per-phase attribution, offset drift, and the
   map<->cap cross-check joined on (lambda, W, strategy, seed).
 
+## The clock ladder: the question with an ammeter alone
+
+`experiments/energy/avrxt/clock_ladder.cpp` asks the same question with no
+instrument board: each console command holds one state with the console
+silent while a voltmeter reads a shunt in the VDD supply, and then
+prints the work done meanwhile. It builds for the AVR64EA48 (20 MHz) and
+the AVR128DB64 (24 MHz); the figures below are the AVR64EA48's alone.
+
+**The set-up.** An AVR64EA48 (silicon revision B1) on the REV 1.3 48-pin
+board, fed 5.2 V through the board's external input and its series
+Schottky diode, so about 5 V at the chip (estimated from the diode's
+drop, not measured). A 9.90 ohm shunt on the VDD Shunt header, a
+6.5-digit voltmeter across it. On this board the isolator's supply is
+taken before the shunt, so the isolator is not in the figures; the
+programmer is unplugged. The VDDIO2 header feeds the EA's second VDD
+pin: it must be fed from the VDD side of the shunt, or its current
+escapes the meter. The main clock is OSCHF, and every rate is that
+oscillator over the main prescaler.
+
+**Steady states.** The work unit is one round, the CRC-16 of 64 bytes
+(about 6000 cycles); the last column is the charge one round takes.
+
+| CLK_PER | ACTIVE | IDLE | charge per round |
+|---|---|---|---|
+| 20 MHz | 10.91 mA | 4.41 mA | 3.28 uC |
+| 10 MHz | 6.09 mA | 2.70 mA | 3.68 uC |
+| 5 MHz | 3.57 mA | 1.85 mA | 4.36 uC |
+| 2.5 MHz | 2.23 mA | 1.39 mA | 5.58 uC |
+| 1.25 MHz | 1.56 mA | 1.16 mA | 8.15 uC |
+| 625 kHz | 1.22 mA | 1.05 mA | 14.1 uC |
+| 312.5 kHz | 1.05 mA | 1.00 mA | 30.2 uC |
+
+| deep state, one wake a second | current |
+|---|---|
+| STANDBY, OSCHF kept running by its RUNSTDBY bit | 0.377 mA |
+| STANDBY, OSCHF left to stop | 0.032 mA |
+| POWER-DOWN | 0.032 mA |
+
+The slower the clock, the more charge the same work takes: the part of
+the current that does not follow the clock is paid for longer. The
+0.032 mA floor agrees with the brown-out detector, which this chip's
+fuses keep on in sleep, and the bandgap it needs: 14 and 19 uA typical
+(DS80001048D 3.4). `Clock::init()` sets OSCHF's RUNSTDBY, so a program
+that does not clear it sleeps in STANDBY at the first figure, not the
+second.
+
+**The same work every 125 ms, paced five ways.** Mean current in mA. The
+load is the share of the period the work takes at 20 MHz (0, 10, 40, 150
+and 300 rounds). OSCHF stops in STANDBY; the 1024 Hz tick wakes the core
+in every strategy.
+
+| strategy | 0 % | 2.4 % | 9.6 % | 36 % | 72 % |
+|---|---|---|---|---|---|
+| 20 MHz, then STANDBY | 0.132 | 0.388 | 1.16 | 4.00 | 7.86 |
+| 20 MHz, then IDLE | 4.41 | 4.57 | 5.03 | 6.75 | 9.08 |
+| variable: 20 MHz, then IDLE at 2.5 MHz | 1.46 | 1.69 | 2.36 | 4.89 | 8.29 |
+| variable: 20 MHz, then IDLE at 312.5 kHz | 1.10 | 1.34 | 2.05 | 4.66 | 8.21 |
+| fixed low rate, then IDLE | - | 1.21 | 2.06 | 5.15 | - |
+| fixed low rate, then STANDBY | - | 1.15 | 1.81 | 4.43 | - |
+
+The fixed low rate is 625 kHz, 2.5 MHz and 10 MHz at the three loads;
+at 72 % only 20 MHz finishes in time. No strategy was late in any
+period.
+
+- **Full rate, then STANDBY, takes the least at every load**: 3.5 times
+  less than the better variable clock at 2.4 %, 4 % less at 72 %.
+- **Where STANDBY cannot be used** (a peripheral needs the main clock, or
+  nothing can wake the part), the variable clock beats IDLE at the full
+  rate at every load; against a fixed low rate in IDLE it loses at
+  2.4 %, ties at 9.6 % and wins at 36 %.
+- **The two rate switches a period cost** 0.03 to 0.10 mA over what the
+  steady states add up to. Without switches, the measured means agree
+  with that sum within 1.3 %.
+
+**Reading a pulsed current.** The load repeats every 125 ms, and a
+voltmeter set to long integrations does not average it: at 10 and at
+100 power-line cycles a reading the means scattered or were plainly
+wrong. The table is taken at one power-line cycle a reading, about 280
+readings a point; on one point, readings of 0.05, 1 and 10 cycles gave
+3.99, 4.00 and 4.00 mA.
+
+**What this does not say.** These are currents, not energies: VDD at the
+chip was not recorded, and the diode lets it rise by a few per cent as
+the current falls. One chip, one supply voltage, the internal
+oscillator, a prescaled clock. The AVR DB's figures are not measured.
+
 ## Status
+
+This section is about the event logger and its meter.
 
 Instrument and choreography complete and bench-validated; the first
 map point is measured. The meter speaks IMEAS / VMEAS / ZERO / WIT /
